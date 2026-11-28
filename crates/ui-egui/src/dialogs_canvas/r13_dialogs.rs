@@ -2,7 +2,8 @@
 //! `Format Embedded Table`, and `Format Image`).
 
 use curvebook_doc::{
-    CropInsetsPt, EmbeddedTableStyle, GraphAnnotation, GraphSheet, ImageBorderSpec, LayoutItem, LayoutSheet, ProjectDocument, RectPt, SheetId,
+    CropInsetsPt, EmbeddedTableStyle, GraphAnnotation, GraphSheet, ImageBorderSpec, LayoutItem, LayoutSheet, PhysicalUnit, ProjectDocument, RectPt,
+    SheetId,
 };
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_tools::ToolCommandIntent;
@@ -230,6 +231,10 @@ impl FormatEmbeddedTableDialogState {
     }
 }
 
+const fn default_points_unit() -> PhysicalUnit {
+    PhysicalUnit::Points
+}
+
 /// Modal state for `Format Image...` (`WF-57` / `R13.7`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FormatImageDialogState {
@@ -239,6 +244,8 @@ pub struct FormatImageDialogState {
     pub asset_id: String,
     pub pixel_size: Option<(u32, u32)>,
     pub bounds_pt: RectPt,
+    #[serde(default = "default_points_unit")]
+    pub display_unit: PhysicalUnit,
     pub rotation_deg: f64,
     pub lock_aspect_ratio: bool,
     pub crop: CropInsetsPt,
@@ -257,6 +264,7 @@ impl Default for FormatImageDialogState {
             asset_id: String::new(),
             pixel_size: None,
             bounds_pt: RectPt::new(24.0, 24.0, 120.0, 90.0),
+            display_unit: PhysicalUnit::Points,
             rotation_deg: 0.0,
             lock_aspect_ratio: true,
             crop: CropInsetsPt::default(),

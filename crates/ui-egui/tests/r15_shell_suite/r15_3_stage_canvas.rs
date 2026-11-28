@@ -2562,6 +2562,199 @@ fn r20_13_data_results_content_aware_initial_split_ratio_and_manual_drag_preserv
     Ok(())
 }
 
+fn assert_format_image_modal_parity(driver: &EguiHumanPathDriver<'_, ShellTestState>, label: &str) -> Result<(), String> {
+    let parity = driver.verify_pixel_to_hit_box_parity();
+    let filtered: Vec<_> = parity
+        .violations
+        .iter()
+        .filter(|v| {
+            v.widget_id != "canvas.viewport"
+                && v.widget_id != "canvas.split.viewport"
+                && !v.widget_id.starts_with("canvas.layout_panel.")
+                && !v.widget_id.starts_with("canvas.graph_ann.")
+                && !v.widget_id.starts_with("canvas.image.handle.")
+        })
+        .collect();
+    if !filtered.is_empty() {
+        return Err(format!("{label}: parity violations: {filtered:?}"));
+    }
+    let sb = driver.check_scrollbar_non_overlap();
+    if !sb.is_empty() {
+        return Err(format!("{label}: scrollbar overlap: {sb:?}"));
+    }
+    Ok(())
+}
+
+fn assert_rect_close(actual: RectPt, expected: [f64; 4], tol: f64, label: &str) {
+    assert!(
+        (actual.x - expected[0]).abs() < tol
+            && (actual.y - expected[1]).abs() < tol
+            && (actual.width - expected[2]).abs() < tol
+            && (actual.height - expected[3]).abs() < tol,
+        "{label}: expected {expected:?}, got {actual:?}"
+    );
+}
+
+fn exercise_format_image_graph_path(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, graph_img_idx: usize) -> BoxRes {
+    use curvebook_doc::PhysicalUnit;
+    use curvebook_ui_egui::PointerButton;
+    use curvebook_ui_egui::interaction::KeyModifiers;
+
+    use crate::common::{set_textbox_and_commit, widget_selected};
+
+    let g_ann_pos = widget_center(driver, &format!("canvas.graph_ann.{graph_img_idx}"))?;
+    driver.click_at_button(g_ann_pos, PointerButton::Secondary, KeyModifiers::default())?;
+    driver.click_widget_id("canvas.graph_ctx.format_image")?;
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatImage { is_layout: false, .. }));
+    assert_eq!(driver.state().app.canvas_dialogs.format_image.display_unit, PhysicalUnit::Points);
+    assert_eq!(widget_selected(driver, "format_image.unit.pt"), Some(true));
+    assert_format_image_modal_parity(driver, "format_image.graph.pt")?;
+
+    for wid in [
+        "format_image.unit.pt",
+        "format_image.unit.mm",
+        "format_image.unit.cm",
+        "format_image.unit.in",
+        "format_image.x_pt",
+        "format_image.y_pt",
+        "format_image.width_pt",
+        "format_image.height_pt",
+        "format_image.rotation_deg",
+        "format_image.crop.left",
+        "format_image.crop.right",
+        "format_image.crop.top",
+        "format_image.crop.bottom",
+    ] {
+        let rect = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}`"))?.clipped_rect;
+        assert!(rect.width() >= 20.0 && rect.height() >= 22.0, "undersized `{wid}`: {rect:?}");
+    }
+
+    let orig_bounds = driver.state().app.canvas_dialogs.format_image.bounds_pt;
+    for (btn, expected_unit, expected_sfx) in [
+        ("format_image.unit.mm", PhysicalUnit::Millimeters, " mm"),
+        ("format_image.unit.cm", PhysicalUnit::Centimeters, " cm"),
+        ("format_image.unit.in", PhysicalUnit::Inches, " in"),
+        ("format_image.unit.pt", PhysicalUnit::Points, " pt"),
+        ("format_image.unit.mm", PhysicalUnit::Millimeters, " mm"),
+    ] {
+        driver.click_widget_id(btn)?;
+        assert_eq!(driver.state().app.canvas_dialogs.format_image.display_unit, expected_unit);
+        assert_eq!(widget_selected(driver, btn), Some(true));
+        assert_eq!(driver.state().app.canvas_dialogs.format_image.bounds_pt, orig_bounds);
+        let x_str = driver.frame_meta().find_by_widget_id("format_image.x_pt").and_then(|e| e.value.as_ref()).and_then(|v| v.as_str()).unwrap_or("");
+        assert!(x_str.ends_with(expected_sfx), "expected `{expected_sfx}` suffix in `{x_str}`");
+    }
+
+    set_textbox_and_commit(driver, "format_image.x_pt", "-25.4")?;
+    set_textbox_and_commit(driver, "format_image.y_pt", "-12.7")?;
+    assert_rect_close(driver.state().app.canvas_dialogs.format_image.bounds_pt, [-72.0, -36.0, 144.0, 72.0], 1e-4, "graph draft mm");
+
+    driver.click_widget_id("format_image.unit.in")?;
+    assert_eq!(driver.frame_meta().find_by_widget_id("format_image.x_pt").and_then(|e| e.value.as_ref()).and_then(|v| v.as_str()), Some("-1 in"));
+    assert_eq!(driver.frame_meta().find_by_widget_id("format_image.y_pt").and_then(|e| e.value.as_ref()).and_then(|v| v.as_str()), Some("-0.5 in"));
+    set_textbox_and_commit(driver, "format_image.width_pt", "2")?;
+    set_textbox_and_commit(driver, "format_image.crop.left", "0.25")?;
+    assert_format_image_modal_parity(driver, "format_image.graph.in_negative")?;
+
+    driver.click_widget_id("modal.ok")?;
+    assert_eq!(driver.state().last_intent_error, None);
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    match &driver.state().app.document().graph_sheet(&SheetId::new("g-1")).ok_or("missing g-1")?.spec.annotations[graph_img_idx] {
+        GraphAnnotation::EmbeddedImage { bounds_pt, crop, .. } => {
+            assert_rect_close(*bounds_pt, [-72.0, -36.0, 144.0, 72.0], 1e-4, "persisted graph bounds");
+            assert!((crop.left_pt - 18.0).abs() < 1e-4, "persisted graph crop left: {}", crop.left_pt);
+        }
+        other => return Err(format!("expected graph EmbeddedImage, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+fn exercise_format_image_layout_and_locale_paths(
+    driver: &mut EguiHumanPathDriver<'_, ShellTestState>,
+    graph_img_idx: usize,
+    layout_img_idx: usize,
+) -> BoxRes {
+    use curvebook_ui_egui::PointerButton;
+    use curvebook_ui_egui::interaction::KeyModifiers;
+
+    use crate::common::{select_sheet_and_settle, set_textbox_and_commit};
+
+    select_sheet_and_settle(driver, "lay-1")?;
+    let l_panel_pos = widget_center(driver, &format!("canvas.layout_panel.{layout_img_idx}"))?;
+    driver.click_at_button(l_panel_pos, PointerButton::Secondary, KeyModifiers::default())?;
+    driver.click_widget_id("canvas.layout_ctx.format_image")?;
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatImage { is_layout: true, .. }));
+
+    driver.click_widget_id("format_image.unit.cm")?;
+    set_textbox_and_commit(driver, "format_image.x_pt", "-5.08")?;
+    set_textbox_and_commit(driver, "format_image.y_pt", "2.54")?;
+    driver.click_widget_id("format_image.lock_aspect_ratio")?;
+    assert!(!driver.state().app.canvas_dialogs.format_image.lock_aspect_ratio);
+    set_textbox_and_commit(driver, "format_image.width_pt", "5.08")?;
+    set_textbox_and_commit(driver, "format_image.height_pt", "3.81")?;
+    assert_rect_close(driver.state().app.canvas_dialogs.format_image.bounds_pt, [-144.0, 72.0, 144.0, 108.0], 1e-3, "unlocked layout bounds");
+
+    driver.click_widget_id("format_image.lock_aspect_ratio")?;
+    assert!(driver.state().app.canvas_dialogs.format_image.lock_aspect_ratio);
+    set_textbox_and_commit(driver, "format_image.height_pt", "2.54")?;
+    driver.click_widget_id("format_image.unit.pt")?;
+    assert_rect_close(driver.state().app.canvas_dialogs.format_image.bounds_pt, [-144.0, 72.0, 144.0, 72.0], 1e-3, "relocked layout bounds");
+    assert_format_image_modal_parity(driver, "format_image.layout.pt")?;
+
+    driver.click_widget_id("modal.ok")?;
+    assert_eq!(driver.state().last_intent_error, None);
+    match &driver.state().app.document().layout_sheet(&SheetId::new("lay-1")).ok_or("missing lay-1")?.spec.items[layout_img_idx] {
+        LayoutItem::EmbeddedImage { bounds_pt, .. } => assert_rect_close(*bounds_pt, [-144.0, 72.0, 144.0, 72.0], 1e-3, "persisted layout bounds"),
+        other => return Err(format!("expected layout EmbeddedImage, got {other:?}").into()),
+    }
+
+    driver.state_mut().app.set_locale("de");
+    select_sheet_and_settle(driver, "g-1")?;
+    let doc_snap = driver.state().app.document().clone();
+    assert!(driver.state_mut().app.canvas_dialogs.open_format_image(&doc_snap, &SheetId::new("g-1"), graph_img_idx));
+    driver.run_settled();
+    driver.click_widget_id("format_image.unit.mm")?;
+    set_textbox_and_commit(driver, "format_image.x_pt", "-12,7")?;
+    driver.click_widget_id("modal.ok")?;
+    assert_eq!(driver.state().last_intent_error, None);
+    match &driver.state().app.document().graph_sheet(&SheetId::new("g-1")).ok_or("missing g-1 de")?.spec.annotations[graph_img_idx] {
+        GraphAnnotation::EmbeddedImage { bounds_pt, .. } => assert!((bounds_pt.x - -36.0).abs() < 1e-4, "persisted de graph x: {}", bounds_pt.x),
+        other => return Err(format!("expected graph EmbeddedImage in de, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+#[test]
+fn r10_31_format_image_position_xy_and_unit_selector_graph_and_layout() -> BoxRes {
+    use curvebook_render::{RasterImage, encode_png};
+
+    use crate::common::encode_base64;
+
+    let mut app = make_full_project_app()?;
+    let png = encode_png(&RasterImage { width_px: 32, height_px: 16, dpi: 96, rgba: vec![180_u8; 32 * 16 * 4] })?;
+    let b64 = encode_base64(&png);
+    app.execute_command("graph.insertImage", json!({ "sheet_id": "g-1", "bytes_base64": b64, "bounds_pt": [36.0, 72.0, 144.0, 72.0] }))?;
+    app.execute_command("layout.insertImage", json!({ "sheet_id": "lay-1", "bytes_base64": b64, "bounds_pt": [24.0, 36.0, 120.0, 60.0] }))?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "g-1" }))?;
+    app.sync_views();
+
+    let graph_img_idx = app
+        .document()
+        .graph_sheet(&SheetId::new("g-1"))
+        .and_then(|g| g.spec.annotations.iter().position(|a| matches!(a, GraphAnnotation::EmbeddedImage { .. })))
+        .ok_or("missing graph EmbeddedImage")?;
+    let layout_img_idx = app
+        .document()
+        .layout_sheet(&SheetId::new("lay-1"))
+        .and_then(|l| l.spec.items.iter().position(|it| matches!(it, LayoutItem::EmbeddedImage { .. })))
+        .ok_or("missing layout EmbeddedImage")?;
+
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(app).with_sync_raster(), ViewportMetrics::new(1280.0, 800.0, 1.0), Tokens::default());
+    exercise_format_image_graph_path(&mut driver, graph_img_idx)?;
+    exercise_format_image_layout_and_locale_paths(&mut driver, graph_img_idx, layout_img_idx)
+}
+
 mod r10_35_portfolio_gallery {
     use curvebook_doc::{
         AnalysisKind, Cell, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, DescriptiveSpec, GraphKind, GraphSheet, InfoSheet, LayoutItem,

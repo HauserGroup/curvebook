@@ -2,8 +2,8 @@
 
 use curvebook_chart::{Path2D, PathCmd, PointPt};
 use curvebook_doc::{
-    Cell, ColorChannelMapping, CropInsetsPt, DataSheet, GraphSheet, JournalWidthPreset, LayoutItem, PageOrientation, ProjectDocument, RectPt,
-    SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
+    Cell, ColorChannelMapping, CropInsetsPt, DataSheet, GraphSheet, JournalWidthPreset, LayoutItem, PageOrientation, PhysicalUnit, ProjectDocument,
+    RectPt, SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_engine::Session;
 use egui::{Context, Event, Key, Modifiers, Pos2, RawInput, Rect};
@@ -19,7 +19,8 @@ use super::change_graph_type::{flatten_path_subpaths, get_or_compile_preview, tr
 use super::helpers::convert_committed_length_to_pt;
 use super::page_layout::{arrange_layout_grid_oriented, next_unique_callout_id, oriented_page_size_pt};
 use super::r13_modals::{
-    apply_format_image_height, apply_format_image_width, clamp_image_crop_to_bounds, format_drag_value_localized, parse_drag_value_localized,
+    apply_format_image_height, apply_format_image_width, apply_format_image_x, apply_format_image_y, clamp_image_crop_to_bounds,
+    format_drag_value_localized, format_image_unit_suffix, parse_drag_value_localized, signed_points_to_unit, signed_unit_to_points,
 };
 use super::{GraphModalEguiState, GraphTypeFamily, evaluate_graph_modal_button, render_graph_modal, reset_graph_modal_on_close};
 
@@ -180,4 +181,91 @@ fn aud_10_30_32_33_34_frame_render_footer_and_escape_invariants() {
     st.pts_size_spinner.dragging = true;
     reset_graph_modal_on_close(&mut st);
     assert!(!st.any_spinner_editing() && st.eq_font_spinner.draft_text.is_empty() && !st.pts_size_spinner.dragging);
+}
+
+fn assert_signed_unit_conversion_roundtrips() {
+    for (unit, expected_pos, expected_neg) in [
+        (PhysicalUnit::Points, 72.0_f64, -72.0_f64),
+        (PhysicalUnit::Millimeters, 25.4, -25.4),
+        (PhysicalUnit::Centimeters, 2.54, -2.54),
+        (PhysicalUnit::Inches, 1.0, -1.0),
+    ] {
+        assert!((signed_points_to_unit(72.0, unit) - expected_pos).abs() < 1e-12, "{unit:?}");
+        assert!((signed_points_to_unit(-72.0, unit) - expected_neg).abs() < 1e-12, "{unit:?}");
+        assert!((signed_unit_to_points(expected_pos, unit) - 72.0).abs() < 1e-12, "{unit:?}");
+        assert!((signed_unit_to_points(expected_neg, unit) - -72.0).abs() < 1e-12, "{unit:?}");
+        for pt in [-4800.0, -144.25, -18.5, 0.0, 36.75, 1234.5] {
+            let back = signed_unit_to_points(signed_points_to_unit(pt, unit), unit);
+            assert!((back - pt).abs() < 1e-9, "round-trip failed for {pt} pt in {unit:?}: got {back}");
+        }
+        assert_eq!(signed_points_to_unit(f64::NAN, unit), 0.0);
+        assert_eq!(signed_points_to_unit(f64::INFINITY, unit), 0.0);
+        assert_eq!(signed_unit_to_points(f64::NEG_INFINITY, unit), 0.0);
+        assert_eq!(signed_points_to_unit(-0.0, unit), 0.0);
+    }
+}
+
+fn assert_localized_unit_drag_parsing() {
+    for loc in ["de", "es", "fr", "pt-BR", "it", "nl", "pl", "ru", "tr"] {
+        let p = LocalePreset::for_locale(loc);
+        assert_eq!(format_drag_value_localized(-25.4, &p), "-25,4");
+        assert_eq!(format_drag_value_localized(-1.25, &p), "-1,25");
+        for (unit, raw, expected) in [
+            (PhysicalUnit::Points, "-72,5 pt", -72.5),
+            (PhysicalUnit::Millimeters, "-25,4 mm", -25.4),
+            (PhysicalUnit::Centimeters, "-2,54 cm", -2.54),
+            (PhysicalUnit::Inches, "-1,25 in", -1.25),
+        ] {
+            assert_eq!(parse_drag_value_localized(raw, format_image_unit_suffix(unit), &p), Some(expected), "{loc} {raw}");
+        }
+    }
+    let en = LocalePreset::for_locale("en");
+    assert_eq!(parse_drag_value_localized("-25.4 mm", format_image_unit_suffix(PhysicalUnit::Millimeters), &en), Some(-25.4));
+    assert_eq!(parse_drag_value_localized("-1.5 in", format_image_unit_suffix(PhysicalUnit::Inches), &en), Some(-1.5));
+}
+
+#[test]
+fn r10_31_format_image_signed_units_locale_and_crop_invariants() {
+    let def = FormatImageDialogState::default();
+    assert_eq!(def.display_unit, PhysicalUnit::Points);
+    let mut legacy_json = serde_json::to_value(&def).expect("serialize");
+    legacy_json.as_object_mut().expect("obj").remove("display_unit");
+    let decoded: FormatImageDialogState = serde_json::from_value(legacy_json).expect("deserialize legacy");
+    assert_eq!(decoded.display_unit, PhysicalUnit::Points);
+
+    assert_signed_unit_conversion_roundtrips();
+    assert_localized_unit_drag_parsing();
+
+    let mut fi = FormatImageDialogState {
+        sheet_id: Some(SheetId::new("g-1")),
+        target_index: 0,
+        is_layout: false,
+        pixel_size: Some((40, 20)),
+        bounds_pt: RectPt::new(24.0, 24.0, 200.0, 100.0),
+        display_unit: PhysicalUnit::Inches,
+        lock_aspect_ratio: true,
+        crop: CropInsetsPt { left_pt: 50.0, right_pt: 50.0, top_pt: 25.0, bottom_pt: 25.0 },
+        ..Default::default()
+    };
+    apply_format_image_x(&mut fi, signed_unit_to_points(-1.0, PhysicalUnit::Inches));
+    apply_format_image_y(&mut fi, signed_unit_to_points(-0.5, PhysicalUnit::Inches));
+    assert!((fi.bounds_pt.x - -72.0).abs() < 1e-9 && (fi.bounds_pt.y - -36.0).abs() < 1e-9);
+    apply_format_image_x(&mut fi, -9999.0);
+    assert!((fi.bounds_pt.x - -5000.0).abs() < 1e-9);
+    apply_format_image_x(&mut fi, f64::NAN);
+    assert!((fi.bounds_pt.x - -5000.0).abs() < 1e-9);
+    apply_format_image_x(&mut fi, -72.0);
+
+    apply_format_image_width(&mut fi, signed_unit_to_points(1.0, PhysicalUnit::Inches));
+    assert!((fi.bounds_pt.width - 72.0).abs() < 1e-9 && (fi.bounds_pt.height - 36.0).abs() < 1e-9);
+    assert!(fi.crop.left_pt + fi.crop.right_pt <= fi.bounds_pt.width - 2.0 + 1e-9);
+    assert!(fi.crop.top_pt + fi.crop.bottom_pt <= fi.bounds_pt.height - 2.0 + 1e-9);
+
+    let intent = fi.commit_intent().expect("commit intent");
+    assert_eq!(intent.command_id, "graph.updateImage");
+    let rect = intent.params["bounds_pt"].as_array().expect("bounds_pt array");
+    let expected = [-72.0_f64, -36.0, 72.0, 36.0];
+    for (idx, exp) in expected.iter().enumerate() {
+        assert!((rect[idx].as_f64().expect("coord") - exp).abs() < 1e-9);
+    }
 }

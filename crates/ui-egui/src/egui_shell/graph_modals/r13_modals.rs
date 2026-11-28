@@ -1,6 +1,6 @@
 //! R13 canvas modals: `Create Graph`, `Equalize Scaling`, `Format Embedded Table`, and `Format Image`.
 
-use curvebook_doc::CropInsetsPt;
+use curvebook_doc::{CropInsetsPt, PhysicalUnit};
 use curvebook_palette::{LineDashStyle, Rgba8};
 use egui::Ui;
 
@@ -78,22 +78,113 @@ pub(super) fn clamp_image_crop_to_bounds(crop: &mut CropInsetsPt, width_pt: f64,
     }
 }
 
+pub(super) const IMAGE_POS_MIN_PT: f64 = -5000.0;
+pub(super) const IMAGE_POS_MAX_PT: f64 = 5000.0;
+pub(super) const IMAGE_SIZE_MIN_PT: f64 = 8.0;
+pub(super) const IMAGE_SIZE_MAX_PT: f64 = 2000.0;
+
+/// Convert a signed typographic-point coordinate or length into `unit` without clamping negatives.
+#[must_use]
+pub(super) fn signed_points_to_unit(pt: f64, unit: PhysicalUnit) -> f64 {
+    if !pt.is_finite() || pt == 0.0 {
+        return 0.0;
+    }
+    match unit {
+        PhysicalUnit::Points => pt,
+        PhysicalUnit::Millimeters => pt * (25.4 / 72.0),
+        PhysicalUnit::Centimeters => pt * (2.54 / 72.0),
+        PhysicalUnit::Inches => pt / 72.0,
+    }
+}
+
+/// Convert a signed coordinate or length in `unit` back to typographic points without clamping negatives.
+#[must_use]
+pub(super) fn signed_unit_to_points(val: f64, unit: PhysicalUnit) -> f64 {
+    if !val.is_finite() || val == 0.0 {
+        return 0.0;
+    }
+    match unit {
+        PhysicalUnit::Points => val,
+        PhysicalUnit::Millimeters => val * (72.0 / 25.4),
+        PhysicalUnit::Centimeters => val * (72.0 / 2.54),
+        PhysicalUnit::Inches => val * 72.0,
+    }
+}
+
+/// Drag-value suffix for an image physical unit.
+#[must_use]
+pub(super) const fn format_image_unit_suffix(unit: PhysicalUnit) -> &'static str {
+    match unit {
+        PhysicalUnit::Points => " pt",
+        PhysicalUnit::Millimeters => " mm",
+        PhysicalUnit::Centimeters => " cm",
+        PhysicalUnit::Inches => " in",
+    }
+}
+
+const fn format_image_unit_short(unit: PhysicalUnit) -> &'static str {
+    match unit {
+        PhysicalUnit::Points => "pt",
+        PhysicalUnit::Millimeters => "mm",
+        PhysicalUnit::Centimeters => "cm",
+        PhysicalUnit::Inches => "in",
+    }
+}
+
+const fn format_image_unit_speed(unit: PhysicalUnit) -> f64 {
+    match unit {
+        PhysicalUnit::Points => 1.0,
+        PhysicalUnit::Millimeters => 0.5,
+        PhysicalUnit::Centimeters => 0.05,
+        PhysicalUnit::Inches => 0.02,
+    }
+}
+
+const fn format_image_crop_speed(unit: PhysicalUnit) -> f64 {
+    match unit {
+        PhysicalUnit::Points => 0.5,
+        PhysicalUnit::Millimeters => 0.25,
+        PhysicalUnit::Centimeters => 0.025,
+        PhysicalUnit::Inches => 0.01,
+    }
+}
+
+/// Apply a signed X coordinate update (in points) to `draft`, clamping to finite bounds.
+pub(super) fn apply_format_image_x(draft: &mut FormatImageDialogState, new_x_pt: f64) {
+    if new_x_pt.is_finite() {
+        draft.bounds_pt.x = new_x_pt.clamp(IMAGE_POS_MIN_PT, IMAGE_POS_MAX_PT);
+    }
+}
+
+/// Apply a signed Y coordinate update (in points) to `draft`, clamping to finite bounds.
+pub(super) fn apply_format_image_y(draft: &mut FormatImageDialogState, new_y_pt: f64) {
+    if new_y_pt.is_finite() {
+        draft.bounds_pt.y = new_y_pt.clamp(IMAGE_POS_MIN_PT, IMAGE_POS_MAX_PT);
+    }
+}
+
 /// Apply a width update to `draft` respecting pre-mutation `aspect_h_over_w()` and clamping `crop` (`AUD-10-36`).
 pub(super) fn apply_format_image_width(draft: &mut FormatImageDialogState, new_width_pt: f64) {
+    if !new_width_pt.is_finite() {
+        return;
+    }
     let ratio = draft.aspect_h_over_w();
-    draft.bounds_pt.width = new_width_pt.clamp(8.0, 2000.0);
+    draft.bounds_pt.width = new_width_pt.clamp(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
     if draft.lock_aspect_ratio && ratio.is_finite() && ratio > 0.0 {
-        draft.bounds_pt.height = (draft.bounds_pt.width * ratio).clamp(8.0, 2000.0);
+        draft.bounds_pt.height = (draft.bounds_pt.width * ratio).clamp(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
     }
     clamp_image_crop_to_bounds(&mut draft.crop, draft.bounds_pt.width, draft.bounds_pt.height);
 }
 
 /// Apply a height update to `draft` respecting pre-mutation `aspect_h_over_w()` and clamping `crop` (`AUD-10-36`).
 pub(super) fn apply_format_image_height(draft: &mut FormatImageDialogState, new_height_pt: f64) {
+    if !new_height_pt.is_finite() {
+        return;
+    }
     let ratio = draft.aspect_h_over_w();
-    draft.bounds_pt.height = new_height_pt.clamp(8.0, 2000.0);
+    draft.bounds_pt.height = new_height_pt.clamp(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
     if draft.lock_aspect_ratio && ratio.is_finite() && ratio > 0.0 {
-        draft.bounds_pt.width = (draft.bounds_pt.height / ratio.max(1e-9)).clamp(8.0, 2000.0);
+        draft.bounds_pt.width = (draft.bounds_pt.height / ratio.max(1e-9)).clamp(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
     }
     clamp_image_crop_to_bounds(&mut draft.crop, draft.bounds_pt.width, draft.bounds_pt.height);
 }
@@ -496,43 +587,119 @@ fn render_embedded_table_border_and_fill(ui: &mut Ui, gctx: &mut GraphModalCtx<'
 pub(super) fn render_format_image_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>) {
     let mut draft = gctx.app.canvas_dialogs.format_image.clone();
     let mut dirty = false;
+    let active_unit = draft.display_unit;
+    let mut next_unit: Option<PhysicalUnit> = None;
 
     if let Some((pw, ph)) = draft.pixel_size {
         ui.label(egui::RichText::new(format!("{} · {pw}×{ph} px", draft.asset_id)).small().color(gctx.tokens.text_muted));
         ui.add_space(4.0);
     }
-    render_format_image_geometry(ui, gctx, &mut draft, &mut dirty);
+    render_format_image_geometry(ui, gctx, &mut draft, active_unit, &mut next_unit, &mut dirty);
     ui.add_space(6.0);
-    render_format_image_crop(ui, gctx, &mut draft, &mut dirty);
+    render_format_image_crop(ui, gctx, &mut draft, active_unit, &mut dirty);
     ui.add_space(6.0);
     render_format_image_border(ui, gctx, &mut draft, &mut dirty);
+
+    if let Some(u) = next_unit
+        && u != draft.display_unit
+    {
+        draft.display_unit = u;
+        dirty = true;
+    }
 
     if dirty {
         gctx.intents.push(UiIntent::UpdateFormatImageState(Box::new(draft)));
     }
 }
 
-fn render_format_image_geometry(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut FormatImageDialogState, dirty: &mut bool) {
-    ui.label(egui::RichText::new(tr(gctx.locale, "r13.image.size_rotation")).strong());
+fn render_format_image_geometry(
+    ui: &mut Ui,
+    gctx: &mut GraphModalCtx<'_>,
+    draft: &mut FormatImageDialogState,
+    active_unit: PhysicalUnit,
+    next_unit: &mut Option<PhysicalUnit>,
+    dirty: &mut bool,
+) {
+    let suffix = format_image_unit_suffix(active_unit);
+    let speed = format_image_unit_speed(active_unit);
+    let pos_min = signed_points_to_unit(IMAGE_POS_MIN_PT, active_unit);
+    let pos_max = signed_points_to_unit(IMAGE_POS_MAX_PT, active_unit);
+    let size_min = signed_points_to_unit(IMAGE_SIZE_MIN_PT, active_unit);
+    let size_max = signed_points_to_unit(IMAGE_SIZE_MAX_PT, active_unit);
+
+    ui.label(egui::RichText::new(tr(gctx.locale, "r13.image.position_size")).strong());
+    ui.horizontal_wrapped(|ui| {
+        ui.set_max_width(gctx.body_w);
+        ui.label(tr(gctx.locale, "export.unit"));
+        for (slug, unit) in
+            [("pt", PhysicalUnit::Points), ("mm", PhysicalUnit::Millimeters), ("cm", PhysicalUnit::Centimeters), ("in", PhysicalUnit::Inches)]
+        {
+            if record_button(
+                ui,
+                gctx.meta,
+                ButtonEntry {
+                    widget_id: &format!("format_image.unit.{slug}"),
+                    label: slug,
+                    command_id: None,
+                    selected: active_unit == unit,
+                    enabled: true,
+                    disabled_reason: None,
+                },
+                gctx.tokens,
+            )
+            .clicked()
+            {
+                *next_unit = Some(unit);
+            }
+        }
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.set_max_width(gctx.body_w);
+        ui.label("X:");
+        let mut x_val = signed_points_to_unit(draft.bounds_pt.x, active_unit);
+        let x_dv = ui.add_sized(egui::vec2(88.0, 24.0), localized_drag_value(&mut x_val, pos_min..=pos_max, speed, suffix, &gctx.app.locale_preset));
+        let x_rec = format!("{}{suffix}", format_drag_value_localized(x_val, &gctx.app.locale_preset));
+        record_input(ui, &x_dv, gctx.meta, "format_image.x_pt", "X", &x_rec, true);
+        if x_dv.changed() {
+            apply_format_image_x(draft, signed_unit_to_points(x_val, active_unit));
+            *dirty = true;
+        }
+
+        ui.label("Y:");
+        let mut y_val = signed_points_to_unit(draft.bounds_pt.y, active_unit);
+        let y_dv = ui.add_sized(egui::vec2(88.0, 24.0), localized_drag_value(&mut y_val, pos_min..=pos_max, speed, suffix, &gctx.app.locale_preset));
+        let y_rec = format!("{}{suffix}", format_drag_value_localized(y_val, &gctx.app.locale_preset));
+        record_input(ui, &y_dv, gctx.meta, "format_image.y_pt", "Y", &y_rec, true);
+        if y_dv.changed() {
+            apply_format_image_y(draft, signed_unit_to_points(y_val, active_unit));
+            *dirty = true;
+        }
+    });
+
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         ui.label("W:");
-        let mut w_pt = draft.bounds_pt.width;
-        let w_dv = ui.add_sized(egui::vec2(72.0, 24.0), localized_drag_value(&mut w_pt, 8.0..=2000.0, 1.0, " pt", &gctx.app.locale_preset));
-        let w_rec = localized_fixed1(w_pt, &gctx.app.locale_preset);
+        let mut w_val = signed_points_to_unit(draft.bounds_pt.width, active_unit);
+        let w_dv =
+            ui.add_sized(egui::vec2(84.0, 24.0), localized_drag_value(&mut w_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset));
+        let w_rec = format!("{}{suffix}", format_drag_value_localized(w_val, &gctx.app.locale_preset));
         record_input(ui, &w_dv, gctx.meta, "format_image.width_pt", "Width", &w_rec, true);
         if w_dv.changed() {
-            apply_format_image_width(draft, w_pt);
+            apply_format_image_width(draft, signed_unit_to_points(w_val, active_unit));
             *dirty = true;
         }
 
         ui.label("H:");
-        let mut h_pt = draft.bounds_pt.height;
-        let h_dv = ui.add_sized(egui::vec2(72.0, 24.0), localized_drag_value(&mut h_pt, 8.0..=2000.0, 1.0, " pt", &gctx.app.locale_preset));
-        let h_rec = localized_fixed1(h_pt, &gctx.app.locale_preset);
+        let mut h_val = signed_points_to_unit(draft.bounds_pt.height, active_unit);
+        let h_dv =
+            ui.add_sized(egui::vec2(84.0, 24.0), localized_drag_value(&mut h_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset));
+        let h_rec = format!("{}{suffix}", format_drag_value_localized(h_val, &gctx.app.locale_preset));
         record_input(ui, &h_dv, gctx.meta, "format_image.height_pt", "Height", &h_rec, true);
         if h_dv.changed() {
-            apply_format_image_height(draft, h_pt);
+            apply_format_image_height(draft, signed_unit_to_points(h_val, active_unit));
             *dirty = true;
         }
 
@@ -582,8 +749,17 @@ fn render_format_image_geometry(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft
     });
 }
 
-fn render_format_image_crop(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut FormatImageDialogState, dirty: &mut bool) {
-    ui.label(egui::RichText::new(tr(gctx.locale, "r13.image.crop")).strong());
+fn render_format_image_crop(
+    ui: &mut Ui,
+    gctx: &mut GraphModalCtx<'_>,
+    draft: &mut FormatImageDialogState,
+    active_unit: PhysicalUnit,
+    dirty: &mut bool,
+) {
+    let unit_short = format_image_unit_short(active_unit);
+    let suffix = format_image_unit_suffix(active_unit);
+    let speed = format_image_crop_speed(active_unit);
+    ui.label(egui::RichText::new(format!("{} ({unit_short})", tr(gctx.locale, "r13.image.crop_insets"))).strong());
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         let max_lr = (draft.bounds_pt.width - 2.0).max(0.0);
@@ -592,17 +768,22 @@ fn render_format_image_crop(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &m
         let mut crop = draft.crop;
         let mut changed = false;
 
-        for (wid, lbl, val_ref, cap) in [
+        for (wid, lbl, pt_ref, cap_pt) in [
             ("format_image.crop.left", "L", &mut crop.left_pt, (max_lr - prev_crop.right_pt).max(0.0)),
             ("format_image.crop.right", "R", &mut crop.right_pt, (max_lr - prev_crop.left_pt).max(0.0)),
             ("format_image.crop.top", "T", &mut crop.top_pt, (max_tb - prev_crop.bottom_pt).max(0.0)),
             ("format_image.crop.bottom", "B", &mut crop.bottom_pt, (max_tb - prev_crop.top_pt).max(0.0)),
         ] {
             ui.label(format!("{lbl}:"));
-            let dv = ui.add(localized_drag_value(val_ref, 0.0..=cap, 0.5, " pt", &gctx.app.locale_preset));
-            let rec_val = localized_fixed1(*val_ref, &gctx.app.locale_preset);
+            let mut disp = signed_points_to_unit(*pt_ref, active_unit).max(0.0);
+            let cap_disp = signed_points_to_unit(cap_pt, active_unit).max(0.0);
+            let dv = ui.add_sized(egui::vec2(76.0, 24.0), localized_drag_value(&mut disp, 0.0..=cap_disp, speed, suffix, &gctx.app.locale_preset));
+            let rec_val = format!("{}{suffix}", format_drag_value_localized(disp, &gctx.app.locale_preset));
             record_input(ui, &dv, gctx.meta, wid, lbl, &rec_val, true);
-            changed |= dv.changed();
+            if dv.changed() {
+                *pt_ref = signed_unit_to_points(disp, active_unit).max(0.0);
+                changed = true;
+            }
         }
         if changed {
             clamp_image_crop_to_bounds(&mut crop, draft.bounds_pt.width, draft.bounds_pt.height);
