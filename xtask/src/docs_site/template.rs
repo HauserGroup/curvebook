@@ -170,7 +170,7 @@ pub fn render_page(spec: &PageSpec<'_>) -> String {
         },
     );
     render_header(spec, &root, &assets, &mut out);
-    render_version_banner(spec, &mut out);
+    render_version_banner(spec, &root, &mut out);
     let has_sidebar = !spec.sidebar_groups.is_empty();
     if has_sidebar {
         out.push_str("    <div class=\"manual-layout\">\n");
@@ -223,10 +223,14 @@ fn render_article_heading_toc_body(spec: &PageSpec<'_>, out: &mut String) {
 }
 
 fn render_header(spec: &PageSpec<'_>, root: &str, assets: &str, out: &mut String) {
-    let (logo_base, a, r) = (eh(if spec.meta.is_release_snapshot { assets } else { root }), eh(assets), eh(root));
+    if spec.meta.is_release_snapshot {
+        write_main_site_header(out, assets, &format!("{assets}index.html"), &format!("{root}index.html"), true);
+        return;
+    }
+    let (a, r) = (eh(assets), eh(root));
     let _ = write!(
         out,
-        "    <header class=\"site-header\">\n      <div class=\"header-inner\">\n        <a class=\"wordmark\" href=\"{logo_base}index.html\">\n          <img src=\"{a}images/curvebook.png\" width=\"32\" height=\"32\" alt=\"\">\n          <span>CurveBook <span class=\"wordmark-sub\">Manual</span></span>\n        </a>\n        <nav class=\"site-nav\" aria-label=\"Manual navigation\">\n"
+        "    <header class=\"site-header\">\n      <div class=\"header-inner\">\n        <a class=\"wordmark\" href=\"{r}index.html\">\n          <img src=\"{a}images/curvebook.png\" width=\"32\" height=\"32\" alt=\"\">\n          <span>CurveBook <span class=\"wordmark-sub\">Manual</span></span>\n        </a>\n        <nav class=\"site-nav\" aria-label=\"Manual navigation\">\n"
     );
     let active = match spec.rel_path {
         "index.html" | "reference.html" | "support.html" | "az-index.html" => spec.rel_path,
@@ -243,14 +247,10 @@ fn render_header(spec: &PageSpec<'_>, root: &str, assets: &str, out: &mut String
         let cur = if target == active { " aria-current=\"page\"" } else { "" };
         let _ = writeln!(out, "          <a href=\"{r}{target}\"{cur}>{label}</a>");
     }
-    out.push_str("        </nav>\n");
-    if spec.meta.is_release_snapshot {
-        let _ = writeln!(out, "        <a class=\"header-utility\" href=\"{a}index.html\">Home</a>");
-    }
-    out.push_str("      </div>\n    </header>\n");
+    out.push_str("        </nav>\n      </div>\n    </header>\n");
 }
 
-fn render_version_banner(spec: &PageSpec<'_>, out: &mut String) {
+fn render_version_banner(spec: &PageSpec<'_>, root: &str, out: &mut String) {
     out.push_str("    <div class=\"version-banner\" role=\"note\" aria-label=\"Documentation version\">\n      <span>");
     if spec.meta.is_tagged_release {
         out.push_str("Documents ");
@@ -264,18 +264,44 @@ fn render_version_banner(spec: &PageSpec<'_>, out: &mut String) {
     if let Some(date) = &spec.meta.release_date {
         let _ = write!(out, " · {}", eh(date));
     }
-    out.push_str("</span>\n    </div>\n");
+    out.push_str("</span>\n");
+    if spec.meta.is_release_snapshot {
+        let r = eh(root);
+        let _ = writeln!(
+            out,
+            "      <span class=\"version-banner-links\"><a href=\"{r}index.html\">Manual overview</a><span aria-hidden=\"true\">·</span><a href=\"{r}az-index.html\">A–Z Index</a></span>"
+        );
+    }
+    out.push_str("    </div>\n");
 }
 
 fn render_sidebar(spec: &PageSpec<'_>, root: &str, out: &mut String) {
     let r = eh(root);
-    out.push_str("      <aside class=\"manual-sidebar\" aria-label=\"Manual sections\">\n        <nav class=\"sidebar-nav\" aria-label=\"Section navigation\">\n");
+    let (idx_cur, az_cur) = (
+        if spec.rel_path == "index.html" { " aria-current=\"page\"" } else { "" },
+        if spec.rel_path == "az-index.html" { " aria-current=\"page\"" } else { "" },
+    );
+    let _ = write!(
+        out,
+        "      <aside class=\"manual-sidebar\" aria-label=\"Manual sections\">\n        <nav class=\"sidebar-nav\" aria-label=\"Section navigation\">\n          <div class=\"sidebar-group\">\n            <p class=\"sidebar-group-title\">Manual</p>\n            <ul class=\"sidebar-list\">\n              <li><a href=\"{r}index.html\"{idx_cur}>Overview</a></li>\n              <li><a href=\"{r}az-index.html\"{az_cur}>A–Z Index</a></li>\n            </ul>\n          </div>\n"
+    );
     for group in spec.sidebar_groups {
-        let _ = write!(
-            out,
-            "          <div class=\"sidebar-group\">\n            <p class=\"sidebar-group-title\">{}</p>\n            <ul class=\"sidebar-list\">\n",
-            eh(group.group.label())
-        );
+        let target = group.group.nav_target();
+        if group.sections.len() > 1 {
+            let cur = if spec.rel_path == target { " aria-current=\"page\"" } else { "" };
+            let _ = write!(
+                out,
+                "          <div class=\"sidebar-group\">\n            <p class=\"sidebar-group-title\"><a href=\"{r}{}\"{cur}>{}</a></p>\n            <ul class=\"sidebar-list\">\n",
+                eh(target),
+                eh(group.group.label())
+            );
+        } else {
+            let _ = write!(
+                out,
+                "          <div class=\"sidebar-group\">\n            <p class=\"sidebar-group-title\">{}</p>\n            <ul class=\"sidebar-list\">\n",
+                eh(group.group.label())
+            );
+        }
         for sec in &group.sections {
             let is_active = spec.active_section_id == Some(sec.id);
             let attr = if spec.rel_path == sec.href {
@@ -540,7 +566,12 @@ mod tests {
             next: None,
             meta: &dev_meta,
         });
-        assert!(page.contains("sec&quot; onclick=&quot;x.html") && page.contains("Development build · main @ <code>0123456789</code> · 2026-11-26"));
+        assert!(
+            page.contains("sec&quot; onclick=&quot;x.html")
+                && page.contains("Development build · main @ <code>0123456789</code> · 2026-11-26")
+                && page.contains("aria-label=\"Manual navigation\"")
+                && !page.contains("aria-label=\"Main navigation\"")
+        );
         let (p0, p1, p2) = (page.find("<p>Intro.</p>").unwrap(), page.find("<h1 id=\"custom\"").unwrap(), page.find("<nav class=\"toc\"").unwrap());
         assert!(p0 < p1 && p1 < p2 && page.contains("<ul>\n                <li><a href=\"#global\">Global</a></li>\n              </ul>"));
 
@@ -563,6 +594,18 @@ mod tests {
             next: None,
             meta: &tag_meta,
         });
-        assert!(page_c.contains("<details class=\"toc\">") && !page_c.contains("<details open") && page_c.contains("Documents v0.1.0 · 2026-11-26"));
+        assert!(
+            page_c.contains("<details class=\"toc\">")
+                && !page_c.contains("<details open")
+                && page_c.contains("Documents v0.1.0 · 2026-11-26")
+                && page_c.contains("aria-label=\"Main navigation\"")
+                && page_c.contains("<a href=\"../index.html\" aria-current=\"page\">Documentation</a>")
+                && page_c.contains("<a href=\"../../../index.html\">Home</a>")
+                && page_c.contains("<a href=\"../../../open-pzfx-files.html\">.pzfx &amp; .prism</a>")
+                && page_c.contains("<a href=\"../../../linux.html\">Linux</a>")
+                && page_c.contains("<a href=\"../../../faq.html\">FAQ</a>")
+                && page_c.contains("href=\"../az-index.html\">A–Z Index</a>")
+                && !page_c.contains("header-utility")
+        );
     }
 }
