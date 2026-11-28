@@ -1,6 +1,6 @@
 # Windows signing without Azure
 
-CurveBook builds Windows `x64` and `arm64` MSI installers (`x86` and portable ZIP archives were retired in [`R0.28`](../history/roadmap/r0.md#r028-rein-in-the-number-of-release-install-files)) using [`packaging/windows/package.ps1`](../../packaging/windows/package.ps1). Beta `.msi` installers ship **unsigned** ([`R8.10`](../history/roadmap/r8.md#r810-signed-macos-installers--download-verification-beta-gate); Windows Authenticode signing moves to [`R8.11`](../ROADMAP.md#r811-windows-authenticode-signing-after-beta)), covered by `SHA256SUMS.txt` and Sigstore attestations ([verifying downloads](../reference/get-started.md#verifying-downloads)). Users install unsigned Beta `.msi` files via SmartScreen **More info → Run anyway**; Windows 11 Smart App Control or managed PCs may block unsigned installers until `R8.11` or Microsoft Store MSIX (`R8.9`). The separate [`Windows Store package`](../../.github/workflows/windows-store.yml) workflow builds an unsigned x64 MSIX for Store submission. It does not use Azure or signing secrets. Windows installation, CLI/MCP alias behavior, upgrade/uninstall, and certification evidence are still required under [`R8.9`](../ROADMAP.md#r89-windows-msix-packaging--microsoft-store-distribution).
+CurveBook builds Windows `x64` and `arm64` MSI installers (`x86` and portable ZIP archives were retired in [`R0.28`](../history/roadmap/r0.md#r028-rein-in-the-number-of-release-install-files)) using [`packaging/windows/package.ps1`](../../packaging/windows/package.ps1). Beta `.msi` installers ship **unsigned** ([`R8.10`](../history/roadmap/r8.md#r810-signed-macos-installers--download-verification-beta-gate); Windows Authenticode signing moves to [`R8.11`](../ROADMAP.md#r811-windows-authenticode-signing-after-beta)), covered by `SHA256SUMS.txt` and Sigstore attestations ([verifying downloads](../reference/get-started.md#verifying-downloads)). Users install unsigned Beta `.msi` files via SmartScreen **More info → Run anyway**; Windows 11 Smart App Control or managed PCs may block unsigned installers until `R8.11` or Microsoft Store MSIX (`R8.9`). Unsigned x64 MSIX packaging (`cargo xtask msix`) does not use Azure or signing secrets; its dedicated GitHub Actions Store submission workflow is deferred until active Store submission under [`R8.9`](../ROADMAP.md#r89-windows-msix-packaging--microsoft-store-distribution), along with Windows installation, CLI/MCP alias behavior, upgrade/uninstall, and certification evidence.
 
 | Distribution | Signing approach |
 |---|---|
@@ -13,15 +13,7 @@ Microsoft documents the [MSIX Store signing rules](https://learn.microsoft.com/e
 
 ## Use GitHub when no local Windows PC is available
 
-Use the **Windows Store package** workflow from a browser on macOS:
-
-1. Open the repository's **Actions → Windows Store package → Run workflow** once this workflow has landed on the default branch.
-2. Choose the branch to build. For the first Store submission, use package version **`1.0.0.0`**.
-3. Start the workflow and wait for both jobs to succeed.
-4. Open the completed run and download **`curvebook-store-x64`** from **Artifacts**. Extract the downloaded ZIP.
-5. In Partner Center, open **CurveBook → Start your submission → Packages** and upload the extracted **`.msix`** file. The XML manifest and `SHA256SUMS.txt` are included for review and integrity checking; they are not separate Store uploads.
-
-A pull request changing the Store builder also runs this scoped workflow. It generates third-party licence notices, builds the desktop/CLI with a static C runtime, validates the payload's PE architectures, runs package tests and a CLI version smoke check, and packages with Windows SDK `MakeAppx.exe` validation enabled. It uploads Actions artifacts, creates no GitHub Release, and does not submit or publish to Microsoft Store.
+The standalone Store submission workflow (`windows-store.yml`) was retired from active CI until [`R8.9`](../ROADMAP.md#r89-windows-msix-packaging--microsoft-store-distribution) Store submission begins; the underlying builder (`cargo xtask msix`, `packaging/windows/AppxManifest.xml.in`, and `packaging/windows/store-identity.json`) remains in the repository and can be run on Windows or re-wired into a manual `workflow_dispatch` workflow when ready to submit to Partner Center (`1.0.0.0` initial Store version, uploading the resulting `.msix` under **CurveBook → Start your submission → Packages**).
 
 **Store identity:** the maintainer supplied the reserved name and publisher on 2026-11-18. Public package identifiers live in [`store-identity.json`](../../packaging/windows/store-identity.json): `JakobSture.CurveBook`, `CN=8373FC7D-82BB-4F48-BE69-7A5260B5630A`, and publisher display name `Jakob Sture`. These are not signing credentials.
 
@@ -29,7 +21,7 @@ A pull request changing the Store builder also runs this scoped workflow. It gen
 
 **This unsigned MSIX is for Store submission.** It is not a public sideload installer. Microsoft signs the package after certification. No Azure account, CA certificate, or GitHub signing secret is needed. The test self-signing/install workflow remains pending; the manual PowerShell procedure below is for explicitly trusted test machines.
 
-The main **Release** workflow builds unsigned `x64` and `arm64` MSI installers for Beta (and guards signing secrets against nightly scheduled runs per `R8.11`); Store signing does not sign those downloads. Do not run the full release matrix to experiment with MSIX packaging. Store listing text, screenshots, privacy disclosures, age rating, certification, and installed-app testing still need completion before publishing.
+The main **Release** workflow builds unsigned `x64` and `arm64` MSI installers for Beta (and guards signing secrets against weekly scheduled runs per `R8.11`); Store signing does not sign those downloads. Do not run the full release matrix to experiment with MSIX packaging. Store listing text, screenshots, privacy disclosures, age rating, certification, and installed-app testing still need completion before publishing.
 
 ## 1. Prepare a Windows test machine
 

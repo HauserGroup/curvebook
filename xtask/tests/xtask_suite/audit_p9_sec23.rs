@@ -133,10 +133,6 @@ fn fa_sec23_10_16_x3_03_05_ci_workflows_hardening_holds() -> Result<(), String> 
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).map_err(|e| e.to_string())?;
     assert!(ci.contains("install-pdf-qa: ${{ matrix.stage == 'tests' && 'true' || 'false' }}"));
 
-    let cov = fs::read_to_string(root.join(".github/workflows/coverage.yml")).map_err(|e| e.to_string())?;
-    assert!(cov.contains("--proto '=https' --proto-redir '=https'"));
-    assert!(cov.contains("cargo install --locked cargo-llvm-cov --version "));
-
     let rel = fs::read_to_string(root.join(".github/workflows/release.yml")).map_err(|e| e.to_string())?;
     assert!(rel.contains("cargo run --locked -p xtask -- contributors"));
     assert!(rel.contains("r15_2_gonogo_1m_column_matched_benchmark_release -- --ignored"));
