@@ -63,7 +63,13 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
         draft.recommended_options()
     };
 
-    let cols = if gctx.body_w >= 540.0 { 2 } else { 1 };
+    let cols = if gctx.body_w >= 660.0 {
+        3
+    } else if gctx.body_w >= 440.0 {
+        2
+    } else {
+        1
+    };
     let card_w = ((gctx.body_w - 8.0 * ((cols - 1) as f32)) / (cols as f32)).max(180.0);
 
     for row_chunk in base_options.chunks(cols) {
@@ -285,7 +291,7 @@ fn render_graph_type_card(
     selected: bool,
     compatible: bool,
 ) -> Response {
-    let card_h = 56.0_f32;
+    let card_h = 48.0_f32;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
     let stroke_color = if selected { gctx.tokens.accent } else { gctx.tokens.border };
     let fill_color = if selected {
@@ -297,23 +303,23 @@ fn render_graph_type_card(
     };
     ui.painter().rect(rect, CornerRadius::same(6), fill_color, Stroke::new(if selected { 1.5 } else { 1.0 }, stroke_color), StrokeKind::Inside);
 
-    let thumb_rect = Rect::from_min_size(rect.min + Vec2::new(8.0, 8.0), Vec2::new(40.0, 40.0));
+    let thumb_rect = Rect::from_min_size(rect.min + Vec2::new(6.0, 6.0), Vec2::new(36.0, 36.0));
     paint_thumbnail_glyph(ui.painter(), thumb_rect, opt.thumbnail, gctx.tokens);
 
-    let text_x = thumb_rect.right() + 8.0;
-    let text_w = (rect.right() - text_x - 8.0).max(40.0);
+    let text_x = thumb_rect.right() + 7.0;
+    let text_w = (rect.right() - text_x - 6.0).max(40.0);
     let (title_galley, elided) = layout_elided(ui.painter(), opt.label, text_w, gctx.tokens.text_primary, 12.0);
-    ui.painter().galley(Pos2::new(text_x, rect.top() + 8.0), title_galley, gctx.tokens.text_primary);
+    ui.painter().galley(Pos2::new(text_x, rect.top() + 7.0), title_galley, gctx.tokens.text_primary);
 
     let tag = if compatible { opt.subtitle } else { "Cross-table format hint" };
     let (sub_galley, _) = layout_elided(ui.painter(), tag, text_w, gctx.tokens.text_muted, 10.5);
-    ui.painter().galley(Pos2::new(text_x, rect.top() + 28.0), sub_galley, gctx.tokens.text_muted);
+    ui.painter().galley(Pos2::new(text_x, rect.top() + 25.0), sub_galley, gctx.tokens.text_muted);
 
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, opt.label));
     if elided || resp.hovered() {
         resp.clone().on_hover_text(format!("{}\n{}", opt.label, opt.subtitle));
     }
-    gctx.meta.record_response(
+    gctx.meta.record_modal_response(
         ui,
         &resp,
         FrameInspectEntryInput {
@@ -559,7 +565,7 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
     ui.label(egui::RichText::new(tr(gctx.locale, "w5.graph_type.preview")).strong());
     ui.add_space(3.0);
     let preview_w = gctx.body_w;
-    let preview_h = 112.0_f32;
+    let preview_h = 96.0_f32;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(preview_w, preview_h), Sense::hover());
     ui.painter().rect(rect, CornerRadius::same(6), Color32::WHITE, Stroke::new(1.0, gctx.tokens.border), StrokeKind::Inside);
 
@@ -590,7 +596,7 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
 
     let preview_lbl = tr(gctx.locale, "w5.graph_type.preview").to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, preview_lbl.clone()));
-    gctx.meta.record_response(
+    gctx.meta.record_modal_response(
         ui,
         &resp,
         FrameInspectEntryInput {

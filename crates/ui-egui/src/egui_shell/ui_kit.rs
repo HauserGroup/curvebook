@@ -1590,7 +1590,6 @@ struct ActionMenuLayout {
     max_inner_h: f32,
     needs_scroll: bool,
     icon_col_w: f32,
-    shortcut_col_w: f32,
     row_h: f32,
     header_h: f32,
     sep_h: f32,
@@ -1599,7 +1598,7 @@ struct ActionMenuLayout {
     margin_i8: i8,
 }
 
-fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[ActionMenuEntry<'_>], font_size: f32) -> (f32, f32, f32, f32) {
+fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[ActionMenuEntry<'_>], font_size: f32) -> (f32, f32, f32) {
     let m = tokens.metrics;
     let label_font = FontId::proportional(font_size);
     let small_font = FontId::proportional(m.font_ui_small_pt);
@@ -1612,24 +1611,17 @@ fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[Action
     let sep_h = m.space_sm + m.stroke_thin_pt;
     let spacing_y = m.space_xxs;
 
-    let (max_row_w, shortcut_col_w) = ctx.fonts_mut(|fonts| {
-        let mut max_sc_w = 0.0_f32;
-        for entry in entries {
-            if let ActionMenuEntry::Item(it) = entry
-                && let Some(sc) = it.shortcut
-                && !sc.is_empty()
-            {
-                let w = fonts.layout_no_wrap(sc.to_owned(), small_font.clone(), tokens.text_muted).size().x.ceil();
-                max_sc_w = max_sc_w.max(w);
-            }
-        }
-        let sc_col = if max_sc_w > 0.0 { shortcut_gap + max_sc_w } else { 0.0 };
+    let max_row_w = ctx.fonts_mut(|fonts| {
         let mut max_w = 0.0_f32;
         for entry in entries {
             let row_w = match entry {
                 ActionMenuEntry::Item(it) => {
                     let lw = fonts.layout_no_wrap(it.label.to_owned(), label_font.clone(), tokens.text_primary).size().x.ceil();
-                    row_pad_x + icon_col_w + lw + m.space_xxs + sc_col
+                    let row_sc = it
+                        .shortcut
+                        .filter(|sc| !sc.is_empty())
+                        .map_or(0.0, |sc| shortcut_gap + fonts.layout_no_wrap(sc.to_owned(), small_font.clone(), tokens.text_muted).size().x.ceil());
+                    row_pad_x + icon_col_w + lw + m.space_xxs + row_sc
                 }
                 ActionMenuEntry::Header(hdr) => {
                     let hw = fonts.layout_no_wrap((*hdr).to_owned(), small_font.clone(), tokens.text_muted).size().x.ceil();
@@ -1639,7 +1631,7 @@ fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[Action
             };
             max_w = max_w.max(row_w);
         }
-        (max_w, sc_col)
+        max_w
     });
 
     let mut inner_h = 0.0_f32;
@@ -1653,7 +1645,7 @@ fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[Action
             ActionMenuEntry::Separator => sep_h,
         };
     }
-    (max_row_w, inner_h.max(row_h), icon_col_w, shortcut_col_w)
+    (max_row_w, inner_h.max(row_h), icon_col_w)
 }
 
 fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpec<'_>, entries: &[ActionMenuEntry<'_>]) -> ActionMenuLayout {
@@ -1668,7 +1660,7 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
     let spacing_y = m.space_xxs;
     let gap_y = m.space_xs;
 
-    let (max_row_w, natural_inner_h, icon_col_w, shortcut_col_w) = measure_action_menu_content(ctx, tokens, entries, font_size);
+    let (max_row_w, natural_inner_h, icon_col_w) = measure_action_menu_content(ctx, tokens, entries, font_size);
     let viewport = ctx.content_rect();
     let safe = viewport.shrink(m.space_xs);
 
@@ -1729,7 +1721,6 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
         max_inner_h,
         needs_scroll,
         icon_col_w,
-        shortcut_col_w,
         row_h,
         header_h,
         sep_h,
@@ -1816,17 +1807,21 @@ fn render_action_menu_item_row(
         paint_action_menu_icon(ui, icon_rect, icon, fg, layout.font_size);
     }
 
-    if let Some(sc) = item.shortcut
+    let row_sc_col = if let Some(sc) = item.shortcut
         && !sc.is_empty()
     {
         let sc_color = if item.enabled { tokens.text_muted } else { tokens.text_disabled };
         let sc_galley = ui.painter().layout_no_wrap(sc.to_owned(), FontId::proportional(m.font_ui_small_pt), sc_color);
-        let sc_pos = Pos2::new(rect.right() - m.space_md - sc_galley.size().x, rect.center().y - sc_galley.size().y * 0.5);
+        let sc_w = sc_galley.size().x;
+        let sc_pos = Pos2::new(rect.right() - m.space_md - sc_w, rect.center().y - sc_galley.size().y * 0.5);
         ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(sc_pos, sc_galley, sc_color);
-    }
+        m.space_xl + sc_w.ceil()
+    } else {
+        0.0
+    };
 
     let text_left = rect.left() + m.space_md + layout.icon_col_w;
-    let text_right = (rect.right() - m.space_md - layout.shortcut_col_w).max(text_left + m.space_xl);
+    let text_right = (rect.right() - m.space_md - row_sc_col).max(text_left + m.space_xl);
     let text_max_w = (text_right - text_left).max(m.space_xl);
     let (galley, ellipsized) = elided_galley(ui.painter(), item.label, FontId::proportional(layout.font_size), fg, text_max_w, true);
     let text_clip = Rect::from_min_max(Pos2::new(text_left - 1.0, rect.top()), Pos2::new(text_right + 1.0, rect.bottom())).intersect(ui.clip_rect());
