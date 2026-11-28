@@ -96,7 +96,7 @@ fn r2_s13_04_all_workflows_pin_40_char_shas_and_verify_tool_checksums() {
             }
         }
     }
-    assert!(checked >= 6);
+    assert!(checked >= 5);
 
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
     let setup = fs::read_to_string(root.join(".github/actions/ci-setup/action.yml")).unwrap();
@@ -107,8 +107,6 @@ fn r2_s13_04_all_workflows_pin_40_char_shas_and_verify_tool_checksums() {
     assert!(setup.contains("d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"));
     assert!(setup.contains("rm -f \"$tarball\""));
     assert!(setup.contains("reclaim-disk"));
-    let coverage = fs::read_to_string(root.join(".github/workflows/coverage.yml")).unwrap();
-    assert!(coverage.contains("d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"));
     let release = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
     assert!(!release.contains("nfpm"), "nfpm must be removed from release.yml under R0.28");
     let linux_pkg = fs::read_to_string(root.join("packaging/linux/package.sh")).unwrap();

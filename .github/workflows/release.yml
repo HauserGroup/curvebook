@@ -1,4 +1,4 @@
-# Standalone release pipeline: every push to `release` builds native installers and
+# Standalone release pipeline: every version tag (`v*`) builds native installers and
 # creates or updates a draft GitHub Release. Manual runs default to Alpha prereleases
 # with ad-hoc macOS signing and unsigned Windows packages. Non-Alpha, non-schedule macOS runs
 # fail closed when signing or notarization credentials are missing (R8.10). SemVer pre-release
@@ -7,11 +7,10 @@
 name: Release
 
 on:
-  # Nightly dry run on main: builds release packages (except macOS) without publishing.
+  # Weekly dry run on main: builds release packages (except macOS) without publishing.
   schedule:
-    - cron: "37 3 * * *"
+    - cron: "37 3 * * 1"
   push:
-    branches: [release]
     tags: ["v*"]
   workflow_dispatch:
     inputs:

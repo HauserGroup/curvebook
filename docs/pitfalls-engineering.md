@@ -276,7 +276,7 @@ A relative path is resolved again against the child's working directory, and som
 
 **Text output of system tools differs between platforms and locales.**
 Flag syntax and message wording vary across Linux, macOS, and FreeBSD, and messages may be translated.
-*In CurveBook:* `is_unix_pid_absent` in `crates/format/src/recovery.rs` matches `/bin/kill` error text and treats an unrecognised message as "owner still alive" (the safe direction); keep new parsers conservative and run them on the nightly FreeBSD job (`.github/workflows/freebsd.yml`) when they matter there.
+*In CurveBook:* `is_unix_pid_absent` in `crates/format/src/recovery.rs` matches `/bin/kill` error text and treats an unrecognised message as "owner still alive" (the safe direction); keep new parsers conservative and check them on the FreeBSD job in `.github/workflows/release.yml` when they matter there.
 
 **A resource that must not outlive a crash is not released only by `Drop`.**
 A killed process runs no destructors, so helpers and lock files tied to a guard leak.
@@ -324,7 +324,7 @@ Each writer can read, modify, and rename its own copy and silently drop the othe
 
 **Code behind a `cfg` is checked only by a job that compiles that configuration.**
 A list or signature change can break a `cfg(windows)` test or a `wasm32` stub while the main CI job stays green.
-*In CurveBook:* the main CI gate (`.github/workflows/ci.yml`) runs on Linux; the Windows ARM64 and FreeBSD jobs run nightly or when their packaging, manifest, or toolchain paths change (`.github/workflows/windows-arm64.yml`, `freebsd.yml`), and `cargo xtask wasm` type-checks `curvebook-web` and `curvebook-engine` and runs `clippy` on `curvebook-web` and `curvebook-ui-egui` for `wasm32-unknown-unknown`. When you change code that a `cfg(windows)`, `cfg(target_os = …)`, or `cfg(target_arch = "wasm32")` branch uses (for example `os_integration.rs` or the wasm stubs in `crates/format/src/versioned.rs`), build that target with `cargo check --target …` or say in the PR that you could not.
+*In CurveBook:* the main CI gate (`.github/workflows/ci.yml`) runs on Linux; Windows (`x64`/`arm64`) and FreeBSD packages are built in the weekly scheduled dry run and on releases (`.github/workflows/release.yml`), and `cargo xtask wasm` type-checks `curvebook-web` and `curvebook-engine` and runs `clippy` on `curvebook-web` and `curvebook-ui-egui` for `wasm32-unknown-unknown`. When you change code that a `cfg(windows)`, `cfg(target_os = …)`, or `cfg(target_arch = "wasm32")` branch uses (for example `os_integration.rs` or the wasm stubs in `crates/format/src/versioned.rs`), build that target with `cargo check --target …` or say in the PR that you could not.
 
 **A `/bin/sh` script must run under a strict POSIX shell, not only bash.**
 On many Linux systems `/bin/sh` is a minimal shell whose built-ins differ from bash.

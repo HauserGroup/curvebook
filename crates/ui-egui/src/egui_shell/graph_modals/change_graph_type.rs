@@ -341,7 +341,7 @@ fn render_graph_type_card(
         resp.clone().on_hover_text(format!("{}\n{}", opt.label, opt.subtitle));
     }
     if rect.intersect(vis_clip).is_positive() {
-        gctx.meta.record_response(
+        gctx.meta.record_modal_response(
             ui,
             &resp,
             FrameInspectEntryInput {
@@ -626,7 +626,7 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
     if rect.intersect(vis_clip).is_positive() {
         let preview_lbl = tr(gctx.locale, "w5.graph_type.preview").to_owned();
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, preview_lbl.clone()));
-        gctx.meta.record_response(
+        gctx.meta.record_modal_response(
             ui,
             &resp,
             FrameInspectEntryInput {
