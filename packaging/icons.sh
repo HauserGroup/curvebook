@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Regenerate rasterized/platform icons in assets/app-icon/ from curvebook.svg and curvebook-small.svg.
-# Requires: resvg, rsvg-convert, or magick; cargo (for xtask ico); and iconutil on macOS (for .icns).
+# Regenerate rasterized/platform icons in assets/app-icon/ from curvebook.svg, curvebook-small.svg,
+# and source/approved-seven-pane.png (for the pure-white Apple squircle macOS app icon).
+# Requires: resvg, rsvg-convert, inkscape, or magick; python3; and cargo (for xtask ico).
 set -euo pipefail
 # shellcheck source=env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
@@ -12,12 +13,6 @@ APP_ID="org.curvebook.CurveBook"
 mkdir -p "$ROOT/target"
 TMP="$(mktemp -d "$ROOT/target/app-icons.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
-
-# The SVG has a transparent 512-square canvas, used as-is on Windows and Linux.
-# macOS adds the existing 824/1024 icon-grid inset by widening the viewBox.
-MAC_SVG="$TMP/mac.svg"
-sed 's/viewBox="0 0 512 512"/viewBox="-62.136 -62.136 636.272 636.272"/' "$SVG" >"$MAC_SVG"
-grep -q 'viewBox="-62.136' "$MAC_SVG" || { echo "error: $SVG has no 512 viewBox" >&2; exit 1; }
 
 render_svg() {
   local svg="$1" size="$2" out="$3" density
@@ -36,7 +31,6 @@ render_svg() {
 }
 
 render_svg "$SVG" 1024 "$ICON_DIR/curvebook-1024.png"
-render_svg "$MAC_SVG" 512 "$ICON_DIR/curvebook-macos-512.png"
 
 for sz in 16 22 24 32 48 64 96 128 256 512; do
   render_svg "$SVG" "$sz" "$ICON_DIR/hicolor/${sz}x${sz}/apps/${APP_ID}.png"
@@ -53,13 +47,7 @@ cp "$SMALL_SVG" "$ICON_DIR/hicolor/scalable/apps/${APP_ID}.svg"
   "$ICON_DIR/hicolor/128x128/apps/${APP_ID}.png" \
   "$ICON_DIR/hicolor/256x256/apps/${APP_ID}.png")
 
-if command -v iconutil >/dev/null; then
-  ICONSET="$TMP/curvebook.iconset"
-  mkdir -p "$ICONSET"
-  for sz in 16 32 128 256 512; do
-    render_svg "$MAC_SVG" "$sz" "$ICONSET/icon_${sz}x${sz}.png"
-    render_svg "$MAC_SVG" "$((sz * 2))" "$ICONSET/icon_${sz}x${sz}@2x.png"
-  done
-  iconutil -c icns -o "$ICON_DIR/curvebook.icns" "$ICONSET"
-fi
+# macOS uses a pure-white Apple continuous-curvature squircle (824/1024 grid) with the trimmed
+# seven-pane logo filling the tile, rendered into curvebook-macos-512.png and curvebook.icns.
+python3 "$ROOT/packaging/macos/render-macos-icon.py"
 echo "icons: updated $ICON_DIR"

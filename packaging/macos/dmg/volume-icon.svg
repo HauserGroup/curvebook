@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>CurveBook macOS DMG Volume Icon Chassis</title>
+  <desc>Original CurveBook anodized aluminum and pure-white macOS disk image volume chassis onto which the seven-pane logo is composited.</desc>
+  <defs>
+    <linearGradient id="metalChassis" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#9aa4b2"/>
+      <stop offset="9%" stop-color="#c9d2de"/>
+      <stop offset="26%" stop-color="#e5eaf1"/>
+      <stop offset="50%" stop-color="#f3f6fa"/>
+      <stop offset="74%" stop-color="#dfe5ee"/>
+      <stop offset="91%" stop-color="#c2cbd8"/>
+      <stop offset="100%" stop-color="#939dad"/>
+    </linearGradient>
+    <linearGradient id="metalBevelV" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#64748b" stop-opacity="0.18"/>
+      <stop offset="28%" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="76%" stop-color="#334155" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="topDeck" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="80%" stop-color="#fcfdfe"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <linearGradient id="ledPill" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1d4ed8"/>
+      <stop offset="48%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+    <linearGradient id="topSpec" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1d4ed8"/>
+      <stop offset="25%" stop-color="#0284c7"/>
+      <stop offset="50%" stop-color="#22c55e"/>
+      <stop offset="75%" stop-color="#eab308"/>
+      <stop offset="100%" stop-color="#f87171"/>
+    </linearGradient>
+    <clipPath id="diskClip">
+      <rect x="112" y="100" width="800" height="824" rx="152"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#diskClip)">
+    <rect x="112" y="100" width="800" height="824" fill="url(#metalChassis)"/>
+    <rect x="112" y="700" width="800" height="224" fill="url(#metalBevelV)"/>
+    <rect x="112" y="114" width="800" height="698" rx="152" fill="#334155" opacity="0.24"/>
+    <rect x="112" y="100" width="800" height="702" rx="152" fill="url(#topDeck)"/>
+    <rect x="262" y="100" width="500" height="9" rx="4.5" fill="url(#topSpec)"/>
+    <rect x="113.5" y="101.5" width="797" height="699" rx="150.5" fill="none" stroke="#ffffff" stroke-width="3" opacity="0.95"/>
+    <rect x="112" y="100" width="800" height="702" rx="152" fill="none" stroke="#94a3b8" stroke-width="2.5" opacity="0.35"/>
+
+    <rect x="424" y="852" width="176" height="22" rx="11" fill="#334155" opacity="0.34"/>
+    <rect x="429" y="856" width="166" height="14" rx="7" fill="url(#ledPill)"/>
+    <rect x="436" y="858.5" width="152" height="4" rx="2" fill="#ffffff" opacity="0.48"/>
+  </g>
+
+  <rect x="113.5" y="101.5" width="797" height="821" rx="150.5" fill="none" stroke="#ffffff" stroke-width="3" opacity="0.65"/>
+  <rect x="112" y="100" width="800" height="824" rx="152" fill="none" stroke="#475569" stroke-width="2.5" opacity="0.30"/>
+</svg>

@@ -174,6 +174,11 @@ if [[ -f "$HERE/dmg/background.tiff" ]] && [[ -f "$HERE/dmg/DS_Store" ]]; then
   cp "$HERE/dmg/background.tiff" "$STAGE/.background/background.tiff"
   cp "$HERE/dmg/DS_Store" "$STAGE/.DS_Store"
 fi
+HAS_VOL_ICON=0
+if [[ -f "$HERE/dmg/VolumeIcon.icns" ]]; then
+  cp "$HERE/dmg/VolumeIcon.icns" "$STAGE/.VolumeIcon.icns"
+  HAS_VOL_ICON=1
+fi
 rm -f "$DMG"
 hdiutil_retry() {
   local what="$1" attempt
@@ -184,9 +189,44 @@ hdiutil_retry() {
     sleep $((attempt * 10))
   done
 }
-hdiutil_retry create create -srcfolder "$STAGE" -volname "CurveBook" -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "$DMG"
+if [[ "$HAS_VOL_ICON" = 1 ]]; then
+  RW_DMG="$WORK/curvebook-rw.dmg"
+  VOL_MNT="$WORK/dmg-vol"
+  rm -rf "$RW_DMG" "$VOL_MNT"
+  mkdir -p "$VOL_MNT"
+  # Create a read-write HFS+ image so we can enable the HasCustomIcon flag on the volume root only
+  # (never touching CurveBook.app), remove macOS attach noise, and convert to compressed UDZO.
+  hdiutil_retry create create -srcfolder "$STAGE" -volname "CurveBook" -fs HFS+ -format UDRW -ov "$RW_DMG"
+  hdiutil_retry attach attach -nobrowse -noautoopen -readwrite -mountpoint "$VOL_MNT" "$RW_DMG" >/dev/null
+  set_custom_icon_flag() {
+    if command -v SetFile >/dev/null; then
+      SetFile -a C "$1"
+    else
+      xattr -wx com.apple.FinderInfo 0000000000000000040000000000000000000000000000000000000000000000 "$1"
+    fi
+  }
+  if ! set_custom_icon_flag "$VOL_MNT"; then
+    hdiutil detach "$VOL_MNT" -quiet 2>/dev/null || hdiutil detach "$VOL_MNT" -force -quiet 2>/dev/null || true
+    exit 1
+  fi
+  rm -rf "$VOL_MNT/.fseventsd" "$VOL_MNT/.Trashes" "$VOL_MNT/.Spotlight-V100" 2>/dev/null || true
+  hdiutil_retry detach detach "$VOL_MNT" >/dev/null
+  hdiutil_retry convert convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG"
+  rm -f "$RW_DMG"
+else
+  hdiutil_retry create create -srcfolder "$STAGE" -volname "CurveBook" -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "$DMG"
+fi
 sign "$DMG"
 codesign --verify --strict --verbose=2 "$DMG"
+DMG_CHECK="$WORK/dmg-check"
+rm -rf "$DMG_CHECK"
+mkdir -p "$DMG_CHECK"
+hdiutil_retry attach attach -nobrowse -noautoopen -readonly -mountpoint "$DMG_CHECK" "$DMG" >/dev/null
+if ! codesign --verify --strict --deep --verbose=2 "$DMG_CHECK/CurveBook.app"; then
+  hdiutil detach "$DMG_CHECK" -quiet 2>/dev/null || hdiutil detach "$DMG_CHECK" -force -quiet 2>/dev/null || true
+  exit 1
+fi
+hdiutil_retry detach detach "$DMG_CHECK" >/dev/null
 if [[ "$NOTARIZE" = 1 ]]; then
   notarize "$DMG"
   stapler_retry staple "$DMG"

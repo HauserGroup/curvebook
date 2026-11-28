@@ -222,9 +222,25 @@ pub(crate) fn inflate_gzip_bounded(gz: &[u8]) -> Result<Vec<u8>, ()> {
     (out.len() <= MAX_GZIP_INFLATE_BYTES).then_some(out).ok_or(())
 }
 
+fn is_macos_ds_store(path: &str, bytes: &[u8]) -> bool {
+    let fname = path.replace('\\', "/");
+    let leaf = fname.rsplit(['/', '!']).next().unwrap_or(fname.as_str());
+    matches!(leaf, "DS_Store" | ".DS_Store") && bytes.starts_with(b"\x00\x00\x00\x01Bud1")
+}
+
 fn try_scan_doc_binary_metadata(path: &str, ext: &str, bytes: &[u8], allow_packaged: bool, hits: &mut Vec<BrandHit>) -> Result<bool, String> {
     if ext == "pdf" || bytes.starts_with(b"%PDF-") {
         hits.extend(check_pdf_metadata_checked(path, bytes)?);
+        return Ok(true);
+    }
+    if is_macos_ds_store(path, bytes) {
+        let ascii_runs: String = bytes.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { char::from(b) } else { '\n' }).collect();
+        let nul_stripped: Vec<u8> = bytes.iter().copied().filter(|&b| b != 0).collect();
+        let utf16_ascii: String = nul_stripped.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { char::from(b) } else { '\n' }).collect();
+        let from = hits.len();
+        scan_strict_label_words(path, &ascii_runs, allow_packaged, hits);
+        scan_strict_label_words(path, &utf16_ascii, allow_packaged, hits);
+        dedup_tail_hits(hits, from);
         return Ok(true);
     }
     if ext == "svgz" || (bytes.starts_with(&[0x1F, 0x8B]) && is_binary_asset_ext(path)) {
@@ -1776,5 +1792,24 @@ mod tests {
             let hits = scan(path, bad_html);
             assert!(!hits.is_empty(), "expected rejection for {path}: {bad_html}");
         }
+    }
+
+    #[test]
+    fn macos_ds_store_binary_metadata_scanned_cleanly() {
+        let mut clean = b"\x00\x00\x00\x01Bud1\x00\x00\x08\x00\xff\xfe/Volumes/CurveBook/.background/background.tiff".to_vec();
+        clean.extend_from_slice(b"\x00C\x00u\x00r\x00v\x00e\x00B\x00o\x00o\x00k\x00.\x00a\x00p\x00p");
+        let dir = TestDir::new("ds-store-brands");
+        dir.write_bytes("packaging/macos/dmg/DS_Store", &clean);
+        let hits = scan_repo_checked(dir.path(), &[String::from("packaging/macos/dmg/DS_Store")]).unwrap();
+        assert!(hits.is_empty(), "clean macOS DS_Store should pass: {hits:?}");
+
+        let mut dist_hits = Vec::new();
+        super::scan_dist_bytes("dmg/.DS_Store", &clean, 0, &mut super::DistScanStats::default(), &mut dist_hits).unwrap();
+        assert!(dist_hits.is_empty(), "clean dist .DS_Store should pass: {dist_hits:?}");
+
+        let bad = b"\x00\x00\x00\x01Bud1\x00\x00\xff/Volumes/LumenCraft/.background/background.tiff";
+        let mut bad_hits = Vec::new();
+        super::scan_dist_bytes("dmg/.DS_Store", bad, 0, &mut super::DistScanStats::default(), &mut bad_hits).unwrap();
+        assert!(bad_hits.iter().any(|h| h.brand == "lumencraft"), "leaked brand inside DS_Store must be caught: {bad_hits:?}");
     }
 }

@@ -4,7 +4,7 @@
 
 **Source:** `source/approved-seven-pane.png` is the untouched user-approved `1536 × 1024 px` RGBA image. Preserve its original colours, proportions, and alpha channel. No opaque background is added.
 
-**Canvas:** `viewBox="0 0 512 512"`. The full image is fitted within the square canvas, centred vertically with transparent padding; it is neither cropped nor stretched. macOS adds the existing `824/1024` canvas inset (approximately `50 px` extra margin per side at `512 px`).
+**Canvas:** `viewBox="0 0 512 512"` for Windows, Linux, web, and in-app icons (fitted transparently without cropping or stretching). For macOS (`curvebook-macos-512.png` and `curvebook.icns`), `packaging/macos/render-macos-icon.py` trims dead transparent margins from `source/approved-seven-pane.png` and centres the seven-pane curve at 90% width inside a pure-white (`#FFFFFF`) Apple continuous-curvature squircle on Apple's `824/1024` icon grid (`100 px` margin per side at `1024 px`, with subtle HIG drop shadow).
 
 **SVGs:** `curvebook.svg` embeds the approved PNG as a data URI, making the export source self-contained. `curvebook-small.svg` is an identical copy retained for existing scalable-icon consumers. These SVGs contain raster artwork, not traced vector paths, and retain the source image's resolution limit.
 
@@ -19,8 +19,8 @@ The additional detailed pixel-art variant is `curvebook-win95-2508.png` (2508 ×
 | `curvebook.svg` | Self-contained SVG with a transparent 512 × 512 viewBox | Source for platform raster exports |
 | `curvebook-small.svg` | Identical self-contained SVG | Linux scalable icon |
 | `curvebook-1024.png` | 1024 × 1024 px transparent square canvas | Documentation and store listings |
-| `curvebook-macos-512.png` | 512 px canvas with additional macOS icon-grid inset | Runtime macOS Dock/window icon asset |
-| `curvebook.icns` | macOS icon set, 16–1024 px, including Retina representations | `cargo xtask bundle` / `packaging/macos/package.sh` (`CFBundleIconFile`) |
+| `curvebook-macos-512.png` | 512 px pure-white Apple continuous-curvature squircle with full-width seven-pane curve | Runtime macOS Dock/window icon asset |
+| `curvebook.icns` | macOS icon set, 16–1024 px, including Retina representations on pure-white Apple squircle | `cargo xtask bundle` / `packaging/macos/package.sh` (`CFBundleIconFile`) |
 | `curvebook.ico` | Windows icon with 16, 24, 32, 48, 64, 128, and 256 px PNG entries | Executable/installer icon asset (`apps/curvebook/build.rs`, `packaging/windows/`) |
 | `hicolor/<size>x<size>/apps/org.curvebook.CurveBook.png` | PNGs at 16, 22, 24, 32, 48, 64, 96, 128, 256, and 512 px | Linux/FreeBSD theme icons, web favicons, installer art, runtime and in-app branding assets |
 | `hicolor/scalable/apps/org.curvebook.CurveBook.svg` | Exact copy of `curvebook-small.svg` | Linux/FreeBSD scalable theme icon and web favicon |
@@ -58,9 +58,10 @@ Both exports derive from `source/seven-pane-win95-1254.png` and stay below 128 K
 
 ## Regenerating
 
-From the workspace root (with `resvg`, `rsvg-convert`, or ImageMagick (`magick`) installed, `cargo` for `xtask ico`, plus `iconutil` on macOS):
+From the workspace root (with `resvg`, `rsvg-convert`, or `inkscape`, ImageMagick 7 (`magick`), `python3`, and `cargo` for `xtask ico` installed):
 
 ```sh
-packaging/icons.sh
-packaging/store-art.sh   # Microsoft Store listing images only
+packaging/icons.sh                       # platform icons + pure-white macOS squircle (.icns & macos-512.png)
+python3 packaging/macos/dmg/generate.py  # macOS DMG window backdrop, DS_Store, and VolumeIcon.icns
+packaging/store-art.sh                   # Microsoft Store listing images only
 ```

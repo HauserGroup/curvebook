@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="400" viewBox="0 0 660 400">
+  <title>CurveBook macOS DMG Installer Background</title>
+  <desc>Original CurveBook macOS disk image installer background with a subtle scientific plotting grid, wordmark, and sigmoidal drag-to-Applications arrow.</desc>
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f7f9fc"/>
+      <stop offset="55%" stop-color="#f2f5fa"/>
+      <stop offset="100%" stop-color="#eaeff6"/>
+    </linearGradient>
+
+    <linearGradient id="topSpectrum" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1d4ed8"/>
+      <stop offset="22%" stop-color="#0284c7"/>
+      <stop offset="44%" stop-color="#06b6d4"/>
+      <stop offset="66%" stop-color="#22c55e"/>
+      <stop offset="84%" stop-color="#eab308"/>
+      <stop offset="100%" stop-color="#f87171"/>
+    </linearGradient>
+
+    <linearGradient id="arrowGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#1e40af"/>
+    </linearGradient>
+
+    <radialGradient id="centerGlow" cx="50%" cy="51%" r="48%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+
+    <pattern id="plotGrid" width="24" height="24" patternUnits="userSpaceOnUse" x="18" y="14">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#cbd5e1" stroke-width="0.65" stroke-opacity="0.46"/>
+    </pattern>
+
+    <radialGradient id="gridFade" cx="50%" cy="52%" r="54%" fx="50%" fy="52%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="66%" stop-color="#ffffff" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="gridMask">
+      <rect width="660" height="400" fill="url(#gridFade)"/>
+    </mask>
+  </defs>
+
+  <rect width="660" height="400" fill="url(#bgGrad)"/>
+  <rect width="660" height="400" fill="url(#centerGlow)"/>
+  <rect width="660" height="400" fill="url(#plotGrid)" mask="url(#gridMask)"/>
+  <rect x="0" y="0" width="660" height="3" fill="url(#topSpectrum)"/>
+
+  <text x="330" y="55" text-anchor="middle"
+        font-family="Avenir Next, Helvetica Neue, sans-serif"
+        font-weight="600" font-size="28" letter-spacing="-0.4" fill="#0f172a">CurveBook</text>
+
+  <line x1="122" y1="73.5" x2="538" y2="73.5" stroke="#cbd5e1" stroke-width="0.9"/>
+  <line x1="122" y1="70.5" x2="122" y2="76.5" stroke="#94a3b8" stroke-width="0.9"/>
+  <line x1="538" y1="70.5" x2="538" y2="76.5" stroke="#94a3b8" stroke-width="0.9"/>
+  <path d="M 330,69.5 L 334,73.5 L 330,77.5 L 326,73.5 Z" fill="#1d4ed8"/>
+
+  <text x="330" y="95" text-anchor="middle"
+        font-family="Avenir Next, Helvetica Neue, sans-serif"
+        font-weight="500" font-size="10" letter-spacing="1.6" fill="#64748b">SCIENTIFIC GRAPHING  ·  CURVE FITTING  ·  BIOSTATISTICS</text>
+
+  <g>
+    <path d="M 278,209 C 314,209 322,190 368,190 L 368,204 C 322,204 314,223 278,223 Z"
+          fill="#2563eb" fill-opacity="0.11"/>
+    <path d="M 278,209 C 314,209 322,190 368,190" fill="none" stroke="#3b82f6" stroke-width="0.75" stroke-opacity="0.30" stroke-dasharray="2.5 2.5"/>
+    <path d="M 278,223 C 314,223 322,204 368,204" fill="none" stroke="#3b82f6" stroke-width="0.75" stroke-opacity="0.30" stroke-dasharray="2.5 2.5"/>
+
+    <path d="M 278,216 C 314,216 322,197 372,197"
+          fill="none" stroke="url(#arrowGrad)" stroke-width="2.4" stroke-linecap="round"/>
+
+    <circle cx="278" cy="216" r="4.2" fill="#f7f9fc" stroke="#1d4ed8" stroke-width="1.8"/>
+    <circle cx="322.5" cy="206.5" r="2.7" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
+
+    <path d="M 384.5,197 L 369.5,190.2 L 372.4,197 L 369.5,203.8 Z" fill="#1e40af"/>
+  </g>
+
+  <line x1="122" y1="338.5" x2="538" y2="338.5" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="330" y="368" text-anchor="middle"
+        font-family="Avenir Next, Helvetica Neue, sans-serif"
+        font-weight="600" font-size="10.8" letter-spacing="1.8" fill="#475569">DRAG CURVEBOOK TO APPLICATIONS TO INSTALL</text>
+</svg>
