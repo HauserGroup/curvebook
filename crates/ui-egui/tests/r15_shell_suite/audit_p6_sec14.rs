@@ -15,8 +15,7 @@ use curvebook_stats::multivariate::pca_analysis;
 use curvebook_stats::run_analysis;
 use curvebook_tools::GridCellCoord;
 use curvebook_ui_egui::dialogs_canvas::{
-    AnalyzeDialogState, AxisTarget, BubblePlotInspectorState, CommandPaletteState, EditAnalysisParametersState, FormatAxesState,
-    PairwiseComparisonsState,
+    AnalyzeDialogState, BubblePlotInspectorState, CommandPaletteState, EditAnalysisParametersState, PairwiseComparisonsState,
 };
 use curvebook_ui_egui::dialogs_r9::InsertModelEquationDialogState;
 use curvebook_ui_egui::grid_view::{GridViewState, ImportReshapeState, MoveDirection};
@@ -339,45 +338,58 @@ fn fa_sec14_04_edit_params_contingency_reopen_sync_and_paired_graph_differences(
 
 #[test]
 fn fa_sec14_05_format_axes_preserves_multi_axis_edits_and_y2_across_tab_switches() {
+    use crate::common::make_shell_driver;
+    use crate::helpers::{inspector_click, inspector_set_textbox, inspector_set_textbox_commit};
+    use curvebook_ui_egui::ViewportMetrics;
+
     let ds = DataSheet::new("d-ax", "Assay", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4).unwrap())).unwrap();
-    let gs = GraphSheet::new_uninitialized_for_data("g-ax", &ds).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-ax", &ds).unwrap();
+    gs.initialized = true;
     let mut doc = ProjectDocument::new("SEC14-05 Axes").unwrap();
     doc.add_data_sheet(ds).unwrap();
-    doc.add_graph_sheet(gs.clone()).unwrap();
+    doc.add_graph_sheet(gs).unwrap();
+    doc.active_sheet_id = Some("g-ax".into());
 
-    let mut fa = FormatAxesState::default();
-    fa.sync_from_graph(&gs, AxisTarget::X);
-    fa.axis_draft.title = String::from("Dose (nM)");
-    fa.set_segment_scale(0, GraphAxisScale::Log10);
-    fa.set_segment_bounds(0, Some(1.0), Some(1000.0)).unwrap();
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.sync_views();
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
+    driver.click_widget_id("inspector.graph.tab.axes").unwrap();
 
-    fa.switch_target_axis_preserving_thresholds(AxisTarget::Y, Some(&doc));
-    fa.axis_draft.title = String::from("Response (%)");
-    fa.axis_draft.segments[0].major_tick_interval = Some(25.0);
-    fa.enable_y2 = true;
+    // Edit X axis: title, Log10 scale, bounds 1..1000
+    inspector_click(&mut driver, "inspector.graph.axes.target.X").unwrap();
+    inspector_set_textbox_commit(&mut driver, "inspector.graph.axes.title", "Dose (nM)").unwrap();
+    inspector_click(&mut driver, "inspector.graph.scale.Log10").unwrap();
+    inspector_set_textbox_commit(&mut driver, "inspector.graph.axes.min", "1").unwrap();
+    inspector_set_textbox_commit(&mut driver, "inspector.graph.axes.max", "1000").unwrap();
 
-    fa.switch_target_axis_preserving_thresholds(AxisTarget::Y2, Some(&doc));
-    fa.axis_draft.title = String::from("Normalized Y2");
-    assert!(fa.add_threshold(42.0, None, Some("EC50".into()), curvebook_palette::Rgba8::rgba(200, 0, 0, 255)));
+    // Switch to Y axis: title + major tick interval
+    inspector_click(&mut driver, "inspector.graph.axes.target.Y").unwrap();
+    inspector_set_textbox_commit(&mut driver, "inspector.graph.axes.title", "Response (%)").unwrap();
+    inspector_set_textbox_commit(&mut driver, "inspector.graph.axes.major_tick_interval", "25").unwrap();
 
-    fa.switch_target_axis_preserving_thresholds(AxisTarget::X, Some(&doc));
-    assert_eq!((fa.axis_draft.title.as_str(), fa.axis_draft.segments[0].scale, fa.enable_y2), ("Dose (nM)", GraphAxisScale::Log10, true));
+    // Enable Y2 axis, set title + add threshold in Advanced
+    inspector_click(&mut driver, "inspector.graph.axes.target.Y2").unwrap();
+    inspector_click(&mut driver, "inspector.graph.axes.enable_y2").unwrap();
+    inspector_set_textbox_commit(&mut driver, "inspector.graph.axes.title", "Normalized Y2").unwrap();
+    inspector_click(&mut driver, "inspector.graph.axes.advanced_toggle").unwrap();
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.add_tick.value", "42").unwrap();
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.add_tick.label", "EC50").unwrap();
+    inspector_click(&mut driver, "inspector.graph.axes.add_tick.show_line").unwrap();
+    inspector_click(&mut driver, "inspector.graph.axes.add_tick.save").unwrap();
 
-    let intent = fa.commit_intent().unwrap();
-    let mut sess = Session::from_document(doc);
-    sess.execute(&intent.command_id, intent.params).unwrap();
-    let saved = sess.document().graph_sheet(&"g-ax".into()).unwrap();
+    // Switch back to X and verify all three axes persisted cleanly.
+    inspector_click(&mut driver, "inspector.graph.axes.target.X").unwrap();
+    let saved = driver.state().app.document().graph_sheet(&"g-ax".into()).unwrap();
     assert_eq!((saved.spec.x_axis.title.as_str(), saved.spec.x_axis.segments[0].scale), ("Dose (nM)", GraphAxisScale::Log10));
     assert_eq!((saved.spec.y_axis.title.as_str(), saved.spec.y_axis.segments[0].major_tick_interval), ("Response (%)", Some(25.0)));
     assert_eq!(saved.spec.frame_preset, FramePreset::DualYSecondaryRight);
     let y2 = saved.spec.y2_axis.as_ref().unwrap();
     assert_eq!((y2.title.as_str(), y2.thresholds.len()), ("Normalized Y2", 1));
 
-    fa.sync_from_graph(saved, AxisTarget::X);
-    fa.enable_y2 = false;
-    let clear = fa.commit_intent().unwrap();
-    sess.execute(&clear.command_id, clear.params).unwrap();
-    assert!(sess.document().graph_sheet(&"g-ax".into()).unwrap().spec.y2_axis.is_none());
+    // Disable Y2 in Advanced and verify cleared.
+    inspector_click(&mut driver, "inspector.graph.axes.target.Y2").unwrap();
+    inspector_click(&mut driver, "inspector.graph.axes.disable_y2").unwrap();
+    assert!(driver.state().app.document().graph_sheet(&"g-ax".into()).unwrap().spec.y2_axis.is_none());
 }
 
 #[test]
@@ -421,9 +433,9 @@ fn fa_sec14_08_command_palette_ui_metadata_enablement_schema_and_activation() {
     let eng_hits = CommandPaletteState { query: "graph.setAxes".into(), ..Default::default() }.matches_for_session(&empty_sess);
     assert!(eng_hits.iter().find(|e| e.id == "graph.setAxes").unwrap().params_doc.contains("sheet_id"));
 
-    let pal_ui = CommandPaletteState { query: "ui.graph.axes.open".into(), ..Default::default() };
-    let ui_entry = pal_ui.matches_for_session(&empty_sess).into_iter().find(|e| e.id == "ui.graph.axes.open").unwrap();
-    assert_eq!((ui_entry.menu_path, ui_entry.enabled), ("Format/Format Axes", false));
+    let pal_ui = CommandPaletteState { query: "ui.inspector.open".into(), ..Default::default() };
+    let ui_entry = pal_ui.matches_for_session(&empty_sess).into_iter().find(|e| e.id == "ui.inspector.open").unwrap();
+    assert_eq!((ui_entry.menu_path, ui_entry.enabled), ("Graph/Format", false));
     assert!(pal_ui.activate_selected_for_session(Some(&empty_sess)).is_none());
 
     let mut doc = ProjectDocument::new("SEC14-08 Palette").unwrap();
@@ -434,9 +446,9 @@ fn fa_sec14_08_command_palette_ui_metadata_enablement_schema_and_activation() {
     doc.active_sheet_id = Some("g-pal".into());
     let pop_sess = Session::from_document(doc);
 
-    assert!(pal_ui.matches_for_session(&pop_sess).iter().find(|e| e.id == "ui.graph.axes.open").unwrap().enabled);
+    assert!(pal_ui.matches_for_session(&pop_sess).iter().find(|e| e.id == "ui.inspector.open").unwrap().enabled);
     let intent = pal_ui.activate_selected_for_session(Some(&pop_sess)).unwrap();
-    assert_eq!((intent.command_id.as_str(), &intent.params["sheet_id"]), ("ui.graph.axes.open", &json!("g-pal")));
+    assert_eq!((intent.command_id.as_str(), &intent.params["sheet_id"]), ("ui.inspector.open", &json!("g-pal")));
 }
 
 #[test]

@@ -17,6 +17,7 @@ pub mod fit_modal;
 pub mod fonts;
 pub mod frame_meta;
 pub mod graph_modals;
+pub mod import_preview;
 pub mod import_wizard;
 pub mod info_view;
 pub mod inspect_bridge;
@@ -48,7 +49,7 @@ pub use frame_meta::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeM
 pub use intents::{
     AnalyzePickerIntent, ContingencyCiTarget, DiagToggleFlag, PendingUiIntents, StatParamsIntent, UiIntent, UiIntentBatchResult, UiIntentOutcome,
 };
-pub use layout::{LayoutMetrics, PresetDockConfig, ResponsiveShellLayout, ShellLayoutInput, SplitOrientation, ViewportTier, WorkspacePreset};
+pub use layout::{LayoutMetrics, ResponsiveShellLayout, ShellLayoutInput, SplitOrientation, ViewportTier};
 pub use tokens::{BLUE_WHITE_VERMILION_STOPS, OKABE_ITO_SERIES_PALETTE, ScientificPaletteTokens, Tokens, color32_to_rgba8, rgba8_to_color32};
 
 /// Persistent pure-UI `egui_shell` view states owned alongside [`UiApp`](crate::UiApp) (`R15.2+`).
@@ -58,13 +59,13 @@ pub struct EguiShellViewState {
     pub anova_modal: stat_anova_modal::AnovaModalEguiState,
     pub manage_vars_modal: manage_vars_modal::ManageVarsModalEguiState,
     pub import_wizard: import_wizard::ImportWizardEguiState,
+    pub import_preview: import_preview::ImportPreviewEguiState,
     pub transform_modals: transform_modals::TransformModalsEguiState,
     pub stats_modals: stats_modals::StatsModalsEguiState,
     pub fit_modal: fit_modal::FitModalEguiState,
     pub power_studio: power_studio::PowerStudioEguiState,
     pub graph_modals: graph_modals::GraphModalEguiState,
     pub app_modals: app_modals::AppModalsEguiState,
-    pub workspace_preset: WorkspacePreset,
     pub top_chrome: top_chrome::TopChromeEguiState,
     pub command_palette: command_palette::CommandPaletteEguiState,
     pub welcome_hub: welcome_hub::WelcomeHubEguiState,

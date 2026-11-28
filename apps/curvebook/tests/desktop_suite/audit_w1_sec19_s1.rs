@@ -163,7 +163,7 @@ fn sec19_02_in_window_menus_and_intents_route_to_native_dialogs_respecting_inlin
         ("graph.exportPng", Some(seed_png.clone())),
         ("export.tiff", Some(out_tiff.clone())),
         ("project.saveTemplate", Some(out_tpl.clone())),
-        ("table.importCsv", Some(in_csv)),
+        ("ui.import.data.open", Some(in_csv)),
         ("graph.insertImage", Some(seed_png.clone())),
         ("table.exportCsv", Some(out_csv.clone())),
         ("analysis.exportJson", Some(out_json.clone())),
@@ -174,7 +174,7 @@ fn sec19_02_in_window_menus_and_intents_route_to_native_dialogs_respecting_inlin
         ("project.instantiateTemplate", Some(out_tpl.clone())),
         ("table.importPrism", None),
         ("table.importPzfx", None),
-        ("table.importXlsx", None),
+        ("ui.import.data.open", None),
     ] {
         adapter.push_response(cmd, resp);
     }
@@ -190,10 +190,13 @@ fn sec19_02_in_window_menus_and_intents_route_to_native_dialogs_respecting_inlin
     }
     for (top, sub, item) in [
         ("menu.file", None, "menu.project.saveTemplate"),
-        ("menu.file", Some("menu.file.import"), "menu.table.importCsv"),
+        ("menu.file", Some("menu.file.import"), "menu.ui.import.data.open"),
         ("menu.insert", None, "menu.graph.insertImage"),
     ] {
         h.open_menu_item(top, sub, item)?;
+        if item == "menu.ui.import.data.open" {
+            let _ = h.click_widget("modal.ok")?;
+        }
     }
     assert!(seed_png.exists() && out_tiff.exists() && out_tpl.exists());
     assert!(h.app.runtime().window(w1)?.app().document().data_sheets.len() >= 3);
@@ -220,7 +223,7 @@ fn sec19_02_in_window_menus_and_intents_route_to_native_dialogs_respecting_inlin
     }
     let reqs = adapter.requests();
     assert_eq!(reqs.len(), 15);
-    for cmd in ["table.importPrism", "table.importPzfx", "table.importXlsx"] {
+    for cmd in ["table.importPrism", "table.importPzfx", "ui.import.data.open"] {
         assert!(reqs.iter().any(|r| r.command_id == cmd && r.kind == NativeFileDialogKind::OpenFile));
     }
 

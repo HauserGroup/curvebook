@@ -330,6 +330,32 @@ fn write_warning_xlsx(path: &Path, table_title: &str) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+fn assert_file_open_xlsx_opens_unified_preview(
+    base_doc: &curvebook_doc::ProjectDocument,
+    saved_project: &Path,
+    incoming_xlsx: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut session = Session::from_document(base_doc.clone());
+    session.set_file_path(Some(saved_project.to_path_buf()), true);
+    let (mut rt, wid, adapter) = spawn_runtime(session)?;
+    adapter.push_response("project.open", Some(incoming_xlsx.to_path_buf()));
+    let out = rt.dispatch_native_file_command(wid, "project.open")?.expect("handled");
+    assert_eq!(out.command_id.as_deref(), Some("ui.import.data.open"));
+    assert!(out.opened_window_id.is_none() && rt.window_count() == 1);
+    let win = rt.window(wid)?;
+    assert_eq!(win.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
+    assert!(!win.app().grid.import_preview.compute_preview().warnings.is_empty());
+
+    let _ =
+        rt.dispatch_native_file_command_with_params(wid, "table.importXlsx", &json!({ "path": incoming_xlsx.to_string_lossy(), "merge": true }))?;
+    let win = rt.window(wid)?;
+    let titles: Vec<&str> = win.app().document().data_sheets.iter().map(|s| s.title.as_str()).collect();
+    assert!(titles.contains(&"Base Sheet") && titles.contains(&"Opened XLSX"), "table.importXlsx: {titles:?}");
+    assert_eq!(win.app().session().file_path(), Some(saved_project));
+    assert!(!win.app().import_warnings.warnings.is_empty());
+    Ok(())
+}
+
 #[test]
 fn file_open_interchange_on_occupied_project_prompts_replace_or_merge() -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDirGuard::new("cb-r10-29-file-open-prompt")?;
@@ -344,12 +370,10 @@ fn file_open_interchange_on_occupied_project_prompts_replace_or_merge() -> Resul
     let other_doc = build_col_doc("other-1", "Other CurveBook", &[("A", &[1.0])])?;
     save_project_file(&other_project, &other_doc)?;
 
-    // 1. Clean non-empty project: File > Open (.pzfx / .prism / .xlsx) prompts replace-or-merge.
-    for (open_cmd, path, expected_import_cmd, expected_title) in [
-        ("project.open", &incoming_pzfx, "table.importPzfx", "Opened PZFX"),
-        ("file.open", &incoming_archive, "table.importPrism", "Opened Archive"),
-        ("project.open", &incoming_xlsx, "table.importXlsx", "Opened XLSX"),
-    ] {
+    // 1. Clean non-empty project: File > Open (.pzfx / .prism) prompts replace-or-merge.
+    for (open_cmd, path, expected_import_cmd, expected_title) in
+        [("project.open", &incoming_pzfx, "table.importPzfx", "Opened PZFX"), ("file.open", &incoming_archive, "table.importPrism", "Opened Archive")]
+    {
         let mut session = Session::from_document(base_doc.clone());
         session.set_file_path(Some(saved_project.clone()), true);
         let (mut rt, wid, adapter) = spawn_runtime(session)?;
@@ -373,6 +397,10 @@ fn file_open_interchange_on_occupied_project_prompts_replace_or_merge() -> Resul
         assert_eq!(win.app().session().file_path(), Some(saved_project.as_path()));
         assert!(!win.app().import_warnings.warnings.is_empty(), "{expected_import_cmd}: expected import warnings");
     }
+
+    // 1b. R10.38: File > Open (.xlsx) on occupied project opens the unified Import Data preview
+    //     defaulting to Add to current project and surfacing warnings directly on the preview.
+    assert_file_open_xlsx_opens_unified_preview(&base_doc, &saved_project, &incoming_xlsx)?;
 
     // 2. Dirty project + explicit path (Welcome Hub Open a File): prompts with has_unsaved_changes=true in-window.
     {
@@ -400,15 +428,15 @@ fn file_open_interchange_on_occupied_project_prompts_replace_or_merge() -> Resul
         assert_eq!(win.app().session().file_path(), None);
     }
 
-    // 3. Empty window opens interchange file without prompting and still records warnings.
+    // 3. Empty window opens .xlsx through unified Import Data preview surfacing inline warnings.
     {
         let (mut rt, wid, adapter) = spawn_runtime(Session::new())?;
         adapter.push_response("project.open", Some(incoming_xlsx.clone()));
         let out = rt.dispatch_native_file_command(wid, "project.open")?.expect("loaded");
-        assert_eq!(out.action, "file.dropped_loaded_in_window");
+        assert_eq!(out.command_id.as_deref(), Some("ui.import.data.open"));
         let win = rt.window(wid)?;
-        assert!(matches!(win.app().canvas_dialogs.active_dialog, ActiveDialog::ImportWarnings));
-        assert!(!win.app().import_warnings.warnings.is_empty());
+        assert_eq!(win.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
+        assert!(!win.app().grid.import_preview.compute_preview().warnings.is_empty());
         assert_eq!(win.app().session().file_path(), None);
     }
 

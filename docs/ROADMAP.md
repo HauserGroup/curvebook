@@ -32,13 +32,13 @@ All roadmap work follows [`AGENTS.md`](../AGENTS.md) §3 (headless-first `L0`–
 | **R1**–**R7** Core math, tables, stats, fit, charts, MV, automation | Alpha / 1.0 | done | All items verified & archived ([`r1.md`](history/roadmap/r1.md)–[`r7.md`](history/roadmap/r7.md)). |
 | **R8** Desktop/WASM shell, localization & `1.0` hardening | 1.0 / Store | in progress | Open: [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely), [`R8.13`](#r813-older-macos-metal-device-lost-hardening--windows-console-suppression). Archived: [`r8.md`](history/roadmap/r8.md). |
 | **R9** Scientific quality-of-life suite | Deferred | done (active scope) | Active `QOL` items archived ([`r9.md`](history/roadmap/r9.md)); `R9.10` and `R9.11` deferred. Standalone calculators (`R9.13`, `R9.15`) dropped ([scope](planning/qol-enhancements.md)). |
-| **R10** Human-operable GUI & `65`-workflow completion | Optional before Beta (done locally) / post-Beta / 1.0 | in progress | `65/65` automated workflows, `R10.29`–`R10.30`, `R10.34`–`R10.36` archived ([`r10.md`](history/roadmap/r10.md)); [`R10.37`](#r1037-simplify-the-core-desktop-workflow) (optional before Beta, done locally). Open: [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) (**1.0**); [`R10.31`](#r1031-desktop-graph-image-gallery--linked-region-ui-parity-fixes)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) (post-Beta). |
+| **R10** Human-operable GUI & `65`-workflow completion | Optional before Beta (done locally) / post-Beta / 1.0 | in progress | `65/65` automated workflows, `R10.29`–`R10.30`, `R10.34`–`R10.36` archived ([`r10.md`](history/roadmap/r10.md)); [`R10.37`](#r1037-simplify-the-core-desktop-workflow) (optional before Beta, done locally). Open: [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) (**1.0**); [`R10.31`](#r1031-desktop-graph-image-gallery--linked-region-ui-parity-fixes)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) (post-Beta). See the [desktop workflow passes](#order-and-dependencies) for `R10.38`–`R10.42`. |
 | **R11** Usable browser app | None | parked | Browser delivery and parity are unscheduled. See [scope](#r11-usable-browser-app) and the [parked proposal](history/roadmap/r11.md). |
 | **R12** User documentation, Pages site & workflow guides | Beta / post-Beta / 1.0 | in progress | Open: [`R12.1`](#r121-documentation-site-on-github-pages) (**Beta** live check); [`R12.2`](#r122-example-workflow-guides), [`R12.3`](#r123-functionality-and-methods-reference), [`R12.7`](#r127-desktop-application-user-guide), [`R12.8`](#r128-search-discoverability-for-the-pages-site). Archived: [`r12.md`](history/roadmap/r12.md). |
 | **R13** Advanced regression, graphing, layouts & `WF-51`–`WF-65` | Beta | done | `R13.1`–`R13.10` archived ([`r13.md`](history/roadmap/r13.md)). |
 | **R14** Releases & distribution | Beta / post-Beta | in progress | Open: [`R14.1`](#r141-beta-release-pipeline) (**Beta**); [`R14.2`](#r142-release-sbom-and-ci-runner-hardening)–[`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta), [`R14.7`](#r147-software-citation-citationcff-zenodo-doi--versioned-methods-paragraph-post-beta). Archived: [`r14.md`](history/roadmap/r14.md). |
 | **R15** Modern `egui` desktop GUI overhaul | Beta | done | `R15.1`–`R15.10` archived ([`r15.md`](history/roadmap/r15.md)). |
-| **R16** Core- and GUI-crate maintainability | Deferred | done (active scope) | [`R16.1`](#r161-split-the-stats-anova-module-by-method-family) Tier 1 done (optional Tier 2 splits deferred); `R16.2`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)). |
+| **R16** Core- and GUI-crate maintainability | None | in progress | [`R16.1`](#r161-split-the-stats-anova-module-by-method-family) Tier 1 done (optional Tier 2 splits deferred); `R16.2`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)). Open: [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path). |
 | **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open (external/hardware QA only): [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes). `R17.1`, `R17.5`–`R17.7` archived ([`r17.md`](history/roadmap/r17.md)). |
 | **R19** Statistical, fitting & `D1` oracle breadth | post-Beta | done | `R19.1`–`R19.7` archived ([`r19.md`](history/roadmap/r19.md)). |
 | **R20** Desktop GUI visual system & layout overhaul | Beta / post-Beta | done | `R20.1`–`R20.22` archived ([`r20.md`](history/roadmap/r20.md)). |
@@ -155,7 +155,8 @@ Owner: maintainers · Status: deferred · Was: QOL-10, M8+ · Scheduling: no mil
 ### R9.11 Unpacked Git-friendly `.curvebook.d/` directory & checkpoints (`QOL-11`)
 Owner: maintainers · Status: deferred · Was: QOL-11, M8+ · Scheduling: no milestone assigned
 
-- Existing `.curvebook.d/` I/O and `NamedCheckpoint` commands remain supported; further QoL development is deferred.
+- Existing `.curvebook.d/` I/O and named checkpoints are supported. Keep the directory-write decision parked while the desktop changes land.
+- Revisit only with evidence from labs using Git. Compare in-place directory editing with exporting unpacked snapshots from a `.curvebook` project. Scope retirement of the directory writer separately if snapshot export covers the observed workflows. Include a way to open existing directory projects and save them as `.curvebook` archives in the evaluation.
 
 ---
 
@@ -185,7 +186,7 @@ Owner: maintainers · Status: in progress · Was: Beta GUI scope review 2026-11-
 Owner: open · Status: in progress · Was: GUI & layout spec audit 2026-11-24 · Depends on: none · Gate: post-Beta · Est. note: 8–14 h
 
 - [x] Fixed `build_legend_items` dataset-title fallback (`column_grouped/`) and targeted linked-region **Unlink** (`linked_regions.rs`) with regression tests.
-- [ ] Expose a `Bar width (pt)` numeric spinner bound to `SeriesSpec::bar_width_override_pt` in `crates/ui-egui/src/egui_shell/graph_modals/format_graph/series.rs`.
+- [x] Expose a `Bar width (pt)` numeric spinner bound to `SeriesSpec::bar_width_override_pt` (landed in the Graph Inspector Data tab and honored in `crates/chart/src/column_grouped/` under [`R10.40`](#r1040-consolidate-graph-formatting-in-the-inspector)).
 - [ ] Expose `(X, Y)` position inputs and a `pt`/`mm`/`cm`/`in` unit selector in `render_format_image_geometry` (`crates/ui-egui/src/egui_shell/graph_modals/r13_modals.rs`).
 
 Gallery bulk style application is covered by [`R10.37`](#r1037-simplify-the-core-desktop-workflow). Batch export and batch placement from Gallery are out of scope.
@@ -219,6 +220,48 @@ Prioritize opening or importing data, preparing a table, running an analysis or 
 - [x] **Use one figure-export dialog.** Route the File menu, graph toolbar, and layout toolbar to **Export Figure…**. Put format choice inside the dialog and remove the duplicate per-format File entries. Data, results, and methods exports stay available for their respective outputs.
 - [x] **Remove 10×10 waffle charts.** Remove the renderer, persisted variant, `parts.waffle` preset, and UI and documentation references. Keep the other Parts of Whole displays and table analysis. Update schemas and registries through their generators.
 - [x] **Verify the desktop paths.** Update affected rendered-widget workflow steps, menus on macOS and in-window hosts, translations, screenshots, and user guides. Exercise workbook import, a live dose-response fit after a cell edit, and figure export from a graph and a layout. Use the same tasks as first-run probes in the recorded desktop walkthrough.
+
+Implementation is underway on `feature/R10.38-41-desktop-workflows`. Import and Analyze remain the first integration pass. Inspector and workspace work can continue in parallel in their assigned files and integrate once the first pass lands. Coordinate shared menu, toolbar, and command-catalog edits on the integration branch. These items carry no release gate.
+
+### R10.38 Unify desktop spreadsheet import preview
+Owner: open · Status: done · Was: Desktop simplification follow-up 2026-11-28 · Depends on: none · Gate: none
+
+- [x] Route **Import Data…** and spreadsheet drag-and-drop through one preview for `.xlsx`, `.csv`, and `.tsv`. Show the selected worksheet when applicable, the source range, detected headers, and a preview of the resulting table. Let users revise these choices on the same screen and commit with **Import**.
+- [x] In an open project, default to **Add to current project**. Offer **Open as new project** explicitly and use the existing unsaved-changes guard. Surface skipped input and import warnings where the user can see their effect.
+- [x] Put row filtering, plate or block reshaping, and source linking under **More options** where each is supported. Retire the format-specific desktop import entries and separate spreadsheet-file wizard paths. Use this preview for the file-import options from [`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options).
+- [x] Give the native and in-window menus, the shortcut, the palette, and file drop one typed spreadsheet-import request. The desktop host supplies the chooser only when the request needs a file. Reuse the same preview and engine import for the chosen or dropped path. Limit routing changes to spreadsheet import.
+- [x] Verify through rendered controls that picking and dropping the same multi-sheet workbook reach the same preview. Select a worksheet, skip a title row, change the headers, and import into a populated project. Check that the preview matches the committed cells and the existing sheets are still present. Cover the delimited-file path and cancellation before commit.
+
+### R10.39 Simplify the Analyze picker
+Owner: open · Status: done · Was: Desktop simplification follow-up 2026-11-28 · Depends on: none · Gate: none
+
+- [x] Fix search and the test-family labels first. Make `t-test`, `t test`, `t tests`, `one-sample`, and `one sample` find **Two-group and one-sample tests** for a compatible table. Check every advertised search example against a compatible table. Use the same normalization for typed query terms and indexed text, including hyphenated variants.
+- [x] Use the picker labels **Two-group and one-sample tests**, **One-way ANOVA and nonparametric alternatives**, **Compare two groups row by row**, **Adjust p-values for multiple testing**, and **Cumulative incidence with competing risks**. Keep method names such as Shapiro–Wilk, Mann–Whitney U, Kaplan–Meier, Aalen–Johansen, and Gray in relevant settings, results, or search keywords.
+- [x] In normality settings, label `RowMeans` **Average replicates within each row**. In duplicate analysis, use **Choose an existing result sheet** and show sheet titles. When titles repeat, add the source table title and use sheet order to distinguish otherwise identical choices.
+- [x] Open **Analyze** with a short list for the active table. For XY, surface **Linear regression**, **Fit a dose–response curve**, and **Area under the curve**. For Column, surface descriptive statistics and two-group and multi-group comparisons. Keep the full compatible catalog searchable from the same picker and remove the all-categories-first layout. Use the existing analysis descriptors for identity, category, and coarse table compatibility. Keep desktop labels, search keywords, and presets that select specific methods in the picker. Apply method-specific compatibility rules where a descriptor covers several methods.
+- [x] Let the user choose the method and inspect the included data sets or column roles before running. For dose–response, explicitly ask whether the concentration column holds raw or log-transformed values. Use that choice to select the matching model form and reuse the X-scale mismatch check. Leave source values as entered.
+- [x] Verify through rendered controls that a user can start a common analysis and find a specialist method by search. Cover the reported `t-test` and `one-sample` queries and confirm the renamed labels and result-sheet titles are visible. Fit fixtures with raw and log-transformed concentrations and verify the model and linked results against the matching headless fit, including a live upstream edit.
+
+### R10.40 Consolidate graph formatting in the Inspector
+Owner: open · Status: done · Was: Desktop simplification follow-up 2026-11-28 · Depends on: [`R10.38`](#r1038-unify-desktop-spreadsheet-import-preview) and [`R10.39`](#r1039-simplify-the-analyze-picker) · Gate: none
+
+- [x] Put common axis title, scale, symbol, and error-bar edits in the Graph Inspector. Keep specialized options such as broken axes under **Advanced** in the relevant Inspector section. Bring any remaining graph-formatting controls from [`R10.31`](#r1031-desktop-graph-image-gallery--linked-region-ui-parity-fixes) into that surface.
+- [x] Offer one **Format** toolbar action that opens the Inspector. Double-clicking an axis or series opens its corresponding section. Retire the separate **Format Graph** and **Format Axes** dialogs and their desktop entry points.
+- [x] Verify common and advanced edits through the Inspector, including undo, canvas updates, and export of the changed figure. Check the toolbar and direct graph interactions when the Inspector starts closed. Use the existing graph-edit commands. Applying graph-type presets is a separate follow-up under [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path).
+
+### R10.41 Simplify workspace layout and result navigation
+Owner: open · Status: done · Was: Desktop simplification follow-up 2026-11-28 · Depends on: [`R10.38`](#r1038-unify-desktop-spreadsheet-import-preview) and [`R10.39`](#r1039-simplify-the-analyze-picker) · Gate: none
+
+- [x] Replace the workspace preset switcher with remembered pane visibility and widths plus **Reset Workspace**. On first launch and after reset, show the Navigator and start with Family collapsed. Keep the Family tree available for tracing dependencies.
+- [x] Put **View source data** and **View graph** on the result sheet. Open a single linked sheet directly and offer a choice when several sheets are linked. Only show the actions for available links.
+- [x] Use the shared table-type display labels in Navigator previews, including **Parts of Whole**. Route pane settings through the existing desktop preferences.
+- [x] Verify that pane changes persist across relaunch, reset restores the default, and result actions navigate to the right sheets for both single-source and multi-source cases. Remove the retired preset controls and update affected help and keyboard navigation.
+
+### R10.42 Make ordinary Copy work for figures
+Owner: open · Status: todo · Was: Desktop simplification follow-up 2026-11-28 · Depends on: [`R10.40`](#r1040-consolidate-graph-formatting-in-the-inspector) · Gate: none
+
+- [ ] Use the existing slide-friendly clipboard bundle for ordinary Copy on the active graph or layout. Keep native vector and bitmap representations available to the receiving app. Retire the separate **Copy for Slides & Documents** action and use SVG export for explicit SVG output.
+- [ ] Verify normal Copy for a graph and layout, the native paste paths in [`R17.2`](#r172-downstream-vector-and-document-export-interoperability), and ordinary inline-text, data-table, and result-table Copy.
 
 ---
 
@@ -353,6 +396,13 @@ Owner: open · Status: deferred (Tier 1 `anova/`, `two_group/`, `multivariate/`,
 
 - [x] Split `crates/stats/src/{anova,two_group,multivariate,categorical}.rs` into method-family submodule directories with `//!` `D1` citations, retired `too_many_arguments`, and passing NIST StRD / `D1` suites (PR #43 & 2026-11-25).
 - Deferred optional Tier 2 follow-up: apply the same pattern on demand (one module per PR) to remaining `curvebook-stats` modules (`survival.rs`, `regression.rs`, `power.rs`, `column.rs`; prioritize `survival.rs` and `regression.rs` if future `R19`/`R23` work touches them).
+
+### R16.20 Apply graph presets through one engine path
+Owner: open · Status: todo · Was: Desktop simplification follow-up 2026-11-28 · Depends on: [`R10.40`](#r1040-consolidate-graph-formatting-in-the-inspector) · Gate: none
+
+- [ ] Give the engine one definition for each preset's graph kind, supported source types, arrangement, and series defaults. Reuse it for graph creation and type changes. Let the desktop supply thumbnail and label presentation.
+- [ ] Extend `graph.setKind` so a preset change validates and applies the kind, arrangement, and series options in one engine operation. Remove the desktop's duplicate preset construction and its follow-up `graph.setSpec` and `graph.setSeries` calls for this action.
+- [ ] Verify equivalent preset results through the desktop picker and headless commands for XY, grouped, histogram, and diagnostic graphs. A successful change takes one undo step. Rejected presets leave the graph intact.
 
 ---
 
@@ -499,6 +549,9 @@ Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequenci
 | **Post-Beta polish & external QA** | [`R8.13`](#r813-older-macos-metal-device-lost-hardening--windows-console-suppression), [`R10.31`](#r1031-desktop-graph-image-gallery--linked-region-ui-parity-fixes)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) | Independent (external apps/hardware for `R17.2`–`R17.4`) | Post-**Beta** |
 | **Post-Beta analytical & graphing backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | **Beta** release for `R24` (`R19.1`–`R19.7` done) | Post-**Beta** |
 | **Post-Beta imported-analysis accuracy & interop** | [`R25.2`](#r252-imported-analysis-accuracy-gaps-post-beta)–[`R25.4`](#r254-interop-follow-ups-saving-rebuilt-graphs--post-test-cost-post-beta) | [#69](https://github.com/HauserGroup/curvebook/pull/69); [`R25.1`](#r251-promote-corpus-verified-imported-analyses-to-live-recompute-beta-gate) pairwise crosswalk done locally for [#77](https://github.com/HauserGroup/curvebook/issues/77) | Post-**Beta** |
+| **Desktop workflow first pass** | [`R10.38`](#r1038-unify-desktop-spreadsheet-import-preview), [`R10.39`](#r1039-simplify-the-analyze-picker) | Independent | None |
+| **Desktop workflow second pass** | [`R10.40`](#r1040-consolidate-graph-formatting-in-the-inspector), [`R10.41`](#r1041-simplify-workspace-layout-and-result-navigation) | Integrate after `R10.38` and `R10.39` | None |
+| **Desktop and engine simplification follow-ups** | [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path), [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) | After the Inspector lands (`R10.40`) | None |
 | **Engineering hygiene** | [`R0.16`](#r016-local-source-coverage-reports-cargo-llvm-cov), [`R0.35`](#r035-keep-the-ci-cache-under-the-repository-budget), [`R14.2`](#r142-release-sbom-and-ci-runner-hardening), [`R14.3`](#r143-retry-transient-release-verification-failures) | `R14.1` for `R14.2`–`R14.3` | none |
 | **1.0 desktop QA, signing & translations** | [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely) | [`R14.1`](#r141-beta-release-pipeline) | **1.0** |
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R14.1`, `R8.5`, `R10.13` | Store channel |

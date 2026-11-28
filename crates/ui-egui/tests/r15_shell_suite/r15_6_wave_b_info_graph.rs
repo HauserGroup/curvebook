@@ -8,13 +8,13 @@ use curvebook_doc::{
     GraphSheet, InfoConstant, InfoSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype, VariableRole,
 };
 use curvebook_engine::Session;
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::driver::{EguiHumanPathDriver, accesskit_accessible_name};
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::{UiApp, dispatch_gui_action};
 use serde_json::json;
 
-use crate::common::{ShellTestState, fill_col_values, make_shell_driver, set_textbox};
+use crate::common::{ShellTestState, fill_col_values, make_shell_driver, set_textbox, sync_app_to_driver};
+use crate::helpers::{inspector_click, inspector_set_textbox, scroll_inspector_to};
 
 struct SeededWorkspace {
     app: UiApp,
@@ -71,13 +71,13 @@ fn seed_workspace() -> Result<SeededWorkspace, Box<dyn std::error::Error>> {
     Ok(SeededWorkspace { app, info_id, graph_id, heatmap_id })
 }
 
-fn open_axes_modal(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, graph_id: &SheetId) -> Result<(), Box<dyn std::error::Error>> {
+fn open_axes_inspector(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, graph_id: &SheetId) -> Result<(), Box<dyn std::error::Error>> {
     let _ = dispatch_gui_action(
         &mut driver.state_mut().app,
         "ui.invoke_menu",
-        json!({ "command_id": "ui.graph.axes.open", "params": { "sheet_id": graph_id.as_str() } }),
+        json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": graph_id.as_str(), "tab": "axes", "axis": "y" } }),
     )?;
-    driver.run_settled();
+    sync_app_to_driver(driver);
     Ok(())
 }
 
@@ -177,38 +177,39 @@ fn r15_gui_22_comma_decimal_locale_in_info_studio_ticks_and_heatmap() -> Result<
         Some(&ConstantValue::Number(1.5))
     );
 
-    // 3) Format Axes Additional Ticks accepts "1,5".
-    open_axes_modal(&mut driver, &graph_id)?;
-    driver.click_widget_id("edit.tab.axes.y")?;
-    driver.click_widget_id("axes.additional_ticks.open")?;
-    set_textbox(&mut driver, "axes.add_tick.value", "1,5")?;
-    set_textbox(&mut driver, "axes.add_tick.label", "DE Cutoff")?;
-    for wid in ["axes.add_tick.save", "axes.add_tick.close", "modal.ok"] {
-        driver.click_widget_id(wid)?;
-    }
+    // 3) Graph Inspector Axes Additional Ticks accepts "1,5".
+    open_axes_inspector(&mut driver, &graph_id)?;
+    inspector_click(&mut driver, "inspector.graph.axes.advanced_toggle")?;
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.add_tick.value", "1,5")?;
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.add_tick.label", "DE Cutoff")?;
+    inspector_click(&mut driver, "inspector.graph.axes.add_tick.save")?;
     let gs = driver.state().app.document().graph_sheet(&graph_id).ok_or("missing graph")?;
     assert!(gs.spec.y_axis.additional_ticks.iter().any(|t| (t.value - 1.5).abs() < 1e-6 && t.label.as_deref() == Some("DE Cutoff")));
 
-    // 4) Heatmap colour range accepts "0,5".."1,5" and blocks invalid bounds.
-    let snap = driver.state().app.document().clone();
-    assert!(driver.state_mut().app.canvas_dialogs.open_format_graph(&snap, &heatmap_id));
-    driver.state_mut().app.sync_views();
-    driver.run_settled();
+    // 4) Heatmap colour range in Graph Inspector accepts "0,5".."1,5" and blocks invalid bounds.
+    let _ = dispatch_gui_action(
+        &mut driver.state_mut().app,
+        "ui.invoke_menu",
+        json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": heatmap_id.as_str(), "tab": "data" } }),
+    )?;
+    sync_app_to_driver(&mut driver);
+    inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
 
-    driver.click_widget_id("format_graph.heatmap.auto_range")?;
-    set_textbox(&mut driver, "format_graph.heatmap.min", "not-a-number")?;
-    assert!(driver.frame_meta().find_by_widget_id("format_graph.heatmap.range_error").is_some());
-    set_textbox(&mut driver, "format_graph.heatmap.min", "2,5")?;
-    set_textbox(&mut driver, "format_graph.heatmap.max", "1,5")?;
-    assert!(driver.frame_meta().find_by_widget_id("format_graph.heatmap.range_error").is_some());
-    driver.click_widget_id("modal.ok")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatGraph { .. }));
+    inspector_click(&mut driver, "inspector.graph.heatmap.auto_range")?;
+    inspector_set_textbox(&mut driver, "inspector.graph.heatmap.min", "not-a-number")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.range_error")?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.heatmap.range_error").is_some());
+    inspector_set_textbox(&mut driver, "inspector.graph.heatmap.min", "2,5")?;
+    inspector_set_textbox(&mut driver, "inspector.graph.heatmap.max", "1,5")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.range_error")?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.heatmap.range_error").is_some());
+    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.heatmap.range_error").is_some());
 
-    set_textbox(&mut driver, "format_graph.heatmap.min", "0,5")?;
-    set_textbox(&mut driver, "format_graph.heatmap.max", "1,5")?;
-    assert!(driver.frame_meta().find_by_widget_id("format_graph.heatmap.range_error").is_none());
-    driver.click_widget_id("modal.ok")?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    inspector_set_textbox(&mut driver, "inspector.graph.heatmap.min", "0,5")?;
+    inspector_set_textbox(&mut driver, "inspector.graph.heatmap.max", "1,5")?;
+    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.heatmap.range_error").is_none());
     let enc = driver.state().app.document().graph_sheet(&heatmap_id).and_then(|h| h.spec.multivariate.as_ref()).ok_or("missing enc")?;
     assert!(
         matches!(enc.color, ColorChannelMapping::Continuous { domain_clamp: Some((lo, hi)), .. } if (lo - 0.5).abs() < 1e-6 && (hi - 1.5).abs() < 1e-6)
@@ -220,24 +221,19 @@ fn r15_gui_22_comma_decimal_locale_in_info_studio_ticks_and_heatmap() -> Result<
 fn r15_gui_24_format_axes_resyncs_on_reopen_and_preserves_newer_frame_preset() -> Result<(), Box<dyn std::error::Error>> {
     let SeededWorkspace { app, graph_id, .. } = seed_workspace()?;
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
-    open_axes_modal(&mut driver, &graph_id)?;
+    open_axes_inspector(&mut driver, &graph_id)?;
 
-    driver.click_widget_id("axes.frame.plain_boxed")?;
-    assert_eq!(driver.state().views.graph_modals.format_axes_frame_preset, FramePreset::PlainBoxed);
-    assert!(driver.state().views.graph_modals.format_axes_frame_preset_dirty);
-    driver.click_widget_id("modal.cancel")?;
+    inspector_click(&mut driver, "inspector.graph.frame.PlainBoxed")?;
+    assert_eq!(driver.state().app.document().graph_sheet(&graph_id).map(|g| g.spec.frame_preset), Some(FramePreset::PlainBoxed));
+    driver.state_mut().app.execute_command("edit.undo", json!({}))?;
+    sync_app_to_driver(&mut driver);
     assert_eq!(driver.state().app.document().graph_sheet(&graph_id).map(|g| g.spec.frame_preset), Some(FramePreset::OpenL));
 
     driver.state_mut().app.execute_command("graph.setAxes", json!({ "sheet_id": graph_id.as_str(), "frame_preset": "OffsetRangeTufte" }))?;
-    open_axes_modal(&mut driver, &graph_id)?;
-    assert_eq!(driver.state().views.graph_modals.format_axes_frame_preset, FramePreset::OffsetRangeTufte);
-    assert!(!driver.state().views.graph_modals.format_axes_frame_preset_dirty);
-    driver.click_widget_id("modal.ok")?;
+    open_axes_inspector(&mut driver, &graph_id)?;
     assert_eq!(driver.state().app.document().graph_sheet(&graph_id).map(|g| g.spec.frame_preset), Some(FramePreset::OffsetRangeTufte));
 
-    open_axes_modal(&mut driver, &graph_id)?;
-    driver.click_widget_id("axes.frame.origin")?;
-    driver.click_widget_id("modal.ok")?;
+    inspector_click(&mut driver, "inspector.graph.frame.OriginCrossing")?;
     assert_eq!(driver.state().app.document().graph_sheet(&graph_id).map(|g| g.spec.frame_preset), Some(FramePreset::OriginCrossing));
     Ok(())
 }
@@ -246,26 +242,28 @@ fn r15_gui_24_format_axes_resyncs_on_reopen_and_preserves_newer_frame_preset() -
 fn r15_gui_15_format_axes_auto_bounds_and_validation_feedback() -> Result<(), Box<dyn std::error::Error>> {
     let SeededWorkspace { app, graph_id, .. } = seed_workspace()?;
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
-    open_axes_modal(&mut driver, &graph_id)?;
-    driver.click_widget_id("edit.tab.axes.y")?;
-    assert!(driver.state().views.graph_modals.axis_min_draft.is_empty() && driver.state().views.graph_modals.axis_max_draft.is_empty());
+    open_axes_inspector(&mut driver, &graph_id)?;
+    assert!(
+        driver.state().views.trailing_studio.graph_inspector.axis_min_draft.is_empty()
+            && driver.state().views.trailing_studio.graph_inspector.axis_max_draft.is_empty()
+    );
 
-    set_textbox(&mut driver, "axes.seg.0.min", "150")?;
-    assert!(driver.frame_meta().find_by_widget_id("axes.seg.0.bounds_error").is_none());
-    driver.click_widget_id("modal.ok")?;
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.min", "150")?;
+    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.axes.bounds_error").is_none());
     let seg = &driver.state().app.document().graph_sheet(&graph_id).ok_or("missing graph")?.spec.y_axis.segments[0];
     assert_eq!((seg.min, seg.max), (Some(150.0), None));
 
-    open_axes_modal(&mut driver, &graph_id)?;
-    driver.click_widget_id("edit.tab.axes.y")?;
-    set_textbox(&mut driver, "axes.seg.0.max", "100")?;
-    assert!(driver.frame_meta().find_by_widget_id("axes.seg.0.bounds_error").is_some());
-    driver.click_widget_id("modal.ok")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatAxes { .. }));
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.max", "100")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.bounds_error")?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.axes.bounds_error").is_some());
+    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+    let seg_blocked = &driver.state().app.document().graph_sheet(&graph_id).ok_or("missing graph")?.spec.y_axis.segments[0];
+    assert_eq!((seg_blocked.min, seg_blocked.max), (Some(150.0), None));
 
-    set_textbox(&mut driver, "axes.seg.0.max", "1e12")?;
-    assert!(driver.frame_meta().find_by_widget_id("axes.seg.0.bounds_error").is_none());
-    driver.click_widget_id("modal.ok")?;
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.max", "1e12")?;
+    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.axes.bounds_error").is_none());
     let seg2 = &driver.state().app.document().graph_sheet(&graph_id).ok_or("missing graph")?.spec.y_axis.segments[0];
     assert_eq!((seg2.min, seg2.max), (Some(150.0), Some(1.0e12)));
     Ok(())
@@ -275,28 +273,24 @@ fn r15_gui_15_format_axes_auto_bounds_and_validation_feedback() -> Result<(), Bo
 fn r15_gui_28_additional_ticks_staged_until_ok_and_discarded_on_cancel() -> Result<(), Box<dyn std::error::Error>> {
     let SeededWorkspace { app, graph_id, .. } = seed_workspace()?;
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
+    open_axes_inspector(&mut driver, &graph_id)?;
+    inspector_click(&mut driver, "inspector.graph.axes.advanced_toggle")?;
 
-    for (label, finish_wid, expected_len) in [("CanceledTick", "modal.cancel", 0usize), ("CommittedTick", "modal.ok", 1usize)] {
-        open_axes_modal(&mut driver, &graph_id)?;
-        driver.click_widget_id("edit.tab.axes.y")?;
-        driver.click_widget_id("axes.additional_ticks.open")?;
-        set_textbox(&mut driver, "axes.add_tick.value", "42.5")?;
-        set_textbox(&mut driver, "axes.add_tick.label", label)?;
-        driver.click_widget_id("axes.add_tick.save")?;
-        assert!(driver.state().app.document().graph_sheet(&graph_id).ok_or("missing graph")?.spec.y_axis.additional_ticks.is_empty());
-        driver.click_widget_id("axes.add_tick.close")?;
-        driver.click_widget_id(finish_wid)?;
-        let ticks = &driver.state().app.document().graph_sheet(&graph_id).ok_or("missing graph")?.spec.y_axis.additional_ticks;
-        assert_eq!(ticks.len(), expected_len);
-        if expected_len == 1 {
-            assert!((ticks[0].value - 42.5).abs() < 1e-6 && ticks[0].label.as_deref() == Some("CommittedTick"));
-        }
-    }
+    // Typing drafts without clicking Add does not mutate the graph.
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.add_tick.value", "42.5")?;
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.add_tick.label", "PendingTick")?;
+    assert!(driver.state().app.document().graph_sheet(&graph_id).ok_or("missing graph")?.spec.y_axis.additional_ticks.is_empty());
 
-    open_axes_modal(&mut driver, &graph_id)?;
-    for wid in ["edit.tab.axes.y", "axes.additional_ticks.open", "axes.add_tick.delete.0", "axes.add_tick.close", "modal.cancel"] {
-        driver.click_widget_id(wid)?;
-    }
+    // Clicking Add commits cleanly; Undo reverts it; re-adding and deleting + Undo restores it.
+    inspector_click(&mut driver, "inspector.graph.axes.add_tick.save")?;
+    let ticks = &driver.state().app.document().graph_sheet(&graph_id).ok_or("missing graph")?.spec.y_axis.additional_ticks;
+    assert_eq!(ticks.len(), 1);
+    assert!((ticks[0].value - 42.5).abs() < 1e-6 && ticks[0].label.as_deref() == Some("PendingTick"));
+
+    inspector_click(&mut driver, "inspector.graph.axes.add_tick.delete.0")?;
+    assert!(driver.state().app.document().graph_sheet(&graph_id).ok_or("missing graph")?.spec.y_axis.additional_ticks.is_empty());
+    driver.state_mut().app.execute_command("edit.undo", json!({}))?;
+    sync_app_to_driver(&mut driver);
     assert_eq!(driver.state().app.document().graph_sheet(&graph_id).ok_or("missing graph")?.spec.y_axis.additional_ticks.len(), 1);
     Ok(())
 }

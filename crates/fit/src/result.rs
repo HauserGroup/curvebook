@@ -1479,6 +1479,36 @@ pub fn non_log_counterpart_equation_id(equation_id: &str) -> Option<&'static str
     }
 }
 
+/// Return the `log10(concentration)` counterpart for any paired built-in non-log concentration
+/// equation (the exact inverse of [`non_log_counterpart_equation_id`]).
+#[must_use]
+pub fn log_x_counterpart_equation_id(equation_id: &str) -> Option<&'static str> {
+    let resolved = get_builtin_model(equation_id);
+    let canonical = resolved.as_deref().map_or(equation_id, ParametricModel::id);
+    match canonical {
+        "agonist_vs_response_3pl" => Some("log_agonist_vs_response_3pl"),
+        "agonist_vs_response_4pl" => Some("log_agonist_vs_response_4pl"),
+        "agonist_vs_response_normalized" => Some("log_agonist_vs_response_normalized"),
+        "agonist_vs_response_normalized_var" => Some("log_agonist_vs_response_normalized_var"),
+        "agonist_vs_response_5pl" => Some("log_agonist_vs_response_5pl"),
+        "agonist_vs_response_ecf" => Some("log_agonist_vs_response_ecf"),
+        "inhibitor_vs_response_3pl" => Some("log_inhibitor_vs_response_3pl"),
+        "inhibitor_vs_response_4pl" => Some("log_inhibitor_vs_response_4pl"),
+        "inhibitor_vs_response_normalized" => Some("log_inhibitor_vs_response_normalized"),
+        "inhibitor_vs_response_normalized_var" => Some("log_inhibitor_vs_response_normalized_var"),
+        "absolute_ic50_4pl_conc" => Some("absolute_ic50_4pl"),
+        "bell_shaped_dose_response_conc" => Some("bell_shaped_dose_response"),
+        "biphasic_dose_response_conc" => Some("biphasic_dose_response"),
+        "ec50_shift_gaddum_schild_conc" => Some("ec50_shift_gaddum_schild"),
+        "ec50_shift_gaddum_schild_unity_conc" => Some("ec50_shift_gaddum_schild_unity_log"),
+        "ec50_shift_ratio_conc" => Some("ec50_shift_ratio_log"),
+        "allosteric_ec50_shift_conc" => Some("allosteric_ec50_shift"),
+        "operational_model_agonist_conc" => Some("operational_model_agonist"),
+        "operational_model_depletion_conc" => Some("operational_model_depletion_log"),
+        _ => None,
+    }
+}
+
 /// Return `true` when `equation_id` (or its alias) resolves to any of the 26 built-in equations
 /// expecting `X = log10(concentration)` (19 paired dose–response/shift/operational models plus
 /// 7 competitive/allosteric binding models).
@@ -1578,6 +1608,45 @@ pub fn detect_log_x_scale_mismatch(equation_id: &str, xs: &[f64]) -> Option<RawX
     let canonical = get_builtin_model(equation_id).map_or_else(|| equation_id.to_owned(), |m| m.id().to_owned());
     let suggested_equation_id = non_log_counterpart_equation_id(&canonical).map(str::to_owned);
     Some(RawXScaleWarning { equation_id: canonical, suggested_equation_id, min_x, max_x, reason })
+}
+
+/// Detect a bidirectional scale mismatch for paired dose–response equations (`EXT-01`, `R10.39`):
+///
+/// - For `log10(X)` equations, delegates directly to [`detect_log_x_scale_mismatch`] to warn when
+///   `xs` looks like raw/linear concentrations.
+/// - For non-log concentration equations paired with a `log10(X)` counterpart, warns when `xs`
+///   contains negative values consistent with `log10(concentration)` rather than raw concentrations.
+#[must_use]
+pub fn detect_dose_response_x_scale_mismatch(equation_id: &str, xs: &[f64]) -> Option<RawXScaleWarning> {
+    if is_log_x_equation_id(equation_id) {
+        return detect_log_x_scale_mismatch(equation_id, xs);
+    }
+    let log_alt = log_x_counterpart_equation_id(equation_id)?;
+    let mut count = 0_usize;
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    for &x in xs {
+        if !x.is_finite() {
+            continue;
+        }
+        count += 1;
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+    }
+    if count < 2 || min_x >= 0.0 || detect_raw_non_log10_x_scale(xs).is_some() {
+        return None;
+    }
+    let canonical = get_builtin_model(equation_id).map_or_else(|| equation_id.to_owned(), |m| m.id().to_owned());
+    Some(RawXScaleWarning {
+        equation_id: canonical,
+        suggested_equation_id: Some(log_alt.to_owned()),
+        min_x,
+        max_x,
+        reason: format!(
+            "Observed X values include negative numbers (min = {}), which look like log10(X) concentrations rather than raw concentrations.",
+            format_significant_digits(min_x, 4)
+        ),
+    })
 }
 
 /// Dataset-slice convenience wrapper around [`detect_log_x_scale_mismatch`] (`EXT-01`).

@@ -1,0 +1,331 @@
+//! 5-Tab Graph Inspector studio surface (`Data`, `Axes`, `Legend`, `Annotations`, `Canvas`),
+//! consolidating common and advanced graph & axis formatting directly in the Inspector (`R10.40`).
+
+mod advanced_mv_heatmap;
+mod axes_tab;
+mod data_tab;
+mod legends_annotations_canvas;
+
+use curvebook_doc::{AxisSpec, GraphAxisScale, GraphSheet, GraphicalDataObject, SeriesSpec, SheetId, TickLabelFormat};
+use curvebook_palette::{CvdKind, Rgba8};
+use serde_json::{Map, Value, json};
+
+use crate::UiApp;
+use crate::egui_shell::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+
+use super::{GraphStudioTab, TrailingStudioContext, TrailingStudioEguiState};
+
+/// Active dropdown popup inside the Graph Inspector (`Data` tab).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphInspectorPopup {
+    SeriesColor,
+    SymbolFill,
+    LineStyle,
+    ErrorBarMetric,
+}
+
+/// Out-of-range clamp behavior for Multivariate continuous color ramps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectorMvOorPolicy {
+    #[default]
+    ClampToBounds,
+    Omit,
+}
+
+/// Persistent Graph Inspector UI state (collapsible Advanced sections, live draft inputs,
+/// scrub spinners, active popups, and inline categorical guard state).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphInspectorEguiState {
+    pub data_advanced_open: bool,
+    pub axes_advanced_open: bool,
+    pub annotations_advanced_open: bool,
+    pub apply_all_series: bool,
+    pub active_popup: Option<GraphInspectorPopup>,
+    pub cvd_preview: Option<CvdKind>,
+
+    // Series spinners
+    pub symbol_size_spinner: ScrubUnitFieldState,
+    pub line_width_spinner: ScrubUnitFieldState,
+    pub bar_width_spinner: ScrubUnitFieldState,
+    pub bar_border_spinner: ScrubUnitFieldState,
+    pub error_bar_stroke_spinner: ScrubUnitFieldState,
+    pub series_offset_x_spinner: ScrubUnitFieldState,
+
+    // Legend label draft
+    pub legend_label_draft: String,
+    pub legend_synced_key: Option<(SheetId, usize, u64)>,
+
+    // Axis drafts & sync tracking
+    pub axes_selected_segment: usize,
+    pub axes_synced_key: Option<(SheetId, u8, usize, u64)>,
+    pub axis_title_draft: String,
+    pub axis_min_draft: String,
+    pub axis_max_draft: String,
+    pub axis_bounds_error: Option<String>,
+    pub axis_major_interval_draft: String,
+    pub axis_major_interval_error: Option<String>,
+    pub axis_minor_ticks_draft: u8,
+    pub axis_minor_ticks_text: String,
+    pub axis_minor_ticks_error: Option<String>,
+    pub axis_length_share_draft: String,
+    pub axis_length_share_error: Option<String>,
+    pub axis_gap_spinner: ScrubUnitFieldState,
+    pub axis_stroke_spinner: ScrubUnitFieldState,
+
+    // Categorical axis guard confirmation state
+    pub guard_pending_axis: Option<u8>,
+    pub guard_pending_scale: Option<GraphAxisScale>,
+    pub guard_pending_tick_format: Option<TickLabelFormat>,
+    pub guard_confirmed: bool,
+
+    // Additional ticks & thresholds inline add form
+    pub add_tick_value_draft: String,
+    pub add_tick_end_value_draft: String,
+    pub add_tick_label_draft: String,
+    pub add_tick_draw_gridline: bool,
+    pub add_tick_show_line: bool,
+    pub add_tick_shaded_zone: bool,
+    pub add_tick_error: Option<String>,
+
+    // Heatmap drafts & spinner
+    pub heatmap_synced_key: Option<(SheetId, u64)>,
+    pub heatmap_auto_range: bool,
+    pub heatmap_min_draft: String,
+    pub heatmap_max_draft: String,
+    pub heatmap_range_error: Option<String>,
+    pub heatmap_gap_spinner: ScrubUnitFieldState,
+
+    // Multivariate drafts & spinners
+    pub mv_synced_key: Option<(SheetId, u64)>,
+    pub mv_selected_level: Option<String>,
+    pub mv_clamp_min_draft: String,
+    pub mv_clamp_max_draft: String,
+    pub mv_clamp_error: Option<String>,
+    pub mv_out_of_range: InspectorMvOorPolicy,
+    pub mv_min_radius_spinner: ScrubUnitFieldState,
+    pub mv_max_radius_spinner: ScrubUnitFieldState,
+}
+
+impl Default for GraphInspectorEguiState {
+    fn default() -> Self {
+        Self {
+            data_advanced_open: false,
+            axes_advanced_open: false,
+            annotations_advanced_open: false,
+            apply_all_series: false,
+            active_popup: None,
+            cvd_preview: None,
+            symbol_size_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            line_width_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            bar_width_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            bar_border_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            error_bar_stroke_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            series_offset_x_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            legend_label_draft: String::new(),
+            legend_synced_key: None,
+            axes_selected_segment: 0,
+            axes_synced_key: None,
+            axis_title_draft: String::new(),
+            axis_min_draft: String::new(),
+            axis_max_draft: String::new(),
+            axis_bounds_error: None,
+            axis_major_interval_draft: String::new(),
+            axis_major_interval_error: None,
+            axis_minor_ticks_draft: 0,
+            axis_minor_ticks_text: String::from("0"),
+            axis_minor_ticks_error: None,
+            axis_length_share_draft: String::from("1"),
+            axis_length_share_error: None,
+            axis_gap_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            axis_stroke_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            guard_pending_axis: None,
+            guard_pending_scale: None,
+            guard_pending_tick_format: None,
+            guard_confirmed: false,
+            add_tick_value_draft: String::new(),
+            add_tick_end_value_draft: String::new(),
+            add_tick_label_draft: String::new(),
+            add_tick_draw_gridline: true,
+            add_tick_show_line: false,
+            add_tick_shaded_zone: false,
+            add_tick_error: None,
+            heatmap_synced_key: None,
+            heatmap_auto_range: true,
+            heatmap_min_draft: String::from("-1"),
+            heatmap_max_draft: String::from("1"),
+            heatmap_range_error: None,
+            heatmap_gap_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            mv_synced_key: None,
+            mv_selected_level: None,
+            mv_clamp_min_draft: String::new(),
+            mv_clamp_max_draft: String::new(),
+            mv_clamp_error: None,
+            mv_out_of_range: InspectorMvOorPolicy::ClampToBounds,
+            mv_min_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            mv_max_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+        }
+    }
+}
+
+impl GraphInspectorEguiState {
+    pub(super) fn clear_categorical_guard(&mut self) {
+        self.guard_pending_axis = None;
+        self.guard_pending_scale = None;
+        self.guard_pending_tick_format = None;
+        self.guard_confirmed = false;
+    }
+
+    pub(super) fn reset_series_spinners(&mut self) {
+        for sp in [
+            &mut self.symbol_size_spinner,
+            &mut self.line_width_spinner,
+            &mut self.bar_width_spinner,
+            &mut self.bar_border_spinner,
+            &mut self.error_bar_stroke_spinner,
+            &mut self.series_offset_x_spinner,
+        ] {
+            sp.editing = false;
+            sp.dragging = false;
+            sp.draft_text.clear();
+        }
+    }
+}
+
+pub(crate) fn series_primary_color(series: &SeriesSpec) -> Rgba8 {
+    match &series.gdo {
+        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
+            if let Some(m) = marker {
+                m.fill_color
+            } else if let Some(l) = line {
+                l.color
+            } else {
+                Rgba8::BLACK
+            }
+        }
+        GraphicalDataObject::BarWithReplicates { fill_color, .. }
+        | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
+        | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::FloatingBar { fill_color, .. } => *fill_color,
+        GraphicalDataObject::AlignedDotPlot { marker, .. } => marker.fill_color,
+        GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color,
+        GraphicalDataObject::PartsOfWhole { .. } => Rgba8::BLACK,
+    }
+}
+
+pub(super) fn set_series_primary_color(series: &mut SeriesSpec, color: Rgba8) {
+    match &mut series.gdo {
+        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
+            if let Some(m) = marker {
+                m.fill_color = color;
+                m.stroke_color = color;
+            }
+            if let Some(l) = line {
+                l.color = color;
+            }
+        }
+        GraphicalDataObject::BarWithReplicates { fill_color, border_color, .. }
+        | GraphicalDataObject::FloatingBar { fill_color, border_color, .. } => {
+            *fill_color = color.with_alpha(200);
+            *border_color = color;
+        }
+        GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } | GraphicalDataObject::Violin { fill_color, stroke_color, .. } => {
+            *fill_color = color.with_alpha(180);
+            *stroke_color = color;
+        }
+        GraphicalDataObject::AlignedDotPlot { marker, .. } => {
+            marker.fill_color = color;
+            marker.stroke_color = color;
+        }
+        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
+            *line_color = color;
+            if let Some(m) = marker {
+                m.fill_color = color;
+                m.stroke_color = color;
+            }
+        }
+        GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color = color,
+        GraphicalDataObject::PartsOfWhole { .. } => {}
+    }
+}
+
+pub(super) fn push_series_patch(gs: &GraphSheet, sel_idx: usize, apply_all: bool, mut fields: Map<String, Value>, intents: &mut PendingUiIntents) {
+    fields.insert(String::from("sheet_id"), json!(gs.id.as_str()));
+    if apply_all {
+        fields.insert(String::from("all_series"), json!(true));
+    } else {
+        fields.insert(String::from("series_index"), json!(sel_idx));
+    }
+    intents.push_engine("graph.setSeries", Value::Object(fields));
+}
+
+pub(super) fn push_axis_update(gs: &GraphSheet, target: u8, next_axis: &AxisSpec, intents: &mut PendingUiIntents) {
+    let axis_key = match target {
+        0 => "x_axis",
+        2 => "y2_axis",
+        _ => "y_axis",
+    };
+    let mut payload = Map::new();
+    payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
+    payload.insert(String::from(axis_key), json!(next_axis));
+    intents.push_engine("graph.setAxes", Value::Object(payload));
+}
+
+pub(in crate::egui_shell::trailing_studio) fn render_graph_studio_tabs(
+    ui: &mut egui::Ui,
+    state: &mut TrailingStudioEguiState,
+    tokens: &Tokens,
+    enabled: bool,
+    meta: &mut FrameInspectMeta,
+) {
+    let tab_kinds = [GraphStudioTab::Data, GraphStudioTab::Axes, GraphStudioTab::Legends, GraphStudioTab::Annotations, GraphStudioTab::Canvas];
+    let tab_specs = [
+        crate::egui_shell::ui_kit::UnderlineTabSpec { widget_id: "inspector.graph.tab.data", label: "Data", tooltip: Some("Data & Series") },
+        crate::egui_shell::ui_kit::UnderlineTabSpec { widget_id: "inspector.graph.tab.axes", label: "Axes", tooltip: Some("Axes & Frame") },
+        crate::egui_shell::ui_kit::UnderlineTabSpec {
+            widget_id: "inspector.graph.tab.legends",
+            label: "Legend",
+            tooltip: Some("Legend placement, visibility, and labels"),
+        },
+        crate::egui_shell::ui_kit::UnderlineTabSpec {
+            widget_id: "inspector.graph.tab.annotations",
+            label: "Annotations",
+            tooltip: Some("Annotations & Equation Display"),
+        },
+        crate::egui_shell::ui_kit::UnderlineTabSpec { widget_id: "inspector.graph.tab.canvas", label: "Canvas", tooltip: Some("Canvas & Export") },
+    ];
+    let cur_tab_idx = tab_kinds.iter().position(|&k| k == state.graph_tab).unwrap_or(0);
+    if let Some(clicked_idx) =
+        crate::egui_shell::ui_kit::underline_tab_bar(ui, tokens, meta, &tab_specs, cur_tab_idx, crate::inspect::ZLayer::Workspace)
+        && enabled
+    {
+        if state.graph_tab != tab_kinds[clicked_idx] {
+            state.graph_inspector.active_popup = None;
+        }
+        state.graph_tab = tab_kinds[clicked_idx];
+    }
+    ui.add_space(tokens.metrics.space_xs);
+}
+
+pub(in crate::egui_shell::trailing_studio) fn render_graph_inspector_studio(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    gs: &GraphSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let series_count = gs.spec.series.len();
+    if series_count > 0 && state.graph_series_index >= series_count {
+        state.graph_series_index = 0;
+    }
+
+    match state.graph_tab {
+        GraphStudioTab::Data => data_tab::render_data_tab(ui, app, gs, state, ctx_in, meta, intents),
+        GraphStudioTab::Axes => axes_tab::render_axes_tab(ui, app, gs, state, ctx_in, meta, intents),
+        GraphStudioTab::Legends => legends_annotations_canvas::render_legends_tab(ui, app, gs, state, ctx_in, meta, intents),
+        GraphStudioTab::Annotations => legends_annotations_canvas::render_annotations_tab(ui, app, gs, state, ctx_in, meta, intents),
+        GraphStudioTab::Canvas => legends_annotations_canvas::render_canvas_tab(ui, app, gs, ctx_in, meta, intents),
+    }
+}

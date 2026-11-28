@@ -209,13 +209,17 @@ fn parameterized_commands_open_expected_dialogs_and_wizards() -> Result<(), Box<
         ("data-xy", &["analysis.updateParams"], |a| matches!(a.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. })),
         ("data-xy", &["analysis.retargetData"], |a| matches!(a.canvas_dialogs.active_dialog, ActiveDialog::ChangeDataAnalyzed { .. })),
         ("graph-xy", &["graph.setKind"], |a| matches!(a.canvas_dialogs.active_dialog, ActiveDialog::ChangeGraphType { .. })),
-        ("graph-xy", &["graph.setSpec", "graph.setSeries"], |a| {
-            matches!(a.canvas_dialogs.active_dialog, ActiveDialog::FormatGraph { .. })
-                || a.canvas_dialogs.active_inspector == ActiveInspector::FormatGraph
+        ("graph-xy", &["graph.setSpec", "graph.setSeries", "toolbar.format"], |a| {
+            a.nav.inspector_open
+                && !a.egui_views.trailing_collapsed_rail
+                && a.canvas_dialogs.active_inspector == ActiveInspector::GraphInspector
+                && a.egui_views.trailing_studio.graph_tab == curvebook_ui_egui::egui_shell::trailing_studio::GraphStudioTab::Data
         }),
-        ("graph-xy", &["graph.setAxes", "graph.setAdditionalTicks", "toolbar.axes"], |a| {
-            matches!(a.canvas_dialogs.active_dialog, ActiveDialog::FormatAxes { .. })
-                || a.canvas_dialogs.active_inspector == ActiveInspector::FormatAxes
+        ("graph-xy", &["graph.setAxes", "graph.setAdditionalTicks"], |a| {
+            a.nav.inspector_open
+                && !a.egui_views.trailing_collapsed_rail
+                && a.canvas_dialogs.active_inspector == ActiveInspector::GraphInspector
+                && a.egui_views.trailing_studio.graph_tab == curvebook_ui_egui::egui_shell::trailing_studio::GraphStudioTab::Axes
         }),
         ("graph-xy", &["graph.addComparisonBrackets", "graph.setCompactLetterDisplay"], |a| {
             matches!(a.canvas_dialogs.active_dialog, ActiveDialog::PairwiseComparisons { .. })
@@ -395,6 +399,7 @@ fn native_file_dialog_routing_covers_all_import_export_template_commands() {
         "layout.exportEmf",
         "graph.insertImage",
         "layout.insertImage",
+        "ui.import.data.open",
         "table.importCsv",
         "table.importPrism",
         "table.importPzfx",
@@ -517,13 +522,14 @@ fn r10_23_drawn_file_menu_routes_open_save_save_as_and_exports_through_adapter()
     let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, wid, None), egui::vec2(1280.0, 820.0));
     h.settle(2);
 
-    // 2. Click File > Open... for .curvebook, .pzfx, .prism, and .csv.
-    // Opening `.pzfx` / `.prism` onto an occupied window prompts replace-or-merge (`R10.29`).
-    for (expected_title, ext, expects_import_prompt) in [
-        ("Native Archive Sheet", ".curvebook", false),
-        ("PZFX Imported Columns", ".pzfx", true),
-        ("Archive Zip Kinetics", ".prism", true),
-        ("extra", ".csv", false),
+    // 2. Click File > Open for .curvebook, .pzfx, .prism, and .csv.
+    // Opening `.pzfx` / `.prism` onto an occupied window prompts replace-or-merge (`R10.29`);
+    // opening `.csv` opens the unified Import Data preview (`R10.38`).
+    for (expected_title, ext, expects_import_prompt, expects_preview) in [
+        ("Native Archive Sheet", ".curvebook", false, false),
+        ("PZFX Imported Columns", ".pzfx", true, false),
+        ("Archive Zip Kinetics", ".prism", true, false),
+        ("extra", ".csv", false, true),
     ] {
         h.open_menu_item("menu.file", None, "menu.project.open")?;
         if expects_import_prompt {
@@ -533,6 +539,14 @@ fn r10_23_drawn_file_menu_routes_open_save_save_as_and_exports_through_adapter()
                 "expected replace-or-merge prompt on File > Open ({ext}) onto occupied window"
             );
             let _ = h.click_widget("import_project_mode.replace")?;
+        } else if expects_preview {
+            let cur = h.app.runtime().focused_window_id().unwrap_or(wid);
+            assert_eq!(
+                h.app.runtime().window(cur)?.app().canvas_dialogs.active_dialog,
+                ActiveDialog::ImportDataPreview,
+                "expected unified Import Data preview on File > Open ({ext})"
+            );
+            let _ = h.click_widget("modal.ok")?;
         }
         let cur = h.app.runtime().focused_window_id().unwrap_or(wid);
         assert!(

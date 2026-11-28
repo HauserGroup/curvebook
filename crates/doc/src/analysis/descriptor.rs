@@ -298,7 +298,7 @@ impl AnalysisRecomputeStrategy {
 }
 
 /// Primary UI catalog grouping for interactive analysis pickers and inspectors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub enum AnalysisUiCategory {
     /// Derived data transformations (`transform`).
     Transform,

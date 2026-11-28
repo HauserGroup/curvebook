@@ -224,6 +224,7 @@ pub struct CurveBookNativeApp {
     pending_live_ever_wanted_kb: bool,
     last_egui_wants_kb: bool,
     menu_popup_was_open: bool,
+    pending_workspace_layout_persist: bool,
     pending_device_lost: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
     interactive_graphics_dialogs: bool,
     #[cfg(target_os = "macos")]
@@ -289,6 +290,7 @@ impl CurveBookNativeApp {
             pending_live_ever_wanted_kb: false,
             last_egui_wants_kb: false,
             menu_popup_was_open: false,
+            pending_workspace_layout_persist: false,
             pending_device_lost: None,
             interactive_graphics_dialogs: false,
             #[cfg(target_os = "macos")]
@@ -1457,6 +1459,37 @@ impl CurveBookNativeApp {
         }
     }
 
+    fn dispatch_spreadsheet_import_requests(&mut self, window_id: DesktopWindowId, requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>) {
+        for req in requests {
+            if let Err(err) = self.runtime.handle_spreadsheet_import_request(window_id, req) {
+                self.status_banner = Some(err);
+            }
+        }
+    }
+
+    fn dispatch_host_clipboard_intents(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        host_copy: bool,
+        host_copy_for_slides: Option<u16>,
+        host_cut: bool,
+        host_paste: bool,
+    ) {
+        if host_copy {
+            self.dispatch_clipboard_copy(ctx, window_id);
+        }
+        if let Some(dpi) = host_copy_for_slides {
+            self.dispatch_clipboard_copy_for_slides(window_id, dpi);
+        }
+        if host_cut {
+            self.dispatch_clipboard_cut(ctx, window_id);
+        }
+        if host_paste && let Err(err) = self.runtime.dispatch(DesktopHostEvent::ClipboardPaste { window_id, text_override: None }) {
+            self.status_banner = Some(err);
+        }
+    }
+
     fn commit_pending_intents(&mut self, ctx: &egui::Context, window_id: DesktopWindowId, will_discard: bool) -> bool {
         if self.pending_intents.is_empty() || will_discard {
             // Preserve pass-0 intents across discarded layout passes (`R15-GUI-05`) until settled.
@@ -1466,6 +1499,7 @@ impl CurveBookNativeApp {
 
         let mut remaining_intents = PendingUiIntents::default();
         let mut host_commands: Vec<(String, serde_json::Value)> = Vec::new();
+        let mut spreadsheet_import_requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest> = Vec::new();
         let mut close_modals_after_host_commands = false;
         let mut host_copy = false;
         let mut host_copy_for_slides: Option<u16> = None;
@@ -1477,6 +1511,9 @@ impl CurveBookNativeApp {
         });
         for intent in raw_intents.intents().iter().cloned() {
             match &intent {
+                UiIntent::RequestSpreadsheetImport(req) => {
+                    spreadsheet_import_requests.push(req.clone());
+                }
                 UiIntent::UiCommand { command_id, params } | UiIntent::EngineCommand { command_id, params }
                     if is_desktop_host_routed_command(command_id) && !should_bypass_native_file_picker(command_id, params) =>
                 {
@@ -1517,15 +1554,17 @@ impl CurveBookNativeApp {
             }
         }
 
-        let prev_scale = self.runtime.window(window_id).ok().map(|w| w.app().ui_scale());
-        let prev_theme = self.runtime.window(window_id).ok().map(|w| w.app().theme.mode);
-        let prev_locale = self.runtime.window(window_id).ok().map(|w| w.app().locale.clone());
-        let prev_shortcuts = self.runtime.window(window_id).ok().map(|w| w.app().shortcuts.clone());
-        let prev_desc_default = self.runtime.window(window_id).ok().and_then(|w| w.app().saved_descriptive_default().cloned());
+        let prev_prefs =
+            self.runtime.window(window_id).ok().map(|w| {
+                (curvebook_ui_egui::control_io::host_routing::capture_pref_fingerprint(w.app()), w.app().saved_descriptive_default().cloned())
+            });
         let mut unsaved_action = None;
+        let mut unsaved_context = None;
+        let mut intent_committed = false;
         if !remaining_intents.is_empty()
             && let Ok(win) = self.runtime.window_mut(window_id)
         {
+            intent_committed = true;
             let prev_undo = win.app().session().undo_depth();
             let prev_redo = win.app().session().redo_depth();
             let prev_dirty = win.app().session().is_dirty();
@@ -1572,30 +1611,14 @@ impl CurveBookNativeApp {
                 }
             }
             unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
-            let changed = Some(win.app().ui_scale()) != prev_scale
-                || Some(win.app().theme.mode) != prev_theme
-                || Some(win.app().locale.clone()) != prev_locale
-                || Some(&win.app().shortcuts) != prev_shortcuts.as_ref()
-                || win.app().saved_descriptive_default() != prev_desc_default.as_ref();
-            if changed {
-                self.runtime.notify_preferences_changed(window_id);
-            }
+            unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
         }
+        self.flush_changed_window_preferences(ctx, window_id, prev_prefs, intent_committed);
         if let Some(action) = unsaved_action {
-            self.apply_egui_unsaved_close_action(ctx, window_id, action);
+            self.apply_egui_unsaved_close_action(ctx, window_id, action, unsaved_context);
         }
-        if host_copy {
-            self.dispatch_clipboard_copy(ctx, window_id);
-        }
-        if let Some(dpi) = host_copy_for_slides {
-            self.dispatch_clipboard_copy_for_slides(window_id, dpi);
-        }
-        if host_cut {
-            self.dispatch_clipboard_cut(ctx, window_id);
-        }
-        if host_paste && let Err(err) = self.runtime.dispatch(DesktopHostEvent::ClipboardPaste { window_id, text_override: None }) {
-            self.status_banner = Some(err);
-        }
+        self.dispatch_spreadsheet_import_requests(window_id, spreadsheet_import_requests);
+        self.dispatch_host_clipboard_intents(ctx, window_id, host_copy, host_copy_for_slides, host_cut, host_paste);
         let dialog_before_host = if close_modals_after_host_commands {
             self.runtime.window(window_id).ok().map(|w| w.app().canvas_dialogs.active_dialog.clone())
         } else {
@@ -1619,13 +1642,68 @@ impl CurveBookNativeApp {
         true
     }
 
+    fn flush_changed_window_preferences(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        prev_prefs: Option<(curvebook_ui_egui::control_io::host_routing::HostPrefFingerprint, Option<curvebook_doc::DescriptiveSpec>)>,
+        intent_committed: bool,
+    ) {
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        let mut notify_now = false;
+        if intent_committed && let (Some((prev_fp, prev_desc)), Ok(win)) = (prev_prefs, self.runtime.window(window_id)) {
+            let cur_fp = curvebook_ui_egui::control_io::host_routing::capture_pref_fingerprint(win.app());
+            let other_changed = cur_fp.locale != prev_fp.locale
+                || cur_fp.theme_mode != prev_fp.theme_mode
+                || cur_fp.ui_scale_bits != prev_fp.ui_scale_bits
+                || cur_fp.shortcuts_json != prev_fp.shortcuts_json
+                || win.app().saved_descriptive_default() != prev_desc.as_ref();
+            let workspace_changed = cur_fp.workspace_layout != prev_fp.workspace_layout;
+            if workspace_changed && pointer_down && !other_changed {
+                self.pending_workspace_layout_persist = true;
+            } else if other_changed || workspace_changed {
+                self.pending_workspace_layout_persist = false;
+                notify_now = true;
+            }
+        }
+        if self.pending_workspace_layout_persist && !pointer_down {
+            self.pending_workspace_layout_persist = false;
+            notify_now = true;
+        }
+        if notify_now {
+            self.runtime.notify_preferences_changed(window_id);
+        }
+    }
+
     fn apply_egui_unsaved_close_action(
         &mut self,
         ctx: &egui::Context,
         window_id: DesktopWindowId,
         action: curvebook_ui_egui::egui_shell::app_modals::UnsavedCloseAction,
+        prompt_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
     ) {
-        use curvebook_ui_egui::egui_shell::app_modals::UnsavedCloseAction;
+        use curvebook_ui_egui::egui_shell::app_modals::{UnsavedChangesPromptContext, UnsavedCloseAction};
+        if prompt_context == Some(UnsavedChangesPromptContext::ImportDataOpenAsNewProject) {
+            if action == UnsavedCloseAction::Save {
+                match self.handle_native_save(window_id, false) {
+                    Ok(()) => {
+                        let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(false);
+                        if !still_dirty && let Ok(win) = self.runtime.window_mut(window_id) {
+                            let mut commit = PendingUiIntents::default();
+                            commit.push(UiIntent::CommitImportDataPreview);
+                            let batch = commit.commit_all_if_settled(win.app_mut(), false);
+                            if let Some(err) = batch.first_error() {
+                                self.status_banner = Some(err.to_string());
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.status_banner = Some(err);
+                    }
+                }
+            }
+            return;
+        }
         match action {
             UnsavedCloseAction::Save => match self.handle_native_save(window_id, false) {
                 Ok(()) => {

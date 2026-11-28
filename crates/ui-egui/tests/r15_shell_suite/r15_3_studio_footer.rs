@@ -256,9 +256,10 @@ fn verify_studio_results_graph_drillback_and_layout(driver: &mut EguiHumanPathDr
     driver.click_widget_id("inspector.graph.tab.axes")?;
     driver.click_widget_id("inspector.graph.scale.Log10")?;
     assert_eq!(driver.state().app.document().graph_sheet(&SheetId::new("graph-1")).unwrap().spec.y_axis.segments[0].scale, AxisScale::Log10);
-    driver.click_widget_id("inspector.graph.more_axes")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatAxes { .. }));
-    driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::None;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.more_axes").is_none());
+    driver.click_widget_id("inspector.graph.axes.advanced_toggle")?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.axes.segment.add").is_some());
+    driver.click_widget_id("inspector.graph.axes.advanced_toggle")?;
 
     driver.state_mut().app.brush_from_grid_cell(&SheetId::new("col-1"), GridCellCoord::new(1, 0, 0));
     driver.run_settled();
@@ -795,7 +796,7 @@ fn aud_09_08_18_19_20_41_43_46_info_layout_grid_and_trailing_studio() -> BoxRes 
         &g_app,
         &mut ts_y2,
         &tok_g,
-        click_input(my0.find_by_widget_id("inspector.graph.scale.Log10").unwrap().clipped_rect.center()),
+        click_input(my0.find_by_widget_id("inspector.graph.axes.enable_y2").unwrap().clipped_rect.center()),
     )?;
     assert!(iy1.intents().iter().any(|i| matches!(i, UiIntent::EngineCommand { command_id, params } if command_id == "graph.setAxes" && params["y2_axis"]["title"] == json!("Right Y"))));
 
@@ -1330,4 +1331,398 @@ fn mv_formula_studio_function_reference_unlink_and_undo_human_path() -> BoxRes {
     assert!(driver.frame_meta().find_by_widget_id("inspector.mv.unlink_formula").is_some_and(|e| e.enabled));
 
     verify_mv_grid_unlink_frozen_and_locales(&mut driver)
+}
+
+fn scroll_inspector_for_studio_test(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> BoxRes {
+    let is_clickable = |d: &EguiHumanPathDriver<'_, ShellTestState>| {
+        d.frame_meta()
+            .find_by_widget_id(wid)
+            .is_some_and(|e| e.clipped_rect.is_positive() && e.clipped_rect.width() >= 10.0 && e.clipped_rect.height() >= 10.0)
+    };
+    if is_clickable(driver) {
+        return Ok(());
+    }
+    let anchor = ["inspector.graph.tab.data", "inspector.graph.tab.axes", "inspector.graph.tab.legends", "inspector.graph.tab.canvas"]
+        .into_iter()
+        .find_map(|id| driver.frame_meta().find_by_widget_id(id).map(|e| e.clipped_rect))
+        .ok_or_else(|| format!("Graph Inspector closed while scrolling to `{wid}`"))?;
+    let scroll_pos = egui::Pos2::new(anchor.center().x, anchor.max.y + 120.0);
+    for _ in 0..14 {
+        driver.wheel_at(scroll_pos, egui::Vec2::new(0.0, -240.0))?;
+        if is_clickable(driver) {
+            return Ok(());
+        }
+    }
+    for _ in 0..20 {
+        driver.wheel_at(scroll_pos, egui::Vec2::new(0.0, 240.0))?;
+        if is_clickable(driver) {
+            return Ok(());
+        }
+    }
+    Err(format!("widget `{wid}` not visible in Graph Inspector after scrolling").into())
+}
+
+fn click_studio_inspector(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> BoxRes {
+    scroll_inspector_for_studio_test(driver, wid)?;
+    driver.click_widget_id(wid)?;
+    Ok(())
+}
+
+fn set_studio_textbox_commit(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str, text: &str) -> BoxRes {
+    scroll_inspector_for_studio_test(driver, wid)?;
+    driver.click_widget_id(wid)?;
+    driver.press_egui_key(egui::Key::A, egui::Modifiers::COMMAND);
+    if text.is_empty() {
+        driver.press_egui_key(egui::Key::Backspace, egui::Modifiers::NONE);
+    } else {
+        driver.type_text(text)?;
+    }
+    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+    Ok(())
+}
+
+fn max_bar_rect_width_pt(scene: &curvebook_chart::ChartScene) -> f64 {
+    let mut best = 0.0_f64;
+    for prim in &scene.primitives {
+        if let curvebook_chart::ScenePrimitive::Path { path, fill: Some(_), .. } = prim
+            && let [
+                curvebook_chart::PathCmd::MoveTo(p0),
+                curvebook_chart::PathCmd::LineTo(p1),
+                curvebook_chart::PathCmd::LineTo(_),
+                curvebook_chart::PathCmd::LineTo(p3),
+                curvebook_chart::PathCmd::Close,
+            ] = path.commands.as_slice()
+        {
+            let w = (p1.x - p0.x).abs();
+            let h = (p3.y - p0.y).abs();
+            if w > 1.0 && w < scene.width_pt * 0.5 && h > 2.0 {
+                best = best.max(w);
+            }
+        }
+    }
+    best
+}
+
+fn seed_r10_40_inspector_app() -> Result<UiApp, Box<dyn std::error::Error>> {
+    let mut doc = ProjectDocument::new("R10.40 Graph Inspector Verification")?;
+
+    let mut xy = curvebook_doc::XyTable::new(SubcolumnMode::RawReplicates(2), 2, 4)?;
+    xy.data_sets[0].title = String::from("Vehicle");
+    xy.data_sets[1].title = String::from("Drug A");
+    for r in 0..4 {
+        let x = (r + 1) as f64 * 10.0;
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(12.0 + x * 0.8);
+        xy.data_sets[0].cells[r][1] = Cell::number(14.0 + x * 0.85);
+        xy.data_sets[1].cells[r][0] = Cell::number(25.0 + x * 1.9);
+        xy.data_sets[1].cells[r][1] = Cell::number(29.0 + x * 2.1);
+    }
+    doc.add_data_sheet(DataSheet::new("xy-40", "Kinetics XY", TableArchetype::Xy(xy))?)?;
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
+    fill_col_values(&mut col.data_sets[0], "Ctrl", &[10.0, 12.0, 11.0, 13.0]);
+    fill_col_values(&mut col.data_sets[1], "Treated", &[22.0, 24.0, 23.0, 25.0]);
+    doc.add_data_sheet(DataSheet::new("col-40", "Bars Column", TableArchetype::Column(col))?)?;
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.host_draws_menu_bar = false;
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    let _ = app.execute_command("graph.create", json!({ "sheet_id": "g-xy-40", "data_sheet_id": "xy-40", "kind": "xy", "title": "XY Curve" }))?;
+    let _ =
+        app.execute_command("graph.create", json!({ "sheet_id": "g-col-40", "data_sheet_id": "col-40", "kind": "column", "title": "Column Bars" }))?;
+    let _ = app.execute_command(
+        "graph.setSeries",
+        json!({
+            "sheet_id": "g-col-40",
+            "all_series": true,
+            "gdo": curvebook_doc::GraphicalDataObject::BarWithReplicates {
+                summary: curvebook_doc::SummaryMeasure::Mean,
+                fill_color: curvebook_palette::Rgba8::rgb(40, 120, 220),
+                border_color: curvebook_palette::Rgba8::BLACK,
+                border_width_pt: 1.0,
+                replicate_overlay: None,
+            },
+        }),
+    )?;
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "g-xy-40" }))?;
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.sync_views();
+    Ok(app)
+}
+
+#[test]
+fn r10_40_graph_inspector_common_advanced_bar_width_undo_live_canvas_and_export() -> BoxRes {
+    let app = seed_r10_40_inspector_app()?;
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(app).with_sync_raster().with_commit_all(), ViewportMetrics::new(1440.0, 900.0, 1.0), tokens);
+
+    let target_spec = curvebook_ui_egui::RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 };
+    let (canvas_before, _, _) =
+        driver.state_mut().app.render_egui_shell_screenshot_png(target_spec, curvebook_ui_egui::ScreenshotRegionTarget::Canvas)?;
+    let svg_before = driver.state_mut().app.execute_command("graph.exportSvg", json!({ "sheet_id": "g-xy-40" }))?.payload["svg"]
+        .as_str()
+        .ok_or("missing svg_before")?
+        .to_owned();
+
+    // 1. Common Data tab edits (series color, symbol shape/fill, line style, error bar metric/direction).
+    click_studio_inspector(&mut driver, "inspector.graph.series_color")?;
+    driver.click_widget_id("inspector.graph.color.2")?;
+    click_studio_inspector(&mut driver, "inspector.graph.shape.Diamond")?;
+    click_studio_inspector(&mut driver, "inspector.graph.symbol_fill")?;
+    driver.click_widget_id("inspector.graph.fill.open")?;
+    click_studio_inspector(&mut driver, "inspector.graph.line_dash")?;
+    driver.click_widget_id("inspector.graph.line_dash.dashed")?;
+    click_studio_inspector(&mut driver, "inspector.graph.eb_metric")?;
+    driver.click_widget_id("inspector.graph.eb.sem")?;
+    click_studio_inspector(&mut driver, "inspector.graph.eb_dir.upper")?;
+
+    {
+        let gs = driver.state().app.document().graph_sheet(&SheetId::new("g-xy-40")).ok_or("missing g-xy-40")?;
+        let s0 = &gs.spec.series[0];
+        match &s0.gdo {
+            curvebook_doc::GraphicalDataObject::ScatterAndLine { marker: Some(m), line: Some(l), .. } => {
+                assert_eq!(m.shape, curvebook_palette::MarkerShape::Diamond);
+                assert_eq!(m.fill_mode, curvebook_palette::MarkerFillMode::Open);
+                assert_eq!(l.dash_style, curvebook_palette::LineDashStyle::Dashed);
+            }
+            other => return Err(format!("expected ScatterAndLine, got {other:?}").into()),
+        }
+        let eb = s0.y_error_bars.ok_or("expected SEM error bars")?;
+        assert_eq!((eb.metric, eb.direction), (curvebook_doc::ErrorBarMetric::Sem, curvebook_doc::ErrorBarDirection::UpperOnly));
+    }
+
+    // Live canvas PNG + exported SVG both reflect the Inspector edits immediately.
+    let (canvas_after, _, _) =
+        driver.state_mut().app.render_egui_shell_screenshot_png(target_spec, curvebook_ui_egui::ScreenshotRegionTarget::Canvas)?;
+    let svg_after = driver.state_mut().app.execute_command("graph.exportSvg", json!({ "sheet_id": "g-xy-40" }))?.payload["svg"]
+        .as_str()
+        .ok_or("missing svg_after")?
+        .to_owned();
+    assert_ne!(canvas_before, canvas_after, "Inspector edits must update live rendered canvas");
+    assert_ne!(svg_before, svg_after, "Inspector edits must change exported SVG figure");
+
+    // Undo reverts the latest live Inspector edit cleanly.
+    let _ = driver.state_mut().app.execute_command("edit.undo", json!({}))?;
+    driver.run_settled();
+    {
+        let eb = driver.state().app.document().graph_sheet(&SheetId::new("g-xy-40")).ok_or("missing g-xy-40")?.spec.series[0]
+            .y_error_bars
+            .ok_or("expected error bars after undo")?;
+        assert_eq!(eb.direction, curvebook_doc::ErrorBarDirection::Both);
+    }
+
+    // 2. Common + Advanced Axes tab edits (title, scale, bounds, major tick interval, broken segment, length share, minor ticks, additional tick, angle).
+    driver.click_widget_id("inspector.graph.tab.axes")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.target.Y")?;
+    set_studio_textbox_commit(&mut driver, "inspector.graph.axes.title", "Absorbance (AU)")?;
+    click_studio_inspector(&mut driver, "inspector.graph.scale.Log10")?;
+    set_studio_textbox_commit(&mut driver, "inspector.graph.axes.min", "1")?;
+    set_studio_textbox_commit(&mut driver, "inspector.graph.axes.max", "200")?;
+    set_studio_textbox_commit(&mut driver, "inspector.graph.axes.major_tick_interval", "1")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.advanced_toggle")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.segment.add")?;
+    set_studio_textbox_commit(&mut driver, "inspector.graph.axes.length_share", "2")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    scroll_inspector_for_studio_test(&mut driver, "inspector.graph.axes.add_tick.value")?;
+    driver.click_widget_id("inspector.graph.axes.add_tick.value")?;
+    driver.type_text("50")?;
+    driver.click_widget_id("inspector.graph.axes.add_tick.label")?;
+    driver.type_text("Cutoff")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.add_tick.save")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.tick_angle.45")?;
+    {
+        let y = &driver.state().app.document().graph_sheet(&SheetId::new("g-xy-40")).ok_or("missing g-xy-40")?.spec.y_axis;
+        assert_eq!(y.title, "Absorbance (AU)");
+        assert_eq!(y.segments.len(), 2);
+        assert_eq!(y.segments[0].scale, curvebook_doc::GraphAxisScale::Log10);
+        assert_eq!((y.segments[0].min, y.segments[0].max, y.segments[0].major_tick_interval), (Some(1.0), Some(200.0), Some(1.0)));
+        assert!((y.segments[0].length_share - 2.0).abs() < 1e-6);
+        assert!(y.additional_ticks.iter().any(|t| (t.value - 50.0).abs() < 1e-6 && t.label.as_deref() == Some("Cutoff")));
+        assert!((y.tick_angle_deg - 45.0).abs() < 1e-6);
+    }
+    let _ = driver.state_mut().app.execute_command("edit.undo", json!({}))?;
+    driver.run_settled();
+    assert!((driver.state().app.document().graph_sheet(&SheetId::new("g-xy-40")).ok_or("g-xy-40")?.spec.y_axis.tick_angle_deg).abs() < 1e-6);
+
+    // 3. Legend tab edits (border, position, custom series legend label).
+    driver.click_widget_id("inspector.graph.tab.legends")?;
+    click_studio_inspector(&mut driver, "inspector.graph.legend_border")?;
+    click_studio_inspector(&mut driver, "inspector.graph.legend_pos.bottom_right")?;
+    set_studio_textbox_commit(&mut driver, "inspector.graph.legend_label", "Compound X")?;
+    {
+        let gs = driver.state().app.document().graph_sheet(&SheetId::new("g-xy-40")).ok_or("g-xy-40")?;
+        assert!(gs.spec.legend.bordered && gs.spec.legend.position_pt.is_some());
+        assert_eq!(gs.spec.series[0].legend_label.as_deref(), Some("Compound X"));
+    }
+
+    // 4. R10.31 Bar width (pt) control bound to SeriesSpec::bar_width_override_pt + compiled chart width change + Auto reset + Undo.
+    select_sheet(&mut driver, "g-col-40")?;
+    driver.click_widget_id("inspector.graph.tab.data")?;
+    let base_col_scene = curvebook_chart::compile_graph(
+        driver.state().app.document().graph_sheet(&SheetId::new("g-col-40")).ok_or("g-col-40")?,
+        driver.state().app.document(),
+    )?;
+    let base_bar_w = max_bar_rect_width_pt(&base_col_scene);
+    assert!(base_bar_w > 5.0, "expected baseline column bar width > 5 pt, got {base_bar_w}");
+
+    scroll_inspector_for_studio_test(&mut driver, "inspector.graph.bar_width_pt")?;
+    let bw_rect = driver.frame_meta().find_by_widget_id("inspector.graph.bar_width_pt").ok_or("missing bar_width_pt")?.clipped_rect;
+    driver.click_at(egui::pos2((bw_rect.right() - 48.0).max(bw_rect.left() + 6.0), bw_rect.center().y))?;
+    for _ in 0..12 {
+        driver.press_egui_key(egui::Key::Backspace, egui::Modifiers::NONE);
+    }
+    driver.type_text("14")?;
+    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+    driver.run_settled();
+
+    let override_w = driver.state().app.document().graph_sheet(&SheetId::new("g-col-40")).ok_or("g-col-40")?.spec.series[0].bar_width_override_pt;
+    assert_eq!(override_w, Some(14.0), "expected bar_width_override_pt == Some(14.0), got {override_w:?}");
+    let narrow_scene = curvebook_chart::compile_graph(
+        driver.state().app.document().graph_sheet(&SheetId::new("g-col-40")).ok_or("g-col-40")?,
+        driver.state().app.document(),
+    )?;
+    let narrow_widths: Vec<f64> = narrow_scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            curvebook_chart::ScenePrimitive::Path { path, fill: Some(_), .. } => match path.commands.as_slice() {
+                [
+                    curvebook_chart::PathCmd::MoveTo(p0),
+                    curvebook_chart::PathCmd::LineTo(p1),
+                    curvebook_chart::PathCmd::LineTo(_),
+                    curvebook_chart::PathCmd::LineTo(p3),
+                    curvebook_chart::PathCmd::Close,
+                ] if (p3.y - p0.y).abs() > 2.0 => Some((p1.x - p0.x).abs()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert!(
+        narrow_widths.iter().any(|&w| (w - 14.0).abs() < 0.75),
+        "compiled chart must honor 14 pt bar_width_override_pt, got widths {narrow_widths:?}"
+    );
+
+    click_studio_inspector(&mut driver, "inspector.graph.bar_width_auto")?;
+    assert_eq!(driver.state().app.document().graph_sheet(&SheetId::new("g-col-40")).ok_or("g-col-40")?.spec.series[0].bar_width_override_pt, None);
+
+    let _ = driver.state_mut().app.execute_command("edit.undo", json!({}))?;
+    driver.run_settled();
+    assert_eq!(
+        driver.state().app.document().graph_sheet(&SheetId::new("g-col-40")).ok_or("g-col-40")?.spec.series[0].bar_width_override_pt,
+        Some(14.0)
+    );
+    Ok(())
+}
+
+#[test]
+fn r10_40_closed_inspector_opens_via_toolbar_format_and_canvas_double_click() -> BoxRes {
+    let mut app = seed_r10_40_inspector_app()?;
+    let _ = app.execute_command(
+        "graph.setAxes",
+        json!({
+            "sheet_id": "g-xy-40",
+            "y2_axis": curvebook_doc::AxisSpec::linear("Right Y"),
+            "frame_preset": curvebook_doc::FramePreset::DualYSecondaryRight,
+        }),
+    )?;
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "g-xy-40" }))?;
+    app.nav.inspector_open = false;
+    app.egui_views.trailing_collapsed_rail = true;
+    app.sync_views();
+
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(app).with_sync_raster().with_commit_all(), ViewportMetrics::new(1440.0, 900.0, 1.0), tokens);
+
+    // 1. Single `toolbar.format` button (no retired `toolbar.format_graph` / `toolbar.axes`) expands closed Inspector.
+    assert!(driver.frame_meta().find_by_widget_id("toolbar.format").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("toolbar.format_graph").is_none());
+    assert!(driver.frame_meta().find_by_widget_id("toolbar.axes").is_none());
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.tab.data").is_none());
+
+    driver.click_widget_id("toolbar.format")?;
+    assert!(driver.state().app.nav.inspector_open && !driver.state().views.trailing_collapsed_rail);
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.tab.data").is_some());
+
+    let close_inspector = |drv: &mut EguiHumanPathDriver<'_, ShellTestState>| {
+        drv.state_mut().app.nav.inspector_open = false;
+        drv.state_mut().app.egui_views.trailing_collapsed_rail = true;
+        drv.state_mut().app.egui_views.trailing_studio.graph_tab = GraphStudioTab::Canvas;
+        drv.state_mut().app.egui_views.trailing_studio.graph_series_index = 0;
+        drv.state_mut().views = drv.state().app.egui_views.clone();
+        drv.run_settled();
+        assert!(drv.frame_meta().find_by_widget_id("inspector.graph.tab.data").is_none(), "inspector must start closed");
+    };
+
+    let scene_to_screen = |drv: &EguiHumanPathDriver<'_, ShellTestState>, x_pt: f64, y_pt: f64| -> Result<egui::Pos2, String> {
+        let paper = drv.state().views.canvas_view.last_paper_rect_pt.ok_or("missing last_paper_rect_pt")?;
+        let sz = drv.state().views.canvas_view.last_scene_size_pt.ok_or("missing last_scene_size_pt")?;
+        let sx = paper.width() / (sz[0].max(1.0) as f32);
+        let sy = paper.height() / (sz[1].max(1.0) as f32);
+        Ok(egui::pos2(paper.min.x + (x_pt as f32) * sx, paper.min.y + (y_pt as f32) * sy))
+    };
+
+    let dbl_click_at = |drv: &mut EguiHumanPathDriver<'_, ShellTestState>, pos: egui::Pos2| -> BoxRes {
+        drv.click_at(pos)?;
+        drv.click_at(pos)?;
+        Ok(())
+    };
+
+    // 2. Double-click X, Y, and Y2 axes on canvas while Inspector is CLOSED -> opens to `Axes` with clicked target selected.
+    for (axis_name, expected_target) in [("X", 0u8), ("Y", 1u8), ("Y2", 2u8)] {
+        close_inspector(&mut driver);
+        let scene = curvebook_chart::compile_graph(
+            driver.state().app.document().graph_sheet(&SheetId::new("g-xy-40")).ok_or("g-xy-40")?,
+            driver.state().app.document(),
+        )?;
+        let pr = scene.plot_rect_pt;
+        let (sx_pt, sy_pt) = match axis_name {
+            "X" => (pr.x + pr.width * 0.5, (pr.y + pr.height + 16.0).min(scene.height_pt - 4.0)),
+            "Y" => ((pr.x - 16.0).max(4.0), pr.y + pr.height * 0.5),
+            _ => ((pr.x + pr.width + 16.0).min(scene.width_pt - 4.0), pr.y + pr.height * 0.5),
+        };
+        let pos = scene_to_screen(&driver, sx_pt, sy_pt)?;
+        dbl_click_at(&mut driver, pos)?;
+        assert!(
+            driver.state().app.nav.inspector_open && !driver.state().views.trailing_collapsed_rail,
+            "double-clicking {axis_name} axis must expand closed Graph Inspector (open={}, collapsed={}, tab={:?}, err={:?}, pos={pos:?}, paper={:?}, pr={:?}, sz=({},{}), hover={:?})",
+            driver.state().app.nav.inspector_open,
+            driver.state().views.trailing_collapsed_rail,
+            driver.state().views.trailing_studio.graph_tab,
+            driver.state().last_intent_error,
+            driver.state().views.canvas_view.last_paper_rect_pt,
+            pr,
+            scene.width_pt,
+            scene.height_pt,
+            driver.state().views.canvas_view.hover_readout
+        );
+        assert_eq!(driver.state().views.trailing_studio.graph_tab, GraphStudioTab::Axes, "double-clicking {axis_name} must open Axes tab");
+        assert_eq!(
+            driver.state().views.trailing_studio.graph_axis_target,
+            expected_target,
+            "double-clicking {axis_name} axis must select target {expected_target}"
+        );
+    }
+
+    // 3. Double-click a plotted Series 1 point on canvas while Inspector is CLOSED -> opens to `Data` with Series 1 selected.
+    close_inspector(&mut driver);
+    let scene = curvebook_chart::compile_graph(
+        driver.state().app.document().graph_sheet(&SheetId::new("g-xy-40")).ok_or("g-xy-40")?,
+        driver.state().app.document(),
+    )?;
+    let s1_pt = scene.plotted_points.iter().find(|p| p.source_cell.col == 1).ok_or("missing series 1 plotted point")?;
+    let pt_pos = scene_to_screen(&driver, s1_pt.center_pt.x, s1_pt.center_pt.y)?;
+    dbl_click_at(&mut driver, pt_pos)?;
+    assert!(
+        driver.state().app.nav.inspector_open && !driver.state().views.trailing_collapsed_rail,
+        "double-clicking plotted series must expand closed Graph Inspector"
+    );
+    assert_eq!(driver.state().views.trailing_studio.graph_tab, GraphStudioTab::Data);
+    assert_eq!(driver.state().views.trailing_studio.graph_series_index, 1);
+    assert!(driver.state().app.brushed_cell.is_none(), "double-clicking series must open Graph Inspector Data rather than Brush drill-back");
+    Ok(())
 }

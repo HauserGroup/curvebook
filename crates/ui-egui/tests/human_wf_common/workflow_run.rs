@@ -643,6 +643,86 @@ impl WorkflowRun {
         Ok(())
     }
 
+    /// Scroll the open Graph Inspector vertical scroll area via pointer wheel gestures until `wid`
+    /// is rendered with a clickable (`>= 12 × 12 pt`) clipped rectangle.
+    pub fn scroll_inspector_to(&mut self, wid: &str) -> TestRes {
+        let is_clickable = |run: &Self| {
+            run.frame_meta()
+                .find_by_widget_id(wid)
+                .is_some_and(|e| e.clipped_rect.is_positive() && e.clipped_rect.width() >= 10.0 && e.clipped_rect.height() >= 10.0)
+        };
+        if is_clickable(self) {
+            return Ok(());
+        }
+        let anchor = ["inspector.graph.tab.data", "inspector.graph.tab.axes", "inspector.graph.tab.legends", "inspector.graph.tab.canvas"]
+            .into_iter()
+            .find_map(|id| self.frame_meta().find_by_widget_id(id).map(|e| e.clipped_rect))
+            .ok_or_else(|| format!("Graph Inspector not open while scrolling to `{wid}`"))?;
+        let scroll_pos = Pos2::new(anchor.center().x, anchor.max.y + 120.0);
+        for _ in 0..14 {
+            self.wheel(scroll_pos, Vec2::new(0.0, -240.0))?;
+            if is_clickable(self) {
+                return Ok(());
+            }
+        }
+        for _ in 0..20 {
+            self.wheel(scroll_pos, Vec2::new(0.0, 240.0))?;
+            if is_clickable(self) {
+                return Ok(());
+            }
+        }
+        Err(format!("widget `{wid}` not visible in Graph Inspector after scrolling"))
+    }
+
+    /// Scroll the Graph Inspector to `wid` (if needed) and click it via pointer events.
+    /// Marks Stage 3 (`Configure`) when a real graph-formatting mutation commits after Stage 2 (`Enter`).
+    pub fn inspector_click(&mut self, wid: &str) -> TestRes {
+        self.scroll_inspector_to(wid)?;
+        let before_seq = self.app().mutation_seq();
+        let before_errs = self.intent_errors().len();
+        self.click(wid)?;
+        self.fail_on_new_intent_errors("inspector_click", before_errs)?;
+        if self.stages.created && self.stages.entered && self.app().mutation_seq() > before_seq {
+            self.stages.configured = true;
+        }
+        Ok(())
+    }
+
+    /// Scroll the Graph Inspector to textbox `wid` (if needed) and replace its text.
+    pub fn inspector_replace_textbox(&mut self, wid: &str, text: &str) -> TestRes {
+        self.scroll_inspector_to(wid)?;
+        self.replace_textbox(wid, text)
+    }
+
+    /// Scroll the Graph Inspector to textbox `wid`, replace its text, and press `Enter` to commit live.
+    /// Marks Stage 3 (`Configure`) when a real graph-formatting mutation commits after Stage 2 (`Enter`).
+    pub fn inspector_replace_textbox_commit(&mut self, wid: &str, text: &str) -> TestRes {
+        self.scroll_inspector_to(wid)?;
+        let before_seq = self.app().mutation_seq();
+        let before_errs = self.intent_errors().len();
+        self.replace_textbox(wid, text)?;
+        self.press_egui_key(Key::Enter, Modifiers::NONE)?;
+        self.fail_on_new_intent_errors("inspector_replace_textbox_commit", before_errs)?;
+        if self.stages.created && self.stages.entered && self.app().mutation_seq() > before_seq {
+            self.stages.configured = true;
+        }
+        Ok(())
+    }
+
+    /// Ensure the collapsible `Advanced` section on the given Graph Inspector tab (`"data"`, `"axes"`, `"annotations"`) is expanded.
+    pub fn ensure_graph_inspector_advanced(&mut self, tab: &str) -> TestRes {
+        let gi = &self.state().views.trailing_studio.graph_inspector;
+        let (open, wid) = match tab {
+            "axes" => (gi.axes_advanced_open, "inspector.graph.axes.advanced_toggle"),
+            "annotations" => (gi.annotations_advanced_open, "inspector.graph.annotations.advanced_toggle"),
+            _ => (gi.data_advanced_open, "inspector.graph.data.advanced_toggle"),
+        };
+        if !open {
+            self.inspector_click(wid)?;
+        }
+        Ok(())
+    }
+
     /// Replace textbox `wid` contents via click + `Cmd+A` + type/backspace.
     pub fn replace_textbox(&mut self, wid: &str, text: &str) -> TestRes {
         let before_ds = self.document().data_sheets.len();

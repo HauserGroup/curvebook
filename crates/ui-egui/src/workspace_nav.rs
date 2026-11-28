@@ -1501,7 +1501,7 @@ fn lookup_doc_sheet_title<'a>(doc: &'a ProjectDocument, id: &SheetId) -> Option<
     }
 }
 
-fn graph_kind_label(spec: &GraphSpec) -> &'static str {
+pub(crate) fn graph_kind_label(spec: &GraphSpec) -> &'static str {
     match spec.kind {
         GraphKind::Xy => "XY",
         GraphKind::Column => match spec.series.first().map(|s| &s.gdo) {

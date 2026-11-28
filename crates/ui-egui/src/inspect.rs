@@ -283,7 +283,6 @@ pub fn inspect_ui_tree_for_metrics(app: &UiApp, metrics: ViewportMetrics, scope:
 pub(crate) fn active_dialog_slug(dialog: &ActiveDialog) -> String {
     match dialog {
         ActiveDialog::None => String::from("none"),
-        ActiveDialog::FormatAxes { .. } => String::from("format_axes"),
         ActiveDialog::AnalyzeSheet { .. } => String::from("analyze_sheet"),
         ActiveDialog::DuplicateAnalysisPrompt { .. } => String::from("duplicate_analysis_prompt"),
         ActiveDialog::EditAnalysisParameters { .. } => String::from("edit_analysis_parameters"),
@@ -291,7 +290,6 @@ pub(crate) fn active_dialog_slug(dialog: &ActiveDialog) -> String {
         ActiveDialog::ResultViewer { .. } => String::from("result_viewer"),
         ActiveDialog::ConstantHookPicker { .. } => String::from("constant_hook_picker"),
         ActiveDialog::ChangeGraphType { .. } => String::from("change_graph_type"),
-        ActiveDialog::FormatGraph { .. } => String::from("format_graph"),
         ActiveDialog::PairwiseComparisons { .. } => String::from("pairwise_comparisons"),
         ActiveDialog::BubblePlotInspector { .. } => String::from("bubble_plot_inspector"),
         ActiveDialog::ApplyStyleFrom { .. } => String::from("apply_style_from"),
@@ -299,6 +297,7 @@ pub(crate) fn active_dialog_slug(dialog: &ActiveDialog) -> String {
         ActiveDialog::ExportFigure { .. } => String::from("export_figure"),
         ActiveDialog::ConvertArchetype { .. } => String::from("convert_archetype"),
         ActiveDialog::ImportReshape => String::from("import_reshape"),
+        ActiveDialog::ImportDataPreview => String::from("import_data_preview"),
         ActiveDialog::ExcludeWithReason { .. } => String::from("exclude_with_reason"),
         ActiveDialog::FormatSelectedPoints { .. } => String::from("format_selected_points"),
         ActiveDialog::PowerAndSampleSize => String::from("power_and_sample_size"),

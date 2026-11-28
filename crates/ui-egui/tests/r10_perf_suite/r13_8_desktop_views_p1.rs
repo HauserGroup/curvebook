@@ -98,11 +98,17 @@ fn series_alpha(gdo: &GraphicalDataObject) -> u8 {
 fn r13_2_format_graph_opacity_overlays_single_undo_survival_row_titles_and_spaghetti() -> TestRes {
     let mut drv = make_sync_driver(build_seeded_project()?, 1280.0, 800.0);
 
-    // 1. Format Graph: Opacity 50%, hide raw data & fitted curve, apply globally (single undo).
-    open_menu_dialog(&mut drv, "ui.graph.format.open", json!({ "sheet_id": "g-xy" }))?;
+    // 1. Graph Inspector: Apply Globally + Opacity 50%, hide raw data & fitted curve, verify undo reverts.
+    open_menu_dialog(&mut drv, "ui.inspector.open", json!({ "sheet_id": "g-xy", "tab": "data" }))?;
     click_all(
         &mut drv,
-        &["format_graph.alpha.50", "format_graph.show_raw_data", "format_graph.show_fitted_curve", "format_graph.apply_globally", "modal.ok"],
+        &[
+            "inspector.graph.apply_all",
+            "inspector.graph.data.advanced_toggle",
+            "inspector.graph.alpha.50",
+            "inspector.graph.show_raw_data",
+            "inspector.graph.hide_fitted_curve",
+        ],
     )?;
     assert_eq!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     {
@@ -113,7 +119,10 @@ fn r13_2_format_graph_opacity_overlays_single_undo_survival_row_titles_and_spagh
         assert!((120..=135).contains(&series_alpha(&gs.spec.series[1].gdo)));
     }
 
-    run_cmd(&mut drv.state_mut().app, "edit.undo", json!({}))?;
+    for _ in 0..3 {
+        run_cmd(&mut drv.state_mut().app, "edit.undo", json!({}))?;
+    }
+    sync_app_to_driver(&mut drv);
     {
         let gs = drv.state().app.document().graph_sheet(&SheetId::new("g-xy")).ok_or("missing g-xy after undo")?;
         assert!(gs.spec.series[0].show_raw_data && gs.spec.series[1].show_raw_data && gs.spec.series[0].regression_overlay.is_some());
@@ -121,9 +130,7 @@ fn r13_2_format_graph_opacity_overlays_single_undo_survival_row_titles_and_spagh
     }
 
     // 2. TrailingStudio live GraphInspector Data & Canvas controls.
-    drv.state_mut().app.nav.inspector_open = true;
-    drv.state_mut().app.egui_views.trailing_collapsed_rail = false;
-    select_sheet_and_settle(&mut drv, "g-xy")?;
+    crate::suite_helpers::click_inspector(&mut drv, "inspector.graph.apply_all")?;
     click_all(
         &mut drv,
         &["inspector.graph.alpha.25", "inspector.graph.show_raw_data", "inspector.graph.tab.canvas", "inspector.graph.paper_fill.cream"],
@@ -210,16 +217,15 @@ fn r13_3_create_graph_gallery_multiselect_apply_style_normalize_and_heatmap_labe
     assert_eq!(drv.state().app.document().result_sheets.len(), results_before + 1);
     assert_eq!(drv.state().app.document().graph_sheets.len(), graphs_before + 1);
 
-    // 4. HeatmapLabelSpec controls in Format Graph.
-    open_menu_dialog(&mut drv, "ui.graph.format.open", json!({ "sheet_id": "g-heat" }))?;
+    // 4. HeatmapLabelSpec controls in Graph Inspector (`Data -> Advanced`).
+    open_menu_dialog(&mut drv, "ui.inspector.open", json!({ "sheet_id": "g-heat", "tab": "data" }))?;
     click_all(
         &mut drv,
         &[
-            "edit.tab.format_graph.heatmap_labels",
-            "format_graph.heatmap.row_labels.numbers",
-            "format_graph.heatmap.col_labels.letters",
-            "format_graph.heatmap.angle.90",
-            "modal.ok",
+            "inspector.graph.data.advanced_toggle",
+            "inspector.graph.heatmap.row_labels.numbers",
+            "inspector.graph.heatmap.col_labels.letters",
+            "inspector.graph.heatmap.angle.90",
         ],
     )?;
     assert_eq!(
@@ -238,17 +244,25 @@ fn r13_3_create_graph_gallery_multiselect_apply_style_normalize_and_heatmap_labe
 fn r13_5_axes_ticks_paper_fill_equalize_scaling_studio_zorder_and_context_menu() -> TestRes {
     let mut drv = make_sync_driver(build_seeded_project()?, 1280.0, 800.0);
 
-    // 1. Format Axes: TickDirection::Inside, show_tick_labels: false, AbsoluteDecimal.
-    open_menu_dialog(&mut drv, "ui.graph.axes.open", json!({ "sheet_id": "g-xy", "target_axis": "y" }))?;
-    click_all(&mut drv, &["edit.tab.axes.y", "axes.tick_format.abs_decimal", "axes.tick_dir.inside", "axes.show_tick_labels", "modal.ok"])?;
+    // 1. Graph Inspector `Axes -> Advanced`: TickDirection::Inside, show_tick_labels: false, AbsoluteDecimal.
+    open_menu_dialog(&mut drv, "ui.inspector.open", json!({ "sheet_id": "g-xy", "tab": "axes", "target_axis": "y" }))?;
+    click_all(
+        &mut drv,
+        &[
+            "inspector.graph.axes.advanced_toggle",
+            "inspector.graph.axes.tick_format.abs_decimal",
+            "inspector.graph.axes.tick_dir.inside",
+            "inspector.graph.axes.show_tick_labels",
+        ],
+    )?;
     {
         let y = &drv.state().app.document().graph_sheet(&SheetId::new("g-xy")).ok_or("missing g-xy")?.spec.y_axis;
         assert_eq!((y.tick_format, y.tick_direction, y.show_tick_labels), (TickLabelFormat::AbsoluteDecimal, TickDirection::Inside, false));
     }
 
-    // 2. Format Graph: Page Background Fill (`Transparent` -> None).
-    open_menu_dialog(&mut drv, "ui.graph.format.open", json!({ "sheet_id": "g-xy" }))?;
-    click_all(&mut drv, &["edit.tab.format_graph.settings", "format_graph.paper_fill.transparent", "modal.ok"])?;
+    // 2. Graph Inspector `Canvas`: Page Background Fill (`Transparent` -> None).
+    open_menu_dialog(&mut drv, "ui.inspector.open", json!({ "sheet_id": "g-xy", "tab": "canvas" }))?;
+    drv.click_widget_id("inspector.graph.paper_fill.transparent")?;
     assert_eq!(drv.state().app.document().graph_sheet(&SheetId::new("g-xy")).ok_or("g-xy")?.spec.paper_fill, None);
 
     // 3. LayoutSheet: Trailing Studio `Equalize Scaling...`, Z-order chips, and right-click ZLayer::ContextMenu.

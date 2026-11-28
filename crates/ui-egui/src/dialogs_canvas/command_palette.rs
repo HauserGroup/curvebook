@@ -366,8 +366,7 @@ fn build_default_params(command_id: &str, session: Option<&Session>) -> Value {
                 obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
             }
         }
-        "ui.graph.axes.open"
-        | "ui.graph.format.open"
+        "ui.inspector.open"
         | "ui.changeGraphType.open"
         | "ui.formatPoints.open"
         | "ui.applyStyleFrom.open"

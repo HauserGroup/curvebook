@@ -130,20 +130,17 @@ fn wf59_human_layout_equalize_scaling_transparent_overlay_and_inset() -> TestRes
     run.click("toolbar.graph_type")?;
     run.click("graph_type.card.col.box_whisker")?;
     run.commit_modal_ok()?;
-    run.click("toolbar.format_graph")?;
-    run.click("edit.tab.format_graph.settings")?;
-    run.click("format_graph.paper_fill.transparent")?;
-    run.commit_modal_ok()?;
-    run.click("toolbar.axes")?;
-    run.click("edit.tab.axes.x")?;
-    run.click("axes.tick_dir.none")?;
-    run.click("axes.show_tick_labels")?;
-    run.commit_modal_ok()?;
-    run.click("toolbar.axes")?;
-    run.click("edit.tab.axes.y")?;
-    run.click("axes.tick_dir.none")?;
-    run.click("axes.show_tick_labels")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.click("inspector.graph.tab.canvas")?;
+    run.inspector_click("inspector.graph.paper_fill.transparent")?;
+    run.click("inspector.graph.tab.axes")?;
+    run.inspector_click("inspector.graph.axes.target.X")?;
+    run.ensure_graph_inspector_advanced("axes")?;
+    run.inspector_click("inspector.graph.axes.tick_dir.none")?;
+    run.inspector_click("inspector.graph.axes.show_tick_labels")?;
+    run.inspector_click("inspector.graph.axes.target.Y")?;
+    run.inspector_click("inspector.graph.axes.tick_dir.none")?;
+    run.inspector_click("inspector.graph.axes.show_tick_labels")?;
     {
         let g_box = run.document().graph_sheet(&g_box_id).ok_or("WF-59 missing g_box")?;
         ensure(g_box.spec.paper_fill.is_none(), "WF-59 transparent paper_fill failed")?;
@@ -334,14 +331,14 @@ fn wf60_human_subset_regression_decoupled_points_and_red_outlier_override() -> T
 
     // 5) Attach linear regression overlay on Series 1 AND decouple Show data points off while keeping Show fitted curve on.
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("format_graph.series_next")?;
-    run.click("format_graph.overlay.attach.0")?;
-    run.click("format_graph.show_raw_data")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.inspector_click("inspector.graph.series.1")?;
+    run.inspector_click("inspector.graph.show_raw_data")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.overlay.attach.0")?;
     {
         let doc = run.document();
-        let gs = doc.graph_sheet(&gs_id).ok_or("WF-60 missing graph after FormatGraph")?;
+        let gs = doc.graph_sheet(&gs_id).ok_or("WF-60 missing graph after Graph Inspector edit")?;
         ensure(!gs.spec.series[1].show_raw_data, "WF-60 series 1 Show data points must be decoupled off")?;
         ensure(
             gs.spec.series[1].regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == lin_id),
@@ -447,10 +444,9 @@ fn wf61_human_per_column_normalized_heatmap_and_vertical_column_titles() -> Test
     run.click("toolbar.graph_type")?;
     run.click("graph_type.card.diag.heatmap")?;
     run.commit_modal_ok()?;
-    run.click("toolbar.format_graph")?;
-    run.click("edit.tab.format_graph.color_mapping")?;
-    run.click("format_graph.heatmap.cmap.Viridis")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.heatmap.cmap.Viridis")?;
     let _raw_svg = graph_svg(run.document(), g_raw_id.as_str())?;
 
     // Run Analyze > Normalize (0%-100% per dataset + `[x] Create a new graph of the results`), creating linked Heatmap directly.
@@ -472,10 +468,9 @@ fn wf61_human_per_column_normalized_heatmap_and_vertical_column_titles() -> Test
     run.click("toolbar.graph_type")?;
     run.click("graph_type.card.diag.heatmap")?;
     run.commit_modal_ok()?;
-    run.click("toolbar.format_graph")?;
-    run.click("edit.tab.format_graph.heatmap_labels")?;
-    run.click("format_graph.heatmap.angle.90")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.heatmap.angle.90")?;
 
     {
         let gs = run.document().graph_sheet(&g_norm_id).ok_or("WF-61 missing g_norm")?;
@@ -753,28 +748,26 @@ fn wf63_human_forest_plot_upper_lower_limits_and_null_reference_line() -> TestRe
     )?;
     let svg_no_diamond = graph_svg(run.document(), gs_id.as_str())?;
 
-    // Toggle pooled diamond on via Format Graph (`R13.10` forest_show_pooled_diamond).
-    run.click("toolbar.format_graph")?;
-    run.click("format_graph.forest_show_pooled_diamond")?;
-    run.commit_modal_ok()?;
+    // Toggle pooled diamond on via Graph Inspector (`Data -> Advanced`).
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.forest_show_pooled_diamond")?;
     ensure(
         run.document().graph_sheet(&gs_id).ok_or("WF-63 missing graph")?.spec.forest_show_pooled_diamond,
-        "WF-63 format_graph.forest_show_pooled_diamond toggle must enable pooled diamond",
+        "WF-63 inspector.graph.forest_show_pooled_diamond toggle must enable pooled diamond",
     )?;
     let svg_with_diamond = graph_svg(run.document(), gs_id.as_str())?;
     ensure(svg_with_diamond != svg_no_diamond, "WF-63 pooled diamond toggle must alter forest plot SVG")?;
 
-    // Add X = 1.0 dotted "No Effect" vertical reference line via Format Axes > Additional Ticks (`draw_gridline` defaults true; click twice to verify toggle).
-    run.click("toolbar.axes")?;
-    run.click("edit.tab.axes.x")?;
-    run.click("axes.additional_ticks.open")?;
-    run.replace_textbox("axes.add_tick.value", "1.0")?;
-    run.replace_textbox("axes.add_tick.label", "No Effect")?;
-    run.click("axes.add_tick.gridline")?;
-    run.click("axes.add_tick.gridline")?;
-    run.click("axes.add_tick.save")?;
-    run.click("axes.add_tick.close")?;
-    run.commit_modal_ok()?;
+    // Add X = 1.0 dotted "No Effect" vertical reference line via Graph Inspector `Axes -> Advanced` (`draw_gridline` defaults true; click twice to verify toggle).
+    run.click("inspector.graph.tab.axes")?;
+    run.inspector_click("inspector.graph.axes.target.X")?;
+    run.ensure_graph_inspector_advanced("axes")?;
+    run.inspector_replace_textbox("inspector.graph.axes.add_tick.value", "1.0")?;
+    run.inspector_replace_textbox("inspector.graph.axes.add_tick.label", "No Effect")?;
+    run.inspector_click("inspector.graph.axes.add_tick.gridline")?;
+    run.inspector_click("inspector.graph.axes.add_tick.gridline")?;
+    run.inspector_click("inspector.graph.axes.add_tick.save")?;
 
     {
         let gs = run.document().graph_sheet(&gs_id).ok_or("WF-63 missing graph")?;
@@ -858,22 +851,21 @@ fn wf64_human_population_pyramid_horizontal_stacked_and_unsigned_ticks() -> Test
     run.click("graph_type.card.grouped.stacked")?;
     run.commit_modal_ok()?;
 
-    // Switch to Horizontal (`R13.10`) + All Data Sets 0.5 pt bar borders (`bar_border_width_pt` + `Apply Globally`).
-    run.click("toolbar.format_graph")?;
-    run.click("edit.tab.format_graph.series")?;
-    run.click("format_graph.orientation.horizontal")?;
-    run.click("edit.tab.format_graph.appearance")?;
-    run.click("format_graph.apply_globally")?;
-    set_scrub_field_wf(&mut run, "format_graph.bar_border_width_pt", 56.0, "0.5")?;
-    run.commit_modal_ok()?;
+    // Switch to Horizontal (`R13.10`) + All Data Sets 0.5 pt bar borders (`bar_border_width_pt` + `Apply Globally`) via Graph Inspector.
+    run.click("toolbar.format")?;
+    run.inspector_click("inspector.graph.orientation.horizontal")?;
+    run.inspector_click("inspector.graph.apply_all")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.scroll_inspector_to("inspector.graph.bar_border_width_pt")?;
+    set_scrub_field_wf(&mut run, "inspector.graph.bar_border_width_pt", 56.0, "0.5")?;
 
     // Set unsigned X ticks (`|x| Abs`) confirming categorical guard.
-    run.click("toolbar.axes")?;
-    run.click("edit.tab.axes.x")?;
-    run.click("axes.tick_format.abs_decimal")?;
-    run.click("axes.categorical_guard.confirm_checkbox")?;
-    run.click("axes.categorical_guard.confirm_btn")?;
-    run.commit_modal_ok()?;
+    run.click("inspector.graph.tab.axes")?;
+    run.inspector_click("inspector.graph.axes.target.X")?;
+    run.ensure_graph_inspector_advanced("axes")?;
+    run.inspector_click("inspector.graph.axes.tick_format.abs_decimal")?;
+    run.inspector_click("inspector.graph.axes.guard.confirm_checkbox")?;
+    run.inspector_click("inspector.graph.axes.guard.confirm_btn")?;
 
     {
         let gs = run.document().graph_sheet(&gs_id).ok_or("WF-64 missing graph")?;
@@ -966,11 +958,11 @@ fn wf65_human_spaghetti_plot_replicate_trajectories_vs_subject_traces() -> TestR
 
     let g_rep_id = graph_for_source(run.document(), &rep_sid)?;
     run.select_sheet(&g_rep_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("format_graph.apply_globally")?;
-    run.click("format_graph.show_symbols")?;
-    run.click("format_graph.replicate_lines.individual_trajectories")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.inspector_click("inspector.graph.apply_all")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.show_symbols")?;
+    run.inspector_click("inspector.graph.replicate_lines.individual_trajectories")?;
 
     let scene = compile_graph(run.document().graph_sheet(&g_rep_id).ok_or("WF-65 graph")?, run.document()).map_err(|e| e.to_string())?;
     let first_pt = scene.plotted_points.first().ok_or("WF-65 expected spaghetti plotted_points")?;
@@ -1013,12 +1005,13 @@ fn wf65_human_spaghetti_plot_replicate_trajectories_vs_subject_traces() -> TestR
     }
     let g_subj_id = graph_for_source(run.document(), &subj_sid)?;
     run.select_sheet(&g_subj_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("format_graph.apply_globally")?;
-    run.click("format_graph.show_symbols")?;
-    run.click("edit.tab.format_graph.settings")?;
-    run.click("format_graph.palette.PaulTolBright")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    if !run.state().views.trailing_studio.graph_inspector.apply_all_series {
+        run.inspector_click("inspector.graph.apply_all")?;
+    }
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.show_symbols")?;
+    run.inspector_click("inspector.graph.palette.PaulTolBright")?;
     let _subj_svg = graph_svg(run.document(), g_subj_id.as_str())?;
 
     // Stage 4: verify Part (a) replicate trajectories graph against headless Session oracle.

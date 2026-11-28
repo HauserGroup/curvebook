@@ -150,14 +150,14 @@ fn wf25_human_violin_boxplot_bars_and_error_bars() -> TestRes {
     )?;
     let box_shot = run.screenshot_png(ScreenshotRegionTarget::Canvas)?;
 
-    // 2. Violin / Half-Violin (Raincloud) plot via Change Graph Type + Format Graph.
+    // 2. Violin / Half-Violin (Raincloud) plot via Change Graph Type + Graph Inspector.
     run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.col.violin")?;
     run.commit_modal_ok()?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.format.open")?;
-    run.click("format_graph.apply_globally")?;
-    run.click("format_graph.half_violin_with_points")?;
-    run.commit_modal_ok()?;
+    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.inspector_click("inspector.graph.apply_all")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.half_violin_with_points")?;
     ensure(
         run.document().graph_sheet(&graph_id).is_some_and(|g| {
             matches!(g.spec.series.first().map(|s| &s.gdo), Some(GraphicalDataObject::Violin { half_violin_with_points: true, .. }))
@@ -172,11 +172,13 @@ fn wf25_human_violin_boxplot_bars_and_error_bars() -> TestRes {
     run.click("graph_type.card.col.bar_replicates")?;
     run.click("graph_type.eb.sem")?;
     run.commit_modal_ok()?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.format.open")?;
-    run.click("format_graph.apply_globally")?;
-    run.click("format_graph.error_bar_metric.sem")?;
-    run.click("format_graph.error_bar_dir.upper")?;
-    run.commit_modal_ok()?;
+    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    if !run.state().views.trailing_studio.graph_inspector.apply_all_series {
+        run.inspector_click("inspector.graph.apply_all")?;
+    }
+    run.inspector_click("inspector.graph.eb_metric")?;
+    run.click("inspector.graph.eb.sem")?;
+    run.inspector_click("inspector.graph.eb_dir.upper")?;
 
     let ref_ds = run.document().data_sheet(&ds_id).ok_or("missing ds")?.clone();
     let ref_ds_id = ref_ds.id.clone();
@@ -255,11 +257,10 @@ fn wf26_human_bubble_volcano_heatmap_and_r7_to_r10() -> TestRes {
 
     let corr_hm_id = find_graph_for_source(run.document(), &corr_id, |g| g.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))?;
     run.select_sheet(&corr_hm_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.format.open")?;
-    run.click("format_graph.heatmap.cmap.Plasma")?;
-    run.click("edit.tab.format_graph.heatmap_labels")?;
-    run.click("format_graph.heatmap.annotate_cells")?;
-    run.commit_modal_ok()?;
+    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.heatmap.cmap.Plasma")?;
+    run.inspector_click("inspector.graph.heatmap.annotate_cells")?;
 
     // 2. R10 PCR leakage guard: selecting predictor 0 disables it in outcome selector while column 2 remains selectable.
     run.select_sheet(&mv_ds_id)?;
@@ -275,13 +276,12 @@ fn wf26_human_bubble_volcano_heatmap_and_r7_to_r10() -> TestRes {
     // 3. Configure 5-channel Bubble Scatter graph.
     let bubble_id = find_graph_for_source(run.document(), &mv_ds_id, |g| g.spec.kind == GraphKind::MultipleVariables)?;
     run.select_sheet(&bubble_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.format.open")?;
-    run.click("format_graph.mv.color_continuous")?;
-    run.click("edit.tab.format_graph.data_objects")?;
-    run.click("format_graph.mv.size_variable")?;
-    run.click("format_graph.mv.confidence_ellipses")?;
-    run.click("format_graph.mv.convex_hulls")?;
-    run.commit_modal_ok()?;
+    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.mv.color_continuous")?;
+    run.inspector_click("inspector.graph.mv.confidence_ellipses")?;
+    run.inspector_click("inspector.graph.mv.convex_hulls")?;
+    run.inspector_click("inspector.graph.mv.size_variable")?;
 
     // 4. Grouped table -> Multiple Row t-tests -> Volcano plot + R8/R9 checks.
     let grp_ds_id =
@@ -387,16 +387,15 @@ fn wf27_human_multi_panel_layout_drag_snap_and_style() -> TestRes {
     let target_g = find_graph_for_source(run.document(), &target_ds, |_| true)?;
     let desc_id = run.run_analyze_entry("descriptive", "analyze.entry.stats.descriptive")?;
 
-    // Style donor graph with non-default palette, bordered legend, and PlainBoxed frame.
+    // Style donor graph with non-default palette, bordered legend, and PlainBoxed frame via Graph Inspector.
     run.select_sheet(&donor_g)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.format.open")?;
-    run.click("edit.tab.format_graph.settings")?;
-    run.click("format_graph.palette.PaulTolVibrant")?;
-    run.click("format_graph.legend_bordered")?;
-    run.commit_modal_ok()?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.axes.open")?;
-    run.click("axes.frame.plain_boxed")?;
-    run.commit_modal_ok()?;
+    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.adv_palette.PaulTolVibrant")?;
+    run.click("inspector.graph.tab.legends")?;
+    run.inspector_click("inspector.graph.legend_border")?;
+    run.click("inspector.graph.tab.axes")?;
+    run.inspector_click("inspector.graph.frame.PlainBoxed")?;
 
     // Clone styling from Donor onto Target via Graph > Apply Style From...
     run.select_sheet(&target_g)?;

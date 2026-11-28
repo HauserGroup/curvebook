@@ -329,7 +329,7 @@ fn r10_9_unicode_16_locales_3_themes_4_hidpi_glyph_coverage_gate() -> TestRes {
 
             select_sheet(&mut theme_driver.state_mut().app, "graph-xy")?;
             theme_driver.state_mut().app.nav.inspector_open = true;
-            theme_driver.state_mut().app.canvas_dialogs.active_inspector = ActiveInspector::FormatGraph;
+            theme_driver.state_mut().app.canvas_dialogs.active_inspector = ActiveInspector::GraphInspector;
             theme_driver.state_mut().views = theme_driver.state().app.egui_views.clone();
             theme_driver.run_settled();
             verify_driver_parity(&theme_driver, &format!("inspector/{mode:?}/{scale}x"))?;
@@ -369,89 +369,79 @@ fn open_dialog_by_index(app: &mut UiApp, doc: &ProjectDocument, idx: usize) -> (
         }
         4 => {
             if let Some(gs) = doc.graph_sheet(&g_xy) {
-                app.canvas_dialogs.format_axes.sync_from_graph(gs, Default::default());
-            }
-            ("FormatAxes", ActiveDialog::FormatAxes { sheet_id: g_xy })
-        }
-        5 => {
-            let _ = app.canvas_dialogs.open_format_graph(doc, &g_xy);
-            ("FormatGraph", ActiveDialog::FormatGraph { graph_sheet_id: g_xy })
-        }
-        6 => {
-            if let Some(gs) = doc.graph_sheet(&g_xy) {
                 app.canvas_dialogs.change_graph_type.open_for_graph(gs, doc);
             }
             ("ChangeGraphType", ActiveDialog::ChangeGraphType { graph_sheet_id: g_xy })
         }
-        7 => {
+        5 => {
             let _ = app.canvas_dialogs.open_pairwise_comparisons(doc, &g_xy);
             ("PairwiseComparisons", ActiveDialog::PairwiseComparisons { graph_sheet_id: g_xy })
         }
-        8 => {
+        6 => {
             let _ = app.canvas_dialogs.open_bubble_plot(doc, &g_mv);
             ("BubblePlotInspector", ActiveDialog::BubblePlotInspector { graph_sheet_id: g_mv })
         }
-        9 => {
+        7 => {
             let _ = app.canvas_dialogs.open_apply_style_from(doc, &g_xy);
             ("ApplyStyleFrom", ActiveDialog::ApplyStyleFrom { target_graph_id: g_xy })
         }
-        10 => {
+        8 => {
             let _ = app.canvas_dialogs.open_page_layout_composer(doc, &lay);
             ("PageLayoutComposer", ActiveDialog::PageLayoutComposer { layout_sheet_id: lay })
         }
-        11 => {
+        9 => {
             app.canvas_dialogs.open_export_figure(&g_xy);
             ("ExportFigure", ActiveDialog::ExportFigure { sheet_id: g_xy })
         }
-        12 => {
+        10 => {
             app.canvas_dialogs.open_print_dialog(doc, Some(&g_xy), vec!["Save as PDF".into()]);
             ("Print", ActiveDialog::Print { sheet_id: Some(g_xy) })
         }
-        13 => {
+        11 => {
             app.canvas_dialogs.open_power_wizard();
             ("PowerAndSampleSize", ActiveDialog::PowerAndSampleSize)
         }
-        14 => {
+        12 => {
             app.canvas_dialogs.open_command_palette();
             ("CommandPalette", ActiveDialog::CommandPalette)
         }
-        15 => {
+        13 => {
             let _ = app.canvas_dialogs.open_convert_archetype(doc, &xy);
             ("ConvertArchetype", ActiveDialog::ConvertArchetype { sheet_id: xy })
         }
-        16 => {
+        14 => {
             app.canvas_dialogs.open_import_reshape();
             ("ImportReshape", ActiveDialog::ImportReshape)
         }
-        17 => {
+        15 => {
             app.canvas_dialogs.open_exclude_with_reason(xy.clone(), vec![GridCellCoord::new(0, 0, 0)]);
             ("ExcludeWithReason", ActiveDialog::ExcludeWithReason { sheet_id: xy })
         }
-        18 => {
+        16 => {
             let _ = app.canvas_dialogs.open_format_selected_points(doc, &g_xy, vec![(0, 0)]);
             ("FormatSelectedPoints", ActiveDialog::FormatSelectedPoints { graph_sheet_id: g_xy })
         }
-        19 => {
+        17 => {
             app.canvas_dialogs.open_randomize_groups(doc);
             ("RandomizeGroups", ActiveDialog::RandomizeGroups)
         }
-        20 => {
+        18 => {
             let _ = app.canvas_dialogs.open_random_sample_rows(doc, Some(&xy));
             ("RandomSampleRows", ActiveDialog::RandomSampleRows { source_sheet_id: Some(xy) })
         }
-        21 => {
+        19 => {
             app.canvas_dialogs.open_simulate_distributions();
             ("SimulateDistributions", ActiveDialog::SimulateDistributions)
         }
-        22 => {
+        20 => {
             let _ = app.canvas_dialogs.open_insert_model_equation(doc, &g_xy);
             ("InsertModelEquation", ActiveDialog::InsertModelEquation { graph_sheet_id: g_xy })
         }
-        23 => {
+        21 => {
             app.canvas_dialogs.open_hook_picker(doc, &xy, None);
             ("ConstantHookPicker", ActiveDialog::ConstantHookPicker { target_sheet_id: xy })
         }
-        24 => {
+        22 => {
             if let Some(rs) = doc.result_sheet(&res_rm) {
                 app.canvas_dialogs.result_view.sync_with_result(rs);
             }
@@ -505,7 +495,7 @@ fn r10_2_and_r10_16_and_r10_20_full_sheets_26_dialogs_tabs_and_7_inspectors_pari
         "result_interpret",
     )?;
 
-    // 3. All 26 non-None ActiveDialog variants
+    // 3. All 24 non-None ActiveDialog variants
     select_sheet(&mut app, "data-xy")?;
     let mut doc = app.document().clone();
     let anova_spec = AnalysisSpec::new(
@@ -517,7 +507,7 @@ fn r10_2_and_r10_16_and_r10_20_full_sheets_26_dialogs_tabs_and_7_inspectors_pari
     doc.add_result_sheet(curvebook_doc::ResultSheet::new(anova_spec).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
 
     let mut dlg_driver = make_shell_driver(app.clone(), metrics);
-    for idx in 0..26 {
+    for idx in 0..24 {
         dlg_driver.state_mut().app.canvas_dialogs.close_dialog();
         let (name, dialog) = open_dialog_by_index(&mut dlg_driver.state_mut().app, &doc, idx);
         dlg_driver.state_mut().app.canvas_dialogs.active_dialog = dialog;
@@ -567,12 +557,11 @@ fn r10_2_and_r10_16_and_r10_20_full_sheets_26_dialogs_tabs_and_7_inspectors_pari
     verify_modal_tab_sweep(&app, metrics, &["power.stage.1", "power.stage.2", "power.stage.3", "power.stage.4"], "power_wizard")?;
     app.canvas_dialogs.close_dialog();
 
-    // 5. All 7 ActiveInspector variants
-    let mut insp_driver = make_shell_driver(app, metrics);
+    // 5. All 6 ActiveInspector variants + 5 Graph Inspector tabs
+    let mut insp_driver = make_shell_driver(app.clone(), metrics);
     for (insp, sheet_id, open) in [
         (ActiveInspector::None, "data-xy", false),
-        (ActiveInspector::FormatGraph, "graph-xy", true),
-        (ActiveInspector::FormatAxes, "graph-xy", true),
+        (ActiveInspector::GraphInspector, "graph-xy", true),
         (ActiveInspector::PairwiseComparisons, "graph-xy", true),
         (ActiveInspector::BubblePlot, "graph-mv", true),
         (ActiveInspector::PageLayout, "layout-1", true),
@@ -586,7 +575,23 @@ fn r10_2_and_r10_16_and_r10_20_full_sheets_26_dialogs_tabs_and_7_inspectors_pari
         insp_driver.run_settled();
         verify_driver_parity(&insp_driver, &format!("inspector/{insp:?}"))?;
     }
-    eprintln!("[R10.2/16/20 egui] Verified Welcome, 5 sheet types, all 26 dialogs, multi-tab modals, and all 7 inspector variants.");
+    select_sheet(&mut app, "graph-xy")?;
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.canvas_dialogs.active_inspector = ActiveInspector::GraphInspector;
+    verify_modal_tab_sweep(
+        &app,
+        metrics,
+        &[
+            "inspector.graph.tab.data",
+            "inspector.graph.tab.axes",
+            "inspector.graph.tab.legends",
+            "inspector.graph.tab.annotations",
+            "inspector.graph.tab.canvas",
+        ],
+        "graph_inspector_tabs",
+    )?;
+    eprintln!("[R10.2/16/20 egui] Verified Welcome, 5 sheet types, all 24 dialogs, multi-tab modals, and all 6 inspector variants + 5 graph tabs.");
     Ok(())
 }
 

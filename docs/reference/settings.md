@@ -16,6 +16,7 @@ The desktop app saves its settings in `preferences.json` (schema version 1, maxi
 | `locale` | string \| `null` | BCP-47 UI locale code (e.g., `"en"`, `"de"`, `"pt-BR"`, `"ar"`). |
 | `theme` | string \| `null` | Desktop theme: `"light"`, `"dark"`, or `"high-contrast"`. |
 | `shortcuts` | object \| `null` | Map from command ID to key combination (e.g., `{"ui.gallery.toggle": "Ctrl+Alt+G"}`). |
+| `workspace_layout` | object \| `null` | Remembered pane visibility (`navigator_open`, `family_open`, `inspector_open`), collapsed rail state, and dock widths in logical points. Omitted when set to defaults. |
 
 How CurveBook handles the preference file:
 

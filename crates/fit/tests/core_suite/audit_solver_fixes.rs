@@ -16,8 +16,8 @@ use curvebook_fit::types::{
     DataPoint, HookContext, MultivarExtractionSpec, UnknownResponse, extract_datasets_from_sheet_with_options, parse_leading_number,
 };
 use curvebook_fit::{
-    EquationCategory, ParametricModel, detect_log_x_scale_mismatch, detect_raw_non_log10_x_scale, is_log_x_equation_id,
-    non_log_counterpart_equation_id, suggested_default_dose_response_equation,
+    EquationCategory, ParametricModel, detect_dose_response_x_scale_mismatch, detect_log_x_scale_mismatch, detect_raw_non_log10_x_scale,
+    is_log_x_equation_id, log_x_counterpart_equation_id, non_log_counterpart_equation_id, suggested_default_dose_response_equation,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::norm_ppf;
@@ -609,8 +609,13 @@ fn ext_01_raw_x_scale_detection_and_nonlinear_checklist_warning() {
     ] {
         assert!(is_log_x_equation_id(id), "{id} must be recognized as log10(X)");
         assert_eq!(non_log_counterpart_equation_id(id), counterpart, "{id}");
+        if let Some(non_log) = counterpart {
+            let canonical_log = curvebook_fit::get_builtin_model(id).unwrap().id().to_owned();
+            assert_eq!(log_x_counterpart_equation_id(non_log), Some(canonical_log.as_str()), "reverse counterpart for {non_log}");
+        }
     }
     assert!(!is_log_x_equation_id("agonist_vs_response_4pl") && !is_log_x_equation_id("log_gaussian"));
+    assert_eq!(log_x_counterpart_equation_id("michaelis_menten"), None);
 
     let raw_molar = [1e-9, 1e-8, 1e-7, 1e-6];
     for xs in [&raw_molar[..], &[0.01, 0.1, 1.0, 10.0][..], &[0.0, 10.0, 30.0, 100.0, 300.0][..]] {
@@ -620,12 +625,28 @@ fn ext_01_raw_x_scale_detection_and_nonlinear_checklist_warning() {
             detect_log_x_scale_mismatch("log_agonist_vs_response_4pl", xs).unwrap().suggested_equation_id.as_deref(),
             Some("agonist_vs_response_4pl")
         );
+        assert_eq!(
+            detect_dose_response_x_scale_mismatch("log_agonist_vs_response_4pl", xs).unwrap().suggested_equation_id.as_deref(),
+            Some("agonist_vs_response_4pl")
+        );
+        assert!(detect_dose_response_x_scale_mismatch("agonist_vs_response_4pl", xs).is_none());
         assert_eq!(detect_log_x_scale_mismatch("one_site_fit_ki", xs).unwrap().suggested_equation_id, None);
     }
-    for log_xs in [&[-9.0, -8.0, -7.0, -6.0, -5.0][..], &[-3.0, -2.0, -1.0, 0.0, 1.0, 2.0][..], &[0.0, 1.0, 2.0, 3.0, 4.0][..]] {
+    for log_xs in [&[-9.0, -8.0, -7.0, -6.0, -5.0][..], &[-3.0, -2.0, -1.0, 0.0, 1.0, 2.0][..]] {
         assert!(detect_raw_non_log10_x_scale(log_xs).is_none());
         assert_eq!(suggested_default_dose_response_equation(log_xs), "log_agonist_vs_response_4pl");
         assert!(detect_log_x_scale_mismatch("log_agonist_vs_response_4pl", log_xs).is_none());
+        assert!(detect_dose_response_x_scale_mismatch("log_agonist_vs_response_4pl", log_xs).is_none());
+        assert_eq!(
+            detect_dose_response_x_scale_mismatch("agonist_vs_response_4pl", log_xs).unwrap().suggested_equation_id.as_deref(),
+            Some("log_agonist_vs_response_4pl")
+        );
+    }
+    for non_neg_small in [&[0.0, 1.0, 2.0, 3.0, 4.0][..], &[0.5, 1.0, 2.5, 5.0, 10.0, 20.0][..]] {
+        assert!(detect_raw_non_log10_x_scale(non_neg_small).is_none());
+        assert_eq!(suggested_default_dose_response_equation(non_neg_small), "log_agonist_vs_response_4pl");
+        assert!(detect_log_x_scale_mismatch("log_agonist_vs_response_4pl", non_neg_small).is_none());
+        assert!(detect_dose_response_x_scale_mismatch("agonist_vs_response_4pl", non_neg_small).is_none());
     }
 
     let sheet_molar = xy_sheet_single("xy-molar", "Molar", "Drug", &raw_molar, &raw_molar.map(|c| 10.0 + 90.0 * c / (3e-8 + c)));

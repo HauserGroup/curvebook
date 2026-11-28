@@ -67,6 +67,14 @@ pub enum UnsavedCloseAction {
     Cancel,
 }
 
+/// Caller context that triggered the shared `Unsaved Changes` guard modal (`R10.38`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum UnsavedChangesPromptContext {
+    #[default]
+    WindowClose,
+    ImportDataOpenAsNewProject,
+}
+
 /// Snapshot of live preferences captured on modal open so `Cancel` / `Escape` reverts live previews.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreferencesSnapshot {
@@ -171,7 +179,9 @@ pub struct AppModalsEguiState {
     pub preferences_open: bool,
     pub preferences: PreferencesModalState,
     pub unsaved_changes_open: bool,
+    pub unsaved_changes_context: UnsavedChangesPromptContext,
     pub pending_unsaved_action: Option<UnsavedCloseAction>,
+    pub pending_unsaved_context: Option<UnsavedChangesPromptContext>,
     pub find_replace_open: bool,
     pub find_replace: FindReplaceModalState,
     pub export_width_spinner: ScrubUnitFieldState,
@@ -191,7 +201,9 @@ impl Default for AppModalsEguiState {
             preferences_open: false,
             preferences: PreferencesModalState::default(),
             unsaved_changes_open: false,
+            unsaved_changes_context: UnsavedChangesPromptContext::WindowClose,
             pending_unsaved_action: None,
+            pending_unsaved_context: None,
             find_replace_open: false,
             find_replace: FindReplaceModalState::default(),
             export_width_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
@@ -230,6 +242,7 @@ impl AppModalsEguiState {
         self.preferences.reset_scale_spinner();
         self.preferences_open = false;
         self.unsaved_changes_open = false;
+        self.unsaved_changes_context = UnsavedChangesPromptContext::WindowClose;
         self.find_replace_open = false;
         self.find_replace.match_count = 0;
         self.find_replace.status_message = None;

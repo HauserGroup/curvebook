@@ -1626,6 +1626,8 @@ pub struct GridViewState {
     pub formula_bar: FormulaBarState,
     pub import_wizard: ImportPasteWizardState,
     #[serde(default)]
+    pub import_preview: crate::import_preview_state::SpreadsheetImportPreviewState,
+    #[serde(default)]
     pub import_reshape: ImportReshapeState,
     #[serde(default)]
     pub import_paste: crate::import_paste::ImportPasteState,

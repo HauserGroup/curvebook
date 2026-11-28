@@ -726,9 +726,7 @@ pub fn evaluate_dialog_button(dialogs: &CanvasDialogState, doc: &ProjectDocument
         }
         ActiveDialog::EditAnalysisParameters { .. }
         | ActiveDialog::ChangeGraphType { .. }
-        | ActiveDialog::FormatAxes { .. }
         | ActiveDialog::PairwiseComparisons { .. }
-        | ActiveDialog::FormatGraph { .. }
         | ActiveDialog::FormatEmbeddedTable { .. }
         | ActiveDialog::FormatImage { .. } => {
             if !matches!(norm.as_str(), "ok" | "apply") {
@@ -796,15 +794,14 @@ pub fn evaluate_dialog_button(dialogs: &CanvasDialogState, doc: &ProjectDocument
                 ControlEnablement::enabled()
             }
         }
-        ActiveDialog::FormatAxes { .. }
-        | ActiveDialog::FormatGraph { .. }
-        | ActiveDialog::ChangeGraphType { .. }
+        ActiveDialog::ChangeGraphType { .. }
         | ActiveDialog::BubblePlotInspector { .. }
         | ActiveDialog::ApplyStyleFrom { .. }
         | ActiveDialog::PageLayoutComposer { .. }
         | ActiveDialog::ExportFigure { .. }
         | ActiveDialog::ConvertArchetype { .. }
         | ActiveDialog::ImportReshape
+        | ActiveDialog::ImportDataPreview
         | ActiveDialog::ExcludeWithReason { .. }
         | ActiveDialog::ConstantHookPicker { .. }
         | ActiveDialog::ResultViewer { .. }

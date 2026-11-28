@@ -948,4 +948,39 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn r10_38_unified_import_data_menu_and_retired_format_entries() -> Result<(), String> {
+        use crate::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig { in_window_menus: true, recovery_root: None, ..DesktopHostConfig::default() });
+        let wid = rt.open_window(None, ViewportMetrics::default())?;
+        let chrome = rt.window(wid)?.chrome_state();
+        let file_sec = chrome.sections.iter().find(|s| s.menu_key == "menu.file").ok_or("missing menu.file")?;
+
+        let import_data = file_sec.items.iter().find(|i| i.command_id == "ui.import.data.open").ok_or("missing ui.import.data.open")?;
+        assert_eq!((import_data.localized_label.as_str(), import_data.shortcut.as_str()), ("Import Data", "Cmd+I"));
+        let plate_ed = file_sec.items.iter().find(|i| i.command_id == "ui.import.reshape.open").ok_or("missing ui.import.reshape.open")?;
+        assert_eq!(plate_ed.localized_label, "Plate Map Editor");
+        for kept in ["table.importPzfx", "table.importPrism", "ui.import.warnings.open"] {
+            assert!(file_sec.items.iter().any(|i| i.command_id == kept), "File > Import missing `{kept}`");
+        }
+        for retired in ["table.importCsv", "table.importXlsx", "table.importPlateMap", "table.importTidyLong"] {
+            assert!(!file_sec.items.iter().any(|i| i.command_id == retired), "File > Import must retire `{retired}`");
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let mut mac_host = MacNativeMenuHost::new();
+            mac_host.sync_from_chrome(&chrome)?;
+            let mac_file = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.file").ok_or("missing macOS menu.file")?;
+            assert!(mac_file.items.iter().any(|i| i.command_id == "ui.import.data.open" && i.label == "Import Data" && i.shortcut == "Cmd+I"));
+            assert!(mac_file.items.iter().any(|i| i.command_id == "ui.import.reshape.open" && i.label == "Plate Map Editor"));
+            for retired in ["table.importCsv", "table.importXlsx", "table.importPlateMap", "table.importTidyLong"] {
+                assert!(!mac_file.items.iter().any(|i| i.command_id == retired), "macOS File > Import must retire `{retired}`");
+            }
+        }
+        Ok(())
+    }
 }

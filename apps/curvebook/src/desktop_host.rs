@@ -1670,6 +1670,7 @@ pub fn menu_action_triggers_native_file_dialog(command_id: &str) -> bool {
             | "project.saveTemplate"
             | "project.instantiateTemplate"
             | "project.exportPzfx"
+            | "ui.import.data.open"
             | "table.importCsv"
             | "table.importPrism"
             | "table.importPzfx"
@@ -2376,6 +2377,73 @@ impl DesktopHostRuntime {
         self.dispatch_native_file_command_with_params(window_id, command_id, &json!({}))
     }
 
+    /// Handle the single typed spreadsheet-import request (`R10.38`) shared across native menus,
+    /// in-window menus, shortcut (`Cmd+I`), Command Palette, Welcome Hub, and desktop file drop.
+    ///
+    /// Supplies the native OS file chooser (`xlsx`, `csv`, `tsv`) only when `request.needs_file()`
+    /// is true; once a path is known, validates it under the window's path policy and opens the
+    /// unified spreadsheet import preview (`ActiveDialog::ImportDataPreview`).
+    ///
+    /// # Errors
+    /// Returns an error if another blocking modal dialog is open, the file chooser fails, the path
+    /// is rejected by policy, or the file cannot be read or decoded.
+    pub fn handle_spreadsheet_import_request(
+        &mut self,
+        window_id: DesktopWindowId,
+        request: curvebook_ui_egui::SpreadsheetImportRequest,
+    ) -> Result<DesktopEventOutcome, String> {
+        {
+            let win = self.window(window_id)?;
+            let replacing_own_preview =
+                matches!(win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportDataPreview);
+            if win.app().has_open_modal() && !replacing_own_preview {
+                return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
+            }
+        }
+
+        let resolved_request = if request.needs_file() {
+            if let Some(adapter) = self.file_dialog_adapter.as_ref().map(Arc::clone) {
+                let req = NativeFileDialogRequest {
+                    command_id: String::from("ui.import.data.open"),
+                    kind: NativeFileDialogKind::OpenFile,
+                    filter_label: String::from("Spreadsheets (.xlsx, .csv, .tsv)"),
+                    extensions: vec![String::from("xlsx"), String::from("csv"), String::from("tsv")],
+                    default_file_name: None,
+                };
+                match adapter.pick(&req)? {
+                    Some(chosen) => {
+                        let validated = self.validate_host_path_for_window(Some(window_id), &chosen)?;
+                        curvebook_ui_egui::SpreadsheetImportRequest::for_path(validated.to_string_lossy().into_owned(), request.trigger)
+                    }
+                    None => return Ok(Self::cancelled_file_dialog_outcome(window_id, "ui.import.data.open")),
+                }
+            } else {
+                request
+            }
+        } else if let Some(ref raw_path) = request.path {
+            let validated = self.validate_host_path_for_window(Some(window_id), Path::new(raw_path))?;
+            curvebook_ui_egui::SpreadsheetImportRequest::for_path(validated.to_string_lossy().into_owned(), request.trigger)
+        } else {
+            request
+        };
+
+        let win = self.window_mut(window_id)?;
+        win.hovered_files.clear();
+        win.app_mut().open_spreadsheet_import_request(&resolved_request)?;
+        Ok(DesktopEventOutcome {
+            handled: true,
+            action: String::from("import.preview_opened"),
+            window_id: Some(window_id),
+            command_id: Some(String::from("ui.import.data.open")),
+            command_result: Some(json!({
+                "dialog": "ImportDataPreview",
+                "path": resolved_request.path,
+                "preview": true,
+            })),
+            ..Default::default()
+        })
+    }
+
     /// Route a file-backed desktop command with explicit JSON `params` (such as `{"path": "..."}`
     /// from the Welcome Hub open pane or `{"sheet_id": "..."}` from the Export dialog) through the
     /// desktop host file/save flow (`R15-GUI-13`, `R15-GUI-23`).
@@ -2388,6 +2456,19 @@ impl DesktopHostRuntime {
         command_id: &str,
         params: &Value,
     ) -> Result<Option<DesktopEventOutcome>, String> {
+        if command_id == "ui.import.data.open" {
+            let req =
+                curvebook_ui_egui::SpreadsheetImportRequest::from_command_params(params, curvebook_ui_egui::SpreadsheetImportTrigger::MenuOrCommand);
+            return self.handle_spreadsheet_import_request(window_id, req).map(Some);
+        }
+        if matches!(command_id, "table.importCsv" | "table.importXlsx")
+            && params.get("merge").and_then(Value::as_bool).is_none()
+            && params.get("new_window").and_then(Value::as_bool) != Some(true)
+        {
+            let req =
+                curvebook_ui_egui::SpreadsheetImportRequest::from_command_params(params, curvebook_ui_egui::SpreadsheetImportTrigger::MenuOrCommand);
+            return self.handle_spreadsheet_import_request(window_id, req).map(Some);
+        }
         if matches!(command_id, "project.open" | "file.open" | "project.instantiateTemplate" | "project.merge")
             && let Some(explicit_path) = params.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
         {
@@ -2998,11 +3079,16 @@ impl DesktopHostRuntime {
     }
 
     fn sync_preferences_from_window(&mut self, source_id: DesktopWindowId) {
-        let Some((locale, theme_mode, ui_scale, shortcuts, desc_default)) = self
-            .windows
-            .get(&source_id)
-            .map(|w| (w.app.locale.clone(), w.app.theme.mode, w.app.ui_scale(), w.app.shortcuts.clone(), w.app.saved_descriptive_default().cloned()))
-        else {
+        let Some((locale, theme_mode, ui_scale, shortcuts, desc_default, workspace_layout)) = self.windows.get(&source_id).map(|w| {
+            (
+                w.app.locale.clone(),
+                w.app.theme.mode,
+                w.app.ui_scale(),
+                w.app.shortcuts.clone(),
+                w.app.saved_descriptive_default().cloned(),
+                w.app.workspace_layout_preferences(),
+            )
+        }) else {
             return;
         };
         for (&win_id, win) in &mut self.windows {
@@ -3023,6 +3109,9 @@ impl DesktopHostRuntime {
             }
             if win.app.saved_descriptive_default() != desc_default.as_ref() {
                 win.app.set_saved_descriptive_default(desc_default.clone());
+            }
+            if win.app.workspace_layout_preferences().fingerprint() != workspace_layout.fingerprint() {
+                win.app.apply_workspace_layout_preferences(workspace_layout);
             }
             win.app.sync_views();
         }
@@ -3361,6 +3450,7 @@ impl DesktopHostRuntime {
             let _ = app.set_ui_scale(donor.app.ui_scale());
             app.shortcuts = donor.app.shortcuts.clone();
             app.set_saved_descriptive_default(donor.app.saved_descriptive_default().cloned());
+            app.apply_workspace_layout_preferences(donor.app.workspace_layout_preferences());
         }
         if let Err(err) = configure_app_overrides(&mut app, &self.config) {
             if let Some((_, journal, _)) = recovery {
@@ -3601,6 +3691,15 @@ impl DesktopHostRuntime {
             }
         }
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
+        if !is_unpacked_project_target(&resolved_path) && curvebook_ui_egui::SpreadsheetFileKind::from_path(&resolved_path).is_some() {
+            return self.handle_spreadsheet_import_request(
+                window_id,
+                curvebook_ui_egui::SpreadsheetImportRequest::for_path(
+                    resolved_path.to_string_lossy().into_owned(),
+                    curvebook_ui_egui::SpreadsheetImportTrigger::FileDrop,
+                ),
+            );
+        }
         if !self.config.new_instance
             && let Some(command_id) = drop_import_mode_command_for_path(&resolved_path)
         {
@@ -3636,6 +3735,18 @@ impl DesktopHostRuntime {
             return Err(String::from(msg));
         }
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
+        if !self.config.new_instance
+            && !is_unpacked_project_target(&resolved_path)
+            && curvebook_ui_egui::SpreadsheetFileKind::from_path(&resolved_path).is_some()
+        {
+            return self.handle_spreadsheet_import_request(
+                window_id,
+                curvebook_ui_egui::SpreadsheetImportRequest::for_path(
+                    resolved_path.to_string_lossy().into_owned(),
+                    curvebook_ui_egui::SpreadsheetImportTrigger::MenuOrCommand,
+                ),
+            );
+        }
         if !self.config.new_instance
             && let Some(command_id) = interchange_import_command_for_extension(&resolved_path)
             && !is_unpacked_project_target(&resolved_path)
@@ -3826,6 +3937,13 @@ impl DesktopHostRuntime {
         {
             let win = self.window_mut(window_id)?;
             win.chrome_dispatched_actions.push(trimmed.to_owned());
+        }
+
+        if matches!(trimmed, "ui.import.data.open" | "table.importCsv" | "table.importXlsx") {
+            return self.handle_spreadsheet_import_request(
+                window_id,
+                curvebook_ui_egui::SpreadsheetImportRequest::choose_file(curvebook_ui_egui::SpreadsheetImportTrigger::MenuOrCommand),
+            );
         }
 
         let route = {
@@ -4297,8 +4415,7 @@ pub enum DesktopDialogOpener {
     WelcomeFromTemplate,
     ImportWizardPaste,
     ImportWizardPasteLink,
-    ImportWizardExternalFile,
-    ImportWizardXlsx,
+    ImportDataPreview,
     VariablesDialog,
     EditAnalysisParameters,
     ChangeDataAnalyzed,
@@ -4374,14 +4491,17 @@ fn resolve_host_or_ui_route(
         "ui.clipboard.copyForSlides" => Ok(Some(DesktopCommandRoute::HostAction { action: "ui.clipboard.copyForSlides" })),
         "edit.paste" => Ok(Some(DesktopCommandRoute::HostAction { action: "edit.paste" })),
         "table.pasteTranspose" => Ok(Some(DesktopCommandRoute::HostAction { action: "table.pasteTranspose" })),
-        "toolbar.axes" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.graph.axes.open"),
+        "toolbar.format" => Ok(Some(DesktopCommandRoute::UiCommand {
+            ui_command_id: String::from("ui.inspector.open"),
             params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
         })),
         "file.print" => Ok(Some(DesktopCommandRoute::UiCommand {
             ui_command_id: String::from("ui.print.open"),
             params: sheet_id_obj_or_empty(resolve_any_sheet_id(doc)),
         })),
+        "ui.import.data.open" => {
+            Ok(Some(DesktopCommandRoute::UiDialogOpener { kind: DesktopDialogOpener::ImportDataPreview, target_sheet_id: None, query: None }))
+        }
         "ui.export.allTablesCsv" => {
             Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.export.allTablesCsv.open"), params: json!({}) }))
         }
@@ -4393,10 +4513,7 @@ fn resolve_host_or_ui_route(
             let filter = variant.unwrap_or_else(|| next_preview_filter_name(app.preview_filter));
             Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.previewFilter.set"), params: json!({ "filter": filter }) }))
         }
-        "ui.workspacePreset.set" => {
-            let preset = variant.unwrap_or("default");
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.workspacePreset.set"), params: json!({ "preset": preset }) }))
-        }
+        "ui.workspace.reset" => Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.workspace.reset"), params: json!({}) })),
         "ui.locale.set" => {
             let locale = variant.unwrap_or_else(|| next_locale_code(&app.locale));
             Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.locale.set"), params: json!({ "locale": locale }) }))
@@ -4609,15 +4726,15 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
             target_sheet_id: active_data_sheet_id(doc).map(|id| id.as_str().to_owned()),
             query: None,
         })),
-        "table.importXlsx" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::ImportWizardXlsx,
+        "table.importXlsx" | "table.importCsv" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
+            kind: DesktopDialogOpener::ImportDataPreview,
             target_sheet_id: active_data_sheet_id(doc).map(|id| id.as_str().to_owned()),
             query: None,
         })),
-        "table.importCsv" | "table.importPrism" | "table.importPzfx" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::ImportWizardExternalFile,
+        "table.importPrism" | "table.importPzfx" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
+            kind: DesktopDialogOpener::CommandPalette,
             target_sheet_id: active_data_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: None,
+            query: Some(base_cmd.to_owned()),
         })),
         "table.setRowTitles" | "table.setGroupTitles" | "table.setTitles" | "table.setSubcolumnTitles" => {
             Ok(Some(DesktopCommandRoute::UiDialogOpener {
@@ -4825,14 +4942,20 @@ fn resolve_graph_layout_info_only_route(doc: &ProjectDocument, base_cmd: &str, v
             ui_command_id: String::from("ui.changeGraphType.open"),
             params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
         })),
-        "graph.setSpec" | "graph.setSeries" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.graph.format.open"),
-            params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
-        })),
-        "graph.setAxes" | "graph.setAdditionalTicks" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.graph.axes.open"),
-            params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
-        })),
+        "graph.setSpec" | "graph.setSeries" => {
+            let mut params = sheet_id_obj_or_empty(resolve_graph_sheet_id(doc));
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert(String::from("tab"), Value::String(String::from("data")));
+            }
+            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.inspector.open"), params }))
+        }
+        "graph.setAxes" | "graph.setAdditionalTicks" => {
+            let mut params = sheet_id_obj_or_empty(resolve_graph_sheet_id(doc));
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert(String::from("tab"), Value::String(String::from("axes")));
+            }
+            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.inspector.open"), params }))
+        }
         "graph.addComparisonBrackets" | "graph.setCompactLetterDisplay" => Ok(Some(DesktopCommandRoute::UiCommand {
             ui_command_id: String::from("ui.graph.pairwise.open"),
             params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
@@ -4975,19 +5098,11 @@ fn open_desktop_dialog(app: &mut UiApp, opener: DesktopDialogOpener, target_shee
             app.grid.import_wizard.target_sheet_id = parsed_target.or_else(|| active_data_sheet_id(&doc));
             Ok(json!({ "dialog": "ImportPasteWizard", "is_live_link": true }))
         }
-        DesktopDialogOpener::ImportWizardExternalFile => {
-            app.grid.import_wizard.open = true;
-            app.grid.import_wizard.is_live_link = false;
-            app.grid.import_wizard.origin_kind = ImportOriginKind::ExternalDelimitedFile;
-            app.grid.import_wizard.target_sheet_id = parsed_target.or_else(|| active_data_sheet_id(&doc));
-            Ok(json!({ "dialog": "ImportPasteWizard", "origin_kind": "ExternalDelimitedFile" }))
-        }
-        DesktopDialogOpener::ImportWizardXlsx => {
-            app.grid.import_wizard.open = true;
-            app.grid.import_wizard.is_live_link = false;
-            app.grid.import_wizard.origin_kind = ImportOriginKind::XlsxWorkbook;
-            app.grid.import_wizard.target_sheet_id = parsed_target.or_else(|| active_data_sheet_id(&doc));
-            Ok(json!({ "dialog": "ImportPasteWizard", "origin_kind": "XlsxWorkbook" }))
+        DesktopDialogOpener::ImportDataPreview => {
+            app.open_spreadsheet_import_request(&curvebook_ui_egui::SpreadsheetImportRequest::choose_file(
+                curvebook_ui_egui::SpreadsheetImportTrigger::MenuOrCommand,
+            ))?;
+            Ok(json!({ "dialog": "ImportDataPreview" }))
         }
         DesktopDialogOpener::VariablesDialog => {
             let sid = parsed_target
@@ -5078,7 +5193,7 @@ fn shortcut_uses_desktop_routing(command_id: &str) -> bool {
                 | "ui.theme.set"
                 | "ui.locale.set"
                 | "ui.previewFilter.set"
-                | "ui.workspacePreset.set"
+                | "ui.workspace.reset"
                 | "ui.canvas.applyPreset"
                 | "ui.shortcut.set"
                 | "ui.result.applyRemediation"

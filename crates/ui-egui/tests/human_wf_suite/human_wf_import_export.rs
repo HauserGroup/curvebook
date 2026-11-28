@@ -275,17 +275,31 @@ fn r10_30_human_pzfx_and_archive_import_warnings_and_live_edit() -> TestRes {
         run.assert_shell_health("R10.30-ARCHIVE")?;
     }
 
-    // --- 1C. .xlsx import from empty UiApp via File > Import ---
+    // --- 1C. .xlsx import from empty UiApp via File > Import > Import Data unified preview ---
     {
         let mut run = WorkflowRun::start("R10.30-XLSX");
-        run.script_file_dialog_for("table.importXlsx", Some(xlsx_path.clone()));
-        run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.table.importXlsx")?;
+        run.script_file_dialog_for("ui.import.data.open", Some(xlsx_path.clone()));
+        run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.ui.import.data.open")?;
 
         let reqs = run.recorded_file_dialog_requests();
         ensure(
-            reqs.iter().any(|r| r.command_id == "table.importXlsx" && r.kind == NativeFileDialogKind::OpenFile),
-            format!("R10.30-XLSX: expected OpenFile dialog request for table.importXlsx, got {reqs:?}"),
+            reqs.iter().any(|r| r.command_id == "ui.import.data.open" && r.kind == NativeFileDialogKind::OpenFile),
+            format!("R10.30-XLSX: expected OpenFile dialog request for ui.import.data.open, got {reqs:?}"),
         )?;
+
+        ensure(
+            matches!(run.active_dialog(), ActiveDialog::ImportDataPreview),
+            format!("R10.30-XLSX: expected ActiveDialog::ImportDataPreview, got {:?}", run.active_dialog()),
+        )?;
+        // Inline warnings are surfaced directly on the preview before commit.
+        ensure(
+            run.frame_meta().find_by_widget_id("import_preview.warnings_banner").is_some()
+                && run.frame_meta().find_by_widget_id("import_preview.warning.0").is_some(),
+            "R10.30-XLSX: expected inline import warnings on unified preview before commit",
+        )?;
+
+        run.click("modal.ok")?;
+        ensure(matches!(run.active_dialog(), ActiveDialog::None), "R10.30-XLSX: expected preview closed after Import")?;
 
         let mut oracle = Session::new();
         oracle
@@ -293,19 +307,13 @@ fn r10_30_human_pzfx_and_archive_import_warnings_and_live_edit() -> TestRes {
             .map_err(|e| format!("R10.30-XLSX: headless oracle import failed: {e}"))?;
         assert_datasheets_match("R10.30-XLSX", &run.document().data_sheets, &oracle.document().data_sheets)?;
 
-        ensure(
-            matches!(run.active_dialog(), ActiveDialog::ImportWarnings),
-            format!("R10.30-XLSX: expected ActiveDialog::ImportWarnings, got {:?}", run.active_dialog()),
-        )?;
+        // Warnings remain persisted and reopenable via the status footer pill without a duplicate popup.
+        run.click("status.import_warnings")?;
+        ensure(matches!(run.active_dialog(), ActiveDialog::ImportWarnings), "R10.30-XLSX: expected modal reopened via footer pill")?;
         let snap_open = inspect_ui_tree(run.app(), None, false);
         let iw = snap_open.import_warnings.as_ref().ok_or("R10.30-XLSX: ui.inspect missing import_warnings")?;
         ensure(iw.open && !iw.warnings.is_empty(), "R10.30-XLSX: expected open non-empty import_warnings in ui.inspect")?;
         ensure(iw.command_id == "table.importXlsx", format!("R10.30-XLSX: expected command_id=table.importXlsx, got {:?}", iw.command_id))?;
-
-        run.click("modal.cancel")?;
-        ensure(matches!(run.active_dialog(), ActiveDialog::None), "R10.30-XLSX: expected modal closed")?;
-        run.click("status.import_warnings")?;
-        ensure(matches!(run.active_dialog(), ActiveDialog::ImportWarnings), "R10.30-XLSX: expected modal reopened via footer pill")?;
         run.click("modal.cancel")?;
 
         // Live-edit the imported worksheet's first Y cell.
@@ -386,31 +394,28 @@ fn r10_30_human_import_replace_or_merge_on_dirty_project() -> TestRes {
         format!("R10.30-MERGE-REPLACE: replace should retain only imported .prism sheet, got {replaced_titles:?}"),
     )?;
 
-    // 3. File > Open... on .xlsx onto occupied project prompts replace-or-merge; Cancel keeps sheets, Merge adds.
+    // 3. File > Open on .xlsx onto occupied project opens the unified Import Data preview (default Add to current project);
+    //    Cancel keeps existing sheets untouched, Import adds Xlsx Assay alongside Archive Assay.
     run.script_file_dialog_for("project.open", Some(xlsx_path.clone()));
     run.open_menu_and_click("menu.file", &[], "menu.project.open")?;
-    match run.active_dialog() {
-        ActiveDialog::ImportProjectMode { command_id, .. } => {
-            ensure(command_id == "table.importXlsx", format!("File > Open (.xlsx) expected table.importXlsx prompt, got {command_id}"))?;
-        }
-        other => {
-            return Err(format!("R10.30-MERGE-REPLACE: expected ImportProjectMode on File > Open (.xlsx), got {other:?}"));
-        }
-    }
+    ensure(
+        matches!(run.active_dialog(), ActiveDialog::ImportDataPreview),
+        format!("R10.30-MERGE-REPLACE: expected ImportDataPreview on File > Open (.xlsx), got {:?}", run.active_dialog()),
+    )?;
     run.click("modal.cancel")?;
     let after_cancel: Vec<&str> = run.document().data_sheets.iter().map(|s| s.title.as_str()).collect();
-    ensure(after_cancel == vec!["Archive Assay"], format!("Cancel on File > Open prompt must preserve sheets, got {after_cancel:?}"))?;
+    ensure(after_cancel == vec!["Archive Assay"], format!("Cancel on Import Data preview must preserve sheets, got {after_cancel:?}"))?;
 
     run.script_file_dialog_for("project.open", Some(xlsx_path));
     run.open_menu_and_click("menu.file", &[], "menu.project.open")?;
-    run.click("import_project_mode.merge")?;
-    if matches!(run.active_dialog(), ActiveDialog::ImportWarnings) {
-        run.click("modal.cancel")?;
-    }
+    ensure(matches!(run.active_dialog(), ActiveDialog::ImportDataPreview), "expected ImportDataPreview on reopen")?;
+    run.click("modal.ok")?;
     let after_open_merge: Vec<&str> = run.document().data_sheets.iter().map(|s| s.title.as_str()).collect();
     ensure(
         after_open_merge.contains(&"Archive Assay") && after_open_merge.contains(&"Xlsx Assay"),
-        format!("File > Open (.xlsx) + Merge should retain Archive Assay and add Xlsx Assay, got {after_open_merge:?}"),
+        format!(
+            "File > Open (.xlsx) + Import (default Add to current project) should retain Archive Assay and add Xlsx Assay, got {after_open_merge:?}"
+        ),
     )?;
 
     // 4. Command Palette (`table.importPzfx`) routes through the native file picker + replace-or-merge prompt (not CSV Import Wizard).
@@ -1499,9 +1504,9 @@ fn human_export_figure_pending_fit_warning_omits_curve_and_clears_on_clean_expor
     )?;
 
     run.select_sheet(&graph_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("format_graph.overlay.attach.0")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.overlay.attach.0")?;
     ensure(
         run.document()
             .graph_sheet(&graph_id)
@@ -2021,11 +2026,16 @@ fn desktop_workflow_xlsx_import_live_4pl_fit_and_export_figure() -> TestRes {
         "Expanding Additional table types must expose Parts of Whole",
     )?;
 
-    // 2. Stage 1 & 2: Import the .xlsx dose-response workbook through Welcome Hub > Import.
-    run.script_file_dialog_for("table.importXlsx", Some(xlsx_path.clone()));
+    // 2. Stage 1 & 2: Import the .xlsx dose-response workbook through Welcome Hub > Import Data unified preview.
+    run.script_file_dialog_for("ui.import.data.open", Some(xlsx_path.clone()));
     run.click("welcome.mode.import")?;
-    run.click("welcome.import.xlsx")?;
+    run.click("welcome.import.data")?;
     run.click("welcome.btn.import")?;
+    ensure(
+        matches!(run.active_dialog(), ActiveDialog::ImportDataPreview),
+        format!("Welcome Hub Import Data must open unified preview, got {:?}", run.active_dialog()),
+    )?;
+    run.click("modal.ok")?;
 
     ensure(!run.state().views.launcher_open, "Welcome Hub must close after importing .xlsx workbook")?;
     let ds_id = run.document().data_sheets.first().ok_or("missing imported .xlsx dose-response sheet")?.id.clone();

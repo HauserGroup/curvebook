@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
-//! `R15.3` Two-Tier Top Chrome, 14-Locale Zero-Bleed Responsive Layout, Split/Workspace Presets,
+//! `R15.3` Two-Tier Top Chrome, 14-Locale Zero-Bleed Responsive Layout, Split Presets, Reset Workspace,
 //! and `Cmd/Ctrl+K` Command Palette Acceptance Tests.
 
 use curvebook_ui_egui::UiApp;
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions};
 use curvebook_ui_egui::egui_shell::inspect_bridge::{ShellAboutFrameReport, render_egui_shell_frame};
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, WorkspacePreset};
+use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 use curvebook_ui_egui::inspect::ZLayer;
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
@@ -248,10 +248,12 @@ fn top_chrome_tier2_adaptive_strips_all_sheet_contexts_and_overflow_menu() -> Te
     driver.state_mut().app.execute_command("graph.create", json!({ "sheet_id": "gs-col", "data_sheet_id": "ds-col" })).map_err(|e| e.to_string())?;
     driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "gs-col" })).map_err(|e| e.to_string())?;
     driver.run_settled();
-    for wid in ["toolbar.graph_type", "toolbar.axes", "toolbar.format_graph", "toolbar.export_figure"] {
+    for wid in ["toolbar.graph_type", "toolbar.format", "toolbar.export_figure"] {
         assert!(driver.frame_meta().find_by_widget_id(wid).is_some(), "GraphSheet missing `{wid}`");
     }
-    assert!(driver.frame_meta().find_by_widget_id("toolbar.export_svg").is_none());
+    for retired in ["toolbar.axes", "toolbar.format_graph", "toolbar.export_svg"] {
+        assert!(driver.frame_meta().find_by_widget_id(retired).is_none(), "GraphSheet must not expose `{retired}`");
+    }
 
     if let Some(info_id) = driver.state().app.document().info_sheets.first().map(|s| s.id.as_str().to_owned()) {
         let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": info_id }));
@@ -291,25 +293,38 @@ fn top_chrome_tier2_adaptive_strips_all_sheet_contexts_and_overflow_menu() -> Te
 }
 
 #[test]
-fn top_chrome_split_presets_and_workspace_presets() -> TestRes {
+fn top_chrome_split_presets_and_reset_workspace() -> TestRes {
     let mut state = TopChromeHarnessState::new("en", false);
     seed_xy_graph(&mut state, "ds-s1", "gs-s1", 5)?;
     let mut driver = make_top_driver(state, ViewportMetrics::new(1440.0, 600.0, 1.0), "en");
 
+    // R10.41: preset switcher & submenu are retired; default shows Navigator with Family collapsed.
     assert!(driver.frame_meta().find_by_widget_id("toolbar.preset").is_none());
-    driver.click_widget_id("menu.view")?;
-    driver.hover_widget_id("menu.ui.workspacePreset.set")?;
-    for opt in ["default", "data_prep", "modeling", "publication", "compact"] {
-        let wid = format!("popup.menu.ui.workspacePreset.set.opt.{opt}");
-        assert_eq!(driver.frame_meta().find_by_widget_id(&wid).ok_or_else(|| format!("missing `{wid}`"))?.z_layer, ZLayer::DropdownMenu);
-    }
-    driver.click_widget_id("popup.menu.ui.workspacePreset.set.opt.publication")?;
-    assert_eq!(driver.state().app.egui_views.workspace_preset, WorkspacePreset::Publication);
+    assert_eq!(driver.state().app.workspace_layout_preferences(), curvebook_ui_egui::WorkspaceLayoutPreferences::default());
+    assert!(driver.state().app.nav.navigator_open && !driver.state().app.family_open && driver.state().app.nav.inspector_open);
+
+    // Customize pane visibility, collapsed rails, and widths, then invoke View › Reset Workspace.
+    driver.click_widget_id("nav.collapse_rail")?;
+    driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
+    driver.press_egui_key(Key::I, Modifiers::COMMAND | Modifiers::SHIFT);
+    let mut custom_prefs = driver.state().app.workspace_layout_preferences();
+    custom_prefs.leading_width_pt = Some(312.0);
+    custom_prefs.trailing_width_pt = Some(356.0);
+    driver.state_mut().app.apply_workspace_layout_preferences(custom_prefs);
+    driver.run_settled();
+    assert!(
+        driver.state().app.family_open
+            && driver.state().app.egui_views.leading_collapsed_rail
+            && driver.state().app.egui_views.trailing_collapsed_rail
+    );
 
     driver.click_widget_id("menu.view")?;
-    driver.hover_widget_id("menu.ui.workspacePreset.set")?;
-    driver.click_widget_id("popup.menu.ui.workspacePreset.set.opt.compact")?;
-    assert_eq!(driver.state().app.egui_views.workspace_preset, WorkspacePreset::Compact);
+    assert!(driver.frame_meta().find_by_widget_id("menu.ui.workspacePreset.set").is_none());
+    let reset_entry = driver.frame_meta().find_by_widget_id("menu.ui.workspace.reset").ok_or("missing View > Reset Workspace")?;
+    assert_eq!((reset_entry.label.as_str(), reset_entry.z_layer, reset_entry.enabled), ("Reset Workspace", ZLayer::DropdownMenu, true));
+    driver.click_widget_id("menu.ui.workspace.reset")?;
+    assert_eq!(driver.state().app.workspace_layout_preferences(), curvebook_ui_egui::WorkspaceLayoutPreferences::default());
+    assert!(driver.state().app.nav.navigator_open && !driver.state().app.family_open && driver.state().app.nav.inspector_open);
 
     driver.click_widget_id("toolbar.split")?;
     let dg = driver.frame_meta().find_by_widget_id("toolbar.split.preset.data_graph").ok_or("missing data_graph")?;

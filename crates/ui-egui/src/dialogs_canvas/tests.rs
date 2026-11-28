@@ -6,8 +6,7 @@ use curvebook_doc::{
 
 use super::analyze_dialog::collect_variable_candidates;
 use super::{
-    ActiveDialog, AssumptionDiagnosticBanner, AxisTarget, CanvasDialogState, CommandPaletteState, ConstantHookPickerState, FormatAxesState,
-    HookTargetKind, ResultSheetViewState,
+    ActiveDialog, AssumptionDiagnosticBanner, CanvasDialogState, CommandPaletteState, ConstantHookPickerState, HookTargetKind, ResultSheetViewState,
 };
 use crate::theme::{UiThemeSpec, wcag_contrast_ratio};
 
@@ -36,20 +35,6 @@ fn result_cell_formatting_handles_open_ci_bounds_and_pvalues() {
     );
     assert!(p.contains(".002"));
     assert!(p.contains("**"));
-}
-
-#[test]
-fn format_axes_enforces_one_to_three_segments() {
-    let xy = XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 4).expect("xy");
-    let ds = DataSheet::new("d1", "Assay", TableArchetype::Xy(xy)).expect("ds");
-    let gs = GraphSheet::new_uninitialized_for_data("g1", &ds).expect("gs");
-    let mut axes = FormatAxesState::default();
-    axes.sync_from_graph(&gs, AxisTarget::Y);
-    assert!(!axes.remove_segment(0));
-    assert!(axes.add_segment());
-    assert!(axes.add_segment());
-    assert!(!axes.add_segment());
-    assert_eq!(axes.axis_draft.segments.len(), 3);
 }
 
 #[test]
@@ -293,123 +278,6 @@ fn w6_heatmap_commit_intents_and_grouped_superimposed() -> Result<(), String> {
     Ok(())
 }
 
-mod r13_10_format_graph_unit_tests {
-    use curvebook_doc::{
-        CartesianOrientation, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, GraphicalDataObject, ReplicateLineMode, SheetId, SubcolumnMode,
-        TableArchetype, XyTable,
-    };
-    use curvebook_palette::{MarkerStyle, Rgba8};
-    use serde_json::{Value, json};
-
-    use crate::dialogs_canvas::FormatGraphState;
-
-    #[test]
-    fn orientation_dirty_gate_sync_and_commit_intents() {
-        let ds = DataSheet::new(
-            SheetId::new("col-orient"),
-            "Col",
-            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap()),
-        )
-        .unwrap();
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col"), &ds).unwrap();
-        gs.spec.orientation = CartesianOrientation::Vertical;
-        let mut fg = FormatGraphState::default();
-        fg.sync_from_graph(&gs);
-        assert!(fg.orientation == CartesianOrientation::Vertical && !fg.orientation_dirty);
-        assert!(fg.commit_intents().iter().find(|i| i.command_id == "graph.setSpec").unwrap().params.get("orientation").is_none());
-
-        (fg.orientation, fg.orientation_dirty) = (CartesianOrientation::Horizontal, true);
-        assert_eq!(
-            fg.commit_intents().iter().find(|i| i.command_id == "graph.setSpec").unwrap().params.get("orientation"),
-            Some(&json!("horizontal"))
-        );
-        gs.spec.orientation = CartesianOrientation::Horizontal;
-        fg.sync_from_graph(&gs);
-        assert!(fg.orientation == CartesianOrientation::Horizontal && !fg.orientation_dirty);
-    }
-
-    #[test]
-    fn show_symbols_null_marker_and_replicate_lines_dirty_gate() {
-        let ds =
-            DataSheet::new(SheetId::new("xy-sym"), "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(2), 1, 3).unwrap())).unwrap();
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy"), &ds).unwrap();
-        gs.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
-            marker: Some(MarkerStyle::default()),
-            line: None,
-            area_fill: None,
-            replicate_lines: ReplicateLineMode::IndividualReplicateTrajectories,
-        };
-        let mut fg = FormatGraphState::default();
-        fg.sync_from_graph(&gs);
-        assert!(fg.show_symbols && fg.replicate_lines == ReplicateLineMode::IndividualReplicateTrajectories && !fg.replicate_lines_dirty);
-        let clean = fg.commit_intents();
-        let s_clean = clean.iter().find(|i| i.command_id == "graph.setSeries").unwrap();
-        assert!(
-            s_clean.params.get("replicate_lines").is_none()
-                && s_clean.params.get("marker").is_none()
-                && s_clean.params.get("connecting_line").is_none()
-        );
-
-        (fg.show_symbols, fg.show_symbols_dirty, fg.replicate_lines, fg.replicate_lines_dirty) =
-            (false, true, ReplicateLineMode::SummaryCenter, true);
-        let dirty = fg.commit_intents();
-        let s_dirty = dirty.iter().find(|i| i.command_id == "graph.setSeries").unwrap();
-        assert_eq!(
-            (s_dirty.params.get("marker"), s_dirty.params.get("replicate_lines")),
-            (Some(&Value::Null), Some(&json!(ReplicateLineMode::SummaryCenter)))
-        );
-        gs.spec.series[0].gdo =
-            GraphicalDataObject::ScatterAndLine { marker: None, line: None, area_fill: None, replicate_lines: ReplicateLineMode::SummaryCenter };
-        fg.sync_from_graph(&gs);
-        assert!(!fg.show_symbols);
-    }
-
-    #[test]
-    fn y2_nudge_bar_border_and_forest_pooled_diamond_sync_and_commit() {
-        let ds = DataSheet::new(
-            SheetId::new("col-y2"),
-            "Col",
-            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap()),
-        )
-        .unwrap();
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-y2"), &ds).unwrap();
-        for (idx, bw) in [(0, 1.0), (1, 1.5)] {
-            gs.spec.series[idx].gdo = GraphicalDataObject::BarWithReplicates {
-                summary: curvebook_doc::SummaryMeasure::Mean,
-                fill_color: Rgba8::rgb(40, 120, 220),
-                border_color: Rgba8::BLACK,
-                border_width_pt: bw,
-                replicate_overlay: None,
-            };
-        }
-        (gs.spec.series[1].bind_to_right_y2, gs.spec.series[1].offset.x_data, gs.spec.forest_show_pooled_diamond) = (true, 0.35, false);
-        let mut fg = FormatGraphState::default();
-        fg.sync_from_graph(&gs);
-        assert!(
-            !fg.bind_to_right_y2 && fg.offset_x_data.abs() < 1e-9 && (fg.bar_border_width_pt - 1.0).abs() < 1e-9 && !fg.forest_show_pooled_diamond
-        );
-
-        fg.selected_series_index = 1;
-        fg.sync_selected_series_from_spec(&gs.spec);
-        assert!(fg.bind_to_right_y2 && (fg.offset_x_data - 0.35).abs() < 1e-9 && (fg.bar_border_width_pt - 1.5).abs() < 1e-9);
-
-        fg.apply_all_data_sets = true;
-        (fg.bar_border_width_pt, fg.bar_border_width_dirty) = (0.5, true);
-        (fg.bind_to_right_y2, fg.bind_to_right_y2_dirty) = (false, true);
-        (fg.offset_x_data, fg.offset_x_data_dirty) = (0.25, true);
-        (fg.forest_show_pooled_diamond, fg.forest_show_pooled_diamond_dirty) = (true, true);
-
-        let intents = fg.commit_intents();
-        assert_eq!(intents.iter().find(|i| i.command_id == "graph.setSpec").unwrap().params.get("forest_show_pooled_diamond"), Some(&json!(true)));
-        let sp = &intents.iter().find(|i| i.command_id == "graph.setSeries").unwrap().params;
-        assert_eq!(
-            (sp.get("all_series"), sp.get("border_width_pt"), sp.get("bind_to_right_y2"), sp.get("offset")),
-            (Some(&json!(true)), Some(&json!(0.5)), Some(&json!(false)), Some(&json!({ "x_data": 0.25 })))
-        );
-        assert_eq!(serde_json::from_value::<FormatGraphState>(serde_json::to_value(&fg).unwrap()).unwrap(), fg);
-    }
-}
-
 mod aud09_remediation_tests {
     use curvebook_doc::{
         AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, GraphSheet, InfoConstant, InfoSheet,
@@ -423,7 +291,7 @@ mod aud09_remediation_tests {
     use crate::dialogs_canvas::{
         ActiveDialog, AnalyzeDialogState, BubblePlotInspectorState, CanvasDialogState, ChangeDataAnalyzedState, ChangeGraphTypeState,
         CommandPaletteState, ConstantHookPickerState, CsvExportOptionsState, EditAnalysisParametersState, ExcludeWithReasonDialogState,
-        FormatGraphState, FormatSelectedPointsState, PageLayoutComposerState, PairwiseComparisonsState, copy_result_table_to_clipboard,
+        FormatSelectedPointsState, PageLayoutComposerState, PairwiseComparisonsState, copy_result_table_to_clipboard,
     };
 
     fn mv_3x3() -> DataSheet {
@@ -688,17 +556,7 @@ mod aud09_remediation_tests {
             TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap()),
         )
         .unwrap();
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fg"), &ds).unwrap();
-        let mut fg = FormatGraphState::default();
-        fg.sync_from_graph(&gs);
-        (fg.apply_all_data_sets, fg.series_gdo_bar, fg.series_gdo_dirty) = (true, true, true);
-        let si: Vec<_> = fg.commit_intents().into_iter().filter(|i| i.command_id == "graph.setSeries").collect();
-        assert!(si.len() == 2 && si[0].params["gdo"] != si[1].params["gdo"]);
-
-        gs.spec.series.clear();
-        fg.mv_selected_level = Some(String::from("Stale"));
-        fg.sync_from_graph(&gs);
-        assert!(fg.mv_selected_level.is_none() && !fg.error_bar_enabled && !fg.commit_intents().iter().any(|i| i.command_id == "graph.setSeries"));
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fg"), &ds).unwrap();
 
         let mut layout = LayoutSheet::new(SheetId::new("lay-1"), "Custom", LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm)).unwrap();
         (layout.spec.width, layout.spec.height, layout.spec.unit, layout.spec.background_fill) =
@@ -955,5 +813,167 @@ mod aud09_remediation_tests {
         let intent = cgt.commit_intent().expect("commit intent");
         assert_eq!(intent.command_id, "graph.setKind");
         assert_eq!(intent.params["kind"], json!(GraphKind::Diagnostic(DiagnosticPlotKind::LognormalQqPlot)));
+    }
+
+    #[test]
+    fn r10_39_curated_catalog_descriptors_and_labels() {
+        use std::collections::BTreeSet;
+
+        use curvebook_doc::{TableKind, descriptor_by_ui_catalog_id};
+
+        use crate::dialogs_canvas::{ANALYSIS_CATALOG, curated_entry_ids_for_table_kind};
+
+        // 1. Every catalog entry builds on ALL_ANALYSIS_DESCRIPTORS for identity, category, and coarse compatibility.
+        for item in ANALYSIS_CATALOG {
+            let desc = item.descriptor();
+            assert!(desc.has_ui_catalog_id(item.id), "descriptor `{}` missing catalog id `{}`", desc.slug, item.id);
+            assert_eq!(descriptor_by_ui_catalog_id(item.id), Some(desc), "descriptor lookup for `{}`", item.id);
+            assert_eq!(item.category(), desc.ui_category);
+            let default_kind = default_analysis_kind_for_id(item.id).expect("default kind for catalog entry");
+            assert_eq!(default_kind.id(), item.kind_id, "kind_id mismatch for `{}`", item.id);
+            for tk in TableKind::ALL {
+                assert_eq!(item.is_compatible_with(tk), default_kind.is_compatible_with(tk), "compatibility mismatch for `{}` on {tk:?}", item.id);
+            }
+        }
+
+        // 2. Exact renamed labels + curated short lists across every TableKind (no duplicates, full union with compatible).
+        let label_for = |id: &str| ANALYSIS_CATALOG.iter().find(|i| i.id == id).map(|i| i.label);
+        assert_eq!(label_for("fit.linear"), Some("Linear regression"));
+        assert_eq!(label_for("fit.nonlinear"), Some("Fit a dose\u{2013}response curve"));
+        assert_eq!(label_for("transform.auc"), Some("Area under the curve"));
+        assert_eq!(label_for("stats.descriptive"), Some("Descriptive statistics"));
+        assert_eq!(label_for("stats.two_group"), Some("Two-group and one-sample tests"));
+        assert_eq!(label_for("stats.one_way_anova"), Some("One-way ANOVA and nonparametric alternatives"));
+        assert_eq!(label_for("stats.multiple_row_t_tests"), Some("Compare two groups row by row"));
+        assert_eq!(label_for("stats.pvalue_stack"), Some("Adjust p-values for multiple testing"));
+        assert_eq!(label_for("stats.competing_risks"), Some("Cumulative incidence with competing risks"));
+
+        assert_eq!(curated_entry_ids_for_table_kind(TableKind::Xy), &["fit.linear", "fit.nonlinear", "transform.auc"]);
+        assert_eq!(curated_entry_ids_for_table_kind(TableKind::Column), &["stats.descriptive", "stats.two_group", "stats.one_way_anova"]);
+
+        for tk in TableKind::ALL {
+            let mut az = AnalyzeDialogState { source_table_kind: Some(tk), ..Default::default() };
+            let curated = az.curated_entries();
+            let extra = az.additional_compatible_entries();
+            let all_compat = az.compatible_entries();
+            assert!((2..=4).contains(&curated.len()), "expected short curated list for {tk:?}, got {}", curated.len());
+            let curated_ids: BTreeSet<&str> = curated.iter().map(|i| i.id).collect();
+            let extra_ids: BTreeSet<&str> = extra.iter().map(|i| i.id).collect();
+            let compat_ids: BTreeSet<&str> = all_compat.iter().map(|i| i.id).collect();
+            assert_eq!(curated_ids.len(), curated.len(), "duplicate curated IDs for {tk:?}");
+            assert!(curated_ids.is_disjoint(&extra_ids), "curated and extra overlap for {tk:?}");
+            let union_ids: BTreeSet<&str> = curated_ids.union(&extra_ids).copied().collect();
+            assert_eq!(union_ids, compat_ids, "curated + extra must cover compatible entries for {tk:?}");
+            az.search_query = String::new();
+            assert_eq!(az.ordered_matching_entries().len(), all_compat.len());
+        }
+    }
+
+    #[test]
+    fn r10_39_search_normalization_dose_scale_and_duplicate_labels() {
+        use curvebook_doc::TableKind;
+
+        use crate::dialogs_canvas::{
+            ADVERTISED_ANALYZE_SEARCH_EXAMPLES, DoseResponseXScale, analyze_search_matches, format_duplicate_result_labels,
+            normalize_analyze_search_text,
+        };
+
+        // 1. Unified search normalization & hyphenated variants + every advertised search example.
+        assert_eq!(normalize_analyze_search_text("t-test"), normalize_analyze_search_text("t test"));
+        assert_eq!(normalize_analyze_search_text("one-sample"), normalize_analyze_search_text("one sample"));
+        assert_eq!(normalize_analyze_search_text("dose–response"), normalize_analyze_search_text("dose-response"));
+        assert!(analyze_search_matches("Two-group and one-sample tests t-test", "t-test"));
+        assert!(!analyze_search_matches("Normality and Lognormality Tests", "t-test"));
+
+        let mut col_az = AnalyzeDialogState { source_table_kind: Some(TableKind::Column), ..Default::default() };
+        for q in ["t-test", "t test", "t tests", "one-sample", "one sample", "Mann-Whitney U"] {
+            col_az.search_query = q.to_owned();
+            let hits = col_az.ordered_matching_entries();
+            assert_eq!(hits.first().map(|i| i.id), Some("stats.two_group"), "expected stats.two_group first for `{q}`");
+        }
+        col_az.search_query = String::from("Shapiro\u{2013}Wilk");
+        assert!(col_az.ordered_matching_entries().iter().any(|i| matches!(i.id, "stats.descriptive" | "stats.normality")));
+        col_az.search_query = String::from("t-test");
+        assert!(
+            !col_az.ordered_matching_entries().iter().any(|i| matches!(i.id, "stats.normality" | "stats.levene")),
+            "t-test must not falsely match normality or Levene"
+        );
+
+        for &(example, table_kind, expected_id) in &[
+            ("t-test", TableKind::Column, "stats.two_group"),
+            ("ANOVA", TableKind::Column, "stats.one_way_anova"),
+            ("nonlinear", TableKind::Xy, "fit.nonlinear"),
+            ("PCA", TableKind::MultipleVariables, "stats.pca"),
+        ] {
+            assert!(ADVERTISED_ANALYZE_SEARCH_EXAMPLES.contains(&example), "missing advertised example `{example}`");
+            let az = AnalyzeDialogState { source_table_kind: Some(table_kind), search_query: example.to_owned(), ..Default::default() };
+            assert!(
+                az.ordered_matching_entries().iter().any(|i| i.id == expected_id),
+                "advertised example `{example}` must find `{expected_id}` on {table_kind:?}"
+            );
+        }
+        assert_eq!(ADVERTISED_ANALYZE_SEARCH_EXAMPLES.len(), 4);
+
+        // Method names Kaplan-Meier, Aalen-Johansen, Gray stay searchable on Survival.
+        for &(kw, expected_id) in
+            &[("Kaplan–Meier", "stats.survival_km"), ("Aalen–Johansen", "stats.competing_risks"), ("Gray", "stats.competing_risks")]
+        {
+            let az = AnalyzeDialogState { source_table_kind: Some(TableKind::Survival), search_query: kw.to_owned(), ..Default::default() };
+            assert!(az.ordered_matching_entries().iter().any(|i| i.id == expected_id), "expected `{expected_id}` for `{kw}`");
+        }
+
+        // 2. Explicit raw vs log-transformed dose-response scale selection.
+        let mut xy_az = AnalyzeDialogState { source_table_kind: Some(TableKind::Xy), ..Default::default() };
+        xy_az.set_dose_response_x_scale(DoseResponseXScale::Raw);
+        assert_eq!(
+            (xy_az.equation_id.as_str(), xy_az.effective_dose_response_x_scale(), xy_az.dose_response_x_scale_explicit),
+            ("agonist_vs_response_4pl", DoseResponseXScale::Raw, true)
+        );
+        xy_az.set_dose_response_x_scale(DoseResponseXScale::LogTransformed);
+        assert_eq!(
+            (xy_az.equation_id.as_str(), xy_az.effective_dose_response_x_scale()),
+            ("log_agonist_vs_response_4pl", DoseResponseXScale::LogTransformed)
+        );
+        xy_az.set_equation_id(String::from("inhibitor_vs_response_4pl"));
+        assert_eq!(xy_az.effective_dose_response_x_scale(), DoseResponseXScale::Raw);
+        xy_az.set_dose_response_x_scale(DoseResponseXScale::LogTransformed);
+        assert_eq!(xy_az.equation_id, "log_inhibitor_vs_response_4pl");
+
+        // 3. Duplicate-analysis result labels show sheet titles (never bare IDs), disambiguating with source title + sheet order.
+        let mut dup_doc = ProjectDocument::new("Dup Titles").unwrap();
+        let ds_a = DataSheet::new(
+            SheetId::new("col-src-a"),
+            "Assay Alpha",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap()),
+        )
+        .unwrap();
+        let ds_b = DataSheet::new(
+            SheetId::new("col-src-b"),
+            "Assay Beta",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap()),
+        )
+        .unwrap();
+        dup_doc.data_sheets.push(ds_a);
+        dup_doc.data_sheets.push(ds_b);
+        let mut r1 = mk_rs("res-opaque-id-1", "col-src-a", default_analysis_kind_for_id("stats.one_way_anova").unwrap());
+        r1.analysis.custom_title = Some(String::from("Group ANOVA"));
+        let mut r2 = mk_rs("res-opaque-id-2", "col-src-b", default_analysis_kind_for_id("stats.one_way_anova").unwrap());
+        r2.analysis.custom_title = Some(String::from("Group ANOVA"));
+        let mut r3 = mk_rs("res-opaque-id-3", "col-src-a", default_analysis_kind_for_id("stats.one_way_anova").unwrap());
+        r3.analysis.custom_title = Some(String::from("Group ANOVA"));
+        let mut r4 = mk_rs("res-opaque-id-4", "col-src-a", default_analysis_kind_for_id("stats.descriptive").unwrap());
+        r4.analysis.custom_title = Some(String::from("Summary Stats"));
+        dup_doc.result_sheets.extend([r1, r2, r3, r4]);
+
+        let single = format_duplicate_result_labels(&dup_doc, &[SheetId::new("res-opaque-id-4")]);
+        assert_eq!(single, vec!["Summary Stats"]);
+        assert!(!single[0].contains("res-opaque-id"));
+
+        let diff_src = format_duplicate_result_labels(&dup_doc, &[SheetId::new("res-opaque-id-1"), SheetId::new("res-opaque-id-2")]);
+        assert_eq!(diff_src, vec!["Group ANOVA \u{2014} Assay Alpha", "Group ANOVA \u{2014} Assay Beta"]);
+
+        let same_src = format_duplicate_result_labels(&dup_doc, &[SheetId::new("res-opaque-id-1"), SheetId::new("res-opaque-id-3")]);
+        assert_eq!(same_src, vec!["Group ANOVA \u{2014} Assay Alpha (#1)", "Group ANOVA \u{2014} Assay Alpha (#3)"]);
+        assert!(same_src.iter().all(|lbl| !lbl.contains("res-opaque-id")));
     }
 }

@@ -313,7 +313,13 @@ fn file_hover_and_file_dropped_routing_csv_and_curvebook() -> Result<(), Box<dyn
     assert!(rt.window(w1)?.app().document().data_sheet(&"drop-proj-ds".into()).is_some() && !rt.window(w1)?.has_unsaved_changes());
 
     let csv_drop = rt.dispatch(DesktopHostEvent::FileDropped { window_id: w1, path: csv_path })?;
-    assert_eq!(csv_drop.command_id.as_deref(), Some("table.importCsv"));
+    assert_eq!(csv_drop.command_id.as_deref(), Some("ui.import.data.open"));
+    assert_eq!(rt.window(w1)?.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportDataPreview);
+    {
+        let mut intents = curvebook_ui_egui::egui_shell::PendingUiIntents::new();
+        intents.push(curvebook_ui_egui::egui_shell::UiIntent::CommitImportDataPreview);
+        let _ = intents.commit_if_settled(rt.window_mut(w1)?.app_mut(), false)?;
+    }
     assert!(rt.window_count() == 1 && rt.window(w1)?.app().document().data_sheets.len() == 2 && rt.window(w1)?.has_unsaved_changes());
 
     let dirty_drop = rt.dispatch(DesktopHostEvent::FileDropped { window_id: w1, path: archive_path.clone() })?;

@@ -172,22 +172,20 @@ fn wf44_human_confidence_ellipses_and_convex_hulls() -> TestRes {
     let init_enc = mv_encoding(run.document(), &gs_id)?.clone();
 
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("edit.tab.format_graph.axis_variables")?;
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
     for _ in 0..cycle_clicks(init_enc.x_column, 4, n_cols) {
-        run.click("format_graph.mv.x_next")?;
+        run.inspector_click("inspector.graph.mv.x_next")?;
     }
-    run.click("format_graph.mv.color_categorical")?;
+    run.inspector_click("inspector.graph.mv.color_categorical")?;
     for _ in 0..cycle_clicks(4, 1, n_cols) {
-        run.click("format_graph.mv.x_next")?;
+        run.inspector_click("inspector.graph.mv.x_next")?;
     }
     for _ in 0..cycle_clicks(init_enc.y_column, 2, n_cols) {
-        run.click("format_graph.mv.y_next")?;
+        run.inspector_click("inspector.graph.mv.y_next")?;
     }
-    run.click("edit.tab.format_graph.data_objects")?;
-    run.click("format_graph.mv.confidence_ellipses")?;
-    run.click("format_graph.mv.convex_hulls")?;
-    run.commit_modal_ok()?;
+    run.inspector_click("inspector.graph.mv.confidence_ellipses")?;
+    run.inspector_click("inspector.graph.mv.convex_hulls")?;
 
     let gui_enc = mv_encoding(run.document(), &gs_id)?.clone();
     ensure(
@@ -311,20 +309,18 @@ fn wf45_human_grouped_and_mv_cross_tab_heatmaps() -> TestRes {
     run.commit_modal_ok()?;
 
     run.select_sheet(&grp_hm_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("edit.tab.format_graph.color_mapping")?;
-    run.click("format_graph.heatmap.cmap.Viridis")?;
-    run.click("format_graph.heatmap.reversed")?;
-    run.click("format_graph.heatmap.auto_range")?;
-    run.replace_textbox("format_graph.heatmap.min", "10")?;
-    run.replace_textbox("format_graph.heatmap.max", "30")?;
-    run.click("edit.tab.format_graph.heatmap_labels")?;
-    run.click("format_graph.heatmap.annotate_cells")?;
-    run.click("format_graph.heatmap.angle.45")?;
-    run.click("edit.tab.format_graph.heatmap_borders")?;
-    let gap_rect = run.frame_meta().find_by_widget_id("format_graph.heatmap.cell_gap").ok_or("WF-45 missing cell_gap")?.clipped_rect;
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.heatmap.cmap.Viridis")?;
+    run.inspector_click("inspector.graph.heatmap.reversed")?;
+    run.inspector_click("inspector.graph.heatmap.auto_range")?;
+    run.inspector_replace_textbox_commit("inspector.graph.heatmap.min", "10")?;
+    run.inspector_replace_textbox_commit("inspector.graph.heatmap.max", "30")?;
+    run.inspector_click("inspector.graph.heatmap.annotate_cells")?;
+    run.inspector_click("inspector.graph.heatmap.angle.45")?;
+    run.scroll_inspector_to("inspector.graph.heatmap.cell_gap")?;
+    let gap_rect = run.frame_meta().find_by_widget_id("inspector.graph.heatmap.cell_gap").ok_or("WF-45 missing cell_gap")?.clipped_rect;
     run.drag(Pos2::new(gap_rect.min.x + 8.0, gap_rect.center().y), Pos2::new(gap_rect.min.x + 90.0, gap_rect.center().y))?;
-    run.commit_modal_ok()?;
 
     let (gui_grp_enc, gui_grp_labels) = {
         let gs = graph_sheet(run.document(), &grp_hm_id)?;
@@ -363,10 +359,9 @@ fn wf45_human_grouped_and_mv_cross_tab_heatmaps() -> TestRes {
     run.commit_modal_ok()?;
     let mv_hm_id = find_linked_graph(run.document(), &[&corr_rs_id], Some(GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap)))?.id.clone();
     run.select_sheet(&mv_hm_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("edit.tab.format_graph.color_mapping")?;
-    run.click("format_graph.heatmap.cmap.Cividis")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.heatmap.cmap.Cividis")?;
     ensure(!compile_svg(run.document(), graph_sheet(run.document(), &mv_hm_id)?)?.is_empty(), "WF-45 MV heatmap SVG empty")?;
 
     let mut ref_grp = grp_fx.to_data_sheet("ref-grp-hm").map_err(|e| e.to_string())?;
@@ -428,25 +423,22 @@ fn wf46_human_interactive_mv_inspector_variable_swapping() -> TestRes {
 
     // First interactive assignment: X=FeatureA(1), Y=FeatureB(2), Color=Cat(Cluster=4), Size=Variable(FeatureC=3)
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("edit.tab.format_graph.axis_variables")?;
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
     for _ in 0..cycle_clicks(enc0.x_column, 4, n_cols) {
-        run.click("format_graph.mv.x_next")?;
+        run.inspector_click("inspector.graph.mv.x_next")?;
     }
-    run.click("format_graph.mv.color_categorical")?;
+    run.inspector_click("inspector.graph.mv.color_categorical")?;
     for _ in 0..cycle_clicks(4, 1, n_cols) {
-        run.click("format_graph.mv.x_next")?;
+        run.inspector_click("inspector.graph.mv.x_next")?;
     }
     for _ in 0..cycle_clicks(enc0.y_column, 3, n_cols) {
-        run.click("format_graph.mv.y_next")?;
+        run.inspector_click("inspector.graph.mv.y_next")?;
     }
-    run.click("edit.tab.format_graph.data_objects")?;
-    run.click("format_graph.mv.size_variable")?;
-    run.click("edit.tab.format_graph.axis_variables")?;
+    run.inspector_click("inspector.graph.mv.size_variable")?;
     for _ in 0..cycle_clicks(3, 2, n_cols) {
-        run.click("format_graph.mv.y_next")?;
+        run.inspector_click("inspector.graph.mv.y_next")?;
     }
-    run.commit_modal_ok()?;
 
     let svg_before_swap = compile_svg(run.document(), graph_sheet(run.document(), &gs_id)?)?;
     let enc1 = mv_encoding(run.document(), &gs_id)?.clone();
@@ -466,22 +458,19 @@ fn wf46_human_interactive_mv_inspector_variable_swapping() -> TestRes {
 
     // Second swap on original MV graph: swap all 4 channels -> X=FeatureB(2), Y=FeatureC(3), Size=Var(FeatureA=1), Color=Cont(FeatureA=1)
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("edit.tab.format_graph.axis_variables")?;
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
     for _ in 0..cycle_clicks(1, 2, n_cols) {
-        run.click("format_graph.mv.x_next")?;
+        run.inspector_click("inspector.graph.mv.x_next")?;
     }
     for _ in 0..cycle_clicks(2, 1, n_cols) {
-        run.click("format_graph.mv.y_next")?;
+        run.inspector_click("inspector.graph.mv.y_next")?;
     }
-    run.click("format_graph.mv.color_continuous")?;
-    run.click("edit.tab.format_graph.data_objects")?;
-    run.click("format_graph.mv.size_variable")?;
-    run.click("edit.tab.format_graph.axis_variables")?;
+    run.inspector_click("inspector.graph.mv.color_continuous")?;
+    run.inspector_click("inspector.graph.mv.size_variable")?;
     for _ in 0..cycle_clicks(1, 3, n_cols) {
-        run.click("format_graph.mv.y_next")?;
+        run.inspector_click("inspector.graph.mv.y_next")?;
     }
-    run.commit_modal_ok()?;
 
     let enc2 = mv_encoding(run.document(), &gs_id)?.clone();
     let svg_after_swap = compile_svg(run.document(), graph_sheet(run.document(), &gs_id)?)?;
@@ -559,17 +548,17 @@ fn wf47_human_kaplan_meier_number_at_risk_and_pairwise() -> TestRes {
 
     let gs_id = find_linked_graph(run.document(), &[&rs_id, &ds_id], Some(GraphKind::Survival))?.id.clone();
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.axes")?;
-    run.click("edit.tab.axes.x")?;
-    run.replace_textbox("axes.seg.0.major_tick_interval", "10")?;
-    run.click("edit.tab.axes.y")?;
-    run.click("axes.additional_ticks.open")?;
-    run.replace_textbox("axes.add_tick.value", "0.5")?;
-    run.replace_textbox("axes.add_tick.label", "Median 50%")?;
-    run.click("axes.add_tick.gridline")?;
-    run.click("axes.add_tick.save")?;
-    run.click("axes.add_tick.close")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.click("inspector.graph.tab.axes")?;
+    run.inspector_click("inspector.graph.axes.target.X")?;
+    run.inspector_replace_textbox_commit("inspector.graph.axes.major_tick_interval", "10")?;
+    run.inspector_click("inspector.graph.axes.target.Y")?;
+    run.ensure_graph_inspector_advanced("axes")?;
+    run.inspector_replace_textbox("inspector.graph.axes.add_tick.value", "0.5")?;
+    run.inspector_replace_textbox("inspector.graph.axes.add_tick.label", "Median 50%")?;
+    run.inspector_click("inspector.graph.axes.add_tick.gridline")?;
+    run.inspector_click("inspector.graph.axes.add_tick.gridline")?;
+    run.inspector_click("inspector.graph.axes.add_tick.save")?;
 
     let km_svg = compile_svg(run.document(), graph_sheet(run.document(), &gs_id)?)?;
     ensure(
@@ -678,26 +667,25 @@ fn wf48_human_mv_bubble_sizing_and_outlier_clamping() -> TestRes {
     run.drag(Pos2::new(max_rect.min.x + 8.0, max_rect.center().y), Pos2::new(max_rect.min.x + 56.0, max_rect.center().y))?;
     run.commit_modal_ok()?;
 
-    // Part B: FormatGraph MV channel cycling + oor_omit vs oor_clamp domain clamping [2.0, 20.0]
+    // Part B: Graph Inspector MV channel cycling + oor_omit vs oor_clamp domain clamping [2.0, 20.0]
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("edit.tab.format_graph.axis_variables")?;
-    run.click("format_graph.mv.color_continuous")?; // col 1
-    run.click("format_graph.mv.color_col_next")?; // 1 -> 2
-    run.click("format_graph.mv.color_col_next")?; // 2 -> 3 (Intensity)
-    run.click("edit.tab.format_graph.data_objects")?;
-    run.click("format_graph.mv.size_col_next")?; // 1 -> 2 (SizeMetric)
-    run.replace_textbox("format_graph.mv.color_clamp_min", "0")?;
-    run.replace_textbox("format_graph.mv.color_clamp_max", "30")?;
-    run.click("format_graph.mv.oor_omit")?;
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.mv.color_continuous")?; // col 1
+    run.inspector_click("inspector.graph.mv.color_col_next")?; // 1 -> 2
+    run.inspector_click("inspector.graph.mv.color_col_next")?; // 2 -> 3 (Intensity)
+    run.inspector_click("inspector.graph.mv.size_col_next")?; // 1 -> 2 (SizeMetric)
+    run.inspector_replace_textbox_commit("inspector.graph.mv.color_clamp_min", "0")?;
+    run.inspector_replace_textbox_commit("inspector.graph.mv.color_clamp_max", "30")?;
+    run.inspector_click("inspector.graph.mv.oor_omit")?;
     ensure(
-        run.state().views.graph_modals.mv_clamp_min_draft.is_empty() && run.state().views.graph_modals.mv_clamp_max_draft.is_empty(),
+        run.state().views.trailing_studio.graph_inspector.mv_clamp_min_draft.is_empty()
+            && run.state().views.trailing_studio.graph_inspector.mv_clamp_max_draft.is_empty(),
         "WF-48 oor_omit must clear color clamp bounds",
     )?;
-    run.replace_textbox("format_graph.mv.color_clamp_min", "2")?;
-    run.replace_textbox("format_graph.mv.color_clamp_max", "20")?;
-    run.click("format_graph.mv.oor_clamp")?;
-    run.commit_modal_ok()?;
+    run.inspector_replace_textbox_commit("inspector.graph.mv.color_clamp_min", "2")?;
+    run.inspector_replace_textbox_commit("inspector.graph.mv.color_clamp_max", "20")?;
+    run.inspector_click("inspector.graph.mv.oor_clamp")?;
 
     let gui_enc = mv_encoding(run.document(), &gs_id)?.clone();
     ensure(

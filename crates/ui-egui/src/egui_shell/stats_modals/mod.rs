@@ -62,7 +62,6 @@ pub struct StatsModalsEguiState {
     pub active_tab: String,
     pub analyze_query_draft: String,
     pub analyze_focus_requested: bool,
-    pub analyze_category_filter: Option<crate::dialogs_canvas::AnalysisCategory>,
     pub mv_var_search: String,
     pub show_method_reference: bool,
     pub method_saved_as_default: bool,

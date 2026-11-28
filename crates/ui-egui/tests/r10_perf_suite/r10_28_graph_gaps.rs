@@ -5,10 +5,10 @@
 //! MV plot modes (`WF-32`/`34`), Grouped heatmap persistence (`WF-45`),
 //! MV color/size cycling & localized clamping (`WF-48`), and canvas rulers (`WF-57`).
 
-use crate::common::{ShellTestState, TestRes, assert_modal_parity, ensure, seed_xy_doc, set_textbox_and_commit};
+use crate::common::{ShellTestState, TestRes, assert_modal_parity, ensure, seed_xy_doc, set_textbox_and_commit, sync_app_to_driver};
 use crate::suite_helpers::{
-    add_init_graph, assert_widgets, build_mv_sheet, click_all, make_human_driver, make_sync_driver, new_human_app, open_bubble_plot,
-    open_format_graph, run_sheet_cmd,
+    add_init_graph, assert_widgets, build_mv_sheet, click_all, click_inspector, ensure_inspector_advanced, make_human_driver, make_sync_driver,
+    new_human_app, open_bubble_plot, open_graph_inspector, run_sheet_cmd, scroll_inspector_to,
 };
 use curvebook_chart::compile_graph;
 use curvebook_doc::{
@@ -18,7 +18,6 @@ use curvebook_doc::{
 use curvebook_palette::{ColorRamp, ColormapId};
 use curvebook_tools::canvas::PhysicalUnit;
 use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::driver::{EguiHumanPathDriver, TextBleedPolicy};
 use serde_json::json;
 
@@ -86,42 +85,36 @@ fn assert_compiled_non_empty(app: &UiApp, gid: &SheetId) -> TestRes {
 fn wf51_54_60_regression_overlay_attach_switch_and_clear_via_gui() -> TestRes {
     let (app, gid, lin_id, nl_id) = seed_xy_doc_with_fits()?;
     let mut driver = make_sync_driver(app, 1280.0, 800.0);
-    open_format_graph(&mut driver, &gid)?;
-    assert_modal_parity(&driver, "FormatGraph XY initial")?;
-    assert_widgets(&driver, &["format_graph.overlay.attach.0", "format_graph.overlay.attach.1"])?;
-    assert!(driver.frame_meta().find_by_widget_id("format_graph.overlay.attach.2").is_none());
-    assert!(driver.frame_meta().find_by_widget_id("format_graph.overlay.clear").is_none());
+    open_graph_inspector(&mut driver, &gid, "data")?;
+    ensure_inspector_advanced(&mut driver, "data")?;
+    assert_modal_parity(&driver, "GraphInspector XY Advanced")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.overlay.attach.0")?;
+    assert_widgets(&driver, &["inspector.graph.overlay.attach.0", "inspector.graph.overlay.attach.1"])?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.overlay.attach.2").is_none());
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.overlay.clear").is_none());
 
-    // Attach linear fit via Apply (keeps dialog open), then switch to nonlinear fit via OK.
-    driver.click_widget_id("format_graph.overlay.attach.0")?;
-    assert!(driver.state().app.canvas_dialogs.format_graph.show_fitted_curve);
-    assert_widgets(&driver, &["format_graph.overlay.clear"])?;
-    driver.click_widget_id("modal.apply")?;
-    assert!(
-        driver.state().last_intent_error.is_none() && matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatGraph { .. })
-    );
+    // Attach linear fit live, then switch to nonlinear fit.
+    click_inspector(&mut driver, "inspector.graph.overlay.attach.0")?;
+    assert_eq!(driver.state().last_intent_error, None);
+    assert_widgets(&driver, &["inspector.graph.overlay.clear"])?;
     let ov0 = driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?.spec.series[0].regression_overlay.as_ref().ok_or("expected ov0")?;
     assert!((&ov0.result_sheet_id, ov0.show_confidence_band, ov0.show_prediction_band) == (&lin_id, true, false));
 
-    click_all(&mut driver, &["format_graph.overlay.attach.1", "modal.ok"])?;
-    assert!(driver.state().app.canvas_dialogs.active_dialog == ActiveDialog::None && driver.state().last_intent_error.is_none());
+    click_inspector(&mut driver, "inspector.graph.overlay.attach.1")?;
+    assert_eq!(driver.state().last_intent_error, None);
     assert_eq!(
         driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?.spec.series[0].regression_overlay.as_ref().map(|o| &o.result_sheet_id),
         Some(&nl_id)
     );
     assert_compiled_non_empty(&driver.state().app, &gid)?;
 
-    // Re-open, clear series 0 overlay; then attach linear fit on series 1.
-    open_format_graph(&mut driver, &gid)?;
-    driver.click_widget_id("format_graph.overlay.clear")?;
-    assert!(!driver.state().app.canvas_dialogs.format_graph.show_fitted_curve);
-    driver.click_widget_id("modal.ok")?;
+    // Clear series 0 overlay; then attach linear fit on series 1.
+    click_inspector(&mut driver, "inspector.graph.overlay.clear")?;
     assert!(driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?.spec.series[0].regression_overlay.is_none());
 
-    open_format_graph(&mut driver, &gid)?;
-    driver.click_widget_id("format_graph.series_next")?;
-    assert_eq!(driver.state().app.canvas_dialogs.format_graph.selected_series_index, 1);
-    click_all(&mut driver, &["format_graph.overlay.attach.0", "modal.ok"])?;
+    click_inspector(&mut driver, "inspector.graph.series.1")?;
+    assert_eq!(driver.state().views.trailing_studio.graph_series_index, 1);
+    click_inspector(&mut driver, "inspector.graph.overlay.attach.0")?;
     let gs = driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?;
     assert!(gs.spec.series[0].regression_overlay.is_none());
     assert_eq!(gs.spec.series[1].regression_overlay.as_ref().map(|o| &o.result_sheet_id), Some(&lin_id));
@@ -132,13 +125,15 @@ fn wf51_54_60_regression_overlay_attach_switch_and_clear_via_gui() -> TestRes {
 fn wf54_per_series_gdo_bar_with_replicates_and_scatter_roundtrip() -> TestRes {
     let (app, gid, _, _) = seed_xy_doc_with_fits()?;
     let mut driver = make_sync_driver(app, 1280.0, 800.0);
-    open_format_graph(&mut driver, &gid)?;
-    assert_widgets(&driver, &["format_graph.series_gdo.scatter_line", "format_graph.series_gdo.bar_replicates"])?;
-    assert!(driver.frame_meta().find_by_widget_id("format_graph.bar_border_width_pt").is_none());
+    open_graph_inspector(&mut driver, &gid, "data")?;
+    ensure_inspector_advanced(&mut driver, "data")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.series_gdo.scatter_line")?;
+    assert_widgets(&driver, &["inspector.graph.series_gdo.scatter_line", "inspector.graph.series_gdo.bar_replicates"])?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.bar_border_width_pt").is_none());
 
-    click_all(&mut driver, &["format_graph.series_next", "format_graph.series_gdo.bar_replicates"])?;
-    assert_widgets(&driver, &["format_graph.bar_border_width_pt"])?;
-    driver.click_widget_id("modal.ok")?;
+    click_all(&mut driver, &["inspector.graph.series.1", "inspector.graph.series_gdo.bar_replicates"])?;
+    scroll_inspector_to(&mut driver, "inspector.graph.bar_border_width_pt")?;
+    assert_widgets(&driver, &["inspector.graph.bar_border_width_pt"])?;
     assert_eq!(driver.state().last_intent_error, None);
     {
         let gs = driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?;
@@ -150,14 +145,9 @@ fn wf54_per_series_gdo_bar_with_replicates_and_scatter_roundtrip() -> TestRes {
     }
     assert_compiled_non_empty(&driver.state().app, &gid)?;
 
-    open_format_graph(&mut driver, &gid)?;
-    assert_eq!(
-        (driver.state().app.canvas_dialogs.format_graph.selected_series_index, driver.state().app.canvas_dialogs.format_graph.series_gdo_bar),
-        (1, true)
-    );
-    driver.click_widget_id("format_graph.series_prev")?;
-    assert!(!driver.state().app.canvas_dialogs.format_graph.series_gdo_bar);
-    click_all(&mut driver, &["format_graph.series_next", "format_graph.series_gdo.scatter_line", "modal.ok"])?;
+    click_inspector(&mut driver, "inspector.graph.series.0")?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.bar_border_width_pt").is_none());
+    click_all(&mut driver, &["inspector.graph.series.1", "inspector.graph.series_gdo.scatter_line"])?;
     let gs = driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?;
     assert!(matches!(gs.spec.series[1].gdo, GraphicalDataObject::ScatterAndLine { marker: Some(_), line: Some(_), .. }));
     Ok(())
@@ -182,11 +172,11 @@ fn wf32_34_mv_plot_mode_categorical_summary_vs_bubble_scatter() -> TestRes {
     ));
     assert_compiled_non_empty(&driver.state().app, &gid)?;
 
-    for (btn, expect_bubble) in [("format_graph.mv.plot_mode.bubble_scatter", true), ("format_graph.mv.plot_mode.categorical_summary", false)] {
-        open_format_graph(&mut driver, &gid)?;
-        driver.click_widget_id("edit.tab.format_graph.axis_variables")?;
-        assert_widgets(&driver, &["format_graph.mv.plot_mode.bubble_scatter", "format_graph.mv.plot_mode.categorical_summary"])?;
-        click_all(&mut driver, &[btn, "modal.ok"])?;
+    open_graph_inspector(&mut driver, &gid, "data")?;
+    ensure_inspector_advanced(&mut driver, "data")?;
+    for (btn, expect_bubble) in [("inspector.graph.mv.plot_mode.bubble_scatter", true), ("inspector.graph.mv.plot_mode.categorical_summary", false)] {
+        assert_widgets(&driver, &["inspector.graph.mv.plot_mode.bubble_scatter", "inspector.graph.mv.plot_mode.categorical_summary"])?;
+        driver.click_widget_id(btn)?;
         let mode = driver.state().app.document().graph_sheet(&gid).and_then(|g| g.spec.multivariate.as_ref()).map(|m| &m.plot_mode);
         if expect_bubble {
             assert_eq!(mode, Some(&MultivariatePlotMode::BubbleScatter));
@@ -219,13 +209,15 @@ fn wf45_grouped_heatmap_colormap_and_range_persistence() -> TestRes {
     doc.select_in_navigator(&hm_gid).map_err(|e| e.to_string())?;
 
     let mut driver = make_human_driver(doc, 1280.0, 800.0);
-    open_format_graph(&mut driver, &hm_gid)?;
-    assert_modal_parity(&driver, "Grouped Heatmap FormatGraph")?;
-    click_all(&mut driver, &["format_graph.heatmap.cmap.Plasma", "format_graph.heatmap.reversed", "format_graph.heatmap.auto_range"])?;
-    set_textbox_and_commit(&mut driver, "format_graph.heatmap.min", "5")?;
-    set_textbox_and_commit(&mut driver, "format_graph.heatmap.max", "50")?;
-    driver.click_widget_id("modal.ok")?;
-    assert!(driver.state().last_intent_error.is_none() && driver.state().app.canvas_dialogs.active_dialog == ActiveDialog::None);
+    open_graph_inspector(&mut driver, &hm_gid, "data")?;
+    ensure_inspector_advanced(&mut driver, "data")?;
+    assert_modal_parity(&driver, "Grouped Heatmap GraphInspector")?;
+    click_all(&mut driver, &["inspector.graph.heatmap.cmap.Plasma", "inspector.graph.heatmap.reversed", "inspector.graph.heatmap.auto_range"])?;
+    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.min")?;
+    set_textbox_and_commit(&mut driver, "inspector.graph.heatmap.min", "5")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.max")?;
+    set_textbox_and_commit(&mut driver, "inspector.graph.heatmap.max", "50")?;
+    assert_eq!(driver.state().last_intent_error, None);
 
     let enc = driver.state().app.document().graph_sheet(&hm_gid).and_then(|g| g.spec.multivariate.as_ref()).ok_or("expected spec.multivariate")?;
     assert!(matches!(
@@ -244,12 +236,13 @@ fn apply_mv_clamp(
     click_oor: Option<&str>,
     expected: Option<(f64, f64)>,
 ) -> TestRes {
-    set_textbox_and_commit(driver, "format_graph.mv.color_clamp_min", min_s)?;
-    set_textbox_and_commit(driver, "format_graph.mv.color_clamp_max", max_s)?;
+    scroll_inspector_to(driver, "inspector.graph.mv.color_clamp_min")?;
+    set_textbox_and_commit(driver, "inspector.graph.mv.color_clamp_min", min_s)?;
+    scroll_inspector_to(driver, "inspector.graph.mv.color_clamp_max")?;
+    set_textbox_and_commit(driver, "inspector.graph.mv.color_clamp_max", max_s)?;
     if let Some(wid) = click_oor {
-        driver.click_widget_id(wid)?;
+        click_inspector(driver, wid)?;
     }
-    driver.click_widget_id("modal.ok")?;
     ensure(driver.state().last_intent_error.is_none(), format!("clamp commit err: {:?}", driver.state().last_intent_error))?;
     let color = driver.state().app.document().graph_sheet(gid).and_then(|g| g.spec.multivariate.as_ref()).map(|e| &e.color);
     let ok = match (color, expected) {
@@ -282,21 +275,19 @@ fn wf48_mv_color_size_cycling_domain_clamp_and_bubble_controls() -> TestRes {
     click_all(&mut driver, &["bubble.size_variable", "bubble.size_col_next", "bubble.size_col_next", "modal.ok"])?;
     assert_eq!(driver.state().last_intent_error, None);
 
-    // 2. FormatGraph MV continuous color/size col cycling + domain clamp (0, 30).
-    open_format_graph(&mut driver, &gid)?;
-    driver.click_widget_id("edit.tab.format_graph.axis_variables")?;
-    assert_modal_parity(&driver, "FormatGraph MV AxisVariables")?;
+    // 2. Graph Inspector MV continuous color/size col cycling + domain clamp (0, 30).
+    open_graph_inspector(&mut driver, &gid, "data")?;
+    ensure_inspector_advanced(&mut driver, "data")?;
+    assert_modal_parity(&driver, "GraphInspector MV Advanced")?;
     click_all(
         &mut driver,
         &[
-            "format_graph.mv.color_continuous",
-            "format_graph.mv.color_col_next",
-            "format_graph.mv.color_col_next",
-            "edit.tab.format_graph.data_objects",
+            "inspector.graph.mv.color_continuous",
+            "inspector.graph.mv.color_col_next",
+            "inspector.graph.mv.color_col_next",
+            "inspector.graph.mv.size_col_next",
         ],
     )?;
-    assert_modal_parity(&driver, "FormatGraph MV DataObjects")?;
-    driver.click_widget_id("format_graph.mv.size_col_next")?;
     apply_mv_clamp(&mut driver, &gid, "0", "30", None, Some((0.0, 30.0)))?;
     let enc = driver.state().app.document().graph_sheet(&gid).and_then(|g| g.spec.multivariate.as_ref()).ok_or("missing enc")?;
     assert!(
@@ -304,30 +295,35 @@ fn wf48_mv_color_size_cycling_domain_clamp_and_bubble_controls() -> TestRes {
     );
     assert_compiled_non_empty(&driver.state().app, &gid)?;
 
-    // 3. Re-open -> oor_omit clears drafts -> oor_clamp sets (2, 20) -> `de` comma bounds (0.5, 12.5) -> clear.
-    open_format_graph(&mut driver, &gid)?;
+    // 3. oor_omit clears drafts -> oor_clamp sets (2, 20) -> `de` comma bounds (0.5, 12.5) -> clear.
     assert_eq!(
-        (driver.state().views.graph_modals.mv_clamp_min_draft.as_str(), driver.state().views.graph_modals.mv_clamp_max_draft.as_str()),
+        (
+            driver.state().views.trailing_studio.graph_inspector.mv_clamp_min_draft.as_str(),
+            driver.state().views.trailing_studio.graph_inspector.mv_clamp_max_draft.as_str(),
+        ),
         ("0", "30")
     );
-    click_all(&mut driver, &["edit.tab.format_graph.data_objects", "format_graph.mv.oor_omit"])?;
+    click_inspector(&mut driver, "inspector.graph.mv.oor_omit")?;
     assert_eq!(
-        (driver.state().views.graph_modals.mv_clamp_min_draft.as_str(), driver.state().views.graph_modals.mv_clamp_max_draft.as_str()),
+        (
+            driver.state().views.trailing_studio.graph_inspector.mv_clamp_min_draft.as_str(),
+            driver.state().views.trailing_studio.graph_inspector.mv_clamp_max_draft.as_str(),
+        ),
         ("", "")
     );
-    apply_mv_clamp(&mut driver, &gid, "2", "20", Some("format_graph.mv.oor_clamp"), Some((2.0, 20.0)))?;
+    apply_mv_clamp(&mut driver, &gid, "2", "20", Some("inspector.graph.mv.oor_clamp"), Some((2.0, 20.0)))?;
 
     assert_eq!(driver.state_mut().app.set_locale("de"), "de");
-    open_format_graph(&mut driver, &gid)?;
+    sync_app_to_driver(&mut driver);
     assert_eq!(
-        (driver.state().views.graph_modals.mv_clamp_min_draft.as_str(), driver.state().views.graph_modals.mv_clamp_max_draft.as_str()),
+        (
+            driver.state().views.trailing_studio.graph_inspector.mv_clamp_min_draft.as_str(),
+            driver.state().views.trailing_studio.graph_inspector.mv_clamp_max_draft.as_str(),
+        ),
         ("2", "20")
     );
-    driver.click_widget_id("edit.tab.format_graph.data_objects")?;
     apply_mv_clamp(&mut driver, &gid, "0,5", "12,5", None, Some((0.5, 12.5)))?;
 
-    open_format_graph(&mut driver, &gid)?;
-    driver.click_widget_id("edit.tab.format_graph.data_objects")?;
     apply_mv_clamp(&mut driver, &gid, "", "", None, None)
 }
 

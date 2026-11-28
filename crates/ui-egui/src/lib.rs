@@ -15,6 +15,7 @@ pub mod egui_shell;
 pub mod grid_view;
 pub mod i18n;
 pub mod import_paste;
+pub mod import_preview_state;
 pub mod inspect;
 pub mod interaction;
 pub mod menus;
@@ -53,6 +54,11 @@ pub use grid_view::{GridViewState, ImportReshapeMode, ImportReshapeState};
 pub use i18n::{
     BETA_ACTIVE_LOCALES, LOCALES, LocalePreset, is_beta_active_locale, is_draft_translation_locale, locale_display_name, locale_picker_label,
     normalize_beta_gui_locale, normalize_locale, tr, tr_or_fallback,
+};
+pub use import_preview_state::{
+    SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportPreviewState, SpreadsheetImportRequest, SpreadsheetImportTrigger,
+    SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetReshapeOptions, SpreadsheetRowFilterMode,
+    SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions,
 };
 pub use inspect::{ImportWarningsSnapshot, ParityReport, ParityViolation, ScreenshotRegionTarget, UiTreeSnapshot, ZLayer};
 #[cfg(not(target_arch = "wasm32"))]
@@ -237,6 +243,169 @@ pub fn extract_descriptive_default_from_preferences_extra(
     }
     spec.save_as_default = false;
     Ok(Some(spec))
+}
+
+/// Default left Project Navigator dock width in logical points (`1.0x`).
+pub const DEFAULT_NAVIGATOR_WIDTH_PT: f32 = 240.0;
+
+/// Minimum left Project Navigator dock width in logical points (`1.0x`).
+pub const MIN_NAVIGATOR_WIDTH_PT: f32 = 180.0;
+
+/// Maximum left Project Navigator dock width in logical points (`1.0x`).
+pub const MAX_NAVIGATOR_WIDTH_PT: f32 = 380.0;
+
+/// Default right Format Inspector dock width in logical points (`1.0x`).
+pub const DEFAULT_INSPECTOR_WIDTH_PT: f32 = 280.0;
+
+/// Minimum right Format Inspector dock width in logical points (`1.0x`).
+pub const MIN_INSPECTOR_WIDTH_PT: f32 = 220.0;
+
+/// Maximum right Format Inspector dock width in logical points (`1.0x`).
+pub const MAX_INSPECTOR_WIDTH_PT: f32 = 420.0;
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Persisted desktop workspace pane visibility and width settings (`preferences.json`, `R10.41`).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceLayoutPreferences {
+    #[serde(default = "default_true")]
+    pub navigator_open: bool,
+    #[serde(default)]
+    pub family_open: bool,
+    #[serde(default = "default_true")]
+    pub inspector_open: bool,
+    #[serde(default)]
+    pub leading_collapsed_rail: bool,
+    #[serde(default)]
+    pub trailing_collapsed_rail: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leading_width_pt: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_width_pt: Option<f32>,
+}
+
+impl Default for WorkspaceLayoutPreferences {
+    fn default() -> Self {
+        Self {
+            navigator_open: true,
+            family_open: false,
+            inspector_open: true,
+            leading_collapsed_rail: false,
+            trailing_collapsed_rail: false,
+            leading_width_pt: None,
+            trailing_width_pt: None,
+        }
+    }
+}
+
+/// Bit-exact `Eq` snapshot of [`WorkspaceLayoutPreferences`] for host preference change detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceLayoutFingerprint {
+    pub navigator_open: bool,
+    pub family_open: bool,
+    pub inspector_open: bool,
+    pub leading_collapsed_rail: bool,
+    pub trailing_collapsed_rail: bool,
+    pub leading_width_bits: Option<u32>,
+    pub trailing_width_bits: Option<u32>,
+}
+
+fn normalize_dock_width_opt(width_opt: Option<f32>, min_w: f32, max_w: f32, default_w: f32) -> Option<f32> {
+    let raw = width_opt?;
+    if !raw.is_finite() || raw <= 0.0 {
+        return None;
+    }
+    let clamped = (raw.clamp(min_w, max_w) * 10.0).round() / 10.0;
+    if (clamped - default_w).abs() < 0.05 { None } else { Some(clamped) }
+}
+
+impl WorkspaceLayoutPreferences {
+    /// Clamp finite widths to canonical bounds, quantize to `0.1 pt`, and clear near-default widths.
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        Self {
+            navigator_open: self.navigator_open,
+            family_open: self.family_open,
+            inspector_open: self.inspector_open,
+            leading_collapsed_rail: self.leading_collapsed_rail,
+            trailing_collapsed_rail: self.trailing_collapsed_rail,
+            leading_width_pt: normalize_dock_width_opt(
+                self.leading_width_pt,
+                MIN_NAVIGATOR_WIDTH_PT,
+                MAX_NAVIGATOR_WIDTH_PT,
+                DEFAULT_NAVIGATOR_WIDTH_PT,
+            ),
+            trailing_width_pt: normalize_dock_width_opt(
+                self.trailing_width_pt,
+                MIN_INSPECTOR_WIDTH_PT,
+                MAX_INSPECTOR_WIDTH_PT,
+                DEFAULT_INSPECTOR_WIDTH_PT,
+            ),
+        }
+    }
+
+    /// Return a bit-exact `Eq` fingerprint after canonical normalization.
+    #[must_use]
+    pub fn fingerprint(self) -> WorkspaceLayoutFingerprint {
+        let norm = self.normalized();
+        WorkspaceLayoutFingerprint {
+            navigator_open: norm.navigator_open,
+            family_open: norm.family_open,
+            inspector_open: norm.inspector_open,
+            leading_collapsed_rail: norm.leading_collapsed_rail,
+            trailing_collapsed_rail: norm.trailing_collapsed_rail,
+            leading_width_bits: norm.leading_width_pt.map(f32::to_bits),
+            trailing_width_bits: norm.trailing_width_pt.map(f32::to_bits),
+        }
+    }
+}
+
+/// Extract persisted [`WorkspaceLayoutPreferences`] from a `PreferencesFile.extra` map (`R10.41`).
+///
+/// # Errors
+/// Returns an error if a present `"workspace_layout"` entry is malformed or contains non-finite
+/// or non-positive dock widths.
+pub fn extract_workspace_layout_from_preferences_extra(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<WorkspaceLayoutPreferences>, String> {
+    let Some(val) = extra.get("workspace_layout") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = val.as_object() else {
+        return Err(String::from("`workspace_layout` preference must be a JSON object"));
+    };
+    for key in ["leading_width_pt", "trailing_width_pt"] {
+        if let Some(w_val) = obj.get(key)
+            && !w_val.is_null()
+        {
+            let Some(num) = w_val.as_f64() else {
+                return Err(format!("`workspace_layout.{key}` must be a finite positive number"));
+            };
+            if !num.is_finite() || num <= 0.0 {
+                return Err(format!("`workspace_layout.{key}` ({num}) must be finite and positive"));
+            }
+        }
+    }
+    let parsed: WorkspaceLayoutPreferences =
+        serde_json::from_value(val.clone()).map_err(|err| format!("`workspace_layout` preference is invalid: {err}"))?;
+    Ok(Some(parsed.normalized()))
+}
+
+/// Store or clear the user's persisted [`WorkspaceLayoutPreferences`] inside a `PreferencesFile.extra` map.
+pub fn write_workspace_layout_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, prefs: WorkspaceLayoutPreferences) {
+    let normalized = prefs.normalized();
+    if normalized == WorkspaceLayoutPreferences::default() {
+        extra.remove("workspace_layout");
+        return;
+    }
+    if let Ok(val) = serde_json::to_value(normalized) {
+        extra.insert(String::from("workspace_layout"), val);
+    }
 }
 
 /// Store or clear the user's persisted Descriptive Statistics default inside a `PreferencesFile.extra` map.
@@ -570,7 +739,7 @@ impl UiApp {
             canvas_dialogs: CanvasDialogState::default(),
             import_warnings: ImportWarningsState::default(),
             shortcuts: ShortcutRegistry::new(),
-            family_open: true,
+            family_open: false,
             locale: String::from("en"),
             locale_preset: i18n::LocalePreset::default(),
             split: SplitWorkspaceState::default(),
@@ -962,6 +1131,13 @@ impl UiApp {
     /// Record non-fatal warnings from an import command outcome, opening [`ActiveDialog::ImportWarnings`]
     /// when warnings are present or clearing stale warnings on a clean import (`R10.29`).
     pub fn record_import_warnings(&mut self, command_id: &str, source_label: &str, outcome: &CommandOutcome) {
+        self.record_import_warnings_with_modal(command_id, source_label, outcome, true);
+    }
+
+    /// Record non-fatal import warnings onto [`Self::import_warnings`], optionally opening
+    /// [`ActiveDialog::ImportWarnings`] (`open_modal = false` is used by the unified spreadsheet
+    /// import preview, which already displays warnings inline prior to commit).
+    pub fn record_import_warnings_with_modal(&mut self, command_id: &str, source_label: &str, outcome: &CommandOutcome, open_modal: bool) {
         let mut items = Vec::new();
         if let Some(arr) = outcome.payload.get("warnings").and_then(serde_json::Value::as_array) {
             for entry in arr {
@@ -994,11 +1170,38 @@ impl UiApp {
                 self.canvas_dialogs.active_dialog = ActiveDialog::None;
             }
         } else {
-            self.import_warnings =
-                ImportWarningsState { source_label: source_label.to_owned(), command_id: command_id.to_owned(), warnings: items, panel_open: true };
-            self.canvas_dialogs.active_dialog = ActiveDialog::ImportWarnings;
+            self.import_warnings = ImportWarningsState {
+                source_label: source_label.to_owned(),
+                command_id: command_id.to_owned(),
+                warnings: items,
+                panel_open: open_modal,
+            };
+            if open_modal {
+                self.canvas_dialogs.active_dialog = ActiveDialog::ImportWarnings;
+            }
         }
         self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
+    }
+
+    /// Open the unified desktop spreadsheet import preview (`ActiveDialog::ImportDataPreview`)
+    /// from one typed [`SpreadsheetImportRequest`] (`R10.38`).
+    ///
+    /// Returns `Err` when another blocking modal dialog is already open or when `request.path`
+    /// fails validation or file loading under `session.path_policy()`.
+    pub fn open_spreadsheet_import_request(&mut self, request: &SpreadsheetImportRequest) -> Result<(), String> {
+        if self.has_open_modal() && self.canvas_dialogs.active_dialog != ActiveDialog::ImportDataPreview {
+            return Err(String::from("cannot import files while another dialog is open; close or finish the current dialog first"));
+        }
+        let policy = self.session.path_policy().clone();
+        let project_has_content = self.document().total_sheet_count() > 0 || self.session.is_dirty();
+        if let Some(ref path) = request.path {
+            self.grid.import_preview.load_from_path(path, &policy, project_has_content)?;
+        } else {
+            self.grid.import_preview.open_empty(&policy, project_has_content);
+        }
+        self.canvas_dialogs.open_import_data_preview();
+        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
+        Ok(())
     }
 
     /// Return `true` when any modal dialog or blocking overlay is currently open (`GAP-07-04`).
@@ -1090,22 +1293,77 @@ impl UiApp {
         self.clipboard_adapter.adapter.read_image_bytes()
     }
 
-    pub(crate) fn toggle_navigator_pane(&mut self) -> bool {
-        self.nav.navigator_open = !self.nav.navigator_open;
-        if !self.nav.navigator_open {
+    /// Capture the active workspace pane visibility and width settings for `preferences.json` (`R10.41`).
+    #[must_use]
+    pub fn workspace_layout_preferences(&self) -> WorkspaceLayoutPreferences {
+        #[cfg(not(target_arch = "wasm32"))]
+        let prefs = WorkspaceLayoutPreferences {
+            navigator_open: self.nav.navigator_open,
+            family_open: self.family_open,
+            inspector_open: self.nav.inspector_open,
+            leading_collapsed_rail: self.egui_views.leading_collapsed_rail,
+            trailing_collapsed_rail: self.egui_views.trailing_collapsed_rail,
+            leading_width_pt: self.egui_views.leading_width_pt,
+            trailing_width_pt: self.egui_views.trailing_width_pt,
+        };
+        #[cfg(target_arch = "wasm32")]
+        let prefs = WorkspaceLayoutPreferences {
+            navigator_open: self.nav.navigator_open,
+            family_open: self.family_open,
+            inspector_open: self.nav.inspector_open,
+            leading_collapsed_rail: false,
+            trailing_collapsed_rail: false,
+            leading_width_pt: None,
+            trailing_width_pt: None,
+        };
+        prefs.normalized()
+    }
+
+    /// Hydrate remembered pane visibility and width settings from `preferences.json` (`R10.41`).
+    pub fn apply_workspace_layout_preferences(&mut self, prefs: WorkspaceLayoutPreferences) {
+        let norm = prefs.normalized();
+        self.nav.navigator_open = norm.navigator_open;
+        self.family_open = norm.family_open;
+        self.nav.inspector_open = norm.inspector_open;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.egui_views.leading_collapsed_rail = norm.leading_collapsed_rail;
+            self.egui_views.trailing_collapsed_rail = norm.trailing_collapsed_rail;
+            self.egui_views.leading_width_pt = norm.leading_width_pt;
+            self.egui_views.trailing_width_pt = norm.trailing_width_pt;
+        }
+        self.reconcile_focus_after_pane_visibility_change();
+    }
+
+    /// Restore the default workspace layout (Navigator shown, Family collapsed, Inspector shown,
+    /// default pane widths; `R10.41`).
+    pub fn reset_workspace_layout(&mut self) {
+        self.apply_workspace_layout_preferences(WorkspaceLayoutPreferences::default());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.egui_views.leading_dock.nav_split_fraction = 0.62;
+            self.egui_views.leading_flyout_open = false;
+            self.egui_views.trailing_flyout_open = false;
+        }
+    }
+
+    pub(crate) fn reconcile_focus_after_pane_visibility_change(&mut self) {
+        if !self.is_workspace_pane_visible(workspace_nav::ActiveWorkspacePane::Navigator) {
             if self.focus_widget_id.as_deref().is_some_and(|id| id.starts_with("nav.") || id.starts_with("navigator.") || id.starts_with("family.")) {
                 self.focus_widget_id = None;
             }
             if matches!(self.nav.active_pane, workspace_nav::ActiveWorkspacePane::Navigator | workspace_nav::ActiveWorkspacePane::FamilyStrip) {
                 self.nav.active_pane = workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
             }
+        } else if !self.is_workspace_pane_visible(workspace_nav::ActiveWorkspacePane::FamilyStrip) {
+            if self.focus_widget_id.as_deref().is_some_and(|id| id.starts_with("family.")) {
+                self.focus_widget_id = None;
+            }
+            if self.nav.active_pane == workspace_nav::ActiveWorkspacePane::FamilyStrip {
+                self.nav.active_pane = workspace_nav::ActiveWorkspacePane::Navigator;
+            }
         }
-        self.nav.navigator_open
-    }
-
-    pub(crate) fn toggle_inspector_pane(&mut self) -> bool {
-        self.nav.inspector_open = !self.nav.inspector_open;
-        if !self.nav.inspector_open {
+        if !self.is_workspace_pane_visible(workspace_nav::ActiveWorkspacePane::Inspector) {
             if self.focus_widget_id.as_deref().is_some_and(|id| id.starts_with("inspector.")) {
                 self.focus_widget_id = None;
             }
@@ -1113,34 +1371,66 @@ impl UiApp {
                 self.nav.active_pane = workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
             }
         }
+    }
+
+    pub(crate) fn toggle_navigator_pane(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.nav.navigator_open && !self.egui_views.leading_collapsed_rail {
+                self.nav.navigator_open = false;
+                self.egui_views.leading_collapsed_rail = false;
+            } else {
+                self.nav.navigator_open = true;
+                self.egui_views.leading_collapsed_rail = false;
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.nav.navigator_open = !self.nav.navigator_open;
+        }
+        self.reconcile_focus_after_pane_visibility_change();
+        self.nav.navigator_open
+    }
+
+    pub(crate) fn toggle_inspector_pane(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.nav.inspector_open && !self.egui_views.trailing_collapsed_rail {
+                self.nav.inspector_open = false;
+                self.egui_views.trailing_collapsed_rail = false;
+            } else {
+                self.nav.inspector_open = true;
+                self.egui_views.trailing_collapsed_rail = false;
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.nav.inspector_open = !self.nav.inspector_open;
+        }
+        self.reconcile_focus_after_pane_visibility_change();
         self.nav.inspector_open
     }
 
     pub(crate) fn toggle_family_pane(&mut self) -> bool {
         self.family_open = !self.family_open;
-        if !self.family_open {
-            if self.focus_widget_id.as_deref().is_some_and(|id| id.starts_with("family.")) {
-                self.focus_widget_id = None;
-            }
-            if self.nav.active_pane == workspace_nav::ActiveWorkspacePane::FamilyStrip {
-                self.nav.active_pane = if self.nav.navigator_open {
-                    workspace_nav::ActiveWorkspacePane::Navigator
-                } else {
-                    workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid
-                };
-            }
-        }
+        self.reconcile_focus_after_pane_visibility_change();
         self.family_open
     }
 
     /// Return whether `pane` is currently visible in the workspace layout.
     #[must_use]
     pub fn is_workspace_pane_visible(&self, pane: workspace_nav::ActiveWorkspacePane) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (lead_expanded, trail_expanded) =
+            (self.nav.navigator_open && !self.egui_views.leading_collapsed_rail, self.nav.inspector_open && !self.egui_views.trailing_collapsed_rail);
+        #[cfg(target_arch = "wasm32")]
+        let (lead_expanded, trail_expanded) = (self.nav.navigator_open, self.nav.inspector_open);
+
         match pane {
-            workspace_nav::ActiveWorkspacePane::Navigator => self.nav.navigator_open,
-            workspace_nav::ActiveWorkspacePane::FamilyStrip => self.nav.navigator_open && self.family_open,
+            workspace_nav::ActiveWorkspacePane::Navigator => lead_expanded,
+            workspace_nav::ActiveWorkspacePane::FamilyStrip => lead_expanded && self.family_open,
             workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid => true,
-            workspace_nav::ActiveWorkspacePane::Inspector => self.nav.inspector_open,
+            workspace_nav::ActiveWorkspacePane::Inspector => trail_expanded,
             workspace_nav::ActiveWorkspacePane::FloatingNotes => {
                 !self.nav.gallery.open
                     && !self.nav.welcome.open
@@ -1854,9 +2144,11 @@ mod tests {
     fn ui_commands_table_covers_parity_surface() {
         assert_eq!(UI_COMMANDS.len(), 68);
         for required in [
+            "ui.import.data.open",
             "ui.export.pzfx.open",
             "ui.navigator.toggle",
             "ui.inspector.toggle",
+            "ui.inspector.open",
             "ui.family.toggle",
             "ui.palette.open",
             "ui.sheet.find",
@@ -1986,7 +2278,7 @@ mod tests {
         let ui_state: Value = serde_json::from_str(lines[20])?;
         assert_eq!(ui_state["result"]["locale"], json!("de"));
         assert_eq!(ui_state["result"]["theme_mode"], json!("dark"));
-        assert_eq!(ui_state["result"]["family_open"], json!(false));
+        assert_eq!(ui_state["result"]["family_open"], json!(true));
 
         // Hardware payloads
         let graph_id = app.document().graph_sheets.first().map(|g| g.id.clone()).ok_or("missing auto graph")?;

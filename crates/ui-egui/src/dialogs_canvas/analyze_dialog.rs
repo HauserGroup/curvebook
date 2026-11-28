@@ -15,7 +15,10 @@ use serde_json::json;
 
 use crate::theme::UiThemeSpec;
 
-use super::analysis_catalog::{ANALYSIS_CATALOG, AnalysisCatalogItem, AnalysisCategory, default_analysis_kind_for_id};
+use super::analysis_catalog::{
+    ANALYSIS_CATALOG, AnalysisCatalogItem, AnalysisCategory, analyze_search_matches, catalog_item_by_id, curated_entry_ids_for_table_kind,
+    default_analysis_kind_for_id,
+};
 use super::edit_params::{TwoGroupSubmethodMemory, check_pcr_target_leakage, default_true_flag, toggle_sorted_col};
 
 /// Filter rule applied to `MultipleVariables` column pickers in analysis and bubble dialogs.
@@ -125,6 +128,16 @@ pub enum DuplicateChoice {
     CreateNew,
 }
 
+/// Explicit concentration scale chosen by the user for dose–response curve fitting (`R10.39`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum DoseResponseXScale {
+    /// Concentration values are entered directly on a linear/raw scale (e.g., 0.01, 1, 100).
+    Raw,
+    /// Concentration values are already entered as `log10(concentration)` (e.g., -9 to -4).
+    #[default]
+    LogTransformed,
+}
+
 /// Interactive state for the searchable `Analyze...` dialog (`docs/evidence/user-interface.md`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalyzeDialogState {
@@ -134,6 +147,12 @@ pub struct AnalyzeDialogState {
     pub extracted_result_tab_id: Option<String>,
     pub search_query: String,
     pub category_filter: Option<AnalysisCategory>,
+    #[serde(default)]
+    pub show_all_analyses: bool,
+    #[serde(default)]
+    pub dose_response_x_scale: DoseResponseXScale,
+    #[serde(default)]
+    pub dose_response_x_scale_explicit: bool,
     pub selected_entry_id: Option<String>,
     pub selected_data_sets: Vec<usize>,
     pub variable_candidates: Vec<VariableCandidate>,
@@ -355,6 +374,9 @@ impl Default for AnalyzeDialogState {
             extracted_result_tab_id: None,
             search_query: String::new(),
             category_filter: None,
+            show_all_analyses: false,
+            dose_response_x_scale: DoseResponseXScale::LogTransformed,
+            dose_response_x_scale_explicit: false,
             selected_entry_id: None,
             selected_data_sets: Vec::new(),
             variable_candidates: Vec::new(),
@@ -501,7 +523,11 @@ impl AnalyzeDialogState {
                 self.equation_id = String::from("log_agonist_vs_response_4pl");
             }
         }
-        self.selected_entry_id = self.compatible_entries().first().map(|item| item.id.to_owned());
+        self.dose_response_x_scale =
+            if curvebook_fit::is_log_x_equation_id(&self.equation_id) { DoseResponseXScale::LogTransformed } else { DoseResponseXScale::Raw };
+        self.dose_response_x_scale_explicit = false;
+        self.selected_entry_id =
+            self.curated_entries().first().copied().or_else(|| self.compatible_entries().first().copied()).map(|item| item.id.to_owned());
     }
 
     /// Populate defaults and column candidates from a non-analyzable [`ResultTab`] for chained GUI `Analyze` (`docs/gui-workflows.md` §3.3).
@@ -516,7 +542,8 @@ impl AnalyzeDialogState {
             self.pcr_outcome_column = *pcr_outcome_column;
         }
         self.variable_candidates = collect_result_tab_candidates(tab);
-        self.selected_entry_id = self.compatible_entries().first().map(|item| item.id.to_owned());
+        self.selected_entry_id =
+            self.curated_entries().first().copied().or_else(|| self.compatible_entries().first().copied()).map(|item| item.id.to_owned());
     }
 
     /// Switch the selected catalog entry (`analyze.entry.<id>`), resetting PCR selection cleanly when entering `stats.pcr`.
@@ -524,6 +551,12 @@ impl AnalyzeDialogState {
         let entering_pcr = entry_id == "stats.pcr" && self.selected_entry_id.as_deref() != Some("stats.pcr");
         let leaving_pcr = self.selected_entry_id.as_deref() == Some("stats.pcr") && entry_id != "stats.pcr";
         self.selected_entry_id = Some(entry_id.to_owned());
+        if self.search_query.trim().is_empty()
+            && !self.curated_entries().iter().any(|item| item.id == entry_id)
+            && self.compatible_entries().iter().any(|item| item.id == entry_id)
+        {
+            self.show_all_analyses = true;
+        }
         if entering_pcr {
             self.selected_data_sets.clear();
             self.pca_predictors.clear();
@@ -535,6 +568,57 @@ impl AnalyzeDialogState {
             for cand in &mut self.variable_candidates {
                 cand.selected = true;
             }
+        }
+    }
+
+    /// Effective concentration scale implied by `equation_id` (falling back to `dose_response_x_scale`).
+    #[must_use]
+    pub fn effective_dose_response_x_scale(&self) -> DoseResponseXScale {
+        if curvebook_fit::is_log_x_equation_id(&self.equation_id) {
+            DoseResponseXScale::LogTransformed
+        } else if curvebook_fit::log_x_counterpart_equation_id(&self.equation_id).is_some() {
+            DoseResponseXScale::Raw
+        } else {
+            self.dose_response_x_scale
+        }
+    }
+
+    /// Explicitly choose whether the concentration column holds raw or `log10`-transformed values,
+    /// selecting the matching dose–response model form while keeping source cells untouched (`R10.39`).
+    pub fn set_dose_response_x_scale(&mut self, scale: DoseResponseXScale) {
+        self.dose_response_x_scale = scale;
+        self.dose_response_x_scale_explicit = true;
+        self.custom_dsl = None;
+        match scale {
+            DoseResponseXScale::Raw => {
+                if let Some(non_log) = curvebook_fit::non_log_counterpart_equation_id(&self.equation_id) {
+                    self.equation_id = non_log.to_owned();
+                } else if self.equation_id.trim().is_empty()
+                    || curvebook_fit::is_log_x_equation_id(&self.equation_id)
+                    || curvebook_fit::log_x_counterpart_equation_id(&self.equation_id).is_none()
+                {
+                    self.equation_id = String::from("agonist_vs_response_4pl");
+                }
+            }
+            DoseResponseXScale::LogTransformed => {
+                if let Some(log_eq) = curvebook_fit::log_x_counterpart_equation_id(&self.equation_id) {
+                    self.equation_id = log_eq.to_owned();
+                } else if self.equation_id.trim().is_empty() || !curvebook_fit::is_log_x_equation_id(&self.equation_id) {
+                    self.equation_id = String::from("log_agonist_vs_response_4pl");
+                }
+            }
+        }
+    }
+
+    /// Set the selected built-in nonlinear equation ID and sync the dose–response X-scale state.
+    pub fn set_equation_id(&mut self, equation_id: String) {
+        self.equation_id = equation_id;
+        self.custom_dsl = None;
+        self.dose_response_x_scale_explicit = true;
+        if curvebook_fit::is_log_x_equation_id(&self.equation_id) {
+            self.dose_response_x_scale = DoseResponseXScale::LogTransformed;
+        } else if curvebook_fit::log_x_counterpart_equation_id(&self.equation_id).is_some() {
+            self.dose_response_x_scale = DoseResponseXScale::Raw;
         }
     }
 
@@ -614,33 +698,68 @@ impl AnalyzeDialogState {
         Ok(())
     }
 
+    /// Short curated list tailored to `source_table_kind` (ignoring search query; guaranteed compatible).
+    #[must_use]
+    pub fn curated_entries(&self) -> Vec<&'static AnalysisCatalogItem> {
+        let Some(table_kind) = self.source_table_kind else {
+            return ANALYSIS_CATALOG.iter().filter(|item| self.item_is_table_compatible(item)).take(4).collect();
+        };
+        curated_entry_ids_for_table_kind(table_kind)
+            .iter()
+            .filter_map(|id| catalog_item_by_id(id))
+            .filter(|item| self.item_is_table_compatible(item))
+            .collect()
+    }
+
+    /// Compatible entries not included in [`Self::curated_entries`] (ignoring search query).
+    #[must_use]
+    pub fn additional_compatible_entries(&self) -> Vec<&'static AnalysisCatalogItem> {
+        let curated = self.curated_entries();
+        ANALYSIS_CATALOG.iter().filter(|item| self.item_is_table_compatible(item) && !curated.iter().any(|c| c.id == item.id)).collect()
+    }
+
     /// Filter [`ANALYSIS_CATALOG`] by source table compatibility, category chip, and search query.
     #[must_use]
     pub fn compatible_entries(&self) -> Vec<&'static AnalysisCatalogItem> {
-        let query = self.search_query.trim().to_ascii_lowercase();
-        let terms: Vec<&str> = query.split_whitespace().collect();
-        ANALYSIS_CATALOG.iter().filter(|item| self.item_matches(item, &terms)).collect()
+        ANALYSIS_CATALOG.iter().filter(|item| self.item_matches(item, &self.search_query)).collect()
     }
 
-    fn item_matches(&self, item: &AnalysisCatalogItem, query_terms: &[&str]) -> bool {
+    /// Compatible entries matching the active search query, ordered with curated entries first.
+    #[must_use]
+    pub fn ordered_matching_entries(&self) -> Vec<&'static AnalysisCatalogItem> {
+        let mut ordered = Vec::new();
+        for item in self.curated_entries() {
+            if self.item_matches(item, &self.search_query) {
+                ordered.push(item);
+            }
+        }
+        for item in ANALYSIS_CATALOG {
+            if self.item_matches(item, &self.search_query) && !ordered.iter().any(|seen| seen.id == item.id) {
+                ordered.push(item);
+            }
+        }
+        ordered
+    }
+
+    fn item_is_table_compatible(&self, item: &AnalysisCatalogItem) -> bool {
+        self.source_table_kind.is_none_or(|table_kind| item.is_compatible_with(table_kind))
+    }
+
+    fn item_matches(&self, item: &AnalysisCatalogItem, query: &str) -> bool {
         if let Some(cat) = self.category_filter
-            && item.category != cat
+            && item.category() != cat
         {
             return false;
         }
-        if let Some(table_kind) = self.source_table_kind {
-            let Some(kind) = default_analysis_kind_for_id(item.id) else {
-                return false;
-            };
-            if !kind.is_compatible_with(table_kind) {
-                return false;
-            }
+        if !self.item_is_table_compatible(item) {
+            return false;
         }
-        if query_terms.is_empty() {
+        if query.trim().is_empty() {
             return true;
         }
-        let haystack = format!("{} {} {} {}", item.id, item.label, item.category.label(), item.keywords).to_ascii_lowercase();
-        query_terms.iter().all(|term| haystack.contains(term))
+        let desc = item.descriptor();
+        let haystack = format!("{} {} {} {} {} {}", item.id, desc.slug, item.label, item.category().label(), desc.title, item.keywords);
+        analyze_search_matches(&haystack, query)
     }
 
     /// Explicit human-readable diagnostic banner when no catalog items match the active filters.
@@ -1067,6 +1186,55 @@ fn same_analysis_family(a: &AnalysisKind, b: &AnalysisKind) -> bool {
         (AnalysisKind::OutlierDetection(x), AnalysisKind::OutlierDetection(y)) => std::mem::discriminant(x) == std::mem::discriminant(y),
         _ => std::mem::discriminant(a) == std::mem::discriminant(b),
     }
+}
+
+/// Build human-readable labels for existing result sheets in the duplicate-analysis prompt (`R10.39`).
+///
+/// Shows sheet titles rather than bare IDs. When titles repeat, appends the source table title;
+/// when choices are still identical, distinguishes them by 1-based sheet order in the project.
+#[must_use]
+pub fn format_duplicate_result_labels(doc: &ProjectDocument, existing_result_ids: &[SheetId]) -> Vec<String> {
+    let entries: Vec<(String, Option<String>, usize)> = existing_result_ids
+        .iter()
+        .enumerate()
+        .map(|(idx, rid)| {
+            let rs = doc.result_sheet(rid);
+            let title = rs.map(|r| r.title().trim()).filter(|t| !t.is_empty()).map_or_else(|| format!("Untitled result {}", idx + 1), str::to_owned);
+            let source_title = rs
+                .and_then(|r| r.analysis.source_sheet_id.as_ref())
+                .and_then(|sid| doc.data_sheet(sid).map(|ds| ds.title.trim()).or_else(|| doc.result_sheet(sid).map(|r| r.title().trim())))
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned);
+            let sheet_order = doc.result_sheets.iter().position(|r| r.id == *rid).map_or(idx + 1, |pos| pos + 1);
+            (title, source_title, sheet_order)
+        })
+        .collect();
+
+    let with_source: Vec<String> = entries
+        .iter()
+        .map(|(title, src, _)| {
+            let title_repeats = entries.iter().filter(|(t, _, _)| t == title).count() > 1;
+            if title_repeats {
+                if let Some(src_title) = src { format!("{title} \u{2014} {src_title}") } else { title.clone() }
+            } else {
+                title.clone()
+            }
+        })
+        .collect();
+
+    with_source
+        .iter()
+        .enumerate()
+        .map(|(idx, label)| {
+            let repeats = with_source.iter().filter(|other| *other == label).count() > 1;
+            if repeats {
+                let order = entries[idx].2;
+                format!("{label} (#{order})")
+            } else {
+                label.clone()
+            }
+        })
+        .collect()
 }
 
 pub(super) fn collect_variable_candidates(sheet: &DataSheet) -> Vec<VariableCandidate> {

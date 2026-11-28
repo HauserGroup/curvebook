@@ -619,7 +619,7 @@ fn push_sheet_candidate(query: &str, title: &str, subtitle: String, badge: &'sta
 fn index_analyses(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearchItem>) {
     let has_data = !doc.data_sheets.is_empty();
     for entry in ANALYSIS_CATALOG {
-        let cat_label = entry.category.label();
+        let cat_label = entry.category().label();
         let (score, match_spans) = if query.is_empty() {
             (0, Vec::new())
         } else {

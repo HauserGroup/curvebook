@@ -11,7 +11,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, ExportFigureFormat};
 use crate::i18n::{BETA_ACTIVE_LOCALES, LOCALES, normalize_locale};
 use crate::import_paste::commit_import_paste_dialog;
-use crate::interaction::{UiEventOutcome, clear_modal_text_buffers, sync_edit_params_text_buffers, sync_format_axes_text_buffers};
+use crate::interaction::{UiEventOutcome, clear_modal_text_buffers, sync_edit_params_text_buffers};
 use crate::power_wizard::PowerWizardStage;
 use crate::theme::UiThemeMode;
 
@@ -25,6 +25,7 @@ pub struct HostPrefFingerprint {
     pub theme_mode: UiThemeMode,
     pub ui_scale_bits: u32,
     pub shortcuts_json: Option<String>,
+    pub workspace_layout: crate::WorkspaceLayoutFingerprint,
 }
 
 /// Capture the current preference fingerprint for `app`.
@@ -35,6 +36,7 @@ pub fn capture_pref_fingerprint(app: &UiApp) -> HostPrefFingerprint {
         theme_mode: app.theme.mode,
         ui_scale_bits: app.ui_scale().to_bits(),
         shortcuts_json: app.shortcuts.export_overrides_json().ok(),
+        workspace_layout: app.workspace_layout_preferences().fingerprint(),
     }
 }
 
@@ -89,13 +91,7 @@ pub fn split_variant_command(command_id: &str) -> (&str, Option<&str>) {
     };
     if matches!(
         prefix,
-        "ui.theme.set"
-            | "ui.locale.set"
-            | "ui.previewFilter.set"
-            | "ui.workspacePreset.set"
-            | "ui.canvas.applyPreset"
-            | "graph.applyCanvasPreset"
-            | "layout.applyCanvasPreset"
+        "ui.theme.set" | "ui.locale.set" | "ui.previewFilter.set" | "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset"
     ) && !suffix.trim().is_empty()
     {
         (prefix, Some(suffix.trim()))
@@ -114,7 +110,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "app.cite"
             | "app.feedback"
             | "ui.previewFilter.set"
-            | "ui.workspacePreset.set"
+            | "ui.workspace.reset"
             | "ui.rulers.toggle"
             | "ui.theme.set"
             | "ui.locale.set"
@@ -129,6 +125,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.export.figure"
             | "ui.navigator.toggle"
             | "ui.inspector.toggle"
+            | "ui.inspector.open"
             | "ui.family.toggle"
             | "ui.zoom.in"
             | "ui.zoom.out"
@@ -145,8 +142,6 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.formatPoints.open"
             | "ui.changeGraphType.open"
             | "ui.clonePipeline.open"
-            | "ui.graph.axes.open"
-            | "ui.graph.format.open"
             | "ui.graph.pairwise.open"
             | "ui.graph.insertModelEquation"
             | "ui.graph.bubblePlot.open"
@@ -163,6 +158,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.export.resultsCsv.open"
             | "ui.export.allTablesCsv.open"
             | "ui.export.pzfx.open"
+            | "ui.import.data.open"
             | "ui.import.warnings.open"
             | "ui.import.reshape.open"
             | "ui.result.copyMethodsReport"
@@ -551,11 +547,11 @@ pub fn sheet_id_obj_or_empty(sheet_id: Option<SheetId>) -> Value {
 #[must_use]
 pub fn dialog_ui_command_for_engine_cmd(cmd_id: &str) -> Option<&'static str> {
     match cmd_id {
-        "toolbar.axes" | "graph.setAxes" => Some("ui.graph.axes.open"),
-        "graph.setKind" => Some("ui.changeGraphType.open"),
-        "graph.setSpec" | "graph.setSeries" | "graph.setAdditionalTicks" | "graph.setRegressionOverlay" | "graph.applyStyleFrom" => {
-            Some("ui.graph.format.open")
+        "toolbar.format" | "graph.setAxes" | "graph.setSpec" | "graph.setSeries" | "graph.setAdditionalTicks" | "graph.setRegressionOverlay" => {
+            Some("ui.inspector.open")
         }
+        "graph.setKind" => Some("ui.changeGraphType.open"),
+        "graph.applyStyleFrom" => Some("ui.applyStyleFrom.open"),
         "graph.formatSelectedPoints" => Some("ui.formatPoints.open"),
         "graph.addComparisonBrackets" | "graph.setCompactLetterDisplay" => Some("ui.graph.pairwise.open"),
         "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => Some("ui.canvas.applyPreset"),
@@ -818,6 +814,38 @@ where
             let payload = commit_import_paste_dialog(app)?;
             Ok(finish_modal_commit(app, "dialog.import_reshape_committed", Some(String::from("ui.importReshape.commit")), Some(payload)))
         }
+        ActiveDialog::ImportDataPreview => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if app.grid.import_preview.destination == crate::import_preview_state::SpreadsheetImportDestination::OpenAsNewProject
+                    && app.session.is_dirty()
+                {
+                    app.egui_views.app_modals.unsaved_changes_context =
+                        crate::egui_shell::app_modals::UnsavedChangesPromptContext::ImportDataOpenAsNewProject;
+                    app.egui_views.app_modals.unsaved_changes_open = true;
+                    return Ok(UiEventOutcome {
+                        handled: true,
+                        action: String::from("dialog.import_data_preview_unsaved_guard"),
+                        ..Default::default()
+                    });
+                }
+                let out = crate::import_preview_state::commit_spreadsheet_import_preview(app).map_err(|e| e.to_string())?;
+                let (cmd_id, payload) = match out {
+                    crate::egui_shell::UiIntentOutcome::Engine { command_id, outcome } => (Some(command_id), Some(outcome.payload)),
+                    _ => (Some(String::from("ui.import.data.open")), None),
+                };
+                Ok(UiEventOutcome {
+                    handled: true,
+                    action: String::from("dialog.import_data_preview_committed"),
+                    command_id: cmd_id,
+                    command_result: payload,
+                })
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                Ok(finish_modal_commit(app, "dialog.import_data_preview_closed", None, None))
+            }
+        }
         ActiveDialog::Print { .. } => {
             let submit = app.canvas_dialogs.print.submit_to_os;
             let out = app.execute_print_dialog_spool(submit)?;
@@ -868,15 +896,6 @@ where
         ActiveDialog::ChangeGraphType { .. } => {
             let intents = app.canvas_dialogs.change_graph_type.commit_intents(app.document());
             commit_modal_intent_batch(app, intents.into_iter().map(|i| (i.command_id, i.params)), "dialog.change_graph_type_committed")
-        }
-        ActiveDialog::FormatAxes { .. } => {
-            sync_format_axes_text_buffers(app);
-            let intent = app.canvas_dialogs.format_axes.commit_intent().ok_or_else(|| String::from("invalid Format Axes settings"))?;
-            commit_modal_intent(app, &intent.command_id, intent.params, "dialog.format_axes_committed")
-        }
-        ActiveDialog::FormatGraph { .. } => {
-            let intents = app.canvas_dialogs.format_graph.commit_intents();
-            commit_modal_intent_batch(app, intents.into_iter().map(|i| (i.command_id, i.params)), "dialog.format_graph_committed")
         }
         ActiveDialog::PairwiseComparisons { .. } => {
             let intents = app.canvas_dialogs.pairwise.commit_intents();

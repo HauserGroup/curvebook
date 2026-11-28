@@ -102,12 +102,12 @@ fn r10_8_b4_keyboard_stepwise_explicit_level_reorder_and_format_graph_mirror() -
     }
     h.click("mv_formula.vars.close")?;
 
-    // Mirror Explicit level reordering in FormatGraph modal + verify Cmd+Z reverts.
+    // Mirror Explicit level reordering in Graph Inspector + verify Cmd+Z reverts.
     h.select_sheet(&SheetId::from("gr-1"))?;
-    h.click("inspector.graph.more_format")?;
-    h.click("edit.tab.format_graph.axis_variables")?;
-    h.assert_parity_and_layout("b4_format_graph_axis_vars")?;
-    for wid in ["format_graph.mv.level_cycle", "format_graph.mv.level_top", "modal.ok"] {
+    h.click("toolbar.format")?;
+    h.click("inspector.graph.data.advanced_toggle")?;
+    h.assert_parity_and_layout("b4_graph_inspector_mv_advanced")?;
+    for wid in ["inspector.graph.mv.level_cycle", "inspector.graph.mv.level_top"] {
         h.click(wid)?;
     }
     let enc = h.app().document().graph_sheet(&SheetId::from("gr-1")).and_then(|g| g.spec.multivariate.as_ref()).ok_or("gr-1 enc")?;
@@ -181,12 +181,10 @@ fn r10_18_b1_inspector_mv_channels_variable_defs_grouping_and_defaults() -> Test
         "bubble.show_convex_hulls",
         "bubble.show_confidence_ellipses",
         "modal.ok",
-        "inspector.graph.more_format",
-        "edit.tab.format_graph.axis_variables",
-        "format_graph.mv.color_categorical",
-        "edit.tab.format_graph.data_objects",
-        "format_graph.mv.size_variable",
-        "modal.ok",
+        "toolbar.format",
+        "inspector.graph.data.advanced_toggle",
+        "inspector.graph.mv.color_categorical",
+        "inspector.graph.mv.size_variable",
     ] {
         h.click(wid)?;
     }
@@ -223,8 +221,9 @@ fn r10_8_w7_staged_i18n_16_locales_and_rtl_parity() -> TestRes {
         h.assert_parity_and_layout(&format!("mv_manage_vars_{loc}"))?;
         h.click("mv_formula.vars.close")?;
         h.select_sheet(&SheetId::from("gr-1"))?;
-        h.click("inspector.graph.more_format")?;
-        h.assert_parity_and_layout(&format!("mv_format_graph_{loc}"))?;
+        h.click("toolbar.format")?;
+        h.click("inspector.graph.data.advanced_toggle")?;
+        h.assert_parity_and_layout(&format!("mv_graph_inspector_{loc}"))?;
     }
     Ok(())
 }

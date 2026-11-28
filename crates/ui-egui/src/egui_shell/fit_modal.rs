@@ -207,7 +207,7 @@ pub fn render_fit_modal(
         && let Some(src) = spec.source_sheet_id.as_ref()
     {
         let xs = collect_sheet_active_x_values(doc, src, nl.x_range_filter, &nl.mv_x_columns);
-        curvebook_fit::detect_log_x_scale_mismatch(&nl.equation_id, &xs)
+        curvebook_fit::detect_dose_response_x_scale_mismatch(&nl.equation_id, &xs)
     } else {
         None
     };
@@ -259,9 +259,14 @@ pub fn render_fit_modal(
                     .corner_radius(egui::CornerRadius::same(4))
                     .inner_margin(Vec2::new(8.0, 5.0))
                     .show(ui, |ui| {
+                        let is_log_model = curvebook_fit::is_log_x_equation_id(&nl.equation_id);
                         let msg = if let Some(alt_id) = &warn.suggested_equation_id {
                             let alt_name = builtin_catalog().iter().find(|e| e.id == *alt_id).map_or_else(|| alt_id.clone(), |e| e.name.clone());
-                            format!("X-scale mismatch: {} Suggested non-log counterpart: {}.", warn.reason, alt_name)
+                            if is_log_model {
+                                format!("X-scale mismatch: {} Suggested non-log counterpart: {}.", warn.reason, alt_name)
+                            } else {
+                                format!("X-scale mismatch: {} Suggested log-transformed counterpart: {}.", warn.reason, alt_name)
+                            }
                         } else {
                             format!("X-scale mismatch: {} Transform X to log10(X) before fitting this log-X model.", warn.reason)
                         };
@@ -281,11 +286,12 @@ pub fn render_fit_modal(
                         );
                         if let Some(alt_id) = &warn.suggested_equation_id {
                             let alt_name = builtin_catalog().iter().find(|e| e.id == *alt_id).map_or_else(|| alt_id.clone(), |e| e.name.clone());
+                            let switch_wid = if is_log_model { "fit.warning.switch_non_log" } else { "fit.warning.switch_log" };
                             if render_modal_seg_btn(
                                 ui,
                                 tokens,
                                 meta,
-                                "fit.warning.switch_non_log",
+                                switch_wid,
                                 &format!("Switch to {alt_name}"),
                                 false,
                                 &ControlEnablement::enabled(),

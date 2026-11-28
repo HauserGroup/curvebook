@@ -665,9 +665,7 @@ fn disabled_reason_for_item(app: &UiApp, item: &UnifiedSearchItem) -> String {
             "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => String::from("Open a LayoutSheet first"),
             "ui.embeddedTable.format.open" => String::from("Paste a ResultSheet table onto a graph or layout first"),
             "ui.image.format.open" => String::from("Insert or paste an image onto a graph or layout first"),
-            "ui.graph.axes.open" | "ui.graph.format.open" | "ui.changeGraphType.open" | "ui.formatPoints.open" => {
-                String::from("Requires at least one GraphSheet")
-            }
+            "ui.inspector.open" | "ui.changeGraphType.open" | "ui.formatPoints.open" => String::from("Requires at least one GraphSheet"),
             "edit.undo" => String::from("Nothing to undo"),
             "edit.redo" => String::from("Nothing to redo"),
             "table.pasteTranspose" => {
@@ -843,8 +841,7 @@ fn resolve_palette_ui_route(app: &UiApp, command_id: &str) -> Option<PaletteComm
             };
             Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.brush.point"), params })
         }
-        "ui.graph.axes.open"
-        | "ui.graph.format.open"
+        "ui.inspector.open"
         | "ui.changeGraphType.open"
         | "ui.formatPoints.open"
         | "ui.applyStyleFrom.open"
@@ -879,6 +876,9 @@ fn resolve_palette_ui_route(app: &UiApp, command_id: &str) -> Option<PaletteComm
         "ui.canvas.preflight" | "ui.export.figure.open" | "ui.embeddedTable.format.open" | "ui.image.format.open" | "ui.clipboard.copyForSlides" => {
             Some(PaletteCommandRoute::UiCommand { command_id: command_id.to_owned(), params: sheet_id_param(resolve_renderable_sheet_id(doc)) })
         }
+        "ui.import.data.open" => Some(PaletteCommandRoute::DirectIntent(UiIntent::RequestSpreadsheetImport(
+            crate::SpreadsheetImportRequest::choose_file(crate::SpreadsheetImportTrigger::CommandPalette),
+        ))),
         "ui.sheet.find" => {
             let searchable = doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
             searchable.then(|| PaletteCommandRoute::UiCommand { command_id: String::from("ui.sheet.find"), params: json!({}) })
@@ -916,8 +916,20 @@ fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) 
         },
         "sheet.clonePipeline" => ui_route("ui.clonePipeline.open", resolve_any_sheet_id(doc)),
         "graph.setKind" => ui_route("ui.changeGraphType.open", resolve_graph_sheet_id(doc)),
-        "graph.setSpec" | "graph.setSeries" => ui_route("ui.graph.format.open", resolve_graph_sheet_id(doc)),
-        "graph.setAxes" | "graph.setAdditionalTicks" => ui_route("ui.graph.axes.open", resolve_graph_sheet_id(doc)),
+        "graph.setSpec" | "graph.setSeries" => {
+            let mut params = sheet_id_param(resolve_graph_sheet_id(doc));
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert(String::from("tab"), Value::String(String::from("data")));
+            }
+            Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.inspector.open"), params })
+        }
+        "graph.setAxes" | "graph.setAdditionalTicks" => {
+            let mut params = sheet_id_param(resolve_graph_sheet_id(doc));
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert(String::from("tab"), Value::String(String::from("axes")));
+            }
+            Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.inspector.open"), params })
+        }
         "graph.addComparisonBrackets" | "graph.setCompactLetterDisplay" => ui_route("ui.graph.pairwise.open", resolve_graph_sheet_id(doc)),
         "graph.setRegressionOverlay" | "graph.addAnnotation" => ui_route("ui.graph.insertModelEquation", resolve_graph_sheet_id(doc)),
         "graph.formatSelectedPoints" => ui_route("ui.formatPoints.open", resolve_graph_sheet_id(doc)),
@@ -970,11 +982,9 @@ fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) 
             is_live_link: true,
             target_sheet_id: resolve_data_sheet_id(doc),
         })),
-        "table.importCsv" => Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenImportWizard {
-            origin: ImportOriginKind::ExternalDelimitedFile,
-            is_live_link: false,
-            target_sheet_id: resolve_data_sheet_id(doc),
-        })),
+        "ui.import.data.open" | "table.importCsv" | "table.importXlsx" => Some(PaletteCommandRoute::DirectIntent(
+            UiIntent::RequestSpreadsheetImport(crate::SpreadsheetImportRequest::choose_file(crate::SpreadsheetImportTrigger::CommandPalette)),
+        )),
         "project.instantiateTemplate" => Some(PaletteCommandRoute::DirectIntent(UiIntent::SetLauncherOpen { open: true })),
         "project.createCheckpoint" | "project.listCheckpoints" | "project.restoreCheckpoint" | "project.deleteCheckpoint" => {
             Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenCheckpointsDialog))

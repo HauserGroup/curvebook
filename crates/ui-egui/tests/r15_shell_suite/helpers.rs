@@ -185,10 +185,58 @@ pub fn open_edit_params_driver(driver: &mut EguiHumanPathDriver<'_, ShellTestSta
     Ok(())
 }
 
-pub fn open_format_graph_driver(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, sheet_id: &SheetId) -> TestRes {
-    let doc = driver.state().app.document().clone();
-    ensure(driver.state_mut().app.canvas_dialogs.open_format_graph(&doc, sheet_id), format!("open_format_graph({sheet_id}) failed"))?;
+pub fn open_graph_inspector_driver(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, sheet_id: &SheetId, tab: &str) -> TestRes {
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(
+        &mut driver.state_mut().app,
+        "ui.inspector.open",
+        &serde_json::json!({ "sheet_id": sheet_id.as_str(), "tab": tab }),
+    )
+    .map_err(|e| e.to_string())?;
     sync_app_to_driver(driver);
+    Ok(())
+}
+
+/// Scroll the Trailing Studio Graph Inspector until `wid` is visibly clipped inside the viewport.
+pub fn scroll_inspector_to(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> TestRes {
+    let is_vis = |drv: &EguiHumanPathDriver<'_, ShellTestState>| {
+        drv.frame_meta().find_by_widget_id(wid).is_some_and(|e| e.clipped_rect.is_positive() && e.clipped_rect.height() >= 8.0)
+    };
+    if is_vis(driver) {
+        return Ok(());
+    }
+    let dock = driver.state().trailing_rect_pt.ok_or_else(|| format!("Graph Inspector closed while scrolling to `{wid}`"))?;
+    let anchor = Pos2::new(dock.center().x, dock.top() + (dock.height() * 0.55).max(80.0));
+    for _ in 0..24 {
+        driver.wheel_at(anchor, Vec2::new(0.0, -140.0))?;
+        if is_vis(driver) {
+            return Ok(());
+        }
+    }
+    for _ in 0..24 {
+        driver.wheel_at(anchor, Vec2::new(0.0, 140.0))?;
+        if is_vis(driver) {
+            return Ok(());
+        }
+    }
+    Err(format!("widget `{wid}` not found after scrolling Graph Inspector"))
+}
+
+/// Scroll the Graph Inspector to `wid` and click it.
+pub fn inspector_click(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> TestRes {
+    scroll_inspector_to(driver, wid)?;
+    driver.click_widget_id(wid)
+}
+
+/// Scroll the Graph Inspector to textbox `wid` and replace its text.
+pub fn inspector_set_textbox(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str, text: &str) -> TestRes {
+    scroll_inspector_to(driver, wid)?;
+    crate::common::set_textbox(driver, wid, text)
+}
+
+/// Scroll the Graph Inspector to textbox `wid`, replace its text, and press `Enter`.
+pub fn inspector_set_textbox_commit(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str, text: &str) -> TestRes {
+    inspector_set_textbox(driver, wid, text)?;
+    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
     Ok(())
 }
 

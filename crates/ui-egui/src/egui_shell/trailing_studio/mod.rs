@@ -28,6 +28,8 @@ use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiInten
 use crate::i18n::is_rtl_locale;
 use crate::inspect::ZLayer;
 
+pub use graph_inspector::GraphInspectorEguiState;
+pub(crate) use graph_inspector::series_primary_color as graph_inspector_series_color;
 pub use metadata_hooks::collect_info_downstream_references;
 pub use mv_formula::{resolve_formula_operand_highlights, studio_formula_signature};
 pub use page_layout::arrange_layout_grid_items;
@@ -193,6 +195,7 @@ pub struct TrailingStudioEguiState {
     pub methods_cached_text: String,
     pub graph_series_index: usize,
     pub graph_axis_target: u8,
+    pub graph_inspector: GraphInspectorEguiState,
     pub drill_cache_key: Option<(SheetId, u64)>,
     pub drill_cached_points: Vec<DrillBackPointEntry>,
     pub layout_margin_mm: u16,
@@ -238,6 +241,7 @@ impl Default for TrailingStudioEguiState {
             methods_cached_text: String::new(),
             graph_series_index: 0,
             graph_axis_target: 1,
+            graph_inspector: GraphInspectorEguiState::default(),
             drill_cache_key: None,
             drill_cached_points: Vec::new(),
             layout_margin_mm: 8,
@@ -548,6 +552,16 @@ pub fn render_trailing_studio(
                 });
             }
 
+            // Keep the 5-tab Graph Inspector strip pinned above the vertical ScrollArea so tab switching
+            // stays accessible even when scrolled deep into Advanced formatting controls (`R10.40`).
+            if surface == StudioContextSurface::GraphInspector && active_id.and_then(|id| doc.graph_sheet(id)).is_some() {
+                let tab_margin = egui::Margin::symmetric(ctx_in.tokens.metrics.space_md as i8, ctx_in.tokens.metrics.space_xs as i8);
+                egui::Frame::NONE.inner_margin(tab_margin).show(ui, |ui| {
+                    graph_inspector::render_graph_studio_tabs(ui, state, ctx_in.tokens, ctx_in.enabled, meta);
+                });
+                crate::egui_shell::widgets::divider(ui);
+            }
+
             // Reserve dedicated right gutter inside ScrollArea so `Role::ScrollBar` NEVER overlaps any widget.
             ui.spacing_mut().scroll.floating = false;
             let body_margin = egui::Margin::symmetric(ctx_in.tokens.metrics.space_md as i8, ctx_in.tokens.metrics.space_xs as i8);
@@ -605,18 +619,12 @@ pub fn render_trailing_studio(
 
     report.dock_rect_pt = Some(resp);
     if !ctx_in.layout.trailing_collapsed_to_rail && ctx_in.layout.trailing_visible && ctx_in.layout.trailing_splitter_w_pt > 0.5 {
-        render_trailing_dock_splitter(ui, app, ctx_in, meta, intents);
+        render_trailing_dock_splitter(ui, ctx_in, meta, intents);
     }
     report
 }
 
-fn render_trailing_dock_splitter(
-    ui: &mut egui::Ui,
-    app: &UiApp,
-    ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContext<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
     let tokens = ctx_in.tokens;
     let metrics = tokens.metrics;
     let splitter_w = ctx_in.layout.trailing_splitter_w_pt;
@@ -643,8 +651,7 @@ fn render_trailing_dock_splitter(
 
         if enabled {
             if resp.double_clicked() {
-                let default_w = app.egui_views.workspace_preset.default_dock_config().trailing_width_pt;
-                intents.push(UiIntent::SyncTrailingWidth { width_pt: default_w });
+                intents.push(UiIntent::SyncTrailingWidth { width_pt: metrics.inspector_default_w });
             } else if resp.dragged() {
                 let delta_w = if ctx_in.layout.rtl_mirrored { resp.drag_delta().x } else { -resp.drag_delta().x };
                 if delta_w.abs() > 0.01 {

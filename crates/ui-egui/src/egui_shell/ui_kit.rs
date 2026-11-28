@@ -759,6 +759,12 @@ pub(super) fn segmented_control(
     let count = options.len();
     let total_w = ui.available_width().max(m.min_hit_target_pt * (count as f32) + m.space_xs);
     let track_h = m.min_hit_target_pt + m.space_xs;
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + track_h <= vis_clip.top() {
+        ui.allocate_space(Vec2::new(total_w, track_h));
+        return None;
+    }
     let (track_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, track_h), Sense::hover());
     let track_r = CornerRadius::same(m.radius_md);
     ui.painter().rect_filled(track_rect, track_r, tokens.surface_recessed);
@@ -1270,7 +1276,7 @@ pub(super) fn record_modal_input(ui: &Ui, resp: &Response, meta: &mut FrameInspe
 
 /// Record a modal static text label into `meta`.
 pub(super) fn record_modal_text(ui: &Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, text: &str) {
-    meta.record_response(
+    meta.record_modal_response(
         ui,
         resp,
         FrameInspectEntryInput {

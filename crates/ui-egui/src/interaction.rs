@@ -59,10 +59,6 @@ const MODAL_TEXTBOX_WIDGET_IDS: &[&str] = &[
     "import.value_col",
     "import.x_col",
     "import.replicate_col",
-    "axes.title",
-    "axes.thresholds",
-    "axes.x_thresholds",
-    "axes.y_thresholds",
     "create_graph.y_axis_title",
     "create_graph.title",
     "randomize.groups",
@@ -1434,7 +1430,6 @@ fn initial_text_for_widget(app: &UiApp, wid: &str) -> String {
         "import.value_col" => app.grid.import_reshape.value_col.clone(),
         "import.x_col" => app.grid.import_reshape.x_col.clone().unwrap_or_default(),
         "import.replicate_col" => app.grid.import_reshape.replicate_col.clone().unwrap_or_default(),
-        "axes.title" => app.canvas_dialogs.format_axes.axis_draft.title.clone(),
         "create_graph.title" => app.canvas_dialogs.create_graph.graph_title.clone(),
         "create_graph.y_axis_title" => app.canvas_dialogs.create_graph.y_axis_title.clone(),
         "randomize.title" => app.canvas_dialogs.randomize_groups.title.clone(),
@@ -1558,57 +1553,6 @@ fn apply_transform_formula_str(
         }
     }
     Ok(())
-}
-
-fn parse_axis_thresholds_text(raw: &str, preset: &crate::i18n::LocalePreset) -> Option<Vec<curvebook_doc::AxisThreshold>> {
-    use curvebook_doc::AxisThreshold;
-    use curvebook_palette::{LineDashStyle, Rgba8};
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Some(Vec::new());
-    }
-    if trimmed.starts_with('[') || trimmed.starts_with('{') {
-        let val = serde_json::from_str::<Value>(trimmed).ok()?;
-        let items = match val {
-            Value::Array(arr) => arr,
-            other => vec![other],
-        };
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            if let Some(num) = item.as_f64().filter(|v| v.is_finite()) {
-                out.push(AxisThreshold {
-                    value: num,
-                    shade_to: None,
-                    color: Rgba8::rgb(120, 120, 120),
-                    dash_style: LineDashStyle::Dashed,
-                    stroke_width_pt: 1.0,
-                    label: None,
-                });
-            } else if let Ok(mut parsed) = serde_json::from_value::<AxisThreshold>(item) {
-                if !parsed.value.is_finite() || parsed.shade_to.is_some_and(|v| !v.is_finite()) {
-                    return None;
-                }
-                parsed.stroke_width_pt = parsed.stroke_width_pt.clamp(0.2, 8.0);
-                out.push(parsed);
-            } else {
-                return None;
-            }
-        }
-        return Some(out);
-    }
-    let vals = parse_f64_list_text(trimmed, preset)?;
-    Some(
-        vals.into_iter()
-            .map(|value| AxisThreshold {
-                value,
-                shade_to: None,
-                color: Rgba8::rgb(120, 120, 120),
-                dash_style: LineDashStyle::Dashed,
-                stroke_width_pt: 1.0,
-                label: None,
-            })
-            .collect(),
-    )
 }
 
 fn is_valid_point_color_str(raw: &str) -> bool {
@@ -1766,34 +1710,6 @@ fn sync_edit_params_text_field(app: &mut UiApp, fid: &str, text: &str) {
     }
 }
 
-fn sync_format_axes_text_field(app: &mut UiApp, fid: &str, text: &str) {
-    match fid {
-        "axes.title" => {
-            app.canvas_dialogs.format_axes.axis_draft.title = text.to_owned();
-        }
-        "axes.thresholds" | "axes.y_thresholds" | "axes.x_thresholds" => {
-            let Some(items) = parse_axis_thresholds_text(text, &app.locale_preset) else {
-                return;
-            };
-            match fid {
-                "axes.x_thresholds" => app.canvas_dialogs.format_axes.set_x_thresholds(items),
-                "axes.y_thresholds" => app.canvas_dialogs.format_axes.set_y_thresholds(items),
-                _ => app.canvas_dialogs.format_axes.set_active_thresholds(items),
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Flush any buffered `FormatAxes` textbox edits (`axes.title`, `axes.thresholds`, `axes.y_thresholds`, `axes.x_thresholds`) into `format_axes`.
-pub fn sync_format_axes_text_buffers(app: &mut UiApp) {
-    for fid in ["axes.title", "axes.thresholds", "axes.y_thresholds", "axes.x_thresholds"] {
-        if let Some(text) = app.interaction.text_field_buffers.get(fid).map(|b| b.text.clone()) {
-            sync_format_axes_text_field(app, fid, &text);
-        }
-    }
-}
-
 /// Flush any buffered `EditAnalysisParameters` textbox edits into `edit_params`.
 pub fn sync_edit_params_text_buffers(app: &mut UiApp) {
     for fid in [
@@ -1920,7 +1836,6 @@ fn sync_modal_text_field(app: &mut UiApp, fid: &str, text: &str) -> bool {
             let t = text.trim();
             app.grid.import_reshape.replicate_col = (!t.is_empty()).then(|| t.to_owned());
         }
-        "axes.title" | "axes.thresholds" | "axes.y_thresholds" | "axes.x_thresholds" => sync_format_axes_text_field(app, fid, text),
         "create_graph.y_axis_title" => app.canvas_dialogs.create_graph.y_axis_title = text.to_owned(),
         "create_graph.title" => app.canvas_dialogs.create_graph.graph_title = text.to_owned(),
         "simulate.title" => {
@@ -2065,10 +1980,6 @@ fn is_text_widget_id(wid: &str) -> bool {
                 | "edit.transform.simulate.params"
                 | "edit.transform.random_sample.seed"
                 | "exclude.reason_tag"
-                | "axes.y_thresholds"
-                | "axes.x_thresholds"
-                | "axes.thresholds"
-                | "axes.title"
                 | "fit.wr.x_min"
                 | "fit.wr.x_max"
         )

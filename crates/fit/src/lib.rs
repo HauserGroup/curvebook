@@ -68,9 +68,10 @@ pub use linear::{
     simple_linear_regression,
 };
 pub use result::{
-    RawXScaleWarning, compare_nonlinear_analysis_vs_horizontal_line, detect_log_x_scale_mismatch, detect_log_x_scale_mismatch_datasets,
-    detect_raw_non_log10_x_scale, execute_analysis, execute_linear_analysis, execute_nonlinear_analysis, is_log_x_equation_id,
-    non_log_counterpart_equation_id, resolve_model_from_spec, suggested_default_dose_response_equation,
+    RawXScaleWarning, compare_nonlinear_analysis_vs_horizontal_line, detect_dose_response_x_scale_mismatch, detect_log_x_scale_mismatch,
+    detect_log_x_scale_mismatch_datasets, detect_raw_non_log10_x_scale, execute_analysis, execute_linear_analysis, execute_nonlinear_analysis,
+    is_log_x_equation_id, log_x_counterpart_equation_id, non_log_counterpart_equation_id, resolve_model_from_spec,
+    suggested_default_dose_response_equation,
 };
 pub use solver::{
     FitFlagOutcome, FittedDatasetResult, FittedParameterSummary, GreedyHessianReduction, HorizontalLineClassification,

@@ -230,13 +230,12 @@ fn build_file_menu(app: &UiApp) -> CuratedMenuSection {
     nodes.push(CuratedMenuNode::Separator);
 
     let mut import_children = Vec::new();
-    push_action(&mut import_children, app, "table.importCsv", None);
-    push_action(&mut import_children, app, "table.importPlateMap", None);
-    push_action(&mut import_children, app, "table.importTidyLong", None);
-    push_action(&mut import_children, app, "ui.import.reshape.open", Some("menu.file.import_reshape"));
+    push_action(&mut import_children, app, "ui.import.data.open", None);
+    import_children.push(CuratedMenuNode::Separator);
     push_action(&mut import_children, app, "table.importPzfx", None);
     push_action(&mut import_children, app, "table.importPrism", None);
-    push_action(&mut import_children, app, "table.importXlsx", None);
+    import_children.push(CuratedMenuNode::Separator);
+    push_action(&mut import_children, app, "ui.import.reshape.open", Some("menu.file.import_reshape"));
     import_children.push(CuratedMenuNode::Separator);
     push_action(&mut import_children, app, "ui.import.warnings.open", None);
     nodes.push(submenu_node("menu.file.import", "menu.file.import", app, import_children));
@@ -303,7 +302,7 @@ fn build_view_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "ui.family.toggle", Some("menu.view.family_pane"));
     push_action(&mut nodes, app, "ui.split.toggle", None);
     push_action(&mut nodes, app, "ui.gallery.toggle", Some("w5.gallery.status_prefix"));
-    push_action(&mut nodes, app, "ui.workspacePreset.set", None);
+    push_action(&mut nodes, app, "ui.workspace.reset", None);
     nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.rulers.toggle", None);
     push_action(&mut nodes, app, "ui.gridOverlay.toggle", None);
@@ -378,8 +377,7 @@ fn build_analyze_menu(app: &UiApp) -> CuratedMenuSection {
 fn build_graph_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
     push_action(&mut nodes, app, "ui.changeGraphType.open", Some("menu.graph.change_type"));
-    push_action(&mut nodes, app, "ui.graph.format.open", Some("menu.graph.format_graph"));
-    push_action(&mut nodes, app, "ui.graph.axes.open", Some("menu.graph.format_axes"));
+    push_action(&mut nodes, app, "ui.inspector.open", Some("menu.graph.format"));
     push_action(&mut nodes, app, "ui.formatPoints.open", None);
     push_action(&mut nodes, app, "ui.graph.pairwise.open", Some("menu.graph.pairwise_brackets"));
     push_action(&mut nodes, app, "ui.graph.bubblePlot.open", None);

@@ -255,8 +255,7 @@ fn check_all_dialogs_and_inspectors(app: &mut UiApp, hits: &mut Vec<BrandHit>) {
 
     for inspector in [
         ActiveInspector::None,
-        ActiveInspector::FormatGraph,
-        ActiveInspector::FormatAxes,
+        ActiveInspector::GraphInspector,
         ActiveInspector::PairwiseComparisons,
         ActiveInspector::BubblePlot,
         ActiveInspector::PageLayout,
@@ -269,7 +268,6 @@ fn check_all_dialogs_and_inspectors(app: &mut UiApp, hits: &mut Vec<BrandHit>) {
     }
 
     let dialogs = [
-        ActiveDialog::FormatAxes { sheet_id: graph_id.clone() },
         ActiveDialog::AnalyzeSheet { source_sheet_id: data_id.clone() },
         ActiveDialog::DuplicateAnalysisPrompt {
             source_sheet_id: data_id.clone(),
@@ -281,7 +279,6 @@ fn check_all_dialogs_and_inspectors(app: &mut UiApp, hits: &mut Vec<BrandHit>) {
         ActiveDialog::ResultViewer { result_sheet_id: res_id.clone() },
         ActiveDialog::ConstantHookPicker { target_sheet_id: res_id.clone() },
         ActiveDialog::ChangeGraphType { graph_sheet_id: graph_id.clone() },
-        ActiveDialog::FormatGraph { graph_sheet_id: graph_id.clone() },
         ActiveDialog::PairwiseComparisons { graph_sheet_id: graph_id.clone() },
         ActiveDialog::BubblePlotInspector { graph_sheet_id: graph_id.clone() },
         ActiveDialog::ApplyStyleFrom { target_graph_id: graph_id.clone() },
@@ -696,8 +693,7 @@ pub fn check_live_egui_shell_surfaces() -> Result<Vec<BrandHit>, String> {
 
         for inspector in [
             ActiveInspector::None,
-            ActiveInspector::FormatGraph,
-            ActiveInspector::FormatAxes,
+            ActiveInspector::GraphInspector,
             ActiveInspector::PairwiseComparisons,
             ActiveInspector::BubblePlot,
             ActiveInspector::PageLayout,
@@ -762,7 +758,6 @@ fn sweep_dialog_states() -> Vec<ActiveDialog> {
     let graph_id = SheetId::new("graph-1");
     let layout_id = SheetId::new("layout-1");
     vec![
-        ActiveDialog::FormatAxes { sheet_id: graph_id.clone() },
         ActiveDialog::AnalyzeSheet { source_sheet_id: data_id.clone() },
         ActiveDialog::DuplicateAnalysisPrompt {
             source_sheet_id: data_id.clone(),
@@ -774,7 +769,6 @@ fn sweep_dialog_states() -> Vec<ActiveDialog> {
         ActiveDialog::ResultViewer { result_sheet_id: res_id.clone() },
         ActiveDialog::ConstantHookPicker { target_sheet_id: res_id.clone() },
         ActiveDialog::ChangeGraphType { graph_sheet_id: graph_id.clone() },
-        ActiveDialog::FormatGraph { graph_sheet_id: graph_id.clone() },
         ActiveDialog::PairwiseComparisons { graph_sheet_id: graph_id.clone() },
         ActiveDialog::BubblePlotInspector { graph_sheet_id: graph_id.clone() },
         ActiveDialog::ApplyStyleFrom { target_graph_id: graph_id.clone() },
@@ -1031,7 +1025,6 @@ fn r021_live_egui_shell_and_a11y_clean_across_all_16_locales_and_5_sheets() -> R
     let narrow_vp = ViewportMetrics::new(640.0, 560.0, 1.0);
 
     let dialogs = [
-        ActiveDialog::FormatAxes { sheet_id: SheetId::new("graph-1") },
         ActiveDialog::AnalyzeSheet { source_sheet_id: SheetId::new("data-1") },
         ActiveDialog::DuplicateAnalysisPrompt {
             source_sheet_id: SheetId::new("data-1"),
@@ -1043,7 +1036,6 @@ fn r021_live_egui_shell_and_a11y_clean_across_all_16_locales_and_5_sheets() -> R
         ActiveDialog::ResultViewer { result_sheet_id: SheetId::new("res-1") },
         ActiveDialog::ConstantHookPicker { target_sheet_id: SheetId::new("res-1") },
         ActiveDialog::ChangeGraphType { graph_sheet_id: SheetId::new("graph-1") },
-        ActiveDialog::FormatGraph { graph_sheet_id: SheetId::new("graph-1") },
         ActiveDialog::PairwiseComparisons { graph_sheet_id: SheetId::new("graph-1") },
         ActiveDialog::BubblePlotInspector { graph_sheet_id: SheetId::new("graph-1") },
         ActiveDialog::ApplyStyleFrom { target_graph_id: SheetId::new("graph-1") },
@@ -1087,8 +1079,7 @@ fn r021_live_egui_shell_and_a11y_clean_across_all_16_locales_and_5_sheets() -> R
         }
         for insp in [
             ActiveInspector::None,
-            ActiveInspector::FormatGraph,
-            ActiveInspector::FormatAxes,
+            ActiveInspector::GraphInspector,
             ActiveInspector::PairwiseComparisons,
             ActiveInspector::BubblePlot,
             ActiveInspector::PageLayout,

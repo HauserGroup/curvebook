@@ -161,8 +161,6 @@ fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
         ("apply_style_from", Some("gs-col"), DialogOp::Cmd("ui.applyStyleFrom.open")),
         ("create_graph", Some("ds-xy"), DialogOp::Cmd("ui.graph.create.open")),
         ("equalize_scaling", Some("ls-fig"), DialogOp::Cmd("ui.layout.equalizeScaling.open")),
-        ("format_graph", Some("gs-xy"), DialogOp::Cmd("ui.graph.format.open")),
-        ("format_axes", Some("gs-xy"), DialogOp::Cmd("ui.graph.axes.open")),
         ("pairwise_brackets", Some("gs-col"), DialogOp::Cmd("ui.graph.pairwise.open")),
         ("bubble_plot", Some("gs-xy"), DialogOp::Cmd("ui.graph.bubblePlot.open")),
         ("insert_model_equation", Some("gs-xy"), DialogOp::Cmd("ui.graph.insertModelEquation")),
@@ -236,4 +234,47 @@ fn all_eight_menu_bar_menus_pass_overlap_target_size_and_budgets() {
     }
     println!("menus_max_dropdown_controls: {max_menu}");
     assert!(failures.is_empty(), "menu parity/budget failures ({}):\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn graph_inspector_all_tabs_and_advanced_pass_overlap_and_wcag_target_size() {
+    let base = build_rich_project_app();
+    let configs = [("800x600_narrow", 800.0, 600.0), ("1280x800_standard", 1280.0, 800.0), ("1920x1080_wide", 1920.0, 1080.0)];
+    let tabs = [
+        ("data", "inspector.graph.tab.data", Some("inspector.graph.data.advanced_toggle")),
+        ("axes", "inspector.graph.tab.axes", Some("inspector.graph.axes.advanced_toggle")),
+        ("legends", "inspector.graph.tab.legends", None),
+        ("annotations", "inspector.graph.tab.annotations", Some("inspector.graph.annotations.advanced_toggle")),
+        ("canvas", "inspector.graph.tab.canvas", None),
+    ];
+
+    let mut failures = Vec::new();
+    for &(cfg_name, w, h) in &configs {
+        let mut app = base.clone();
+        app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).unwrap();
+        let _ = dispatch_ui_command(&mut app, "ui.inspector.open", &json!({ "sheet_id": "gs-xy", "tab": "data" }));
+        let mut driver = make_probe_driver(app, "en", 1.0, w, h);
+
+        for &(tab_name, tab_wid, adv_opt) in &tabs {
+            if driver.frame_meta().find_by_widget_id(tab_wid).is_none() {
+                // On narrow 800x600, auto-collapse may shrink trailing rail unless opened via toolbar.format.
+                let _ = driver.click_widget_id("toolbar.format");
+            }
+            if driver.frame_meta().find_by_widget_id(tab_wid).is_some() {
+                driver.click_widget_id(tab_wid).unwrap_or_else(|e| panic!("click `{tab_wid}` at {cfg_name}: {e}"));
+                collect_violations(&driver, &format!("graph_inspector:{tab_name}/{cfg_name}"), &mut failures);
+
+                if let Some(adv_wid) = adv_opt
+                    && driver.frame_meta().find_by_widget_id(adv_wid).is_some_and(|e| e.clipped_rect.is_positive())
+                {
+                    driver.click_widget_id(adv_wid).unwrap_or_else(|e| panic!("click `{adv_wid}` at {cfg_name}: {e}"));
+                    for v in driver.verify_pixel_to_hit_box_parity().violations {
+                        failures.push(format!("[graph_inspector:{tab_name}_adv/{cfg_name}] {}: {} — {}", v.check, v.widget_id, v.detail));
+                    }
+                    driver.click_widget_id(adv_wid).unwrap_or_else(|e| panic!("collapse `{adv_wid}` at {cfg_name}: {e}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "graph inspector overlap/target-size failures ({}):\n{}", failures.len(), failures.join("\n"));
 }

@@ -18,7 +18,6 @@ use super::human_wf_common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use curvebook_doc::{AnalysisKind, AucBaseline, CellCoord, ConstantValue, DescriptiveSpec, PlateGeometry, PlateWellRole, ResultStatus, TableKind};
@@ -26,8 +25,6 @@ use curvebook_format::zip::ZipWriter;
 use curvebook_format::{PLATE_MAP_EXTENSION, load_cbplate_file};
 use curvebook_tools::GridCellCoord;
 use curvebook_ui_egui::grid_view::GridViewState;
-use curvebook_ui_egui::interaction::KeyModifiers;
-use curvebook_ui_egui::os_integration::{PlatformClipboardAdapter, StubPlatformClipboardAdapter};
 use human_wf_common::workflow_run::{LiveEditExpectation, LiveEditTarget, ReferenceSpec, WorkflowRun};
 use human_wf_common::{TestRes, ensure};
 use serde_json::json;
@@ -157,25 +154,18 @@ fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
     let mut run = WorkflowRun::start("R17.7-XLSX-AUC-PLATE");
 
     // -----------------------------------------------------------------------
-    // Stage 1 & 2 (Create + Enter): ImportWizard multi-block .xlsx split + shared InfoSheet
+    // Stage 1 & 2 (Create + Enter): Unified Import Data preview multi-block .xlsx split + shared InfoSheet
     // -----------------------------------------------------------------------
-    run.open_menu_and_click("menu.view", &[], "menu.ui.palette.open")?;
-    run.replace_textbox("palette.query", "table.importCsv")?;
-    run.press_key("Enter", KeyModifiers::default())?;
-    run.click("import_paste.source.xlsx")?;
-    run.replace_textbox("import_paste.input.path", &xlsx_path.to_string_lossy())?;
-    run.click("import_wizard.xlsx.load_path")?;
-    run.replace_textbox("import_wizard.xlsx.skip_rows", "2")?;
-    run.click("import_wizard.xlsx.fill_merged_cells")?;
+    run.script_file_dialog_for("ui.import.data.open", Some(xlsx_path.clone()));
+    run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.ui.import.data.open")?;
+    run.replace_textbox("import_preview.input.skip_rows", "2")?;
 
-    // Stage 3 of ImportWizard: split by column 0 ("Channel")
-    run.click("import_paste.tab.filter")?;
-    run.click("import_paste.col_split.split")?;
-    run.replace_textbox("import_paste.input.split_col", "0")?;
-
-    // Stage 5 of ImportWizard: extract skipped preamble rows into shared InfoSheet via existing checkbox
-    run.click("import_paste.tab.notes")?;
-    run.click("import_paste.opt.extract_info_metadata")?;
+    // Expand More options: fill merged cells, split by column 0 ("Channel"), extract skipped preamble into shared InfoSheet.
+    run.click("import_preview.more_options.toggle")?;
+    run.click("import_preview.opt.fill_merged_cells")?;
+    run.click("import_preview.filter.split")?;
+    run.replace_textbox("import_preview.input.filter_col", "0")?;
+    run.click("import_preview.opt.extract_preamble")?;
     run.click("modal.ok")?;
 
     ensure(run.document().data_sheets.len() == 2, format!("expected 2 split DataSheets from .xlsx, got {}", run.document().data_sheets.len()))?;
@@ -252,7 +242,7 @@ fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
     // -----------------------------------------------------------------------
     // Stage 3b: ImportReshape interactive 8x12 grid + dilution fill + .cbplate Save/Load + AUC source
     // -----------------------------------------------------------------------
-    run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.table.importPlateMap")?;
+    run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.ui.import.reshape.open")?;
     run.click("import_paste.target.xy")?;
     run.replace_textbox("import_paste.input.title", "AUC Dose Response")?;
     run.replace_textbox("import_paste.input.x_title", "log10[Drug]")?;
@@ -413,22 +403,20 @@ fn r17_7_workflow_csv_split_and_preamble_info_wizard() -> TestRes {
         "Plate2,32,64\n",
         "Plate2,34,68\n",
     );
-    let clipboard = Arc::new(StubPlatformClipboardAdapter::new());
-    clipboard.write_text(csv_payload).map_err(|e| e.to_string())?;
-    let mut run = WorkflowRun::start_with_clipboard("R17.7-CSV-SPLIT", clipboard);
+    let dir = WorkspaceTempDir::new("csv-split")?;
+    let csv_path = dir.path().join("plate_blocks.csv");
+    fs::write(&csv_path, csv_payload).map_err(|e| format!("write csv: {e}"))?;
 
-    // Stage 1 & 2 (Create + Enter): ImportWizard CSV multi-block split + comma-padded preamble extraction
-    run.open_menu_and_click("menu.view", &[], "menu.ui.palette.open")?;
-    run.replace_textbox("palette.query", "table.importCsv")?;
-    run.press_key("Enter", KeyModifiers::default())?;
-    run.click("import_paste.source.clipboard")?;
-    run.click("import_paste.btn.paste_clipboard")?;
-    run.click("import_paste.delim.comma")?;
-    run.click("import_paste.tab.filter")?;
-    run.click("import_paste.col_split.split")?;
-    run.replace_textbox("import_paste.input.split_col", "0")?;
-    run.click("import_paste.tab.notes")?;
-    run.click("import_paste.opt.extract_info_metadata")?;
+    let mut run = WorkflowRun::start("R17.7-CSV-SPLIT");
+
+    // Stage 1 & 2 (Create + Enter): Unified Import Data preview CSV multi-block split + comma-padded preamble extraction
+    run.script_file_dialog_for("ui.import.data.open", Some(csv_path));
+    run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.ui.import.data.open")?;
+    run.replace_textbox("import_preview.input.skip_rows", "2")?;
+    run.click("import_preview.more_options.toggle")?;
+    run.click("import_preview.filter.split")?;
+    run.replace_textbox("import_preview.input.filter_col", "0")?;
+    run.click("import_preview.opt.extract_preamble")?;
     run.click("modal.ok")?;
 
     ensure(run.document().data_sheets.len() == 2, format!("expected 2 split CSV DataSheets, got {}", run.document().data_sheets.len()))?;

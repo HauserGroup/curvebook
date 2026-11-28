@@ -315,7 +315,7 @@ fn render_bar_item_oriented(
         return None;
     };
     let cx = slot.cx;
-    let slot_w_pt = slot.width_pt;
+    let bar_w_pt = item.bar_width_override_pt.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(slot.width_pt);
     let clip = scene.plot_rect_pt;
     let (center, err_lo, err_hi, raw_obs) = match &item.payload {
         ExtractedKind::PreSummarized { center, lower, upper, .. } => (*center, *lower, *upper, Vec::new()),
@@ -370,9 +370,9 @@ fn render_bar_item_oriented(
     let v0 = base_pv.min(tip_pv);
     let v1 = base_pv.max(tip_pv);
     let bar_rect = if is_horizontal {
-        RectPt::new(v0, cx - 0.5 * slot_w_pt, (v1 - v0).max(0.5), slot_w_pt)
+        RectPt::new(v0, cx - 0.5 * bar_w_pt, (v1 - v0).max(0.5), bar_w_pt)
     } else {
-        RectPt::new(cx - 0.5 * slot_w_pt, v0, slot_w_pt, (v1 - v0).max(0.5))
+        RectPt::new(cx - 0.5 * bar_w_pt, v0, bar_w_pt, (v1 - v0).max(0.5))
     };
     let border = (border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
     scene.primitives.push(ScenePrimitive::Path {
@@ -420,7 +420,7 @@ fn render_bar_item_oriented(
             spec: graph_spec,
             override_series_index: item.override_series_index,
             cx,
-            max_half_w: slot_w_pt * 0.40,
+            max_half_w: (bar_w_pt * 0.40).max(0.0),
             val_axis,
             style: overlay,
             marker: &dot_style,
@@ -1158,12 +1158,13 @@ fn render_floating_bar_item_oriented(
             (min_v, max_v, mid_v)
         }
     };
+    let bar_w_pt = item.bar_width_override_pt.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(slot.width_pt);
     render_floating_bar_bounds(
         scene,
         lo,
         hi,
         mid,
-        &FloatingBarRenderCfg { cx: slot.cx, slot_w_pt: slot.width_pt, fill_color, border_color, border_width_pt, val_axis, is_horizontal },
+        &FloatingBarRenderCfg { cx: slot.cx, slot_w_pt: bar_w_pt, fill_color, border_color, border_width_pt, val_axis, is_horizontal },
     )
 }
 

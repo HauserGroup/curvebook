@@ -780,6 +780,164 @@ fn result_sheet_multi_tab_cmd_t_navigation_ambiguity_blank_median_and_extract() 
 }
 
 #[test]
+fn r10_41_result_sheet_source_and_graph_navigation_single_multi_and_hidden() -> BoxRes {
+    use curvebook_doc::{HookSource, NormalizeAnchor, TransformAnalysisSpec};
+    use curvebook_ui_egui::egui_shell::results_view::{resolve_linked_graphs, resolve_linked_source_sheets};
+    use curvebook_ui_egui::inspect::ZLayer;
+
+    let mut app = make_full_project_app()?;
+    {
+        let mut doc = app.document().clone();
+        // Second DataSheet used as an additional hooked source for multi-source testing.
+        let ds2 = make_column_sheet("col-2", "Control Baseline", 2, 4)?;
+        doc.data_sheets.push(ds2);
+
+        // 1. Orphan imported ResultSheet: zero linked sources, zero linked graphs -> both actions hidden.
+        let orphan_spec = AnalysisSpec::new_imported_snapshot("res-orphan", None, "Imported Summary")?;
+        let mut res_orphan = ResultSheet::new_imported(orphan_spec, "pzfx", "Imported Summary", "Read-only snapshot")?;
+        res_orphan.tabs = doc.result_sheets[0].tabs[..1].to_vec();
+        doc.result_sheets.push(res_orphan);
+
+        // 2. Single-source + single-overlay-graph ResultSheet (`res-linked-one` -> `col-1`, `g-overlay-1`).
+        let mut res_one =
+            ResultSheet::new(AnalysisSpec::new("res-linked-one", "col-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+        res_one.status = ResultStatus::UpToDate;
+        res_one.tabs = doc.result_sheets[0].tabs.clone();
+        doc.result_sheets.push(res_one);
+
+        let ds1 = doc.data_sheet(&SheetId::new("col-1")).ok_or("missing col-1")?.clone();
+        let mut g_overlay_one = GraphSheet::new_uninitialized_for_data("g-overlay-1", &ds1)?;
+        g_overlay_one.title = String::from("Cohort Summary Plot");
+        g_overlay_one.initialized = true;
+        g_overlay_one.spec.annotations.push(GraphAnnotation::ModelEquation {
+            result_sheet_id: SheetId::new("res-linked-one"),
+            data_set_index: 0,
+            mode: EquationDisplayMode::Substituted,
+            bounds_pt: RectPt::new(24.0, 24.0, 120.0, 36.0),
+            font_size_pt: 11.0,
+            bordered: true,
+        });
+        doc.graph_sheets.push(g_overlay_one);
+
+        // 3. Multi-source + multi-graph ResultSheet (`res-multi` linked to `col-1` + hooked `col-2`,
+        //    and referenced by overlay graph `g-multi-overlay` + direct result graph `g-multi-direct`).
+        let multi_spec = AnalysisSpec::new(
+            "res-multi",
+            "col-1",
+            AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+                zero_anchor: NormalizeAnchor::FixedValue(0.0),
+                hundred_anchor: NormalizeAnchor::Hooked(HookSource::ColumnTitleValue { data_sheet_id: SheetId::new("col-2"), data_set_index: 0 }),
+                output_percent: true,
+                per_data_set: false,
+            }),
+        )?;
+        let mut res_multi = ResultSheet::new(multi_spec)?;
+        res_multi.status = ResultStatus::UpToDate;
+        res_multi.tabs = doc.result_sheets[0].tabs.clone();
+        doc.result_sheets.push(res_multi);
+
+        let mut g_multi_overlay = GraphSheet::new_uninitialized_for_data("g-multi-overlay", &ds1)?;
+        g_multi_overlay.title = String::from("Normalized Overlay");
+        g_multi_overlay.initialized = true;
+        g_multi_overlay.spec.annotations.push(GraphAnnotation::ModelEquation {
+            result_sheet_id: SheetId::new("res-multi"),
+            data_set_index: 0,
+            mode: EquationDisplayMode::Substituted,
+            bounds_pt: RectPt::new(24.0, 24.0, 120.0, 36.0),
+            font_size_pt: 11.0,
+            bordered: true,
+        });
+        doc.graph_sheets.push(g_multi_overlay);
+
+        let mut g_multi_direct = GraphSheet::new_uninitialized_for_data("g-multi-direct", &ds1)?;
+        g_multi_direct.title = String::from("Direct Result Plot");
+        g_multi_direct.initialized = true;
+        g_multi_direct.spec.primary_source_sheet_id = SheetId::new("res-multi");
+        g_multi_direct.spec.series[0].source_sheet_id = SheetId::new("res-multi");
+        doc.graph_sheets.push(g_multi_direct);
+
+        // Verify resolvers directly before driving rendered controls.
+        assert!(resolve_linked_source_sheets(&doc, doc.result_sheet(&SheetId::new("res-orphan")).ok_or("res-orphan")?).is_empty());
+        assert!(resolve_linked_graphs(&doc, doc.result_sheet(&SheetId::new("res-orphan")).ok_or("res-orphan")?).is_empty());
+        // `res-1` has source `col-1`, while `g-1` plots `col-1` with NO overlay/annotation from `res-1`.
+        assert_eq!(resolve_linked_source_sheets(&doc, doc.result_sheet(&SheetId::new("res-1")).ok_or("res-1")?), vec![SheetId::new("col-1")]);
+        assert!(resolve_linked_graphs(&doc, doc.result_sheet(&SheetId::new("res-1")).ok_or("res-1")?).is_empty());
+        assert_eq!(
+            resolve_linked_graphs(&doc, doc.result_sheet(&SheetId::new("res-linked-one")).ok_or("res-linked-one")?),
+            vec![SheetId::new("g-overlay-1")]
+        );
+        assert_eq!(
+            resolve_linked_source_sheets(&doc, doc.result_sheet(&SheetId::new("res-multi")).ok_or("res-multi")?),
+            vec![SheetId::new("col-1"), SheetId::new("col-2")]
+        );
+        assert_eq!(
+            resolve_linked_graphs(&doc, doc.result_sheet(&SheetId::new("res-multi")).ok_or("res-multi")?),
+            vec![SheetId::new("g-multi-overlay"), SheetId::new("g-multi-direct")]
+        );
+
+        doc.active_sheet_id = Some(SheetId::new("res-orphan"));
+        *app.session_mut() = Session::from_document(doc);
+        app.sync_views();
+    }
+
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(app).with_commit_all(), ViewportMetrics::new(1280.0, 760.0, 1.0), Tokens::default());
+
+    // A. No linked source & no linked graph -> both actions hidden.
+    assert!(driver.frame_meta().find_by_widget_id("result.view_source_data").is_none());
+    assert!(driver.frame_meta().find_by_widget_id("result.view_graph").is_none());
+
+    // B. Single source, no linked graph (`res-1`) -> View source data navigates directly; View graph hidden.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "res-1" }))?;
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("result.view_source_data").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("result.view_graph").is_none());
+    driver.click_widget_id("result.view_source_data")?;
+    assert_eq!(driver.state().app.document().active_sheet_id, Some(SheetId::new("col-1")));
+
+    // C. Single source + single overlay-linked graph (`res-linked-one`) -> both navigate directly.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "res-linked-one" }))?;
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("result.view_source_data").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("result.view_graph").is_some());
+    driver.click_widget_id("result.view_graph")?;
+    assert_eq!(driver.state().app.document().active_sheet_id, Some(SheetId::new("g-overlay-1")));
+
+    // D. Multi-source & multi-graph (`res-multi`) -> clicking opens dropdown chooser popups.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "res-multi" }))?;
+    driver.run_settled();
+    driver.click_widget_id("result.view_source_data")?;
+    assert_eq!(driver.frame_meta().find_by_widget_id("popup.result.view_source_data").ok_or("missing source chooser")?.z_layer, ZLayer::DropdownMenu);
+    assert!(driver.frame_meta().find_by_widget_id("result.view_source_data.opt.col-1").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("result.view_source_data.opt.col-2").is_some());
+    assert_clean_parity(&driver, "result multi-source chooser popup")?;
+    driver.click_widget_id("result.view_source_data.opt.col-2")?;
+    assert_eq!(driver.state().app.document().active_sheet_id, Some(SheetId::new("col-2")));
+
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "res-multi" }))?;
+    driver.run_settled();
+    driver.click_widget_id("result.view_graph")?;
+    assert_eq!(driver.frame_meta().find_by_widget_id("popup.result.view_graph").ok_or("missing graph chooser")?.z_layer, ZLayer::DropdownMenu);
+    assert!(driver.frame_meta().find_by_widget_id("result.view_graph.opt.g-multi-overlay").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("result.view_graph.opt.g-multi-direct").is_some());
+    assert_clean_parity(&driver, "result multi-graph chooser popup")?;
+    driver.click_widget_id("result.view_graph.opt.g-multi-direct")?;
+    assert_eq!(driver.state().app.document().active_sheet_id, Some(SheetId::new("g-multi-direct")));
+
+    // E. Narrow 640x420 German PlotReadyMatrix tab with both link buttons + New Graph from Tab stays overlap/bleed-free.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "res-multi" }))?;
+    assert_eq!(driver.state_mut().app.set_locale("de"), "de");
+    driver.state_mut().app.canvas_dialogs.result_view.active_tab_index = 2;
+    driver.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.0));
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("result.view_source_data").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("result.view_graph").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("result.new_graph_from_tab").is_some());
+    assert_clean_parity(&driver, "result links + new_graph_from_tab 640x420 de")?;
+    Ok(())
+}
+
+#[test]
 fn canvas_view_async_raster_hover_pairwise_cld_km_tex_layout_drilldown() -> BoxRes {
     let mut app = make_full_project_app()?;
     let mut surv = SurvivalTable::new(2, 4)?;

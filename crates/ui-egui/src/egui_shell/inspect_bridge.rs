@@ -292,7 +292,7 @@ fn classify_active_dialog_surface(app: &UiApp) -> HybridModalSurface {
         ActiveDialog::ChangeDataAnalyzed { .. } => HybridModalSurface::EguiChangeDataAnalyzed,
         ActiveDialog::ConstantHookPicker { .. } => HybridModalSurface::EguiHookPicker,
         ActiveDialog::PowerAndSampleSize => HybridModalSurface::EguiPowerStudio,
-        ActiveDialog::ImportReshape | ActiveDialog::ConvertArchetype { .. } => HybridModalSurface::EguiImportWizard,
+        ActiveDialog::ImportReshape | ActiveDialog::ImportDataPreview | ActiveDialog::ConvertArchetype { .. } => HybridModalSurface::EguiImportWizard,
         ActiveDialog::ExcludeWithReason { .. } => HybridModalSurface::EguiTransformModal,
         ActiveDialog::EditAnalysisParameters { .. } => {
             if is_one_way_anova_dialog_active(app) {
@@ -439,7 +439,6 @@ const DIALOG_WIDGET_PREFIXES: &[&str] = &[
     "transform.",
     "analyze.",
     "fit.",
-    "axes.",
     "graph_type.",
     "nav.delete_confirm.",
     "unsaved.",
@@ -504,10 +503,9 @@ fn widget_node_from_meta(entry: &FrameInspectNodeMeta, ak: &AccessKitLookup<'_>,
 
 fn resolve_dialog_target_sheet_id(app: &UiApp) -> Option<String> {
     match &app.canvas_dialogs.active_dialog {
-        ActiveDialog::FormatAxes { sheet_id }
-        | ActiveDialog::ExportFigure { sheet_id }
-        | ActiveDialog::ConvertArchetype { sheet_id }
-        | ActiveDialog::ExcludeWithReason { sheet_id } => Some(sheet_id.as_str().to_owned()),
+        ActiveDialog::ExportFigure { sheet_id } | ActiveDialog::ConvertArchetype { sheet_id } | ActiveDialog::ExcludeWithReason { sheet_id } => {
+            Some(sheet_id.as_str().to_owned())
+        }
         ActiveDialog::AnalyzeSheet { source_sheet_id } | ActiveDialog::DuplicateAnalysisPrompt { source_sheet_id, .. } => {
             Some(source_sheet_id.as_str().to_owned())
         }
@@ -516,7 +514,6 @@ fn resolve_dialog_target_sheet_id(app: &UiApp) -> Option<String> {
         | ActiveDialog::ResultViewer { result_sheet_id } => Some(result_sheet_id.as_str().to_owned()),
         ActiveDialog::ConstantHookPicker { target_sheet_id } => Some(target_sheet_id.as_str().to_owned()),
         ActiveDialog::ChangeGraphType { graph_sheet_id }
-        | ActiveDialog::FormatGraph { graph_sheet_id }
         | ActiveDialog::PairwiseComparisons { graph_sheet_id }
         | ActiveDialog::BubblePlotInspector { graph_sheet_id }
         | ActiveDialog::FormatSelectedPoints { graph_sheet_id }
@@ -581,8 +578,6 @@ const FALLBACK_DIALOG_TITLES: &[(&str, &str)] = &[
     ("analyze_sheet", "Analyze Data"),
     ("edit_analysis_parameters", "Edit Analysis Parameters"),
     ("change_data_analyzed", "Change Data Analyzed"),
-    ("format_axes", "Format Axes"),
-    ("format_graph", "Format Graph"),
     ("format_selected_points", "Format Selected Points"),
     ("change_graph_type", "Change Graph Type"),
     ("create_graph", "Create New Graph"),
@@ -3372,7 +3367,6 @@ pub fn render_egui_shell_frame_with_host(
             tokens: &tokens,
             decision: &decision,
             layout,
-            workspace_preset: views.workspace_preset,
             launcher_open: views.launcher_open,
             host_draws_menu_bar: app.host_draws_menu_bar,
             project_title,
@@ -3410,13 +3404,7 @@ pub fn render_egui_shell_frame_with_host(
         ui,
         app,
         &mut views.leading_dock,
-        LeadingDockContext {
-            tokens: &tokens,
-            layout,
-            workspace_preset: views.workspace_preset,
-            enabled,
-            focused: app.nav.active_pane == ActiveWorkspacePane::Navigator,
-        },
+        LeadingDockContext { tokens: &tokens, layout, enabled, focused: app.nav.active_pane == ActiveWorkspacePane::Navigator },
         meta,
         intents,
     );
@@ -3498,7 +3486,11 @@ pub fn render_egui_shell_frame_with_host(
             record_modal!(render_manage_vars_modal(&ctx, app, &mut views.manage_vars_modal, &tokens, meta, intents));
         }
         HybridModalSurface::EguiImportWizard => {
-            record_modal!(render_import_or_convert_modal(&ctx, app, &mut views.import_wizard, &tokens, meta, intents));
+            if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview) {
+                record_modal!(super::import_preview::render_import_data_preview_modal(&ctx, app, &mut views.import_preview, &tokens, meta, intents));
+            } else {
+                record_modal!(render_import_or_convert_modal(&ctx, app, &mut views.import_wizard, &tokens, meta, intents));
+            }
         }
         HybridModalSurface::EguiTransformModal => {
             if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExcludeWithReason { .. }) {
@@ -3713,6 +3705,8 @@ fn handle_shell_global_shortcuts(
     }) {
         match m.command_id.as_str() {
             "ui.editParams.open" => intents.push_ui("ui.editParams.open", json!({})),
+            "ui.import.data.open" => intents
+                .push(UiIntent::RequestSpreadsheetImport(crate::SpreadsheetImportRequest::choose_file(crate::SpreadsheetImportTrigger::Shortcut))),
             "app.preferences" => intents.push(UiIntent::OpenPreferences { category: None }),
             "ui.sheet.find" => intents.push(UiIntent::OpenSheetFind),
             "ui.palette.open" => intents.push(UiIntent::SetPaletteOpen { open: true }),
@@ -3993,7 +3987,7 @@ mod tests {
     #[test]
     fn m2_inspect_scope_tabs_includes_modal_tabs() -> Result<(), String> {
         let mut app = build_xy_app_with_graphs()?;
-        dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.graph.axes.open" })).map_err(|e| e.to_string())?;
+        app.egui_views.app_modals.open_preferences(&app.shortcuts, None);
         let metrics = ViewportMetrics::default();
 
         let snap_all = inspect_live_egui_snapshot(&app, metrics, Some("all"), true);
@@ -4017,10 +4011,10 @@ mod tests {
         assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::None, "SimulateDistributions must close on Enter");
         assert_eq!(app.document().data_sheets.len(), before_sheets + 1, "SimulateDistributions must create DataSheet on Enter");
 
-        // 2. FormatAxes (graph_modals) commits and closes on Enter.
-        dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.graph.axes.open" })).map_err(|e| e.to_string())?;
+        // 2. ChangeGraphType (graph_modals) commits and closes on Enter.
+        dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.changeGraphType.open" })).map_err(|e| e.to_string())?;
         dispatch_gui_action(&mut app, "ui.press_key", json!({ "key": "Enter" })).map_err(|e| e.to_string())?;
-        assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::None, "FormatAxes must close on Enter");
+        assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::None, "ChangeGraphType must close on Enter");
 
         // 3. Preferences (app_modals) saves and closes on Enter.
         app.egui_views.app_modals.preferences_open = true;

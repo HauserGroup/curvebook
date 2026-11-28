@@ -6,7 +6,7 @@ use curvebook_doc::{
 };
 use curvebook_tools::GridCellCoord;
 use curvebook_ui_egui::control_io::dispatch_gui_action;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, AxisTarget};
+use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::center_stage::{CenterStageContext, render_center_stage};
 use curvebook_ui_egui::egui_shell::inspect_bridge::HybridCoexistenceArbiter;
 use curvebook_ui_egui::egui_shell::{LayoutMetrics, PendingUiIntents, ShellLayoutInput, Tokens};
@@ -103,8 +103,6 @@ fn r2_s10_02_19_exhaustive_modal_contract_and_fail_closed() -> TestRes {
         ("edit_pstack", Some("edit.pvalue_stack.threshold.val")),
         ("power_and_sample_size", Some("power.sidebar.alpha")),
         ("format_selected_points", Some("fmt_pts.hidden")),
-        ("format_graph", Some("format_graph.show_legend")),
-        ("format_axes", Some("axes.title")),
         ("pairwise_comparisons", Some("pairwise.hide_non_significant")),
         ("bubble_plot_inspector", Some("bubble.show_convex_hulls")),
         ("apply_style_from", Some("apply_style.clone_palette")),
@@ -163,17 +161,6 @@ fn r2_s10_02_19_exhaustive_modal_contract_and_fail_closed() -> TestRes {
             }
             "format_selected_points" => {
                 app.canvas_dialogs.open_format_selected_points(&doc, &gs_id, vec![(0, 0)]);
-                tag
-            }
-            "format_graph" => {
-                app.canvas_dialogs.open_format_graph(&doc, &gs_id);
-                gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "edit.tab.format_graph.settings" }))?;
-                tag
-            }
-            "format_axes" => {
-                app.canvas_dialogs.format_axes.sync_from_graph(doc.graph_sheet(&gs_id).ok_or("missing graph")?, AxisTarget::Y);
-                app.canvas_dialogs.active_dialog = ActiveDialog::FormatAxes { sheet_id: gs_id.clone() };
-                gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "edit.tab.axes.titles" }))?;
                 tag
             }
             "pairwise_comparisons" => {
@@ -300,11 +287,33 @@ fn r2_s10_05_06_07_08_inspect_predicates_and_format_graph() -> TestRes {
     )?;
     app.canvas_dialogs.close_dialog();
 
-    for (btn_wid, on) in [("dialog.button.apply", true), ("dialog.button.ok", false)] {
-        app.canvas_dialogs.open_format_graph(&app.document().clone(), &gs_id);
-        app.canvas_dialogs.format_graph.half_violin_with_points = on;
-        gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": btn_wid }))?;
-    }
+    exec(
+        &mut app,
+        "graph.setSeries",
+        json!({
+            "sheet_id": gs_id.as_str(),
+            "series_index": 0,
+            "gdo": GraphicalDataObject::Violin {
+                fill_color: curvebook_palette::Rgba8::rgb(64, 128, 220),
+                stroke_color: curvebook_palette::Rgba8::BLACK,
+                clip_to_observed_range: true,
+                show_median_and_quartiles: true,
+                half_violin_with_points: false,
+            }
+        }),
+    )?;
+    gui(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": gs_id.as_str(), "tab": "data" } }))?;
+    let mut insp_drv = crate::helpers::make_commit_driver(app);
+    // Enable Raincloud Half-Violin then toggle it back off via Graph Inspector.
+    crate::helpers::inspector_click(&mut insp_drv, "inspector.graph.data.advanced_toggle")?;
+    crate::helpers::inspector_click(&mut insp_drv, "inspector.graph.half_violin_with_points")?;
+    let enabled_half = insp_drv.state().app.document().graph_sheet(&gs_id).and_then(|g| g.spec.series.first()).and_then(|s| match s.gdo {
+        GraphicalDataObject::Violin { half_violin_with_points, .. } => Some(half_violin_with_points),
+        _ => None,
+    });
+    ensure(enabled_half == Some(true), format!("expected half_violin_with_points=true, got {enabled_half:?}"))?;
+    crate::helpers::inspector_click(&mut insp_drv, "inspector.graph.half_violin_with_points")?;
+    app = insp_drv.state().app.clone();
     let still_half = app.document().graph_sheet(&gs_id).and_then(|g| g.spec.series.first()).and_then(|s| match s.gdo {
         GraphicalDataObject::Violin { half_violin_with_points, .. } => Some(half_violin_with_points),
         _ => None,

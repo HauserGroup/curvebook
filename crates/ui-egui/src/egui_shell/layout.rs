@@ -1,124 +1,12 @@
-//! Responsive `egui_shell` layout solver, viewport tiers, canonical `1.0x` geometry metrics,
-//! and workspace dock presets (`docs/planning/gui-layout-spec.md` §2.3, §9.1, & §10).
+//! Responsive `egui_shell` layout solver, viewport tiers, and canonical `1.0x` geometry metrics
+//! (`docs/planning/gui-layout-spec.md` §2.3, §9.1, & §10).
 
 use serde::{Deserialize, Serialize};
 
-/// Pre-configured dock visibility & width profiles surfaced by Tier 1's Workspace Preset Switcher (`R15.3`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum WorkspacePreset {
-    #[default]
-    Default,
-    DataPrep,
-    Modeling,
-    Publication,
-    Compact,
-}
-
-/// Dock configuration implied by applying a [`WorkspacePreset`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PresetDockConfig {
-    pub navigator_open: bool,
-    pub family_open: bool,
-    pub inspector_open: bool,
-    pub leading_collapsed_rail: bool,
-    pub trailing_collapsed_rail: bool,
-    pub leading_width_pt: f32,
-    pub trailing_width_pt: f32,
-}
-
-impl WorkspacePreset {
-    /// Ordered list of workspace presets exposed in Tier 1 switcher controls.
-    pub const ALL: [Self; 5] = [Self::Default, Self::DataPrep, Self::Modeling, Self::Publication, Self::Compact];
-
-    /// Canonical identifier string for telemetry, intents, and persistence.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::DataPrep => "data_prep",
-            Self::Modeling => "modeling",
-            Self::Publication => "publication",
-            Self::Compact => "compact",
-        }
-    }
-
-    /// Parse a serialized preset slug case-insensitively.
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "default" => Some(Self::Default),
-            "data_prep" | "dataprep" | "data prep" => Some(Self::DataPrep),
-            "modeling" => Some(Self::Modeling),
-            "publication" => Some(Self::Publication),
-            "compact" => Some(Self::Compact),
-            _ => None,
-        }
-    }
-
-    /// Concise localized-ready display label for Tier 1 pill UI.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Default => "Default",
-            Self::DataPrep => "Data Prep",
-            Self::Modeling => "Modeling",
-            Self::Publication => "Publication",
-            Self::Compact => "Compact",
-        }
-    }
-
-    /// Default dock visibility and width profile for this workspace preset.
-    #[must_use]
-    pub const fn default_dock_config(self) -> PresetDockConfig {
-        match self {
-            Self::Default => PresetDockConfig {
-                navigator_open: true,
-                family_open: true,
-                inspector_open: true,
-                leading_collapsed_rail: false,
-                trailing_collapsed_rail: false,
-                leading_width_pt: 240.0,
-                trailing_width_pt: 280.0,
-            },
-            Self::DataPrep => PresetDockConfig {
-                navigator_open: true,
-                family_open: false,
-                inspector_open: true,
-                leading_collapsed_rail: false,
-                trailing_collapsed_rail: true,
-                leading_width_pt: 220.0,
-                trailing_width_pt: 280.0,
-            },
-            Self::Modeling => PresetDockConfig {
-                navigator_open: true,
-                family_open: true,
-                inspector_open: true,
-                leading_collapsed_rail: false,
-                trailing_collapsed_rail: false,
-                leading_width_pt: 210.0,
-                trailing_width_pt: 320.0,
-            },
-            Self::Publication => PresetDockConfig {
-                navigator_open: true,
-                family_open: false,
-                inspector_open: true,
-                leading_collapsed_rail: true,
-                trailing_collapsed_rail: false,
-                leading_width_pt: 240.0,
-                trailing_width_pt: 300.0,
-            },
-            Self::Compact => PresetDockConfig {
-                navigator_open: true,
-                family_open: false,
-                inspector_open: true,
-                leading_collapsed_rail: true,
-                trailing_collapsed_rail: true,
-                leading_width_pt: 210.0,
-                trailing_width_pt: 260.0,
-            },
-        }
-    }
-}
+use crate::{
+    DEFAULT_INSPECTOR_WIDTH_PT, DEFAULT_NAVIGATOR_WIDTH_PT, MAX_INSPECTOR_WIDTH_PT, MAX_NAVIGATOR_WIDTH_PT, MIN_INSPECTOR_WIDTH_PT,
+    MIN_NAVIGATOR_WIDTH_PT,
+};
 
 /// Canonical `1.0x` logical-point geometry, spacing, typography, radius, and motion tokens
 /// (`docs/planning/gui-layout-spec.md` §9.1 & §10).
@@ -182,13 +70,13 @@ impl LayoutMetrics {
         action_strip_h: 38.0,
         panel_header_h: 32.0,
         status_bar_h: 26.0,
-        navigator_default_w: 240.0,
-        navigator_min_w: 180.0,
-        navigator_max_w: 380.0,
+        navigator_default_w: DEFAULT_NAVIGATOR_WIDTH_PT,
+        navigator_min_w: MIN_NAVIGATOR_WIDTH_PT,
+        navigator_max_w: MAX_NAVIGATOR_WIDTH_PT,
         navigator_collapse_breakpoint_w: 760.0,
-        inspector_default_w: 280.0,
-        inspector_min_w: 220.0,
-        inspector_max_w: 420.0,
+        inspector_default_w: DEFAULT_INSPECTOR_WIDTH_PT,
+        inspector_min_w: MIN_INSPECTOR_WIDTH_PT,
+        inspector_max_w: MAX_INSPECTOR_WIDTH_PT,
         inspector_collapse_breakpoint_w: 960.0,
         dock_collapsed_rail_w: 36.0,
         splitter_visual_w: 4.0,
@@ -515,7 +403,7 @@ impl Default for LayoutMetrics {
 
 #[cfg(test)]
 mod tests {
-    use super::{LayoutMetrics, ShellLayoutInput, SplitOrientation, ViewportTier, WorkspacePreset};
+    use super::{LayoutMetrics, ShellLayoutInput, SplitOrientation, ViewportTier};
 
     #[test]
     fn responsive_shell_layout_enforces_spec_breakpoints() {
@@ -526,7 +414,7 @@ mod tests {
             empty_workspace: false,
             navigator_open: true,
             inspector_open: true,
-            family_open: true,
+            family_open: false,
             leading_user_collapsed: false,
             trailing_user_collapsed: false,
             leading_width_override_pt: None,
@@ -542,8 +430,12 @@ mod tests {
         assert_eq!(wide.tier, ViewportTier::WideDesktop);
         assert!(!wide.leading_collapsed_to_rail);
         assert!(!wide.trailing_collapsed_to_rail);
+        assert!(!wide.family_visible);
         assert!(wide.center_stage_w_pt >= 900.0);
         assert_eq!(wide.split_orientation, SplitOrientation::Horizontal);
+
+        let wide_with_family = metrics.solve_shell_layout(ShellLayoutInput { family_open: true, ..base_in });
+        assert!(wide_with_family.family_visible);
 
         let laptop = metrics.solve_shell_layout(ShellLayoutInput { viewport_w_pt: 960.0, ..base_in });
         assert_eq!(laptop.tier, ViewportTier::StandardLaptop);
@@ -568,9 +460,5 @@ mod tests {
         let host_menu_wide = metrics.solve_shell_layout(ShellLayoutInput { host_draws_menu_bar: true, ..base_in });
         assert_eq!((host_menu_wide.tier1_app_bar_h_pt, host_menu_wide.tier2_action_strip_h_pt, host_menu_wide.top_chrome_h_pt), (0.0, 38.0, 38.0));
         assert_eq!(host_menu_wide.center_stage_h_pt - wide.center_stage_h_pt, 28.0);
-
-        for preset in WorkspacePreset::ALL {
-            assert_eq!(WorkspacePreset::parse(preset.as_str()), Some(preset));
-        }
     }
 }

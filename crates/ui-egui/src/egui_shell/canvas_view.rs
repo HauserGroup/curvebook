@@ -590,7 +590,12 @@ pub fn render_canvas_view_for_sheet(
     report.canvas_rect_pt = Some(mat_rect);
     let slot_tag = if ctx_in.is_secondary_split { "split" } else { "main" };
     let wid = if ctx_in.is_secondary_split { "canvas.split.viewport" } else { "canvas.viewport" };
-    let resp = ui.allocate_rect(mat_rect, if ctx_in.enabled { Sense::click_and_drag() } else { Sense::hover() });
+    ui.advance_cursor_after_rect(mat_rect);
+    let resp = ui.interact(
+        mat_rect,
+        Id::unique(("egui_shell.canvas_viewport", slot_tag)),
+        if ctx_in.enabled { Sense::click_and_drag() } else { Sense::hover() },
+    );
     let canvas_enabled = ctx_in.enabled;
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Canvas, canvas_enabled, String::from("Graph / Layout Canvas")));
     report.canvas_widget_id = Some(resp.id);
@@ -1314,7 +1319,7 @@ fn render_graph_hud_overlays(
             dwell_target = Some((gs.id.clone(), Some(idx)));
             floating_tip = Some((center + vec2(offset_x, -offset_y), label, tip_body));
 
-            if ctx_in.enabled && !ann_claimed_click && canvas_resp.clicked() {
+            if ctx_in.enabled && !ann_claimed_click && canvas_resp.clicked() && !canvas_resp.double_clicked() && !canvas_resp.triple_clicked() {
                 let coord = GridCellCoord::new(hit.source_cell.row, hit.source_cell.col, hit.source_cell.subcol);
                 let additive = ui.input(|i| i.modifiers.shift || i.modifiers.command || i.modifiers.ctrl || i.modifiers.mac_cmd);
                 if additive {
@@ -1334,6 +1339,16 @@ fn render_graph_hud_overlays(
                 value_summary: format!("X = {:.1} pt, Y = {:.1} pt", scene_pt.x, scene_pt.y),
             };
             state.hover_readout = Some(readout);
+        }
+
+        // Include spillover triple-clicks when the user double-clicks the canvas < 0.3s after an unrelated UI click.
+        let primary_dbl = canvas_resp.double_clicked() || canvas_resp.triple_clicked();
+        if ctx_in.enabled
+            && !ann_claimed_click
+            && primary_dbl
+            && let Some(dbl_intent) = resolve_graph_canvas_double_click(scene, gs, scene_pt, sx)
+        {
+            intents.push(dbl_intent);
         }
     }
 
@@ -1438,6 +1453,184 @@ fn hit_test_point_indexed(scene: &ChartScene, pt: PointPt, tol_pt: f64) -> Optio
         }
     }
     best.map(|(i, _, m)| (i, m))
+}
+
+fn series_index_for_color(gs: &GraphSheet, color: Rgba8) -> usize {
+    for (idx, series) in gs.spec.series.iter().enumerate() {
+        let c = crate::egui_shell::trailing_studio::graph_inspector_series_color(series);
+        if c.r == color.r && c.g == color.g && c.b == color.b {
+            return idx;
+        }
+    }
+    0
+}
+
+fn point_to_segment_dist_pt(p: PointPt, a: PointPt, b: PointPt) -> f64 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq <= 1e-12 {
+        return (p.x - a.x).hypot(p.y - a.y);
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len_sq).clamp(0.0, 1.0);
+    let proj_x = a.x + t * dx;
+    let proj_y = a.y + t * dy;
+    (p.x - proj_x).hypot(p.y - proj_y)
+}
+
+fn point_in_polygon_pt(pt: PointPt, poly: &[PointPt]) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let pi = poly[i];
+        let pj = poly[j];
+        let intersects = ((pi.y > pt.y) != (pj.y > pt.y)) && (pt.x < (pj.x - pi.x) * (pt.y - pi.y) / (pj.y - pi.y) + pi.x);
+        if intersects {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn hit_test_interior_series_primitive(scene: &ChartScene, gs: &GraphSheet, pt: PointPt, tol_pt: f64) -> Option<usize> {
+    let plot = scene.plot_rect_pt;
+    let inset = 4.0_f64.min(plot.width * 0.1).min(plot.height * 0.1);
+    let inner = RectPt::new(plot.x + inset, plot.y + inset, (plot.width - 2.0 * inset).max(0.0), (plot.height - 2.0 * inset).max(0.0));
+    if !rect_pt_contains(inner, pt) {
+        return None;
+    }
+    for prim in scene.primitives.iter().rev() {
+        let ScenePrimitive::Path { path, fill, stroke, .. } = prim else {
+            continue;
+        };
+        let mut pts: Vec<PointPt> = Vec::new();
+        let mut closed = false;
+        for cmd in &path.commands {
+            match *cmd {
+                PathCmd::MoveTo(p) | PathCmd::LineTo(p) | PathCmd::QuadTo { to: p, .. } | PathCmd::CubicTo { to: p, .. } => pts.push(p),
+                PathCmd::Close => closed = true,
+            }
+        }
+        if pts.len() < 2 {
+            continue;
+        }
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for p in &pts {
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            min_y = min_y.min(p.y);
+            max_y = max_y.max(p.y);
+        }
+        let bw = max_x - min_x;
+        let bh = max_y - min_y;
+        // Skip background/paper/plot-frame rectangles that span almost the full plot or page.
+        if bw >= plot.width * 0.94 && bh >= plot.height * 0.94 {
+            continue;
+        }
+        if let Some(fill_paint) = fill
+            && (closed || pts.len() >= 3)
+            && pt.x >= min_x - 1.0
+            && pt.x <= max_x + 1.0
+            && pt.y >= min_y - 1.0
+            && pt.y <= max_y + 1.0
+            && point_in_polygon_pt(pt, &pts)
+        {
+            return Some(series_index_for_color(gs, fill_paint.color));
+        }
+        if let Some(stroke_paint) = stroke {
+            for win in pts.windows(2) {
+                let mid = PointPt::new((win[0].x + win[1].x) * 0.5, (win[0].y + win[1].y) * 0.5);
+                if rect_pt_contains(inner, mid) && point_to_segment_dist_pt(pt, win[0], win[1]) <= tol_pt {
+                    return Some(series_index_for_color(gs, stroke_paint.color));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_graph_canvas_double_click(scene: &ChartScene, gs: &GraphSheet, scene_pt: PointPt, sx: f32) -> Option<UiIntent> {
+    use crate::egui_shell::trailing_studio::GraphStudioTab;
+
+    let inv_scale = 1.0 / f64::from(sx.max(0.25));
+    // 1. Direct hit on a plotted data point -> open Graph Inspector to Data tab with that series selected.
+    if let Some((_, hit)) = hit_test_point_indexed(scene, scene_pt, 12.0 * inv_scale) {
+        let series_idx = gs
+            .spec
+            .series
+            .iter()
+            .position(|s| s.data_set_index == hit.source_cell.col)
+            .unwrap_or_else(|| hit.source_cell.col.min(gs.spec.series.len().saturating_sub(1)));
+        return Some(UiIntent::OpenGraphInspector {
+            sheet_id: Some(gs.id.clone()),
+            tab: Some(GraphStudioTab::Data),
+            axis: None,
+            series_index: Some(series_idx),
+        });
+    }
+
+    // 2. Direct hit on an interior plotted series primitive (bar, box, violin, connecting line/curve).
+    if let Some(series_idx) = hit_test_interior_series_primitive(scene, gs, scene_pt, 8.0 * inv_scale) {
+        return Some(UiIntent::OpenGraphInspector {
+            sheet_id: Some(gs.id.clone()),
+            tab: Some(GraphStudioTab::Data),
+            axis: None,
+            series_index: Some(series_idx),
+        });
+    }
+
+    // 3. Axis strip hit zones around `scene.plot_rect_pt` (X bottom, Y left, Y2 right when enabled).
+    let plot = scene.plot_rect_pt;
+    let spine_pad = 8.0 * inv_scale;
+    let y2_active = gs.spec.y2_axis.is_some()
+        || gs.spec.frame_preset == curvebook_doc::FramePreset::DualYSecondaryRight
+        || gs.spec.series.iter().any(|s| s.bind_to_right_y2);
+
+    let in_x = scene_pt.y >= plot.bottom() - spine_pad
+        && scene_pt.y <= scene.height_pt
+        && scene_pt.x >= plot.x - spine_pad
+        && scene_pt.x <= plot.right() + spine_pad;
+    let in_y = scene_pt.x >= 0.0 && scene_pt.x <= plot.x + spine_pad && scene_pt.y >= plot.y - spine_pad && scene_pt.y <= plot.bottom() + spine_pad;
+    let in_y2 = y2_active
+        && scene_pt.x >= plot.right() - spine_pad
+        && scene_pt.x <= scene.width_pt
+        && scene_pt.y >= plot.y - spine_pad
+        && scene_pt.y <= plot.bottom() + spine_pad;
+
+    let axis_target = match (in_x, in_y, in_y2) {
+        (true, false, false) => Some(0u8),
+        (false, true, false) => Some(1u8),
+        (false, false, true) => Some(2u8),
+        (true, true, _) => {
+            if (scene_pt.y - plot.bottom()) >= (plot.x - scene_pt.x) {
+                Some(0u8)
+            } else {
+                Some(1u8)
+            }
+        }
+        (true, false, true) => {
+            if (scene_pt.y - plot.bottom()) >= (scene_pt.x - plot.right()) {
+                Some(0u8)
+            } else {
+                Some(2u8)
+            }
+        }
+        _ => None,
+    };
+
+    axis_target.map(|axis| UiIntent::OpenGraphInspector {
+        sheet_id: Some(gs.id.clone()),
+        tab: Some(GraphStudioTab::Axes),
+        axis: Some(axis),
+        series_index: None,
+    })
 }
 
 fn hover_row_title(arch: &curvebook_doc::TableArchetype, row: usize) -> Option<&str> {

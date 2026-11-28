@@ -1,16 +1,14 @@
-//! Shared UI recording helpers, length spinners, draft validation, and 14-locale labels
-//! for `graph_modals`.
+//! Shared UI recording helpers and length spinners for `graph_modals`.
 
-use curvebook_palette::{ColormapId, Rgba8};
+use curvebook_palette::Rgba8;
 use egui::{Color32, FontId, Response, Ui};
 
 use crate::UiApp;
-use crate::grid_view::parse_localized_number_input;
 use crate::i18n::LocalePreset;
 
 use super::super::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
-use super::state::{AdditionalTickDraft, GraphModalEguiState, GraphTypeFamily};
+use super::state::{GraphModalEguiState, GraphTypeFamily};
 
 pub(super) struct GraphModalCtx<'a> {
     pub(super) app: &'a UiApp,
@@ -36,73 +34,7 @@ pub(super) fn format_localized_draft_f64(value: f64, preset: &LocalePreset) -> S
     if preset.decimal_separator != '.' { text.replace('.', &preset.decimal_separator.to_string()) } else { text }
 }
 
-pub(super) fn validate_heatmap_range(state: &GraphModalEguiState, preset: &LocalePreset) -> Result<Option<(f64, f64)>, String> {
-    if state.heatmap_auto_range {
-        return Ok(None);
-    }
-    let min_raw = state.heatmap_min_draft.trim();
-    let max_raw = state.heatmap_max_draft.trim();
-    if min_raw.is_empty() && max_raw.is_empty() {
-        return Ok(None);
-    }
-    if min_raw.is_empty() || max_raw.is_empty() {
-        return Err(String::from("Enter both Min and Max bounds, or enable Automatic Domain Bounds"));
-    }
-    let Some(lo) = parse_localized_number_input(min_raw, preset) else {
-        return Err(format!("Invalid heatmap Min value `{min_raw}`"));
-    };
-    let Some(hi) = parse_localized_number_input(max_raw, preset) else {
-        return Err(format!("Invalid heatmap Max value `{max_raw}`"));
-    };
-    if lo >= hi {
-        return Err(format!("Heatmap Min ({lo}) must be strictly less than Max ({hi})"));
-    }
-    Ok(Some((lo, hi)))
-}
-
-pub(super) fn reset_format_axes_session_state(state: &mut GraphModalEguiState) {
-    state.format_axes_session_synced = false;
-    state.format_axes_last_target = None;
-    state.format_axes_selected_segment = 0;
-    state.format_axes_last_segment = 0;
-    state.format_axes_pending_tab = None;
-    state.format_axes_per_axis_cache = Default::default();
-    state.format_axes_frame_preset_dirty = false;
-    state.additional_ticks = AdditionalTickDraft::default();
-    state.additional_tick_draw_gridline = true;
-    state.additional_tick_status = None;
-    state.axis_bounds_error = None;
-    state.axis_major_interval_error = None;
-    state.axis_minor_ticks_error = None;
-    state.axis_length_share_draft = String::from("1");
-    state.axis_length_share_error = None;
-    state.clear_categorical_guard();
-}
-
-pub(super) fn reset_format_graph_local_drafts(state: &mut GraphModalEguiState) {
-    state.format_graph_session_synced = false;
-    state.format_graph_last_sheet_id = None;
-    state.format_graph_synced_spec = None;
-    state.staged_series_edits.clear();
-    state.mv_clamp_min_draft.clear();
-    state.mv_clamp_max_draft.clear();
-    state.mv_clamp_error = None;
-    state.heatmap_colormap = ColormapId::Viridis;
-    state.heatmap_reversed = false;
-    state.heatmap_auto_range = true;
-    state.heatmap_min_draft = String::from("-1.0");
-    state.heatmap_max_draft = String::from("1.0");
-    state.heatmap_range_error = None;
-    state.heatmap_tick_angle_deg = 0.0;
-    state.heatmap_color_dirty = false;
-    state.heatmap_tick_angle_dirty = false;
-    state.heatmap_synced_color_snapshot = None;
-    state.heatmap_synced_tick_angle_deg = 0.0;
-}
-
 pub(super) fn reset_all_graph_modal_transient_state(state: &mut GraphModalEguiState) {
-    reset_format_axes_session_state(state);
-    reset_format_graph_local_drafts(state);
     state.reset_all_spinners();
     state.page_callout_draft.clear();
     state.page_layout_last_sheet_id = None;
@@ -142,10 +74,6 @@ pub(super) fn record_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: But
         },
         tokens,
     )
-}
-
-pub(super) fn record_tab(ui: &mut Ui, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, selected: bool, tokens: &Tokens) -> Response {
-    crate::egui_shell::ui_kit::modal_tab(ui, meta, widget_id, label, selected, tokens)
 }
 
 pub(super) fn record_checkbox(ui: &mut Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, checked: bool) {
@@ -225,6 +153,7 @@ pub(in crate::egui_shell) fn render_length_spinner_pt(
     out.committed_value.map(|v| convert_committed_length_to_pt(v, unit, spec.min_pt, spec.max_pt))
 }
 
+#[allow(dead_code)]
 pub(super) fn record_label(ui: &mut Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, text: &str) {
     crate::egui_shell::ui_kit::record_modal_text(ui, resp, meta, widget_id, text);
 }

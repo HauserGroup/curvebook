@@ -1,14 +1,15 @@
 //! `Analyze Data...`, `DuplicateAnalysisPrompt`, and `Change Data Analyzed...` modals (§8.7).
 
-use curvebook_doc::{PValueStackMethod, SheetId};
+use curvebook_doc::{PValueStackMethod, ProjectDocument, SheetId, TableArchetype, VariableRole};
 use egui::{Context, Id, Key, Modifiers, TextEdit, Ui, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::dialogs_canvas::DuplicateChoice;
-use crate::dialogs_canvas::{ActiveDialog, AnalysisCategory, AnalyzeDialogState, VariableRoleFilter};
+use crate::dialogs_canvas::{
+    ActiveDialog, AnalysisCatalogItem, AnalyzeDialogState, DoseResponseXScale, DuplicateChoice, VariableRoleFilter, catalog_item_by_id,
+};
 use crate::egui_shell::AnalyzePickerIntent;
-use crate::i18n::{normalize_locale, tr};
+use crate::i18n::{normalize_locale, table_kind_label, tr};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, r7_correlation_heatmap_toggle, r10_pcr_outcome_column, source_table_shape};
 
@@ -18,7 +19,7 @@ use crate::egui_shell::stat_anova_modal::{
 };
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
-use super::helpers::{Wave4ModalShell, render_modal_action_button, render_mv_role_badge, show_wave4_modal};
+use super::helpers::{Wave4ModalShell, render_modal_action_button, render_mv_role_badge, resolve_source_data_sheet, show_wave4_modal};
 use super::{StatsModalFrameReport, StatsModalsEguiState};
 
 // ============================================================================
@@ -36,19 +37,22 @@ pub fn render_analyze_sheet_modal(
 ) -> StatsModalFrameReport {
     let ActiveDialog::AnalyzeSheet { .. } = &app.canvas_dialogs.active_dialog else {
         ctx.data_mut(|d| d.remove::<bool>(Id::unique("analyze_modal.init_focus")));
-        state.analyze_category_filter = None;
         return StatsModalFrameReport::default();
     };
     let az = &app.canvas_dialogs.analyze;
     let doc = app.document();
-    let active_cat_filter = az.category_filter.or(state.analyze_category_filter);
-    let entries: Vec<_> = az.compatible_entries().into_iter().filter(|item| active_cat_filter.is_none_or(|c| item.category == c)).collect();
+    let locale = normalize_locale(&app.locale);
+    let total_compatible = az.curated_entries().len() + az.additional_compatible_entries().len();
     let src_name = az
         .source_sheet_id
         .as_ref()
         .and_then(|id| doc.data_sheet(id).map(|ds| ds.title.as_str()).or_else(|| doc.result_sheet(id).map(|rs| rs.title())))
         .unwrap_or("Active Sheet");
-    let subtitle = format!("{src_name}  |  {} compatible analyses", entries.len());
+    let subtitle = if let Some(kind) = az.source_table_kind {
+        format!("{src_name} ({})  |  {total_compatible} compatible analyses", table_kind_label(locale, kind))
+    } else {
+        format!("{src_name}  |  {total_compatible} compatible analyses")
+    };
 
     let focus_key = Id::unique("analyze_modal.init_focus");
     if !ctx.data(|d| d.get_temp::<bool>(focus_key)).unwrap_or(false) {
@@ -60,7 +64,6 @@ pub fn render_analyze_sheet_modal(
     }
 
     let ok_en = evaluate_dialog_button(&app.canvas_dialogs, doc, "ok").unwrap_or_else(ControlEnablement::enabled);
-    let locale = normalize_locale(&app.locale);
 
     let capture = show_wave4_modal(
         ctx,
@@ -79,16 +82,14 @@ pub fn render_analyze_sheet_modal(
             footer_reserve_pt: 40.0,
         },
         |ui, state, meta, intents| {
-            ui.add_space(4.0);
+            ui.add_space(tokens.metrics.space_xs);
             ui.horizontal(|ui| {
-                let clear_w = 56.0;
-                let edit_w = (ui.available_width() - clear_w - 8.0).max(120.0);
+                let clear_w = 74.0;
+                let edit_w = (ui.available_width() - clear_w - tokens.metrics.space_md).max(120.0);
                 let search_id = Id::unique("analyze.search.input");
                 let search_resp = ui.add_sized(
-                    Vec2::new(edit_w, 24.0),
-                    TextEdit::singleline(&mut state.analyze_query_draft)
-                        .id(search_id)
-                        .hint_text("Search analyses (e.g., t-test, ANOVA, nonlinear, GLM, PCA)"),
+                    Vec2::new(edit_w, tokens.metrics.min_hit_target_pt),
+                    TextEdit::singleline(&mut state.analyze_query_draft).id(search_id).hint_text(tr(locale, "analyze.search.placeholder")),
                 );
                 if state.analyze_focus_requested {
                     search_resp.request_focus();
@@ -115,56 +116,31 @@ pub fn render_analyze_sheet_modal(
                     None,
                 );
 
-                if render_modal_seg_btn(ui, tokens, meta, "analyze.search.clear", "Clear", false, &ControlEnablement::enabled()) {
+                if render_modal_action_button(ui, tokens, meta, "analyze.search.clear", "Clear", false, false, &ControlEnablement::enabled()) {
                     state.analyze_query_draft.clear();
                     state.analyze_focus_requested = true;
                     intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::ClearSearch));
-                }
-            });
-
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                if render_modal_seg_btn(ui, tokens, meta, "analyze.cat.all", "All", active_cat_filter.is_none(), &ControlEnablement::enabled()) {
-                    state.analyze_category_filter = None;
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("__analyze_category:all") });
-                }
-                for (slug, cat) in [
-                    ("column", AnalysisCategory::Column),
-                    ("grouped", AnalysisCategory::Grouped),
-                    ("xy", AnalysisCategory::XyAndRegression),
-                    ("contingency", AnalysisCategory::Contingency),
-                    ("survival", AnalysisCategory::Survival),
-                    ("multivariate", AnalysisCategory::Multivariate),
-                    ("transform", AnalysisCategory::Transform),
-                ] {
-                    let active = active_cat_filter == Some(cat);
-                    if render_modal_seg_btn(ui, tokens, meta, &format!("analyze.cat.{slug}"), cat.label(), active, &ControlEnablement::enabled()) {
-                        let next_cat = if active { None } else { Some(cat) };
-                        state.analyze_category_filter = next_cat;
-                        let action = if next_cat.is_some() { format!("__analyze_category:{slug}") } else { String::from("__analyze_category:all") };
-                        intents.push(UiIntent::DialogButtonAction { action });
-                    }
                 }
             });
         },
         |ui, _state, avail_w, _avail_h, meta, intents| {
             let narrow = avail_w < 540.0;
             if narrow {
-                render_analyze_entries_pane(ui, app, &entries, tokens, meta, intents);
-                ui.add_space(8.0);
-                render_analyze_datasets_pane(ui, app, az, tokens, meta, intents);
+                render_analyze_entries_pane(ui, app, az, locale, tokens, meta, intents);
+                ui.add_space(tokens.metrics.space_md);
+                render_analyze_datasets_pane(ui, app, az, locale, tokens, meta, intents);
             } else {
-                let left_w = (avail_w * 0.54).max(240.0);
-                let right_w = (avail_w - left_w - 10.0).max(180.0);
+                let left_w = (avail_w * 0.52).max(240.0);
+                let right_w = (avail_w - left_w - tokens.metrics.space_lg).max(180.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(Vec2::new(left_w, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(left_w);
-                        render_analyze_entries_pane(ui, app, &entries, tokens, meta, intents);
+                        render_analyze_entries_pane(ui, app, az, locale, tokens, meta, intents);
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(tokens.metrics.space_lg);
                     ui.allocate_ui_with_layout(Vec2::new(right_w, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(right_w);
-                        render_analyze_datasets_pane(ui, app, az, tokens, meta, intents);
+                        render_analyze_datasets_pane(ui, app, az, locale, tokens, meta, intents);
                     });
                 });
             }
@@ -200,45 +176,135 @@ pub fn render_analyze_sheet_modal(
     StatsModalFrameReport::from(capture)
 }
 
-fn render_analyze_entries_pane(
+fn render_wrapped_note(ui: &mut Ui, meta: &mut FrameInspectMeta, tokens: &Tokens, widget_id: &str, text: &str) {
+    let resp = ui.add(egui::Label::new(egui::RichText::new(text).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted)).wrap());
+    record_widget(ui, meta, &resp, widget_id, "status", text, None, None, true, None, ZLayer::ModalDialog, false, None);
+}
+
+fn render_analyze_entry_radio(
     ui: &mut Ui,
     app: &UiApp,
-    entries: &[&'static crate::dialogs_canvas::AnalysisCatalogItem],
+    item: &'static AnalysisCatalogItem,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    render_section_title(ui, tokens, "Compatible Analyses");
-    if entries.is_empty() {
-        let msg = app.canvas_dialogs.analyze.empty_feedback().unwrap_or_else(|| String::from("No analyses match."));
-        render_clipped_text(
-            ui,
-            meta,
-            ClippedTextSpec {
-                widget_id: "analyze.empty_feedback",
-                role: "status",
-                text: &msg,
-                font_size: 11.5,
-                color: tokens.text_muted,
-                z_layer: ZLayer::ModalDialog,
-                tooltip: Some(&msg),
-                record_meta: true,
-            },
-        );
-        return;
+    let selected = app.canvas_dialogs.analyze.selected_entry_id.as_deref() == Some(item.id);
+    let en = crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), &format!("analyze.entry.{}", item.id));
+    if render_modal_radio(ui, tokens, meta, &format!("analyze.entry.{}", item.id), item.label, selected, &en) {
+        intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SelectCatalogEntry { entry_id: item.id.to_owned() }));
     }
-    for item in entries {
-        let selected = app.canvas_dialogs.analyze.selected_entry_id.as_deref() == Some(item.id);
-        let en = crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), &format!("analyze.entry.{}", item.id));
-        if render_modal_radio(ui, tokens, meta, &format!("analyze.entry.{}", item.id), item.label, selected, &en) {
-            intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SelectCatalogEntry { entry_id: item.id.to_owned() }));
+}
+
+fn render_analyze_entries_pane(
+    ui: &mut Ui,
+    app: &UiApp,
+    az: &AnalyzeDialogState,
+    locale: &str,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let query_active = !az.search_query.trim().is_empty();
+    if query_active {
+        render_section_title(ui, tokens, tr(locale, "analyze.section.matching"));
+        let matches = az.ordered_matching_entries();
+        if matches.is_empty() {
+            let msg = az.empty_feedback().unwrap_or_else(|| String::from("No analyses match."));
+            render_clipped_text(
+                ui,
+                meta,
+                ClippedTextSpec {
+                    widget_id: "analyze.empty_feedback",
+                    role: "status",
+                    text: &msg,
+                    font_size: tokens.metrics.font_ui_small_pt,
+                    color: tokens.text_muted,
+                    z_layer: ZLayer::ModalDialog,
+                    tooltip: Some(&msg),
+                    record_meta: true,
+                },
+            );
+            return;
+        }
+        for item in matches {
+            render_analyze_entry_radio(ui, app, item, tokens, meta, intents);
+        }
+    } else {
+        let curated = az.curated_entries();
+        let extra = az.additional_compatible_entries();
+        let expanded = az.show_all_analyses
+            || az.selected_entry_id.as_deref().is_some_and(|sel| !curated.iter().any(|c| c.id == sel) && extra.iter().any(|e| e.id == sel));
+
+        let heading = if let Some(kind) = az.source_table_kind {
+            format!("{} ({})", tr(locale, "analyze.section.recommended"), table_kind_label(locale, kind))
+        } else {
+            tr(locale, "analyze.section.recommended").to_owned()
+        };
+        render_section_title(ui, tokens, &heading);
+
+        if curated.is_empty() && extra.is_empty() {
+            let msg = az.empty_feedback().unwrap_or_else(|| String::from("No analyses match."));
+            render_clipped_text(
+                ui,
+                meta,
+                ClippedTextSpec {
+                    widget_id: "analyze.empty_feedback",
+                    role: "status",
+                    text: &msg,
+                    font_size: tokens.metrics.font_ui_small_pt,
+                    color: tokens.text_muted,
+                    z_layer: ZLayer::ModalDialog,
+                    tooltip: Some(&msg),
+                    record_meta: true,
+                },
+            );
+            return;
+        }
+
+        for item in &curated {
+            render_analyze_entry_radio(ui, app, item, tokens, meta, intents);
+        }
+
+        if !extra.is_empty() {
+            ui.add_space(tokens.metrics.space_xs);
+            let toggle_label =
+                if expanded { tr(locale, "analyze.show_fewer").to_owned() } else { format!("{} ({})", tr(locale, "analyze.show_all"), extra.len()) };
+            let toggle_resp = crate::egui_shell::ui_kit::link_button(
+                ui,
+                tokens,
+                meta,
+                crate::egui_shell::ui_kit::LinkButtonSpec {
+                    font_size: tokens.metrics.font_ui_small_pt,
+                    max_width: Some(ui.available_width().max(tokens.metrics.min_hit_target_pt)),
+                    min_height: tokens.metrics.min_hit_target_pt,
+                    tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::ModalAlwaysOpen,
+                    ..crate::egui_shell::ui_kit::LinkButtonSpec::new("analyze.show_all_toggle", &toggle_label, ZLayer::ModalDialog)
+                },
+            );
+            if toggle_resp.clicked() {
+                intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetShowAll { show_all: !expanded }));
+            }
+
+            if expanded {
+                ui.add_space(tokens.metrics.space_xs);
+                render_section_title(ui, tokens, tr(locale, "analyze.section.more"));
+                for item in &extra {
+                    render_analyze_entry_radio(ui, app, item, tokens, meta, intents);
+                }
+            }
         }
     }
 
+    if let Some(sel_item) = az.selected_entry_id.as_deref().and_then(catalog_item_by_id) {
+        ui.add_space(tokens.metrics.space_sm);
+        render_wrapped_note(ui, meta, tokens, "analyze.selected_summary", sel_item.summary);
+    }
+
     // Matching existing duplicate notice if present
-    let matching = app.canvas_dialogs.analyze.matching_existing_analyses(app.document());
+    let matching = az.matching_existing_analyses(app.document());
     if !matching.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(tokens.metrics.space_sm);
         let msg = format!("Note: {} matching analysis sheet(s) already exist for this source.", matching.len());
         render_clipped_text(
             ui,
@@ -257,10 +323,65 @@ fn render_analyze_entries_pane(
     }
 }
 
+fn summarize_source_column_roles(doc: &ProjectDocument, az: &AnalyzeDialogState) -> Option<String> {
+    if !az.variable_candidates.is_empty() {
+        let total = az.variable_candidates.len();
+        let selected = if az.selected_data_sets.is_empty() {
+            az.variable_candidates.iter().filter(|v| v.selected).count()
+        } else {
+            az.selected_data_sets.len().min(total)
+        };
+        let num_n = az.variable_candidates.iter().filter(|v| matches!(v.role, VariableRole::Continuous | VariableRole::Calculated)).count();
+        let cat_n = az.variable_candidates.iter().filter(|v| v.role == VariableRole::Categorical).count();
+        let lbl_n = az.variable_candidates.iter().filter(|v| v.role == VariableRole::Label).count();
+        return Some(format!("Columns: {selected}/{total} selected ({num_n} NUM, {cat_n} CAT, {lbl_n} LBL)"));
+    }
+    let src_id = az.source_sheet_id.as_ref()?;
+    let ds = resolve_source_data_sheet(doc, src_id)?;
+    let count_selected = |total: usize| if az.selected_data_sets.is_empty() { total } else { az.selected_data_sets.len().min(total) };
+    match &ds.archetype {
+        TableArchetype::Xy(xy) => {
+            let x_title = if xy.x_title.trim().is_empty() { "X" } else { xy.x_title.trim() };
+            let total = xy.data_sets.len();
+            Some(format!("X: {x_title}  |  Y data sets: {}/{total}", count_selected(total)))
+        }
+        TableArchetype::Survival(s) => {
+            let t_title = if s.time_title.trim().is_empty() { "Time" } else { s.time_title.trim() };
+            let total = s.cohorts.len();
+            Some(format!("Time: {t_title}  |  Cohorts: {}/{total}", count_selected(total)))
+        }
+        TableArchetype::Column(c) => {
+            let total = c.data_sets.len();
+            Some(format!("Groups: {}/{total} included", count_selected(total)))
+        }
+        TableArchetype::Grouped(g) => {
+            let total = g.data_sets.len();
+            Some(format!("Column groups: {}/{total} included", count_selected(total)))
+        }
+        TableArchetype::Contingency(c) => {
+            let total = c.data_sets.len();
+            Some(format!("Contingency columns: {}/{total} included", count_selected(total)))
+        }
+        TableArchetype::Nested(n) => {
+            let total = n.groups.len();
+            Some(format!("Nested groups: {}/{total} included", count_selected(total)))
+        }
+        TableArchetype::PartsOfWhole(p) => {
+            let total = p.data_sets.len();
+            Some(format!("Data sets: {}/{total} included", count_selected(total)))
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            let total = mv.variables.len();
+            Some(format!("Variables: {}/{total} included", count_selected(total)))
+        }
+    }
+}
+
 fn render_analyze_datasets_pane(
     ui: &mut Ui,
     app: &UiApp,
     az: &AnalyzeDialogState,
+    locale: &str,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -273,6 +394,24 @@ fn render_analyze_datasets_pane(
         }
     }
     synced_pca_preds.sort_unstable();
+
+    if let Some(role_summary) = summarize_source_column_roles(app.document(), az) {
+        render_clipped_text(
+            ui,
+            meta,
+            ClippedTextSpec {
+                widget_id: "analyze.column_roles_summary",
+                role: "status",
+                text: &role_summary,
+                font_size: tokens.metrics.font_ui_small_pt,
+                color: tokens.text_muted,
+                z_layer: ZLayer::ModalDialog,
+                tooltip: Some(&role_summary),
+                record_meta: true,
+            },
+        );
+        ui.add_space(tokens.metrics.space_xs);
+    }
 
     if is_pca_or_pcr && !az.variable_candidates.is_empty() {
         render_section_title(ui, tokens, "PCA Predictors / PCR Outcome");
@@ -315,7 +454,7 @@ fn render_analyze_datasets_pane(
                 }
             });
         }
-        ui.add_space(6.0);
+        ui.add_space(tokens.metrics.space_sm);
     }
 
     if !az.variable_candidates.is_empty() {
@@ -341,7 +480,7 @@ fn render_analyze_datasets_pane(
                 }
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(tokens.metrics.space_xs);
         for var in az.filtered_variables() {
             let checked = if is_pca_or_pcr {
                 synced_pca_preds.contains(&var.col_index)
@@ -415,7 +554,55 @@ fn render_analyze_datasets_pane(
         }
     }
 
-    render_analyze_entry_specific_options(ui, app, az, tokens, meta, intents);
+    render_analyze_entry_specific_options(ui, app, az, locale, tokens, meta, intents);
+}
+
+fn render_analyze_dose_response_scale_section(
+    ui: &mut Ui,
+    app: &UiApp,
+    az: &AnalyzeDialogState,
+    locale: &str,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    if !matches!(az.selected_entry_id.as_deref(), Some("fit.nonlinear" | "nonlinear_regression" | "nonlinear")) || az.custom_dsl.is_some() {
+        return;
+    }
+    ui.add_space(tokens.metrics.space_sm);
+    render_section_title(ui, tokens, tr(locale, "analyze.dose_x_scale.heading"));
+    let prompt = tr(locale, "analyze.dose_x_scale.prompt");
+    render_wrapped_note(ui, meta, tokens, "analyze.dose_x_scale.prompt", prompt);
+    let effective_scale = az.effective_dose_response_x_scale();
+    if render_modal_radio(
+        ui,
+        tokens,
+        meta,
+        "analyze.dose_x_scale.raw",
+        tr(locale, "analyze.dose_x_scale.raw"),
+        effective_scale == DoseResponseXScale::Raw,
+        &ControlEnablement::enabled(),
+    ) {
+        intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetDoseResponseXScale { scale: DoseResponseXScale::Raw }));
+    }
+    if render_modal_radio(
+        ui,
+        tokens,
+        meta,
+        "analyze.dose_x_scale.log",
+        tr(locale, "analyze.dose_x_scale.log"),
+        effective_scale == DoseResponseXScale::LogTransformed,
+        &ControlEnablement::enabled(),
+    ) {
+        intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetDoseResponseXScale { scale: DoseResponseXScale::LogTransformed }));
+    }
+
+    let eq_id = if az.equation_id.trim().is_empty() { "log_agonist_vs_response_4pl" } else { az.equation_id.as_str() };
+    let eq_name = curvebook_fit::get_builtin_model(eq_id).map_or_else(|| eq_id.to_owned(), |m| m.name().to_owned());
+    let model_line = format!("{}: {eq_name}", tr(locale, "analyze.dose_x_scale.model"));
+    render_wrapped_note(ui, meta, tokens, "analyze.dose_x_scale.model_summary", &model_line);
+
+    render_analyze_log_x_scale_warning(ui, app, az, tokens, meta, intents);
 }
 
 fn render_analyze_log_x_scale_warning(
@@ -426,30 +613,32 @@ fn render_analyze_log_x_scale_warning(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    if !matches!(az.selected_entry_id.as_deref(), Some("fit.nonlinear" | "nonlinear_regression" | "nonlinear")) || az.custom_dsl.is_some() {
-        return;
-    }
     let Some(src_id) = az.source_sheet_id.as_ref() else {
         return;
     };
     let xs = crate::egui_shell::fit_modal::collect_sheet_active_x_values(app.document(), src_id, None, &az.mv_x_columns);
     let eq_id = if az.equation_id.trim().is_empty() { "log_agonist_vs_response_4pl" } else { az.equation_id.as_str() };
-    let Some(warn) = curvebook_fit::detect_log_x_scale_mismatch(eq_id, &xs) else {
+    let Some(warn) = curvebook_fit::detect_dose_response_x_scale_mismatch(eq_id, &xs) else {
         return;
     };
-    ui.add_space(6.0);
+    let is_log_model = curvebook_fit::is_log_x_equation_id(eq_id);
+    ui.add_space(tokens.metrics.space_sm);
     egui::Frame::NONE
         .fill(tokens.panel_bg)
-        .stroke(egui::Stroke::new(1.0, tokens.warning))
-        .corner_radius(egui::CornerRadius::same(4))
-        .inner_margin(Vec2::new(8.0, 5.0))
+        .stroke(egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning))
+        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+        .inner_margin(Vec2::new(tokens.metrics.space_md, tokens.metrics.space_xs))
         .show(ui, |ui| {
             let alt_name = warn
                 .suggested_equation_id
                 .as_deref()
                 .map(|alt_id| curvebook_fit::get_builtin_model(alt_id).map_or_else(|| alt_id.to_owned(), |m| m.name().to_owned()));
             let msg = if let Some(ref name) = alt_name {
-                format!("X-scale mismatch: {} Suggested non-log counterpart: {name}.", warn.reason)
+                if is_log_model {
+                    format!("X-scale mismatch: {} Suggested non-log counterpart: {name}.", warn.reason)
+                } else {
+                    format!("X-scale mismatch: {} Suggested log-transformed counterpart: {name}.", warn.reason)
+                }
             } else {
                 format!("X-scale mismatch: {} Transform X to log10(X) before fitting this log-X model.", warn.reason)
             };
@@ -467,18 +656,13 @@ fn render_analyze_log_x_scale_warning(
                     record_meta: true,
                 },
             );
-            if let (Some(alt_id), Some(name)) = (&warn.suggested_equation_id, &alt_name)
-                && render_modal_seg_btn(
-                    ui,
-                    tokens,
-                    meta,
-                    "analyze.warning.switch_non_log",
-                    &format!("Switch to {name}"),
-                    false,
-                    &ControlEnablement::enabled(),
-                )
-            {
-                intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetEquationId { equation_id: alt_id.clone() }));
+            if let (Some(alt_id), Some(name)) = (&warn.suggested_equation_id, &alt_name) {
+                ui.add_space(tokens.metrics.space_xs);
+                let switch_wid = if is_log_model { "analyze.warning.switch_non_log" } else { "analyze.warning.switch_log" };
+                if render_modal_action_button(ui, tokens, meta, switch_wid, &format!("Switch to {name}"), false, false, &ControlEnablement::enabled())
+                {
+                    intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetEquationId { equation_id: alt_id.clone() }));
+                }
             }
         });
 }
@@ -572,11 +756,12 @@ fn render_analyze_entry_specific_options(
     ui: &mut Ui,
     app: &UiApp,
     az: &AnalyzeDialogState,
+    locale: &str,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    render_analyze_log_x_scale_warning(ui, app, az, tokens, meta, intents);
+    render_analyze_dose_response_scale_section(ui, app, az, locale, tokens, meta, intents);
     if matches!(az.selected_entry_id.as_deref(), Some("stats.outliers" | "outliers")) {
         render_analyze_outlier_options(ui, az, tokens, meta, intents);
     }
@@ -770,17 +955,17 @@ pub fn render_duplicate_analysis_modal(
             }
 
             if !is_create && !existing_result_ids.is_empty() {
-                ui.add_space(6.0);
-                render_section_title(ui, tokens, "Select Existing ResultSheet");
+                ui.add_space(tokens.metrics.space_sm);
+                render_section_title(ui, tokens, tr(locale, "analyze_picker.dup.choose_existing"));
                 let selected_id = az.duplicate_target_id.as_deref().or_else(|| existing_result_ids.first().map(SheetId::as_str)).unwrap_or("");
-                for (idx, rid) in existing_result_ids.iter().enumerate() {
-                    let lbl = doc.result_sheet(rid).map_or_else(|| rid.as_str().to_owned(), |rs| format!("{} ({})", rs.title(), rid.as_str()));
+                let labels = crate::dialogs_canvas::format_duplicate_result_labels(doc, existing_result_ids);
+                for (idx, (rid, lbl)) in existing_result_ids.iter().zip(labels.iter()).enumerate() {
                     if render_modal_radio(
                         ui,
                         tokens,
                         meta,
                         &format!("analyze_picker.dup.target.{idx}"),
-                        &lbl,
+                        lbl,
                         selected_id == rid.as_str(),
                         &ControlEnablement::enabled(),
                     ) {

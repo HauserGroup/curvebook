@@ -111,26 +111,32 @@ fn change_graph_type_live_preview_and_paired_recommendation_commit() -> BoxRes {
 
 #[test]
 fn format_graph_all_three_schemas_and_unit_spinner_single_commit() -> BoxRes {
+    use crate::helpers::{inspector_click, scroll_inspector_to};
+
     let SeededFixture { app: base_app, col_gid, mv_gid, hm_gid, .. } = seed_paired_column_and_graphs()?;
 
-    // Schema 1: Series-Based + Unit Spinner drag single-commit
+    // Schema 1: Series-Based Graph Inspector + Unit Spinner drag single-commit
     {
         let mut app = base_app.clone();
-        let doc = app.document().clone();
-        assert!(app.canvas_dialogs.open_format_graph(&doc, &col_gid));
+        let _ = dispatch_gui_action(
+            &mut app,
+            "ui.invoke_menu",
+            json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": col_gid.as_str(), "tab": "data" } }),
+        )?;
         app.sync_views();
         let mut driver = make_driver(app, 1440.0, 600.0);
-        assert!(driver.frame_meta().find_by_widget_id("edit.tab.format_graph.appearance").is_some());
-        assert!(driver.frame_meta().find_by_widget_id("edit.tab.format_graph.data_objects").is_none());
+        assert!(driver.frame_meta().find_by_widget_id("inspector.graph.tab.data").is_some());
+        assert!(driver.frame_meta().find_by_widget_id("inspector.graph.mv.confidence_ellipses").is_none());
 
+        scroll_inspector_to(&mut driver, "inspector.graph.symbol_size_pt")?;
         let before_undo = driver.state().app.session().undo_depth();
-        let spin_rect = driver.frame_meta().find_by_widget_id("format_graph.marker_size_pt").ok_or("missing spinner")?.clipped_rect;
+        let spin_rect = driver.frame_meta().find_by_widget_id("inspector.graph.symbol_size_pt").ok_or("missing spinner")?.clipped_rect;
         driver.drag(egui::pos2(spin_rect.left() + 14.0, spin_rect.center().y), egui::pos2(spin_rect.left() + 34.0, spin_rect.center().y))?;
-        assert_eq!(driver.state().app.session().undo_depth(), before_undo);
-        assert!(driver.state().views.graph_modals.symbol_size_spinner.last_committed_value.is_some());
+        assert_eq!(driver.state().app.session().undo_depth(), before_undo + 1);
+        assert!(driver.state().views.trailing_studio.graph_inspector.symbol_size_spinner.last_committed_value.is_some());
 
-        for wid in ["format_graph.apply_globally", "edit.tab.format_graph.series", "format_graph.arrangement.stacked", "modal.ok"] {
-            driver.click_widget_id(wid)?;
+        for wid in ["inspector.graph.apply_all", "inspector.graph.arr.Stacked"] {
+            inspector_click(&mut driver, wid)?;
         }
         assert_eq!(
             driver.state().app.document().graph_sheet(&col_gid).ok_or("missing col graph")?.spec.grouped_arrangement,
@@ -138,31 +144,37 @@ fn format_graph_all_three_schemas_and_unit_spinner_single_commit() -> BoxRes {
         );
     }
 
-    // Schema 2: MV Channel & Layer
+    // Schema 2: MV Channel & Layer inside Graph Inspector Advanced
     {
         let mut app = base_app.clone();
-        let doc = app.document().clone();
-        assert!(app.canvas_dialogs.open_format_graph(&doc, &mv_gid));
+        let _ = dispatch_gui_action(
+            &mut app,
+            "ui.invoke_menu",
+            json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": mv_gid.as_str(), "tab": "data" } }),
+        )?;
         app.sync_views();
         let mut driver = make_driver(app, 1440.0, 600.0);
-        assert!(driver.frame_meta().find_by_widget_id("edit.tab.format_graph.axis_variables").is_some());
-        for wid in ["edit.tab.format_graph.data_objects", "format_graph.mv.confidence_ellipses", "format_graph.mv.convex_hulls", "modal.ok"] {
-            driver.click_widget_id(wid)?;
+        inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
+        for wid in ["inspector.graph.mv.confidence_ellipses", "inspector.graph.mv.convex_hulls"] {
+            inspector_click(&mut driver, wid)?;
         }
         let mv_enc = driver.state().app.document().graph_sheet(&mv_gid).ok_or("mv graph")?.spec.multivariate.as_ref().ok_or("mv enc")?;
         assert!(mv_enc.show_confidence_ellipses && mv_enc.show_convex_hulls);
     }
 
-    // Schema 3: Matrix / Aggregated Heatmap
+    // Schema 3: Matrix / Aggregated Heatmap inside Graph Inspector Advanced
     {
         let mut app = base_app;
-        let doc = app.document().clone();
-        assert!(app.canvas_dialogs.open_format_graph(&doc, &hm_gid));
+        let _ = dispatch_gui_action(
+            &mut app,
+            "ui.invoke_menu",
+            json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": hm_gid.as_str(), "tab": "data" } }),
+        )?;
         app.sync_views();
         let mut driver = make_driver(app, 1440.0, 600.0);
-        assert!(driver.frame_meta().find_by_widget_id("edit.tab.format_graph.color_mapping").is_some());
-        for wid in ["format_graph.heatmap.cmap.Cividis", "edit.tab.format_graph.heatmap_labels", "format_graph.heatmap.angle.45", "modal.ok"] {
-            driver.click_widget_id(wid)?;
+        inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
+        for wid in ["inspector.graph.heatmap.cmap.Cividis", "inspector.graph.heatmap.angle.45"] {
+            inspector_click(&mut driver, wid)?;
         }
         let gs = driver.state().app.document().graph_sheet(&hm_gid).ok_or("heatmap")?;
         assert!((gs.spec.x_axis.tick_angle_deg - 45.0).abs() < 1e-6);
@@ -174,42 +186,46 @@ fn format_graph_all_three_schemas_and_unit_spinner_single_commit() -> BoxRes {
 
 #[test]
 fn format_axes_categorical_guard_and_additional_ticks_submodal() -> BoxRes {
+    use crate::helpers::{inspector_click, inspector_set_textbox, scroll_inspector_to};
+
     let SeededFixture { mut app, col_gid, .. } = seed_paired_column_and_graphs()?;
-    let _ =
-        dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.graph.axes.open", "params": { "sheet_id": col_gid.as_str() } }))?;
+    let _ = dispatch_gui_action(
+        &mut app,
+        "ui.invoke_menu",
+        json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": col_gid.as_str(), "tab": "axes", "axis": "x" } }),
+    )?;
 
     let mut driver = make_driver(app, 1440.0, 600.0);
-    driver.click_widget_id("edit.tab.axes.x")?;
-    driver.click_widget_id("axes.scale.log10")?;
-    assert!(driver.frame_meta().find_by_widget_id("axes.categorical_guard.warning").is_some());
-    let btn_blocked = driver.frame_meta().find_by_widget_id("axes.categorical_guard.confirm_btn").ok_or("missing confirm btn")?;
+    inspector_click(&mut driver, "inspector.graph.scale.Log10")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.guard.warning")?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.axes.guard.warning").is_some());
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.guard.confirm_btn")?;
+    let btn_blocked = driver.frame_meta().find_by_widget_id("inspector.graph.axes.guard.confirm_btn").ok_or("missing confirm btn")?;
     assert!(!btn_blocked.enabled && btn_blocked.disabled_reason.is_some());
-    assert!(matches!(driver.state().app.canvas_dialogs.format_axes.axis_draft.tick_format, TickLabelFormat::Categorical(_)));
+    assert!(matches!(
+        driver.state().app.document().graph_sheet(&col_gid).ok_or("missing col graph")?.spec.x_axis.tick_format,
+        TickLabelFormat::Categorical(_)
+    ));
 
-    driver.click_widget_id("axes.categorical_guard.confirm_checkbox")?;
-    driver.click_widget_id("axes.categorical_guard.confirm_btn")?;
-    assert_eq!(driver.state().app.canvas_dialogs.format_axes.axis_draft.tick_format, TickLabelFormat::Decimal);
-    assert_eq!(driver.state().app.canvas_dialogs.format_axes.axis_draft.segments[0].scale, GraphAxisScale::Log10);
+    inspector_click(&mut driver, "inspector.graph.axes.guard.confirm_checkbox")?;
+    inspector_click(&mut driver, "inspector.graph.axes.guard.confirm_btn")?;
+    let gs_x = driver.state().app.document().graph_sheet(&col_gid).ok_or("missing col graph")?;
+    assert_eq!(gs_x.spec.x_axis.tick_format, TickLabelFormat::Decimal);
+    assert_eq!(gs_x.spec.x_axis.segments[0].scale, GraphAxisScale::Log10);
 
-    driver.click_widget_id("edit.tab.axes.y")?;
-    driver.click_widget_id("axes.additional_ticks.open")?;
-    assert!(driver.state().views.graph_modals.additional_ticks.open);
+    inspector_click(&mut driver, "inspector.graph.axes.target.Y")?;
+    inspector_click(&mut driver, "inspector.graph.axes.advanced_toggle")?;
 
-    for (wid, text) in [("axes.add_tick.value", "15.5"), ("axes.add_tick.label", "Cutoff")] {
-        driver.click_widget_id(wid)?;
-        driver.type_text(text)?;
+    for (wid, text) in [("inspector.graph.axes.add_tick.value", "15.5"), ("inspector.graph.axes.add_tick.label", "Cutoff")] {
+        inspector_set_textbox(&mut driver, wid, text)?;
     }
-    driver.click_widget_id("axes.add_tick.save")?;
+    inspector_click(&mut driver, "inspector.graph.axes.add_tick.save")?;
 
-    driver.click_widget_id("axes.add_tick.shaded_zone")?;
-    for (wid, text) in [("axes.add_tick.value", "12.0"), ("axes.add_tick.end_value", "14.0")] {
-        driver.click_widget_id(wid)?;
-        driver.type_text(text)?;
+    inspector_click(&mut driver, "inspector.graph.axes.add_tick.shaded_zone")?;
+    for (wid, text) in [("inspector.graph.axes.add_tick.value", "12.0"), ("inspector.graph.axes.add_tick.end_value", "14.0")] {
+        inspector_set_textbox(&mut driver, wid, text)?;
     }
-    driver.click_widget_id("axes.add_tick.save")?;
-    driver.click_widget_id("axes.add_tick.close")?;
-    assert!(!driver.state().views.graph_modals.additional_ticks.open);
-    driver.click_widget_id("modal.ok")?;
+    inspector_click(&mut driver, "inspector.graph.axes.add_tick.save")?;
 
     let gs = driver.state().app.document().graph_sheet(&col_gid).ok_or("missing col graph")?;
     assert!(gs.spec.y_axis.additional_ticks.iter().any(|t| (t.value - 15.5).abs() < 1e-6 && t.label.as_deref() == Some("Cutoff")));
@@ -409,20 +425,20 @@ fn all_14_beta_locales_pass_640x420_and_1440x600_non_overlap_and_backdrop_captur
 
     for locale in BETA_LOCALE_CODES {
         for [w_pt, h_pt] in [[640.0_f64, 420.0], [1440.0, 600.0]] {
-            let mut app_ax = base_app.clone();
-            assert_eq!(app_ax.set_locale(locale), locale);
+            let mut app_cgt = base_app.clone();
+            assert_eq!(app_cgt.set_locale(locale), locale);
             let _ = dispatch_gui_action(
-                &mut app_ax,
+                &mut app_cgt,
                 "ui.invoke_menu",
-                json!({ "command_id": "ui.graph.axes.open", "params": { "sheet_id": col_gid.as_str() } }),
+                json!({ "command_id": "ui.changeGraphType.open", "params": { "sheet_id": col_gid.as_str() } }),
             )?;
-            app_ax.sync_views();
-            let mut drv_ax = make_driver(app_ax, w_pt, h_pt);
-            assert_modal_parity(&drv_ax, &format!("FormatAxes `{locale}` @ {w_pt}x{h_pt}"))?;
+            app_cgt.sync_views();
+            let mut drv_cgt = make_driver(app_cgt, w_pt, h_pt);
+            assert_modal_parity(&drv_cgt, &format!("ChangeGraphType `{locale}` @ {w_pt}x{h_pt}"))?;
             let outside = egui::pos2(4.0, (h_pt as f32) * 0.5);
-            drv_ax.wheel_at(outside, egui::vec2(0.0, -80.0))?;
-            drv_ax.click_at(outside)?;
-            assert!(drv_ax.state().outside_click_captured && drv_ax.state().outside_wheel_captured);
+            drv_cgt.wheel_at(outside, egui::vec2(0.0, -80.0))?;
+            drv_cgt.click_at(outside)?;
+            assert!(drv_cgt.state().outside_click_captured && drv_cgt.state().outside_wheel_captured);
 
             let mut app_pr = base_app.clone();
             let _ = app_pr.execute_command("sheet.select", json!({ "sheet_id": col_id.as_str() }));
@@ -435,7 +451,7 @@ fn all_14_beta_locales_pass_640x420_and_1440x600_non_overlap_and_backdrop_captur
 
     let mut app_ak = base_app;
     let doc_ak = app_ak.document().clone();
-    assert!(app_ak.canvas_dialogs.open_format_graph(&doc_ak, &col_gid));
+    assert!(app_ak.canvas_dialogs.open_pairwise_comparisons(&doc_ak, &col_gid));
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let (mut views, mut meta, mut intents) = (EguiShellViewState::default(), FrameInspectMeta::default(), PendingUiIntents::new());
@@ -602,38 +618,35 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
 
 #[test]
 fn aud_10_13_31_and_13_16_17_format_axes_overlays_and_heatmap_graph_modals() -> BoxRes {
-    use crate::common::sync_app_to_driver;
-    use crate::helpers::{make_commit_driver, seed_mv_app, seed_xy_app};
+    use crate::helpers::{inspector_click, make_commit_driver, scroll_inspector_to, seed_mv_app, seed_xy_app};
     use curvebook_doc::{AnalysisKind, DemingErrorSpec, FramePreset, LinearRegressionSpec, SimpleLogisticSpec};
-    use curvebook_ui_egui::dialogs_canvas::AxisTarget;
 
-    // 3. AUD-10-13/31 & AUD-13-16/17: FormatAxes Y2+PlainBoxed atomicity, FormatGraph SimpleLogistic+Deming overlays, Heatmap OK.
+    // 3. AUD-10-13/31 & AUD-13-16/17: Inspector Y2+PlainBoxed, SimpleLogistic+Deming overlays, Heatmap Inspector.
     let (mut axy, sxy) = seed_xy_app(&[1.0, 2.0, 3.0, 4.0, 5.0], &[0.0, 0.0, 1.0, 1.0, 1.0]);
     let gid = SheetId::new(
         axy.execute_command("graph.create", json!({ "data_sheet_id": sxy.as_str(), "kind": "xy" }))?.payload["sheet_id"].as_str().ok_or("id")?,
     );
     axy.execute_command("analysis.run", json!({ "sheet_id": "r-sl", "title": "Simple Logistic Fit", "source_sheet_id": sxy.as_str(), "kind": serde_json::to_value(AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default()))? }))?;
     axy.execute_command("analysis.run", json!({ "sheet_id": "r-dem", "title": "Deming Fit", "source_sheet_id": sxy.as_str(), "kind": serde_json::to_value(AnalysisKind::LinearRegression(LinearRegressionSpec { deming_model_ii: true, deming_error: DemingErrorSpec::EqualError, ..Default::default() }))? }))?;
-    let gs_init = axy.document().graph_sheet(&gid).unwrap().clone();
-    axy.canvas_dialogs.format_axes.sync_from_graph(&gs_init, AxisTarget::Y2);
-    axy.canvas_dialogs.active_dialog = ActiveDialog::FormatAxes { sheet_id: gid.clone() };
-    axy.canvas_dialogs.format_axes.enable_y2 = true;
+    let _ = dispatch_gui_action(
+        &mut axy,
+        "ui.invoke_menu",
+        json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": gid.as_str(), "tab": "axes", "axis": "y2" } }),
+    )?;
     let mut dxy = make_commit_driver(axy);
-    for wid in ["edit.tab.axes.frame_origin", "axes.frame.plain_boxed"] {
-        dxy.click_widget_id(wid)?;
-    }
+    inspector_click(&mut dxy, "inspector.graph.axes.enable_y2")?;
     let u0 = dxy.state().app.session().undo_depth();
-    dxy.click_widget_id("modal.ok")?;
+    inspector_click(&mut dxy, "inspector.graph.frame.PlainBoxed")?;
     assert_eq!(
         (dxy.state().app.session().undo_depth(), dxy.state().app.document().graph_sheet(&gid).unwrap().spec.frame_preset),
         (u0 + 1, FramePreset::PlainBoxed)
     );
 
-    let doc2 = dxy.state().app.document().clone();
-    assert!(dxy.state_mut().app.canvas_dialogs.open_format_graph(&doc2, &gid));
-    sync_app_to_driver(&mut dxy);
+    dxy.click_widget_id("inspector.graph.tab.data")?;
+    inspector_click(&mut dxy, "inspector.graph.data.advanced_toggle")?;
+    scroll_inspector_to(&mut dxy, "inspector.graph.overlay.attach.0")?;
     let lbls: Vec<String> =
-        dxy.frame_meta().entries.iter().filter(|n| n.widget_id.starts_with("format_graph.overlay.attach.")).map(|n| n.label.clone()).collect();
+        dxy.frame_meta().entries.iter().filter(|n| n.widget_id.starts_with("inspector.graph.overlay.attach.")).map(|n| n.label.clone()).collect();
     assert!(lbls.iter().any(|l| l.contains("Simple Logistic")) && lbls.iter().any(|l| l.contains("Deming")));
 
     let (mut ahm, shm) = seed_mv_app(4, 6);
@@ -651,9 +664,14 @@ fn aud_10_13_31_and_13_16_17_format_axes_overlays_and_heatmap_graph_modals() -> 
             .as_str()
             .ok_or("id")?,
     );
-    assert!(ahm.canvas_dialogs.open_format_graph(&ahm.document().clone(), &hgid));
+    let _ = dispatch_gui_action(
+        &mut ahm,
+        "ui.invoke_menu",
+        json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": hgid.as_str(), "tab": "data" } }),
+    )?;
     let mut dhm = make_commit_driver(ahm);
-    dhm.click_widget_id("modal.ok")?;
-    assert!(dhm.state().last_intent_error.is_none() && dhm.state().app.canvas_dialogs.active_dialog == ActiveDialog::None);
+    inspector_click(&mut dhm, "inspector.graph.data.advanced_toggle")?;
+    inspector_click(&mut dhm, "inspector.graph.heatmap.cmap.Viridis")?;
+    assert!(dhm.state().last_intent_error.is_none());
     Ok(())
 }

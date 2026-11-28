@@ -7,16 +7,16 @@ use curvebook_doc::{ConfidenceLevel, LevelOrderSpec, PValueStackMethod, SheetId,
 use curvebook_engine::{CommandOutcome, EngineError, Session};
 use curvebook_palette::CanvasPreviewFilter;
 
-use super::layout::WorkspacePreset;
 use super::{app_modals, transform_modals};
 use crate::UiApp;
 use crate::dialogs_canvas::{
-    ActiveInspector, ApplyStyleFromState, AxisTarget, BubblePlotInspectorState, ChangeGraphTypeState, CreateGraphDialogState, DuplicateChoice,
-    EqualizeScalingDialogState, ExportFigureState, FormatAxesState, FormatEmbeddedTableDialogState, FormatGraphState, FormatImageDialogState,
+    ActiveInspector, ApplyStyleFromState, BubblePlotInspectorState, ChangeGraphTypeState, CreateGraphDialogState, DoseResponseXScale,
+    DuplicateChoice, EqualizeScalingDialogState, ExportFigureState, FormatEmbeddedTableDialogState, FormatImageDialogState,
     FormatSelectedPointsState, PageLayoutComposerState, PairwiseComparisonsState, PrintDialogState, VariableRoleFilter,
 };
 use crate::dialogs_r9::{InsertModelEquationDialogState, RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState};
 use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, ImportReshapeState, MoveDirection};
+use crate::import_preview_state::{SpreadsheetImportPreviewState, SpreadsheetImportRequest};
 use crate::power_wizard::PowerWizardState;
 use crate::theme::UiThemeMode;
 use crate::workspace_nav::{ActiveWorkspacePane, GallerySortOrder, NavigatorNestingMode};
@@ -44,8 +44,9 @@ pub enum DiagToggleFlag {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnalyzePickerIntent {
     ClearSearch,
-    ToggleCategory { slug: String },
+    SetShowAll { show_all: bool },
     SelectCatalogEntry { entry_id: String },
+    SetDoseResponseXScale { scale: DoseResponseXScale },
     TogglePcaPredictor { col: usize },
     SetPcaPredictors { cols: Vec<usize> },
     SetPcrOutcome { col: usize },
@@ -171,6 +172,12 @@ pub enum UiIntent {
     SetActiveInspector {
         inspector: ActiveInspector,
     },
+    OpenGraphInspector {
+        sheet_id: Option<SheetId>,
+        tab: Option<crate::egui_shell::trailing_studio::GraphStudioTab>,
+        axis: Option<u8>,
+        series_index: Option<usize>,
+    },
     SetFocusPane {
         pane: ActiveWorkspacePane,
     },
@@ -203,9 +210,7 @@ pub enum UiIntent {
     SetLauncherOpen {
         open: bool,
     },
-    ApplyWorkspacePreset {
-        preset: WorkspacePreset,
-    },
+    ResetWorkspace,
     SyncLeadingWidth {
         width_pt: f32,
     },
@@ -258,9 +263,6 @@ pub enum UiIntent {
     },
     UpdateFormatSelectedPointsState(Box<FormatSelectedPointsState>),
     UpdateInsertModelEquationState(Box<InsertModelEquationDialogState>),
-    SwitchFormatAxesTarget {
-        target: AxisTarget,
-    },
     SetCommandPaletteQuery {
         query: String,
     },
@@ -309,6 +311,16 @@ pub enum UiIntent {
         close_after: bool,
     },
     CloseImportWizard,
+    /// Unified desktop spreadsheet import request (`R10.38`): host supplies the file chooser only
+    /// when `request.needs_file()` is true, otherwise opens preview directly for `request.path`.
+    RequestSpreadsheetImport(SpreadsheetImportRequest),
+    UpdateImportDataPreview(Box<SpreadsheetImportPreviewState>),
+    LoadImportDataPreviewPath {
+        path: String,
+    },
+    CommitImportDataPreview,
+    OpenPlateMapFromImportPreview,
+    CloseImportDataPreview,
     SavePlateMapFile {
         path: String,
     },
@@ -407,8 +419,6 @@ pub enum UiIntent {
         action: String,
     },
     UpdateChangeGraphTypeState(Box<ChangeGraphTypeState>),
-    UpdateFormatGraphState(Box<FormatGraphState>),
-    UpdateFormatAxesState(Box<FormatAxesState>),
     UpdateBubblePlotState(Box<BubblePlotInspectorState>),
     UpdatePairwiseState(Box<PairwiseComparisonsState>),
     UpdatePageLayoutState(Box<PageLayoutComposerState>),

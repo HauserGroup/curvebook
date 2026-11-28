@@ -6,8 +6,6 @@ mod analysis_catalog;
 mod analyze_dialog;
 mod command_palette;
 mod edit_params;
-mod format_axes;
-mod format_graph;
 mod graph_overlays;
 mod graph_type;
 mod layout_export;
@@ -29,16 +27,17 @@ use serde_json::json;
 pub use crate::dialogs_r9::*;
 use crate::power_wizard::PowerWizardState;
 
-pub use analysis_catalog::{ANALYSIS_CATALOG, AnalysisCatalogItem, AnalysisCategory, default_analysis_kind_for_id};
+pub use analysis_catalog::{
+    ADVERTISED_ANALYZE_SEARCH_EXAMPLES, ANALYSIS_CATALOG, AnalysisCatalogItem, AnalysisCategory, analyze_search_matches, catalog_item_by_id,
+    curated_entry_ids_for_table_kind, default_analysis_kind_for_id, normalize_analyze_search_text,
+};
 pub use analyze_dialog::{
-    AnalyzeDialogState, AnalyzeDuplicateChoice, DuplicateChoice, VariableCandidate, VariableRoleFilter, variable_role_badge, variable_role_badge_fg,
-    variable_role_color,
+    AnalyzeDialogState, AnalyzeDuplicateChoice, DoseResponseXScale, DuplicateChoice, VariableCandidate, VariableRoleFilter,
+    format_duplicate_result_labels, variable_role_badge, variable_role_badge_fg, variable_role_color,
 };
 pub use command_palette::{CommandOrigin, CommandPaletteEntry, CommandPaletteState};
 pub use edit_params::{EditAnalysisParametersState, TwoGroupSubmethodMemory};
 pub(crate) use edit_params::{clear_fit_parameter_inputs, sync_fit_parameter_inputs};
-pub use format_axes::{AxisTarget, FormatAxesState};
-pub use format_graph::FormatGraphState;
 pub use graph_overlays::{ApplyStyleFromState, BubblePlotInspectorState, PairwiseComparisonsState};
 pub use graph_type::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind};
 pub use layout_export::{CsvExportOptionsState, CsvExportTargetKind, ExportFigureFormat, ExportFigureState, PageLayoutComposerState};
@@ -63,9 +62,6 @@ pub use workspace_dialogs::{
 pub enum ActiveDialog {
     #[default]
     None,
-    FormatAxes {
-        sheet_id: SheetId,
-    },
     AnalyzeSheet {
         source_sheet_id: SheetId,
     },
@@ -89,9 +85,6 @@ pub enum ActiveDialog {
     ChangeGraphType {
         graph_sheet_id: SheetId,
     },
-    FormatGraph {
-        graph_sheet_id: SheetId,
-    },
     PairwiseComparisons {
         graph_sheet_id: SheetId,
     },
@@ -111,6 +104,8 @@ pub enum ActiveDialog {
         sheet_id: SheetId,
     },
     ImportReshape,
+    /// Unified desktop spreadsheet import preview (`.xlsx`, `.csv`, `.tsv`) (`R10.38`).
+    ImportDataPreview,
     ExcludeWithReason {
         sheet_id: SheetId,
     },
@@ -182,8 +177,7 @@ pub struct CheckpointsDialogState {
 pub enum ActiveInspector {
     #[default]
     None,
-    FormatGraph,
-    FormatAxes,
+    GraphInspector,
     PairwiseComparisons,
     BubblePlot,
     PageLayout,
@@ -196,8 +190,7 @@ impl ActiveInspector {
     pub const fn label(self) -> &'static str {
         match self {
             Self::None => "Inspector",
-            Self::FormatGraph => "Format Graph",
-            Self::FormatAxes => "Format Axes",
+            Self::GraphInspector => "Graph Inspector",
             Self::PairwiseComparisons => "Pairwise Comparisons",
             Self::BubblePlot => "Bubble Plot Channels",
             Self::PageLayout => "Page Layout",
@@ -228,8 +221,6 @@ pub struct CanvasDialogState {
     pub result_view: ResultSheetViewState,
     pub hook_picker: ConstantHookPickerState,
     pub change_graph_type: ChangeGraphTypeState,
-    pub format_graph: FormatGraphState,
-    pub format_axes: FormatAxesState,
     pub pairwise: PairwiseComparisonsState,
     pub bubble_plot: BubblePlotInspectorState,
     pub apply_style: ApplyStyleFromState,
@@ -304,8 +295,6 @@ impl Default for CanvasDialogState {
             result_view: ResultSheetViewState::default(),
             hook_picker: ConstantHookPickerState::default(),
             change_graph_type: ChangeGraphTypeState::default(),
-            format_graph: FormatGraphState::default(),
-            format_axes: FormatAxesState::default(),
             pairwise: PairwiseComparisonsState::default(),
             bubble_plot: BubblePlotInspectorState::default(),
             apply_style: ApplyStyleFromState::default(),
@@ -385,6 +374,11 @@ impl CanvasDialogState {
         self.active_dialog = ActiveDialog::ImportReshape;
     }
 
+    /// Open the unified desktop spreadsheet import preview modal (`R10.38`).
+    pub fn open_import_data_preview(&mut self) {
+        self.active_dialog = ActiveDialog::ImportDataPreview;
+    }
+
     /// Open `Exclude Selection with Reason...` (`Cmd+Shift+E`) modal dialog (`QOL-3`).
     pub fn open_exclude_with_reason(&mut self, sheet_id: SheetId, coords: Vec<GridCellCoord>) {
         self.exclude_with_reason.open_for_coords(sheet_id.clone(), coords);
@@ -423,8 +417,6 @@ impl CanvasDialogState {
     /// [`ActiveDialog::ChangeGraphType`] on first-time visits to uninitialized graphs.
     pub fn on_sheet_selected_with_auto_modal(&mut self, doc: &ProjectDocument, sheet_id: &SheetId, open_uninitialized_graph_chooser: bool) {
         if let Some(gs) = doc.graph_sheet(sheet_id) {
-            self.format_graph.sync_from_graph(gs);
-            self.format_axes.sync_from_graph(gs, AxisTarget::Y);
             self.pairwise.sync_from_graph(gs, doc);
             self.bubble_plot.sync_from_graph(gs, doc);
             if open_uninitialized_graph_chooser && !gs.initialized {
@@ -432,7 +424,7 @@ impl CanvasDialogState {
                 self.active_dialog = ActiveDialog::ChangeGraphType { graph_sheet_id: gs.id.clone() };
             }
             self.active_inspector =
-                if matches!(gs.spec.kind, GraphKind::MultipleVariables) { ActiveInspector::BubblePlot } else { ActiveInspector::FormatGraph };
+                if matches!(gs.spec.kind, GraphKind::MultipleVariables) { ActiveInspector::BubblePlot } else { ActiveInspector::GraphInspector };
         } else if let Some(ls) = doc.layout_sheet(sheet_id) {
             self.page_layout.sync_from_layout(ls);
             self.active_inspector = ActiveInspector::PageLayout;
@@ -521,17 +513,6 @@ impl CanvasDialogState {
         self.bubble_plot.sync_from_graph(gs, doc);
         self.active_inspector = ActiveInspector::BubblePlot;
         self.active_dialog = ActiveDialog::BubblePlotInspector { graph_sheet_id: gs.id.clone() };
-        true
-    }
-
-    /// Open `Format Graph` dialog & inspector targeting `graph_sheet_id` (`WF-45`).
-    pub fn open_format_graph(&mut self, doc: &ProjectDocument, graph_sheet_id: &SheetId) -> bool {
-        let Some(gs) = doc.graph_sheet(graph_sheet_id) else {
-            return false;
-        };
-        self.format_graph.sync_from_graph_with_doc(gs, Some(doc));
-        self.active_inspector = ActiveInspector::FormatGraph;
-        self.active_dialog = ActiveDialog::FormatGraph { graph_sheet_id: gs.id.clone() };
         true
     }
 

@@ -63,7 +63,7 @@ pub const TOOLBAR_BUTTONS: &[ToolbarButtonSpec] = &[
     ToolbarButtonSpec { id: "toolbar.undo", label_key: "menu.edit.undo", command_id: "edit.undo", rank: ActionRank::Overflow },
     ToolbarButtonSpec { id: "toolbar.redo", label_key: "menu.edit.redo", command_id: "edit.redo", rank: ActionRank::Overflow },
     ToolbarButtonSpec { id: "toolbar.analyze", label_key: "btn.analyze", command_id: "ui.analyze.open", rank: ActionRank::Primary },
-    ToolbarButtonSpec { id: "toolbar.axes", label_key: "inspector.format_axes", command_id: "graph.setAxes", rank: ActionRank::Secondary },
+    ToolbarButtonSpec { id: "toolbar.format", label_key: "toolbar.format", command_id: "ui.inspector.open", rank: ActionRank::Secondary },
     ToolbarButtonSpec { id: "toolbar.palette", label_key: "menu.view.command_palette", command_id: "ui.palette.open", rank: ActionRank::Secondary },
     ToolbarButtonSpec {
         id: "toolbar.export_figure",
@@ -92,7 +92,7 @@ pub fn default_command_action_rank(command_id: &str) -> ActionRank {
 pub fn toolbar_caption_command_id(caption: &str) -> Option<&'static str> {
     match caption {
         "Analyze" => Some("ui.analyze.open"),
-        "Axes" => Some("graph.setAxes"),
+        "Format" => Some("ui.inspector.open"),
         "Commands" | "Cmd+K" => Some("ui.palette.open"),
         _ => None,
     }
@@ -197,6 +197,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "app.feedback" => ("menu.help", "Help/Send Feedback"),
         "ui.navigator.toggle" => ("menu.view", "View/Navigator"),
         "ui.inspector.toggle" => ("menu.view", "View/Inspector"),
+        "ui.inspector.open" => ("menu.graph", "Graph/Format"),
         "ui.family.toggle" => ("menu.view", "View/Family Pane"),
         "ui.palette.open" => ("menu.view", "View/Command Palette"),
         "ui.sheet.find" => ("menu.edit", "Edit/Find in Sheet"),
@@ -211,7 +212,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.locale.set" => ("menu.view", "View/Language"),
         "ui.theme.set" => ("menu.view", "View/Theme"),
         "ui.previewFilter.set" => ("menu.view", "View/Colorblind Preview"),
-        "ui.workspacePreset.set" => ("menu.view", "View/Workspace Preset"),
+        "ui.workspace.reset" => ("menu.view", "View/Reset Workspace"),
         "ui.split.toggle" => ("menu.view", "View/Split Workspace"),
         "ui.screenshot" => ("menu.view", "View/Capture Screenshot"),
         "ui.event.dispatch" => ("menu.view", "Tools/Dispatch UI Event"),
@@ -223,10 +224,8 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.result.inspectDiagnostics" => ("menu.analyze", "Analyze/Inspect Result Diagnostic Tabs"),
         "ui.result.appendClusterColumn" => ("menu.analyze", "Analyze/Append Cluster Column to Source Table"),
         "ui.formatPoints.open" => ("menu.graph", "Format/Format Selected Points"),
-        "ui.graph.axes.open" => ("menu.graph", "Format/Format Axes"),
         "ui.graph.insertModelEquation" => ("menu.graph", "Draw/Insert Model Equation"),
         "ui.graph.bubblePlot.open" => ("menu.graph", "Graph/Bubble Plot Channels"),
-        "ui.graph.format.open" => ("menu.graph", "Format/Format Graph"),
         "ui.graph.pairwise.open" => ("menu.graph", "Format/Pairwise Comparison Brackets"),
         "ui.applyStyleFrom.open" => ("menu.graph", "Graph/Apply Style From"),
         "ui.layout.composer.open" => ("menu.graph", "Layout/Page Layout Composer"),
@@ -241,8 +240,9 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.export.allTablesCsv.open" => ("menu.file", "File/Export/Export All Data Tables"),
         "ui.export.allTablesCsv" => ("menu.file", "File/Export/Export All Data Tables"),
         "ui.export.pzfx.open" => ("menu.file", "File/Export/.pzfx file"),
+        "ui.import.data.open" => ("menu.file", "File/Import/Import Data"),
         "ui.import.warnings.open" => ("menu.file", "File/Import/Import Warnings"),
-        "ui.import.reshape.open" => ("menu.file", "File/Import Reshape"),
+        "ui.import.reshape.open" => ("menu.file", "File/Import/Plate Map Editor"),
         "ui.clonePipeline.open" => ("menu.data", "Data/Clone Pipeline"),
         "ui.table.convertArchetype.open" => ("menu.data", "Data/Convert Table Format"),
         "ui.table.randomizeGroups" => ("menu.data", "Data/Randomize Groups"),
@@ -277,10 +277,9 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         }
         "ui.formatPoints.open"
         | "ui.changeGraphType.open"
-        | "ui.graph.axes.open"
+        | "ui.inspector.open"
         | "ui.graph.insertModelEquation"
         | "ui.graph.bubblePlot.open"
-        | "ui.graph.format.open"
         | "ui.graph.pairwise.open"
         | "ui.applyStyleFrom.open" => !doc.graph_sheets.is_empty(),
         "ui.editParams.open"
@@ -372,10 +371,9 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         "ui.analyze.open" => i18n::tr(&app.locale, "nav.disabled_need_data"),
         "ui.formatPoints.open"
         | "ui.changeGraphType.open"
-        | "ui.graph.axes.open"
+        | "ui.inspector.open"
         | "ui.graph.insertModelEquation"
         | "ui.graph.bubblePlot.open"
-        | "ui.graph.format.open"
         | "ui.graph.pairwise.open"
         | "ui.applyStyleFrom.open" => "Create or open a Graph sheet first",
         "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => "Create a Layout sheet first",
@@ -460,7 +458,7 @@ mod tests {
         assert!(save_tip.format_inline_tooltip().contains(save_tip.beginner));
 
         // Compositor quick buttons resolve cleanly.
-        for cap in ["Analyze", "Axes", "Commands", "Cmd+K"] {
+        for cap in ["Analyze", "Format", "Commands", "Cmd+K"] {
             let cmd_id = toolbar_caption_command_id(cap).ok_or("missing caption mapping")?;
             let tip = command_tooltip(&app, cmd_id).ok_or("missing command tooltip")?;
             assert!(!tip.summary.is_empty());

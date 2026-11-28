@@ -122,20 +122,19 @@ fn wf38_human_kmeans_clustering_silhouette_elbow_and_scatter() -> TestRes {
     let graph_from_rs = graph.spec.primary_source_sheet_id == rs_id;
     if graph_kind == GraphKind::MultipleVariables {
         run.select_sheet(&graph_id)?;
-        run.click("toolbar.format_graph")?;
-        run.click("edit.tab.format_graph.axis_variables")?;
+        run.click("toolbar.format")?;
+        run.ensure_graph_inspector_advanced("data")?;
         let n_cols = match &run.document().data_sheet(&ds_id).ok_or("missing ds")?.archetype {
             TableArchetype::MultipleVariables(mv) => mv.variables.len(),
             _ => 5,
         };
         let (x0, y0) = run.document().graph_sheet(&graph_id).and_then(|g| g.spec.multivariate.as_ref()).map_or((0, 1), |m| (m.x_column, m.y_column));
         for _ in 0..((1 + n_cols - (x0 % n_cols)) % n_cols) {
-            run.click("format_graph.mv.x_next")?;
+            run.inspector_click("inspector.graph.mv.x_next")?;
         }
         for _ in 0..((2 + n_cols - (y0 % n_cols)) % n_cols) {
-            run.click("format_graph.mv.y_next")?;
+            run.inspector_click("inspector.graph.mv.y_next")?;
         }
-        run.commit_modal_ok()?;
     }
     let gui_mv_enc = run.document().graph_sheet(&graph_id).and_then(|g| g.spec.multivariate.clone());
     ensure(

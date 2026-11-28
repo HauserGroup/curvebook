@@ -4,9 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AxisScale, Cell, CellCoord, ChecklistItem, ChecklistStatus, CiBound, ColorChannelMapping, ColumnDesignHint,
-    ColumnTable, ConstantValue, ContingencyTable, DataSheet, FramePreset, GraphAnnotation, GraphKind, GraphSheet, GroupedTable, HookSource,
-    InfoConstant, InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
+    AnalysisKind, AnalysisSpec, Cell, CellCoord, ChecklistItem, ChecklistStatus, CiBound, ColorChannelMapping, ColumnDesignHint, ColumnTable,
+    ConstantValue, ContingencyTable, DataSheet, FramePreset, GraphAnnotation, GraphKind, GraphSheet, GroupedTable, HookSource, InfoConstant,
+    InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
     MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PValueFormat, PValueStackMethod, PValueStackSpec, PairwiseComparisonRecord,
     PanelBadgeStyle, ParameterScope, ProjectDocument, RectPt, RemediationKind, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus,
     ResultTabKind, SizeChannelMapping, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, VariableRole, XyTable, extract_template_hooks,
@@ -16,7 +16,7 @@ use curvebook_palette::{ColormapId, CvdKind, LineDashStyle, MarkerFillMode, Pale
 use curvebook_render::RenderTargetSpec;
 use curvebook_tools::{GridCellCoord, JournalWidthPreset as ToolJournalWidthPreset, PhysicalUnit, SelectionQuickStats};
 use curvebook_ui_egui::dialogs_canvas::{
-    ANALYSIS_CATALOG, ActiveDialog, ActiveInspector, AnalyzeDialogState, AnalyzeDuplicateChoice, AxisTarget, CommandOrigin, CommandPaletteState,
+    ANALYSIS_CATALOG, ActiveDialog, ActiveInspector, AnalyzeDialogState, AnalyzeDuplicateChoice, CommandOrigin, CommandPaletteState,
     ResultSheetViewState, VariableRoleFilter, default_analysis_kind_for_id, variable_role_badge, variable_role_color,
 };
 use curvebook_ui_egui::theme::{UiThemeSpec, font_diagnostics};
@@ -380,42 +380,66 @@ fn engine_command_round_trips_for_graph_and_layout_inspectors() {
     app.execute_command(&dis_i.command_id, dis_i.params).unwrap();
     assert!(app.document().graph_sheet(&"graph-col".into()).unwrap().spec.compact_letter_display.is_none());
 
-    // 3. FormatGraph + CVD preview + dashed error bars
+    // 3. Graph formatting + CVD preview + dashed error bars via engine commands
     let snap = app.document().clone();
     app.canvas_dialogs.on_sheet_selected(&snap, &"graph-donor".into());
-    app.canvas_dialogs.format_graph.palette = PaletteId::PaulTolHighContrast;
-    app.canvas_dialogs.format_graph.cvd_preview = Some(CvdKind::Deuteranopia);
-    assert_ne!(app.canvas_dialogs.format_graph.preview_swatch(0), PaletteId::PaulTolHighContrast.color_at(0));
-    app.canvas_dialogs.format_graph.frame_preset = FramePreset::PlainBoxed;
-    app.canvas_dialogs.format_graph.legend_bordered = false;
-    app.canvas_dialogs.format_graph.marker_size_pt = 8.0;
-    app.canvas_dialogs.format_graph.marker_fill_mode = MarkerFillMode::Open;
-    app.canvas_dialogs.format_graph.line_dash = LineDashStyle::Dotted;
-    app.canvas_dialogs.format_graph.error_bar_spec.dash_style = LineDashStyle::Dashed;
-    let fg_intents = app.canvas_dialogs.format_graph.commit_intents();
-    assert_eq!((fg_intents.len(), fg_intents[0].command_id.as_str(), fg_intents[1].command_id.as_str()), (2, "graph.setSpec", "graph.setSeries"));
-    for i in fg_intents {
-        app.execute_command(&i.command_id, i.params).unwrap();
-    }
+    assert_ne!(
+        curvebook_palette::simulate_cvd(PaletteId::PaulTolHighContrast.color_at(0), CvdKind::Deuteranopia, 1.0),
+        PaletteId::PaulTolHighContrast.color_at(0)
+    );
+    app.execute_command(
+        "graph.setSpec",
+        json!({
+            "sheet_id": "graph-donor",
+            "palette": PaletteId::PaulTolHighContrast,
+            "frame_preset": FramePreset::PlainBoxed,
+            "legend": { "visible": true, "bordered": false }
+        }),
+    )
+    .unwrap();
+    app.execute_command(
+        "graph.setSeries",
+        json!({
+            "sheet_id": "graph-donor",
+            "series_index": 0,
+            "marker": { "size_pt": 8.0, "fill_mode": MarkerFillMode::Open },
+            "connecting_line": { "dash_style": LineDashStyle::Dotted },
+            "y_error_bars": { "metric": "sd", "dash_style": LineDashStyle::Dashed }
+        }),
+    )
+    .unwrap();
     let donor = app.document().graph_sheet(&"graph-donor".into()).unwrap();
     assert_eq!(
         (donor.spec.palette, donor.spec.frame_preset, donor.spec.legend.bordered),
         (PaletteId::PaulTolHighContrast, FramePreset::PlainBoxed, false)
     );
 
-    // 4. FormatAxes broken Y + Y2 dual axis + invalid bounds guard
-    assert!(app.canvas_dialogs.format_axes.add_segment() && app.canvas_dialogs.format_axes.set_segment_scale(1, AxisScale::Log10));
-    assert!(app.canvas_dialogs.format_axes.set_segment_bounds(0, Some(0.0), Some(10.0)).is_ok());
-    assert!(app.canvas_dialogs.format_axes.set_segment_bounds(0, Some(20.0), Some(10.0)).is_err());
-    let ya = app.canvas_dialogs.format_axes.commit_intent().unwrap();
-    app.execute_command(&ya.command_id, ya.params).unwrap();
+    // 4. Broken Y + Y2 dual axis + invalid bounds guard via Graph Inspector / engine
+    app.execute_command(
+        "graph.setAxes",
+        json!({
+            "sheet_id": "graph-donor",
+            "axis": "y",
+            "segments": [
+                { "min": 0.0, "max": 10.0, "scale": "linear", "length_share": 1.0 },
+                { "min": 50.0, "max": 500.0, "scale": "log10", "length_share": 1.0 }
+            ]
+        }),
+    )
+    .unwrap();
     assert_eq!(app.document().graph_sheet(&"graph-donor".into()).unwrap().spec.y_axis.segments.len(), 2);
-
-    let snap = app.document().clone();
-    app.canvas_dialogs.format_axes.sync_from_graph(snap.graph_sheet(&"graph-donor".into()).unwrap(), AxisTarget::Y2);
-    app.canvas_dialogs.format_axes.enable_y2 = true;
-    let y2a = app.canvas_dialogs.format_axes.commit_intent().unwrap();
-    app.execute_command(&y2a.command_id, y2a.params).unwrap();
+    assert!(
+        app.execute_command(
+            "graph.setAxes",
+            json!({ "sheet_id": "graph-donor", "axis": "y", "segments": [{ "min": 20.0, "max": 10.0, "scale": "linear" }] })
+        )
+        .is_err()
+    );
+    app.execute_command(
+        "graph.setAxes",
+        json!({ "sheet_id": "graph-donor", "axis": "y2", "title": "Secondary Y", "frame_preset": FramePreset::DualYSecondaryRight }),
+    )
+    .unwrap();
     assert!(app.document().graph_sheet(&"graph-donor".into()).unwrap().spec.y2_axis.is_some());
 }
 
@@ -698,7 +722,7 @@ fn portfolio_gallery_and_active_pane_focus_indicator_render_distinctly() {
 #[test]
 fn r10_10_pvalue_stack_catalog_analyze_and_edit_params_roundtrip() {
     let entry = ANALYSIS_CATALOG.iter().find(|i| i.id == "stats.pvalue_stack").expect("pvalue_stack entry");
-    assert_eq!(entry.label, "Analyze a Stack of P Values");
+    assert_eq!(entry.label, "Adjust p-values for multiple testing");
     let def = default_analysis_kind_for_id("stats.pvalue_stack").unwrap();
     assert!(matches!(def, AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::BenjaminiHochberg, .. })));
     for tk in [TableKind::Column, TableKind::Xy, TableKind::Grouped, TableKind::MultipleVariables] {

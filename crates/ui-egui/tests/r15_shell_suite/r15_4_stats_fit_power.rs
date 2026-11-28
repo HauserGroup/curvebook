@@ -800,9 +800,8 @@ fn aud_10_02_04_42_and_13_15_25_factor_and_fit_modal_regressions() -> BoxRes {
 fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes {
     use crate::common::set_textbox;
     use crate::helpers::{make_commit_driver, seed_column_app, seed_mv_app};
-    use curvebook_ui_egui::dialogs_canvas::AnalysisCategory;
 
-    // 5. R20.19 + AUD-10-06/07/23/24: Analyze picker named Column datasets (`analyze.dataset.*`), empty MV guard, category preserves search, P-Value Stack dropdown & column cycle, PCR leakage disable.
+    // 5. R20.19 + R10.39 + AUD-10-06/07/23/24: Analyze picker named Column datasets (`analyze.dataset.*`), empty MV guard, curated list + no category pill strip + search + show-all toggle, P-Value Stack dropdown & column cycle, PCR leakage disable.
     let (mut ac, sc_id) = seed_column_app(
         &[("Vehicle", &[0.01, 0.04]), ("Low Dose", &[0.02, 0.05]), ("High Dose", &[0.03, 0.06])],
         ColumnDesignHint::UnpairedReplicates,
@@ -811,20 +810,25 @@ fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes
     assert!(ac.canvas_dialogs.analyze.variable_candidates.is_empty());
     let mut dc = make_commit_driver(ac);
     assert!(dc.frame_meta().find_by_widget_id("analyze.mv.var.0").is_none());
+    assert!(dc.frame_meta().find_by_widget_id("analyze.cat.all").is_none(), "R10.39 removes all-categories pill strip");
+    assert!(dc.frame_meta().find_by_widget_id("analyze.cat.column").is_none(), "R10.39 removes category pills");
+    assert!(dc.frame_meta().find_by_widget_id("analyze.entry.stats.descriptive").is_some());
+    assert!(dc.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").is_some());
+    assert!(dc.frame_meta().find_by_widget_id("analyze.entry.stats.one_way_anova").is_some());
+    assert!(dc.frame_meta().find_by_widget_id("analyze.show_all_toggle").is_some());
     let ds0 = dc.frame_meta().find_by_widget_id("analyze.dataset.0").ok_or("analyze.dataset.0")?;
     assert_eq!((ds0.label.as_str(), ds0.value.as_ref()), ("Vehicle", Some(&json!(true))));
     dc.click_widget_id("analyze.dataset.0")?;
     assert_eq!(dc.state().app.canvas_dialogs.analyze.selected_data_sets, vec![1, 2]);
     set_textbox(&mut dc, "analyze.search", "t-test")?;
-    dc.click_widget_id("analyze.cat.column")?;
-    assert_eq!(
-        (dc.state().app.canvas_dialogs.analyze.category_filter, dc.state().app.canvas_dialogs.analyze.search_query.as_str()),
-        (Some(AnalysisCategory::Column), "t-test")
-    );
-    for wid in ["analyze.cat.all", "analyze.search.clear"] {
-        dc.click_widget_id(wid)?;
-    }
+    assert_eq!(dc.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").map(|e| e.label.as_str()), Some("Two-group and one-sample tests"));
+    dc.click_widget_id("analyze.search.clear")?;
+    assert!(dc.state().app.canvas_dialogs.analyze.search_query.is_empty());
     set_textbox(&mut dc, "analyze.search", "stack")?;
+    assert_eq!(
+        dc.frame_meta().find_by_widget_id("analyze.entry.stats.pvalue_stack").map(|e| e.label.as_str()),
+        Some("Adjust p-values for multiple testing")
+    );
     dc.click_widget_id("analyze.entry.stats.pvalue_stack")?;
     let m0 = dc.state().app.canvas_dialogs.analyze.pvalue_stack_method;
     dc.click_widget_id("analyze.pvalue_stack.method")?;
@@ -1630,5 +1634,209 @@ mod analyze_picker_and_fit_defer_tests {
             &rs.analysis.kind,
             AnalysisKind::MultipleRowTTests(m) if m.lognormal_mode == LognormalRowTestMode::RatioPaired && m.paired && !m.nonparametric
         ));
+    }
+
+    #[test]
+    fn r10_39_analyze_picker_curated_lists_labels_and_search() {
+        use std::collections::BTreeSet;
+
+        use curvebook_doc::{ColumnDesignHint, DataSheet, GroupedTable, ProjectDocument, SheetId, SubcolumnMode, SurvivalTable, TableArchetype};
+
+        use crate::helpers::{seed_column_app, seed_mv_app};
+
+        // 1. Column table: curated list, zero category pills, t-test & one-sample search + renamed labels + expand/collapse.
+        let (mut col_app, col_id) = seed_column_app(
+            &[("Vehicle", &[10.0, 11.0, 12.0, 10.5]), ("Drug", &[14.0, 15.0, 14.5, 15.5]), ("High", &[19.0, 20.0, 21.0, 19.5])],
+            ColumnDesignHint::UnpairedReplicates,
+        );
+        assert!(col_app.canvas_dialogs.open_analyze_dialog(&col_app.document().clone(), &col_id));
+        let mut d_col = make_commit_driver(col_app);
+        assert!(d_col.frame_meta().find_by_widget_id("analyze.cat.all").is_none());
+        assert_eq!(d_col.frame_meta().find_by_widget_id("analyze.entry.stats.descriptive").map(|e| e.label.as_str()), Some("Descriptive statistics"));
+        assert_eq!(
+            d_col.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").map(|e| e.label.as_str()),
+            Some("Two-group and one-sample tests")
+        );
+        assert_eq!(
+            d_col.frame_meta().find_by_widget_id("analyze.entry.stats.one_way_anova").map(|e| e.label.as_str()),
+            Some("One-way ANOVA and nonparametric alternatives")
+        );
+        assert!(
+            d_col.frame_meta().find_by_widget_id("analyze.entry.transform.math").is_none(),
+            "additional analyses hidden until search or Show all"
+        );
+
+        // Expand Show all -> additional compatible analyses appear with zero duplicate widget IDs, then collapse back.
+        d_col.click_widget_id("analyze.show_all_toggle").unwrap();
+        assert!(d_col.state().app.canvas_dialogs.analyze.show_all_analyses);
+        let entry_ids: Vec<&str> =
+            d_col.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("analyze.entry.")).map(|e| e.widget_id.as_str()).collect();
+        let unique_ids: BTreeSet<&str> = entry_ids.iter().copied().collect();
+        assert_eq!(entry_ids.len(), unique_ids.len(), "expanded picker must never duplicate analyze.entry.<id>");
+        assert!(entry_ids.len() > 3, "expanded picker must reveal additional compatible analyses beyond curated 3");
+        assert!(d_col.frame_meta().find_by_widget_id("analyze.entry.transform.math").is_some());
+        d_col.click_widget_id("analyze.show_all_toggle").unwrap();
+        assert!(!d_col.state().app.canvas_dialogs.analyze.show_all_analyses);
+        assert!(d_col.frame_meta().find_by_widget_id("analyze.entry.transform.math").is_none());
+
+        // Exact search queries for t-test, t test, t tests, one-sample, one sample, ANOVA, and p-value adjustment.
+        for q in ["t-test", "t test", "t tests", "one-sample", "one sample"] {
+            set_textbox(&mut d_col, "analyze.search", q).unwrap();
+            assert_eq!(
+                d_col.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").map(|e| e.label.as_str()),
+                Some("Two-group and one-sample tests"),
+                "query `{q}` must find Two-group and one-sample tests"
+            );
+            assert!(d_col.frame_meta().find_by_widget_id("analyze.entry.stats.normality").is_none(), "`{q}` must not match normality");
+        }
+        set_textbox(&mut d_col, "analyze.search", "ANOVA").unwrap();
+        assert_eq!(
+            d_col.frame_meta().find_by_widget_id("analyze.entry.stats.one_way_anova").map(|e| e.label.as_str()),
+            Some("One-way ANOVA and nonparametric alternatives")
+        );
+        set_textbox(&mut d_col, "analyze.search", "p-values").unwrap();
+        assert_eq!(
+            d_col.frame_meta().find_by_widget_id("analyze.entry.stats.pvalue_stack").map(|e| e.label.as_str()),
+            Some("Adjust p-values for multiple testing")
+        );
+
+        // 2. Grouped & Survival tables: verify renamed labels for row-by-row comparison & competing risks.
+        let mut g_doc = ProjectDocument::new("Grouped & Survival Labels").unwrap();
+        let grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap();
+        let grp_id = SheetId::new("grp-1");
+        g_doc.add_data_sheet(DataSheet::new(grp_id.clone(), "Two-Factor", TableArchetype::Grouped(grp)).unwrap()).unwrap();
+        let surv = SurvivalTable::new(2, 4).unwrap();
+        let surv_id = SheetId::new("surv-1");
+        g_doc.add_data_sheet(DataSheet::new(surv_id.clone(), "Survival Cohort", TableArchetype::Survival(surv)).unwrap()).unwrap();
+        let mut gs_app = UiApp::from_session(Session::from_document(g_doc));
+        gs_app.sync_views();
+        let g_snap = gs_app.document().clone();
+        assert!(gs_app.canvas_dialogs.open_analyze_dialog(&g_snap, &grp_id));
+        let mut d_gs = make_commit_driver(gs_app);
+        assert_eq!(
+            d_gs.frame_meta().find_by_widget_id("analyze.entry.stats.multiple_row_t_tests").map(|e| e.label.as_str()),
+            Some("Compare two groups row by row")
+        );
+        let s_snap = d_gs.state().app.document().clone();
+        assert!(d_gs.state_mut().app.canvas_dialogs.open_analyze_dialog(&s_snap, &surv_id));
+        sync_app_to_driver(&mut d_gs);
+        assert_eq!(
+            d_gs.frame_meta().find_by_widget_id("analyze.entry.stats.competing_risks").map(|e| e.label.as_str()),
+            Some("Cumulative incidence with competing risks")
+        );
+
+        // 3. MultipleVariables: verify advertised `PCA` search example works on rendered controls.
+        let (mut mv_app, mv_id) = seed_mv_app(4, 6);
+        assert!(mv_app.canvas_dialogs.open_analyze_dialog(&mv_app.document().clone(), &mv_id));
+        let mut d_mv = make_commit_driver(mv_app);
+        set_textbox(&mut d_mv, "analyze.search", "PCA").unwrap();
+        assert!(d_mv.frame_meta().find_by_widget_id("analyze.entry.stats.pca").is_some());
+    }
+
+    #[test]
+    fn r10_39_analyze_picker_dose_scale_normality_and_duplicates() {
+        use curvebook_doc::{
+            AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, ProjectDocument, ResultSheet, SheetId, SubcolumnMode,
+            TableArchetype, XyTable,
+        };
+        use curvebook_ui_egui::dialogs_canvas::{ADVERTISED_ANALYZE_SEARCH_EXAMPLES, DoseResponseXScale};
+
+        // 1. XY table: curated short list (`Linear regression`, `Fit a dose–response curve`, `Area under the curve`),
+        //    advertised `nonlinear` search, explicit Raw vs Log-transformed concentration scale + bidirectional mismatch warnings,
+        //    and untouched source cell values.
+        let log_xs = [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0];
+        let mut xy_tbl = XyTable::new(SubcolumnMode::Single, 1, log_xs.len()).unwrap();
+        xy_tbl.x_title = String::from("Log[Conc]");
+        xy_tbl.data_sets[0].title = String::from("Agonist");
+        for (r, (&x, &y)) in log_xs.iter().zip([5.0, 12.0, 40.0, 78.0, 94.0, 98.0].iter()).enumerate() {
+            xy_tbl.x_cells[r][0] = Cell::number(x);
+            xy_tbl.data_sets[0].cells[r][0] = Cell::number(y);
+        }
+        let mut xy_doc = ProjectDocument::new("XY Curated & Scale").unwrap();
+        let xy_id = SheetId::new("xy-log-1");
+        xy_doc.add_data_sheet(DataSheet::new(xy_id.clone(), "Dose Curve", TableArchetype::Xy(xy_tbl)).unwrap()).unwrap();
+        let mut xy_app = UiApp::from_session(Session::from_document(xy_doc));
+        xy_app.sync_views();
+        assert!(xy_app.canvas_dialogs.open_analyze_dialog(&xy_app.document().clone(), &xy_id));
+        let mut d_xy = make_commit_driver(xy_app);
+        assert_eq!(d_xy.frame_meta().find_by_widget_id("analyze.entry.fit.linear").map(|e| e.label.as_str()), Some("Linear regression"));
+        assert_eq!(
+            d_xy.frame_meta().find_by_widget_id("analyze.entry.fit.nonlinear").map(|e| e.label.as_str()),
+            Some("Fit a dose\u{2013}response curve")
+        );
+        assert_eq!(d_xy.frame_meta().find_by_widget_id("analyze.entry.transform.auc").map(|e| e.label.as_str()), Some("Area under the curve"));
+        assert!(d_xy.frame_meta().find_by_widget_id("analyze.column_roles_summary").is_some());
+
+        set_textbox(&mut d_xy, "analyze.search", "nonlinear").unwrap();
+        assert!(d_xy.frame_meta().find_by_widget_id("analyze.entry.fit.nonlinear").is_some());
+        assert_eq!(ADVERTISED_ANALYZE_SEARCH_EXAMPLES, &["t-test", "ANOVA", "nonlinear", "PCA"]);
+
+        d_xy.click_widget_id("analyze.entry.fit.nonlinear").unwrap();
+        assert!(d_xy.frame_meta().find_by_widget_id("analyze.dose_x_scale.raw").is_some());
+        assert!(d_xy.frame_meta().find_by_widget_id("analyze.dose_x_scale.log").is_some());
+        assert_eq!(d_xy.state().app.canvas_dialogs.analyze.effective_dose_response_x_scale(), DoseResponseXScale::LogTransformed);
+        assert!(d_xy.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_none());
+
+        // Explicitly choose Raw on negative log-transformed X -> mismatch warning + switch_log button; source cells untouched.
+        d_xy.click_widget_id("analyze.dose_x_scale.raw").unwrap();
+        assert_eq!(d_xy.state().app.canvas_dialogs.analyze.equation_id, "agonist_vs_response_4pl");
+        assert!(d_xy.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_some());
+        assert!(d_xy.frame_meta().find_by_widget_id("analyze.warning.switch_log").is_some());
+        d_xy.click_widget_id("analyze.warning.switch_log").unwrap();
+        assert_eq!(d_xy.state().app.canvas_dialogs.analyze.equation_id, "log_agonist_vs_response_4pl");
+        assert!(d_xy.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_none());
+        if let TableArchetype::Xy(xy_after) = &d_xy.state().app.document().data_sheet(&xy_id).unwrap().archetype {
+            let observed: Vec<f64> = xy_after.x_cells.iter().filter_map(|row| row[0].active_number()).collect();
+            assert_eq!(observed, log_xs, "Analyze picker must never alter entered source concentration cells");
+        }
+
+        // 2. Normality settings: RowMeans labeled "Average replicates within each row".
+        let mut n_doc = ProjectDocument::new("Normality RowMeans").unwrap();
+        let n_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).unwrap();
+        let n_col_id = SheetId::new("col-norm-lbl");
+        n_doc.add_data_sheet(DataSheet::new(n_col_id.clone(), "Assay Norm", TableArchetype::Column(n_col)).unwrap()).unwrap();
+        let norm_spec = DescriptiveSpec { normality_only: true, ..Default::default() };
+        let norm_rs_id = SheetId::new("res-norm-lbl");
+        let norm_rs =
+            ResultSheet::new(AnalysisSpec::new(norm_rs_id.clone(), n_col_id.clone(), AnalysisKind::DescriptiveStats(norm_spec)).unwrap()).unwrap();
+        n_doc.result_sheets.push(norm_rs);
+        let mut n_app = UiApp::from_session(Session::from_document(n_doc));
+        n_app.sync_views();
+        assert!(n_app.canvas_dialogs.open_edit_parameters(&n_app.document().clone(), &norm_rs_id));
+        let d_norm = make_commit_driver(n_app);
+        assert_eq!(
+            d_norm.frame_meta().find_by_widget_id("edit.desc.row_means").map(|e| e.label.as_str()),
+            Some("Average replicates within each row")
+        );
+
+        // 3. Duplicate analysis modal: "Choose an existing result sheet" + sheet titles (no bare IDs) with source & order disambiguation.
+        let mut dup_doc = ProjectDocument::new("Duplicate Prompt Titles").unwrap();
+        let dup_col_id = SheetId::new("col-dup-src");
+        let dup_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+        dup_doc.add_data_sheet(DataSheet::new(dup_col_id.clone(), "Serum Panel", TableArchetype::Column(dup_col)).unwrap()).unwrap();
+        let mut r_a =
+            ResultSheet::new(AnalysisSpec::new("res-internal-a", dup_col_id.clone(), AnalysisKind::OneWayAnova(Default::default())).unwrap())
+                .unwrap();
+        r_a.analysis.custom_title = Some(String::from("Group ANOVA"));
+        let mut r_b =
+            ResultSheet::new(AnalysisSpec::new("res-internal-b", dup_col_id.clone(), AnalysisKind::OneWayAnova(Default::default())).unwrap())
+                .unwrap();
+        r_b.analysis.custom_title = Some(String::from("Group ANOVA"));
+        dup_doc.result_sheets.extend([r_a, r_b]);
+
+        let mut dup_app = UiApp::from_session(Session::from_document(dup_doc));
+        dup_app.sync_views();
+        dup_app.canvas_dialogs.active_dialog = ActiveDialog::DuplicateAnalysisPrompt {
+            source_sheet_id: dup_col_id,
+            existing_result_ids: vec![SheetId::new("res-internal-a"), SheetId::new("res-internal-b")],
+            pending_entry_id: String::from("stats.one_way_anova"),
+        };
+        let mut d_dup = make_commit_driver(dup_app);
+        d_dup.click_widget_id("analyze_picker.dup.modify_existing").unwrap();
+        let t0 = d_dup.frame_meta().find_by_widget_id("analyze_picker.dup.target.0").expect("dup target 0");
+        let t1 = d_dup.frame_meta().find_by_widget_id("analyze_picker.dup.target.1").expect("dup target 1");
+        assert_eq!(t0.label, "Group ANOVA \u{2014} Serum Panel (#1)");
+        assert_eq!(t1.label, "Group ANOVA \u{2014} Serum Panel (#2)");
+        assert!(!t0.label.contains("res-internal-a") && !t1.label.contains("res-internal-b"));
     }
 }

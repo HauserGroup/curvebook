@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
-use crate::dialogs_canvas::{ActiveDialog, AssumptionDiagnosticBanner, AxisTarget, ExportFigureFormat};
+use crate::dialogs_canvas::{ActiveDialog, ActiveInspector, AssumptionDiagnosticBanner, ExportFigureFormat};
 use crate::grid_view::ImportReshapeMode;
 use crate::i18n::{is_rtl_locale, locale_display_name, normalize_locale};
 use crate::interaction::{UiInputEvent, ViewportMetrics, dispatch_ui_event};
@@ -1092,7 +1092,7 @@ fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHandler> {
         "ui.result.inspectDiagnostics" => Some(|app, p| map_ui_err(dispatch_ui_result_inspect_diagnostics(app, p))),
         "ui.canvas.applyPreset" => Some(dispatch_ui_canvas_apply_preset),
         "ui.canvas.preflight" => Some(dispatch_ui_canvas_preflight),
-        "ui.workspacePreset.set" => Some(|app, p| map_ui_err(dispatch_ui_workspace_preset_set(app, p))),
+        "ui.workspace.reset" => Some(|app, _| Ok(dispatch_ui_workspace_reset(app))),
         "ui.grid.excludeWithReason" => Some(dispatch_ui_grid_exclude_with_reason),
         "ui.table.sortRowsAsc" => Some(|app, p| dispatch_ui_sort_rows(app, "ui.table.sortRowsAsc", p)),
         "ui.table.sortRowsDesc" => Some(|app, p| dispatch_ui_sort_rows(app, "ui.table.sortRowsDesc", p)),
@@ -1812,6 +1812,7 @@ fn handle_engine_execute(app: &mut UiApp, params: &Value, recorded: Option<&mut 
 fn handle_ui_state(app: &mut UiApp) -> Value {
     app.sync_views();
     let doc = app.session().document();
+    let layout_prefs = app.workspace_layout_preferences();
     json!({
         "title": doc.title,
         "sheet_count": doc.total_sheet_count(),
@@ -1821,6 +1822,10 @@ fn handle_ui_state(app: &mut UiApp) -> Value {
         "navigator_open": app.nav.navigator_open,
         "inspector_open": app.nav.inspector_open,
         "family_open": app.family_open,
+        "leading_collapsed_rail": layout_prefs.leading_collapsed_rail,
+        "trailing_collapsed_rail": layout_prefs.trailing_collapsed_rail,
+        "leading_width_pt": layout_prefs.leading_width_pt,
+        "trailing_width_pt": layout_prefs.trailing_width_pt,
         "gallery_open": app.nav.gallery.open,
         "active_pane": active_pane_name(app.nav.active_pane),
         "rulers_visible": app.canvas_dialogs.rulers_visible,
@@ -2263,14 +2268,13 @@ struct SheetDialogSpec {
     command_id: &'static str,
     dialog_name: &'static str,
     target: SheetDialogTarget,
-    id_key_override: Option<&'static str>,
     open: DialogOpenAction,
     extra: Option<SheetDialogExtraFn>,
 }
 
 impl SheetDialogSpec {
     const fn new(command_id: &'static str, dialog_name: &'static str, target: SheetDialogTarget, open: DialogOpenAction) -> Self {
-        Self { command_id, dialog_name, target, id_key_override: None, open, extra: None }
+        Self { command_id, dialog_name, target, open, extra: None }
     }
     const fn sheet(cmd: &'static str, dlg: &'static str, t: SheetDialogTarget, f: fn(&mut UiApp, &ProjectDocument, &SheetId) -> bool) -> Self {
         Self::new(cmd, dlg, t, DialogOpenAction::Sheet(f))
@@ -2285,10 +2289,6 @@ impl SheetDialogSpec {
     }
     const fn extra(mut self, f: SheetDialogExtraFn) -> Self {
         self.extra = Some(f);
-        self
-    }
-    const fn id_key(mut self, k: &'static str) -> Self {
-        self.id_key_override = Some(k);
         self
     }
 }
@@ -2355,9 +2355,6 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     SheetDialogSpec::sheet("ui.graph.bubblePlot.open", "BubblePlotInspector", SheetDialogTarget::Graph, |a, d, sid| {
         a.canvas_dialogs.open_bubble_plot(d, sid)
     }),
-    SheetDialogSpec::sheet("ui.graph.format.open", "FormatGraph", SheetDialogTarget::Graph, |a, d, sid| {
-        a.canvas_dialogs.open_format_graph(d, sid)
-    }),
     SheetDialogSpec::sheet("ui.graph.pairwise.open", "PairwiseComparisons", SheetDialogTarget::Graph, |a, d, sid| {
         a.canvas_dialogs.open_pairwise_comparisons(d, sid)
     }),
@@ -2386,21 +2383,6 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         a.canvas_dialogs.open_insert_model_equation(d, sid)
     })
     .extra(|a| json!({ "result_sheet_id": a.canvas_dialogs.insert_model_equation.result_sheet_id.as_ref().map(SheetId::as_str), "mode": a.canvas_dialogs.insert_model_equation.mode })),
-    SheetDialogSpec::custom("ui.graph.axes.open", "FormatAxes", SheetDialogTarget::Graph, |a, d, id, params| {
-        let Some(sid) = id else { return require_open_ok(false, SheetDialogTarget::Graph, None) };
-        let Some(graph) = d.graph_sheet(sid) else { return require_open_ok(false, SheetDialogTarget::Graph, Some(sid)) };
-        let initial_target = match opt_non_empty_str_param(params, &["target_axis"])?.unwrap_or("y").to_ascii_lowercase().as_str() {
-            "x" => AxisTarget::X,
-            "y" => AxisTarget::Y,
-            "y2" => AxisTarget::Y2,
-            other => return Err(format!("unsupported target_axis `{other}`; expected x, y, or y2")),
-        };
-        a.canvas_dialogs.format_axes.sync_from_graph(graph, initial_target);
-        a.canvas_dialogs.active_dialog = ActiveDialog::FormatAxes { sheet_id: sid.clone() };
-        Ok(())
-    })
-    .id_key("sheet_id")
-    .extra(|a| json!({ "target_axis": format!("{:?}", a.canvas_dialogs.format_axes.target_axis) })),
     SheetDialogSpec::custom("ui.graph.create.open", "CreateGraph", SheetDialogTarget::None, |a, d, _, params| {
         let preferred = opt_non_empty_str_param(params, CREATE_GRAPH_ID_KEYS)?.map(SheetId::new);
         if a.canvas_dialogs.open_create_graph(d, preferred.as_ref()) {
@@ -2449,6 +2431,21 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
             json!({ "format": a.canvas_dialogs.export_figure.format })
         }
     }),
+    SheetDialogSpec::custom("ui.import.data.open", "ImportDataPreview", SheetDialogTarget::None, |a, _, _, params| {
+        let req = crate::import_preview_state::SpreadsheetImportRequest::from_command_params(
+            params,
+            crate::import_preview_state::SpreadsheetImportTrigger::MenuOrCommand,
+        );
+        a.open_spreadsheet_import_request(&req)
+    })
+    .extra(|a| {
+        json!({
+            "open": true,
+            "path": a.grid.import_preview.file_path,
+            "file_kind": format!("{:?}", a.grid.import_preview.file_kind),
+            "sheets": a.grid.import_preview.xlsx_sheets.len(),
+        })
+    }),
     SheetDialogSpec::custom("ui.import.warnings.open", "ImportWarnings", SheetDialogTarget::None, |a, _, _, _| {
         a.import_warnings.panel_open = true;
         a.canvas_dialogs.active_dialog = ActiveDialog::ImportWarnings;
@@ -2482,7 +2479,7 @@ fn open_sheet_dialog_spec(app: &mut UiApp, params: &Value, spec: &SheetDialogSpe
     }
     let mut obj = Map::new();
     obj.insert(String::from("dialog"), Value::String(spec.dialog_name.to_owned()));
-    if let (Some(id_key), Some(sid)) = (spec.id_key_override.or_else(|| spec.target.default_response_id_key()), sheet_id.as_ref()) {
+    if let (Some(id_key), Some(sid)) = (spec.target.default_response_id_key(), sheet_id.as_ref()) {
         obj.insert(id_key.to_owned(), Value::String(sid.as_str().to_owned()));
     }
     if let Some(extra_fn) = spec.extra
@@ -2789,30 +2786,19 @@ fn dispatch_ui_canvas_preflight(app: &mut UiApp, params: &Value) -> Result<Value
     }))
 }
 
-fn dispatch_ui_workspace_preset_set(app: &mut UiApp, params: &Value) -> Result<Value, String> {
-    let raw = opt_non_empty_str_param(params, &["preset"])?.ok_or_else(|| String::from("missing non-empty `preset` string"))?;
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let preset = crate::egui_shell::WorkspacePreset::parse(raw).ok_or_else(|| format!("unknown workspace preset `{raw}`"))?;
-        let cfg = preset.default_dock_config();
-        app.nav.navigator_open = cfg.navigator_open;
-        app.family_open = cfg.family_open;
-        app.nav.inspector_open = cfg.inspector_open;
-        app.egui_views.workspace_preset = preset;
-        app.egui_views.leading_collapsed_rail = cfg.leading_collapsed_rail;
-        app.egui_views.trailing_collapsed_rail = cfg.trailing_collapsed_rail;
-        app.egui_views.leading_width_pt = Some(cfg.leading_width_pt);
-        app.egui_views.trailing_width_pt = Some(cfg.trailing_width_pt);
-        Ok(json!({ "workspace_preset": app.egui_views.workspace_preset.as_str() }))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = app;
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "default" | "data_prep" | "modeling" | "publication" | "compact" => Ok(json!({ "workspace_preset": raw.trim().to_ascii_lowercase() })),
-            _ => Err(format!("unknown workspace preset `{raw}`")),
-        }
-    }
+fn dispatch_ui_workspace_reset(app: &mut UiApp) -> Value {
+    app.reset_workspace_layout();
+    let prefs = app.workspace_layout_preferences();
+    json!({
+        "reset": true,
+        "navigator_open": prefs.navigator_open,
+        "family_open": prefs.family_open,
+        "inspector_open": prefs.inspector_open,
+        "leading_collapsed_rail": prefs.leading_collapsed_rail,
+        "trailing_collapsed_rail": prefs.trailing_collapsed_rail,
+        "leading_width_pt": prefs.leading_width_pt,
+        "trailing_width_pt": prefs.trailing_width_pt,
+    })
 }
 
 fn dispatch_ui_grid_exclude_with_reason(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
@@ -3327,9 +3313,181 @@ fn theme_mode_name(mode: UiThemeMode) -> &'static str {
 
 type UiToggleFn = fn(&mut UiApp, &Value) -> Result<Value, String>;
 
+/// Open and focus the Graph Format Inspector drawer directly on `app`, expanding it if collapsed
+/// and optionally targeting a specific graph sheet, tab, axis (`0=X, 1=Y, 2=Y2`), or series index.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_graph_inspector_direct(
+    app: &mut UiApp,
+    sheet_id: Option<&SheetId>,
+    tab: Option<crate::egui_shell::trailing_studio::GraphStudioTab>,
+    axis: Option<u8>,
+    series_index: Option<usize>,
+) -> Result<Value, EngineError> {
+    let tab_str = tab.map(|t| match t {
+        crate::egui_shell::trailing_studio::GraphStudioTab::Data => "data",
+        crate::egui_shell::trailing_studio::GraphStudioTab::Axes => "axes",
+        crate::egui_shell::trailing_studio::GraphStudioTab::Legends => "legends",
+        crate::egui_shell::trailing_studio::GraphStudioTab::Annotations => "annotations",
+        crate::egui_shell::trailing_studio::GraphStudioTab::Canvas => "canvas",
+    });
+    let axis_str = axis.map(|a| match a {
+        0 => "x",
+        2 => "y2",
+        _ => "y",
+    });
+    open_graph_inspector_impl(app, sheet_id, tab_str, axis_str, series_index).map_err(|msg| EngineError::with_code(ErrorCode::BadInput, msg))
+}
+
+fn open_graph_inspector_impl(
+    app: &mut UiApp,
+    sheet_id: Option<&SheetId>,
+    tab_raw: Option<&str>,
+    axis_raw: Option<&str>,
+    series_index: Option<usize>,
+) -> Result<Value, String> {
+    let target_gid = {
+        let doc = app.document();
+        if let Some(sid) = sheet_id {
+            if doc.graph_sheet(sid).is_none() {
+                return Err(format!("graph sheet `{sid}` not found"));
+            }
+            sid.clone()
+        } else if let Some(active) = doc.active_sheet_id.as_ref().filter(|id| doc.graph_sheet(id).is_some()) {
+            active.clone()
+        } else if let Some(insp) = app.split.effective_inspector_target(doc).filter(|id| doc.graph_sheet(id).is_some()) {
+            insp.clone()
+        } else if let Some(first) = doc.graph_sheets.first() {
+            first.id.clone()
+        } else {
+            return Err(String::from("no graph sheet available to inspect"));
+        }
+    };
+
+    let parsed_axis: Option<u8> = match axis_raw {
+        None => None,
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "x" => Some(0),
+            "y" => Some(1),
+            "y2" => Some(2),
+            other => return Err(format!("unsupported axis `{other}`; expected x, y, or y2")),
+        },
+    };
+
+    let parsed_tab: Option<&'static str> = match tab_raw {
+        None => {
+            if parsed_axis.is_some() {
+                Some("axes")
+            } else if series_index.is_some() {
+                Some("data")
+            } else {
+                None
+            }
+        }
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "data" => Some("data"),
+            "axes" => Some("axes"),
+            "legends" | "legend" => Some("legends"),
+            "annotations" | "annotation" => Some("annotations"),
+            "canvas" => Some("canvas"),
+            other => return Err(format!("unsupported tab `{other}`; expected data, axes, legends, annotations, or canvas")),
+        },
+    };
+
+    let series_len = app.document().graph_sheet(&target_gid).map_or(0, |gs| gs.spec.series.len());
+    let clamped_series = series_index.map(|idx| if series_len == 0 { 0 } else { idx.min(series_len.saturating_sub(1)) });
+
+    if app.document().active_sheet_id.as_ref() != Some(&target_gid) {
+        if app.split.enabled && app.split.inspector_pinned {
+            app.split.inspector_target_sheet_id = Some(target_gid.clone());
+        } else {
+            app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": target_gid.as_str() })).map_err(|err| err.to_string())?;
+            if app.split.enabled {
+                app.split.inspector_target_sheet_id = Some(target_gid.clone());
+            }
+        }
+    }
+
+    // Clear point drill-back brush so the Graph Inspector surface is shown immediately.
+    app.brushed_cell = None;
+    app.brushed_points.clear();
+    app.nav.inspector_open = true;
+    app.nav.active_pane = ActiveWorkspacePane::Inspector;
+    app.canvas_dialogs.active_inspector = ActiveInspector::GraphInspector;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let (active_tab_slug, active_axis_label, active_series_idx) = {
+        use crate::egui_shell::trailing_studio::GraphStudioTab;
+        app.egui_views.trailing_collapsed_rail = false;
+        app.egui_views.trailing_studio.graph_inspector.active_popup = None;
+        if let Some(tab_slug) = parsed_tab {
+            app.egui_views.trailing_studio.graph_tab = match tab_slug {
+                "axes" => GraphStudioTab::Axes,
+                "legends" => GraphStudioTab::Legends,
+                "annotations" => GraphStudioTab::Annotations,
+                "canvas" => GraphStudioTab::Canvas,
+                _ => GraphStudioTab::Data,
+            };
+        }
+        if let Some(ax) = parsed_axis {
+            app.egui_views.trailing_studio.graph_axis_target = ax;
+        }
+        if let Some(s_idx) = clamped_series {
+            app.egui_views.trailing_studio.graph_series_index = s_idx;
+        } else if series_len > 0 && app.egui_views.trailing_studio.graph_series_index >= series_len {
+            app.egui_views.trailing_studio.graph_series_index = 0;
+        }
+        let tab_out = match app.egui_views.trailing_studio.graph_tab {
+            GraphStudioTab::Data => "data",
+            GraphStudioTab::Axes => "axes",
+            GraphStudioTab::Legends => "legends",
+            GraphStudioTab::Annotations => "annotations",
+            GraphStudioTab::Canvas => "canvas",
+        };
+        let axis_out = match app.egui_views.trailing_studio.graph_axis_target {
+            0 => "X",
+            2 => "Y2",
+            _ => "Y",
+        };
+        (tab_out, axis_out, app.egui_views.trailing_studio.graph_series_index)
+    };
+    #[cfg(target_arch = "wasm32")]
+    let (active_tab_slug, active_axis_label, active_series_idx) = (
+        parsed_tab.unwrap_or("data"),
+        match parsed_axis.unwrap_or(1) {
+            0 => "X",
+            2 => "Y2",
+            _ => "Y",
+        },
+        clamped_series.unwrap_or(0),
+    );
+
+    Ok(json!({
+        "inspector_open": true,
+        "sheet_id": target_gid.as_str(),
+        "tab": active_tab_slug,
+        "axis": active_axis_label,
+        "series_index": active_series_idx,
+    }))
+}
+
+fn handle_ui_inspector_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let sheet_id = opt_non_empty_str_param(params, &["sheet_id"])?.map(SheetId::new);
+    let tab_raw = opt_non_empty_str_param(params, &["tab"])?;
+    let axis_raw = opt_non_empty_str_param(params, &["axis", "target_axis"])?;
+    let series_index = match params.as_object().and_then(|o| o.get("series_index")) {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| String::from("`series_index` must be a non-negative integer"))?;
+            Some(usize::try_from(n).map_err(|_| String::from("`series_index` out of range"))?)
+        }
+    };
+    open_graph_inspector_impl(app, sheet_id.as_ref(), tab_raw, axis_raw, series_index)
+}
+
 const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     ("ui.navigator.toggle", |a, _| Ok(json!({ "navigator_open": a.toggle_navigator_pane() }))),
     ("ui.inspector.toggle", |a, _| Ok(json!({ "inspector_open": a.toggle_inspector_pane() }))),
+    ("ui.inspector.open", handle_ui_inspector_open),
     ("ui.family.toggle", |a, _| Ok(json!({ "family_open": a.toggle_family_pane() }))),
     ("ui.zoom.in", |a, _| {
         let next = (a.canvas_dialogs.canvas.zoom * 1.25).clamp(0.1, 8.0);
@@ -3734,7 +3892,6 @@ fn read_bounded_control_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io
 const fn active_dialog_name(dialog: &ActiveDialog) -> &'static str {
     match dialog {
         ActiveDialog::None => "None",
-        ActiveDialog::FormatAxes { .. } => "FormatAxes",
         ActiveDialog::AnalyzeSheet { .. } => "AnalyzeSheet",
         ActiveDialog::DuplicateAnalysisPrompt { .. } => "DuplicateAnalysisPrompt",
         ActiveDialog::EditAnalysisParameters { .. } => "EditAnalysisParameters",
@@ -3742,7 +3899,6 @@ const fn active_dialog_name(dialog: &ActiveDialog) -> &'static str {
         ActiveDialog::ResultViewer { .. } => "ResultViewer",
         ActiveDialog::ConstantHookPicker { .. } => "ConstantHookPicker",
         ActiveDialog::ChangeGraphType { .. } => "ChangeGraphType",
-        ActiveDialog::FormatGraph { .. } => "FormatGraph",
         ActiveDialog::PairwiseComparisons { .. } => "PairwiseComparisons",
         ActiveDialog::BubblePlotInspector { .. } => "BubblePlotInspector",
         ActiveDialog::ApplyStyleFrom { .. } => "ApplyStyleFrom",
@@ -3750,6 +3906,7 @@ const fn active_dialog_name(dialog: &ActiveDialog) -> &'static str {
         ActiveDialog::ExportFigure { .. } => "ExportFigure",
         ActiveDialog::ConvertArchetype { .. } => "ConvertArchetype",
         ActiveDialog::ImportReshape => "ImportReshape",
+        ActiveDialog::ImportDataPreview => "ImportDataPreview",
         ActiveDialog::ExcludeWithReason { .. } => "ExcludeWithReason",
         ActiveDialog::FormatSelectedPoints { .. } => "FormatSelectedPoints",
         ActiveDialog::PowerAndSampleSize => "PowerAndSampleSize",
@@ -3846,16 +4003,38 @@ mod tests {
         assert_eq!(rulers_reply["result"]["rulers_visible"], json!(true));
         assert_eq!(rulers_reply["result"]["unit"], json!("mm"));
 
+        // Family starts collapsed (R10.41), so reverse pane cycle skips FamilyStrip and lands on Navigator.
         let pane_reply = dispatch_json(&mut app, &json!({"id": 6, "method": "ui.pane.cycle", "params": {"reverse": true}}))?;
         assert_eq!(pane_reply["ok"], json!(true));
-        assert_eq!(pane_reply["result"]["active_pane"], json!("FamilyStrip"));
+        assert_eq!(pane_reply["result"]["active_pane"], json!("Navigator"));
 
         let state = dispatch_json(&mut app, &json!({"id": 7, "method": "ui.state"}))?;
         assert_eq!(state["result"]["gallery_open"], json!(true));
         assert_eq!(state["result"]["rulers_visible"], json!(true));
         assert_eq!(state["result"]["ruler_unit"], json!("mm"));
-        assert_eq!(state["result"]["active_pane"], json!("FamilyStrip"));
+        assert_eq!(state["result"]["active_pane"], json!("Navigator"));
+        assert_eq!(state["result"]["family_open"], json!(false));
 
+        Ok(())
+    }
+
+    #[test]
+    fn r10_41_family_toggle_and_workspace_reset_control_dispatch() -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::json;
+
+        use crate::UiApp;
+
+        let mut app = UiApp::new();
+        let fam_reply = dispatch_json(&mut app, &json!({"id": 1, "method": "ui.family.toggle"}))?;
+        assert_eq!(fam_reply["result"]["family_open"], json!(true));
+        let fam_cycle = dispatch_json(&mut app, &json!({"id": 2, "method": "ui.pane.cycle", "params": {"reverse": true}}))?;
+        assert_eq!(fam_cycle["result"]["active_pane"], json!("FamilyStrip"));
+        let reset_ws = dispatch_json(&mut app, &json!({"id": 3, "method": "ui.workspace.reset"}))?;
+        assert_eq!(reset_ws["ok"], json!(true));
+        assert_eq!(
+            (&reset_ws["result"]["navigator_open"], &reset_ws["result"]["family_open"], &reset_ws["result"]["inspector_open"]),
+            (&json!(true), &json!(false), &json!(true))
+        );
         Ok(())
     }
 
@@ -4495,8 +4674,8 @@ mod tests {
             serde_json::json!({"id": 7, "method": "ui.split.toggle", "params": {"enabled": "no"}}),
             serde_json::json!({"id": 8, "method": "ui.split.toggle", "params": {"ratio": "half"}}),
             serde_json::json!({"id": 9, "method": "ui.result.inspectDiagnostics", "params": {"result_sheet_id": res_id, "tab_index": "foo"}}),
-            serde_json::json!({"id": 10, "method": "ui.graph.axes.open", "params": {"sheet_id": graph_id, "target_axis": 123}}),
-            serde_json::json!({"id": 11, "method": "ui.graph.axes.open", "params": {"sheet_id": graph_id, "target_axis": "z"}}),
+            serde_json::json!({"id": 10, "method": "ui.inspector.open", "params": {"sheet_id": graph_id, "axis": 123}}),
+            serde_json::json!({"id": 11, "method": "ui.inspector.open", "params": {"sheet_id": graph_id, "axis": "z"}}),
             serde_json::json!({"id": 12, "method": "ui.print.open", "params": {"printer": 123}}),
             serde_json::json!({"id": 13, "method": "ui.print.open", "params": {"copies": "two"}}),
             serde_json::json!({"id": 14, "method": "ui.formatPoints.open", "params": {"sheet_id": graph_id, "points": [{"series_index": "foo", "point_index": 0}]}}),

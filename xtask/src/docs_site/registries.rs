@@ -639,7 +639,7 @@ fn build_tables_page(defined_analysis_anchors: &BTreeSet<String>, az: &mut Vec<A
     push_heading(&mut toc, &mut body, 2, "analysis-catalog", "Interactive Analysis Catalog Entries");
     write_table(&mut body, &["Catalog ID", "Label", "Category", "Summary"], |body| {
         for item in ANALYSIS_CATALOG {
-            write_tr(body, None, &[&code(item.id), &eh(item.label), &eh(item.category.label()), &eh(item.summary)]);
+            write_tr(body, None, &[&code(item.id), &eh(item.label), &eh(item.category().label()), &eh(item.summary)]);
         }
     });
     push_heading(&mut toc, &mut body, 2, "power-families", "Statistical Power Test Families");

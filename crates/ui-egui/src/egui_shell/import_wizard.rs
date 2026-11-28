@@ -502,8 +502,6 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
     ui.horizontal_wrapped(|row| {
         for (kind, wid, label) in [
             (ImportOriginKind::Clipboard, "import_paste.source.clipboard", "Clipboard"),
-            (ImportOriginKind::ExternalDelimitedFile, "import_paste.source.file", "CSV / TSV File"),
-            (ImportOriginKind::XlsxWorkbook, "import_paste.source.xlsx", "XLSX Workbook"),
             (ImportOriginKind::InternalDataSheet, "import_paste.source.internal_data", "Internal Data Sheet"),
             (ImportOriginKind::InternalResultSheet, "import_paste.source.internal_result", "Result Sheet"),
         ] {
@@ -530,7 +528,7 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             }
         }
     });
-    ui.label(RichText::new("To import .pzfx files or .prism files, use File › Import.").small().color(tokens.text_muted));
+    ui.label(RichText::new("To import .xlsx, .csv, .tsv, .pzfx, or .prism files, use File › Import.").small().color(tokens.text_muted));
 
     ui.horizontal(|row| {
         let can_link = !matches!(wiz.origin_kind, ImportOriginKind::Clipboard | ImportOriginKind::XlsxWorkbook);
@@ -2785,7 +2783,7 @@ fn render_preview_grid_table(ui: &mut Ui, app: &UiApp, grid: &[Vec<Cell>], token
     );
 }
 
-pub(super) fn default_plate_roles(is_384: bool, blank_row_a: bool) -> Vec<Value> {
+pub(crate) fn default_plate_roles(is_384: bool, blank_row_a: bool) -> Vec<Value> {
     let row_len = if is_384 { 24 } else { 12 };
     let total = if is_384 { 384 } else { 96 };
     (0..total)

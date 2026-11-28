@@ -159,7 +159,6 @@ impl Default for LeadingDockEguiState {
 pub struct LeadingDockContext<'a> {
     pub tokens: &'a Tokens,
     pub layout: ResponsiveShellLayout,
-    pub workspace_preset: super::WorkspacePreset,
     pub enabled: bool,
     pub focused: bool,
 }
@@ -513,6 +512,7 @@ fn render_collapsed_icon_rail(
         ui.spacing_mut().item_spacing.y = tokens.metrics.space_xs;
         let expand_resp = render_rail_icon_button(
             ui,
+            app,
             RailIconButtonSpec {
                 widget_id: "nav.rail.expand",
                 icon: RailIconKind::Expand { rtl_mirrored },
@@ -538,6 +538,7 @@ fn render_collapsed_icon_rail(
             let selected = state.kind_chip == chip;
             let resp = render_rail_icon_button(
                 ui,
+                app,
                 RailIconButtonSpec {
                     widget_id: wid,
                     icon: RailIconKind::Section(section),
@@ -557,6 +558,7 @@ fn render_collapsed_icon_rail(
 
         let fam_resp = render_rail_icon_button(
             ui,
+            app,
             RailIconButtonSpec {
                 widget_id: "family.rail.toggle",
                 icon: RailIconKind::FamilyTree,
@@ -574,15 +576,11 @@ fn render_collapsed_icon_rail(
     });
 }
 
-fn rail_command_tooltip(command_id: Option<&str>) -> (Option<String>, Option<&'static str>) {
+fn rail_command_tooltip(app: &UiApp, command_id: Option<&str>) -> (Option<String>, Option<&'static str>) {
     let Some(cid) = command_id else {
         return (None, None);
     };
-    let sc = match cid {
-        "ui.navigator.toggle" => Some(format_shortcut_for_platform("Cmd+Shift+N")),
-        "ui.family.toggle" => Some(format_shortcut_for_platform("Cmd+Shift+F")),
-        _ => None,
-    };
+    let sc = app.shortcuts.active_combo(cid).filter(|combo| !combo.trim().is_empty()).map(format_shortcut_for_platform);
     let summary = match cid {
         "ui.navigator.toggle" => Some("Expand or collapse the Project Navigator pane"),
         "ui.family.toggle" => Some("Toggle the active sheet's Family lineage pane"),
@@ -591,7 +589,7 @@ fn rail_command_tooltip(command_id: Option<&str>) -> (Option<String>, Option<&'s
     (sc, summary)
 }
 
-fn render_rail_icon_button(ui: &mut egui::Ui, spec: RailIconButtonSpec<'_>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> Response {
+fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonSpec<'_>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> Response {
     let RailIconButtonSpec { widget_id, icon, tooltip, command_id, selected, enabled } = spec;
     let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
@@ -624,7 +622,7 @@ fn render_rail_icon_button(ui: &mut egui::Ui, spec: RailIconButtonSpec<'_>, toke
         RailIconKind::FamilyTree => draw_family_tree_vector_icon(ui.painter(), icon_rect, fg),
     }
     let disabled_reason = (!enabled).then(|| tr(tokens.locale, "tooltip.disabled.close_dialog"));
-    let (rail_sc, rail_summary) = rail_command_tooltip(command_id);
+    let (rail_sc, rail_summary) = rail_command_tooltip(app, command_id);
     let section_summary = (rail_summary.is_none() && command_id.is_none()).then_some("Open Navigator filtered to this section");
     resp = show_tooltip(
         &resp,
@@ -1568,7 +1566,7 @@ fn render_navigator_row(
             Rect::from_min_max(Pos2::new(x_cur, rect.top() + 20.0), Pos2::new(rect.right() - tokens.metrics.space_sm, rect.bottom() - 2.0));
         ui.painter().with_clip_rect(sub_clip).galley(Pos2::new(x_cur, rect.top() + 21.0), sub_galley, sub_fg);
     }
-    let mut sheet_summary = build_sheet_hover_summary(doc, &entry.sheet_id, entry.subtitle.as_deref());
+    let mut sheet_summary = build_sheet_hover_summary(doc, &entry.sheet_id, entry.subtitle.as_deref(), &app.locale);
     if let Some(orig) = entry.origin.as_ref() {
         let origin_tip = format!("{} {} ({})", tr(&app.locale, "nav.origin_badge_prefix"), orig.source_label, orig.source_format);
         if sheet_summary.is_empty() {
@@ -1985,7 +1983,7 @@ fn render_family_pane(
                     .with_clip_rect(Rect::from_min_max(Pos2::new(text_x, rect.top() + 19.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0)))
                     .galley(Pos2::new(text_x, rect.top() + 20.0), sub_galley, sub_fg);
             }
-            let fam_summary = build_sheet_hover_summary(doc, &node.sheet_id, node.subtitle.as_deref());
+            let fam_summary = build_sheet_hover_summary(doc, &node.sheet_id, node.subtitle.as_deref(), &app.locale);
             let fam_disabled_reason = (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog"));
             resp = show_tooltip_for_control(
                 &resp,
@@ -2101,9 +2099,9 @@ fn push_unique_source_title(doc: &ProjectDocument, sheet_id: &SheetId, seen: &mu
     }
 }
 
-fn build_sheet_hover_summary(doc: &ProjectDocument, sheet_id: &SheetId, fallback_sub: Option<&str>) -> String {
+fn build_sheet_hover_summary(doc: &ProjectDocument, sheet_id: &SheetId, fallback_sub: Option<&str>, locale: &str) -> String {
     if let Some(ds) = doc.data_sheet(sheet_id) {
-        let arch = ds.kind().label();
+        let arch = crate::i18n::table_kind_label(locale, ds.kind());
         let dims = format!("{}×{}", ds.archetype.row_count(), ds.archetype.column_count());
         let mut seen = BTreeSet::new();
         let mut linked_srcs = Vec::new();
@@ -2129,7 +2127,7 @@ fn build_sheet_hover_summary(doc: &ProjectDocument, sheet_id: &SheetId, fallback
         return String::from("Result • Imported");
     }
     if let Some(gs) = doc.graph_sheet(sheet_id) {
-        let kind_lbl = format!("{:?}", gs.spec.kind);
+        let kind_lbl = crate::workspace_nav::graph_kind_label(&gs.spec);
         let mut seen = BTreeSet::new();
         let mut srcs = Vec::new();
         push_unique_source_title(doc, &gs.spec.primary_source_sheet_id, &mut seen, &mut srcs);
@@ -2224,6 +2222,7 @@ fn update_family_hover_preview_timer(
         };
         let y = (dock_rect.bottom() - 156.0).max(screen.top() + 36.0);
         let card_pos = Pos2::new(x, y);
+        let mut preview_summary = String::new();
         let area_resp = egui::Area::new(Id::unique("family_hover_preview_card"))
             .order(egui::Order::Tooltip)
             .fixed_pos(card_pos)
@@ -2236,7 +2235,7 @@ fn update_family_hover_preview_timer(
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.set_width(204.0);
-                        render_hover_preview_contents(ui, app.document(), preview_id, tokens);
+                        preview_summary = render_hover_preview_contents(ui, app.document(), preview_id, tokens);
                     });
             });
         report.hover_preview_rect_pt = Some(area_resp.response.rect);
@@ -2252,7 +2251,7 @@ fn update_family_hover_preview_timer(
                 role: "tooltip",
                 label: &title,
                 command_id: None,
-                value: Some(json!({ "sheet_id": preview_id.as_str() })),
+                value: Some(json!({ "sheet_id": preview_id.as_str(), "summary": preview_summary })),
                 enabled: true,
                 disabled_reason: None,
                 z_layer: ZLayer::Tooltip,
@@ -2263,19 +2262,19 @@ fn update_family_hover_preview_timer(
     }
 }
 
-fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet_id: &SheetId, tokens: &Tokens) {
+fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet_id: &SheetId, tokens: &Tokens) -> String {
     let title = doc_sheet_title(doc, sheet_id).unwrap_or(sheet_id.as_str());
     ui.label(egui::RichText::new(title).size(12.0).strong().color(tokens.text_strong));
     if let Some(ds) = doc.data_sheet(sheet_id) {
-        ui.label(
-            egui::RichText::new(format!("Data ({:?}) • {}×{}", ds.archetype.kind(), ds.archetype.row_count(), ds.archetype.column_count()))
-                .size(tokens.metrics.font_ui_small_pt)
-                .color(tokens.text_muted),
-        );
+        let kind_lbl = crate::i18n::table_kind_label(tokens.locale, ds.archetype.kind());
+        let summary = format!("Data ({kind_lbl}) • {}×{}", ds.archetype.row_count(), ds.archetype.column_count());
+        ui.label(egui::RichText::new(&summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         if ds.frozen {
             ui.label(egui::RichText::new("Frozen").size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         }
-    } else if let Some(res) = doc.result_sheet(sheet_id) {
+        return summary;
+    }
+    if let Some(res) = doc.result_sheet(sheet_id) {
         let (status, status_color) = match &res.status {
             ResultStatus::UpToDate => ("Up-to-date", tokens.text_muted),
             ResultStatus::Dirty => ("Dirty (recalc pending)", tokens.warning),
@@ -2283,7 +2282,8 @@ fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet
             ResultStatus::ImportedStale => ("Imported (stale)", tokens.stale),
             ResultStatus::Failed { .. } => ("Failed", tokens.error),
         };
-        ui.label(egui::RichText::new(format!("Result • {status}")).size(tokens.metrics.font_ui_small_pt).color(status_color));
+        let summary = format!("Result • {status}");
+        ui.label(egui::RichText::new(&summary).size(tokens.metrics.font_ui_small_pt).color(status_color));
         if let curvebook_doc::ResultProvenance::Imported { source_format, original_kind_label, .. } = &res.provenance {
             ui.label(
                 egui::RichText::new(format!("{source_format} • {original_kind_label}"))
@@ -2308,12 +2308,12 @@ fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet
                 );
             }
         }
-    } else if let Some(graph) = doc.graph_sheet(sheet_id) {
-        ui.label(
-            egui::RichText::new(format!("Graph ({:?}) • {} series", graph.spec.kind, graph.spec.series.len()))
-                .size(tokens.metrics.font_ui_small_pt)
-                .color(tokens.text_muted),
-        );
+        return summary;
+    }
+    if let Some(graph) = doc.graph_sheet(sheet_id) {
+        let kind_lbl = crate::workspace_nav::graph_kind_label(&graph.spec);
+        let summary = format!("Graph ({kind_lbl}) • {} series", graph.spec.series.len());
+        ui.label(egui::RichText::new(&summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         let (plot_r, _) = ui.allocate_exact_size(Vec2::new(184.0, 44.0), Sense::hover());
         ui.painter().rect_filled(plot_r, CornerRadius::same(tokens.metrics.radius_md), tokens.paper_white);
         ui.painter().rect_stroke(plot_r, CornerRadius::same(tokens.metrics.radius_md), Stroke::new(1.0, tokens.divider), StrokeKind::Inside);
@@ -2322,15 +2322,19 @@ fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet
         let p2 = Pos2::new(plot_r.right() - 14.0, plot_r.top() + 10.0);
         ui.painter().line_segment([p0, p1], Stroke::new(1.5, tokens.accent_strong));
         ui.painter().line_segment([p1, p2], Stroke::new(1.5, tokens.accent_strong));
-    } else if let Some(info) = doc.info_sheet(sheet_id) {
-        ui.label(
-            egui::RichText::new(format!("Info • {} constants", info.constants.len())).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted),
-        );
-    } else if let Some(layout) = doc.layout_sheet(sheet_id) {
-        ui.label(
-            egui::RichText::new(format!("Layout • {} items", layout.spec.items.len())).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted),
-        );
+        return summary;
     }
+    if let Some(info) = doc.info_sheet(sheet_id) {
+        let summary = format!("Info • {} constants", info.constants.len());
+        ui.label(egui::RichText::new(&summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+        return summary;
+    }
+    if let Some(layout) = doc.layout_sheet(sheet_id) {
+        let summary = format!("Layout • {} items", layout.spec.items.len());
+        ui.label(egui::RichText::new(&summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+        return summary;
+    }
+    String::new()
 }
 
 fn finalize_drag_state(ui: &egui::Ui, app: &UiApp, state: &mut LeadingDockEguiState, signals: &NavFrameSignals, intents: &mut PendingUiIntents) {
@@ -2782,8 +2786,7 @@ fn render_leading_dock_splitter(
 
         if enabled {
             if resp.double_clicked() {
-                let default_w = ctx_in.workspace_preset.default_dock_config().leading_width_pt;
-                intents.push(UiIntent::SyncLeadingWidth { width_pt: default_w });
+                intents.push(UiIntent::SyncLeadingWidth { width_pt: metrics.navigator_default_w });
             } else if resp.dragged() {
                 let dx = if ctx_in.layout.rtl_mirrored { -resp.drag_delta().x } else { resp.drag_delta().x };
                 if dx.abs() > 0.01 {
@@ -3453,13 +3456,7 @@ mod tests {
                         ui,
                         &app,
                         st,
-                        LeadingDockContext {
-                            tokens: &tokens,
-                            layout,
-                            workspace_preset: crate::egui_shell::WorkspacePreset::Default,
-                            enabled,
-                            focused: true,
-                        },
+                        LeadingDockContext { tokens: &tokens, layout, enabled, focused: true },
                         &mut meta,
                         &mut intents,
                     );

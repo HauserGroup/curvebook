@@ -266,10 +266,17 @@ fn r10_23_portfolio_gallery_f6_visible_pane_cycling_and_quick_stats_footer() -> 
     h.click("gallery.card.layout-1")?;
     assert!(!h.app().nav.gallery.open && h.app().document().active_sheet_id.as_ref().map(SheetId::as_str) == Some("layout-1"));
 
-    // 2. Visible-pane `F6` cycling + skipping hidden Family pane.
+    // 2. Visible-pane `F6` cycling + skipping collapsed Family pane by default (R10.41).
     h.select_sheet(&SheetId::from("ds-0"))?;
     h.app_mut().nav.active_pane = ActiveWorkspacePane::MainCanvasOrGrid;
     h.driver.run_settled();
+    assert!(!h.app().family_open);
+    for _ in 0..5 {
+        h.driver.press_egui_key(Key::F6, Modifiers::NONE);
+        ensure(h.app().nav.active_pane != ActiveWorkspacePane::FamilyStrip, "F6 must skip default-collapsed FamilyStrip")?;
+    }
+    h.driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(h.app().family_open);
     let mut visited = Vec::new();
     for _ in 0..5 {
         h.driver.press_egui_key(Key::F6, Modifiers::NONE);

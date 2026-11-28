@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, doc_sheet_title};
-use crate::grid_view::ImportOriginKind;
 use crate::i18n::{table_kind_label, tr_or_fallback};
 use crate::inspect::ZLayer;
 use crate::tr;
@@ -124,30 +123,28 @@ impl WelcomeArchetypeChoice {
     }
 }
 
-/// Data import route selectable inside `WelcomeLeftMode::ImportData` (`R10.37`).
+/// Data import route selectable inside `WelcomeLeftMode::ImportData` (`R10.37`, `R10.38`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WelcomeImportSource {
     #[default]
-    XlsxWorkbook,
-    DelimitedWizard,
+    SpreadsheetData,
     Pzfx,
     ArchiveFile,
-    PlateOrTidy,
+    PlateMapEditor,
 }
 
 impl WelcomeImportSource {
     /// Ordered list of import routes surfaced in the Welcome **Import** pane.
-    pub const ALL: [Self; 5] = [Self::XlsxWorkbook, Self::DelimitedWizard, Self::Pzfx, Self::ArchiveFile, Self::PlateOrTidy];
+    pub const ALL: [Self; 4] = [Self::SpreadsheetData, Self::Pzfx, Self::ArchiveFile, Self::PlateMapEditor];
 
     /// Inspector widget identifier for this import source option.
     #[must_use]
     pub const fn widget_id(self) -> &'static str {
         match self {
-            Self::XlsxWorkbook => "welcome.import.xlsx",
-            Self::DelimitedWizard => "welcome.import.delimited",
+            Self::SpreadsheetData => "welcome.import.data",
             Self::Pzfx => "welcome.import.pzfx",
             Self::ArchiveFile => "welcome.import.archive",
-            Self::PlateOrTidy => "welcome.import.reshape",
+            Self::PlateMapEditor => "welcome.import.reshape",
         }
     }
 
@@ -155,11 +152,10 @@ impl WelcomeImportSource {
     #[must_use]
     pub fn label(self, locale: &str) -> &'static str {
         match self {
-            Self::XlsxWorkbook => tr(locale, "cmd.table.importXlsx"),
-            Self::DelimitedWizard => tr(locale, "welcome.import.delimited"),
+            Self::SpreadsheetData => tr(locale, "cmd.ui.import.data.open"),
             Self::Pzfx => tr(locale, "cmd.table.importPzfx"),
             Self::ArchiveFile => tr(locale, "cmd.table.importPrism"),
-            Self::PlateOrTidy => tr(locale, "menu.file.import_reshape"),
+            Self::PlateMapEditor => tr(locale, "menu.file.import_reshape"),
         }
     }
 
@@ -167,11 +163,10 @@ impl WelcomeImportSource {
     #[must_use]
     pub fn summary(self, locale: &str) -> &'static str {
         match self {
-            Self::XlsxWorkbook => tr(locale, "welcome.import.xlsx_summary"),
-            Self::DelimitedWizard => tr(locale, "welcome.import.delimited_summary"),
+            Self::SpreadsheetData => tr(locale, "welcome.import.data_summary"),
             Self::Pzfx => tr(locale, "welcome.import.pzfx_summary"),
             Self::ArchiveFile => tr(locale, "welcome.import.prism_summary"),
-            Self::PlateOrTidy => tr(locale, "welcome.import.reshape_summary"),
+            Self::PlateMapEditor => tr(locale, "welcome.import.reshape_summary"),
         }
     }
 
@@ -179,18 +174,17 @@ impl WelcomeImportSource {
     #[must_use]
     pub const fn command_id(self) -> Option<&'static str> {
         match self {
-            Self::XlsxWorkbook => Some("table.importXlsx"),
-            Self::DelimitedWizard => Some("table.importCsv"),
+            Self::SpreadsheetData => Some("ui.import.data.open"),
             Self::Pzfx => Some("table.importPzfx"),
             Self::ArchiveFile => Some("table.importPrism"),
-            Self::PlateOrTidy => Some("ui.import.reshape.open"),
+            Self::PlateMapEditor => Some("ui.import.reshape.open"),
         }
     }
 
     /// Whether this route opens an external file directly and is therefore blocked under `RejectExternal`.
     #[must_use]
     pub const fn requires_external_file(self) -> bool {
-        matches!(self, Self::XlsxWorkbook | Self::Pzfx | Self::ArchiveFile)
+        matches!(self, Self::SpreadsheetData | Self::Pzfx | Self::ArchiveFile)
     }
 }
 
@@ -2430,17 +2424,11 @@ fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHubEguiState,
             }
             state.open_file_error = None;
             match state.import_source {
-                WelcomeImportSource::XlsxWorkbook => {
+                WelcomeImportSource::SpreadsheetData => {
                     begin_pending_open(app, state, frame_nr, false);
-                    intents.push_engine("table.importXlsx", json!({}));
-                }
-                WelcomeImportSource::DelimitedWizard => {
-                    intents.push(UiIntent::SetLauncherOpen { open: false });
-                    intents.push(UiIntent::OpenImportWizard {
-                        origin: ImportOriginKind::ExternalDelimitedFile,
-                        is_live_link: false,
-                        target_sheet_id: None,
-                    });
+                    intents.push(UiIntent::RequestSpreadsheetImport(crate::SpreadsheetImportRequest::choose_file(
+                        crate::SpreadsheetImportTrigger::WelcomeHub,
+                    )));
                 }
                 WelcomeImportSource::Pzfx => {
                     begin_pending_open(app, state, frame_nr, false);
@@ -2450,7 +2438,7 @@ fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHubEguiState,
                     begin_pending_open(app, state, frame_nr, false);
                     intents.push_engine("table.importPrism", json!({}));
                 }
-                WelcomeImportSource::PlateOrTidy => {
+                WelcomeImportSource::PlateMapEditor => {
                     intents.push(UiIntent::SetLauncherOpen { open: false });
                     intents.push(UiIntent::UiCommand { command_id: String::from("ui.import.reshape.open"), params: json!({}) });
                 }
@@ -4146,7 +4134,11 @@ mod sample_error_tests {
                     assert!(m.find_by_widget_id("welcome.mode.clone").is_some());
                 }
                 if matches!(left_mode, WelcomeLeftMode::ImportData) {
-                    assert!(m.find_by_widget_id("welcome.import.xlsx").is_some());
+                    assert!(m.find_by_widget_id("welcome.import.data").is_some());
+                    assert!(m.find_by_widget_id("welcome.import.pzfx").is_some());
+                    assert!(m.find_by_widget_id("welcome.import.archive").is_some());
+                    assert!(m.find_by_widget_id("welcome.import.reshape").is_some());
+                    assert!(m.find_by_widget_id("welcome.import.xlsx").is_none());
                     assert!(m.find_by_widget_id("welcome.btn.import").is_some());
                 }
             }
@@ -4264,11 +4256,24 @@ mod sample_error_tests {
     #[test]
     fn import_mode_dispatches_expected_intents_for_every_source() {
         let app = UiApp::new();
-        for (src, expected_cmd) in [
-            (WelcomeImportSource::XlsxWorkbook, Some("table.importXlsx")),
-            (WelcomeImportSource::Pzfx, Some("table.importPzfx")),
-            (WelcomeImportSource::ArchiveFile, Some("table.importPrism")),
-        ] {
+        let mut st_data =
+            WelcomeHubEguiState { left_mode: WelcomeLeftMode::ImportData, import_source: WelcomeImportSource::SpreadsheetData, ..Default::default() };
+        let mut intents_data = PendingUiIntents::default();
+        dispatch_welcome_primary_action(&app, &mut st_data, 1, &mut intents_data);
+        assert!(
+            intents_data.intents().iter().any(|i| matches!(
+                i,
+                UiIntent::RequestSpreadsheetImport(req)
+                    if req.needs_file() && req.trigger == crate::SpreadsheetImportTrigger::WelcomeHub
+            )),
+            "SpreadsheetData must emit unified RequestSpreadsheetImport, got {:?}",
+            intents_data.intents()
+        );
+        assert!(st_data.pending_open_mutation_seq.is_some());
+
+        for (src, expected_cmd) in
+            [(WelcomeImportSource::Pzfx, Some("table.importPzfx")), (WelcomeImportSource::ArchiveFile, Some("table.importPrism"))]
+        {
             let mut st = WelcomeHubEguiState { left_mode: WelcomeLeftMode::ImportData, import_source: src, ..Default::default() };
             let mut intents = PendingUiIntents::default();
             dispatch_welcome_primary_action(&app, &mut st, 1, &mut intents);
@@ -4285,16 +4290,8 @@ mod sample_error_tests {
             assert!(!st.pending_open_is_template);
         }
 
-        let mut st_delim =
-            WelcomeHubEguiState { left_mode: WelcomeLeftMode::ImportData, import_source: WelcomeImportSource::DelimitedWizard, ..Default::default() };
-        let mut intents_delim = PendingUiIntents::default();
-        dispatch_welcome_primary_action(&app, &mut st_delim, 1, &mut intents_delim);
-        assert!(
-            intents_delim.intents().iter().any(|i| matches!(i, UiIntent::OpenImportWizard { origin: ImportOriginKind::ExternalDelimitedFile, .. }))
-        );
-
         let mut st_reshape =
-            WelcomeHubEguiState { left_mode: WelcomeLeftMode::ImportData, import_source: WelcomeImportSource::PlateOrTidy, ..Default::default() };
+            WelcomeHubEguiState { left_mode: WelcomeLeftMode::ImportData, import_source: WelcomeImportSource::PlateMapEditor, ..Default::default() };
         let mut intents_reshape = PendingUiIntents::default();
         dispatch_welcome_primary_action(&app, &mut st_reshape, 1, &mut intents_reshape);
         assert!(

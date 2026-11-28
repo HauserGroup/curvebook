@@ -14,7 +14,6 @@ use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, PrintDialogState};
 use curvebook_ui_egui::egui_shell::UiIntent;
 use curvebook_ui_egui::egui_shell::app_modals::PreferencesCategory;
 use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
-use curvebook_ui_egui::egui_shell::graph_modals::MvOutOfRangePolicy;
 use curvebook_ui_egui::egui_shell::power_studio::PowerResultsSubTab;
 use curvebook_ui_egui::egui_shell::transform_modals::{MvFilterPredicateRow, TransformModalKind};
 use curvebook_ui_egui::grid_view::ImportOriginKind;
@@ -27,7 +26,7 @@ use serde_json::json;
 
 use crate::common::{ShellTestState, TestRes, commit_shell_intents, fill_col_values, set_textbox, sync_app_to_driver, widget_center};
 use crate::helpers::{
-    exec, has_widget, make_human_driver, make_result_tab, open_edit_params_driver, open_format_graph_driver, widget_enabled, widget_label,
+    exec, has_widget, make_human_driver, make_result_tab, open_edit_params_driver, open_graph_inspector_driver, widget_enabled, widget_label,
     widget_value,
 };
 
@@ -369,37 +368,39 @@ fn fa_sec18_09_power_studio_stage2_pilot_modes_and_results_subtab_reset() -> Tes
 
 #[test]
 fn fa_sec18_10_format_axes_minor_ticks_validation_and_per_axis_cache() -> TestRes {
+    use crate::helpers::{inspector_click, inspector_set_textbox, scroll_inspector_to};
+
     let (doc, _, _, _, g_xy, _) = build_rich_project_doc()?;
     let mut driver = make_human_driver(doc);
-    driver.state_mut().intents.push_ui("ui.graph.axes.open", json!({ "sheet_id": g_xy.as_str() }));
-    let _ = commit_shell_intents(&mut driver);
+    open_graph_inspector_driver(&mut driver, &g_xy, "axes")?;
+    inspector_click(&mut driver, "inspector.graph.axes.target.X")?;
+    inspector_click(&mut driver, "inspector.graph.axes.advanced_toggle")?;
 
-    driver.click_widget_id("edit.tab.axes.x")?;
-    set_textbox(&mut driver, "axes.seg.0.minor_ticks_per_interval", "99")?;
-    assert_eq!(widget_value(&driver, "axes.seg.0.minor_ticks_per_interval")?, Some(json!("99")));
-    assert!(has_widget(&driver, "axes.seg.0.ticks_error"));
-    driver.click_widget_id("modal.ok")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatAxes { .. }));
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.minor_ticks_per_interval", "99")?;
+    assert_eq!(widget_value(&driver, "inspector.graph.axes.minor_ticks_per_interval")?, Some(json!("99")));
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.minor_ticks_error")?;
+    assert!(has_widget(&driver, "inspector.graph.axes.minor_ticks_error"));
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
+    assert_eq!(driver.state().app.document().graph_sheet(&g_xy).ok_or("g_xy")?.spec.x_axis.segments[0].minor_ticks_per_interval, 0);
 
-    set_textbox(&mut driver, "axes.seg.0.minor_ticks_per_interval", "3")?;
-    assert!(!has_widget(&driver, "axes.seg.0.ticks_error"));
-    driver.click_widget_id("edit.tab.axes.y")?;
-    assert_ne!(widget_value(&driver, "axes.seg.0.minor_ticks_per_interval")?, Some(json!("3")));
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.minor_ticks_per_interval", "3")?;
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
+    assert!(!has_widget(&driver, "inspector.graph.axes.minor_ticks_error"));
+    assert_eq!(driver.state().app.document().graph_sheet(&g_xy).ok_or("g_xy")?.spec.x_axis.segments[0].minor_ticks_per_interval, 3);
 
-    set_textbox(&mut driver, "axes.seg.0.minor_ticks_per_interval", "bad")?;
-    driver.click_widget_id("modal.ok")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatAxes { .. }));
-    driver.click_widget_id("edit.tab.axes.x")?;
-    assert_eq!(driver.state().views.graph_modals.axis_minor_ticks_draft, 3);
-    driver.click_widget_id("modal.ok")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatAxes { .. }));
+    inspector_click(&mut driver, "inspector.graph.axes.target.Y")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.minor_ticks_per_interval")?;
+    assert_ne!(widget_value(&driver, "inspector.graph.axes.minor_ticks_per_interval")?, Some(json!("3")));
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.minor_ticks_per_interval", "bad")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.minor_ticks_error")?;
+    assert!(has_widget(&driver, "inspector.graph.axes.minor_ticks_error"));
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
+    assert_eq!(driver.state().app.document().graph_sheet(&g_xy).ok_or("g_xy")?.spec.y_axis.segments[0].minor_ticks_per_interval, 0);
 
-    driver.click_widget_id("edit.tab.axes.y")?;
-    assert_eq!(widget_value(&driver, "axes.seg.0.minor_ticks_per_interval")?, Some(json!("bad")));
-    set_textbox(&mut driver, "axes.seg.0.minor_ticks_per_interval", "1")?;
-    assert!(!has_widget(&driver, "axes.seg.0.ticks_error"));
-    driver.click_widget_id("modal.ok")?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    inspector_set_textbox(&mut driver, "inspector.graph.axes.minor_ticks_per_interval", "1")?;
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
+    assert!(!has_widget(&driver, "inspector.graph.axes.minor_ticks_error"));
+    assert_eq!(driver.state().app.document().graph_sheet(&g_xy).ok_or("g_xy")?.spec.y_axis.segments[0].minor_ticks_per_interval, 1);
     Ok(())
 }
 
@@ -560,16 +561,9 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert!(driver.state().views.transform_modals.open_kind.is_none());
 
-    driver.state_mut().intents.push_ui("ui.graph.axes.open", json!({ "sheet_id": g_xy.as_str() }));
+    driver.state_mut().intents.push_ui("ui.changeGraphType.open", json!({ "sheet_id": g_xy.as_str() }));
     let _ = commit_shell_intents(&mut driver);
-    driver.click_widget_id("edit.tab.axes.x")?;
-    driver.click_widget_id("axes.additional_ticks.open")?;
-    assert!(driver.state().views.graph_modals.additional_ticks.open);
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    assert!(
-        !driver.state().views.graph_modals.additional_ticks.open
-            && matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatAxes { .. })
-    );
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ChangeGraphType { .. }));
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     Ok(())
@@ -598,19 +592,24 @@ fn fa_sec18_15_anova_assume_sphericity_blocked_unless_geisser_greenhouse() -> Te
 
 #[test]
 fn fa_sec18_16_mv_format_graph_out_of_range_init_and_unclamped_autoscale() -> TestRes {
+    use crate::helpers::{inspector_click, inspector_set_textbox};
+
     let (doc, _, _, _, _, g_mv) = build_rich_project_doc()?;
     let mut driver = make_human_driver(doc);
-    open_format_graph_driver(&mut driver, &g_mv)?;
-    assert_eq!(driver.state().views.graph_modals.mv_out_of_range, MvOutOfRangePolicy::Omit);
+    open_graph_inspector_driver(&mut driver, &g_mv, "data")?;
+    inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
 
-    driver.click_widget_id("edit.tab.format_graph.data_objects")?;
-    set_textbox(&mut driver, "format_graph.mv.color_clamp_min", "1.0")?;
-    set_textbox(&mut driver, "format_graph.mv.color_clamp_max", "5.0")?;
-    driver.click_widget_id("format_graph.mv.oor_clamp")?;
-    assert_eq!(driver.state().views.graph_modals.mv_out_of_range, MvOutOfRangePolicy::ClampToBounds);
-    driver.click_widget_id("format_graph.mv.oor_omit")?;
-    assert_eq!(driver.state().views.graph_modals.mv_out_of_range, MvOutOfRangePolicy::Omit);
-    driver.click_widget_id("modal.ok")?;
+    inspector_set_textbox(&mut driver, "inspector.graph.mv.color_clamp_min", "1.0")?;
+    inspector_set_textbox(&mut driver, "inspector.graph.mv.color_clamp_max", "5.0")?;
+    inspector_click(&mut driver, "inspector.graph.mv.oor_clamp")?;
+    {
+        let gs = driver.state().app.document().graph_sheet(&g_mv).ok_or("missing g-mv")?;
+        let ColorChannelMapping::Continuous { domain_clamp, .. } = &gs.spec.multivariate.as_ref().ok_or("mv")?.color else {
+            return Err("expected continuous".into());
+        };
+        assert_eq!(*domain_clamp, Some((1.0, 5.0)));
+    }
+    inspector_click(&mut driver, "inspector.graph.mv.oor_omit")?;
 
     let gs = driver.state().app.document().graph_sheet(&g_mv).ok_or("missing g-mv")?;
     let ColorChannelMapping::Continuous { domain_clamp, .. } = &gs.spec.multivariate.as_ref().ok_or("mv")?.color else {
@@ -622,6 +621,8 @@ fn fa_sec18_16_mv_format_graph_out_of_range_init_and_unclamped_autoscale() -> Te
 
 #[test]
 fn fa_sec18_17_close_all_clears_stale_state_and_spinner_ids_are_series_keyed() -> TestRes {
+    use crate::helpers::{inspector_click, scroll_inspector_to};
+
     let (doc, _, _, _, g_xy, _) = build_rich_project_doc()?;
     let mut driver = make_human_driver(doc);
     {
@@ -642,17 +643,19 @@ fn fa_sec18_17_close_all_clears_stale_state_and_spinner_ids_are_series_keyed() -
         );
     }
 
-    open_format_graph_driver(&mut driver, &g_xy)?;
-    driver.click_widget_id("edit.tab.format_graph.appearance")?;
-    let val0 = widget_value(&driver, "format_graph.bar_border_width_pt")?;
-    driver.click_widget_id("format_graph.series_next")?;
-    assert_ne!(val0, widget_value(&driver, "format_graph.bar_border_width_pt")?);
+    open_graph_inspector_driver(&mut driver, &g_xy, "data")?;
+    inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.bar_border_width_pt")?;
+    let val0 = widget_value(&driver, "inspector.graph.bar_border_width_pt")?;
+    inspector_click(&mut driver, "inspector.graph.series.1")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.bar_border_width_pt")?;
+    assert_ne!(val0, widget_value(&driver, "inspector.graph.bar_border_width_pt")?);
     Ok(())
 }
 
 #[test]
 fn fa_sec18_18_all_16_locales_modal_translations_and_partial_helpers_removed() -> TestRes {
-    assert_eq!((LOCALES.len(), catalog_len(), missing_translations().is_empty()), (16, 1139, true));
+    assert_eq!((LOCALES.len(), catalog_len(), missing_translations().is_empty()), (16, 1192, true));
     for key in [
         "prefs.title",
         "prefs.cat.shortcuts",

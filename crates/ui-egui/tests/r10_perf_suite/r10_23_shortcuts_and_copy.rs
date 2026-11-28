@@ -147,11 +147,11 @@ fn r10_23_pane_toggle_shortcuts_navigator_inspector_family_human_path() -> TestR
     h.driver.press_egui_key(Key::I, ctrl_s);
     assert!(!h.driver.state().views.trailing_collapsed_rail);
 
-    assert!(h.app().family_open);
-    h.driver.press_egui_key(Key::L, cmd_s);
     assert!(!h.app().family_open);
-    h.driver.press_egui_key(Key::L, ctrl_s);
+    h.driver.press_egui_key(Key::L, cmd_s);
     assert!(h.app().family_open);
+    h.driver.press_egui_key(Key::L, ctrl_s);
+    assert!(!h.app().family_open);
 
     // Arabic (`ar`) @ 1.5x HiDPI toggle parity.
     assert_eq!(h.app_mut().set_locale("ar"), "ar");

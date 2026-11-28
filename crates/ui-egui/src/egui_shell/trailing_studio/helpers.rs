@@ -5,8 +5,9 @@ use egui::{Color32, Pos2, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
-use crate::i18n::{is_rtl_locale, tr};
+use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use crate::i18n::{LocalePreset, is_rtl_locale, tr};
 use crate::inspect::ZLayer;
 
 use super::{StudioContextSurface, TrailingStudioContext};
@@ -83,10 +84,10 @@ pub(super) fn studio_chip_with_shortcut(
             enabled: spec.enabled,
             accent_text_when_selected: false,
             border_override: spec.border_override,
-            value: None,
+            value: Some(json!({ "selected": spec.selected })),
             disabled_reason: spec.disabled_reason,
             z_layer: ZLayer::Workspace,
-            skip_offscreen: false,
+            skip_offscreen: true,
             clip_interact_to_viewport: true,
             tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
         },
@@ -167,10 +168,10 @@ pub(super) fn studio_sized_button_with_shortcut(
             enabled: spec.enabled,
             accent_text_when_selected: false,
             border_override: None,
-            value: None,
+            value: Some(json!({ "selected": spec.selected })),
             disabled_reason: spec.disabled_reason,
             z_layer: ZLayer::Workspace,
-            skip_offscreen: false,
+            skip_offscreen: true,
             clip_interact_to_viewport: true,
             tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
         },
@@ -421,5 +422,345 @@ pub(super) fn render_canvas_media_buttons(
         ) {
             intents.push_ui("ui.embeddedTable.format.open", json!({ "sheet_id": spec.sheet_id.as_str(), spec.idx_key: idx }));
         }
+    }
+}
+
+pub(super) fn format_localized_draft_f64(value: f64, preset: &LocalePreset) -> String {
+    let normalized = if value == 0.0 { 0.0 } else { value };
+    let text = format!("{normalized}");
+    if preset.decimal_separator != '.' { text.replace('.', &preset.decimal_separator.to_string()) } else { text }
+}
+
+/// Token-styled collapsible section disclosure row with crisp `1.5 pt` vector chevron.
+pub(super) fn studio_disclosure_button(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    open: bool,
+    enabled: bool,
+) -> bool {
+    let m = tokens.metrics;
+    let width = ui.available_width().max(48.0);
+    let height = m.min_hit_target_pt;
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + height <= vis_clip.top() {
+        ui.allocate_space(Vec2::new(width, height));
+        return false;
+    }
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), if enabled { Sense::click() } else { Sense::hover() });
+    if ui.is_rect_visible(rect) {
+        let fill = if !enabled {
+            tokens.panel_bg
+        } else if resp.hovered() {
+            tokens.hover_bg
+        } else {
+            tokens.surface_recessed
+        };
+        let r = egui::CornerRadius::same(m.radius_md);
+        ui.painter().rect(rect, r, fill, Stroke::new(m.stroke_thin_pt, tokens.divider), StrokeKind::Inside);
+
+        let chev_cx = rect.left() + m.space_md;
+        let chev_cy = rect.center().y;
+        let chev_col = if enabled { tokens.text_muted } else { tokens.text_disabled };
+        let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, chev_col);
+        if open {
+            let p0 = Pos2::new(chev_cx - 3.5, chev_cy - 2.0);
+            let p1 = Pos2::new(chev_cx, chev_cy + 2.0);
+            let p2 = Pos2::new(chev_cx + 3.5, chev_cy - 2.0);
+            ui.painter().line_segment([p0, p1], chev_stroke);
+            ui.painter().line_segment([p1, p2], chev_stroke);
+        } else {
+            let p0 = Pos2::new(chev_cx - 2.0, chev_cy - 3.5);
+            let p1 = Pos2::new(chev_cx + 2.0, chev_cy);
+            let p2 = Pos2::new(chev_cx - 2.0, chev_cy + 3.5);
+            ui.painter().line_segment([p0, p1], chev_stroke);
+            ui.painter().line_segment([p1, p2], chev_stroke);
+        }
+
+        let fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
+        let text_x = rect.left() + m.space_xl + m.space_xs;
+        let max_w = (rect.right() - text_x - m.space_sm).max(16.0);
+        let (galley, _) =
+            crate::egui_shell::ui_kit::elided_galley(ui.painter(), label, egui::FontId::proportional(m.font_ui_body_pt), fg, max_w, false);
+        ui.painter().with_clip_rect(rect).galley(Pos2::new(text_x, rect.center().y - galley.size().y * 0.5), galley, fg);
+    }
+
+    let acc_lbl = label.to_owned();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, acc_lbl.clone()));
+    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id,
+                role: "button",
+                label,
+                command_id: None,
+                value: Some(json!({ "expanded": open })),
+                enabled,
+                disabled_reason: (!enabled).then_some("modal dialog is active"),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
+    enabled && resp.clicked()
+}
+
+pub(super) struct StudioMenuTriggerSpec<'a> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) value_text: &'a str,
+    pub(super) tooltip: &'a str,
+    pub(super) swatch: Option<Color32>,
+    pub(super) open: bool,
+    pub(super) enabled: bool,
+    pub(super) command_id: Option<&'a str>,
+}
+
+/// Compact dropdown menu trigger row (`24 pt` tall) with optional color swatch and vector chevron.
+pub(super) fn studio_menu_trigger(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioMenuTriggerSpec<'_>,
+) -> (egui::Response, bool) {
+    let m = tokens.metrics;
+    let width = ui.available_width().max(64.0);
+    let height = m.min_hit_target_pt;
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if !spec.open && (row_top >= vis_clip.bottom() || row_top + height <= vis_clip.top()) {
+        let (_, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        return (resp, false);
+    }
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), if spec.enabled { Sense::click() } else { Sense::hover() });
+    let clean_label = spec.label.trim_end_matches([':', '：', ' ']);
+    let combined_label = format!("{clean_label}: {}", spec.value_text);
+
+    if ui.is_rect_visible(rect) {
+        let fill = if !spec.enabled {
+            tokens.panel_bg
+        } else if spec.open {
+            tokens.active_bg
+        } else if resp.hovered() {
+            tokens.hover_bg
+        } else {
+            tokens.button_bg
+        };
+        let border_col = if spec.open && spec.enabled {
+            tokens.accent
+        } else if spec.enabled && resp.hovered() {
+            tokens.text_muted
+        } else {
+            tokens.border
+        };
+        let r = egui::CornerRadius::same(m.radius_md);
+        ui.painter().rect(rect, r, fill, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
+
+        let mut cursor_x = rect.left() + m.space_sm;
+        if let Some(sw) = spec.swatch {
+            let sw_side = m.space_md + m.space_xs;
+            let sw_rect = egui::Rect::from_min_size(Pos2::new(cursor_x, rect.center().y - sw_side * 0.5), Vec2::splat(sw_side));
+            ui.painter().rect_filled(sw_rect, egui::CornerRadius::same(m.radius_sm), sw);
+            ui.painter().rect_stroke(
+                sw_rect,
+                egui::CornerRadius::same(m.radius_sm),
+                Stroke::new(m.stroke_thin_pt, tokens.border),
+                StrokeKind::Inside,
+            );
+            cursor_x += sw_side + m.space_sm;
+        }
+
+        let chev_x = rect.right() - m.space_md;
+        let chev_y = rect.center().y;
+        let chev_col = if spec.enabled { tokens.text_muted } else { tokens.text_disabled };
+        let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, chev_col);
+        ui.painter().line_segment([Pos2::new(chev_x - 3.0, chev_y - 1.5), Pos2::new(chev_x, chev_y + 2.0)], chev_stroke);
+        ui.painter().line_segment([Pos2::new(chev_x, chev_y + 2.0), Pos2::new(chev_x + 3.0, chev_y - 1.5)], chev_stroke);
+
+        let fg = if spec.enabled { tokens.text_primary } else { tokens.text_disabled };
+        let text_max_w = (chev_x - m.space_sm - cursor_x).max(16.0);
+        let (galley, _) = crate::egui_shell::ui_kit::elided_galley(
+            ui.painter(),
+            &combined_label,
+            egui::FontId::proportional(m.font_ui_body_pt),
+            fg,
+            text_max_w,
+            false,
+        );
+        ui.painter().with_clip_rect(rect).galley(Pos2::new(cursor_x, rect.center().y - galley.size().y * 0.5), galley, fg);
+    }
+
+    let acc_lbl = combined_label.clone();
+    let en = spec.enabled;
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ComboBox, en, acc_lbl.clone()));
+    let resp = if !spec.tooltip.is_empty() {
+        crate::egui_shell::ui_kit::show_tooltip_for_control(
+            &resp,
+            tokens,
+            &combined_label,
+            false,
+            crate::egui_shell::ui_kit::TooltipSpec::new(spec.label).with_summary(spec.tooltip),
+        )
+    } else {
+        resp
+    };
+    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: spec.widget_id,
+                role: "combobox",
+                label: &combined_label,
+                command_id: spec.command_id,
+                value: Some(json!(spec.value_text)),
+                enabled: spec.enabled,
+                disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
+    let clicked = spec.enabled && resp.clicked();
+    (resp, clicked)
+}
+
+pub(super) struct StudioTextInputSpec<'a> {
+    pub(super) id: egui::Id,
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) hint: &'a str,
+    pub(super) width: f32,
+    pub(super) enabled: bool,
+}
+
+/// Single-line `24 pt`-minimum text input recorded in `FrameInspectMeta` at `ZLayer::Workspace`.
+pub(super) fn studio_text_input(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    text: &mut String,
+    spec: &StudioTextInputSpec<'_>,
+) -> egui::Response {
+    let min_h = tokens.metrics.min_hit_target_pt;
+    let w = spec.width.max(min_h);
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    let is_focused = ui.ctx().memory(|m| m.has_focus(spec.id));
+    if !is_focused && (row_top >= vis_clip.bottom() || row_top + min_h <= vis_clip.top()) {
+        let (_, resp) = ui.allocate_exact_size(Vec2::new(w, min_h), Sense::hover());
+        return resp;
+    }
+    let edit = egui::TextEdit::singleline(text).id(spec.id).hint_text(spec.hint).desired_width(w).min_size(Vec2::new(w, min_h));
+    let resp = ui.add_enabled(spec.enabled, edit);
+    if resp.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: spec.widget_id,
+                role: "textbox",
+                label: spec.label,
+                command_id: None,
+                value: Some(json!(text.as_str())),
+                enabled: spec.enabled,
+                disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
+    resp
+}
+
+pub(super) struct StudioLengthSpinnerSpec<'a> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) command_id: Option<&'a str>,
+    pub(super) value_pt: f64,
+    pub(super) min_pt: f64,
+    pub(super) max_pt: f64,
+    pub(super) step_pt: f64,
+    pub(super) enabled: bool,
+    pub(super) allow_unit_switch: bool,
+}
+
+/// Workspace-layer length spinner (`pt` / `mm` / `in`) returning `Some(pt)` once on commit.
+pub(super) fn studio_length_spinner_pt(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioLengthSpinnerSpec<'_>,
+    state: &mut ScrubUnitFieldState,
+) -> Option<f64> {
+    let unit = if spec.allow_unit_switch && state.unit.is_length() { state.unit } else { ScrubUnitKind::Points };
+    if !spec.allow_unit_switch && state.unit != ScrubUnitKind::Points {
+        state.unit = ScrubUnitKind::Points;
+    }
+    let disp_in = unit.from_points(spec.value_pt);
+    let disp_min = unit.from_points(spec.min_pt);
+    let disp_max = unit.from_points(spec.max_pt);
+    let step_disp = unit.from_points(spec.step_pt).max(0.001);
+    let dec = match unit {
+        ScrubUnitKind::Millimeters => 2,
+        ScrubUnitKind::Inches => 3,
+        _ => 1,
+    };
+    let cfg = ScrubUnitFieldConfig {
+        command_id: spec.command_id,
+        step_per_pt: step_disp,
+        decimals: dec,
+        enabled: spec.enabled,
+        disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
+        allow_unit_switch: spec.allow_unit_switch,
+        z_layer: ZLayer::Workspace,
+        ..ScrubUnitFieldConfig::new(spec.widget_id, spec.label, disp_min, disp_max)
+    };
+    let out = render_scrub_unit_field(ui, disp_in, state, cfg, tokens, meta);
+    let lo = spec.min_pt.min(spec.max_pt);
+    let hi = spec.min_pt.max(spec.max_pt);
+    out.committed_value.map(|v| unit.to_points(v).clamp(lo, hi))
+}
+
+/// Workspace-layer dimensionless numeric spinner returning `Some(val)` once on commit.
+pub(super) fn studio_numeric_spinner(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    value: f64,
+    state: &mut ScrubUnitFieldState,
+    cfg: ScrubUnitFieldConfig<'_>,
+) -> Option<f64> {
+    let ws_cfg = ScrubUnitFieldConfig { z_layer: ZLayer::Workspace, ..cfg };
+    render_scrub_unit_field(ui, value, state, ws_cfg, tokens, meta).committed_value
+}
+
+pub(super) fn record_studio_error_label(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, widget_id: &str, text: &str) {
+    let resp = ui.add(egui::Label::new(egui::RichText::new(text).color(tokens.link_red)).wrap());
+    if resp.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id,
+                role: "text",
+                label: text,
+                command_id: None,
+                value: None,
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
     }
 }

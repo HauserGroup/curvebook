@@ -17,7 +17,6 @@ use crate::egui_shell::ui_kit::{
 };
 use crate::egui_shell::{
     ActionRank, FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent,
-    WorkspacePreset,
 };
 use crate::i18n::{LOCALES, locale_picker_label, normalize_locale};
 use crate::inspect::ZLayer;
@@ -51,13 +50,6 @@ pub fn submenu_variants_for_command(command_id: &str) -> Option<&'static [(&'sta
             ("Tritanopia", "tritanopia"),
             ("Grayscale Print", "grayscale"),
         ]),
-        "ui.workspacePreset.set" => Some(&[
-            ("Default", "default"),
-            ("Data Prep", "data_prep"),
-            ("Modeling", "modeling"),
-            ("Publication", "publication"),
-            ("Compact", "compact"),
-        ]),
         "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => Some(&[
             ("Single Column (88 mm)", "SingleColumn88mm"),
             ("1.5 Column (130 mm)", "ColumnAndHalf130mm"),
@@ -70,7 +62,7 @@ pub fn submenu_variants_for_command(command_id: &str) -> Option<&'static [(&'sta
     }
 }
 
-fn is_submenu_variant_selected(app: &UiApp, workspace_preset: WorkspacePreset, command_id: &str, variant: &str) -> Option<bool> {
+fn is_submenu_variant_selected(app: &UiApp, command_id: &str, variant: &str) -> Option<bool> {
     match command_id {
         "ui.theme.set" => {
             let active = match app.theme.mode {
@@ -81,7 +73,6 @@ fn is_submenu_variant_selected(app: &UiApp, workspace_preset: WorkspacePreset, c
             Some(active == variant)
         }
         "ui.previewFilter.set" => Some(app.preview_filter.as_str() == variant),
-        "ui.workspacePreset.set" => Some(workspace_preset.as_str() == variant),
         _ => None,
     }
 }
@@ -169,11 +160,10 @@ pub fn collect_in_window_menu_sections(app: &UiApp) -> Vec<InWindowMenuSectionPa
         .collect()
 }
 
-/// Persistent `egui_shell` top chrome state (split/preset/overflow popups, inline search, and active in-window menu).
+/// Persistent `egui_shell` top chrome state (split/overflow popups, inline search, and active in-window menu).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TopChromeEguiState {
     pub split_menu_open: bool,
-    pub preset_menu_open: bool,
     pub overflow_menu_open: bool,
     pub active_in_window_menu: Option<String>,
     pub search_query: String,
@@ -184,7 +174,6 @@ pub struct TopChromeEguiState {
 impl TopChromeEguiState {
     fn close_all_popups(&mut self) {
         self.split_menu_open = false;
-        self.preset_menu_open = false;
         self.overflow_menu_open = false;
         self.active_in_window_menu = None;
         self.search_dropdown_open = false;
@@ -192,7 +181,6 @@ impl TopChromeEguiState {
 
     fn close_menus_keep_search(&mut self) {
         self.split_menu_open = false;
-        self.preset_menu_open = false;
         self.overflow_menu_open = false;
         self.active_in_window_menu = None;
     }
@@ -204,7 +192,6 @@ pub struct TopChromeContext<'a> {
     pub tokens: &'a Tokens,
     pub decision: &'a HybridCoexistenceDecision,
     pub layout: ResponsiveShellLayout,
-    pub workspace_preset: WorkspacePreset,
     pub launcher_open: bool,
     pub host_draws_menu_bar: bool,
     pub project_title: &'a str,
@@ -280,7 +267,6 @@ struct Tier2OverflowState {
 struct TopMenuButtonSpec<'a> {
     app: &'a UiApp,
     tokens: &'a Tokens,
-    workspace_preset: WorkspacePreset,
     sec: &'a InWindowMenuSectionParity,
     sec_w: f32,
     enabled: bool,
@@ -291,7 +277,6 @@ struct MenuRenderCtx<'a> {
     app: &'a UiApp,
     tokens: &'a Tokens,
     locale: &'a str,
-    workspace_preset: WorkspacePreset,
 }
 
 struct Tier2ActionInput<'a> {
@@ -412,11 +397,7 @@ pub fn render_top_chrome(
         render_tier2_overflow_popup(ui.ctx(), &popup_ctx, state, &tier2_overflow.items, anchor, meta, intents);
     }
 
-    report.menu_popup_open = state.active_in_window_menu.is_some()
-        || state.split_menu_open
-        || state.preset_menu_open
-        || state.overflow_menu_open
-        || state.search_dropdown_open;
+    report.menu_popup_open = state.active_in_window_menu.is_some() || state.split_menu_open || state.overflow_menu_open || state.search_dropdown_open;
     report
 }
 
@@ -501,13 +482,7 @@ fn render_inline_menu_bar(
         egui::MenuBar::new().ui(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (sec, &sec_w) in sections.iter().take(visible_count).zip(measured_widths.iter()) {
-                render_top_menu_button(
-                    ui,
-                    TopMenuButtonSpec { app, tokens, workspace_preset: ctx_in.workspace_preset, sec, sec_w, enabled },
-                    state,
-                    meta,
-                    intents,
-                );
+                render_top_menu_button(ui, TopMenuButtonSpec { app, tokens, sec, sec_w, enabled }, state, meta, intents);
             }
             if visible_count < sections.len() {
                 let ov_btn = egui::Button::new(overflow_lbl)
@@ -534,7 +509,7 @@ fn render_inline_menu_bar(
                     },
                 );
                 if enabled {
-                    let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale, workspace_preset: ctx_in.workspace_preset };
+                    let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale };
                     egui::Popup::menu(&ov_resp).show(|ui| {
                         state.active_in_window_menu = Some(String::from("menu.bar.overflow"));
                         for sec in &sections[visible_count..] {
@@ -556,7 +531,7 @@ fn render_top_menu_button(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let TopMenuButtonSpec { app, tokens, workspace_preset, sec, sec_w, enabled } = spec;
+    let TopMenuButtonSpec { app, tokens, sec, sec_w, enabled } = spec;
     let (galley, ellipsized) = layout_single_line_job(ui.painter(), &sec.title, (sec_w - 10.0).max(16.0), tokens.text_primary, 12.0);
     let resp = ui.add_enabled_ui(enabled, |ui| ui.allocate_response(Vec2::new(sec_w, 22.0), Sense::click())).inner;
     let is_open = enabled && egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
@@ -602,7 +577,7 @@ fn render_top_menu_button(
     }
 
     if enabled {
-        let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale, workspace_preset };
+        let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale };
         egui::Popup::menu(&resp).show(|ui| {
             state.active_in_window_menu = Some(sec.menu_key.clone());
             render_section_menu_nodes(ui, mctx, &sec.nodes, meta, intents);
@@ -706,7 +681,7 @@ fn render_menu_leaf_item(
     if let Some(variants) = submenu_variants_for_command(&item.command_id) {
         let sub = ui.menu_button(&item.label, |ui| {
             for &(v_label, variant) in variants {
-                let is_selected = is_submenu_variant_selected(mctx.app, mctx.workspace_preset, &item.command_id, variant);
+                let is_selected = is_submenu_variant_selected(mctx.app, &item.command_id, variant);
                 let mut btn = egui::Button::new(v_label);
                 if is_selected == Some(true) {
                     btn = btn.selected(true);
@@ -871,11 +846,6 @@ fn push_menu_command_intent(app: &UiApp, command_id: &str, variant: Option<&str>
             "ui.theme.set" => intents.push_ui("ui.theme.set", json!({ "mode": var })),
             "ui.locale.set" => intents.push_ui("ui.locale.set", json!({ "locale": var })),
             "ui.previewFilter.set" => intents.push_ui("ui.previewFilter.set", json!({ "filter": var })),
-            "ui.workspacePreset.set" => {
-                if let Some(preset) = WorkspacePreset::parse(var) {
-                    intents.push(UiIntent::ApplyWorkspacePreset { preset });
-                }
-            }
             "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => {
                 let mut params = json!({ "preset": var, "resize_mode": "KeepTypographyPt" });
                 if let Some(sid) = super::command_palette::resolve_renderable_sheet_id_for_menu(app.document())
@@ -887,6 +857,11 @@ fn push_menu_command_intent(app: &UiApp, command_id: &str, variant: Option<&str>
             }
             other => intents.push_ui(other, json!({ "value": var })),
         }
+        return;
+    }
+    if matches!(command_id, "ui.import.data.open" | "table.importCsv" | "table.importXlsx") {
+        intents
+            .push(UiIntent::RequestSpreadsheetImport(crate::SpreadsheetImportRequest::choose_file(crate::SpreadsheetImportTrigger::MenuOrCommand)));
         return;
     }
     if crate::menus::is_desktop_host_routed_command(command_id) {
@@ -1833,8 +1808,8 @@ fn collect_tier2_actions(app: &UiApp, modal_enabled: bool) -> Vec<Tier2ActionSpe
                 app,
                 Tier2ActionInput {
                     widget_id: "toolbar.empty.import",
-                    label: tr(&app.locale, "menu.file.import"),
-                    command_id: "ui.import.reshape.open",
+                    label: tr(&app.locale, "cmd.ui.import.data.open"),
+                    command_id: "ui.import.data.open",
                     params: json!({}),
                     enabled: modal_enabled,
                     disabled_reason: None,
@@ -2047,21 +2022,9 @@ fn collect_tier2_actions(app: &UiApp, modal_enabled: bool) -> Vec<Tier2ActionSpe
             actions.push(make_ui_action(
                 app,
                 Tier2ActionInput {
-                    widget_id: "toolbar.axes",
-                    label: tr(&app.locale, "toolbar.axes"),
-                    command_id: "ui.graph.axes.open",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: false,
-                },
-            ));
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.format_graph",
-                    label: tr(&app.locale, "menu.graph.format_graph"),
-                    command_id: "ui.graph.format.open",
+                    widget_id: "toolbar.format",
+                    label: tr(&app.locale, "toolbar.format"),
+                    command_id: "ui.inspector.open",
                     params: json!({}),
                     enabled: modal_enabled,
                     disabled_reason: None,
@@ -2313,6 +2276,13 @@ fn make_ui_action(app: &UiApp, input: Tier2ActionInput<'_>) -> Tier2ActionSpec {
 fn emit_tier2_action_intent(act: &Tier2ActionSpec, intents: &mut PendingUiIntents) {
     if let Some(rs_id) = act.retarget_sheet_id.as_ref() {
         intents.push(UiIntent::OpenRetargetDialog { result_sheet_id: rs_id.clone(), target_data_sheet_id: None });
+        return;
+    }
+    if act.command_id == "ui.import.data.open" {
+        intents.push(UiIntent::RequestSpreadsheetImport(crate::SpreadsheetImportRequest::from_command_params(
+            &act.params,
+            crate::SpreadsheetImportTrigger::MenuOrCommand,
+        )));
         return;
     }
     if act.is_engine {

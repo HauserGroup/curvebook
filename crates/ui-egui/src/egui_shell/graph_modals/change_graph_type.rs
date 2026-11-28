@@ -63,7 +63,13 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
         draft.recommended_options()
     };
 
-    let cols = if gctx.body_w >= 540.0 { 2 } else { 1 };
+    let cols = if gctx.body_w >= 640.0 {
+        3
+    } else if gctx.body_w >= 440.0 {
+        2
+    } else {
+        1
+    };
     let card_w = ((gctx.body_w - 8.0 * ((cols - 1) as f32)) / (cols as f32)).max(180.0);
 
     for row_chunk in base_options.chunks(cols) {
@@ -78,37 +84,52 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
                 }
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(3.0);
     }
 
     ui.add_space(6.0);
     ui.separator();
     ui.add_space(6.0);
 
-    // Summary & Error Bar adaptive controls + compatibility hint.
+    let vis_clip = if gctx.meta.viewport_rect.is_positive() { ui.clip_rect().intersect(gctx.meta.viewport_rect) } else { ui.clip_rect() };
     let active_opt = GRAPH_TYPE_OPTIONS.iter().find(|o| o.id == draft.selected_option_id).copied();
     let supports_summary = active_opt.is_some_and(|o| matches!(o.graph_kind, GraphKind::Column | GraphKind::Grouped | GraphKind::Xy));
     if supports_summary {
-        render_cgt_summary_and_error_bars(ui, gctx, &mut draft, &mut dirty);
+        if ui.cursor().top() < vis_clip.bottom() {
+            render_cgt_summary_and_error_bars(ui, gctx, &mut draft, &mut dirty);
+        } else {
+            ui.allocate_space(Vec2::new(gctx.body_w, 56.0));
+        }
         ui.add_space(6.0);
     }
 
     let is_survival = draft.selected_option_id.starts_with("survival.") || draft.source_table_kind == Some(TableKind::Survival);
     if is_survival {
-        render_cgt_survival_options(ui, gctx, &mut draft, &mut dirty);
+        if ui.cursor().top() < vis_clip.bottom() {
+            render_cgt_survival_options(ui, gctx, &mut draft, &mut dirty);
+        } else {
+            ui.allocate_space(Vec2::new(gctx.body_w, 56.0));
+        }
         ui.add_space(6.0);
     }
 
     // Compatibility Hint Banner.
     let hint_text = build_compatibility_hint(draft.source_table_kind, draft.column_design_hint, active_opt.as_ref(), gctx.locale);
-    egui::Frame::group(ui.style()).fill(gctx.tokens.panel_bg).stroke(Stroke::new(1.0, gctx.tokens.border)).corner_radius(CornerRadius::same(4)).show(
-        ui,
-        |ui| {
-            ui.set_max_width((gctx.body_w - 14.0).max(160.0));
-            let lbl_resp = ui.add(egui::Label::new(egui::RichText::new(&hint_text).small()).wrap());
-            record_label(ui, &lbl_resp, gctx.meta, "graph_type.compatibility_hint", &hint_text);
-        },
-    );
+    if ui.cursor().top() < vis_clip.bottom() {
+        egui::Frame::group(ui.style())
+            .fill(gctx.tokens.panel_bg)
+            .stroke(Stroke::new(1.0, gctx.tokens.border))
+            .corner_radius(CornerRadius::same(4))
+            .show(ui, |ui| {
+                ui.set_max_width((gctx.body_w - 14.0).max(160.0));
+                let lbl_resp = ui.add(egui::Label::new(egui::RichText::new(&hint_text).small()).wrap());
+                if lbl_resp.rect.intersect(vis_clip).is_positive() {
+                    record_label(ui, &lbl_resp, gctx.meta, "graph_type.compatibility_hint", &hint_text);
+                }
+            });
+    } else {
+        ui.allocate_space(Vec2::new(gctx.body_w, 32.0));
+    }
 
     ui.add_space(6.0);
     render_live_dataset_preview(ui, state, gctx, &draft);
@@ -285,7 +306,13 @@ fn render_graph_type_card(
     selected: bool,
     compatible: bool,
 ) -> Response {
-    let card_h = 56.0_f32;
+    let card_h = 46.0_f32;
+    let vis_clip = if gctx.meta.viewport_rect.is_positive() { ui.clip_rect().intersect(gctx.meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + card_h <= vis_clip.top() {
+        let (_, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
+        return resp;
+    }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
     let stroke_color = if selected { gctx.tokens.accent } else { gctx.tokens.border };
     let fill_color = if selected {
@@ -297,38 +324,40 @@ fn render_graph_type_card(
     };
     ui.painter().rect(rect, CornerRadius::same(6), fill_color, Stroke::new(if selected { 1.5 } else { 1.0 }, stroke_color), StrokeKind::Inside);
 
-    let thumb_rect = Rect::from_min_size(rect.min + Vec2::new(8.0, 8.0), Vec2::new(40.0, 40.0));
+    let thumb_rect = Rect::from_min_size(rect.min + Vec2::new(7.0, 7.0), Vec2::new(32.0, 32.0));
     paint_thumbnail_glyph(ui.painter(), thumb_rect, opt.thumbnail, gctx.tokens);
 
-    let text_x = thumb_rect.right() + 8.0;
-    let text_w = (rect.right() - text_x - 8.0).max(40.0);
-    let (title_galley, elided) = layout_elided(ui.painter(), opt.label, text_w, gctx.tokens.text_primary, 12.0);
-    ui.painter().galley(Pos2::new(text_x, rect.top() + 8.0), title_galley, gctx.tokens.text_primary);
+    let text_x = thumb_rect.right() + 7.0;
+    let text_w = (rect.right() - text_x - 6.0).max(40.0);
+    let (title_galley, elided) = layout_elided(ui.painter(), opt.label, text_w, gctx.tokens.text_primary, 11.5);
+    ui.painter().galley(Pos2::new(text_x, rect.top() + 6.0), title_galley, gctx.tokens.text_primary);
 
     let tag = if compatible { opt.subtitle } else { "Cross-table format hint" };
-    let (sub_galley, _) = layout_elided(ui.painter(), tag, text_w, gctx.tokens.text_muted, 10.5);
-    ui.painter().galley(Pos2::new(text_x, rect.top() + 28.0), sub_galley, gctx.tokens.text_muted);
+    let (sub_galley, _) = layout_elided(ui.painter(), tag, text_w, gctx.tokens.text_muted, 10.0);
+    ui.painter().galley(Pos2::new(text_x, rect.top() + 24.0), sub_galley, gctx.tokens.text_muted);
 
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, opt.label));
     if elided || resp.hovered() {
         resp.clone().on_hover_text(format!("{}\n{}", opt.label, opt.subtitle));
     }
-    gctx.meta.record_response(
-        ui,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id: &format!("graph_type.card.{}", opt.id),
-            role: "option",
-            label: opt.label,
-            command_id: None,
-            value: Some(json!({ "selected": selected, "compatible": compatible })),
-            enabled: true,
-            disabled_reason: None,
-            z_layer: ZLayer::ModalDialog,
-            ellipsized: elided,
-            full_label: elided.then_some(opt.label),
-        },
-    );
+    if rect.intersect(vis_clip).is_positive() {
+        gctx.meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: &format!("graph_type.card.{}", opt.id),
+                role: "option",
+                label: opt.label,
+                command_id: None,
+                value: Some(json!({ "selected": selected, "compatible": compatible })),
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::ModalDialog,
+                ellipsized: elided,
+                full_label: elided.then_some(opt.label),
+            },
+        );
+    }
     resp
 }
 
@@ -559,7 +588,13 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
     ui.label(egui::RichText::new(tr(gctx.locale, "w5.graph_type.preview")).strong());
     ui.add_space(3.0);
     let preview_w = gctx.body_w;
-    let preview_h = 112.0_f32;
+    let preview_h = 96.0_f32;
+    let vis_clip = if gctx.meta.viewport_rect.is_positive() { ui.clip_rect().intersect(gctx.meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + preview_h <= vis_clip.top() {
+        ui.allocate_space(Vec2::new(preview_w, preview_h));
+        return;
+    }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(preview_w, preview_h), Sense::hover());
     ui.painter().rect(rect, CornerRadius::same(6), Color32::WHITE, Stroke::new(1.0, gctx.tokens.border), StrokeKind::Inside);
 
@@ -588,24 +623,26 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
         }
     }
 
-    let preview_lbl = tr(gctx.locale, "w5.graph_type.preview").to_owned();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, preview_lbl.clone()));
-    gctx.meta.record_response(
-        ui,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id: "graph_type.preview_pane",
-            role: "img",
-            label: tr(gctx.locale, "w5.graph_type.preview"),
-            command_id: None,
-            value: Some(json!({ "selected_option": draft.selected_option_id })),
-            enabled: true,
-            disabled_reason: None,
-            z_layer: ZLayer::ModalDialog,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
+    if rect.intersect(vis_clip).is_positive() {
+        let preview_lbl = tr(gctx.locale, "w5.graph_type.preview").to_owned();
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, preview_lbl.clone()));
+        gctx.meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: "graph_type.preview_pane",
+                role: "img",
+                label: tr(gctx.locale, "w5.graph_type.preview"),
+                command_id: None,
+                value: Some(json!({ "selected_option": draft.selected_option_id })),
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::ModalDialog,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
 }
 
 const QUAD_BEZIER_STEPS: usize = 8;

@@ -261,6 +261,9 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                 app.egui_views.trailing_collapsed_rail = false;
             }
         }
+        UiIntent::OpenGraphInspector { sheet_id, tab, axis, series_index } => {
+            crate::control_io::open_graph_inspector_direct(app, sheet_id.as_ref(), tab, axis, series_index)?;
+        }
         UiIntent::SetFocusPane { pane } => {
             app.nav.active_pane = pane;
         }
@@ -364,16 +367,8 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.egui_views.launcher_open = open;
             app.nav.welcome.open = open;
         }
-        UiIntent::ApplyWorkspacePreset { preset } => {
-            let cfg = preset.default_dock_config();
-            app.nav.navigator_open = cfg.navigator_open;
-            app.family_open = cfg.family_open;
-            app.nav.inspector_open = cfg.inspector_open;
-            app.egui_views.workspace_preset = preset;
-            app.egui_views.leading_collapsed_rail = cfg.leading_collapsed_rail;
-            app.egui_views.trailing_collapsed_rail = cfg.trailing_collapsed_rail;
-            app.egui_views.leading_width_pt = Some(cfg.leading_width_pt);
-            app.egui_views.trailing_width_pt = Some(cfg.trailing_width_pt);
+        UiIntent::ResetWorkspace => {
+            app.reset_workspace_layout();
         }
         UiIntent::SyncLeadingWidth { width_pt } => {
             let clamped = width_pt.clamp(LayoutMetrics::CANONICAL.navigator_min_w, LayoutMetrics::CANONICAL.navigator_max_w);
@@ -384,16 +379,22 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.egui_views.trailing_width_pt = Some(clamped);
         }
         UiIntent::ToggleLeadingCollapsedRail => {
-            app.egui_views.leading_collapsed_rail = !app.egui_views.leading_collapsed_rail;
-            if !app.egui_views.leading_collapsed_rail {
+            if !app.nav.navigator_open {
                 app.nav.navigator_open = true;
+                app.egui_views.leading_collapsed_rail = false;
+            } else {
+                app.egui_views.leading_collapsed_rail = !app.egui_views.leading_collapsed_rail;
             }
+            app.reconcile_focus_after_pane_visibility_change();
         }
         UiIntent::ToggleTrailingCollapsedRail => {
-            app.egui_views.trailing_collapsed_rail = !app.egui_views.trailing_collapsed_rail;
-            if !app.egui_views.trailing_collapsed_rail {
+            if !app.nav.inspector_open {
                 app.nav.inspector_open = true;
+                app.egui_views.trailing_collapsed_rail = false;
+            } else {
+                app.egui_views.trailing_collapsed_rail = !app.egui_views.trailing_collapsed_rail;
             }
+            app.reconcile_focus_after_pane_visibility_change();
         }
         UiIntent::HistoryBack => return step_history_intent(app, false),
         UiIntent::HistoryForward => return step_history_intent(app, true),
@@ -510,11 +511,6 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
             app.canvas_dialogs.insert_model_equation = *state;
             Ok(UiIntentOutcome::ShellUpdated)
         }
-        UiIntent::SwitchFormatAxesTarget { target } => {
-            let doc = app.document().clone();
-            app.canvas_dialogs.format_axes.switch_target_axis_preserving_thresholds(target, Some(&doc));
-            Ok(UiIntentOutcome::ShellUpdated)
-        }
         UiIntent::SetCommandPaletteQuery { query } => {
             app.canvas_dialogs.command_palette.query.clone_from(&query);
             #[cfg(not(target_arch = "wasm32"))]
@@ -549,6 +545,12 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
         | UiIntent::PasteClipboardIntoImportReshape
         | UiIntent::CommitImportWizard { .. }
         | UiIntent::CloseImportWizard
+        | UiIntent::RequestSpreadsheetImport(_)
+        | UiIntent::UpdateImportDataPreview(_)
+        | UiIntent::LoadImportDataPreviewPath { .. }
+        | UiIntent::CommitImportDataPreview
+        | UiIntent::OpenPlateMapFromImportPreview
+        | UiIntent::CloseImportDataPreview
         | UiIntent::SavePlateMapFile { .. }
         | UiIntent::LoadPlateMapFile { .. }
         | UiIntent::LoadPlateLayoutFromSheet { .. }
@@ -580,8 +582,6 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
         | UiIntent::UpdatePowerWizardState(_)
         | UiIntent::CommitPowerWizard { .. }
         | UiIntent::UpdateChangeGraphTypeState(_)
-        | UiIntent::UpdateFormatGraphState(_)
-        | UiIntent::UpdateFormatAxesState(_)
         | UiIntent::UpdateBubblePlotState(_)
         | UiIntent::UpdatePairwiseState(_)
         | UiIntent::UpdatePageLayoutState(_)
@@ -667,7 +667,7 @@ fn apply_search_and_find_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                 && app.canvas_dialogs.open_analyze_dialog(&doc, &source_id)
             {
                 app.canvas_dialogs.analyze.select_catalog_entry("fit.nonlinear");
-                app.canvas_dialogs.analyze.equation_id = equation_id;
+                app.canvas_dialogs.analyze.set_equation_id(equation_id);
             }
         }
         UiIntent::JumpToDataColumn { sheet_id, col } => {
@@ -925,6 +925,52 @@ fn apply_wave4_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
         }
         UiIntent::CloseImportWizard => {
             app.grid.import_wizard.open = false;
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
+        UiIntent::RequestSpreadsheetImport(request) => {
+            app.open_spreadsheet_import_request(&request).map_err(|msg| EngineError::with_code(ErrorCode::BadInput, msg))?;
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
+        UiIntent::UpdateImportDataPreview(state) => {
+            let mut next = *state;
+            next.path_policy = app.session.path_policy().clone();
+            app.grid.import_preview = next;
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
+        UiIntent::LoadImportDataPreviewPath { path } => {
+            let policy = app.session.path_policy().clone();
+            let has_content = app.document().total_sheet_count() > 0 || app.session.is_dirty();
+            match app.grid.import_preview.load_from_path(&path, &policy, has_content) {
+                Ok(()) => {
+                    app.grid.import_preview.load_error = None;
+                }
+                Err(err) => {
+                    app.grid.import_preview.file_path = path;
+                    app.grid.import_preview.load_error = Some(err);
+                    app.grid.import_preview.touch();
+                }
+            }
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
+        UiIntent::CommitImportDataPreview => {
+            if app.grid.import_preview.destination == crate::import_preview_state::SpreadsheetImportDestination::OpenAsNewProject
+                && app.session.is_dirty()
+            {
+                app.egui_views.app_modals.unsaved_changes_context =
+                    crate::egui_shell::app_modals::UnsavedChangesPromptContext::ImportDataOpenAsNewProject;
+                app.egui_views.app_modals.unsaved_changes_open = true;
+                return Ok(UiIntentOutcome::ShellUpdated);
+            }
+            crate::import_preview_state::commit_spreadsheet_import_preview(app)
+        }
+        UiIntent::OpenPlateMapFromImportPreview => {
+            crate::import_preview_state::open_plate_map_editor_from_import_preview(app);
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
+        UiIntent::CloseImportDataPreview => {
+            if app.canvas_dialogs.active_dialog == ActiveDialog::ImportDataPreview {
+                app.canvas_dialogs.active_dialog = ActiveDialog::None;
+            }
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::SavePlateMapFile { path } => execute_save_plate_map_file(app, &path),
@@ -1230,8 +1276,6 @@ fn apply_wave4_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
             return Ok(UiIntentOutcome::Ui { command_id: format!("power_wizard:{action}"), result: Some(result) });
         }
         UiIntent::UpdateChangeGraphTypeState(state) => app.canvas_dialogs.change_graph_type = *state,
-        UiIntent::UpdateFormatGraphState(state) => app.canvas_dialogs.format_graph = *state,
-        UiIntent::UpdateFormatAxesState(state) => app.canvas_dialogs.format_axes = *state,
         UiIntent::UpdateBubblePlotState(state) => app.canvas_dialogs.bubble_plot = *state,
         UiIntent::UpdatePairwiseState(state) => app.canvas_dialogs.pairwise = *state,
         UiIntent::UpdatePageLayoutState(state) => app.canvas_dialogs.page_layout = *state,
@@ -1437,8 +1481,34 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.egui_views.app_modals.preferences = *draft;
         }
         UiIntent::ResolveUnsavedChanges { action } => {
-            app.egui_views.app_modals.pending_unsaved_action = Some(action);
+            let prompt_ctx = app.egui_views.app_modals.unsaved_changes_context;
             app.egui_views.app_modals.unsaved_changes_open = false;
+            app.egui_views.app_modals.unsaved_changes_context = crate::egui_shell::app_modals::UnsavedChangesPromptContext::WindowClose;
+            if prompt_ctx == crate::egui_shell::app_modals::UnsavedChangesPromptContext::ImportDataOpenAsNewProject {
+                match action {
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Cancel => {
+                        // Return cleanly to the still-open unified Import Data preview.
+                    }
+                    crate::egui_shell::app_modals::UnsavedCloseAction::DontSave => {
+                        return crate::import_preview_state::commit_spreadsheet_import_preview(app);
+                    }
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
+                        if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
+                            let _ = app.execute_command("project.save", serde_json::json!({ "path": save_path }))?;
+                            if !app.session.is_dirty() {
+                                return crate::import_preview_state::commit_spreadsheet_import_preview(app);
+                            }
+                        } else {
+                            // Hand off to desktop host Save As, then commit ImportDataOpenAsNewProject once clean.
+                            app.egui_views.app_modals.pending_unsaved_action = Some(action);
+                            app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
+                        }
+                    }
+                }
+            } else {
+                app.egui_views.app_modals.pending_unsaved_action = Some(action);
+                app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
+            }
         }
         UiIntent::OpenFindReplace { initial_query } => {
             if let Some(q) = initial_query {

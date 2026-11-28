@@ -725,6 +725,22 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     dr_wd.click_widget_id("import_wizard.xlsx.load_path")?;
     assert!(dr_wd.state().app.grid.import_wizard.xlsx_error.as_deref().is_some_and(|e| e.contains("workdir policy")));
 
+    // Unified Import Data preview also enforces RejectExternal & Workdir path policies in rendered UI.
+    let mut app_prev_rej = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
+    app_prev_rej.grid.import_preview.open_empty(&ExternalPathPolicy::RejectExternal, false);
+    app_prev_rej.canvas_dialogs.open_import_data_preview();
+    let dr_prev_rej = make_commit_driver(app_prev_rej);
+    for wid in ["import_preview.input.path", "import_preview.btn.load_path"] {
+        assert!(!dr_prev_rej.frame_meta().find_by_widget_id(wid).unwrap().enabled, "`{wid}` must be disabled under RejectExternal");
+    }
+    let mut app_prev_wd = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::workdir(wdir.path()).unwrap()));
+    app_prev_wd.grid.import_preview.open_empty(&ExternalPathPolicy::workdir(wdir.path()).unwrap(), false);
+    app_prev_wd.grid.import_preview.file_path = "../out.xlsx".into();
+    app_prev_wd.canvas_dialogs.open_import_data_preview();
+    let mut dr_prev_wd = make_commit_driver(app_prev_wd);
+    dr_prev_wd.click_widget_id("import_preview.btn.load_path")?;
+    assert!(dr_prev_wd.state().app.grid.import_preview.load_error.as_deref().is_some_and(|e| e.contains("workdir policy")));
+
     let mut app_emp = UiApp::new();
     (
         app_emp.grid.import_wizard.open,

@@ -17,7 +17,7 @@ use curvebook_ui_egui::grid_view::{ImportOriginKind, ImportWizardStage};
 use serde_json::json;
 
 use crate::common::{ShellTestState, TestRes, assert_clean_parity, commit_shell_intents, set_textbox, widget_selected};
-use crate::helpers::{exec, has_widget, make_human_driver, open_edit_params_driver, open_format_graph_driver, widget_enabled};
+use crate::helpers::{exec, has_widget, make_human_driver, open_edit_params_driver, open_graph_inspector_driver, widget_enabled};
 
 fn push_and_commit(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, intent: UiIntent) {
     driver.state_mut().intents.push(intent);
@@ -233,22 +233,23 @@ fn fa_sec18_02_save_preset_persists_across_reopen_and_reset_defaults_clears() ->
 
 #[test]
 fn fa_sec18_03_heatmap_modal_loads_existing_preserves_unmodified_and_cancels_cleanly() -> TestRes {
+    use crate::helpers::{inspector_click, scroll_inspector_to, widget_value};
+
     let (doc, gid) = build_heatmap_doc()?;
     let mut driver = make_human_driver(doc);
 
-    open_format_graph_driver(&mut driver, &gid)?;
-    let gm = &driver.state().views.graph_modals;
-    assert_eq!(
-        (gm.heatmap_colormap, gm.heatmap_reversed, gm.heatmap_auto_range, gm.heatmap_min_draft.as_str(), gm.heatmap_max_draft.as_str()),
-        (ColormapId::Plasma, true, false, "2", "42")
-    );
-    assert!((gm.heatmap_tick_angle_deg - 45.0).abs() < 1e-6);
-    assert_eq!(widget_selected(&driver, "format_graph.heatmap.cmap.Plasma"), Some(true));
+    open_graph_inspector_driver(&mut driver, &gid, "data")?;
+    inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
+    let gi = &driver.state().views.trailing_studio.graph_inspector;
+    assert_eq!((gi.heatmap_auto_range, gi.heatmap_min_draft.as_str(), gi.heatmap_max_draft.as_str()), (false, "2", "42"));
+    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.cmap.Plasma")?;
+    assert_eq!(widget_selected(&driver, "inspector.graph.heatmap.cmap.Plasma"), Some(true));
+    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.reversed")?;
+    assert_eq!(widget_value(&driver, "inspector.graph.heatmap.reversed")?, Some(json!(true)));
+    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.angle.45")?;
+    assert_eq!(widget_selected(&driver, "inspector.graph.heatmap.angle.45"), Some(true));
 
-    driver.click_widget_id("edit.tab.format_graph.heatmap_labels")?;
-    assert_eq!(widget_selected(&driver, "format_graph.heatmap.angle.45"), Some(true));
-    driver.click_widget_id("format_graph.heatmap.annotate_cells")?;
-    driver.click_widget_id("modal.ok")?;
+    inspector_click(&mut driver, "inspector.graph.heatmap.annotate_cells")?;
     assert_eq!(driver.state().last_intent_error, None);
     let gs = driver.state().app.document().graph_sheet(&gid).ok_or("g-heat")?;
     assert!(!gs.spec.heatmap_labels.annotate_cells && (gs.spec.x_axis.tick_angle_deg - 45.0).abs() < 1e-6);
@@ -260,29 +261,18 @@ fn fa_sec18_03_heatmap_modal_loads_existing_preserves_unmodified_and_cancels_cle
     custom_mv.color = ColorChannelMapping::Categorical { column: 0, palette: PaletteId::default(), level_order_override: None };
     exec(&mut driver.state_mut().app, "graph.setSpec", json!({ "sheet_id": gid.as_str(), "multivariate": custom_mv }))?;
     exec(&mut driver.state_mut().app, "graph.setAxes", json!({ "sheet_id": gid.as_str(), "axis": "x", "tick_angle_deg": 30.0 }))?;
-    open_format_graph_driver(&mut driver, &gid)?;
-    driver.click_widget_id("edit.tab.format_graph.heatmap_labels")?;
-    driver.click_widget_id("format_graph.heatmap.annotate_cells")?;
-    driver.click_widget_id("modal.ok")?;
+    open_graph_inspector_driver(&mut driver, &gid, "data")?;
+    inspector_click(&mut driver, "inspector.graph.heatmap.annotate_cells")?;
     let gs2 = driver.state().app.document().graph_sheet(&gid).ok_or("g-heat")?;
     assert!(
         (gs2.spec.x_axis.tick_angle_deg - 30.0).abs() < 1e-6
             && matches!(gs2.spec.multivariate.as_ref().map(|m| &m.color), Some(ColorChannelMapping::Categorical { .. }))
     );
 
-    open_format_graph_driver(&mut driver, &gid)?;
-    for wid in [
-        "edit.tab.format_graph.color_mapping",
-        "format_graph.heatmap.cmap.DivergingBlueRed",
-        "edit.tab.format_graph.heatmap_labels",
-        "format_graph.heatmap.angle.90",
-        "modal.apply",
-        "edit.tab.format_graph.color_mapping",
-        "format_graph.heatmap.cmap.Grayscale",
-        "modal.cancel",
-    ] {
-        driver.click_widget_id(wid)?;
+    for wid in ["inspector.graph.heatmap.cmap.DivergingBlueRed", "inspector.graph.heatmap.angle.90", "inspector.graph.heatmap.cmap.Grayscale"] {
+        inspector_click(&mut driver, wid)?;
     }
+    exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
     let gs3 = driver.state().app.document().graph_sheet(&gid).ok_or("g-heat")?;
     assert!(
         (gs3.spec.x_axis.tick_angle_deg - 90.0).abs() < 1e-6

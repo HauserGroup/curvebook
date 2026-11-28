@@ -410,6 +410,12 @@ pub fn render_scrub_unit_field(
 
     let focus_edit_flag = Id::unique(("scrub_unit_request_focus", cfg.widget_id));
     let avail_w = ui.available_width().max(110.0);
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if !state.editing && !state.dragging && (row_top >= vis_clip.bottom() || row_top + 26.0 <= vis_clip.top()) {
+        let (_, resp) = ui.allocate_exact_size(Vec2::new(avail_w, 26.0), Sense::hover());
+        return ScrubUnitFieldOutput { response: resp, display_value: clamped_in, display_unit: state.unit, committed_value: None };
+    }
     let has_unit_widget = (state.unit.is_length() && cfg.allow_unit_switch) || !state.unit.suffix().is_empty();
     let unit_w = if state.unit.is_length() && cfg.allow_unit_switch {
         30.0
@@ -495,22 +501,24 @@ pub fn render_scrub_unit_field(
     }
     let a11y_label = cfg.label.to_owned();
     final_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, cfg.enabled, a11y_label.clone()));
-    meta.record_response(
-        ui,
-        &final_resp,
-        FrameInspectEntryInput {
-            widget_id: cfg.widget_id,
-            role: "spinbutton",
-            label: cfg.label,
-            command_id: cfg.command_id,
-            value: Some(val_json),
-            enabled: cfg.enabled,
-            disabled_reason: cfg.disabled_reason,
-            z_layer: cfg.z_layer,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
+    if final_resp.interact_rect.intersect(vis_clip).is_positive() {
+        meta.record_response(
+            ui,
+            &final_resp,
+            FrameInspectEntryInput {
+                widget_id: cfg.widget_id,
+                role: "spinbutton",
+                label: cfg.label,
+                command_id: cfg.command_id,
+                value: Some(val_json),
+                enabled: cfg.enabled,
+                disabled_reason: cfg.disabled_reason,
+                z_layer: cfg.z_layer,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
 
     ScrubUnitFieldOutput { response: final_resp, display_value: display_after, display_unit: state.unit, committed_value }
 }

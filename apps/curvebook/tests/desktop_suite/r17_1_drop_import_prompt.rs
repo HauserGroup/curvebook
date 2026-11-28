@@ -30,8 +30,8 @@ struct InterchangeFixtures {
 }
 
 impl InterchangeFixtures {
-    fn all(&self) -> [(&Path, &'static str); 3] {
-        [(&self.container, "table.importPrism"), (&self.pzfx, "table.importPzfx"), (&self.xlsx, "table.importXlsx")]
+    fn archive_formats(&self) -> [(&Path, &'static str); 2] {
+        [(&self.container, "table.importPrism"), (&self.pzfx, "table.importPzfx")]
     }
 }
 
@@ -146,7 +146,7 @@ fn r17_1_drop_interchange_onto_non_empty_project_opens_import_mode_prompt() -> R
     let files = write_interchange_fixtures(tmp.path())?;
     let base_title = column_three_group().title;
 
-    for (path, command_id) in files.all() {
+    for (path, command_id) in files.archive_formats() {
         let (mut rt, wid, saved) = saved_project_runtime(tmp.path())?;
         let out = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: path.to_path_buf() })?;
         assert!(out.handled && out.action == format!("file.dropped_confirm_import_mode:{command_id}"));
@@ -157,6 +157,19 @@ fn r17_1_drop_interchange_onto_non_empty_project_opens_import_mode_prompt() -> R
             &win.app().canvas_dialogs.active_dialog,
             ActiveDialog::ImportProjectMode { command_id: cmd, path: p, has_unsaved_changes: false } if cmd == command_id && *p == path.to_string_lossy()
         ));
+        assert_eq!(sheet_titles(&rt, wid)?, vec![base_title.to_owned()]);
+        assert!(win.app().session().file_path() == Some(saved.as_path()) && !win.has_unsaved_changes());
+    }
+
+    // R10.38: dropping `.xlsx` onto a non-empty project opens the unified Import Data preview
+    // defaulting to Add to current project, preserving existing sheets until the user commits.
+    {
+        let (mut rt, wid, saved) = saved_project_runtime(tmp.path())?;
+        let out = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: files.xlsx.clone() })?;
+        assert!(out.handled && out.command_id.as_deref() == Some("ui.import.data.open") && out.opened_window_id.is_none() && rt.window_count() == 1);
+        let win = rt.window(wid)?;
+        assert_eq!(win.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
+        assert_eq!(win.app().grid.import_preview.destination, curvebook_ui_egui::SpreadsheetImportDestination::AddToCurrentProject);
         assert_eq!(sheet_titles(&rt, wid)?, vec![base_title.to_owned()]);
         assert!(win.app().session().file_path() == Some(saved.as_path()) && !win.has_unsaved_changes());
     }
@@ -227,7 +240,7 @@ fn r17_1_drop_interchange_onto_empty_window_imports_without_prompt() -> Result<(
     let files = write_interchange_fixtures(tmp.path())?;
     let fx = incoming_fixture();
 
-    for (path, command_id) in files.all() {
+    for (path, _command_id) in files.archive_formats() {
         let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
         let wid = rt.open_window(None, ViewportMetrics::new(1280.0, 800.0, 1.0))?;
         let out = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: path.to_path_buf() })?;
@@ -236,9 +249,23 @@ fn r17_1_drop_interchange_onto_empty_window_imports_without_prompt() -> Result<(
         assert!(matches!(win.app().canvas_dialogs.active_dialog, ActiveDialog::None));
         let sheet = win.app().document().data_sheets.first().ok_or("missing imported sheet")?;
         assert_eq!((win.app().document().data_sheets.len(), sheet.title.as_str()), (1, INCOMING_TITLE));
-        if command_id != "table.importXlsx" {
-            assert_sheet_matches_fixture(sheet, &fx);
-        }
+        assert_sheet_matches_fixture(sheet, &fx);
+        assert!(win.app().session().file_path().is_none());
+    }
+
+    // R10.38: dropping `.xlsx` onto an empty window opens the unified Import Data preview; committing imports the worksheet.
+    {
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window(None, ViewportMetrics::new(1280.0, 800.0, 1.0))?;
+        let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, wid, None));
+        h.settle(2);
+        drop_file(&mut h, &files.xlsx);
+        assert_eq!(h.app.runtime().window(wid)?.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
+        let _ = h.click_widget("modal.ok")?;
+        let win = h.app.runtime().window(wid)?;
+        assert_eq!(win.app().canvas_dialogs.active_dialog, ActiveDialog::None);
+        let sheet = win.app().document().data_sheets.first().ok_or("missing imported xlsx sheet")?;
+        assert_eq!((win.app().document().data_sheets.len(), sheet.title.as_str()), (1, INCOMING_TITLE));
         assert!(win.app().session().file_path().is_none());
     }
     Ok(())

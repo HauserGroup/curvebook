@@ -20,7 +20,7 @@ When you open CurveBook without a project file, the **Welcome to CurveBook** scr
 
 Below those four choices, **Reuse an Analysis** groups **New from Template** and **Clone Pipeline**. Start from a `.cbtemplate` file, or copy an existing sheet family onto new data. From any open project, save your workflow as a template with **File › Save Template**.
 
-The standard menus (**File**, **Edit**, **View**, **Insert**, **Data**, **Analyze**, **Graph**, **Help**) run along the top, above a toolbar that changes with the active sheet. Press `Cmd/Ctrl+K` to open the **Command Palette**. **Workspace Presets** switch the screen layout at any time: **Default**, **Data Prep**, **Modeling**, **Publication**, or **Compact**.
+The standard menus (**File**, **Edit**, **View**, **Insert**, **Data**, **Analyze**, **Graph**, **Help**) run along the top, above a toolbar that changes with the active sheet. Press `Cmd/Ctrl+K` to open the **Command Palette**. CurveBook remembers pane visibility and widths across launches. On first launch—and after **View › Reset Workspace**—the **Navigator** stays open and **Family** starts collapsed (`Cmd/Ctrl+Shift+L` expands it when you want to trace dependencies).
 
 From a terminal, `curvebook --help` lists the optional launch flags. For portable folders, see [settings and storage paths](settings.md#storage-paths).
 
@@ -29,8 +29,8 @@ From a terminal, `curvebook --help` lists the optional launch flags. For portabl
 ## 2. Enter data, manage exclusions, and check quick statistics {#data-and-exclusions}
 
 1. **Enter or paste data:** Type into the grid, or paste tabular text with `Cmd/Ctrl+V`. On Column tables, **View › Row Titles** shows or hides row titles.
-2. **Open or import files:** Use **File › Open…** or **File › Import**, or drag `.curvebook`, `.csv`, `.tsv`, `.pzfx`, `.prism`, or `.xlsx` files onto the window.
-   - If your project already has sheets or unsaved changes, choose **Add to current project** or **Open as new project**.
+2. **Open or import files:** Use **File › Open…** or **File › Import › Import Data…** (`Cmd/Ctrl+I`), or drag `.curvebook`, `.csv`, `.tsv`, `.pzfx`, `.prism`, or `.xlsx` files onto the window.
+   - Spreadsheet files (`.xlsx`, `.csv`, `.tsv`) open in one preview to adjust worksheets, rows, headers, and warnings before import. Choose **Add to current project** or **Open as new project**.
    - Minor import problems appear in **Import Warnings**, which you can reopen from the status bar or **File › Import › Import Warnings…**.
 3. **Check live summary numbers:** Select numeric cells to see their count, exclusions, mean, SD, SEM, median, and sum in the **Quick Statistics** bar at the bottom ([calculators and tools](qol.md#quick-statistics)).
 4. **Exclude points without deleting them:** Press `Cmd/Ctrl+E` to exclude or restore the selected cells. To record why, choose **Edit › Exclude Selection with Auditable Reason…** (`Shift+Cmd/Ctrl+E`). See [Cell exclusions](concepts.md#cell-exclusions).
@@ -42,11 +42,11 @@ From a terminal, `curvebook --help` lists the optional launch flags. For portabl
 
 Start a statistical test, curve fit, or table transform from **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`), the **Analyze** button on the toolbar, or the **Command Palette**.
 
-- **Linked results and diagnostics:** CurveBook creates a linked result sheet under **Analyses**, with tabbed tables, an assumption-check banner, and a [methods report](qol.md#active-qol) you can produce in one click. Linked graphs update whenever your data or settings change.
+- **Linked results and diagnostics:** CurveBook creates a linked result sheet under **Analyses**, with tabbed tables, direct **View source data** and **View graph** links, an assumption-check banner, and a [methods report](qol.md#active-qol) you can produce in one click. Linked graphs update whenever your data or settings change.
 - **Graphs from transforms or in batches:** In **Transform / Normalize**, check **Create a new graph of the results** to plot the derived table straight away. To build one graph per dataset with a shared Y-axis title, use **Insert › New Graph…**.
 - **Browse thumbnails and reuse graph styles:** Choose **View › Gallery** to view sheet thumbnails. Click a thumbnail to open that graph directly. Hold `Shift` or `Cmd/Ctrl` to select several graphs, then choose **Graph › Apply Style From** to style them together.
 - **Embed live result tables:** Copy cells from any result sheet, right-click a graph, and choose **Paste Table**. Adjust its layout, typography, and borders in **Graph › Layout › Format Embedded Table…**.
-- **Customize plots and axes:** Open **Format Graph…**, **Format Axes…**, or the Inspector on the right (`Cmd/Ctrl+Shift+I`). There you can show or hide points and curves separately, switch to horizontal bars, use a right-hand Y2 axis, or make the background transparent. See [Graphs and page layouts](graphs.md) for every plot option.
+- **Customize plots and axes:** Click **Format** on the graph toolbar, press `Cmd/Ctrl+Shift+I`, or double-click an axis or series to open the Graph Inspector. Adjust series styling, error bars, axis scales, broken axes under **Advanced**, backgrounds, and legends live. See [Graphs and page layouts](graphs.md) for every plot option.
 - **Compare data and graphs side by side:** Choose **View › Toggle Split Data + Graph Workspace** (`Cmd/Ctrl+\`) to show a graph next to its table or results. Curves and bands redraw as you edit or exclude values, and clicking a point highlights its cell.
 
 ![CurveBook light theme split workspace showing Project Navigator, Family tree, XY data table, live 4PL nonlinear dose-response curve fit with confidence bands, and Graph Inspector](../images/workspace-split-fit.png)

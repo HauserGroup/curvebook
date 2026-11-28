@@ -99,7 +99,7 @@ fn jsonl_control_protocol_end_to_end_over_in_memory_stream() -> Result<(), Box<d
             &replies[22]["result"]["wcag_aa"],
             &replies[22]["result"]["family_open"]
         ),
-        (&json!("fr"), &json!(","), &json!("high_contrast"), &json!(true), &json!(false))
+        (&json!("fr"), &json!(","), &json!("high_contrast"), &json!(true), &json!(true))
     );
     assert_eq!(app.locale, "pt-BR");
     Ok(())

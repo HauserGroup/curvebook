@@ -9,9 +9,9 @@ use serde_json::{Map, Value, json};
 
 use crate::UiApp;
 use crate::control_io::dispatch_ui_command_as_ui;
-use crate::dialogs_canvas::{ActiveDialog, AnalysisCategory, AnalyzeDialogState, AnalyzeDuplicateChoice};
+use crate::dialogs_canvas::{ActiveDialog, AnalyzeDialogState, AnalyzeDuplicateChoice};
 use crate::grid_view::ImportOriginKind;
-use crate::interaction::{clear_modal_text_buffers, close_active_modal, sync_edit_params_text_buffers, sync_format_axes_text_buffers};
+use crate::interaction::{clear_modal_text_buffers, close_active_modal, sync_edit_params_text_buffers};
 use crate::modal_predicates::{
     evaluate_dialog_button_for_app, is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control,
     r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed, sync_format_points_fallback_targets,
@@ -72,10 +72,6 @@ fn try_execute_internal_modal_action(app: &mut UiApp, action: &str) -> Result<Op
         "__import_project_mode_replace" => commit_import_project_mode_action(app, false).map(Some),
         "__import_project_mode_merge" => commit_import_project_mode_action(app, true).map(Some),
         "__save_edit_params_default" => Ok(Some(commit_save_edit_params_default_action(app))),
-        other if other.starts_with("__analyze_category:") => {
-            let slug = other.trim_start_matches("__analyze_category:");
-            Ok(Some(commit_analyze_category_action(app, slug)))
-        }
         _ => Ok(None),
     }
 }
@@ -144,22 +140,6 @@ fn commit_save_edit_params_default_action(app: &mut UiApp) -> Value {
         app.egui_views.stats_modals.method_saved_as_default = true;
     }
     json!({ "action": "save_default", "saved": true })
-}
-
-fn commit_analyze_category_action(app: &mut UiApp, slug: &str) -> Value {
-    let cat = match slug {
-        "column" => Some(AnalysisCategory::Column),
-        "grouped" => Some(AnalysisCategory::Grouped),
-        "xy" => Some(AnalysisCategory::XyAndRegression),
-        "contingency" => Some(AnalysisCategory::Contingency),
-        "survival" => Some(AnalysisCategory::Survival),
-        "multivariate" => Some(AnalysisCategory::Multivariate),
-        "transform" => Some(AnalysisCategory::Transform),
-        _ => None,
-    };
-    app.canvas_dialogs.analyze.category_filter = cat;
-    app.egui_views.stats_modals.analyze_category_filter = cat;
-    json!({ "action": "category_filter", "category": slug })
 }
 
 fn commit_import_wizard_action(app: &mut UiApp) -> Result<Value, EngineError> {
@@ -317,9 +297,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
         ActiveDialog::PowerAndSampleSize => commit_power_wizard_action(app, act),
         ActiveDialog::EditAnalysisParameters { .. }
         | ActiveDialog::ChangeGraphType { .. }
-        | ActiveDialog::FormatAxes { .. }
         | ActiveDialog::PairwiseComparisons { .. }
-        | ActiveDialog::FormatGraph { .. }
         | ActiveDialog::FormatEmbeddedTable { .. }
         | ActiveDialog::FormatImage { .. } => {
             if !matches!(act, "ok" | "apply") {
@@ -336,30 +314,12 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     }
                     Ok(res)
                 }
-                ActiveDialog::FormatAxes { .. } => {
-                    sync_format_axes_text_buffers(app);
-                    let close = act != "apply";
-                    let intent = super::graph_modals::format_axes_commit_intent(app).map_err(bad_input)?;
-                    let res = commit_single_intent(app, intent, close)?;
-                    super::graph_modals::on_format_axes_committed(&mut app.egui_views.graph_modals, close);
-                    if close {
-                        clear_modal_text_buffers(app);
-                    }
-                    Ok(res)
-                }
                 ActiveDialog::PairwiseComparisons { .. } => {
                     let close = act != "apply";
                     let res = commit_many_intents_opt_close(app, app.canvas_dialogs.pairwise.commit_intents(), close)?;
                     if close {
                         super::graph_modals::reset_graph_modal_on_close(&mut app.egui_views.graph_modals);
                     }
-                    Ok(res)
-                }
-                ActiveDialog::FormatGraph { .. } => {
-                    let close = act != "apply";
-                    let intents = super::graph_modals::format_graph_commit_intents(app).map_err(bad_input)?;
-                    let res = commit_many_intents_opt_close(app, intents, close)?;
-                    super::graph_modals::on_format_graph_committed(app, close);
                     Ok(res)
                 }
                 ActiveDialog::FormatEmbeddedTable { .. } => {
@@ -456,6 +416,22 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 ActiveDialog::ImportReshape => {
                     let payload = crate::import_paste::commit_import_paste_dialog(app).map_err(bad_input)?;
                     app.canvas_dialogs.close_dialog();
+                    Ok(json!({ "action": act, "mutated": true, "payload": payload }))
+                }
+                ActiveDialog::ImportDataPreview => {
+                    if app.grid.import_preview.destination == crate::import_preview_state::SpreadsheetImportDestination::OpenAsNewProject
+                        && app.session.is_dirty()
+                    {
+                        app.egui_views.app_modals.unsaved_changes_context =
+                            crate::egui_shell::app_modals::UnsavedChangesPromptContext::ImportDataOpenAsNewProject;
+                        app.egui_views.app_modals.unsaved_changes_open = true;
+                        return Ok(json!({ "action": act, "prompted_unsaved": true }));
+                    }
+                    let outcome = crate::import_preview_state::commit_spreadsheet_import_preview(app)?;
+                    let payload = match outcome {
+                        super::UiIntentOutcome::Engine { outcome, .. } => outcome.payload,
+                        _ => json!({ "mutated": true }),
+                    };
                     Ok(json!({ "action": act, "mutated": true, "payload": payload }))
                 }
                 ActiveDialog::ExcludeWithReason { .. } => {
@@ -574,6 +550,9 @@ fn maybe_open_nonlinear_fit_params(app: &mut UiApp, sheet_id_str: &str, from_phy
 }
 
 fn resolve_ext01_equation(doc: &ProjectDocument, analyze: &AnalyzeDialogState, src_id: &SheetId, mv_x_columns: &[usize]) -> Option<String> {
+    if analyze.dose_response_x_scale_explicit {
+        return None;
+    }
     let eq_trimmed = analyze.equation_id.trim();
     if (!eq_trimmed.is_empty() && eq_trimmed != "log_agonist_vs_response_4pl") || analyze.custom_dsl.is_some() {
         return None;
@@ -1378,7 +1357,6 @@ mod tests {
 
     #[test]
     fn w6_transform_axes_text_sync_and_heatmap_spawn() -> Result<(), String> {
-        use crate::dialogs_canvas::AxisTarget;
         use curvebook_doc::{TableKind, TransformAnalysisSpec};
 
         let (mut app, ds_id, gs_id) = make_9col_mv_app()?;
@@ -1422,19 +1400,17 @@ mod tests {
             }) if f == &filter_expr
         ));
 
-        // 2. FormatAxes text sync & correlation heatmap spawn on commit.
-        let gs_ref = app.document().graph_sheet(&gs_id).ok_or("missing gs")?.clone();
-        app.canvas_dialogs.format_axes.sync_from_graph(&gs_ref, AxisTarget::Y2);
-        app.canvas_dialogs.format_axes.enable_y2 = true;
-        app.canvas_dialogs.active_dialog = ActiveDialog::FormatAxes { sheet_id: gs_id.clone() };
-        app.focus_widget_id = Some(String::from("axes.title"));
-        assert!(dispatch_ui_event(&mut app, UiInputEvent::TextInput { text: String::from("Signal (AU)") }, vp)?.handled);
-        app.focus_widget_id = Some(String::from("axes.y_thresholds"));
-        assert!(dispatch_ui_event(&mut app, UiInputEvent::TextInput { text: String::from("50") }, vp)?.handled);
-        commit_active_dialog_action(&mut app, "ok", &Value::Null).map_err(|e| e.to_string())?;
-        let gs = app.document().graph_sheet(&gs_id).ok_or("missing gs")?;
-        assert_eq!(gs.spec.y2_axis.as_ref().map(|a| a.title.as_str()), Some("Signal (AU)"));
-        assert!(gs.spec.y_axis.thresholds.iter().any(|t| (t.value - 50.0).abs() < 1e-6));
+        // 2. Graph Inspector open targeting Y2 + correlation heatmap spawn on commit.
+        let insp = crate::control_io::dispatch_ui_command(
+            &mut app,
+            "ui.inspector.open",
+            &json!({ "sheet_id": gs_id.as_str(), "tab": "axes", "axis": "y2" }),
+        )
+        .map_err(|e| e.to_string())?
+        .ok_or("missing inspector open payload")?;
+        assert_eq!(insp["inspector_open"], json!(true));
+        assert_eq!(insp["tab"], json!("axes"));
+        assert_eq!(insp["axis"], json!("Y2"));
 
         let corr = app
             .execute_command("analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": "correlation_matrix" }))

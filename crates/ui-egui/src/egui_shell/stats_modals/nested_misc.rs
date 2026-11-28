@@ -2121,7 +2121,7 @@ fn render_descriptive_design(
     let sub_en = r8_subcolumn_aggregation(max_sub);
     render_section_title(ui, tokens, "Replicate Aggregation & Distribution Tests");
     for (wid, lbl, agg) in [
-        ("edit.desc.row_means", "Collapse subcolumns by row mean", SubcolumnAggregation::RowMeans),
+        ("edit.desc.row_means", tr(locale, "desc.agg.row_means"), SubcolumnAggregation::RowMeans),
         ("edit.desc.per_subcol", "Separate summary per subcolumn", SubcolumnAggregation::PerSubcolumn),
         ("edit.desc.pooled", "Pool all replicate cells", SubcolumnAggregation::PooledGrandSample),
     ] {

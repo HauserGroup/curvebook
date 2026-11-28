@@ -6,12 +6,12 @@
 use std::sync::Arc;
 
 use crate::common::{
-    ShellTestState, TestRes, assert_modal_parity, cell_number, commit_shell_intents, seed_column_doc, seed_xy_doc, set_textbox, sync_app_to_driver,
-    widget_center, widget_rect,
+    ShellTestState, TestRes, assert_modal_parity, cell_number, commit_shell_intents, seed_column_doc, seed_xy_doc, set_textbox,
+    set_textbox_and_commit, sync_app_to_driver, widget_center, widget_rect,
 };
 use crate::suite_helpers::{
-    add_init_graph, assert_widget_enabled, assert_widgets, build_mv_sheet, click_all, make_human_driver, make_sync_driver, new_human_app,
-    open_edit_params, open_format_graph, run_sheet_cmd,
+    add_init_graph, assert_widget_enabled, assert_widgets, build_mv_sheet, click_all, click_inspector, ensure_inspector_advanced, make_human_driver,
+    make_sync_driver, new_human_app, open_edit_params, open_graph_inspector, run_sheet_cmd, scroll_inspector_to,
 };
 use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive, compile_graph};
 use curvebook_doc::{
@@ -19,7 +19,6 @@ use curvebook_doc::{
     ResultStatus, SheetId, TableArchetype, TableKind, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
 use curvebook_palette::Rgba8;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, AxisTarget};
 use curvebook_ui_egui::egui_shell::driver::{EguiHumanPathDriver, TextBleedPolicy};
 use curvebook_ui_egui::egui_shell::stats_modals::render_stat_params_modal;
 use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
@@ -46,29 +45,31 @@ fn make_xy_and_graph_doc() -> Result<(ProjectDocument, SheetId, SheetId), String
 #[test]
 fn gwf_18_format_axes_major_tick_interval_and_minor_ticks() -> TestRes {
     let (doc, _xy_id, gid) = make_xy_and_graph_doc()?;
-    let mut app = new_human_app(doc);
-    let gs = app.document().graph_sheet(&gid).ok_or("missing graph")?.clone();
-    app.canvas_dialogs.format_axes.sync_from_graph(&gs, AxisTarget::Y);
-    app.canvas_dialogs.active_dialog = ActiveDialog::FormatAxes { sheet_id: gid.clone() };
-    app.sync_views();
-
+    let app = new_human_app(doc);
     let mut driver = make_sync_driver(app, 1280.0, 800.0);
-    driver.click_widget_id("edit.tab.axes.y")?;
-    assert_widgets(&driver, &["axes.seg.0.major_tick_interval", "axes.seg.0.minor_ticks_per_interval"])?;
-    assert_modal_parity(&driver, "FormatAxes initial")?;
+    open_graph_inspector(&mut driver, &gid, "axes")?;
+    click_inspector(&mut driver, "inspector.graph.axes.target.Y")?;
+    ensure_inspector_advanced(&mut driver, "axes")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.major_tick_interval")?;
+    assert_widgets(&driver, &["inspector.graph.axes.major_tick_interval"])?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.minor_ticks_per_interval")?;
+    assert_widgets(&driver, &["inspector.graph.axes.minor_ticks_per_interval"])?;
+    assert_modal_parity(&driver, "GraphInspector Axes initial")?;
 
-    // Invalid interval (<= 0) displays error and blocks commit while keeping FormatAxes open.
-    set_textbox(&mut driver, "axes.seg.0.major_tick_interval", "0")?;
-    assert_widgets(&driver, &["axes.seg.0.ticks_error"])?;
-    driver.click_widget_id("modal.ok")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatAxes { .. }));
+    // Invalid interval (<= 0) displays error and blocks commit.
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.major_tick_interval")?;
+    set_textbox_and_commit(&mut driver, "inspector.graph.axes.major_tick_interval", "0")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.ticks_error")?;
+    assert_widgets(&driver, &["inspector.graph.axes.ticks_error"])?;
+    assert_eq!(driver.state().app.document().graph_sheet(&gid).ok_or("missing graph")?.spec.y_axis.segments[0].major_tick_interval, None);
 
     // Valid major tick interval = 5 and minor ticks = 9 via text + stepper.
-    set_textbox(&mut driver, "axes.seg.0.major_tick_interval", "5")?;
-    assert!(driver.frame_meta().find_by_widget_id("axes.seg.0.ticks_error").is_none());
-    set_textbox(&mut driver, "axes.seg.0.minor_ticks_per_interval", "8")?;
-    click_all(&mut driver, &["axes.seg.0.minor_ticks.plus", "modal.ok"])?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.major_tick_interval")?;
+    set_textbox_and_commit(&mut driver, "inspector.graph.axes.major_tick_interval", "5")?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.axes.ticks_error").is_none());
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.minor_ticks_per_interval")?;
+    set_textbox_and_commit(&mut driver, "inspector.graph.axes.minor_ticks_per_interval", "8")?;
+    click_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
 
     let gs = driver.state().app.document().graph_sheet(&gid).ok_or("missing graph after commit")?;
     assert_eq!((gs.spec.y_axis.segments[0].major_tick_interval, gs.spec.y_axis.segments[0].minor_ticks_per_interval), (Some(5.0), 9));
@@ -360,16 +361,13 @@ fn gwf_21_heatmap_annotations_cell_gap_and_wf60_xy_column_copy_paste() -> TestRe
     assert!(!base_tiles.is_empty(), "heatmap must emit cell tile rectangles");
 
     let mut driver = make_human_driver(doc, 1280.0, 800.0);
-    open_format_graph(&mut driver, &hm_gid)?;
-    driver.click_widget_id("edit.tab.format_graph.heatmap_labels")?;
-    assert_modal_parity(&driver, "FormatGraph Heatmap Labels")?;
-    driver.click_widget_id("format_graph.heatmap.annotate_cells")?;
-    assert!(driver.state().app.canvas_dialogs.format_graph.heatmap_labels.annotate_cells);
-    driver.click_widget_id("edit.tab.format_graph.heatmap_borders")?;
-    let gap_rect = widget_rect(&driver, "format_graph.heatmap.cell_gap")?;
+    open_graph_inspector(&mut driver, &hm_gid, "data")?;
+    ensure_inspector_advanced(&mut driver, "data")?;
+    assert_modal_parity(&driver, "GraphInspector Heatmap Advanced")?;
+    click_inspector(&mut driver, "inspector.graph.heatmap.annotate_cells")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.cell_gap")?;
+    let gap_rect = widget_rect(&driver, "inspector.graph.heatmap.cell_gap")?;
     driver.drag(Pos2::new(gap_rect.min.x + 8.0, gap_rect.center().y), Pos2::new(gap_rect.min.x + 90.0, gap_rect.center().y))?;
-    assert!(driver.state().app.canvas_dialogs.format_graph.heatmap_labels.cell_gap_pt > 0.0);
-    driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().last_intent_error, None);
 
     let doc_hm = driver.state().app.document();

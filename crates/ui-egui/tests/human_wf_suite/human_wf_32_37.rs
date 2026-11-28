@@ -143,16 +143,15 @@ T8\tTreated\t10.3\t52.0";
         (enc.x_column, enc.y_column, cols)
     };
     run.select_sheet(&mv_graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.format.open")?;
-    run.click("edit.tab.format_graph.axis_variables")?;
+    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.ensure_graph_inspector_advanced("data")?;
     for _ in 0..((1 + n_cols - (start_x % n_cols)) % n_cols) {
-        run.click("format_graph.mv.x_next")?;
+        run.inspector_click("inspector.graph.mv.x_next")?;
     }
     for _ in 0..((4 + n_cols - (start_y % n_cols)) % n_cols) {
-        run.click("format_graph.mv.y_next")?;
+        run.inspector_click("inspector.graph.mv.y_next")?;
     }
-    run.click("format_graph.mv.plot_mode.categorical_summary")?;
-    run.commit_modal_ok()?;
+    run.inspector_click("inspector.graph.mv.plot_mode.categorical_summary")?;
     {
         let doc = run.document();
         let gs = doc.graph_sheet(&mv_graph_id).ok_or("missing mv_graph_id")?;
@@ -484,15 +483,15 @@ H06\tHighDose\t90\t0";
     run.commit_modal_ok()?;
     let km_graph_id = find_graph_for_source(run.document(), &mv_ds_id, |g| g.spec.kind == GraphKind::Survival)?;
     run.select_sheet(&km_graph_id)?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.axes.open")?;
-    run.click("edit.tab.axes.y")?;
-    run.click("axes.additional_ticks.open")?;
-    run.replace_textbox("axes.add_tick.value", "50")?;
-    run.replace_textbox("axes.add_tick.label", "Median survival")?;
-    click_to_select(&mut run, "axes.add_tick.show_line", true)?;
-    run.click("axes.add_tick.save")?;
-    run.click("axes.add_tick.close")?;
-    run.commit_modal_ok()?;
+    run.open_menu_and_click("menu.graph", &[], "menu.ui.inspector.open")?;
+    run.click("inspector.graph.tab.axes")?;
+    run.inspector_click("inspector.graph.axes.target.Y")?;
+    run.ensure_graph_inspector_advanced("axes")?;
+    run.inspector_replace_textbox("inspector.graph.axes.add_tick.value", "50")?;
+    run.inspector_replace_textbox("inspector.graph.axes.add_tick.label", "Median survival")?;
+    run.scroll_inspector_to("inspector.graph.axes.add_tick.show_line")?;
+    click_to_select(&mut run, "inspector.graph.axes.add_tick.show_line", true)?;
+    run.inspector_click("inspector.graph.axes.add_tick.save")?;
 
     let ref_mv = run.document().data_sheet(&mv_ds_id).ok_or("missing surv mv")?.clone();
     let ref_mv_id = ref_mv.id.clone();

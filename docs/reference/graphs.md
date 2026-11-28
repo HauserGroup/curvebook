@@ -79,7 +79,7 @@ Every axis can be split into 1 to 3 contiguous range segments. Each segment has 
 
 - **Frame presets:** Choose Open L (the default, with left and bottom spines), offset Tufte spines trimmed to the data range (default offset 6.0 pt), a plain four-sided box, dual-Y with a secondary `y2_axis` on the right, or axes that cross at the origin `(0, 0)`.
 - **Thresholds and custom ticks:** Add dashed or shaded threshold bands (`graph.setAxes`), custom labelled tick marks (`graph.setAdditionalTicks`), and vertical reference gridlines, such as null-effect lines on forest plots.
-- **Canvas and paper backgrounds:** The plot fill and the page fill can each be solid or transparent (`None`). Set them with `graph.setStyle` or **Format Graph › Page**. Transparent fills let you place axis-free overlays and insets in the foreground of multi-panel layouts.
+- **Canvas and paper backgrounds:** The plot fill and the page fill can each be solid or transparent (`None`). Set them with `graph.setStyle` or the Graph Inspector **Canvas** tab. Transparent fills let you place axis-free overlays and insets in the foreground of multi-panel layouts.
 
 ---
 

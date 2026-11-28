@@ -31,9 +31,10 @@ use curvebook_ui_egui::control_io::CONTROL_CLIENT_IDLE_TIMEOUT;
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::theme::install_fonts;
 use curvebook_ui_egui::{
-    ControlAuth, ControlPostRequestContext, DEFAULT_UI_SCALE, ScreenshotRegionTarget, UiApp, UiThemeMode, bind_control_tcp_listener,
-    extract_descriptive_default_from_preferences_extra, extract_ui_scale_from_preferences_extra, normalize_beta_gui_locale, normalize_locale,
-    parse_control_port, validate_loopback_addr, write_descriptive_default_to_preferences_extra, write_ui_scale_to_preferences_extra,
+    ControlAuth, ControlPostRequestContext, DEFAULT_UI_SCALE, ScreenshotRegionTarget, UiApp, UiThemeMode, WorkspaceLayoutPreferences,
+    bind_control_tcp_listener, extract_descriptive_default_from_preferences_extra, extract_ui_scale_from_preferences_extra,
+    extract_workspace_layout_from_preferences_extra, normalize_beta_gui_locale, normalize_locale, parse_control_port, validate_loopback_addr,
+    write_descriptive_default_to_preferences_extra, write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
 const RECOVERY_LOCK_TTL_MS: u64 = 300_000;
@@ -931,7 +932,12 @@ fn should_persist_preferences(app: &UiApp, paths: &AppPaths) -> Result<bool, Str
     if paths.preferences_file.is_file() {
         return Ok(true);
     }
-    if normalize_locale(&app.locale) != "en" || app.theme.mode != UiThemeMode::default() || (app.ui_scale() - DEFAULT_UI_SCALE).abs() > 0.001 {
+    if normalize_locale(&app.locale) != "en"
+        || app.theme.mode != UiThemeMode::default()
+        || (app.ui_scale() - DEFAULT_UI_SCALE).abs() > 0.001
+        || app.saved_descriptive_default().is_some()
+        || app.workspace_layout_preferences() != WorkspaceLayoutPreferences::default()
+    {
         return Ok(true);
     }
     let raw = app.shortcuts.export_overrides_json()?;
@@ -1290,6 +1296,13 @@ fn load_shortcut_preferences(app: &mut UiApp, paths: &AppPaths) -> Result<usize,
                 );
             }
         }
+        match extract_workspace_layout_from_preferences_extra(&prefs.extra) {
+            Ok(Some(layout_prefs)) => app.apply_workspace_layout_preferences(layout_prefs),
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!("curvebook preferences warning: ignoring invalid workspace_layout in `{}`: {err}", paths.preferences_file.display());
+            }
+        }
         if prefs.shortcuts.is_empty() {
             return Ok(0);
         }
@@ -1333,6 +1346,7 @@ fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result<(), String
     prefs.shortcuts = shortcuts;
     write_ui_scale_to_preferences_extra(&mut prefs.extra, app.ui_scale());
     write_descriptive_default_to_preferences_extra(&mut prefs.extra, app.saved_descriptive_default());
+    write_workspace_layout_to_preferences_extra(&mut prefs.extra, app.workspace_layout_preferences());
     save_preferences_file(&paths.preferences_file, &prefs)
         .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))
 }
@@ -2208,6 +2222,118 @@ mod tests {
         if let Some(j) = startup.journal {
             let _ = startup.session.close_journal_cleanly(j)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_ui_egui::WorkspaceLayoutPreferences;
+
+        let dir = TestDir::new("r10-41-ws-prefs")?;
+        let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
+        std::fs::create_dir_all(&app_paths.config_dir)?;
+        let load_fresh = || {
+            let mut a = UiApp::new();
+            super::configure_window_preferences(&mut a, &app_paths, &LaunchConfig::default(), false);
+            a
+        };
+
+        // 1. Fresh default & legacy preferences without `workspace_layout` start with Navigator open and Family collapsed.
+        std::fs::write(&app_paths.preferences_file, r#"{"version":1,"locale":"en","theme":"light","shortcuts":{}}"#)?;
+        let legacy_app = load_fresh();
+        assert_eq!(legacy_app.workspace_layout_preferences(), WorkspaceLayoutPreferences::default());
+        assert!(legacy_app.nav.navigator_open && !legacy_app.family_open && legacy_app.nav.inspector_open);
+
+        // 2. Pane visibility, collapsed rail flags, and dock widths persist via DesktopHostRuntime close & hydrate on relaunch.
+        let vp = ViewportMetrics::new(1440.0, 820.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });
+        let win_id = rt.open_window(None, vp)?;
+        let hook_paths = app_paths.clone();
+        rt.set_preferences_persist_hook(move |a| super::persist_window_preferences_best_effort(a, &hook_paths, false));
+        {
+            let win = rt.window_mut(win_id)?;
+            win.app_mut().apply_workspace_layout_preferences(WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: true,
+                inspector_open: true,
+                leading_collapsed_rail: true,
+                trailing_collapsed_rail: false,
+                leading_width_pt: Some(312.5),
+                trailing_width_pt: Some(356.0),
+            });
+        }
+        // Opening a second window inherits workspace layout from donor, and closing persists to disk.
+        let win2_id = rt.open_window(None, vp)?;
+        assert_eq!(rt.window(win2_id)?.app().workspace_layout_preferences(), rt.window(win_id)?.app().workspace_layout_preferences());
+        rt.close_all_force()?;
+
+        let saved_json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&app_paths.preferences_file)?)?;
+        assert_eq!(saved_json["version"], json!(CURRENT_PREFERENCES_VERSION));
+        assert_eq!(saved_json["workspace_layout"]["family_open"], json!(true));
+        assert_eq!(saved_json["workspace_layout"]["leading_collapsed_rail"], json!(true));
+        assert_eq!(saved_json["workspace_layout"]["leading_width_pt"], json!(312.5));
+        assert_eq!(saved_json["workspace_layout"]["trailing_width_pt"], json!(356.0));
+
+        let relaunched = load_fresh();
+        assert_eq!(
+            relaunched.workspace_layout_preferences(),
+            WorkspaceLayoutPreferences {
+                navigator_open: true,
+                family_open: true,
+                inspector_open: true,
+                leading_collapsed_rail: true,
+                trailing_collapsed_rail: false,
+                leading_width_pt: Some(312.5),
+                trailing_width_pt: Some(356.0),
+            }
+        );
+
+        // 3. `ui.workspace.reset` restores defaults (Navigator open, Family collapsed, default widths) and persists cleanly.
+        let mut ctrl_rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });
+        let ctrl_win = ctrl_rt.open_window(None, vp)?;
+        super::configure_window_preferences(ctrl_rt.window_mut(ctrl_win)?.app_mut(), &app_paths, &LaunchConfig::default(), false);
+        assert!(ctrl_rt.window(ctrl_win)?.app().family_open);
+
+        let auth_tok = ControlAuth::generate()?;
+        let script = [
+            json!({"id": 1, "method": "auth", "params": {"token": auth_tok.as_str()}}).to_string(),
+            String::from(r#"{"id":2,"method":"ui.workspace.reset","params":{}}"#),
+            String::from(r#"{"id":3,"method":"app.quit","params":{}}"#),
+        ]
+        .join("\n")
+            + "\n";
+        let mut out_bytes = Vec::new();
+        super::serve_control_with_pref_persistence(ctrl_rt.window_mut(ctrl_win)?, &app_paths, false, |app_ref, hook| {
+            let mut reader = std::io::BufReader::new(std::io::Cursor::new(script.as_bytes()));
+            let quit =
+                serve_control_stream_with_quit_and_hook(app_ref, &mut reader, &mut out_bytes, &auth_tok, hook).map_err(std::io::Error::other)?;
+            assert!(quit);
+            Ok(())
+        })?;
+        ctrl_rt.close_all_force()?;
+
+        let after_reset_json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&app_paths.preferences_file)?)?;
+        assert!(after_reset_json.get("workspace_layout").is_none(), "default workspace_layout should be omitted after reset");
+        let after_reset = load_fresh();
+        assert_eq!(after_reset.workspace_layout_preferences(), WorkspaceLayoutPreferences::default());
+        assert!(after_reset.nav.navigator_open && !after_reset.family_open && after_reset.nav.inspector_open);
+
+        // 4. Malformed `workspace_layout` warns and falls back to defaults without aborting startup.
+        std::fs::write(&app_paths.preferences_file, r#"{"version":1,"workspace_layout":{"leading_width_pt":-50.0}}"#)?;
+        let fallback_app = load_fresh();
+        assert_eq!(fallback_app.workspace_layout_preferences(), WorkspaceLayoutPreferences::default());
+
+        // 5. Unknown future preferences version is refused safely without overwriting disk state.
+        let future_raw = serde_json::to_string_pretty(&json!({
+            "version": CURRENT_PREFERENCES_VERSION + 7,
+            "workspace_layout": { "family_open": true }
+        }))?;
+        std::fs::write(&app_paths.preferences_file, &future_raw)?;
+        let mut future_app = UiApp::new();
+        assert!(super::load_shortcut_preferences(&mut future_app, &app_paths).is_err());
+        future_app.family_open = true;
+        assert!(super::save_shortcut_preferences(&future_app, &app_paths).is_err());
+        assert_eq!(std::fs::read_to_string(&app_paths.preferences_file)?, future_raw);
         Ok(())
     }
 }

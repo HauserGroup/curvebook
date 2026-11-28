@@ -126,9 +126,9 @@ fn wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50() -> Tes
     // Attach overlay to graph and verify ROUT outlier Cross badge compiles onto GraphSheet.
     let gs_id = graph_for_source(run.document(), &sid)?;
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format_graph")?;
-    run.click("format_graph.overlay.attach.0")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.overlay.attach.0")?;
     {
         let doc = run.document();
         let gs = doc.graph_sheet(&gs_id).ok_or("WF-51 missing graph after overlay")?;
@@ -632,27 +632,24 @@ fn wf54_human_dual_axis_nudged_bars_alpha_lines_and_selective_decay_fit() -> Tes
         )?;
     }
 
-    // Configure Dual-Y2 axis + 50% alpha overlay on Series 0 + Right-Y2 nudged BarWithReplicates on Series 1.
+    // Configure Dual-Y2 axis + 50% alpha overlay on Series 0 + Right-Y2 nudged BarWithReplicates on Series 1 via Graph Inspector.
     let gs_id = graph_for_source(run.document(), &sid)?;
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.axes")?;
-    run.click("edit.tab.axes.y2")?;
-    run.click("axes.enable_y2")?;
-    run.click("edit.tab.axes.titles")?;
-    run.replace_textbox("axes.title", "Metabolite Pool (uM)")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.click("inspector.graph.tab.axes")?;
+    run.inspector_click("inspector.graph.axes.target.Y2")?;
+    run.inspector_click("inspector.graph.axes.enable_y2")?;
+    run.inspector_replace_textbox_commit("inspector.graph.axes.title", "Metabolite Pool (uM)")?;
 
-    run.click("toolbar.format_graph")?;
-    run.click("format_graph.alpha.50")?;
-    run.click("format_graph.overlay.attach.0")?;
-    run.click("modal.apply")?;
-    run.click("edit.tab.format_graph.series")?;
-    run.click("format_graph.series_select.1")?;
-    run.click("format_graph.series_axis.right_y2")?;
-    set_scrub_field_wf(&mut run, "format_graph.series_offset_x", 24.0, "0.5")?;
-    run.click("edit.tab.format_graph.appearance")?;
-    run.click("format_graph.series_gdo.bar_replicates")?;
-    run.commit_modal_ok()?;
+    run.click("inspector.graph.tab.data")?;
+    run.ensure_graph_inspector_advanced("data")?;
+    run.inspector_click("inspector.graph.alpha.50")?;
+    run.inspector_click("inspector.graph.overlay.attach.0")?;
+    run.inspector_click("inspector.graph.series.1")?;
+    run.inspector_click("inspector.graph.series_axis.right_y2")?;
+    run.scroll_inspector_to("inspector.graph.series_offset_x")?;
+    set_scrub_field_wf(&mut run, "inspector.graph.series_offset_x", 24.0, "0.5")?;
+    run.inspector_click("inspector.graph.series_gdo.bar_replicates")?;
 
     {
         let doc = run.document();
@@ -909,11 +906,12 @@ fn wf56_human_log_transform_antilog_axis_and_restricted_x_range_fit() -> TestRes
     run.commit_modal_ok()?;
     let log_graph_id = graph_for_source(run.document(), &log_id)?;
     run.select_sheet(&log_graph_id)?;
-    run.click("toolbar.axes")?;
-    run.click("edit.tab.axes.y")?;
-    run.click("axes.tick_format.antilog")?;
-    run.replace_textbox("axes.seg.0.minor_ticks_per_interval", "9")?;
-    run.commit_modal_ok()?;
+    run.click("toolbar.format")?;
+    run.click("inspector.graph.tab.axes")?;
+    run.inspector_click("inspector.graph.axes.target.Y")?;
+    run.ensure_graph_inspector_advanced("axes")?;
+    run.inspector_click("inspector.graph.axes.tick_format.antilog")?;
+    run.inspector_replace_textbox_commit("inspector.graph.axes.minor_ticks_per_interval", "9")?;
     {
         let gs = run.document().graph_sheet(&log_graph_id).ok_or("WF-56 missing log graph")?;
         ensure(gs.spec.y_axis.tick_format == TickLabelFormat::Antilog, "WF-56 expected Antilog Y tick format")?;

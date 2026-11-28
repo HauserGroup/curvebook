@@ -34,19 +34,14 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
             app.canvas_dialogs.analyze.search_query.clear();
             app.interaction.scroll_offsets.offsets.insert(String::from("scroll.analyze.entries"), [0.0, 0.0]);
         }
-        AnalyzePickerIntent::ToggleCategory { slug } => {
-            if let Some(buf) = app.interaction.text_field_buffers.get("analyze.search") {
-                app.canvas_dialogs.analyze.search_query = buf.text.clone();
-            }
-            let collapsed = &mut app.canvas_dialogs.analyze.collapsed_categories;
-            if let Some(pos) = collapsed.iter().position(|s| s == &slug) {
-                collapsed.remove(pos);
-            } else if !slug.is_empty() {
-                collapsed.push(slug);
-            }
+        AnalyzePickerIntent::SetShowAll { show_all } => {
+            app.canvas_dialogs.analyze.show_all_analyses = show_all;
         }
         AnalyzePickerIntent::SelectCatalogEntry { entry_id } => {
             app.canvas_dialogs.analyze.select_catalog_entry(&entry_id);
+        }
+        AnalyzePickerIntent::SetDoseResponseXScale { scale } => {
+            app.canvas_dialogs.analyze.set_dose_response_x_scale(scale);
         }
         AnalyzePickerIntent::TogglePcaPredictor { col } => app.canvas_dialogs.analyze.toggle_pca_predictor(col),
         AnalyzePickerIntent::SetPcaPredictors { cols } => app.canvas_dialogs.analyze.set_pca_predictors(cols),
@@ -96,8 +91,7 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
             app.canvas_dialogs.analyze.duplicate_choice = DuplicateChoice::ModifyExisting;
         }
         AnalyzePickerIntent::SetEquationId { equation_id } => {
-            app.canvas_dialogs.analyze.equation_id = equation_id;
-            app.canvas_dialogs.analyze.custom_dsl = None;
+            app.canvas_dialogs.analyze.set_equation_id(equation_id);
         }
     }
     Ok(UiIntentOutcome::ShellUpdated)

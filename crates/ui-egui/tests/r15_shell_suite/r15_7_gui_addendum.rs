@@ -149,7 +149,7 @@ fn r15_gui_30_inline_menus_synthesize_parameters_and_open_dialogs() -> Result<()
     let mut driver = make_driver(seed_xy_data_and_graph_app()?, 1440.0, 800.0);
     for (menu, item, check) in [
         ("menu.analyze", "menu.ui.analyze.open", (|d: &ActiveDialog| matches!(d, ActiveDialog::AnalyzeSheet { .. })) as fn(&ActiveDialog) -> bool),
-        ("menu.graph", "menu.ui.graph.axes.open", |d| matches!(d, ActiveDialog::FormatAxes { .. })),
+        ("menu.graph", "menu.ui.changeGraphType.open", |d| matches!(d, ActiveDialog::ChangeGraphType { .. })),
         ("menu.data", "menu.ui.table.convertArchetype.open", |d| matches!(d, ActiveDialog::ConvertArchetype { .. })),
     ] {
         driver.click_widget_id(menu)?;
@@ -160,6 +160,14 @@ fn r15_gui_30_inline_menus_synthesize_parameters_and_open_dialogs() -> Result<()
         assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     }
 
+    driver.state_mut().app.nav.inspector_open = false;
+    driver.run_settled();
+    driver.click_widget_id("menu.graph")?;
+    driver.click_widget_id("menu.ui.inspector.open")?;
+    assert_eq!(driver.state().last_intent_error, None);
+    assert!(driver.state().app.nav.inspector_open && !driver.state().app.egui_views.trailing_collapsed_rail);
+
+    driver.click_widget_id("nav.sheet.ds-xy")?;
     let initial_data_count = driver.state().app.document().data_sheets.len();
     driver.click_widget_id("menu.data")?;
     driver.click_widget_id("menu.sheet.duplicate")?;

@@ -32,6 +32,7 @@ pub const DESKTOP_HOST_ROUTED_COMMANDS: &[&str] = &[
     "file.open_unpacked_dir",
     "file.save",
     "file.save_as",
+    "ui.import.data.open",
     "table.importCsv",
     "table.importPrism",
     "table.importPzfx",

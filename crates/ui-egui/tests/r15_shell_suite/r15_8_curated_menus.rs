@@ -106,8 +106,8 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> Result<(), String> {
     app.sync_views();
 
     for (path, expected_cmd) in [
-        ("File/Import/Plate / Tidy Long Import", "ui.import.reshape.open"),
-        ("File/Import Reshape", "ui.import.reshape.open"),
+        ("File/Import/Import Data", "ui.import.data.open"),
+        ("File/Import/Plate Map Editor", "ui.import.reshape.open"),
         ("Data/Convert Table Format", "ui.table.convertArchetype.open"),
     ] {
         let res = dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "path": path })).map_err(|e| e.to_string())?;
@@ -152,6 +152,20 @@ fn assert_in_window_menu_popups(app: UiApp) -> Result<(), String> {
         for &(sub, child) in submenus {
             driver.hover_widget_id(sub)?;
             assert!(driver.frame_meta().find_by_widget_id(child).is_some(), "{sub} must surface {child}");
+            if sub == "menu.file.import" {
+                for expected in [
+                    "menu.ui.import.data.open",
+                    "menu.table.importPzfx",
+                    "menu.table.importPrism",
+                    "menu.ui.import.reshape.open",
+                    "menu.ui.import.warnings.open",
+                ] {
+                    assert!(driver.frame_meta().find_by_widget_id(expected).is_some(), "File > Import missing `{expected}`");
+                }
+                for removed in ["menu.table.importCsv", "menu.table.importXlsx", "menu.table.importPlateMap", "menu.table.importTidyLong"] {
+                    assert!(driver.frame_meta().find_by_widget_id(removed).is_none(), "File > Import must not expose retired `{removed}`");
+                }
+            }
             if sub == "menu.file.export" {
                 for removed in ["menu.export.pdf", "menu.export.png", "menu.export.svg", "menu.export.tiff"] {
                     assert!(driver.frame_meta().find_by_widget_id(removed).is_none(), "File > Export must not expose `{removed}`");
@@ -164,6 +178,12 @@ fn assert_in_window_menu_popups(app: UiApp) -> Result<(), String> {
     driver.click_widget_id("menu.view")?;
     let gallery_entry = driver.frame_meta().find_by_widget_id("menu.ui.gallery.toggle").ok_or("View > Gallery missing")?;
     assert_eq!(gallery_entry.label, "Gallery");
+    let reset_entry = driver.frame_meta().find_by_widget_id("menu.ui.workspace.reset").ok_or("View > Reset Workspace missing")?;
+    assert_eq!((reset_entry.label.as_str(), reset_entry.enabled), ("Reset Workspace", true));
+    assert!(
+        driver.frame_meta().find_by_widget_id("menu.ui.workspacePreset.set").is_none(),
+        "View menu must not expose retired Workspace Preset submenu"
+    );
     driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
 
     driver.click_widget_id("menu.data")?;

@@ -148,8 +148,12 @@ impl EguiWfHarness {
                     let raw_intents = std::mem::take(&mut st.intents);
                     let mut remaining = PendingUiIntents::new();
                     let mut host_commands: Vec<(String, Value)> = Vec::new();
+                    let mut spreadsheet_requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest> = Vec::new();
                     for intent in raw_intents.intents().iter().cloned() {
                         match &intent {
+                            UiIntent::RequestSpreadsheetImport(req) => {
+                                spreadsheet_requests.push(req.clone());
+                            }
                             UiIntent::UiCommand { command_id, params } | UiIntent::EngineCommand { command_id, params }
                                 if is_intercepted_host_file_command(command_id, params) =>
                             {
@@ -171,6 +175,14 @@ impl EguiWfHarness {
                             }
                         }
                         first_err = batch.first_error().map(ToString::to_string);
+                    }
+                    for req in spreadsheet_requests {
+                        if let Err(err) = execute_intercepted_spreadsheet_import_request(&mut st.app, st.file_dialog.as_ref(), req) {
+                            if first_err.is_none() {
+                                first_err = Some(err.clone());
+                            }
+                            st.intent_errors.push(err);
+                        }
                     }
                     for (command_id, params) in host_commands {
                         match execute_intercepted_host_file_command(
@@ -584,7 +596,13 @@ fn has_non_empty_path(params: &Value) -> bool {
 
 fn is_intercepted_host_file_command(command_id: &str, params: &Value) -> bool {
     match command_id {
-        "project.merge" | "table.importPrism" | "table.importPzfx" | "table.importXlsx" | "ui.export.allTablesCsv" | "ui.export.pzfx.open" => true,
+        "project.merge"
+        | "ui.import.data.open"
+        | "table.importPrism"
+        | "table.importPzfx"
+        | "table.importXlsx"
+        | "ui.export.allTablesCsv"
+        | "ui.export.pzfx.open" => true,
         "project.open"
         | "file.open"
         | "project.exportPzfx"
@@ -594,6 +612,29 @@ fn is_intercepted_host_file_command(command_id: &str, params: &Value) -> bool {
         | "result.generateReport" => !has_non_empty_path(params),
         _ => false,
     }
+}
+
+fn execute_intercepted_spreadsheet_import_request(
+    app: &mut UiApp,
+    adapter: &dyn PlatformFileDialogAdapter,
+    req: curvebook_ui_egui::SpreadsheetImportRequest,
+) -> Result<(), String> {
+    let resolved = if req.needs_file() {
+        let dialog_req = NativeFileDialogRequest {
+            command_id: String::from("ui.import.data.open"),
+            kind: NativeFileDialogKind::OpenFile,
+            filter_label: String::from("Spreadsheets (.xlsx, .csv, .tsv)"),
+            extensions: vec![String::from("xlsx"), String::from("csv"), String::from("tsv")],
+            default_file_name: None,
+        };
+        let Some(path) = adapter.pick(&dialog_req)? else {
+            return Ok(());
+        };
+        curvebook_ui_egui::SpreadsheetImportRequest::for_path(path.to_string_lossy().into_owned(), req.trigger)
+    } else {
+        req
+    };
+    app.open_spreadsheet_import_request(&resolved)
 }
 
 fn interchange_import_command_for_extension(path: &Path) -> Option<&'static str> {
@@ -805,6 +846,13 @@ fn execute_intercepted_host_file_command(
             let Some(path) = adapter.pick(&req)? else {
                 return Ok(Vec::new());
             };
+            if curvebook_ui_egui::SpreadsheetFileKind::from_path(&path).is_some() {
+                app.open_spreadsheet_import_request(&curvebook_ui_egui::SpreadsheetImportRequest::for_path(
+                    path.to_string_lossy().into_owned(),
+                    curvebook_ui_egui::SpreadsheetImportTrigger::MenuOrCommand,
+                ))?;
+                return Ok(Vec::new());
+            }
             if let Some(import_cmd) = interchange_import_command_for_extension(&path) {
                 if app.document().total_sheet_count() > 0 || app.session().is_dirty() {
                     let has_unsaved = app.session().is_dirty();
@@ -834,6 +882,12 @@ fn execute_intercepted_host_file_command(
             };
             let out = commit_single_engine_command(app, "project.merge", json!({ "path": path.to_string_lossy() }))?;
             Ok(vec![out])
+        }
+        "ui.import.data.open" => {
+            let req =
+                curvebook_ui_egui::SpreadsheetImportRequest::from_command_params(params, curvebook_ui_egui::SpreadsheetImportTrigger::MenuOrCommand);
+            execute_intercepted_spreadsheet_import_request(app, adapter, req)?;
+            Ok(Vec::new())
         }
         "table.importPrism" | "table.importPzfx" | "table.importXlsx" => {
             if let Some(explicit_path) = params.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {

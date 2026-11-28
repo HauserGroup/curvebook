@@ -20,7 +20,7 @@ use curvebook_ui_egui::{KeyModifiers, UiApp, inspect_ui_tree};
 use serde_json::{Value, json};
 
 use crate::common::{TestRes, call_control, cell_number, decode_base64, ensure, key_down, seed_xy_data_and_graph_app, text_input};
-use crate::helpers::{exec, gui, make_result_tab};
+use crate::helpers::{exec, make_result_tab};
 
 fn build_xy_app() -> Result<(UiApp, SheetId, SheetId), String> {
     seed_xy_data_and_graph_app("ds-xy", "gs-xy")
@@ -314,7 +314,6 @@ fn open_sec13_09_dialog(app: &mut UiApp, name: &str, ds: &SheetId, gs: &SheetId)
             app.canvas_dialogs.open_edit_parameters(&d, &SheetId::from("res-glm"));
         }
         "ImportReshape" => app.canvas_dialogs.open_import_reshape(),
-        "FormatAxes" => app.canvas_dialogs.active_dialog = ActiveDialog::FormatAxes { sheet_id: gs.clone() },
         "CreateGraph" => {
             app.canvas_dialogs.open_create_graph(&d, Some(ds));
         }
@@ -394,7 +393,6 @@ fn fa_sec13_09_all_textbox_nodes_accept_typing_and_sync_including_info_notes() -
         "EditAnalysisParameters:transform",
         "EditAnalysisParameters:glm",
         "ImportReshape",
-        "FormatAxes",
         "CreateGraph",
         "RandomizeGroups",
         "RandomSampleRows",
@@ -407,9 +405,6 @@ fn fa_sec13_09_all_textbox_nodes_accept_typing_and_sync_including_info_notes() -
     ];
     for name in dialogs {
         open_sec13_09_dialog(&mut app, name, &ds_id, &gs_id)?;
-        if name == "FormatAxes" {
-            gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "edit.tab.axes.titles" }))?;
-        }
         let tree = inspect_ui_tree(&app, Some("dialog"), false);
         let text_ids: Vec<String> = tree
             .dialog

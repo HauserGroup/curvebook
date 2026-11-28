@@ -324,7 +324,8 @@ fn a4_command_palette_routes_parameterized_commands_and_hides_unrunnable() -> Re
     driver.run_settled();
     driver.click_widget_id("palette.item.0")?;
     assert!(driver.state().last_intent_error.is_none());
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatGraph { .. }));
+    assert!(driver.state().app.nav.inspector_open && !driver.state().app.egui_views.trailing_collapsed_rail);
+    assert_eq!(driver.state().app.egui_views.trailing_studio.graph_tab, curvebook_ui_egui::egui_shell::trailing_studio::GraphStudioTab::Data);
 
     driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::None;
     driver.run_settled();

@@ -1,349 +1,431 @@
-//! Static searchable `Analyze...` catalog, categories, and default [`AnalysisKind`] mapping.
+//! Static searchable `Analyze...` catalog, descriptor-backed categories, unified search normalization,
+//! curated table-archetype lists, and default [`AnalysisKind`] mapping.
 
 use curvebook_doc::{
-    AnalysisKind, AncovaSpec, AreaUnderCurveSpec, BaselineOperation, BlandAltmanSpec, CmhSpec, CompetingRisksSpec, ContingencySpec, CoxTieMethod,
-    CurveCalculusSpec, DescriptiveSpec, ErrorPropagationMode, FactorialAnovaSpec, FrequencyDistributionSpec, GlmFamily, GlmSpec, LeveneTestSpec,
-    LinearRegressionSpec, ManovaSpec, MathTransformPreset, MultipleRowTestsSpec, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec,
-    NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OutlierSpec, PValueStackSpec, PassingBablokSpec, RocSpec, SimpleLogisticSpec,
-    SplineLowessSpec, SurvivalAnalysisSpec, TableKind, TransformAnalysisSpec, TwoGroupSpec,
+    AnalysisKind, AnalysisKindDescriptor, AnalysisKindId, AnalysisUiCategory, AncovaSpec, AreaUnderCurveSpec, BaselineOperation, BlandAltmanSpec,
+    CmhSpec, CompetingRisksSpec, ContingencySpec, CoxTieMethod, CurveCalculusSpec, DescriptiveSpec, ErrorPropagationMode, FactorialAnovaSpec,
+    FrequencyDistributionSpec, GlmFamily, GlmSpec, LeveneTestSpec, LinearRegressionSpec, ManovaSpec, MathTransformPreset, MultipleRowTestsSpec,
+    MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OutlierSpec, PValueStackSpec,
+    PassingBablokSpec, RocSpec, SimpleLogisticSpec, SplineLowessSpec, SurvivalAnalysisSpec, TableKind, TransformAnalysisSpec, TwoGroupSpec,
 };
-
-use serde::{Deserialize, Serialize};
 
 // ============================================================================
 // Analyze... Catalog, Search, Variable Roles, Duplicate Prompt, Cmd+T, Retarget
 // ============================================================================
 
-/// High-level grouping in the searchable `Analyze...` dialog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum AnalysisCategory {
-    Transform,
-    Column,
-    Grouped,
-    XyAndRegression,
-    Survival,
-    Contingency,
-    Multivariate,
-}
+/// High-level grouping in the searchable `Analyze...` dialog, backed directly by
+/// [`curvebook_doc::ALL_ANALYSIS_DESCRIPTORS`] (`AnalysisUiCategory`).
+pub type AnalysisCategory = AnalysisUiCategory;
 
-impl AnalysisCategory {
-    pub const ALL: [Self; 7] =
-        [Self::Transform, Self::Column, Self::Grouped, Self::XyAndRegression, Self::Survival, Self::Contingency, Self::Multivariate];
+/// Search examples advertised in the Analyze picker search box placeholder (`R10.39`).
+pub const ADVERTISED_ANALYZE_SEARCH_EXAMPLES: &[&str] = &["t-test", "ANOVA", "nonlinear", "PCA"];
 
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Transform => "Transform & Derive",
-            Self::Column => "Column Analyses",
-            Self::Grouped => "Grouped Analyses",
-            Self::XyAndRegression => "XY & Regression",
-            Self::Survival => "Survival Analyses",
-            Self::Contingency => "Contingency",
-            Self::Multivariate => "Multivariate & GLM",
+/// Normalize both typed search queries and indexed catalog text with one canonical rule so
+/// hyphenated, dashed, underscored, slashed, and spaced variants match identically (`R10.39`).
+#[must_use]
+pub fn normalize_analyze_search_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = true;
+    for ch in input.chars() {
+        let mapped = match ch {
+            'A'..='Z' => ch.to_ascii_lowercase(),
+            '-' | '\u{2010}'..='\u{2015}' | '_' | '/' | '(' | ')' | ',' | ':' | ';' | '.' => ' ',
+            c if c.is_whitespace() => ' ',
+            other => other,
+        };
+        if mapped == ' ' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
         }
     }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
 }
 
-/// Static descriptor for an entry shown inside `Analyze...`.
+/// Match `query` against `indexed_text` using [`normalize_analyze_search_text`] on both sides.
+///
+/// Single-character query tokens (such as `"t"` in `"t-test"` or `"p"` in `"p-value"`) match
+/// whole normalized tokens (or prefix when it is the sole single-char query) to avoid noisy
+/// mid-word false positives.
+#[must_use]
+pub fn analyze_search_matches(indexed_text: &str, query: &str) -> bool {
+    let norm_query = normalize_analyze_search_text(query);
+    if norm_query.is_empty() {
+        return true;
+    }
+    let norm_haystack = normalize_analyze_search_text(indexed_text);
+    let terms: Vec<&str> = norm_query.split_whitespace().collect();
+    if terms.is_empty() {
+        return true;
+    }
+    let single_sole = terms.len() == 1 && terms[0].chars().count() == 1;
+    let haystack_words: Vec<&str> = norm_haystack.split_whitespace().collect();
+    terms.iter().all(|term| {
+        if term.chars().count() == 1 {
+            if single_sole { haystack_words.iter().any(|w| w.starts_with(term)) } else { haystack_words.contains(term) }
+        } else {
+            norm_haystack.contains(term)
+        }
+    })
+}
+
+/// Static descriptor for an entry shown inside `Analyze...`, backed by
+/// [`curvebook_doc::ALL_ANALYSIS_DESCRIPTORS`] for identity, category, and coarse table compatibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnalysisCatalogItem {
     pub id: &'static str,
+    pub kind_id: AnalysisKindId,
     pub label: &'static str,
-    pub category: AnalysisCategory,
     pub keywords: &'static str,
     pub summary: &'static str,
+}
+
+impl AnalysisCatalogItem {
+    /// Return the authoritative [`AnalysisKindDescriptor`] from `curvebook_doc::ALL_ANALYSIS_DESCRIPTORS`.
+    #[must_use]
+    pub const fn descriptor(&self) -> &'static AnalysisKindDescriptor {
+        self.kind_id.descriptor()
+    }
+
+    /// Return the UI category derived directly from [`Self::descriptor`].
+    #[must_use]
+    pub const fn category(&self) -> AnalysisCategory {
+        self.descriptor().ui_category
+    }
+
+    /// Check coarse table compatibility from [`Self::descriptor`] and apply method-specific rules
+    /// when a descriptor covers multiple methods or table-restricted presets (`R10.39`).
+    #[must_use]
+    pub fn is_compatible_with(&self, table_kind: TableKind) -> bool {
+        let desc = self.descriptor();
+        if !desc.supports_table_kind(table_kind) {
+            return false;
+        }
+        if desc.has_method_specific_table_rules {
+            return default_analysis_kind_for_id(self.id).is_some_and(|kind| kind.is_compatible_with(table_kind));
+        }
+        true
+    }
 }
 
 /// Complete scientific analysis catalog filtered dynamically by active table archetype and query.
 pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "transform.math",
+        kind_id: AnalysisKindId::Transform,
         label: "Transform Math (Log / Exp / Scale / Lineweaver-Burk)",
-        category: AnalysisCategory::Transform,
         keywords: "transform log ln log10 log2 concentration logit probit lineweaver burk double reciprocal 1/x 1/y enzyme kinetics",
         summary: "Create a linked derived table via scalar mathematical or enzyme-kinetics reciprocal functions.",
     },
     AnalysisCatalogItem {
         id: "transform.normalize",
+        kind_id: AnalysisKindId::Transform,
         label: "Normalize (0% - 100%)",
-        category: AnalysisCategory::Transform,
         keywords: "normalize percent baseline anchor hooked min max",
         summary: "Rescale curves or columns between control anchor endpoints.",
     },
     AnalysisCatalogItem {
         id: "transform.baseline",
+        kind_id: AnalysisKindId::Transform,
         label: "Remove Baseline and Column Math",
-        category: AnalysisCategory::Transform,
         keywords: "baseline subtract ratio fractional control column",
         summary: "Compute difference, ratio, or percent change vs baseline columns.",
     },
     AnalysisCatalogItem {
         id: "transform.transpose",
+        kind_id: AnalysisKindId::Transform,
         label: "Transpose Rows and Columns",
-        category: AnalysisCategory::Transform,
         keywords: "transpose flip rotate rows columns",
         summary: "Create a live linked transposed table.",
     },
     AnalysisCatalogItem {
         id: "transform.prune",
+        kind_id: AnalysisKindId::Transform,
         label: "Prune Rows",
-        category: AnalysisCategory::Transform,
         keywords: "prune decimate downsample average window",
         summary: "Subsample or block-average noisy high-frequency recordings.",
     },
     AnalysisCatalogItem {
         id: "transform.select",
+        kind_id: AnalysisKindId::Transform,
         label: "Select and Transform",
-        category: AnalysisCategory::Transform,
         keywords: "select subset filter query table",
         summary: "Filter rows and reshape into another analyzable table archetype.",
     },
     AnalysisCatalogItem {
         id: "transform.simulate",
+        kind_id: AnalysisKindId::Transform,
         label: "Simulate Data",
-        category: AnalysisCategory::Transform,
         keywords: "simulate monte carlo synthetic equation noise",
         summary: "Generate deterministic or noisy replicate data from a parametric curve.",
     },
     AnalysisCatalogItem {
         id: "transform.random_sample",
+        kind_id: AnalysisKindId::Transform,
         label: "Random Sample Rows",
-        category: AnalysisCategory::Transform,
         keywords: "sample random stratified subset rows seed reproducible",
         summary: "Draw a reproducible simple or stratified random sample of rows.",
     },
     AnalysisCatalogItem {
         id: "transform.auc",
-        label: "Area Under the Curve (AUC)",
-        category: AnalysisCategory::Transform,
+        kind_id: AnalysisKindId::AreaUnderCurve,
+        label: "Area under the curve",
         keywords: "auc area under curve trapezoid baseline peak kinetic partial bailer integral",
         summary: "Trapezoidal positive, negative, net, and total area under XY curves with peak detection.",
     },
     AnalysisCatalogItem {
         id: "transform.curve_calculus",
+        kind_id: AnalysisKindId::CurveCalculus,
         label: "Smooth, Differentiate, or Integrate Curve",
-        category: AnalysisCategory::XyAndRegression,
         keywords: "smooth savitzky golay moving average lowess derivative first second cumulative integral curve calculus dy/dx",
         summary: "Savitzky-Golay, moving-average, or LOWESS smoothing, numerical derivatives (dY/dX, d2Y/dX2), and cumulative integration.",
     },
     AnalysisCatalogItem {
         id: "stats.descriptive",
-        label: "Column Statistics (Descriptive & Normality)",
-        category: AnalysisCategory::Column,
-        keywords: "descriptive mean sd sem median iqr percentile shapiro d'agostino normality",
+        kind_id: AnalysisKindId::DescriptiveStats,
+        label: "Descriptive statistics",
+        keywords: "column statistics descriptive mean sd sem median iqr percentile shapiro-wilk d'agostino normality",
         summary: "Quantiles, parametric/nonparametric moments, CIs, and normality battery.",
     },
     AnalysisCatalogItem {
         id: "stats.outliers",
+        kind_id: AnalysisKindId::OutlierDetection,
         label: "Identify Outliers (ROUT / Grubbs)",
-        category: AnalysisCategory::Column,
         keywords: "outlier grubbs rout fdr anomaly clean",
         summary: "Single-value Grubbs or FDR-controlled ROUT outlier detection.",
     },
     AnalysisCatalogItem {
         id: "stats.two_group",
-        label: "t tests (Unpaired / Welch / Paired / Nonparametric)",
-        category: AnalysisCategory::Column,
-        keywords: "t test welch paired mann-whitney wilcoxon kolmogorov lognormal effect size",
-        summary: "Compare two groups with effect sizes, CIs, and assumption checks.",
+        kind_id: AnalysisKindId::TwoGroupComparison,
+        label: "Two-group and one-sample tests",
+        keywords: "t-test t test t tests one-sample one sample two-group unpaired welch paired mann-whitney u wilcoxon signed-rank kolmogorov smirnov lognormal effect size",
+        summary: "Compare two groups or test a sample against a reference value with parametric and nonparametric methods.",
     },
     AnalysisCatalogItem {
         id: "stats.one_way_anova",
-        label: "One-way ANOVA and Nonparametric",
-        category: AnalysisCategory::Column,
-        keywords: "anova brown-forsythe welch repeated measures kruskal friedman tukey dunnett fdr",
+        kind_id: AnalysisKindId::OneWayAnova,
+        label: "One-way ANOVA and nonparametric alternatives",
+        keywords: "one-way anova multi-group brown-forsythe welch repeated measures kruskal-wallis friedman tukey dunnett fdr",
         summary: "Compare three or more groups with multiplicity-adjusted comparisons.",
     },
     AnalysisCatalogItem {
         id: "stats.nested",
+        kind_id: AnalysisKindId::NestedComparison,
         label: "Nested t test / Nested One-way ANOVA",
-        category: AnalysisCategory::Column,
-        keywords: "nested hierarchical mixed reml biological technical replicates",
+        keywords: "nested hierarchical mixed reml biological technical replicates t-test t test anova",
         summary: "Account for biological units nested inside experimental groups.",
     },
     AnalysisCatalogItem {
         id: "stats.roc",
+        kind_id: AnalysisKindId::RocCurve,
         label: "ROC Curve (DeLong CI)",
-        category: AnalysisCategory::Column,
         keywords: "roc auc sensitivity specificity youden delong diagnostic",
         summary: "Receiver operating characteristic curve, AUC CI, and Youden threshold.",
     },
     AnalysisCatalogItem {
         id: "stats.factorial_anova",
+        kind_id: AnalysisKindId::FactorialAnova,
         label: "Two-way / Three-way / Multifactor ANOVA",
-        category: AnalysisCategory::Grouped,
         keywords: "two-way three-way factorial anova mixed reml interaction",
         summary: "Multi-factor variance decomposition with interaction and RM tests.",
     },
     AnalysisCatalogItem {
         id: "fit.linear",
-        label: "Simple Linear / Deming Regression",
-        category: AnalysisCategory::XyAndRegression,
-        keywords: "linear regression slope intercept r2 deming interpolate unknowns",
+        kind_id: AnalysisKindId::LinearRegression,
+        label: "Linear regression",
+        keywords: "simple linear regression slope intercept r2 deming interpolate unknowns",
         summary: "Ordinary or Model II Deming regression with confidence/prediction bands.",
     },
     AnalysisCatalogItem {
         id: "stats.simple_logistic",
+        kind_id: AnalysisKindId::SimpleLogisticRegression,
         label: "Simple Logistic Regression",
-        category: AnalysisCategory::XyAndRegression,
         keywords: "simple logistic regression binary xy odds ratio x50 profile likelihood roc tjur",
         summary: "Single-predictor binary logistic regression on XY tables with profile-likelihood CIs, X50, and ROC AUC.",
     },
     AnalysisCatalogItem {
         id: "fit.nonlinear",
-        label: "Nonlinear Regression (Curve Fitting)",
-        category: AnalysisCategory::XyAndRegression,
-        keywords: "nonlinear curve fit ec50 ic50 4pl michaelis menten hill exponential aicc",
-        summary: "Built-in scientific equation library with profile-likelihood CIs and AICc.",
+        kind_id: AnalysisKindId::NonlinearRegression,
+        label: "Fit a dose\u{2013}response curve",
+        keywords: "nonlinear regression curve fit dose-response dose response ec50 ic50 4pl 5pl michaelis menten hill exponential aicc",
+        summary: "Fit 4PL/5PL dose\u{2013}response curves, enzyme kinetics, exponential, or custom nonlinear models.",
     },
     AnalysisCatalogItem {
         id: "stats.survival_km",
+        kind_id: AnalysisKindId::Survival,
         label: "Kaplan-Meier Survival Analysis",
-        category: AnalysisCategory::Survival,
-        keywords: "survival kaplan meier log-rank mantel-cox gehan breslow greenwood median",
+        keywords: "survival kaplan-meier kaplan meier log-rank mantel-cox gehan breslow greenwood median",
         summary: "Product-limit survival curves, log-rank tests, and number-at-risk table.",
     },
     AnalysisCatalogItem {
         id: "stats.survival_cox",
+        kind_id: AnalysisKindId::Survival,
         label: "Cox Proportional Hazards Regression",
-        category: AnalysisCategory::Survival,
         keywords: "cox proportional hazards hazard ratio survival efron breslow exact",
         summary: "Multivariable time-to-event hazard ratios from survival or MV tables.",
     },
     AnalysisCatalogItem {
         id: "stats.contingency",
+        kind_id: AnalysisKindId::Contingency,
         label: "Contingency Table (Chi-square / Fisher's Exact)",
-        category: AnalysisCategory::Contingency,
         keywords: "contingency chi-square fisher exact odds ratio relative risk mcnemar trend",
         summary: "Exact and asymptotic contingency tests plus diagnostic accuracy metrics.",
     },
     AnalysisCatalogItem {
         id: "stats.ancova",
+        kind_id: AnalysisKindId::Ancova,
         label: "Analysis of Covariance (ANCOVA)",
-        category: AnalysisCategory::Multivariate,
         keywords: "ancova covariance adjusted means covariate homogeneity slopes type iii group",
         summary: "One-way k-group ANCOVA with continuous covariates, slope-homogeneity test, and adjusted pairwise comparisons.",
     },
     AnalysisCatalogItem {
         id: "stats.glm",
+        kind_id: AnalysisKindId::GeneralizedLinearModel,
         label: "Multiple Regression (Linear / Logistic / Poisson)",
-        category: AnalysisCategory::Multivariate,
         keywords: "multiple linear logistic poisson glm vif odds ratio variance inflation",
         summary: "Multivariable modeling over Multiple Variables continuous and categorical predictors.",
     },
     AnalysisCatalogItem {
         id: "stats.pca",
+        kind_id: AnalysisKindId::Multivariate,
         label: "Principal Component Analysis (PCA)",
-        category: AnalysisCategory::Multivariate,
         keywords: "pca principal components scree loadings biplot parallel analysis",
         summary: "Standardized PCA with scores, loadings, and Horn parallel-analysis thresholds.",
     },
     AnalysisCatalogItem {
         id: "stats.pcr",
+        kind_id: AnalysisKindId::Multivariate,
         label: "Principal Component Regression (PCR)",
-        category: AnalysisCategory::Multivariate,
         keywords: "pcr principal component regression pca predictors outcome response",
         summary: "Principal component regression with strict predictor/outcome separation.",
     },
     AnalysisCatalogItem {
         id: "stats.corr_matrix",
+        kind_id: AnalysisKindId::Multivariate,
         label: "Correlation Matrix (Pearson / Spearman / Kendall)",
-        category: AnalysisCategory::Multivariate,
         keywords: "correlation matrix pearson spearman kendall tau tau_b rank heatmap",
         summary: "All-pairs correlation coefficients (Pearson r, Spearman rho, Kendall tau-b) with adjusted p-values.",
     },
     AnalysisCatalogItem {
         id: "stats.clustering",
+        kind_id: AnalysisKindId::Multivariate,
         label: "Cluster Analysis (K-means / Hierarchical)",
-        category: AnalysisCategory::Multivariate,
         keywords: "cluster kmeans hierarchical dendrogram",
         summary: "Unsupervised observation clustering on standardized numeric variables.",
     },
     AnalysisCatalogItem {
         id: "stats.multiple_row_t_tests",
-        label: "Multiple Row t Tests / Nonparametric",
-        category: AnalysisCategory::Grouped,
-        keywords: "multiple row t test mann whitney wilcoxon fdr holm sidak row-wise",
+        kind_id: AnalysisKindId::MultipleRowTTests,
+        label: "Compare two groups row by row",
+        keywords: "multiple row t-test t test t tests row by row mann-whitney u wilcoxon fdr holm sidak row-wise",
         summary: "Row-wise two-group parametric or rank comparisons with multiplicity control.",
     },
     AnalysisCatalogItem {
         id: "stats.bland_altman",
+        kind_id: AnalysisKindId::BlandAltman,
         label: "Bland-Altman Method Comparison",
-        category: AnalysisCategory::Column,
         keywords: "bland altman bias limits of agreement method comparison agreement",
         summary: "Paired bias and 95% limits of agreement across two measurement methods.",
     },
     AnalysisCatalogItem {
         id: "stats.levene",
+        kind_id: AnalysisKindId::LeveneTest,
         label: "Levene / Brown-Forsythe Variance Test",
-        category: AnalysisCategory::Column,
         keywords: "levene brown forsythe homogeneity equal variances variance test homoscedasticity spread median mean deviation",
         summary: "Test whether the selected columns have equal variances (median-centered Brown-Forsythe or mean-centered Levene).",
     },
     AnalysisCatalogItem {
         id: "stats.frequency_distribution",
+        kind_id: AnalysisKindId::FrequencyDistribution,
         label: "Frequency Distribution (Histogram)",
-        category: AnalysisCategory::Column,
         keywords: "frequency distribution histogram bins sturges scott freedman diaconis cumulative density gaussian overlay counts percentages",
         summary: "Bin data into uniform frequency intervals, cumulative distributions, and histograms with optional Gaussian overlays.",
     },
     AnalysisCatalogItem {
         id: "stats.passing_bablok",
+        kind_id: AnalysisKindId::PassingBablok,
         label: "Passing-Bablok Regression",
-        category: AnalysisCategory::XyAndRegression,
         keywords: "passing bablok nonparametric method comparison slope intercept cusum",
         summary: "Rank-based Passing-Bablok regression with exact/bootstrap CIs and CUSUM check.",
     },
     AnalysisCatalogItem {
         id: "stats.multiple_imputation",
+        kind_id: AnalysisKindId::Multivariate,
         label: "Multiple Imputation (PMM)",
-        category: AnalysisCategory::Multivariate,
         keywords: "multiple imputation pmm mice missing data rubin rules",
         summary: "Chained predictive mean matching imputations pooled via Rubin's rules.",
     },
     AnalysisCatalogItem {
         id: "stats.pvalue_stack",
-        label: "Analyze a Stack of P Values",
-        category: AnalysisCategory::Column,
-        keywords: "p value p-value stack multiplicity fdr bonferroni holm sidak benjamini hochberg bky yekutieli q value discovery",
-        summary: "Adjust a column stack of raw P values across 7 FWER/FDR procedures and flag discoveries.",
+        kind_id: AnalysisKindId::PValueStack,
+        label: "Adjust p-values for multiple testing",
+        keywords: "p-value p value p-values p values stack multiplicity fdr bonferroni holm sidak benjamini hochberg bky yekutieli q-value discovery",
+        summary: "Adjust a column stack of raw p-values across 7 FWER/FDR procedures and flag discoveries.",
     },
     AnalysisCatalogItem {
         id: "fit.spline_lowess",
+        kind_id: AnalysisKindId::FitSplineLowess,
         label: "Fit Spline / LOWESS Curve",
-        category: AnalysisCategory::XyAndRegression,
         keywords: "spline lowess akima smoothing cubic point to point curve interpolation nonparametric",
         summary: "Model-free XY natural cubic spline, Akima subspline, smoothing spline, LOWESS, or point-to-point curve.",
     },
     AnalysisCatalogItem {
         id: "stats.manova",
+        kind_id: AnalysisKindId::Manova,
         label: "One-Way MANOVA",
-        category: AnalysisCategory::Multivariate,
         keywords: "manova multivariate anova pillai wilks lambda hotelling lawley roy sscp responses",
         summary: "One-way multivariate ANOVA across multiple responses (Pillai, Wilks, Hotelling-Lawley, Roy).",
     },
     AnalysisCatalogItem {
         id: "stats.competing_risks",
-        label: "Competing-Risks CIF (Aalen-Johansen / Gray)",
-        category: AnalysisCategory::Survival,
-        keywords: "competing risks cif cumulative incidence aalen johansen gray subdistribution survival",
+        kind_id: AnalysisKindId::CompetingRisks,
+        label: "Cumulative incidence with competing risks",
+        keywords: "competing risks cif cumulative incidence aalen-johansen aalen johansen gray subdistribution survival",
         summary: "Aalen-Johansen cumulative incidence curves with Greenwood CIs and Gray's K-sample test.",
     },
     AnalysisCatalogItem {
         id: "stats.cmh",
+        kind_id: AnalysisKindId::CochranMantelHaenszel,
         label: "Stratified 2x2xK (Cochran-Mantel-Haenszel)",
-        category: AnalysisCategory::Contingency,
         keywords: "cmh cochran mantel haenszel stratified 2x2xk common odds ratio breslow day tarone homogeneity",
         summary: "Stratified 2x2xK CMH chi-square test, common Mantel-Haenszel OR CI, and Breslow-Day/Tarone homogeneity.",
     },
     AnalysisCatalogItem {
         id: "stats.normality",
+        kind_id: AnalysisKindId::DescriptiveStats,
         label: "Normality and Lognormality Tests",
-        category: AnalysisCategory::Column,
-        keywords: "normality lognormality shapiro d'agostino anderson darling kolmogorov smirnov qq plot likelihood",
+        keywords: "normality lognormality shapiro-wilk shapiro wilk d'agostino anderson darling kolmogorov smirnov qq plot likelihood",
         summary: "Run normality & lognormality tests, relative likelihood comparison, and Normal + Lognormal Q-Q plots.",
     },
 ];
+
+/// Ordered short curated catalog entry IDs surfaced first when `Analyze` opens on `table_kind` (`R10.39`).
+#[must_use]
+pub const fn curated_entry_ids_for_table_kind(table_kind: TableKind) -> &'static [&'static str] {
+    match table_kind {
+        TableKind::Xy => &["fit.linear", "fit.nonlinear", "transform.auc"],
+        TableKind::Column => &["stats.descriptive", "stats.two_group", "stats.one_way_anova"],
+        TableKind::Grouped => &["stats.factorial_anova", "stats.multiple_row_t_tests", "stats.descriptive"],
+        TableKind::Contingency => &["stats.contingency", "stats.cmh"],
+        TableKind::Survival => &["stats.survival_km", "stats.survival_cox", "stats.competing_risks"],
+        TableKind::Nested => &["stats.nested", "transform.normalize", "transform.math"],
+        TableKind::MultipleVariables => &["stats.descriptive", "stats.glm", "stats.corr_matrix", "stats.pca"],
+        TableKind::PartsOfWhole => &["stats.contingency", "transform.normalize", "transform.math"],
+    }
+}
+
+/// Look up a static [`AnalysisCatalogItem`] by its canonical catalog identifier.
+#[must_use]
+pub fn catalog_item_by_id(id: &str) -> Option<&'static AnalysisCatalogItem> {
+    ANALYSIS_CATALOG.iter().find(|item| item.id == id)
+}
 
 /// Map a static catalog identifier into its default [`AnalysisKind`].
 #[must_use]

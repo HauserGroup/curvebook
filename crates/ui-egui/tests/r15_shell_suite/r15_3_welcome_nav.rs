@@ -251,11 +251,11 @@ fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
     driver.press_egui_key(Key::B, Modifiers::COMMAND);
     assert!((driver.state().leading_rect_pt.ok_or("restored missing")?.width() - 240.0).abs() <= 4.0);
 
-    assert!(driver.state().app.family_open);
-    driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(!driver.state().app.family_open);
     driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(driver.state().app.family_open);
+    driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(!driver.state().app.family_open);
 
     crate::common::select_nav_kind_filter(&mut driver, "nav.chip.results")?;
     assert_eq!(driver.state().views.leading_dock.kind_chip, NavigatorKindChip::Results);
@@ -330,6 +330,12 @@ fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> B
 #[test]
 fn family_lineage_active_chain_navigation_and_hover_preview_450ms() -> BoxRes {
     let mut driver = make_driver(create_pipeline_fixture_app()?, 1440.0, 600.0);
+
+    // R10.41: Family starts collapsed on first launch and expands cleanly via its header toggle.
+    assert!(!driver.state().app.family_open);
+    assert!(driver.frame_meta().find_by_widget_id("family.node.data-1").is_none());
+    driver.click_widget_id("family.header.toggle")?;
+    assert!(driver.state().app.family_open);
 
     for wid in ["nav.splitter", "family.node.data-1", "family.node.res-1"] {
         assert!(driver.frame_meta().find_by_widget_id(wid).is_some(), "missing `{wid}`");
@@ -818,5 +824,71 @@ fn welcome_hub_sample_notes_and_clone_override_replicates_human_path() -> BoxRes
         TableArchetype::Grouped(t) => assert_eq!(t.subcolumn_mode, SubcolumnMode::RawReplicates(4)),
         other => return Err(format!("expected cloned Grouped, got {:?}", other.kind()).into()),
     }
+    Ok(())
+}
+
+#[test]
+fn r10_41_navigator_and_family_previews_use_shared_table_kind_labels_including_parts_of_whole() -> BoxRes {
+    let mut app = UiApp::new();
+    app.execute_command(
+        "sheet.createData",
+        json!({
+            "sheet_id": "pow-1",
+            "title": "Cell Fractions",
+            "kind": "parts_of_whole",
+            "cols": 1,
+            "rows": 4,
+            "auto_graph": true,
+            "graph_sheet_id": "g-pow",
+            "auto_info": false
+        }),
+    )?;
+    app.execute_command(
+        "sheet.createData",
+        json!({
+            "sheet_id": "pow-2",
+            "title": "Cell Fractions",
+            "kind": "parts_of_whole",
+            "cols": 1,
+            "rows": 3,
+            "auto_graph": false,
+            "auto_info": false
+        }),
+    )?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "pow-1", "mode": "navigator" }))?;
+    app.sync_views();
+
+    // Navigator entry subtitles use TableKind::label ("Parts of Whole"), never raw Rust Debug names.
+    let pow_entry = app.nav.all_entries.iter().find(|e| e.sheet_id.as_str() == "pow-1").ok_or("missing pow-1 nav entry")?;
+    let pow_sub = pow_entry.subtitle.as_deref().unwrap_or("");
+    assert!(
+        pow_sub.contains("Parts of Whole") && !pow_sub.contains("PartsOfWhole"),
+        "expected shared Parts of Whole label in Navigator subtitle, got `{pow_sub}`"
+    );
+
+    let mut driver = make_driver(app, 1440.0, 720.0);
+    assert_clean_parity(&driver, "parts_of_whole navigator default")?;
+
+    // Navigator row tooltip displays "Parts of Whole" rather than raw "PartsOfWhole".
+    driver.hover_widget_id("nav.sheet.pow-1")?;
+    let nav_tips = driver.visible_tooltip_texts();
+    assert!(
+        nav_tips.iter().any(|t| t.contains("Parts of Whole")) && !nav_tips.iter().any(|t| t.contains("PartsOfWhole")),
+        "expected Parts of Whole in Navigator tooltip, got {nav_tips:?}"
+    );
+
+    // Expand Family and verify 450ms hover previews for both the Parts of Whole DataSheet and GraphSheet.
+    driver.click_widget_id("family.header.toggle")?;
+    assert!(driver.state().app.family_open);
+    for (wid, expected_prefix) in [("family.node.pow-1", "Data (Parts of Whole)"), ("family.node.g-pow", "Graph (Parts of Whole)")] {
+        driver.hover_widget_id(wid)?;
+        let preview = driver.frame_meta().find_by_widget_id("family.hover_preview").ok_or_else(|| format!("missing hover preview for {wid}"))?;
+        let summary = preview.value.as_ref().and_then(|v| v.get("summary")).and_then(|s| s.as_str()).unwrap_or("");
+        assert!(
+            summary.contains(expected_prefix) && !summary.contains("PartsOfWhole"),
+            "hover preview for {wid} must use shared display label `{expected_prefix}`, got `{summary}`"
+        );
+    }
+    assert_clean_parity(&driver, "parts_of_whole family hover preview")?;
     Ok(())
 }

@@ -577,8 +577,8 @@ fn wf04_human_import_reshape_and_convert_archetype() -> TestRes {
     clipboard.write_text("Dose,Response\nVehicle,10.0\nVehicle,12.0\nDrug,22.0\nDrug,24.0").map_err(|e| e.to_string())?;
     let mut run = WorkflowRun::start_with_clipboard("WF-04", clipboard);
 
-    // 1. Real File > Import > Import Plate Map... (96-well plate with blank subtraction).
-    run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.table.importPlateMap")?;
+    // 1. Real File > Import > Plate Map Editor (96-well plate with blank subtraction).
+    run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.ui.import.reshape.open")?;
     run.replace_textbox("import_paste.input.title", "Plate96 Screen")?;
     run.click("import.subtract_blank_mean")?;
     let vals: String = (0..96).map(|i| format!("{:.1}", 10.0 + f64::from(i % 12) * 5.0)).collect::<Vec<_>>().join(", ");
@@ -587,8 +587,8 @@ fn wf04_human_import_reshape_and_convert_archetype() -> TestRes {
 
     let plate_id = run.document().data_sheets.last().map(|d| d.id.clone()).ok_or_else(|| String::from("missing imported Plate96 sheet"))?;
 
-    // 2. Real File > Import > Import Tidy Long Table... via GUI target/delimiter/column/clipboard controls.
-    run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.table.importTidyLong")?;
+    // 2. Real File > Import > Plate Map Editor -> Tidy Long Pivot tab via GUI target/delimiter/column/clipboard controls.
+    run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.ui.import.reshape.open")?;
     run.click("import_paste.source.tidy")?;
     run.click("import_paste.target.column")?;
     run.click("import_paste.delim.comma")?;
@@ -1092,6 +1092,276 @@ fn r20_4_five_stage_dose_response_split_view_acceptance() -> TestRes {
     ensure(
         run.app().split.effective_inspector_target(run.document()) == Some(&graph_id),
         "Graph Inspector target must remain pinned to GraphSheet after control edit",
+    )?;
+
+    run.finish()
+}
+
+// ---------------------------------------------------------------------------
+// R10.39: Simplified Analyze Picker — Short List, Search, Raw vs Log Dose–Response Fits
+// ---------------------------------------------------------------------------
+
+#[test]
+fn r10_39_analyze_short_list_search_and_raw_dose_response_workflow() -> TestRes {
+    // Stage 1: Start from empty UiApp -> create XY table with raw concentrations via Welcome Hub.
+    let mut run = WorkflowRun::start("R10.39-Raw-DoseResponse");
+    let graphs_before = graph_id_set(run.document());
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "Raw Dose-Response Assay", &["welcome.stepper.cols.dec"])?;
+    let graph_id = diff_new_graph_for_source(run.document(), &graphs_before, &xy_id)?;
+
+    let raw_xs = [1e-9_f64, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3];
+    let raw_ys_a: Vec<f64> = raw_xs.iter().map(|&c| 5.0 + 93.0 / (1.0 + (1e-6 / c).powf(1.2))).collect();
+    let raw_ys_b: Vec<f64> = raw_xs.iter().map(|&c| 8.0 + 88.0 / (1.0 + (5e-6 / c).powf(1.0))).collect();
+    run.enter_column_title(0, "Agonist_A")?;
+    run.enter_column_title(1, "Agonist_B")?;
+    let data_tsv: String =
+        raw_xs.iter().enumerate().map(|(i, x)| format!("{x}\t{:.6}\t{:.6}", raw_ys_a[i], raw_ys_b[i])).collect::<Vec<_>>().join("\n");
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard(&data_tsv)?;
+
+    // Stage 2a: Open Analyze -> start Linear regression directly from the XY short curated list (no search).
+    let before_rs = run.document().result_sheets.len();
+    run.click("toolbar.analyze")?;
+    ensure(run.frame_meta().find_by_widget_id("analyze.cat.all").is_none(), "R10.39 must omit category pill strip")?;
+    ensure(
+        run.frame_meta().find_by_widget_id("analyze.entry.fit.linear").map(|e| e.label.as_str()) == Some("Linear regression"),
+        "XY short list must show Linear regression immediately",
+    )?;
+    ensure(
+        run.frame_meta().find_by_widget_id("analyze.entry.fit.nonlinear").map(|e| e.label.as_str()) == Some("Fit a dose\u{2013}response curve"),
+        "XY short list must show Fit a dose-response curve immediately",
+    )?;
+    ensure(
+        run.frame_meta().find_by_widget_id("analyze.entry.transform.auc").map(|e| e.label.as_str()) == Some("Area under the curve"),
+        "XY short list must show Area under the curve immediately",
+    )?;
+    ensure(
+        run.frame_meta().find_by_widget_id("analyze.entry.fit.spline_lowess").is_none(),
+        "specialist Spline/LOWESS must stay hidden until search or Show all",
+    )?;
+    run.click("analyze.entry.fit.linear")?;
+    run.commit_modal_ok()?;
+    ensure(run.document().result_sheets.len() == before_rs + 1, "Linear regression from short list must create ResultSheet")?;
+    ensure(
+        matches!(run.document().result_sheets.last().map(|r| &r.analysis.kind), Some(AnalysisKind::LinearRegression(_))),
+        "expected LinearRegression ResultSheet",
+    )?;
+
+    // Stage 2b: Find a specialist method (Fit Spline / LOWESS Curve) via search.
+    run.select_sheet(&xy_id)?;
+    let spline_id = run.run_analyze_entry("spline", "analyze.entry.fit.spline_lowess")?;
+    ensure(
+        matches!(run.document().result_sheet(&spline_id).map(|r| &r.analysis.kind), Some(AnalysisKind::FitSplineLowess(_))),
+        "expected FitSplineLowess ResultSheet from specialist search",
+    )?;
+
+    // Stage 3: Select Fit a dose-response curve from the short list, explicitly choose Raw concentrations,
+    // verify mismatch warning if Log-transformed is picked on raw X, then switch to Raw and commit.
+    run.select_sheet(&xy_id)?;
+    let before_fit = run.document().result_sheets.len();
+    run.click("toolbar.analyze")?;
+    run.click("analyze.entry.fit.nonlinear")?;
+    run.click("analyze.dose_x_scale.log")?;
+    ensure(
+        run.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_some(),
+        "choosing Log-transformed on raw concentrations must warn via detect_log_x_scale_mismatch",
+    )?;
+    run.click("analyze.warning.switch_non_log")?;
+    ensure(
+        run.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_none(),
+        "switching to non-log counterpart must clear the scale mismatch warning",
+    )?;
+    run.click("analyze.dose_x_scale.raw")?;
+    run.commit_modal_ok()?;
+    ensure(run.document().result_sheets.len() == before_fit, "Analyze OK must stage Fit Parameters before committing")?;
+    run.commit_modal_ok()?;
+    ensure(run.document().result_sheets.len() == before_fit + 1, "Fit Parameters OK must commit raw dose-response fit")?;
+    let fit_id = run.document().result_sheets.last().map(|r| r.id.clone()).ok_or("missing raw 4PL fit")?;
+    ensure(
+        matches!(
+            run.document().result_sheet(&fit_id).map(|r| &r.analysis.kind),
+            Some(AnalysisKind::NonlinearRegression(nl)) if nl.equation_id == "agonist_vs_response_4pl"
+        ),
+        "raw dose-response fit must select agonist_vs_response_4pl",
+    )?;
+
+    // Verify source concentration cells remain untouched as entered.
+    if let Some(TableArchetype::Xy(xy)) = run.document().data_sheet(&xy_id).map(|d| &d.archetype) {
+        let observed_x: Vec<f64> = xy.x_cells.iter().take(raw_xs.len()).filter_map(|row| row[0].active_number()).collect();
+        ensure(observed_x == raw_xs, format!("source X cells must remain unchanged; got {observed_x:?}"))?;
+    }
+
+    // Stage 4: D1 oracle verification against fresh headless Session.
+    let mut ref_xy = XyTable::new(SubcolumnMode::Single, 2, raw_xs.len()).map_err(|e| e.to_string())?;
+    ref_xy.data_sets[0].title = String::from("Agonist_A");
+    ref_xy.data_sets[1].title = String::from("Agonist_B");
+    for (r, &x) in raw_xs.iter().enumerate() {
+        ref_xy.x_cells[r][0] = Cell::number(x);
+        ref_xy.data_sets[0].cells[r][0] = Cell::number(format!("{:.6}", raw_ys_a[r]).parse::<f64>().unwrap());
+        ref_xy.data_sets[1].cells[r][0] = Cell::number(format!("{:.6}", raw_ys_b[r]).parse::<f64>().unwrap());
+    }
+    let ref_sheet = DataSheet::new("ref-r10-39-raw", "Raw Dose-Response Assay", TableArchetype::Xy(ref_xy)).map_err(|e| e.to_string())?;
+    let nl_kind =
+        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+
+    run.verify_reference(
+        ReferenceSpec::for_result(fit_id.clone(), move |sess| {
+            sess.execute(
+                "analysis.run",
+                json!({
+                    "source_sheet_id": "ref-r10-39-raw",
+                    "sheet_id": "ref-fit-r10-39-raw",
+                    "kind": nl_kind
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-fit-r10-39-raw"))
+        .scalar("EC50", Some(0), 1e-8, 1e-3)
+        .scalar("HillSlope", Some(0), 1e-3, 1e-3)
+        .scalar("R2", None, 1e-6, 1e-6),
+    )?;
+
+    // Stage 5: Live upstream cell edit on raw XY sheet -> UpToDate refit, scalar + SVG delta, untouched X values.
+    run.select_sheet(&xy_id)?;
+    let fit_check_id = fit_id.clone();
+    let xy_check_id = xy_id.clone();
+    run.live_edit_all(
+        LiveEditTarget::gui(|wf| wf.enter_grid_cell(3, 0, 0, "25.0")),
+        vec![
+            LiveEditExpectation::scalar_changed(fit_id.clone(), "EC50", Some(0), 1e-9),
+            LiveEditExpectation::scalar_changed(fit_id, "R2", None, 1e-6),
+            LiveEditExpectation::graph_svg_changed(graph_id),
+            LiveEditExpectation::custom(move |_before, _after, doc| {
+                let rs = doc.result_sheet(&fit_check_id).ok_or_else(|| String::from("missing raw 4PL fit after live edit"))?;
+                if rs.status != ResultStatus::UpToDate {
+                    return Err(format!("expected UpToDate raw 4PL fit after edit, got {:?}", rs.status));
+                }
+                let Some(TableArchetype::Xy(xy)) = doc.data_sheet(&xy_check_id).map(|d| &d.archetype) else {
+                    return Err(String::from("missing XY table after live edit"));
+                };
+                let observed_x: Vec<f64> = xy.x_cells.iter().take(raw_xs.len()).filter_map(|row| row[0].active_number()).collect();
+                if observed_x != raw_xs {
+                    return Err(format!("X cells mutated during live edit: {observed_x:?}"));
+                }
+                Ok(())
+            }),
+        ],
+    )?;
+
+    run.finish()
+}
+
+#[test]
+fn r10_39_analyze_log_dose_response_workflow() -> TestRes {
+    // Stage 1: Empty UiApp -> XY table with log-transformed concentrations via Welcome Hub.
+    let mut run = WorkflowRun::start("R10.39-Log-DoseResponse");
+    let fx = dose_response_4pl();
+    let graphs_before = graph_id_set(run.document());
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "Log Dose-Response Assay", &["welcome.stepper.cols.dec", "welcome.subcol.raw"])?;
+    let graph_id = diff_new_graph_for_source(run.document(), &graphs_before, &xy_id)?;
+
+    run.enter_column_title(0, "Agonist_A")?;
+    run.enter_column_title(1, "Agonist_B")?;
+    let expected_log_xs: Vec<f64> = fx.rows.iter().map(|row| row.x).collect();
+    let data_tsv: String = fx
+        .rows
+        .iter()
+        .map(|row| {
+            let mut cols = vec![format!("{}", row.x)];
+            for series in &row.series_replicates {
+                for &v in series {
+                    cols.push(format!("{v}"));
+                }
+            }
+            cols.join("\t")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard(&data_tsv)?;
+
+    // Stage 2: Open Analyze -> choose Fit a dose-response curve directly from XY short list,
+    // verify choosing Raw warns on negative log X, switch back to Log-transformed, and fit.
+    let before_fit = run.document().result_sheets.len();
+    run.click("toolbar.analyze")?;
+    run.click("analyze.entry.fit.nonlinear")?;
+    run.click("analyze.dose_x_scale.raw")?;
+    ensure(
+        run.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_some(),
+        "choosing Raw on negative log-transformed X must surface mismatch warning",
+    )?;
+    run.click("analyze.dose_x_scale.log")?;
+    ensure(
+        run.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_none(),
+        "choosing Log-transformed on log X must clear mismatch warning",
+    )?;
+    run.commit_modal_ok()?;
+    ensure(run.document().result_sheets.len() == before_fit, "Analyze OK must stage Fit Parameters before committing")?;
+    run.commit_modal_ok()?;
+    ensure(run.document().result_sheets.len() == before_fit + 1, "Fit Parameters OK must commit log 4PL fit")?;
+    let fit_id = run.document().result_sheets.last().map(|r| r.id.clone()).ok_or("missing log 4PL fit")?;
+    ensure(
+        matches!(
+            run.document().result_sheet(&fit_id).map(|r| &r.analysis.kind),
+            Some(AnalysisKind::NonlinearRegression(nl)) if nl.equation_id == "log_agonist_vs_response_4pl"
+        ),
+        "log dose-response fit must select log_agonist_vs_response_4pl",
+    )?;
+
+    // Stage 3: D1 oracle verification against fresh headless Session.
+    let mut ref_sheet = fx.to_data_sheet("ref-r10-39-log").map_err(|e| e.to_string())?;
+    ref_sheet.title = String::from("Log Dose-Response Assay");
+    let nl_kind =
+        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+
+    run.verify_reference(
+        ReferenceSpec::for_result(fit_id.clone(), move |sess| {
+            sess.execute(
+                "analysis.run",
+                json!({
+                    "source_sheet_id": "ref-r10-39-log",
+                    "sheet_id": "ref-fit-r10-39-log",
+                    "kind": nl_kind
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-fit-r10-39-log"))
+        .scalar("LogEC50", Some(0), 1e-4, 1e-4)
+        .scalar("HillSlope", Some(0), 1e-4, 1e-4)
+        .scalar("R2", None, 1e-6, 1e-6),
+    )?;
+
+    // Stage 4: Live upstream cell edit -> UpToDate refit, scalar + SVG delta, untouched X values.
+    run.select_sheet(&xy_id)?;
+    let fit_check_id = fit_id.clone();
+    let xy_check_id = xy_id.clone();
+    run.live_edit_all(
+        LiveEditTarget::gui(|wf| wf.enter_grid_cell(4, 0, 0, "45.0")),
+        vec![
+            LiveEditExpectation::scalar_changed(fit_id.clone(), "LogEC50", Some(0), 1e-4),
+            LiveEditExpectation::scalar_changed(fit_id, "R2", None, 1e-5),
+            LiveEditExpectation::graph_svg_changed(graph_id),
+            LiveEditExpectation::custom(move |_before, _after, doc| {
+                let rs = doc.result_sheet(&fit_check_id).ok_or_else(|| String::from("missing log 4PL fit after live edit"))?;
+                if rs.status != ResultStatus::UpToDate {
+                    return Err(format!("expected UpToDate log 4PL fit after edit, got {:?}", rs.status));
+                }
+                let Some(TableArchetype::Xy(xy)) = doc.data_sheet(&xy_check_id).map(|d| &d.archetype) else {
+                    return Err(String::from("missing XY table after live edit"));
+                };
+                let observed_x: Vec<f64> = xy.x_cells.iter().take(expected_log_xs.len()).filter_map(|row| row[0].active_number()).collect();
+                if observed_x != expected_log_xs {
+                    return Err(format!("log X cells mutated during live edit: {observed_x:?}"));
+                }
+                Ok(())
+            }),
+        ],
     )?;
 
     run.finish()

@@ -932,23 +932,20 @@ fn wf24_human_significance_brackets_stars_and_axes() -> TestRes {
         ensure(!gs.spec.comparisons.is_empty(), "WF-24 expected auto-added significance brackets")?;
     }
 
-    // Configure Y-axis Log10 scale + custom major/minor ticks (`GWF-18`) + additional reference tick.
-    run.click("toolbar.axes")?;
-    run.click("edit.tab.axes.y")?;
-    run.click("axes.scale.log10")?;
-    run.replace_textbox("axes.seg.0.major_tick_interval", "1")?;
-    run.replace_textbox("axes.seg.0.minor_ticks_per_interval", "8")?;
-    run.click("axes.seg.0.minor_ticks.plus")?;
-    run.click("axes.additional_ticks.open")?;
-    run.click("axes.add_tick.value")?;
-    run.type_text("20.0")?;
-    run.click("axes.add_tick.label")?;
-    run.type_text("Threshold")?;
-    run.click("axes.add_tick.save")?;
-    run.click("axes.add_tick.close")?;
-    run.commit_modal_ok()?;
+    // Configure Y-axis Log10 scale + custom major/minor ticks (`GWF-18`) + additional reference tick via Graph Inspector.
+    run.click("toolbar.format")?;
+    run.click("inspector.graph.tab.axes")?;
+    run.inspector_click("inspector.graph.axes.target.Y")?;
+    run.inspector_click("inspector.graph.scale.Log10")?;
+    run.inspector_replace_textbox_commit("inspector.graph.axes.major_tick_interval", "1")?;
+    run.ensure_graph_inspector_advanced("axes")?;
+    run.inspector_replace_textbox_commit("inspector.graph.axes.minor_ticks_per_interval", "8")?;
+    run.inspector_click("inspector.graph.axes.minor_ticks.plus")?;
+    run.inspector_replace_textbox("inspector.graph.axes.add_tick.value", "20.0")?;
+    run.inspector_replace_textbox("inspector.graph.axes.add_tick.label", "Threshold")?;
+    run.inspector_click("inspector.graph.axes.add_tick.save")?;
     {
-        let gs = run.document().graph_sheet(&col_gs_id).ok_or("WF-24 missing GraphSheet after FormatAxes")?;
+        let gs = run.document().graph_sheet(&col_gs_id).ok_or("WF-24 missing GraphSheet after Graph Inspector Axes edit")?;
         ensure(gs.spec.y_axis.segments[0].scale == GraphAxisScale::Log10, "WF-24 expected Log10 Y scale")?;
         ensure(gs.spec.y_axis.segments[0].major_tick_interval == Some(1.0), "WF-24 expected custom major_tick_interval=1")?;
         ensure(gs.spec.y_axis.segments[0].minor_ticks_per_interval == 9, "WF-24 expected minor_ticks_per_interval=9")?;

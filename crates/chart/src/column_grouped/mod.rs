@@ -53,6 +53,7 @@ struct CategorySlotItem {
     alt_label: String,
     x_pos: f64,
     slot_width_data: f64,
+    bar_width_override_pt: Option<f64>,
     gdo: GraphicalDataObject,
     y_error_bars: Option<ErrorBarSpec>,
     default_color: Rgba8,
@@ -263,17 +264,41 @@ fn prepare_superimposed_items(items: &mut Vec<CategorySlotItem>) {
     }
 }
 
-fn resolve_series_style(graph: &GraphSheet, col_idx: usize) -> (GraphicalDataObject, Option<ErrorBarSpec>, Rgba8, bool) {
+struct ResolvedSeriesStyle {
+    gdo: GraphicalDataObject,
+    y_error_bars: Option<ErrorBarSpec>,
+    default_color: Rgba8,
+    bind_to_right_y2: bool,
+    bar_width_override_pt: Option<f64>,
+}
+
+fn sanitize_bar_width_override(width_pt: Option<f64>) -> Option<f64> {
+    width_pt.filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn resolve_series_style(graph: &GraphSheet, col_idx: usize) -> ResolvedSeriesStyle {
     let palette_color = graph.spec.palette.color_at(col_idx);
     if let Some(s) = graph.spec.series.iter().find(|s| s.data_set_index == col_idx) {
-        return (s.gdo.clone(), s.y_error_bars, palette_color, s.bind_to_right_y2);
+        return ResolvedSeriesStyle {
+            gdo: s.gdo.clone(),
+            y_error_bars: s.y_error_bars,
+            default_color: palette_color,
+            bind_to_right_y2: s.bind_to_right_y2,
+            bar_width_override_pt: sanitize_bar_width_override(s.bar_width_override_pt),
+        };
     }
     if let Some(first) = graph.spec.series.first() {
         let mut gdo = first.gdo.clone();
         if graph.spec.series.len() == 1 {
             tint_gdo(&mut gdo, palette_color);
         }
-        return (gdo, first.y_error_bars, palette_color, first.bind_to_right_y2);
+        return ResolvedSeriesStyle {
+            gdo,
+            y_error_bars: first.y_error_bars,
+            default_color: palette_color,
+            bind_to_right_y2: first.bind_to_right_y2,
+            bar_width_override_pt: sanitize_bar_width_override(first.bar_width_override_pt),
+        };
     }
     let gdo = GraphicalDataObject::BarWithReplicates {
         summary: SummaryMeasure::Mean,
@@ -282,7 +307,13 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize) -> (GraphicalDataObj
         border_width_pt: 1.0,
         replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
     };
-    (gdo, Some(ErrorBarSpec::default()), palette_color, false)
+    ResolvedSeriesStyle {
+        gdo,
+        y_error_bars: Some(ErrorBarSpec::default()),
+        default_color: palette_color,
+        bind_to_right_y2: false,
+        bar_width_override_pt: None,
+    }
 }
 
 fn tint_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
@@ -357,7 +388,7 @@ fn extract_column_items(
     let mut items = Vec::with_capacity(table.data_sets.len());
     let cat_axis = category_axis(graph);
     for (c, ds) in table.data_sets.iter().enumerate() {
-        let (gdo, y_error_bars, default_color, bind_to_right_y2) = resolve_series_style(graph, c);
+        let style = resolve_series_style(graph, c);
         let x_pos = (c as f64) + 0.5;
         let label = match cat_axis.tick_format {
             TickLabelFormat::Categorical(CategoricalTickSource::RowNumbers) => format!("{}", c + 1),
@@ -367,7 +398,7 @@ fn extract_column_items(
 
         let payload = if table.subcolumn_mode.is_pre_summarized() {
             let mut scratch = None;
-            let eff_err = effective_presum_err_spec(&gdo, &y_error_bars, &mut scratch);
+            let eff_err = effective_presum_err_spec(&style.gdo, &style.y_error_bars, &mut scratch);
             extract_column_presummarized(sheet_id, c, table, eff_err, warnings)
         } else {
             let mut obs = Vec::new();
@@ -390,10 +421,11 @@ fn extract_column_items(
             alt_label: label,
             x_pos,
             slot_width_data: 0.68,
-            gdo,
-            y_error_bars,
-            default_color,
-            bind_to_right_y2,
+            bar_width_override_pt: style.bar_width_override_pt,
+            gdo: style.gdo,
+            y_error_bars: style.y_error_bars,
+            default_color: style.default_color,
+            bind_to_right_y2: style.bind_to_right_y2,
             payload,
             stack_group: None,
         });
@@ -524,7 +556,7 @@ fn extract_nested_items(
     let mut items = Vec::with_capacity(table.groups.len());
     let cat_axis = category_axis(graph);
     for (g_idx, group) in table.groups.iter().enumerate() {
-        let (gdo, y_error_bars, default_color, bind_to_right_y2) = resolve_series_style(graph, g_idx);
+        let style = resolve_series_style(graph, g_idx);
         let x_pos = (g_idx as f64) + 0.5;
         let label = match cat_axis.tick_format {
             TickLabelFormat::Categorical(CategoricalTickSource::RowNumbers) => format!("{}", g_idx + 1),
@@ -555,7 +587,7 @@ fn extract_nested_items(
         }
 
         // Box/Violin display technical density if biological units are small; bars summarize across bio units when >= 2.
-        let use_unit_means = match &gdo {
+        let use_unit_means = match &style.gdo {
             GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } => unit_means.len() >= 5,
             _ => unit_means.len() >= 2,
         };
@@ -570,10 +602,11 @@ fn extract_nested_items(
             alt_label: label,
             x_pos,
             slot_width_data: 0.68,
-            gdo,
-            y_error_bars,
-            default_color,
-            bind_to_right_y2,
+            bar_width_override_pt: style.bar_width_override_pt,
+            gdo: style.gdo,
+            y_error_bars: style.y_error_bars,
+            default_color: style.default_color,
+            bind_to_right_y2: style.bind_to_right_y2,
             payload: ExtractedKind::Raw(values),
             stack_group: None,
         });
@@ -722,14 +755,14 @@ fn push_grouped_cell(
 ) {
     let r = slot.r;
     let c = slot.c;
-    let (gdo, y_error_bars, default_color, bind_to_right_y2) = resolve_series_style(graph, c);
+    let style = resolve_series_style(graph, c);
     let col_title = table.data_sets.get(c).map_or_else(|| format!("Col {}", c + 1), |d| d.title.clone());
     let row_label = row_display_label(&table.row_titles, r);
     let subcells = table.data_sets.get(c).and_then(|d| d.cells.get(r));
     let payload = if table.subcolumn_mode.is_pre_summarized() {
         let cells = subcells.map_or(&[][..], Vec::as_slice);
         let mut scratch = None;
-        let eff_err = effective_presum_err_spec(&gdo, &y_error_bars, &mut scratch);
+        let eff_err = effective_presum_err_spec(&style.gdo, &style.y_error_bars, &mut scratch);
         if let Some((center, lower, upper)) = summarize_subcells(table.subcolumn_mode, cells, SummaryMeasure::Mean, eff_err, warnings) {
             ExtractedKind::PreSummarized {
                 mode: table.subcolumn_mode,
@@ -763,10 +796,11 @@ fn push_grouped_cell(
         alt_label: col_title,
         x_pos: slot.x_pos,
         slot_width_data: slot.slot_w,
-        gdo,
-        y_error_bars,
-        default_color,
-        bind_to_right_y2,
+        bar_width_override_pt: style.bar_width_override_pt,
+        gdo: style.gdo,
+        y_error_bars: style.y_error_bars,
+        default_color: style.default_color,
+        bind_to_right_y2: style.bind_to_right_y2,
         payload,
         stack_group: slot.stack_group,
     });
@@ -885,8 +919,8 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
             .map(|(c, ds)| {
                 let series_spec = graph.spec.series.iter().find(|s| s.data_set_index == c);
                 let label = series_spec.and_then(|s| s.legend_label.clone()).unwrap_or_else(|| ds.title.clone());
-                let (gdo, _, _, _) = resolve_series_style(graph, c);
-                legend_item_from_gdo(label, &gdo)
+                let style = resolve_series_style(graph, c);
+                legend_item_from_gdo(label, &style.gdo)
             })
             .collect();
     }
@@ -1380,5 +1414,151 @@ mod tests {
         }
         let cont_labels: Vec<String> = super::build_legend_items(&cont_gs, &cont_ds).into_iter().map(|it| it.label).collect();
         assert_eq!(cont_labels, vec!["Responder", "Non-responder"]);
+    }
+
+    #[test]
+    fn column_grouped_and_floating_bars_honor_bar_width_override_vertical_and_horizontal() {
+        use curvebook_doc::CartesianOrientation;
+
+        use crate::PathCmd;
+
+        let bar_spans = |scene: &crate::ChartScene, fill_color: Rgba8, is_horizontal: bool| -> Vec<(f64, f64)> {
+            scene
+                .primitives
+                .iter()
+                .filter_map(|prim| match prim {
+                    ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } if f.color == fill_color => {
+                        let coords: Vec<f64> = path
+                            .commands
+                            .iter()
+                            .filter_map(|cmd| match *cmd {
+                                PathCmd::MoveTo(p) | PathCmd::LineTo(p) => Some(if is_horizontal { p.y } else { p.x }),
+                                _ => None,
+                            })
+                            .collect();
+                        if coords.len() < 4 {
+                            return None;
+                        }
+                        let lo = coords.iter().copied().fold(f64::INFINITY, f64::min);
+                        let hi = coords.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        Some((0.5 * (lo + hi), hi - lo))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let c0 = Rgba8::rgb(40, 120, 200);
+        let c1 = Rgba8::rgb(210, 90, 40);
+        let border = Rgba8::rgb(15, 25, 45);
+
+        // 1. Column BarWithReplicates (vertical & horizontal) with replicate beeswarm dots.
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("column table");
+        col.data_sets[0].title = String::from("Ctrl");
+        col.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(10.0)], vec![Cell::number(10.5)], vec![Cell::number(11.0)]];
+        col.data_sets[1].title = String::from("Drug");
+        col.data_sets[1].cells = vec![vec![Cell::number(20.0)], vec![Cell::number(21.0)], vec![Cell::number(19.0)], vec![Cell::number(22.0)]];
+        let col_ds = DataSheet::new(SheetId::new("col_bw"), "Column BW", TableArchetype::Column(col)).expect("col ds");
+        let mut col_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_col_bw"), &col_ds).expect("col gs");
+        for (idx, fill_color) in [(0, c0), (1, c1)] {
+            col_gs.spec.series[idx].gdo = GraphicalDataObject::BarWithReplicates {
+                summary: SummaryMeasure::Mean,
+                fill_color,
+                border_color: border,
+                border_width_pt: 1.0,
+                replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+            };
+        }
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(col_ds).expect("add col ds");
+        doc.add_graph_sheet(col_gs.clone()).expect("add col gs");
+
+        for (orientation, is_horiz, override_w) in [(CartesianOrientation::Vertical, false, 22.0), (CartesianOrientation::Horizontal, true, 16.0)] {
+            let mut auto_gs = col_gs.clone();
+            auto_gs.spec.orientation = orientation;
+            let auto_scene = compile_graph(&auto_gs, &doc).expect("compile auto col");
+            let (auto_c0, auto_w0) = bar_spans(&auto_scene, c0, is_horiz)[0];
+            let (_, auto_w1) = bar_spans(&auto_scene, c1, is_horiz)[0];
+            assert!(auto_w0 > 4.0 && auto_w1 > 4.0 && (auto_w0 - override_w).abs() > 1.0);
+
+            let mut ov_gs = auto_gs.clone();
+            ov_gs.spec.series[0].bar_width_override_pt = Some(override_w);
+            let ov_scene = compile_graph(&ov_gs, &doc).expect("compile override col");
+            let (ov_c0, ov_w0) = bar_spans(&ov_scene, c0, is_horiz)[0];
+            let (_, ov_w1) = bar_spans(&ov_scene, c1, is_horiz)[0];
+            assert!((ov_w0 - override_w).abs() < 1e-6, "expected override {override_w}, got {ov_w0} ({orientation:?})");
+            assert!((ov_c0 - auto_c0).abs() < 1e-6, "bar must stay centered on slot center ({orientation:?})");
+            assert!((ov_w1 - auto_w1).abs() < 1e-6, "unmodified series must fall back to auto width ({orientation:?})");
+            for pt in ov_scene.plotted_points.iter().filter(|p| p.source_cell.col == 0) {
+                let coord = if is_horiz { pt.center_pt.y } else { pt.center_pt.x };
+                assert!(
+                    (coord - ov_c0).abs() <= override_w * 0.40 + 1e-6,
+                    "replicate dot offset {} exceeded effective bar width half-bound ({orientation:?})",
+                    (coord - ov_c0).abs()
+                );
+            }
+        }
+
+        // 2. Grouped Interleaved bars (vertical & horizontal).
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2).expect("grouped");
+        grp.row_titles = vec![String::from("R1"), String::from("R2")];
+        grp.data_sets[0].title = String::from("A");
+        grp.data_sets[0].cells = vec![vec![Cell::number(12.0)], vec![Cell::number(18.0)]];
+        grp.data_sets[1].title = String::from("B");
+        grp.data_sets[1].cells = vec![vec![Cell::number(15.0)], vec![Cell::number(22.0)]];
+        let grp_ds = DataSheet::new(SheetId::new("grp_bw"), "Grouped BW", TableArchetype::Grouped(grp)).expect("grp ds");
+        let mut grp_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_grp_bw"), &grp_ds).expect("grp gs");
+        grp_gs.spec.grouped_arrangement = GroupedArrangement::Interleaved;
+        for (idx, fill_color) in [(0, c0), (1, c1)] {
+            grp_gs.spec.series[idx].gdo = GraphicalDataObject::BarWithReplicates {
+                summary: SummaryMeasure::Mean,
+                fill_color,
+                border_color: border,
+                border_width_pt: 1.0,
+                replicate_overlay: None,
+            };
+        }
+        doc.add_data_sheet(grp_ds).expect("add grp ds");
+        doc.add_graph_sheet(grp_gs.clone()).expect("add grp gs");
+
+        for (orientation, is_horiz) in [(CartesianOrientation::Vertical, false), (CartesianOrientation::Horizontal, true)] {
+            let mut auto_gs = grp_gs.clone();
+            auto_gs.spec.orientation = orientation;
+            let auto_scene = compile_graph(&auto_gs, &doc).expect("compile auto grp");
+            let auto_s1 = bar_spans(&auto_scene, c1, is_horiz);
+            assert_eq!(auto_s1.len(), 2);
+
+            let mut ov_gs = auto_gs;
+            ov_gs.spec.series[0].bar_width_override_pt = Some(12.0);
+            let ov_scene = compile_graph(&ov_gs, &doc).expect("compile override grp");
+            let ov_s0 = bar_spans(&ov_scene, c0, is_horiz);
+            let ov_s1 = bar_spans(&ov_scene, c1, is_horiz);
+            assert_eq!(ov_s0.len(), 2);
+            assert!(ov_s0.iter().all(|&(_, w)| (w - 12.0).abs() < 1e-6), "grouped bars must obey 12.0 pt ({orientation:?})");
+            for ((_, a), (_, b)) in auto_s1.iter().zip(ov_s1.iter()) {
+                assert!((a - b).abs() < 1e-6, "grouped auto fallback mismatch ({orientation:?})");
+            }
+        }
+
+        // 3. FloatingBar (vertical & horizontal).
+        let mut flt_gs = col_gs;
+        for (idx, fill_color) in [(0, c0), (1, c1)] {
+            flt_gs.spec.series[idx].gdo =
+                GraphicalDataObject::FloatingBar { summary: Some(SummaryMeasure::Mean), fill_color, border_color: border, border_width_pt: 1.0 };
+        }
+        for (orientation, is_horiz) in [(CartesianOrientation::Vertical, false), (CartesianOrientation::Horizontal, true)] {
+            let mut auto_gs = flt_gs.clone();
+            auto_gs.spec.orientation = orientation;
+            let auto_scene = compile_graph(&auto_gs, &doc).expect("compile auto floating");
+            let (_, auto_w1) = bar_spans(&auto_scene, c1, is_horiz)[0];
+
+            let mut ov_gs = auto_gs;
+            ov_gs.spec.series[0].bar_width_override_pt = Some(18.0);
+            let ov_scene = compile_graph(&ov_gs, &doc).expect("compile override floating");
+            let (_, ov_w0) = bar_spans(&ov_scene, c0, is_horiz)[0];
+            let (_, ov_w1) = bar_spans(&ov_scene, c1, is_horiz)[0];
+            assert!((ov_w0 - 18.0).abs() < 1e-6, "floating bar override must be 18.0 pt ({orientation:?})");
+            assert!((ov_w1 - auto_w1).abs() < 1e-6, "floating bar auto fallback mismatch ({orientation:?})");
+        }
     }
 }

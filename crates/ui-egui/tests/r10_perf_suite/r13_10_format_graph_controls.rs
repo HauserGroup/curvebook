@@ -2,15 +2,17 @@
 
 //! `R13.10` integration tests (`EguiHumanPathDriver`) for `Format Graph` and `Graph Inspector` controls.
 
-use crate::common::{ShellTestState, TestRes, fill_col_values, select_sheet_and_settle, widget_rect};
-use crate::suite_helpers::{assert_widgets, build_mv_sheet, click_all, make_sync_driver, new_shell_app, open_format_graph, run_cmd};
+use crate::common::{ShellTestState, TestRes, fill_col_values, widget_rect};
+use crate::suite_helpers::{
+    assert_widgets, build_mv_sheet, click_all, click_inspector, ensure_inspector_advanced, make_sync_driver, new_shell_app, open_graph_inspector,
+    run_cmd, scroll_inspector_to,
+};
 use curvebook_doc::{
     CartesianOrientation, Cell, ColumnDesignHint, ColumnTable, DataSheet, DiagnosticPlotKind, GraphKind, GraphicalDataObject, GroupedTable,
     ProjectDocument, ReplicateLineMode, SheetId, SubcolumnMode, SummaryMeasure, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_palette::{MarkerStyle, Rgba8};
 use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
 use serde_json::json;
 
@@ -107,16 +109,12 @@ fn seed_r13_10_document() -> Result<UiApp, String> {
 fn gwf01_orientation_in_format_graph_and_graph_inspector() -> TestRes {
     let mut drv = make_sync_driver(seed_r13_10_document()?, 1280.0, 800.0);
     let gid = SheetId::new("g-grp");
-    open_format_graph(&mut drv, &gid)?;
-    click_all(&mut drv, &["edit.tab.format_graph.series", "format_graph.orientation.horizontal", "modal.ok"])?;
+    open_graph_inspector(&mut drv, &gid, "data")?;
+    drv.click_widget_id("inspector.graph.orientation.horizontal")?;
     assert_eq!(drv.state().last_intent_error, None);
-    assert_eq!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     assert_eq!(drv.state().app.document().graph_sheet(&gid).ok_or("missing g-grp")?.spec.orientation, CartesianOrientation::Horizontal);
 
-    drv.state_mut().app.nav.inspector_open = true;
-    drv.state_mut().app.egui_views.trailing_collapsed_rail = false;
-    select_sheet_and_settle(&mut drv, "g-grp")?;
-    assert_widgets(&drv, &["inspector.graph.orientation.horizontal"])?;
+    assert_widgets(&drv, &["inspector.graph.orientation.horizontal", "inspector.graph.orientation.vertical"])?;
     drv.click_widget_id("inspector.graph.orientation.vertical")?;
     assert_eq!(drv.state().app.document().graph_sheet(&gid).ok_or("missing g-grp")?.spec.orientation, CartesianOrientation::Vertical);
     Ok(())
@@ -126,12 +124,18 @@ fn gwf01_orientation_in_format_graph_and_graph_inspector() -> TestRes {
 fn gwf02_show_symbols_replicate_lines_and_retopologize_preserve() -> TestRes {
     let mut drv = make_sync_driver(seed_r13_10_document()?, 1280.0, 800.0);
     let gid = SheetId::new("g-xy");
-    open_format_graph(&mut drv, &gid)?;
+    open_graph_inspector(&mut drv, &gid, "data")?;
+    ensure_inspector_advanced(&mut drv, "data")?;
+    scroll_inspector_to(&mut drv, "inspector.graph.replicate_lines.individual_trajectories")?;
     assert_widgets(
         &drv,
-        &["format_graph.show_symbols", "format_graph.replicate_lines.summary_center", "format_graph.replicate_lines.individual_trajectories"],
+        &[
+            "inspector.graph.show_symbols",
+            "inspector.graph.replicate_lines.summary_center",
+            "inspector.graph.replicate_lines.individual_trajectories",
+        ],
     )?;
-    click_all(&mut drv, &["format_graph.show_symbols", "format_graph.replicate_lines.individual_trajectories", "modal.ok"])?;
+    click_all(&mut drv, &["inspector.graph.show_symbols", "inspector.graph.replicate_lines.individual_trajectories"])?;
     let assert_scatter = |app: &UiApp, expect_marker: bool| -> TestRes {
         match &app.document().graph_sheet(&gid).ok_or("missing g-xy")?.spec.series[0].gdo {
             GraphicalDataObject::ScatterAndLine { marker, replicate_lines, .. } => {
@@ -144,18 +148,11 @@ fn gwf02_show_symbols_replicate_lines_and_retopologize_preserve() -> TestRes {
     };
     assert_scatter(&drv.state().app, false)?;
 
-    open_format_graph(&mut drv, &gid)?;
-    assert!(!drv.state().app.canvas_dialogs.format_graph.show_symbols);
-    click_all(&mut drv, &["format_graph.show_symbols", "modal.ok"])?;
+    click_inspector(&mut drv, "inspector.graph.show_symbols")?;
     assert_scatter(&drv.state().app, true)?;
 
-    // Reopening Format Graph and committing intents must preserve `replicate_lines`.
-    open_format_graph(&mut drv, &gid)?;
-    drv.state_mut().app.canvas_dialogs.format_graph.show_symbols = true;
-    let intents = drv.state().app.canvas_dialogs.format_graph.commit_intents();
-    for intent in intents {
-        run_cmd(&mut drv.state_mut().app, &intent.command_id, intent.params)?;
-    }
+    // Subsequent marker shape edit via Graph Inspector must preserve `replicate_lines`.
+    click_inspector(&mut drv, "inspector.graph.shape.Square")?;
     assert_scatter(&drv.state().app, true)
 }
 
@@ -163,22 +160,14 @@ fn gwf02_show_symbols_replicate_lines_and_retopologize_preserve() -> TestRes {
 fn gwf17_series_select_right_y2_and_horizontal_nudge() -> TestRes {
     let mut drv = make_sync_driver(seed_r13_10_document()?, 1280.0, 800.0);
     let gid = SheetId::new("g-xy");
-    open_format_graph(&mut drv, &gid)?;
-    drv.click_widget_id("edit.tab.format_graph.series")?;
-    assert_widgets(
-        &drv,
-        &[
-            "format_graph.series_select.0",
-            "format_graph.series_select.1",
-            "format_graph.series_axis.left_y",
-            "format_graph.series_axis.right_y2",
-            "format_graph.series_offset_x",
-        ],
-    )?;
-    click_all(&mut drv, &["format_graph.series_select.1", "format_graph.series_axis.right_y2"])?;
-    assert_eq!(drv.state().app.canvas_dialogs.format_graph.selected_series_index, 1);
-    set_scrub_field_text(&mut drv, "format_graph.series_offset_x", 24.0, "0.25")?;
-    drv.click_widget_id("modal.ok")?;
+    open_graph_inspector(&mut drv, &gid, "data")?;
+    ensure_inspector_advanced(&mut drv, "data")?;
+    scroll_inspector_to(&mut drv, "inspector.graph.series_offset_x")?;
+    assert_widgets(&drv, &["inspector.graph.series_axis.left_y", "inspector.graph.series_axis.right_y2", "inspector.graph.series_offset_x"])?;
+    click_all(&mut drv, &["inspector.graph.series.1", "inspector.graph.series_axis.right_y2"])?;
+    assert_eq!(drv.state().views.trailing_studio.graph_series_index, 1);
+    scroll_inspector_to(&mut drv, "inspector.graph.series_offset_x")?;
+    set_scrub_field_text(&mut drv, "inspector.graph.series_offset_x", 24.0, "0.25")?;
     let gs = drv.state().app.document().graph_sheet(&gid).ok_or("missing g-xy")?;
     assert!(!gs.spec.series[0].bind_to_right_y2 && gs.spec.series[1].bind_to_right_y2);
     assert!((gs.spec.series[1].offset.x_data - 0.25).abs() < 1e-6);
@@ -191,11 +180,13 @@ fn wf64_bar_border_apply_globally_and_wf63_forest_pooled_diamond() -> TestRes {
 
     // 1. WF-64: Column bar graph -> Apply Globally + Bar Border 0.5 pt
     let col_gid = SheetId::new("g-col");
-    open_format_graph(&mut drv, &col_gid)?;
-    assert_widgets(&drv, &["format_graph.bar_border_width_pt"])?;
-    drv.click_widget_id("format_graph.apply_globally")?;
-    set_scrub_field_text(&mut drv, "format_graph.bar_border_width_pt", 56.0, "0.5")?;
-    drv.click_widget_id("modal.ok")?;
+    open_graph_inspector(&mut drv, &col_gid, "data")?;
+    ensure_inspector_advanced(&mut drv, "data")?;
+    scroll_inspector_to(&mut drv, "inspector.graph.bar_border_width_pt")?;
+    assert_widgets(&drv, &["inspector.graph.bar_border_width_pt"])?;
+    click_inspector(&mut drv, "inspector.graph.apply_all")?;
+    scroll_inspector_to(&mut drv, "inspector.graph.bar_border_width_pt")?;
+    set_scrub_field_text(&mut drv, "inspector.graph.bar_border_width_pt", 56.0, "0.5")?;
     for (idx, s) in drv.state().app.document().graph_sheet(&col_gid).ok_or("missing g-col")?.spec.series.iter().enumerate() {
         match s.gdo {
             GraphicalDataObject::BarWithReplicates { border_width_pt, .. } => assert!((border_width_pt - 0.5).abs() < 1e-6, "series {idx}"),
@@ -208,8 +199,9 @@ fn wf64_bar_border_apply_globally_and_wf63_forest_pooled_diamond() -> TestRes {
     let gs_f = drv.state().app.document().graph_sheet(&f_gid).ok_or("missing g-forest")?;
     assert_eq!(gs_f.spec.kind, GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot));
     let initial_pooled = gs_f.spec.forest_show_pooled_diamond;
-    open_format_graph(&mut drv, &f_gid)?;
-    click_all(&mut drv, &["format_graph.forest_show_pooled_diamond", "modal.ok"])?;
+    open_graph_inspector(&mut drv, &f_gid, "data")?;
+    ensure_inspector_advanced(&mut drv, "data")?;
+    click_inspector(&mut drv, "inspector.graph.forest_show_pooled_diamond")?;
     assert_eq!(drv.state().app.document().graph_sheet(&f_gid).ok_or("missing g-forest")?.spec.forest_show_pooled_diamond, !initial_pooled);
     Ok(())
 }

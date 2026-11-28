@@ -78,11 +78,69 @@ fn open_dialog_sync(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, ok: bo
     Ok(())
 }
 
-/// Open `FormatGraph` for `gid` on `driver` and settle.
-pub fn open_format_graph(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, gid: &SheetId) -> TestRes {
-    let doc = driver.state().app.document().clone();
-    let ok = driver.state_mut().app.canvas_dialogs.open_format_graph(&doc, gid);
-    open_dialog_sync(driver, ok, format!("failed to open FormatGraph for `{gid}`"))
+/// Open the Graph Inspector for `gid` on `driver` via the real human path (selecting `gid`,
+/// clicking `toolbar.format` if collapsed, and selecting `inspector.graph.tab.{tab}`).
+pub fn open_graph_inspector(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, gid: &SheetId, tab: &str) -> TestRes {
+    if driver.state().app.document().active_sheet_id.as_ref() != Some(gid) {
+        let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": gid.as_str() })).map_err(|e| e.to_string())?;
+        sync_app_to_driver(driver);
+    }
+    let tab_wid = format!("inspector.graph.tab.{tab}");
+    if driver.frame_meta().find_by_widget_id(&tab_wid).is_none() {
+        driver.click_widget_id("toolbar.format")?;
+    }
+    driver.click_widget_id(&tab_wid)
+}
+
+/// Scroll the Graph Inspector scroll area via mouse-wheel gestures until `wid` has a clickable rect.
+pub fn scroll_inspector_to(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> TestRes {
+    let is_clickable = |d: &EguiHumanPathDriver<'_, ShellTestState>| {
+        d.frame_meta()
+            .find_by_widget_id(wid)
+            .is_some_and(|e| e.clipped_rect.is_positive() && e.clipped_rect.width() >= 10.0 && e.clipped_rect.height() >= 10.0)
+    };
+    if is_clickable(driver) {
+        return Ok(());
+    }
+    let anchor = ["inspector.graph.tab.data", "inspector.graph.tab.axes", "inspector.graph.tab.legends", "inspector.graph.tab.canvas"]
+        .into_iter()
+        .find_map(|id| driver.frame_meta().find_by_widget_id(id).map(|e| e.clipped_rect))
+        .ok_or_else(|| format!("Graph Inspector not open while scrolling to `{wid}`"))?;
+    let scroll_pos = egui::Pos2::new(anchor.center().x, anchor.max.y + 120.0);
+    for _ in 0..14 {
+        driver.wheel_at(scroll_pos, egui::Vec2::new(0.0, -240.0))?;
+        if is_clickable(driver) {
+            return Ok(());
+        }
+    }
+    for _ in 0..20 {
+        driver.wheel_at(scroll_pos, egui::Vec2::new(0.0, 240.0))?;
+        if is_clickable(driver) {
+            return Ok(());
+        }
+    }
+    Err(format!("widget `{wid}` not visible in Graph Inspector after scrolling"))
+}
+
+/// Ensure the `Advanced` disclosure section is expanded on the active Graph Inspector tab (`"data"`, `"axes"`, or `"annotations"`).
+pub fn ensure_inspector_advanced(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, tab: &str) -> TestRes {
+    let gi = &driver.state().views.trailing_studio.graph_inspector;
+    let (open, wid) = match tab {
+        "axes" => (gi.axes_advanced_open, "inspector.graph.axes.advanced_toggle"),
+        "annotations" => (gi.annotations_advanced_open, "inspector.graph.annotations.advanced_toggle"),
+        _ => (gi.data_advanced_open, "inspector.graph.data.advanced_toggle"),
+    };
+    if !open {
+        scroll_inspector_to(driver, wid)?;
+        driver.click_widget_id(wid)?;
+    }
+    Ok(())
+}
+
+/// Scroll to `wid` inside Graph Inspector (when needed) and click it.
+pub fn click_inspector(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> TestRes {
+    scroll_inspector_to(driver, wid)?;
+    driver.click_widget_id(wid)
 }
 
 /// Open `BubblePlotInspector` for `gid` on `driver` and settle.
@@ -99,9 +157,12 @@ pub fn open_edit_params(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, ri
     open_dialog_sync(driver, ok, format!("failed to open EditParams for `{rid}`"))
 }
 
-/// Click a sequence of widget IDs in order.
-pub fn click_all<S>(driver: &mut EguiHumanPathDriver<'_, S>, wids: &[&str]) -> TestRes {
+/// Click a sequence of widget IDs in order, scrolling the Graph Inspector automatically for `inspector.*` targets.
+pub fn click_all(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wids: &[&str]) -> TestRes {
     for &wid in wids {
+        if wid.starts_with("inspector.graph.") && !wid.starts_with("inspector.graph.tab.") {
+            scroll_inspector_to(driver, wid)?;
+        }
         driver.click_widget_id(wid)?;
     }
     Ok(())
