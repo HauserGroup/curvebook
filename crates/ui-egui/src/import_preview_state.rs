@@ -518,7 +518,7 @@ impl SpreadsheetImportPreviewState {
     }
 
     /// Evaluate the live preview table, warnings, and skipped-input summary using the exact same
-    /// parsers that [`commit_spreadsheet_import_preview`] executes.
+    /// parsers that `commit_spreadsheet_import_preview` executes.
     #[must_use]
     pub fn compute_preview(&self) -> SpreadsheetPreviewSnapshot {
         if let Some(ref err) = self.load_error {
@@ -666,7 +666,7 @@ impl SpreadsheetImportPreviewState {
     }
 
     /// Prepare delimited CSV/TSV text, filter spec, options, and resolved archetype used identically
-    /// by both [`Self::compute_preview`] and [`commit_spreadsheet_import_preview`].
+    /// by both [`Self::compute_preview`] and `commit_spreadsheet_import_preview`.
     ///
     /// # Errors
     /// Returns an error if options are contradictory (e.g. invalid row/column window or reshape).
