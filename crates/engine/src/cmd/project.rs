@@ -1300,7 +1300,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         label: "Export .prism File (Experimental)",
         menu_path: "File/Export/Export .prism File (Experimental)...",
         summary: "Experimental data-only `.prism` archive export (requires `experimental: true`).",
-        beginner: "Writes data tables and info sheets without optional `.dt` digests or binary graph/layout blobs (Column, XY, exclusions, and linked info sheets verified; remaining table types experimental). Requires `experimental: true` and never changes the active file path or unsaved state.",
+        beginner: "Writes all eight data-table archetypes, linked info sheets, and data-sheet floating notes without optional `.dt` digests or binary graph/layout blobs (analyses, graphs, and layouts stay in `.curvebook`). Requires `experimental: true` and never changes the active file path or unsaved state.",
         effects: Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT),
         input_schema: command_schema::<ExportPrismParams>,
         enabled: always_enabled,

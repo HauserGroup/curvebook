@@ -8,7 +8,7 @@ use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, GroupedTable, InfoConstant, InfoSheet,
     LinkSource, MAX_DATA_SETS, MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SUBCOLUMNS, MultipleVariablesTable,
     NestedGroupColumn, NestedTable, PartsOfWholeTable, ProjectDocument, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype,
-    TableKind, VariableColumn, XColumnMode, XyTable, is_valid_asset_id, remap_document_sheet_references,
+    TableKind, VariableColumn, VariableRole, XColumnMode, XyTable, is_valid_asset_id, remap_document_sheet_references,
 };
 
 use crate::archive::{
@@ -962,11 +962,21 @@ fn populate_xy_x_cells(xy: &mut XyTable, inp: &ExternalBuildInput<'_>, rt_cols: 
         return;
     }
     let expected_x_subs = xy.x_mode.subcolumn_count();
+    let elapsed_unit = match &xy.x_mode {
+        XColumnMode::DateOrElapsedTime { unit_label } => Some(unit_label.as_str()),
+        _ => None,
+    };
     let mut dropped_date_se = false;
     for (r, rec) in inp.records.iter().enumerate() {
         for s in 0..expected_x_subs {
             let raw = rec.get(rt_cols + s).map(String::as_str).unwrap_or("");
             let mut cell = parse_cell_token(raw, inp.csv_opts);
+            if let Some(unit_label) = elapsed_unit
+                && let CellValue::Text(ref text) = cell.value
+                && let Some(parsed) = crate::prism::schema::parse_elapsed_hms_to_unit(text, unit_label)
+            {
+                cell.value = CellValue::Number(parsed);
+            }
             if inp.x_set.and_then(|xs| xs.replicates.get(s)).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
                 cell.excluded = true;
             }
@@ -1109,8 +1119,9 @@ fn populate_mv_variables(variables: &mut [VariableColumn], inp: &ExternalBuildIn
             var.title = clamp_title(title, inp.sheet_uid, warnings);
         }
         var.display_decimals = ds_meta.and_then(|m| m.replicates.first()).and_then(|r| r.decimals_length);
-        let is_string_col =
-            ds_meta.and_then(|m| m.replicates.first()).and_then(|r| r.value_type.as_deref()).is_some_and(|vt| vt.eq_ignore_ascii_case("string"));
+        let current_type = ds_meta.and_then(|m| m.current_type.as_deref()).map(str::trim);
+        let is_string_col = current_type.is_some_and(|ct| ct.eq_ignore_ascii_case("label"))
+            || ds_meta.and_then(|m| m.replicates.first()).and_then(|r| r.value_type.as_deref()).is_some_and(|vt| vt.eq_ignore_ascii_case("string"));
         for (r, rec) in inp.records.iter().enumerate() {
             let cell = parse_dataset_cell(rec, csv_col_base, r, 0, ds_meta, is_string_col, inp.csv_opts);
             if let Some(slot) = var.cells.get_mut(r) {
@@ -1118,6 +1129,13 @@ fn populate_mv_variables(variables: &mut [VariableColumn], inp: &ExternalBuildIn
             }
         }
         var.refresh_inferred_role();
+        if let Some(ct) = current_type {
+            if ct.eq_ignore_ascii_case("categorical") {
+                var.role = VariableRole::Categorical;
+            } else if ct.eq_ignore_ascii_case("label") {
+                var.role = VariableRole::Label;
+            }
+        }
         let ds_width = ds_meta.map_or(1, |m| m.replicates.len().max(1));
         csv_col_base = csv_col_base.saturating_add(ds_width);
     }

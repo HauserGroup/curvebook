@@ -14,10 +14,11 @@
 //!   `floatingNotes` text annotations (without decoding `data.bin`), raster `preview.png` /
 //!   `media/*` asset ingestion, and structured `UnsupportedGraphOrLayout` warnings.
 //! - [`export`]: experimental data-only `.prism` structural writer gated behind
-//!   [`ArchiveExportOptions::experimental`] (writes data tables and info sheets without optional
-//!   `.dt` digests or proprietary binary graph/layout blobs; Column, XY, exclusions, and linked
-//!   info sheets are verified to open in external readers while remaining table types await
-//!   broader verification).
+//!   [`ArchiveExportOptions::experimental`] (writes all eight data-table archetypes, linked info
+//!   sheets, and data-sheet floating notes without optional `.dt` digests or proprietary binary
+//!   graph/layout blobs; controlled probes verified all eight table archetypes and floating notes
+//!   open in external readers, while uncalculated analysis write-back without `parameters.dt`
+//!   triggered recovery and graphs/layouts remain proprietary `PCFFGRA4` binary blobs).
 
 pub mod analyses;
 pub mod export;

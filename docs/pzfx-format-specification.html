@@ -86,12 +86,14 @@
           <pre><code>study.prism (ZIP, Deflate method 8)
 ├── document.json                           # @class="Document", formatVersion, sheets.*, sheetAttributesMap
 ├── data/
-│   ├── sheets/&lt;sheetUid&gt;/sheet.json        # @class="DataSheet", table.uid, format, dataFormat, xDataSetFormat, flags
+│   ├── sheets/&lt;sheetUid&gt;/
+│   │   ├── sheet.json                      # @class="DataSheet", table.uid, format, dataFormat, xDataSetFormat, flags
+│   │   └── floating_notes/&lt;noteUid&gt;.json   # optional @class="FloatingNote" sticky notes on data sheets
 │   ├── tables/&lt;tableUid&gt;/
 │   │   ├── content.json                    # { $id, numberOfColumns, numberOfRows, version }
 │   │   ├── data.csv                        # headerless RFC-4180 CSV (no headers, no exclusion flags)
 │   │   └── data.dt                         # undocumented 128-bit raw-byte digest of data.csv (keyed, salted, or custom)
-│   └── sets/&lt;setUid&gt;.json                  # @class="DataSet" | "SubColumnTitlesDataSet"; titles, decimals, cellAttributes
+│   └── sets/&lt;setUid&gt;.json                  # @class="DataSet" | "VariableDataSet" | "SubColumnTitlesDataSet"
 ├── info/&lt;infoUid&gt;/sheet.json               # experimentDate, constants[], notesText (string or rich-text object)
 ├── analyses/&lt;analysisUid&gt;/
 │   ├── sheet.json                          # analysisClass, inputSheets[], resultSheets[], preferredResultSheet
@@ -167,16 +169,16 @@
                   <td><code>[rowTitles? (0–1 col, before X)] → [X? (0, 1, or 2 cols)] → [Y datasets in table.dataSets order]</code>. Row titles precede X in <code>377</code> tables; the order is reversed in <code>3</code>. Trailing empty Y columns may be omitted (<code>4 / 1,620</code> sampled tables), so readers must pad them.</td>
                 </tr>
                 <tr>
-                  <th scope="row">Generated X series</th>
-                  <td>When <code>xDataSetFormat="series"</code>, X takes up no columns in <code>data.csv</code> (<code>639 / 641</code> tables). Readers must synthesize X from <code>replicates[0].{startValue, interval}</code> in <code>data/sets/&lt;xUid&gt;.json</code>. The <code>y_single</code> and <code>timeSpan</code> formats take up 1 X column; <code>y_errorBar</code> and <code>date_se</code> take up 2.</td>
+                  <th scope="row">Generated X series and <code>timeSpan</code></th>
+                  <td>When <code>xDataSetFormat="series"</code>, X takes up no columns in <code>data.csv</code> (<code>639 / 641</code> tables). Readers synthesize X from <code>replicates[0].{startValue, interval}</code> using <code>@class: "SeriesReplicate"</code> in <code>data/sets/&lt;xUid&gt;.json</code>. The <code>y_single</code> and <code>timeSpan</code> formats take up 1 X column (<code>timeSpan</code> stores elapsed values as <code>hh:mm:ss</code> strings with Title-Case <code>dateTimeConversion.units</code>); <code>y_errorBar</code> and <code>date_se</code> take up 2.</td>
                 </tr>
                 <tr>
                   <th scope="row">Asymmetric error offsets</th>
-                  <td><code>y_high_low</code> and <code>y_plus_minus</code> store 3 subcolumns per Y dataset, in the exact order <code>[Y, +upper_offset, -lower_offset]</code>. The second and third subcolumns hold non-negative offsets from Y, not absolute limits (<code>840 / 840</code> values are non-negative across <code>137</code> tables).</td>
+                  <td><code>y_high_low</code> and <code>y_plus_minus</code> store 3 subcolumns per Y dataset, in the exact order <code>[Y, +upper_offset, -lower_offset]</code>. The second and third subcolumns hold non-negative offsets from Y, not absolute limits (<code>840 / 840</code> values are non-negative across <code>137</code> tables). Controlled write probes confirm <code>y_high_low</code> displays Upper/Lower Limits (<code>Y + upper_offset</code> and <code>Y - lower_offset</code>), whereas <code>y_plus_minus</code> displays <code>+Error</code> / <code>-Error</code> directly.</td>
                 </tr>
                 <tr>
-                  <th scope="row">Compressed replicate ranges</th>
-                  <td>The corpus contains <code>140,805</code> <code>data/sets/&lt;uid&gt;.json</code> files. In them, replicates appear in <code>replicates[]</code>, in compressed <code>"replicate ranges": [{range: "N"|"N~M", replicate}]</code> entries, or in both. These ranges use inclusive, 0-based <code>~</code> notation. The entries carry <code>valueType</code> (<code>string</code>/<code>real</code>/<code>int</code>/<code>timespan</code>/<code>date</code>) and <code>decimalsLength</code> (<code>1..=15</code>).</td>
+                  <th scope="row">Replicate ranges, decimals, and variables</th>
+                  <td>The corpus contains <code>140,805</code> <code>data/sets/&lt;uid&gt;.json</code> files. In them, replicates appear in <code>replicates[]</code>, in compressed <code>"replicate ranges": [{range: "N"|"N~M", replicate}]</code> entries, or in both (inclusive, 0-based <code>~</code> notation). Entries carry <code>valueType</code> (<code>string</code>/<code>real</code>/<code>int</code>/<code>timespan</code>/<code>date</code>) and <code>decimalsLength</code> (<code>1..=15</code>; omitting <code>decimalsLength</code> rounds displayed values to integers). Multiple-variable text/categorical columns use <code>@class: "VariableDataSet"</code> with <code>currentType</code>, <code>categories[]</code>, and <code>cellAttributes</code> clearing <code>"NUMERIC"</code> on text rows.</td>
                 </tr>
                 <tr>
                   <th scope="row">Out-of-band exclusions</th>
@@ -184,7 +186,7 @@
                 </tr>
                 <tr>
                   <th scope="row">Polymorphic rich text</th>
-                  <td><code>title</code>, subcolumn titles (<code>SubColumnTitlesDataSet</code>), and info fields can each be either a plain string or a rich-text object of the form <code>{string, version, formatting: [{range, attributes: {baseline: "superscript"|"subscript", fontWeight: "bold", italic, horizontalAlignment}}]}</code>.</td>
+                  <td><code>title</code>, subcolumn titles (<code>SubColumnTitlesDataSet</code>), and info fields can each be either a plain string or a rich-text object of the form <code>{string, version, formatting: [{range, attributes: {baseline: "superscript"|"subscript", fontWeight: "bold", italic, horizontalAlignment}}]}</code>. Controlled write probes confirm <code>formatting</code> ranges must form a strictly non-overlapping 0-based inclusive partition (<code>"N"</code> or <code>"start~end"</code>) covering <code>0..=len-1</code>; overlapping ranges reorder characters on display.</td>
                 </tr>
               </tbody>
             </table>
@@ -250,19 +252,19 @@
                   <th scope="row"><code>analyses/&lt;uid&gt;/parameters.dt</code></th>
                   <td><code>7,021</code> entries (<code>686 / 686</code> deduplicated archives with analyses)</td>
                   <td>32-character lowercase hex (128-bit)</td>
-                  <td>Undocumented 128-bit digest. It is a strict one-to-one, deterministic function of the exact raw <code>parameters.json</code> bytes alone (<code>0 / 2,818</code> divergences). It matches no standard unkeyed hash that was tested (CRC32, MD2/4/5, RIPEMD-128, SHA-1/2/3, BLAKE2/3, SHAKE, XXH3, FNV-1a, CityHash, SpookyHash, SipHash, or MurmurHash3), which indicates a keyed, salted, or custom proprietary algorithm. Whether analyses open or recompute without <code>parameters.dt</code> has not yet been tested.</td>
+                  <td>Undocumented 128-bit digest. It is a strict one-to-one, deterministic function of the exact raw <code>parameters.json</code> bytes alone (<code>0 / 2,818</code> divergences). It matches no standard unkeyed hash that was tested (CRC32, MD2/4/5, RIPEMD-128, SHA-1/2/3, BLAKE2/3, SHAKE, XXH3, FNV-1a, CityHash, SpookyHash, SipHash, or MurmurHash3), which indicates a keyed, salted, or custom proprietary algorithm. A controlled write probe emitting an uncalculated analysis sheet without <code>parameters.dt</code> triggered recovery in an external reader (preserving the data table while dropping the analysis sheet).</td>
                 </tr>
               </tbody>
             </table>
           </div>
 
           <h3>Write-path probes: optional <code>.dt</code> digests vs. required open JSON</h3>
-          <p>Although <code>data.dt</code> appears in all <code>960 / 960</code> deduplicated corpus archives and <code>misc/used_fonts.bin</code> in <code>933 / 960</code>, ten orthogonal clean-room probe archives (including direct output from CurveBook’s experimental writer) all opened cleanly in an external <code>.prism</code> reader with zero warnings or recovery errors:</p>
+          <p>Although <code>data.dt</code> appears in all <code>960 / 960</code> deduplicated corpus archives and <code>misc/used_fonts.bin</code> in <code>933 / 960</code>, two rounds of controlled clean-room probe archives (<code>19 / 19</code> table, info, and floating-note probes, including direct output from CurveBook’s experimental writer) all opened cleanly in an external <code>.prism</code> reader with real filenames and zero warnings or recovery dialogs:</p>
           <ul>
             <li><strong>Optional container entries for tables:</strong> Omitting <code>data/tables/&lt;uid&gt;/data.dt</code>, writing an all-zero <code>data.dt</code>, leaving a mismatched <code>data.dt</code>, omitting <code>misc/used_fonts.bin</code>, omitting explicit ZIP directory entries, and using Stored (method <code>0</code>) instead of Deflate (method <code>8</code>) all opened cleanly. This confirms <code>data.dt</code> acts as a dirty-tracking or external-edit digest rather than a hard reader gate for data tables.</li>
-            <li><strong>Verified structures without <code>.dt</code>:</strong> Empty and populated Column tables, XY tables with multiple replicate subcolumns, out-of-band <code>EXCLUDED</code> cell attributes, and linked <code>InfoSheet</code> entries (<code>linkedDataSheetID</code>) all opened intact.</li>
-            <li><strong>Required open-JSON fields:</strong> External readers require schema <code>$id</code> paths (<code>document.schema.json</code> and <code>sheets/...schema.json</code>), uppercase UUIDv4-shaped UIDs, sequential integer <code>fenID</code> values, <code>@class: "DriverReplicate"</code> on replicate descriptors, object-typed <code>uiSettings.currentSheets</code> alongside <code>uiSettings.printer</code> and <code>uiSettings.navigator</code>, version metadata (<code>formatVersion</code>, <code>minFormatVersion</code>, and the minimum application version key), <code>InfoSheet.{uiState,selectedCellsRange}</code>, and <code>flags: ["HIDE_ROW_TITLES"]</code> when row titles are hidden.</li>
-            <li><strong>Remaining barriers:</strong> Editable graphs and layouts still depend on proprietary <code>PCFFGRA4</code> binary <code>data.bin</code> blobs, analysis write-back without <code>parameters.dt</code> is untested, and the remaining six table archetypes (<code>grouped</code>, <code>survival</code>, <code>contingency</code>, <code>parts_of_whole</code>, <code>multivariable</code>, <code>nested</code>) plus summary subcolumn modes await probe verification.</li>
+            <li><strong>Verified structures without <code>.dt</code>:</strong> All eight table archetypes (<code>column</code>, <code>xy</code>, <code>grouped</code>, <code>survival</code>, <code>contingency</code>, <code>parts_of_whole</code>, <code>multivariable</code>, and <code>nested</code>), replicate and summary modes (<code>y_sd_n</code>, <code>y_se_n</code>, <code>y_sd</code>, <code>y_se</code>, <code>y_high_low</code>, <code>y_plus_minus</code>), generated <code>series</code> and <code>timeSpan</code> X columns, out-of-band <code>EXCLUDED</code> cell attributes, linked <code>InfoSheet</code> entries (<code>linkedDataSheetID</code>), and sheet-level <code>FloatingNote</code> entries (<code>data/sheets/&lt;uid&gt;/floating_notes/&lt;noteUid&gt;.json</code>) all opened cleanly without <code>data.dt</code> or <code>misc/used_fonts.bin</code>.</li>
+            <li><strong>Required open-JSON fields and wire rules:</strong> External readers require schema <code>$id</code> paths (<code>document.schema.json</code> and <code>sheets/...schema.json</code>), uppercase UUIDv4-shaped UIDs, sequential integer <code>fenID</code> values, <code>@class: "DriverReplicate"</code> / <code>"SeriesReplicate"</code> / <code>"VariableDataSet"</code> descriptors, explicit <code>decimalsLength</code> to display fractional digits (and <code>valueType: "int"</code> for integer <code>N</code> subcolumns), <code>flags: ["HIDE_ROW_TITLES"]</code> when row titles are hidden, <code>flags: ["DATASETS_USES_OWN_TITLES"]</code> + <code>subColumnTitleType: "default"</code> + <code>SubColumnTitlesDataSet.format = "text_replicates"</code> for distinct per-group subcolumn titles, strictly non-overlapping <code>0..=len-1</code> rich-text range partitions, <code>hh:mm:ss</code> CSV strings for <code>timeSpan</code> X, object-typed <code>uiSettings.currentSheets</code> alongside <code>uiSettings.printer</code> and <code>uiSettings.navigator</code>, version metadata (<code>formatVersion</code>, <code>minFormatVersion</code>, and the minimum application version key), and <code>InfoSheet.{uiState,selectedCellsRange}</code>.</li>
+            <li><strong>Remaining barriers:</strong> Emitting an uncalculated analysis sheet without <code>parameters.dt</code> triggered recovery (recovering the data table while dropping the analysis sheet), and editable graphs and layouts still depend on proprietary <code>PCFFGRA4</code> binary <code>data.bin</code> blobs.</li>
           </ul>
         </section>
 

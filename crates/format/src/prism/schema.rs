@@ -560,12 +560,13 @@ pub struct ExternalReplicate {
     pub censored_rows: RowIndexSet,
 }
 
-/// Parsed `data/sets/<uid>.json` (`@class="DataSet"`).
+/// Parsed `data/sets/<uid>.json` (`@class="DataSet"` or `"VariableDataSet"`).
 #[derive(Debug, Clone, Default)]
 pub struct ExternalDataSetJson {
     pub title_markup: Option<String>,
     pub title_plain: Option<String>,
     pub format: Option<String>,
+    pub current_type: Option<String>,
     pub date_time_units: Option<String>,
     pub replicates: Vec<Arc<ExternalReplicate>>,
 }
@@ -600,6 +601,7 @@ impl ExternalDataSetJson {
             None => (None, None),
         };
         let format = obj.get("format").and_then(serde_json::Value::as_str).map(str::to_owned);
+        let current_type = obj.get("currentType").and_then(serde_json::Value::as_str).map(str::to_owned);
         let date_time_units = obj.get("dateTimeConversion").and_then(|d| d.get("units")).and_then(serde_json::Value::as_str).map(str::to_owned);
 
         let mut rep_by_idx: BTreeMap<usize, Arc<ExternalReplicate>> = BTreeMap::new();
@@ -646,8 +648,52 @@ impl ExternalDataSetJson {
             Vec::new()
         };
 
-        Ok(Some(Self { title_markup, title_plain, format, date_time_units, replicates }))
+        Ok(Some(Self { title_markup, title_plain, format, current_type, date_time_units, replicates }))
     }
+}
+
+/// Convert an elapsed-time unit label (`"Milliseconds"`, `"Seconds"`, `"Minutes"`, `"Hours"`,
+/// `"Days"`, `"Weeks"`, plus common abbreviations) into seconds per unit.
+#[must_use]
+pub(crate) fn elapsed_unit_seconds_factor(unit_label: &str) -> f64 {
+    match unit_label.trim().to_ascii_lowercase().as_str() {
+        "ms" | "msec" | "millisecond" | "milliseconds" => 0.001,
+        "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600.0,
+        "d" | "day" | "days" => 86_400.0,
+        "wk" | "wks" | "week" | "weeks" => 604_800.0,
+        _ => 3_600.0,
+    }
+}
+
+/// Parse an external `.prism` `timeSpan` `hh:mm:ss(.fff)` string into a finite elapsed quantity
+/// expressed in `unit_label`.
+#[must_use]
+pub(crate) fn parse_elapsed_hms_to_unit(raw: &str, unit_label: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    let (neg, body) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let mut parts = body.split(':');
+    let h_str = parts.next()?;
+    let m_str = parts.next()?;
+    let s_str = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let hours: u64 = h_str.parse().ok()?;
+    let mins: u64 = m_str.parse().ok()?;
+    let secs: f64 = s_str.parse().ok()?;
+    if mins >= 60 || !secs.is_finite() || !(0.0..60.0).contains(&secs) {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let total_secs = (hours as f64) * 3_600.0 + (mins as f64) * 60.0 + secs;
+    let signed = if neg { -total_secs } else { total_secs };
+    let val = signed / elapsed_unit_seconds_factor(unit_label);
+    val.is_finite().then_some(val)
 }
 
 fn parse_external_replicate(

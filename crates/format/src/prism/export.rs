@@ -1,25 +1,27 @@
 //! Experimental `.prism` structural archive writer (§6.3).
 //!
-//! Controlled clean-room write probes confirmed that omitting `data/tables/<uid>/data.dt` and
-//! `misc/used_fonts.bin` does not prevent external `.prism` readers from opening data tables
-//! (Column tables, XY tables with replicates and cell exclusions) and linked info sheets.
-//! Editable graphs and layouts still require proprietary `PCFFGRA4` binary blobs (`data.bin`),
-//! and the remaining six table archetypes plus summary modes await broader external verification.
+//! Controlled clean-room write probes (Set C and Set D) confirmed that omitting
+//! `data/tables/<uid>/data.dt` and `misc/used_fonts.bin` does not prevent external `.prism`
+//! readers from opening all eight data-table archetypes, linked info sheets, and sheet-level
+//! floating notes. Editable graphs and layouts still require proprietary `PCFFGRA4` binary blobs
+//! (`data.bin`), and uncalculated analysis write-back without `parameters.dt` triggered recovery.
 //! `.prism` export therefore remains **gated behind [`ArchiveExportOptions::experimental`]**
 //! (default `false`), while `.pzfx` serves as the default data-only interchange format for Beta.
 //!
 //! When `experimental: true` is opted in explicitly, this writer produces a deterministic,
 //! clean-room ID-indexed ZIP container matching the open UTF-8 JSON/CSV schema of external
 //! `.prism` archives (schema `$id` paths, uppercase deterministic UUIDs, `fenID`,
-//! `DriverReplicate` descriptors, `HIDE_ROW_TITLES` when row titles are absent, object-typed
+//! `DriverReplicate` / `SeriesReplicate` / `VariableDataSet` descriptors, inferred decimal
+//! precision, `HIDE_ROW_TITLES` and `DATASETS_USES_OWN_TITLES` flags, `hh:mm:ss` `timeSpan`
+//! values, non-overlapping rich-text titles, sheet-level `FloatingNote` entries, object-typed
 //! `uiSettings.currentSheets`, and neutral deterministic metadata with zero vendor branding or
 //! user PII) and round-tripping cleanly through CurveBook's own `.prism` importer.
 
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    Cell, CellValue, ConstantValue, DataSetColumn, DataSheet, InfoSheet, ProjectDocument, SequenceProgression, SheetId, SubcolumnMode,
-    TableArchetype, XColumnMode,
+    Cell, CellValue, ConstantValue, DataSetColumn, DataSheet, FloatingNote, InfoSheet, MultipleVariablesTable, ProjectDocument, SequenceProgression,
+    SheetId, SubcolumnMode, TableArchetype, VariableRole, XColumnMode,
 };
 use curvebook_palette::Rgba8;
 use serde_json::{Value, json};
@@ -27,7 +29,7 @@ use serde_json::{Value, json};
 use crate::archive::validate_project_document;
 use crate::csv::{CsvOptions, format_cell_token, write_delimited_records};
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
-use crate::prism::schema::parse_strict_iso8601_date;
+use crate::prism::schema::{elapsed_unit_seconds_factor, parse_strict_iso8601_date};
 use crate::zip::ZipWriter;
 
 const SCHEMA_DOCUMENT: &str = "document.schema.json";
@@ -36,6 +38,7 @@ const SCHEMA_DATA_TABLE: &str = "sheets/data_sheet/data_table/data_table.schema.
 const SCHEMA_DATA_STORAGE: &str = "sheets/data_sheet/data_table/data_table_storage.schema.json";
 const SCHEMA_DATA_SET: &str = "sheets/data_sheet/data_table/data_set.schema.json";
 const SCHEMA_INFO_SHEET: &str = "sheets/info_sheet/info_sheet.schema.json";
+const SCHEMA_FLOATING_NOTE: &str = "floating_note/floating_note.schema.json";
 const DETERMINISTIC_TIMESTAMP: &str = "1970-01-01T00:00:00Z";
 const MIN_FORMAT_APP_VERSION_KEY: &str = "minPrismVersion";
 
@@ -43,8 +46,8 @@ const MIN_FORMAT_APP_VERSION_KEY: &str = "minPrismVersion";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ArchiveExportOptions {
     /// Must be set to `true` to write an experimental data-only `.prism` container. Defaults to
-    /// `false` while full archetype verification is in progress (`.pzfx` is the default Beta
-    /// data-only interchange format).
+    /// `false` while experimental validation continues (`.pzfx` is the default Beta data-only
+    /// interchange format).
     pub experimental: bool,
 }
 
@@ -62,7 +65,7 @@ pub fn export_prism_bytes_with_options(doc: &ProjectDocument, options: ArchiveEx
     if !options.experimental {
         return Err(FormatError::UnsupportedFormat {
             reason: String::from(
-                "`.prism` export is experimental and requires explicit `experimental` opt-in (writes data tables and info sheets only; graphs and layouts require proprietary binary blobs, and full archetype coverage is still experimental); export `.pzfx` for standard data interchange or enable `experimental` explicitly",
+                "`.prism` export is experimental and requires explicit `experimental` opt-in (writes data tables, info sheets, and data-sheet floating notes only; analyses, graphs, and layouts stay in `.curvebook`); export `.pzfx` for standard data interchange or enable `experimental` explicitly",
             ),
         });
     }
@@ -102,7 +105,7 @@ pub fn export_prism_bytes_experimental(doc: &ProjectDocument) -> Result<ArchiveE
         ImportWarningKind::UnsupportedChunk,
         "archive",
         String::from(
-            "experimental `.prism` export writes data tables and info sheets without optional `.dt` digests or proprietary binary graph/layout blobs; Column, XY, exclusions, and linked info sheets are verified to open in external readers while other table types remain experimental",
+            "experimental `.prism` export writes data tables, info sheets, and data-sheet floating notes without optional `.dt` digests or proprietary binary graph/layout blobs; analyses, graphs, and layouts stay in `.curvebook`",
         ),
     )];
 
@@ -285,7 +288,7 @@ fn build_sheet_attr_obj(title: &str, color_tag: Option<Rgba8>, frozen: bool) -> 
 #[derive(Debug, Clone, Copy)]
 enum ExportSubcolTransform {
     Direct,
-    /// CurveBook `MeanLowHigh` `[Mean, -Err, +Err]` -> `.prism` `y_high_low` `[Y, +Err, -Err]`.
+    /// CurveBook `MeanLowHigh` `[Mean, -Err, +Err]` -> `.prism` `y_plus_minus` `[Y, +Err, -Err]`.
     SwapMeanLowHigh,
     /// CurveBook `MeanCvN` `[Mean, %CV, N]` -> `.prism` `y_cv_n` `[Mean, SD, N]`.
     ConvertCvPercentToSd,
@@ -306,7 +309,7 @@ fn resolve_export_data_format(
         SubcolumnMode::MeanCvN => ("y_cv_n", None, ExportSubcolTransform::ConvertCvPercentToSd),
         SubcolumnMode::MeanSd => ("y_sd", None, ExportSubcolTransform::Direct),
         SubcolumnMode::MeanSem => ("y_se", None, ExportSubcolTransform::Direct),
-        SubcolumnMode::MeanLowHigh => ("y_high_low", None, ExportSubcolTransform::SwapMeanLowHigh),
+        SubcolumnMode::MeanLowHigh => ("y_plus_minus", None, ExportSubcolTransform::SwapMeanLowHigh),
         SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr => {
             warnings.push(ImportWarning::new(
                 ImportWarningKind::CoercedValue,
@@ -319,13 +322,6 @@ fn resolve_export_data_format(
 }
 
 fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: &str) -> Result<(), FormatError> {
-    if !ds.floating_notes.is_empty() {
-        ctx.warnings.push(ImportWarning::new(
-            ImportWarningKind::IgnoredSection,
-            ds.id.as_str(),
-            format!("dropped {} floating note(s) on sheet `{}`", ds.floating_notes.len(), ds.title),
-        ));
-    }
     ctx.sheet_attrs.insert(sheet_uid.to_owned(), build_sheet_attr_obj(&ds.title, ds.color_tag, ds.frozen));
 
     let sheet_fen = ctx.alloc.next_fen_id();
@@ -348,7 +344,7 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
             "fenID": fen,
             "format": "text",
             "attributes": ["DS_ATTR_RT"],
-            "title": row_factor_title,
+            "title": encode_rich_text_value(row_factor_title),
             "replicates": [build_replicate_json("string", None, row_count, &[], &[])]
         });
         ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&rt_json)?)?;
@@ -439,8 +435,15 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
         TableArchetype::Nested(t) => !has_row_titles && !t.row_titles_expanded,
         TableArchetype::Grouped(_) | TableArchetype::Contingency(_) | TableArchetype::PartsOfWhole(_) => false,
     };
+    let mut sheet_flags: Vec<&'static str> = Vec::new();
     if hide_row_titles {
-        sheet_obj.insert(String::from("flags"), json!(["HIDE_ROW_TITLES"]));
+        sheet_flags.push("HIDE_ROW_TITLES");
+    }
+    if subcol_titles_uid.is_some() {
+        sheet_flags.push("DATASETS_USES_OWN_TITLES");
+    }
+    if !sheet_flags.is_empty() {
+        sheet_obj.insert(String::from("flags"), json!(sheet_flags));
     }
     sheet_obj.insert(String::from("table"), Value::Object(table_obj));
     sheet_obj.insert(String::from("font"), json!({ "family": "Arial", "size": 10.0 }));
@@ -462,15 +465,19 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
     sheet_obj.insert(String::from("rowTitlesWidth"), json!(70));
     let dt_units = match &ds.archetype {
         TableArchetype::Xy(xy) => match &xy.x_mode {
-            XColumnMode::DateOrElapsedTime { unit_label } if !unit_label.trim().is_empty() => unit_label.as_str(),
+            XColumnMode::DateOrElapsedTime { unit_label } if !unit_label.trim().is_empty() => normalize_datetime_unit(unit_label),
             _ => "Minutes",
         },
         _ => "Minutes",
     };
-    sheet_obj.insert(String::from("subColumnTitleType"), Value::String(String::from(if subcol_titles_uid.is_some() { "text" } else { "default" })));
-    sheet_obj.insert(String::from("dateTimeConversion"), json!({ "units": dt_units, "zeroDate": "" }));
+    sheet_obj.insert(String::from("subColumnTitleType"), Value::String(String::from("default")));
+    sheet_obj.insert(String::from("dateTimeConversion"), json!({ "units": dt_units, "flags": ["ZERO_DATE", "AUTO_UNITS"] }));
 
     ctx.writer.add_dir(&format!("data/sheets/{sheet_uid}/"))?;
+    let note_uids = write_data_sheet_floating_notes(ctx, &ds.floating_notes, sheet_uid)?;
+    if !note_uids.is_empty() {
+        sheet_obj.insert(String::from("floatingNotes"), json!(note_uids));
+    }
     ctx.writer.add_file(&format!("data/sheets/{sheet_uid}/sheet.json"), serde_json::to_vec_pretty(&Value::Object(sheet_obj))?)?;
     Ok(())
 }
@@ -521,6 +528,8 @@ fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) -> Result<P
             let x_uid = ctx.alloc.next_uid();
             let x_fen = ctx.alloc.next_fen_id();
             let x_excl = collect_excluded_rows(surv.times.iter());
+            let x_rows: Vec<Vec<String>> = surv.times.iter().map(|c| vec![format_cell_value_unmasked(c, &csv_opts)]).collect();
+            let x_decimals = resolve_replicate_decimals(None, &x_rows, 0);
             let x_json = json!({
                 "@class": "DataSet",
                 "$id": SCHEMA_DATA_SET,
@@ -528,11 +537,10 @@ fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) -> Result<P
                 "fenID": x_fen,
                 "format": "y_single",
                 "attributes": ["DS_ATTR_X"],
-                "title": surv.time_title,
-                "replicates": [build_replicate_json("real", None, surv.times.len(), &x_excl, &[])]
+                "title": encode_rich_text_value(&surv.time_title),
+                "replicates": [build_replicate_json("real", x_decimals, surv.times.len(), &x_excl, &[])]
             });
             ctx.writer.add_file(&format!("data/sets/{x_uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
-            let x_rows = surv.times.iter().map(|c| vec![format_cell_value_unmasked(c, &csv_opts)]).collect();
             let x_col = ExportedXColumn { uid: x_uid, format: "y_single", csv_width: 1, csv_rows: x_rows };
             let y_cols = write_dataset_columns_json(ctx, &surv.cohorts, "y_single", ExportSubcolTransform::Direct, &csv_opts, sheet_id)?;
             Ok(("survival", "XYDataTable", "y_single", None, Some(x_col), y_cols, None))
@@ -542,26 +550,7 @@ fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) -> Result<P
             Ok(("parts_of_whole", "DataTable", "y_single", None, None, y_cols, None))
         }
         TableArchetype::MultipleVariables(mv) => {
-            let mut y_cols = Vec::with_capacity(mv.variables.len());
-            for var in &mv.variables {
-                let uid = ctx.alloc.next_uid();
-                let fen = ctx.alloc.next_fen_id();
-                let excl = collect_excluded_rows(var.cells.iter());
-                let is_text = var.cells.iter().any(|c| matches!(c.value, CellValue::Text(_)));
-                let ds_json = json!({
-                    "@class": "DataSet",
-                    "$id": SCHEMA_DATA_SET,
-                    "uid": uid,
-                    "fenID": fen,
-                    "format": "y_single",
-                    "attributes": ["DS_ATTR_Y"],
-                    "title": var.title,
-                    "replicates": [build_replicate_json(if is_text { "string" } else { "real" }, var.display_decimals, var.cells.len(), &excl, &[])]
-                });
-                ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&ds_json)?)?;
-                let csv_rows = var.cells.iter().map(|c| vec![format_cell_value_unmasked(c, &csv_opts)]).collect();
-                y_cols.push(ExportedYColumn { uid, csv_width: 1, csv_rows });
-            }
+            let y_cols = write_multivariable_columns_json(ctx, mv, &csv_opts)?;
             Ok(("multivariable", "DataTable", "y_single", None, None, y_cols, None))
         }
         TableArchetype::Nested(nested) => {
@@ -571,11 +560,17 @@ fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) -> Result<P
             for (g_idx, grp) in nested.groups.iter().enumerate() {
                 let uid = ctx.alloc.next_uid();
                 let fen = ctx.alloc.next_fen_id();
+                let csv_rows: Vec<Vec<String>> = grp
+                    .cells
+                    .iter()
+                    .map(|row| (0..units).map(|s| row.get(s).map_or_else(String::new, |c| format_cell_value_unmasked(c, &csv_opts))).collect())
+                    .collect();
                 let mut reps_json = Vec::with_capacity(units);
                 for s in 0..units {
                     let excl: Vec<usize> =
                         grp.cells.iter().enumerate().filter_map(|(r, row)| row.get(s).is_some_and(|c| c.excluded).then_some(r)).collect();
-                    reps_json.push(build_replicate_json("real", None, grp.cells.len(), &excl, &[]));
+                    let dec = resolve_replicate_decimals(None, &csv_rows, s);
+                    reps_json.push(build_replicate_json("real", dec, grp.cells.len(), &excl, &[]));
                 }
                 let ds_json = json!({
                     "@class": "DataSet",
@@ -584,19 +579,19 @@ fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) -> Result<P
                     "fenID": fen,
                     "format": "y_replicates",
                     "attributes": ["DS_ATTR_Y"],
-                    "title": grp.title,
+                    "title": encode_rich_text_value(&grp.title),
                     "replicates": reps_json
                 });
                 ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&ds_json)?)?;
-                let csv_rows = grp
-                    .cells
-                    .iter()
-                    .map(|row| (0..units).map(|s| row.get(s).map_or_else(String::new, |c| format_cell_value_unmasked(c, &csv_opts))).collect())
-                    .collect();
                 y_cols.push(ExportedYColumn { uid, csv_width: units, csv_rows });
 
-                let rep_titles: Vec<Value> =
-                    grp.subcolumn_titles.iter().take(units).enumerate().map(|(s, name)| json!({ "replicate": s, "name": name })).collect();
+                let rep_titles: Vec<Value> = grp
+                    .subcolumn_titles
+                    .iter()
+                    .take(units)
+                    .enumerate()
+                    .map(|(s, name)| json!({ "replicate": s, "name": encode_rich_text_value(name) }))
+                    .collect();
                 st_entries.push(json!({ "column": g_idx, "replicates": rep_titles }));
             }
             let st_uid = if st_entries.is_empty() {
@@ -609,7 +604,7 @@ fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) -> Result<P
                     "$id": SCHEMA_DATA_SET,
                     "uid": uid,
                     "fenID": fen,
-                    "format": "text",
+                    "format": "text_replicates",
                     "replicate count": units,
                     "titles": st_entries
                 });
@@ -619,6 +614,139 @@ fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) -> Result<P
             Ok(("nested", "DataTable", "y_replicates", Some(units), None, y_cols, st_uid))
         }
     }
+}
+
+fn write_multivariable_columns_json(
+    ctx: &mut ExportCtx<'_>,
+    mv: &MultipleVariablesTable,
+    csv_opts: &CsvOptions,
+) -> Result<Vec<ExportedYColumn>, FormatError> {
+    let mut y_cols = Vec::with_capacity(mv.variables.len());
+    for var in &mv.variables {
+        let uid = ctx.alloc.next_uid();
+        let fen = ctx.alloc.next_fen_id();
+        let csv_rows: Vec<Vec<String>> = var.cells.iter().map(|c| vec![format_cell_value_unmasked(c, csv_opts)]).collect();
+        let has_text = var.cells.iter().any(|c| matches!(c.value, CellValue::Text(_)));
+        let current_type = match var.role {
+            VariableRole::Label => "label",
+            VariableRole::Categorical => "categorical",
+            VariableRole::Continuous | VariableRole::Calculated => {
+                if has_text {
+                    "categorical"
+                } else {
+                    "continuous"
+                }
+            }
+        };
+        let dec = if current_type == "continuous" { resolve_replicate_decimals(var.display_decimals, &csv_rows, 0) } else { None };
+        let rep = build_variable_replicate_json(&var.cells, dec);
+
+        let mut ds_map = serde_json::Map::new();
+        ds_map.insert(String::from("@class"), Value::String(String::from("VariableDataSet")));
+        ds_map.insert(String::from("$id"), Value::String(String::from(SCHEMA_DATA_SET)));
+        ds_map.insert(String::from("uid"), Value::String(uid.clone()));
+        ds_map.insert(String::from("fenID"), json!(fen));
+        ds_map.insert(String::from("format"), Value::String(String::from("y_single")));
+        ds_map.insert(String::from("flags"), json!([]));
+        ds_map.insert(String::from("attributes"), json!(["DS_ATTR_Y"]));
+        ds_map.insert(String::from("title"), encode_rich_text_value(&var.title));
+        ds_map.insert(String::from("replicates"), Value::Array(vec![rep]));
+        ds_map.insert(String::from("currentType"), Value::String(current_type.to_owned()));
+        ds_map.insert(String::from("isManual"), Value::Bool(true));
+
+        let texts_count = var.cells.iter().filter(|c| matches!(c.value, CellValue::Text(_))).count();
+        let ints_count = var.cells.iter().filter(|c| c.value.finite_f64().is_some_and(|v| v.fract() == 0.0)).count();
+        if texts_count > 0 {
+            ds_map.insert(String::from("textsCount"), json!(texts_count));
+        }
+        if ints_count > 0 {
+            ds_map.insert(String::from("integersCount"), json!(ints_count));
+        }
+        if current_type == "categorical" {
+            let categories = build_variable_categories(&var.cells, &csv_rows);
+            if !categories.is_empty() {
+                ds_map.insert(String::from("categories"), Value::Array(categories));
+            }
+        }
+
+        ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&Value::Object(ds_map))?)?;
+        y_cols.push(ExportedYColumn { uid, csv_width: 1, csv_rows });
+    }
+    Ok(y_cols)
+}
+
+fn build_variable_replicate_json(cells: &[Cell], decimals: Option<u8>) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(String::from("@class"), Value::String(String::from("DriverReplicate")));
+    map.insert(String::from("valueType"), Value::String(String::from("real")));
+    map.insert(String::from("commonAttributes"), json!(["NUMERIC"]));
+    map.insert(String::from("significantDigitsCount"), json!(7));
+    if let Some(d) = decimals {
+        map.insert(String::from("decimalsLength"), json!(d));
+    }
+    if !cells.is_empty() {
+        map.insert(String::from("firstRow"), json!(0));
+        map.insert(String::from("lastRow"), json!(cells.len() - 1));
+    }
+
+    let mut text_plain = Vec::new();
+    let mut text_excl = Vec::new();
+    let mut num_excl = Vec::new();
+    for (r, cell) in cells.iter().enumerate() {
+        match (&cell.value, cell.excluded) {
+            (CellValue::Text(_), false) => text_plain.push(r),
+            (CellValue::Text(_), true) => text_excl.push(r),
+            (_, true) => num_excl.push(r),
+            (_, false) => {}
+        }
+    }
+    let mut cell_attrs = Vec::new();
+    if !text_plain.is_empty() {
+        cell_attrs.push(json!({ "rows": format_row_ranges(&text_plain), "attributes": [] }));
+    }
+    if !text_excl.is_empty() {
+        cell_attrs.push(json!({ "rows": format_row_ranges(&text_excl), "attributes": ["EXCLUDED"] }));
+    }
+    if !num_excl.is_empty() {
+        cell_attrs.push(json!({ "rows": format_row_ranges(&num_excl), "attributes": ["NUMERIC", "EXCLUDED"] }));
+    }
+    if !cell_attrs.is_empty() {
+        map.insert(String::from("cellAttributes"), Value::Array(cell_attrs));
+    }
+    Value::Object(map)
+}
+
+fn build_variable_categories(cells: &[Cell], csv_rows: &[Vec<String>]) -> Vec<Value> {
+    let mut order: Vec<String> = Vec::new();
+    let mut stats: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    for (r, (cell, row)) in cells.iter().zip(csv_rows.iter()).enumerate() {
+        let name = row.first().map_or("", String::as_str).trim();
+        if name.is_empty() {
+            continue;
+        }
+        let entry = stats.entry(name.to_owned()).or_insert_with(|| {
+            order.push(name.to_owned());
+            (r, 0, 0)
+        });
+        entry.1 += 1;
+        if cell.excluded {
+            entry.2 += 1;
+        }
+    }
+    order
+        .into_iter()
+        .enumerate()
+        .filter_map(|(id, name)| {
+            let (first_row, usage, excl) = stats.get(&name).copied()?;
+            Some(json!({
+                "id": id,
+                "firstRowIndex": first_row,
+                "usageCount": usage,
+                "excludesCount": excl,
+                "name": name
+            }))
+        })
+        .collect()
 }
 
 fn write_xy_x_dataset(
@@ -633,10 +761,17 @@ fn write_xy_x_dataset(
     match &xy.x_mode {
         XColumnMode::GeneratedSequence { start, step, progression: SequenceProgression::Arithmetic } => {
             let mut rep = serde_json::Map::new();
-            rep.insert(String::from("@class"), Value::String(String::from("DriverReplicate")));
+            rep.insert(String::from("@class"), Value::String(String::from("SeriesReplicate")));
             rep.insert(String::from("valueType"), Value::String(String::from("real")));
-            rep.insert(String::from("commonAttributes"), json!(["NUMERIC"]));
-            if let Some(d) = xy.x_display_decimals {
+            rep.insert(String::from("commonAttributes"), json!(["NUMERIC", "NOEDIT", "NOTCONV"]));
+            let start_s = format_cell_token(&Cell::number(*start), csv_opts);
+            let step_s = format_cell_token(&Cell::number(*step), csv_opts);
+            let series_dec = match xy.x_display_decimals {
+                Some(0) => None,
+                Some(d) => Some(d.min(15)),
+                None => infer_decimals_from_tokens([start_s.as_str(), step_s.as_str()].into_iter()),
+            };
+            if let Some(d) = series_dec {
                 rep.insert(String::from("decimalsLength"), json!(d));
             }
             rep.insert(String::from("significantDigitsCount"), json!(7));
@@ -649,7 +784,7 @@ fn write_xy_x_dataset(
                 "fenID": fen,
                 "format": "series",
                 "attributes": ["DS_ATTR_X"],
-                "title": xy.x_title,
+                "title": encode_rich_text_value(&xy.x_title),
                 "replicates": [Value::Object(rep)]
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
@@ -662,6 +797,9 @@ fn write_xy_x_dataset(
                 sheet_id,
                 format!("geometric X sequence on `{sheet_id}` materialized as explicit numeric X values in `.prism` export"),
             ));
+            let csv_rows: Vec<Vec<String>> =
+                (0..row_count).map(|r| vec![format_cell_value_unmasked(&xy.materialized_x_cell_at(r), csv_opts)]).collect();
+            let dec = resolve_replicate_decimals(xy.x_display_decimals, &csv_rows, 0);
             let x_json = json!({
                 "@class": "DataSet",
                 "$id": SCHEMA_DATA_SET,
@@ -669,15 +807,29 @@ fn write_xy_x_dataset(
                 "fenID": fen,
                 "format": "y_single",
                 "attributes": ["DS_ATTR_X"],
-                "title": xy.x_title,
-                "replicates": [build_replicate_json("real", xy.x_display_decimals, row_count, &[], &[])]
+                "title": encode_rich_text_value(&xy.x_title),
+                "replicates": [build_replicate_json("real", dec, row_count, &[], &[])]
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
-            let csv_rows = (0..row_count).map(|r| vec![format_cell_value_unmasked(&xy.materialized_x_cell_at(r), csv_opts)]).collect();
             Ok(ExportedXColumn { uid, format: "y_single", csv_width: 1, csv_rows })
         }
         XColumnMode::DateOrElapsedTime { unit_label } => {
+            let norm_units = normalize_datetime_unit(unit_label);
             let excl = collect_excluded_rows(xy.x_cells.iter().filter_map(|r| r.first()));
+            let csv_rows: Vec<Vec<String>> = xy
+                .x_cells
+                .iter()
+                .map(|r| {
+                    let token = match r.first() {
+                        None => String::new(),
+                        Some(cell) => match cell.value.finite_f64() {
+                            Some(v) => format_elapsed_hms(v, unit_label),
+                            None => format_cell_value_unmasked(cell, csv_opts),
+                        },
+                    };
+                    vec![token]
+                })
+                .collect();
             let x_json = json!({
                 "@class": "DataSet",
                 "$id": SCHEMA_DATA_SET,
@@ -685,12 +837,11 @@ fn write_xy_x_dataset(
                 "fenID": fen,
                 "format": "timeSpan",
                 "attributes": ["DS_ATTR_X"],
-                "title": xy.x_title,
-                "dateTimeConversion": { "units": unit_label },
-                "replicates": [build_replicate_json("timespan", xy.x_display_decimals, row_count, &excl, &[])]
+                "title": encode_rich_text_value(&xy.x_title),
+                "dateTimeConversion": { "units": norm_units, "flags": ["ZERO_DATE", "AUTO_UNITS"] },
+                "replicates": [build_replicate_json("timespan", xy.x_display_decimals.filter(|&d| d > 0), row_count, &excl, &[])]
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
-            let csv_rows = xy.x_cells.iter().map(|r| vec![r.first().map_or_else(String::new, |c| format_cell_value_unmasked(c, csv_opts))]).collect();
             Ok(ExportedXColumn { uid, format: "timeSpan", csv_width: 1, csv_rows })
         }
         XColumnMode::Numbers { subcolumn_mode } => {
@@ -703,11 +854,17 @@ fn write_xy_x_dataset(
                     format!("X subcolumn mode {subcolumn_mode:?} truncated to 2 subcolumns (`y_errorBar`) in `.prism` export"),
                 ));
             }
+            let csv_rows: Vec<Vec<String>> = xy
+                .x_cells
+                .iter()
+                .map(|row| (0..emit_subs).map(|s| row.get(s).map_or_else(String::new, |c| format_cell_value_unmasked(c, csv_opts))).collect())
+                .collect();
             let mut reps = Vec::with_capacity(emit_subs);
             for s in 0..emit_subs {
                 let excl: Vec<usize> =
                     xy.x_cells.iter().enumerate().filter_map(|(r, row)| row.get(s).is_some_and(|c| c.excluded).then_some(r)).collect();
-                reps.push(build_replicate_json("real", xy.x_display_decimals, row_count, &excl, &[]));
+                let dec = resolve_replicate_decimals(xy.x_display_decimals, &csv_rows, s);
+                reps.push(build_replicate_json("real", dec, row_count, &excl, &[]));
             }
             let x_json = json!({
                 "@class": "DataSet",
@@ -716,15 +873,10 @@ fn write_xy_x_dataset(
                 "fenID": fen,
                 "format": fmt,
                 "attributes": ["DS_ATTR_X"],
-                "title": xy.x_title,
+                "title": encode_rich_text_value(&xy.x_title),
                 "replicates": reps
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
-            let csv_rows = xy
-                .x_cells
-                .iter()
-                .map(|row| (0..emit_subs).map(|s| row.get(s).map_or_else(String::new, |c| format_cell_value_unmasked(c, csv_opts))).collect())
-                .collect();
             Ok(ExportedXColumn { uid, format: fmt, csv_width: emit_subs, csv_rows })
         }
     }
@@ -739,32 +891,11 @@ fn write_dataset_columns_json(
     sheet_id: &str,
 ) -> Result<Vec<ExportedYColumn>, FormatError> {
     let mut out = Vec::with_capacity(columns.len());
+    let has_integer_n_subcol = matches!(data_format, "y_sd_n" | "y_se_n" | "y_cv_n");
     for col in columns {
         let uid = ctx.alloc.next_uid();
         let fen = ctx.alloc.next_fen_id();
         let subs = col.subcolumn_count().max(1);
-        let mut reps_json = Vec::with_capacity(subs);
-        for s in 0..subs {
-            let source_sub = match transform {
-                ExportSubcolTransform::SwapMeanLowHigh | ExportSubcolTransform::ConvertLimitsToOffsets if s == 1 => 2,
-                ExportSubcolTransform::SwapMeanLowHigh | ExportSubcolTransform::ConvertLimitsToOffsets if s == 2 => 1,
-                _ => s,
-            };
-            let excl: Vec<usize> =
-                col.cells.iter().enumerate().filter_map(|(r, row)| row.get(source_sub).is_some_and(|c| c.excluded).then_some(r)).collect();
-            reps_json.push(build_replicate_json("real", col.display_decimals, col.cells.len(), &excl, &[]));
-        }
-        let ds_json = json!({
-            "@class": "DataSet",
-            "$id": SCHEMA_DATA_SET,
-            "uid": uid,
-            "fenID": fen,
-            "format": data_format,
-            "attributes": ["DS_ATTR_Y"],
-            "title": col.title,
-            "replicates": reps_json
-        });
-        ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&ds_json)?)?;
 
         let mut csv_rows = Vec::with_capacity(col.cells.len());
         let mut warned_zero_cv = false;
@@ -779,6 +910,32 @@ fn write_dataset_columns_json(
                 format!("MeanCvN row with Mean = 0 on `{sheet_id}` converted to SD = 0 in `.prism` `y_cv_n` export"),
             ));
         }
+
+        let mut reps_json = Vec::with_capacity(subs);
+        for s in 0..subs {
+            let source_sub = match transform {
+                ExportSubcolTransform::SwapMeanLowHigh | ExportSubcolTransform::ConvertLimitsToOffsets if s == 1 => 2,
+                ExportSubcolTransform::SwapMeanLowHigh | ExportSubcolTransform::ConvertLimitsToOffsets if s == 2 => 1,
+                _ => s,
+            };
+            let excl: Vec<usize> =
+                col.cells.iter().enumerate().filter_map(|(r, row)| row.get(source_sub).is_some_and(|c| c.excluded).then_some(r)).collect();
+            let is_int_n = has_integer_n_subcol && s == 2;
+            let value_type = if is_int_n { "int" } else { "real" };
+            let dec = if is_int_n { None } else { resolve_replicate_decimals(col.display_decimals, &csv_rows, s) };
+            reps_json.push(build_replicate_json(value_type, dec, col.cells.len(), &excl, &[]));
+        }
+        let ds_json = json!({
+            "@class": "DataSet",
+            "$id": SCHEMA_DATA_SET,
+            "uid": uid,
+            "fenID": fen,
+            "format": data_format,
+            "attributes": ["DS_ATTR_Y"],
+            "title": encode_rich_text_value(&col.title),
+            "replicates": reps_json
+        });
+        ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&ds_json)?)?;
         out.push(ExportedYColumn { uid, csv_width: subs, csv_rows });
     }
     Ok(out)
@@ -837,7 +994,8 @@ fn write_subcol_titles_if_any(ctx: &mut ExportCtx<'_>, columns: &[DataSetColumn]
     for (c_idx, col) in columns.iter().enumerate() {
         if col.subcolumn_titles.iter().any(|t| !t.trim().is_empty()) {
             max_subs = max_subs.max(col.subcolumn_titles.len());
-            let reps: Vec<Value> = col.subcolumn_titles.iter().enumerate().map(|(s, name)| json!({ "replicate": s, "name": name })).collect();
+            let reps: Vec<Value> =
+                col.subcolumn_titles.iter().enumerate().map(|(s, name)| json!({ "replicate": s, "name": encode_rich_text_value(name) })).collect();
             entries.push(json!({ "column": c_idx, "replicates": reps }));
         }
     }
@@ -851,7 +1009,7 @@ fn write_subcol_titles_if_any(ctx: &mut ExportCtx<'_>, columns: &[DataSetColumn]
         "$id": SCHEMA_DATA_SET,
         "uid": uid,
         "fenID": fen,
-        "format": "text",
+        "format": "text_replicates",
         "replicate count": max_subs,
         "titles": entries
     });
@@ -1018,4 +1176,237 @@ fn extract_row_titles(archetype: &TableArchetype) -> &[String] {
         TableArchetype::MultipleVariables(t) => &t.row_titles,
         TableArchetype::Nested(t) => &t.row_titles,
     }
+}
+
+fn resolve_replicate_decimals(explicit: Option<u8>, csv_rows: &[Vec<String>], subcol: usize) -> Option<u8> {
+    match explicit {
+        Some(0) => None,
+        Some(d) => Some(d.min(15)),
+        None => infer_decimals_from_tokens(csv_rows.iter().filter_map(|r| r.get(subcol).map(String::as_str))),
+    }
+}
+
+fn infer_decimals_from_tokens<'a>(tokens: impl Iterator<Item = &'a str>) -> Option<u8> {
+    let mut max_frac: usize = 0;
+    for raw in tokens {
+        let s = raw.trim();
+        if s.is_empty() || s.parse::<f64>().is_err() {
+            continue;
+        }
+        if let Some((_, frac)) = s.split_once('.') {
+            if let Some((mantissa_frac, _)) = frac.split_once(['e', 'E']) {
+                max_frac = max_frac.max(mantissa_frac.len().max(6));
+            } else {
+                max_frac = max_frac.max(frac.trim_end_matches('0').len());
+            }
+        }
+    }
+    if max_frac == 0 { None } else { u8::try_from(max_frac.min(15)).ok() }
+}
+
+fn normalize_datetime_unit(unit_label: &str) -> &'static str {
+    match unit_label.trim().to_ascii_lowercase().as_str() {
+        "ms" | "msec" | "millisecond" | "milliseconds" => "Milliseconds",
+        "s" | "sec" | "secs" | "second" | "seconds" => "Seconds",
+        "m" | "min" | "mins" | "minute" | "minutes" => "Minutes",
+        "h" | "hr" | "hrs" | "hour" | "hours" => "Hours",
+        "d" | "day" | "days" => "Days",
+        "wk" | "wks" | "week" | "weeks" => "Weeks",
+        _ => "Hours",
+    }
+}
+
+fn format_elapsed_hms(value: f64, unit_label: &str) -> String {
+    let total_secs = value * elapsed_unit_seconds_factor(unit_label);
+    if !total_secs.is_finite() {
+        return String::new();
+    }
+    let sign = if total_secs < 0.0 { "-" } else { "" };
+    let abs_ms = (total_secs.abs() * 1_000.0).round();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let total_ms = if abs_ms >= 0.0 && abs_ms <= (u64::MAX as f64) { abs_ms as u64 } else { u64::MAX };
+    let total_whole_secs = total_ms / 1_000;
+    let ms = total_ms % 1_000;
+    let hours = total_whole_secs / 3_600;
+    let mins = (total_whole_secs % 3_600) / 60;
+    let secs = total_whole_secs % 60;
+    if ms == 0 {
+        format!("{sign}{hours}:{mins:02}:{secs:02}")
+    } else {
+        let frac_buf = format!("{ms:03}");
+        let frac = frac_buf.trim_end_matches('0');
+        format!("{sign}{hours}:{mins:02}:{secs:02}.{frac}")
+    }
+}
+
+fn nearest_floating_note_color(c: Rgba8) -> &'static str {
+    const PALETTE: [(&str, [i32; 3]); 4] =
+        [("yellow", [255, 244, 179]), ("blue", [198, 226, 255]), ("red", [255, 205, 205]), ("gray", [224, 224, 224])];
+    let mut best = "yellow";
+    let mut best_dist = i32::MAX;
+    for (name, [pr, pg, pb]) in PALETTE {
+        let dr = i32::from(c.r) - pr;
+        let dg = i32::from(c.g) - pg;
+        let db = i32::from(c.b) - pb;
+        let dist = dr * dr + dg * dg + db * db;
+        if dist < best_dist {
+            best_dist = dist;
+            best = name;
+        }
+    }
+    best
+}
+
+fn write_data_sheet_floating_notes(ctx: &mut ExportCtx<'_>, notes: &[FloatingNote], sheet_uid: &str) -> Result<Vec<String>, FormatError> {
+    if notes.is_empty() {
+        return Ok(Vec::new());
+    }
+    ctx.writer.add_dir(&format!("data/sheets/{sheet_uid}/floating_notes/"))?;
+    let mut uids = Vec::with_capacity(notes.len());
+    for note in notes {
+        let note_uid = ctx.alloc.next_uid();
+        let fen = ctx.alloc.next_fen_id();
+        #[allow(clippy::cast_possible_truncation)]
+        let pos_x = note.bounds_pt.x.round() as i64;
+        #[allow(clippy::cast_possible_truncation)]
+        let pos_y = note.bounds_pt.y.round() as i64;
+        let pos = format!("{pos_x};{pos_y}");
+        let width = note.bounds_pt.width.max(160.0);
+        let height = note.bounds_pt.height.max(90.0);
+        let text_val = encode_floating_note_text(&note.body_markdown);
+        let note_json = json!({
+            "@class": "FloatingNote",
+            "$id": SCHEMA_FLOATING_NOTE,
+            "uid": note_uid,
+            "fenID": fen,
+            "color": nearest_floating_note_color(note.fill_color),
+            "text": text_val,
+            "position": pos,
+            "positionCollapsed": pos,
+            "size": { "width": width, "height": height },
+            "screenWidth": { "width": 1920.0, "height": 1080.0 },
+            "screenDPI": 96,
+            "isAuto": false,
+            "isCollapsed": note.minimized,
+            "isReadOnly": false
+        });
+        ctx.writer.add_file(&format!("data/sheets/{sheet_uid}/floating_notes/{note_uid}.json"), serde_json::to_vec_pretty(&note_json)?)?;
+        uids.push(note_uid);
+    }
+    Ok(uids)
+}
+
+fn encode_floating_note_text(body: &str) -> Value {
+    let char_len = body.chars().count();
+    let formatting = if char_len == 0 {
+        Vec::new()
+    } else {
+        let range = if char_len == 1 { String::from("0") } else { format!("0~{}", char_len - 1) };
+        vec![json!({ "range": range, "attributes": { "fontSize": 11.0 } })]
+    };
+    json!({
+        "string": body,
+        "version": 1,
+        "formatting": formatting
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct InlineRichStyle {
+    bold: bool,
+    italic: bool,
+    superscript: bool,
+    subscript: bool,
+}
+
+fn encode_rich_text_value(markup: &str) -> Value {
+    if !markup.contains('<') {
+        return Value::String(markup.to_owned());
+    }
+    let mut plain = String::with_capacity(markup.len());
+    let mut styled_chars: Vec<InlineRichStyle> = Vec::new();
+    let mut style = InlineRichStyle::default();
+    let mut any_tag = false;
+    let bytes = markup.as_bytes();
+    let mut idx = 0_usize;
+
+    while idx < bytes.len() {
+        let Some(rest) = markup.get(idx..) else {
+            break;
+        };
+        if let Some((consumed, next_style)) = parse_inline_style_tag(rest, style) {
+            style = next_style;
+            any_tag = true;
+            idx += consumed;
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        plain.push(ch);
+        styled_chars.push(style);
+        idx += ch.len_utf8();
+    }
+
+    if !any_tag || plain.is_empty() {
+        return Value::String(markup.to_owned());
+    }
+
+    // Emit strictly non-overlapping, 0-based inclusive runs partitioning `0..=plain_chars-1`.
+    let mut formatting = Vec::new();
+    let mut start = 0_usize;
+    while start < styled_chars.len() {
+        let run_style = styled_chars.get(start).copied().unwrap_or_default();
+        let mut end = start;
+        while end + 1 < styled_chars.len() && styled_chars.get(end + 1).copied().unwrap_or_default() == run_style {
+            end += 1;
+        }
+        let range = if start == end { format!("{start}") } else { format!("{start}~{end}") };
+        let mut attrs = serde_json::Map::new();
+        if run_style.bold {
+            attrs.insert(String::from("fontWeight"), Value::String(String::from("bold")));
+        }
+        if run_style.italic {
+            attrs.insert(String::from("italic"), Value::Bool(true));
+        }
+        if run_style.superscript {
+            attrs.insert(String::from("baseline"), Value::String(String::from("superscript")));
+        } else if run_style.subscript {
+            attrs.insert(String::from("baseline"), Value::String(String::from("subscript")));
+        }
+        formatting.push(json!({ "range": range, "attributes": Value::Object(attrs) }));
+        start = end + 1;
+    }
+
+    json!({
+        "string": plain,
+        "version": 1,
+        "formatting": formatting
+    })
+}
+
+fn parse_inline_style_tag(rest: &str, mut style: InlineRichStyle) -> Option<(usize, InlineRichStyle)> {
+    if !rest.starts_with('<') {
+        return None;
+    }
+    let close = rest.find('>')?;
+    let raw_tag = rest.get(1..close)?.trim();
+    match raw_tag.to_ascii_lowercase().as_str() {
+        "b" => style.bold = true,
+        "/b" => style.bold = false,
+        "i" => style.italic = true,
+        "/i" => style.italic = false,
+        "sup" => {
+            style.superscript = true;
+            style.subscript = false;
+        }
+        "/sup" => style.superscript = false,
+        "sub" => {
+            style.subscript = true;
+            style.superscript = false;
+        }
+        "/sub" => style.subscript = false,
+        _ => return None,
+    }
+    Some((close + 1, style))
 }

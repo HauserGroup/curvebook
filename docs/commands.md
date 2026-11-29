@@ -34,7 +34,7 @@ Registered commands: 121
 - **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
 - **Menu:** `File/Export/Export .prism File (Experimental)...`
 - **Summary:** Experimental data-only `.prism` archive export (requires `experimental: true`).
-- **Beginner note:** Writes data tables and info sheets without optional `.dt` digests or binary graph/layout blobs (Column, XY, exclusions, and linked info sheets verified; remaining table types experimental). Requires `experimental: true` and never changes the active file path or unsaved state.
+- **Beginner note:** Writes all eight data-table archetypes, linked info sheets, and data-sheet floating notes without optional `.dt` digests or binary graph/layout blobs (analyses, graphs, and layouts stay in `.curvebook`). Requires `experimental: true` and never changes the active file path or unsaved state.
 - **Parameters:** `experimental` (boolean|null), `path` (string|null), `return_bytes` (boolean|null)
 
 ### `project.exportPzfx` — Export .pzfx File
