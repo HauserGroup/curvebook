@@ -510,3 +510,36 @@ fn verify_desktop_host_archive_export_with_drops(
     assert_eq!(re_archive.document.data_sheets[0].cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(15.5));
     Ok(())
 }
+
+#[test]
+fn desktop_host_archive_preflight_prompts_for_omitted_info_links() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+
+    use curvebook::desktop_host::StubNativeFileDialogAdapter;
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, InfoSheet, SheetId};
+
+    let dir = TempDirGuard::new("curvebook-archive-links-host")?;
+    let path = dir.child("study.curvebook");
+    let mut doc = ProjectDocument::new("Linked assays")?;
+    for (id, title) in [("primary", "Primary assay"), ("secondary", "Secondary assay")] {
+        let table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1)?;
+        doc.add_data_sheet(DataSheet::new(id, title, TableArchetype::Column(table))?)?;
+    }
+    let mut info = InfoSheet::new_preseeded("protocol", "Shared protocol")?;
+    info.linked_data_sheets = vec![SheetId::new("primary"), SheetId::new("secondary")];
+    doc.add_info_sheet(info)?;
+    save_project_file(&path, &doc)?;
+
+    let adapter = Arc::new(StubNativeFileDialogAdapter::new());
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { in_window_menus: true, ..DesktopHostConfig::default() });
+    rt.set_file_dialog_adapter(adapter.clone());
+    let wid = rt.open_window(Some(path), ViewportMetrics::new(1100.0, 720.0, 1.0))?;
+    let outcome = rt.dispatch_native_file_command(wid, "ui.export.archive.open")?.ok_or("expected archive prompt")?;
+    assert_eq!(outcome.action, "native_file_dialog.confirm_archive_export:ui.export.archive.open");
+    let payload = outcome.command_result.ok_or("missing preflight payload")?;
+    assert_eq!(payload["total_dropped_count"], 1);
+    let item = payload["preflight"]["dropped"][0]["items"][0].as_str().ok_or("missing dropped link")?;
+    assert!(item.contains("Shared protocol") && item.contains("Secondary assay"));
+    assert!(adapter.requests().is_empty());
+    Ok(())
+}

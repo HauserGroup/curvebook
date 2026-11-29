@@ -4320,20 +4320,26 @@ fn experimental_archive_writer_emits_verified_decimals_multivar_timespan_nested_
     col_sheet.floating_notes.push(FloatingNote {
         id: NoteId::new("n1"),
         fill_color: Rgba8::rgb(255, 244, 179),
-        bounds_pt: RectPt { x: 420.0, y: 80.0, width: 260.0, height: 140.0 },
-        minimized: false,
-        body_markdown: String::from("PASS FLOATING NOTE"),
+        bounds_pt: RectPt { x: -20.0, y: 80.0, width: 260.0, height: 140.0 },
+        minimized: true,
+        body_markdown: String::from("**PASS FLOATING NOTE**\nSample µ1"),
     });
     doc.add_data_sheet(col_sheet).unwrap();
 
     // 2. MultipleVariables with categorical text + continuous float columns.
-    let mut mv = MultipleVariablesTable::new(2, 3).unwrap();
+    let mut mv = MultipleVariablesTable::new(2, 5).unwrap();
     mv.variables[0].title = String::from("Genotype");
     mv.variables[0].role = VariableRole::Categorical;
-    mv.variables[0].cells = vec![Cell::text("WT"), Cell::text("KO"), Cell::text("WT")];
+    mv.variables[0].cells = vec![
+        Cell::text("001"),
+        Cell::text("1"),
+        Cell { value: CellValue::Text(String::from("NA")), excluded: true },
+        Cell { value: CellValue::Number(2.0), excluded: true },
+        Cell::empty(),
+    ];
     mv.variables[1].title = String::from("Score");
     mv.variables[1].role = VariableRole::Continuous;
-    mv.variables[1].cells = vec![Cell::number(88.5), Cell::number(72.0), Cell::number(91.2)];
+    mv.variables[1].cells = vec![Cell::number(88.5), Cell::number(72.0), Cell::number(91.2), Cell::empty(), Cell::empty()];
     doc.add_data_sheet(DataSheet::new("s-mv", "MultiVar", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
 
     // 3. XY timeSpan in Minutes -> hh:mm:ss CSV round-trip.
@@ -4364,10 +4370,17 @@ fn experimental_archive_writer_emits_verified_decimals_multivar_timespan_nested_
     let re = import_prism_bytes(&exp.bytes).unwrap();
     let TableArchetype::Column(re_col) = &re.document.data_sheets[0].archetype else { panic!() };
     assert_eq!(re_col.data_sets[0].title, "<b>IC</b><b><sub>50</sub></b> (uM)");
+    let [note] = re.document.data_sheets[0].floating_notes.as_slice() else { panic!("missing imported floating note") };
+    let original = &doc.data_sheets[0].floating_notes[0];
+    assert_eq!(note.body_markdown, original.body_markdown);
+    assert_eq!(note.bounds_pt, original.bounds_pt);
+    assert_eq!(note.fill_color, original.fill_color);
+    assert!(note.minimized);
 
     let TableArchetype::MultipleVariables(re_mv) = &re.document.data_sheets[1].archetype else { panic!() };
     assert_eq!(re_mv.variables[0].role, VariableRole::Categorical);
-    assert_eq!(re_mv.variables[0].cells, vec![Cell::text("WT"), Cell::text("KO"), Cell::text("WT")]);
+    let TableArchetype::MultipleVariables(original_mv) = &doc.data_sheets[1].archetype else { panic!() };
+    assert_eq!(re_mv.variables[0].cells, original_mv.variables[0].cells);
     assert_eq!(re_mv.variables[1].display_decimals, Some(1));
 
     let TableArchetype::Xy(re_time) = &re.document.data_sheets[2].archetype else { panic!() };
@@ -4393,7 +4406,7 @@ fn assert_verified_writer_wire_details(bytes: &[u8]) {
         serde_json::from_slice(archive.get(&format!("data/sheets/{s0_uid}/floating_notes/{note_uid}.json")).unwrap()).unwrap();
     assert_eq!(note["@class"], "FloatingNote");
     assert_eq!(note["color"], "yellow");
-    assert_eq!(note["text"]["string"], "PASS FLOATING NOTE");
+    assert_eq!(note["text"]["string"], "**PASS FLOATING NOTE**\nSample µ1");
 
     let ds0_uid = s0["table"]["dataSets"][0].as_str().unwrap();
     let ds0: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sets/{ds0_uid}.json")).unwrap()).unwrap();
@@ -4414,9 +4427,10 @@ fn assert_verified_writer_wire_details(bytes: &[u8]) {
     assert_eq!(mv0["@class"], "VariableDataSet");
     assert_eq!(mv0["currentType"], "categorical");
     assert_eq!(mv0["textsCount"], 3);
-    assert_eq!(mv0["categories"][0]["name"], "WT");
-    assert_eq!(mv0["categories"][1]["name"], "KO");
-    assert_eq!(mv0["replicates"][0]["cellAttributes"][0], json!({ "rows": "0~2", "attributes": [] }));
+    assert_eq!(mv0["categories"][0]["name"], "001");
+    assert_eq!(mv0["categories"][1]["name"], "1");
+    assert_eq!(mv0["replicates"][0]["cellAttributes"][0], json!({ "rows": "0~1", "attributes": [] }));
+    assert_eq!(mv0["replicates"][0]["cellAttributes"][1], json!({ "rows": "2", "attributes": ["EXCLUDED"] }));
 
     // Sheet 2: timeSpan writes hh:mm:ss CSV tokens.
     let s2_uid = data_uids[2].as_str().unwrap();
@@ -4437,4 +4451,78 @@ fn assert_verified_writer_wire_details(bytes: &[u8]) {
     let n0_uid = s3["table"]["dataSets"][0].as_str().unwrap();
     let n0: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sets/{n0_uid}.json")).unwrap()).unwrap();
     assert_eq!(n0["replicates"][0]["decimalsLength"], 1);
+}
+
+#[test]
+fn archive_writer_preserves_elapsed_values_that_exceed_timespan_precision() {
+    let mut doc = ProjectDocument::new("Untitled Project").unwrap();
+    let mut xy =
+        XyTable::new_with_x_mode(XColumnMode::DateOrElapsedTime { unit_label: String::from("Milliseconds") }, SubcolumnMode::Single, 1, 4).unwrap();
+    xy.x_title = String::from("Elapsed");
+    xy.x_cells[0][0] = Cell::number(0.1);
+    xy.x_cells[1][0] = Cell::number(0.4);
+    xy.x_cells[2][0] = Cell { value: CellValue::Number(-0.5), excluded: true };
+    xy.x_cells[3][0] = Cell::number(2.0);
+    doc.add_data_sheet(DataSheet::new("trace", "Fast trace", TableArchetype::Xy(xy)).unwrap()).unwrap();
+
+    let preflight = curvebook_format::preflight_archive_export(&doc);
+    let exported = curvebook_format::export_prism_bytes(&doc).unwrap();
+    assert_eq!(exported.preflight, preflight);
+    assert_eq!(preflight.total_dropped_count(), 1);
+    assert!(preflight.dropped[0].items[0].contains("Fast trace"));
+    assert!(exported.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.message.contains("millisecond precision")));
+
+    let imported = import_prism_bytes(&exported.bytes).unwrap();
+    let TableArchetype::Xy(original) = &doc.data_sheets[0].archetype else { panic!() };
+    let TableArchetype::Xy(restored) = &imported.document.data_sheets[0].archetype else { panic!() };
+    assert_eq!(restored.x_cells, original.x_cells);
+    assert_eq!(restored.x_title, "Elapsed (Milliseconds)");
+}
+
+#[test]
+fn archive_writer_reports_each_omitted_info_sheet_link_in_preflight() {
+    let mut doc = ProjectDocument::new("Untitled Project").unwrap();
+    for (id, title) in [("a", "Assay A"), ("b", "Assay B"), ("c", "Assay C")] {
+        let table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap();
+        doc.add_data_sheet(DataSheet::new(id, title, TableArchetype::Column(table)).unwrap()).unwrap();
+    }
+    let mut info = InfoSheet::new_preseeded("protocol", "Protocol").unwrap();
+    info.linked_data_sheets = ["a", "b", "c"].into_iter().map(SheetId::new).collect();
+    doc.add_info_sheet(info).unwrap();
+
+    let preflight = curvebook_format::preflight_archive_export(&doc);
+    let exported = curvebook_format::export_prism_bytes(&doc).unwrap();
+    assert_eq!(exported.preflight, preflight);
+    assert_eq!(preflight.total_dropped_count(), 2);
+    let items = &preflight.dropped[0].items;
+    assert!(items[0].contains("Protocol") && items[0].contains("Assay B"));
+    assert!(items[1].contains("Protocol") && items[1].contains("Assay C"));
+
+    let imported = import_prism_bytes(&exported.bytes).unwrap();
+    assert_eq!(imported.document.info_sheets[0].linked_data_sheets, vec![imported.document.data_sheets[0].id.clone()]);
+}
+
+#[test]
+fn archive_reader_skips_unscoped_and_malformed_floating_notes() {
+    let archive = build_zip_owned(vec![
+        (String::from("document.json"), json_bytes(json!({ "sheets": { "data": ["sheet"] } }))),
+        (
+            String::from("data/sheets/sheet/sheet.json"),
+            json_bytes(json!({
+                "floatingNotes": ["good", "other", "invalid", "good"],
+                "table": { "uid": "t", "format": "column", "dataFormat": "y_single", "dataSets": ["y"] }
+            })),
+        ),
+        (String::from("data/sets/y.json"), json_bytes(json!({ "title": "Y", "replicates": [{"valueType": "real"}] }))),
+        (String::from("data/tables/t/data.csv"), b"10\n".to_vec()),
+        (String::from("data/sheets/sheet/floating_notes/good.json"), json_bytes(json!({ "text": "Included" }))),
+        (String::from("data/sheets/other_sheet/floating_notes/other.json"), json_bytes(json!({ "text": "Different sheet" }))),
+        (String::from("data/sheets/sheet/floating_notes/invalid.json"), b"{".to_vec()),
+    ]);
+
+    let imported = import_prism_bytes(&archive).unwrap();
+    let [note] = imported.document.data_sheets[0].floating_notes.as_slice() else { panic!("expected exactly one resolved note") };
+    assert_eq!(note.body_markdown, "Included");
+    assert!(imported.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.message.contains("`other`")));
+    assert!(imported.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source.ends_with("/invalid.json")));
 }

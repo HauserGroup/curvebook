@@ -31,7 +31,7 @@ use crate::error::{FormatError, ImportWarning, ImportWarningKind};
 use crate::image_asset::ingest_image_asset;
 use crate::prism::analyses::ExternalDataSetPositions;
 use crate::prism::schema::{
-    ArchiveIdIndex, ExternalDocumentIndex, IdLookup, extract_media_representations, parse_archive_color, parse_rich_text_value,
+    ArchiveIdIndex, ExternalDocumentIndex, IdLookup, extract_media_representations, parse_archive_color, parse_note_position, parse_rich_text_value,
 };
 use crate::pzfx::{allocate_valid_unique_sheet_id, clamp_title};
 use crate::zip::ZipIndex;
@@ -482,7 +482,7 @@ fn compute_note_annotation_bounds(note_val: &serde_json::Value, markdown: &str, 
     let y_min = 26.0_f64.min((canvas_h - height).max(0.0));
     let y_max = (canvas_h - height - 10.0).max(y_min);
 
-    if let Some((px, py)) = parse_note_position(note_val.get("position"))
+    if let Some((px, py)) = parse_note_position(note_val.get("position")).filter(|&(x, y)| x >= 0.0 && y >= 0.0)
         && let Some((sw, sh)) = parse_screen_size(note_val.get("screenWidth"))
     {
         let rx = (px / sw).clamp(0.0, 1.0);
@@ -496,14 +496,6 @@ fn compute_note_annotation_bounds(note_val: &serde_json::Value, markdown: &str, 
     let y_span = (y_max - y_min).max(1.0);
     let y = y_min + (((note_idx as f64) * step) % y_span);
     RectPt::new(x_min, y.clamp(y_min, y_max), width, height)
-}
-
-fn parse_note_position(val: Option<&serde_json::Value>) -> Option<(f64, f64)> {
-    let raw = val?.as_str()?.trim();
-    let (xs, ys) = raw.split_once(';')?;
-    let x = xs.trim().parse::<f64>().ok()?;
-    let y = ys.trim().parse::<f64>().ok()?;
-    if x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0 { Some((x, y)) } else { None }
 }
 
 fn parse_screen_size(val: Option<&serde_json::Value>) -> Option<(f64, f64)> {

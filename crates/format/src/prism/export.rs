@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use crate::archive::validate_project_document;
 use crate::csv::{CsvOptions, format_cell_token, write_delimited_records};
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
-use crate::prism::schema::{elapsed_unit_seconds_factor, parse_strict_iso8601_date};
+use crate::prism::schema::{FLOATING_NOTE_COLORS, elapsed_unit_seconds_factor, parse_strict_iso8601_date};
 use crate::pzfx::{PzfxDroppedGroup, PzfxDroppedKind, PzfxExportPreflight};
 use crate::zip::ZipWriter;
 
@@ -121,6 +121,12 @@ pub fn preflight_archive_export(doc: &ProjectDocument) -> PzfxExportPreflight {
                 }
             }
         }
+        if let TableArchetype::Xy(xy) = &ds.archetype
+            && let XColumnMode::DateOrElapsedTime { unit_label } = &xy.x_mode
+            && requires_numeric_elapsed_x(xy, unit_label)
+        {
+            unrep_items.push(format!("{} (elapsed X values exported as numbers to preserve precision)", ds.title));
+        }
         if !ds.exclusion_notes.is_empty() {
             unrep_items.push(format!("{} ({} exclusion note(s))", ds.title, ds.exclusion_notes.len()));
         }
@@ -129,6 +135,10 @@ pub fn preflight_archive_export(doc: &ProjectDocument) -> PzfxExportPreflight {
         }
     }
     for info in &doc.info_sheets {
+        for id in info.linked_data_sheets.iter().skip(1) {
+            let title = doc.data_sheet(id).map_or_else(|| id.as_str(), |sheet| sheet.title.as_str());
+            unrep_items.push(format!("{} (link to data sheet “{title}” omitted)", info.title));
+        }
         if !info.floating_notes.is_empty() {
             unrep_items.push(format!("{} ({} info-sheet floating note(s))", info.title, info.floating_notes.len()));
         }
@@ -915,8 +925,9 @@ fn write_xy_x_dataset(
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
             Ok(ExportedXColumn { uid, format: "y_single", csv_width: 1, csv_rows })
         }
-        XColumnMode::DateOrElapsedTime { unit_label } => {
+        XColumnMode::DateOrElapsedTime { unit_label } if !requires_numeric_elapsed_x(xy, unit_label) => {
             let norm_units = normalize_datetime_unit(unit_label);
+            let milliseconds_per_unit = elapsed_unit_seconds_factor(unit_label) * 1_000.0;
             let excl = collect_excluded_rows(xy.x_cells.iter().filter_map(|r| r.first()));
             let csv_rows: Vec<Vec<String>> = xy
                 .x_cells
@@ -924,10 +935,11 @@ fn write_xy_x_dataset(
                 .map(|r| {
                     let token = match r.first() {
                         None => String::new(),
-                        Some(cell) => match cell.value.finite_f64() {
-                            Some(v) => format_elapsed_hms(v, unit_label),
-                            None => format_cell_value_unmasked(cell, csv_opts),
-                        },
+                        Some(cell) => cell
+                            .value
+                            .finite_f64()
+                            .and_then(|v| elapsed_milliseconds(v, milliseconds_per_unit).map(|ms| format_elapsed_hms(ms, v < 0.0)))
+                            .unwrap_or_else(|| format_cell_value_unmasked(cell, csv_opts)),
                     };
                     vec![token]
                 })
@@ -946,16 +958,29 @@ fn write_xy_x_dataset(
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
             Ok(ExportedXColumn { uid, format: "timeSpan", csv_width: 1, csv_rows })
         }
-        XColumnMode::Numbers { subcolumn_mode } => {
-            let x_subs = subcolumn_mode.subcolumn_count();
+        XColumnMode::Numbers { .. } | XColumnMode::DateOrElapsedTime { .. } => {
+            let x_subs = xy.x_mode.subcolumn_count();
             let (fmt, emit_subs) = if x_subs >= 2 { ("y_errorBar", 2) } else { ("y_single", 1) };
-            if x_subs > 2 {
+            let title = if let XColumnMode::DateOrElapsedTime { unit_label } = &xy.x_mode {
                 ctx.warnings.push(ImportWarning::new(
                     ImportWarningKind::CoercedValue,
                     sheet_id,
-                    format!("X subcolumn mode {subcolumn_mode:?} truncated to 2 subcolumns (`y_errorBar`) in `.prism` export"),
+                    "elapsed X column exported as numeric values because its coordinates cannot be represented at millisecond precision",
                 ));
-            }
+                let unit = unit_label.trim();
+                if unit.is_empty() { encode_rich_text_value(&xy.x_title) } else { encode_rich_text_value(&format!("{} ({unit})", xy.x_title)) }
+            } else {
+                if x_subs > 2
+                    && let XColumnMode::Numbers { subcolumn_mode } = xy.x_mode
+                {
+                    ctx.warnings.push(ImportWarning::new(
+                        ImportWarningKind::CoercedValue,
+                        sheet_id,
+                        format!("X subcolumn mode {subcolumn_mode:?} truncated to 2 subcolumns (`y_errorBar`) in `.prism` export"),
+                    ));
+                }
+                encode_rich_text_value(&xy.x_title)
+            };
             let csv_rows: Vec<Vec<String>> = xy
                 .x_cells
                 .iter()
@@ -975,7 +1000,7 @@ fn write_xy_x_dataset(
                 "fenID": fen,
                 "format": fmt,
                 "attributes": ["DS_ATTR_X"],
-                "title": encode_rich_text_value(&xy.x_title),
+                "title": title,
                 "replicates": reps
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
@@ -1318,15 +1343,27 @@ fn normalize_datetime_unit(unit_label: &str) -> &'static str {
     }
 }
 
-fn format_elapsed_hms(value: f64, unit_label: &str) -> String {
-    let total_secs = value * elapsed_unit_seconds_factor(unit_label);
-    if !total_secs.is_finite() {
-        return String::new();
+fn requires_numeric_elapsed_x(xy: &curvebook_doc::XyTable, unit_label: &str) -> bool {
+    let milliseconds_per_unit = elapsed_unit_seconds_factor(unit_label) * 1_000.0;
+    xy.x_cells
+        .iter()
+        .filter_map(|row| row.first().and_then(|cell| cell.value.finite_f64()))
+        .any(|v| elapsed_milliseconds(v, milliseconds_per_unit).is_none())
+}
+
+fn elapsed_milliseconds(value: f64, milliseconds_per_unit: f64) -> Option<u64> {
+    let abs_ms = value.abs() * milliseconds_per_unit;
+    let rounded = abs_ms.round();
+    // Allow floating-point noise from unit conversion, while preserving genuinely fractional milliseconds.
+    if !abs_ms.is_finite() || rounded >= u64::MAX as f64 || (abs_ms - rounded).abs() > abs_ms * (2.0 * f64::EPSILON) {
+        return None;
     }
-    let sign = if total_secs < 0.0 { "-" } else { "" };
-    let abs_ms = (total_secs.abs() * 1_000.0).round();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let total_ms = if abs_ms >= 0.0 && abs_ms <= (u64::MAX as f64) { abs_ms as u64 } else { u64::MAX };
+    Some(rounded as u64)
+}
+
+fn format_elapsed_hms(total_ms: u64, negative: bool) -> String {
+    let sign = if negative && total_ms != 0 { "-" } else { "" };
     let total_whole_secs = total_ms / 1_000;
     let ms = total_ms % 1_000;
     let hours = total_whole_secs / 3_600;
@@ -1342,14 +1379,12 @@ fn format_elapsed_hms(value: f64, unit_label: &str) -> String {
 }
 
 fn nearest_floating_note_color(c: Rgba8) -> &'static str {
-    const PALETTE: [(&str, [i32; 3]); 4] =
-        [("yellow", [255, 244, 179]), ("blue", [198, 226, 255]), ("red", [255, 205, 205]), ("gray", [224, 224, 224])];
     let mut best = "yellow";
     let mut best_dist = i32::MAX;
-    for (name, [pr, pg, pb]) in PALETTE {
-        let dr = i32::from(c.r) - pr;
-        let dg = i32::from(c.g) - pg;
-        let db = i32::from(c.b) - pb;
+    for (name, color) in FLOATING_NOTE_COLORS {
+        let dr = i32::from(c.r) - i32::from(color.r);
+        let dg = i32::from(c.g) - i32::from(color.g);
+        let db = i32::from(c.b) - i32::from(color.b);
         let dist = dr * dr + dg * dg + db * db;
         if dist < best_dist {
             best_dist = dist;

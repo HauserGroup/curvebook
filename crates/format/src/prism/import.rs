@@ -4,11 +4,14 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use serde_json::Value;
+
 use curvebook_doc::{
-    Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, GroupedTable, InfoConstant, InfoSheet,
-    LinkSource, MAX_DATA_SETS, MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SUBCOLUMNS, MultipleVariablesTable,
-    NestedGroupColumn, NestedTable, PartsOfWholeTable, ProjectDocument, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype,
-    TableKind, VariableColumn, VariableRole, XColumnMode, XyTable, is_valid_asset_id, remap_document_sheet_references,
+    Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, FloatingNote, GroupedTable,
+    InfoConstant, InfoSheet, LinkSource, MAX_DATA_SETS, MAX_FLOATING_NOTES_PER_SHEET, MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS,
+    MAX_SHEET_CELLS, MAX_SUBCOLUMNS, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, ProjectDocument, RectPt,
+    SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableColumn, VariableRole, XColumnMode, XyTable,
+    is_valid_asset_id, remap_document_sheet_references,
 };
 
 use crate::archive::{
@@ -22,8 +25,9 @@ use crate::prism::analyses::{AnalysisImportContext, ExternalDataSetPositions, im
 use crate::prism::graphs::{GraphImportContext, import_external_graphs};
 use crate::prism::layouts::import_external_layouts;
 use crate::prism::schema::{
-    ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson, IdLookup,
-    MAX_ARCHIVE_CELL_ATTR_RANGES, has_ext_ci, is_external_indexed_document, looks_like_external_indexed_document_bytes, parse_strict_iso8601_date,
+    ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson,
+    FLOATING_NOTE_COLORS, IdLookup, MAX_ARCHIVE_CELL_ATTR_RANGES, has_ext_ci, is_external_indexed_document,
+    looks_like_external_indexed_document_bytes, parse_archive_color, parse_note_position, parse_rich_text_value, parse_strict_iso8601_date,
 };
 use crate::pzfx::{allocate_valid_unique_sheet_id, clamp_title, import_pzfx_bytes_with_used_cells};
 use crate::zip::{MAX_ZIP_ENTRY_BYTES, MAX_ZIP_UNCOMPRESSED_BYTES, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
@@ -576,9 +580,80 @@ fn import_external_data_sheet(
     let mut ds = DataSheet::new(sid, title, archetype)?;
     ds.frozen = attr.is_some_and(|a| a.is_frozen);
     ds.color_tag = attr.and_then(|a| a.highlight_color).or(sheet_meta.highlight_color);
+    let note_refs: &[Value] = sheet_val.get("floatingNotes").and_then(Value::as_array).map_or(&[], Vec::as_slice);
+    ds.floating_notes = import_data_floating_notes(zip_index, id_index, &sheet_path, note_refs, warnings)?;
 
     *used_cells = accumulate_project_cells(*used_cells, &ds)?;
     Ok(Some((ds, sheet_meta.table.data_sets)))
+}
+
+fn import_data_floating_notes(
+    zip_index: &mut ZipIndex<'_>,
+    id_index: &ArchiveIdIndex,
+    sheet_path: &str,
+    note_refs: &[Value],
+    warnings: &mut Vec<ImportWarning>,
+) -> Result<Vec<FloatingNote>, FormatError> {
+    if note_refs.len() > MAX_FLOATING_NOTES_PER_SHEET {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::IgnoredSection,
+            sheet_path,
+            format!("reading the first {MAX_FLOATING_NOTES_PER_SHEET} of {} floating note references", note_refs.len()),
+        ));
+    }
+
+    let mut notes = Vec::new();
+    let mut seen = HashSet::new();
+    for uid in note_refs.iter().take(MAX_FLOATING_NOTES_PER_SHEET).filter_map(Value::as_str) {
+        if !seen.insert(uid) {
+            continue;
+        }
+        let path = match id_index.find_data_floating_note_json(sheet_path, uid) {
+            IdLookup::Found(path) => path,
+            IdLookup::Missing | IdLookup::Ambiguous(_) => {
+                warnings.push(ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    sheet_path,
+                    format!("could not resolve a unique data-sheet floating note for `{uid}`"),
+                ));
+                continue;
+            }
+        };
+        let Some(payload) = zip_index.read_entry(&path)? else {
+            continue;
+        };
+        let value = match parse_bounded_json_outcome(&payload) {
+            BoundedJsonOutcome::Value(value) => value,
+            BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
+            BoundedJsonOutcome::SyntaxOrType(err) => {
+                warnings.push(ImportWarning::new(ImportWarningKind::MissingMetadata, path, format!("could not parse floating note: {err}")));
+                continue;
+            }
+        };
+        let Some(text) = value.get("text") else {
+            warnings.push(ImportWarning::new(ImportWarningKind::MissingMetadata, path, "floating note is missing text"));
+            continue;
+        };
+        let (body, _) = parse_rich_text_value(text);
+        let (x, y) = parse_note_position(value.get("position")).unwrap_or_default();
+        let size = value.get("size");
+        let width = size.and_then(|v| v.get("width")).and_then(Value::as_f64).unwrap_or(160.0);
+        let height = size.and_then(|v| v.get("height")).and_then(Value::as_f64).unwrap_or(90.0);
+        let mut note = FloatingNote::new(uid, RectPt::new(x, y, width, height), body);
+        if let Some(color) = value.get("color").and_then(Value::as_str) {
+            note.fill_color = FLOATING_NOTE_COLORS
+                .iter()
+                .find_map(|&(name, rgba)| name.eq_ignore_ascii_case(color.trim()).then_some(rgba))
+                .or_else(|| parse_archive_color(color))
+                .unwrap_or(FloatingNote::DEFAULT_FILL);
+        }
+        note.minimized = value.get("isCollapsed").and_then(Value::as_bool).unwrap_or(false);
+        match note.validate() {
+            Ok(()) => notes.push(note),
+            Err(err) => warnings.push(ImportWarning::new(ImportWarningKind::IgnoredSection, path, format!("skipped invalid floating note: {err}"))),
+        }
+    }
+    Ok(notes)
 }
 
 fn load_required_dataset(
@@ -1178,14 +1253,17 @@ fn parse_dataset_cell(
     force_text: bool,
     csv_opts: &CsvOptions,
 ) -> Cell {
-    let raw = rec.get(csv_col).map(String::as_str).unwrap_or("");
-    let mut cell = if force_text {
-        let trimmed = raw.trim();
+    let raw = rec.get(csv_col).map(String::as_str);
+    let rep = ds_meta.and_then(|m| m.replicates.get(rep_idx));
+    let mut cell = if rep.is_some_and(|rep| rep.text_rows.contains(&row_idx)) {
+        raw.map_or_else(Cell::empty, Cell::text)
+    } else if force_text {
+        let trimmed = raw.unwrap_or_default().trim();
         if trimmed.is_empty() { Cell::empty() } else { Cell::text(trimmed) }
     } else {
-        parse_cell_token(raw, csv_opts)
+        parse_cell_token(raw.unwrap_or_default(), csv_opts)
     };
-    if ds_meta.and_then(|m| m.replicates.get(rep_idx)).is_some_and(|rep| rep.excluded_rows.contains(&row_idx)) {
+    if rep.is_some_and(|rep| rep.excluded_rows.contains(&row_idx)) {
         cell.excluded = true;
     }
     cell
