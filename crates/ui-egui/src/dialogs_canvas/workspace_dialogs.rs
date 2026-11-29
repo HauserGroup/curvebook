@@ -699,12 +699,14 @@ fn is_generic_metric_col_header(hdr: &str) -> bool {
     if lower.is_empty() {
         return true;
     }
-    const METRIC_TERMS: &[&str] = &[
+    const EXACT_OR_PREFIX_METRICS: &[&str] = &["se", "df", "r2", "r²", "value", "values", "status", "note", "notes"];
+    if EXACT_OR_PREFIX_METRICS.iter().any(|&exact| lower == exact) {
+        return true;
+    }
+    const MULTIWORD_METRICS: &[&str] = &[
         "best-fit",
-        "value",
         "std. error",
         "std error",
-        "se",
         "95% ci",
         "90% ci",
         "99% ci",
@@ -712,21 +714,21 @@ fn is_generic_metric_col_header(hdr: &str) -> bool {
         "profile",
         "p value",
         "p-value",
-        "df",
-        "r2",
         "r squared",
-        "r²",
         "aicc",
         "sum of squares",
         "sy.x",
-        "status",
-        "note",
         "dataset",
         "parameter",
         "metric",
         "ambiguous",
     ];
-    METRIC_TERMS.iter().any(|term| lower.contains(term))
+    if MULTIWORD_METRICS.iter().any(|term| lower.contains(term)) {
+        return true;
+    }
+    // Check whole alphanumeric tokens for short abbreviations (`se`, `df`, `r2`) so
+    // `"Mean (SE)"` or `"Est. Value"` matches while `"Dose"`, `"Response"`, `"Baseline"` do not.
+    lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| matches!(tok, "se" | "df" | "r2" | "ci" | "sd" | "sem"))
 }
 
 fn format_nl_convergence_headline(rs: &ResultSheet, conv_item: Option<&curvebook_doc::ChecklistItem>) -> String {

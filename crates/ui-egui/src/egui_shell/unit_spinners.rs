@@ -470,11 +470,7 @@ pub fn render_scrub_unit_field(
         let min_right = min_chip + unit_slot;
         let ideal_right = (avail_w * 0.62).clamp(min_right, 160.0);
         let ideal_label = (avail_w - ideal_right - m.space_sm).max(40.0);
-        let natural_lbl_w = ui
-            .painter()
-            .layout_no_wrap(cfg.label.to_owned(), FontId::proportional(m.font_ui_body_pt), tokens.text_muted)
-            .size()
-            .x;
+        let natural_lbl_w = ui.painter().layout_no_wrap(cfg.label.to_owned(), FontId::proportional(m.font_ui_body_pt), tokens.text_muted).size().x;
         let max_label = (avail_w - min_right - m.space_sm).max(40.0);
         let chosen_label = natural_lbl_w.ceil().clamp(ideal_label.min(max_label), max_label);
         let chosen_chip = (avail_w - chosen_label - m.space_sm - unit_slot).max(min_chip);
@@ -495,19 +491,9 @@ pub fn render_scrub_unit_field(
                 } else {
                     tokens.text_muted
                 };
-                let (galley, ellipsized) = super::ui_kit::elided_galley(
-                    ui.painter(),
-                    cfg.label,
-                    FontId::proportional(m.font_ui_body_pt),
-                    lbl_fg,
-                    label_w,
-                    false,
-                );
-                ui.painter().with_clip_rect(lbl_rect).galley(
-                    Pos2::new(lbl_rect.left(), lbl_rect.center().y - galley.size().y * 0.5),
-                    galley,
-                    lbl_fg,
-                );
+                let (galley, ellipsized) =
+                    super::ui_kit::elided_galley(ui.painter(), cfg.label, FontId::proportional(m.font_ui_body_pt), lbl_fg, label_w, false);
+                ui.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_rect.center().y - galley.size().y * 0.5), galley, lbl_fg);
                 if ellipsized {
                     let _ = super::ui_kit::show_tooltip(&label_btn, tokens, super::ui_kit::TooltipSpec::new(cfg.label));
                 }

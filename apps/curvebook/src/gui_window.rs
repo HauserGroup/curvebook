@@ -1461,10 +1461,19 @@ impl CurveBookNativeApp {
         }
     }
 
+    fn set_window_status_banner(&mut self, window_id: DesktopWindowId, message: String) {
+        if let Ok(win) = self.runtime.window_mut(window_id)
+            && (win.app().egui_views.launcher_open || win.app().document().total_sheet_count() == 0)
+        {
+            win.app_mut().canvas_dialogs.status_banner = Some(message.clone());
+        }
+        self.status_banner = Some(message);
+    }
+
     fn dispatch_spreadsheet_import_requests(&mut self, window_id: DesktopWindowId, requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>) {
         for req in requests {
             if let Err(err) = self.runtime.handle_spreadsheet_import_request(window_id, req) {
-                self.status_banner = Some(err);
+                self.set_window_status_banner(window_id, err);
             }
         }
     }
@@ -1488,7 +1497,7 @@ impl CurveBookNativeApp {
             self.dispatch_clipboard_cut(ctx, window_id);
         }
         if host_paste && let Err(err) = self.runtime.dispatch(DesktopHostEvent::ClipboardPaste { window_id, text_override: None }) {
-            self.status_banner = Some(err);
+            self.set_window_status_banner(window_id, err);
         }
     }
 
@@ -1591,13 +1600,16 @@ impl CurveBookNativeApp {
             {
                 batch_err = Some(err);
             }
-            if let Some(err) = batch_err {
-                self.status_banner = Some(err);
-            } else {
-                Self::update_status_banner_from_batch(&mut self.status_banner, batch.outcomes());
-            }
             unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
             unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
+            if let Some(err) = batch_err {
+                self.set_window_status_banner(window_id, err);
+            } else {
+                Self::update_status_banner_from_batch(&mut self.status_banner, batch.outcomes());
+                if let Some(msg) = self.status_banner.clone() {
+                    self.set_window_status_banner(window_id, msg);
+                }
+            }
         }
         self.flush_changed_window_preferences(ctx, window_id, prev_prefs, intent_committed);
         if let Some(action) = unsaved_action {
@@ -2146,7 +2158,7 @@ impl CurveBookNativeApp {
                     return completed;
                 }
                 Err(err) => {
-                    self.status_banner = Some(err);
+                    self.set_window_status_banner(window_id, err);
                     return false;
                 }
             }
@@ -2176,7 +2188,7 @@ impl CurveBookNativeApp {
             }
             Err(err) => {
                 self.quit_in_progress = false;
-                self.status_banner = Some(err);
+                self.set_window_status_banner(window_id, err);
                 false
             }
         }
@@ -2496,7 +2508,7 @@ impl CurveBookNativeApp {
                 self.maybe_sync_plain_text_fallback(ctx, &outcome);
             }
             Err(err) => {
-                self.status_banner = Some(err);
+                self.set_window_status_banner(window_id, err);
             }
         }
     }
@@ -2507,7 +2519,7 @@ impl CurveBookNativeApp {
                 self.apply_clipboard_outcome_status(&outcome);
             }
             Err(err) => {
-                self.status_banner = Some(err);
+                self.set_window_status_banner(window_id, err);
             }
         }
     }
@@ -2519,7 +2531,7 @@ impl CurveBookNativeApp {
                 self.maybe_sync_plain_text_fallback(ctx, &outcome);
             }
             Err(err) => {
-                self.status_banner = Some(err);
+                self.set_window_status_banner(window_id, err);
             }
         }
     }

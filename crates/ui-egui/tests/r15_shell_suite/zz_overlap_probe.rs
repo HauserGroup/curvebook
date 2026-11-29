@@ -60,11 +60,15 @@ fn build_rich_project_app() -> UiApp {
 }
 
 fn collect_violations(driver: &EguiHumanPathDriver<'_, ShellTestState>, tag: &str, failures: &mut Vec<String>) {
+    collect_violations_with_budgets(driver, &RegionBudgets::CANONICAL, tag, failures);
+}
+
+fn collect_violations_with_budgets(driver: &EguiHumanPathDriver<'_, ShellTestState>, budgets: &RegionBudgets, tag: &str, failures: &mut Vec<String>) {
     let meta = driver.frame_meta();
     for v in driver.verify_pixel_to_hit_box_parity().violations {
         failures.push(format!("[{tag}] {}: {} — {}", v.check, v.widget_id, v.detail));
     }
-    for bv in check_region_control_budgets(meta, &RegionBudgets::CANONICAL) {
+    for bv in check_region_control_budgets(meta, budgets) {
         failures.push(format!("[{tag}] {}: {}", bv.check, bv.detail));
     }
 }
@@ -145,6 +149,8 @@ enum DialogOp {
     Preferences,
     FindReplace,
     ChangeDataAnalyzed,
+    PzfxExportConfirm,
+    ImportDataPreview,
 }
 
 #[test]
@@ -175,6 +181,9 @@ fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
         ("exclude_with_reason", Some("ds-xy"), DialogOp::Cmd("ui.grid.excludeWithReason")),
         ("convert_archetype", Some("ds-xy"), DialogOp::Cmd("ui.table.convertArchetype.open")),
         ("import_reshape", None, DialogOp::Cmd("ui.import.reshape.open")),
+        ("import_data_preview", Some("ds-xy"), DialogOp::ImportDataPreview),
+        ("cite", Some("rs-anova"), DialogOp::Cmd("app.cite")),
+        ("pzfx_export_confirm", None, DialogOp::PzfxExportConfirm),
         ("manage_variables", Some("ds-mv"), DialogOp::ManageVariables),
         ("preferences", None, DialogOp::Preferences),
         ("find_replace", Some("ds-xy"), DialogOp::FindReplace),
@@ -194,7 +203,7 @@ fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
             match op {
                 DialogOp::Cmd(cmd) => {
                     let params = sheet_opt.map_or_else(|| json!({}), |sid| json!({ "sheet_id": sid }));
-                    let _ = dispatch_ui_command(&mut app, cmd, &params);
+                    dispatch_ui_command(&mut app, cmd, &params).unwrap_or_else(|e| panic!("open dialog `{dlg_name}` via `{cmd}`: {e}"));
                 }
                 DialogOp::ManageVariables => app.grid.variables_dialog.open = true,
                 DialogOp::Preferences => app.egui_views.app_modals.preferences_open = true,
@@ -202,7 +211,17 @@ fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
                 DialogOp::ChangeDataAnalyzed => {
                     app.canvas_dialogs.active_dialog = ActiveDialog::ChangeDataAnalyzed { result_sheet_id: SheetId::from("rs-anova") }
                 }
+                DialogOp::PzfxExportConfirm => {
+                    let preflight = curvebook_format::preflight_pzfx_export(app.document());
+                    app.open_pzfx_export_confirm_dialog(preflight);
+                }
+                DialogOp::ImportDataPreview => {
+                    let policy = app.session().path_policy().clone();
+                    app.grid.import_preview.open_empty(&policy, true);
+                    app.canvas_dialogs.open_import_data_preview();
+                }
             }
+            assert!(app.has_open_modal(), "[dialog:{dlg_name}/{cfg_name}] modal did not open before probe");
             let driver = make_probe_driver(app, locale, 1.0, w, h);
             max_modal = max_modal.max(count_controls_by_region(driver.frame_meta()).count_for(ShellRegion::ModalDialog));
             collect_violations(&driver, &format!("dialog:{dlg_name}/{cfg_name}"), &mut failures);
@@ -239,7 +258,12 @@ fn all_eight_menu_bar_menus_pass_overlap_target_size_and_budgets() {
 #[test]
 fn graph_inspector_all_tabs_and_advanced_pass_overlap_and_wcag_target_size() {
     let base = build_rich_project_app();
-    let configs = [("800x600_narrow", 800.0, 600.0), ("1280x800_standard", 1280.0, 800.0), ("1920x1080_wide", 1920.0, 1080.0)];
+    let configs = [
+        ("800x600_narrow", 800.0, 600.0, false),
+        ("1024x600_compact", 1024.0, 600.0, true),
+        ("1280x800_standard", 1280.0, 800.0, true),
+        ("1920x1080_wide", 1920.0, 1080.0, true),
+    ];
     let tabs = [
         ("data", "inspector.graph.tab.data", Some("inspector.graph.data.advanced_toggle")),
         ("axes", "inspector.graph.tab.axes", Some("inspector.graph.axes.advanced_toggle")),
@@ -249,30 +273,38 @@ fn graph_inspector_all_tabs_and_advanced_pass_overlap_and_wcag_target_size() {
     ];
 
     let mut failures = Vec::new();
-    for &(cfg_name, w, h) in &configs {
+    for &(cfg_name, w, h, expect_expanded_dock) in &configs {
         let mut app = base.clone();
         app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).unwrap();
-        let _ = dispatch_ui_command(&mut app, "ui.inspector.open", &json!({ "sheet_id": "gs-xy", "tab": "data" }));
+        dispatch_ui_command(&mut app, "ui.inspector.open", &json!({ "sheet_id": "gs-xy", "tab": "data" }))
+            .unwrap_or_else(|e| panic!("open graph inspector at {cfg_name}: {e}"));
         let mut driver = make_probe_driver(app, "en", 1.0, w, h);
 
-        for &(tab_name, tab_wid, adv_opt) in &tabs {
-            if driver.frame_meta().find_by_widget_id(tab_wid).is_none() {
-                // On narrow 800x600, auto-collapse may shrink trailing rail unless opened via toolbar.format.
-                let _ = driver.click_widget_id("toolbar.format");
-            }
-            if driver.frame_meta().find_by_widget_id(tab_wid).is_some() {
-                driver.click_widget_id(tab_wid).unwrap_or_else(|e| panic!("click `{tab_wid}` at {cfg_name}: {e}"));
-                collect_violations(&driver, &format!("graph_inspector:{tab_name}/{cfg_name}"), &mut failures);
+        if !expect_expanded_dock {
+            // Below `inspector_collapse_breakpoint_w`, the trailing rail deterministically auto-collapses.
+            collect_violations(&driver, &format!("graph_inspector:collapsed_rail/{cfg_name}"), &mut failures);
+            continue;
+        }
 
-                if let Some(adv_wid) = adv_opt
-                    && driver.frame_meta().find_by_widget_id(adv_wid).is_some_and(|e| e.clipped_rect.is_positive())
-                {
-                    driver.click_widget_id(adv_wid).unwrap_or_else(|e| panic!("click `{adv_wid}` at {cfg_name}: {e}"));
-                    for v in driver.verify_pixel_to_hit_box_parity().violations {
-                        failures.push(format!("[graph_inspector:{tab_name}_adv/{cfg_name}] {}: {} — {}", v.check, v.widget_id, v.detail));
-                    }
-                    driver.click_widget_id(adv_wid).unwrap_or_else(|e| panic!("collapse `{adv_wid}` at {cfg_name}: {e}"));
-                }
+        for &(tab_name, tab_wid, adv_opt) in &tabs {
+            assert!(
+                driver.frame_meta().find_by_widget_id(tab_wid).is_some(),
+                "[{cfg_name}] missing Graph Inspector tab `{tab_wid}` even with expanded trailing dock"
+            );
+            driver.click_widget_id(tab_wid).unwrap_or_else(|e| panic!("click `{tab_wid}` at {cfg_name}: {e}"));
+            collect_violations(&driver, &format!("graph_inspector:{tab_name}/{cfg_name}"), &mut failures);
+
+            if let Some(adv_wid) = adv_opt {
+                crate::helpers::scroll_inspector_to(&mut driver, adv_wid)
+                    .unwrap_or_else(|e| panic!("scroll to `{adv_wid}` at {tab_name}/{cfg_name}: {e}"));
+                driver.click_widget_id(adv_wid).unwrap_or_else(|e| panic!("click `{adv_wid}` at {cfg_name}: {e}"));
+                // Expanded Advanced disclosure reveals extra inspector fields beyond the default 38-control collapsed cap,
+                // while still enforcing full pixel/hit-box/WCAG parity and bounded expanded inspector control count.
+                let expanded_budgets = RegionBudgets { inspector: 56, ..RegionBudgets::CANONICAL };
+                collect_violations_with_budgets(&driver, &expanded_budgets, &format!("graph_inspector:{tab_name}_adv/{cfg_name}"), &mut failures);
+                crate::helpers::scroll_inspector_to(&mut driver, adv_wid)
+                    .unwrap_or_else(|e| panic!("scroll back to `{adv_wid}` at {tab_name}/{cfg_name}: {e}"));
+                driver.click_widget_id(adv_wid).unwrap_or_else(|e| panic!("collapse `{adv_wid}` at {cfg_name}: {e}"));
             }
         }
     }

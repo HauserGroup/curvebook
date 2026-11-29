@@ -170,6 +170,14 @@ fn compare_validated_pair(
     let uses_pred_y_penalty = fit_a.predicted_y_neg_log_weight_sum.is_some() || fit_b.predicted_y_neg_log_weight_sum.is_some();
     match method {
         ModelComparisonMethod::ExtraSumOfSquaresF => {
+            if uses_pred_y_penalty {
+                return Err(FitError::InvalidParameter {
+                    name: "comparison",
+                    reason: String::from(
+                        "Extra-sum-of-squares F-test requires a common observation weight matrix across competing models and cannot compare raw weighted SS under PredictedY weighting; use LikelihoodRatioTest or Aicc instead",
+                    ),
+                });
+            }
             let (null_fit, complex_fit, _) = ordered_nested_roles(fit_a, fit_b);
             ensure_nested_ss_order(null_fit, complex_fit)?;
             Ok(ModelComparisonOutcome::ExtraSumOfSquaresF(compare_models_f_test(
@@ -575,10 +583,14 @@ pub fn compare_models_question(
             let mut null_config = config.clone();
             upsert_param_scope(&mut null_config.parameter_rules, canonical, ParameterScope::Constant(*theoretical_value), true);
             let mut alt_config = config.clone();
-            if let Some(existing) = alt_config.parameter_rules.iter_mut().find(|r| r.name.eq_ignore_ascii_case(canonical))
-                && is_constant_scope(&existing.scope)
-            {
-                existing.scope = ParameterScope::Local;
+            if let Some(existing) = alt_config.parameter_rules.iter_mut().find(|r| r.name.eq_ignore_ascii_case(canonical)) {
+                if is_constant_scope(&existing.scope) {
+                    existing.scope = ParameterScope::Local;
+                }
+                if matches!((existing.lower_bound, existing.upper_bound), (Some(lo), Some(hi)) if (hi - lo).abs() <= 1e-15 * lo.abs().max(1.0)) {
+                    existing.lower_bound = None;
+                    existing.upper_bound = None;
+                }
             }
             let fit_null = fit_nonlinear(primary_model, datasets, hooks, &null_config)?;
             let fit_alt = fit_nonlinear(primary_model, datasets, hooks, &alt_config)?;
@@ -730,7 +742,9 @@ impl ParametricModel for HorizontalLineModel {
 pub enum HorizontalLineClassification {
     /// Constant model `Y = Mean` wins (`AICc`) or is not rejected by extra-SS *F* / deviance LRT.
     NotDistinguishableFromHorizontalLine,
-    /// Fitted model significantly improves over `Y = Mean`, indicating a real trend whose plateau or EC50 may lie outside the tested range.
+    /// Well-determined fitted model significantly improves over `Y = Mean`.
+    DistinctFromHorizontalLine,
+    /// Ambiguous/unbounded fitted model significantly improves over `Y = Mean`, indicating a real trend whose plateau or EC50 may lie outside the tested range.
     IncompleteOrUnboundedCurve,
     /// Parametric comparison is undefined under `FitMethod::RobustCauchy`.
     NotApplicableInRobustMode,
@@ -886,11 +900,31 @@ fn classify_vs_horizontal(
         _ => None,
     };
 
+    let pred_y_neg2ll = if !is_poisson && let (Some(nlw_primary), Some(nlw_horiz)) = (primary_pred_y_nlw, horiz_fit.predicted_y_neg_log_weight_sum) {
+        match (gaussian_neg2_ll_core(primary_ss, nlw_primary, primary_n_obs), gaussian_neg2_ll_core(horiz_fit.weighted_ss, nlw_horiz, primary_n_obs))
+        {
+            (Ok(n2_p), Ok(n2_h)) => Some((n2_p, n2_h)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let primary_no_better = match pred_y_neg2ll {
+        Some((n2_p, n2_h)) => n2_p >= n2_h - 1e-12 * n2_h.abs().max(1.0),
+        None => primary_ss >= horiz_fit.weighted_ss - 1e-12 * horiz_fit.weighted_ss.abs().max(1.0),
+    };
+
     let (f_statistic, p_value) = if horiz_fit.df > primary_df {
-        if primary_ss >= horiz_fit.weighted_ss - 1e-12 * horiz_fit.weighted_ss.abs().max(1.0) {
-            (if is_poisson { None } else { Some(0.0) }, Some(1.0))
+        if primary_no_better {
+            (if is_poisson || pred_y_neg2ll.is_some() { None } else { Some(0.0) }, Some(1.0))
         } else if is_poisson {
             match compare_models_lrt_deviance(horiz_fit.weighted_ss, horiz_fit.df, primary_ss, primary_df, alpha) {
+                Ok(lrt) => (None, Some(lrt.p_value)),
+                Err(_) => (None, None),
+            }
+        } else if let Some((n2_p, n2_h)) = pred_y_neg2ll {
+            match compare_models_lrt_from_neg2ll(n2_h, horiz_fit.df, n2_p, primary_df, alpha) {
                 Ok(lrt) => (None, Some(lrt.p_value)),
                 Err(_) => (None, None),
             }
@@ -907,7 +941,7 @@ fn classify_vs_horizontal(
     };
 
     let horiz_preferred_or_not_rejected = match p_value {
-        Some(p) if p.is_finite() => p >= alpha || primary_ss >= horiz_fit.weighted_ss,
+        Some(p) if p.is_finite() => p >= alpha || primary_no_better,
         _ => delta_aicc.is_some_and(|d| d >= 0.0),
     };
 
@@ -920,7 +954,7 @@ fn classify_vs_horizontal(
                 format_diag_delta_aicc(delta_aicc)
             ),
         )
-    } else {
+    } else if primary_ambiguous {
         (
             HorizontalLineClassification::IncompleteOrUnboundedCurve,
             format!(
@@ -928,6 +962,11 @@ fn classify_vs_horizontal(
                 format_diag_p_value(p_value),
                 format_diag_delta_aicc(delta_aicc)
             ),
+        )
+    } else {
+        (
+            HorizontalLineClassification::DistinctFromHorizontalLine,
+            format!("Distinct from horizontal line (P = {}, ΔAICc = {})", format_diag_p_value(p_value), format_diag_delta_aicc(delta_aicc)),
         )
     };
 
@@ -1020,10 +1059,8 @@ pub fn compare_vs_horizontal_line(
                     let finite_ys: Vec<f64> = ds.points.iter().map(|p| p.y).filter(|v| v.is_finite()).collect();
                     if finite_ys.is_empty() { f64::NAN } else { finite_ys.iter().sum::<f64>() / (finite_ys.len() as f64) }
                 };
-                let summary = ds_fit
-                    .failure_reason
-                    .clone()
-                    .unwrap_or_else(|| format!("Primary nonlinear fit did not converge ({:?})", ds_fit.status));
+                let summary =
+                    ds_fit.failure_reason.clone().unwrap_or_else(|| format!("Primary nonlinear fit did not converge ({:?})", ds_fit.status));
                 out.push(HorizontalLineDatasetDiagnostic {
                     data_set_index: ds.data_set_index,
                     label: ds.label.clone(),
@@ -1104,56 +1141,48 @@ pub fn compare_vs_horizontal_line(
         .filter(|d| d.classification == HorizontalLineClassification::IncompleteOrUnboundedCurve && d.primary_ambiguous)
         .map(|d| d.label.as_str())
         .collect();
-    let not_converged_labels: Vec<&str> = per_dataset
-        .iter()
-        .filter(|d| d.classification == HorizontalLineClassification::PrimaryFitDidNotConverge)
-        .map(|d| d.label.as_str())
-        .collect();
+    let not_converged_labels: Vec<&str> =
+        per_dataset.iter().filter(|d| d.classification == HorizontalLineClassification::PrimaryFitDidNotConverge).map(|d| d.label.as_str()).collect();
 
-    let (overall_classification, overall_summary) =
-        if !not_converged_labels.is_empty() && not_converged_labels.len() == per_dataset.len() {
-            (
-                HorizontalLineClassification::PrimaryFitDidNotConverge,
-                format!("Primary nonlinear fit did not converge in all {} datasets ({})", not_converged_labels.len(), not_converged_labels.join(", ")),
-            )
-        } else if !flat_labels.is_empty() && partial_labels.is_empty() && not_converged_labels.is_empty() && flat_labels.len() == per_dataset.len() {
-            (
-                HorizontalLineClassification::NotDistinguishableFromHorizontalLine,
-                format!("Not distinguishable from horizontal line in all {} datasets ({})", flat_labels.len(), flat_labels.join(", ")),
-            )
-        } else if !flat_labels.is_empty() || !partial_labels.is_empty() || !not_converged_labels.is_empty() {
-            let mut parts = Vec::new();
-            if !not_converged_labels.is_empty() {
-                parts.push(format!(
-                    "Primary fit did not converge in {} dataset(s) ({})",
-                    not_converged_labels.len(),
-                    not_converged_labels.join(", ")
-                ));
-            }
-            if !flat_labels.is_empty() {
-                parts.push(format!("Not distinguishable from horizontal line in {} dataset(s) ({})", flat_labels.len(), flat_labels.join(", ")));
-            }
-            if !partial_labels.is_empty() {
-                parts.push(format!(
-                    "Incomplete / unbounded curve (plateau or EC50 outside tested range) in {} ambiguous dataset(s) ({})",
-                    partial_labels.len(),
-                    partial_labels.join(", ")
-                ));
-            }
-            let overall = if !flat_labels.is_empty() {
-                HorizontalLineClassification::NotDistinguishableFromHorizontalLine
-            } else if !partial_labels.is_empty() {
-                HorizontalLineClassification::IncompleteOrUnboundedCurve
-            } else {
-                HorizontalLineClassification::PrimaryFitDidNotConverge
-            };
-            (overall, parts.join("; "))
+    let (overall_classification, overall_summary) = if !not_converged_labels.is_empty() && not_converged_labels.len() == per_dataset.len() {
+        (
+            HorizontalLineClassification::PrimaryFitDidNotConverge,
+            format!("Primary nonlinear fit did not converge in all {} datasets ({})", not_converged_labels.len(), not_converged_labels.join(", ")),
+        )
+    } else if !flat_labels.is_empty() && partial_labels.is_empty() && not_converged_labels.is_empty() && flat_labels.len() == per_dataset.len() {
+        (
+            HorizontalLineClassification::NotDistinguishableFromHorizontalLine,
+            format!("Not distinguishable from horizontal line in all {} datasets ({})", flat_labels.len(), flat_labels.join(", ")),
+        )
+    } else if !flat_labels.is_empty() || !partial_labels.is_empty() || !not_converged_labels.is_empty() {
+        let mut parts = Vec::new();
+        if !not_converged_labels.is_empty() {
+            parts.push(format!("Primary fit did not converge in {} dataset(s) ({})", not_converged_labels.len(), not_converged_labels.join(", ")));
+        }
+        if !flat_labels.is_empty() {
+            parts.push(format!("Not distinguishable from horizontal line in {} dataset(s) ({})", flat_labels.len(), flat_labels.join(", ")));
+        }
+        if !partial_labels.is_empty() {
+            parts.push(format!(
+                "Incomplete / unbounded curve (plateau or EC50 outside tested range) in {} ambiguous dataset(s) ({})",
+                partial_labels.len(),
+                partial_labels.join(", ")
+            ));
+        }
+        let overall = if !flat_labels.is_empty() {
+            HorizontalLineClassification::NotDistinguishableFromHorizontalLine
+        } else if !partial_labels.is_empty() {
+            HorizontalLineClassification::IncompleteOrUnboundedCurve
         } else {
-            (
-                HorizontalLineClassification::IncompleteOrUnboundedCurve,
-                format!("All {} datasets significantly outperform a horizontal line (P < {alpha:.2})", per_dataset.len()),
-            )
+            HorizontalLineClassification::PrimaryFitDidNotConverge
         };
+        (overall, parts.join("; "))
+    } else {
+        (
+            HorizontalLineClassification::DistinctFromHorizontalLine,
+            format!("All {} datasets significantly outperform a horizontal line (P < {alpha:.2})", per_dataset.len()),
+        )
+    };
 
     let (p_value, delta_aicc) = if per_dataset.len() == 1 { (per_dataset[0].p_value, per_dataset[0].delta_aicc) } else { (None, None) };
 

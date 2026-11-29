@@ -44,6 +44,7 @@ pub struct ImportPreviewEguiState {
     pub link_id_draft: String,
     pub cached_snapshot_revision: u64,
     pub cached_snapshot: Option<SpreadsheetPreviewSnapshot>,
+    pub numeric_errors: std::collections::BTreeMap<&'static str, String>,
 }
 
 impl ImportPreviewEguiState {
@@ -60,6 +61,43 @@ impl ImportPreviewEguiState {
         self.decimate_draft = st.row_filter.decimate_every_k.map_or_else(String::new, |v| v.to_string());
         self.values_per_row_draft = st.reshape.values_per_row.to_string();
         self.link_id_draft = st.source_link.link_id.clone();
+        self.numeric_errors.clear();
+    }
+
+    fn set_required_usize(&mut self, key: &'static str, label: &str, raw: &str, min_val: usize) -> Option<usize> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.numeric_errors.insert(key, format!("{label}: enter an integer >= {min_val}"));
+            return None;
+        }
+        match trimmed.parse::<usize>() {
+            Ok(v) if v >= min_val => {
+                self.numeric_errors.remove(key);
+                Some(v)
+            }
+            _ => {
+                self.numeric_errors.insert(key, format!("{label}: must be an integer >= {min_val}"));
+                None
+            }
+        }
+    }
+
+    fn set_optional_usize(&mut self, key: &'static str, label: &str, raw: &str, min_val: usize) -> Result<Option<usize>, ()> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.numeric_errors.remove(key);
+            return Ok(None);
+        }
+        match trimmed.parse::<usize>() {
+            Ok(v) if v >= min_val => {
+                self.numeric_errors.remove(key);
+                Ok(Some(v))
+            }
+            _ => {
+                self.numeric_errors.insert(key, format!("{label}: must be an integer >= {min_val}"));
+                Err(())
+            }
+        }
     }
 
     fn preview_for(&mut self, st: &SpreadsheetImportPreviewState) -> SpreadsheetPreviewSnapshot {
@@ -99,6 +137,7 @@ pub fn render_import_data_preview_modal(
     if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview) {
         ui_state.initialized_for_open = false;
         ui_state.cached_snapshot = None;
+        ui_state.numeric_errors.clear();
         return ModalCaptureReport::default();
     }
 
@@ -153,7 +192,10 @@ pub fn render_import_data_preview_modal(
         shared.intents.push(UiIntent::UpdateImportDataPreview(Box::new(shared.st.clone())));
     }
 
-    let can_commit = shared.st.has_loaded_source() && shared.snapshot.error.is_none() && shared.snapshot.table.is_some();
+    let can_commit = shared.st.has_loaded_source()
+        && shared.snapshot.error.is_none()
+        && shared.snapshot.table.is_some()
+        && shared.ui_state.numeric_errors.is_empty();
     if can_commit && !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
         shared.intents.push(UiIntent::CommitImportDataPreview);
     }
@@ -313,6 +355,8 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
     let locale = sh.locale;
     let has_hidden = sh.st.xlsx_sheets.iter().any(|s| s.hidden);
     let sheet_count = sh.st.xlsx_sheets.len();
+    let any_visible = sh.st.xlsx_sheets.iter().any(|s| !s.hidden);
+    let eligible_count = sh.st.xlsx_sheets.iter().filter(|s| sh.st.include_hidden_sheets || !any_visible || !s.hidden).count();
     let all_selected = sh.st.all_eligible_xlsx_sheets_selected();
 
     ui.horizontal_wrapped(|row| {
@@ -320,7 +364,7 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
         row.label(RichText::new(tr(locale, "import_preview.worksheet")).strong().color(tokens.text_primary));
 
         if sheet_count > 1 {
-            let all_lbl = format!("{} ({})", tr(locale, "import_preview.sheets.all"), sheet_count);
+            let all_lbl = format!("{} ({})", tr(locale, "import_preview.sheets.all"), eligible_count);
             let resp = choice_pill(row, tokens, &all_lbl, all_selected, true);
             meta.record_modal_response(
                 row,
@@ -392,12 +436,12 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
         row.label(RichText::new(skip_lbl).strong().color(tokens.text_primary));
         let skip_resp = row.add(egui::TextEdit::singleline(&mut sh.ui_state.skip_rows_draft).hint_text("0").desired_width(56.0));
         record_modal_input(row, &skip_resp, meta, "import_preview.input.skip_rows", skip_lbl, &sh.ui_state.skip_rows_draft, true);
-        if skip_resp.changed() {
-            let parsed = sh.ui_state.skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
-            if parsed != sh.st.skip_rows {
-                sh.st.skip_rows = parsed;
-                sh.dirty = true;
-            }
+        if skip_resp.changed()
+            && let Some(parsed) = sh.ui_state.set_required_usize("skip_rows", "Skip rows", &sh.ui_state.skip_rows_draft.clone(), 0)
+            && parsed != sh.st.skip_rows
+        {
+            sh.st.skip_rows = parsed;
+            sh.dirty = true;
         }
 
         if sh.st.file_kind == SpreadsheetFileKind::Xlsx {
@@ -538,6 +582,12 @@ fn render_inline_diagnostics(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &Prev
         render_callout_box(ui, meta, tokens, sh.body_w, "import_preview.error_banner", true, err);
         ui.add_space(tokens.metrics.space_sm);
         return;
+    }
+
+    if !sh.ui_state.numeric_errors.is_empty() {
+        let err_msg = sh.ui_state.numeric_errors.values().cloned().collect::<Vec<_>>().join(" · ");
+        render_callout_box(ui, meta, tokens, sh.body_w, "import_preview.validation_error_banner", true, &err_msg);
+        ui.add_space(tokens.metrics.space_sm);
     }
 
     if sh.snapshot.skipped_notices.is_empty() && sh.snapshot.warnings.is_empty() {
@@ -725,14 +775,19 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
         }
     });
 
-    if sh.st.row_filter.mode != SpreadsheetRowFilterMode::None {
+    if sh.st.row_filter.mode == SpreadsheetRowFilterMode::None {
+        sh.ui_state.numeric_errors.remove("filter_col");
+    } else {
         ui.add_space(tokens.metrics.space_xs);
         ui.horizontal_wrapped(|row| {
             row.label("Column index:");
             let col_r = row.add(egui::TextEdit::singleline(&mut sh.ui_state.filter_col_draft).hint_text("0").desired_width(52.0));
             record_modal_input(row, &col_r, meta, "import_preview.input.filter_col", "Filter column index", &sh.ui_state.filter_col_draft, true);
-            if col_r.changed() {
-                sh.st.row_filter.column_index = sh.ui_state.filter_col_draft.trim().parse::<usize>().unwrap_or(0);
+            if col_r.changed()
+                && let Some(idx) = sh.ui_state.set_required_usize("filter_col", "Filter column index", &sh.ui_state.filter_col_draft.clone(), 0)
+                && idx != sh.st.row_filter.column_index
+            {
+                sh.st.row_filter.column_index = idx;
                 sh.dirty = true;
             }
 
@@ -756,37 +811,49 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
         });
     }
 
-    if sh.st.file_kind.is_delimited() {
+    if !sh.st.file_kind.is_delimited() {
+        for k in ["row_end", "col_start", "col_end", "decimate"] {
+            sh.ui_state.numeric_errors.remove(k);
+        }
+    } else {
         ui.add_space(tokens.metrics.space_xs);
         ui.horizontal_wrapped(|row| {
             row.label("Last row:");
             let re = row.add(egui::TextEdit::singleline(&mut sh.ui_state.row_end_draft).hint_text("end").desired_width(56.0));
             record_modal_input(row, &re, meta, "import_preview.input.row_end", "Last row", &sh.ui_state.row_end_draft, true);
-            if re.changed() {
-                sh.st.row_filter.row_end = sh.ui_state.row_end_draft.trim().parse::<usize>().ok();
+            if re.changed()
+                && let Ok(val) = sh.ui_state.set_optional_usize("row_end", "Last row", &sh.ui_state.row_end_draft.clone(), 0)
+            {
+                sh.st.row_filter.row_end = val;
                 sh.dirty = true;
             }
 
             row.label("Cols:");
             let cs = row.add(egui::TextEdit::singleline(&mut sh.ui_state.col_start_draft).hint_text("0").desired_width(46.0));
             record_modal_input(row, &cs, meta, "import_preview.input.col_start", "First column", &sh.ui_state.col_start_draft, true);
-            if cs.changed() {
-                sh.st.row_filter.col_start = sh.ui_state.col_start_draft.trim().parse::<usize>().ok();
+            if cs.changed()
+                && let Ok(val) = sh.ui_state.set_optional_usize("col_start", "First column", &sh.ui_state.col_start_draft.clone(), 0)
+            {
+                sh.st.row_filter.col_start = val;
                 sh.dirty = true;
             }
             row.label("to");
             let ce = row.add(egui::TextEdit::singleline(&mut sh.ui_state.col_end_draft).hint_text("end").desired_width(46.0));
             record_modal_input(row, &ce, meta, "import_preview.input.col_end", "Last column", &sh.ui_state.col_end_draft, true);
-            if ce.changed() {
-                sh.st.row_filter.col_end = sh.ui_state.col_end_draft.trim().parse::<usize>().ok();
+            if ce.changed()
+                && let Ok(val) = sh.ui_state.set_optional_usize("col_end", "Last column", &sh.ui_state.col_end_draft.clone(), 0)
+            {
+                sh.st.row_filter.col_end = val;
                 sh.dirty = true;
             }
 
             row.label("Every Kth row:");
             let dec = row.add(egui::TextEdit::singleline(&mut sh.ui_state.decimate_draft).hint_text("1").desired_width(46.0));
             record_modal_input(row, &dec, meta, "import_preview.input.decimate", "Every Kth row", &sh.ui_state.decimate_draft, true);
-            if dec.changed() {
-                sh.st.row_filter.decimate_every_k = sh.ui_state.decimate_draft.trim().parse::<usize>().ok();
+            if dec.changed()
+                && let Ok(val) = sh.ui_state.set_optional_usize("decimate", "Every Kth row", &sh.ui_state.decimate_draft.clone(), 1)
+            {
+                sh.st.row_filter.decimate_every_k = val;
                 sh.dirty = true;
             }
         });
@@ -809,6 +876,7 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
     ui.add_space(tokens.metrics.space_xs);
 
     if sh.st.file_kind == SpreadsheetFileKind::Xlsx {
+        sh.ui_state.numeric_errors.remove("values_per_row");
         let mut fill_merged = sh.st.reshape.fill_merged_cells;
         let lbl = tr(locale, "import_preview.opt.fill_merged");
         let resp = ui.checkbox(&mut fill_merged, lbl);
@@ -834,14 +902,19 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
             }
         });
 
-        if sh.st.reshape.kind == SpreadsheetReshapeKind::RowWrapBlock {
+        if sh.st.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock {
+            sh.ui_state.numeric_errors.remove("values_per_row");
+        } else {
             ui.add_space(tokens.metrics.space_xs);
             ui.horizontal(|row| {
                 row.label("Values per row:");
                 let vr = row.add(egui::TextEdit::singleline(&mut sh.ui_state.values_per_row_draft).hint_text("12").desired_width(56.0));
                 record_modal_input(row, &vr, meta, "import_preview.input.values_per_row", "Values per row", &sh.ui_state.values_per_row_draft, true);
-                if vr.changed() {
-                    sh.st.reshape.values_per_row = sh.ui_state.values_per_row_draft.trim().parse::<usize>().unwrap_or(12).max(1);
+                if vr.changed()
+                    && let Some(val) =
+                        sh.ui_state.set_required_usize("values_per_row", "Values per row", &sh.ui_state.values_per_row_draft.clone(), 1)
+                {
+                    sh.st.reshape.values_per_row = val;
                     sh.dirty = true;
                 }
             });
@@ -889,7 +962,10 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
     if sh.st.file_kind.is_delimited() {
         let link_supported = !sh.st.file_path.trim().is_empty()
             && sh.st.row_filter.split_by_column().is_none()
-            && sh.st.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock;
+            && sh.st.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock
+            && sh.st.header_rows <= 1
+            && !sh.st.has_row_titles
+            && !sh.st.source_link.extract_preamble_info;
         let mut link_on = sh.st.source_link.link_to_source_file && link_supported;
         let link_lbl = tr(locale, "import_preview.opt.link_source");
         let link_r = ui.add_enabled(link_supported, egui::Checkbox::new(&mut link_on, link_lbl));
@@ -901,7 +977,9 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
             link_lbl,
             link_on,
             link_supported,
-            (!link_supported).then_some("Source linking is available for single-table .csv and .tsv files."),
+            (!link_supported).then_some(
+                "Source linking requires a single-table .csv/.tsv file with 1 header row, no row titles, no preamble extraction, and no split/wrap reshaping.",
+            ),
         );
         if link_r.changed() {
             sh.st.source_link.link_to_source_file = link_on;
@@ -935,11 +1013,13 @@ fn render_preview_footer(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
     let locale = sh.locale;
     let cancel_lbl = tr(locale, "btn.cancel");
     let import_lbl = tr(locale, "import_preview.btn.import");
-    let can_import = sh.st.has_loaded_source() && sh.snapshot.error.is_none() && sh.snapshot.table.is_some();
+    let can_import = sh.st.has_loaded_source() && sh.snapshot.error.is_none() && sh.snapshot.table.is_some() && sh.ui_state.numeric_errors.is_empty();
     let disabled_reason = if !sh.st.has_loaded_source() {
         Some("Choose a spreadsheet file before importing.")
     } else if sh.snapshot.error.is_some() {
         Some("Resolve the preview error above before importing.")
+    } else if !sh.ui_state.numeric_errors.is_empty() {
+        Some("Fix invalid numeric fields above before importing.")
     } else if sh.snapshot.table.is_none() {
         Some("No importable table data found.")
     } else {

@@ -530,7 +530,9 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
                 BaselineOperation::Ratio => 1,
                 BaselineOperation::PercentChange => 2,
                 BaselineOperation::FractionalChange => 3,
-                BaselineOperation::Difference | BaselineOperation::Add | BaselineOperation::Multiply => 0,
+                BaselineOperation::Add => 4,
+                BaselineOperation::Multiply => 5,
+                BaselineOperation::Difference => 0,
             };
         }
         Some(AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, per_data_set })) => {
@@ -737,10 +739,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
                     FrameInspectEntryInput::modal(&format!("edit.transform.pharmacology.{slug}"), "radio", lbl, Some(active.to_string()), true),
                 );
                 if r.clicked() {
-                    state.standalone_pharmacology_preset = preset;
-                    if preset == Some(PharmacologyTransformPreset::LineweaverBurk) && !from_edit {
-                        state.create_new_graph = true;
-                    }
+                    apply_standalone_pharmacology_preset(state, preset, from_edit);
                     if from_edit {
                         apply_math_pharmacology_patch(draft_spec.as_mut(), preset, intents);
                     }
@@ -1105,6 +1104,8 @@ fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
                 1 => BaselineOperation::Ratio,
                 2 => BaselineOperation::PercentChange,
                 3 => BaselineOperation::FractionalChange,
+                4 => BaselineOperation::Add,
+                5 => BaselineOperation::Multiply,
                 _ => BaselineOperation::Difference,
             },
         ),
@@ -1133,13 +1134,10 @@ fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
                     next_cols.sort_unstable();
                 }
                 if from_edit {
-                    if let Some(spec) = draft_spec.as_mut() {
-                        spec.kind = AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
-                            baseline_columns: next_cols,
-                            operation: cur_op,
-                            baseline_kind: None,
-                            retain_unselected_columns: false,
-                        });
+                    if let Some(spec) = draft_spec.as_mut()
+                        && let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns, .. }) = &mut spec.kind
+                    {
+                        *baseline_columns = next_cols;
                         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
                     }
                 } else {
@@ -1167,13 +1165,10 @@ fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
             );
             if r.clicked() {
                 if from_edit {
-                    if let Some(spec) = draft_spec.as_mut() {
-                        spec.kind = AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
-                            baseline_columns: cur_cols.clone(),
-                            operation: op,
-                            baseline_kind: None,
-                            retain_unselected_columns: false,
-                        });
+                    if let Some(spec) = draft_spec.as_mut()
+                        && let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { operation, .. }) = &mut spec.kind
+                    {
+                        *operation = op;
                         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
                     }
                 } else {
@@ -1189,19 +1184,16 @@ fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
         );
         if legacy_op.clicked() {
             if from_edit {
-                if let Some(spec) = draft_spec.as_mut() {
-                    let next_op = match cur_op {
+                if let Some(spec) = draft_spec.as_mut()
+                    && let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { operation, .. }) = &mut spec.kind
+                {
+                    *operation = match cur_op {
                         BaselineOperation::Difference => BaselineOperation::Ratio,
                         BaselineOperation::Ratio => BaselineOperation::PercentChange,
                         BaselineOperation::PercentChange => BaselineOperation::FractionalChange,
-                        BaselineOperation::FractionalChange | BaselineOperation::Add | BaselineOperation::Multiply => BaselineOperation::Difference,
+                        BaselineOperation::Add => BaselineOperation::Multiply,
+                        BaselineOperation::FractionalChange | BaselineOperation::Multiply => BaselineOperation::Difference,
                     };
-                    spec.kind = AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
-                        baseline_columns: cur_cols.clone(),
-                        operation: next_op,
-                        baseline_kind: None,
-                        retain_unselected_columns: false,
-                    });
                     intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
                 }
             } else {
@@ -1285,19 +1277,20 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
                     let f = state.formula_draft.trim().to_owned();
                     match parse_formula(&f) {
                         Ok(_) => {
-                            if from_edit && let Some(spec) = draft_spec.as_mut() {
+                            if from_edit
+                                && let Some(spec) = draft_spec.as_mut()
+                                && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+                                    filter_formula: ff,
+                                    target_archetype: ta,
+                                    derived_columns,
+                                    ..
+                                }) = &mut spec.kind
+                            {
                                 let mut next_d = derived.clone();
                                 next_d.push(DerivedColumnFormula::new(t, f));
-                                spec.kind = AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-                                    filter_formula: (!filter_formula.trim().is_empty()).then_some(filter_formula.clone()),
-                                    target_archetype: target_arch,
-                                    derived_columns: next_d,
-                                    complete_rows_only: false,
-                                    subject_column: None,
-                                    row_title_column: None,
-                                    contingency_count_column: None,
-                                    include_variable_name_prefixes: false,
-                                });
+                                *ff = (!filter_formula.trim().is_empty()).then_some(filter_formula.clone());
+                                *ta = target_arch;
+                                *derived_columns = next_d;
                                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
                             } else {
                                 state.derived_cols.push((t, f));
@@ -1330,21 +1323,22 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
                             ),
                         );
                         if rem.clicked() {
-                            if from_edit && let Some(spec) = draft_spec.as_mut() {
+                            if from_edit
+                                && let Some(spec) = draft_spec.as_mut()
+                                && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+                                    filter_formula: ff,
+                                    target_archetype: ta,
+                                    derived_columns,
+                                    ..
+                                }) = &mut spec.kind
+                            {
                                 let mut next_d = derived.clone();
                                 if idx < next_d.len() {
                                     next_d.remove(idx);
                                 }
-                                spec.kind = AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-                                    filter_formula: (!filter_formula.trim().is_empty()).then_some(filter_formula.clone()),
-                                    target_archetype: target_arch,
-                                    derived_columns: next_d,
-                                    complete_rows_only: false,
-                                    subject_column: None,
-                                    row_title_column: None,
-                                    contingency_count_column: None,
-                                    include_variable_name_prefixes: false,
-                                });
+                                *ff = (!filter_formula.trim().is_empty()).then_some(filter_formula.clone());
+                                *ta = target_arch;
+                                *derived_columns = next_d;
                                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
                             } else if idx < state.derived_cols.len() {
                                 state.derived_cols.remove(idx);
@@ -1365,17 +1359,18 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
             );
             if fr.changed() {
                 state.filter_formula_draft = filter_formula.clone();
-                if from_edit && let Some(spec) = draft_spec.as_mut() {
-                    spec.kind = AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-                        filter_formula: (!filter_formula.trim().is_empty()).then_some(filter_formula.clone()),
-                        target_archetype: target_arch,
-                        derived_columns: derived.clone(),
-                        complete_rows_only: false,
-                        subject_column: None,
-                        row_title_column: None,
-                        contingency_count_column: None,
-                        include_variable_name_prefixes: false,
-                    });
+                if from_edit
+                    && let Some(spec) = draft_spec.as_mut()
+                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+                        filter_formula: ff,
+                        target_archetype: ta,
+                        derived_columns,
+                        ..
+                    }) = &mut spec.kind
+                {
+                    *ff = (!filter_formula.trim().is_empty()).then_some(filter_formula.clone());
+                    *ta = target_arch;
+                    *derived_columns = derived.clone();
                     intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
                 }
             }
@@ -1424,17 +1419,18 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
                     .join(" && ");
                 state.filter_formula_draft = synth.clone();
                 filter_formula = synth.clone();
-                if from_edit && let Some(spec) = draft_spec.as_mut() {
-                    spec.kind = AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-                        filter_formula: Some(synth),
-                        target_archetype: target_arch,
-                        derived_columns: derived.clone(),
-                        complete_rows_only: false,
-                        subject_column: None,
-                        row_title_column: None,
-                        contingency_count_column: None,
-                        include_variable_name_prefixes: false,
-                    });
+                if from_edit
+                    && let Some(spec) = draft_spec.as_mut()
+                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+                        filter_formula: ff,
+                        target_archetype: ta,
+                        derived_columns,
+                        ..
+                    }) = &mut spec.kind
+                {
+                    *ff = Some(synth);
+                    *ta = target_arch;
+                    *derived_columns = derived.clone();
                     intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
                 }
             }
@@ -1521,18 +1517,9 @@ fn render_target_archetype_selector(ui: &mut Ui, pcx: TargetArchetypePickerCtx<'
             state.extract_target_kind = Some(tk);
             if from_edit
                 && let Some(spec) = draft_spec.as_mut()
-                && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) = &spec.kind
+                && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype, .. }) = &mut spec.kind
             {
-                spec.kind = AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-                    filter_formula: filter_formula.clone(),
-                    target_archetype: tk,
-                    derived_columns: derived_columns.clone(),
-                    complete_rows_only: false,
-                    subject_column: None,
-                    row_title_column: None,
-                    contingency_count_column: None,
-                    include_variable_name_prefixes: false,
-                });
+                *target_archetype = tk;
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
             }
         };
@@ -1942,12 +1929,19 @@ fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     });
 
     match validate_and_build_simulate_spec(state, &app.locale_preset) {
-        Ok(tr_spec) => {
+        Ok(mut tr_spec) => {
             state.validation_error = None;
             if from_edit
                 && changed
                 && let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone()
             {
+                if let (
+                    AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: existing_mode, .. }),
+                    TransformAnalysisSpec::Simulate { simulation_mode: next_mode, .. },
+                ) = (&spec.kind, &mut tr_spec)
+                {
+                    *next_mode = existing_mode.clone();
+                }
                 spec.kind = AnalysisKind::Transform(tr_spec);
                 cx.intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
             }
@@ -2379,8 +2373,15 @@ fn commit_edit_transform_draft_if_needed(
             }
         }
         TransformModalKind::Simulate => match validate_and_build_simulate_spec(state, &app.locale_preset) {
-            Ok(tr_spec) => {
+            Ok(mut tr_spec) => {
                 if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
+                    if let (
+                        AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: existing_mode, .. }),
+                        TransformAnalysisSpec::Simulate { simulation_mode: next_mode, .. },
+                    ) = (&spec.kind, &mut tr_spec)
+                    {
+                        *next_mode = existing_mode.clone();
+                    }
                     spec.kind = AnalysisKind::Transform(tr_spec);
                     intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
                 }
@@ -2451,10 +2452,28 @@ fn apply_math_patch(
     }
 }
 
+fn apply_standalone_pharmacology_preset(state: &mut TransformModalsEguiState, preset: Option<PharmacologyTransformPreset>, from_edit: bool) {
+    state.standalone_pharmacology_preset = preset;
+    // Kinetics presets (Lineweaver-Burk, Eadie-Hofstee, Hanes-Woolf, Scatchard) define both axes
+    // directly; clear any prior X/Y presets (such as the tab-default `-log10[M]`) so they do not
+    // silently stack on top of `1/S` or `V/S` (`N10-5`).
+    if preset.is_some() {
+        state.standalone_x_preset = None;
+        state.standalone_y_preset = None;
+    }
+    if preset == Some(PharmacologyTransformPreset::LineweaverBurk) && !from_edit {
+        state.create_new_graph = true;
+    }
+}
+
 fn apply_math_pharmacology_patch(draft: Option<&mut AnalysisSpec>, preset: Option<PharmacologyTransformPreset>, intents: &mut PendingUiIntents) {
     let Some(spec) = draft else { return };
-    if let AnalysisKind::Transform(TransformAnalysisSpec::Math { pharmacology_preset, .. }) = &mut spec.kind {
+    if let AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, pharmacology_preset, .. }) = &mut spec.kind {
         *pharmacology_preset = preset;
+        if preset.is_some() {
+            *x_transform = None;
+            *y_transform = None;
+        }
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
     }
 }
@@ -2789,4 +2808,131 @@ pub fn render_exclude_with_reason_modal(
 
 fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> egui::Response {
     super::ui_kit::choice_pill(ui, tokens, label, selected, enabled)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, ErrorPropagationMode, MathTransformPreset, PharmacologyTransformPreset,
+        TransformAnalysisSpec,
+    };
+
+    use super::{TransformModalsEguiState, apply_math_pharmacology_patch, apply_standalone_pharmacology_preset};
+    use crate::egui_shell::intents::{PendingUiIntents, UiIntent};
+
+    #[test]
+    fn kinetics_presets_clear_prior_xy_transforms_in_standalone_and_edit_modes() {
+        for preset in [
+            PharmacologyTransformPreset::LineweaverBurk,
+            PharmacologyTransformPreset::EadieHofstee,
+            PharmacologyTransformPreset::HanesWoolf,
+            PharmacologyTransformPreset::Scatchard,
+        ] {
+            let mut state = TransformModalsEguiState {
+                pharmacology_mode: true,
+                standalone_x_preset: Some(String::from("neg_log_m_um")),
+                standalone_y_preset: Some(String::from("log10")),
+                ..TransformModalsEguiState::default()
+            };
+            apply_standalone_pharmacology_preset(&mut state, Some(preset), false);
+            assert_eq!(state.standalone_pharmacology_preset, Some(preset));
+            assert_eq!(state.standalone_x_preset, None, "{preset:?} must clear standalone_x_preset");
+            assert_eq!(state.standalone_y_preset, None, "{preset:?} must clear standalone_y_preset");
+
+            let mut draft = AnalysisSpec::new(
+                "an-kinetics",
+                "xy-1",
+                AnalysisKind::Transform(TransformAnalysisSpec::Math {
+                    x_transform: Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 }),
+                    y_transform: Some(MathTransformPreset::Log10),
+                    error_propagation: ErrorPropagationMode::default(),
+                    pharmacology_preset: None,
+                    interchange_xy: false,
+                    zero_x_substitute: None,
+                    asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+                }),
+            )
+            .expect("valid math spec");
+            let mut intents = PendingUiIntents::default();
+            apply_math_pharmacology_patch(Some(&mut draft), Some(preset), &mut intents);
+            let AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, pharmacology_preset, .. }) = &draft.kind else {
+                panic!("expected math transform spec");
+            };
+            assert_eq!(*pharmacology_preset, Some(preset));
+            assert_eq!(*x_transform, None, "{preset:?} must clear draft x_transform");
+            assert_eq!(*y_transform, None, "{preset:?} must clear draft y_transform");
+            assert!(matches!(intents.intents().last(), Some(UiIntent::SetEditParamsDraft { .. })));
+        }
+
+        // Choosing `None` preserves user-selected X/Y transforms.
+        let mut state = TransformModalsEguiState {
+            standalone_x_preset: Some(String::from("neg_log_m_um")),
+            standalone_y_preset: Some(String::from("log10")),
+            ..TransformModalsEguiState::default()
+        };
+        apply_standalone_pharmacology_preset(&mut state, None, false);
+        assert_eq!(state.standalone_x_preset.as_deref(), Some("neg_log_m_um"));
+        assert_eq!(state.standalone_y_preset.as_deref(), Some("log10"));
+    }
+
+    #[test]
+    fn uis_1_h2_7_sync_transform_edit_state_hydrates_select_and_simulate() {
+        use super::*;
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, ProjectDocument};
+        use curvebook_engine::Session;
+
+        let mut doc = ProjectDocument::new("Transform Sync").unwrap();
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+        col.data_sets[0].title = String::from("Y1");
+        col.data_sets[1].title = String::from("Y2");
+        for r in 0..3 {
+            col.data_sets[0].cells[r][0] = curvebook_doc::Cell::number((r + 1) as f64);
+            col.data_sets[1].cells[r][0] = curvebook_doc::Cell::number(((r + 1) * 2) as f64);
+        }
+        let ds = DataSheet::new("ds-1", "Data", TableArchetype::Column(col)).unwrap();
+        doc.add_data_sheet(ds).unwrap();
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        let kind_sel = AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: Some(String::from("Y1 > 0")),
+            target_archetype: TableKind::Grouped,
+            derived_columns: vec![DerivedColumnFormula::new("Ratio", "Y2 / Y1")],
+            complete_rows_only: true,
+            subject_column: None,
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+        });
+        app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-1", "kind": kind_sel })).unwrap();
+        let sel_id = app.document().result_sheets[0].id.clone();
+
+        let kind_sim = AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
+            seed: 99,
+            row_count: 25,
+            replicates: 4,
+            x_min: -8.0,
+            x_max: -2.0,
+            equation_id: String::from("log_agonist_vs_response_4pl"),
+            parameters: vec![(String::from("Top"), 100.0)],
+            noise: SimulationNoise::RelativePercent { cv_percent: 7.5 },
+            simulation_mode: None,
+        });
+        app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-1", "kind": kind_sim })).unwrap();
+        let sim_id = app.document().result_sheets[1].id.clone();
+
+        let mut state = TransformModalsEguiState::default();
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: sel_id };
+        sync_transform_edit_state(&app, &mut state);
+        assert_eq!(state.filter_formula_draft, "Y1 > 0");
+        assert_eq!(state.extract_target_kind, Some(TableKind::Grouped));
+        assert_eq!(state.derived_cols, vec![(String::from("Ratio"), String::from("Y2 / Y1"))]);
+
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: sim_id };
+        sync_transform_edit_state(&app, &mut state);
+        assert_eq!(state.sim_seed_draft, "99");
+        assert_eq!(state.sim_row_count_draft, "25");
+        assert_eq!(state.sim_replicates_draft, "4");
+        assert_eq!(state.sim_equation_id_draft, "log_agonist_vs_response_4pl");
+        assert_eq!(state.sim_noise_kind, 2);
+        assert_eq!(state.sim_noise_param_draft, "7.5");
+    }
 }

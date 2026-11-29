@@ -14,10 +14,13 @@
 use std::path::Path;
 
 use curvebook_doc::{
-    Cell, CellValue, ColumnEqualsFilter, DataSheet, ErrorCode, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, PlacementMode,
-    SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode,
+    Cell, CellValue, ColumnEqualsFilter, DataSheet, ImportFilterSpec, SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode,
 };
-use curvebook_engine::{EngineError, ExternalPathPolicy};
+#[cfg(not(target_arch = "wasm32"))]
+use curvebook_doc::{ErrorCode, ImportLinkSpec, ImportPlacementSpec, LinkSource, PlacementMode};
+#[cfg(not(target_arch = "wasm32"))]
+use curvebook_engine::EngineError;
+use curvebook_engine::ExternalPathPolicy;
 use curvebook_format::{
     CsvOptions, ImportWarning, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, XlsxImportOptions, decode_delimited_text_bytes,
     import_csv_sheets_with_filter, import_xlsx_bytes_with_options, list_xlsx_sheets, parse_delimited_records, write_delimited_records,
@@ -25,11 +28,15 @@ use curvebook_format::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::UiApp;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::dialogs_canvas::ActiveDialog;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::egui_shell::UiIntentOutcome;
-use crate::grid_view::{ImportReshapeMode, format_cell_display};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::grid_view::ImportReshapeMode;
+use crate::grid_view::format_cell_display;
 use crate::i18n::LocalePreset;
 
 /// Maximum data rows materialized in the live preview table to keep per-frame layout bounded.
@@ -724,17 +731,25 @@ impl SpreadsheetImportPreviewState {
             (self.raw_text_cache.clone(), self.skip_rows)
         };
 
-        let row_window = match (row_window_start > 0, self.row_filter.row_end) {
-            (false, None) => None,
-            (true, None) => Some((row_window_start, usize::MAX / 2)),
-            (_, Some(end)) => {
-                if end < row_window_start {
-                    return Err(format!("Last row ({end}) must be greater than or equal to skipped rows ({row_window_start})."));
+        type RowWindowSpan = (Option<(usize, usize)>, Option<usize>);
+        let row_window_fn = |start: usize| -> Result<RowWindowSpan, String> {
+            match (start > 0, self.row_filter.row_end) {
+                (false, None) => Ok((None, None)),
+                (true, None) => Ok((Some((start, usize::MAX / 2)), None)),
+                (_, Some(end)) => {
+                    if end < start {
+                        return Err(format!("Last row ({end}) must be greater than or equal to skipped rows ({start})."));
+                    }
+                    Ok((Some((start, end)), Some(end)))
                 }
-                skipped_notices.push(format!("Row range limited to rows {}..={end}.", row_window_start + 1));
-                Some((row_window_start, end))
             }
         };
+
+        let (_, raw_end_check) = row_window_fn(self.skip_rows)?;
+        let (row_window, _) = row_window_fn(row_window_start)?;
+        if let Some(end) = raw_end_check {
+            skipped_notices.push(format!("Row range limited to rows {}..={}.", self.skip_rows + 1, end + 1));
+        }
 
         let col_window = match (self.row_filter.col_start, self.row_filter.col_end) {
             (None, None) => None,
@@ -773,6 +788,8 @@ impl SpreadsheetImportPreviewState {
             row_match: self.row_filter.row_match(),
             ..ImportFilterSpec::default()
         };
+        let (raw_row_window, _) = row_window_fn(self.skip_rows)?;
+        let raw_filter = ImportFilterSpec { row_window: raw_row_window, ..filter.clone() };
 
         let resolved_kind = match self.target_kind {
             Some(explicit) => explicit,
@@ -785,6 +802,7 @@ impl SpreadsheetImportPreviewState {
             use_disk_path: can_use_disk_path,
             csv_opts,
             filter,
+            raw_filter,
             resolved_kind,
             split_by_column: self.row_filter.split_by_column(),
             extract_preamble_info: self.source_link.extract_preamble_info && !needs_text_transform,
@@ -840,23 +858,83 @@ impl SpreadsheetImportPreviewState {
         Some(Value::Object(obj))
     }
 
-    /// Extract a numeric plate matrix (up to 96 or 384 wells) from the current previewed table so
-    /// clicking **Open Plate Map Editor** under **More options** hands off values seamlessly.
+    /// Extract a numeric plate matrix (up to 96 or 384 wells) from the un-truncated parsed
+    /// source table so clicking **Open Plate Map Editor** under **More options** hands off
+    /// exact well coordinates without `MAX_PREVIEW_COLS` truncation or left-shifting (`DELTA-UI-2`).
     #[must_use]
     pub fn extract_plate_values_for_editor(&self) -> Option<(Vec<Option<f64>>, bool)> {
-        let snap = self.compute_preview();
-        let table = snap.table?;
+        if !self.has_loaded_source() || self.load_error.is_some() {
+            return None;
+        }
+        let table = match self.file_kind {
+            SpreadsheetFileKind::Xlsx => {
+                let selected_names = self.selected_xlsx_sheet_names();
+                if !self.xlsx_sheets.is_empty() && selected_names.is_empty() {
+                    return None;
+                }
+                let trimmed_range = self.cell_range.trim();
+                let single_sheet = selected_names.len() <= 1;
+                let active_range = if !trimmed_range.is_empty() && single_sheet { Some(trimmed_range.to_owned()) } else { None };
+                let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+                let opts = XlsxImportOptions {
+                    sheet_names: use_explicit_sheets.then_some(selected_names),
+                    sheet_indices: None,
+                    has_header: self.header_rows > 0,
+                    header_rows: self.header_rows,
+                    has_row_titles: self.has_row_titles,
+                    table_kind: self.target_kind,
+                    subcolumn_mode: SubcolumnMode::Single,
+                    include_hidden: self.include_hidden_sheets,
+                    title: Some(self.default_title_stem()),
+                    cell_range: active_range,
+                    skip_rows: self.skip_rows,
+                    fill_merged_cells: self.reshape.fill_merged_cells,
+                    split_by_column: self.row_filter.split_by_column(),
+                    row_match: self.row_filter.row_match(),
+                    extract_preamble_info: self.source_link.extract_preamble_info,
+                };
+                let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).ok()?;
+                let active_sheet_name = self.xlsx_sheets.get(self.active_preview_sheet_index).map(|s| s.name.as_str());
+                let ds = active_sheet_name
+                    .and_then(|name| report.document.data_sheets.iter().find(|ds| ds.title == name || ds.title.starts_with(&format!("{name} —"))))
+                    .or_else(|| report.document.data_sheets.first())?;
+                datasheet_to_preview_table(ds, usize::MAX, usize::MAX)
+            }
+            SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => {
+                let prepared = self.prepare_delimited_for_import().ok()?;
+                let multi = import_csv_sheets_with_filter(
+                    SheetId::new("plate-extract"),
+                    self.default_title_stem(),
+                    &prepared.csv_text,
+                    prepared.resolved_kind,
+                    SubcolumnMode::Single,
+                    &prepared.csv_opts,
+                    &prepared.filter,
+                    prepared.split_by_column,
+                    prepared.extract_preamble_info,
+                )
+                .ok()?;
+                let ds = multi.sheets.first()?;
+                datasheet_to_preview_table(ds, usize::MAX, usize::MAX)
+            }
+        };
+
+        let preset = LocalePreset::for_locale("en");
+        let has_rt_col = table.headers.first().is_some_and(|h| h == "Row Title");
+        let start_col = if has_rt_col {
+            1
+        } else {
+            let max_cols = table.rows.iter().map(Vec::len).max().unwrap_or(0);
+            let col0_all_non_numeric = max_cols > 1
+                && table.rows.iter().all(|r| r.first().is_none_or(|c| parse_plate_cell_opt(c, &preset).is_none()))
+                && table.rows.iter().any(|r| r.get(1..).is_some_and(|rest| rest.iter().any(|c| parse_plate_cell_opt(c, &preset).is_some())));
+            usize::from(col0_all_non_numeric)
+        };
+
         let mut vals = Vec::new();
         for row in &table.rows {
-            for cell in row {
-                let t = cell.trim();
-                if t.is_empty() {
-                    vals.push(None);
-                } else if let Ok(v) = t.replace(',', ".").parse::<f64>()
-                    && v.is_finite()
-                {
-                    vals.push(Some(v));
-                }
+            for cell in row.get(start_col..).unwrap_or(&[]) {
+                vals.push(parse_plate_cell_opt(cell, &preset));
             }
         }
         if vals.iter().all(Option::is_none) {
@@ -870,6 +948,16 @@ impl SpreadsheetImportPreviewState {
     }
 }
 
+fn parse_plate_cell_opt(raw: &str, preset: &LocalePreset) -> Option<f64> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    crate::grid_view::parse_localized_number_input(t, preset)
+        .filter(|v| v.is_finite())
+        .or_else(|| t.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite()))
+}
+
 /// Prepared delimited import specification shared between preview evaluation and engine commit.
 #[derive(Debug, Clone)]
 pub struct PreparedDelimitedImport {
@@ -877,6 +965,7 @@ pub struct PreparedDelimitedImport {
     pub use_disk_path: bool,
     pub csv_opts: CsvOptions,
     pub filter: ImportFilterSpec,
+    pub raw_filter: ImportFilterSpec,
     pub resolved_kind: TableKind,
     pub split_by_column: Option<usize>,
     pub extract_preamble_info: bool,
@@ -930,7 +1019,10 @@ pub(crate) fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiInt
             let use_live_link = st.source_link.link_to_source_file
                 && !st.file_path.trim().is_empty()
                 && prepared.split_by_column.is_none()
-                && st.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock;
+                && st.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock
+                && st.header_rows <= 1
+                && !st.has_row_titles
+                && !st.source_link.extract_preamble_info;
 
             app.execute_atomic_group(|a| {
                 if !merge {
@@ -958,7 +1050,7 @@ pub(crate) fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiInt
                             delimiter: prepared.csv_opts.delimiter,
                             decimal_separator: prepared.csv_opts.decimal_separator,
                         },
-                        filter: prepared.filter.clone(),
+                        filter: prepared.raw_filter.clone(),
                         placement: ImportPlacementSpec {
                             mode: PlacementMode::Overwrite,
                             transpose: st.reshape.kind == SpreadsheetReshapeKind::Transpose,
@@ -1394,4 +1486,37 @@ fn transpose_string_matrix(rows: &[Vec<String>]) -> Vec<Vec<String>> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delta_ui_1_2_7_import_preview_plate_window_and_raw_filter() {
+        let mut csv = String::from("Label,C1,C2\n");
+        for i in 0..110 {
+            csv.push_str(&format!("Row{i},{i},{}\n", i * 2));
+        }
+        let mut st = SpreadsheetImportPreviewState {
+            file_kind: SpreadsheetFileKind::Csv,
+            raw_text_cache: csv,
+            header_rows: 1,
+            has_row_titles: false,
+            ..SpreadsheetImportPreviewState::default()
+        };
+        let (vals, is_384) = st.extract_plate_values_for_editor().expect("plate extraction should succeed");
+        assert!(is_384);
+        assert_eq!(vals.len(), 384);
+        assert_eq!(vals[0], Some(0.0));
+        assert_eq!(vals[210], Some(105.0));
+        assert_eq!(vals[211], Some(210.0));
+        assert_eq!(vals[383], None);
+
+        st.skip_rows = 2;
+        st.row_filter.row_end = Some(5);
+        let prep = st.prepare_delimited_for_import().expect("delimited prepare must succeed");
+        assert_eq!(prep.raw_filter.row_window, Some((2, 5)));
+        assert!(prep.skipped_notices.iter().any(|n| n.contains("3..=6")), "1-based row window notice expected, got {:?}", prep.skipped_notices);
+    }
 }

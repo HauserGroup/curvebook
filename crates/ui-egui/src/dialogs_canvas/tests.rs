@@ -976,4 +976,162 @@ mod aud09_remediation_tests {
         assert_eq!(same_src, vec!["Group ANOVA \u{2014} Assay Alpha (#1)", "Group ANOVA \u{2014} Assay Alpha (#3)"]);
         assert!(same_src.iter().all(|lbl| !lbl.contains("res-opaque-id")));
     }
+
+    #[test]
+    fn n8_3_uis_13_format_compact_f64_boundaries() {
+        use crate::dialogs_canvas::format_compact_f64;
+
+        assert_eq!(format_compact_f64(0.0), "0");
+        assert_eq!(format_compact_f64(-0.0), "0");
+        assert_eq!(format_compact_f64(42.0), "42");
+        assert_eq!(format_compact_f64(999_999.0), "999999");
+        assert!(format_compact_f64(1_000_000.0).contains('e'));
+        assert!(format_compact_f64(4.9e-5).contains('e'));
+        assert_eq!(format_compact_f64(5.0e-5), "0.00005");
+        assert_eq!(format_compact_f64(0.0025), "0.0025");
+    }
+
+    #[test]
+    fn cuc_2_ancova_edit_params_toggle_selected_pair() {
+        use curvebook_doc::{AnalysisKind, AncovaSpec};
+
+        let mut ep = EditAnalysisParametersState::default();
+        ep.open_for_result(&mk_rs("res-anc", "mv-1", AnalysisKind::Ancova(AncovaSpec::default())));
+        ep.toggle_selected_pair(1, 2);
+        assert!(!ep.compare_against_control);
+        assert!(matches!(
+            &ep.draft.as_ref().unwrap().kind,
+            AnalysisKind::Ancova(a) if a.multiplicity.selected_pairs.as_deref() == Some(&[(1, 2)][..])
+        ));
+        // Preserves at least one selected pair when toggled off alone.
+        ep.toggle_selected_pair(1, 2);
+        assert!(matches!(
+            &ep.draft.as_ref().unwrap().kind,
+            AnalysisKind::Ancova(a) if a.multiplicity.selected_pairs.as_deref() == Some(&[(1, 2)][..])
+        ));
+        ep.toggle_selected_pair(1, 3);
+        assert!(matches!(
+            &ep.draft.as_ref().unwrap().kind,
+            AnalysisKind::Ancova(a) if a.multiplicity.selected_pairs.as_deref() == Some(&[(1, 2), (1, 3)][..])
+        ));
+    }
+
+    #[test]
+    fn n10_7_n10_6_descriptive_default_and_mv_ancova_candidates() {
+        use crate::dialogs_canvas::{AnalyzeDialogState, VariableCandidate};
+        use curvebook_doc::{AnalysisKind, DescriptiveSpec, TableKind, VariableRole};
+
+        let doc = ProjectDocument::new("Defaults & Candidates").unwrap();
+        let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        app.set_saved_descriptive_default(Some(DescriptiveSpec { normality_only: true, save_as_default: true, ..DescriptiveSpec::default() }));
+        assert!(app.saved_descriptive_default().is_none(), "normality-only specs must not overwrite descriptive defaults");
+
+        app.set_saved_descriptive_default(Some(DescriptiveSpec { normality_only: false, save_as_default: true, ..DescriptiveSpec::default() }));
+        let saved = app.saved_descriptive_default().expect("regular descriptive spec should save as default");
+        assert!(!saved.save_as_default);
+        assert!(!saved.normality_only);
+
+        let desc_dlg = AnalyzeDialogState {
+            selected_entry_id: Some(String::from("stats.descriptive")),
+            descriptive_save_as_default: true,
+            ..AnalyzeDialogState::default()
+        };
+        assert!(matches!(desc_dlg.build_analysis_kind(), Some(AnalysisKind::DescriptiveStats(d)) if !d.save_as_default));
+
+        let mv_dlg = AnalyzeDialogState {
+            source_table_kind: Some(TableKind::MultipleVariables),
+            selected_entry_id: Some(String::from("stats.ancova")),
+            mv_group_column: Some(1),
+            selected_data_sets: vec![2],
+            variable_candidates: vec![
+                VariableCandidate {
+                    col_index: 0,
+                    title: String::from("Batch"),
+                    role: VariableRole::Categorical,
+                    role_inferred: false,
+                    selected: false,
+                    is_response: false,
+                },
+                VariableCandidate {
+                    col_index: 1,
+                    title: String::from("Arm"),
+                    role: VariableRole::Categorical,
+                    role_inferred: false,
+                    selected: false,
+                    is_response: false,
+                },
+                VariableCandidate {
+                    col_index: 2,
+                    title: String::from("Age"),
+                    role: VariableRole::Continuous,
+                    role_inferred: false,
+                    selected: true,
+                    is_response: false,
+                },
+                VariableCandidate {
+                    col_index: 3,
+                    title: String::from("Outcome"),
+                    role: VariableRole::Continuous,
+                    role_inferred: false,
+                    selected: false,
+                    is_response: true,
+                },
+                VariableCandidate {
+                    col_index: 4,
+                    title: String::from("ExcludedCov"),
+                    role: VariableRole::Continuous,
+                    role_inferred: false,
+                    selected: false,
+                    is_response: false,
+                },
+            ],
+            ..AnalyzeDialogState::default()
+        };
+        let Some(AnalysisKind::Ancova(anc)) = mv_dlg.build_analysis_kind() else {
+            panic!("expected Ancova kind");
+        };
+        assert_eq!(anc.group_column, 1);
+        assert_eq!(anc.response_column, 3);
+        assert_eq!(anc.covariate_columns, vec![2]);
+    }
+
+    #[test]
+    fn cuc_6_duplicate_prompt_modify_existing_commits_update_params() {
+        use crate::dialogs_canvas::{ActiveDialog, DuplicateChoice};
+        use curvebook_doc::{AnalysisKind, Cell, ColumnDesignHint, ColumnTable, DataSheet, OneWayAnovaSpec, SheetId, TableArchetype};
+
+        let mut doc = ProjectDocument::new("Duplicate Commit").unwrap();
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 3).unwrap();
+        for c in 0..3 {
+            for r in 0..3 {
+                col.data_sets[c].cells[r][0] = Cell::number(((c + 1) * 10 + r) as f64);
+            }
+        }
+        let ds = DataSheet::new("ds-1", "Col", TableArchetype::Column(col)).unwrap();
+        doc.add_data_sheet(ds).unwrap();
+        let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        app.execute_command(
+            "analysis.run",
+            serde_json::json!({
+                "source_sheet_id": "ds-1",
+                "kind": AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()),
+            }),
+        )
+        .unwrap();
+        let rs_id = app.document().result_sheets[0].id.clone();
+
+        app.canvas_dialogs.analyze.source_sheet_id = Some(SheetId::new("ds-1"));
+        app.canvas_dialogs.analyze.selected_entry_id = Some(String::from("stats.one_way_anova"));
+        app.canvas_dialogs.analyze.duplicate_choice = DuplicateChoice::ModifyExisting;
+        app.canvas_dialogs.analyze.duplicate_target_id = Some(rs_id.as_str().to_owned());
+        app.canvas_dialogs.active_dialog = ActiveDialog::DuplicateAnalysisPrompt {
+            source_sheet_id: SheetId::new("ds-1"),
+            existing_result_ids: vec![rs_id],
+            pending_entry_id: String::from("stats.one_way_anova"),
+        };
+
+        let out = crate::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::from("palette callback unused"))).unwrap();
+        assert_eq!(out.action, "dialog.duplicate_modified_existing");
+        assert_eq!(app.document().result_sheets.len(), 1);
+    }
 }

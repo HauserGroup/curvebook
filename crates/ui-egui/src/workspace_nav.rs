@@ -770,7 +770,7 @@ pub struct WorkspaceNavState {
     pub active_pane: ActiveWorkspacePane,
     pub navigator_drag: NavigatorDragState,
     pub gallery: PortfolioGalleryState,
-    pub floating_notes_collapsed: BTreeMap<String, bool>,
+    pub floating_notes_collapsed: BTreeMap<(SheetId, String), bool>,
     pub entries: Vec<NavigatorEntry>,
     pub family_related_ids: Vec<SheetId>,
     pub nesting_mode: NavigatorNestingMode,
@@ -1175,7 +1175,7 @@ impl WorkspaceNavState {
     /// Toggle collapsed state for a [`curvebook_doc::FloatingNote`] identifier and return the new collapsed flag.
     #[cfg(any(test, feature = "test-support"))]
     pub fn toggle_floating_note(&mut self, note_id: &str) -> bool {
-        let collapsed = self.floating_notes_collapsed.entry(note_id.to_owned()).or_insert(false);
+        let collapsed = self.floating_notes_collapsed.entry((SheetId::new("_global"), note_id.to_owned())).or_insert(false);
         *collapsed = !*collapsed;
         *collapsed
     }
@@ -1184,7 +1184,7 @@ impl WorkspaceNavState {
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn is_floating_note_collapsed(&self, note_id: &str) -> bool {
-        self.floating_notes_collapsed.get(note_id).copied().unwrap_or(false)
+        self.floating_notes_collapsed.get(&(SheetId::new("_global"), note_id.to_owned())).copied().unwrap_or(false)
     }
 }
 
@@ -1340,7 +1340,7 @@ fn section_label(section: SheetSection) -> &'static str {
 }
 
 fn result_is_warning_or_stale(rs: &ResultSheet) -> bool {
-    matches!(rs.status, ResultStatus::Dirty | ResultStatus::Failed { .. })
+    matches!(rs.status, ResultStatus::Dirty | ResultStatus::Failed { .. } | ResultStatus::ImportedStale)
         || rs.checklist.iter().any(|c| matches!(c.status, ChecklistStatus::Warn | ChecklistStatus::Violated))
 }
 
@@ -1358,7 +1358,7 @@ fn graph_is_warning_or_stale(doc: &ProjectDocument, gs: &GraphSheet) -> bool {
         || stale_overlay
         || (gs.spec.series.is_empty()
             && gs.spec.annotations.is_empty()
-            && !matches!(gs.spec.kind, GraphKind::Diagnostic(_) | GraphKind::MultipleVariables))
+            && !matches!(gs.spec.kind, GraphKind::Diagnostic(_) | GraphKind::MultipleVariables | GraphKind::Histogram))
 }
 
 fn layout_is_warning_or_stale(doc: &ProjectDocument, ls: &curvebook_doc::LayoutSheet) -> bool {
@@ -1460,7 +1460,6 @@ fn collect_transitive(start: &SheetId, adj: &BTreeMap<SheetId, Vec<SheetId>>) ->
 }
 
 /// Collect all downstream dependent sheet IDs transitively relying on `root_id`.
-#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub(crate) fn collect_downstream_dependents(doc: &ProjectDocument, root_id: &SheetId) -> Vec<SheetId> {
     let upstream = build_upstream_map(doc);
@@ -2296,5 +2295,34 @@ mod tests {
             assert!(note.contains("Suggested next step:"), "guidance for `{}` should include actionable next step", fixture.id);
         }
         assert_eq!(sample_fixture_instructional_note("nonexistent-fixture"), None);
+    }
+
+    #[test]
+    fn cuc_11_imported_stale_and_empty_histogram_status_badges() {
+        use curvebook_doc::{AnalysisKind, AnalysisSpec, DescriptiveSpec, GraphKind, ResultStatus};
+
+        let mut doc = ProjectDocument::new("nav-badges").unwrap();
+        let ds = DataSheet::new(SheetId::from("d1"), "Data", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 3, 2).unwrap())).unwrap();
+        let mut rs = ResultSheet::new(AnalysisSpec::new("r1", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+        rs.status = ResultStatus::ImportedStale;
+        let mut hist_spec = GraphSpec::default_for_data_sheet(&ds);
+        hist_spec.kind = GraphKind::Histogram;
+        hist_spec.series.clear();
+        hist_spec.annotations.clear();
+        let hist = GraphSheet {
+            id: SheetId::from("g-hist"),
+            title: String::from("Histogram"),
+            initialized: true,
+            spec: hist_spec,
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        };
+        doc.data_sheets.push(ds);
+        doc.result_sheets.push(rs);
+        doc.graph_sheets.push(hist);
+
+        assert!(result_is_warning_or_stale(&doc.result_sheets[0]));
+        assert!(!graph_is_warning_or_stale(&doc, &doc.graph_sheets[0]));
     }
 }

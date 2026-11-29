@@ -47,20 +47,46 @@ pub(in crate::solver) struct RelationalEdge {
     pub(in crate::solver) strict: bool,
 }
 
+#[inline]
+pub(in crate::solver) fn strict_above(x: f64) -> f64 {
+    let bump = (1e-12 * x.abs()).max(1e-12);
+    let cand = x + bump;
+    if cand > x && cand.is_finite() { cand } else { x.next_up() }
+}
+
+#[inline]
+pub(in crate::solver) fn strict_below(x: f64) -> f64 {
+    let bump = (1e-12 * x.abs()).max(1e-12);
+    let cand = x - bump;
+    if cand < x && cand.is_finite() { cand } else { x.next_down() }
+}
+
+#[inline]
+fn edge_req(parent_val: f64, margin: f64, strict: bool) -> f64 {
+    let base = parent_val + margin;
+    if strict { strict_above(base) } else { base }
+}
+
 #[derive(Debug, Clone)]
 pub(in crate::solver) struct ParameterLayout {
     pub(in crate::solver) p_model: usize,
     pub(in crate::solver) n_datasets: usize,
+    pub(in crate::solver) model_ds_indices: Vec<usize>,
     pub(in crate::solver) bindings: Vec<Vec<ParamBinding>>,
     pub(in crate::solver) free_slots: Vec<FreeSlot>,
     pub(in crate::solver) fixed_constants: Vec<(String, f64, Vec<ParameterNote>)>,
     pub(in crate::solver) rel_edges: Vec<RelationalEdge>,
-    pub(in crate::solver) rel_parents: Vec<Vec<(usize, f64)>>,
+    pub(in crate::solver) rel_parents: Vec<Vec<(usize, f64, bool)>>,
     pub(in crate::solver) topo_order: Vec<usize>,
     pub(in crate::solver) has_relational: bool,
 }
 
 impl ParameterLayout {
+    #[inline]
+    pub(in crate::solver) fn model_ds_index(&self, ds_local_idx: usize) -> usize {
+        self.model_ds_indices.get(ds_local_idx).copied().unwrap_or(ds_local_idx)
+    }
+
     #[cfg(test)]
     pub(in crate::solver) fn build(
         model: &dyn ParametricModel,
@@ -89,11 +115,25 @@ impl ParameterLayout {
         relational_constraints: &[RelationalConstraint],
         override_column_titles: Option<&[f64]>,
     ) -> Result<Self, FitError> {
+        Self::build_with_ordinal_offset(model, datasets, hooks, rules, relational_constraints, override_column_titles, 0)
+    }
+
+    pub(in crate::solver) fn build_with_ordinal_offset(
+        model: &dyn ParametricModel,
+        datasets: &[DatasetSeries],
+        hooks: &HookContext,
+        rules: &[ParameterRule],
+        relational_constraints: &[RelationalConstraint],
+        override_column_titles: Option<&[f64]>,
+        ds_ordinal_offset: usize,
+    ) -> Result<Self, FitError> {
         let param_names = model.param_names();
         validate_rules_and_mandatory_constants(model, param_names, rules)?;
 
         let p_model = param_names.len();
         let n_datasets = datasets.len();
+        let model_ds_indices: Vec<usize> =
+            datasets.iter().enumerate().map(|(ds_idx, ds)| model_dataset_index(model, ds_ordinal_offset + ds_idx, ds.data_set_index)).collect();
         let all_points: Vec<DataPoint> = datasets.iter().flat_map(|d| d.points.iter().cloned()).collect();
         let extracted_titles: Vec<f64> = if override_column_titles.is_some() { Vec::new() } else { collect_column_title_values(datasets) };
         let col_titles = override_column_titles.unwrap_or(&extracted_titles);
@@ -148,7 +188,18 @@ impl ParameterLayout {
                     fixed_constants.push((pname.clone(), val, vec![ParameterNote::Hooked]));
                 }
                 Some(ParameterScope::PerDatasetConstant(pairs)) => {
-                    let init_ctx = ParamBindCtx { model, datasets, p_idx, pname, rule, lb, ub, equal_bound, per_ds_init: &per_ds_init };
+                    let init_ctx = ParamBindCtx {
+                        model,
+                        datasets,
+                        model_ds_indices: &model_ds_indices,
+                        p_idx,
+                        pname,
+                        rule,
+                        lb,
+                        ub,
+                        equal_bound,
+                        per_ds_init: &per_ds_init,
+                    };
                     bind_per_dataset_constants(&init_ctx, pairs, &mut bindings, &mut free_slots, &mut fixed_constants)?;
                 }
                 Some(ParameterScope::ColumnTitleConstant) => {
@@ -165,10 +216,7 @@ impl ParameterLayout {
                     }
                 }
                 Some(ParameterScope::SharedGlobal) => {
-                    let any_used = datasets
-                        .iter()
-                        .enumerate()
-                        .any(|(ds_idx, ds)| model.param_used_in_dataset(p_idx, model_dataset_index(model, ds_idx, ds.data_set_index)));
+                    let any_used = model_ds_indices.iter().any(|&eval_ds| model.param_used_in_dataset(p_idx, eval_ds));
                     if !any_used && n_datasets > 0 {
                         let init_v = rule.and_then(|r| r.initial_override).unwrap_or_else(|| default_init.get(p_idx).copied().unwrap_or(1.0));
                         let clamped = clamp_to_bounds(init_v, lb, ub);
@@ -198,7 +246,18 @@ impl ParameterLayout {
                     }
                 }
                 None | Some(ParameterScope::Local) => {
-                    let init_ctx = ParamBindCtx { model, datasets, p_idx, pname, rule, lb, ub, equal_bound, per_ds_init: &per_ds_init };
+                    let init_ctx = ParamBindCtx {
+                        model,
+                        datasets,
+                        model_ds_indices: &model_ds_indices,
+                        p_idx,
+                        pname,
+                        rule,
+                        lb,
+                        ub,
+                        equal_bound,
+                        per_ds_init: &per_ds_init,
+                    };
                     bind_local_parameter(&init_ctx, &default_init, &mut bindings, &mut free_slots, &mut fixed_constants);
                 }
             }
@@ -207,12 +266,12 @@ impl ParameterLayout {
         // Merge model default relational constraints (e.g. DSL `[Constraints]`) with caller-supplied constraints.
         let mut merged_constraints = model.default_relational_constraints();
         merged_constraints.extend(relational_constraints.iter().cloned());
-        let raw_edges = collect_relational_edges(model, datasets, param_names, &bindings, &mut free_slots, &merged_constraints)?;
+        let raw_edges = collect_relational_edges(model, &model_ds_indices, param_names, &bindings, &mut free_slots, &merged_constraints)?;
 
         let (rel_edges, rel_parents, topo_order) = compile_relational_dag(&mut free_slots, raw_edges)?;
         let has_relational = !rel_edges.is_empty();
 
-        Ok(Self { p_model, n_datasets, bindings, free_slots, fixed_constants, rel_edges, rel_parents, topo_order, has_relational })
+        Ok(Self { p_model, n_datasets, model_ds_indices, bindings, free_slots, fixed_constants, rel_edges, rel_parents, topo_order, has_relational })
     }
 
     pub(in crate::solver) fn k_free(&self) -> usize {
@@ -224,7 +283,8 @@ impl ParameterLayout {
     }
 
     /// Optimizer-space box bounds (`u`-space). Equal to [`Self::bounds`] when no relational
-    /// constraints are present; otherwise child slots carry their gap lower bound `min_gap`.
+    /// constraints are present; otherwise child slots carry non-negative slack `u_j >= 0` above
+    /// their parent relational bound.
     pub(in crate::solver) fn u_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         if !self.has_relational {
             return self.bounds();
@@ -235,17 +295,48 @@ impl ParameterLayout {
             if parents.is_empty() {
                 out.push((slot.lower, slot.upper));
             } else if parents.len() == 1 {
-                let (p, min_gap) = parents[0];
+                let (p, margin, strict) = parents[0];
                 let ub = match (slot.upper, self.free_slots[p].lower) {
-                    (Some(u_j), Some(l_p)) => Some((u_j - l_p).max(min_gap)),
+                    (Some(u_j), Some(l_p)) => Some((u_j - edge_req(l_p, margin, strict)).max(0.0)),
                     _ => None,
                 };
-                out.push((Some(min_gap), ub));
+                out.push((Some(0.0), ub));
             } else {
                 out.push((Some(0.0), None));
             }
         }
         out
+    }
+
+    #[inline]
+    fn parent_min_bound(&self, theta: &[f64], j: usize) -> f64 {
+        self.rel_parents[j].iter().map(|&(p, margin, strict)| edge_req(theta[p], margin, strict)).fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// Project optimizer `u`-space vector onto both `u_bounds` and original-space child box bounds
+    /// in topological order so LM trial steps can slide smoothly along coupled boundary hyperplanes.
+    pub(in crate::solver) fn project_u_feasible(&self, u: &mut [f64]) {
+        project_theta(u, &self.u_bounds());
+        if !self.has_relational {
+            return;
+        }
+        let mut theta = vec![0.0_f64; u.len()];
+        for &j in &self.topo_order {
+            let parents = &self.rel_parents[j];
+            if parents.is_empty() {
+                theta[j] = clamp_to_bounds(u[j], self.free_slots[j].lower, self.free_slots[j].upper);
+                u[j] = theta[j];
+            } else {
+                let base = self.parent_min_bound(&theta, j);
+                let raw_theta = base + u[j].max(0.0);
+                let mut clamped = clamp_to_bounds(raw_theta, self.free_slots[j].lower, self.free_slots[j].upper);
+                if clamped < base {
+                    clamped = base;
+                }
+                theta[j] = clamped;
+                u[j] = (clamped - base).max(0.0);
+            }
+        }
     }
 
     /// Feasible initial vector in optimizer `u`-space respecting both box bounds and relational
@@ -258,13 +349,7 @@ impl ParameterLayout {
         for &j in &self.topo_order {
             let parents = &self.rel_parents[j];
             if !parents.is_empty() {
-                let mut req_min = f64::NEG_INFINITY;
-                for &(p, eps) in parents {
-                    let cand = theta[p] + eps;
-                    if cand > req_min {
-                        req_min = cand;
-                    }
-                }
+                let req_min = self.parent_min_bound(&theta, j);
                 if theta[j] < req_min {
                     let bump = if req_min.abs() > 1e-6 { 0.05 * req_min.abs() } else { 1e-2 };
                     let target = req_min + bump;
@@ -277,7 +362,7 @@ impl ParameterLayout {
             }
         }
         let mut u = self.theta_to_u(&theta);
-        project_theta(&mut u, &self.u_bounds());
+        self.project_u_feasible(&mut u);
         u
     }
 
@@ -291,10 +376,8 @@ impl ParameterLayout {
             let parents = &self.rel_parents[j];
             theta_out[j] = if parents.is_empty() {
                 u[j]
-            } else if parents.len() == 1 {
-                theta_out[parents[0].0] + u[j]
             } else {
-                let base = parents.iter().map(|&(p, eps)| theta_out[p] + eps).fold(f64::NEG_INFINITY, f64::max);
+                let base = self.parent_min_bound(theta_out, j);
                 base + u[j]
             };
         }
@@ -317,10 +400,8 @@ impl ParameterLayout {
             let parents = &self.rel_parents[j];
             u[j] = if parents.is_empty() {
                 theta[j]
-            } else if parents.len() == 1 {
-                theta[j] - theta[parents[0].0]
             } else {
-                let base = parents.iter().map(|&(p, eps)| theta[p] + eps).fold(f64::NEG_INFINITY, f64::max);
+                let base = self.parent_min_bound(theta, j);
                 (theta[j] - base).max(0.0)
             };
         }
@@ -365,8 +446,8 @@ impl ParameterLayout {
             } else {
                 let mut best_p = parents[0].0;
                 let mut best_val = f64::NEG_INFINITY;
-                for &(p, eps) in parents {
-                    let cand = theta_orig[p] + eps;
+                for &(p, margin, strict) in parents {
+                    let cand = edge_req(theta_orig[p], margin, strict);
                     if cand > best_val {
                         best_val = cand;
                         best_p = p;
@@ -400,8 +481,8 @@ impl ParameterLayout {
             } else {
                 let mut best_p = parents[0].0;
                 let mut best_val = f64::NEG_INFINITY;
-                for &(p, eps) in parents {
-                    let cand = theta_orig[p] + eps;
+                for &(p, margin, strict) in parents {
+                    let cand = edge_req(theta_orig[p], margin, strict);
                     if cand > best_val {
                         best_val = cand;
                         best_p = p;
@@ -504,14 +585,14 @@ impl ParameterLayout {
         for edge in &self.rel_edges {
             match (fixed_val_by_slot[edge.high], fixed_val_by_slot[edge.low]) {
                 (Some(v_hi), Some(v_lo)) => {
-                    let ok = if edge.strict && edge.min_gap <= 1e-15 { v_hi > v_lo } else { v_hi >= v_lo + edge.min_gap };
+                    let ok = if edge.strict { v_hi > v_lo + edge.min_gap } else { v_hi >= v_lo + edge.min_gap };
                     if !ok {
                         return None;
                     }
                 }
                 (None, Some(v_lo)) => {
                     let nh = old_to_new[edge.high]?;
-                    let min_hi = v_lo + edge.min_gap;
+                    let min_hi = edge_req(v_lo, edge.min_gap, edge.strict);
                     let slot = &mut sub_slots[nh];
                     slot.lower = Some(slot.lower.map_or(min_hi, |l| l.max(min_hi)));
                     if let (Some(l), Some(u)) = (slot.lower, slot.upper)
@@ -523,7 +604,7 @@ impl ParameterLayout {
                 }
                 (Some(v_hi), None) => {
                     let nl = old_to_new[edge.low]?;
-                    let max_lo = v_hi - edge.min_gap;
+                    let max_lo = if edge.strict { strict_below(v_hi - edge.min_gap) } else { v_hi - edge.min_gap };
                     let slot = &mut sub_slots[nl];
                     slot.upper = Some(slot.upper.map_or(max_lo, |u| u.min(max_lo)));
                     if let (Some(l), Some(u)) = (slot.lower, slot.upper)
@@ -546,6 +627,7 @@ impl ParameterLayout {
         let sub_layout = Self {
             p_model: self.p_model,
             n_datasets: self.n_datasets,
+            model_ds_indices: self.model_ds_indices.clone(),
             bindings: sub_bindings,
             free_slots: sub_slots,
             fixed_constants: Vec::new(),
@@ -596,12 +678,13 @@ impl ParameterLayout {
     }
 }
 
-type CompiledRelationalDag = (Vec<RelationalEdge>, Vec<Vec<(usize, f64)>>, Vec<usize>);
+type CompiledRelationalDag = (Vec<RelationalEdge>, Vec<Vec<(usize, f64, bool)>>, Vec<usize>);
 type FixedConstantEntry = (String, f64, Vec<ParameterNote>);
 
 struct ParamBindCtx<'a> {
     model: &'a dyn ParametricModel,
     datasets: &'a [DatasetSeries],
+    model_ds_indices: &'a [usize],
     p_idx: usize,
     pname: &'a str,
     rule: Option<&'a ParameterRule>,
@@ -665,7 +748,7 @@ fn bind_per_dataset_constants(
         }
     }
     for (ds_idx, ds) in ctx.datasets.iter().enumerate() {
-        let eval_ds = model_dataset_index(ctx.model, ds_idx, ds.data_set_index);
+        let eval_ds = ctx.model_ds_indices.get(ds_idx).copied().unwrap_or(ds_idx);
         if let Some(&(_, val)) = pairs.iter().rev().find(|&&(idx, _)| idx == ds.data_set_index) {
             bindings[ds_idx][ctx.p_idx] = ParamBinding::Fixed(val);
             let label = if n_datasets > 1 { per_dataset_parameter_key(ctx.pname, ds.data_set_index) } else { ctx.pname.to_owned() };
@@ -709,7 +792,7 @@ fn bind_local_parameter(
         }
         fixed_constants.push((ctx.pname.to_owned(), eq_val, vec![ParameterNote::Constant]));
     } else if n_datasets <= 1 {
-        let eval_ds = ctx.datasets.first().map_or(0, |d| model_dataset_index(ctx.model, 0, d.data_set_index));
+        let eval_ds = ctx.model_ds_indices.first().copied().unwrap_or(0);
         let init_v = ctx.rule.and_then(|r| r.initial_override).unwrap_or_else(|| default_init.get(ctx.p_idx).copied().unwrap_or(1.0));
         if n_datasets == 1 && !ctx.model.param_used_in_dataset(ctx.p_idx, eval_ds) {
             if let Some(ds_row) = bindings.first_mut() {
@@ -733,7 +816,7 @@ fn bind_local_parameter(
         }
     } else {
         for (ds_idx, ds) in ctx.datasets.iter().enumerate() {
-            let eval_ds = model_dataset_index(ctx.model, ds_idx, ds.data_set_index);
+            let eval_ds = ctx.model_ds_indices.get(ds_idx).copied().unwrap_or(ds_idx);
             let init_v = ctx.rule.and_then(|r| r.initial_override).unwrap_or_else(|| ctx.per_ds_init[ds_idx].get(ctx.p_idx).copied().unwrap_or(1.0));
             if !ctx.model.param_used_in_dataset(ctx.p_idx, eval_ds) {
                 bindings[ds_idx][ctx.p_idx] = ParamBinding::Fixed(clamp_to_bounds(init_v, ctx.lb, ctx.ub));
@@ -756,7 +839,7 @@ fn bind_local_parameter(
 
 fn collect_relational_edges(
     model: &dyn ParametricModel,
-    datasets: &[DatasetSeries],
+    model_ds_indices: &[usize],
     param_names: &[String],
     bindings: &[Vec<ParamBinding>],
     free_slots: &mut [FreeSlot],
@@ -794,28 +877,27 @@ fn collect_relational_edges(
             RelationalConstraintOp::LessThan => (p_rhs, p_lhs, true),
             RelationalConstraintOp::LessOrEqual => (p_rhs, p_lhs, false),
         };
-        let eps = if strict && rc.margin == 0.0 { 1e-15_f64 } else { rc.margin };
+        let margin = rc.margin;
 
-        for (ds_idx, ds) in datasets.iter().enumerate() {
-            let eval_ds = model_dataset_index(model, ds_idx, ds.data_set_index);
+        for (ds_idx, &eval_ds) in model_ds_indices.iter().enumerate() {
             if !model.param_used_in_dataset(p_hi, eval_ds) || !model.param_used_in_dataset(p_lo, eval_ds) {
                 continue;
             }
             match (&bindings[ds_idx][p_hi], &bindings[ds_idx][p_lo]) {
                 (ParamBinding::Fixed(v_hi), ParamBinding::Fixed(v_lo)) => {
-                    let ok = if strict { *v_hi > *v_lo + rc.margin } else { *v_hi >= *v_lo + rc.margin };
+                    let ok = if strict { *v_hi > *v_lo + margin } else { *v_hi >= *v_lo + margin };
                     if !ok {
                         return Err(FitError::InvalidParameter {
                             name: "relational_constraints",
                             reason: format!(
-                                "Fixed constants violate relational constraint `{}` ({v_hi}) vs `{}` ({v_lo}) with margin {}",
-                                param_names[p_hi], param_names[p_lo], rc.margin
+                                "Fixed constants violate relational constraint `{}` ({v_hi}) vs `{}` ({v_lo}) with margin {margin}",
+                                param_names[p_hi], param_names[p_lo]
                             ),
                         });
                     }
                 }
                 (ParamBinding::Free(s_hi), ParamBinding::Fixed(v_lo)) => {
-                    let min_hi = *v_lo + eps;
+                    let min_hi = edge_req(*v_lo, margin, strict);
                     let slot = &mut free_slots[*s_hi];
                     slot.lower = Some(slot.lower.map_or(min_hi, |l| l.max(min_hi)));
                     if let (Some(l), Some(u)) = (slot.lower, slot.upper)
@@ -829,7 +911,7 @@ fn collect_relational_edges(
                     slot.init = clamp_to_bounds(slot.init, slot.lower, slot.upper);
                 }
                 (ParamBinding::Fixed(v_hi), ParamBinding::Free(s_lo)) => {
-                    let max_lo = *v_hi - eps;
+                    let max_lo = if strict { strict_below(*v_hi - margin) } else { *v_hi - margin };
                     let slot = &mut free_slots[*s_lo];
                     slot.upper = Some(slot.upper.map_or(max_lo, |u| u.min(max_lo)));
                     if let (Some(l), Some(u)) = (slot.lower, slot.upper)
@@ -849,7 +931,7 @@ fn collect_relational_edges(
                             reason: "Relational constraint cannot link a parameter slot to itself".to_owned(),
                         });
                     }
-                    raw_edges.push(RelationalEdge { high: *s_hi, low: *s_lo, min_gap: eps, strict });
+                    raw_edges.push(RelationalEdge { high: *s_hi, low: *s_lo, min_gap: margin, strict });
                 }
             }
         }
@@ -862,7 +944,7 @@ fn compile_relational_dag(free_slots: &mut [FreeSlot], raw_edges: Vec<Relational
     if raw_edges.is_empty() {
         return Ok((Vec::new(), vec![Vec::new(); k], (0..k).collect()));
     }
-    // Deduplicate (low, high) pairs, retaining the tightest min_gap.
+    // Deduplicate (low, high) pairs, retaining the tightest `(min_gap, strict)`.
     let mut edge_map: BTreeMap<(usize, usize), (f64, bool)> = BTreeMap::new();
     for e in raw_edges {
         edge_map
@@ -870,21 +952,23 @@ fn compile_relational_dag(free_slots: &mut [FreeSlot], raw_edges: Vec<Relational
             .and_modify(|(gap, strict)| {
                 if e.min_gap > *gap {
                     *gap = e.min_gap;
+                    *strict = e.strict;
+                } else if (e.min_gap - *gap).abs() == 0.0 {
+                    *strict |= e.strict;
                 }
-                *strict |= e.strict;
             })
             .or_insert((e.min_gap, e.strict));
     }
 
     let mut edges = Vec::with_capacity(edge_map.len());
-    let mut parents: Vec<Vec<(usize, f64)>> = vec![Vec::new(); k];
-    let mut children: Vec<Vec<(usize, f64)>> = vec![Vec::new(); k];
+    let mut parents: Vec<Vec<(usize, f64, bool)>> = vec![Vec::new(); k];
+    let mut children: Vec<Vec<(usize, f64, bool)>> = vec![Vec::new(); k];
     let mut indeg = vec![0_usize; k];
 
     for ((low, high), (min_gap, strict)) in edge_map {
         edges.push(RelationalEdge { high, low, min_gap, strict });
-        parents[high].push((low, min_gap));
-        children[low].push((high, min_gap));
+        parents[high].push((low, min_gap, strict));
+        children[low].push((high, min_gap, strict));
         indeg[high] += 1;
     }
 
@@ -892,7 +976,7 @@ fn compile_relational_dag(free_slots: &mut [FreeSlot], raw_edges: Vec<Relational
     let mut topo_order = Vec::with_capacity(k);
     while let Some(u) = queue.pop_front() {
         topo_order.push(u);
-        for &(v, _) in &children[u] {
+        for &(v, _, _) in &children[u] {
             indeg[v] -= 1;
             if indeg[v] == 0 {
                 queue.push_back(v);
@@ -908,9 +992,9 @@ fn compile_relational_dag(free_slots: &mut [FreeSlot], raw_edges: Vec<Relational
 
     // Propagate lower bounds forward and upper bounds backward to reject infeasible bound combinations early.
     for &j in &topo_order {
-        for &(p, eps) in &parents[j] {
+        for &(p, margin, strict) in &parents[j] {
             if let Some(lp) = free_slots[p].lower {
-                let req = lp + eps;
+                let req = edge_req(lp, margin, strict);
                 free_slots[j].lower = Some(free_slots[j].lower.map_or(req, |l| l.max(req)));
             }
         }
@@ -925,8 +1009,8 @@ fn compile_relational_dag(free_slots: &mut [FreeSlot], raw_edges: Vec<Relational
     }
     for &j in topo_order.iter().rev() {
         if let Some(uj) = free_slots[j].upper {
-            for &(p, eps) in &parents[j] {
-                let req = uj - eps;
+            for &(p, margin, strict) in &parents[j] {
+                let req = if strict { strict_below(uj - margin) } else { uj - margin };
                 free_slots[p].upper = Some(free_slots[p].upper.map_or(req, |u| u.min(req)));
                 if let (Some(l), Some(u)) = (free_slots[p].lower, free_slots[p].upper)
                     && l > u

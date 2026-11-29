@@ -481,6 +481,21 @@ fn render_curve_calculus_design(
 
     ui.add_space(6.0);
     match cc.operation {
+        CurveCalculusOp::SmoothSavitzkyGolay { .. }
+        | CurveCalculusOp::SmoothMovingAverage { .. }
+        | CurveCalculusOp::FirstDerivative
+        | CurveCalculusOp::SecondDerivative => {
+            state.numeric_field_errors.remove("edit.curve_calc.lowess_span");
+            state.numeric_field_errors.remove("edit.curve_calc.baseline");
+        }
+        CurveCalculusOp::SmoothLowess { .. } => {
+            state.numeric_field_errors.remove("edit.curve_calc.baseline");
+        }
+        CurveCalculusOp::CumulativeIntegral { .. } => {
+            state.numeric_field_errors.remove("edit.curve_calc.lowess_span");
+        }
+    }
+    match cc.operation {
         CurveCalculusOp::SmoothSavitzkyGolay { window, order } => {
             let w_step = render_stepper_row(
                 ui,
@@ -607,6 +622,8 @@ fn render_curve_calculus_design(
         }
         CurveCalculusOp::FirstDerivative | CurveCalculusOp::SecondDerivative => {}
     }
+
+    render_numeric_field_errors(ui, state, tokens, &["edit.curve_calc.lowess_span", "edit.curve_calc.baseline"]);
 
     ui.add_space(4.0);
     if render_modal_checkbox(
@@ -1771,6 +1788,9 @@ fn render_area_under_curve_design(
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
             }
         });
+        render_numeric_field_errors(ui, state, tokens, &["edit.auc.baseline.value"]);
+    } else {
+        state.numeric_field_errors.remove("edit.auc.baseline.value");
     }
 
     ui.add_space(6.0);
@@ -1856,6 +1876,7 @@ fn render_area_under_curve_design(
             intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
         }
     });
+    render_numeric_field_errors(ui, state, tokens, &["edit.auc.baseline.value", "edit.auc.min_peak_height", "edit.auc.min_area_fraction"]);
 
     ui.add_space(4.0);
     render_dataset_checklist(ui, doc, spec, tokens, meta, intents);
@@ -1919,6 +1940,9 @@ fn render_frequency_distribution_design(
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
             }
         });
+        render_numeric_field_errors(ui, state, tokens, &["edit.freq.bin_width"]);
+    } else {
+        state.numeric_field_errors.remove("edit.freq.bin_width");
     }
     ui.horizontal_wrapped(|ui| {
         if let Some(new_first) = render_optional_numeric_input(
@@ -2146,8 +2170,12 @@ fn render_descriptive_design(
         if let AnalysisKind::DescriptiveStats(ds) = &mut next.kind {
             ds.normality_only = !d.normality_only;
             if ds.normality_only {
+                state.desc_prev_normality_flags = Some((d.run_normality_battery, d.emit_qq_tabs));
                 ds.run_normality_battery = true;
                 ds.emit_qq_tabs = true;
+            } else if let Some((prev_norm, prev_qq)) = state.desc_prev_normality_flags.take() {
+                ds.run_normality_battery = prev_norm;
+                ds.emit_qq_tabs = prev_qq;
             }
         }
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });

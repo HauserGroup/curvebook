@@ -1252,25 +1252,29 @@ fn render_tab_multiple_comparisons(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut
             Some(sel) if !sel.is_empty() => sel.iter().copied().filter(|&i| i < titles.len()).collect(),
             _ => (0..titles.len()).collect(),
         };
-        let mut shown = 0_usize;
-        ui.horizontal_wrapped(|ui| {
-            for (pos_a, &col_a) in active_cols.iter().enumerate() {
-                for &col_b in active_cols.iter().skip(pos_a + 1) {
-                    if shown >= 15 {
-                        break;
+        let total_pairs = active_cols.len().saturating_mul(active_cols.len().saturating_sub(1)) / 2;
+        if total_pairs > 15 {
+            ui.label(egui::RichText::new(format!("Selected {} of {total_pairs} column pairs:", chosen.len())).small().color(rc.tokens.text_muted));
+        }
+        egui::ScrollArea::vertical()
+            .id_salt(("edit_selected_pairs_scroll", active_cols.len()))
+            .max_height(if total_pairs > 15 { 132.0 } else { 200.0 })
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (pos_a, &col_a) in active_cols.iter().enumerate() {
+                        for &col_b in active_cols.iter().skip(pos_a + 1) {
+                            let is_chosen = chosen.iter().any(|&(x, y)| (x == col_a && y == col_b) || (x == col_b && y == col_a));
+                            let lbl_a = titles.get(col_a).map_or("Col", String::as_str);
+                            let lbl_b = titles.get(col_b).map_or("Col", String::as_str);
+                            let chip_lbl = format!("{lbl_a} vs. {lbl_b}");
+                            let wid = format!("edit.selected_pair.{col_a}.{col_b}");
+                            if render_modal_seg_btn(ui, rc.tokens, meta, &wid, &chip_lbl, is_chosen, &ControlEnablement::enabled()) {
+                                intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleSelectedPair { a: col_a, b: col_b }));
+                            }
+                        }
                     }
-                    shown += 1;
-                    let is_chosen = chosen.iter().any(|&(x, y)| (x == col_a && y == col_b) || (x == col_b && y == col_a));
-                    let lbl_a = titles.get(col_a).map_or("Col", String::as_str);
-                    let lbl_b = titles.get(col_b).map_or("Col", String::as_str);
-                    let chip_lbl = format!("{lbl_a} vs. {lbl_b}");
-                    let wid = format!("edit.selected_pair.{col_a}.{col_b}");
-                    if render_modal_seg_btn(ui, rc.tokens, meta, &wid, &chip_lbl, is_chosen, &ControlEnablement::enabled()) {
-                        intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleSelectedPair { a: col_a, b: col_b }));
-                    }
-                }
-            }
-        });
+                });
+            });
     }
 
     if render_modal_checkbox(

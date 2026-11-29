@@ -4398,6 +4398,33 @@ impl ParametricModel for AllostericModulatorCompetition {
             };
             let log_f = log_num - log_au;
             if log_f < -300.0 { 0.0 } else { safe_pow10(log_f)? }
+        } else if log_u > 300.0 {
+            // `log_au <= 100.0` here, so `(1 + 10^{log_u}) / (1 + 10^{log_au}) >= 10^{200}`:
+            // compute `log10(factor)` directly and return the smooth `y -> 0.0` asymptotic limit
+            // when `k_app = hot_kd_nm * factor` overflows `f64`.
+            let log_den = if log_au > 20.0 {
+                log_au
+            } else if log_au < -20.0 {
+                0.0
+            } else {
+                10.0_f64.powf(log_au).ln_1p() / core::f64::consts::LN_10
+            };
+            let log_f = log_u - log_den;
+            if log_f <= 300.0 {
+                safe_pow10(log_f)?
+            } else {
+                let log_k_app = hot_kd_nm.log10() + log_f;
+                if log_k_app > 300.0 {
+                    return Some(0.0);
+                }
+                let k_app = safe_pow10(log_k_app)?;
+                let denom = hot_nm + k_app;
+                if !denom.is_finite() || denom <= 0.0 {
+                    return None;
+                }
+                let y = y0 * (hot_nm + hot_kd_nm) / denom;
+                return y.is_finite().then_some(y);
+            }
         } else {
             let u = if log_u < -300.0 { 0.0 } else { safe_pow10(log_u)? };
             let au = if log_au < -300.0 { 0.0 } else { safe_pow10(log_au)? };

@@ -527,12 +527,7 @@ pub(super) struct StudioSeriesChipSpec<'a> {
 }
 
 /// Calm neutral series-target chip with painted colored dot(s) and accent-only active selection.
-pub(super) fn studio_series_chip(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: &StudioSeriesChipSpec<'_>,
-) -> bool {
+pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: &StudioSeriesChipSpec<'_>) -> bool {
     let m = tokens.metrics;
     let h = m.min_hit_target_pt;
     let pad_l = m.space_sm;
@@ -615,11 +610,7 @@ pub(super) fn studio_series_chip(
         }
 
         let text_x = rect.left() + pad_l + dot_area_w;
-        ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(
-            Pos2::new(text_x, cy - galley.size().y * 0.5),
-            galley,
-            fg,
-        );
+        ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(Pos2::new(text_x, cy - galley.size().y * 0.5), galley, fg);
     }
 
     let acc_lbl = spec.label.to_owned();
@@ -665,12 +656,7 @@ pub(super) struct StudioPaletteCardSpec<'a> {
 }
 
 /// Equal-width palette preset card with an inline 4-color preview strip.
-pub(super) fn studio_palette_card(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: &StudioPaletteCardSpec<'_>,
-) -> bool {
+pub(super) fn studio_palette_card(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: &StudioPaletteCardSpec<'_>) -> bool {
     let m = tokens.metrics;
     let h = m.min_hit_target_pt;
     let w = spec.width.max(m.min_hit_target_pt * 3.0);
@@ -695,14 +681,8 @@ pub(super) fn studio_palette_card(
     let pad = m.space_sm;
     let text_x = rect.left() + pad + strip_w + m.space_sm;
     let max_text_w = (rect.right() - pad - text_x).max(m.min_hit_target_pt);
-    let (galley, ellipsized) = crate::egui_shell::ui_kit::elided_galley(
-        ui.painter(),
-        spec.label,
-        egui::FontId::proportional(m.font_ui_small_pt),
-        fg,
-        max_text_w,
-        false,
-    );
+    let (galley, ellipsized) =
+        crate::egui_shell::ui_kit::elided_galley(ui.painter(), spec.label, egui::FontId::proportional(m.font_ui_small_pt), fg, max_text_w, false);
 
     if ui.is_rect_visible(rect) {
         let fill = if !spec.enabled {
@@ -734,11 +714,7 @@ pub(super) fn studio_palette_card(
         let strip_rect = egui::Rect::from_min_size(strip_min, Vec2::new(strip_w, strip_h));
         ui.painter().rect_stroke(strip_rect, egui::CornerRadius::same(m.radius_sm), Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
 
-        ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(
-            Pos2::new(text_x, rect.center().y - galley.size().y * 0.5),
-            galley,
-            fg,
-        );
+        ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(Pos2::new(text_x, rect.center().y - galley.size().y * 0.5), galley, fg);
     }
 
     let acc_lbl = spec.label.to_owned();
@@ -903,11 +879,7 @@ pub(super) fn studio_menu_trigger(
             text_max_w,
             false,
         );
-        ui.painter().with_clip_rect(trigger_rect).galley(
-            Pos2::new(cursor_x, trigger_rect.center().y - galley.size().y * 0.5),
-            galley,
-            fg,
-        );
+        ui.painter().with_clip_rect(trigger_rect).galley(Pos2::new(cursor_x, trigger_rect.center().y - galley.size().y * 0.5), galley, fg);
     }
 
     let acc_lbl = combined_label.clone();

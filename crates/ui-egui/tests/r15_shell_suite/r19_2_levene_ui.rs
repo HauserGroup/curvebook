@@ -45,11 +45,13 @@ fn r19_2_levene_catalog_entry_is_column_and_mv_only() {
 fn r19_2_levene_analyze_picker_and_parameter_modal_human_path() {
     let (doc, col_id) = seed_column_doc("R19.2 Levene UI", "col-het", "Variance groups", ColumnDesignHint::UnpairedReplicates, &HET).unwrap();
     let mut app = UiApp::from_session(Session::from_document(doc));
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.execute_command("sheet.select", json!({ "sheet_id": col_id.as_str() })).unwrap();
     app.sync_views();
-    let snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_analyze_dialog(&snap, &col_id));
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1024.0, 700.0, 1.0));
 
+    driver.click_widget_id("toolbar.analyze").unwrap();
     driver.type_text("levene").unwrap();
     assert!(driver.frame_meta().find_by_widget_id("analyze.entry.stats.levene").is_some());
     assert!(driver.frame_meta().find_by_widget_id("analyze.entry.stats.one_way_anova").is_none());
@@ -63,9 +65,7 @@ fn r19_2_levene_analyze_picker_and_parameter_modal_human_path() {
         [(LeveneCenter::Median, "median", 6.458_547_396_160_991), (LeveneCenter::Mean, "mean", 7.895_495_746_240_47)].into_iter().enumerate()
     {
         if idx > 0 {
-            let doc_now = driver.state().app.document().clone();
-            assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&doc_now, &res_id));
-            driver.run_settled();
+            driver.click_widget_id("result.edit_params").unwrap();
             assert!(driver.frame_meta().find_by_widget_id("edit.levene.center.median").is_some());
             driver.click_widget_id("edit.levene.center.mean").unwrap();
             driver.click_widget_id("modal.ok").unwrap();

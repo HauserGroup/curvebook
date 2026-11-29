@@ -118,6 +118,7 @@ pub(crate) fn sort_rows_disabled_reason_for_sheet(ds: &curvebook_doc::DataSheet)
 }
 
 /// Return an actionable disabled reason if the active sheet cannot currently be sorted via `table.sortRows`.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 #[must_use]
 pub(crate) fn sort_rows_disabled_reason(doc: &curvebook_doc::ProjectDocument) -> Option<&'static str> {
     let Some(active_id) = doc.active_sheet_id.as_ref() else {
@@ -328,63 +329,83 @@ fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
     ui_command_enabled_for_doc(app.document(), id)
 }
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn sort_rows_disabled_reason_tr(doc: &curvebook_doc::ProjectDocument, locale: &str) -> &'static str {
+    let Some(active_id) = doc.active_sheet_id.as_ref() else {
+        return i18n::tr(locale, "tooltip.disabled.need_data_table");
+    };
+    let Some(ds) = doc.data_sheet(active_id) else {
+        return i18n::tr(locale, "tooltip.disabled.need_data_table");
+    };
+    if ds.frozen {
+        return i18n::tr(locale, "tooltip.disabled.sheet_frozen");
+    }
+    let row_count = ds.archetype.row_count();
+    if row_count < 2 {
+        return i18n::tr(locale, "tooltip.disabled.need_two_rows");
+    }
+    if ds.linked_regions.iter().any(|r| {
+        let r_lo = r.target_range.start.row.min(r.target_range.end.row);
+        r_lo < row_count
+    }) {
+        return i18n::tr(locale, "tooltip.disabled.sort_linked_region");
+    }
+    i18n::tr(locale, "tooltip.disabled.need_two_rows")
+}
+
 /// Resolve an actionable localized unlock explanation when `command_id` is currently disabled.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> &'static str {
     let doc = app.document();
+    let loc = app.locale.as_str();
     match command_id {
-        "edit.undo" => "Nothing to undo",
-        "edit.redo" => "Nothing to redo",
+        "edit.undo" => i18n::tr(loc, "tooltip.disabled.nothing_undo"),
+        "edit.redo" => i18n::tr(loc, "tooltip.disabled.nothing_redo"),
         "ui.editParams.open"
         | "ui.result.copyMethodsReport"
         | "ui.result.applyRemediation"
         | "ui.result.inspectDiagnostics"
         | "ui.export.resultsCsv.open" => {
             if doc.result_sheets.is_empty() {
-                "Open a ResultSheet first"
+                i18n::tr(loc, "tooltip.disabled.need_result")
             } else {
-                i18n::tr(&app.locale, "tooltip.disabled.select_command_sheet")
+                i18n::tr(loc, "tooltip.disabled.select_command_sheet")
             }
         }
-        "ui.result.appendClusterColumn" => "Run a Clustering analysis first",
-        "ui.table.openFormulaBar" => "Create a Multiple Variables data table first",
+        "ui.result.appendClusterColumn" => i18n::tr(loc, "tooltip.disabled.need_clustering"),
+        "ui.table.openFormulaBar" => i18n::tr(loc, "tooltip.disabled.need_mv"),
         "table.pasteTranspose" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
-                "Data sheet is frozen (read-only)."
+                i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {
-                "Select an unfrozen Data table first"
+                i18n::tr(loc, "tooltip.disabled.need_unfrozen_data")
             }
         }
         "sheet.addFloatingNote" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
-                "Data sheet is frozen (read-only)."
+                i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {
-                "Open or select a sheet first"
+                i18n::tr(loc, "tooltip.disabled.need_sheet")
             }
         }
-        "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
-            if doc.active_sheet_id.is_none() {
-                "Select a Data table first"
-            } else {
-                sort_rows_disabled_reason(doc).unwrap_or("Select a Data table with at least 2 rows first")
-            }
-        }
-        "ui.analyze.open" => i18n::tr(&app.locale, "nav.disabled_need_data"),
+        "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => sort_rows_disabled_reason_tr(doc, loc),
+        "ui.analyze.open" => i18n::tr(loc, "nav.disabled_need_data"),
         "ui.formatPoints.open"
         | "ui.changeGraphType.open"
         | "ui.inspector.open"
         | "ui.graph.insertModelEquation"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
-        | "ui.applyStyleFrom.open" => "Create or open a Graph sheet first",
-        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => "Create a Layout sheet first",
+        | "ui.applyStyleFrom.open" => i18n::tr(loc, "tooltip.disabled.need_graph"),
+        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => i18n::tr(loc, "tooltip.disabled.need_layout"),
         "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" | "ui.clipboard.copyForSlides" => {
-            i18n::tr(&app.locale, "nav.disabled_need_graph_or_layout")
+            i18n::tr(loc, "nav.disabled_need_graph_or_layout")
         }
         _ => {
             if !doc.data_sheets.is_empty() {
-                i18n::tr(&app.locale, "tooltip.disabled.select_command_sheet")
+                i18n::tr(loc, "tooltip.disabled.select_command_sheet")
             } else {
-                i18n::tr(&app.locale, "nav.disabled_need_data_or_graph")
+                i18n::tr(loc, "nav.disabled_need_data_or_graph")
             }
         }
     }
@@ -547,5 +568,21 @@ mod tests {
         assert_eq!(pdf_out["format"], "Pdf");
         assert!(!app.egui_views.app_modals.export_emf_selected);
         Ok(())
+    }
+
+    #[test]
+    fn cuc_15_cuc_5_localized_disabled_reasons_and_pzfx_modal_guard() {
+        use super::{command_disabled_reason_for_app, i18n};
+        let mut app = UiApp::new();
+        app.set_locale("de");
+        for cmd in ["edit.undo", "edit.redo", "ui.editParams.open", "ui.formatPoints.open", "ui.layout.composer.open", "table.sortRows"] {
+            assert_ne!(command_disabled_reason_for_app(&app, cmd), "", "missing localized reason for {cmd}");
+        }
+        assert_eq!(command_disabled_reason_for_app(&app, "edit.undo"), i18n::tr("de", "tooltip.disabled.nothing_undo"));
+        assert_eq!(command_disabled_reason_for_app(&app, "ui.formatPoints.open"), i18n::tr("de", "tooltip.disabled.need_graph"));
+
+        app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::About;
+        app.open_pzfx_export_confirm_dialog(curvebook_format::PzfxExportPreflight::default());
+        assert_eq!(app.canvas_dialogs.active_dialog, crate::dialogs_canvas::ActiveDialog::About);
     }
 }

@@ -557,6 +557,18 @@ pub fn r2_one_way_lognormal_allowed(assume_gaussian: bool, doc: &ProjectDocument
     }
 }
 
+/// Two-group lognormal & ratio *t*-test gate: disabled for pre-summarized (`Mean +/- SD/SEM/%CV + n`) `Column` tables (`UIS-6`).
+#[must_use]
+pub fn r2_two_group_lognormal_allowed(doc: &ProjectDocument, source_sheet_id: Option<&SheetId>) -> ControlEnablement {
+    if is_pre_summarized_column_table(doc, source_sheet_id) {
+        ControlEnablement::disabled(
+            "Lognormal and ratio t-tests require raw replicates; disabled for pre-summarized (Mean +/- SD/SEM/%CV + n) Column tables.",
+        )
+    } else {
+        ControlEnablement::enabled()
+    }
+}
+
 /// R1 predicate for `edit.paired_or_matched`: on `Column` tables, requires raw replicates and `>= 2`
 /// data columns; for `ColumnDesignHint::PairedRepeatedMeasures`, incomplete-block RM tables remain
 /// selectable for mixed-effects REML (`>= 2` active columns, `>= 2` subject rows, total obs > columns),
@@ -1053,6 +1065,9 @@ fn evaluate_edit_params_widget(
     if norm.contains("controlcolumn") {
         let method = match edit.draft.as_ref().map(|s| &s.kind) {
             Some(AnalysisKind::OneWayAnova(a)) => a.multiplicity.method,
+            Some(AnalysisKind::FactorialAnova(f)) => f.multiplicity.method,
+            Some(AnalysisKind::NestedComparison(n)) => n.multiplicity.method,
+            Some(AnalysisKind::Ancova(a)) => a.multiplicity.method,
             _ => MultiplicityMethod::None,
         };
         return r3_control_column_picker(edit.compare_against_control, method);

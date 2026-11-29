@@ -316,7 +316,12 @@ fn r13_1_sparse_4pl_identifiability_recovery_r_oracle() {
     assert!(partial_res.fitted_curves[0].converged && !partial_res.fitted_curves[1].converged && partial_res.fitted_curves[1].points.is_empty());
     assert!(partial_res.lookup_scalar("LogEC50", Some(0)).is_some());
     assert!(partial_res.lookup_scalar("LogEC50", Some(1)).is_none());
-    assert!(partial_res.checklist.iter().any(|i| i.assumption == "Solver convergence" && i.status == ChecklistStatus::Violated && i.explanation.contains("(B)")));
+    assert!(
+        partial_res
+            .checklist
+            .iter()
+            .any(|i| i.assumption == "Solver convergence" && i.status == ChecklistStatus::Violated && i.explanation.contains("(B)"))
+    );
 
     // 2) Fixing only Bottom = 0 leaves 3 local params for 3 Dataset B points (df = 0) -> Ambiguous + Unstable.
     let mut nl_indep = nl_4pl.clone();

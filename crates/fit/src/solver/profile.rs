@@ -80,7 +80,7 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
             };
             lam = lam_u;
             let ctx = LmStepContext { j_mat: &j_sub, w_res: &w_res, diag: &diag, theta: &sub_theta };
-            let Ok((trial, actual_step, p_norm)) = project_tr_trial(&ctx, &step, &sub_bounds, delta, &mut lam) else {
+            let Ok((trial, actual_step, p_norm)) = project_tr_trial(&ctx, None, &step, &sub_bounds, delta, &mut lam) else {
                 break;
             };
             if iter == 0 && p_norm > 0.0 {

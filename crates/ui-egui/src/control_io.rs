@@ -1884,13 +1884,16 @@ fn handle_render_svg(app: &UiApp, params: &Value) -> Result<Value, ControlCallEr
     let title = visual_sheet_title(app.document(), &sheet_id);
     let width_pt = artifact.width_pt.unwrap_or(0.0);
     let height_pt = artifact.height_pt.unwrap_or(0.0);
+    let warnings = figure_warnings_json(&artifact.warnings);
     let svg = artifact.into_utf8_string()?;
     if svg.len() > MAX_CONTROL_LINE_BYTES.saturating_sub(4096) {
         return Err(EngineError::with_code(ErrorCode::BadInput, format!("rendered SVG ({} bytes) exceeds control frame limit", svg.len()))
             .with_remediation("Export to a file path via `doc.export` or simplify the figure.")
             .into());
     }
-    Ok(json!({ "sheet_id": sheet_id.as_str(), "title": title, "width_pt": width_pt, "height_pt": height_pt, "svg": svg }))
+    Ok(
+        json!({ "sheet_id": sheet_id.as_str(), "title": title, "width_px": Value::Null, "width_pt": width_pt, "height_pt": height_pt, "svg": svg, "warnings": warnings }),
+    )
 }
 
 fn handle_render_pdf(app: &UiApp, params: &Value) -> Result<Value, ControlCallError> {
@@ -1915,6 +1918,7 @@ fn handle_render_pdf(app: &UiApp, params: &Value) -> Result<Value, ControlCallEr
     };
     let artifact = export_document_artifact(doc, &request, None, "render.pdf")?;
     let id_strings: Vec<&str> = sheet_ids.iter().map(SheetId::as_str).collect();
+    let warnings = figure_warnings_json(&artifact.warnings);
     if let Some(path) = opt_path {
         app.session().write_host_file_atomic(path, &artifact.bytes)?;
         return Ok(json!({
@@ -1924,6 +1928,7 @@ fn handle_render_pdf(app: &UiApp, params: &Value) -> Result<Value, ControlCallEr
             "bytes_len": artifact.bytes.len(),
             "path": path,
             "written_path": path,
+            "warnings": warnings,
         }));
     }
 
@@ -1935,6 +1940,7 @@ fn handle_render_pdf(app: &UiApp, params: &Value) -> Result<Value, ControlCallEr
         "encoding": "base64",
         "bytes_len": artifact.bytes.len(),
         "data_base64": curvebook_platform::base64::encode(&artifact.bytes),
+        "warnings": warnings,
     }))
 }
 
@@ -2394,42 +2400,52 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     .extra(|a| json!({ "source_sheet_id": a.canvas_dialogs.create_graph.source_sheet_id.as_ref().map(SheetId::as_str) })),
     SheetDialogSpec::custom("ui.export.figure.open", "ExportFigure", SheetDialogTarget::Renderable, |a, _, id, params| {
         let Some(sid) = id else { return require_open_ok(false, SheetDialogTarget::Renderable, None) };
-        a.canvas_dialogs.open_export_figure(sid);
+        let mut parsed_format = None;
         let mut emf_selected = false;
         if let Some(raw_fmt) = opt_non_empty_str_param(params, &["format"])? {
             match raw_fmt.trim().to_ascii_lowercase().as_str() {
-                "svg" => a.canvas_dialogs.export_figure.format = ExportFigureFormat::Svg,
-                "pdf" => a.canvas_dialogs.export_figure.format = ExportFigureFormat::Pdf,
-                "png" => a.canvas_dialogs.export_figure.format = ExportFigureFormat::Png,
-                "tiff" | "tif" | "tiff_deflate" | "deflate" => {
-                    a.canvas_dialogs.export_figure.format = ExportFigureFormat::Tiff(TiffCompression::Deflate);
-                }
-                "tiff_lzw" | "lzw" => {
-                    a.canvas_dialogs.export_figure.format = ExportFigureFormat::Tiff(TiffCompression::Lzw);
-                }
-                "tiff_none" => {
-                    a.canvas_dialogs.export_figure.format = ExportFigureFormat::Tiff(TiffCompression::None);
-                }
+                "svg" => parsed_format = Some(ExportFigureFormat::Svg),
+                "pdf" => parsed_format = Some(ExportFigureFormat::Pdf),
+                "png" => parsed_format = Some(ExportFigureFormat::Png),
+                "tiff" | "tif" | "tiff_deflate" | "deflate" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::Deflate)),
+                "tiff_lzw" | "lzw" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::Lzw)),
+                "tiff_none" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::None)),
                 "emf" => emf_selected = true,
                 other => return Err(format!("unsupported export format `{other}`; expected svg, pdf, png, tiff, or emf")),
             }
         }
-        a.egui_views.app_modals.export_emf_selected = emf_selected;
+        let mut parsed_dpi = None;
         if let Some(dpi_val) = params.get("dpi").filter(|v| !v.is_null()) {
             let dpi_num = dpi_val
                 .as_u64()
                 .or_else(|| dpi_val.as_f64().filter(|v| v.is_finite() && *v > 0.0).map(|v| v.round() as u64))
                 .ok_or_else(|| String::from("ui.export.figure.open 'dpi' must be a positive number between 72 and 2400"))?;
-            a.canvas_dialogs.export_figure.dpi = dpi_num.clamp(72, 2400) as u16;
+            if !(72..=2400).contains(&dpi_num) {
+                return Err(format!("ui.export.figure.open 'dpi' must be between 72 and 2400 (got {dpi_num})"));
+            }
+            parsed_dpi = Some(dpi_num as u16);
+        }
+        a.canvas_dialogs.open_export_figure(sid);
+        if let Some(fmt) = parsed_format {
+            a.canvas_dialogs.export_figure.format = fmt;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            a.egui_views.app_modals.export_emf_selected = emf_selected;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = emf_selected;
+        if let Some(dpi) = parsed_dpi {
+            a.canvas_dialogs.export_figure.dpi = dpi;
         }
         Ok(())
     })
     .extra(|a| {
+        #[cfg(not(target_arch = "wasm32"))]
         if a.egui_views.app_modals.export_emf_selected {
-            json!({ "format": "Emf" })
-        } else {
-            json!({ "format": a.canvas_dialogs.export_figure.format })
+            return json!({ "format": "Emf" });
         }
+        json!({ "format": a.canvas_dialogs.export_figure.format })
     }),
     SheetDialogSpec::custom("ui.import.data.open", "ImportDataPreview", SheetDialogTarget::None, |a, _, _, params| {
         let req = crate::import_preview_state::SpreadsheetImportRequest::from_command_params(

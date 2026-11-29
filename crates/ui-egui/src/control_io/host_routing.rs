@@ -8,7 +8,9 @@ use curvebook_palette::CanvasPreviewFilter;
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
-use crate::dialogs_canvas::{ActiveDialog, ExportFigureFormat};
+use crate::dialogs_canvas::ActiveDialog;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::dialogs_canvas::ExportFigureFormat;
 use crate::i18n::{BETA_ACTIVE_LOCALES, LOCALES, normalize_locale};
 use crate::import_paste::commit_import_paste_dialog;
 use crate::interaction::{UiEventOutcome, clear_modal_text_buffers, sync_edit_params_text_buffers};
@@ -109,6 +111,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
         "app.about"
             | "app.cite"
             | "app.feedback"
+            | "app.preferences"
             | "ui.previewFilter.set"
             | "ui.workspace.reset"
             | "ui.rulers.toggle"
@@ -574,6 +577,7 @@ pub fn dialog_ui_command_for_engine_cmd(cmd_id: &str) -> Option<&'static str> {
 /// Return whether `overrides` specifies an explicit target sheet or row-range scope for row sorting
 /// (so callers targeting a non-active sheet or a row slice outside a linked region are validated by
 /// `table.sortRows` itself rather than rejected by the active-sheet full-table guard).
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub(crate) fn sort_rows_has_explicit_scope(overrides: Option<&Value>) -> bool {
     overrides.and_then(Value::as_object).is_some_and(|o| {
@@ -784,16 +788,18 @@ where
     match dialog {
         ActiveDialog::None => Ok(UiEventOutcome { handled: false, action: String::from("dialog.none"), ..Default::default() }),
         ActiveDialog::AnalyzeSheet { .. } => commit_analyze_dialog(app),
-        ActiveDialog::DuplicateAnalysisPrompt { .. } => {
+        ActiveDialog::DuplicateAnalysisPrompt { existing_result_ids, .. } => {
             let mut intent = app
                 .canvas_dialogs
                 .analyze
-                .build_create_new_intent()
+                .resolve_selected_duplicate_intent(&existing_result_ids)
                 .ok_or_else(|| String::from("no selected analysis for duplicate confirmation"))?;
             if let Some(obj) = intent.params.as_object_mut() {
                 obj.insert(String::from("allow_failed"), Value::Bool(true));
             }
-            commit_modal_intent(app, &intent.command_id, intent.params, "dialog.duplicate_created_new")
+            let action =
+                if intent.command_id == "analysis.updateParams" { "dialog.duplicate_modified_existing" } else { "dialog.duplicate_created_new" };
+            commit_modal_intent(app, &intent.command_id, intent.params, action)
         }
         ActiveDialog::EditAnalysisParameters { .. } => commit_edit_params_dialog(app),
         ActiveDialog::CommandPalette => {
@@ -1036,53 +1042,75 @@ fn commit_edit_params_dialog(app: &mut UiApp) -> Result<UiEventOutcome, String> 
 }
 
 fn commit_export_figure_dialog(app: &mut UiApp, sheet_id: &SheetId) -> Result<UiEventOutcome, String> {
-    let selected_renderables = crate::egui_shell::app_modals::gallery_selected_renderable_ids(app);
-    let batch_scope = app.egui_views.app_modals.export_selected_gallery_scope && !selected_renderables.is_empty();
-    let export_emf = app.egui_views.app_modals.export_emf_selected;
-    let (format, opts_snapshot) = {
-        let export_opts = &app.canvas_dialogs.export_figure;
-        (
-            export_opts.format,
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let selected_renderables = crate::egui_shell::app_modals::gallery_selected_renderable_ids(app);
+        let batch_scope = app.egui_views.app_modals.export_selected_gallery_scope && !selected_renderables.is_empty();
+        let export_emf = app.egui_views.app_modals.export_emf_selected;
+        let (format, opts_snapshot) = {
+            let export_opts = &app.canvas_dialogs.export_figure;
+            (
+                export_opts.format,
+                json!({
+                    "transparent_bg": export_opts.transparent_bg,
+                    "color_space": export_opts.color_space,
+                    "unit": export_opts.unit,
+                    "emf": export_emf,
+                }),
+            )
+        };
+        let (cmd_used, mut payload) = if batch_scope && !export_emf && matches!(format, ExportFigureFormat::Pdf) && selected_renderables.len() >= 2 {
+            let (_, mut params) = crate::egui_shell::app_modals::export_figure_command_and_params(app, false, &selected_renderables[0], false);
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("sheet_id");
+                let ids: Vec<&str> = selected_renderables.iter().map(SheetId::as_str).collect();
+                obj.insert(String::from("sheet_ids"), json!(ids));
+            }
+            let out = app.execute_command("export.pdf", params).map_err(|e| e.to_string())?;
+            (String::from("export.pdf"), out.payload)
+        } else if batch_scope {
+            let mut last_cmd = String::new();
+            let mut payloads = Vec::with_capacity(selected_renderables.len());
+            for sid in &selected_renderables {
+                let is_layout = app.document().layout_sheet(sid).is_some();
+                let (cmd, params) = crate::egui_shell::app_modals::export_figure_command_and_params(app, is_layout, sid, export_emf);
+                last_cmd = String::from(cmd);
+                let out = app.execute_command(cmd, params).map_err(|e| e.to_string())?;
+                payloads.push(out.payload);
+            }
+            (last_cmd, json!({ "exports": payloads }))
+        } else {
+            let is_layout = app.document().layout_sheet(sheet_id).is_some();
+            let (cmd, params) = crate::egui_shell::app_modals::export_figure_command_and_params(app, is_layout, sheet_id, export_emf);
+            let out = app.execute_command(cmd, params).map_err(|e| e.to_string())?;
+            (String::from(cmd), out.payload)
+        };
+        app.egui_views.app_modals.export_emf_selected = false;
+        app.egui_views.app_modals.export_selected_gallery_scope = false;
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(String::from("export_options"), opts_snapshot);
+        }
+        Ok(finish_modal_commit(app, "dialog.export_committed", Some(cmd_used), Some(payload)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let opts_snapshot = {
+            let export_opts = &app.canvas_dialogs.export_figure;
             json!({
                 "transparent_bg": export_opts.transparent_bg,
                 "color_space": export_opts.color_space,
                 "unit": export_opts.unit,
-                "emf": export_emf,
-            }),
-        )
-    };
-    let (cmd_used, mut payload) = if batch_scope && !export_emf && matches!(format, ExportFigureFormat::Pdf) && selected_renderables.len() >= 2 {
-        let (_, mut params) = crate::egui_shell::app_modals::export_figure_command_and_params(app, false, &selected_renderables[0], false);
-        if let Some(obj) = params.as_object_mut() {
-            obj.remove("sheet_id");
-            let ids: Vec<&str> = selected_renderables.iter().map(SheetId::as_str).collect();
-            obj.insert(String::from("sheet_ids"), json!(ids));
+                "emf": false,
+            })
+        };
+        let intent = app.canvas_dialogs.export_figure.commit_intent(sheet_id);
+        let out = app.execute_command(&intent.command_id, intent.params).map_err(|e| e.to_string())?;
+        let mut payload = out.payload;
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(String::from("export_options"), opts_snapshot);
         }
-        let out = app.execute_command("export.pdf", params).map_err(|e| e.to_string())?;
-        (String::from("export.pdf"), out.payload)
-    } else if batch_scope {
-        let mut last_cmd = String::new();
-        let mut payloads = Vec::with_capacity(selected_renderables.len());
-        for sid in &selected_renderables {
-            let is_layout = app.document().layout_sheet(sid).is_some();
-            let (cmd, params) = crate::egui_shell::app_modals::export_figure_command_and_params(app, is_layout, sid, export_emf);
-            last_cmd = String::from(cmd);
-            let out = app.execute_command(cmd, params).map_err(|e| e.to_string())?;
-            payloads.push(out.payload);
-        }
-        (last_cmd, json!({ "exports": payloads }))
-    } else {
-        let is_layout = app.document().layout_sheet(sheet_id).is_some();
-        let (cmd, params) = crate::egui_shell::app_modals::export_figure_command_and_params(app, is_layout, sheet_id, export_emf);
-        let out = app.execute_command(cmd, params).map_err(|e| e.to_string())?;
-        (String::from(cmd), out.payload)
-    };
-    app.egui_views.app_modals.export_emf_selected = false;
-    app.egui_views.app_modals.export_selected_gallery_scope = false;
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert(String::from("export_options"), opts_snapshot);
+        Ok(finish_modal_commit(app, "dialog.export_committed", Some(intent.command_id), Some(payload)))
     }
-    Ok(finish_modal_commit(app, "dialog.export_committed", Some(cmd_used), Some(payload)))
 }
 
 fn commit_checkpoints_dialog(app: &mut UiApp) -> Result<UiEventOutcome, String> {

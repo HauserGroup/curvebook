@@ -324,3 +324,95 @@ fn retained_root_domain_and_ode_budget_guards() {
     assert!(t0.elapsed().as_secs_f64() < 1.0);
     assert!(matches!(err, FitError::OdeIntegrationFailed { .. }), "got {err:?}");
 }
+
+#[test]
+fn dsl_constraints_strict_bounds_prose_step_budgets_and_allosteric_extreme() {
+    use curvebook_doc::{RelationalConstraint, RelationalConstraintOp};
+    use curvebook_fit::{CompiledDslModel, get_builtin_model};
+
+    // FT-5: Negative-leading offset expressions in `[Constraints]` preserve leading sign.
+    let m_pos_off = CompiledDslModel::compile("ft5_pos", "Y = Bottom + (Top - Bottom) * X\n[Constraints]\nTop >= Bottom - 2 + 5").unwrap();
+    let rel_pos = m_pos_off.default_relational_constraints();
+    assert_eq!(rel_pos.len(), 1);
+    assert_approx_eq(rel_pos[0].margin, 3.0, 1e-12, 1e-12, "Bottom - 2 + 5 margin");
+    let err_neg_off = CompiledDslModel::compile("ft5_neg", "Y = Bottom + (Top - Bottom) * X\n[Constraints]\nTop >= Bottom - 2 - 3");
+    assert!(err_neg_off.is_err(), "Bottom - 2 - 3 has negative margin (-5) and must be rejected, not flipped to +1");
+
+    // FT-6: Strict box bounds nudge inward strictly; strict relational constraints stay strict at large |theta|.
+    let m_strict = CompiledDslModel::compile("ft6_box", "Y = K * X\n[Constraints]\nK > 0").unwrap();
+    let k_rule = m_strict.default_parameter_rules(&[]).into_iter().find(|r| r.name == "K").expect("K rule");
+    assert!(k_rule.lower_bound.is_some_and(|lo| lo > 0.0), "K > 0 must have strictly positive lower_bound, got {:?}", k_rule.lower_bound);
+
+    let m_rel = CompiledDslModel::compile("ft6_rel", "Y = KSlow + KFast * X\n[Constraints]\nKFast > KSlow").unwrap();
+    let xs_rel = [0.0, 1.0, 2.0, 3.0, 4.0];
+    let ys_rel = [100.0, 150.0, 200.0, 250.0, 300.0]; // unconstrained KSlow=100, KFast=50 < KSlow
+    let fit_rel = fit_with(
+        &m_rel,
+        &[series_xy(0, "Rel", &xs_rel, &ys_rel)],
+        &SolverConfig { relational_constraints: m_rel.default_relational_constraints(), compute_profile_ci: false, ..SolverConfig::default() },
+    );
+    let kslow = fit_rel.parameters.iter().find(|p| p.name == "KSlow").unwrap().estimate;
+    let kfast = fit_rel.parameters.iter().find(|p| p.name == "KFast").unwrap().estimate;
+    assert!(kfast > kslow, "FT-6: KFast ({kfast}) must stay strictly > KSlow ({kslow}) even at |theta| > 16");
+
+    // FT-9: Coupled relational + child upper box bound converges at the feasible boundary instead of diverging.
+    let m_coupled = dsl_compile("Y = Bottom + (Top - Bottom) * X");
+    let xs_c = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let ys_c = [10.0, 37.5, 65.0, 92.5, 120.0]; // unconstrained Bottom=10, Top=120
+    let top_rule = crate::common::rule_local_bounds("Top", None, None, Some(100.0));
+    let fit_coupled = fit_with(
+        &m_coupled,
+        &[series_xy(0, "Coupled", &xs_c, &ys_c)],
+        &SolverConfig {
+            parameter_rules: vec![top_rule],
+            relational_constraints: vec![RelationalConstraint {
+                lhs_param: "Top".into(),
+                op: RelationalConstraintOp::GreaterOrEqual,
+                rhs_param: "Bottom".into(),
+                margin: 0.0,
+            }],
+            compute_profile_ci: false,
+            ..SolverConfig::default()
+        },
+    );
+    assert_eq!(fit_coupled.status, FitStatus::Converged, "FT-9: coupled relational + box bound must converge");
+    let top_est = fit_coupled.parameters.iter().find(|p| p.name == "Top").unwrap().estimate;
+    assert!((99.5..=100.0 + 1e-9).contains(&top_est), "Top must land at upper bound 100, got {top_est}");
+
+    // FT-10: Excessive `[Constraints]` lines rejected at compile time; excessive `X[...]` curve
+    // inversions in `[Transforms]` terminate fast under step/inversion budget; ODE budget exhaustion
+    // in `[Transforms]` propagates `OdeIntegrationFailed`.
+    let mut many_constraints = String::from("Y = A * X\n[Constraints]\n");
+    for _ in 0..300 {
+        many_constraints.push_str("A > 0\n");
+    }
+    assert!(CompiledDslModel::compile("ft10_many_c", &many_constraints).is_err(), "FT-10: >256 constraint lines must fail compile");
+
+    let mut many_inv = String::from("Y = A * X + B\n[Transforms]\n");
+    for i in 0..24 {
+        many_inv.push_str(&format!("T{i} = X[{}]\n", i as f64 + 1.0));
+    }
+    let m_inv = CompiledDslModel::compile("ft10_inv", &many_inv).unwrap();
+    let t0 = Instant::now();
+    let derived = m_inv.derived_transforms_for_dataset(&[2.0, 1.0], 0);
+    assert!(t0.elapsed().as_secs_f64() < 1.0);
+    // Capped at 16 curve inversions per eval, so later transforms gracefully drop out.
+    assert!(derived.len() <= 16, "FT-10: expected inversion budget cap <= 16, got {}", derived.len());
+
+    // FT-11: Symbolic prose operators (`must be >`, `must be >=`, `must be <`, `must be <=`).
+    let m_prose = CompiledDslModel::compile(
+        "ft11_prose",
+        "Y = Bottom + (Top - Bottom) * X / (K + X)\n[Constraints]\nK must be > 0\nBottom must be >= -10\nTop must be <= 200\nTop must be > Bottom",
+    )
+    .expect("FT-11: symbolic prose constraints must compile");
+    let rules = m_prose.default_parameter_rules(&[]);
+    assert!(rules.iter().any(|r| r.name == "K" && r.lower_bound.is_some_and(|v| v > 0.0)));
+    assert!(rules.iter().any(|r| r.name == "Bottom" && r.lower_bound == Some(-10.0)));
+    assert!(rules.iter().any(|r| r.name == "Top" && r.upper_bound == Some(200.0)));
+    assert_eq!(m_prose.default_relational_constraints().len(), 1);
+
+    // FT-22: `AllostericModulatorCompetition` handles extreme `log_u > 300` without returning `None`.
+    let m_allo = get_builtin_model("allosteric_modulator_competition").unwrap();
+    let y_ext = m_allo.eval(&[10.0], &[100.0, -300.0, -310.0, 1.0, 1.0], 0);
+    assert_eq!(y_ext, Some(0.0), "FT-22: extreme log_u > 300 must smoothly approach 0.0, got {y_ext:?}");
+}

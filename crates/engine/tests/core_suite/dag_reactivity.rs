@@ -1019,10 +1019,7 @@ fn partial_multi_dataset_nonlinear_fit_commits_up_to_date_with_diagnostics() {
     assert_eq!(out.payload["ambiguous_datasets_count"], json!(0));
     assert_eq!(out.payload["not_converged_datasets_count"], json!(2));
     assert_eq!(out.payload["not_converged_datasets"], json!(["ShortCurve", "ZeroWeight"]));
-    assert_eq!(
-        out.payload["failing_datasets_summary"],
-        json!("Did not converge in 2 of 8 datasets (ShortCurve, ZeroWeight)")
-    );
+    assert_eq!(out.payload["failing_datasets_summary"], json!("Did not converge in 2 of 8 datasets (ShortCurve, ZeroWeight)"));
     assert!(out.warnings.iter().any(|w| w.contains("Solver convergence") && w.contains("ShortCurve") && w.contains("ZeroWeight")));
 
     let sheet = rs(&session, "fit-8");

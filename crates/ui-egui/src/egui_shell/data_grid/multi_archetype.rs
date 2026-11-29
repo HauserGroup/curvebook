@@ -1177,11 +1177,22 @@ fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &
         None
     };
 
-    let mv_calc_target_col = match &ds.archetype {
-        TableArchetype::MultipleVariables(mv) if !right_clicked_x => {
-            mv.variables.get(target_dup_col).is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. })).then_some(target_dup_col)
+    let mv_calc_target = cell_ctx.filter(|t| !t.is_x).and_then(|t| match &ds.archetype {
+        TableArchetype::MultipleVariables(mv) => {
+            mv.variables.get(t.col).filter(|v| matches!(v.source, VariableSource::Calculated { .. })).map(|v| (t.col, v.title.as_str()))
         }
         _ => None,
+    });
+    let mv_calc_target_col = mv_calc_target.map(|(col, _)| col);
+    let mv_unlink_label = mv_calc_target.map(|(_, title)| format!("{} ({title})", tr(mctx.locale, "cmd.table.unlinkCalculatedVariable")));
+
+    let paste_transpose_on_x = right_clicked_x || (cell_ctx.is_none() && selected_x_bounds.is_some());
+    let paste_transpose_reason = if ds.frozen {
+        Some("Data sheet is frozen (read-only).")
+    } else if paste_transpose_on_x {
+        Some("Paste Transpose is not supported on X/Time columns.")
+    } else {
+        None
     };
 
     let header_title = format!("Row {} Actions", row + 1);
@@ -1232,19 +1243,13 @@ fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &
         ("grid.ctx.cut", "Cut Selection", Some("edit.cut"), !ds.frozen, ds.frozen.then_some("Data sheet is frozen (read-only).")),
         ("grid.ctx.copy", "Copy Selection", Some("edit.copy"), true, None),
         ("grid.ctx.paste", "Paste Here", Some("edit.paste"), !ds.frozen, ds.frozen.then_some("Data sheet is frozen (read-only).")),
-        (
-            "grid.ctx.paste_transpose",
-            paste_transpose_lbl,
-            Some("table.pasteTranspose"),
-            !ds.frozen,
-            ds.frozen.then_some("Data sheet is frozen (read-only)."),
-        ),
+        ("grid.ctx.paste_transpose", paste_transpose_lbl, Some("table.pasteTranspose"), !ds.frozen && !paste_transpose_on_x, paste_transpose_reason),
         ("grid.ctx.duplicate_column", "Duplicate Column", Some("table.paste"), dup_enabled, dup_disabled_reason),
     ];
-    if mv_calc_target_col.is_some() {
+    if let Some(ref unlink_lbl) = mv_unlink_label {
         items.push((
             "grid.ctx.unlink_calculated",
-            tr(mctx.locale, "cmd.table.unlinkCalculatedVariable"),
+            unlink_lbl.as_str(),
             Some("table.unlinkCalculatedVariable"),
             !ds.frozen,
             ds.frozen.then_some("Data sheet is frozen (read-only)."),
@@ -1395,21 +1400,40 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                 if let Some(clip) = read_clipboard_text_for_x_paste(ui, app) {
                     push_x_cell_text_paste_intents(app, ds, tgt.row, tgt.subcol, &clip, intents);
                 }
-            } else if let Some((xr0, _, xs0, _)) = selected_x_bounds {
+            } else if cell_ctx.is_none()
+                && let Some((xr0, _, xs0, _)) = selected_x_bounds
+            {
                 if let Some(clip) = read_clipboard_text_for_x_paste(ui, app) {
                     push_x_cell_text_paste_intents(app, ds, xr0, xs0, &clip, intents);
                 }
             } else {
-                intents.push(UiIntent::GridPasteFromClipboard { start_coord: app.grid.active_cell_for_sheet(&ds.id) });
+                let start_coord = cell_ctx
+                    .filter(|t| !t.is_x)
+                    .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
+                    .or_else(|| app.grid.active_cell_for_sheet(&ds.id));
+                if let Some(c) = start_coord
+                    && let Some(reg) = linked_region_for_cell(ds, c.row, c.col)
+                {
+                    return Some(reg.clone());
+                }
+                intents.push(UiIntent::GridPasteFromClipboard { start_coord });
             }
         }
         "grid.ctx.paste_transpose" => {
-            let start_coord = cell_ctx
-                .filter(|t| !t.is_x)
-                .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
-                .or_else(|| app.grid.active_cell_for_sheet(&ds.id))
-                .or(Some(GridCellCoord::new(row, 0, 0)));
-            intents.push(UiIntent::GridPasteTransposeFromClipboard { start_coord });
+            let on_x = cell_ctx.is_some_and(|t| t.is_x) || (cell_ctx.is_none() && selected_x_bounds.is_some());
+            if !on_x {
+                let start_coord = cell_ctx
+                    .filter(|t| !t.is_x)
+                    .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
+                    .or_else(|| app.grid.active_cell_for_sheet(&ds.id))
+                    .or(Some(GridCellCoord::new(row, 0, 0)));
+                if let Some(c) = start_coord
+                    && let Some(reg) = linked_region_for_cell(ds, c.row, c.col)
+                {
+                    return Some(reg.clone());
+                }
+                intents.push(UiIntent::GridPasteTransposeFromClipboard { start_coord });
+            }
         }
         "grid.ctx.duplicate_column" => {
             if let Some(intent) = build_duplicate_column_intent(app, ds, cell_ctx) {

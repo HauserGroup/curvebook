@@ -1188,9 +1188,7 @@ fn verify_mv_grid_unlink_frozen_and_locales(driver: &mut EguiHumanPathDriver<'_,
     assert_eq!(read_mv_r23_table(driver).variables[2].source, VariableSource::Calculated { formula: String::from("fact([Dose])") });
 
     // 7. Frozen data sheet disables `inspector.mv.unlink_formula` with frozen reason.
-    let mut frozen_doc = driver.state().app.document().clone();
-    frozen_doc.data_sheet_mut(&SheetId::new("mv-r23")).ok_or("mv-r23")?.frozen = true;
-    *driver.state_mut().app.session_mut() = Session::from_document(frozen_doc);
+    driver.state_mut().app.execute_command("sheet.freeze", json!({ "sheet_id": "mv-r23" })).map_err(|e| e.to_string())?;
     driver.state_mut().app.sync_views();
     driver.run_settled();
     let frozen_unlink = driver.frame_meta().find_by_widget_id("inspector.mv.unlink_formula").ok_or("missing frozen unlink_formula")?;
@@ -1202,12 +1200,10 @@ fn verify_mv_grid_unlink_frozen_and_locales(driver: &mut EguiHumanPathDriver<'_,
     );
 
     // 8. Verify `inspector.mv.unlink_formula` renders cleanly without ellipsizing across all 14 Beta locales.
-    let mut unfrozen_doc = driver.state().app.document().clone();
-    unfrozen_doc.data_sheet_mut(&SheetId::new("mv-r23")).ok_or("mv-r23")?.frozen = false;
-    *driver.state_mut().app.session_mut() = Session::from_document(unfrozen_doc);
+    driver.state_mut().app.execute_command("sheet.unfreeze", json!({ "sheet_id": "mv-r23" })).map_err(|e| e.to_string())?;
     driver.state_mut().app.sync_views();
     for loc in BETA_LOCALE_CODES {
-        let _ = driver.state_mut().app.set_locale(loc);
+        assert_eq!(driver.state_mut().app.set_locale(loc), loc);
         driver.state_mut().app.sync_views();
         let loc_tokens = Tokens::from_theme_spec(&driver.state().app.theme, loc);
         driver.set_tokens(loc_tokens);

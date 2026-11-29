@@ -208,8 +208,9 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
                 return Err(EngineError::with_code(ErrorCode::Conflict, "floating note position must be finite"));
             }
             let clamped = [pos_pt[0].clamp(0.0, 2400.0) as f32, pos_pt[1].clamp(0.0, 2400.0) as f32];
-            app.egui_views.center_stage.note_positions_pt.insert((sheet_id, note_id.clone()), clamped);
-            app.egui_views.center_stage.focused_floating_note_id = Some(note_id);
+            let key = (sheet_id, note_id);
+            app.egui_views.center_stage.note_positions_pt.insert(key.clone(), clamped);
+            app.egui_views.center_stage.focused_floating_note_id = Some(key);
             app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::FloatingNotes;
             Ok(UiIntentOutcome::ShellUpdated)
         }
@@ -218,11 +219,12 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
                 .iter()
                 .find(|n| n.id.as_str() == note_id)
                 .is_some_and(|n| n.minimized);
-            let cur = app.nav.floating_notes_collapsed.get(&note_id).copied().unwrap_or(doc_min);
+            let key = (sheet_id, note_id);
+            let cur = app.nav.floating_notes_collapsed.get(&key).copied().unwrap_or(doc_min);
             let next = !cur;
-            app.nav.floating_notes_collapsed.insert(note_id.clone(), next);
-            app.egui_views.center_stage.note_collapsed.insert((sheet_id, note_id.clone()), next);
-            app.egui_views.center_stage.focused_floating_note_id = Some(note_id);
+            app.nav.floating_notes_collapsed.insert(key.clone(), next);
+            app.egui_views.center_stage.note_collapsed.insert(key.clone(), next);
+            app.egui_views.center_stage.focused_floating_note_id = Some(key);
             app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::FloatingNotes;
             Ok(UiIntentOutcome::ShellUpdated)
         }
@@ -1156,6 +1158,9 @@ fn execute_grid_clipboard_paste_with_transpose(
     if clip.is_empty() {
         return Ok(UiIntentOutcome::ShellUpdated);
     }
+    if transpose && start_coord.is_none() && app.grid.active_cell_for_sheet(&ds_id).is_none() && app.grid.active_x_cell_for_sheet(&ds_id).is_some() {
+        return Err(EngineError::with_code(ErrorCode::Conflict, "Paste Transpose is not supported on X/Time columns."));
+    }
     let anchor = start_coord.or_else(|| app.grid.active_cell_for_sheet(&ds_id)).unwrap_or(curvebook_tools::GridCellCoord::new(0, 0, 0));
     let clean_clip = clip.strip_prefix('\u{FEFF}').unwrap_or(&clip).replace('\0', "");
     let dec = app.locale_preset.decimal_separator;
@@ -1228,12 +1233,19 @@ fn apply_wave4_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
                         app.egui_views.fit_modal.method_saved_as_default = true;
                     }
                     _ => {
-                        if let curvebook_doc::AnalysisKind::DescriptiveStats(ref desc) = spec.kind {
-                            app.set_saved_descriptive_default(Some(desc.clone()));
+                        let mut default_spec = spec;
+                        if let curvebook_doc::AnalysisKind::DescriptiveStats(ref mut desc) = default_spec.kind {
+                            desc.save_as_default = false;
+                            if !desc.normality_only {
+                                app.set_saved_descriptive_default(Some(desc.clone()));
+                            }
                         }
-                        let disc = std::mem::discriminant(&spec.kind);
-                        app.egui_views.stats_modals.saved_defaults.retain(|d| std::mem::discriminant(&d.kind) != disc);
-                        app.egui_views.stats_modals.saved_defaults.push(spec);
+                        let key = crate::egui_shell::stats_modals::saved_default_kind_key(&default_spec.kind);
+                        app.egui_views
+                            .stats_modals
+                            .saved_defaults
+                            .retain(|d| crate::egui_shell::stats_modals::saved_default_kind_key(&d.kind) != key);
+                        app.egui_views.stats_modals.saved_defaults.push(default_spec);
                         app.egui_views.stats_modals.method_saved_as_default = true;
                     }
                 }
@@ -1368,33 +1380,41 @@ fn apply_place_selected_onto_new_layout(app: &mut UiApp, graph_ids: &[SheetId]) 
         return Ok(UiIntentOutcome::ShellUpdated);
     }
     let (rows, cols) = batch_layout_grid_dims(valid.len());
-    let create_out = app.execute_session_ui_cmd(
-        "layout.create",
-        serde_json::json!({
-            "grid_template": [rows, cols],
-            "title": format!("Layout ({})", valid.len()),
-        }),
-    )?;
-    let Some(created_raw) = create_out.payload.get("sheet_id").and_then(|v| v.as_str()) else {
+    let placed = valid.len().min(usize::from(rows) * usize::from(cols));
+    let placed_ids = &valid[..placed];
+    let layout_id = app.execute_atomic_group(|a| {
+        let create_out = a.execute_session_ui_cmd(
+            "layout.create",
+            serde_json::json!({
+                "grid_template": [rows, cols],
+                "title": format!("Layout ({placed})"),
+            }),
+        )?;
+        let Some(created_raw) = create_out.payload.get("sheet_id").and_then(|v| v.as_str()) else {
+            return Ok::<_, EngineError>(None);
+        };
+        let layout_id = SheetId::new(created_raw);
+        let mut composer = crate::dialogs_canvas::PageLayoutComposerState { rows, cols, ..Default::default() };
+        composer.layout_sheet_id = Some(layout_id.clone());
+        composer.arrange_grid(placed_ids, 14.0, 10.0);
+        let _ = a.execute_session_ui_cmd(
+            "layout.setSpec",
+            serde_json::json!({
+                "sheet_id": layout_id.as_str(),
+                "spec": composer.to_layout_spec(),
+            }),
+        )?;
+        let _ = a.execute_session_ui_cmd("sheet.select", serde_json::json!({ "sheet_id": layout_id.as_str() }))?;
+        Ok(Some(layout_id))
+    })?;
+    let Some(layout_id) = layout_id else {
         return Ok(UiIntentOutcome::ShellUpdated);
     };
-    let layout_id = SheetId::new(created_raw);
-    let mut composer = crate::dialogs_canvas::PageLayoutComposerState { rows, cols, ..Default::default() };
-    composer.layout_sheet_id = Some(layout_id.clone());
-    composer.arrange_grid(&valid, 14.0, 10.0);
-    let _ = app.execute_session_ui_cmd(
-        "layout.setSpec",
-        serde_json::json!({
-            "sheet_id": layout_id.as_str(),
-            "spec": composer.to_layout_spec(),
-        }),
-    )?;
-    let _ = app.execute_session_ui_cmd("sheet.select", serde_json::json!({ "sheet_id": layout_id.as_str() }))?;
     app.nav.gallery.open = false;
     app.sync_views();
     Ok(UiIntentOutcome::Ui {
         command_id: String::from("ui.gallery.placeOnNewLayout"),
-        result: Some(serde_json::json!({ "sheet_id": layout_id.as_str(), "panel_count": valid.len() })),
+        result: Some(serde_json::json!({ "sheet_id": layout_id.as_str(), "panel_count": placed })),
     })
 }
 
@@ -1494,7 +1514,8 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                     }
                     crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
                         if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
-                            let _ = app.execute_command("project.save", serde_json::json!({ "path": save_path }))?;
+                            let is_unpacked = app.session.file_path().is_some_and(curvebook_format::is_unpacked_project_dir);
+                            let _ = app.execute_command("project.save", serde_json::json!({ "path": save_path, "unpacked": is_unpacked }))?;
                             if !app.session.is_dirty() {
                                 return crate::import_preview_state::commit_spreadsheet_import_preview(app);
                             }

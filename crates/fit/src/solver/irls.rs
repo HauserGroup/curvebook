@@ -406,6 +406,82 @@ pub(in crate::solver) fn fit_cauchy_irls(
     Ok(best)
 }
 
+/// Robust Cauchy (Lorentzian) regression under curve-predicted heteroscedastic weights
+/// (`WeightingSource::PredictedY`, `W4-4`):
+/// 1. Run an initial unweighted Cauchy IRLS fit so outliers cannot distort initial predicted heights.
+/// 2. Compute predicted-Y base weights `w_i = 1 / |y_hat_i|^k`, then alternate solving the
+///    base-weighted Cauchy IRLS subproblem and refreshing `w_i` from the updated robust curve
+///    until parameter estimates stabilize.
+pub(in crate::solver) fn fit_cauchy_predicted_y_irls(
+    model: &dyn ParametricModel,
+    layout: &ParameterLayout,
+    obs: &mut [ObsRecord],
+    init_theta: &[f64],
+    config: &SolverConfig,
+) -> Result<LmRunOutput, FitError> {
+    reset_observations_unweighted(obs)?;
+    let mut last_out = fit_cauchy_irls(model, layout, obs, init_theta, config)?;
+    if matches!(last_out.status, FitStatus::Diverged | FitStatus::BadInitialValues) {
+        return Ok(last_out);
+    }
+    if !apply_predicted_y_weights(obs, &last_out.y_hat, config.weighting) {
+        last_out.status = FitStatus::ImpossibleWeights;
+        return Ok(last_out);
+    }
+    let k_free = layout.k_free();
+    if k_free == 0 {
+        finalize_cauchy_weighted_residuals(obs, &mut last_out, 0);
+        return Ok(last_out);
+    }
+
+    let mut total_iters = last_out.iterations;
+    let mut outer_converged = false;
+    let max_passes = config.max_iters.clamp(1, 25);
+    for _ in 0..max_passes {
+        let prev_theta = last_out.theta.clone();
+        let w_y_scale = obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
+        let Some((w_res, y_hat, ss)) = eval_residuals_with_domain(model, layout, obs, &prev_theta, false) else {
+            last_out.iterations = total_iters;
+            last_out.status = FitStatus::ImpossibleWeights;
+            return Ok(last_out);
+        };
+        let seed_out = LmRunOutput {
+            theta: prev_theta.clone(),
+            weighted_res: w_res,
+            y_hat,
+            weighted_ss: ss,
+            j_mat: last_out.j_mat.clone(),
+            status: FitStatus::Converged,
+            iterations: 0,
+        };
+        let next = run_cauchy_irls_loop(model, layout, obs, seed_out, config, w_y_scale)?;
+        total_iters = total_iters.saturating_add(next.iterations);
+        if !apply_predicted_y_weights(obs, &next.y_hat, config.weighting) {
+            let mut failed = next;
+            failed.iterations = total_iters;
+            failed.status = FitStatus::ImpossibleWeights;
+            return Ok(failed);
+        }
+        let next_w_y_scale = obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
+        let max_step = irls_theta_step(&prev_theta, &next.theta, &next.j_mat, next_w_y_scale);
+        last_out = next;
+        if last_out.status == FitStatus::Diverged {
+            break;
+        }
+        if last_out.status == FitStatus::Converged && max_step < 1e-7 {
+            outer_converged = true;
+            break;
+        }
+    }
+
+    last_out.iterations = total_iters;
+    if !outer_converged && last_out.status != FitStatus::Diverged {
+        last_out.status = FitStatus::HitMaxIters;
+    }
+    finalize_cauchy_weighted_residuals(obs, &mut last_out, k_free);
+    Ok(last_out)
+}
+
 /// Curve-predicted weighted least squares by iteratively reweighted least squares (IRLS;
 /// Carroll & Ruppert 1988; Motulsky & Christopoulos 2004):
 /// 1. Run an unweighted (`w_i = 1`) Levenberg–Marquardt fit from `init_theta` so inaccurate

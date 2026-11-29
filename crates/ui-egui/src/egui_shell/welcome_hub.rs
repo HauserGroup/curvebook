@@ -333,6 +333,7 @@ pub struct WelcomeHubEguiState {
     /// Remembers whether **Reuse an Analysis** last showed **Clone Pipeline** (`true`) or **New from Template** (`false`).
     pub reuse_prefers_clone: bool,
     pub clone_options_open: bool,
+    pub clone_options_snapshot: Option<WelcomeSchemaDraft>,
     pub open_file_path_draft: String,
     pub open_file_request_count: u64,
     pub template_error: Option<String>,
@@ -635,9 +636,7 @@ fn sync_clone_replicates_for_source(schema: &mut WelcomeSchemaDraft, ds: &DataSh
     if let Some((count, _range)) = source_sheet_replicate_count(ds) {
         schema.clone_override_replicates_count = count;
     }
-    if clone_override_replicates_capability(ds, schema.clone_clear_values).is_err() {
-        schema.clone_override_replicates = false;
-    }
+    schema.clone_override_replicates = false;
 }
 
 fn format_clone_pipeline_summary(doc: &ProjectDocument, schema: &WelcomeSchemaDraft, locale: &str) -> String {
@@ -2042,6 +2041,7 @@ fn render_middle_clone_pipeline(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>
         },
     ) && enabled
     {
+        state.clone_options_snapshot = Some(state.schema.clone());
         state.clone_options_open = true;
     }
 }
@@ -2515,6 +2515,7 @@ fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHubEguiState,
                     }
                 }
                 intents.push_engine("sheet.clonePipeline", params);
+                state.schema.clone_override_replicates = false;
                 intents.push(UiIntent::SetLauncherOpen { open: false });
             }
         }
@@ -2540,6 +2541,9 @@ fn render_clone_options_submodal(
         let (_, bg_resp) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(screen, CornerRadius::ZERO, tokens.scrim);
         if bg_resp.clicked() || (enabled && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
+            if let Some(snap) = state.clone_options_snapshot.take() {
+                state.schema = snap;
+            }
             state.clone_options_open = false;
         }
 
@@ -2562,183 +2566,188 @@ fn render_clone_options_submodal(
                     meta,
                 );
                 ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("welcome_clone_options_scroll")
+                    .max_height((modal_h - 86.0).max(96.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if render_check_toggle(
+                            ui,
+                            tokens,
+                            meta,
+                            CheckToggleSpec {
+                                widget_id: "welcome.clone.preserve_links",
+                                label: tr(locale, "welcome.clone.analyses"),
+                                checked: state.schema.clone_include_downstream,
+                                enabled,
+                                disabled_reason: None,
+                                z_layer: z,
+                            },
+                        ) && enabled
+                        {
+                            state.schema.clone_include_downstream = !state.schema.clone_include_downstream;
+                        }
 
-                if render_check_toggle(
-                    ui,
-                    tokens,
-                    meta,
-                    CheckToggleSpec {
-                        widget_id: "welcome.clone.preserve_links",
-                        label: tr(locale, "welcome.clone.analyses"),
-                        checked: state.schema.clone_include_downstream,
-                        enabled,
-                        disabled_reason: None,
-                        z_layer: z,
-                    },
-                ) && enabled
-                {
-                    state.schema.clone_include_downstream = !state.schema.clone_include_downstream;
-                }
+                        if render_check_toggle(
+                            ui,
+                            tokens,
+                            meta,
+                            CheckToggleSpec {
+                                widget_id: "welcome.clone.graphs",
+                                label: tr(locale, "welcome.clone.graphs"),
+                                checked: state.schema.clone_graphs,
+                                enabled: enabled && state.schema.clone_include_downstream,
+                                disabled_reason: None,
+                                z_layer: z,
+                            },
+                        ) && enabled
+                            && state.schema.clone_include_downstream
+                        {
+                            state.schema.clone_graphs = !state.schema.clone_graphs;
+                        }
 
-                if render_check_toggle(
-                    ui,
-                    tokens,
-                    meta,
-                    CheckToggleSpec {
-                        widget_id: "welcome.clone.graphs",
-                        label: tr(locale, "welcome.clone.graphs"),
-                        checked: state.schema.clone_graphs,
-                        enabled: enabled && state.schema.clone_include_downstream,
-                        disabled_reason: None,
-                        z_layer: z,
-                    },
-                ) && enabled
-                    && state.schema.clone_include_downstream
-                {
-                    state.schema.clone_graphs = !state.schema.clone_graphs;
-                }
+                        if render_check_toggle(
+                            ui,
+                            tokens,
+                            meta,
+                            CheckToggleSpec {
+                                widget_id: "welcome.clone.layouts",
+                                label: tr(locale, "welcome.clone.layouts"),
+                                checked: state.schema.clone_layouts,
+                                enabled: enabled && state.schema.clone_include_downstream,
+                                disabled_reason: None,
+                                z_layer: z,
+                            },
+                        ) && enabled
+                            && state.schema.clone_include_downstream
+                        {
+                            state.schema.clone_layouts = !state.schema.clone_layouts;
+                        }
 
-                if render_check_toggle(
-                    ui,
-                    tokens,
-                    meta,
-                    CheckToggleSpec {
-                        widget_id: "welcome.clone.layouts",
-                        label: tr(locale, "welcome.clone.layouts"),
-                        checked: state.schema.clone_layouts,
-                        enabled: enabled && state.schema.clone_include_downstream,
-                        disabled_reason: None,
-                        z_layer: z,
-                    },
-                ) && enabled
-                    && state.schema.clone_include_downstream
-                {
-                    state.schema.clone_layouts = !state.schema.clone_layouts;
-                }
+                        ui.add_space(6.0);
+                        let row_w = (ui.available_width() - 8.0).max(120.0);
+                        if render_pill_button(
+                            ui,
+                            row_w,
+                            tokens,
+                            meta,
+                            LabelSpec {
+                                widget_id: "welcome.clone.copy_data",
+                                role: "radio",
+                                a11y_role: egui::Role::RadioButton,
+                                label: "Copy existing data",
+                                command_id: None,
+                                selected: !state.schema.clone_clear_values,
+                                enabled,
+                                disabled_reason: None,
+                                z_layer: z,
+                            },
+                        ) && enabled
+                        {
+                            state.schema.clone_clear_values = false;
+                        }
+                        ui.add_space(2.0);
+                        if render_pill_button(
+                            ui,
+                            row_w,
+                            tokens,
+                            meta,
+                            LabelSpec {
+                                widget_id: "welcome.clone.clear_data",
+                                role: "radio",
+                                a11y_role: egui::Role::RadioButton,
+                                label: tr(locale, "welcome.clone.clear_y"),
+                                command_id: None,
+                                selected: state.schema.clone_clear_values,
+                                enabled,
+                                disabled_reason: None,
+                                z_layer: z,
+                            },
+                        ) && enabled
+                        {
+                            state.schema.clone_clear_values = true;
+                        }
 
-                ui.add_space(6.0);
-                let row_w = (ui.available_width() - 8.0).max(120.0);
-                if render_pill_button(
-                    ui,
-                    row_w,
-                    tokens,
-                    meta,
-                    LabelSpec {
-                        widget_id: "welcome.clone.copy_data",
-                        role: "radio",
-                        a11y_role: egui::Role::RadioButton,
-                        label: "Copy existing data",
-                        command_id: None,
-                        selected: !state.schema.clone_clear_values,
-                        enabled,
-                        disabled_reason: None,
-                        z_layer: z,
-                    },
-                ) && enabled
-                {
-                    state.schema.clone_clear_values = false;
-                }
-                ui.add_space(2.0);
-                if render_pill_button(
-                    ui,
-                    row_w,
-                    tokens,
-                    meta,
-                    LabelSpec {
-                        widget_id: "welcome.clone.clear_data",
-                        role: "radio",
-                        a11y_role: egui::Role::RadioButton,
-                        label: tr(locale, "welcome.clone.clear_y"),
-                        command_id: None,
-                        selected: state.schema.clone_clear_values,
-                        enabled,
-                        disabled_reason: None,
-                        z_layer: z,
-                    },
-                ) && enabled
-                {
-                    state.schema.clone_clear_values = true;
-                }
+                        ui.add_space(4.0);
+                        if render_check_toggle(
+                            ui,
+                            tokens,
+                            meta,
+                            CheckToggleSpec {
+                                widget_id: "welcome.clone.keep_x",
+                                label: tr(locale, "welcome.clone.keep_x"),
+                                checked: state.schema.clone_keep_x,
+                                enabled,
+                                disabled_reason: None,
+                                z_layer: z,
+                            },
+                        ) && enabled
+                        {
+                            state.schema.clone_keep_x = !state.schema.clone_keep_x;
+                        }
 
-                ui.add_space(4.0);
-                if render_check_toggle(
-                    ui,
-                    tokens,
-                    meta,
-                    CheckToggleSpec {
-                        widget_id: "welcome.clone.keep_x",
-                        label: tr(locale, "welcome.clone.keep_x"),
-                        checked: state.schema.clone_keep_x,
-                        enabled,
-                        disabled_reason: None,
-                        z_layer: z,
-                    },
-                ) && enabled
-                {
-                    state.schema.clone_keep_x = !state.schema.clone_keep_x;
-                }
+                        if render_check_toggle(
+                            ui,
+                            tokens,
+                            meta,
+                            CheckToggleSpec {
+                                widget_id: "welcome.clone.rerun_analyses",
+                                label: "Re-run analyses immediately",
+                                checked: state.schema.clone_rerun_analyses,
+                                enabled: enabled && state.schema.clone_include_downstream,
+                                disabled_reason: None,
+                                z_layer: z,
+                            },
+                        ) && enabled
+                            && state.schema.clone_include_downstream
+                        {
+                            state.schema.clone_rerun_analyses = !state.schema.clone_rerun_analyses;
+                        }
 
-                if render_check_toggle(
-                    ui,
-                    tokens,
-                    meta,
-                    CheckToggleSpec {
-                        widget_id: "welcome.clone.rerun_analyses",
-                        label: "Re-run analyses immediately",
-                        checked: state.schema.clone_rerun_analyses,
-                        enabled: enabled && state.schema.clone_include_downstream,
-                        disabled_reason: None,
-                        z_layer: z,
-                    },
-                ) && enabled
-                    && state.schema.clone_include_downstream
-                {
-                    state.schema.clone_rerun_analyses = !state.schema.clone_rerun_analyses;
-                }
+                        let override_cap = match state.schema.clone_source_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)) {
+                            Some(ds) => clone_override_replicates_capability(ds, state.schema.clone_clear_values),
+                            None => Err("Select a Data table to clone"),
+                        };
+                        let (override_allowed, override_range, override_disabled_reason) = match override_cap {
+                            Ok(range) => (true, range, (!enabled).then_some("Blocked by modal")),
+                            Err(reason) => {
+                                state.schema.clone_override_replicates = false;
+                                (false, 1..=256, Some(reason))
+                            }
+                        };
+                        let override_checkbox_enabled = enabled && override_allowed;
+                        if render_check_toggle(
+                            ui,
+                            tokens,
+                            meta,
+                            CheckToggleSpec {
+                                widget_id: "welcome.clone.override_replicates",
+                                label: tr_or_fallback(locale, "welcome.clone.override_replicates", "Override replicate subcolumns"),
+                                checked: state.schema.clone_override_replicates,
+                                enabled: override_checkbox_enabled,
+                                disabled_reason: override_disabled_reason,
+                                z_layer: z,
+                            },
+                        ) && override_checkbox_enabled
+                        {
+                            state.schema.clone_override_replicates = !state.schema.clone_override_replicates;
+                        }
 
-                let override_cap = match state.schema.clone_source_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)) {
-                    Some(ds) => clone_override_replicates_capability(ds, state.schema.clone_clear_values),
-                    None => Err("Select a Data table to clone"),
-                };
-                let (override_allowed, override_range, override_disabled_reason) = match override_cap {
-                    Ok(range) => (true, range, (!enabled).then_some("Blocked by modal")),
-                    Err(reason) => {
-                        state.schema.clone_override_replicates = false;
-                        (false, 1..=256, Some(reason))
-                    }
-                };
-                let override_checkbox_enabled = enabled && override_allowed;
-                if render_check_toggle(
-                    ui,
-                    tokens,
-                    meta,
-                    CheckToggleSpec {
-                        widget_id: "welcome.clone.override_replicates",
-                        label: tr_or_fallback(locale, "welcome.clone.override_replicates", "Override replicate subcolumns"),
-                        checked: state.schema.clone_override_replicates,
-                        enabled: override_checkbox_enabled,
-                        disabled_reason: override_disabled_reason,
-                        z_layer: z,
-                    },
-                ) && override_checkbox_enabled
-                {
-                    state.schema.clone_override_replicates = !state.schema.clone_override_replicates;
-                }
-
-                let stepper_enabled = override_checkbox_enabled && state.schema.clone_override_replicates;
-                state.schema.clone_override_replicates_count = render_usize_stepper(
-                    ui,
-                    tokens,
-                    meta,
-                    StepperSpec {
-                        widget_id: "welcome.clone.override_replicates_count",
-                        label: tr_or_fallback(locale, "welcome.clone.replicates_count", "Replicates"),
-                        value: state.schema.clone_override_replicates_count.clamp(*override_range.start(), *override_range.end()),
-                        range: override_range,
-                        enabled: stepper_enabled,
-                        z_layer: z,
-                    },
-                );
+                        let stepper_enabled = override_checkbox_enabled && state.schema.clone_override_replicates;
+                        state.schema.clone_override_replicates_count = render_usize_stepper(
+                            ui,
+                            tokens,
+                            meta,
+                            StepperSpec {
+                                widget_id: "welcome.clone.override_replicates_count",
+                                label: tr_or_fallback(locale, "welcome.clone.replicates_count", "Replicates"),
+                                value: state.schema.clone_override_replicates_count.clamp(*override_range.start(), *override_range.end()),
+                                range: override_range,
+                                enabled: stepper_enabled,
+                                z_layer: z,
+                            },
+                        );
+                    });
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -2758,6 +2767,9 @@ fn render_clone_options_submodal(
                         },
                     ) && enabled
                     {
+                        if let Some(snap) = state.clone_options_snapshot.take() {
+                            state.schema = snap;
+                        }
                         state.clone_options_open = false;
                     }
                     if render_action_button(
@@ -2776,6 +2788,7 @@ fn render_clone_options_submodal(
                         },
                     ) && enabled
                     {
+                        state.clone_options_snapshot = None;
                         state.clone_options_open = false;
                     }
                 });

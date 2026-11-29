@@ -3,9 +3,8 @@
 //! graph-wide styling (`Palette`, `Grouped Arrangement`, `Orientation`), and collapsible `Advanced`.
 
 use curvebook_doc::{
-    AnalysisKind, CartesianOrientation, ColorChannelMapping, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, ErrorBarMetric,
-    GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement, LineConnectionKind, ReplicateLineMode, ResultSheet, SeriesSpec,
-    SummaryMeasure,
+    AnalysisKind, CartesianOrientation, ColorChannelMapping, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, ErrorBarMetric, GraphKind,
+    GraphSheet, GraphicalDataObject, GroupedArrangement, LineConnectionKind, ReplicateLineMode, ResultSheet, SeriesSpec, SummaryMeasure,
 };
 use curvebook_palette::{CvdKind, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8, simulate_cvd};
 use egui::{Color32, CornerRadius, Sense, Vec2};
@@ -17,19 +16,17 @@ use crate::egui_shell::ui_kit::{
     action_menu_popup, choice_row, segmented_control,
 };
 use crate::egui_shell::unit_spinners::ScrubUnitFieldConfig;
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, rgba8_to_color32, widgets};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, rgba8_to_color32, widgets};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    SeriesChipSwatch, StudioButtonSpec, StudioChipSpec, StudioLengthSpinnerSpec, StudioMenuTriggerSpec, StudioPaletteCardSpec,
-    StudioSeriesChipSpec, studio_chip, studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_menu_trigger,
-    studio_numeric_spinner, studio_palette_card, studio_series_chip, studio_sized_button,
+    SeriesChipSwatch, StudioButtonSpec, StudioChipSpec, StudioLengthSpinnerSpec, StudioMenuTriggerSpec, StudioPaletteCardSpec, StudioSeriesChipSpec,
+    studio_chip, studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_menu_trigger, studio_numeric_spinner,
+    studio_palette_card, studio_series_chip, studio_sized_button,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
-use super::{
-    GraphInspectorPopup, advanced_mv_heatmap, push_per_series_patches, push_series_patch, series_primary_color, set_series_primary_color,
-};
+use super::{GraphInspectorPopup, advanced_mv_heatmap, push_per_series_patches, push_series_patch, series_primary_color, set_series_primary_color};
 
 const COMMON_PALETTES: [(PaletteId, &str); 4] = [
     (PaletteId::OkabeIto, "Okabe-Ito"),
@@ -163,13 +160,7 @@ fn uniform_eb_direction(targets: &[SeriesSpec]) -> Option<ErrorBarDirection> {
     dirs.all(|d| d == first).then_some(first)
 }
 
-fn push_existing_error_bar_patch(
-    gs: &GraphSheet,
-    sel_idx: usize,
-    apply_all: bool,
-    eb_patch: Value,
-    intents: &mut PendingUiIntents,
-) {
+fn push_existing_error_bar_patch(gs: &GraphSheet, sel_idx: usize, apply_all: bool, eb_patch: Value, intents: &mut PendingUiIntents) {
     if apply_all {
         let all_enabled = gs.spec.series.iter().all(|s| s.y_error_bars.is_some());
         if all_enabled {
@@ -206,12 +197,7 @@ fn build_display_gdo(target_bar: bool, color: Rgba8) -> GraphicalDataObject {
     } else {
         GraphicalDataObject::ScatterAndLine {
             marker: Some(MarkerStyle { fill_color: color, stroke_color: color, ..MarkerStyle::default() }),
-            line: Some(ConnectingLineStyle {
-                kind: LineConnectionKind::PointToPoint,
-                dash_style: LineDashStyle::Solid,
-                stroke_width_pt: 1.5,
-                color,
-            }),
+            line: Some(ConnectingLineStyle { kind: LineConnectionKind::PointToPoint, dash_style: LineDashStyle::Solid, stroke_width_pt: 1.5, color }),
             area_fill: None,
             replicate_lines: ReplicateLineMode::SummaryCenter,
         }
@@ -418,13 +404,8 @@ fn render_series_selector(
         row.spacing_mut().item_spacing = Vec2::splat(gap);
 
         if gs.spec.series.len() > 1 {
-            let multi_swatches: Vec<Color32> = gs
-                .spec
-                .series
-                .iter()
-                .take(3)
-                .map(|s| rgba8_to_color32(series_primary_color(s).with_alpha(255)))
-                .collect();
+            let multi_swatches: Vec<Color32> =
+                gs.spec.series.iter().take(3).map(|s| rgba8_to_color32(series_primary_color(s).with_alpha(255))).collect();
             if studio_series_chip(
                 row,
                 tokens,
@@ -1202,10 +1183,7 @@ fn render_data_advanced_section(
         });
 
         // Show symbols toggle (ScatterAndLine / BeforeAfterLines)
-        if targets
-            .iter()
-            .any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. } | GraphicalDataObject::BeforeAfterLines { .. }))
-        {
+        if targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. } | GraphicalDataObject::BeforeAfterLines { .. })) {
             let show_symbols = targets.iter().all(|s| current_series_marker(s).is_some());
             ui.add_space(group_gap);
             if choice_row(
@@ -1226,13 +1204,36 @@ fn render_data_advanced_section(
                     tooltip_mode: TooltipMode::Standard,
                 },
             ) {
-                let mut fields = Map::new();
-                if show_symbols {
-                    fields.insert(String::from("marker"), Value::Null);
+                if !show_symbols && apply_all {
+                    let cmds: Vec<(String, Value)> = gs
+                        .spec
+                        .series
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, s)| {
+                            let color = series_primary_color(s);
+                            (
+                                String::from("graph.setSeries"),
+                                json!({
+                                    "sheet_id": gs.id.as_str(),
+                                    "series_index": idx,
+                                    "marker": MarkerStyle { fill_color: color, stroke_color: color, ..MarkerStyle::default() },
+                                }),
+                            )
+                        })
+                        .collect();
+                    intents.push(UiIntent::EngineCommandGroup { commands: cmds });
                 } else {
-                    fields.insert(String::from("marker"), json!({}));
+                    let mut fields = Map::new();
+                    if show_symbols {
+                        fields.insert(String::from("marker"), Value::Null);
+                    } else {
+                        let color = series_primary_color(series);
+                        fields
+                            .insert(String::from("marker"), json!(MarkerStyle { fill_color: color, stroke_color: color, ..MarkerStyle::default() }));
+                    }
+                    push_series_patch(gs, sel_idx, apply_all, fields, intents);
                 }
-                push_series_patch(gs, sel_idx, apply_all, fields, intents);
             }
         }
 
@@ -1271,9 +1272,7 @@ fn render_data_advanced_section(
                                 .series
                                 .iter()
                                 .enumerate()
-                                .map(|(idx, s)| {
-                                    json!({ "series_index": idx, "gdo": build_display_gdo(target_bar, series_primary_color(s)) })
-                                })
+                                .map(|(idx, s)| json!({ "series_index": idx, "gdo": build_display_gdo(target_bar, series_primary_color(s)) }))
                                 .collect();
                             push_per_series_patches(gs, patches, intents);
                         } else {

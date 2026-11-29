@@ -1837,16 +1837,12 @@ fn collect_nonlinear_diagnostics(res: &ResultSheet) -> NonlinearDiagnosticsSumma
     let total = res.fitted_curves.len();
     let failing_datasets_summary = match (not_converged_datasets.is_empty(), ambiguous_datasets.is_empty()) {
         (true, true) => None,
-        (false, true) => Some(format!(
-            "Did not converge in {} of {total} datasets ({})",
-            not_converged_datasets.len(),
-            not_converged_datasets.join(", ")
-        )),
-        (true, false) => Some(format!(
-            "Ambiguous / unbounded fits in {} of {total} datasets ({})",
-            ambiguous_datasets.len(),
-            ambiguous_datasets.join(", ")
-        )),
+        (false, true) => {
+            Some(format!("Did not converge in {} of {total} datasets ({})", not_converged_datasets.len(), not_converged_datasets.join(", ")))
+        }
+        (true, false) => {
+            Some(format!("Ambiguous / unbounded fits in {} of {total} datasets ({})", ambiguous_datasets.len(), ambiguous_datasets.join(", ")))
+        }
         (false, false) => Some(format!(
             "Did not converge in {} of {total} datasets ({}); ambiguous / unbounded fits in {} ({})",
             not_converged_datasets.len(),

@@ -234,9 +234,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
             } else {
                 match &series_spec.gdo {
                     GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => Some(l.color),
-                    _ if data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some() => {
-                        Some(curve_color)
-                    }
+                    _ if data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some() => Some(curve_color),
                     _ => None,
                 }
             },

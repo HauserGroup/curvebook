@@ -126,7 +126,7 @@ pub(super) fn extract_multiline_or_tab_x_input(ui: &Ui, app: &UiApp) -> Option<S
     if direct.is_some() {
         return direct;
     }
-    if pressed_key_event_modifiers(ui, Key::V).is_some_and(|m| m.command || m.mac_cmd || m.ctrl)
+    if pressed_key_event_modifiers(ui, Key::V).is_some_and(|m| !m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl))
         && let Some(clip) = read_clipboard_text_for_x_paste(ui, app)
         && (clip.contains('\n') || clip.contains('\r') || clip.contains('\t'))
     {
@@ -185,7 +185,7 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
     }
 
     let cut_key = ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Cut)))
-        || pressed_key_event_modifiers(ui, Key::X).is_some_and(|m| m.command || m.mac_cmd || m.ctrl);
+        || pressed_key_event_modifiers(ui, Key::X).is_some_and(|m| !m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl));
     if cut_key {
         if let Some((xr0, xr1, xs0, xs1)) = fstate.aux.selected_x_bounds() {
             copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
@@ -212,7 +212,8 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
             _ => None,
         })
     });
-    let paste_key = paste_event_text.is_some() || pressed_key_event_modifiers(ui, Key::V).is_some_and(|m| m.command || m.mac_cmd || m.ctrl);
+    let paste_key = paste_event_text.is_some()
+        || pressed_key_event_modifiers(ui, Key::V).is_some_and(|m| !m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl));
     if paste_key {
         if let Some((xr0, _, xs0, _)) = fstate.aux.selected_x_bounds() {
             if let Some(clip) = paste_event_text.or_else(|| read_clipboard_text_for_x_paste(ui, app)) {

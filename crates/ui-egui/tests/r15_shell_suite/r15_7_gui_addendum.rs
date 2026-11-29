@@ -271,7 +271,9 @@ fn r15_gui_32_column_cell_right_click_cut_and_canvas_copy_image() -> Result<(), 
 
 #[test]
 fn r15_gui_33_about_modal_closes_via_button_and_escape_without_internal_clutter() -> Result<(), String> {
-    let mut driver = make_driver(seed_xy_data_and_graph_app()?, 1440.0, 800.0);
+    let mut app = seed_xy_data_and_graph_app()?;
+    app.set_clipboard_adapter(std::sync::Arc::new(curvebook_ui_egui::os_integration::StubPlatformClipboardAdapter::default()));
+    let mut driver = make_driver(app, 1440.0, 800.0);
     assert!(driver.frame_meta().find_by_widget_id("toolbar.help.about").is_none());
     driver.click_widget_id("menu.help")?;
     driver.click_widget_id("menu.app.about")?;

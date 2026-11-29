@@ -12,6 +12,8 @@ mod layout_export;
 mod print_dialog;
 mod r13_dialogs;
 mod results_hooks;
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) use results_hooks::format_compact_f64;
 mod workspace_dialogs;
 
 #[cfg(test)]

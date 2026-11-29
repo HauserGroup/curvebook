@@ -310,7 +310,7 @@ pub fn render_app_modal(
     intents: &mut PendingUiIntents,
 ) -> AppModalFrameReport {
     if host_unsaved_close || state.unsaved_changes_open {
-        return render_unsaved_modal(ctx, app, tokens, meta, intents);
+        return render_unsaved_modal(ctx, app, state, tokens, meta, intents);
     }
     if state.preferences_open {
         return render_preferences_modal(ctx, app, state, tokens, meta, intents);
@@ -353,6 +353,7 @@ pub fn render_app_modal(
 fn render_unsaved_modal(
     ctx: &Context,
     app: &UiApp,
+    state: &AppModalsEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -384,7 +385,16 @@ fn render_unsaved_modal(
         intents,
         |_, _, _| {},
         |ui, _, _| {
-            ui.add(egui::Label::new(tr(locale, "w6.view.shell.unsaved_prompt")).wrap());
+            let prompt_txt = if state.unsaved_changes_context == UnsavedChangesPromptContext::ImportDataOpenAsNewProject {
+                crate::i18n::tr_or_fallback(
+                    locale,
+                    "dialog.unsaved.import_new_project_prompt",
+                    "You have unsaved changes. Save before replacing the current project with imported data?",
+                )
+            } else {
+                tr(locale, "w6.view.shell.unsaved_prompt")
+            };
+            ui.add(egui::Label::new(prompt_txt).wrap());
         },
         |ui, meta, intents| {
             let dont_save_lbl = tr(locale, "w6.view.shell.dont_save");
@@ -2109,9 +2119,13 @@ pub(crate) fn render_about_modal(
     let build_sha = option_env!("CURVEBOOK_BUILD_SHA");
     let version_line = format_about_version_line(env!("CARGO_PKG_VERSION"), build_sha);
     let copied_id = egui::Id::unique(("egui_shell_app_modal", "dialog.about.copied"));
+    let unavail_id = egui::Id::unique("about.copy_version.unavailable");
 
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-        ctx.data_mut(|d| d.insert_temp(copied_id, false));
+        ctx.data_mut(|d| {
+            d.insert_temp(copied_id, false);
+            d.insert_temp(unavail_id, false);
+        });
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -2125,7 +2139,10 @@ pub(crate) fn render_about_modal(
             ui.set_width(inner_w);
             ui.heading(title);
             if render_modal_close_x_button(ui, "dialog.about.close", close_lbl, tokens, meta) {
-                ctx.data_mut(|d| d.insert_temp(copied_id, false));
+                ctx.data_mut(|d| {
+                    d.insert_temp(copied_id, false);
+                    d.insert_temp(unavail_id, false);
+                });
                 intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
             }
         });
@@ -2193,14 +2210,14 @@ pub(crate) fn render_about_modal(
                     },
                     tokens,
                 );
-                if copy_resp.clicked() {
+                if copy_resp.clicked() && !ctx.will_discard() {
                     let summary = format_about_diagnostic_summary(app, build_sha);
                     let status = app
                         .write_clipboard_text(&summary)
                         .unwrap_or_else(|err| crate::os_integration::OsAdapterStatus::unavailable("os-pasteboard", err));
                     ctx.data_mut(|d| {
-                        d.insert_temp(copied_id, true);
-                        d.insert_temp(egui::Id::unique("about.copy_version.unavailable"), !status.available);
+                        d.insert_temp(copied_id, status.available);
+                        d.insert_temp(unavail_id, !status.available);
                     });
                 }
             },
@@ -2219,7 +2236,10 @@ pub(crate) fn render_about_modal(
                     tokens,
                 );
                 if cite_resp.clicked() {
-                    ctx.data_mut(|d| d.insert_temp(copied_id, false));
+                    ctx.data_mut(|d| {
+                        d.insert_temp(copied_id, false);
+                        d.insert_temp(unavail_id, false);
+                    });
                     intents.push_ui("app.cite", json!({}));
                 }
                 let feedback_resp = app_button(
@@ -2236,18 +2256,24 @@ pub(crate) fn render_about_modal(
                     tokens,
                 );
                 if feedback_resp.clicked() {
-                    ctx.data_mut(|d| d.insert_temp(copied_id, false));
+                    ctx.data_mut(|d| {
+                        d.insert_temp(copied_id, false);
+                        d.insert_temp(unavail_id, false);
+                    });
                     intents.push_ui("app.feedback", json!({}));
                 }
             },
         );
-        if ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("about.copy_version.unavailable")).unwrap_or(false)) {
+        if ctx.data(|d| d.get_temp::<bool>(unavail_id).unwrap_or(false)) {
             ui.label(egui::RichText::new("Host clipboard unavailable in this session.").small().color(tokens.text_muted));
         }
     });
 
     if modal_resp.backdrop_response.clicked() {
-        ctx.data_mut(|d| d.insert_temp(copied_id, false));
+        ctx.data_mut(|d| {
+            d.insert_temp(copied_id, false);
+            d.insert_temp(unavail_id, false);
+        });
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -2282,12 +2308,12 @@ fn render_cite_copy_block(ui: &mut Ui, app: &UiApp, spec: CiteCopyBlock<'_>, tok
             AppBtn { widget_id: spec.btn_widget_id, label: lbl, command_id: None, selected: false, enabled: true, disabled_reason: None },
             tokens,
         );
-        if resp.clicked() {
+        if resp.clicked() && !ui.ctx().will_discard() {
             let status = app
                 .write_clipboard_text(spec.content)
                 .unwrap_or_else(|err| crate::os_integration::OsAdapterStatus::unavailable("os-pasteboard", err));
             ui.ctx().data_mut(|d| {
-                d.insert_temp(spec.copied_id, true);
+                d.insert_temp(spec.copied_id, status.available);
                 d.insert_temp(spec.unavail_id, !status.available);
             });
         }

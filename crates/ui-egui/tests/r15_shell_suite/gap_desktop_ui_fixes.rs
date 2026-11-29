@@ -691,10 +691,8 @@ fn partial_failed_multi_curve_fit_shows_diagnostic_banner_and_graph_notice() -> 
     // Graph sheet shows the fit-specific unconverged curve banner notice instead of mislabeling it as clipping.
     driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "g_3" }))?;
     driver.run_settled();
-    let graph_banner = driver
-        .frame_meta()
-        .find_by_widget_id("canvas.clipping_banner")
-        .ok_or("expected graph notice banner when a curve did not converge")?;
+    let graph_banner =
+        driver.frame_meta().find_by_widget_id("canvas.clipping_banner").ok_or("expected graph notice banner when a curve did not converge")?;
     let graph_text = graph_banner.full_label.as_deref().unwrap_or(graph_banner.label.as_str());
     assert!(graph_text.contains("1 fitted curve did not converge"), "rendered graph banner: {graph_text:?}");
     Ok(())

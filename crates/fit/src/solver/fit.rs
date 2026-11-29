@@ -25,12 +25,12 @@ use crate::solver::inference::{
     compute_adj_r_squared, compute_r_squared, compute_rmse, rout_detect_outliers_mb2006, unscaled_cov_for_stable_subspace,
     unscaled_cov_from_diag_or_j, wald_ci_bounds,
 };
-use crate::solver::irls::{finalize_cauchy_weighted_residuals, fit_cauchy_irls, fit_poisson_irls, fit_predicted_y_irls};
+use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, apply_predicted_y_weights, build_observations_with_source, model_dataset_index, obs_replicate_count,
-    ode_budget_error, uses_replicate_summary_moments, uses_shared_global,
+    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, obs_replicate_count, ode_budget_error, uses_replicate_summary_moments,
+    uses_shared_global,
 };
-use crate::solver::lm::{LmRunOutput, eval_predictions_into, eval_residuals_with_domain, solve_with_warm_start};
+use crate::solver::lm::{LmRunOutput, eval_predictions_into, solve_with_warm_start};
 use crate::solver::profile::{solve_profile_subproblem, solve_profile_subproblem_poisson};
 use crate::solver::results::{FittedDatasetResult, FittedParameterSummary, InferenceAvailability, NonlinearFitResult, SolverConfig};
 use crate::types::{DataPoint, DatasetSeries, HookContext, collapse_datasets_to_row_means, filter_datasets_by_range};
@@ -166,8 +166,11 @@ pub(in crate::solver) fn fit_plot_function_only(
 
     for (ds_local_idx, ds) in datasets.iter().enumerate() {
         let ds_params = layout.expand_params(&theta, ds_local_idx);
-        let eval_ds_idx = model_dataset_index(model, ds_local_idx, ds.data_set_index);
+        let eval_ds_idx = layout.model_ds_index(ds_local_idx);
         derived_scalars.push(model.derived_transforms_for_dataset(&ds_params, eval_ds_idx));
+        if let Some(err) = ode_budget_error() {
+            return Err(err);
+        }
         let mut ds_yh = Vec::with_capacity(ds.points.len());
         let mut ds_res = Vec::with_capacity(ds.points.len());
         let mut ds_y_vals = Vec::with_capacity(ds.points.len());
@@ -261,6 +264,13 @@ pub(in crate::solver) fn fit_plot_function_only(
             n_outliers: 0,
             predicted_y_neg_log_weight_sum: None,
             poisson_ll: None,
+            adj_r_squared: f64::NAN,
+            rmse: f64::NAN,
+            weighted_r_squared: None,
+            weighted_adj_r_squared: None,
+            weighted_rmse: None,
+            weighted_sy_x: None,
+            poisson_gof: None,
             curve_overlay: Some(overlay),
         });
     }
@@ -361,22 +371,13 @@ pub(in crate::solver) fn solve_lm_by_method(
     let outlier_handling = config.effective_outlier_handling();
     if outlier_handling != OutlierHandling::None {
         let fdr_q_percent = config.effective_rout_q_percent();
-        let mut cauchy_out = fit_cauchy_irls(model, layout, obs, init_theta, config)?;
+        let cauchy_out = if config.uses_predicted_y_weighting() {
+            fit_cauchy_predicted_y_irls(model, layout, obs, init_theta, config)?
+        } else {
+            fit_cauchy_irls(model, layout, obs, init_theta, config)?
+        };
         if matches!(cauchy_out.status, FitStatus::ImpossibleWeights | FitStatus::Diverged | FitStatus::BadInitialValues) {
             return Ok((cauchy_out, None, 0));
-        }
-        if config.uses_predicted_y_weighting() {
-            if !apply_predicted_y_weights(obs, &cauchy_out.y_hat, config.weighting) {
-                cauchy_out.status = FitStatus::ImpossibleWeights;
-                return Ok((cauchy_out, None, 0));
-            }
-            if let Some((w_res, _, ss)) = eval_residuals_with_domain(model, layout, obs, &cauchy_out.theta, false) {
-                cauchy_out.weighted_res = w_res;
-                cauchy_out.weighted_ss = ss;
-            } else {
-                cauchy_out.status = FitStatus::ImpossibleWeights;
-                return Ok((cauchy_out, None, 0));
-            }
         }
         let pts: Vec<DataPoint> = obs.iter().map(|o| o.point.clone()).collect();
         let sqrt_w: Vec<f64> = obs.iter().map(|o| o.sqrt_weight).collect();
@@ -431,14 +432,11 @@ pub(in crate::solver) fn solve_lm_by_method(
         }
         FitMethod::PoissonDeviance => Ok((fit_poisson_irls(model, layout, obs, init_theta, config)?, None, 0)),
         FitMethod::RobustCauchy => {
-            let mut out = fit_cauchy_irls(model, layout, obs, init_theta, config)?;
-            if config.uses_predicted_y_weighting() {
-                if !apply_predicted_y_weights(obs, &out.y_hat, config.weighting) {
-                    out.status = FitStatus::ImpossibleWeights;
-                } else {
-                    finalize_cauchy_weighted_residuals(obs, &mut out, k_free);
-                }
-            }
+            let out = if config.uses_predicted_y_weighting() {
+                fit_cauchy_predicted_y_irls(model, layout, obs, init_theta, config)?
+            } else {
+                fit_cauchy_irls(model, layout, obs, init_theta, config)?
+            };
             Ok((out, None, 0))
         }
         FitMethod::RoutOutlierElimination { .. } => {
@@ -693,8 +691,11 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
     let mut hougaard = compute_fit_hougaard(model, layout, obs, lm_out, cov_unscaled.as_ref(), sigma_w, is_poisson, hougaard_enabled);
 
     let bounds = layout.bounds();
-    let profile_computed =
-        config.compute_profile_ci && k_free > 0 && df > 0 && ((full_rank && !cov.ambiguous) || has_reduced_stable) && lm_out.status.is_converged_or_ambiguous();
+    let profile_computed = config.compute_profile_ci
+        && k_free > 0
+        && df > 0
+        && ((full_rank && !cov.ambiguous) || has_reduced_stable)
+        && lm_out.status.is_converged_or_ambiguous();
     let mut profile_cis = match config.method {
         FitMethod::RobustCauchy => vec![(CiBound::Open, CiBound::Open); k_free],
         FitMethod::PoissonDeviance => {

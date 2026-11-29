@@ -12,7 +12,8 @@ use curvebook_engine::{EngineError, ErrorCode};
 use curvebook_stats::power::paired_sd_from_correlation;
 use curvebook_stats::power::{
     CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerAnalysisResult, PowerCurvePoint, PowerEffectSpec, PowerSolveTarget,
-    PowerTestFamily, TailMode, TwoProportionsMethod, cohens_d_from_means, cohens_dz_from_correlation, cohens_f_from_means, solve_power,
+    PowerTestFamily, SurvivalPowerMethod, TailMode, TwoProportionsMethod, cohens_d_from_means, cohens_dz_from_correlation, cohens_f_from_means,
+    solve_power,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -104,6 +105,8 @@ pub enum PowerEffectInputMode {
     RegressionRSquared,
     /// Regression slope `(beta1, sigma_x, sigma_eps)`.
     RegressionSlope,
+    /// Log-rank survival hazard ratio `HR` and optional per-arm cumulative event probabilities.
+    HazardRatio,
 }
 
 /// Sheet identifiers produced when committing Stage 4 `Create` into the active project document.
@@ -171,6 +174,12 @@ pub struct PowerWizardState {
     pub survival_hazard_ratio: f64,
     #[serde(default = "default_survival_event_prob")]
     pub survival_event_prob: f64,
+    #[serde(default)]
+    pub survival_event_prob_group2: Option<f64>,
+    #[serde(default)]
+    pub survival_method: SurvivalPowerMethod,
+    #[serde(default)]
+    pub target_events: Option<f64>,
 }
 
 const fn default_pilot_mean1() -> f64 {
@@ -232,6 +241,9 @@ impl Default for PowerWizardState {
             survival_log_rank: false,
             survival_hazard_ratio: default_survival_hr(),
             survival_event_prob: default_survival_event_prob(),
+            survival_event_prob_group2: None,
+            survival_method: SurvivalPowerMethod::Schoenfeld,
+            target_events: None,
         };
         let _ = state.recalculate();
         state
@@ -247,9 +259,16 @@ impl PowerWizardState {
         let p2 = (1.0 - s2).clamp(0.01, 0.99);
         self.p1 = p1;
         self.p2 = p2;
-        self.effect_mode = PowerEffectInputMode::Proportions;
-        if let Ok(h) = curvebook_stats::power::cohens_h(p1, p2) {
-            self.standardized_effect = h.abs().max(0.05);
+        if self.family == PowerTestFamily::LogRankSurvival {
+            self.effect_mode = PowerEffectInputMode::HazardRatio;
+            self.survival_event_prob = p1;
+            self.survival_event_prob_group2 = Some(p2);
+            self.standardized_effect = self.survival_hazard_ratio.clamp(0.10, 5.0);
+        } else {
+            self.effect_mode = PowerEffectInputMode::Proportions;
+            if let Ok(h) = curvebook_stats::power::cohens_h(p1, p2) {
+                self.standardized_effect = h.abs().max(0.05);
+            }
         }
     }
 
@@ -261,6 +280,7 @@ impl PowerWizardState {
         }
         self.effect_mode = match family {
             PowerTestFamily::TwoProportions => PowerEffectInputMode::Proportions,
+            PowerTestFamily::LogRankSurvival => PowerEffectInputMode::HazardRatio,
             PowerTestFamily::SimpleLinearRegression => {
                 if matches!(self.effect_mode, PowerEffectInputMode::RegressionRSquared | PowerEffectInputMode::RegressionSlope) {
                     self.effect_mode
@@ -271,7 +291,10 @@ impl PowerWizardState {
             PowerTestFamily::TwoSamplePairedT => {
                 if matches!(
                     self.effect_mode,
-                    PowerEffectInputMode::Proportions | PowerEffectInputMode::RegressionRSquared | PowerEffectInputMode::RegressionSlope
+                    PowerEffectInputMode::Proportions
+                        | PowerEffectInputMode::RegressionRSquared
+                        | PowerEffectInputMode::RegressionSlope
+                        | PowerEffectInputMode::HazardRatio
                 ) {
                     PowerEffectInputMode::Standardized
                 } else {
@@ -285,6 +308,7 @@ impl PowerWizardState {
                         | PowerEffectInputMode::PairedDiffDirect
                         | PowerEffectInputMode::RegressionRSquared
                         | PowerEffectInputMode::RegressionSlope
+                        | PowerEffectInputMode::HazardRatio
                 ) {
                     PowerEffectInputMode::Standardized
                 } else {
@@ -357,6 +381,9 @@ impl PowerWizardState {
                     None
                 }
             }
+            (PowerTestFamily::LogRankSurvival, PowerEffectInputMode::HazardRatio) => {
+                (self.survival_hazard_ratio.is_finite() && self.survival_hazard_ratio > 0.0).then_some(self.survival_hazard_ratio)
+            }
             _ => self.standardized_effect.is_finite().then_some(self.standardized_effect),
         }
     }
@@ -372,7 +399,15 @@ impl PowerWizardState {
             .with_chi_square_df(self.chi_square_df)
             .with_two_proportions_mode(self.two_proportions_mode)
             .with_continuity_correction(self.continuity_correction)
-            .with_correlation_method(self.correlation_method);
+            .with_correlation_method(self.correlation_method)
+            .with_survival_method(self.survival_method);
+
+        if let Some(events) = self.target_events {
+            req = req.with_target_events(events);
+        }
+        if self.family == PowerTestFamily::LogRankSurvival {
+            req = req.with_survival_event_probs(Some(self.survival_event_prob), self.survival_event_prob_group2);
+        }
 
         if self.solve_target != PowerSolveTarget::Power {
             req.target_power = Some(self.target_power);
@@ -381,7 +416,7 @@ impl PowerWizardState {
         }
         if matches!(self.solve_target, PowerSolveTarget::Power | PowerSolveTarget::DetectableEffect) {
             req.sample_size = Some(self.sample_size);
-            if matches!(self.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoProportions) {
+            if matches!(self.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoProportions | PowerTestFamily::LogRankSurvival) {
                 req.sample_size_group2 = self.sample_size_group2;
             }
         }
@@ -447,6 +482,10 @@ impl PowerWizardState {
                 curvebook_doc::PowerEffectSpec::HazardRatio { hazard_ratio, event_prob_group1, event_prob_group2 }
             }
         };
+        let survival_method = match req.survival_method {
+            SurvivalPowerMethod::Schoenfeld => curvebook_doc::SurvivalPowerMethod::Schoenfeld,
+            SurvivalPowerMethod::Freedman => curvebook_doc::SurvivalPowerMethod::Freedman,
+        };
         curvebook_doc::PowerAnalysisSpec {
             family,
             solve_target,
@@ -463,7 +502,10 @@ impl PowerWizardState {
             continuity_correction: req.continuity_correction,
             correlation_method,
             info_sheet_id,
-            ..curvebook_doc::PowerAnalysisSpec::default()
+            survival_method,
+            target_events: req.target_events,
+            event_prob_group1: req.event_prob_group1,
+            event_prob_group2: req.event_prob_group2,
         }
     }
 
@@ -519,8 +561,21 @@ impl PowerWizardState {
             curvebook_doc::CorrelationPowerMethod::ExactTTransform => CorrelationPowerMethod::ExactTTransform,
             curvebook_doc::CorrelationPowerMethod::ConditionalSlopeT => CorrelationPowerMethod::ConditionalSlopeT,
         };
+        self.survival_log_rank = spec.family == curvebook_doc::PowerTestFamily::LogRankSurvival;
+        self.survival_method = match spec.survival_method {
+            curvebook_doc::SurvivalPowerMethod::Schoenfeld => SurvivalPowerMethod::Schoenfeld,
+            curvebook_doc::SurvivalPowerMethod::Freedman => SurvivalPowerMethod::Freedman,
+        };
+        self.target_events = spec.target_events;
+        if let Some(p1) = spec.event_prob_group1 {
+            self.survival_event_prob = p1;
+        }
+        self.survival_event_prob_group2 = spec.event_prob_group2;
         if let Some(k) = spec.num_groups {
             self.anova_groups = k.max(2);
+        }
+        if self.family == PowerTestFamily::LogRankSurvival {
+            self.effect_mode = PowerEffectInputMode::HazardRatio;
         }
         match &spec.effect {
             curvebook_doc::PowerEffectSpec::Unspecified => {}
@@ -569,10 +624,14 @@ impl PowerWizardState {
                 self.sigma_x = *sigma_x;
                 self.sigma_eps = *sigma_eps;
             }
-            curvebook_doc::PowerEffectSpec::HazardRatio { hazard_ratio, event_prob_group1, .. } => {
+            curvebook_doc::PowerEffectSpec::HazardRatio { hazard_ratio, event_prob_group1, event_prob_group2 } => {
+                self.effect_mode = PowerEffectInputMode::HazardRatio;
                 self.survival_hazard_ratio = *hazard_ratio;
                 if let Some(p1) = event_prob_group1 {
                     self.survival_event_prob = *p1;
+                }
+                if let Some(p2) = event_prob_group2 {
+                    self.survival_event_prob_group2 = Some(*p2);
                 }
             }
         }
@@ -613,6 +672,11 @@ impl PowerWizardState {
             (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionSlope) => {
                 PowerEffectSpec::RegressionSlope { beta1: self.beta1, sigma_x: self.sigma_x, sigma_eps: self.sigma_eps }
             }
+            (PowerTestFamily::LogRankSurvival, PowerEffectInputMode::HazardRatio) => PowerEffectSpec::HazardRatio {
+                hazard_ratio: self.survival_hazard_ratio,
+                event_prob_group1: Some(self.survival_event_prob),
+                event_prob_group2: self.survival_event_prob_group2,
+            },
             _ => PowerEffectSpec::Standardized(self.standardized_effect),
         }
     }
@@ -990,7 +1054,11 @@ mod tests {
                     wizard.effect_mode = PowerEffectInputMode::Standardized;
                     wizard.standardized_effect = 0.15;
                 }
-                PowerTestFamily::LogRankSurvival => continue,
+                PowerTestFamily::LogRankSurvival => {
+                    wizard.effect_mode = PowerEffectInputMode::HazardRatio;
+                    wizard.survival_hazard_ratio = 0.65;
+                    wizard.survival_event_prob = 0.60;
+                }
             }
             let res = wizard.recalculate().unwrap_or_else(|e| panic!("{family:?} failed: {e}"));
             assert!(res.total_n >= res.n_per_group);

@@ -825,6 +825,11 @@ mod fit_report_clarity_and_null_diag {
         let report = compare_nonlinear_analysis_vs_horizontal_line(&spec, &sheet, &HookContext::default()).unwrap();
 
         assert_eq!(report.per_dataset.len(), 3);
+        let clean_diag = report.per_dataset.iter().find(|d| d.label == "CleanCurve").unwrap();
+        assert_eq!(clean_diag.classification, HorizontalLineClassification::DistinctFromHorizontalLine, "{clean_diag:?}");
+        assert!(clean_diag.summary.starts_with("Distinct from horizontal line (P = "), "{}", clean_diag.summary);
+        assert!(clean_diag.p_value.is_some_and(|p| p < 0.05));
+
         let flat_diag = report.per_dataset.iter().find(|d| d.label == "FlatVehicle").unwrap();
         assert_eq!(flat_diag.classification, HorizontalLineClassification::NotDistinguishableFromHorizontalLine, "{flat_diag:?}");
         assert!(flat_diag.summary.starts_with("Not distinguishable from horizontal line (P = "), "{}", flat_diag.summary);

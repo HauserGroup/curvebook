@@ -18,8 +18,8 @@ use crate::dsl::special::{
 };
 
 pub(in crate::dsl) trait CurveTransformHost {
-    fn eval_curve_y(&self, x: f64) -> Option<f64>;
-    fn solve_curve_x(&self, y_target: f64) -> Option<f64>;
+    fn eval_curve_y(&mut self, x: f64, max_steps: usize) -> (Option<f64>, usize);
+    fn solve_curve_x(&mut self, y_target: f64, max_steps: usize) -> (Option<f64>, usize);
 }
 
 pub(in crate::dsl) struct VmInput<'a> {
@@ -53,7 +53,7 @@ pub(in crate::dsl) fn eval_bytecode_with_curve_host(
     params: &[f64],
     ds_idx: usize,
     locals: &mut [Option<f64>],
-    host: &dyn CurveTransformHost,
+    host: &mut dyn CurveTransformHost,
 ) -> Option<f64> {
     let mut stack: Vec<f64> = Vec::with_capacity(32);
     eval_bytecode_with_budget_and_host(prog, &VmInput { x, y, params, ds_idx }, locals, &mut stack, MAX_VM_STEPS, Some(host)).0
@@ -98,7 +98,7 @@ fn eval_bytecode_with_budget_and_host(
     locals: &mut [Option<f64>],
     stack: &mut Vec<f64>,
     max_steps: usize,
-    curve_host: Option<&dyn CurveTransformHost>,
+    mut curve_host: Option<&mut dyn CurveTransformHost>,
 ) -> (Option<f64>, usize) {
     stack.clear();
     let mut try_scopes: Vec<(usize, usize)> = Vec::new();
@@ -230,7 +230,13 @@ fn eval_bytecode_with_budget_and_host(
                 let Some(x_val) = stack.pop() else {
                     return (None, steps);
                 };
-                let res_opt = if x_val.is_finite() { curve_host.and_then(|h| h.eval_curve_y(x_val)) } else { None };
+                let max_work = max_steps.saturating_sub(steps).saturating_add(1);
+                let (res_opt, work) =
+                    if x_val.is_finite() { curve_host.as_deref_mut().map_or((None, 1), |h| h.eval_curve_y(x_val, max_work)) } else { (None, 1) };
+                steps = steps.saturating_add(work.saturating_sub(1));
+                if steps > max_steps {
+                    return (None, steps);
+                }
                 let Some(res) = res_opt.filter(|v| v.is_finite()) else {
                     if catch_defined_fault(&mut try_scopes, stack, &mut ip) {
                         continue;
@@ -243,7 +249,16 @@ fn eval_bytecode_with_budget_and_host(
                 let Some(y_target) = stack.pop() else {
                     return (None, steps);
                 };
-                let res_opt = if y_target.is_finite() { curve_host.and_then(|h| h.solve_curve_x(y_target)) } else { None };
+                let max_work = max_steps.saturating_sub(steps).saturating_add(1);
+                let (res_opt, work) = if y_target.is_finite() {
+                    curve_host.as_deref_mut().map_or((None, 1), |h| h.solve_curve_x(y_target, max_work))
+                } else {
+                    (None, 1)
+                };
+                steps = steps.saturating_add(work.saturating_sub(1));
+                if steps > max_steps {
+                    return (None, steps);
+                }
                 let Some(res) = res_opt.filter(|v| v.is_finite()) else {
                     if catch_defined_fault(&mut try_scopes, stack, &mut ip) {
                         continue;

@@ -2278,7 +2278,7 @@ fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet
         let (status, status_color) = match &res.status {
             ResultStatus::UpToDate => ("Up-to-date", tokens.text_muted),
             ResultStatus::Dirty => ("Dirty (recalc pending)", tokens.warning),
-            ResultStatus::Imported => ("Imported snapshot", tokens.link_blue),
+            ResultStatus::Imported => ("Imported snapshot", tokens.text_muted),
             ResultStatus::ImportedStale => ("Imported (stale)", tokens.stale),
             ResultStatus::Failed { .. } => ("Failed", tokens.error),
         };
@@ -2302,7 +2302,7 @@ fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet
         } else {
             for scalar in res.scalars.iter().take(2) {
                 ui.label(
-                    egui::RichText::new(format!("{}: {:.4}", scalar.key, scalar.value))
+                    egui::RichText::new(format!("{}: {}", scalar.key, crate::dialogs_canvas::format_compact_f64(scalar.value)))
                         .size(tokens.metrics.font_ui_small_pt)
                         .color(tokens.text_primary),
                 );
@@ -2933,8 +2933,10 @@ pub(super) fn collect_multi_dependents(doc: &ProjectDocument, root_ids: &[SheetI
 pub(super) fn deduplicate_delete_roots(doc: &ProjectDocument, targets: &[SheetId]) -> Vec<SheetId> {
     let mut covered_by_other = BTreeSet::new();
     for id in targets {
-        for dep in collect_downstream_dependents(doc, id) {
-            covered_by_other.insert(dep);
+        if matches!(doc.sheet_section(id), Some(SheetSection::Data | SheetSection::Analyses)) {
+            for dep in collect_downstream_dependents(doc, id) {
+                covered_by_other.insert(dep);
+            }
         }
     }
     let roots: Vec<SheetId> = targets.iter().filter(|id| !covered_by_other.contains(*id)).cloned().collect();
@@ -3005,7 +3007,7 @@ fn render_navigator_context_menu(
 
         entries.push(ActionMenuEntry::Item(
             ActionMenuItem::menu_item("nav.ctx.export_batch", tr(locale, "btn.export"))
-                .command_id(Some(if renderable_ids.len() >= 2 { "export.pdf" } else { "ui.export.figure.open" }))
+                .command_id(Some("ui.export.figure.open"))
                 .enabled(!renderable_ids.is_empty())
                 .disabled_reason(need_export_reason),
         ));
@@ -3056,8 +3058,10 @@ fn render_navigator_context_menu(
                     }
                 }
                 NavCtxAction::ExportBatchPdf => {
-                    let sids: Vec<&str> = renderable_ids.iter().map(SheetId::as_str).collect();
-                    intents.push_engine("export.pdf", json!({ "sheet_ids": sids }));
+                    if let Some(first_id) = renderable_ids.first() {
+                        intents.push(UiIntent::SetGallerySelection { sheet_ids: renderable_ids.clone() });
+                        intents.push(UiIntent::OpenExportFigure { sheet_id: first_id.clone(), target_selected: true });
+                    }
                 }
                 NavCtxAction::Delete => {
                     let roots = deduplicate_delete_roots(doc, &targets);
@@ -3305,8 +3309,10 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     }
 
     if execute_delete {
-        for id in &confirm.sheet_ids {
-            intents.push_engine("sheet.delete", json!({ "sheet_id": id.as_str(), "cascade": true }));
+        let cmds: Vec<(String, serde_json::Value)> =
+            confirm.sheet_ids.iter().map(|id| (String::from("sheet.delete"), json!({ "sheet_id": id.as_str(), "cascade": true }))).collect();
+        if !cmds.is_empty() {
+            intents.push(UiIntent::EngineCommandGroup { commands: cmds });
         }
     }
     if close_confirm {

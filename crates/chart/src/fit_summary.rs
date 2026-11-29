@@ -414,11 +414,7 @@ pub fn extract_fit_summary_entries(graph: &GraphSheet, doc: &ProjectDocument, ma
             .unwrap_or_else(|| format!("Series {}", idx + 1));
         let series_label = series.legend_label.clone().unwrap_or(fallback_label);
         let equation_label = humanize_equation_id(&curve.equation_id);
-        let metrics = if curve.converged {
-            collect_ranked_metrics(doc, res, series.data_set_index, max_metrics_per_series)
-        } else {
-            Vec::new()
-        };
+        let metrics = if curve.converged { collect_ranked_metrics(doc, res, series.data_set_index, max_metrics_per_series) } else { Vec::new() };
         let imported_label = if res.is_imported() {
             Some(if matches!(res.status, ResultStatus::ImportedStale) {
                 String::from("Imported (stale)")

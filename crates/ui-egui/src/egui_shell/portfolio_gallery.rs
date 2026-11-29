@@ -93,7 +93,7 @@ struct GalleryBtnSpec<'a> {
 
 fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpec<'_>, meta: &mut FrameInspectMeta) -> egui::Response {
     let min_h = tokens.metrics.min_hit_target_pt;
-    let fill = if spec.selected { tokens.accent } else { tokens.panel_bg };
+    let fill = if spec.selected { tokens.accent_strong } else { tokens.panel_bg };
     let fg = if !spec.enabled {
         tokens.text_disabled
     } else if spec.selected {
@@ -101,7 +101,7 @@ fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpe
     } else {
         tokens.text_primary
     };
-    let stroke_col = if spec.selected { tokens.accent } else { tokens.border };
+    let stroke_col = if spec.selected { tokens.accent_strong } else { tokens.border };
     let btn = egui::Button::new(RichText::new(spec.label).small().color(fg))
         .min_size(Vec2::new(min_h, min_h))
         .fill(fill)
@@ -158,7 +158,7 @@ fn trigger_gallery_delete(
         ctx.request_repaint();
     } else {
         let cmds: Vec<(String, serde_json::Value)> =
-            roots.iter().map(|id| (String::from("sheet.delete"), json!({ "sheet_id": id.as_str() }))).collect();
+            roots.iter().map(|id| (String::from("sheet.delete"), json!({ "sheet_id": id.as_str(), "cascade": true }))).collect();
         intents.push(UiIntent::EngineCommandGroup { commands: cmds });
     }
 }
@@ -598,6 +598,13 @@ fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryBat
     let csv_en = enabled && !selected_data.is_empty();
     let csv_lbl = tr_or_fallback(locale, "gallery.batch.export_csv", "Export CSV");
     let dup_en = enabled && !selected_ordered.is_empty();
+    let any_selected_frozen = selected_ordered.iter().any(|id| doc.data_sheet(id).is_some_and(|ds| ds.frozen));
+    let del_en = dup_en && !any_selected_frozen;
+    let del_disabled_reason = if any_selected_frozen {
+        Some(tr(locale, "nav.frozen_badge"))
+    } else {
+        Some(tr_or_fallback(locale, "gallery.batch.need_selection", "Select one or more sheets first"))
+    };
     let dup_lbl = tr_or_fallback(locale, "gallery.batch.duplicate", "Duplicate");
     let freeze_cmd = if all_data_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
     let freeze_lbl = if all_data_frozen {
@@ -815,14 +822,14 @@ fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryBat
                                 widget_id: "gallery.batch.delete",
                                 label: del_lbl,
                                 tooltip: del_lbl,
-                                enabled: dup_en,
+                                enabled: del_en,
                                 selected: false,
                                 command_id: Some("sheet.delete"),
-                                disabled_reason: Some(tr_or_fallback(locale, "gallery.batch.need_selection", "Select one or more sheets first")),
+                                disabled_reason: del_disabled_reason,
                             },
                             meta,
                         );
-                        if resp.clicked() && dup_en {
+                        if resp.clicked() && del_en {
                             trigger_gallery_delete(doc, locale, selected_ordered, views, intents, bar.ctx());
                         }
                     }
@@ -1117,7 +1124,21 @@ pub(super) fn render_portfolio_gallery(
     let cards = app.nav.build_gallery_cards_with(doc, &effective_search, app.nav.gallery.sort_order, app.nav.gallery.current_family_only);
     let counts = GalleryFolderCounts::from_document(doc);
     let selected_ids_snapshot = app.nav.gallery.selected_ids.clone();
-    let visible_ids: Vec<SheetId> = cards.iter().map(|c| c.sheet_id.clone()).collect();
+    let sort_order = app.nav.gallery.sort_order;
+    let show_sections = app.nav.gallery.filter_folder.is_none() && sort_order.uses_collapsible_sections();
+    let visible_ids: Vec<SheetId> = if show_sections {
+        let section_order = match sort_order {
+            GallerySortOrder::Type => GALLERY_TYPE_SECTION_ORDER,
+            _ => GALLERY_NAV_SECTION_ORDER,
+        };
+        section_order
+            .into_iter()
+            .filter(|f| !io.views.center_stage.gallery_collapsed_sections.contains(f))
+            .flat_map(|f| cards.iter().filter(move |c| c.folder == f).map(|c| c.sheet_id.clone()))
+            .collect()
+    } else {
+        cards.iter().map(|c| c.sheet_id.clone()).collect()
+    };
     let mut selected_ordered: Vec<SheetId> =
         cards.iter().filter(|c| selected_ids_snapshot.contains(&c.sheet_id)).map(|c| c.sheet_id.clone()).collect();
     for id in &selected_ids_snapshot {
@@ -1179,9 +1200,6 @@ pub(super) fn render_portfolio_gallery(
             io.intents.push(UiIntent::SetGallerySelection { sheet_ids: next.into_iter().collect() });
         }
     }
-
-    let sort_order = app.nav.gallery.sort_order;
-    let show_sections = app.nav.gallery.filter_folder.is_none() && sort_order.uses_collapsible_sections();
 
     let scroll = egui::ScrollArea::vertical().id_salt("center_stage.gallery.scroll").auto_shrink([false, false]).show(&mut gal_ui, |grid_ui| {
         grid_ui.spacing_mut().item_spacing.y = 3.0;
@@ -1803,7 +1821,13 @@ fn paint_gallery_thumbnail(
         SheetFolderKind::Info => {
             if let Some(info) = doc.info_sheet(&card.sheet_id) {
                 let mut y = rect.top() + 5.0;
-                for c in info.constants.iter().filter(|c| !c.value.display_text().is_empty()).chain(info.constants.iter()).take(2) {
+                for c in info
+                    .constants
+                    .iter()
+                    .filter(|c| !c.value.display_text().is_empty())
+                    .chain(info.constants.iter().filter(|c| c.value.display_text().is_empty()))
+                    .take(2)
+                {
                     if y > rect.bottom() - 12.0 {
                         break;
                     }

@@ -383,7 +383,7 @@ pub(super) fn render_heatmap_advanced(
             ("45 deg", 45.0_f64, HeatmapColumnLabelAngle::Angled45),
             ("90 deg", 90.0_f64, HeatmapColumnLabelAngle::Vertical90),
         ] {
-            let selected = hm_labels.column_angle == angle_variant || (gs.spec.x_axis.tick_angle_deg - deg).abs() < 0.5;
+            let selected = hm_labels.column_angle == angle_variant;
             if studio_chip(
                 row,
                 tokens,

@@ -546,3 +546,116 @@ fn ambiguous_tilde_prefix_very_wide_ci_and_raw_x_scale_warning() {
     assert_eq!(scale_warn.status, ChecklistStatus::Warn);
     assert!(scale_warn.explanation.contains("agonist_vs_response_4pl"));
 }
+
+#[test]
+fn derived_scalar_ci_non_log_x_scale_warning_equal_bounds_comparison_and_scale_invariant_very_wide() {
+    use curvebook_doc::error::MAX_SHEET_ID_BYTES;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ParameterScope};
+    use curvebook_fit::{detect_log_x_scale_mismatch_datasets, execute_analysis};
+
+    // FT-7: Derived scalars (EC50, Span) surface finite SE & CI in both `nonlinear_derived` and
+    // `nonlinear_parameter_summary` (when selected as summary_parameter), and a well-identified
+    // derived scalar still receives SE/CI even when an unrelated parameter is unstable.
+    let model_4pl = get_builtin_model("log_agonist_vs_response_4pl").unwrap();
+    let xs_dr = [-9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0];
+    let ys_dr: Vec<f64> = xs_dr
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| model_4pl.eval(&[x], &[5.0, 95.0, -7.0, 1.2], 0).unwrap() + if i % 2 == 0 { 0.3 } else { -0.3 })
+        .collect();
+    let sheet_dr = xy_sheet_single("xy-ft7", "4PL Derived", "Drug", &xs_dr, &ys_dr);
+    let mut nl_dr = nl_fast("log_agonist_vs_response_4pl");
+    nl_dr.summary_parameter = Some("EC50".to_owned());
+    let rs_dr = exec_nl(&sheet_dr, nl_dr);
+    let sum_ec50 = tab_row(&rs_dr, "nonlinear_parameter_summary", "Drug");
+    assert!(matches!(sum_ec50[1], ResultCell::Number { value, .. } if value.is_finite() && value > 0.0), "EC50 SE missing: {sum_ec50:?}");
+    assert!(
+        matches!(sum_ec50[2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } if lo > 0.0 && hi > lo),
+        "EC50 CI missing in summary tab: {sum_ec50:?}"
+    );
+    let der_ec50 = tab_row(&rs_dr, "nonlinear_derived", "EC50");
+    assert!(
+        matches!(der_ec50[1], ResultCell::Number { value, .. } if value.is_finite() && value > 0.0),
+        "EC50 SE missing in derived tab: {der_ec50:?}"
+    );
+    assert!(
+        matches!(der_ec50[2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } if lo > 0.0 && hi > lo),
+        "EC50 CI missing in derived tab: {der_ec50:?}"
+    );
+
+    // Partial ambiguity: `Y = A*X + B + C*0.0*X` (or near-collinear C, D) keeps `DoubleA = 2*A`
+    // identified with finite SE/CI even when unrelated parameter `C` is unstable.
+    let dsl_part = "Y = A * X + B + C * (1e-6 * X * X)\n[Transforms]\nDoubleA = 2 * A\n# Inits: A=2.0, B=1.0, C=0.0";
+    let m_part = dsl_compile(dsl_part);
+    let xs_p: Vec<f64> = (0..12).map(f64::from).collect();
+    let ys_p: Vec<f64> = xs_p.iter().enumerate().map(|(i, &x)| 1.0 + 2.0 * x + if i % 2 == 0 { 0.05 } else { -0.05 }).collect();
+    let fit_part = fit_with(&m_part, &[series_xy(0, "PartAmb", &xs_p, &ys_p)], &cfg_fast());
+    let d_double_a = fit_part.derived_scalars[0].iter().find(|d| d.name == "DoubleA").expect("DoubleA derived scalar");
+    assert!(d_double_a.se.is_some_and(|v| v.is_finite() && v > 0.0), "DoubleA SE should not be wiped by unrelated ambiguity: {d_double_a:?}");
+    assert!(d_double_a.ci_lower.is_some_and(f64::is_finite) && d_double_a.ci_upper.is_some_and(f64::is_finite));
+
+    // DELTA-sci-1: Bidirectional X-scale mismatch detection fires when a non-log equation
+    // receives negative log10(X) predictor values: `execute_analysis` surfaces an actionable
+    // `log_agonist_vs_response_4pl` / `log_agonist_vs_response_3pl` hint on domain failure,
+    // and `detect_log_x_scale_mismatch_datasets` returns the matching `RawXScaleWarning`.
+    let spec_3pl_rev = AnalysisSpec::new("fit-3pl-rev", "xy-ft7", AnalysisKind::NonlinearRegression(nl_fast("agonist_vs_response_3pl"))).unwrap();
+    let err_3pl_rev = execute_analysis(&spec_3pl_rev, &sheet_dr, &HookContext::default()).unwrap_err();
+    assert!(err_3pl_rev.to_string().contains("log_agonist_vs_response_3pl"), "expected log_agonist_vs_response_3pl hint, got {err_3pl_rev}");
+    let spec_4pl_rev = AnalysisSpec::new("fit-4pl-rev", "xy-ft7", AnalysisKind::NonlinearRegression(nl_fast("agonist_vs_response_4pl"))).unwrap();
+    let err_4pl_rev = execute_analysis(&spec_4pl_rev, &sheet_dr, &HookContext::default()).unwrap_err();
+    assert!(err_4pl_rev.to_string().contains("log_agonist_vs_response_4pl"), "expected log_agonist_vs_response_4pl hint, got {err_4pl_rev}");
+    let ds_neg = [series_xy(0, "NegLog", &xs_dr, &ys_dr)];
+    let detected = detect_log_x_scale_mismatch_datasets("agonist_vs_response_4pl", &ds_neg).expect("expected bidirectional detection");
+    assert_eq!(detected.suggested_equation_id.as_deref(), Some("log_agonist_vs_response_4pl"));
+
+    // FT-19: `ParameterEqualsTheoretical` clears equal box bounds (`lower_bound == upper_bound`)
+    // in `alt_config` so the tested parameter becomes free in the alternative model.
+    let mut fixed_hill = rule_const("HillSlope", 1.0);
+    fixed_hill.scope = ParameterScope::Local;
+    fixed_hill.lower_bound = Some(1.0);
+    fixed_hill.upper_bound = Some(1.0);
+    let cfg_eq = SolverConfig { parameter_rules: vec![fixed_hill], ..cfg_fast() };
+    let fit_eq = fit_with(model_4pl.as_ref(), &ds_neg, &cfg_eq);
+    let cmp_eq = compare_models_question(
+        model_4pl.as_ref(),
+        &fit_eq,
+        &ds_neg,
+        &HookContext::default(),
+        &cfg_eq,
+        ModelComparisonMethod::ExtraSumOfSquaresF,
+        &ModelComparisonQuestion::ParameterEqualsTheoretical { param: "HillSlope".into(), theoretical_value: 1.0 },
+        false,
+        None,
+    )
+    .expect("FT-19: ParameterEqualsTheoretical must clear equal box bounds in alt_config");
+    assert!(cmp_eq.model_b_fit.k_free > cmp_eq.model_a_fit.k_free);
+
+    // FT-21: Near-MAX_SHEET_ID_BYTES result sheet IDs still produce valid `analyzable_data` for
+    // `_param_summary` without failing `SheetId::try_new`.
+    let long_id = "r".repeat(MAX_SHEET_ID_BYTES - 4);
+    let mut nl_long = nl_fast("log_agonist_vs_response_4pl");
+    nl_long.summary_parameter = Some("LogEC50".to_owned());
+    let spec_long = AnalysisSpec::new(long_id.as_str(), "xy-ft7", AnalysisKind::NonlinearRegression(nl_long)).unwrap();
+    let rs_long = execute_analysis(&spec_long, &sheet_dr, &HookContext::default()).unwrap();
+    let ad = rs_long.analyzable_data.as_ref().expect("FT-21: analyzable_data must succeed for near-max sheet ID");
+    assert!(ad.id.as_str().len() <= MAX_SHEET_ID_BYTES);
+
+    // N8-6: `is_very_wide_ci` is unit-scale invariant (molar 1e-7 vs nanomolar 100 produce identical masking).
+    let xs_u: Vec<f64> = (0..12).map(f64::from).collect();
+    let noise_u = [0.02, -0.015, 0.01, -0.025, 0.015, -0.01, 0.02, -0.02, 0.005, -0.015, 0.025, -0.01];
+    let ys_molar: Vec<f64> = xs_u.iter().zip(noise_u).map(|(&x, e)| 1e-7 * (1.5 + 2.5 * x + e)).collect();
+    let ys_nm: Vec<f64> = ys_molar.iter().map(|&y| y * 1e9).collect();
+    let make_amb_sheet = |id: &str, ys: &[f64]| {
+        let s = xy_sheet_single(id, id, "A", &xs_u, ys);
+        let mut nl = nl_fast("scale_amb");
+        nl.custom_dsl = Some("Y = A*X + B + C*(X + 1 + 0.0001*X*X)\n# Inits: A=1.0, B=1.0, C=0.0".to_owned());
+        nl.identifiability_mode = Some(IdentifiabilityMode::IdentifyAmbiguousFits);
+        exec_nl(&s, nl)
+    };
+    let rs_molar = make_amb_sheet("xy-n86-molar", &ys_molar);
+    let rs_nm = make_amb_sheet("xy-n86-nm", &ys_nm);
+    let molar_wide = matches!(tab_row(&rs_molar, "nonlinear_parameters", "C")[2], ResultCell::Text(ref t) if t == "Very wide");
+    let nm_wide = matches!(tab_row(&rs_nm, "nonlinear_parameters", "C")[2], ResultCell::Text(ref t) if t == "Very wide");
+    assert_eq!(molar_wide, nm_wide, "N8-6: Very wide CI masking must be unit-scale invariant (molar={molar_wide}, nm={nm_wide})");
+    assert!(molar_wide, "expected Very wide CI masking for collinear C at both scales");
+}

@@ -119,8 +119,8 @@ pub struct CenterStageEguiState {
     pub last_active_mode: CenterStageMode,
     /// Focused half inside Split Comparison (`F6` / click).
     pub focused_split_pane: SplitPaneSlot,
-    /// Active floating-note ID carrying keyboard/F6 focus.
-    pub focused_floating_note_id: Option<String>,
+    /// Active floating-note `(sheet_id, note_id)` carrying keyboard/F6 focus.
+    pub focused_floating_note_id: Option<(SheetId, String)>,
     /// Split fraction clamped strictly to Spec §5 `[0.15, 0.85]`.
     pub split_ratio_override: Option<f32>,
     /// Snapshot of `app.split.ratio` used to detect external `ui.split.toggle` changes.
@@ -1588,7 +1588,11 @@ fn render_mv_formula_bar_if_active(
     let ds_opt = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id));
     let ds_frozen = ds_opt.is_some_and(|ds| ds.frozen);
     let fb = &app.grid.formula_bar;
-    if ds_opt.is_none() || !fb.active {
+    let fb_matches_sheet = ds_opt.is_some_and(|ds| match fb.target_sheet_id.as_ref() {
+        Some(tid) => tid == &ds.id,
+        None => matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)),
+    });
+    if !fb_matches_sheet || !fb.active {
         views.center_stage.last_formula_bar_active = false;
         return;
     }
@@ -2259,7 +2263,7 @@ fn render_floating_note_inline_editor(
     let save_shortcut = can_mutate
         && editor_focused
         && area_ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter) || i.consume_key(egui::Modifiers::CTRL, Key::Enter));
-    let cancel_shortcut = enabled && area_ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    let cancel_shortcut = enabled && editor_focused && area_ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
 
     let mut draft_text = views
         .center_stage
@@ -2398,6 +2402,7 @@ fn render_floating_note_inline_editor(
                 "sheet_id": sheet_id.as_str(),
                 "note_id": note_id,
                 "body_markdown": draft_text,
+                "minimized": false,
             }),
         );
         views.center_stage.editing_floating_note = None;
@@ -2434,7 +2439,6 @@ struct FloatingNoteCardCtx<'a> {
     pos: egui::Pos2,
     card_w: f32,
     card_h: f32,
-    expanded_h: f32,
     min_h: f32,
     min_x: f32,
     max_x: f32,
@@ -2460,7 +2464,7 @@ fn render_floating_note_drag_header(
     let enabled = cx.enabled;
     drag_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Move Floating Note"));
     if drag_resp.clicked() && cx.enabled {
-        views.center_stage.focused_floating_note_id = Some(cx.note_id.to_owned());
+        views.center_stage.focused_floating_note_id = Some(cx.key.clone());
         intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::FloatingNotes });
     }
     if drag_resp.drag_started() && cx.enabled {
@@ -2484,6 +2488,12 @@ fn render_floating_note_drag_header(
                     pos_pt: [f64::from(nx), f64::from(ny)],
                 });
             } else {
+                let [persist_w, persist_h] = views
+                    .center_stage
+                    .note_sizes_pt
+                    .get(cx.key)
+                    .copied()
+                    .map_or([cx.note.bounds_pt.width, cx.note.bounds_pt.height], |[w, h]| [f64::from(w), f64::from(h)]);
                 intents.push_engine(
                     "sheet.updateFloatingNote",
                     json!({
@@ -2492,8 +2502,8 @@ fn render_floating_note_drag_header(
                         "bounds_pt": {
                             "x": f64::from(nx),
                             "y": f64::from(ny),
-                            "width": f64::from(cx.card_w),
-                            "height": f64::from(cx.expanded_h),
+                            "width": persist_w,
+                            "height": persist_h,
                         },
                     }),
                 );
@@ -2547,10 +2557,11 @@ fn render_note_header_button(area_ui: &mut egui::Ui, cx: &FloatingNoteCardCtx<'_
     let enabled = spec.enabled;
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_label.clone()));
 
+    let note_tokens = Tokens::for_mode(crate::theme::UiThemeMode::Light);
     let bg = if spec.active {
-        cx.tokens.active_bg
+        note_tokens.active_bg
     } else if resp.hovered() && spec.enabled {
-        cx.tokens.hover_bg
+        note_tokens.hover_bg
     } else {
         Color32::TRANSPARENT
     };
@@ -2640,7 +2651,7 @@ fn render_floating_note_header(
             Some(FloatingNoteEditDraft { sheet_id: cx.sheet_id.clone(), note_id: cx.note_id.to_owned(), draft_text: cx.note.body_markdown.clone() });
         views.center_stage.pending_floating_note_edit_focus = Some(cx.key.clone());
         views.center_stage.note_collapsed.insert(cx.key.clone(), false);
-        views.center_stage.focused_floating_note_id = Some(cx.note_id.to_owned());
+        views.center_stage.focused_floating_note_id = Some(cx.key.clone());
         area_ui.ctx().request_repaint();
     }
 
@@ -2876,30 +2887,51 @@ fn render_floating_notes_overlay(
     if let Some(prev_seq) = views.center_stage.last_note_sync_mutation_seq {
         if prev_seq != mutation_seq {
             views.center_stage.last_note_sync_mutation_seq = Some(mutation_seq);
+            let note_exists = |sid: &SheetId, nid: &str| active_sheet_floating_notes(doc, sid).iter().any(|n| n.id.as_str() == nid);
+            views.center_stage.note_pinned.retain(|(sid, nid), _| note_exists(sid, nid));
             if views.center_stage.active_floating_note_drag.is_none() {
-                views.center_stage.note_positions_pt.retain(|(sid, _), _| doc.data_sheet(sid).is_some_and(|ds| ds.frozen));
+                views.center_stage.note_positions_pt.retain(|(sid, nid), _| doc.data_sheet(sid).is_some_and(|ds| ds.frozen) && note_exists(sid, nid));
             }
             if views.center_stage.active_floating_note_resize.is_none() {
-                views.center_stage.note_sizes_pt.retain(|(sid, _), _| doc.data_sheet(sid).is_some_and(|ds| ds.frozen));
+                views.center_stage.note_sizes_pt.retain(|(sid, nid), _| doc.data_sheet(sid).is_some_and(|ds| ds.frozen) && note_exists(sid, nid));
             }
-            views.center_stage.note_collapsed.retain(|(sid, _), _| doc.data_sheet(sid).is_some_and(|ds| ds.frozen));
+            views.center_stage.note_collapsed.retain(|(sid, nid), _| doc.data_sheet(sid).is_some_and(|ds| ds.frozen) && note_exists(sid, nid));
         }
     } else {
         views.center_stage.last_note_sync_mutation_seq = Some(mutation_seq);
     }
 
-    if let Some(edit) = views.center_stage.editing_floating_note.as_ref() {
+    if let Some(edit) = views.center_stage.editing_floating_note.clone() {
         let edit_sheet_frozen = doc.data_sheet(&edit.sheet_id).is_some_and(|ds| ds.frozen);
         let edit_still_visible = notes.iter().any(|item| item.sheet_id == edit.sheet_id && item.note.id.as_str() == edit.note_id);
         if edit_sheet_frozen || !edit_still_visible {
+            if !edit_sheet_frozen
+                && let Some(orig) = active_sheet_floating_notes(doc, &edit.sheet_id).iter().find(|n| n.id.as_str() == edit.note_id)
+                && orig.body_markdown != edit.draft_text
+            {
+                intents.push_engine(
+                    "sheet.updateFloatingNote",
+                    json!({
+                        "sheet_id": edit.sheet_id.as_str(),
+                        "note_id": edit.note_id,
+                        "body_markdown": edit.draft_text,
+                        "minimized": false,
+                    }),
+                );
+            }
             views.center_stage.editing_floating_note = None;
             views.center_stage.pending_floating_note_edit_focus = None;
         }
     }
 
-    let first_id = notes.first().map(|n| n.note.id.as_str().to_owned());
-    if views.center_stage.focused_floating_note_id.is_none() {
-        views.center_stage.focused_floating_note_id = first_id;
+    let first_key = notes.first().map(|n| (n.sheet_id.clone(), n.note.id.as_str().to_owned()));
+    if views
+        .center_stage
+        .focused_floating_note_id
+        .as_ref()
+        .is_none_or(|(sid, nid)| !notes.iter().any(|n| &n.sheet_id == sid && n.note.id.as_str() == nid))
+    {
+        views.center_stage.focused_floating_note_id = first_key;
     }
 
     let note_ink = rgba8_to_color32(crate::theme::UiThemeSpec::light().text_primary);
@@ -2927,7 +2959,7 @@ fn render_floating_notes_overlay(
                 .note_collapsed
                 .get(&key)
                 .copied()
-                .or_else(|| app.nav.floating_notes_collapsed.get(&note_id).copied())
+                .or_else(|| app.nav.floating_notes_collapsed.get(&key).copied())
                 .unwrap_or(note.minimized)
         } else {
             views.center_stage.note_collapsed.get(&key).copied().unwrap_or(note.minimized)
@@ -2940,7 +2972,6 @@ fn render_floating_notes_overlay(
         let max_w = (stage_bounds.width() - FLOATING_NOTE_MARGIN_PT * 2.0).max(FLOATING_NOTE_MIN_W_PT);
         let max_h = (stage_bounds.height() - FLOATING_NOTE_MARGIN_PT * 2.0).max(min_h);
         let card_w = raw_w.clamp(FLOATING_NOTE_MIN_W_PT.min(max_w), max_w);
-        let expanded_h = raw_h.max(FLOATING_NOTE_MIN_H_PT).clamp(FLOATING_NOTE_MIN_H_PT.min(max_h), max_h);
         let card_h = if collapsed { FLOATING_NOTE_HEADER_H_PT } else { raw_h.max(min_h).clamp(min_h.min(max_h), max_h) };
 
         let [rel_x, rel_y] = views.center_stage.note_positions_pt.get(&key).copied().unwrap_or([note.bounds_pt.x as f32, note.bounds_pt.y as f32]);
@@ -2951,11 +2982,10 @@ fn render_floating_notes_overlay(
         let max_y = (stage_bounds.bottom() - card_h - FLOATING_NOTE_MARGIN_PT).max(min_y);
 
         let pos = pos2((stage_bounds.left() + rel_x).clamp(min_x, max_x), (stage_bounds.top() + rel_y).clamp(min_y, max_y));
-        views.center_stage.note_positions_pt.insert(key.clone(), [pos.x - stage_bounds.left(), pos.y - stage_bounds.top()]);
 
         let card_rect = Rect::from_min_size(pos, vec2(card_w, card_h));
         let fill = if note.fill_color.a == 0 { rgba8_to_color32(FloatingNote::DEFAULT_FILL) } else { rgba8_to_color32(note.fill_color) };
-        let is_focused = notes_pane_focused && views.center_stage.focused_floating_note_id.as_deref() == Some(note_id.as_str());
+        let is_focused = notes_pane_focused && views.center_stage.focused_floating_note_id.as_ref() == Some(&key);
 
         let cx = FloatingNoteCardCtx {
             doc,
@@ -2976,7 +3006,6 @@ fn render_floating_notes_overlay(
             pos,
             card_w,
             card_h,
-            expanded_h,
             min_h,
             min_x,
             max_x,
@@ -3139,7 +3168,7 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
 
                 if snapshot.cancellable {
                     body.add_space(8.0);
-                    let cancel_lbl = tr_or_fallback(app.locale.as_str(), "w5.common.cancel", "Cancel");
+                    let cancel_lbl = crate::i18n::tr(app.locale.as_str(), "btn.cancel");
                     let cancel_resp = body.add_enabled(!snapshot.cancel_requested, egui::Button::new(cancel_lbl));
                     meta.record_response(
                         body,
@@ -3402,7 +3431,7 @@ mod floating_note_authoring_tests {
         // 1. Collapse "note-1" on the frozen sheet (writes ("note-1", true) into app.nav.floating_notes_collapsed).
         let (_, mut frozen_col_intents) = click_widget(&ctx, &app, &mut views, "floating_note.data-frozen.note-1.collapse");
         assert!(frozen_col_intents.commit_if_settled(&mut app, false).is_ok());
-        assert_eq!(app.nav.floating_notes_collapsed.get("note-1").copied(), Some(true));
+        assert_eq!(app.nav.floating_notes_collapsed.get(&(SheetId::new("data-frozen"), String::from("note-1"))).copied(), Some(true));
 
         // 2. Switch to unfrozen "data-live" which also has auto-generated "note-1": it must render expanded.
         app.execute_command("sheet.select", json!({ "sheet_id": "data-live" })).unwrap();

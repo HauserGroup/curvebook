@@ -8,7 +8,6 @@ use crate::dsl::ast::{BinaryOp, CompiledInitRule, CompiledProgram, DatasetFilter
 use crate::dsl::compile::{compile_target_resolved, compile_transform_target_resolved};
 use crate::dsl::limits::{MAX_DATASET_CLASSES, MAX_DATASET_EXPANSION, MAX_DSL_LINES, MAX_FILTER_CLASS_MATCHES, MAX_TOTAL_OPCODES};
 use crate::dsl::parser::{LocalResolver, parse_expr_collecting_locs};
-use crate::dsl::vm::eval_bytecode;
 use crate::error::FitError;
 use crate::library::estimate_x_at_ymid;
 use crate::types::DataPoint;
@@ -1814,13 +1813,19 @@ fn resolve_constraint_param<'a>(raw: &str, param_names: &'a [String], line_no: u
     Err(FitError::DslCompileError { message: format!("Unknown parameter `{trimmed}` in [Constraints]"), line: line_no, column: 1 })
 }
 
-fn eval_constant_constraint_number(raw: &str, line_no: usize) -> Option<f64> {
+const MAX_CONSTRAINT_LINES: usize = 256;
+const MAX_CONSTRAINT_COMPILE_VM_STEPS: usize = crate::dsl::limits::MAX_VM_STEPS * 4;
+
+fn eval_constant_constraint_number(raw: &str, line_no: usize, remaining_vm_steps: &mut usize) -> Option<f64> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
     }
     if let Ok(v) = s.parse::<f64>() {
         return v.is_finite().then_some(v);
+    }
+    if *remaining_vm_steps == 0 {
+        return None;
     }
     let expr = parse_expr_collecting_locs(s, line_no, 0, None).ok()?;
     let empty_locals = HashMap::new();
@@ -1829,7 +1834,18 @@ fn eval_constant_constraint_number(raw: &str, line_no: usize) -> Option<f64> {
     if ensure_no_data_vars(&prog, "[Constraints]", line_no).is_err() {
         return None;
     }
-    eval_bytecode(&prog, &[0.0], f64::NAN, &[], 0).filter(|v| v.is_finite())
+    let max_steps = (*remaining_vm_steps).min(crate::dsl::limits::MAX_VM_STEPS);
+    let mut locals = vec![None; prog.local_count];
+    let mut stack = Vec::with_capacity(32);
+    let (val, used) = crate::dsl::vm::eval_bytecode_with_budget(
+        &prog,
+        &crate::dsl::vm::VmInput { x: &[0.0], y: f64::NAN, params: &[], ds_idx: 0 },
+        &mut locals,
+        &mut stack,
+        max_steps,
+    );
+    *remaining_vm_steps = remaining_vm_steps.saturating_sub(used);
+    val.filter(|v| v.is_finite())
 }
 
 fn find_top_level_cmp_ops(s: &str) -> Vec<(usize, usize, RelCmpOp)> {
@@ -1864,14 +1880,14 @@ fn find_top_level_cmp_ops(s: &str) -> Vec<(usize, usize, RelCmpOp)> {
     ops
 }
 
-fn parse_param_plus_offset<'a>(raw: &str, param_names: &'a [String], line_no: usize) -> Option<(&'a str, f64)> {
+fn parse_param_plus_offset<'a>(raw: &str, param_names: &'a [String], line_no: usize, remaining_vm_steps: &mut usize) -> Option<(&'a str, f64)> {
     let s = raw.trim();
     if is_valid_ident(s)
         && let Ok(p) = resolve_constraint_param(s, param_names, line_no)
     {
         return Some((p, 0.0));
     }
-    // Look for top-level `+` or `-` after the first character separating `<param>` and `<number>`.
+    // Look for top-level `+` or `-` after the first character separating `<param>` and `<signed offset>`.
     let bytes = s.as_bytes();
     let mut depth = 0_i32;
     for (i, &b) in bytes.iter().enumerate() {
@@ -1881,13 +1897,14 @@ fn parse_param_plus_offset<'a>(raw: &str, param_names: &'a [String], line_no: us
             b'+' | b'-' if depth == 0 && i > 0 => {
                 let (lhs_raw, rhs_raw) = s.split_at_checked(i)?;
                 let lhs = lhs_raw.trim();
-                let rhs = rhs_raw.get(1..)?.trim();
+                // Keep leading `-` attached to the suffix so `- 2 - 3` evaluates to `-5` and
+                // `- 2 + 5` evaluates to `+3` rather than negating the entire RHS (`FT-5`).
+                let signed_rhs = if b == b'+' { rhs_raw.get(1..)?.trim() } else { rhs_raw.trim() };
                 if is_valid_ident(lhs)
                     && let Ok(p) = resolve_constraint_param(lhs, param_names, line_no)
-                    && let Some(val) = eval_constant_constraint_number(rhs, line_no)
+                    && let Some(val) = eval_constant_constraint_number(signed_rhs, line_no, remaining_vm_steps)
                 {
-                    let signed = if b == b'+' { val } else { -val };
-                    return Some((p, signed));
+                    return Some((p, val));
                 }
             }
             _ => {}
@@ -1958,6 +1975,7 @@ fn parse_prose_constraint(
     line_no: usize,
     accum: &mut HashMap<String, ParamConstraintAccum>,
     relations: &mut Vec<RelationalConstraint>,
+    remaining_vm_steps: &mut usize,
 ) -> Result<bool, FitError> {
     let mut words = trimmed.split_whitespace();
     let Some(first) = words.next() else {
@@ -2007,7 +2025,7 @@ fn parse_prose_constraint(
             accum.entry(param.to_owned()).or_default().mandatory_constant = true;
             return Ok(true);
         }
-        let val = eval_constant_constraint_number(val_trim, line_no).ok_or_else(|| FitError::DslCompileError {
+        let val = eval_constant_constraint_number(val_trim, line_no, remaining_vm_steps).ok_or_else(|| FitError::DslCompileError {
             message: format!("Invalid constant value `{val_trim}` for `{param}` in [Constraints]"),
             line: line_no,
             column: 1,
@@ -2022,12 +2040,12 @@ fn parse_prose_constraint(
         && let Some((lo_s, hi_s)) = span_str.split_once(" and ")
     {
         let param = resolve_constraint_param(first, param_names, line_no)?;
-        let lo = eval_constant_constraint_number(lo_s, line_no).ok_or_else(|| FitError::DslCompileError {
+        let lo = eval_constant_constraint_number(lo_s, line_no, remaining_vm_steps).ok_or_else(|| FitError::DslCompileError {
             message: format!("Invalid lower bound `{lo_s}` for `{param}` in [Constraints]"),
             line: line_no,
             column: 1,
         })?;
-        let hi = eval_constant_constraint_number(hi_s, line_no).ok_or_else(|| FitError::DslCompileError {
+        let hi = eval_constant_constraint_number(hi_s, line_no, remaining_vm_steps).ok_or_else(|| FitError::DslCompileError {
             message: format!("Invalid upper bound `{hi_s}` for `{param}` in [Constraints]"),
             line: line_no,
             column: 1,
@@ -2038,17 +2056,21 @@ fn parse_prose_constraint(
         return Ok(true);
     }
 
-    // `<P> must be greater than [or equal to] <val|Q>` / `<P> must be less than [or equal to] <val|Q>`
+    // `<P> must be greater than [or equal to] <val|Q>` / `<P> must be >|>=|<|<= <val|Q>` (`FT-11`).
     let prose_cmp = rest_lower
         .strip_prefix("must be greater than or equal to ")
         .map(|rhs| (RelCmpOp::Ge, rhs))
         .or_else(|| rest_lower.strip_prefix("must be greater than ").map(|rhs| (RelCmpOp::Gt, rhs)))
         .or_else(|| rest_lower.strip_prefix("must be less than or equal to ").map(|rhs| (RelCmpOp::Le, rhs)))
-        .or_else(|| rest_lower.strip_prefix("must be less than ").map(|rhs| (RelCmpOp::Lt, rhs)));
+        .or_else(|| rest_lower.strip_prefix("must be less than ").map(|rhs| (RelCmpOp::Lt, rhs)))
+        .or_else(|| rest_lower.strip_prefix("must be >=").map(|rhs| (RelCmpOp::Ge, rhs)))
+        .or_else(|| rest_lower.strip_prefix("must be >").map(|rhs| (RelCmpOp::Gt, rhs)))
+        .or_else(|| rest_lower.strip_prefix("must be <=").map(|rhs| (RelCmpOp::Le, rhs)))
+        .or_else(|| rest_lower.strip_prefix("must be <").map(|rhs| (RelCmpOp::Lt, rhs)));
     if let Some((op, rhs_lower)) = prose_cmp {
         let param = resolve_constraint_param(first, param_names, line_no)?;
         let rhs_trim = rhs_lower.trim();
-        if let Some(val) = eval_constant_constraint_number(rhs_trim, line_no) {
+        if let Some(val) = eval_constant_constraint_number(rhs_trim, line_no, remaining_vm_steps) {
             let entry = accum.entry(param.to_owned()).or_default();
             match op {
                 RelCmpOp::Gt => apply_lower_bound(entry, val, true),
@@ -2058,7 +2080,7 @@ fn parse_prose_constraint(
             }
             return Ok(true);
         }
-        if let Some((rhs_param, offset)) = parse_param_plus_offset(rhs_trim, param_names, line_no) {
+        if let Some((rhs_param, offset)) = parse_param_plus_offset(rhs_trim, param_names, line_no, remaining_vm_steps) {
             push_relational_constraint(param, op, rhs_param, offset, line_no, relations)?;
             return Ok(true);
         }
@@ -2148,13 +2170,55 @@ fn check_relational_cycles(relations: &[RelationalConstraint], line_no: usize) -
     Ok(())
 }
 
+fn nudge_strict_lower(v: f64) -> f64 {
+    let eps = (1e-12 * v.abs()).max(1e-15);
+    let cand = v + eps;
+    if cand > v && cand.is_finite() { cand } else { v.next_up() }
+}
+
+fn nudge_strict_upper(v: f64) -> f64 {
+    let eps = (1e-12 * v.abs()).max(1e-15);
+    let cand = v - eps;
+    if cand < v && cand.is_finite() { cand } else { v.next_down() }
+}
+
+fn effective_box_bounds(lower: Option<(f64, bool)>, upper: Option<(f64, bool)>) -> (Option<f64>, Option<f64>) {
+    let mut lo_eff = lower.map(|(v, strict)| if strict { nudge_strict_lower(v) } else { v });
+    let mut hi_eff = upper.map(|(v, strict)| if strict { nudge_strict_upper(v) } else { v });
+    // If an open interval `(lo, hi)` is narrower than `1e-15` (e.g. `0 < K < 1e-16`), fall back
+    // to minimal IEEE-754 inward nudges so the valid open interval stays feasible.
+    if let (Some((lo_raw, lo_s)), Some((hi_raw, hi_s)), Some(l), Some(u)) = (lower, upper, lo_eff, hi_eff)
+        && l > u
+    {
+        let nl = if lo_s { lo_raw.next_up() } else { lo_raw };
+        let nu = if hi_s { hi_raw.next_down() } else { hi_raw };
+        if nl <= nu {
+            lo_eff = Some(nl);
+            hi_eff = Some(nu);
+        } else {
+            let mid = 0.5 * lo_raw + 0.5 * hi_raw;
+            lo_eff = Some(mid);
+            hi_eff = Some(mid);
+        }
+    }
+    (lo_eff, hi_eff)
+}
+
 pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], param_names: &[String]) -> Result<ParsedConstraints, FitError> {
     if raw_lines.is_empty() {
         return Ok(ParsedConstraints { parameter_rules: Vec::new(), relational_constraints: Vec::new(), mandatory_constants: Vec::new() });
     }
+    if raw_lines.len() > MAX_CONSTRAINT_LINES {
+        return Err(FitError::DslCompileError {
+            message: format!("[Constraints] exceeds maximum allowed line count ({MAX_CONSTRAINT_LINES})"),
+            line: raw_lines[MAX_CONSTRAINT_LINES].0,
+            column: 1,
+        });
+    }
     let mut accum: HashMap<String, ParamConstraintAccum> = HashMap::new();
     let mut relations: Vec<RelationalConstraint> = Vec::new();
     let mut last_rel_line = 1_usize;
+    let mut remaining_vm_steps = MAX_CONSTRAINT_COMPILE_VM_STEPS;
 
     for (line_no, raw) in raw_lines {
         let trimmed = raw.trim();
@@ -2162,7 +2226,7 @@ pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], p
             continue;
         }
         // 1. Check prose / keyword forms (`Share K`, `K Constant equal to 1.5`, `K must be > 0`, ...).
-        if parse_prose_constraint(trimmed, param_names, *line_no, &mut accum, &mut relations)? {
+        if parse_prose_constraint(trimmed, param_names, *line_no, &mut accum, &mut relations, &mut remaining_vm_steps)? {
             continue;
         }
         // 2. Check top-level comparison operators (`<`, `<=`, `>`, `>=`) — 1-sided or chained 2-sided.
@@ -2174,12 +2238,12 @@ pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], p
             let mid_s = trimmed.get(e1..s2).unwrap_or("").trim();
             let right_s = trimmed.get(e2..).unwrap_or("").trim();
             let param = resolve_constraint_param(mid_s, param_names, *line_no)?;
-            let left_val = eval_constant_constraint_number(left_s, *line_no).ok_or_else(|| FitError::DslCompileError {
+            let left_val = eval_constant_constraint_number(left_s, *line_no, &mut remaining_vm_steps).ok_or_else(|| FitError::DslCompileError {
                 message: format!("Expected numeric lower/upper bound `{left_s}` in chained constraint"),
                 line: *line_no,
                 column: 1,
             })?;
-            let right_val = eval_constant_constraint_number(right_s, *line_no).ok_or_else(|| FitError::DslCompileError {
+            let right_val = eval_constant_constraint_number(right_s, *line_no, &mut remaining_vm_steps).ok_or_else(|| FitError::DslCompileError {
                 message: format!("Expected numeric lower/upper bound `{right_s}` in chained constraint"),
                 line: *line_no,
                 column: 1,
@@ -2210,7 +2274,7 @@ pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], p
             let rhs_s = trimmed.get(e1..).unwrap_or("").trim();
             // Case A: `<P> - <Q> >= <num>` / `<P> - <Q> <= <num>`
             if let Some((p1, p2)) = parse_param_minus_param(lhs_s, param_names, *line_no)
-                && let Some(val) = eval_constant_constraint_number(rhs_s, *line_no)
+                && let Some(val) = eval_constant_constraint_number(rhs_s, *line_no, &mut remaining_vm_steps)
             {
                 last_rel_line = *line_no;
                 push_relational_constraint(p1, op, p2, val, *line_no, &mut relations)?;
@@ -2219,7 +2283,7 @@ pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], p
             // Case B: `<P> <op> <num>` or `<P> <op> <Q> [+/- num]`
             if is_valid_ident(lhs_s) {
                 let param = resolve_constraint_param(lhs_s, param_names, *line_no)?;
-                if let Some(val) = eval_constant_constraint_number(rhs_s, *line_no) {
+                if let Some(val) = eval_constant_constraint_number(rhs_s, *line_no, &mut remaining_vm_steps) {
                     let entry = accum.entry(param.to_owned()).or_default();
                     match op {
                         RelCmpOp::Gt => apply_lower_bound(entry, val, true),
@@ -2229,7 +2293,7 @@ pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], p
                     }
                     continue;
                 }
-                if let Some((rhs_param, offset)) = parse_param_plus_offset(rhs_s, param_names, *line_no) {
+                if let Some((rhs_param, offset)) = parse_param_plus_offset(rhs_s, param_names, *line_no, &mut remaining_vm_steps) {
                     last_rel_line = *line_no;
                     push_relational_constraint(param, op, rhs_param, offset, *line_no, &mut relations)?;
                     continue;
@@ -2242,7 +2306,7 @@ pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], p
             }
             // Case C: `<num> <op> <P>`
             if is_valid_ident(rhs_s)
-                && let Some(val) = eval_constant_constraint_number(lhs_s, *line_no)
+                && let Some(val) = eval_constant_constraint_number(lhs_s, *line_no, &mut remaining_vm_steps)
             {
                 let param = resolve_constraint_param(rhs_s, param_names, *line_no)?;
                 let entry = accum.entry(param.to_owned()).or_default();
@@ -2284,11 +2348,12 @@ pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], p
                     .or_else(|| rhs_s.strip_prefix("constant "))
                     .or_else(|| rhs_s.strip_prefix("CONSTANT "))
                     .unwrap_or(rhs_s);
-                let val = eval_constant_constraint_number(rhs_num_str, *line_no).ok_or_else(|| FitError::DslCompileError {
-                    message: format!("Invalid constant value `{rhs_s}` for `{param}` in [Constraints]"),
-                    line: *line_no,
-                    column: 1,
-                })?;
+                let val =
+                    eval_constant_constraint_number(rhs_num_str, *line_no, &mut remaining_vm_steps).ok_or_else(|| FitError::DslCompileError {
+                        message: format!("Invalid constant value `{rhs_s}` for `{param}` in [Constraints]"),
+                        line: *line_no,
+                        column: 1,
+                    })?;
                 set_constraint_scope(entry, ParameterScope::Constant(val), param, *line_no)?;
             }
             continue;
@@ -2349,12 +2414,13 @@ pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], p
             mandatory_constants.push(pname.clone());
         }
         if acc.scope.is_some() || acc.lower.is_some() || acc.upper.is_some() {
+            let (lower_bound, upper_bound) = effective_box_bounds(acc.lower, acc.upper);
             parameter_rules.push(ParameterRule {
                 name: pname.clone(),
                 scope: acc.scope.unwrap_or(ParameterScope::Local),
                 initial_override: None,
-                lower_bound: acc.lower.map(|(v, _)| v),
-                upper_bound: acc.upper.map(|(v, _)| v),
+                lower_bound,
+                upper_bound,
             });
         }
     }

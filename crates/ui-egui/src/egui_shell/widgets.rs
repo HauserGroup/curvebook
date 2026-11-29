@@ -1343,9 +1343,9 @@ fn show_dropdown_popup<R>(
     let space_below = (screen.bottom() - trigger_resp.rect.bottom() - 16.0).max(0.0);
     let space_above = (trigger_resp.rect.top() - screen.top() - 16.0).max(0.0);
     let open_above = space_above > space_below;
-    let available_h = if open_above { space_above } else { space_below }.max(80.0);
-    let max_popup_h = max_popup_height.min((screen.height() - 24.0).max(80.0)).min(available_h).max(48.0);
-    let max_popup_w = (screen.width() - 24.0).max(button_w);
+    let available_h = if open_above { space_above } else { space_below };
+    let max_popup_h = max_popup_height.min((screen.height() - 24.0).max(48.0)).min(available_h).max(48.0);
+    let max_popup_w = (screen.width() - 24.0).max(button_w.min((screen.width() - 24.0).max(40.0)));
     let inner_min_w = (button_w - 8.0).max(40.0);
     let inner_max_w = (max_popup_w - 8.0).max(inner_min_w);
     let popup_frame = egui::Frame::popup(ui.style())

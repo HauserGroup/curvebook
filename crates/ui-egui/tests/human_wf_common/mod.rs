@@ -836,6 +836,9 @@ fn execute_intercepted_host_file_command(
 ) -> Result<Vec<UiIntentOutcome>, String> {
     match command_id {
         "project.open" | "file.open" => {
+            if app.has_open_modal() {
+                return Err(String::from("cannot open files while a dialog is open; close or finish the current dialog first"));
+            }
             let req = NativeFileDialogRequest {
                 command_id: command_id.to_owned(),
                 kind: NativeFileDialogKind::OpenFile,
@@ -856,7 +859,9 @@ fn execute_intercepted_host_file_command(
             if let Some(import_cmd) = interchange_import_command_for_extension(&path) {
                 if app.document().total_sheet_count() > 0 || app.session().is_dirty() {
                     let has_unsaved = app.session().is_dirty();
-                    app.open_import_project_mode_dialog(import_cmd, path.to_string_lossy().into_owned(), has_unsaved);
+                    if !app.open_import_project_mode_dialog(import_cmd, path.to_string_lossy().into_owned(), has_unsaved) {
+                        return Err(String::from("cannot import while a dialog is open; close or finish the current dialog first"));
+                    }
                     return Ok(Vec::new());
                 }
                 return execute_host_import_at_path(app, import_cmd, &path, false);
@@ -865,6 +870,10 @@ fn execute_intercepted_host_file_command(
             Ok(vec![out])
         }
         "project.merge" => {
+            let answering_import_prompt = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportProjectMode { .. });
+            if app.has_open_modal() && !answering_import_prompt {
+                return Err(String::from("cannot import while a dialog is open; close or finish the current dialog first"));
+            }
             let path = if let Some(explicit_path) = params.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                 PathBuf::from(explicit_path)
             } else {
@@ -880,7 +889,18 @@ fn execute_intercepted_host_file_command(
                 };
                 picked
             };
-            let out = commit_single_engine_command(app, "project.merge", json!({ "path": path.to_string_lossy() }))?;
+            let path_str = path.to_string_lossy().into_owned();
+            let mut merge_params = params.as_object().cloned().unwrap_or_default();
+            merge_params.remove("new_window");
+            merge_params.insert(String::from("path"), Value::String(path_str.clone()));
+            let out = commit_single_engine_command(app, "project.merge", Value::Object(merge_params))?;
+            let source_label = path.file_name().and_then(|n| n.to_str()).unwrap_or(&path_str);
+            if let UiIntentOutcome::Engine { outcome, .. } = &out {
+                app.record_import_warnings("project.merge", source_label, outcome);
+            }
+            if answering_import_prompt {
+                app.canvas_dialogs.close_dialog();
+            }
             Ok(vec![out])
         }
         "ui.import.data.open" => {
@@ -987,12 +1007,21 @@ fn execute_intercepted_host_file_command(
             let sheet_hint = params.get("sheet_id").or_else(|| params.get("result_sheet_id")).and_then(Value::as_str);
             let target_sheet_id = resolve_export_sheet_id(app.document(), target_kind, sheet_hint)
                 .ok_or_else(|| format!("no matching sheet available for `{command_id}`"))?;
+            let resolved_default = if command_id == "result.generateReport" {
+                match params.get("format").and_then(Value::as_str).map(str::trim) {
+                    Some("latex" | "tex") => "methods-report.tex",
+                    Some("plain" | "text" | "txt") => "methods-report.txt",
+                    _ => default_name,
+                }
+            } else {
+                default_name
+            };
             let req = NativeFileDialogRequest {
                 command_id: command_id.to_owned(),
                 kind: NativeFileDialogKind::SaveFile,
                 filter_label: filter_label.to_owned(),
                 extensions: extensions.iter().map(|s| (*s).to_owned()).collect(),
-                default_file_name: Some(default_name.to_owned()),
+                default_file_name: Some(resolved_default.to_owned()),
             };
             let Some(path) = adapter.pick(&req)? else {
                 return Ok(Vec::new());

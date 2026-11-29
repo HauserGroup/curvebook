@@ -8,8 +8,8 @@ use crate::dialogs_canvas::EditAnalysisParametersState;
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{
-    ControlEnablement, r1_paired_or_matched_allowed, r2_assume_gaussian_allowed, r4_two_group_graph_differences, r4_two_group_nonparametric_options,
-    r4_two_group_welch_correction,
+    ControlEnablement, r1_paired_or_matched_allowed, r2_assume_gaussian_allowed, r2_two_group_lognormal_allowed, r4_two_group_graph_differences,
+    r4_two_group_nonparametric_options, r4_two_group_welch_correction,
 };
 
 use crate::egui_shell::stat_anova_modal::{
@@ -53,6 +53,7 @@ pub(super) fn render_two_group_design(
     ui.add_space(4.0);
     render_section_title(ui, tokens, "Test Method");
     let welch_en = r4_two_group_welch_correction(t.method);
+    let lognormal_en = r2_two_group_lognormal_allowed(doc, spec.source_sheet_id.as_ref());
     let unpaired_nonparam_en = assume_en.clone();
     let paired_nonparam_en = if !assume_en.enabled { assume_en.clone() } else { paired_en.clone() };
     let cur_hyp = match t.method {
@@ -76,13 +77,8 @@ pub(super) fn render_two_group_design(
             ("edit.tg.welch_t", "Welch's t", TwoGroupMethod::WelchT, ControlEnablement::enabled()),
             ("edit.tg.paired_t", "Paired Student t", TwoGroupMethod::PairedT, paired_en.clone()),
             ("edit.tg.ratio_paired", "Ratio paired t", TwoGroupMethod::RatioPairedT, paired_en.clone()),
-            ("edit.tg.lognormal", "Lognormal t", TwoGroupMethod::LognormalUnpairedT, ControlEnablement::enabled()),
-            (
-                "edit.tg.lognormal_welch",
-                tr(locale, "two_group.method.lognormal_welch"),
-                TwoGroupMethod::LognormalWelchT,
-                ControlEnablement::enabled(),
-            ),
+            ("edit.tg.lognormal", "Lognormal t", TwoGroupMethod::LognormalUnpairedT, lognormal_en.clone()),
+            ("edit.tg.lognormal_welch", tr(locale, "two_group.method.lognormal_welch"), TwoGroupMethod::LognormalWelchT, lognormal_en.clone()),
             ("edit.tg.mann_whitney", "Mann-Whitney U", TwoGroupMethod::MannWhitneyU, unpaired_nonparam_en.clone()),
             ("edit.tg.wilcoxon", "Wilcoxon signed-rank", TwoGroupMethod::WilcoxonSignedRank, paired_nonparam_en.clone()),
             ("edit.tg.ks", "Kolmogorov-Smirnov", TwoGroupMethod::KolmogorovSmirnov, unpaired_nonparam_en.clone()),
@@ -92,7 +88,7 @@ pub(super) fn render_two_group_design(
                 "edit.tg.one_sample_ratio_t",
                 tr(locale, "two_group.method.one_sample_ratio_t"),
                 TwoGroupMethod::OneSampleRatioT { hypothetical: cur_ratio_hyp },
-                ControlEnablement::enabled(),
+                lognormal_en,
             ),
             ("edit.tg.one_sample_wilcoxon", "One-sample Wilcoxon", TwoGroupMethod::OneSampleWilcoxon { hypothetical: cur_hyp }, unpaired_nonparam_en),
         ] {
@@ -234,9 +230,6 @@ fn render_two_group_hypothetical_row(
             return;
         }
     };
-    if !is_ratio {
-        state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
-    }
     ui.add_space(4.0);
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
     let hyp_key = Id::unique(("edit_tg_hyp_draft", is_ratio, sid));
@@ -277,6 +270,7 @@ fn render_two_group_hypothetical_row(
                         .insert(String::from(TWO_GROUP_HYP_ERR_KEY), tr(locale, "two_group.hypothetical_positive_err").to_owned());
                 }
             } else if let Some(parsed) = parsed_opt {
+                state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
                 let mut next = spec.clone();
                 if let AnalysisKind::TwoGroupComparison(tg) = &mut next.kind {
                     match &mut tg.method {
@@ -285,6 +279,8 @@ fn render_two_group_hypothetical_row(
                     }
                 }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+            } else {
+                state.numeric_field_errors.insert(String::from(TWO_GROUP_HYP_ERR_KEY), format!("{label}: enter a finite number."));
             }
         } else if !resp.has_focus() && !state.numeric_field_errors.contains_key(TWO_GROUP_HYP_ERR_KEY) {
             let canonical = format!("{hypothetical}");

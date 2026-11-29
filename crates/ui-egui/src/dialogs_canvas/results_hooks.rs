@@ -326,13 +326,18 @@ pub(crate) fn format_compact_f64(v: f64) -> String {
     if !v.is_finite() {
         return String::from("NaN");
     }
+    if v == 0.0 {
+        return String::from("0");
+    }
     let abs = v.abs();
-    if abs != 0.0 && !(1e-3..1e5).contains(&abs) {
+    if !(5e-5..1e6).contains(&abs) {
         format!("{v:.3e}")
-    } else if (v - v.round()).abs() < 1e-9 && abs < 1e12 {
+    } else if (v - v.round()).abs() < 1e-9 {
         format!("{:.0}", v.round())
+    } else if abs < 1e-2 {
+        format!("{v:.6}").trim_end_matches('0').trim_end_matches('.').to_owned()
     } else {
-        format!("{v:.4}")
+        format!("{v:.4}").trim_end_matches('0').trim_end_matches('.').to_owned()
     }
 }
 

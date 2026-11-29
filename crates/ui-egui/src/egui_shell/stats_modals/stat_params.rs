@@ -247,28 +247,26 @@ fn resolve_linear_regression_banner(lin: &curvebook_doc::LinearRegressionSpec) -
 }
 
 fn resolve_row_t_banner(m: &curvebook_doc::MultipleRowTestsSpec) -> (String, String) {
-    let test = if m.nonparametric {
-        "Nonparametric rank"
-    } else {
-        match m.lognormal_mode {
-            curvebook_doc::LognormalRowTestMode::RatioPaired => "Ratio paired t",
-            curvebook_doc::LognormalRowTestMode::Lognormal => {
-                if m.paired {
-                    "Ratio paired t"
-                } else if m.assume_equal_sd {
-                    "Lognormal Student t"
-                } else {
-                    "Lognormal Welch t"
-                }
+    let test = match m.lognormal_mode {
+        curvebook_doc::LognormalRowTestMode::RatioPaired => "Ratio paired t",
+        curvebook_doc::LognormalRowTestMode::Lognormal => {
+            if m.paired {
+                "Ratio paired t"
+            } else if m.assume_equal_sd {
+                "Lognormal Student t"
+            } else {
+                "Lognormal Welch t"
             }
-            curvebook_doc::LognormalRowTestMode::None => {
-                if m.paired {
-                    "Paired t"
-                } else if m.assume_equal_sd {
-                    "Student t"
-                } else {
-                    "Welch t"
-                }
+        }
+        curvebook_doc::LognormalRowTestMode::None => {
+            if m.nonparametric {
+                "Nonparametric rank"
+            } else if m.paired {
+                "Paired t"
+            } else if m.assume_equal_sd {
+                "Student t"
+            } else {
+                "Welch t"
             }
         }
     };
@@ -503,6 +501,7 @@ pub fn render_stat_params_modal(
             tabs.iter().find(|t| t.slug == ep.active_tab && evaluate_edit_params_tab(ep, t.slug).enabled).map_or(first_enabled_tab, |t| t.slug);
         state.active_tab = initial_tab.to_owned();
         state.show_method_reference = false;
+        state.desc_prev_normality_flags = None;
         let is_create_session = doc.result_sheet(result_sheet_id).is_none();
         let mut effective_spec = spec.clone();
         if is_create_session && let Some(saved) = state.saved_defaults.iter().find(|d| super::saved_default_kind_key(&d.kind) == spec_key) {

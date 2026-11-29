@@ -1450,9 +1450,9 @@ impl DesktopWindowSession {
                 self.dirty_commands.clear();
             }
             self.checkpoint_recovery_journal()?;
-        } else if !now_dirty && !self.dirty_commands.is_empty() {
+        } else if !now_dirty && (prev_dirty || !self.dirty_commands.is_empty()) {
             self.dirty_commands.clear();
-            if command_id == Some("project.save") {
+            if prev_dirty || command_id == Some("project.save") {
                 self.checkpoint_recovery_journal()?;
             }
         }
@@ -2612,6 +2612,9 @@ impl DesktopHostRuntime {
                 }
             }
             "ui.export.pzfx.open" => {
+                if self.window(window_id)?.app().has_open_modal() {
+                    return Err(String::from("Close the active dialog before exporting to .pzfx."));
+                }
                 let preflight = {
                     let win = self.window(window_id)?;
                     curvebook_format::preflight_pzfx_export(win.app().document())
@@ -2636,7 +2639,15 @@ impl DesktopHostRuntime {
                     self.execute_native_pzfx_export_with_adapter(window_id, &win_locale, adapter.as_ref())?
                 }
             }
-            "project.exportPzfx" => self.execute_native_pzfx_export_with_adapter(window_id, &win_locale, adapter.as_ref())?,
+            "project.exportPzfx" => {
+                let win_app = self.window(window_id)?.app();
+                if win_app.has_open_modal()
+                    && !matches!(win_app.canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::PzfxExportConfirm { .. })
+                {
+                    return Err(String::from("Close the active dialog before exporting to .pzfx."));
+                }
+                self.execute_native_pzfx_export_with_adapter(window_id, &win_locale, adapter.as_ref())?
+            }
             "project.instantiateTemplate" | "table.importCsv" | "table.importPrism" | "table.importPzfx" | "table.importXlsx" => {
                 // Refuse before showing the picker: neither replace-or-merge prompts nor file
                 // imports/templates may open behind an active modal dialog (`R0.36`).
@@ -4734,7 +4745,15 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
             query: None,
         })),
         "table.sortRows" => {
-            let _ = resolve_data_sheet_id(doc).ok_or_else(|| String::from("no data sheet available for `table.sortRows`"))?;
+            let Some(ds) = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) else {
+                return Err(String::from("Select a Data table first"));
+            };
+            if ds.frozen {
+                return Err(String::from("Data sheet is frozen (read-only)."));
+            }
+            if ds.archetype.row_count() < 2 {
+                return Err(String::from("At least 2 rows are required to sort."));
+            }
             Ok(Some(DesktopCommandRoute::EngineCommand {
                 engine_command_id: String::from("table.sortRows"),
                 params: build_sort_rows_params(app, "table.sortRows", None),
@@ -5663,6 +5682,38 @@ mod wave_b_host_tests {
             super::match_routed_desktop_shortcut(&app, "=", curvebook_ui_egui::KeyModifiers { alt: true, ..Default::default() }).as_deref(),
             Some("ui.zoom.in")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn n13_3_delta_ui_5_sort_rows_and_pzfx_opener_guards() -> Result<(), String> {
+        let mut doc = ProjectDocument::new("Host Guards").map_err(|e| e.to_string())?;
+        let ds = DataSheet::new(
+            "ds-1",
+            "Table",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).map_err(|e| e.to_string())?),
+        )
+        .map_err(|e| e.to_string())?;
+        let graph = GraphSheet::new_uninitialized_for_data("g-1", &ds).map_err(|e| e.to_string())?;
+        doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+        doc.add_graph_sheet(graph).map_err(|e| e.to_string())?;
+        doc.active_sheet_id = Some(SheetId::new("g-1"));
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        rt.set_file_dialog_adapter(std::sync::Arc::new(super::StubNativeFileDialogAdapter::new()));
+        let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+
+        let sort_err = rt
+            .dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("table.sortRows") })
+            .expect_err("table.sortRows must reject non-Data active sheet");
+        assert!(sort_err.contains("Select a Data table first"), "unexpected error: {sort_err}");
+
+        rt.window_mut(wid)?.app.canvas_dialogs.active_dialog =
+            curvebook_ui_egui::dialogs_canvas::ActiveDialog::ExportFigure { sheet_id: SheetId::new("g-1") };
+        let pzfx_err = rt
+            .dispatch_native_file_command(wid, "ui.export.pzfx.open")
+            .expect_err("ui.export.pzfx.open must be blocked when another modal is active");
+        assert!(pzfx_err.contains("Close the active dialog"), "unexpected error: {pzfx_err}");
         Ok(())
     }
 }

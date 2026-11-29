@@ -9,11 +9,11 @@ use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::{CovarianceDiagnostics, compute_rsdr, runs_test};
-use crate::error::{FitIdentifiability, FitStatus, ParameterNote};
+use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::curves::{CurveOverlayContext, build_curve_overlay, interpolate_x_from_y, interpolate_y_from_x, inverse_targets};
 use crate::solver::inference::compute_r_squared;
-use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, model_dataset_index};
+use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, ode_budget_error};
 use crate::solver::lm::{LmRunOutput, fd_step_size};
 use crate::solver::results::{FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, SolverConfig};
 use crate::types::{DatasetSeries, DerivedScalar};
@@ -249,14 +249,7 @@ fn compute_derived_scalars_with_ci(
     let mut scalars = model.derived_transforms_for_dataset(ds_params, model_ds_idx);
     let is_robust = cfg.solver.method == FitMethod::RobustCauchy;
     let k = layout.k_free();
-    if scalars.is_empty()
-        || is_robust
-        || cfg.ambiguous
-        || !cfg.t_crit.is_finite()
-        || k == 0
-        || cfg.cov.covariance_matrix.len() < k
-        || cfg.parameters.len() < k
-    {
+    if scalars.is_empty() || is_robust || !cfg.t_crit.is_finite() || k == 0 || cfg.cov.covariance_matrix.len() < k || cfg.parameters.len() < k {
         return scalars;
     }
 
@@ -291,6 +284,14 @@ fn compute_derived_scalars_with_ci(
         }
         let sig_slots: Vec<usize> = (0..k).filter(|&s| g[s] != 0.0 && weighted_contrib[s] > 1e-12 * max_contrib).collect();
         if sig_slots.is_empty() {
+            continue;
+        }
+        let slots_well_identified = sig_slots.iter().all(|&s| {
+            cfg.parameters
+                .get(s)
+                .is_some_and(|p| !p.notes.contains(&ParameterNote::Unstable) && !p.notes.contains(&ParameterNote::Ambiguous) && p.se.is_finite())
+        });
+        if !slots_well_identified {
             continue;
         }
         let cov_ok = sig_slots
@@ -390,7 +391,7 @@ pub(in crate::solver) fn assemble_dataset_results(
     lm_out: &LmRunOutput,
     studentized_all: &[f64],
     cfg: &DatasetAssemblyConfig<'_>,
-) -> AssembledDatasets {
+) -> Result<AssembledDatasets, FitError> {
     let slot_ds_count = compute_slot_dataset_counts(layout, obs, datasets.len());
     let mut ds_results = Vec::with_capacity(datasets.len());
     let mut derived_scalars = Vec::with_capacity(datasets.len());
@@ -399,8 +400,11 @@ pub(in crate::solver) fn assemble_dataset_results(
 
     for (ds_local_idx, ds) in datasets.iter().enumerate() {
         let ds_params = layout.expand_params(&lm_out.theta, ds_local_idx);
-        let model_ds_idx = model_dataset_index(model, ds_local_idx, ds.data_set_index);
+        let model_ds_idx = layout.model_ds_index(ds_local_idx);
         derived_scalars.push(compute_derived_scalars_with_ci(model, layout, &lm_out.theta, &ds_params, ds_local_idx, model_ds_idx, cfg));
+        if let Some(err) = ode_budget_error() {
+            return Err(err);
+        }
 
         let mut ds_y_hat = Vec::new();
         let mut ds_res = Vec::new();
@@ -638,9 +642,19 @@ pub(in crate::solver) fn assemble_dataset_results(
             n_outliers: 0,
             predicted_y_neg_log_weight_sum: None,
             poisson_ll: None,
+            adj_r_squared: f64::NAN,
+            rmse: f64::NAN,
+            weighted_r_squared: None,
+            weighted_adj_r_squared: None,
+            weighted_rmse: None,
+            weighted_sy_x: None,
+            poisson_gof: None,
             curve_overlay,
         });
     }
+    if let Some(err) = ode_budget_error() {
+        return Err(err);
+    }
 
-    AssembledDatasets { ds_results, derived_scalars, interpolated_x, interpolated_y }
+    Ok(AssembledDatasets { ds_results, derived_scalars, interpolated_x, interpolated_y })
 }

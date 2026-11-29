@@ -481,6 +481,11 @@ impl EditAnalysisParametersState {
                 self.paired_or_matched = spec.repeated_measures != RepeatedMeasuresDesign::None;
                 self.sync_dunnett_control(spec.multiplicity.method);
             }
+            AnalysisKind::Ancova(spec) => {
+                self.assume_gaussian = true;
+                self.paired_or_matched = false;
+                self.sync_dunnett_control(spec.multiplicity.method);
+            }
             AnalysisKind::TwoGroupComparison(spec) => {
                 self.assume_gaussian = two_group_is_gaussian(spec.method);
                 self.paired_or_matched = two_group_is_paired(spec.method);
@@ -698,6 +703,7 @@ impl EditAnalysisParametersState {
         self.update_draft_kind(|updated| {
             let mult = match updated {
                 AnalysisKind::OneWayAnova(spec) => &mut spec.multiplicity,
+                AnalysisKind::Ancova(spec) => &mut spec.multiplicity,
                 AnalysisKind::FactorialAnova(spec) => &mut spec.multiplicity,
                 AnalysisKind::NestedComparison(spec) => &mut spec.multiplicity,
                 AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity,

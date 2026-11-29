@@ -679,44 +679,48 @@ fn render_menu_leaf_item(
     let summary = (!item.summary.trim().is_empty()).then_some(item.summary.as_str());
     let disabled_reason = (!item.enabled).then(|| command_disabled_reason_for_app(mctx.app, &item.command_id));
     if let Some(variants) = submenu_variants_for_command(&item.command_id) {
-        let sub = ui.menu_button(&item.label, |ui| {
-            for &(v_label, variant) in variants {
-                let is_selected = is_submenu_variant_selected(mctx.app, &item.command_id, variant);
-                let mut btn = egui::Button::new(v_label);
-                if is_selected == Some(true) {
-                    btn = btn.selected(true);
-                }
-                let opt_shortcut = (item.command_id == "ui.canvas.applyPreset" && !item.shortcut.is_empty() && variant == "SingleColumn88mm")
-                    .then(|| format_shortcut_for_platform(&item.shortcut));
-                if let Some(sc) = opt_shortcut.as_deref() {
-                    btn = btn.shortcut_text(sc);
-                }
-                let mut resp = ui.add_enabled(item.enabled, btn);
-                resp = show_tooltip_for_control(
-                    &resp,
-                    mctx.tokens,
-                    v_label,
-                    false,
-                    TooltipSpec { title: v_label, shortcut: opt_shortcut.as_deref(), summary, disabled_reason },
-                );
-                record_menu_popup_response(
-                    ui,
-                    &resp,
-                    meta,
-                    MenuPopupInspect {
-                        widget_id: &format!("popup.menu.{}.opt.{}", item.command_id, variant),
-                        label: v_label,
-                        command_id: Some(&item.command_id),
-                        selected: is_selected,
-                        enabled: item.enabled,
-                    },
-                );
-                if resp.clicked() {
-                    push_menu_command_intent(mctx.app, &item.command_id, Some(variant), intents);
-                    ui.close();
-                }
-            }
-        });
+        let sub = ui
+            .add_enabled_ui(item.enabled, |ui| {
+                ui.menu_button(&item.label, |ui| {
+                    for &(v_label, variant) in variants {
+                        let is_selected = is_submenu_variant_selected(mctx.app, &item.command_id, variant);
+                        let mut btn = egui::Button::new(v_label);
+                        if is_selected == Some(true) {
+                            btn = btn.selected(true);
+                        }
+                        let opt_shortcut = (item.command_id == "ui.canvas.applyPreset" && !item.shortcut.is_empty() && variant == "SingleColumn88mm")
+                            .then(|| format_shortcut_for_platform(&item.shortcut));
+                        if let Some(sc) = opt_shortcut.as_deref() {
+                            btn = btn.shortcut_text(sc);
+                        }
+                        let mut resp = ui.add_enabled(item.enabled, btn);
+                        resp = show_tooltip_for_control(
+                            &resp,
+                            mctx.tokens,
+                            v_label,
+                            false,
+                            TooltipSpec { title: v_label, shortcut: opt_shortcut.as_deref(), summary, disabled_reason },
+                        );
+                        record_menu_popup_response(
+                            ui,
+                            &resp,
+                            meta,
+                            MenuPopupInspect {
+                                widget_id: &format!("popup.menu.{}.opt.{}", item.command_id, variant),
+                                label: v_label,
+                                command_id: Some(&item.command_id),
+                                selected: is_selected,
+                                enabled: item.enabled,
+                            },
+                        );
+                        if resp.clicked() {
+                            push_menu_command_intent(mctx.app, &item.command_id, Some(variant), intents);
+                            ui.close();
+                        }
+                    }
+                })
+            })
+            .inner;
         record_menu_popup_response(
             ui,
             &sub.response,
@@ -1238,9 +1242,11 @@ fn render_inline_search_dropdown(
     let min_popup_w = 180.0_f32.min(max_popup_w);
     let popup_w = (measured_w + 14.0).ceil().clamp(min_popup_w, max_popup_w);
     let inner_w = (popup_w - 14.0).max(120.0);
-    let est_h = (if items.is_empty() { 64.0 } else { (items.len() as f32) * 32.0 + 44.0 }).min((screen.height() - 16.0).max(80.0));
+    let desired_y = (anchor.bottom() + 4.0).clamp(screen.top() + 4.0, (screen.bottom() - 84.0).max(screen.top() + 4.0));
+    let avail_below = (screen.bottom() - desired_y - 4.0).max(80.0);
+    let est_h = (if items.is_empty() { 64.0 } else { (items.len() as f32) * 32.0 + 44.0 }).min(avail_below);
+    let max_list_h = (avail_below - 48.0).max(48.0);
     let desired_x = (anchor.right() - popup_w).clamp(screen.left() + 4.0, (screen.right() - popup_w - 4.0).max(screen.left() + 4.0));
-    let desired_y = (anchor.bottom() + 4.0).clamp(screen.top() + 4.0, (screen.bottom() - est_h - 4.0).max(screen.top() + 4.0));
 
     // popup-size-exempt: bounded live-search results popover with custom badge/subtitle rows and explicit set_width
     let area_resp = egui::Area::new(Id::unique("egui_shell.toolbar.search_dropdown"))
@@ -1261,59 +1267,65 @@ fn render_inline_search_dropdown(
                     if items.is_empty() {
                         ui.colored_label(tokens.text_muted, empty_label);
                     } else {
-                        for (idx, item) in items.iter().enumerate() {
-                            let is_selected = idx == state.search_selected_index;
-                            let row_w = inner_w;
-                            let (rect, resp) =
-                                ui.allocate_exact_size(Vec2::new(row_w, 30.0), if item.enabled { Sense::click() } else { Sense::hover() });
-                            let bg = if !item.enabled {
-                                Color32::TRANSPARENT
-                            } else if is_selected {
-                                tokens.active_bg
-                            } else if resp.hovered() {
-                                tokens.hover_bg
-                            } else {
-                                tokens.surface_bg
-                            };
-                            let border = if is_selected { Stroke::new(1.0, tokens.accent) } else { Stroke::NONE };
-                            ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
-                            if border != Stroke::NONE {
-                                ui.painter().rect_stroke(rect, CornerRadius::same(4), border, StrokeKind::Inside);
-                            }
-                            let ellipsized = paint_unified_search_row_content(ui, rect, item, tokens);
-                            let command_id_opt = match &item.action {
-                                UnifiedSearchAction::RunCommand { command_id, .. } => Some(command_id.as_str()),
-                                _ => None,
-                            };
-                            let wid = format!("toolbar.search_item.{idx}");
-                            let disabled_reason = (!item.enabled).then(|| {
-                                command_id_opt
-                                    .map(|cid| command_disabled_reason_for_app(input.app, cid))
-                                    .unwrap_or_else(|| tr(&input.app.locale, "tooltip.disabled.select_command_sheet"))
-                            });
-                            meta.record_ranked_response(
-                                ui,
-                                &resp,
-                                FrameInspectEntryInput {
-                                    widget_id: &wid,
-                                    role: "button",
-                                    label: &item.title,
-                                    command_id: command_id_opt,
-                                    value: Some(json!(item.enabled)),
-                                    enabled: item.enabled,
-                                    disabled_reason,
-                                    z_layer: ZLayer::DropdownMenu,
-                                    ellipsized,
-                                    full_label: ellipsized.then_some(item.title.as_str()),
-                                },
-                                ActionRank::Secondary,
-                            );
-                            if resp.clicked() && item.enabled {
-                                commit_unified_search_item(input.app, item, intents);
-                                state.search_dropdown_open = false;
-                                state.search_query.clear();
-                            }
-                        }
+                        egui::ScrollArea::vertical().id_salt("toolbar.search_scroll").max_height(max_list_h).auto_shrink([false, true]).show(
+                            ui,
+                            |ui| {
+                                ui.set_width(inner_w);
+                                for (idx, item) in items.iter().enumerate() {
+                                    let is_selected = idx == state.search_selected_index;
+                                    let row_w = inner_w;
+                                    let (rect, resp) =
+                                        ui.allocate_exact_size(Vec2::new(row_w, 30.0), if item.enabled { Sense::click() } else { Sense::hover() });
+                                    let bg = if !item.enabled {
+                                        Color32::TRANSPARENT
+                                    } else if is_selected {
+                                        tokens.active_bg
+                                    } else if resp.hovered() {
+                                        tokens.hover_bg
+                                    } else {
+                                        tokens.surface_bg
+                                    };
+                                    let border = if is_selected { Stroke::new(1.0, tokens.accent) } else { Stroke::NONE };
+                                    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+                                    if border != Stroke::NONE {
+                                        ui.painter().rect_stroke(rect, CornerRadius::same(4), border, StrokeKind::Inside);
+                                    }
+                                    let ellipsized = paint_unified_search_row_content(ui, rect, item, tokens);
+                                    let command_id_opt = match &item.action {
+                                        UnifiedSearchAction::RunCommand { command_id, .. } => Some(command_id.as_str()),
+                                        _ => None,
+                                    };
+                                    let wid = format!("toolbar.search_item.{idx}");
+                                    let disabled_reason = (!item.enabled).then(|| {
+                                        command_id_opt
+                                            .map(|cid| command_disabled_reason_for_app(input.app, cid))
+                                            .unwrap_or_else(|| tr(&input.app.locale, "tooltip.disabled.select_command_sheet"))
+                                    });
+                                    meta.record_ranked_response(
+                                        ui,
+                                        &resp,
+                                        FrameInspectEntryInput {
+                                            widget_id: &wid,
+                                            role: "button",
+                                            label: &item.title,
+                                            command_id: command_id_opt,
+                                            value: Some(json!(item.enabled)),
+                                            enabled: item.enabled,
+                                            disabled_reason,
+                                            z_layer: ZLayer::DropdownMenu,
+                                            ellipsized,
+                                            full_label: ellipsized.then_some(item.title.as_str()),
+                                        },
+                                        ActionRank::Secondary,
+                                    );
+                                    if resp.clicked() && item.enabled {
+                                        commit_unified_search_item(input.app, item, intents);
+                                        state.search_dropdown_open = false;
+                                        state.search_query.clear();
+                                    }
+                                }
+                            },
+                        );
                     }
 
                     ui.separator();

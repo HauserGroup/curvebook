@@ -591,7 +591,17 @@ pub fn execute_nonlinear_analysis(
     let PreparedNonlinearFit { datasets, mv_y_col_map, accounting, ignored_non_numeric, model, config } =
         prepare_nonlinear_fit(spec, nl_spec, sheet)?;
 
-    let fit = fit_nonlinear(model.as_ref(), &datasets, hooks, &config)?;
+    let fit = match fit_nonlinear(model.as_ref(), &datasets, hooks, &config) {
+        Ok(fit) => fit,
+        Err(FitError::BadInitialValues { reason }) if nl_spec.custom_dsl.is_none() && !nl_spec.plot_function_only => {
+            if let Some(warn) = detect_log_x_scale_mismatch_datasets(&nl_spec.equation_id, &datasets) {
+                let hint = warn.suggested_equation_id.as_deref().map_or_else(|| warn.reason.clone(), |s| format!("{} Switch to `{s}`.", warn.reason));
+                return Err(FitError::BadInitialValues { reason: format!("{reason}. {hint}") });
+            }
+            return Err(FitError::BadInitialValues { reason });
+        }
+        Err(err) => return Err(err),
+    };
     if config.method == curvebook_doc::FitMethod::PoissonDeviance
         && !fit.has_partial_independent_convergence()
         && fit.datasets.iter().any(|ds| {
@@ -899,7 +909,7 @@ fn is_very_wide_ci(p: &FittedParameterSummary, fit: &NonlinearFitResult, mode: O
     match (p.ci_lower, p.ci_upper) {
         (CiBound::Finite(lo), CiBound::Finite(hi)) => {
             let span = hi - lo;
-            let scale = if p.estimate.is_finite() { p.estimate.abs().max(1.0) } else { 1.0 };
+            let scale = if p.estimate.is_finite() && p.estimate.abs() > 0.0 { p.estimate.abs() } else { 1.0 };
             !span.is_finite() || span > VERY_WIDE_CI_SPAN_FACTOR * scale
         }
         (CiBound::Open, CiBound::Open) => p.se.is_finite(),
@@ -1127,6 +1137,7 @@ fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &NonlinearFitRe
 
     let param_footnote = build_nonlinear_parameter_footnote(fit, nl_spec, is_robust, show_se, sig_figs);
     result.tabs.push(tab.footnote(param_footnote).build());
+    append_nonlinear_derived_tab(result, fit, &ds_names, show_se, is_robust);
 }
 
 fn build_nonlinear_parameter_footnote(
@@ -1172,6 +1183,74 @@ fn build_nonlinear_parameter_footnote(
             .push_str("; asymptotic SEs omitted under profile-likelihood CIs (enable show_standard_errors or switch to Wald CIs to display)");
     }
     param_footnote
+}
+
+fn append_nonlinear_derived_tab(
+    result: &mut ResultSheet,
+    fit: &NonlinearFitResult,
+    ds_names: &HashMap<usize, String>,
+    show_se: bool,
+    is_robust: bool,
+) {
+    // Emit a companion derived-values tab surfacing computed `DerivedScalar` SE & CI (`FT-7`).
+    let has_derived = fit.derived_scalars.iter().any(|list| list.iter().any(|d| d.value.is_finite()));
+    if !has_derived {
+        return;
+    }
+    let mut dtab = if show_se {
+        TabBuilder::new("nonlinear_derived", "Derived values & confidence intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+            "Best-fit value",
+            "Std. Error",
+            "Confidence Interval",
+            "Units",
+        ])
+    } else {
+        TabBuilder::new("nonlinear_derived", "Derived values & confidence intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+            "Best-fit value",
+            "Confidence Interval",
+            "Units",
+        ])
+    };
+    for (idx, ds_res) in fit.datasets.iter().enumerate() {
+        let Some(derived) = fit.derived_scalars.get(idx) else {
+            continue;
+        };
+        let ci_unavail = is_robust || dataset_ci_unavailable(fit, Some(ds_res.data_set_index));
+        for d in derived {
+            if !d.value.is_finite() {
+                continue;
+            }
+            let lbl = parameter_display_label(fit, ds_names, &d.name, Some(ds_res.data_set_index));
+            let units_cell = d.units.as_deref().map_or(ResultCell::Empty, text_cell);
+            if is_robust {
+                let na = text_cell("Not applicable");
+                if show_se {
+                    dtab.push_row(lbl, [num_cell(d.value), na.clone(), na, units_cell]);
+                } else {
+                    dtab.push_row(lbl, [num_cell(d.value), na, units_cell]);
+                }
+            } else {
+                let se_cell = if ci_unavail { ResultCell::Empty } else { opt_num_cell(d.se.filter(|v| v.is_finite())) };
+                let ci_cell = derived_scalar_ci_cell(d, ci_unavail);
+                if show_se {
+                    dtab.push_row(lbl, [num_cell(d.value), se_cell, ci_cell, units_cell]);
+                } else {
+                    dtab.push_row(lbl, [num_cell(d.value), ci_cell, units_cell]);
+                }
+            }
+        }
+    }
+    result.tabs.push(dtab.build());
+}
+
+fn derived_scalar_ci_cell(d: &crate::types::DerivedScalar, ci_unavail: bool) -> ResultCell {
+    if ci_unavail {
+        return ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable);
+    }
+    match (d.ci_lower.filter(|v| v.is_finite()), d.ci_upper.filter(|v| v.is_finite())) {
+        (Some(lo), Some(hi)) => ci_bounds_cell(CiBound::Finite(lo), CiBound::Finite(hi)),
+        _ => ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable),
+    }
 }
 
 /// Fill the nonlinear result tabs and checklist. Checklist thresholds are heuristics, not
@@ -1270,10 +1349,7 @@ fn append_independent_nonlinear_gof_tab(
         "Degrees of Freedom",
         fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.df as f64) } else { ResultCell::Empty }),
     );
-    gof.push_row(
-        "R squared",
-        fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.r_squared) } else { ResultCell::Empty }),
-    );
+    gof.push_row("R squared", fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.r_squared) } else { ResultCell::Empty }));
     gof.push_row(
         "Sum of Squares (RSS)",
         fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.ss_residual) } else { ResultCell::Empty }),
@@ -1325,11 +1401,87 @@ fn append_independent_nonlinear_gof_tab(
     gof.push_row("Number of points analyzed", fit.datasets.iter().map(|ds| num_cell(ds.n_obs as f64)));
     if weighted_obj {
         let label = if is_poisson { "Poisson Deviance" } else { "Weighted Sum of Squares" };
-        gof.push_row(
-            label,
-            fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.weighted_ss) } else { ResultCell::Empty }),
-        );
+        gof.push_row(label, fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.weighted_ss) } else { ResultCell::Empty }));
         gof.push_footnote(weighted_footnote);
+    }
+    if nl_spec.emit_extra_gof {
+        gof.push_row(
+            "Adjusted R squared",
+            fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.adj_r_squared) } else { ResultCell::Empty }),
+        );
+        gof.push_row("RMSE", fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.rmse) } else { ResultCell::Empty }));
+        if weighted_obj && !is_poisson {
+            gof.push_row(
+                "Weighted R squared",
+                fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { opt_num_cell(ds.weighted_r_squared) } else { ResultCell::Empty }),
+            );
+            gof.push_row(
+                "Weighted Adjusted R squared",
+                fit.datasets
+                    .iter()
+                    .map(|ds| if ds.is_converged_or_ambiguous() { opt_num_cell(ds.weighted_adj_r_squared) } else { ResultCell::Empty }),
+            );
+            gof.push_row(
+                "Weighted RMSE",
+                fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { opt_num_cell(ds.weighted_rmse) } else { ResultCell::Empty }),
+            );
+            gof.push_row(
+                "Weighted Sy.x",
+                fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { opt_num_cell(ds.weighted_sy_x) } else { ResultCell::Empty }),
+            );
+        }
+    }
+    if is_poisson && fit.datasets.iter().any(|ds| ds.is_converged_or_ambiguous() && ds.poisson_gof.is_some()) {
+        gof.push_row(
+            "Poisson NLL",
+            fit.datasets.iter().map(|ds| {
+                if ds.is_converged_or_ambiguous() {
+                    ds.poisson_gof.as_ref().map_or(ResultCell::Empty, |pg| num_cell(pg.nll))
+                } else {
+                    ResultCell::Empty
+                }
+            }),
+        );
+        gof.push_row(
+            "Poisson Null Deviance",
+            fit.datasets.iter().map(|ds| {
+                if ds.is_converged_or_ambiguous() {
+                    ds.poisson_gof.as_ref().map_or(ResultCell::Empty, |pg| num_cell(pg.null_deviance))
+                } else {
+                    ResultCell::Empty
+                }
+            }),
+        );
+        gof.push_row(
+            "Poisson Deviance Pseudo-R squared",
+            fit.datasets.iter().map(|ds| {
+                if ds.is_converged_or_ambiguous() {
+                    ds.poisson_gof.as_ref().map_or(ResultCell::Empty, |pg| num_cell(pg.pseudo_r2_deviance))
+                } else {
+                    ResultCell::Empty
+                }
+            }),
+        );
+        gof.push_row(
+            "Poisson Pearson Chi-square",
+            fit.datasets.iter().map(|ds| {
+                if ds.is_converged_or_ambiguous() {
+                    ds.poisson_gof.as_ref().map_or(ResultCell::Empty, |pg| num_cell(pg.pearson_chi2))
+                } else {
+                    ResultCell::Empty
+                }
+            }),
+        );
+        gof.push_row(
+            "Poisson Dispersion (phi)",
+            fit.datasets.iter().map(|ds| {
+                if ds.is_converged_or_ambiguous() {
+                    ds.poisson_gof.as_ref().map_or(ResultCell::Empty, |pg| num_cell(pg.dispersion))
+                } else {
+                    ResultCell::Empty
+                }
+            }),
+        );
     }
     if fit.datasets.iter().any(|ds| ds.is_converged_or_ambiguous() && ds.runs_test.is_some()) {
         gof.push_row(
@@ -1690,9 +1842,9 @@ pub fn log_x_counterpart_equation_id(equation_id: &str) -> Option<&'static str> 
     }
 }
 
-/// Return `true` when `equation_id` (or its alias) resolves to any of the 26 built-in equations
+/// Return `true` when `equation_id` (or its alias) resolves to any of the built-in equations
 /// expecting `X = log10(concentration)` (19 paired dose–response/shift/operational models plus
-/// 7 competitive/allosteric binding models).
+/// 11 competitive/allosteric binding models).
 #[must_use]
 pub fn is_log_x_equation_id(equation_id: &str) -> bool {
     if non_log_counterpart_equation_id(equation_id).is_some() {
@@ -1830,11 +1982,11 @@ pub fn detect_dose_response_x_scale_mismatch(equation_id: &str, xs: &[f64]) -> O
     })
 }
 
-/// Dataset-slice convenience wrapper around [`detect_log_x_scale_mismatch`] (`EXT-01`).
+/// Dataset-slice convenience wrapper around [`detect_dose_response_x_scale_mismatch`] (`EXT-01`, `DELTA-sci-1`).
 #[must_use]
 pub fn detect_log_x_scale_mismatch_datasets(equation_id: &str, datasets: &[DatasetSeries]) -> Option<RawXScaleWarning> {
     let xs: Vec<f64> = datasets.iter().flat_map(|ds| ds.points.iter().map(DataPoint::x0)).collect();
-    detect_log_x_scale_mismatch(equation_id, &xs)
+    detect_dose_response_x_scale_mismatch(equation_id, &xs)
 }
 
 /// Choose a default 4PL dose–response equation appropriate for the observed `X` scale:
@@ -1865,22 +2017,49 @@ fn append_log_x_scale_warning_check(
         })
         .map(DataPoint::x0)
         .collect();
-    if let Some(warn) = detect_log_x_scale_mismatch(equation_id, &xs) {
-        let (metric, explanation) = match &warn.suggested_equation_id {
-            Some(alt) => (
-                format!("X in [{}, {}]; suggested: {alt}", format_significant_digits(warn.min_x, 4), format_significant_digits(warn.max_x, 4),),
-                format!(
-                    "{} Switch to the non-log counterpart `{alt}` for raw concentration X values, or transform X to log10(X) before fitting `{}`.",
-                    warn.reason, warn.equation_id
+    if let Some(warn) = detect_dose_response_x_scale_mismatch(equation_id, &xs) {
+        let is_log_eq = is_log_x_equation_id(equation_id);
+        let (assumption, metric, explanation) = if is_log_eq {
+            let (metric, explanation) = match &warn.suggested_equation_id {
+                Some(alt) => (
+                    format!("X in [{}, {}]; suggested: {alt}", format_significant_digits(warn.min_x, 4), format_significant_digits(warn.max_x, 4)),
+                    format!(
+                        "{} Switch to the non-log counterpart `{alt}` for raw concentration X values, or transform X to log10(X) before fitting `{}`.",
+                        warn.reason, warn.equation_id
+                    ),
                 ),
-            ),
-            None => (
-                format!("X in [{}, {}]; transform X to log10(X)", format_significant_digits(warn.min_x, 4), format_significant_digits(warn.max_x, 4),),
-                format!("{} Transform X to log10(X) before fitting `{}`.", warn.reason, warn.equation_id),
-            ),
+                None => (
+                    format!(
+                        "X in [{}, {}]; transform X to log10(X)",
+                        format_significant_digits(warn.min_x, 4),
+                        format_significant_digits(warn.max_x, 4)
+                    ),
+                    format!("{} Transform X to log10(X) before fitting `{}`.", warn.reason, warn.equation_id),
+                ),
+            };
+            ("X-axis scale matches log10(X) equation".to_owned(), metric, explanation)
+        } else {
+            let (metric, explanation) = match &warn.suggested_equation_id {
+                Some(alt) => (
+                    format!("X in [{}, {}]; suggested: {alt}", format_significant_digits(warn.min_x, 4), format_significant_digits(warn.max_x, 4)),
+                    format!(
+                        "{} Switch to the log10(X) counterpart `{alt}` for log-transformed X values, or transform X to raw concentrations (10^X) before fitting `{}`.",
+                        warn.reason, warn.equation_id
+                    ),
+                ),
+                None => (
+                    format!(
+                        "X in [{}, {}]; transform X to raw concentrations",
+                        format_significant_digits(warn.min_x, 4),
+                        format_significant_digits(warn.max_x, 4)
+                    ),
+                    format!("{} Transform X to raw concentrations before fitting `{}`.", warn.reason, warn.equation_id),
+                ),
+            };
+            ("X-axis scale matches concentration equation".to_owned(), metric, explanation)
         };
         result.checklist.push(ChecklistItem {
-            assumption: "X-axis scale matches log10(X) equation".to_owned(),
+            assumption,
             status: ChecklistStatus::Warn,
             diagnostic_metric: Some(metric),
             explanation,
@@ -1919,7 +2098,8 @@ fn append_midpoint_extrapolation_checks(result: &mut ResultSheet, fit: &Nonlinea
         if !matches!(param.name.as_str(), "EC50" | "IC50" | "LogEC50" | "LogIC50") || !param.estimate.is_finite() {
             continue;
         }
-        for ds in fit.datasets.iter().filter(|ds| ds.is_converged_or_ambiguous() && param.dataset_index.is_none_or(|index| index == ds.data_set_index))
+        for ds in
+            fit.datasets.iter().filter(|ds| ds.is_converged_or_ambiguous() && param.dataset_index.is_none_or(|index| index == ds.data_set_index))
         {
             let Some((min, max)) = ds.observed_x_range else {
                 continue;
@@ -2424,13 +2604,17 @@ fn collect_parameter_summary_rows(
                 failure_detail: None,
             });
         } else if let Some(d) = fit.derived_scalars.get(idx).and_then(|list| list.iter().find(|d| d.name.eq_ignore_ascii_case(target_param))) {
+            let is_robust = fit.is_robust_cauchy() || nl_spec.method == curvebook_doc::FitMethod::RobustCauchy;
+            let ci_unavail = is_robust || dataset_ci_unavailable(fit, Some(ds_res.data_set_index));
+            let se = if ci_unavail { f64::NAN } else { d.se.filter(|v| v.is_finite()).unwrap_or(f64::NAN) };
+            let ci_cell = derived_scalar_ci_cell(d, ci_unavail);
             rows_data.push(ParamSummaryRow {
                 label,
                 title_x,
                 est: d.value,
                 prefix: None,
-                se: f64::NAN,
-                ci_cell: ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable),
+                se,
+                ci_cell,
                 is_unstable: false,
                 not_converged_label: None,
                 failure_detail: None,
@@ -2533,8 +2717,8 @@ fn append_parameter_summary_tab_and_data(
     result.tabs.push(tab.build());
 
     // Build companion `analyzable_data` for downstream secondary regression or bar/XY graphing.
-    let sheet_id = format!("{}_param_summary", result.id.as_str());
-    let sheet_title = format!("Parameter Summary ({target_param})");
+    let sheet_id = bounded_suffixed_str(result.id.as_str(), "_param_summary", curvebook_doc::error::MAX_SHEET_ID_BYTES);
+    let sheet_title = bounded_suffixed_str(&format!("Parameter Summary ({target_param})"), "", curvebook_doc::MAX_TITLE_BYTES);
     if has_numeric_x {
         if let Ok(mut xy) = XyTable::new(SubcolumnMode::Single, 1, rows_data.len()) {
             xy.x_title = "Column Title X".to_owned();
@@ -2583,8 +2767,7 @@ fn append_parameter_summary_tab_and_data(
 /// `(i - 3/8) / (n + 1/4)`.
 fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &NonlinearFitResult) {
     let partial = fit.has_partial_independent_convergence();
-    let active_datasets: Vec<&FittedDatasetResult> =
-        fit.datasets.iter().filter(|ds| !partial || ds.is_converged_or_ambiguous()).collect();
+    let active_datasets: Vec<&FittedDatasetResult> = fit.datasets.iter().filter(|ds| !partial || ds.is_converged_or_ambiguous()).collect();
     let total_pts: usize = active_datasets.iter().map(|d| d.y_hat.len()).sum();
     if total_pts == 0 {
         return;
@@ -2953,12 +3136,31 @@ fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &NonlinearFi
                     *cell = Cell::number(item.input_value);
                 }
             }
-            let sheet_id = format!("{}_interpolated", result.id.as_str());
+            let sheet_id = bounded_suffixed_str(result.id.as_str(), "_interpolated", curvebook_doc::error::MAX_SHEET_ID_BYTES);
             if let Ok(ds_sheet) = DataSheet::new(sheet_id, "Interpolated Unknowns", TableArchetype::Xy(xy)) {
                 result.analyzable_data = Some(ds_sheet);
             }
         }
     }
+}
+
+fn bounded_suffixed_str(base: &str, suffix: &str, max_bytes: usize) -> String {
+    if base.len().saturating_add(suffix.len()) <= max_bytes {
+        return format!("{base}{suffix}");
+    }
+    let keep = max_bytes.saturating_sub(suffix.len());
+    let mut end = keep.min(base.len());
+    while end > 0 && !base.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end.saturating_add(suffix.len()));
+    if let Some(prefix) = base.get(..end) {
+        out.push_str(prefix);
+    }
+    if out.len().saturating_add(suffix.len()) <= max_bytes {
+        out.push_str(suffix);
+    }
+    out
 }
 
 fn append_interpolated_tab<'a>(
@@ -3015,11 +3217,8 @@ fn append_interpolated_tab<'a>(
         } else {
             ci_bounds_cell(item.pred_lower, item.pred_upper)
         };
-        let interp_cell = if !ds_converged {
-            text_cell(ds_entry.map_or("Not converged", dataset_failure_cell_text))
-        } else {
-            num_cell(item.output_estimate)
-        };
+        let interp_cell =
+            if !ds_converged { text_cell(ds_entry.map_or("Not converged", dataset_failure_cell_text)) } else { num_cell(item.output_estimate) };
         tab.push_row(
             format!("{lbl} ({source})"),
             [num_cell(item.input_value), interp_cell, ci_rendered, pred_rendered, text_cell(direction), text_cell(lbl.as_str())],
@@ -3557,7 +3756,8 @@ mod tests {
         let spec = make_4pl_spec("fit-4pl-no-interp", false);
 
         let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
-        assert_eq!(res.tabs.len(), 4);
+        assert_eq!(res.tabs.len(), 5);
+        assert!(res.tabs.iter().any(|t| t.id == "nonlinear_derived" && t.kind == ResultTabKind::ParametersAndConfidenceIntervals));
         assert!(res.tabs.iter().any(|t| t.kind == ResultTabKind::Residuals));
         assert!(res.tabs.iter().any(|t| t.id == "fit_auc" && t.kind == ResultTabKind::Diagnostics));
         assert!(res.tabs.iter().all(|t| t.kind != ResultTabKind::InterpolatedUnknowns));
@@ -4060,10 +4260,7 @@ mod tests {
         let param_tab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
         let clean_k_row = param_tab.row_labels.iter().position(|l| l == "K [CleanA]").unwrap();
         assert!(matches!(param_tab.rows[clean_k_row][0], ResultCell::Number { value, .. } if (value - 0.35).abs() < 1e-4));
-        assert!(matches!(
-            param_tab.rows[clean_k_row][2],
-            ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }
-        ));
+        assert!(matches!(param_tab.rows[clean_k_row][2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
         let bad_k_row = param_tab.row_labels.iter().position(|l| l == "K [TooFew]").unwrap();
         assert_eq!(param_tab.rows[bad_k_row][0], ResultCell::Text("Failed (insufficient data)".to_owned()));
         assert_eq!(param_tab.rows[bad_k_row][2], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
@@ -4107,10 +4304,7 @@ mod tests {
         let interp_tab = res.tabs.iter().find(|t| t.id == "nonlinear_interpolated").unwrap();
         assert_eq!(interp_tab.rows.len(), 6);
         assert!(matches!(interp_tab.rows[0][1], ResultCell::Number { value, .. } if value.is_finite()));
-        assert!(matches!(
-            interp_tab.rows[0][2],
-            ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }
-        ));
+        assert!(matches!(interp_tab.rows[0][2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
         assert!(interp_tab.rows[1..].iter().all(|row| {
             row[1] == ResultCell::Text("Failed (insufficient data)".to_owned())
                 && row[2] == ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable }
@@ -4144,7 +4338,8 @@ mod tests {
             sheet_w.set_cell(CellCoord::new(r, 1, 0), Cell::number(if r == 2 { 0.0 } else { 2.0 + 3.0 * x })).unwrap();
             sheet_w.set_cell(CellCoord::new(r, 2, 0), Cell::number(5.0 + 2.0 * x)).unwrap();
         }
-        let nl_w = NonlinearFitSpec { weighting: WeightingScheme::RelativeSquare, profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") };
+        let nl_w =
+            NonlinearFitSpec { weighting: WeightingScheme::RelativeSquare, profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") };
         let spec_w = AnalysisSpec::new("fit-partial-w", "partial-w", AnalysisKind::NonlinearRegression(nl_w)).unwrap();
         let res_w = execute_analysis(&spec_w, &sheet_w, &HookContext::default()).unwrap();
         assert_eq!(res_w.status, ResultStatus::UpToDate);

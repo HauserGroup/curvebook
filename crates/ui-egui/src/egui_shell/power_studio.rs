@@ -392,13 +392,16 @@ fn render_stage1_design(
         ("one_sample_t", "One-Sample t-test", PowerTestFamily::OneSampleT, false),
         ("one_way_anova", "One-Way ANOVA (k groups)", PowerTestFamily::OneWayAnova, false),
         ("two_proportions", "Two Independent Proportions", PowerTestFamily::TwoProportions, false),
-        ("survival_log_rank", "Survival Log-Rank (Schoenfeld)", PowerTestFamily::TwoProportions, true),
+        ("survival_log_rank", "Survival Log-Rank (Schoenfeld)", PowerTestFamily::LogRankSurvival, true),
         ("correlation", "Pearson / Spearman Correlation", PowerTestFamily::Correlation, false),
         ("chi_square", "Chi-Square Goodness / Contingency", PowerTestFamily::ChiSquare, false),
         ("simple_linear", "Simple Linear Regression Slope", PowerTestFamily::SimpleLinearRegression, false),
     ] {
-        let active =
-            if is_surv { pw.survival_log_rank && pw.family == PowerTestFamily::TwoProportions } else { !pw.survival_log_rank && pw.family == fam };
+        let active = if is_surv {
+            pw.family == PowerTestFamily::LogRankSurvival || (pw.survival_log_rank && pw.family == PowerTestFamily::TwoProportions)
+        } else {
+            !pw.survival_log_rank && pw.family == fam
+        };
         if render_modal_radio(ui, tokens, meta, &format!("power.family.{key}"), lbl, active, &ControlEnablement::enabled()) {
             let mut next = pw.clone();
             next.survival_log_rank = is_surv;
@@ -519,6 +522,45 @@ fn render_pilot_stepper(
         {
             next.standardized_effect = d;
         }
+        let _ = next.recalculate();
+        intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+    }
+}
+
+fn render_stage2_log_rank_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+    let s_hr = render_stepper_row(
+        ui,
+        tokens,
+        meta,
+        StepperSpec {
+            id_prefix: "power.pilot.hr",
+            label: tr(tokens.locale, "pw.pilot.hr"),
+            value_text: &format!("{:.2}", pw.survival_hazard_ratio),
+            enablement: &ControlEnablement::enabled(),
+        },
+    );
+    if s_hr != 0 {
+        let mut next = pw.clone();
+        next.survival_hazard_ratio = (next.survival_hazard_ratio + f64::from(s_hr) * 0.05).clamp(0.10, 5.0);
+        next.sync_survival_proportions();
+        let _ = next.recalculate();
+        intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+    }
+    let s_ev = render_stepper_row(
+        ui,
+        tokens,
+        meta,
+        StepperSpec {
+            id_prefix: "power.pilot.evprob",
+            label: tr(tokens.locale, "pw.pilot.evprob"),
+            value_text: &format!("{:.2}", pw.survival_event_prob),
+            enablement: &ControlEnablement::enabled(),
+        },
+    );
+    if s_ev != 0 {
+        let mut next = pw.clone();
+        next.survival_event_prob = (next.survival_event_prob + f64::from(s_ev) * 0.05).clamp(0.05, 0.95);
+        next.sync_survival_proportions();
         let _ = next.recalculate();
         intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
     }
@@ -790,6 +832,7 @@ fn render_stage2_effect(
             let mut next = pw.clone();
             next.effect_mode = match next.family {
                 PowerTestFamily::TwoProportions => PowerEffectInputMode::Proportions,
+                PowerTestFamily::LogRankSurvival => PowerEffectInputMode::HazardRatio,
                 PowerTestFamily::SimpleLinearRegression => PowerEffectInputMode::RegressionSlope,
                 _ => PowerEffectInputMode::MeansAndSd,
             };
@@ -844,23 +887,23 @@ fn render_stage2_effect(
                 if matches!(next.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT) {
                     next.mean_diff = eff * next.sd.max(0.01);
                     next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
+                } else if next.family == PowerTestFamily::LogRankSurvival
+                    || (next.family == PowerTestFamily::TwoProportions && next.survival_log_rank)
+                {
+                    next.survival_hazard_ratio = match k {
+                        "small" => 0.82,
+                        "medium" => 0.65,
+                        _ => 0.48,
+                    };
+                    next.sync_survival_proportions();
                 } else if next.family == PowerTestFamily::TwoProportions {
-                    if next.survival_log_rank {
-                        next.survival_hazard_ratio = match k {
-                            "small" => 0.82,
-                            "medium" => 0.65,
-                            _ => 0.48,
-                        };
-                        next.sync_survival_proportions();
-                    } else {
-                        next.p1 = 0.30;
-                        next.p2 = match k {
-                            "small" => 0.40,
-                            "medium" => 0.54,
-                            _ => 0.68,
-                        };
-                        next.effect_mode = PowerEffectInputMode::Proportions;
-                    }
+                    next.p1 = 0.30;
+                    next.p2 = match k {
+                        "small" => 0.40,
+                        "medium" => 0.54,
+                        _ => 0.68,
+                    };
+                    next.effect_mode = PowerEffectInputMode::Proportions;
                 } else if next.family == PowerTestFamily::SimpleLinearRegression {
                     next.r_squared = eff / (1.0 + eff);
                 }
@@ -927,44 +970,11 @@ fn render_stage2_effect(
             }
             PowerTestFamily::TwoSamplePairedT => render_stage2_paired_t_inputs(ui, pw, tokens, meta, intents),
             PowerTestFamily::OneWayAnova => render_stage2_anova_inputs(ui, pw, tokens, meta, intents),
-            PowerTestFamily::LogRankSurvival => {}
+            PowerTestFamily::LogRankSurvival => {
+                render_stage2_log_rank_inputs(ui, pw, tokens, meta, intents);
+            }
             PowerTestFamily::TwoProportions if pw.survival_log_rank => {
-                let s_hr = render_stepper_row(
-                    ui,
-                    tokens,
-                    meta,
-                    StepperSpec {
-                        id_prefix: "power.pilot.hr",
-                        label: tr(tokens.locale, "pw.pilot.hr"),
-                        value_text: &format!("{:.2}", pw.survival_hazard_ratio),
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                );
-                if s_hr != 0 {
-                    let mut next = pw.clone();
-                    next.survival_hazard_ratio = (next.survival_hazard_ratio + f64::from(s_hr) * 0.05).clamp(0.10, 5.0);
-                    next.sync_survival_proportions();
-                    let _ = next.recalculate();
-                    intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-                }
-                let s_ev = render_stepper_row(
-                    ui,
-                    tokens,
-                    meta,
-                    StepperSpec {
-                        id_prefix: "power.pilot.evprob",
-                        label: tr(tokens.locale, "pw.pilot.evprob"),
-                        value_text: &format!("{:.2}", pw.survival_event_prob),
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                );
-                if s_ev != 0 {
-                    let mut next = pw.clone();
-                    next.survival_event_prob = (next.survival_event_prob + f64::from(s_ev) * 0.05).clamp(0.05, 0.95);
-                    next.sync_survival_proportions();
-                    let _ = next.recalculate();
-                    intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-                }
+                render_stage2_log_rank_inputs(ui, pw, tokens, meta, intents);
             }
             PowerTestFamily::TwoProportions => {
                 let p1_str = format!("{:.2}", pw.p1);
@@ -1163,6 +1173,30 @@ fn render_stage3_alpha_power(
             let _ = next.recalculate();
             intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
         }
+    } else if pw.family == PowerTestFamily::LogRankSurvival {
+        ui.add_space(6.0);
+        render_section_title(ui, tokens, "Survival Sample-Size Formula");
+        ui.horizontal_wrapped(|ui| {
+            for (k, lbl, m) in [
+                ("schoenfeld", "Schoenfeld (1983)", curvebook_stats::power::SurvivalPowerMethod::Schoenfeld),
+                ("freedman", "Freedman (1982)", curvebook_stats::power::SurvivalPowerMethod::Freedman),
+            ] {
+                if render_modal_seg_btn(
+                    ui,
+                    tokens,
+                    meta,
+                    &format!("power.survival_method.{k}"),
+                    lbl,
+                    pw.survival_method == m,
+                    &ControlEnablement::enabled(),
+                ) {
+                    let mut next = pw.clone();
+                    next.survival_method = m;
+                    let _ = next.recalculate();
+                    intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+                }
+            }
+        });
     } else if pw.family == PowerTestFamily::Correlation {
         ui.add_space(6.0);
         render_section_title(ui, tokens, "Correlation Critical Estimator");

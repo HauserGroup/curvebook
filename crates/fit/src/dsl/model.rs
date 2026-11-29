@@ -640,16 +640,73 @@ impl CompiledDslModel {
         result
     }
 
-    /// Invert `Y(x; params) = y_target` for `x` on dataset `ds_idx` via outward multi-scale bracket
-    /// scanning followed by Brent's method (1973). Used by `X[expr]` inside `[Transforms]`.
-    pub(in crate::dsl) fn solve_curve_x(&self, y_target: f64, params: &[f64], ds_idx: usize) -> Option<f64> {
-        if !y_target.is_finite() {
-            return None;
+    /// Evaluate `f(x; params)` for dataset `ds_idx` while metering actual VM/ODE step work against
+    /// `max_steps` so nested `[Transforms]` `Y[expr]` / `X[expr]` calls cannot amplify CPU cost.
+    fn eval_with_step_budget(&self, x: &[f64], params: &[f64], ds_idx: usize, max_steps: usize) -> (Option<f64>, usize) {
+        if max_steps == 0 {
+            return (None, 1);
         }
-        let g = |x: f64| -> f64 { self.eval(&[x], params, ds_idx).map_or(f64::NAN, |y| y - y_target) };
+        match self.kind {
+            DslEquationKind::Explicit => {
+                let Some(prog) = self.select_program(ds_idx) else {
+                    return (None, 1);
+                };
+                let mut locals = vec![None; prog.local_count];
+                let mut stack = Vec::with_capacity(32);
+                let (val, ops) = eval_bytecode_with_budget(prog, &VmInput { x, y: 0.0, params, ds_idx }, &mut locals, &mut stack, max_steps);
+                (val, ops.max(1))
+            }
+            DslEquationKind::Implicit => {
+                let val = self.eval_implicit(x, params, ds_idx);
+                // Charge a bounded representative cost for implicit root solving against the caller budget.
+                (val, 64)
+            }
+            DslEquationKind::OdeFirstOrder => {
+                let Some(t) = x.first().copied() else {
+                    return (None, 1);
+                };
+                let tail = if x.len() > 1 { &x[1..] } else { &[] };
+                let val = self.eval_ode_single(t, tail, params, ds_idx);
+                let charge = if ode_fit_budget_exceeded().is_some() { max_steps.saturating_add(1) } else { 64 };
+                (val, charge)
+            }
+        }
+    }
+
+    /// Invert `Y(x; params) = y_target` for `x` on dataset `ds_idx` via outward multi-scale bracket
+    /// scanning followed by Brent's method (1973), charging every probe and Brent evaluation against
+    /// `max_steps`. Used by `X[expr]` inside `[Transforms]`.
+    pub(in crate::dsl) fn solve_curve_x_budgeted(&self, y_target: f64, params: &[f64], ds_idx: usize, max_steps: usize) -> (Option<f64>, usize) {
+        if !y_target.is_finite() || max_steps == 0 {
+            return (None, 1);
+        }
+        let used = std::cell::Cell::new(0_usize);
+        let exhausted = std::cell::Cell::new(false);
+        let g = |x: f64| -> f64 {
+            if exhausted.get() {
+                return f64::NAN;
+            }
+            let cur_used = used.get();
+            if cur_used >= max_steps {
+                exhausted.set(true);
+                return f64::NAN;
+            }
+            let rem = max_steps.saturating_sub(cur_used);
+            let (val_opt, ops) = self.eval_with_step_budget(&[x], params, ds_idx, rem);
+            let next_used = cur_used.saturating_add(ops);
+            used.set(next_used);
+            if next_used > max_steps {
+                exhausted.set(true);
+                return f64::NAN;
+            }
+            val_opt.map_or(f64::NAN, |y| y - y_target)
+        };
         let g0 = g(0.0);
+        if exhausted.get() {
+            return (None, used.get().max(max_steps.saturating_add(1)));
+        }
         if g0 == 0.0 {
-            return Some(0.0);
+            return (Some(0.0), used.get().max(1));
         }
         let mut pos_probes: Vec<f64> = Vec::with_capacity(160);
         for k in 1..=20 {
@@ -681,7 +738,7 @@ impl CompiledDslModel {
         let refine = |lo: f64, hi: f64| -> Option<f64> {
             let scale = lo.abs().max(hi.abs()).max(1.0);
             let root = brent_root(&g, lo, hi, RootOptions { abs_tol: 1e-13 * scale, rel_tol: 1e-12, max_iters: 120 }).ok()?;
-            if !root.is_finite() {
+            if !root.is_finite() || exhausted.get() {
                 return None;
             }
             let r_val = g(root);
@@ -698,40 +755,54 @@ impl CompiledDslModel {
             let mut prev_x: Option<f64> = g0.is_finite().then_some(0.0);
             let mut prev_g = g0;
             for &m in &pos_probes {
+                if exhausted.get() {
+                    return (None, used.get().max(max_steps.saturating_add(1)));
+                }
                 let x = sign * m;
                 let gx = g(x);
+                if exhausted.get() {
+                    return (None, used.get().max(max_steps.saturating_add(1)));
+                }
                 if gx.is_finite() {
                     if gx == 0.0 {
-                        return Some(x);
+                        return (Some(x), used.get().max(1));
                     }
                     if let Some(px) = prev_x
                         && (prev_g > 0.0) != (gx > 0.0)
                         && let Some(root) = refine(px.min(x), px.max(x))
                     {
-                        return Some(root);
+                        return (Some(root), used.get().max(1));
                     }
                     prev_x = Some(x);
                     prev_g = gx;
                 }
             }
         }
-        None
+        (None, used.get().max(1))
     }
 }
+
+/// Maximum number of `X[expr]` curve inversions allowed within a single `[Transforms]` pass.
+const MAX_CURVE_INVERSIONS_PER_EVAL: usize = 16;
 
 struct DslCurveHost<'a> {
     model: &'a CompiledDslModel,
     params: &'a [f64],
     ds_idx: usize,
+    inversions_used: usize,
 }
 
 impl CurveTransformHost for DslCurveHost<'_> {
-    fn eval_curve_y(&self, x: f64) -> Option<f64> {
-        self.model.eval(&[x], self.params, self.ds_idx)
+    fn eval_curve_y(&mut self, x: f64, max_steps: usize) -> (Option<f64>, usize) {
+        self.model.eval_with_step_budget(&[x], self.params, self.ds_idx, max_steps)
     }
 
-    fn solve_curve_x(&self, y_target: f64) -> Option<f64> {
-        self.model.solve_curve_x(y_target, self.params, self.ds_idx)
+    fn solve_curve_x(&mut self, y_target: f64, max_steps: usize) -> (Option<f64>, usize) {
+        self.inversions_used = self.inversions_used.saturating_add(1);
+        if self.inversions_used > MAX_CURVE_INVERSIONS_PER_EVAL {
+            return (None, max_steps.saturating_add(1));
+        }
+        self.model.solve_curve_x_budgeted(y_target, self.params, self.ds_idx, max_steps)
     }
 }
 
@@ -851,9 +922,9 @@ impl ParametricModel for CompiledDslModel {
     fn derived_transforms_for_dataset(&self, params: &[f64], dataset_index: usize) -> Vec<DerivedScalar> {
         let mut out = Vec::with_capacity(self.transforms.len());
         let mut locals = vec![None; self.transform_local_count];
-        let host = DslCurveHost { model: self, params, ds_idx: dataset_index };
+        let mut host = DslCurveHost { model: self, params, ds_idx: dataset_index, inversions_used: 0 };
         for (name, slot, prog) in &self.transforms {
-            if let Some(val) = eval_bytecode_with_curve_host(prog, &[0.0], f64::NAN, params, dataset_index, &mut locals, &host)
+            if let Some(val) = eval_bytecode_with_curve_host(prog, &[0.0], f64::NAN, params, dataset_index, &mut locals, &mut host)
                 && val.is_finite()
             {
                 if *slot < locals.len() {

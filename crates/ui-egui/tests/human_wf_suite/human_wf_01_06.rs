@@ -1366,3 +1366,70 @@ fn r10_39_analyze_log_dose_response_workflow() -> TestRes {
 
     run.finish()
 }
+
+#[test]
+fn r19_2_levene_test_five_stage_workflow() -> TestRes {
+    let mut run = WorkflowRun::start("R19.2-LEVENE");
+
+    // Stage 1 & 2: Create Column table via Welcome Hub and enter heterogeneous variance cohorts.
+    let col_id = run.create_table_via_welcome("welcome.arch.column", "Variance Cohorts", &[])?;
+    let het: [(&str, &[f64]); 3] =
+        [("Group A", &[10.2, 10.8, 9.9, 11.1, 10.5]), ("Group B", &[12.1, 14.8, 11.2, 15.6, 13.4]), ("Group C", &[18.5, 22.0, 16.4, 24.1, 19.8])];
+    for (c, (title, vals)) in het.iter().enumerate() {
+        run.enter_column_title(c, title)?;
+        for (r, v) in vals.iter().enumerate() {
+            run.enter_grid_cell(r, c, 0, &format!("{v}"))?;
+        }
+    }
+
+    // Stage 3 & 4: Run Levene (default Median center) via Analyze picker and verify against Session oracle.
+    let res_id = run.run_analyze_entry("levene", "analyze.entry.stats.levene")?;
+    let mut ref_tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).map_err(|e| e.to_string())?;
+    for (c, (title, vals)) in het.iter().enumerate() {
+        ref_tbl.data_sets[c].title = (*title).to_owned();
+        for (r, &v) in vals.iter().enumerate() {
+            ref_tbl.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let ref_ds = DataSheet::new("ref-col-het", "Variance Cohorts", TableArchetype::Column(ref_tbl)).map_err(|e| e.to_string())?;
+
+    run.verify_reference(
+        ReferenceSpec::for_result(res_id.clone(), move |sess| {
+            sess.execute("stats.run", json!({ "source_sheet_id": "ref-col-het", "sheet_id": "ref-levene-med", "kind": "levene", "center": "median" }))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_ds.clone())?
+        .ref_result_id(SheetId::new("ref-levene-med"))
+        .scalar("F", None, 1e-10, 1e-10)
+        .scalar("P value", None, 1e-10, 1e-10),
+    )?;
+
+    // Switch center parameter to Mean via Edit Parameters button & verify against Session oracle.
+    run.select_sheet(&res_id)?;
+    run.click("result.edit_params")?;
+    run.click("edit.levene.center.mean")?;
+    run.commit_modal_ok()?;
+    run.verify_reference(
+        ReferenceSpec::for_result(res_id.clone(), move |sess| {
+            sess.execute("stats.run", json!({ "source_sheet_id": "ref-col-het", "sheet_id": "ref-levene-mean", "kind": "levene", "center": "mean" }))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_ds)?
+        .ref_result_id(SheetId::new("ref-levene-mean"))
+        .scalar("F", None, 1e-10, 1e-10)
+        .scalar("P value", None, 1e-10, 1e-10),
+    )?;
+
+    // Stage 5: Live-edit upstream cell -> reactive recompute -> ResultStatus::UpToDate + F/P change.
+    run.live_edit_all(
+        LiveEditTarget::sheet_grid_cell(col_id, 0, 2, 0, "34.0"),
+        vec![
+            LiveEditExpectation::scalar_changed(res_id.clone(), "F", None, 1e-3),
+            LiveEditExpectation::scalar_changed(res_id, "P value", None, 1e-5),
+        ],
+    )?;
+
+    run.finish()
+}

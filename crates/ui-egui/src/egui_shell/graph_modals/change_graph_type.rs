@@ -4,7 +4,7 @@
 
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive, compile_graph};
 use curvebook_doc::{ColumnDesignHint, ErrorBarMetric, GraphKind, GraphSheet, SummaryMeasure, SurvivalDisplayMetric, TableKind};
-use egui::{Align2, Color32, CornerRadius, FontId, Mesh, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align2, CornerRadius, FontId, Mesh, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -12,6 +12,7 @@ use crate::dialogs_canvas::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeO
 use crate::egui_shell::UiIntent;
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
+use crate::theme::UiThemeMode;
 
 use super::super::{FrameInspectEntryInput, Tokens};
 use super::helpers::{ButtonEntry, GraphModalCtx, layout_elided, record_button, record_checkbox, record_label, rgba_to_color32};
@@ -454,8 +455,9 @@ fn paint_thumbnail_glyph(painter: &egui::Painter, rect: Rect, kind: ThumbnailGly
             let ch = inner.height() / 3.0;
             for r in 0..3 {
                 for c in 0..3 {
-                    let shade = ((r * 3 + c) * 24) as u8;
-                    let cell_col = Color32::from_rgb(40 + shade / 2, 110, 210 - shade / 3);
+                    let idx = (r * 3 + c) as f32;
+                    let t = (idx / 8.0).clamp(0.0, 1.0);
+                    let cell_col = tokens.panel_bg.lerp_to_gamma(tokens.accent_strong, t * 0.85 + 0.15);
                     let cell =
                         Rect::from_min_size(Pos2::new(inner.left() + (c as f32) * cw, inner.top() + (r as f32) * ch), Vec2::new(cw - 1.0, ch - 1.0));
                     painter.rect_filled(cell, CornerRadius::ZERO, cell_col);
@@ -596,7 +598,10 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
         return;
     }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(preview_w, preview_h), Sense::hover());
-    ui.painter().rect(rect, CornerRadius::same(6), Color32::WHITE, Stroke::new(1.0, gctx.tokens.border), StrokeKind::Inside);
+    let paper_tokens = Tokens::for_mode(UiThemeMode::Light);
+    let paper_fill = paper_tokens.surface_bg;
+    let paper_muted_ink = paper_tokens.text_muted;
+    ui.painter().rect(rect, CornerRadius::same(6), paper_fill, Stroke::new(1.0, gctx.tokens.border), StrokeKind::Inside);
 
     let (compiled, _) = get_or_compile_preview(state, gctx.app, draft);
     match compiled {
@@ -604,13 +609,7 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
             paint_chart_scene_compact(ui.painter(), scene, rect.shrink(6.0));
         }
         Some(Err(err)) => {
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                err,
-                FontId::proportional(gctx.tokens.metrics.font_ui_small_pt),
-                gctx.tokens.text_muted,
-            );
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(gctx.tokens.metrics.font_ui_small_pt), paper_muted_ink);
         }
         _ => {
             ui.painter().text(
@@ -618,7 +617,7 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
                 Align2::CENTER_CENTER,
                 tr(gctx.locale, "cgt.preview.empty"),
                 FontId::proportional(gctx.tokens.metrics.font_ui_small_pt),
-                gctx.tokens.text_muted,
+                paper_muted_ink,
             );
         }
     }

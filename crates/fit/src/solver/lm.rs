@@ -18,7 +18,7 @@ use crate::dsl::ode_fit_budget_exceeded;
 use crate::error::{FitError, FitStatus};
 use crate::library::ParametricModel;
 use crate::solver::inference::obs_y_ss;
-use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, model_dataset_index, obs_is_sweep_ordered, ode_budget_error, project_theta};
+use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, obs_is_sweep_ordered, ode_budget_error, project_theta};
 use crate::solver::results::SolverConfig;
 
 pub(in crate::solver) fn eval_predictions_ordered_orig(
@@ -63,7 +63,7 @@ fn eval_predictions_with_flat_params(
         for (dst, rec) in y_hat_out.iter_mut().zip(obs.iter()) {
             if slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
                 let start = rec.ds_local_idx * p_m;
-                let ds_arg = model_dataset_index(model, rec.ds_local_idx, rec.point.data_set_index);
+                let ds_arg = layout.model_ds_index(rec.ds_local_idx);
                 let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
                     return false;
                 };
@@ -83,7 +83,7 @@ fn eval_predictions_with_flat_params(
     for idx in order {
         let rec = &obs[idx];
         let start = rec.ds_local_idx * p_m;
-        let ds_arg = model_dataset_index(model, rec.ds_local_idx, rec.point.data_set_index);
+        let ds_arg = layout.model_ds_index(rec.ds_local_idx);
         let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
             return false;
         };
@@ -219,7 +219,7 @@ fn try_analytical_jacobian_subset(
     for (i, rec) in obs.iter().enumerate() {
         grad_buf.fill(0.0);
         let start = rec.ds_local_idx * p_m;
-        let ds_arg = model_dataset_index(model, rec.ds_local_idx, rec.point.data_set_index);
+        let ds_arg = layout.model_ds_index(rec.ds_local_idx);
         if !model.grad(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg, &mut grad_buf) {
             return None;
         }
@@ -438,7 +438,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
     let k = layout.k_free();
     let bounds = layout.u_bounds();
     let mut theta = theta_init.to_vec();
-    project_theta(&mut theta, &bounds);
+    layout.project_u_feasible(&mut theta);
 
     let Some((mut w_res, mut y_hat, mut ss_curr)) = eval_residuals_with_domain(model, layout, obs, &theta, require_positive_mean) else {
         if let Some(err) = ode_budget_error() {
@@ -506,7 +506,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                 iterations: iter,
             });
         }
-        let max_g_cos = update_lm_diag_and_projected_grad(&j_mat, &w_res, &theta, &bounds, ss_curr, &mut diag);
+        let max_g_cos = update_lm_diag_and_projected_grad_with_layout(layout, &j_mat, &w_res, &theta, &bounds, ss_curr, &mut diag);
         if iter == 0 {
             let xnorm = scaled_l2_norm(&diag, &theta);
             delta = init_factor * if xnorm > 0.0 { xnorm } else { 1.0 };
@@ -531,7 +531,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
             lambda = lam_used;
 
             let ctx = LmStepContext { j_mat: &j_mat, w_res: &w_res, diag: &diag, theta: &theta };
-            let (theta_trial, actual_step, p_norm) = project_tr_trial(&ctx, &step, &bounds, delta, &mut lambda)?;
+            let (theta_trial, actual_step, p_norm) = project_tr_trial(&ctx, Some(layout), &step, &bounds, delta, &mut lambda)?;
             if iter == 0 && p_norm > 0.0 {
                 delta = delta.min(p_norm);
             }
@@ -599,7 +599,8 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                         // domain wall must verify projected-gradient stationarity before declaring
                         // `Converged`.
                         let mut diag_final = diag.clone();
-                        let g_cos_final = update_lm_diag_and_projected_grad(&j_final, &w_res, &theta, &bounds, ss_curr, &mut diag_final);
+                        let g_cos_final =
+                            update_lm_diag_and_projected_grad_with_layout(layout, &j_final, &w_res, &theta, &bounds, ss_curr, &mut diag_final);
                         stalled_lm_status(g_cos_final, ss_curr, y_norm, stall_gtol)
                     } else {
                         FitStatus::Converged
@@ -699,15 +700,56 @@ pub(in crate::solver) struct TrStepOutcome<'a> {
     pub(in crate::solver) rho: f64,
 }
 
+pub(in crate::solver) fn update_lm_diag_and_projected_grad_with_layout(
+    layout: &ParameterLayout,
+    j_mat: &DenseMatrix,
+    w_res: &[f64],
+    theta_u: &[f64],
+    bounds: &[(Option<f64>, Option<f64>)],
+    ss_curr: f64,
+    diag: &mut [f64],
+) -> f64 {
+    let u_g_cos = update_lm_diag_and_projected_grad(j_mat, w_res, theta_u, bounds, ss_curr, diag);
+    if !layout.has_relational || !u_g_cos.is_finite() || u_g_cos == 0.0 {
+        return u_g_cos;
+    }
+    let theta_orig = layout.u_to_theta(theta_u);
+    let any_child_orig_bound_active = layout.free_slots.iter().enumerate().any(|(j, slot)| {
+        !layout.rel_parents[j].is_empty()
+            && (slot.lower.is_some_and(|l| (theta_orig[j] - l).abs() <= 1e-9 * l.abs().max(1.0))
+                || slot.upper.is_some_and(|u| (u - theta_orig[j]).abs() <= 1e-9 * u.abs().max(1.0)))
+    });
+    if !any_child_orig_bound_active {
+        return u_g_cos;
+    }
+    // If any relational inequality gap is simultaneously active (`u[j] == 0`), keep the `u`-space
+    // check so active relational edges cannot be bypassed.
+    let any_rel_edge_active =
+        layout.free_slots.iter().enumerate().any(|(j, _)| !layout.rel_parents[j].is_empty() && theta_u.get(j).copied().unwrap_or(0.0) <= 1e-12);
+    if any_rel_edge_active {
+        return u_g_cos;
+    }
+    let j_orig = layout.jacobian_u_to_orig(j_mat, &theta_orig);
+    let orig_bounds = layout.bounds();
+    let mut dummy_diag = vec![0.0_f64; diag.len()];
+    let orig_g_cos = update_lm_diag_and_projected_grad(&j_orig, w_res, &theta_orig, &orig_bounds, ss_curr, &mut dummy_diag);
+    u_g_cos.min(orig_g_cos)
+}
+
 pub(in crate::solver) fn project_tr_trial(
     ctx: &LmStepContext<'_>,
+    layout: Option<&ParameterLayout>,
     step: &[f64],
     bounds: &[(Option<f64>, Option<f64>)],
     delta: f64,
     lambda: &mut f64,
 ) -> Result<(Vec<f64>, Vec<f64>, f64), FitError> {
     let mut trial: Vec<f64> = ctx.theta.iter().zip(step.iter()).map(|(a, b)| a + b).collect();
-    project_theta(&mut trial, bounds);
+    if let Some(lay) = layout {
+        lay.project_u_feasible(&mut trial);
+    } else {
+        project_theta(&mut trial, bounds);
+    }
     let mut actual_step: Vec<f64> = trial.iter().zip(ctx.theta.iter()).map(|(a, b)| a - b).collect();
     let mut p_norm = scaled_l2_norm(ctx.diag, &actual_step);
     let needs_face_step = has_active_bound_step(ctx.theta, step, bounds)
@@ -716,7 +758,11 @@ pub(in crate::solver) fn project_tr_trial(
         && let Some((face_step, face_lam)) = solve_active_face_subproblem(ctx.j_mat, ctx.w_res, ctx.diag, ctx.theta, step, bounds, delta, *lambda)?
     {
         let mut face_trial: Vec<f64> = ctx.theta.iter().zip(face_step.iter()).map(|(a, b)| a + b).collect();
-        project_theta(&mut face_trial, bounds);
+        if let Some(lay) = layout {
+            lay.project_u_feasible(&mut face_trial);
+        } else {
+            project_theta(&mut face_trial, bounds);
+        }
         let face_actual: Vec<f64> = face_trial.iter().zip(ctx.theta.iter()).map(|(a, b)| a - b).collect();
         let face_norm = scaled_l2_norm(ctx.diag, &face_actual);
         if face_norm > 0.0 {

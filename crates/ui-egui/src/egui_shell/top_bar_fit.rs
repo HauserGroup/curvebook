@@ -228,7 +228,7 @@ fn solve_ranked_with_divider(input: &UnifiedToolbarFitInput<'_>, action_room_pt:
         let gaps = if vis_count > 1 { gap * (vis_count - 1) as f32 } else { 0.0 };
         let has_anchor = mask[..ctx_start].iter().any(|&on| on);
         let has_ctx = mask[ctx_start..].iter().any(|&on| on);
-        let div_cost = if has_anchor && has_ctx { div_w } else { 0.0 };
+        let div_cost = if has_anchor && has_ctx { div_w + gap } else { 0.0 };
         let ov_cost = if has_ov { (if vis_count > 0 { gap } else { 0.0 }) + ov_w } else { 0.0 };
         (vis_count, sum_w + gaps + div_cost + ov_cost)
     };

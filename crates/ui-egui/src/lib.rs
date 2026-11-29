@@ -778,7 +778,7 @@ impl UiApp {
     /// Update (or clear with `None`) the user's persisted default [`curvebook_doc::DescriptiveSpec`],
     /// syncing the `Analyze Data...` dialog and `egui_shell` modal saved-default state cleanly.
     pub fn set_saved_descriptive_default(&mut self, spec: Option<curvebook_doc::DescriptiveSpec>) {
-        let normalized = spec.map(|mut s| {
+        let normalized = spec.filter(|s| !s.normality_only).map(|mut s| {
             s.save_as_default = false;
             if s.significant_digits.is_some_and(|d| !(1..=15).contains(&d)) {
                 s.significant_digits = None;
@@ -790,7 +790,10 @@ impl UiApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.egui_views.stats_modals.saved_defaults.retain(|existing| !matches!(existing.kind, curvebook_doc::AnalysisKind::DescriptiveStats(_)));
+            self.egui_views
+                .stats_modals
+                .saved_defaults
+                .retain(|existing| !matches!(existing.kind, curvebook_doc::AnalysisKind::DescriptiveStats(ref d) if !d.normality_only));
             if let Some(ref saved) = normalized
                 && let Ok(tpl) = curvebook_doc::AnalysisSpec::new(
                     "default-descriptive",
@@ -1208,15 +1211,22 @@ impl UiApp {
     /// Return `true` when any modal dialog or blocking overlay is currently open (`GAP-07-04`).
     #[must_use]
     pub fn has_open_modal(&self) -> bool {
-        self.canvas_dialogs.active_dialog != ActiveDialog::None
-            || self.egui_views.app_modals.unsaved_changes_open
-            || self.egui_views.app_modals.preferences_open
-            || self.egui_views.app_modals.find_replace_open
-            || self.grid.variables_dialog.open
-            || self.grid.import_wizard.open
-            || self.egui_views.transform_modals.open_kind.is_some()
-            || self.egui_views.leading_dock.delete_confirm.is_some()
-            || self.egui_views.progress_modal.is_some()
+        let shell_modal = {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.egui_views.app_modals.unsaved_changes_open
+                    || self.egui_views.app_modals.preferences_open
+                    || self.egui_views.app_modals.find_replace_open
+                    || self.egui_views.transform_modals.open_kind.is_some()
+                    || self.egui_views.leading_dock.delete_confirm.is_some()
+                    || self.egui_views.progress_modal.is_some()
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                false
+            }
+        };
+        self.canvas_dialogs.active_dialog != ActiveDialog::None || self.grid.variables_dialog.open || self.grid.import_wizard.open || shell_modal
     }
 
     /// Open the replace-or-merge confirmation modal before importing a multi-sheet file (`R10.29`).
@@ -1239,6 +1249,9 @@ impl UiApp {
 
     /// Open the `.pzfx` pre-export confirmation modal summarizing non-tabular dropped items (§4.2).
     pub fn open_pzfx_export_confirm_dialog(&mut self, preflight: curvebook_format::PzfxExportPreflight) {
+        if self.has_open_modal() {
+            return;
+        }
         self.canvas_dialogs.active_dialog = ActiveDialog::PzfxExportConfirm { preflight };
         self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
     }

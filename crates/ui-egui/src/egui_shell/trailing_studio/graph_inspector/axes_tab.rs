@@ -222,6 +222,9 @@ pub(super) fn render_axes_tab(
     let key_changed = state.graph_inspector.axes_synced_key.as_ref() != Some(&desired_sync_key);
     let sheet_or_axis_or_seg_changed =
         state.graph_inspector.axes_synced_key.as_ref().is_none_or(|(sid, ax, sg, _)| sid != &gs.id || *ax != target || *sg != seg_idx);
+    if sheet_or_axis_or_seg_changed {
+        state.graph_inspector.clear_categorical_guard();
+    }
     if sheet_or_axis_or_seg_changed || (key_changed && !any_axis_input_focused) {
         sync_axis_drafts_from_spec(app, gs, target, seg_idx, target_axis, state);
     }
@@ -611,6 +614,12 @@ fn render_categorical_guard_banner(
                         && let Some(seg) = next_axis.segments.get_mut(seg_idx)
                     {
                         seg.scale = sc;
+                        if seg.min.is_some_and(|v| !is_valid_seeded_min_for_scale(v, sc)) {
+                            seg.min = None;
+                        }
+                        if seg.max.is_some_and(|v| !is_valid_seeded_min_for_scale(v, sc)) {
+                            seg.max = None;
+                        }
                     }
                     if next_axis.validate().is_ok() {
                         push_axis_update(gs, target, &next_axis, intents);
@@ -689,9 +698,12 @@ fn render_axes_advanced_section(
     widgets::dim_label(ui, "Specialized Scales");
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (sc, lbl) in
-            [(GraphAxisScale::Logit(LogitDomain::Percent), "Logit"), (GraphAxisScale::Probit, "Probit"), (GraphAxisScale::Reciprocal, "Reciprocal")]
-        {
+        for (sc, lbl, wid) in [
+            (GraphAxisScale::Logit(LogitDomain::Percent), "Logit", "inspector.graph.scale.Logit"),
+            (GraphAxisScale::Logit(LogitDomain::Proportion), "Logit (0..1)", "inspector.graph.scale.LogitProportion"),
+            (GraphAxisScale::Probit, "Probit", "inspector.graph.scale.Probit"),
+            (GraphAxisScale::Reciprocal, "Reciprocal", "inspector.graph.scale.Reciprocal"),
+        ] {
             if studio_chip(
                 row,
                 tokens,
@@ -699,11 +711,11 @@ fn render_axes_advanced_section(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Set specialized axis scale transform",
-                    max_w: 84.0,
+                    max_w: 96.0,
                     selected: cur_scale == sc,
                     enabled: ctx_in.enabled,
                     border_override: None,
-                    widget_id: &format!("inspector.graph.scale.{lbl}"),
+                    widget_id: wid,
                     role: "button",
                     command_id: Some("graph.setAxes"),
                     disabled_reason: None,
@@ -1258,7 +1270,8 @@ fn render_additional_ticks_and_thresholds(
         for (idx, tick) in target_axis.additional_ticks.iter().enumerate() {
             let lbl_part = tick.label.as_deref().unwrap_or("auto");
             let grid_part = if tick.draw_gridline { " + grid" } else { "" };
-            let btn_lbl = format!("✕ {:.4} [{lbl_part}]{grid_part}", tick.value);
+            let val_s = format_localized_draft_f64(tick.value, &app.locale_preset);
+            let btn_lbl = format!("✕ {val_s} [{lbl_part}]{grid_part}");
             if studio_full_button(
                 ui,
                 tokens,
@@ -1282,9 +1295,13 @@ fn render_additional_ticks_and_thresholds(
             }
         }
         for (idx, th) in target_axis.thresholds.iter().enumerate() {
+            let val_s = format_localized_draft_f64(th.value, &app.locale_preset);
             let span = match th.shade_to {
-                Some(end) => format!("{:.3}..{:.3} (shaded)", th.value, end),
-                None => format!("{:.3} (line)", th.value),
+                Some(end) => {
+                    let end_s = format_localized_draft_f64(end, &app.locale_preset);
+                    format!("{val_s}..{end_s} (shaded)")
+                }
+                None => format!("{val_s} (line)"),
             };
             let btn_lbl = format!("✕ {span} {}", th.label.as_deref().unwrap_or(""));
             if studio_full_button(

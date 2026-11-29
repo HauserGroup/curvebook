@@ -22,8 +22,8 @@ use curvebook_ui_egui::egui_shell::center_stage::{
     CenterStageContext, CenterStageFrameReport, CenterStageMode, ProgressModalState, SplitPaneSlot, render_center_stage, resolve_center_stage_mode,
 };
 use curvebook_ui_egui::egui_shell::driver::{
-    BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions, panel_header_baseline_parity, split_targeting_parity,
-    split_unified_datagrid_parity,
+    BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions, extract_rendered_text_runs, panel_header_baseline_parity,
+    split_targeting_parity, split_unified_datagrid_parity,
 };
 use curvebook_ui_egui::egui_shell::info_view::{InfoViewEguiState, render_info_view};
 use curvebook_ui_egui::egui_shell::inspect_bridge::HybridCoexistenceArbiter;
@@ -2492,6 +2492,7 @@ fn r20_13_data_results_content_aware_initial_split_ratio_and_manual_drag_preserv
         },
     ];
     let mut rs_wide = ResultSheet::new(AnalysisSpec::new("res-wide", "col-wide", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+    rs_wide.analysis.set_custom_title(Some(String::from("Wide Summary Results")))?;
     rs_wide.status = ResultStatus::UpToDate;
     rs_wide.tabs = vec![ResultTab {
         id: String::from("wide_ci"),
@@ -2518,7 +2519,8 @@ fn r20_13_data_results_content_aware_initial_split_ratio_and_manual_drag_preserv
     app.nav.welcome.open = false;
     app.sync_views();
 
-    let mut driver = make_shell_driver(app, ViewportMetrics::new(1360.0, 800.0, 1.0));
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(app).with_commit_all(), ViewportMetrics::new(1360.0, 800.0, 1.0), Tokens::default());
     driver.click_widget_id("toolbar.split")?;
     driver.click_widget_id("toolbar.split.preset.data_results")?;
 
@@ -2547,16 +2549,15 @@ fn r20_13_data_results_content_aware_initial_split_ratio_and_manual_drag_preserv
         driver.state().app.split.ratio
     );
 
-    // 3. Switching sheet pair to wide Results (`res-wide`) computes new initial ratio within [0.35, 0.72] favoring wide Results (< 0.50).
+    // 3. Switching sheet pair via rendered `split.secondary_selector` combobox computes new initial ratio within [0.35, 0.72] favoring wide Results (< 0.50).
     driver.click_widget_id("split.secondary_selector")?;
-    let wide_entry = driver.frame_meta().entries.iter().find(|e| e.label.contains("res-wide")).map(|e| e.clipped_rect.center());
-    if let Some(p) = wide_entry {
-        driver.click_at(p)?;
-    } else {
-        driver.state_mut().app.split.secondary_sheet_id = Some(SheetId::new("res-wide"));
-        driver.state_mut().app.sync_views();
-        driver.run_settled();
-    }
+    let wide_entry = extract_rendered_text_runs(driver.clipped_shapes())
+        .into_iter()
+        .find(|r| r.full_text.contains("Wide Summary Results"))
+        .map(|r| r.text_rect.center())
+        .ok_or("missing `[Result] Wide Summary Results` item in open `split.secondary_selector` dropdown")?;
+    driver.click_at(wide_entry)?;
+    assert_eq!(driver.state().app.split.secondary_sheet_id.as_ref(), Some(&SheetId::new("res-wide")));
     let wide_ratio = driver.state().app.split.ratio;
     assert!((0.35..0.50).contains(&wide_ratio), "expected wide Results pair ratio in [0.35, 0.50), got {wide_ratio}");
     Ok(())

@@ -345,7 +345,7 @@ fn format_ci_bound_semantic_sig(bound: CiBound, is_survival_summary: bool, sig_f
     match bound {
         CiBound::Finite(v) if v.is_finite() => match sig_figs {
             Some(d) => curvebook_doc::format_significant_digits(v, d),
-            None => format!("{v:.4}").trim_end_matches('0').trim_end_matches('.').to_owned(),
+            None => crate::dialogs_canvas::format_compact_f64(v),
         },
         CiBound::Finite(_) | CiBound::Open => {
             if is_survival_summary {
@@ -492,9 +492,10 @@ pub(super) fn render_results_view_for_sheet_with_options(
     let copy_tip = tr_or_fallback(&app.locale, "results.copy_selection_tooltip", "Copy selected cells (TSV)");
 
     let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
     let measure_action_w = |ctx: &egui::Context, text: &str| -> f32 {
-        let g = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), small_font.clone(), tokens.text_primary));
-        (g.size().x + tokens.metrics.space_sm * 2.0 + 4.0).max(tokens.metrics.min_hit_target_pt)
+        let g = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), body_font.clone(), tokens.text_primary));
+        (g.size().x + tokens.metrics.space_lg + 4.0).max(tokens.metrics.min_hit_target_pt)
     };
     let edit_w = measure_action_w(ui.ctx(), edit_lbl);
     let copy_w = measure_action_w(ui.ctx(), copy_lbl);
@@ -532,7 +533,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
     }
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-        ui.set_clip_rect(hdr_rect);
+        ui.set_clip_rect(right_rect.intersect(hdr_rect));
         ui.spacing_mut().item_spacing.x = gap;
         let has_tabs = !rs.tabs.is_empty();
         let (mut copy_resp, copy_clicked) =
@@ -594,7 +595,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
     });
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_area_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-        ui.set_clip_rect(hdr_rect);
+        ui.set_clip_rect(tabs_area_rect.intersect(hdr_rect));
         ui.spacing_mut().item_spacing.x = gap;
         let avail_strip_w = tabs_area_rect.width().max(0.0);
         let bold_tab_font = if super::fonts::has_bold_font(ui.ctx()) {
@@ -1432,6 +1433,7 @@ pub(super) fn trigger_horizontal_line_comparison(
             for ds in report.per_dataset.iter().take(6) {
                 let tag = match ds.classification {
                     curvebook_fit::HorizontalLineClassification::NotDistinguishableFromHorizontalLine => "Horizontal line wins",
+                    curvebook_fit::HorizontalLineClassification::DistinctFromHorizontalLine => "Distinct from horizontal line",
                     curvebook_fit::HorizontalLineClassification::IncompleteOrUnboundedCurve => "Real trend / unbounded",
                     curvebook_fit::HorizontalLineClassification::NotApplicableInRobustMode => "Not applicable (Robust)",
                     curvebook_fit::HorizontalLineClassification::PrimaryFitDidNotConverge => "Did not converge",
@@ -1473,7 +1475,11 @@ pub(super) fn render_horizontal_line_comparison_popup(
     enabled: bool,
     meta: &mut FrameInspectMeta,
 ) {
+    let open_pass_id = Id::unique(("cmp_horiz_open_pass", sheet_id.as_str()));
     if !enabled || state.compare_horizontal_open_sheet.as_ref() != Some(sheet_id) {
+        if state.compare_horizontal_open_sheet.as_ref() != Some(sheet_id) {
+            ui.ctx().data_mut(|d| d.remove::<u64>(open_pass_id));
+        }
         return;
     }
     let Some(readout) = state.compare_horizontal_cached.as_ref().filter(|c| &c.sheet_id == sheet_id).cloned() else {
@@ -1591,9 +1597,19 @@ pub(super) fn render_horizontal_line_comparison_popup(
                     }
                 });
         });
-    let _ = area_resp;
-    if close_clicked {
+    let cur_pass = ui.ctx().cumulative_pass_nr();
+    let opened_this_pass = ui.ctx().data_mut(|d| {
+        if let Some(p) = d.get_temp::<u64>(open_pass_id) {
+            return p == cur_pass;
+        }
+        d.insert_temp(open_pass_id, cur_pass);
+        true
+    });
+    let esc_pressed = !ui.ctx().egui_wants_keyboard_input() && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let outside_clicked = !opened_this_pass && area_resp.response.clicked_elsewhere();
+    if close_clicked || esc_pressed || outside_clicked {
         state.compare_horizontal_open_sheet = None;
+        ui.ctx().data_mut(|d| d.remove::<u64>(open_pass_id));
     }
 }
 
@@ -1626,7 +1642,18 @@ fn render_standalone_nl_diagnostic_banner(
     let why_lbl = tr_or_fallback(locale, "results.banner.why", "Why?");
     let dismiss_lbl = tr_or_fallback(locale, "results.banner.dismiss", "Dismiss");
 
-    let text_budget = (inner.width() - 400.0).max(80.0);
+    let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
+    let gap = tokens.metrics.space_xs;
+    let buttons_w: f32 = ui.ctx().fonts_mut(|f| {
+        [constraints_lbl, compare_lbl, why_lbl, dismiss_lbl]
+            .iter()
+            .map(|lbl| {
+                let gw = f.layout_no_wrap((*lbl).to_owned(), body_font.clone(), tokens.text_primary).size().x;
+                (gw + tokens.metrics.space_lg + 4.0).max(tokens.metrics.min_hit_target_pt) + gap
+            })
+            .sum()
+    });
+    let text_budget = (inner.width() - buttons_w - tokens.metrics.space_sm).max(80.0);
     let lbl_resp = bar_ui.add_sized(
         [text_budget, inner.height()],
         egui::Label::new(RichText::new(&banner.summary).small().color(tokens.text_strong)).truncate().selectable(true),
@@ -1752,11 +1779,19 @@ fn render_imported_result_banner(
         curvebook_doc::ResultProvenance::Computed => format!("{prefix} ({not_computed})."),
     };
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(banner_rect.shrink2(vec2(tokens.metrics.space_md, tokens.metrics.space_xxs))), |ui| {
+    let banner_inner = banner_rect.shrink2(vec2(tokens.metrics.space_md, tokens.metrics.space_xxs));
+    let btn_lbl = tr_or_fallback(tokens.locale, "results.imported.rerun_analysis", "Re-run as a CurveBook analysis");
+    let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let btn_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(btn_lbl.to_owned(), small_font, tokens.text_primary).size().x) + tokens.metrics.space_lg;
+    let text_budget = (banner_inner.width() - btn_w - tokens.metrics.space_sm).max(60.0);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(banner_inner), |ui| {
         ui.set_clip_rect(banner_rect);
         ui.expand_to_include_rect(banner_rect);
         ui.horizontal(|ui| {
-            let lbl = ui.add(egui::Label::new(RichText::new(&msg).small().color(tokens.text_strong)).truncate().selectable(true));
+            let lbl = ui.add_sized(
+                [text_budget, banner_inner.height()],
+                egui::Label::new(RichText::new(&msg).small().color(tokens.text_strong)).truncate().selectable(true),
+            );
             meta.record_response(
                 ui,
                 &lbl,
@@ -1776,7 +1811,6 @@ fn render_imported_result_banner(
             lbl.on_hover_text(&msg);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let btn_lbl = tr_or_fallback(tokens.locale, "results.imported.rerun_analysis", "Re-run as a CurveBook analysis");
                 let btn = ui.add_enabled(enabled, egui::Button::new(RichText::new(btn_lbl).small()));
                 meta.record_response(
                     ui,
@@ -1822,16 +1856,28 @@ fn render_ambiguity_callout(
     ui.painter().rect_filled(banner_rect, CornerRadius::ZERO, fill);
     ui.painter().rect_stroke(banner_rect, CornerRadius::ZERO, Stroke::new(tokens.metrics.stroke_thin_pt, border), StrokeKind::Inside);
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(banner_rect.shrink2(vec2(tokens.metrics.space_md, tokens.metrics.space_xxs))), |ui| {
+    let banner_inner = banner_rect.shrink2(vec2(tokens.metrics.space_md, tokens.metrics.space_xxs));
+    let msg = tr_or_fallback(
+        locale,
+        "results.banner.ambiguous_summary",
+        "Ambiguous / unbounded fit: profile-likelihood bounds did not close or parameters are unstable.",
+    );
+    let btn_lbl = tr_or_fallback(locale, "results.banner.constraints", "Constraints");
+    let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let btn_w =
+        ui.ctx().fonts_mut(|f| f.layout_no_wrap(btn_lbl.to_owned(), small_font.clone(), tokens.text_primary).size().x) + tokens.metrics.space_lg;
+    let text_budget = (banner_inner.width() - btn_w - tokens.metrics.space_sm).max(60.0);
+    let msg_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(msg.to_owned(), small_font, tokens.text_strong).size().x);
+    let msg_ellipsized = msg_w > text_budget;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(banner_inner), |ui| {
         ui.set_clip_rect(banner_rect);
         ui.expand_to_include_rect(banner_rect);
         ui.horizontal(|ui| {
-            let msg = tr_or_fallback(
-                locale,
-                "results.banner.ambiguous_summary",
-                "Ambiguous / unbounded fit: profile-likelihood bounds did not close or parameters are unstable.",
+            let lbl = ui.add_sized(
+                [text_budget, banner_inner.height()],
+                egui::Label::new(RichText::new(msg).small().color(tokens.text_strong)).truncate().selectable(true),
             );
-            let lbl = ui.add(egui::Label::new(RichText::new(msg).small().color(tokens.text_strong)).truncate().selectable(true));
             meta.record_response(
                 ui,
                 &lbl,
@@ -1844,14 +1890,13 @@ fn render_ambiguity_callout(
                     enabled: true,
                     disabled_reason: None,
                     z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
+                    ellipsized: msg_ellipsized,
+                    full_label: msg_ellipsized.then_some(msg),
                 },
             );
             let _ = show_tooltip(&lbl, tokens, TooltipSpec::new(msg));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let btn_lbl = tr_or_fallback(locale, "results.banner.constraints", "Constraints");
                 let (_, clicked) = ghost_action_button(
                     ui,
                     tokens,

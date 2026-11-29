@@ -113,8 +113,8 @@ fn resolve_distribution_params(spec: &TheoreticalDistributionSpec, hooks: &HookC
 
     match spec.family {
         TheoreticalDistributionFamily::Normal => {
-            if resolved[1] <= 0.0 {
-                return Err(FitError::InvalidParameter { name: "SD", reason: "must be strictly positive".to_owned() });
+            if resolved[1] <= 0.0 || !(1.0 / resolved[1]).is_finite() {
+                return Err(FitError::InvalidParameter { name: "SD", reason: "must be strictly positive and within representable scale".to_owned() });
             }
         }
         TheoreticalDistributionFamily::StudentT | TheoreticalDistributionFamily::ChiSquare => {
@@ -178,16 +178,33 @@ fn eval_continuous_point(family: TheoreticalDistributionFamily, p: &[f64], x: f6
     match family {
         TheoreticalDistributionFamily::Normal => {
             let z = (x - p[0]) / p[1];
-            let pdf = norm_pdf(z) / p[1];
-            let cdf = norm_cdf(z);
-            let sf = norm_sf(z);
+            let pdf = if z.is_finite() {
+                let raw = norm_pdf(z) / p[1];
+                if raw.is_finite() { raw } else { 0.0 }
+            } else {
+                0.0
+            };
+            let cdf = if z.is_finite() {
+                norm_cdf(z)
+            } else if x < p[0] {
+                0.0
+            } else {
+                1.0
+            };
+            let sf = if z.is_finite() {
+                norm_sf(z)
+            } else if x < p[0] {
+                1.0
+            } else {
+                0.0
+            };
             (pdf, cdf, sf)
         }
         TheoreticalDistributionFamily::StudentT => {
             let df = p[0];
-            let pdf = student_t_pdf(x, df).unwrap_or(0.0);
-            let cdf = student_t_cdf(x, df).unwrap_or(0.0);
-            let sf = student_t_sf(x, df).unwrap_or(0.0);
+            let pdf = student_t_pdf(x, df).ok().filter(|v| v.is_finite()).unwrap_or(0.0);
+            let cdf = student_t_cdf(x, df).ok().filter(|v| v.is_finite()).unwrap_or(0.0);
+            let sf = student_t_sf(x, df).ok().filter(|v| v.is_finite()).unwrap_or(0.0);
             (pdf, cdf, sf)
         }
         TheoreticalDistributionFamily::FisherF => {
@@ -402,7 +419,8 @@ fn default_continuous_range(family: TheoreticalDistributionFamily, p: &[f64]) ->
         TheoreticalDistributionFamily::ChiSquare => {
             let df = p[0];
             let fallback = (df + 5.0 * (2.0 * df).sqrt()).max(10.0);
-            let hi = chi2_isf(0.001, df).unwrap_or(fallback).clamp(10.0, 200.0);
+            let max_hi = fallback.max(200.0) * 2.0;
+            let hi = chi2_isf(0.001, df).ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(fallback).clamp(10.0, max_hi);
             (0.0, hi)
         }
         TheoreticalDistributionFamily::Binomial | TheoreticalDistributionFamily::Poisson => (0.0, 10.0),
@@ -715,4 +733,53 @@ pub(crate) fn populate_distribution_plot_result(result: &mut ResultSheet, spec: 
     }
 
     result.status = ResultStatus::UpToDate;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_df_chi_square_range_and_subnormal_normal_sd_guard() {
+        // FT-17: ChiSquare(df=250) and ChiSquare(df=500) default ranges cover the peak rather than truncating at 200.
+        for df in [250.0, 500.0] {
+            let spec = TheoreticalDistributionSpec {
+                family: TheoreticalDistributionFamily::ChiSquare,
+                parameters: vec![df],
+                parameter_hooks: Vec::new(),
+                cumulative: false,
+                tail_shade: DistributionTailShade::None,
+            };
+            let out = evaluate_theoretical_distribution(&spec, &HookContext::default(), None, None, 200).expect("high-df chi-square plot");
+            let x_max = *out.x.last().expect("non-empty x");
+            let y_max = out.y.iter().copied().fold(0.0_f64, f64::max);
+            assert!(x_max > df + 50.0, "ChiSquare(df={df}) x_max={x_max} truncated before mode");
+            assert!(y_max > 0.0 && y_max.is_finite(), "ChiSquare(df={df}) peak PDF must be positive finite, got {y_max}");
+            assert!(out.y.iter().all(|v| v.is_finite()) && out.cdf_le.iter().all(|v| v.is_finite()));
+        }
+
+        // FT-17: Subnormal Normal SD where 1/sd overflows to +inf is rejected cleanly.
+        let bad_norm = TheoreticalDistributionSpec {
+            family: TheoreticalDistributionFamily::Normal,
+            parameters: vec![0.0, 1e-309],
+            parameter_hooks: Vec::new(),
+            cumulative: false,
+            tail_shade: DistributionTailShade::None,
+        };
+        let err = evaluate_theoretical_distribution(&bad_norm, &HookContext::default(), None, None, 100).unwrap_err();
+        assert!(matches!(err, FitError::InvalidParameter { .. }), "expected InvalidParameter for subnormal Normal sd, got {err:?}");
+
+        // StudentT evaluates finite PDF/CDF/SF across its default range.
+        let t_spec = TheoreticalDistributionSpec {
+            family: TheoreticalDistributionFamily::StudentT,
+            parameters: vec![5.0],
+            parameter_hooks: Vec::new(),
+            cumulative: false,
+            tail_shade: DistributionTailShade::None,
+        };
+        let t_out = evaluate_theoretical_distribution(&t_spec, &HookContext::default(), None, None, 100).expect("StudentT plot");
+        assert!(t_out.y.iter().all(|v| v.is_finite()));
+        assert!(t_out.cdf_le.iter().all(|v| v.is_finite()));
+        assert!(t_out.sf_ge.iter().all(|v| v.is_finite()));
+    }
 }

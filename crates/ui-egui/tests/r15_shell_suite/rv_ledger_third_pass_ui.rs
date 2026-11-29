@@ -29,7 +29,7 @@ fn build_column_app(cols: usize, rows: usize) -> Result<(UiApp, SheetId), String
 
 #[test]
 fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
-    assert_eq!((UI_COMMANDS.len(), catalog_len()), (68, 1193));
+    assert_eq!((UI_COMMANDS.len(), catalog_len()), (68, 1211));
     assert!(UI_COMMANDS.iter().any(|c| c.id == "ui.editParams.open" && c.shortcut == "Cmd+Shift+P"));
     let ep_i18n = CATALOG.iter().find(|e| e.key == "cmd.ui.editParams.open").ok_or("missing cmd.ui.editParams.open")?;
     assert_eq!(ep_i18n.translations.len(), LOCALES.len());
@@ -47,6 +47,21 @@ fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
     );
     assert!(reg.find_conflict("Cmd+Shift+P", Some("ui.gallery.toggle")).is_some());
     assert!(reg.find_conflict("Cmd+Shift+T", Some("ui.gallery.toggle")).is_some());
+
+    // RV-75 / R8 ShortcutScope contract: ResultSheet and NonResultSheet never conflict with each
+    // other, while both conflict with Global and respect context matching.
+    assert!(ShortcutScope::Global.conflicts_with(ShortcutScope::ResultSheet));
+    assert!(ShortcutScope::Global.conflicts_with(ShortcutScope::NonResultSheet));
+    assert!(!ShortcutScope::ResultSheet.conflicts_with(ShortcutScope::NonResultSheet));
+    assert!(!ShortcutScope::NonResultSheet.conflicts_with(ShortcutScope::ResultSheet));
+    assert!(ShortcutScope::ResultSheet.conflicts_with(ShortcutScope::ResultSheet));
+    assert!(ShortcutScope::NonResultSheet.conflicts_with(ShortcutScope::NonResultSheet));
+    assert!(ShortcutScope::Global.matches_result_sheet(true) && ShortcutScope::Global.matches_result_sheet(false));
+    assert!(ShortcutScope::ResultSheet.matches_result_sheet(true) && !ShortcutScope::ResultSheet.matches_result_sheet(false));
+    assert!(!ShortcutScope::NonResultSheet.matches_result_sheet(true) && ShortcutScope::NonResultSheet.matches_result_sheet(false));
+    assert_eq!(reg.find_conflict_with_scope("Cmd+Shift+P", ShortcutScope::ResultSheet, None), Some("ui.editParams.open"));
+    assert_eq!(reg.find_conflict_with_scope("Cmd+Shift+P", ShortcutScope::NonResultSheet, None), Some("ui.editParams.open"));
+    assert_eq!(reg.find_conflict_with_scope("Cmd+Shift+P", ShortcutScope::ResultSheet, Some("ui.editParams.open")), None);
 
     let (mut app, ds_id) = build_column_app(3, 6)?;
     let res = exec(&mut app, "analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": "one_way_anova" }))?;

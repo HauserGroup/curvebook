@@ -1120,10 +1120,9 @@ fn r20_20_first_run_nonlinear_fit_cancel_and_ok_commit_gate() -> BoxRes {
     driver.type_text("Nonlinear")?;
     driver.click_widget_id("analyze.entry.fit.nonlinear")?;
     driver.click_widget_id("modal.ok")?;
-    if matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }) {
-        driver.click_widget_id("analyze_picker.dup.create_new")?;
-        driver.click_widget_id("modal.ok")?;
-    }
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }));
+    driver.click_widget_id("analyze_picker.dup.create_new")?;
+    driver.click_widget_id("modal.ok")?;
 
     assert_eq!(
         HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
@@ -1144,10 +1143,9 @@ fn r20_20_first_run_nonlinear_fit_cancel_and_ok_commit_gate() -> BoxRes {
     driver.type_text("Nonlinear")?;
     driver.click_widget_id("analyze.entry.fit.nonlinear")?;
     driver.click_widget_id("modal.ok")?;
-    if matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }) {
-        driver.click_widget_id("analyze_picker.dup.create_new")?;
-        driver.click_widget_id("modal.ok")?;
-    }
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }));
+    driver.click_widget_id("analyze_picker.dup.create_new")?;
+    driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().app.document().result_sheets.len(), rs0);
 
     driver.click_widget_id("fit.eq.search")?;

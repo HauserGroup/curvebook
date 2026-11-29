@@ -27,7 +27,7 @@ pub use result_viewer::render_result_viewer_modal;
 pub use stat_params::{render_stat_params_modal, resolve_stat_params_banner};
 
 /// Canonical sub-variant key for `saved_defaults` lookup & retention (`AUD-10-48`).
-pub(super) fn saved_default_kind_key(kind: &curvebook_doc::AnalysisKind) -> &'static str {
+pub(crate) fn saved_default_kind_key(kind: &curvebook_doc::AnalysisKind) -> &'static str {
     use curvebook_doc::{AnalysisKind, MultivariateSpec, SurvivalAnalysisSpec, TransformAnalysisSpec};
     match kind {
         AnalysisKind::Multivariate(mv) => match mv {
@@ -75,6 +75,7 @@ pub struct StatsModalsEguiState {
     pub lin_plot_max_draft: String,
     pub lin_segments_draft: String,
     pub custom_title_draft: String,
+    pub desc_prev_normality_flags: Option<(bool, bool)>,
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
 }
 

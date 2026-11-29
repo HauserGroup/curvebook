@@ -126,13 +126,19 @@ fn d1_r18_1_predicted_y_presummarized_sufficient_stats_match_raw_replicates() {
 }
 
 #[test]
-fn d1_r18_1_predicted_y_robust_and_rout_keep_stage1_unweighted() {
+fn d1_r18_1_predicted_y_robust_and_rout_weight_iteratively() {
+    // W4-4: RobustCauchy and ROUT under PredictedY weighting update 1/|Y_hat|^k iteratively
+    // rather than optimizing unweighted and applying weights only post-hoc.
     let model = get_builtin_model("straight_line").unwrap();
     let xs: Vec<f64> = (1..=14).map(f64::from).collect();
-    let jitter = [0.2, -0.15, 0.18, -0.22, 0.16, -0.19, 0.21, -0.17, 0.14, -0.2, 0.19, -0.16, 0.15, 0.0];
-    let mut ys: Vec<f64> = xs.iter().zip(jitter).map(|(&x, e)| 5.0 + 2.0 * x + e).collect();
-    ys[13] = 95.0; // extreme outlier at index 13
-    let ds = series_xy(0, "RobustPredY", &xs, &ys);
+    // Heteroscedastic errors proportional to Y (small absolute errors at low X, large at high X)
+    // plus an extreme outlier at index 13.
+    let rel_jitter = [0.02, -0.02, 0.02, -0.02, 0.02, -0.02, 0.02, -0.02, 0.02, -0.02, 0.02, -0.02, 0.02, 0.0];
+    let mut ys_clean: Vec<f64> = xs.iter().zip(rel_jitter).map(|(&x, r)| (5.0 + 20.0 * x) * (1.0 + r)).collect();
+    // Shift high-X observations upward more strongly to separate weighted vs unweighted robust fits.
+    ys_clean[11] += 35.0;
+    ys_clean[12] -= 30.0;
+    let ds_clean = series_xy(0, "RobustPredYClean", &xs[..13], &ys_clean[..13]);
 
     let cfg_unw = SolverConfig { method: FitMethod::RobustCauchy, weighting: WeightingScheme::None, ..SolverConfig::default() };
     let cfg_pred = SolverConfig {
@@ -141,12 +147,34 @@ fn d1_r18_1_predicted_y_robust_and_rout_keep_stage1_unweighted() {
         weighting_source: WeightingSource::PredictedY,
         ..SolverConfig::default()
     };
-    let fit_unw = fit_with(model.as_ref(), std::slice::from_ref(&ds), &cfg_unw);
-    let fit_pred = fit_with(model.as_ref(), std::slice::from_ref(&ds), &cfg_pred);
-    assert!((param_val(&fit_unw, "Slope") - param_val(&fit_pred, "Slope")).abs() < 1e-10);
-    assert!((param_val(&fit_unw, "YIntercept") - param_val(&fit_pred, "YIntercept")).abs() < 1e-10);
+    let cfg_obs = SolverConfig {
+        method: FitMethod::RobustCauchy,
+        weighting: WeightingScheme::RelativeSquare,
+        weighting_source: WeightingSource::ObservedY,
+        ..SolverConfig::default()
+    };
+    let fit_unw = fit_with(model.as_ref(), std::slice::from_ref(&ds_clean), &cfg_unw);
+    let fit_pred = fit_with(model.as_ref(), std::slice::from_ref(&ds_clean), &cfg_pred);
+    let fit_obs = fit_with(model.as_ref(), std::slice::from_ref(&ds_clean), &cfg_obs);
+    // PredictedY weighted RobustCauchy must actually differ from unweighted RobustCauchy and track ObservedY weighting.
+    assert!(
+        (param_val(&fit_unw, "YIntercept") - param_val(&fit_pred, "YIntercept")).abs() > 0.25,
+        "PredictedY RobustCauchy must weight iteratively, not reuse unweighted estimate: unw={} pred={}",
+        param_val(&fit_unw, "YIntercept"),
+        param_val(&fit_pred, "YIntercept")
+    );
+    assert!(
+        (param_val(&fit_pred, "YIntercept") - param_val(&fit_obs, "YIntercept")).abs()
+            < (param_val(&fit_unw, "YIntercept") - param_val(&fit_obs, "YIntercept")).abs(),
+        "PredictedY RobustCauchy should track ObservedY weighting closer than unweighted"
+    );
     assert!(fit_pred.rsdr.unwrap() < fit_unw.rsdr.unwrap());
 
+    // ROUT under PredictedY weighting catches outliers cleanly and recovers slope/intercept.
+    let jitter = [0.2, -0.15, 0.18, -0.22, 0.16, -0.19, 0.21, -0.17, 0.14, -0.2, 0.19, -0.16, 0.15, 0.0];
+    let mut ys: Vec<f64> = xs.iter().zip(jitter).map(|(&x, e)| 5.0 + 2.0 * x + e).collect();
+    ys[13] = 95.0;
+    let ds = series_xy(0, "RobustPredY", &xs, &ys);
     let cfg_rout = SolverConfig {
         method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
         weighting: WeightingScheme::RelativeSquare,
@@ -368,8 +396,14 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
         &[series_xy(0, "Pos", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0]), zero_hit.clone()],
         &rout_py_cfg,
     );
-    assert_eq!((fit_imp.status, fit_imp.datasets[0].status, fit_imp.datasets[1].status), (FitStatus::ImpossibleWeights, FitStatus::Converged, FitStatus::ImpossibleWeights));
-    assert!(fit_imp.rout.as_ref().is_none_or(|r| r.audit.iter().all(|a| a.data_set_index == 0)), "ZeroHit must not have fabricated ROUT audit entries");
+    assert_eq!(
+        (fit_imp.status, fit_imp.datasets[0].status, fit_imp.datasets[1].status),
+        (FitStatus::ImpossibleWeights, FitStatus::Converged, FitStatus::ImpossibleWeights)
+    );
+    assert!(
+        fit_imp.rout.as_ref().is_none_or(|r| r.audit.iter().all(|a| a.data_set_index == 0)),
+        "ZeroHit must not have fabricated ROUT audit entries"
+    );
     let single_imp = fit_with(m_lin.as_ref(), std::slice::from_ref(&zero_hit), &rout_py_cfg);
     assert_eq!((single_imp.status, single_imp.rout.is_none(), single_imp.n_outliers_excluded), (FitStatus::ImpossibleWeights, true, 0));
 
@@ -569,4 +603,124 @@ fn aud_03_21_24_35_rout_row_means_union_and_shared_robust_rsdr() {
     );
     let base_w = fit_py.datasets[0].residuals[7].abs() / fit_py.datasets[0].y_hat[7].abs().sqrt();
     assert!(fit_py.datasets[0].weighted_residuals[7].abs() < base_w * 0.5, "Cauchy weight must downweight outlier");
+}
+
+#[test]
+fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parity() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ResultCell};
+    use curvebook_fit::{HorizontalLineClassification, compare_nonlinear_analysis_vs_horizontal_line};
+
+    // FT-1: Independent multi-dataset fit of `operational_model_agonist` preserves ordinal dataset
+    // index so dataset 1 fits the partial-agonist Black-Leff branch (LogKA/LogTau) instead of
+    // dataset 0's Hill branch, and never overwrites dataset 0's covariance matrix slot [0][0].
+    let op_model = get_builtin_model("operational_model_agonist").unwrap();
+    let xs_op = [-9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0];
+    let ys_full: Vec<f64> = xs_op.iter().map(|&x| op_model.eval(&[x], &[0.0, 100.0, -7.0, -6.0, 0.5, 1.0], 0).unwrap()).collect();
+    let ys_part: Vec<f64> = xs_op.iter().map(|&x| op_model.eval(&[x], &[0.0, 100.0, -7.0, -6.0, 0.3, 1.0], 1).unwrap()).collect();
+    let op_cfg = SolverConfig {
+        parameter_rules: vec![common::rule_const("Basal", 0.0), common::rule_const("EffectMax", 100.0), common::rule_const("n", 1.0)],
+        ..cfg_fast()
+    };
+    let op_fit = fit_with(op_model.as_ref(), &[series_xy(0, "Full", &xs_op, &ys_full), series_xy(1, "Partial", &xs_op, &ys_part)], &op_cfg);
+    assert_converged(&op_fit, "operational independent");
+    let p_logec50 = op_fit.parameters.iter().find(|p| p.name == "LogEC50" && p.dataset_index == Some(0)).expect("DS0 LogEC50");
+    let p_logka = op_fit.parameters.iter().find(|p| p.name == "LogKA" && p.dataset_index == Some(1)).expect("DS1 LogKA");
+    let p_logtau = op_fit.parameters.iter().find(|p| p.name == "LogTau" && p.dataset_index == Some(1)).expect("DS1 LogTau");
+    assert!((p_logec50.estimate - (-7.0)).abs() < 1e-3, "DS0 LogEC50 = {}", p_logec50.estimate);
+    assert!((p_logka.estimate - (-6.0)).abs() < 1e-2, "DS1 LogKA = {}", p_logka.estimate);
+    assert!((p_logtau.estimate - 0.3).abs() < 1e-2, "DS1 LogTau = {}", p_logtau.estimate);
+    let cov00 = op_fit.covariance.covariance_matrix[0][0];
+    assert_approx_eq(cov00, p_logec50.se * p_logec50.se, 1e-10, 1e-6, "DS0 cov[0][0] not overwritten");
+
+    // FT-4: PredictedY weighting rejects ExtraSumOfSquaresF (heteroscedastic weights vary between
+    // nested models), permits LikelihoodRatioTest & AICc, and uses Gaussian LRT in horizontal-line comparison.
+    let m_lin = get_builtin_model("straight_line").unwrap();
+    let m_quad = get_builtin_model("quadratic").unwrap();
+    let xs_py = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let ys_py = [0.01, 0.01, 0.01, 10.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0];
+    let ds_py = [series_xy(0, "Het", &xs_py, &ys_py)];
+    let cfg_py = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
+    let fit_py = fit_with(m_lin.as_ref(), &ds_py, &cfg_py);
+    let err_f = compare_models(
+        &fit_py,
+        m_quad.as_ref(),
+        &ds_py,
+        &HookContext::default(),
+        &cfg_py,
+        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "quadratic".into() },
+    )
+    .unwrap_err();
+    assert!(matches!(err_f, FitError::InvalidParameter { .. }), "expected ExtraSumOfSquaresF rejection under PredictedY, got {err_f:?}");
+    let (_, out_lrt) = compare_models_question(
+        m_lin.as_ref(),
+        &fit_py,
+        &ds_py,
+        &HookContext::default(),
+        &cfg_py,
+        ModelComparisonMethod::LikelihoodRatioTest,
+        &ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "quadratic".into() },
+        false,
+        None,
+    )
+    .map(|r| (r.model_b_fit, r.outcome))
+    .unwrap();
+    assert!(matches!(out_lrt, ModelComparisonOutcome::LikelihoodRatioTest(_)));
+
+    let sheet_py = xy_sheet_single("xy-py-horiz", "PredY Horiz", "Het", &xs_py, &ys_py);
+    let mut nl_py = nl_fast("straight_line");
+    nl_py.weighting = WeightingScheme::RelativeSquare;
+    nl_py.weighting_source = WeightingSource::PredictedY;
+    let spec_py = AnalysisSpec::new("fit-py-horiz", "xy-py-horiz", AnalysisKind::NonlinearRegression(nl_py)).unwrap();
+    let report_py = compare_nonlinear_analysis_vs_horizontal_line(&spec_py, &sheet_py, &HookContext::default()).unwrap();
+    let d_py = &report_py.per_dataset[0];
+    assert!(d_py.p_value.is_some_and(|p| p < 0.001), "PredictedY horizontal-line LRT must reject flat model: {d_py:?}");
+    assert!(d_py.delta_aicc.is_some_and(|d| d < -10.0), "PredictedY horizontal-line AICc must prefer primary model: {d_py:?}");
+    assert_ne!(d_py.classification, HorizontalLineClassification::NotDistinguishableFromHorizontalLine, "{d_py:?}");
+
+    // FT-12 & FT-20: Independent multi-dataset GOF emits extra weighted/adjusted/RMSE and Poisson GOF rows,
+    // and single/shared Poisson fits populate `ds.poisson_ll`.
+    let xs_cnt = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+    let ys_c1 = [10.0, 14.0, 20.0, 28.0, 39.0, 54.0];
+    let ys_c2 = [8.0, 11.0, 15.0, 21.0, 30.0, 41.0];
+    let sheet_pois = common::xy_sheet("xy-pois-indep", "Poisson Indep", &xs_cnt, &[("A", &ys_c1), ("B", &ys_c2)]);
+    let mut nl_pois = NonlinearFitSpec::new("exponential_growth");
+    nl_pois.method = FitMethod::PoissonDeviance;
+    nl_pois.emit_extra_gof = true;
+    nl_pois.profile_likelihood_ci = false;
+    let rs_pois = exec_nl(&sheet_pois, nl_pois);
+    assert_eq!(rs_pois.status, ResultStatus::UpToDate);
+    let gof_pois = common::find_tab(&rs_pois, "nonlinear_gof");
+    for label in [
+        "Adjusted R squared",
+        "RMSE",
+        "Poisson NLL",
+        "Poisson Null Deviance",
+        "Poisson Deviance Pseudo-R squared",
+        "Poisson Pearson Chi-square",
+        "Poisson Dispersion (phi)",
+    ] {
+        let row = common::tab_row(&rs_pois, "nonlinear_gof", label);
+        assert!(matches!(row[0], ResultCell::Number { value, .. } if value.is_finite()), "missing finite {label} DS0: {row:?}");
+        assert!(matches!(row[1], ResultCell::Number { value, .. } if value.is_finite()), "missing finite {label} DS1: {row:?}");
+    }
+    assert!(gof_pois.row_labels.iter().any(|r| r == "Poisson NLL"));
+
+    // Weighted independent multi-dataset extra GOF rows (`emit_extra_gof = true`).
+    let mut nl_w = NonlinearFitSpec::new("exponential_growth");
+    nl_w.weighting = WeightingScheme::RelativeSquare;
+    nl_w.emit_extra_gof = true;
+    nl_w.profile_likelihood_ci = false;
+    let rs_w = exec_nl(&sheet_pois, nl_w);
+    for label in ["Weighted R squared", "Weighted Adjusted R squared", "Weighted RMSE", "Weighted Sy.x"] {
+        let row = common::tab_row(&rs_w, "nonlinear_gof", label);
+        assert!(matches!(row[0], ResultCell::Number { value, .. } if value.is_finite()), "missing finite {label} DS0: {row:?}");
+        assert!(matches!(row[1], ResultCell::Number { value, .. } if value.is_finite()), "missing finite {label} DS1: {row:?}");
+    }
+
+    // FT-20: Single-dataset Poisson fit populates `datasets[0].poisson_ll` and `datasets[0].poisson_gof`.
+    let m_eg = get_builtin_model("exponential_growth").unwrap();
+    let pois_single =
+        fit_with(m_eg.as_ref(), &[series_xy(0, "Counts", &xs_cnt, &ys_c1)], &SolverConfig { method: FitMethod::PoissonDeviance, ..cfg_fast() });
+    assert!(pois_single.datasets[0].poisson_ll.is_some_and(f64::is_finite), "FT-20: single-dataset poisson_ll must be populated");
+    assert!(pois_single.datasets[0].poisson_gof.is_some(), "FT-12: single-dataset poisson_gof must be populated");
 }

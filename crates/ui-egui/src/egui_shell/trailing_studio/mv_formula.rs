@@ -213,6 +213,7 @@ fn render_mv_variable_selector(
                 state.mv_synced_sheet = Some(ds.id.clone());
                 state.mv_synced_col = Some(idx);
                 state.mv_synced_source = Some(var.source.clone());
+                state.mv_draft_dirty = false;
                 state.mv_title_draft = var.title.clone();
                 state.mv_formula_draft = match &var.source {
                     VariableSource::Calculated { formula } => formula.clone(),
@@ -242,6 +243,7 @@ fn render_mv_variable_selector(
             state.mv_synced_sheet = Some(ds.id.clone());
             state.mv_synced_col = Some(col_count);
             state.mv_synced_source = None;
+            state.mv_draft_dirty = false;
             state.mv_title_draft = unique_new_calc_title(mv, "");
             state.mv_formula_draft.clear();
             state.mv_sub_tab = 0;
@@ -258,10 +260,11 @@ fn sync_mv_formula_drafts(ds: &DataSheet, mv: &MultipleVariablesTable, active_co
         (None, Some(VariableSource::Calculated { .. })) | (Some(_), None) => true,
         (None, Some(VariableSource::Entered)) | (None, None) => false,
     };
-    if sheet_or_col_changed || source_changed {
+    if sheet_or_col_changed || (source_changed && !state.mv_draft_dirty) {
         state.mv_synced_sheet = Some(ds.id.clone());
         state.mv_synced_col = Some(active_col);
         state.mv_synced_source = current_source.cloned();
+        state.mv_draft_dirty = false;
         if let Some(var) = mv.variables.get(active_col) {
             if sheet_or_col_changed || matches!(var.source, VariableSource::Calculated { .. }) {
                 state.mv_title_draft = var.title.clone();
@@ -274,7 +277,7 @@ fn sync_mv_formula_drafts(ds: &DataSheet, mv: &MultipleVariablesTable, active_co
             state.mv_title_draft = format!("Calc {}", col_count + 1);
             state.mv_formula_draft.clear();
         }
-    } else if state.mv_synced_source.is_none() && current_source.is_some() {
+    } else if source_changed || (state.mv_synced_source.is_none() && current_source.is_some()) {
         state.mv_synced_source = current_source.cloned();
     }
 }
@@ -361,6 +364,7 @@ fn render_mv_function_reference(
                     if r {
                         state.mv_selected_fn = String::from(func.name);
                         state.mv_formula_draft.push_str(func.insert);
+                        state.mv_draft_dirty = true;
                     }
                 }
             });
@@ -436,7 +440,9 @@ pub(super) fn render_mv_formula_studio(
         if !editable {
             resp_title = resp_title.interactive(false);
         }
-        ui.add(resp_title);
+        if ui.add(resp_title).changed() {
+            state.mv_draft_dirty = true;
+        }
 
         ui.add_space(4.0);
         widgets::subheader(ui, "f(x) =");
@@ -445,6 +451,9 @@ pub(super) fn render_mv_formula_studio(
             formula_edit = formula_edit.interactive(false);
         }
         let f_resp = ui.add(formula_edit);
+        if f_resp.changed() {
+            state.mv_draft_dirty = true;
+        }
         if f_resp.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
             meta.record_response(
                 ui,
@@ -561,6 +570,7 @@ pub(super) fn render_mv_formula_studio(
             {
                 obj.insert(String::from("col"), json!(active_col));
             }
+            state.mv_draft_dirty = false;
             intents.push_engine("table.setCalculatedVariable", params);
         }
 
@@ -582,6 +592,7 @@ pub(super) fn render_mv_formula_studio(
                     disabled_reason: frozen_reason,
                 },
             ) {
+                state.mv_draft_dirty = false;
                 intents.push_engine(
                     "table.unlinkCalculatedVariable",
                     json!({
@@ -613,6 +624,7 @@ pub(super) fn render_mv_formula_studio(
                 },
             ) {
                 let title = unique_new_calc_title(mv, &state.mv_title_draft);
+                state.mv_draft_dirty = false;
                 intents.push_engine(
                     "table.setCalculatedVariable",
                     json!({
@@ -656,6 +668,7 @@ pub(super) fn render_mv_formula_studio(
                     state.mv_formula_draft.push('[');
                     state.mv_formula_draft.push_str(&var.title);
                     state.mv_formula_draft.push(']');
+                    state.mv_draft_dirty = true;
                 }
             }
         });
@@ -683,7 +696,15 @@ pub(super) fn render_mv_formula_studio(
             disabled_reason: None,
         },
     ) {
-        intents.push_ui("ui.table.openFormulaBar", json!({ "sheet_id": ds.id.as_str(), "col": active_col }));
+        let mut open_params = json!({ "sheet_id": ds.id.as_str(), "col": active_col });
+        if creating_new_col {
+            let new_title =
+                if state.mv_title_draft.trim().is_empty() { unique_new_calc_title(mv, "") } else { state.mv_title_draft.trim().to_owned() };
+            if let Some(obj) = open_params.as_object_mut() {
+                obj.insert(String::from("title"), json!(new_title));
+            }
+        }
+        intents.push_ui("ui.table.openFormulaBar", open_params);
     }
 }
 
@@ -698,6 +719,7 @@ fn render_mv_role_and_levels_tab(
 ) {
     let active_col = state.mv_selected_col;
     let Some(var) = mv.variables.get(active_col) else {
+        widgets::dim_label(ui, "Apply or create this new calculated variable in Formula Editor before assigning its role or levels.");
         return;
     };
     let tokens = ctx_in.tokens;

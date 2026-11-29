@@ -286,6 +286,7 @@ fn check_all_dialogs_and_inspectors(app: &mut UiApp, hits: &mut Vec<BrandHit>) {
         ActiveDialog::ExportFigure { sheet_id: graph_id.clone() },
         ActiveDialog::ConvertArchetype { sheet_id: data_id.clone() },
         ActiveDialog::ImportReshape,
+        ActiveDialog::ImportDataPreview,
         ActiveDialog::ExcludeWithReason { sheet_id: data_id.clone() },
         ActiveDialog::FormatSelectedPoints { graph_sheet_id: graph_id.clone() },
         ActiveDialog::PowerAndSampleSize,
@@ -303,6 +304,10 @@ fn check_all_dialogs_and_inspectors(app: &mut UiApp, hits: &mut Vec<BrandHit>) {
         ActiveDialog::About,
     ];
     for dlg in dialogs {
+        if matches!(dlg, ActiveDialog::ImportDataPreview) {
+            let policy = app.session().path_policy().clone();
+            app.grid.import_preview.open_empty(&policy, true);
+        }
         app.canvas_dialogs.active_dialog = dlg.clone();
         let snap = inspect_ui_tree(app, None, true);
         collect_snapshot_strings(&snap, "dialog", hits);
@@ -706,6 +711,10 @@ pub fn check_live_egui_shell_surfaces() -> Result<Vec<BrandHit>, String> {
         app.canvas_dialogs.active_inspector = ActiveInspector::None;
 
         for dlg in &dialogs {
+            if matches!(dlg, ActiveDialog::ImportDataPreview) {
+                let policy = app.session().path_policy().clone();
+                app.grid.import_preview.open_empty(&policy, true);
+            }
             app.canvas_dialogs.active_dialog = dlg.clone();
             if matches!(dlg, ActiveDialog::CommandPalette) {
                 app.canvas_dialogs.command_palette.open();
@@ -776,6 +785,7 @@ fn sweep_dialog_states() -> Vec<ActiveDialog> {
         ActiveDialog::ExportFigure { sheet_id: graph_id.clone() },
         ActiveDialog::ConvertArchetype { sheet_id: data_id.clone() },
         ActiveDialog::ImportReshape,
+        ActiveDialog::ImportDataPreview,
         ActiveDialog::ExcludeWithReason { sheet_id: data_id.clone() },
         ActiveDialog::FormatSelectedPoints { graph_sheet_id: graph_id.clone() },
         ActiveDialog::PowerAndSampleSize,
@@ -1043,6 +1053,7 @@ fn r021_live_egui_shell_and_a11y_clean_across_all_16_locales_and_5_sheets() -> R
         ActiveDialog::ExportFigure { sheet_id: SheetId::new("graph-1") },
         ActiveDialog::ConvertArchetype { sheet_id: SheetId::new("data-1") },
         ActiveDialog::ImportReshape,
+        ActiveDialog::ImportDataPreview,
         ActiveDialog::ExcludeWithReason { sheet_id: SheetId::new("data-1") },
         ActiveDialog::FormatSelectedPoints { graph_sheet_id: SheetId::new("graph-1") },
         ActiveDialog::PowerAndSampleSize,
@@ -1092,6 +1103,10 @@ fn r021_live_egui_shell_and_a11y_clean_across_all_16_locales_and_5_sheets() -> R
         app.canvas_dialogs.active_inspector = ActiveInspector::None;
 
         for dlg in &dialogs {
+            if matches!(dlg, ActiveDialog::ImportDataPreview) {
+                let policy = app.session().path_policy().clone();
+                app.grid.import_preview.open_empty(&policy, true);
+            }
             app.canvas_dialogs.active_dialog = dlg.clone();
             if matches!(dlg, ActiveDialog::CommandPalette) {
                 app.canvas_dialogs.command_palette.open();

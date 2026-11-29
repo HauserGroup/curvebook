@@ -362,9 +362,11 @@ fn r10_30_human_import_replace_or_merge_on_dirty_project() -> TestRes {
     }
 
     run.click("import_project_mode.merge")?;
-    if matches!(run.active_dialog(), ActiveDialog::ImportWarnings) {
-        run.click("modal.cancel")?;
-    }
+    ensure(
+        matches!(run.active_dialog(), ActiveDialog::ImportWarnings),
+        format!("R10.30-MERGE-REPLACE: expected ImportWarnings after .pzfx merge, got {:?}", run.active_dialog()),
+    )?;
+    run.click("modal.cancel")?;
     let merged_titles: Vec<&str> = run.document().data_sheets.iter().map(|s| s.title.as_str()).collect();
     ensure(
         merged_titles.contains(&"Original Dirty Table") && merged_titles.contains(&"Drug Assay"),
@@ -385,9 +387,11 @@ fn r10_30_human_import_replace_or_merge_on_dirty_project() -> TestRes {
     }
 
     run.click("import_project_mode.replace")?;
-    if matches!(run.active_dialog(), ActiveDialog::ImportWarnings) {
-        run.click("modal.cancel")?;
-    }
+    ensure(
+        matches!(run.active_dialog(), ActiveDialog::ImportWarnings),
+        format!("R10.30-MERGE-REPLACE: expected ImportWarnings after .prism replace, got {:?}", run.active_dialog()),
+    )?;
+    run.click("modal.cancel")?;
     let replaced_titles: Vec<&str> = run.document().data_sheets.iter().map(|s| s.title.as_str()).collect();
     ensure(
         replaced_titles == vec!["Archive Assay"],
@@ -897,6 +901,8 @@ fn r10_34_human_gui_file_extension_naming() -> TestRes {
     )?;
     run.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE)?;
 
+    run.assert_results_up_to_date("R10.34-NAMING")?;
+    run.verify_14_locales("R10.34-NAMING")?;
     run.assert_shell_health("R10.34-NAMING")
 }
 
@@ -1010,6 +1016,8 @@ fn s10_6_human_file_merge_project_oracle_badges_and_live_edit() -> TestRes {
         "S10.6: sheet.clearOrigin via Command Palette must clear the active merged sheet's origin badge",
     )?;
 
+    run.assert_results_up_to_date("S10.6-MERGE-PROJECT")?;
+    run.verify_14_locales("S10.6-MERGE-PROJECT")?;
     run.assert_shell_health("S10.6-MERGE-PROJECT")
 }
 
@@ -1109,9 +1117,11 @@ fn s7_human_archive_imported_result_banner_stale_and_undo() -> TestRes {
     let mut run = WorkflowRun::start("S7-IMPORTED-RESULT");
     run.script_file_dialog_for("table.importPrism", Some(archive_path.clone()));
     run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.table.importPrism")?;
-    if matches!(run.active_dialog(), ActiveDialog::ImportWarnings) {
-        run.click("modal.cancel")?;
-    }
+    ensure(
+        matches!(run.active_dialog(), ActiveDialog::ImportWarnings),
+        format!("S7-IMPORTED-RESULT: expected ImportWarnings after 3-hop .prism snapshot import, got {:?}", run.active_dialog()),
+    )?;
+    run.click("modal.cancel")?;
 
     // Verify R10.34 native picker filter label (".prism files") and oracle parity.
     let reqs = run.recorded_file_dialog_requests();
@@ -1194,6 +1204,7 @@ fn s7_human_archive_imported_result_banner_stale_and_undo() -> TestRes {
         format!("S7-IMPORTED-RESULT: restored banner should not be stale: {:?}", restored_banner.label),
     )?;
 
+    run.verify_14_locales("S7-IMPORTED-RESULT")?;
     run.assert_shell_health("S7-IMPORTED-RESULT")
 }
 
@@ -1246,11 +1257,24 @@ fn s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt() -> Test
         let data_id = run.document().data_sheets[0].id.clone();
         run.select_sheet(&data_id)?;
         run.enter_grid_cell(0, 0, 0, "10.5")?;
-        let _res_id = run.run_analyze_entry("One-way", "analyze.entry.stats.one_way_anova")?;
+        let res_id = run.run_analyze_entry("One-way", "analyze.entry.stats.one_way_anova")?;
         ensure(run.app().session().is_dirty(), "S7-PZFX-EXPORT-MODAL: expected dirty session after running ANOVA")?;
         ensure(
             run.app().session().file_path() == Some(rich_proj_path.as_path()),
             "S7-PZFX-EXPORT-MODAL: expected active file_path pointing to rich_study.curvebook",
+        )?;
+        let ref_ds = run.document().data_sheet(&data_id).ok_or("S7-PZFX-EXPORT-MODAL: missing data_id")?.clone();
+        let ref_src_id = ref_ds.id.clone();
+        let anova_kind = serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).map_err(|e| e.to_string())?;
+        run.verify_reference(
+            ReferenceSpec::for_result(res_id.clone(), move |sess| {
+                sess.execute("analysis.run", json!({ "source_sheet_id": ref_src_id.as_str(), "kind": anova_kind }))
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+            .with_reference_sheet(ref_ds)?
+            .scalar("F", None, 1e-8, 1e-8)
+            .scalar("P value", None, 1e-8, 1e-8),
         )?;
 
         let expected_preflight = curvebook_format::preflight_pzfx_export(run.document());
@@ -1381,7 +1405,16 @@ fn s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt() -> Test
             ),
         )?;
 
-        run.assert_shell_health("S7-PZFX-EXPORT-MODAL")?;
+        // Stage 5: Live-edit upstream cell -> reactive ANOVA recompute & UpToDate status, then finish 5-stage checks.
+        run.live_edit_all(
+            LiveEditTarget::sheet_grid_cell(data_id, 0, 0, 0, "18.5"),
+            vec![
+                LiveEditExpectation::scalar_changed(res_id.clone(), "F", None, 1.0),
+                LiveEditExpectation::scalar_changed(res_id, "P value", None, 1e-4),
+            ],
+        )?;
+
+        run.finish()?;
     }
 
     // --- Part B: Data-only project (0 dropped items) skips confirmation prompt and exports directly ---
@@ -1438,6 +1471,8 @@ fn s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt() -> Test
             format!("S7-PZFX-EXPORT-SKIP-PROMPT: re-imported data mismatch: title={:?}", re_ds.title),
         )?;
 
+        run.assert_results_up_to_date("S7-PZFX-EXPORT-SKIP-PROMPT")?;
+        run.verify_14_locales("S7-PZFX-EXPORT-SKIP-PROMPT")?;
         run.assert_shell_health("S7-PZFX-EXPORT-SKIP-PROMPT")?;
     }
 
@@ -1904,7 +1939,33 @@ fn desktop_workflow_view_gallery_open_thumbnail_and_bulk_style() -> TestRes {
         )?;
     }
 
-    run.assert_shell_health("GALLERY-THUMB-STYLE")
+    // Stage 3, 4 & 5: Run Descriptive Stats on Gallery Cohort A, verify against Session oracle,
+    // and live-edit an upstream cell to confirm reactive recompute and graph SVG update.
+    run.select_sheet(&ds_a)?;
+    let desc_id = run.run_analyze_entry("Descriptive", "analyze.entry.stats.descriptive")?;
+    let ref_ds = run.document().data_sheet(&ds_a).ok_or("missing ds_a")?.clone();
+    let ref_ds_id = ref_ds.id.clone();
+    let mean_row = run
+        .document()
+        .result_sheet(&desc_id)
+        .and_then(|rs| rs.tabs.first())
+        .and_then(|t| t.row_labels.iter().position(|lbl| lbl == "Mean"))
+        .ok_or("GALLERY-THUMB-STYLE: missing Mean row in Descriptive statistics")?;
+    run.verify_reference(
+        ReferenceSpec::for_result(desc_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": ref_ds_id.as_str(), "kind": "descriptive_stats" }))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_ds)?
+        .tab_cell(0, mean_row, 0, 1e-8, 1e-8),
+    )?;
+    run.live_edit_all(
+        LiveEditTarget::sheet_grid_cell(ds_a, 0, 0, 0, "14.5"),
+        vec![LiveEditExpectation::tab_cell_changed(desc_id, 0, mean_row, 0), LiveEditExpectation::graph_svg_changed(g_a)],
+    )?;
+
+    run.finish()
 }
 
 #[test]
@@ -1995,6 +2056,8 @@ fn desktop_workflow_mv_toolbar_and_data_menu_randomize_sample() -> TestRes {
         format!("unexpected sampled DataSheet `{}` (rows={})", sample_ds.title, sample_ds.archetype.row_count()),
     )?;
 
+    run.assert_results_up_to_date("MV-DATA-MENU")?;
+    run.verify_14_locales("MV-DATA-MENU")?;
     run.assert_shell_health("MV-DATA-MENU")
 }
 

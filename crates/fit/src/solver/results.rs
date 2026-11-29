@@ -521,6 +521,27 @@ pub struct FittedDatasetResult {
     /// Exact Poisson log-likelihood for this dataset when `FitMethod::PoissonDeviance` is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poisson_ll: Option<f64>,
+    /// Per-dataset adjusted coefficient of determination (`NaN` if unpopulated or `df == 0`).
+    #[serde(default = "default_nan_f64", deserialize_with = "deserialize_f64_or_nan")]
+    pub adj_r_squared: f64,
+    /// Per-dataset unweighted root-mean-square error `sqrt(RSS / n)` (`NaN` if unpopulated).
+    #[serde(default = "default_nan_f64", deserialize_with = "deserialize_f64_or_nan")]
+    pub rmse: f64,
+    /// Per-dataset weighted R² under non-uniform weighting (`None` when unweighted/robust/Poisson).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weighted_r_squared: Option<f64>,
+    /// Per-dataset weighted adjusted R² (`None` when unweighted/robust/Poisson or `df == 0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weighted_adj_r_squared: Option<f64>,
+    /// Per-dataset weighted RMSE (`None` when unweighted/robust/Poisson).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weighted_rmse: Option<f64>,
+    /// Per-dataset weighted residual SD `sqrt(SS_w / df)` (`None` when unweighted/robust/Poisson or `df == 0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weighted_sy_x: Option<f64>,
+    /// Per-dataset Poisson deviance goodness-of-fit diagnostics (`None` unless `FitMethod::PoissonDeviance`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poisson_gof: Option<PoissonNonlinearGof>,
     /// Sampled fitted curve polyline and optional two-sided confidence/prediction bands (`None` when `compute_bands` is `false` and overlay omitted).
     pub curve_overlay: Option<FittedCurveOverlay>,
 }

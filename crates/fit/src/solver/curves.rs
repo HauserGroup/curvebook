@@ -14,7 +14,7 @@ use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum::NeumaierSum;
 
 use crate::library::ParametricModel;
-use crate::solver::layout::{ParamBinding, ParameterLayout, model_dataset_index};
+use crate::solver::layout::{ParamBinding, ParameterLayout};
 use crate::solver::lm::{fd_step_size, mat_get};
 use crate::solver::results::{InferenceAvailability, InterpolatedUnknown, SolverConfig};
 use crate::types::{DatasetSeries, UnknownResponse};
@@ -106,7 +106,7 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
         };
 
     let has_explicit_weights = ctx.ds.points.iter().any(|pt| pt.explicit_weight.is_some());
-    let model_ds_idx = model_dataset_index(ctx.model, ctx.ds_local_idx, ctx.ds.data_set_index);
+    let model_ds_idx = ctx.layout.model_ds_index(ctx.ds_local_idx);
 
     for i in 0..n_grid {
         let frac = (i as f64) / ((n_grid - 1) as f64);
@@ -300,12 +300,12 @@ pub(in crate::solver) fn delta_grad_at_x(
     theta: &[f64],
     ds_params: &[f64],
     ds_local_idx: usize,
-    ds: &DatasetSeries,
+    _ds: &DatasetSeries,
     x: f64,
 ) -> Option<Vec<f64>> {
     let k = layout.k_free();
     let p_m = layout.p_model;
-    let model_ds_idx = model_dataset_index(model, ds_local_idx, ds.data_set_index);
+    let model_ds_idx = layout.model_ds_index(ds_local_idx);
     let mut g = vec![0.0_f64; k];
     let mut grad_buf = vec![0.0_f64; p_m];
     if model.grad(&[x], ds_params, model_ds_idx, &mut grad_buf) {
@@ -509,7 +509,7 @@ pub(in crate::solver) fn interpolate_x_from_y(
     let y_target = target.response.value();
     let observations = target.replicate_mean_count.map_or(1, NonZeroUsize::get) as f64;
     let has_explicit_weights = ds.points.iter().any(|pt| pt.explicit_weight.is_some());
-    let model_ds_idx = model_dataset_index(model, ds_local_idx, ds.data_set_index);
+    let model_ds_idx = layout.model_ds_index(ds_local_idx);
     let xb = dataset_x_bounds(ds);
     let y_scale = ds.points.iter().map(|p| p.y.abs()).fold(y_target.abs(), f64::max).max(1e-12);
     let scan_lo = xb.scan_x_min - 0.5 * xb.span;
@@ -683,7 +683,7 @@ pub(in crate::solver) fn interpolate_y_from_x(
 ) -> InterpolatedUnknown {
     let xb = dataset_x_bounds(ds);
     let has_explicit_weights = ds.points.iter().any(|pt| pt.explicit_weight.is_some());
-    let model_ds_idx = model_dataset_index(model, ds_local_idx, ds.data_set_index);
+    let model_ds_idx = layout.model_ds_index(ds_local_idx);
     let Some(y_hat) = model.eval(&[x_val], ds_params, model_ds_idx).filter(|y| y.is_finite()) else {
         return InterpolatedUnknown {
             data_set_index: ds.data_set_index,

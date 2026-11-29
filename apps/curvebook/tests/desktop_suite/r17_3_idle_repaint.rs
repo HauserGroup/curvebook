@@ -344,6 +344,9 @@ fn idle_dialogs_and_progress_modal_schedule_zero_ongoing_repaints() -> Result<()
         ("randomize_groups", ActiveDialog::RandomizeGroups),
         ("simulate_dist", ActiveDialog::SimulateDistributions),
         ("create_graph", ActiveDialog::CreateGraph { source_sheet_id: Some(SheetId::from("col-1")) }),
+        ("import_data_preview", ActiveDialog::ImportDataPreview),
+        ("cite", ActiveDialog::Cite),
+        ("pzfx_export_confirm", ActiveDialog::PzfxExportConfirm { preflight: curvebook_format::PzfxExportPreflight::default() }),
     ];
 
     for (name, dlg) in dialog_cases {
@@ -354,8 +357,16 @@ fn idle_dialogs_and_progress_modal_schedule_zero_ongoing_repaints() -> Result<()
                 let shortcuts = ui_app.shortcuts.clone();
                 ui_app.canvas_dialogs.command_palette.sync_shortcuts(&shortcuts);
                 ui_app.egui_views.command_palette.just_opened = true;
+            } else if name == "import_data_preview" {
+                let policy = ui_app.session().path_policy().clone();
+                ui_app.grid.import_preview.open_empty(&policy, true);
             }
-            ui_app.canvas_dialogs.active_dialog = dlg;
+            ui_app.canvas_dialogs.active_dialog = match dlg {
+                ActiveDialog::PzfxExportConfirm { .. } => {
+                    ActiveDialog::PzfxExportConfirm { preflight: curvebook_format::preflight_pzfx_export(ui_app.document()) }
+                }
+                other => other,
+            };
         }
         assert_settles_to_zero_idle_repaints(&format!("dialog:{name}"), &ctx, &mut app, &count, &mut sim, 10, 8);
     }

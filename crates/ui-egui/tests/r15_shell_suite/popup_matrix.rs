@@ -136,7 +136,7 @@ fn verify_open_popup_and_dismiss(
 }
 
 #[test]
-fn popup_matrix_all_ten_menus_across_viewports_and_de_locale_pass_parity_and_two_frame_stability() {
+fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_two_frame_stability() {
     let base = build_popup_matrix_app();
     let configs = [
         ("640x420_en", "en", 640.0, 420.0),
@@ -152,9 +152,13 @@ fn popup_matrix_all_ten_menus_across_viewports_and_de_locale_pass_parity_and_two
     for &(cfg_name, locale, w, h) in &configs {
         let mut drv = make_matrix_driver(base.clone(), locale, w, h);
 
-        // 0. Inline search dropdown (`toolbar.search_dropdown`) when `toolbar.search_input` is visible.
+        // 0. Inline search dropdown (`toolbar.search_dropdown`) at wide viewports, vs `toolbar.overflow` at narrow viewports.
         select_sheet_and_settle(&mut drv, "ds-xy").unwrap();
-        if drv.frame_meta().find_by_widget_id("toolbar.search_input").is_some_and(|e| e.enabled) {
+        if w >= 1000.0 {
+            assert!(
+                drv.frame_meta().find_by_widget_id("toolbar.search_input").is_some_and(|e| e.enabled),
+                "[{cfg_name}] expected `toolbar.search_input` visible and enabled on wide viewport"
+            );
             drv.click_widget_id("toolbar.search_input").unwrap();
             verify_open_popup_and_dismiss(
                 &mut drv,
@@ -169,26 +173,27 @@ fn popup_matrix_all_ten_menus_across_viewports_and_de_locale_pass_parity_and_two
 
         // 1. Split presets dropdown (`popup.toolbar.split`), plus right-edge right-alignment check.
         select_sheet_and_settle(&mut drv, "ds-xy").unwrap();
-        let split_anchor = drv.frame_meta().find_by_widget_id("toolbar.split").map(|e| e.clipped_rect);
-        if let Some(anchor) = split_anchor {
-            drv.click_widget_id("toolbar.split").unwrap();
-            if w >= 1000.0
-                && let Some(menu) = drv.frame_meta().find_by_widget_id("popup.toolbar.split")
-                && (menu.unclipped_rect.right() > anchor.right() + 4.0 || menu.unclipped_rect.left() >= anchor.left())
-            {
-                failures.push(format!(
-                    "[split/{cfg_name}] expected right-aligned popup {:?} against right-edge trigger {:?}",
-                    menu.unclipped_rect, anchor
-                ));
-            }
-            verify_open_popup_and_dismiss(&mut drv, "popup.toolbar.split", ZLayer::DropdownMenu, &format!("split/{cfg_name}"), &mut failures);
-            verified_menus.insert("popup.toolbar.split");
-            checked_cases += 1;
+        let anchor =
+            drv.frame_meta().find_by_widget_id("toolbar.split").unwrap_or_else(|| panic!("[{cfg_name}] missing `toolbar.split`")).clipped_rect;
+        drv.click_widget_id("toolbar.split").unwrap();
+        if w >= 1000.0
+            && let Some(menu) = drv.frame_meta().find_by_widget_id("popup.toolbar.split")
+            && (menu.unclipped_rect.right() > anchor.right() + 4.0 || menu.unclipped_rect.left() >= anchor.left())
+        {
+            failures
+                .push(format!("[split/{cfg_name}] expected right-aligned popup {:?} against right-edge trigger {:?}", menu.unclipped_rect, anchor));
         }
+        verify_open_popup_and_dismiss(&mut drv, "popup.toolbar.split", ZLayer::DropdownMenu, &format!("split/{cfg_name}"), &mut failures);
+        verified_menus.insert("popup.toolbar.split");
+        checked_cases += 1;
 
         // 2. Toolbar `⋯` overflow dropdown (`popup.toolbar.overflow`) — guaranteed at 640×420 on gs-xy.
         select_sheet_and_settle(&mut drv, "gs-xy").unwrap();
-        if drv.frame_meta().find_by_widget_id("toolbar.overflow").is_some_and(|e| e.enabled) {
+        if w < 1000.0 {
+            assert!(
+                drv.frame_meta().find_by_widget_id("toolbar.overflow").is_some_and(|e| e.enabled),
+                "[{cfg_name}] expected `toolbar.overflow` visible and enabled on narrow viewport"
+            );
             drv.click_widget_id("toolbar.overflow").unwrap();
             verify_open_popup_and_dismiss(
                 &mut drv,
@@ -203,114 +208,118 @@ fn popup_matrix_all_ten_menus_across_viewports_and_de_locale_pass_parity_and_two
 
         // 3. MV variable-role dropdown (`popup.mv.role`).
         select_sheet_and_settle(&mut drv, "ds-mv").unwrap();
-        if drv.frame_meta().find_by_widget_id("mv_formula.role_badge.0").is_some_and(|e| e.enabled) {
-            drv.click_widget_id("mv_formula.role_badge.0").unwrap();
-            verify_open_popup_and_dismiss(&mut drv, "popup.mv.role", ZLayer::DropdownMenu, &format!("mv_role/{cfg_name}"), &mut failures);
-            verified_menus.insert("popup.mv.role");
-            checked_cases += 1;
-        }
+        assert!(
+            drv.frame_meta().find_by_widget_id("mv_formula.role_badge.0").is_some_and(|e| e.enabled),
+            "[{cfg_name}] expected `mv_formula.role_badge.0` visible and enabled"
+        );
+        drv.click_widget_id("mv_formula.role_badge.0").unwrap();
+        verify_open_popup_and_dismiss(&mut drv, "popup.mv.role", ZLayer::DropdownMenu, &format!("mv_role/{cfg_name}"), &mut failures);
+        verified_menus.insert("popup.mv.role");
+        checked_cases += 1;
 
         // 4. Data grid context menu (`popup.grid.ctx`).
         select_sheet_and_settle(&mut drv, "ds-xy").unwrap();
-        if let Ok(row_pos) = widget_center(&drv, "grid.row_num.0") {
-            drv.click_at_button(row_pos, PointerButton::Secondary, KeyModifiers::default()).unwrap();
-            verify_open_popup_and_dismiss(&mut drv, "popup.grid.ctx", ZLayer::ContextMenu, &format!("grid_ctx/{cfg_name}"), &mut failures);
-            verified_menus.insert("popup.grid.ctx");
-            checked_cases += 1;
-        }
+        let row_pos = widget_center(&drv, "grid.row_num.0").unwrap_or_else(|e| panic!("[{cfg_name}] missing `grid.row_num.0`: {e}"));
+        drv.click_at_button(row_pos, PointerButton::Secondary, KeyModifiers::default()).unwrap();
+        verify_open_popup_and_dismiss(&mut drv, "popup.grid.ctx", ZLayer::ContextMenu, &format!("grid_ctx/{cfg_name}"), &mut failures);
+        verified_menus.insert("popup.grid.ctx");
+        checked_cases += 1;
 
         // 5. Results tabs `⋯` overflow (`popup.result.tabs.overflow`) & 6. Results table context menu (`popup.result.ctx`).
         select_sheet_and_settle(&mut drv, "rs-anova").unwrap();
-        if drv.frame_meta().find_by_widget_id("result.tabs.overflow").is_some_and(|e| e.enabled) {
-            drv.click_widget_id("result.tabs.overflow").unwrap();
-            verify_open_popup_and_dismiss(
-                &mut drv,
-                "popup.result.tabs.overflow",
-                ZLayer::DropdownMenu,
-                &format!("result_tabs_overflow/{cfg_name}"),
-                &mut failures,
-            );
-            verified_menus.insert("popup.result.tabs.overflow");
-            checked_cases += 1;
-        }
-        let first_res_cell = drv
+        assert!(
+            drv.frame_meta().find_by_widget_id("result.tabs.overflow").is_some_and(|e| e.enabled),
+            "[{cfg_name}] expected `result.tabs.overflow` visible and enabled on rs-anova"
+        );
+        drv.click_widget_id("result.tabs.overflow").unwrap();
+        verify_open_popup_and_dismiss(
+            &mut drv,
+            "popup.result.tabs.overflow",
+            ZLayer::DropdownMenu,
+            &format!("result_tabs_overflow/{cfg_name}"),
+            &mut failures,
+        );
+        verified_menus.insert("popup.result.tabs.overflow");
+        checked_cases += 1;
+        let cell_pos = drv
             .frame_meta()
             .entries
             .iter()
             .find(|e| e.widget_id.starts_with("result.cell.") && e.clipped_rect.is_positive())
-            .map(|e| e.clipped_rect.center());
-        if let Some(cell_pos) = first_res_cell {
-            drv.click_at_button(cell_pos, PointerButton::Secondary, KeyModifiers::default()).unwrap();
-            verify_open_popup_and_dismiss(&mut drv, "popup.result.ctx", ZLayer::ContextMenu, &format!("result_ctx/{cfg_name}"), &mut failures);
-            verified_menus.insert("popup.result.ctx");
-            checked_cases += 1;
-        }
+            .map(|e| e.clipped_rect.center())
+            .unwrap_or_else(|| panic!("[{cfg_name}] missing rendered `result.cell.*` on rs-anova"));
+        drv.click_at_button(cell_pos, PointerButton::Secondary, KeyModifiers::default()).unwrap();
+        verify_open_popup_and_dismiss(&mut drv, "popup.result.ctx", ZLayer::ContextMenu, &format!("result_ctx/{cfg_name}"), &mut failures);
+        verified_menus.insert("popup.result.ctx");
+        checked_cases += 1;
 
         // 7. Footer upstream links popup (`popup.status.link_indicator`) on linked result sheet.
-        if drv.frame_meta().find_by_widget_id("status.link_indicator").is_some_and(|e| e.enabled) {
-            drv.click_widget_id("status.link_indicator").unwrap();
-            verify_open_popup_and_dismiss(
-                &mut drv,
-                "popup.status.link_indicator",
-                ZLayer::DropdownMenu,
-                &format!("footer_link/{cfg_name}"),
-                &mut failures,
-            );
-            verified_menus.insert("popup.status.link_indicator");
-            checked_cases += 1;
-        }
+        assert!(
+            drv.frame_meta().find_by_widget_id("status.link_indicator").is_some_and(|e| e.enabled),
+            "[{cfg_name}] expected `status.link_indicator` visible and enabled on rs-anova"
+        );
+        drv.click_widget_id("status.link_indicator").unwrap();
+        verify_open_popup_and_dismiss(
+            &mut drv,
+            "popup.status.link_indicator",
+            ZLayer::DropdownMenu,
+            &format!("footer_link/{cfg_name}"),
+            &mut failures,
+        );
+        verified_menus.insert("popup.status.link_indicator");
+        checked_cases += 1;
 
         // 8. Footer sheet switcher popup (`popup.status.sheet_switcher`) with navigator collapsed.
-        if drv.frame_meta().find_by_widget_id("status.sheet_switcher").is_none()
-            && drv.frame_meta().find_by_widget_id("nav.collapse_rail").is_some_and(|e| e.enabled)
-        {
-            drv.click_widget_id("nav.collapse_rail").unwrap();
+        if drv.frame_meta().find_by_widget_id("status.sheet_switcher").is_none() {
+            drv.click_widget_id("nav.collapse_rail").unwrap_or_else(|e| panic!("[{cfg_name}] collapse navigator: {e}"));
         }
-        if drv.frame_meta().find_by_widget_id("status.sheet_switcher").is_some_and(|e| e.enabled) {
-            drv.click_widget_id("status.sheet_switcher").unwrap();
-            verify_open_popup_and_dismiss(
-                &mut drv,
-                "popup.status.sheet_switcher",
-                ZLayer::DropdownMenu,
-                &format!("footer_sheet_switcher/{cfg_name}"),
-                &mut failures,
-            );
-            verified_menus.insert("popup.status.sheet_switcher");
-            checked_cases += 1;
-        }
+        assert!(
+            drv.frame_meta().find_by_widget_id("status.sheet_switcher").is_some_and(|e| e.enabled),
+            "[{cfg_name}] expected `status.sheet_switcher` visible and enabled when navigator is collapsed"
+        );
+        drv.click_widget_id("status.sheet_switcher").unwrap();
+        verify_open_popup_and_dismiss(
+            &mut drv,
+            "popup.status.sheet_switcher",
+            ZLayer::DropdownMenu,
+            &format!("footer_sheet_switcher/{cfg_name}"),
+            &mut failures,
+        );
+        verified_menus.insert("popup.status.sheet_switcher");
+        checked_cases += 1;
 
-        // 9. Navigator sheet context menu (`popup.nav.ctx`).
-        if drv.frame_meta().find_by_widget_id("nav.sheet.ds-xy").is_none()
-            && drv.frame_meta().find_by_widget_id("nav.rail.expand").is_some_and(|e| e.enabled)
-        {
-            drv.click_widget_id("nav.rail.expand").unwrap();
-        }
-        if let Ok(nav_pos) = widget_center(&drv, "nav.sheet.ds-xy") {
+        // 9. Navigator sheet context menu (`popup.nav.ctx`) on wide viewports (below navigator breakpoint, leading dock auto-collapses).
+        if w >= 1000.0 {
+            if drv.frame_meta().find_by_widget_id("nav.sheet.ds-xy").is_none() {
+                drv.click_widget_id("nav.rail.expand").unwrap_or_else(|e| panic!("[{cfg_name}] expand navigator: {e}"));
+            }
+            let nav_pos = widget_center(&drv, "nav.sheet.ds-xy").unwrap_or_else(|e| panic!("[{cfg_name}] missing `nav.sheet.ds-xy`: {e}"));
             drv.click_at_button(nav_pos, PointerButton::Secondary, KeyModifiers::default()).unwrap();
             verify_open_popup_and_dismiss(&mut drv, "popup.nav.ctx", ZLayer::ContextMenu, &format!("nav_ctx/{cfg_name}"), &mut failures);
             verified_menus.insert("popup.nav.ctx");
             checked_cases += 1;
+        } else {
+            assert!(
+                drv.frame_meta().find_by_widget_id("nav.sheet.ds-xy").is_none(),
+                "[{cfg_name}] expected navigator auto-collapsed on narrow 640x420 viewport"
+            );
         }
 
         // 10. Graph canvas context menu (`popup.canvas.graph_ctx`).
         select_sheet_and_settle(&mut drv, "gs-xy").unwrap();
-        if let Some(canvas_r) = drv.state().canvas_rect_pt {
-            let pt = pos2(canvas_r.center().x, canvas_r.center().y);
-            drv.click_at_button(pt, PointerButton::Secondary, KeyModifiers::default()).unwrap();
-            verify_open_popup_and_dismiss(&mut drv, "popup.canvas.graph_ctx", ZLayer::ContextMenu, &format!("graph_ctx/{cfg_name}"), &mut failures);
-            verified_menus.insert("popup.canvas.graph_ctx");
-            checked_cases += 1;
-        }
+        let canvas_r = drv.state().canvas_rect_pt.unwrap_or_else(|| panic!("[{cfg_name}] missing canvas_rect_pt on gs-xy"));
+        drv.click_at_button(pos2(canvas_r.center().x, canvas_r.center().y), PointerButton::Secondary, KeyModifiers::default()).unwrap();
+        verify_open_popup_and_dismiss(&mut drv, "popup.canvas.graph_ctx", ZLayer::ContextMenu, &format!("graph_ctx/{cfg_name}"), &mut failures);
+        verified_menus.insert("popup.canvas.graph_ctx");
+        checked_cases += 1;
 
         // 11. Layout panel context menu (`popup.canvas.layout_ctx`).
         select_sheet_and_settle(&mut drv, "ls-fig").unwrap();
-        if let Some(canvas_r) = drv.state().canvas_rect_pt {
-            let pt = pos2(canvas_r.center().x, canvas_r.center().y);
-            drv.click_at_button(pt, PointerButton::Secondary, KeyModifiers::default()).unwrap();
-            verify_open_popup_and_dismiss(&mut drv, "popup.canvas.layout_ctx", ZLayer::ContextMenu, &format!("layout_ctx/{cfg_name}"), &mut failures);
-            verified_menus.insert("popup.canvas.layout_ctx");
-            checked_cases += 1;
-        }
+        let layout_r = drv.state().canvas_rect_pt.unwrap_or_else(|| panic!("[{cfg_name}] missing canvas_rect_pt on ls-fig"));
+        drv.click_at_button(pos2(layout_r.center().x, layout_r.center().y), PointerButton::Secondary, KeyModifiers::default()).unwrap();
+        verify_open_popup_and_dismiss(&mut drv, "popup.canvas.layout_ctx", ZLayer::ContextMenu, &format!("layout_ctx/{cfg_name}"), &mut failures);
+        verified_menus.insert("popup.canvas.layout_ctx");
+        checked_cases += 1;
     }
 
     for expected in [
@@ -329,6 +338,6 @@ fn popup_matrix_all_ten_menus_across_viewports_and_de_locale_pass_parity_and_two
     ] {
         assert!(verified_menus.contains(expected), "popup_matrix missed menu `{expected}`; verified={verified_menus:?}");
     }
-    assert!(checked_cases >= 38, "expected comprehensive cross-viewport popup coverage (>= 38 checks), ran {checked_cases}");
+    assert_eq!(checked_cases, 42, "expected exact deterministic 42 menu-viewport checks across 12 menus, ran {checked_cases}");
     assert!(failures.is_empty(), "popup_matrix failures ({}):\n{}", failures.len(), failures.join("\n"));
 }

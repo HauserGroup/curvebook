@@ -839,7 +839,8 @@ impl AnalyzeDialogState {
                 desc.run_normality_battery = self.descriptive_run_normality_battery;
                 desc.visible_metrics = self.descriptive_visible_metrics;
                 desc.significant_digits = self.descriptive_significant_digits;
-                desc.save_as_default = self.descriptive_save_as_default;
+                // Never persist `save_as_default = true` onto a newly created analysis spec (`N10-7`).
+                desc.save_as_default = false;
             }
             AnalysisKind::TwoGroupComparison(tg) => {
                 if let Some(m) = self.two_group_method {
@@ -888,14 +889,19 @@ impl AnalyzeDialogState {
                         .filter(|v| !matches!(v.role, VariableRole::Categorical | VariableRole::Label))
                         .map(|v| v.col_index)
                         .collect();
-                    let chosen_group = cat_col.or(self.mv_group_column).unwrap_or(anc.group_column);
+                    let chosen_group = self.mv_group_column.or(cat_col).unwrap_or(anc.group_column);
                     anc.group_column = chosen_group;
                     let chosen_resp = response_col
                         .filter(|&c| c != chosen_group)
                         .or_else(|| num_cols.iter().copied().find(|&c| c != chosen_group))
                         .unwrap_or(anc.response_column);
                     anc.response_column = chosen_resp;
-                    let covs: Vec<usize> = num_cols.into_iter().filter(|&c| c != chosen_group && c != chosen_resp).collect();
+                    let selected_filter = &self.selected_data_sets;
+                    let covs: Vec<usize> = num_cols
+                        .into_iter()
+                        .filter(|&c| c != chosen_group && c != chosen_resp)
+                        .filter(|c| selected_filter.is_empty() || selected_filter.contains(c))
+                        .collect();
                     if !covs.is_empty() {
                         anc.covariate_columns = covs;
                     }

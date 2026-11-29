@@ -518,6 +518,18 @@ impl WorkflowRun {
         assert_input_to_paint_budget(&self.harness, 50.0)
     }
 
+    /// Sweep all 14 active Beta locales across `1440x600@1.0x` and `640x420@1.5x` §9.4 layout gates.
+    pub fn verify_14_locales(&mut self, label: &str) -> TestRes {
+        self.harness.verify_14_locales_section_9_4(label)?;
+        self.assert_no_intent_errors(&format!("{label} post-locale"))?;
+        self.assert_no_bg_panics(&format!("{label} post-locale"))
+    }
+
+    /// Assert every native (non-imported) [`ResultSheet`] in the document has `ResultStatus::UpToDate`.
+    pub fn assert_results_up_to_date(&self, phase: &str) -> TestRes {
+        assert_all_results_up_to_date(self.document(), &self.wf_id, phase)
+    }
+
     /// Center point in logical points of settled widget `wid`.
     pub fn widget_center(&self, wid: &str) -> Result<Pos2, String> {
         self.harness.widget_center(wid)
