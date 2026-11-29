@@ -67,10 +67,15 @@ pub fn check_citation_cff(root: &Path) -> Result<(), String> {
             return Err(format!("{CITATION_CFF_REL}: missing required metadata line `{required}`"));
         }
     }
+    for prefix in ["authors:", "message:"] {
+        if !cff_raw.lines().any(|line| line.starts_with(prefix)) {
+            return Err(format!("{CITATION_CFF_REL}: missing required top-level `{prefix}`"));
+        }
+    }
     let date = cff_raw
         .lines()
-        .find_map(|line| line.trim().strip_prefix("date-released:").map(|v| v.trim().trim_matches(['"', '\''])))
-        .ok_or_else(|| format!("{CITATION_CFF_REL}: missing `date-released`"))?;
+        .find_map(|line| line.strip_prefix("date-released:").map(|v| v.trim().trim_matches(['"', '\''])))
+        .ok_or_else(|| format!("{CITATION_CFF_REL}: missing top-level `date-released`"))?;
     if !is_iso_date_yyyy_mm_dd(date) {
         return Err(format!("{CITATION_CFF_REL}: invalid `date-released` `{date}` (expected YYYY-MM-DD)"));
     }
@@ -80,7 +85,22 @@ pub fn check_citation_cff(root: &Path) -> Result<(), String> {
 
 fn is_iso_date_yyyy_mm_dd(s: &str) -> bool {
     let bytes = s.as_bytes();
-    bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' && bytes.iter().enumerate().all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' || !bytes.iter().enumerate().all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit()) {
+        return false;
+    }
+    let parse_digits = |bs: &[u8]| bs.iter().fold(0u32, |acc, &b| acc * 10 + u32::from(b - b'0'));
+    let (Some(y_bs), Some(m_bs), Some(d_bs)) = (bytes.get(0..4), bytes.get(5..7), bytes.get(8..10)) else {
+        return false;
+    };
+    let (year, month, day) = (parse_digits(y_bs), parse_digits(m_bs), parse_digits(d_bs));
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=max_day).contains(&day)
 }
 
 pub fn read_citation_cff_version(cff: &str) -> Result<String, String> {
@@ -226,7 +246,7 @@ mod tests {
     fn citation_cff_version_check_and_replacement_enforce_parity() {
         let dir = TestDir::new("version-citation-cff");
         dir.write("Cargo.toml", "[workspace.package]\nversion = \"0.2.0-beta.1\"\n");
-        let cff = "cff-version: 1.2.0\ntitle: CurveBook\nrepository-code: https://github.com/HauserGroup/curvebook\nlicense:\n  - MIT\n  - Apache-2.0\nversion: 0.2.0-beta.1\ndate-released: 2026-11-27\n";
+        let cff = "cff-version: 1.2.0\ntitle: CurveBook\nmessage: Please cite this software.\nauthors:\n  - name: CurveBook Contributors\nrepository-code: https://github.com/HauserGroup/curvebook\nlicense:\n  - MIT\n  - Apache-2.0\nversion: 0.2.0-beta.1\ndate-released: 2026-11-27\n";
         dir.write("CITATION.cff", cff);
         check_citation_cff(dir.path()).unwrap();
 
@@ -234,5 +254,12 @@ mod tests {
         assert_eq!(read_citation_cff_version(&bumped).unwrap(), "0.3.0");
         dir.write("CITATION.cff", &bumped);
         assert!(check_citation_cff(dir.path()).unwrap_err().contains("does not match"));
+
+        for bad_date in ["2026-13-01", "2026-02-29", "2026-04-31", "2026-00-10", "2026-01-00"] {
+            dir.write("CITATION.cff", &cff.replace("2026-11-27", bad_date));
+            assert!(check_citation_cff(dir.path()).unwrap_err().contains("invalid `date-released`"), "expected date rejection for {bad_date}");
+        }
+        dir.write("CITATION.cff", &cff.replace("2026-11-27", "2024-02-29"));
+        check_citation_cff(dir.path()).unwrap();
     }
 }

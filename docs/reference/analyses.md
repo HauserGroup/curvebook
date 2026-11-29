@@ -89,8 +89,9 @@ This analysis screens each column on its own for one or more univariate outliers
 
 - **Commands and aliases:** Run [`analysis.run`](../commands.md) or `stats.run` with `outliers` (the preferred name), `outlier`, `rout`, or `grubbs`.
 - **Options and defaults:**
-  - ROUT (`method: "rout"`, the default): `fdr_q_percent` lies in $(0.0, 100.0]$, with a default of `1.0` ($Q = 1\%$). Column ROUT accepts $Q \in (0, 100]$, whereas ROUT in curve fitting is limited to $Q \in (0, 50]$.
-  - Grubbs (`method: "grubbs"`): `alpha` lies in $(0.0, 1.0)$ (default `0.05`). The boolean `iterative` is `false` by default, which tests for a single outlier; `true` runs the sequential ESD procedure.
+  - Select the outlier method via the `kind` shorthand above (`rout` by default, or `grubbs`) or via a typed `AnalysisKind` JSON object (`method` is not a top-level option key).
+  - ROUT (`kind: "rout"`, default): `fdr_q_percent` lies in $(0.0, 100.0]$, with a default of `1.0` ($Q = 1\%$). Column ROUT accepts $Q \in (0, 100]$, whereas ROUT in curve fitting is limited to $Q \in (0, 50]$.
+  - Grubbs (`kind: "grubbs"`): `alpha` lies in $(0.0, 1.0)$ (default `0.05`). The boolean `iterative` is `false` by default, which tests for a single outlier; `true` runs the sequential ESD procedure.
 - **Reported outputs:**
   - **Summary** (`outliers`, titled "Identified Outliers"): for each flagged value, the column, the 1-based row index, the observed value, the test statistic ($G$, or $t_i = |y_i - M| / \text{RSDR}$ for ROUT), and the threshold or *P* value (the Grubbs $G_{\text{crit}}$ or the Benjamini–Hochberg $q$ value).
   - Scalars: `OutlierCount` for each column, plus `RobustCenter` and `RSDR` for ROUT.
@@ -108,9 +109,9 @@ This analysis screens each column on its own for one or more univariate outliers
 
 This analysis compares two independent groups, two matched sets of values, or one group against a hypothetical location. It offers parametric tests, lognormal and ratio tests, and nonparametric rank and distribution tests. It works with Column and Multiple Variables tables. In a long-format Multiple Variables table, `mv_group_column` and `mv_response_column` split the response by a two-level factor (see [Analysis Registry: `two-group-comparison`](registry/tables.html#analysis-kind-two-group-comparison)).
 
-- **Commands and aliases:** Run [`analysis.run`](../commands.md) or `stats.run` with `unpaired_t` (the preferred name), `t_test`, `unpaired_t_test`, `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_unpaired_t`, `lognormal_welch_t`, `mann_whitney`, `wilcoxon`, `wilcoxon_matched_pairs`, `kolmogorov_smirnov`, `ks_test`, `paired_sign_test`, `sign_test`, `one_sample_t`, or `one_sample_wilcoxon`.
+- **Commands and aliases:** Run [`analysis.run`](../commands.md) or `stats.run` with `unpaired_t` (the preferred name), `t_test`, `unpaired_t_test`, `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_unpaired_t`, `lognormal_welch_t`, `mann_whitney`, `wilcoxon`, `wilcoxon_matched_pairs`, `kolmogorov_smirnov`, `ks`, `ks_two_sample`, `paired_sign_test`, `sign_test`, `one_sample_t`, or `one_sample_wilcoxon`.
 - **Options and defaults:**
-  - `method`: `unpaired_t` (default), `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_unpaired_t`, `lognormal_welch_t`, `mann_whitney`, `wilcoxon_signed_rank`, `kolmogorov_smirnov`, `paired_sign_test`, `one_sample_t`, or `one_sample_wilcoxon`.
+  - Variant selection: choose the test via one of the `kind` shorthands above (default `unpaired_t`) or a typed `AnalysisKind` object (`method` is not an accepted option key).
   - `two_tailed`: boolean (default `true`). A one-tailed rank test always evaluates the tail in the direction the sample points.
   - `compute_effect_sizes`: boolean (default `true`). The analysis reports Cohen's $d$, Hedges' $g$, and Glass's $\Delta$ with noncentral-*t* CIs, and $R^2$ ($\eta^2$). For `mann_whitney` and `wilcoxon_signed_rank` it reports the rank-biserial correlation and Cliff's $\delta$.
   - `mv_group_column` and `mv_response_column` (Multiple Variables tables), and `hypothetical` (one-sample tests).
@@ -197,7 +198,7 @@ This analysis compares $k \ge 2$ groups. Groups in independent columns are compa
 
 - **Commands and aliases:** Run [`analysis.run`](../commands.md) or `stats.run` with `one_way_anova` (the preferred name), `anova`, `welch_anova`, `brown_forsythe`, `rm_one_way_anova`, `repeated_measures_anova`, `lognormal_one_way_anova`, `lognormal_welch_anova`, `lognormal_rm_anova`, `kruskal_wallis`, or `friedman`.
 - **Options and defaults:**
-  - `method`: `ordinary_anova` (default), `brown_forsythe_and_welch`, `repeated_measures`, `lognormal_ordinary`, `lognormal_welch_bf` (alias `lognormal_welch_anova`), `lognormal_repeated_measures`, `kruskal_wallis`, or `friedman`.
+  - Variant selection: choose the model via one of the `kind` shorthands above (default `ordinary_anova`) or a typed `AnalysisKind` object supporting `ordinary_anova`, `brown_forsythe_and_welch`, `repeated_measures`, `lognormal_ordinary`, `lognormal_welch_bf` (alias `lognormal_welch_anova`), `lognormal_repeated_measures`, `kruskal_wallis`, or `friedman` (`method` is not a standalone option key).
   - `geisser_greenhouse`: boolean; applies to `repeated_measures` and `lognormal_repeated_measures`.
   - `mixed_effects_reml`: boolean (default `false`). REML is used automatically when repeated-measures subjects have missing cells; setting this option also requests it for complete tables.
   - `df_method`: `kenward_roger` (default) or `satterthwaite`.
@@ -354,7 +355,7 @@ See [Analysis Registry: `survival`](registry/tables.html#analysis-kind-survival)
   - Kaplan–Meier:
     - Tests: turn on `log_rank_mantel_cox`, `gehan_breslow_wilcoxon`, or `trend_test` (the Tarone 1975 1-df trend test, for $\ge 3$ cohorts).
     - Confidence bands: `asymmetrical_greenwood_ci` chooses between Kalbfleisch–Prentice $\ln(-\ln S(t))$ bounds, which stay within $[0, 1]$ (the default), and symmetric linear Greenwood bounds.
-    - Coding and comparisons: `event_code`, `censored_code`, `treat_other_as`, `multiplicity`, `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, and `selected_pairs`.
+    - Coding and comparisons: `event_code`, `censored_code`, `treat_other_as`, `ratio_median_ci` (boolean, default `false`; when `true` on a 2-cohort table, emits the `km-median-ratio` tab comparing the median survival ratio with CI), `multiplicity`, `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, and `selected_pairs`. To estimate median follow-up manually by reverse Kaplan–Meier, swap `event_code` and `censored_code`.
     - On Multiple Variables tables, set `mv_time_column`, `mv_status_column`, and `mv_group_column`.
   - Cox PH:
     - Model: `time_column`, `status_column`, `predictor_columns`, `reference_levels`, and `formula` (interaction and transform terms).
@@ -363,7 +364,7 @@ See [Analysis Registry: `survival`](registry/tables.html#analysis-kind-survival)
     - Coding: `event_code`, `censored_code`, and `treat_other_as`.
 - **Reported outputs:**
   - Kaplan–Meier:
-    - **Summary** (`km-summary`): median survival with Brookmeyer–Crowley (1982) CIs, the ratio of median survival times, the median follow-up time by reverse Kaplan–Meier, and the numbers of subjects, events, and censored observations.
+    - **Summary** (`km-summary`): median survival with Brookmeyer–Crowley (1982) CIs, and the numbers of subjects, events, and censored observations. When `ratio_median_ci` is `true` across two cohorts, **Median Ratio** (`km-median-ratio`) reports the ratio of median survival times and its CI.
     - **Number at Risk**.
     - **Model Comparison**: $\chi^2$, $\text{df}$, and $P$ for the log-rank, Gehan–Breslow–Wilcoxon, and trend tests.
     - **Parameters and CIs**: Mantel–Haenszel and O/E hazard ratios.
@@ -487,7 +488,7 @@ Simple linear regression fits the ordinary least-squares line $Y = \beta_0 + \be
   - `force_through_origin`: boolean (default `false`). When `true`, $\beta_0 = 0$ and $\text{df} = n - 1$. The more general `fixed_point` takes an optional `[x0, y0]` and constrains the line to $Y - y_0 = \beta_1 (X - x_0)$.
   - `standard_addition`: boolean (default `false`). When `true`, the analysis reports the unknown concentration $-\hat{X}_{\text{int}}$ with negated Fieller limits.
   - `extend_line_to_x_intercept`: boolean (default `false`). When `true`, the plotted regression line is extended to $Y = 0$.
-  - `confidence_bands` and `prediction_bands`: booleans that add Working–Hotelling or Student-*t* bands to the curve.
+  - `confidence_bands` and `prediction_bands`: booleans that add pointwise Student-*t* confidence and prediction bands to the curve (not simultaneous Working–Hotelling bands).
   - `interpolate_unknowns`: boolean that turns on forward prediction ($X$ to $Y$) and exact Fieller inverse calibration ($Y$ to $X$).
   - `x_range_filter`: an optional inclusive `[x_min, x_max]` filter on the predictor. Related plot settings are `plot_x_min`, `plot_x_max`, and `plot_segments` (default `100`, maximum `10,000`).
 - **Reported outputs:**
@@ -550,7 +551,7 @@ This analysis treats one or more numeric columns of raw *P* values $p \in [0.0, 
 
 - **Commands and aliases:** Run [`analysis.run`](../commands.md) or `stats.pvalueStack` with `pvalue_stack` (the preferred name), `stats.pvalue_stack`, `p_value_stack`, `pvalues`, `pvaluestack`, or `stats.pvaluestack`.
 - **Options and defaults:**
-  - `method`: `benjamini_hochberg_fdr` (default), `bonferroni`, `holm_bonferroni`, `sidak`, `holm_sidak`, `benjamini_krieger_yekutieli_fdr`, or `benjamini_yekutieli_fdr`.
+  - `method`: `benjamini_hochberg_fdr` (default), `bonferroni`, `holm_bonferroni`, `sidak`, `holm_sidak`, `two_stage_bky_fdr` (or `bky`, `benjamini_krieger_yekutieli`), or `benjamini_yekutieli_fdr`.
   - `threshold`: the error-rate threshold ($\alpha$ for FWER methods, $Q$ for FDR methods), strictly inside $(0.0, 1.0)$ (default `0.05`).
   - `column`: an optional 0-based column index, used when `selected_data_sets` is omitted.
 - **Reported outputs:**
@@ -860,7 +861,7 @@ When subjects are exposed to mutually exclusive failure causes, treating competi
 - **Edge cases and limits:** Negative or non-finite follow-up times and negative `gray_rho` are rejected cleanly. Cohorts with zero primary events yield a flat zero CIF with zero SE.
 - **References and verification:**
   - References: Aalen & Johansen (1978); Gray (1988); Marubini & Valsecchi (1995); Fine & Gray (1999); Choudhury (2002).
-  - Verified against: `R 4.5.2` `survival::survfit` multi-state Aalen–Johansen CIF and standard-error oracles plus exact Gray (1988) martingale variance and null-calibration checks ([statistics evidence](../evidence/statistics.md)).
+  - Verified against: `R 4.5.2` `survival::survfit` multi-state Aalen–Johansen CIF and standard-error oracles in `crates/stats/tests/reference/r23_stats_oracles.{R,json}` ([statistics evidence](../evidence/statistics.md)).
 
 ---
 
@@ -882,4 +883,4 @@ The Cochran–Mantel–Haenszel (CMH) analysis evaluates conditional independenc
   - When only one informative stratum is available, Breslow–Day homogeneity is omitted because $\text{df} = 0$.
 - **References and verification:**
   - References: Mantel & Haenszel (1959); Breslow & Day (1980); Tarone (1985); Robins, Breslow & Greenland (1986).
-  - Verified against: `R 4.5.2` `mantelhaen.test(..., correct = TRUE/FALSE)` and exact Robins–Breslow–Greenland / Breslow–Day–Tarone reference scripts ([statistics evidence](../evidence/statistics.md)).
+  - Verified against: `R 4.5.2` `mantelhaen.test(..., correct = TRUE/FALSE)` and `crates/stats/tests/reference/r23_stats_oracles.{R,json}` ([statistics evidence](../evidence/statistics.md)).

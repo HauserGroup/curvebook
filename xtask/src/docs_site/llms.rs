@@ -20,7 +20,7 @@ const KEY_PAGES: &[(&str, &str, &str)] = &[
     (
         "Open .pzfx and .prism Files",
         "open-pzfx-files.html",
-        "Open .pzfx and .prism data files offline on macOS, Windows, and Linux, inspect read-only .prism analysis snapshots, and export tables to CSV, data-only .pzfx, or CurveBook projects.",
+        "Open .pzfx and .prism data files offline on macOS, Windows, and Linux, recompute verified .prism analyses live with snapshot fallback for other designs, and export tables to CSV, data-only .pzfx, or CurveBook projects.",
     ),
     (
         "Empirical .prism and .pzfx Specification",
@@ -100,8 +100,11 @@ const QUICK_FACTS: &[(&str, &str)] = &[
     ("Platforms", "macOS, Windows, Linux (plus FreeBSD preview)"),
     ("Implementation", "Pure Rust, independently implemented from peer-reviewed scientific literature"),
     ("Privacy & network", "Offline-first, zero telemetry, no outbound network connections, no auto-updater"),
-    ("Formats read", "`.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.pzfx`, `.prism`, `.csv`/`.tsv`, `.xlsx`"),
-    ("Formats written", "`.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.csv`/`.tsv`, `SVG`, `PDF`, `PNG`, `TIFF`, `EMF`"),
+    ("Formats read", "`.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.cbplate`, `.pzfx`, `.prism`, `.csv`/`.tsv`, `.xlsx`"),
+    (
+        "Formats written",
+        "`.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.cbplate`, `.pzfx` (data-only), `.csv`/`.tsv`, `.json`, `SVG`, `PDF`, `PNG`, `TIFF`, `EMF`",
+    ),
     ("Interfaces", "Desktop GUI (`curvebook`), headless CLI (`curvebook-cli`), local stdio MCP server (`curvebook-cli mcp`)"),
     ("Source code", GITHUB_REPO_URL),
 ];

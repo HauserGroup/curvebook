@@ -678,7 +678,9 @@ fn is_valid_cyclonedx_serial_number(s: &str) -> bool {
         return false;
     };
     let parts: Vec<&str> = uuid.split('-').collect();
-    parts.len() == 5 && parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+    parts.len() == 5
+        && parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12])
+        && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
 }
 
 fn validate_cyclonedx_sbom_json(asset_name: &str, text: &str, expected_version: Option<&str>) -> Result<(), String> {
@@ -1486,5 +1488,7 @@ mod tests {
         assert!(scan_release_dir_with_tools(&root, &ScanOptions { cross_os_reports_dir: None, ..opts.clone() }, &linux_tools).is_err());
         dir.write_bytes("reports/mac.json", &mk_rep("linux", &[(&dmg_n, "dmg", dmg_b)]));
         assert!(scan_release_dir_with_tools(&root, &opts, &linux_tools).unwrap_err().contains("host_os=macos"));
+        assert!(!super::is_valid_cyclonedx_serial_number("urn:uuid:01234567-89AB-5CDE-8F01-23456789ABCD"));
+        assert!(super::is_valid_cyclonedx_serial_number("urn:uuid:01234567-89ab-5cde-8f01-23456789abcd"));
     }
 }

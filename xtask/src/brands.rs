@@ -325,20 +325,58 @@ fn scan_common_surface_text(path: &str, ext: &str, text: &str, allow_packaged: b
 }
 
 fn scan_wxs(path: &str, text: &str, out: &mut Vec<BrandHit>) {
-    for (idx, line) in text.lines().enumerate() {
-        let (t, ln) = (line.trim(), idx + 1);
-        collect_line_words(path, ln, line, PRE_RENAME_ASSET_BRANDS, PrismPolicy::Strict, out);
-        if t.starts_with("<Extension ") && t.ends_with('>') {
-            let mut work = t.to_owned();
-            for exact_attr in [r#"Id="prism""#, r#"ContentType="application/x-prism-project""#, r#"ContentType="application/x-prism-xml""#] {
-                if work.contains(exact_attr) {
-                    work = work.replace(exact_attr, r#"Attr="format_ext""#);
-                }
+    let mask_extension_tag = |tag: &str| -> String {
+        let mut work = tag.to_owned();
+        for exact_attr in [r#"Id="prism""#, r#"ContentType="application/x-prism-project""#, r#"ContentType="application/x-prism-xml""#] {
+            if work.contains(exact_attr) {
+                work = work.replace(exact_attr, r#"Attr="format_ext""#);
             }
-            collect_line_words(path, ln, &work, BRANDS, PrismPolicy::Strict, out);
+        }
+        work
+    };
+    let (mut in_comment, mut ext_start_ln, mut ext_buf) = (false, 0usize, String::new());
+    for (idx, line) in text.lines().enumerate() {
+        let ln = idx + 1;
+        collect_line_words(path, ln, line, PRE_RENAME_ASSET_BRANDS, PrismPolicy::Strict, out);
+        if in_comment {
+            collect_line_words(path, ln, line, BRANDS, PrismPolicy::Strict, out);
+            if line.contains("-->") {
+                in_comment = false;
+            }
+            continue;
+        }
+        let t = line.trim();
+        if t.starts_with("<!--") {
+            collect_line_words(path, ln, line, BRANDS, PrismPolicy::Strict, out);
+            if !line.contains("-->") {
+                in_comment = true;
+            }
+            continue;
+        }
+        if !ext_buf.is_empty() {
+            ext_buf.push(' ');
+            ext_buf.push_str(t);
+            if t.contains('>') {
+                let masked = mask_extension_tag(&ext_buf);
+                collect_line_words(path, ext_start_ln, &masked, BRANDS, PrismPolicy::Strict, out);
+                ext_buf.clear();
+            }
+            continue;
+        }
+        if t.starts_with("<Extension ") {
+            if t.ends_with('>') {
+                let masked = mask_extension_tag(t);
+                collect_line_words(path, ln, &masked, BRANDS, PrismPolicy::Strict, out);
+            } else {
+                ext_start_ln = ln;
+                ext_buf = t.to_owned();
+            }
         } else {
             collect_line_words(path, ln, line, BRANDS, PrismPolicy::Strict, out);
         }
+    }
+    if !ext_buf.is_empty() {
+        collect_line_words(path, ext_start_ln, &ext_buf, BRANDS, PrismPolicy::Strict, out);
     }
 }
 
@@ -489,14 +527,18 @@ fn mask_generated_docs_html_tokens(path: &str, line: &str) -> Option<String> {
     changed.then_some(work)
 }
 
-fn mask_homepage_html_phrases(source: &str, line: &str) -> Option<String> {
+fn mask_homepage_html_phrases(source: &str, line: &str, used: &mut [usize; 4]) -> Option<String> {
     if norm_rel(source) != HOMEPAGE_HTML_PATH {
         return None;
     }
     let (mut work, mut changed) = (line.to_owned(), false);
-    for &phrase in HOMEPAGE_ALLOWED_PHRASES {
-        if work.contains(phrase) {
-            (work, changed) = (work.replace(phrase, "homepage_allowed_phrase"), true);
+    for (idx, &phrase) in HOMEPAGE_ALLOWED_PHRASES.iter().enumerate() {
+        if used[idx] == 0
+            && let Some((before, after)) = work.split_once(phrase)
+        {
+            used[idx] += 1;
+            work = format!("{before}homepage_allowed_phrase{after}");
+            changed = true;
         }
     }
     changed.then_some(work)
@@ -511,6 +553,8 @@ fn scan_text_lines(path: &str, text: &str, allow_packaged: bool, is_md: bool, ou
         let mut work = Cow::Borrowed(line);
         if is_gen_docs && let Some(m) = mask_generated_docs_html_tokens(path, line) {
             work = Cow::Owned(m);
+        } else if path == "docs/schemas/batch-v1.schema.json" && work.trim() == "\"prism\"," {
+            work = Cow::Owned(work.replace("\"prism\",", "\"fmt\","));
         } else if is_md {
             if work.contains(ROADMAP_R24_ANCHOR) {
                 work = Cow::Owned(work.replace(ROADMAP_R24_ANCHOR, "r24-clean-room-interchange"));
@@ -614,13 +658,13 @@ fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
 }
 
 fn is_format_test_container_literal(path: &str, text: &str) -> bool {
-    const WORDS: &str = "zip|pzfx|bytes|open |open:|write |save |to prism|finish |import |export |expected |prism json|prism:";
+    const WORDS: &str = "zip|pzfx|bytes|open |open:|write |save |to prism|finish |import |export |expected |prism json|prism:|batch schema missing";
     let is_test = path.starts_with("tests/") || path.contains("/tests/");
     ((text.contains("import_prism_bytes") || text.contains("export_prism_bytes")) && (path.starts_with("crates/format/") || is_test))
         || ((is_test || path == "apps/curvebook-web/src/lib.rs" || is_prism_format_module_path(path))
             && !text.contains("Prism")
             && text.contains("prism")
-            && text.chars().all(|b| b.is_ascii_alphanumeric() || matches!(b, '_' | '-' | '.' | '/' | ' ' | ':' | '{' | '}'))
+            && text.chars().all(|b| b.is_ascii_alphanumeric() || matches!(b, '_' | '-' | '.' | '/' | ' ' | ':' | '{' | '}' | '`' | '?'))
             && WORDS.split('|').any(|w| text.contains(w)))
 }
 
@@ -630,19 +674,26 @@ fn is_canonical_format_rust_ident(path: &str, ident: &str) -> bool {
     const PFX: &str = "import_prism export_prism project_export_prism open_prism run_import_prism run_project_export_prism schema_import_prism schema_export_prism schema_project_export_prism parse_prism_constant";
     const FORBIDDEN: &str = "style theme palette logo icon ui widget dialog like clone copy competitor vendor brand title_bar";
     const REQUIRED: &str = "zip pzfx bytes import export open report manifest file path sess host res sum opened inspect container archive cleanroom synthetic merge budget json csv bad nan legacy renamed tpl batch huge test c_prism";
-    if path.starts_with("crates/ui-egui/src/") {
-        return false;
-    }
-    if words_has(EXACT, ident) || PFX.split_ascii_whitespace().any(|p| ident.starts_with(p)) {
-        return true;
-    }
-    if !["crates/format/", "crates/engine/", "crates/mcp/", "apps/"].iter().any(|p| path.starts_with(p))
-        || ident.bytes().any(|b| b.is_ascii_uppercase())
+    if path.starts_with("crates/ui-egui/src/")
+        || (!["crates/format/", "crates/engine/", "crates/mcp/", "apps/"].iter().any(|p| path.starts_with(p))
+            && path != INTEROP_CORPUS_ALLOWLIST_FILE)
     {
         return false;
     }
+    if words_has(EXACT, ident) {
+        return true;
+    }
+    if ident.bytes().any(|b| b.is_ascii_uppercase()) {
+        return false;
+    }
     let toks: Vec<&str> = ident.split('_').filter(|t| !t.is_empty()).collect();
-    !toks.iter().any(|t| words_has(FORBIDDEN, t)) && (ident == "c_prism" || toks.iter().any(|t| words_has(REQUIRED, t)))
+    if toks.iter().any(|t| words_has(FORBIDDEN, t)) {
+        return false;
+    }
+    PFX.split_ascii_whitespace().any(|p| ident.starts_with(p))
+        || ident == "c_prism"
+        || (path.starts_with("crates/format/tests/") && ident.starts_with("prism_"))
+        || toks.iter().any(|t| words_has(REQUIRED, t))
 }
 
 #[derive(Clone, Copy)]
@@ -787,7 +838,7 @@ fn is_token_match_exempt(raw: &str, lower: &str, word: &'static str, pos: usize,
 }
 
 fn is_import_export_prism_literal(path: &str, src: &str, lit: &ExtractedLiteral) -> bool {
-    const CALLS: &str = "apply_import_report load_import_report importer_by_format exporter_by_format add_filter open_prism import_prism export_prism project_export_prism handle_native_import_file formatdescriptor file_extensions import_extensions export_extensions format_tag format_id format_opt detect_ext";
+    const CALLS: &str = "apply_import_report load_import_report importer_by_format exporter_by_format add_filter open_prism import_prism export_prism project_export_prism handle_native_import_file formatdescriptor file_extensions import_extensions export_extensions format_tag format_id format_opt detect_ext new_imported json";
     const UI_FNS: &str = "label title text button tooltip heading window_title set_title";
     const UI_FLDS: &str = "label title text tooltip summary beginner message placeholder";
     if lit.text != "prism" {
@@ -951,29 +1002,36 @@ fn scan_markup_tag_attrs(source: &str, line: usize, trimmed: &str, is_html: bool
 fn scan_markup_metadata(source: &str, doc: &str, is_html: bool) -> Vec<BrandHit> {
     let (mut out, mut line, mut pos, mut depth, mut text_start) = (Vec::new(), 1usize, 0usize, 0usize, 1usize);
     let (mut raw_close, mut buf, is_gen_docs) = (None::<&'static str>, String::new(), is_html && is_generated_docs_html_path(source));
-    let flush = |sl: usize, raw: &str, strict: bool, out: &mut Vec<BrandHit>| {
+    let mut homepage_phrase_used = [0usize; 4];
+    let mut flush = |sl: usize, raw: &str, allow_mask: bool, include_pre: bool, out: &mut Vec<BrandHit>| {
         if raw.trim().is_empty() {
             return;
         }
         if !is_html {
-            return scan_xml_text_fragment(source, sl, raw, strict, out);
+            return scan_xml_text_fragment(source, sl, raw, include_pre, out);
         }
         for (off, l) in decode_xml_html_entities(raw).lines().enumerate() {
-            let masked = (!strict)
-                .then(|| if is_gen_docs { mask_generated_docs_html_tokens(source, l) } else { mask_homepage_html_phrases(source, l) })
+            let masked = allow_mask
+                .then(|| {
+                    if is_gen_docs {
+                        mask_generated_docs_html_tokens(source, l)
+                    } else {
+                        mask_homepage_html_phrases(source, l, &mut homepage_phrase_used)
+                    }
+                })
                 .flatten();
-            check_single_string_with_extra(source, sl + off, masked.as_deref().unwrap_or(l), PrismPolicy::Strict, strict, out);
+            check_single_string_with_extra(source, sl + off, masked.as_deref().unwrap_or(l), PrismPolicy::Strict, include_pre, out);
         }
     };
     while let Some(rest) = doc.get(pos..).filter(|s| !s.is_empty()) {
         if let Some(tag) = raw_close {
             let cp = find_html_raw_close_tag_start(doc, pos, tag);
-            flush(line, doc.get(pos..cp.unwrap_or(doc.len())).unwrap_or(""), false, &mut out);
+            flush(line, doc.get(pos..cp.unwrap_or(doc.len())).unwrap_or(""), false, true, &mut out);
             let end = cp.map_or(doc.len(), |ts| doc.get(ts..).and_then(|s| s.find('>')).map_or(doc.len(), |g| ts + g + 1));
             (line, pos, raw_close) = (line + count_newlines(doc.get(pos..end).unwrap_or("").as_bytes()), end, None);
         } else if let Some(after) = rest.strip_prefix("<!--") {
             let end_rel = find_html_comment_end(after).unwrap_or(after.len());
-            flush(line, after.get(..end_rel).unwrap_or(after).trim_end_matches("-->"), is_html, &mut out);
+            flush(line, after.get(..end_rel).unwrap_or(after).trim_end_matches("-->"), false, true, &mut out);
             let end = pos + 4 + end_rel;
             (line, pos) = (line + count_newlines(doc.get(pos..end).unwrap_or(rest).as_bytes()), end);
         } else if !is_html && let Some(after) = rest.strip_prefix("<![CDATA[") {
@@ -986,7 +1044,7 @@ fn scan_markup_metadata(source: &str, doc: &str, is_html: bool) -> Vec<BrandHit>
         } else if rest.starts_with('<')
             && let Some(gt_rel) = find_html_tag_close(rest.get(1..).unwrap_or(""))
         {
-            flush(text_start, &buf, depth > 0, &mut out);
+            flush(text_start, &buf, depth == 0, is_html || depth > 0, &mut out);
             buf.clear();
             let (tag_end, trimmed) = (pos + gt_rel + 2, rest.get(1..1 + gt_rel).unwrap_or("").trim());
             let (is_close, self_closing) = (trimmed.starts_with('/'), !trimmed.starts_with('/') && trimmed.ends_with('/'));
@@ -1007,7 +1065,7 @@ fn scan_markup_metadata(source: &str, doc: &str, is_html: bool) -> Vec<BrandHit>
             (line, pos) = (line + count_newlines(chunk.as_bytes()), next_lt);
         }
     }
-    flush(text_start, &buf, depth > 0, &mut out);
+    flush(text_start, &buf, depth == 0, is_html || depth > 0, &mut out);
     dedup_tail_hits(&mut out, 0);
     out
 }
@@ -1650,9 +1708,13 @@ mod tests {
         let bad_export_rust = "\
             pub struct PrismStyle;\n\
             pub const BAD_CMD: &str = \"bad.exportPrism\";\n\
-            pub const BAD_PROSE: &str = \"Export to Prism format\";\n";
+            pub const BAD_PROSE: &str = \"Export to Prism format\";\n\
+            pub fn export_prism_style() {}\n";
         let bad_rust_hits = scan("crates/format/src/prism/export.rs", bad_export_rust);
-        assert_eq!(bad_rust_hits.len(), 3, "non-canonical prism tokens in prism/export.rs must fail: {bad_rust_hits:?}");
+        assert_eq!(bad_rust_hits.len(), 4, "non-canonical prism tokens in prism/export.rs must fail: {bad_rust_hits:?}");
+        assert!(!scan("crates/render/src/lib.rs", "pub fn export_prism() {}\n").is_empty(), "export_prism outside allowed crates must fail");
+        assert!(!scan("docs/index.html", "<!doctype html><html><body><p>Coming from GraphPad Prism? Coming from GraphPad Prism?</p><script>Coming from GraphPad Prism</script></body></html>\n").is_empty());
+        assert!(!scan("docs/index.html", "<!doctype html><html><body><p>artcraft</p></body></html>\n").is_empty());
 
         let tsv = "key\ten\tde\ncmd.project.exportPrism\tExport .prism file\t.prism-Datei exportieren\ncmd.bad\tExport Prism file\tPrism Datei\n";
         let tsv_hits = scan("crates/ui-egui/locales/catalog.tsv", tsv);

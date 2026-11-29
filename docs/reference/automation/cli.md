@@ -30,7 +30,7 @@ Every subcommand accepts `-h` or `--help`. Each one runs as a single call that g
 - `run <script> [--workdir <dir>] [--json]` — Runs a stream of commands, written as NDJSON or as a JSON array, without the desktop window. Use `-` as the script name to read from standard input.
 - `batch <manifest> [--workdir <dir>] [--json]` — Runs a `curvebook.batch.v1` manifest without the desktop window (see the [control protocol and batch reference](control-and-batch.md#batch-manifest)).
 - `convert <in> <out> [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--json]` — Converts archives, `.curvebook.d/` folders, templates, or data files. It can also export tables and figures.
-- `export <in> (<out> | --out <out>) [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--json]` — Exports a table, graph, layout, or project. Supported targets include SVG, PDF, EMF, PNG, TIFF, CSV, TSV, JSON, `.curvebook`, and `.curvebook.d`.
+- `export <in> (<out> | --out <out>) [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--json]` — Exports a table, graph, layout, or project. Supported targets include SVG, PDF, EMF, PNG, TIFF, CSV, TSV, JSON, data-only `.pzfx`, `.curvebook`, and `.curvebook.d`.
 - `bench <file> [--json]` — Times parsing, recalculation, scene compilation, and export for a project file.
 - `perf [--json] [--require-release]` — Runs synthetic checks against the performance budgets.
 - `mcp [--control-port <port>] [--workdir <dir>] [--control-token <token>]` — Starts the stdio [MCP server](mcp.md).
@@ -58,4 +58,4 @@ By default, errors appear as plain text on standard error. Pass `--json` before 
 
 ## Format and PDF options
 
-Supported file formats include `.curvebook`, `.curvebook.d`, `.cbtemplate`, `.pzfx`, `.prism`, `.csv`, `.tsv`, `.svg`, `.pdf`, `.emf`, `.png`, `.tiff`, and `.json`. `.prism files` can be read but not written at Beta. For full details, see the [Formats & Schemas Registry](../registry/formats.html) and [Files, import, and export](../files.md). PDF export uses version `1.7` by default; choose a version with `--pdf-version 1.4|1.7`. To embed a subset of a TrueType font in the PDF, pass `--ttf-font <path>`.
+Supported file formats include `.curvebook`, `.curvebook.d`, `.cbtemplate`, `.cbplate`, `.xlsx`, `.pzfx`, `.prism`, `.csv`, `.tsv`, `.svg`, `.pdf`, `.emf`, `.png`, `.tiff`, and `.json`. `.xlsx` and `.prism files` can be read (not written) at Beta. For full details, see the [Formats & Schemas Registry](../registry/formats.html) and [Files, import, and export](../files.md). PDF export uses version `1.7` by default; choose a version with `--pdf-version 1.4|1.7`. To embed a subset of a TrueType font in the PDF, pass `--ttf-font <path>`.

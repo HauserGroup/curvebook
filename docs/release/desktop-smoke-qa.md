@@ -22,8 +22,8 @@ Automated interactive regression backing is tracked in [GUI Workflows](../gui-wo
 
 ### Theme, RTL & Language Checks
 1. Toggle `Light`, `Dark`, and `HighContrast` themes; confirm zero white-on-white or black-on-black controls, legible contrast on `MultipleVariables` role badges (`NUM`, `CAT`, `LBL`, `FX=`), and visible focus rings.
-2. Open **View › Language** and scroll the Beta-active locales: confirm `"English (en)"` has **no** `[Draft]` suffix while translated non-English Beta locales display `[Draft]` (RTL locales `ar` and `he` stay hidden from the desktop picker in Beta and are deferred to `1.0`).
-3. *(1.0 RTL gate, when enabled)* Select **Arabic (`ar`)** or **Hebrew (`he`)**: confirm toolbar, Navigator/Inspector drawers, grid columns, and modal headers mirror into RTL cleanly; switch back to `en`.
+2. Open **View › Language** and scroll the Beta-active locales: confirm `"English (en)"` has **no** `[Draft]` suffix while translated non-English Beta locales display `[Draft]` (RTL locales `ar` and `he` stay hidden from the desktop picker behind `"en"` fallback, as desktop RTL GUI mirroring is unlikely and unscheduled under `R8.12`).
+3. *(LTR/CJK `1.0` translation check)* Verify `en` and the 13 active LTR/CJK locales render legible text with no clipped buttons or broken multi-script layout; switch back to `en`.
 
 ---
 

@@ -51,7 +51,7 @@ cache behavior, per-test timeouts, and scoped `cargo xtask ci <stage>` commands.
 | Verify no competitor trademarks in UI/packaging | `cargo xtask brands` |
 | Verify clean-room fixture/header rules | `cargo xtask cleanroom` |
 | Verify numerical `D1` literature citations | `cargo xtask citations` |
-| Verify tool cursor catalog sync (`cursors.toml`) | `cargo xtask cursors` |
+| Verify tool cursor catalog sync (`cursors.toml`) | `cargo test -p curvebook-tools` |
 | Enforce OKLab/OKLCH design-token literal ratchet | `cargo xtask design-tokens` |
 | Build or verify the offline reference manual (`--check`, `--build-manual`) | `cargo run -p xtask --features docs-site -- docs-site [--check]` |
 | Check translation coverage | `cargo xtask i18n-report` |
@@ -110,7 +110,7 @@ To isolate configuration for test or agent runs, pass `--portable-dir <dir>` (or
 
 ## Cursors
 
-`crates/tools/src/cursors.toml` documents every `Cursor` enum variant in plain behavioural language with its hotspot coordinates (`[x, y]`). `cargo xtask cursors` (run by `cargo xtask ci`) warns about any `Cursor` variant in `crates/tools/src/lib.rs` with no `[[cursor]]` entry in `cursors.toml`; it is warning-only and never fails CI.
+`crates/tools/src/cursors.toml` documents every `Cursor` enum variant in plain behavioural language with its hotspot coordinates (`[x, y]`). `cargo test -p curvebook-tools` (run by `cargo xtask ci tests`) verifies that every `Cursor` variant in `crates/tools/src/lib.rs` has a matching `[[cursor]]` entry in `cursors.toml`.
 
 ## Vendor names & clean-room gates
 

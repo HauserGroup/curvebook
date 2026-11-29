@@ -172,7 +172,7 @@ impl ZipArchive {
     }
 }
 
-fn find_eocd(bytes: &[u8]) -> Result<usize, String> {
+pub(crate) fn find_eocd(bytes: &[u8]) -> Result<usize, String> {
     if bytes.len() < EOCD_MIN_LEN {
         return Err(String::from("input too small to be a ZIP archive"));
     }
@@ -247,12 +247,12 @@ fn sanitize_zip_path(raw: &str) -> Result<String, String> {
     Ok(raw.to_owned())
 }
 
-fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16, String> {
+pub(crate) fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16, String> {
     let s = offset.checked_add(2).and_then(|e| bytes.get(offset..e)).ok_or_else(|| String::from("unexpected EOF reading ZIP u16"))?;
     Ok(u16::from_le_bytes(s.try_into().map_err(|_| String::from("invalid ZIP u16"))?))
 }
 
-fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, String> {
+pub(crate) fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, String> {
     let s = offset.checked_add(4).and_then(|e| bytes.get(offset..e)).ok_or_else(|| String::from("unexpected EOF reading ZIP u32"))?;
     Ok(u32::from_le_bytes(s.try_into().map_err(|_| String::from("invalid ZIP u32"))?))
 }

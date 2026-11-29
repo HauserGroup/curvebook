@@ -10,7 +10,7 @@ CurveBook compiles every graph and multi-panel page layout into a single device-
 
 ## Graph families and accepted table types {#graph-families}
 
-CurveBook provides eight graph families. Each family accepts specific kinds of data tables or results sheets:
+CurveBook provides nine graph families. Each family accepts specific kinds of data tables or results sheets:
 
 | Graph family | Accepted sources | Built-in representations |
 |---|---|---|
@@ -20,6 +20,7 @@ CurveBook provides eight graph families. Each family accepts specific kinds of d
 | **Contingency** (`Contingency`) | Contingency | Grouped count bars, stacked count bars, and 100% stacked bars of normalized fractions. |
 | **Parts of Whole** (`PartsOfWhole`) | Parts of Whole | Pie, donut (with an optional total in the center), and 100% horizontal stacked bar. |
 | **Survival** (`Survival`) | Survival table or results | Kaplan–Meier curves drawn as steps or polylines, censor ticks, error bands or SEM, median crosshairs, Number at Risk tables, and Cox survival overlays for covariate profiles. |
+| **Histogram** (`Histogram`) | Frequency Distribution results, or Column, XY, Grouped, and Multiple Variables tables | Contiguous bars, XY frequency polygons, stepped outlines, cumulative frequency curves, and fitted Gaussian density/CDF overlays for single or overlaid datasets. |
 | **Multiple Variables** (`MultipleVariables`) | Multiple Variables | Bubble and scatter plots that map columns to X, Y, colour, size, marker symbol, or split panels. |
 | **Diagnostic** (`Diagnostic`) | Results sheets and specialized inputs | Heatmaps, parameter correlation heatmaps, volcano plots, Bland–Altman, Gardner–Altman estimation plots, ROC curves, forest plots, residual plots, homoscedasticity, actual vs. predicted (calibration), residual vs. row, gap statistic, normal and lognormal Q–Q plots, standalone hierarchical dendrograms, and PCA biplots. |
 
@@ -79,7 +80,7 @@ Every axis can be split into 1 to 3 contiguous range segments. Each segment has 
 
 - **Frame presets:** Choose Open L (the default, with left and bottom spines), offset Tufte spines trimmed to the data range (default offset 6.0 pt), a plain four-sided box, dual-Y with a secondary `y2_axis` on the right, or axes that cross at the origin `(0, 0)`.
 - **Thresholds and custom ticks:** Add dashed or shaded threshold bands (`graph.setAxes`), custom labelled tick marks (`graph.setAdditionalTicks`), and vertical reference gridlines, such as null-effect lines on forest plots.
-- **Canvas and paper backgrounds:** The plot fill and the page fill can each be solid or transparent (`None`). Set them with `graph.setStyle` or the Graph Inspector **Canvas** tab. Transparent fills let you place axis-free overlays and insets in the foreground of multi-panel layouts.
+- **Canvas background:** The canvas/page fill (`paper_fill`) can be solid or transparent (`None`). Set it with `graph.setSpec` or the Graph Inspector **Canvas** tab. A transparent fill lets you place axis-free overlays and insets cleanly in the foreground of multi-panel layouts.
 
 ---
 

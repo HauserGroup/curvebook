@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::scan_util::{lower_ext, rel_slash};
 use crate::text_decode::{decode_utf16, detect_bomless_utf16};
+use crate::zip_read::{find_eocd, read_u16_le, read_u32_le};
 
 /// Default relative path to the local gitignored external interop corpus.
 pub(crate) const DEFAULT_CORPUS_DIR: &str = "corpus/third-party-prism";
@@ -29,7 +30,7 @@ const CORPUS_ENV_VAR: &str = "CURVEBOOK_EXTERNAL_INTEROP_CORPUS";
 const DEFAULT_LEDGER_REL: &str = "plan/format-observations";
 const MAX_CORPUS_FILE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 100_000;
-const MAX_ZIP_JSON_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ZIP_JSON_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ZIP_CSV_PROBE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ZIP_TOTAL_READ_BYTES: usize = 128 * 1024 * 1024;
 const MAX_XML_DEPTH: usize = 256;
@@ -189,7 +190,16 @@ pub fn validate_ledger_dir(workspace_root: &Path, ledger_dir: &Path) -> Result<(
     let probe = find_existing_ancestor(ledger_dir)?;
     let canon_probe = std::fs::canonicalize(&probe).map_err(|e| format!("canonicalize ledger ancestor: {e}"))?;
     let suffix = ledger_dir.strip_prefix(&probe).map_err(|e| format!("ledger suffix: {e}"))?;
-    let full_target = canon_probe.join(suffix);
+    let mut full_target = canon_probe;
+    for comp in suffix.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(seg) => full_target.push(seg),
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(String::from("refusing to run: observation ledger path contains forbidden traversal component"));
+            }
+        }
+    }
     verify_untracked_gitignored_if_in_repo(workspace_root, &full_target, "observation ledger")
 }
 
@@ -321,6 +331,9 @@ pub fn parse_provenance_tsv(text: &str) -> Result<BTreeMap<String, ProvenanceEnt
             return Err(format!("provenance.tsv line {}: empty path column", idx + 2));
         }
         let norm_path = normalize_rel_path(raw_path);
+        if out.contains_key(&norm_path) {
+            return Err(format!("provenance.tsv line {}: duplicate path `{norm_path}`", idx + 2));
+        }
         let id = get_col(id_i);
         let doi = get_col(doi_i);
         let record_id = if !id.is_empty() {
@@ -334,7 +347,11 @@ pub fn parse_provenance_tsv(text: &str) -> Result<BTreeMap<String, ProvenanceEnt
         let licence = if licence_raw.is_empty() { String::from("unspecified") } else { licence_raw.to_owned() };
         let expected_bytes = {
             let b = get_col(bytes_i);
-            if b.is_empty() { None } else { b.parse::<u64>().ok() }
+            if b.is_empty() {
+                None
+            } else {
+                Some(b.parse::<u64>().map_err(|_| format!("provenance.tsv line {}: invalid integer in bytes column `{b}`", idx + 2))?)
+            }
         };
         out.insert(norm_path, ProvenanceEntry { source: source.to_owned(), record_id, licence, expected_bytes, expected_sha256: sha });
     }
@@ -956,7 +973,7 @@ fn scan_pzfx_xml_structure(text: &str, obs: &mut PzfxObservation) {
         let skip_template = local == "Template" && !self_closing;
         handle_start_tag(&mut state, &raw_name, local, &attrs, self_closing);
         if skip_template {
-            if let Some((after_close, body_len, body_class)) = skip_opaque_template_body(text, next_pos) {
+            if let Some((after_close, body_len, body_class)) = skip_opaque_template_body(text, next_pos, &raw_name) {
                 state.obs.template_elements += 1;
                 state.obs.template_total_bytes = state.obs.template_total_bytes.saturating_add(body_len);
                 *state.obs.template_body_classes.entry(body_class).or_insert(0) += 1;
@@ -1004,9 +1021,21 @@ fn classify_trailing_slice(trailing: &[u8], non_ws: usize) -> String {
     if trailing.iter().any(|&b| b == 0 || (b < 0x20 && !b.is_ascii_whitespace())) { String::from("binary") } else { String::from("text") }
 }
 
-fn skip_opaque_template_body(text: &str, body_start: usize) -> Option<(usize, usize, String)> {
+fn skip_opaque_template_body(text: &str, body_start: usize, raw_open_name: &str) -> Option<(usize, usize, String)> {
     let rest = text.get(body_start..)?;
-    let close_idx = rest.find("</Template>")?;
+    let close_prefix = format!("</{raw_open_name}");
+    let mut scan = 0usize;
+    let (close_idx, close_end) = loop {
+        let rel = rest.get(scan..)?.find(&close_prefix)?;
+        let candidate = scan + rel;
+        let after_name = candidate + close_prefix.len();
+        let tail = rest.get(after_name..)?;
+        let ws_len = tail.len() - tail.trim_start_matches([' ', '\t', '\r', '\n']).len();
+        if tail.as_bytes().get(ws_len) == Some(&b'>') {
+            break (candidate, after_name + ws_len + 1);
+        }
+        scan = after_name;
+    };
     let body = rest.get(..close_idx)?;
     let trimmed = body.trim();
     let class = if trimmed.is_empty() {
@@ -1020,7 +1049,7 @@ fn skip_opaque_template_body(text: &str, body_start: usize) -> Option<(usize, us
     } else {
         "other_text"
     };
-    Some((body_start + close_idx + "</Template>".len(), body.len(), String::from(class)))
+    Some((body_start + close_end, body.len(), String::from(class)))
 }
 
 fn find_xml_tag_end(s: &str) -> Option<usize> {
@@ -1508,7 +1537,6 @@ fn parse_lenient_f64(s: &str) -> Option<f64> {
 // Lazy ZIP64 + JSON Structural Observer for `.prism` containers
 // ================================================================================================
 
-const ZIP_EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
 const ZIP_CD_SIG: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
 const ZIP_LFH_SIG: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
 const ZIP64_LOCATOR_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
@@ -1968,15 +1996,40 @@ fn observe_archive_table_obj(table: &Map<String, Value>, obs: &mut ArchiveObserv
     }
 }
 
+fn split_csv_probe_fields(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                if in_quotes && chars.peek() == Some(&'"') {
+                    cur.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = !in_quotes;
+                }
+            }
+            ',' if !in_quotes => {
+                out.push(cur.trim().to_owned());
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    out.push(cur.trim().to_owned());
+    out
+}
+
 fn probe_archive_csv(csv_text: &str, data_fmt: &str, has_x: bool, has_row_titles: bool, obs: &mut ArchiveObservation) {
-    let rows: Vec<Vec<&str>> =
-        csv_text.lines().take(32).filter(|l| !l.trim().is_empty()).map(|l| l.split(',').map(|c| c.trim().trim_matches('"')).collect()).collect();
+    let rows: Vec<Vec<String>> = csv_text.lines().take(32).filter(|l| !l.trim().is_empty()).map(split_csv_probe_fields).collect();
     let Some(first_row) = rows.first() else {
         return;
     };
     let prefix_cols = usize::from(has_x) + usize::from(has_row_titles);
     let data_cells = first_row.get(prefix_cols..).unwrap_or(&[]);
-    let non_empty: Vec<&&str> = data_cells.iter().filter(|c| !c.is_empty()).collect();
+    let non_empty: Vec<&String> = data_cells.iter().filter(|c| !c.is_empty()).collect();
     if !non_empty.is_empty() {
         let numeric = non_empty.iter().filter(|c| parse_lenient_f64(c).is_some()).count();
         let class = if numeric == non_empty.len() {
@@ -1995,14 +2048,14 @@ fn probe_archive_csv(csv_text: &str, data_fmt: &str, has_x: bool, has_row_titles
         let mut c1_num = 0usize;
         let mut c1_txt = 0usize;
         for row in &rows {
-            if let Some(v0) = row.first().copied().filter(|s| !s.is_empty()) {
+            if let Some(v0) = row.first().map(String::as_str).filter(|s| !s.is_empty()) {
                 if parse_lenient_f64(v0).is_some() {
                     c0_num += 1;
                 } else {
                     c0_txt += 1;
                 }
             }
-            if let Some(v1) = row.get(1).copied().filter(|s| !s.is_empty()) {
+            if let Some(v1) = row.get(1).map(String::as_str).filter(|s| !s.is_empty()) {
                 if parse_lenient_f64(v1).is_some() {
                     c1_num += 1;
                 } else {
@@ -2277,10 +2330,10 @@ fn path_has_segment_or_stem(path: &str, id: &str) -> bool {
 }
 
 fn parse_lazy_zip_cd(bytes: &[u8]) -> Result<LazyZipMeta, String> {
-    let eocd = find_zip_eocd(bytes)?;
-    let mut total_entries = u64::from(zip_u16(bytes, eocd + 10)?);
-    let mut cd_size = u64::from(zip_u32(bytes, eocd + 12)?);
-    let mut cd_offset = u64::from(zip_u32(bytes, eocd + 16)?);
+    let eocd = find_eocd(bytes)?;
+    let mut total_entries = u64::from(read_u16_le(bytes, eocd + 10)?);
+    let mut cd_size = u64::from(read_u32_le(bytes, eocd + 12)?);
+    let mut cd_offset = u64::from(read_u32_le(bytes, eocd + 16)?);
     let mut uses_zip64 = false;
 
     if total_entries == u64::from(u16::MAX) || cd_size == u64::from(u32::MAX) || cd_offset == u64::from(u32::MAX) {
@@ -2322,15 +2375,15 @@ fn parse_lazy_zip_cd(bytes: &[u8]) -> Result<LazyZipMeta, String> {
         if cursor.checked_add(46).is_none_or(|e| e > cd_end) || bytes.get(cursor..cursor + 4) != Some(ZIP_CD_SIG.as_slice()) {
             return Err(String::from("zip_cd_corrupt_header"));
         }
-        let flags = zip_u16(bytes, cursor + 8)?;
-        let method = zip_u16(bytes, cursor + 10)?;
-        let expected_crc = zip_u32(bytes, cursor + 16)?;
-        let mut comp_size = u64::from(zip_u32(bytes, cursor + 20)?);
-        let mut uncomp_size = u64::from(zip_u32(bytes, cursor + 24)?);
-        let name_len = usize::from(zip_u16(bytes, cursor + 28)?);
-        let extra_len = usize::from(zip_u16(bytes, cursor + 30)?);
-        let comment_len = usize::from(zip_u16(bytes, cursor + 32)?);
-        let mut lfh_offset = u64::from(zip_u32(bytes, cursor + 42)?);
+        let flags = read_u16_le(bytes, cursor + 8)?;
+        let method = read_u16_le(bytes, cursor + 10)?;
+        let expected_crc = read_u32_le(bytes, cursor + 16)?;
+        let mut comp_size = u64::from(read_u32_le(bytes, cursor + 20)?);
+        let mut uncomp_size = u64::from(read_u32_le(bytes, cursor + 24)?);
+        let name_len = usize::from(read_u16_le(bytes, cursor + 28)?);
+        let extra_len = usize::from(read_u16_le(bytes, cursor + 30)?);
+        let comment_len = usize::from(read_u16_le(bytes, cursor + 32)?);
+        let mut lfh_offset = u64::from(read_u32_le(bytes, cursor + 42)?);
 
         let name_start = cursor + 46;
         let name_end = name_start.checked_add(name_len).ok_or_else(|| String::from("zip_name_overflow"))?;
@@ -2382,31 +2435,31 @@ fn parse_lazy_zip_cd(bytes: &[u8]) -> Result<LazyZipMeta, String> {
 fn apply_zip64_extra_field(extra: &[u8], uncomp: &mut u64, comp: &mut u64, lfh_off: &mut u64) -> Result<(), String> {
     let mut pos = 0usize;
     while pos + 4 <= extra.len() {
-        let header_id = zip_u16(extra, pos)?;
-        let data_size = usize::from(zip_u16(extra, pos + 2)?);
+        let header_id = read_u16_le(extra, pos)?;
+        let data_size = usize::from(read_u16_le(extra, pos + 2)?);
         let data_start = pos + 4;
         let data_end = data_start.checked_add(data_size).ok_or_else(|| String::from("zip64_extra_overflow"))?;
         if data_end > extra.len() {
-            break;
+            return Err(String::from("zip64_extra_truncated"));
         }
         if header_id == 0x0001 {
             let mut cur = data_start;
-            if *uncomp == u64::from(u32::MAX) && cur + 8 <= data_end {
-                *uncomp = zip_u64(extra, cur)?;
-                cur += 8;
-            }
-            if *comp == u64::from(u32::MAX) && cur + 8 <= data_end {
-                *comp = zip_u64(extra, cur)?;
-                cur += 8;
-            }
-            if *lfh_off == u64::from(u32::MAX) && cur + 8 <= data_end {
-                *lfh_off = zip_u64(extra, cur)?;
+            for (sentinel_needed, slot) in
+                [(*uncomp == u64::from(u32::MAX), uncomp), (*comp == u64::from(u32::MAX), comp), (*lfh_off == u64::from(u32::MAX), lfh_off)]
+            {
+                if sentinel_needed {
+                    if cur + 8 > data_end {
+                        return Err(String::from("zip64_extra_truncated"));
+                    }
+                    *slot = zip_u64(extra, cur)?;
+                    cur += 8;
+                }
             }
             return Ok(());
         }
         pos = data_end;
     }
-    Ok(())
+    Err(String::from("zip64_extra_missing"))
 }
 
 fn read_lazy_entry(bytes: &[u8], entry: &LazyZipEntry, max_entry: usize, budget: &mut usize) -> Result<Vec<u8>, String> {
@@ -2418,8 +2471,8 @@ fn read_lazy_entry(bytes: &[u8], entry: &LazyZipEntry, max_entry: usize, budget:
     if lfh.checked_add(30).is_none_or(|e| e > bytes.len()) || bytes.get(lfh..lfh + 4) != Some(ZIP_LFH_SIG.as_slice()) {
         return Err(String::from("invalid_lfh"));
     }
-    let lfh_name_len = usize::from(zip_u16(bytes, lfh + 26)?);
-    let lfh_extra_len = usize::from(zip_u16(bytes, lfh + 28)?);
+    let lfh_name_len = usize::from(read_u16_le(bytes, lfh + 26)?);
+    let lfh_extra_len = usize::from(read_u16_le(bytes, lfh + 28)?);
     let data_start = lfh
         .checked_add(30)
         .and_then(|v| v.checked_add(lfh_name_len))
@@ -2440,43 +2493,14 @@ fn read_lazy_entry(bytes: &[u8], entry: &LazyZipEntry, max_entry: usize, budget:
         }
         _ => return Err(String::from("unsupported_compression")),
     };
-    if out.len() > *budget {
-        return Err(String::from("entry_budget_exceeded"));
+    if out.len() > max_entry || out.len() > *budget || out.len() != uncomp {
+        return Err(String::from("entry_size_mismatch_or_budget_exceeded"));
     }
     if crc32fast::hash(&out) != entry.expected_crc {
         return Err(String::from("crc_mismatch"));
     }
     *budget = budget.saturating_sub(out.len());
     Ok(out)
-}
-
-fn find_zip_eocd(bytes: &[u8]) -> Result<usize, String> {
-    if bytes.len() < 22 {
-        return Err(String::from("too_small_for_zip"));
-    }
-    let min_pos = bytes.len().saturating_sub(22 + 65_535);
-    let max_pos = bytes.len() - 22;
-    for pos in (min_pos..=max_pos).rev() {
-        if bytes.get(pos..pos + 4) == Some(ZIP_EOCD_SIG.as_slice()) {
-            let comment_len = usize::from(zip_u16(bytes, pos + 20)?);
-            if pos + 22 + comment_len == bytes.len() {
-                return Ok(pos);
-            }
-        }
-    }
-    Err(String::from("missing_zip_eocd"))
-}
-
-fn zip_u16(bytes: &[u8], off: usize) -> Result<u16, String> {
-    let slice = bytes.get(off..off.checked_add(2).ok_or_else(|| String::from("zip_u16_overflow"))?).ok_or_else(|| String::from("zip_eof"))?;
-    let arr: [u8; 2] = slice.try_into().map_err(|_| String::from("zip_u16_slice"))?;
-    Ok(u16::from_le_bytes(arr))
-}
-
-fn zip_u32(bytes: &[u8], off: usize) -> Result<u32, String> {
-    let slice = bytes.get(off..off.checked_add(4).ok_or_else(|| String::from("zip_u32_overflow"))?).ok_or_else(|| String::from("zip_eof"))?;
-    let arr: [u8; 4] = slice.try_into().map_err(|_| String::from("zip_u32_slice"))?;
-    Ok(u32::from_le_bytes(arr))
 }
 
 fn zip_u64(bytes: &[u8], off: usize) -> Result<u64, String> {
@@ -2910,7 +2934,11 @@ impl PzfxConformanceSummary {
 pub struct DesignVariantDiagnostic {
     #[cfg(feature = "docs-site")]
     pub design_key: Option<curvebook_format::AnalysisDesignKey>,
+    pub translated_blocked: usize,
     pub recomputed_ok: usize,
+    pub recomputed_failed: usize,
+    pub recompute_panics: usize,
+    pub cached_uncompared: usize,
     pub analyses_compared: usize,
     pub analyses_fully_agreed: usize,
     pub pairwise_compared: usize,
@@ -2922,7 +2950,11 @@ pub struct DesignVariantDiagnostic {
 impl DesignVariantDiagnostic {
     fn to_json(&self) -> Value {
         json!({
+            "translated_blocked": self.translated_blocked,
             "recomputed_ok": self.recomputed_ok,
+            "recomputed_failed": self.recomputed_failed,
+            "recompute_panics": self.recompute_panics,
+            "cached_uncompared": self.cached_uncompared,
             "analyses_compared": self.analyses_compared,
             "analyses_fully_agreed": self.analyses_fully_agreed,
             "distinct_source_records": self.source_records_compared.len(),
@@ -3267,6 +3299,7 @@ pub struct CorpusRunSummary {
     pub archive_high_low_probe: HighLowOffsetProbe,
     pub archive_cv_probe: CvDiagnosticStats,
     pub archive_gate_met: bool,
+    pub structural_only: bool,
     pub pipeline: EnginePipelineSummary,
 }
 
@@ -3432,6 +3465,7 @@ pub fn run_with_options(workspace_root: &Path, opts: &InteropCorpusOptions) -> R
         skipped_manifests_and_logs: discovered.skipped_manifests_and_logs,
         skipped_partial_downloads: discovered.skipped_partial_downloads,
         skipped_other_non_format: discovered.skipped_other_non_format,
+        structural_only: opts.structural_only,
         ..CorpusRunSummary::default()
     };
 
@@ -3548,8 +3582,19 @@ pub fn run_with_options(workspace_root: &Path, opts: &InteropCorpusOptions) -> R
                 archive_sizes.push(bytes.len() as u64);
                 *summary.counts_by_format.entry(InteropFormat::ZipArchive.label().to_owned()).or_insert(0) += 1;
                 let obs = observe_archive_bytes(&bytes, &file_id, &observed_at, source, record_id, licence);
-                let archive_known_corrupt =
-                    obs.parse_error_class.is_some() || obs.dialect == "invalid_document_json" || obs.dialect.starts_with("unreadable_document_json:");
+                let archive_known_corrupt = obs.parse_error_class.as_deref().is_some_and(|c| c != "zip_entry_limit_exceeded")
+                    || obs.dialect == "invalid_document_json"
+                    || matches!(
+                        obs.dialect.as_str(),
+                        "unreadable_document_json:invalid_lfh"
+                            | "unreadable_document_json:crc_mismatch"
+                            | "unreadable_document_json:deflate_error"
+                            | "unreadable_document_json:payload_truncated"
+                            | "unreadable_document_json:unsupported_compression"
+                            | "unreadable_document_json:lfh_offset_overflow"
+                            | "unreadable_document_json:comp_size_overflow"
+                            | "unreadable_document_json:data_end_overflow"
+                    );
                 archive_entries.push(obs.entry_count as u64);
                 fold_archive_observation(&obs, &mut summary, &mut archive_profile_builder);
                 if ledger_dir.is_some() {
@@ -3907,24 +3952,24 @@ fn run_engine_pipeline_for_file(
             match fmt {
                 InteropFormat::Pzfx => {
                     pipeline.pzfx_import_err += 1;
-                    if known_corrupt {
-                        pipeline.pzfx_known_corrupt_err += 1;
-                        *pipeline.corrupt_file_classes.entry(subcls).or_insert(0) += 1;
-                    } else if is_safety_cap {
+                    if is_safety_cap {
                         pipeline.pzfx_safety_cap_err += 1;
                         *pipeline.safety_cap_refusal_classes.entry(subcls).or_insert(0) += 1;
+                    } else if known_corrupt {
+                        pipeline.pzfx_known_corrupt_err += 1;
+                        *pipeline.corrupt_file_classes.entry(subcls).or_insert(0) += 1;
                     } else {
                         pipeline.pzfx_valid_import_err += 1;
                     }
                 }
                 InteropFormat::ZipArchive => {
                     pipeline.archive_import_err += 1;
-                    if known_corrupt {
-                        pipeline.archive_known_corrupt_err += 1;
-                        *pipeline.corrupt_file_classes.entry(subcls).or_insert(0) += 1;
-                    } else if is_safety_cap {
+                    if is_safety_cap {
                         pipeline.archive_safety_cap_err += 1;
                         *pipeline.safety_cap_refusal_classes.entry(subcls).or_insert(0) += 1;
+                    } else if known_corrupt {
+                        pipeline.archive_known_corrupt_err += 1;
+                        *pipeline.corrupt_file_classes.entry(subcls).or_insert(0) += 1;
                     } else {
                         pipeline.archive_valid_import_err += 1;
                     }
@@ -4040,30 +4085,44 @@ fn run_engine_pipeline_for_file(
         verify_archive_data_layer_and_analyses(bytes, record_id, &report, pipeline);
     }
 
-    // Step 5: Engine recalculation + rebuilt `.prism` graph scene compilation/preflight check.
+    // Step 5: Promoted-analysis finalization + engine recalculation + rebuilt `.prism` graph preflight.
     let mut session_for_graphs: Option<curvebook_engine::Session> = None;
+    let mut finalized_doc_storage: Option<curvebook_doc::ProjectDocument> = None;
     let recalc_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut session = curvebook_engine::Session::from_document(report.document.clone());
-        let res = session.recalculate_all();
+        let mut working_doc = report.document.clone();
+        let mut working_warnings = report.warnings.clone();
+        let finalize_res =
+            curvebook_engine::services::finalize_promoted_imported_analyses(&mut working_doc, &report.promoted_analyses, &mut working_warnings, None);
+        let mut session = curvebook_engine::Session::from_document(working_doc);
+        let res = finalize_res.and_then(|_| session.recalculate_all());
         (res, session)
     }));
     match recalc_res {
         Ok((Ok(()), session)) => {
             pipeline.engine_recalc_ok += 1;
+            finalized_doc_storage = Some(session.document().clone());
             session_for_graphs = Some(session);
         }
         Ok((Err(_), _)) | Err(_) => pipeline.engine_recalc_err += 1,
     }
 
-    if fmt == InteropFormat::ZipArchive && !report.document.graph_sheets.is_empty() {
-        check_rebuilt_archive_graphs(&report.document, session_for_graphs.as_mut(), pipeline);
+    let doc_after_step5 = finalized_doc_storage.as_ref().unwrap_or(&report.document);
+    if fmt == InteropFormat::ZipArchive && !doc_after_step5.graph_sheets.is_empty() {
+        check_rebuilt_archive_graphs(doc_after_step5, session_for_graphs.as_mut(), pipeline);
     }
 
-    // Step 6: Native `.curvebook` round-trip.
-    match save_project_bytes(&report.document) {
+    // Step 6: Native `.curvebook` round-trip across all document sheet collections and image assets.
+    match save_project_bytes(doc_after_step5) {
         Ok(saved) => match open_project_bytes(&saved) {
             Ok(reopened) => {
-                if reopened.data_sheets == report.document.data_sheets && reopened.graph_sheets == report.document.graph_sheets {
+                if reopened.data_sheets == doc_after_step5.data_sheets
+                    && reopened.graph_sheets == doc_after_step5.graph_sheets
+                    && reopened.result_sheets == doc_after_step5.result_sheets
+                    && reopened.info_sheets == doc_after_step5.info_sheets
+                    && reopened.layout_sheets == doc_after_step5.layout_sheets
+                    && reopened.image_assets == doc_after_step5.image_assets
+                    && reopened.active_sheet_id == doc_after_step5.active_sheet_id
+                {
                     pipeline.curvebook_roundtrip_ok += 1;
                 } else {
                     pipeline.curvebook_roundtrip_diffs += 1;
@@ -4222,9 +4281,7 @@ fn format_error_subclass(err: &curvebook_format::FormatError) -> String {
         }
         FormatError::XmlParse { reason, .. } => {
             let low = reason.to_ascii_lowercase();
-            let sub = if low.contains("exceed") || low.contains("limit") || low.contains("max") || low.contains("node") {
-                "limit_exceeded"
-            } else if low.contains("entity") || low.contains("character reference") || low.contains("amp") {
+            let sub = if low.contains("entity") || low.contains("character reference") || low.contains("amp") {
                 "entity_or_charref"
             } else if low.contains("unclosed") || low.contains("eof") || low.contains("unexpected end") {
                 "unclosed_or_eof"
@@ -4234,6 +4291,15 @@ fn format_error_subclass(err: &curvebook_format::FormatError) -> String {
                 "invalid_char_or_encoding"
             } else if low.contains("attr") || low.contains("quote") {
                 "attribute_syntax"
+            } else if low.contains("exceed")
+                || low.contains("limit")
+                || low.contains("maximum")
+                || low.contains("node count")
+                || low.contains("too many nodes")
+                || low.contains("max_bytes")
+                || low.contains("max_nodes")
+            {
+                "limit_exceeded"
             } else {
                 "other_syntax"
             };
@@ -4487,6 +4553,112 @@ fn is_supported_external_table_plan(
 }
 
 #[cfg(feature = "docs-site")]
+#[allow(clippy::too_many_arguments)]
+fn compare_external_csv_x_and_titles(
+    sheet_meta: &curvebook_format::prism::schema::ExternalDataSheetJson,
+    x_set: Option<&curvebook_format::prism::schema::ExternalDataSetJson>,
+    records: &[Vec<String>],
+    imported_ds: &curvebook_doc::DataSheet,
+    csv_opts: &curvebook_format::csv::CsvOptions,
+    has_rt: bool,
+    rt_cols: usize,
+    x_fmt: &str,
+    x_csv_cols: usize,
+    cells_checked: &mut usize,
+    diffs: &mut usize,
+    diff_classes: &mut BTreeMap<String, usize>,
+) {
+    use curvebook_doc::{Cell, MAX_TITLE_BYTES, TableArchetype, XColumnMode};
+    use curvebook_format::csv::parse_cell_token;
+
+    if has_rt {
+        let imported_rt: &[String] = match &imported_ds.archetype {
+            TableArchetype::Xy(t) => &t.row_titles,
+            TableArchetype::Column(t) => &t.row_titles,
+            TableArchetype::Grouped(t) => &t.row_titles,
+            TableArchetype::Contingency(t) => &t.row_titles,
+            TableArchetype::Survival(t) => &t.row_titles,
+            TableArchetype::PartsOfWhole(t) => &t.slice_labels,
+            TableArchetype::MultipleVariables(t) => &t.row_titles,
+            TableArchetype::Nested(t) => &t.row_titles,
+        };
+        for (r, rec) in records.iter().enumerate() {
+            let expected = clamp_utf8_bytes(rec.first().map(String::as_str).unwrap_or("").trim(), MAX_TITLE_BYTES);
+            let actual = imported_rt.get(r).map(String::as_str).unwrap_or("");
+            if expected != actual {
+                *diffs += 1;
+                *diff_classes.entry(String::from("row_title_mismatch")).or_insert(0) += 1;
+            }
+        }
+    }
+
+    match &imported_ds.archetype {
+        TableArchetype::Xy(xy) if x_csv_cols > 0 => {
+            let x_subs = xy.x_mode.subcolumn_count();
+            if x_subs != x_csv_cols {
+                *diffs += 1;
+                *diff_classes.entry(String::from("x_subcolumn_count_mismatch")).or_insert(0) += 1;
+            }
+            for (r, rec) in records.iter().enumerate() {
+                for s in 0..x_subs.min(x_csv_cols) {
+                    let raw = rec.get(rt_cols + s).map(String::as_str).unwrap_or("");
+                    let mut exp = parse_cell_token(raw, csv_opts);
+                    if x_set.and_then(|xs| xs.replicates.get(s)).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
+                        exp.excluded = true;
+                    }
+                    let act = xy.x_cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty);
+                    *cells_checked += 1;
+                    check_cell_fidelity(&exp, &act, "x_cell", diffs, diff_classes);
+                }
+            }
+        }
+        TableArchetype::Xy(xy) if sheet_meta.table.x_data_set.is_some() && x_fmt == "series" => {
+            let rep = x_set.and_then(|s| s.replicates.first());
+            let exp_start = rep.and_then(|r| r.start_value).unwrap_or(0.0);
+            let exp_step = rep.and_then(|r| r.interval).unwrap_or(1.0);
+            match xy.x_mode {
+                XColumnMode::GeneratedSequence { start, step, .. } => {
+                    if !floats_close_1e12(start, exp_start) || !floats_close_1e12(step, exp_step) {
+                        *diffs += 1;
+                        *diff_classes.entry(String::from("x_series_params_mismatch")).or_insert(0) += 1;
+                    }
+                }
+                _ => {
+                    *diffs += 1;
+                    *diff_classes.entry(String::from("x_series_mode_mismatch")).or_insert(0) += 1;
+                }
+            }
+        }
+        TableArchetype::Survival(surv) if sheet_meta.table.x_data_set.is_some() => {
+            if x_fmt == "series" {
+                let rep = x_set.and_then(|s| s.replicates.first());
+                let exp_start = rep.and_then(|r| r.start_value).unwrap_or(0.0);
+                let exp_step = rep.and_then(|r| r.interval).unwrap_or(1.0);
+                for r in 0..records.len().max(1) {
+                    let val = exp_start + (r as f64) * exp_step;
+                    let exp = if val.is_finite() { Cell::number(val) } else { Cell::empty() };
+                    let act = surv.times.get(r).cloned().unwrap_or_else(Cell::empty);
+                    *cells_checked += 1;
+                    check_cell_fidelity(&exp, &act, "survival_time", diffs, diff_classes);
+                }
+            } else {
+                for (r, rec) in records.iter().enumerate() {
+                    let raw = rec.get(rt_cols).map(String::as_str).unwrap_or("");
+                    let mut exp = parse_cell_token(raw, csv_opts);
+                    if x_set.and_then(|xs| xs.replicates.first()).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
+                        exp.excluded = true;
+                    }
+                    let act = surv.times.get(r).cloned().unwrap_or_else(Cell::empty);
+                    *cells_checked += 1;
+                    check_cell_fidelity(&exp, &act, "survival_time", diffs, diff_classes);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(feature = "docs-site")]
 fn compare_external_csv_against_datasheet(
     sheet_meta: &curvebook_format::prism::schema::ExternalDataSheetJson,
     x_set: Option<&curvebook_format::prism::schema::ExternalDataSetJson>,
@@ -4495,8 +4667,8 @@ fn compare_external_csv_against_datasheet(
     imported_ds: &curvebook_doc::DataSheet,
     diff_classes: &mut BTreeMap<String, usize>,
 ) -> (usize, usize) {
-    use curvebook_doc::{Cell, CellValue, DataSetColumn, MAX_TITLE_BYTES, TableArchetype, XColumnMode};
-    use curvebook_format::csv::{CsvOptions, parse_cell_token, parse_delimited_records};
+    use curvebook_doc::{Cell, CellValue, DataSetColumn, TableArchetype};
+    use curvebook_format::csv::{CsvOptions, parse_delimited_records};
 
     let csv_opts = CsvOptions { header_rows: 0, has_row_titles: false, parse_asterisk_exclusions: true, ..CsvOptions::csv() };
     let Ok(records) = parse_delimited_records(csv_text, &csv_opts) else {
@@ -4506,6 +4678,11 @@ fn compare_external_csv_against_datasheet(
 
     let mut cells_checked = 0usize;
     let mut diffs = 0usize;
+    let expected_rows = records.len().max(1);
+    if imported_ds.archetype.row_count() != expected_rows {
+        diffs += 1;
+        *diff_classes.entry(String::from("row_count_mismatch")).or_insert(0) += 1;
+    }
     let has_rt = sheet_meta.table.row_titles_data_set.is_some();
     let rt_cols = usize::from(has_rt);
 
@@ -4528,89 +4705,20 @@ fn compare_external_csv_against_datasheet(
     };
     let y_start = rt_cols + x_csv_cols;
 
-    // 1. Verify row titles when present.
-    if has_rt {
-        let imported_rt: &[String] = match &imported_ds.archetype {
-            TableArchetype::Xy(t) => &t.row_titles,
-            TableArchetype::Column(t) => &t.row_titles,
-            TableArchetype::Grouped(t) => &t.row_titles,
-            TableArchetype::Contingency(t) => &t.row_titles,
-            TableArchetype::Survival(t) => &t.row_titles,
-            TableArchetype::PartsOfWhole(t) => &t.slice_labels,
-            TableArchetype::MultipleVariables(t) => &t.row_titles,
-            TableArchetype::Nested(t) => &t.row_titles,
-        };
-        for (r, rec) in records.iter().enumerate() {
-            let expected = clamp_utf8_bytes(rec.first().map(String::as_str).unwrap_or("").trim(), MAX_TITLE_BYTES);
-            let actual = imported_rt.get(r).map(String::as_str).unwrap_or("");
-            if expected != actual {
-                diffs += 1;
-                *diff_classes.entry(String::from("row_title_mismatch")).or_insert(0) += 1;
-            }
-        }
-    }
-
-    // 2. Verify X / survival time columns.
-    match &imported_ds.archetype {
-        TableArchetype::Xy(xy) if x_csv_cols > 0 => {
-            let x_subs = xy.x_mode.subcolumn_count();
-            for (r, rec) in records.iter().enumerate() {
-                for s in 0..x_subs {
-                    let raw = rec.get(rt_cols + s).map(String::as_str).unwrap_or("");
-                    let mut exp = parse_cell_token(raw, &csv_opts);
-                    if x_set.and_then(|xs| xs.replicates.get(s)).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
-                        exp.excluded = true;
-                    }
-                    let act = xy.x_cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty);
-                    cells_checked += 1;
-                    check_cell_fidelity(&exp, &act, "x_cell", &mut diffs, diff_classes);
-                }
-            }
-        }
-        TableArchetype::Xy(xy) if sheet_meta.table.x_data_set.is_some() && x_fmt == "series" => {
-            let rep = x_set.and_then(|s| s.replicates.first());
-            let exp_start = rep.and_then(|r| r.start_value).unwrap_or(0.0);
-            let exp_step = rep.and_then(|r| r.interval).unwrap_or(1.0);
-            match xy.x_mode {
-                XColumnMode::GeneratedSequence { start, step, .. } => {
-                    if !floats_close_1e12(start, exp_start) || !floats_close_1e12(step, exp_step) {
-                        diffs += 1;
-                        *diff_classes.entry(String::from("x_series_params_mismatch")).or_insert(0) += 1;
-                    }
-                }
-                _ => {
-                    diffs += 1;
-                    *diff_classes.entry(String::from("x_series_mode_mismatch")).or_insert(0) += 1;
-                }
-            }
-        }
-        TableArchetype::Survival(surv) if sheet_meta.table.x_data_set.is_some() => {
-            if x_fmt == "series" {
-                let rep = x_set.and_then(|s| s.replicates.first());
-                let exp_start = rep.and_then(|r| r.start_value).unwrap_or(0.0);
-                let exp_step = rep.and_then(|r| r.interval).unwrap_or(1.0);
-                for r in 0..records.len().max(1) {
-                    let val = exp_start + (r as f64) * exp_step;
-                    let exp = if val.is_finite() { Cell::number(val) } else { Cell::empty() };
-                    let act = surv.times.get(r).cloned().unwrap_or_else(Cell::empty);
-                    cells_checked += 1;
-                    check_cell_fidelity(&exp, &act, "survival_time", &mut diffs, diff_classes);
-                }
-            } else {
-                for (r, rec) in records.iter().enumerate() {
-                    let raw = rec.get(rt_cols).map(String::as_str).unwrap_or("");
-                    let mut exp = parse_cell_token(raw, &csv_opts);
-                    if x_set.and_then(|xs| xs.replicates.first()).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
-                        exp.excluded = true;
-                    }
-                    let act = surv.times.get(r).cloned().unwrap_or_else(Cell::empty);
-                    cells_checked += 1;
-                    check_cell_fidelity(&exp, &act, "survival_time", &mut diffs, diff_classes);
-                }
-            }
-        }
-        _ => {}
-    }
+    compare_external_csv_x_and_titles(
+        sheet_meta,
+        x_set,
+        &records,
+        imported_ds,
+        &csv_opts,
+        has_rt,
+        rt_cols,
+        &x_fmt,
+        x_csv_cols,
+        &mut cells_checked,
+        &mut diffs,
+        diff_classes,
+    );
 
     // 3. Verify Y datasets.
     let raw_fmt = sheet_meta.table.data_format.as_deref().map(str::trim).unwrap_or("y_single").to_ascii_lowercase();
@@ -4626,6 +4734,10 @@ fn compare_external_csv_against_datasheet(
     };
 
     let mut verify_ds_columns = |cols: &[DataSetColumn], target_subs: usize, censored_code: Option<i64>| {
+        if cols.len() != y_sets.len() {
+            diffs += 1;
+            *diff_classes.entry(String::from("y_column_count_mismatch")).or_insert(0) += 1;
+        }
         let mut csv_col_base = y_start;
         for (col_idx, ds_meta) in y_sets.iter().enumerate() {
             let Some(act_col) = cols.get(col_idx) else {
@@ -4637,6 +4749,10 @@ fn compare_external_csv_against_datasheet(
             let ds_width = if ds_reps > 0 { ds_reps } else { default_stride };
             let use_swap_3 = raw_fmt == "y_high_low" || (raw_fmt == "y_plus_minus" && ds_reps >= 3);
             let use_dup_2 = raw_fmt == "y_plus_minus" && !use_swap_3;
+            if ((use_swap_3 || use_dup_2) && target_subs != 3) || (!use_swap_3 && !use_dup_2 && ds_width > target_subs) {
+                diffs += 1;
+                *diff_classes.entry(String::from("y_subcolumn_width_mismatch")).or_insert(0) += 1;
+            }
 
             for (r, rec) in records.iter().enumerate() {
                 if use_swap_3 {
@@ -4684,6 +4800,10 @@ fn compare_external_csv_against_datasheet(
         TableArchetype::PartsOfWhole(t) => verify_ds_columns(&t.data_sets, 1, None),
         TableArchetype::Survival(t) => verify_ds_columns(&t.cohorts, 1, Some(t.censored_code)),
         TableArchetype::MultipleVariables(mv) => {
+            if mv.variables.len() != y_sets.len() {
+                diffs += 1;
+                *diff_classes.entry(String::from("mv_variable_count_mismatch")).or_insert(0) += 1;
+            }
             let mut csv_col_base = y_start;
             for (col_idx, ds_meta) in y_sets.iter().enumerate() {
                 let Some(act_var) = mv.variables.get(col_idx) else {
@@ -4702,6 +4822,10 @@ fn compare_external_csv_against_datasheet(
             }
         }
         TableArchetype::Nested(nested) => {
+            if nested.groups.len() != y_sets.len() {
+                diffs += 1;
+                *diff_classes.entry(String::from("nested_group_count_mismatch")).or_insert(0) += 1;
+            }
             let units = nested.groups.first().map_or(1, curvebook_doc::NestedGroupColumn::biological_unit_count).max(1);
             let mut csv_col_base = y_start;
             for (col_idx, ds_meta) in y_sets.iter().enumerate() {
@@ -4711,6 +4835,10 @@ fn compare_external_csv_against_datasheet(
                     break;
                 };
                 let ds_width = if ds_meta.replicates.is_empty() { units } else { ds_meta.replicates.len() };
+                if ds_width > units {
+                    diffs += 1;
+                    *diff_classes.entry(String::from("nested_subcolumn_width_mismatch")).or_insert(0) += 1;
+                }
                 for (r, rec) in records.iter().enumerate() {
                     for s in 0..ds_width.min(units) {
                         let exp = parse_ext_cell_for_check(rec, csv_col_base + s, r, s, ds_meta, false, &csv_opts);
@@ -4894,6 +5022,8 @@ fn run_archive_analysis_diagnostics(
             *diag_entry.blocking_reason_classes.entry(String::from("missing_parameters_json")).or_insert(0) += 1;
             continue;
         };
+        let design_key = extract_analysis_design_key(&class_key, &params_val);
+        let variant_label = design_key.canonical_label();
         let Some(mut translated) = translate_analysis_parameters(&class_key, &params_val) else {
             continue;
         };
@@ -4910,6 +5040,11 @@ fn run_archive_analysis_diagnostics(
         }
         if !translated.blocking_options.is_empty() {
             diag_entry.translated_blocked += 1;
+            diag_entry
+                .variants
+                .entry(variant_label.clone())
+                .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key.clone()), ..DesignVariantDiagnostic::default() })
+                .translated_blocked += 1;
             for opt in &translated.blocking_options {
                 let cls = classify_blocking_option(opt);
                 *diag_entry.blocking_reason_classes.entry(cls).or_insert(0) += 1;
@@ -4930,6 +5065,11 @@ fn run_archive_analysis_diagnostics(
         if let Err(reason) = check_source_sheet_option_compatibility(&class_key, &params_val, source_ds) {
             diag_entry.translated_clean = diag_entry.translated_clean.saturating_sub(1);
             diag_entry.translated_blocked += 1;
+            diag_entry
+                .variants
+                .entry(variant_label.clone())
+                .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key.clone()), ..DesignVariantDiagnostic::default() })
+                .translated_blocked += 1;
             let cls = classify_blocking_option(&reason);
             *diag_entry.blocking_reason_classes.entry(cls).or_insert(0) += 1;
             continue;
@@ -4971,8 +5111,22 @@ fn run_archive_analysis_diagnostics(
         }));
 
         match recompute_outcome {
-            Err(_) => diag_entry.recompute_panics += 1,
-            Ok(Err(_)) => diag_entry.recomputed_failed += 1,
+            Err(_) => {
+                diag_entry.recompute_panics += 1;
+                diag_entry
+                    .variants
+                    .entry(variant_label)
+                    .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key), ..DesignVariantDiagnostic::default() })
+                    .recompute_panics += 1;
+            }
+            Ok(Err(_)) => {
+                diag_entry.recomputed_failed += 1;
+                diag_entry
+                    .variants
+                    .entry(variant_label)
+                    .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key), ..DesignVariantDiagnostic::default() })
+                    .recomputed_failed += 1;
+            }
             Ok(Ok(recomputed)) => {
                 if recomputed.status == ResultStatus::UpToDate {
                     diag_entry.recomputed_ok += 1;
@@ -5003,8 +5157,6 @@ fn run_archive_analysis_diagnostics(
                         )
                     };
                     let pw_agreed = cmp.pairwise_compared_count.saturating_sub(cmp.pairwise_disagreements);
-                    let design_key = extract_analysis_design_key(&class_key, &params_val);
-                    let variant_label = design_key.canonical_label();
                     let variant = diag_entry
                         .variants
                         .entry(variant_label)
@@ -5018,6 +5170,8 @@ fn run_archive_analysis_diagnostics(
                         if cmp.disagreements.is_empty() {
                             variant.analyses_fully_agreed += 1;
                         }
+                    } else if cached_link_values > 0 {
+                        variant.cached_uncompared += 1;
                     }
                     for (key, n) in &cmp.compared_by_key {
                         *diag_entry.compared_scalar_keys.entry(key.clone()).or_insert(0) += n;
@@ -5033,6 +5187,11 @@ fn run_archive_analysis_diagnostics(
                     }
                 } else {
                     diag_entry.recomputed_failed += 1;
+                    diag_entry
+                        .variants
+                        .entry(variant_label)
+                        .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key), ..DesignVariantDiagnostic::default() })
+                        .recomputed_failed += 1;
                 }
             }
         }
@@ -5515,6 +5674,7 @@ fn format_error_class(err: &curvebook_format::FormatError) -> &'static str {
         FormatError::XmlDepthExceeded { .. } => "XmlDepthExceeded",
         FormatError::UnsupportedFormat { .. } => "UnsupportedFormat",
         FormatError::InvalidPipeline { .. } => "InvalidPipeline",
+        FormatError::JournalLimitExceeded { .. } => "JournalLimitExceeded",
     }
 }
 
@@ -5594,6 +5754,18 @@ fn check_verified_design_gates(
                 variant.analyses_fully_agreed, variant.analyses_compared
             ));
         }
+        if variant.recompute_panics > 0 {
+            failures.push(format!("VERIFIED_ANALYSIS_DESIGNS `{label}` recorded {} recompute panic(s)", variant.recompute_panics));
+        }
+        if variant.recomputed_failed > 0 {
+            failures.push(format!("VERIFIED_ANALYSIS_DESIGNS `{label}` recorded {} failed recomputation(s)", variant.recomputed_failed));
+        }
+        if variant.cached_uncompared > 0 {
+            failures.push(format!(
+                "VERIFIED_ANALYSIS_DESIGNS `{label}` had {} analysis/analyses with cached results that compared 0 scalar keys",
+                variant.cached_uncompared
+            ));
+        }
         if vd.requires_pairwise_check && variant.pairwise_compared == 0 {
             failures.push(format!("VERIFIED_ANALYSIS_DESIGNS `{label}` requires pairwise verification but recorded 0 pairwise comparisons"));
         }
@@ -5621,11 +5793,19 @@ fn enforce_strict_gates(summary: &CorpusRunSummary) -> Result<(), String> {
         failures.push(format!("{} file read error(s)", summary.read_errors));
     }
     let p = &summary.pipeline;
-    if p.panics > 0 || p.pzfx_export_panics > 0 || p.pzfx_reimport_panics > 0 {
-        failures.push(format!(
-            "panic(s) during CurveBook pipeline (import={}, pzfx_export={}, pzfx_reimport={})",
-            p.panics, p.pzfx_export_panics, p.pzfx_reimport_panics
+    if !summary.structural_only && !p.enabled {
+        failures.push(String::from(
+            "engine pipeline is disabled under --strict (rebuild xtask with `--features docs-site` or unset `CURVEBOOK_INTEROP_NO_DELEGATE`)",
         ));
+    }
+    if p.panics > 0 || p.pzfx_export_panics > 0 || p.pzfx_reimport_panics > 0 || p.archive_graphs_preflight_panics > 0 {
+        failures.push(format!(
+            "panic(s) during CurveBook pipeline (import={}, pzfx_export={}, pzfx_reimport={}, graph_preflight={})",
+            p.panics, p.pzfx_export_panics, p.pzfx_reimport_panics, p.archive_graphs_preflight_panics
+        ));
+    }
+    if p.archive_graphs_preflight_err > 0 {
+        failures.push(format!("{} rebuilt .prism graph preflight error(s)", p.archive_graphs_preflight_err));
     }
     let analysis_panics: usize = p.archive_analysis_diagnostics.values().map(|d| d.recompute_panics).sum();
     if analysis_panics > 0 {
@@ -6462,6 +6642,7 @@ mod tests {
                     pairwise_agreed: pw_compared,
                     source_records_compared: src_set,
                     disagreed_scalar_keys: BTreeMap::new(),
+                    ..DesignVariantDiagnostic::default()
                 },
             );
             BTreeMap::from([(vd.foreign_class.to_owned(), cls)])
@@ -6700,5 +6881,98 @@ mod tests {
         assert_eq!((div_var.recomputed_ok, div_var.analyses_compared, div_var.analyses_fully_agreed), (1, 1, 1));
         let lb_var = tr.variants.get("TRNSFORM | X:1/X | Y:1/Y").expect("TRNSFORM | X:1/X | Y:1/Y variant");
         assert_eq!((lb_var.recomputed_ok, lb_var.analyses_compared, lb_var.analyses_fully_agreed), (1, 1, 1));
+    }
+
+    #[test]
+    fn hardens_ledger_traversal_provenance_zip64_csv_and_strict_gates() {
+        let repo = TestDir::git_repo("interop-hardening-w6b");
+        repo.write(".gitignore", "/plan/*\n");
+        repo.git_add_all();
+
+        // XDC-4: parent traversal escaping canon ancestor must fail even through nonexistent dirs.
+        assert!(super::validate_ledger_dir(repo.path(), &repo.join("plan/obs/../../escape")).unwrap_err().contains("traversal"));
+
+        // XDC-4: duplicate path and non-integer bytes column must fail.
+        assert!(parse_provenance_tsv("source\tid\tpath\tbytes\tsha256\nz\t1\ta.pzfx\tbad\tabc\n").unwrap_err().contains("invalid integer"));
+        assert!(
+            parse_provenance_tsv("source\tid\tpath\tbytes\tsha256\nz\t1\ta.pzfx\t10\tabc\nz\t2\ta.pzfx\t10\tabc\n")
+                .unwrap_err()
+                .contains("duplicate path")
+        );
+
+        // XDC-4: truncated ZIP64 extra field must fail rather than falling back to u32::MAX.
+        let (mut u, mut c, mut l) = (u64::from(u32::MAX), 10u64, 0u64);
+        assert_eq!(
+            super::apply_zip64_extra_field(&[0x01, 0x00, 0x04, 0x00, 1, 2, 3, 4], &mut u, &mut c, &mut l).unwrap_err(),
+            "zip64_extra_truncated"
+        );
+
+        // XDC-4: read_lazy_entry must reject decompressed length mismatch even within budget.
+        let mut zw = TestZipWriter::new();
+        zw.add_file("a.txt", b"hello".to_vec()).unwrap();
+        let bytes = zw.finish().unwrap();
+        let mut meta = super::parse_lazy_zip_cd(&bytes).unwrap();
+        meta.entries[0].uncomp_size = 99;
+        let mut budget = 1024;
+        assert_eq!(super::read_lazy_entry(&bytes, &meta.entries[0], 1024, &mut budget).unwrap_err(), "entry_size_mismatch_or_budget_exceeded");
+
+        // XDC-3: quote-aware CSV probe splitting preserves commas inside quotes.
+        assert_eq!(super::split_csv_probe_fields(r#"1,"a,b","c""d",4"#), vec!["1", "a,b", "c\"d", "4"]);
+
+        // R1-2: namespace-prefixed opaque Template skips cleanly.
+        let xml = r#"<p:Root><p:Template>QUI=</p:Template></p:Root>"#;
+        let obs = observe_pzfx_bytes(xml.as_bytes(), "id", "unix:0", "s", "r", "CC0-1.0").unwrap();
+        assert_eq!(obs.parse_error_class, None);
+        assert_eq!(obs.template_elements, 1);
+
+        // XDC-1 & R1-5: graph preflight error/panic and silent non-docs-site strict bypass must fail.
+        let mut bad_preflight = super::CorpusRunSummary {
+            provenance_present: true,
+            pipeline: super::EnginePipelineSummary { enabled: true, archive_graphs_preflight_err: 1, ..Default::default() },
+            ..Default::default()
+        };
+        assert!(enforce_strict_gates(&bad_preflight).unwrap_err().contains("preflight"));
+        bad_preflight.pipeline.archive_graphs_preflight_err = 0;
+        bad_preflight.pipeline.enabled = false;
+        assert!(enforce_strict_gates(&bad_preflight).unwrap_err().contains("engine pipeline is disabled"));
+    }
+
+    #[cfg(feature = "docs-site")]
+    #[test]
+    fn hardens_xml_error_subclasses_csv_shape_checks_and_verified_design_gates() {
+        use curvebook_format::{FormatError, VERIFIED_ANALYSIS_DESIGNS};
+
+        // I-7: XML tag names like `</XMax>` or `<Node>` must classify as syntax errors, not limit_exceeded.
+        let mismatch = FormatError::XmlParse { offset: 10, reason: String::from("mismatched closing tag </XMax>") };
+        assert_eq!(super::format_error_subclass(&mismatch), "XmlParse:mismatched_tag");
+        let cap = FormatError::XmlParse { offset: 100, reason: String::from("XML byte length 200 exceeds limit 100") };
+        assert_eq!(super::format_error_subclass(&cap), "XmlParse:limit_exceeded");
+
+        // R1-1: check_verified_design_gates must reject failed recomputes or uncompared cached analyses.
+        let vd = &VERIFIED_ANALYSIS_DESIGNS[0];
+        let mut diag = super::AnalysisClassDiagnosticSummary::default();
+        let mut v = super::DesignVariantDiagnostic {
+            design_key: Some(vd.design_key()),
+            recomputed_ok: 20,
+            recomputed_failed: 1,
+            analyses_compared: 20,
+            analyses_fully_agreed: 20,
+            pairwise_compared: 10,
+            pairwise_agreed: 10,
+            source_records_compared: BTreeSet::from([String::from("r1"), String::from("r2")]),
+            ..Default::default()
+        };
+        diag.variants.insert(vd.design_key().canonical_label(), v.clone());
+        let mut map = BTreeMap::from([(vd.foreign_class.to_owned(), diag)]);
+        let mut failures = Vec::new();
+        super::check_verified_design_gates(&map, std::slice::from_ref(vd), &mut failures);
+        assert!(failures.iter().any(|f| f.contains("failed recomputation")), "{failures:?}");
+
+        v.recomputed_failed = 0;
+        v.cached_uncompared = 2;
+        map.get_mut(vd.foreign_class).unwrap().variants.insert(vd.design_key().canonical_label(), v);
+        failures.clear();
+        super::check_verified_design_gates(&map, std::slice::from_ref(vd), &mut failures);
+        assert!(failures.iter().any(|f| f.contains("compared 0 scalar keys")), "{failures:?}");
     }
 }

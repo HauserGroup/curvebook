@@ -61,7 +61,7 @@ Every supported BCP-47 locale has complete UI string coverage, with no missing k
 | English | `en` | LTR | Primary reviewed source (`English (en)`) |
 | Tier-1 scientific | `de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`, `zh-TW` | LTR | Marked `[Draft]` until native scientific review |
 | Tier-2 European | `it`, `nl`, `pl`, `ru`, `tr` | LTR | Marked `[Draft]` until native scientific review |
-| Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; GUI picker deferred to 1.0 |
+| Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; desktop GUI mirroring unscheduled (unlikely) |
 
 - **`[Draft]` indicator:** Every non-English entry in the locale picker ends with `[Draft]` (`<Autonym> (<code>) [Draft]`). The tag shows that the translation was machine-drafted and is waiting for native scientific review.
 - **Locale normalization:** Regional variants map to supported tags, for example `en-US` → `en`, `zh-Hans` → `zh-CN`, `zh-Hant` → `zh-TW`, and `pt` → `pt-BR`. See [Localization Architecture](../localization.md).
@@ -70,9 +70,9 @@ Every supported BCP-47 locale has complete UI string coverage, with no missing k
 
 ## Right-to-left (RTL) and bidirectional text {#rtl-mirroring}
 
-Full mirroring of the desktop GUI layout for Arabic (`ar`) and Hebrew (`he`) is deferred to the 1.0 release. In the Beta, **View › Language** lists only the active LTR and CJK locales. If `preferences.json` contains an RTL tag, CurveBook falls back to `"en"`.
+Full mirroring of the desktop GUI layout for Arabic (`ar`) and Hebrew (`he`) is unscheduled and unlikely (neither RTL desktop layout mirroring nor RTL picker support is scheduled for 1.0). In **View › Language**, CurveBook lists only the active LTR and CJK locales; if `preferences.json` contains an RTL tag, CurveBook falls back to `"en"`. Mathematical axes and formulas stay left-to-right.
 
-Unicode bidirectional reordering of visual runs stays active in the Beta for multi-script figure labels and for PDF and SVG exports. The `ar` and `he` translation catalogs and support for horizontal layout mirroring are already built in, ahead of their enablement in 1.0.
+Unicode bidirectional reordering of visual runs stays active for multi-script figure labels and for PDF and SVG exports, while desktop GUI layout mirroring stays off.
 
 ---
 

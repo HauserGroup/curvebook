@@ -88,16 +88,13 @@
             <Verb Id="open" Command="Open" TargetFile="CurveBookExe" Argument="&quot;%1&quot;" />
           </Extension>
         </ProgId>
-        <ProgId Id="CurveBook.Pzfx" Description="CurveBook .pzfx file" Icon="CurveBookExe" IconIndex="0">
-          <Extension Id="pzfx" ContentType="application/x-prism-xml">
-            <Verb Id="open" Command="Open" TargetFile="CurveBookExe" Argument="&quot;%1&quot;" />
-          </Extension>
-        </ProgId>
-        <ProgId Id="CurveBook.Archive" Description="CurveBook .prism file" Icon="CurveBookExe" IconIndex="0">
-          <Extension Id="prism" ContentType="application/x-prism-project">
-            <Verb Id="open" Command="Open" TargetFile="CurveBookExe" Argument="&quot;%1&quot;" />
-          </Extension>
-        </ProgId>
+        <!-- Register .pzfx/.prism strictly via OpenWithProgids so CurveBook coexists without stealing existing default handlers. -->
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Pzfx" Value="CurveBook .pzfx file" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Pzfx\DefaultIcon" Value="[#CurveBookExe],0" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Pzfx\shell\open\command" Value="&quot;[#CurveBookExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Archive" Value="CurveBook .prism file" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Archive\DefaultIcon" Value="[#CurveBookExe],0" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Archive\shell\open\command" Value="&quot;[#CurveBookExe]&quot; &quot;%1&quot;" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.pzfx\OpenWithProgids" Name="CurveBook.Pzfx" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.prism\OpenWithProgids" Name="CurveBook.Archive" Value="" Type="string" />
       </Component>

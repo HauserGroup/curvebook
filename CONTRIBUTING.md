@@ -64,7 +64,6 @@ Before writing code or opening a pull request, read [AGENTS.md](AGENTS.md) and [
    cargo xtask assets
    cargo xtask brands
    cargo xtask cleanroom
-   cargo xtask cursors
    cargo xtask ui-commands --check
    cargo xtask secrets
    cargo xtask licenses

@@ -85,7 +85,7 @@ Data table (raw observations) ├──► Formulas (= Calculated Variables)
 
 Every numeric or text cell stores its `excluded` flag separately from its value. Marking a cell as excluded has four effects:
 
-1. **The raw value is kept.** The value stays intact in memory, in `.curvebook` archives, and in `.curvebook.d/` CSV files. When `parse_asterisk_exclusions` is active, CSV exports write excluded numbers with a leading `*` (for example, `*12.4`).
+1. **The raw value is kept.** The value stays intact in memory, in `.curvebook` archives, and in `.curvebook.d/` CSV files. When `parse_asterisk_exclusions` is active, CSV exports write excluded numbers with a trailing `*` (for example, `12.4*`).
 2. **Calculations skip the value.** Descriptive summaries, statistical tests, curve fits, transforms, plotted points, error bars, and selection [Quick Statistics](qol.md#quick-statistics) all leave out the observation.
 3. **Formulas treat it as missing.** Excluded cells propagate as missing values in [`=` Calculated Variables](tables.md#calculated-variables).
 4. **An audit trail is optional.** With `table.excludeCellsWithReason` and `table.exclusionAuditReport`, you can record structured audit notes holding the cell coordinate, `reason_tag`, `note`, and `timestamp_utc`. Audit notes never affect numerical calculations.

@@ -436,12 +436,21 @@ pub fn verify_repo_provenance(root: &Path, files: &[String], assets_md: &str, at
         }
     }
     for path in files {
+        let full = root.join(path);
+        if !is_regular_file(&full) {
+            continue;
+        }
         let ext = lower_ext(path);
         let (is_arch, is_meta) = (is_zip_archive_ext(&ext), matches!(ext.as_str(), "svg" | "svgz" | "pdf"));
-        let Ok(bytes) = curvebook_platform::fs::read_regular_file_bytes(&root.join(path), MAX_DIST_ASSET_BYTES) else {
-            if is_arch || is_meta || is_asset(path) {
-                errors.push(format!("{path}: unreadable or oversized asset file"));
-            }
+        let Ok(bytes) = curvebook_platform::fs::read_regular_file_bytes(&full, MAX_DIST_ASSET_BYTES) else {
+            errors.push(format!(
+                "{path}: {}",
+                if is_arch || is_meta || is_asset(path) {
+                    "unreadable or oversized asset file"
+                } else {
+                    "unreadable or oversized tracked file (cannot verify zero-font/archive policy)"
+                }
+            ));
             continue;
         };
         if has_font_magic(&bytes) {

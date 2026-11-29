@@ -35,7 +35,7 @@
         <nav class="site-nav" aria-label="Main navigation">
           <a href="index.html">Home</a>
           <a href="manual/latest/index.html">Documentation</a>
-          <a href="open-pzfx-files.html" aria-current="page">.pzfx &amp; .prism</a>
+          <a href="open-pzfx-files.html">.pzfx &amp; .prism</a>
           <a href="linux.html">Linux</a>
           <a href="faq.html">FAQ</a>
           <a href="https://github.com/HauserGroup/curvebook">GitHub <span aria-hidden="true">↗</span></a>
@@ -82,7 +82,7 @@
         <section id="archive-container" aria-labelledby="archive-container-title" tabindex="-1">
           <p class="eyebrow">Part 1 · <code>.prism</code> archive format</p>
           <h2 id="archive-container-title"><code>.prism</code> ZIP container layout</h2>
-          <p>Every valid <code>.prism</code> archive observed on Zenodo is a standard ZIP archive that uses Deflate compression (method <code>8</code>), UTF-8 entry names, and forward slashes. None of them uses ZIP64. Across 165 deposits, the corpus contains 978 valid v10/v11 archives and 979 readable ZIP files in total; 4 files have no ZIP end-of-central-directory (EOCD) record. Entry paths are keyed by opaque sheet and table UIDs that <code>document.json</code> declares:</p>
+          <p>Every valid <code>.prism</code> archive observed on Zenodo is a standard ZIP archive that uses Deflate compression (method <code>8</code>), UTF-8 entry names, and forward slashes. None of them uses ZIP64. Across 165 deposits, the corpus contains 978 valid v10/v11 archives (960 unique archives after deduplication) and 979 readable ZIP files in total; 4 files have no ZIP end-of-central-directory (EOCD) record, and 686 unique deduplicated archives contain analyses. Entry paths are keyed by opaque sheet and table UIDs that <code>document.json</code> declares:</p>
           <pre><code>study.prism (ZIP, Deflate method 8)
 ├── document.json                           # @class="Document", formatVersion, sheets.*, sheetAttributesMap
 ├── data/
@@ -109,7 +109,7 @@
 │   └── preview.png                         # optional raster thumbnail (3 observed across 592 layouts)
 ├── media/&lt;mediaUid&gt;.{pdf,emf,png,svg,wmf}  # embedded raster or vector media
 └── misc/
-    ├── used_fonts.bin                      # PCFF — proprietary blob hidden by the vendor (933 / 960 valid archives)
+    ├── used_fonts.bin                      # PCFF — proprietary blob hidden by the vendor (933 / 960 deduplicated valid archives)
     └── &lt;uid&gt;.bin                           # opaque binary struct (18 00 00 00 ...) — proprietary blob hidden by the vendor</code></pre>
 
           <h3>Observed JSON schema keys</h3>
@@ -197,7 +197,7 @@
           <p class="eyebrow">Results, digests, and opaque binary data</p>
           <h2 id="archive-analyses-blobs-title">Analysis snapshots, <code>.dt</code> digests, and proprietary blobs</h2>
           <h3>Three-hop analysis result chain</h3>
-          <p>A reader reaches stored analysis results by following three JSON indirection hops. This chain was verified in <code>784 / 784</code> cases across <code>7,021</code> analyses in <code>694</code> files. The corpus contains <code>32</code> distinct <code>analysisClass</code> values, including <code>TRNSFORM</code> and <code>shaproWilks</code>, which are spelled exactly as stored:</p>
+          <p>A reader reaches stored analysis results by following three JSON indirection hops. This chain was verified in <code>784 / 784</code> cases across <code>7,021</code> analyses in <code>694</code> corpus files (<code>686</code> unique deduplicated archives with analyses). The corpus contains <code>32</code> distinct <code>analysisClass</code> values, including <code>TRNSFORM</code> and <code>shaproWilks</code>, which are spelled exactly as stored:</p>
           <pre><code>analyses/&lt;aUid&gt;/sheet.json              (preferredResultSheet: &lt;rsUid&gt;)
   └─▶ analyses/&lt;aUid&gt;/result_sheets/&lt;rsUid&gt;.json   (dataSheet: &lt;viewSheetUid&gt;)
         └─▶ data/sheets/&lt;viewSheetUid&gt;/sheet.json  (flags: ["ANALYSIS_VIEW"], table.format: "view")
@@ -230,7 +230,7 @@
                 </tr>
                 <tr>
                   <th scope="row"><code>misc/used_fonts.bin</code></th>
-                  <td><code>933 / 960</code> valid archives</td>
+                  <td><code>933 / 960</code> deduplicated valid archives</td>
                   <td><code>PCFF </code> binary</td>
                   <td>Proprietary blob hidden by the vendor. It holds a legacy binary table of font records.</td>
                 </tr>
@@ -242,13 +242,13 @@
                 </tr>
                 <tr>
                   <th scope="row"><code>data/tables/&lt;uid&gt;/data.dt</code></th>
-                  <td><code>20,872</code> entries (<code>960 / 960</code> valid archives)</td>
+                  <td><code>20,872</code> entries (<code>960 / 960</code> deduplicated valid archives)</td>
                   <td>32-character lowercase hex (128-bit)</td>
                   <td>Undocumented 128-bit digest used to detect external edits. It is a strict one-to-one, deterministic function of the exact raw <code>data.csv</code> bytes alone (<code>0 / 15,097</code> divergences), and all <code>1,483</code> zero-byte tables map to <code>130ab2f63ec643bee541b74c960e10db</code>. It matches no standard unkeyed cryptographic or non-cryptographic hash that was tested, which indicates a keyed, salted, or custom proprietary algorithm. The tests included an exact algebraic inversion that rules out all 2<sup>64</sup> seeds of <code>MurmurHash3_x64_128</code>.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>analyses/&lt;uid&gt;/parameters.dt</code></th>
-                  <td><code>7,021</code> entries (<code>686 / 686</code> with analyses)</td>
+                  <td><code>7,021</code> entries (<code>686 / 686</code> deduplicated archives with analyses)</td>
                   <td>32-character lowercase hex (128-bit)</td>
                   <td>Undocumented 128-bit digest. It is a strict one-to-one, deterministic function of the exact raw <code>parameters.json</code> bytes alone (<code>0 / 2,818</code> divergences). It matches no standard unkeyed hash that was tested (CRC32, MD2/4/5, RIPEMD-128, SHA-1/2/3, BLAKE2/3, SHAKE, XXH3, FNV-1a, CityHash, SpookyHash, SipHash, or MurmurHash3), which indicates a keyed, salted, or custom proprietary algorithm.</td>
                 </tr>
@@ -268,7 +268,7 @@
             <li><strong>UTF-8 and optional XSLT wrapper:</strong> All <code>2,240</code> XML <code>.pzfx</code> files are UTF-8. None has a <code>DOCTYPE</code>, and none has trailing non-whitespace bytes. In <code>22</code> files, the root element sits directly inside <code>&lt;xsl:stylesheet version="1.0"&gt;</code>, with no intermediate <code>&lt;xsl:template&gt;</code>. <code>1,437</code> files declare a default <code>xmlns</code> and <code>803</code> omit it, so match tags by their XML local name.</li>
           </ul>
 
-          <h3>XML element order shared by all <code>2,178</code> direct corpus files</h3>
+          <h3>XML element order shared by all <code>2,178</code> direct (unwrapped) corpus files</h3>
           <pre><code>&lt;Root *XMLVersion="5.00"&gt;                 &lt;!-- vendor root element; match by local name --&gt;
   &lt;Created&gt;...&lt;/Created&gt;
   &lt;DefGraphButton&gt;...&lt;/DefGraphButton&gt;     &lt;!-- optional --&gt;

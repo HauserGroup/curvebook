@@ -121,8 +121,24 @@ retry_notarization_check() {
   return "$rc"
 }
 
+can_run_binary() {
+  local bin="$1"
+  local host_arch bin_archs
+  host_arch="$(uname -m)"
+  bin_archs="$(lipo -archs "$bin" 2>/dev/null || true)"
+  case " $bin_archs " in
+    *" $host_arch "*) return 0 ;;
+    *" x86_64 "*)
+      if [[ "$host_arch" == "arm64" ]] && arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+        return 0
+      fi
+      ;;
+  esac
+  return 1
+}
+
 verify_bundled_cli() {
-  local app="$1" bin cs_info host_arch bin_archs can_run
+  local app="$1" bin cs_info
   bin="$app/Contents/MacOS/curvebook-cli"
   [[ -x "$bin" ]] || { echo "error: bundled curvebook-cli not found or not executable: $bin" >&2; exit 1; }
   echo "==> verifying bundled CLI signature: $bin"
@@ -145,21 +161,10 @@ verify_bundled_cli() {
     fi
     retry_notarization_check codesign --test-requirement="=notarized" --verify --strict --verbose=2 "$bin"
   fi
-  host_arch="$(uname -m)"
-  bin_archs="$(lipo -archs "$bin" 2>/dev/null || true)"
-  can_run=0
-  case " $bin_archs " in
-    *" $host_arch "*) can_run=1 ;;
-    *" x86_64 "*)
-      if [[ "$host_arch" == "arm64" ]] && arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
-        can_run=1
-      fi
-      ;;
-  esac
-  if [[ "$can_run" -eq 1 ]]; then
+  if can_run_binary "$bin"; then
     "$bin" --version
   else
-    warn "skipping $bin --version: binary architectures ($bin_archs) incompatible with host $host_arch"
+    warn "skipping $bin --version: binary architectures ($(lipo -archs "$bin" 2>/dev/null || true)) incompatible with host $(uname -m)"
   fi
 }
 
@@ -188,6 +193,11 @@ capture_compatibility_fixture() {
     echo "error: compatibility fixture destination already exists: $destination" >&2
     exit 1
   fi
+  if ! can_run_binary "$bin"; then
+    echo "error: cannot capture compatibility fixture; $bin cannot execute on host $(uname -m)" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$destination")"
   mkdir "$fixture"
   cp "$ROOT/apps/curvebook-cli/tests/fixtures/release_compatibility/batch.json" "$fixture/batch.json"
   "$bin" batch "$fixture/batch.json" --workdir "$fixture"
@@ -228,6 +238,19 @@ verify_dmg() {
   fi
   hdiutil detach "$mp" -quiet
 }
+
+if [[ -n "${CURVEBOOK_COMPATIBILITY_FIXTURE_DIR:-}" ]]; then
+  dmg_count=0
+  for target in "${TARGETS[@]}"; do
+    if [[ "$target" == *.dmg ]]; then
+      dmg_count=$((dmg_count + 1))
+    fi
+  done
+  if [[ "$dmg_count" -gt 1 ]]; then
+    echo "error: CURVEBOOK_COMPATIBILITY_FIXTURE_DIR cannot be used with multiple .dmg targets" >&2
+    exit 1
+  fi
+fi
 
 for target in "${TARGETS[@]}"; do
   case "$target" in

@@ -981,14 +981,89 @@ fn count_sentence_terminators(text: &str, in_code: bool) -> usize {
 }
 
 fn compute_html_readability_stats(raw: &str) -> (usize, f64, f64, usize, Option<String>) {
-    let main_slice = raw
-        .find("<main")
-        .and_then(|s| raw.get(s..))
-        .and_then(|s| s.find('>').and_then(|gt| s.get(gt + 1..)))
-        .map_or(raw, |s| s.find("</main>").and_then(|e| s.get(..e)).unwrap_or(s));
+    let main_start = raw.find("<main").and_then(|s| raw.get(s..).and_then(|sub| sub.find('>').map(|gt| s + gt + 1)));
+    let main_end = main_start.and_then(|ms| raw.get(ms..).and_then(|sub| sub.find("</main>").map(|me| ms + me)));
+
+    let scan_visible_for_leaks = |slice: &str, skip_pre_rs: bool, rs_refs: &mut usize, forbidden: &mut Option<String>| {
+        let (mut rest, mut pre_depth, mut raw_skip_depth) = (slice, 0usize, 0usize);
+        while let Some((before_lt, after_lt)) = rest.split_once('<') {
+            if raw_skip_depth == 0 {
+                let trimmed = before_lt.trim();
+                if !trimmed.is_empty() {
+                    if forbidden.is_none()
+                        && let Some(tok) = find_forbidden_guide_id(trimmed)
+                    {
+                        *forbidden = Some(tok.to_owned());
+                    }
+                    if !(skip_pre_rs && pre_depth > 0) {
+                        *rs_refs += count_rs_refs(trimmed);
+                    }
+                }
+            }
+            if !is_html_tag_start(after_lt) {
+                rest = after_lt;
+                continue;
+            }
+            if let Some(after_c) = after_lt.strip_prefix("!--") {
+                rest = find_html_comment_end(after_c).and_then(|e| after_c.get(e..)).unwrap_or("");
+                continue;
+            }
+            let Some((tag_body, tail)) = find_html_tag_close(after_lt).and_then(|e| after_lt.split_at_checked(e)) else {
+                break;
+            };
+            rest = tail.strip_prefix('>').unwrap_or(tail);
+            let trimmed = tag_body.trim();
+            let is_close = trimmed.starts_with('/');
+            let tag = extract_html_tag_name(trimmed).to_ascii_lowercase();
+            if tag == "pre" {
+                if is_close {
+                    pre_depth = pre_depth.saturating_sub(1);
+                } else if !trimmed.ends_with('/') {
+                    pre_depth += 1;
+                }
+            } else if matches!(tag.as_str(), "script" | "style") {
+                if is_close {
+                    raw_skip_depth = raw_skip_depth.saturating_sub(1);
+                } else if !trimmed.ends_with('/') {
+                    raw_skip_depth += 1;
+                }
+            }
+        }
+        if raw_skip_depth == 0 {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                if forbidden.is_none()
+                    && let Some(tok) = find_forbidden_guide_id(trimmed)
+                {
+                    *forbidden = Some(tok.to_owned());
+                }
+                if !(skip_pre_rs && pre_depth > 0) {
+                    *rs_refs += count_rs_refs(trimmed);
+                }
+            }
+        }
+    };
+
+    let main_slice = match (main_start, main_end) {
+        (Some(ms), Some(me)) => raw.get(ms..me).unwrap_or(raw),
+        (Some(ms), None) => raw.get(ms..).unwrap_or(raw),
+        _ => raw,
+    };
     let (mut rest, mut skip_depth, mut code_depth) = (main_slice, 0usize, 0usize);
     let (mut words, mut sents, mut code_spans, mut rs_refs) = (0usize, 0usize, 0usize, 0usize);
     let (mut block_words, mut block_sents, mut forbidden) = (0usize, 0usize, None::<String>);
+
+    // Scan `<header>`, `<footer>`, `<title>`, and any surrounding HTML outside `<main>` for leaks (`XDC-2`).
+    if let Some(ms) = main_start {
+        if let Some(prefix) = raw.get(..ms) {
+            scan_visible_for_leaks(prefix, false, &mut rs_refs, &mut forbidden);
+        }
+        if let Some(me) = main_end
+            && let Some(suffix) = raw.get(me..)
+        {
+            scan_visible_for_leaks(suffix, false, &mut rs_refs, &mut forbidden);
+        }
+    }
 
     let flush_block = |words: &mut usize, sents: &mut usize, bw: &mut usize, bs: &mut usize| {
         if *bw > 0 {
@@ -1000,15 +1075,14 @@ fn compute_html_readability_stats(raw: &str) -> (usize, f64, f64, usize, Option<
     };
 
     while let Some((before_lt, after_lt)) = rest.split_once('<') {
-        if skip_depth == 0 {
-            let trimmed = before_lt.trim();
-            if !trimmed.is_empty() {
-                if forbidden.is_none()
-                    && let Some(tok) = find_forbidden_guide_id(trimmed)
-                {
-                    forbidden = Some(tok.to_owned());
-                }
-                rs_refs += count_rs_refs(trimmed);
+        let trimmed = before_lt.trim();
+        if !trimmed.is_empty() {
+            if forbidden.is_none()
+                && let Some(tok) = find_forbidden_guide_id(trimmed)
+            {
+                forbidden = Some(tok.to_owned());
+            }
+            if !trimmed.is_empty() && skip_depth == 0 {
                 block_words += trimmed.split_whitespace().count();
                 block_sents += count_sentence_terminators(trimmed, code_depth > 0);
             }
@@ -1054,11 +1128,17 @@ fn compute_html_readability_stats(raw: &str) -> (usize, f64, f64, usize, Option<
     if skip_depth == 0 {
         let trimmed = rest.trim();
         if !trimmed.is_empty() {
-            rs_refs += count_rs_refs(trimmed);
+            if forbidden.is_none()
+                && let Some(tok) = find_forbidden_guide_id(trimmed)
+            {
+                forbidden = Some(tok.to_owned());
+            }
             block_words += trimmed.split_whitespace().count();
             block_sents += count_sentence_terminators(trimmed, code_depth > 0);
         }
     }
+    // Check all visible regions inside `<main>` (including `h1..h6`, `table`, `nav`, and trailing `rest`) for `.rs` and forbidden IDs, skipping `<pre>` `.rs` code samples.
+    scan_visible_for_leaks(main_slice, true, &mut rs_refs, &mut forbidden);
     flush_block(&mut words, &mut sents, &mut block_words, &mut block_sents);
     let eff = sents.max(usize::from(words > 0));
     let avg = if eff == 0 { 0.0 } else { words as f64 / eff as f64 };
@@ -1269,6 +1349,10 @@ mod tests {
         let html_ok = "<main><!-- R12.8 ok --><h1>Title</h1><p>Short plain sentence. Another clear line.</p><pre><code>a.rs</code></pre></main>";
         let (w, avg, c100, rs, bad_id) = compute_html_readability_stats(html_ok);
         assert!(w == 6 && avg <= 4.0 && c100 == 0.0 && rs == 0 && bad_id.is_none());
+        assert_eq!(compute_html_readability_stats("<header>R12.8</header><main><p>Ok.</p></main>").4.as_deref(), Some("R12.8"));
+        assert_eq!(compute_html_readability_stats("<main><h1>R12.8</h1></main><footer>foo.rs</footer>").4.as_deref(), Some("R12.8"));
+        assert_eq!(compute_html_readability_stats("<main><table><td>foo.rs</td></table></main>").3, 1);
+        assert_eq!(compute_html_readability_stats("<main><p>Ok.</p>R12.8").4.as_deref(), Some("R12.8"));
         let mut tier_v = Vec::new();
         enforce_tier1_ceilings("docs/open-pzfx-files.html", Some(1200), 25.0, 12.0, 1, "docs/pzfx-format-specification.html", &mut tier_v);
         check_audience_banner("docs/a.md", "# Title\n\n<!-- Audience: Tier 1 Scientist Guide -->\n", true, &mut tier_v);
