@@ -9,7 +9,7 @@ use curvebook_doc::{
     ResultTab, ResultTabKind, SizeChannelMapping, SubcolumnMode, TableArchetype, VariableRole, XColumnMode, XyTable,
 };
 use curvebook_engine::{Session, cmd::table};
-use curvebook_format::{MAX_CSV_FILE_BYTES, MAX_XML_BYTES};
+use curvebook_format::{MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES};
 use serde_json::{Value, json};
 
 use super::common::{
@@ -205,7 +205,7 @@ fn fa_sec12_02_project_cell_budget_enforced_across_import_replace_and_generators
 fn fa_sec12_03_inline_payload_byte_ceilings_enforced() -> TestResult {
     let mut session = Session::new();
     let big_csv = "a".repeat(MAX_CSV_FILE_BYTES + 1);
-    let big_xml = "a".repeat(MAX_XML_BYTES + 1);
+    let big_xml = "a".repeat(MAX_XML_OPAQUE_BYTES + 1);
     assert_err_cases(
         &mut session,
         &[

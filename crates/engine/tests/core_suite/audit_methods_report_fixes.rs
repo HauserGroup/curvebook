@@ -1332,7 +1332,7 @@ fn w3b_methods_report_accuracy_fixes() {
                 "res-desc-sum",
                 "col-sum",
                 AnalysisKind::DescriptiveStats(DescriptiveSpec {
-                    normality_only: true,
+                    normality_only: false,
                     run_normality_battery: true,
                     emit_qq_tabs: true,
                     hypothetical_value: Some(10.0),

@@ -100,6 +100,54 @@ fn run_row_stats(source: &DataSheet, summary: RowSummaryKind, upper_percentile: 
     res
 }
 
+fn assert_geometric_mean_sd_row_stats(label: &str, src: &DataSheet, row_keys: &[&str], rs: &serde_json::Value) {
+    // GeometricMeanSd (row3_with_zero MUST blank geometric stats in both tab and analyzable_data;
+    // FT-2: Grouped/XY emit MeanLowHigh [GM, GM/GSD, GM*GSD] while MultipleVariables emits [GM, GSD, N]).
+    let res = run_row_stats(src, RowSummaryKind::GeometricMeanSd, None);
+    let ad = res.analyzable_data.as_ref().expect("GeometricMeanSd must emit analyzable_data");
+    for (r, key) in row_keys.iter().enumerate() {
+        let row = &res.tabs[0].rows[r];
+        let (ad_gm, ad_lo_or_gsd, ad_hi) = match &ad.archetype {
+            TableArchetype::Grouped(gt) => (
+                gt.data_sets[0].cells[r][0].active_number(),
+                gt.data_sets[0].cells[r][1].active_number(),
+                Some(gt.data_sets[0].cells[r][2].active_number()),
+            ),
+            TableArchetype::Xy(xy) => (
+                xy.data_sets[0].cells[r][0].active_number(),
+                xy.data_sets[0].cells[r][1].active_number(),
+                Some(xy.data_sets[0].cells[r][2].active_number()),
+            ),
+            TableArchetype::MultipleVariables(mv) => {
+                assert!(mv.variables.len() >= 3, "expected Geometric Mean, Geometric SD Factor, N");
+                (mv.variables[0].cells[r].active_number(), mv.variables[1].cells[r].active_number(), None)
+            }
+            other => panic!("unexpected analyzable_data archetype: {other:?}"),
+        };
+        if rs[key]["geo_mean"].is_null() {
+            assert_eq!(row[0], ResultCell::Empty, "{label} {key} geo_mean must be blank");
+            assert_eq!(row[1], ResultCell::Empty, "{label} {key} geo_sd must be blank");
+            assert_eq!(ad_gm, None, "{label} {key} analyzable_data geo_mean blank");
+            assert_eq!(ad_lo_or_gsd, None, "{label} {key} analyzable_data geo_sd/lower blank");
+            if let Some(hi) = ad_hi {
+                assert_eq!(hi, None, "{label} {key} analyzable_data upper blank");
+            }
+        } else {
+            let gm = json_f64(&rs[key]["geo_mean"]);
+            let gsd = json_f64(&rs[key]["geo_sd_factor"]);
+            assert_approx_eq(tab_num(&row[0]), gm, 1e-11, 1e-12, &format!("{label} {key} geo_mean"));
+            assert_approx_eq(tab_num(&row[1]), gsd, 1e-11, 1e-12, &format!("{label} {key} geo_sd"));
+            assert_approx_eq(ad_gm.unwrap(), gm, 1e-11, 1e-12, &format!("{label} {key} ad geo_mean"));
+            if let Some(hi) = ad_hi {
+                assert_approx_eq(ad_lo_or_gsd.unwrap(), gm / gsd, 1e-11, 1e-12, &format!("{label} {key} ad gm/gsd"));
+                assert_approx_eq(hi.unwrap(), gm * gsd, 1e-11, 1e-12, &format!("{label} {key} ad gm*gsd"));
+            } else {
+                assert_approx_eq(ad_lo_or_gsd.unwrap(), gsd, 1e-11, 1e-12, &format!("{label} {key} ad geo_sd"));
+            }
+        }
+    }
+}
+
 #[test]
 fn d1_row_statistics_matches_r_oracles_across_archetypes() {
     let oracles = load_oracles();
@@ -222,34 +270,7 @@ fn d1_row_statistics_matches_r_oracles_across_archetypes() {
             assert_approx_eq(tab_num(&row[2]), json_f64(&rs[key]["p90_type7"]), 1e-12, 1e-12, &format!("{label} {key} p90"));
         }
 
-        // GeometricMeanSd (row3_with_zero MUST blank geometric stats in both tab and analyzable_data)
-        let res = run_row_stats(src, RowSummaryKind::GeometricMeanSd, None);
-        let ad = res.analyzable_data.as_ref().expect("GeometricMeanSd must emit analyzable_data");
-        for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
-            let (ad_gm, ad_gsd) = match &ad.archetype {
-                TableArchetype::Grouped(gt) => (gt.data_sets[0].cells[r][0].active_number(), gt.data_sets[0].cells[r][1].active_number()),
-                TableArchetype::Xy(xy) => (xy.data_sets[0].cells[r][0].active_number(), xy.data_sets[0].cells[r][1].active_number()),
-                TableArchetype::MultipleVariables(mv) => {
-                    assert!(mv.variables.len() >= 3, "expected Geometric Mean, Geometric SD Factor, N");
-                    (mv.variables[0].cells[r].active_number(), mv.variables[1].cells[r].active_number())
-                }
-                other => panic!("unexpected analyzable_data archetype: {other:?}"),
-            };
-            if rs[key]["geo_mean"].is_null() {
-                assert_eq!(row[0], ResultCell::Empty, "{label} {key} geo_mean must be blank");
-                assert_eq!(row[1], ResultCell::Empty, "{label} {key} geo_sd must be blank");
-                assert_eq!(ad_gm, None, "{label} {key} analyzable_data geo_mean blank");
-                assert_eq!(ad_gsd, None, "{label} {key} analyzable_data geo_sd blank");
-            } else {
-                let gm = json_f64(&rs[key]["geo_mean"]);
-                let gsd = json_f64(&rs[key]["geo_sd_factor"]);
-                assert_approx_eq(tab_num(&row[0]), gm, 1e-11, 1e-12, &format!("{label} {key} geo_mean"));
-                assert_approx_eq(tab_num(&row[1]), gsd, 1e-11, 1e-12, &format!("{label} {key} geo_sd"));
-                assert_approx_eq(ad_gm.unwrap(), gm, 1e-11, 1e-12, &format!("{label} {key} ad geo_mean"));
-                assert_approx_eq(ad_gsd.unwrap(), gsd, 1e-11, 1e-12, &format!("{label} {key} ad geo_sd"));
-            }
-        }
+        assert_geometric_mean_sd_row_stats(label, src, &row_keys, rs);
 
         // GeometricMeanCi
         let res = run_row_stats(src, RowSummaryKind::GeometricMeanCi, None);

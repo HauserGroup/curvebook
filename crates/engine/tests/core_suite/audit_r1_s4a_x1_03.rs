@@ -15,7 +15,7 @@ use curvebook_doc::{
     SheetId,
 };
 use curvebook_engine::{ExternalPathPolicy, Session};
-use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_BYTES};
+use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES};
 use serde_json::json;
 
 use super::common::TempDir;
@@ -166,7 +166,7 @@ fn r1_x1_03_oversized_files_rejected_before_allocation() -> TestResult {
     let big_csv_str = big_csv.display().to_string();
 
     let big_pzfx = dir.child("oversized.pzfx");
-    create_sparse_file(&big_pzfx, (MAX_XML_BYTES as u64).saturating_add(1))?;
+    create_sparse_file(&big_pzfx, (MAX_XML_OPAQUE_BYTES as u64).saturating_add(1))?;
     let big_pzfx_str = big_pzfx.display().to_string();
 
     let big_archive = dir.child("oversized.curvebook");

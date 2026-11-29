@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_BYTES};
+use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES};
 use curvebook_mcp::{McpServerState, call_tool};
 use serde_json::json;
 
@@ -80,7 +80,7 @@ fn r1_x1_03_mcp_open_file_rejects_oversized_inputs_before_allocation() -> TestRe
     for (name, cap) in [
         ("huge.csv", MAX_CSV_FILE_BYTES),
         ("huge.tsv", MAX_CSV_FILE_BYTES),
-        ("huge.pzfx", MAX_XML_BYTES),
+        ("huge.pzfx", MAX_XML_OPAQUE_BYTES),
         ("huge.curvebook", MAX_ARCHIVE_FILE_BYTES),
         ("huge.cbtemplate", MAX_ARCHIVE_FILE_BYTES),
         ("huge.prism", MAX_ARCHIVE_FILE_BYTES),
