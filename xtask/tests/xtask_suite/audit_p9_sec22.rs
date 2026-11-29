@@ -60,6 +60,9 @@ fn fa_sec22_14_licenses_html_atomic_output_succeeds_offline() -> Result<(), Stri
         html.contains("Resolved Shipped Third-Party Crates") && html.contains("curvebook-platform") || html.contains("<!DOCTYPE html>"),
         "{html}"
     );
+    assert!(html.contains("CurveBook — Third-Party Software Licenses"));
+    assert!(html.contains("License overview"));
+    assert!(html.contains("Permission is hereby granted, free of charge"));
     Ok(())
 }
 

@@ -225,37 +225,69 @@ pub(crate) fn find_matching_delim(bytes: &[u8], open: usize, open_b: u8, close_b
     None
 }
 
-/// Returns `true` iff a Rust file under `src/` is loaded exclusively through a `#[cfg(test)]` `mod <name>;`.
-pub(crate) fn is_cfg_test_only_submodule(root: &std::path::Path, rel: &str) -> bool {
-    let norm = rel.replace('\\', "/");
-    let Some((crate_prefix, inside_src)) = norm.split_once("/src/") else { return false };
-    let (parts, src_root) = (inside_src.split('/').collect::<Vec<_>>(), format!("{crate_prefix}/src"));
-    for depth in (0..parts.len()).rev() {
-        let mod_name = if depth + 1 == parts.len() {
-            let Some(stem) = parts[depth].strip_suffix(".rs") else { return false };
-            if matches!(stem, "lib" | "main" | "mod") {
-                continue;
+#[derive(Default)]
+pub(crate) struct CfgTestSubmoduleCache {
+    parents: std::collections::HashMap<std::path::PathBuf, ParentModState>,
+}
+
+enum ParentModState {
+    Missing,
+    Unreadable,
+    Parsed { blanked: String, prod: String },
+}
+
+impl CfgTestSubmoduleCache {
+    fn parent_state(&mut self, full: &std::path::Path) -> &ParentModState {
+        self.parents.entry(full.to_path_buf()).or_insert_with(|| {
+            if !crate::scan_util::is_regular_file(full) {
+                return ParentModState::Missing;
             }
-            stem
-        } else {
-            parts[depth]
-        };
-        let dir = if depth == 0 { src_root.clone() } else { format!("{src_root}/{}", parts[..depth].join("/")) };
-        let parents = if depth == 0 { [format!("{dir}/lib.rs"), format!("{dir}/main.rs")] } else { [format!("{dir}/mod.rs"), format!("{dir}.rs")] };
-        let (mut saw_test, mut saw_prod) = (false, false);
-        for full in parents.into_iter().map(|c| root.join(c)).filter(|p| crate::scan_util::is_regular_file(p)) {
-            let Ok(src) = std::fs::read_to_string(&full) else { return false };
+            let Ok(src) = std::fs::read_to_string(full) else {
+                return ParentModState::Unreadable;
+            };
             let blanked = blank_comments_and_literals(&src);
-            if has_external_mod_decl(&blanked, mod_name) {
-                let in_prod = has_external_mod_decl(&strip_cfg_test_items(&blanked), mod_name);
-                (saw_prod, saw_test) = (saw_prod | in_prod, saw_test | !in_prod);
+            let prod = strip_cfg_test_items(&blanked);
+            ParentModState::Parsed { blanked, prod }
+        })
+    }
+
+    /// Returns `true` iff a Rust file under `src/` is loaded exclusively through a `#[cfg(test)]` `mod <name>;`.
+    pub(crate) fn is_cfg_test_only_submodule(&mut self, root: &std::path::Path, rel: &str) -> bool {
+        let norm = rel.replace('\\', "/");
+        let Some((crate_prefix, inside_src)) = norm.split_once("/src/") else { return false };
+        let (parts, src_root) = (inside_src.split('/').collect::<Vec<_>>(), format!("{crate_prefix}/src"));
+        for depth in (0..parts.len()).rev() {
+            let mod_name = if depth + 1 == parts.len() {
+                let Some(stem) = parts[depth].strip_suffix(".rs") else { return false };
+                if matches!(stem, "lib" | "main" | "mod") {
+                    continue;
+                }
+                stem
+            } else {
+                parts[depth]
+            };
+            let dir = if depth == 0 { src_root.clone() } else { format!("{src_root}/{}", parts[..depth].join("/")) };
+            let parents =
+                if depth == 0 { [format!("{dir}/lib.rs"), format!("{dir}/main.rs")] } else { [format!("{dir}/mod.rs"), format!("{dir}.rs")] };
+            let (mut saw_test, mut saw_prod) = (false, false);
+            for full in parents.into_iter().map(|c| root.join(c)) {
+                match self.parent_state(&full) {
+                    ParentModState::Missing => {}
+                    ParentModState::Unreadable => return false,
+                    ParentModState::Parsed { blanked, prod } => {
+                        if has_external_mod_decl(blanked, mod_name) {
+                            let in_prod = has_external_mod_decl(prod, mod_name);
+                            (saw_prod, saw_test) = (saw_prod | in_prod, saw_test | !in_prod);
+                        }
+                    }
+                }
+            }
+            if saw_test && !saw_prod {
+                return true;
             }
         }
-        if saw_test && !saw_prod {
-            return true;
-        }
+        false
     }
-    false
 }
 
 fn has_external_mod_decl(code: &str, mod_name: &str) -> bool {
@@ -610,9 +642,10 @@ mod tests {
         ] {
             dir.write(p, b);
         }
+        let mut cache = CfgTestSubmoduleCache::default();
         assert!(
-            is_cfg_test_only_submodule(dir.path(), "crates/clean/src/tests.rs")
-                && !is_cfg_test_only_submodule(dir.path(), "crates/dual/src/tests.rs")
+            cache.is_cfg_test_only_submodule(dir.path(), "crates/clean/src/tests.rs")
+                && !cache.is_cfg_test_only_submodule(dir.path(), "crates/dual/src/tests.rs")
         );
     }
 }
