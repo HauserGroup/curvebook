@@ -275,3 +275,122 @@ fn curve_transforms_reject_non_finite_inf_and_nan_inputs() {
         assert!(matches!(integrate_xy(&[(0.0, 1.0), (2.0, 3.0)], bad), Err(TransformError::InvalidSpec { .. })), "integrate baseline bad={bad:?}");
     }
 }
+
+#[test]
+fn savitzky_golay_caps_window_and_rejects_duplicate_x_when_short() {
+    let pts: Vec<(f64, f64)> = (0..12).map(|i| (i as f64, (i as f64).powi(2))).collect();
+    assert!(matches!(smooth_xy(&pts, SmoothMethod::SavitzkyGolayGeneral { window: 503, order: 3 }), Err(TransformError::InvalidSpec { .. })));
+    assert!(matches!(smooth_xy(&pts, SmoothMethod::SavitzkyGolayGeneral { window: 10_001, order: 12 }), Err(TransformError::InvalidSpec { .. })));
+    assert!(matches!(curvebook_transform::savitzky_golay_derivative(&pts, 503, 3, 1), Err(TransformError::InvalidSpec { .. })));
+
+    // Duplicate X across the entire short series (n < window) must return InvalidInput for deriv > 0
+    // consistently with n >= window rather than silently returning zeros.
+    let dup_short = [(1.0, 2.0), (1.0, 5.0), (1.0, 9.0)];
+    assert!(matches!(curvebook_transform::savitzky_golay_derivative(&dup_short, 5, 2, 1), Err(TransformError::InvalidInput { .. })));
+    let dup_long = [(1.0, 2.0), (1.0, 5.0), (1.0, 9.0), (1.0, 4.0), (1.0, 8.0)];
+    assert!(matches!(curvebook_transform::savitzky_golay_derivative(&dup_long, 5, 2, 1), Err(TransformError::InvalidInput { .. })));
+    // deriv == 0 on identical X still smooths cleanly to the mean.
+    let smooth_dup = smooth_xy(&dup_short, SmoothMethod::SavitzkyGolayGeneral { window: 5, order: 2 }).unwrap();
+    for &(_, y) in &smooth_dup {
+        assert_approx_eq(y, 16.0 / 3.0, 1e-12, 0.0, "dup-X deriv=0 mean");
+    }
+    // Single point with deriv > 0 also returns InvalidInput consistently.
+    assert!(matches!(curvebook_transform::savitzky_golay_derivative(&[(2.0, 5.0)], 5, 2, 1), Err(TransformError::InvalidInput { .. })));
+    // Exact boundary window == MAX_SAVITZKY_GOLAY_WINDOW is accepted; +2 is rejected.
+    let max_w = curvebook_transform::MAX_SAVITZKY_GOLAY_WINDOW;
+    assert!(smooth_xy(&pts, SmoothMethod::SavitzkyGolayGeneral { window: max_w, order: 2 }).is_ok());
+    assert!(matches!(smooth_xy(&pts, SmoothMethod::SavitzkyGolayGeneral { window: max_w + 2, order: 2 }), Err(TransformError::InvalidSpec { .. })));
+}
+
+#[test]
+fn savitzky_golay_uniform_qr_reuse_is_exact_on_polynomials_and_supports_cancellation() {
+    use std::sync::atomic::AtomicBool;
+
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, CurveCalculusOp, CurveCalculusSpec};
+    use curvebook_transform::{
+        CurveSheetOp, TransformContext, apply_curve_calculus_to_sheet_cancellable, execute_analysis_transform_cancellable,
+        execute_curve_calculus_cancellable, savitzky_golay_derivative, savitzky_golay_derivative_cancellable, smooth_xy_cancellable,
+    };
+
+    // Exact reproduction of quartic polynomial f(x) = 0.5 x^4 - 2 x^3 + 3 x^2 - 4 x + 7
+    // and its 1st/2nd/3rd derivatives across interior and Gorry boundary points.
+    let n = 200;
+    let pts: Vec<(f64, f64)> = (0..n)
+        .map(|i| {
+            let x = -5.0 + (i as f64) * 0.05;
+            let y = (((0.5 * x - 2.0) * x + 3.0) * x - 4.0) * x + 7.0;
+            (x, y)
+        })
+        .collect();
+    for (window, order) in [(11, 4), (51, 4), (51, 6)] {
+        let s0 = smooth_xy(&pts, SmoothMethod::SavitzkyGolayGeneral { window, order }).unwrap();
+        let d1 = savitzky_golay_derivative(&pts, window, order, 1).unwrap();
+        let d2 = savitzky_golay_derivative(&pts, window, order, 2).unwrap();
+        let d3 = savitzky_golay_derivative(&pts, window, order, 3).unwrap();
+        for i in 0..n {
+            let (x, y) = pts[i];
+            let exp_d1 = ((2.0 * x - 6.0) * x + 6.0) * x - 4.0;
+            let exp_d2 = (6.0 * x - 12.0) * x + 6.0;
+            let exp_d3 = 12.0 * x - 12.0;
+            assert_approx_eq(s0[i].1, y, 1e-8, 1e-10, &format!("w={window} o={order} d0 i={i}"));
+            assert_approx_eq(d1[i].1, exp_d1, 1e-7, 1e-9, &format!("w={window} o={order} d1 i={i}"));
+            assert_approx_eq(d2[i].1, exp_d2, 1e-6, 1e-8, &format!("w={window} o={order} d2 i={i}"));
+            assert_approx_eq(d3[i].1, exp_d3, 1e-5, 1e-7, &format!("w={window} o={order} d3 i={i}"));
+        }
+    }
+
+    // Uniform-grid QR reuse handles large series + wide windows cleanly.
+    let large: Vec<(f64, f64)> = (0..2_000)
+        .map(|i| {
+            let x = (i as f64) * 0.01;
+            (x, (2.0 * x).sin() + 0.3 * x)
+        })
+        .collect();
+    let large_smoothed = smooth_xy(&large, SmoothMethod::SavitzkyGolayGeneral { window: 51, order: 6 }).unwrap();
+    assert_eq!(large_smoothed.len(), large.len());
+    assert!(large_smoothed.iter().all(|&(_, y)| y.is_finite()));
+
+    // Cooperative cancellation returns TransformError::Cancelled across curve-calculus entry points.
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(
+        smooth_xy_cancellable(&large, SmoothMethod::SavitzkyGolayGeneral { window: 51, order: 4 }, Some(&cancelled)),
+        Err(TransformError::Cancelled)
+    );
+    assert_eq!(smooth_xy_cancellable(&large, SmoothMethod::SavitzkyGolay5, Some(&cancelled)), Err(TransformError::Cancelled));
+    assert_eq!(savitzky_golay_derivative_cancellable(&large, 51, 4, 1, Some(&cancelled)), Err(TransformError::Cancelled));
+
+    let xs: Vec<f64> = pts.iter().map(|&(x, _)| x).collect();
+    let ys: Vec<f64> = pts.iter().map(|&(_, y)| y).collect();
+    let sheet = xy_single("xy-sg-cancel", &xs, &[&ys]);
+    assert_eq!(
+        apply_curve_calculus_to_sheet_cancellable(
+            &sheet,
+            CurveSheetOp::Smooth(SmoothMethod::SavitzkyGolayGeneral { window: 11, order: 4 }),
+            Some(&cancelled),
+        ),
+        Err(TransformError::Cancelled)
+    );
+    let spec = CurveCalculusSpec { operation: CurveCalculusOp::SmoothSavitzkyGolay { window: 11, order: 4 } };
+    let analysis = AnalysisSpec::new("an-sg-cancel", "xy-sg-cancel", AnalysisKind::CurveCalculus(spec)).unwrap();
+    let ctx = TransformContext::default();
+    assert_eq!(execute_curve_calculus_cancellable(&sheet, &analysis, &spec, &ctx, Some(&cancelled)), Err(TransformError::Cancelled));
+    assert_eq!(execute_analysis_transform_cancellable(&sheet, &analysis, &ctx, Some(&cancelled)), Err(TransformError::Cancelled));
+}
+
+#[test]
+fn integrate_xy_collapses_duplicate_x_deterministically_and_rejects_overflow() {
+    // FT-18: Duplicate X points must collapse to their mean Y regardless of input permutation.
+    let pts_a = [(0.0, 0.0), (1.0, 2.0), (1.0, 6.0), (3.0, 4.0)];
+    let pts_b = [(0.0, 0.0), (1.0, 6.0), (1.0, 2.0), (3.0, 4.0)];
+    let int_a = integrate_xy(&pts_a, 0.0).unwrap();
+    let int_b = integrate_xy(&pts_b, 0.0).unwrap();
+    assert_eq!(int_a.len(), 3, "duplicate X=1 must collapse to a single knot");
+    assert_eq!(int_a, int_b, "integrate_xy must be invariant to tied-X order");
+    // Knots: (0,0) -> (1,4) -> (3,4): area = 0.5*1*4 = 2.0, then + 2*4 = 10.0.
+    assert_approx_eq(int_a[1].1, 2.0, 1e-12, 0.0, "tied-X first segment");
+    assert_approx_eq(int_a[2].1, 10.0, 1e-12, 0.0, "tied-X second segment");
+
+    // FT-18: Overflowing trapezoid area must return InvalidInput instead of silent Inf.
+    let huge = [(0.0, 1e308), (10.0, 1e308)];
+    assert!(matches!(integrate_xy(&huge, 0.0), Err(TransformError::InvalidInput { .. })));
+}

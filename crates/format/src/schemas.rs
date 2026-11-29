@@ -212,8 +212,24 @@ pub const BATCH_MANIFEST_EXPORT_KEYS: &[&str] = &[
     "ttfFont",
 ];
 
-const BATCH_EXPORT_FORMATS: &[&str] =
-    &["curvebook", "curvebook.d", "curvebook-dir", "unpacked", "dir", "pzfx", "csv", "tsv", "json", "svg", "pdf", "png", "tiff", "tif", "emf"];
+const BATCH_EXPORT_FORMATS: &[&str] = &[
+    "curvebook",
+    "curvebook.d",
+    "curvebook-dir",
+    "unpacked",
+    "dir",
+    "pzfx",
+    "prism",
+    "csv",
+    "tsv",
+    "json",
+    "svg",
+    "pdf",
+    "png",
+    "tiff",
+    "tif",
+    "emf",
+];
 
 fn batch_command_property_schema(key: &str) -> Option<SchemaNode> {
     match key {

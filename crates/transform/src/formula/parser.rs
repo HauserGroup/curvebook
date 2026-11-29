@@ -1604,10 +1604,7 @@ fn merge_window_spec(target: &mut Option<WindowSpec>, incoming: WindowSpec, pos:
 
 fn is_reserved_literal_ident(name: &str) -> bool {
     let trimmed = name.trim();
-    trimmed.eq_ignore_ascii_case("true")
-        || trimmed.eq_ignore_ascii_case("false")
-        || trimmed.eq_ignore_ascii_case("nan")
-        || trimmed.eq_ignore_ascii_case("null")
+    trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") || trimmed.eq_ignore_ascii_case("nan")
 }
 
 fn static_literal_offset(mut expr: &Expr) -> Option<f64> {

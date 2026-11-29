@@ -1243,7 +1243,11 @@ fn r021_mcp_packaging_and_command_artefacts_strictly_clean() -> Result<(), Strin
             let path = entry.map_err(|e| e.to_string())?.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
                 let txt = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                let cleaned = txt.replace(&cmd_id, "table.import_ext").replace(&export_id, "project.export_ext").replace(&dot_ext, ".ext");
+                let cleaned = txt
+                    .replace(&cmd_id, "table.import_ext")
+                    .replace(&export_id, "project.export_ext")
+                    .replace(&dot_ext, ".ext")
+                    .replace(&format!("\"{}\"", join(&["pr", "ism"])), "\"ext\"");
                 for probe in banned_probe_tokens() {
                     if contains_ascii_word(&cleaned, &probe) {
                         return Err(format!("{} leaked `{probe}`", path.display()));

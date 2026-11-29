@@ -52,8 +52,8 @@ use curvebook_stats::lognormal::{
 };
 use curvebook_stats::multiplicity::{GroupComparisonInput, MultiplicityProcedure, compare_groups_with_procedure};
 use curvebook_stats::multivariate::{
-    compute_gap_statistic, compute_kmeans_validity_indices, consensus_optimal_k, cut_dendrogram_at_height, hierarchical_clustering_with_metrics,
-    kmeans_feature_anova, kmeans_with_algorithm, kmeans_with_centers, pairwise_distance_matrix,
+    compute_gap_statistic, compute_kmeans_validity_indices, compute_pca_extra_matrices, consensus_optimal_k, cut_dendrogram_at_height,
+    hierarchical_clustering_with_metrics, kmeans_feature_anova, kmeans_with_algorithm, kmeans_with_centers, pairwise_distance_matrix, pca_analysis,
 };
 use curvebook_stats::power::{OneSidedDirection, PowerAnalysisRequest, PowerSolveTarget, PowerTestFamily, TailMode, run_power_analysis, solve_power};
 use curvebook_stats::two_group::lognormal_unpaired_t_test;
@@ -1975,4 +1975,52 @@ fn regression_three_way_rm_unstructured_mv_guard_kmeans_anova_and_unbounded_lrt(
     let expected_lrt_p = curvebook_math::dist::chi2_sf(ri_unb.lrt_random_chi2, 1.0).unwrap();
     assert_approx_eq(ri_unb.lrt_random_p, expected_lrt_p, 1e-12, 1e-12, "Unbounded REML negative-tau LRT p-value");
     assert!(ri_unb.lrt_random_p < 1.0);
+}
+
+#[test]
+fn kmeans_validity_consensus_and_pca_extra_matrices_reject_malformed_dimensions_without_panicking() {
+    // SM-8 regression: public multivariate helpers must return `Err(DimensionMismatch)` on ragged
+    // rows/distance matrices or malformed `PcaResult.loadings` instead of panicking OOB.
+    let valid_rows = vec![vec![1.0, 2.0], vec![1.2, 2.1], vec![5.0, 6.0], vec![5.1, 6.2]];
+    let valid_dist = pairwise_distance_matrix(&valid_rows, ClusterDistance::Euclidean).unwrap();
+    let assign = [0, 0, 1, 1];
+
+    // 1. Ragged `rows` in `compute_kmeans_validity_indices` and `consensus_optimal_k`.
+    let ragged_rows = vec![vec![1.0, 2.0], vec![1.2], vec![5.0, 6.0], vec![5.1, 6.2]];
+    assert!(matches!(
+        compute_kmeans_validity_indices(&ragged_rows, &valid_dist, &assign, 2, &[]),
+        Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })
+    ));
+    assert!(matches!(
+        consensus_optimal_k(&ragged_rows, 2, 3, ClusterDistance::Euclidean, KMeansAlgorithm::Lloyd, 7),
+        Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })
+    ));
+
+    // 2. Mismatched `dist_mat` outer length and ragged inner `dist_mat` row in `compute_kmeans_validity_indices`.
+    assert!(matches!(
+        compute_kmeans_validity_indices(&valid_rows, &valid_dist[..3], &assign, 2, &[]),
+        Err(StatsError::DimensionMismatch { expected: 4, actual: 3 })
+    ));
+    let mut ragged_dist = valid_dist.clone();
+    ragged_dist[2].pop();
+    assert!(matches!(
+        compute_kmeans_validity_indices(&valid_rows, &ragged_dist, &assign, 2, &[]),
+        Err(StatsError::DimensionMismatch { expected: 4, actual: 3 })
+    ));
+
+    // 3. Malformed `PcaResult.loadings` and mismatched `p` in `compute_pca_extra_matrices`.
+    let mat = DenseMatrix::from_row_major(4, 2, vec![1.0, 2.0, 2.0, 3.9, 3.0, 6.1, 4.0, 8.0]).unwrap();
+    let labels = vec![String::from("V1"), String::from("V2")];
+    let pca = pca_analysis(&mat, &labels, true, None).unwrap();
+
+    let mut short_outer = pca.clone();
+    short_outer.loadings.pop();
+    assert!(matches!(compute_pca_extra_matrices(&mat, &short_outer), Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })));
+
+    let mut short_inner = pca.clone();
+    short_inner.loadings[1].pop();
+    assert!(matches!(compute_pca_extra_matrices(&mat, &short_inner), Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })));
+
+    let wide_mat = DenseMatrix::from_row_major(4, 3, vec![1.0; 12]).unwrap();
+    assert!(matches!(compute_pca_extra_matrices(&wide_mat, &pca), Err(StatsError::DimensionMismatch { expected: 2, actual: 3 })));
 }

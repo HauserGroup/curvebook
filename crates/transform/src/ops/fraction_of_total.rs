@@ -120,7 +120,7 @@ pub fn execute_fraction_of_total(
         return Err(TransformError::InvalidInput { message: String::from("table has no data columns for Fraction of Total") });
     }
 
-    let (col_titles, row_labels, matrix) = extract_numeric_matrix(&source.archetype, &selected)?;
+    let (col_titles, row_labels, matrix, ci_eligible) = extract_numeric_matrix(&source.archetype, &selected)?;
     let n_rows = matrix.len();
     let n_cols = col_titles.len();
 
@@ -140,6 +140,11 @@ pub fn execute_fraction_of_total(
     let all_active: Vec<f64> = matrix.iter().flat_map(|row| row.iter().copied().flatten()).collect();
     let grand_total = sum::sum(&all_active);
 
+    let row_ci_valid: Vec<bool> = ci_eligible.iter().map(|row| row.iter().all(|&ok| ok)).collect();
+    let col_ci_valid: Vec<bool> = (0..n_cols).map(|c| ci_eligible.iter().all(|row| row.get(c).copied().unwrap_or(true))).collect();
+    let grand_ci_valid = row_ci_valid.iter().all(|&ok| ok);
+    let basis_validity = BasisCiValidity { row_ok: &row_ci_valid, col_ok: &col_ci_valid, grand_ok: grand_ci_valid };
+
     let bases: &[Basis] = match spec.denominator {
         FractionDenominator::ColumnTotal => &[Basis::Column],
         FractionDenominator::RowTotal => &[Basis::Row],
@@ -152,7 +157,7 @@ pub fn execute_fraction_of_total(
 
     let mut primary_grid: Option<Vec<Vec<FractionCell>>> = None;
     for (tab_idx, &basis) in bases.iter().enumerate() {
-        let (grid, omitted_ci_cells) = compute_basis_grid(&matrix, &row_totals, &col_totals, grand_total, basis, spec, alpha);
+        let (grid, omitted_ci_cells) = compute_basis_grid(&matrix, &row_totals, &col_totals, grand_total, basis_validity, basis, spec, alpha);
         let tab = build_fraction_tab(&col_titles, &row_labels, &grid, basis, spec, conf, omitted_ci_cells, tab_idx == 0);
         sheet.tabs.push(tab);
         if primary_grid.is_none() {
@@ -198,7 +203,14 @@ fn resolve_selected_columns(total_cols: usize, ctx_selected: &[usize], analysis_
     Ok(out)
 }
 
-type ExtractedMatrix = (Vec<String>, Vec<String>, Vec<Vec<Option<f64>>>);
+type ExtractedMatrix = (Vec<String>, Vec<String>, Vec<Vec<Option<f64>>>, Vec<Vec<bool>>);
+
+#[derive(Clone, Copy)]
+struct BasisCiValidity<'a> {
+    row_ok: &'a [bool],
+    col_ok: &'a [bool],
+    grand_ok: bool,
+}
 
 fn extract_dataset_matrix(
     data_sets: &[DataSetColumn],
@@ -210,29 +222,49 @@ fn extract_dataset_matrix(
     let col_titles: Vec<String> = selected.iter().map(|&c| data_sets[c].title.clone()).collect();
     let labels = fallback_row_labels(row_titles, row_count);
     let mut matrix = Vec::with_capacity(row_count);
+    let mut ci_eligible = Vec::with_capacity(row_count);
     for r in 0..row_count {
         let mut row = Vec::with_capacity(selected.len());
+        let mut row_ok = Vec::with_capacity(selected.len());
         for &c in selected {
-            let val = data_sets[c].cells.get(r).and_then(|subs| {
-                if mode.is_pre_summarized() || mode == SubcolumnMode::Single {
-                    subs.first().and_then(Cell::active_number)
-                } else {
-                    let active: Vec<f64> = subs.iter().filter_map(Cell::active_number).collect();
-                    if active.is_empty() { None } else { sum::mean(&active).ok() }
+            let (val, ok) = match data_sets[c].cells.get(r) {
+                None => (None, true),
+                Some(subs) if mode.is_pre_summarized() => {
+                    let v = subs.first().and_then(Cell::active_number);
+                    // Pre-summarized rows carry summary statistics rather than raw counts.
+                    (v, v.is_none())
                 }
-            });
+                Some(subs) if mode == SubcolumnMode::Single => {
+                    let v = subs.first().and_then(Cell::active_number);
+                    (v, v.is_none_or(is_exact_nonneg_integer))
+                }
+                Some(subs) => {
+                    let active: Vec<f64> = subs.iter().filter_map(Cell::active_number).collect();
+                    match active.as_slice() {
+                        [] => (None, true),
+                        [single] => (Some(*single), is_exact_nonneg_integer(*single)),
+                        many => {
+                            // Averaging >= 2 replicates yields a sample mean rather than a raw binomial count.
+                            (sum::mean(many).ok(), false)
+                        }
+                    }
+                }
+            };
             row.push(val);
+            row_ok.push(ok);
         }
         matrix.push(row);
+        ci_eligible.push(row_ok);
     }
-    (col_titles, labels, matrix)
+    (col_titles, labels, matrix, ci_eligible)
 }
 
 fn extract_numeric_matrix(arch: &TableArchetype, selected: &[usize]) -> Result<ExtractedMatrix, TransformError> {
     match arch {
         TableArchetype::Column(t) => Ok(extract_dataset_matrix(&t.data_sets, t.subcolumn_mode, &t.row_titles, t.row_count(), selected)),
         TableArchetype::Xy(t) => {
-            let (col_titles, mut labels, matrix) = extract_dataset_matrix(&t.data_sets, t.y_subcolumn_mode, &t.row_titles, t.row_count(), selected);
+            let (col_titles, mut labels, matrix, ci_eligible) =
+                extract_dataset_matrix(&t.data_sets, t.y_subcolumn_mode, &t.row_titles, t.row_count(), selected);
             for (r, label) in labels.iter_mut().enumerate() {
                 if t.row_titles.get(r).is_none_or(|s| s.trim().is_empty())
                     && let Ok(Some(x)) = t.x_summary_at(r)
@@ -242,7 +274,7 @@ fn extract_numeric_matrix(arch: &TableArchetype, selected: &[usize]) -> Result<E
                     *label = format!("{norm}");
                 }
             }
-            Ok((col_titles, labels, matrix))
+            Ok((col_titles, labels, matrix, ci_eligible))
         }
         TableArchetype::Grouped(t) => Ok(extract_dataset_matrix(&t.data_sets, t.subcolumn_mode, &t.row_titles, t.row_count(), selected)),
         TableArchetype::Contingency(t) => Ok(extract_dataset_matrix(&t.data_sets, SubcolumnMode::Single, &t.row_titles, t.row_count(), selected)),
@@ -252,14 +284,19 @@ fn extract_numeric_matrix(arch: &TableArchetype, selected: &[usize]) -> Result<E
             let col_titles: Vec<String> = selected.iter().map(|&c| mv.variables[c].title.clone()).collect();
             let labels = fallback_row_labels(&mv.row_titles, row_count);
             let mut matrix = Vec::with_capacity(row_count);
+            let mut ci_eligible = Vec::with_capacity(row_count);
             for r in 0..row_count {
                 let mut row = Vec::with_capacity(selected.len());
+                let mut row_ok = Vec::with_capacity(selected.len());
                 for &c in selected {
-                    row.push(mv.variables[c].cells.get(r).and_then(Cell::active_number));
+                    let v = mv.variables[c].cells.get(r).and_then(Cell::active_number);
+                    row.push(v);
+                    row_ok.push(v.is_none_or(is_exact_nonneg_integer));
                 }
                 matrix.push(row);
+                ci_eligible.push(row_ok);
             }
-            Ok((col_titles, labels, matrix))
+            Ok((col_titles, labels, matrix, ci_eligible))
         }
         TableArchetype::Survival(_) | TableArchetype::Nested(_) => {
             Err(TransformError::IncompatibleTable { operation: "Fraction of Total", kind: arch.kind() })
@@ -276,11 +313,13 @@ fn fallback_row_labels(row_titles: &[String], row_count: usize) -> Vec<String> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_basis_grid(
     matrix: &[Vec<Option<f64>>],
     row_totals: &[f64],
     col_totals: &[f64],
     grand_total: f64,
+    validity: BasisCiValidity<'_>,
     basis: Basis,
     spec: &FractionOfTotalSpec,
     alpha: f64,
@@ -296,10 +335,10 @@ fn compute_basis_grid(
                 out_row.push(FractionCell { value: None, ci: None });
                 continue;
             };
-            let denom = match basis {
-                Basis::Column => col_totals.get(c).copied().unwrap_or(0.0),
-                Basis::Row => row_totals.get(r).copied().unwrap_or(0.0),
-                Basis::Grand => grand_total,
+            let (denom, basis_ok) = match basis {
+                Basis::Column => (col_totals.get(c).copied().unwrap_or(0.0), validity.col_ok.get(c).copied().unwrap_or(false)),
+                Basis::Row => (row_totals.get(r).copied().unwrap_or(0.0), validity.row_ok.get(r).copied().unwrap_or(false)),
+                Basis::Grand => (grand_total, validity.grand_ok),
             };
             let frac = if denom != 0.0 && denom.is_finite() {
                 let scaled = (val / denom) * scale;
@@ -310,14 +349,14 @@ fn compute_basis_grid(
             let ci = match spec.ci_method {
                 ProportionCiMethod::None => None,
                 ProportionCiMethod::Wilson => {
-                    let raw = wilson_score_ci(val, denom, alpha);
+                    let raw = if basis_ok { wilson_score_ci(val, denom, alpha) } else { None };
                     if raw.is_none() {
                         omitted_ci += 1;
                     }
                     raw.map(|(lo, hi)| (lo * scale, hi * scale))
                 }
                 ProportionCiMethod::ClopperPearson => {
-                    let raw = clopper_pearson_ci(val, denom, alpha);
+                    let raw = if basis_ok { clopper_pearson_ci(val, denom, alpha) } else { None };
                     if raw.is_none() {
                         omitted_ci += 1;
                     }
@@ -378,7 +417,7 @@ fn build_fraction_tab(
     }
     if omitted_ci > 0 {
         footnotes.push(format!(
-            "Omitted binomial confidence intervals on {omitted_ci} cell(s) because binomial CIs require non-negative integer counts with 0 <= k <= n and n >= 1."
+            "Omitted binomial confidence intervals on {omitted_ci} cell(s) because binomial CIs require unaveraged non-negative integer counts across the entire denominator basis (0 <= k <= n, n >= 1)."
         ));
     }
 

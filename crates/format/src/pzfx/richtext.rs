@@ -212,11 +212,49 @@ pub(crate) fn convert_pzfx_rich_text(el: &XmlElement) -> ConvertedRichText {
 }
 
 /// Convert a `.pzfx` XML rich-text element into `curvebook-text` inline markup when formatting
-/// is present, or clean Unicode plain text otherwise.
+/// is present, or clean Unicode plain text otherwise (escaping literal CurveBook inline tags so
+/// unformatted text like `a<b>x</b>` never promotes to formatting on export).
 #[must_use]
 pub(crate) fn pzfx_element_to_markup(el: &XmlElement) -> String {
     let converted = convert_pzfx_rich_text(el);
-    if converted.has_formatting { converted.markup } else { converted.plain }
+    if converted.has_formatting {
+        converted.markup
+    } else if tokenize_balanced_inline_markup(&converted.plain).is_some() {
+        escape_literal_inline_tags(&converted.plain)
+    } else {
+        converted.plain
+    }
+}
+
+fn escape_literal_inline_tags(plain: &str) -> String {
+    let mut out = String::with_capacity(plain.len());
+    let mut pos = 0_usize;
+    while pos < plain.len() {
+        let Some(rest) = plain.get(pos..) else {
+            break;
+        };
+        if let Some(after_slash) = rest.strip_prefix('\\')
+            && (after_slash.starts_with('\\') || parse_inline_tag_prefix(after_slash).is_some())
+        {
+            out.push_str(r"\\");
+            pos += 1;
+            continue;
+        }
+        if let Some((_, _, tag_len)) = parse_inline_tag_prefix(rest)
+            && let Some(tag_text) = rest.get(..tag_len)
+        {
+            out.push('\\');
+            out.push_str(tag_text);
+            pos += tag_len;
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        out.push(ch);
+        pos += ch.len_utf8();
+    }
+    out
 }
 
 /// Convert a `.pzfx` XML rich-text element into unstyled Unicode plain text (decoding
@@ -559,8 +597,25 @@ pub(crate) fn write_pzfx_markup_element(writer: &mut XmlWriter, tag: &str, attrs
     writer.text_element(tag, attrs, content)
 }
 
+/// Write a `.pzfx` element (`<Notes>` etc.) carrying optional `\n` -> `<BR/>` line breaks and
+/// balanced CurveBook inline formatting tags (`<b>`, `<i>`, `<sup>`, `<sub>`).
+pub(crate) fn write_pzfx_markup_element_with_breaks(
+    writer: &mut XmlWriter,
+    tag: &str,
+    attrs: &[(&str, &str)],
+    content: &str,
+) -> Result<(), FormatError> {
+    if !content.contains('\n') {
+        return write_pzfx_markup_element(writer, tag, attrs, content);
+    }
+    writer.start_element(tag, attrs)?;
+    writer.text("")?;
+    write_inline_tokens_or_lines(writer, content)?;
+    writer.end_element()
+}
+
 /// Write a `.pzfx` `<FloatingNote>` body using corpus-conformant `<Font>` + `<BR/>` line breaks
-/// and optional `<B>` / `<I>` inline runs.
+/// and optional `<B>` / `<I>` / `<SUP>` / `<SUB>` inline runs.
 pub(crate) fn write_pzfx_floating_note_body(writer: &mut XmlWriter, body: &str) -> Result<(), FormatError> {
     if !body.contains('\n') && tokenize_balanced_inline_markup(body).is_none() {
         writer.start_inline_element("Font", &[])?;
@@ -570,8 +625,46 @@ pub(crate) fn write_pzfx_floating_note_body(writer: &mut XmlWriter, body: &str) 
     }
     writer.start_inline_element("Font", &[])?;
     writer.text("")?;
-    let lines: Vec<&str> = body.split('\n').collect();
-    for (idx, line) in lines.iter().enumerate() {
+    write_inline_tokens_or_lines(writer, body)?;
+    writer.end_element()
+}
+
+fn write_inline_tokens_or_lines(writer: &mut XmlWriter, body: &str) -> Result<(), FormatError> {
+    if let Some(tokens) = tokenize_balanced_inline_markup(body) {
+        let mut open_tags: Vec<&'static str> = Vec::new();
+        for token in &tokens {
+            match token {
+                MarkupToken::Open(name) => {
+                    open_tags.push(*name);
+                    writer.start_inline_element(name, &[])?;
+                    writer.text("")?;
+                }
+                MarkupToken::Close(_) => {
+                    let _ = open_tags.pop();
+                    writer.end_element()?;
+                }
+                MarkupToken::Text(t) => {
+                    for (idx, seg) in t.split('\n').enumerate() {
+                        if idx > 0 {
+                            for _ in &open_tags {
+                                writer.end_element()?;
+                            }
+                            writer.empty_inline_element("BR", &[])?;
+                            for &tag in &open_tags {
+                                writer.start_inline_element(tag, &[])?;
+                                writer.text("")?;
+                            }
+                        }
+                        if !seg.is_empty() {
+                            writer.text(seg)?;
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
+    for (idx, line) in body.split('\n').enumerate() {
         if idx > 0 {
             writer.empty_inline_element("BR", &[])?;
         }
@@ -579,7 +672,7 @@ pub(crate) fn write_pzfx_floating_note_body(writer: &mut XmlWriter, body: &str) 
             writer.text(line)?;
         }
     }
-    writer.end_element()
+    Ok(())
 }
 
 fn tokenize_balanced_inline_markup(input: &str) -> Option<Vec<MarkupToken>> {
@@ -590,6 +683,7 @@ fn tokenize_balanced_inline_markup(input: &str) -> Option<Vec<MarkupToken>> {
     let mut stack: Vec<&'static str> = Vec::new();
     let mut text_buf = String::new();
     let mut saw_tag = false;
+    let mut saw_escaped_tag = false;
     let bytes = input.as_bytes();
     let mut pos = 0_usize;
 
@@ -599,6 +693,9 @@ fn tokenize_balanced_inline_markup(input: &str) -> Option<Vec<MarkupToken>> {
             && let Some(next_ch) = after_slash.chars().next()
             && matches!(next_ch, '\\' | '<' | '&' | '^' | '_' | '*' | '$')
         {
+            if next_ch == '<' && parse_inline_tag_prefix(after_slash).is_some() {
+                saw_escaped_tag = true;
+            }
             text_buf.push(next_ch);
             pos += 1 + next_ch.len_utf8();
             continue;
@@ -626,7 +723,7 @@ fn tokenize_balanced_inline_markup(input: &str) -> Option<Vec<MarkupToken>> {
         pos += ch.len_utf8();
     }
 
-    if !saw_tag || !stack.is_empty() {
+    if (!saw_tag && !saw_escaped_tag) || !stack.is_empty() {
         return None;
     }
     if !text_buf.is_empty() {

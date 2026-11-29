@@ -23,7 +23,7 @@ use crate::prism::graphs::{GraphImportContext, import_external_graphs};
 use crate::prism::layouts::import_external_layouts;
 use crate::prism::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson, IdLookup,
-    has_ext_ci, is_external_indexed_document, looks_like_external_indexed_document_bytes, parse_strict_iso8601_date,
+    MAX_ARCHIVE_CELL_ATTR_RANGES, has_ext_ci, is_external_indexed_document, looks_like_external_indexed_document_bytes, parse_strict_iso8601_date,
 };
 use crate::pzfx::{allocate_valid_unique_sheet_id, clamp_title, import_pzfx_bytes_with_used_cells};
 use crate::zip::{MAX_ZIP_ENTRY_BYTES, MAX_ZIP_UNCOMPRESSED_BYTES, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
@@ -80,7 +80,54 @@ pub fn import_prism_bytes_with_limits(bytes: &[u8], limits: ZipLimits) -> Result
         }
     };
     validate_archive_save_limits(&report.document)?;
+    validate_promoted_fallback_save_budget(&report)?;
     Ok(report)
+}
+
+fn validate_promoted_fallback_save_budget(report: &ImportReport) -> Result<(), FormatError> {
+    if report.promoted_analyses.is_empty() {
+        return Ok(());
+    }
+    struct BudgetCounter {
+        written: u64,
+        cap: u64,
+        exceeded: bool,
+    }
+    impl std::io::Write for BudgetCounter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let next = self.written.saturating_add(buf.len() as u64);
+            if next > self.cap {
+                self.exceeded = true;
+                return Err(std::io::Error::other("archive entry budget exceeded"));
+            }
+            self.written = next;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let assets_bytes: u64 = report.document.image_assets.iter().map(|a| a.bytes.len() as u64).sum();
+    let doc_cap = crate::archive::MAX_ARCHIVE_ENTRY_BYTES.min(MAX_ZIP_UNCOMPRESSED_BYTES.saturating_sub(assets_bytes));
+    let mut counter = BudgetCounter { written: 0, cap: doc_cap, exceeded: false };
+    if let Err(err) = serde_json::to_writer(&mut counter, &report.document) {
+        if counter.exceeded {
+            return Err(FormatError::ZipBomb { reason: format!("archive document + promoted fallback exceeds save entry budget ({doc_cap} bytes)") });
+        }
+        return Err(FormatError::from(err));
+    }
+    for pref in &report.promoted_analyses {
+        if let Err(err) = serde_json::to_writer(&mut counter, &(&pref.fallback.tabs, &pref.fallback.scalars)) {
+            if counter.exceeded {
+                return Err(FormatError::ZipBomb {
+                    reason: format!("archive document + promoted fallback exceeds save entry budget ({doc_cap} bytes)"),
+                });
+            }
+            return Err(FormatError::from(err));
+        }
+    }
+    Ok(())
 }
 
 enum DocumentRoute {
@@ -198,14 +245,24 @@ fn import_external_indexed_archive(
     let mut doc = ProjectDocument::new(proj_title)?;
     let mut used_ids: HashSet<String> = HashSet::new();
     let mut used_cells: usize = 0;
+    let mut remaining_attr_ranges: usize = MAX_ARCHIVE_CELL_ATTR_RANGES;
     let mut data_uid_to_sheet_id: BTreeMap<String, SheetId> = BTreeMap::new();
     let mut data_set_positions = ExternalDataSetPositions::new();
     let mut uid_to_sheet_id: BTreeMap<String, SheetId> = BTreeMap::new();
 
     // 1. Data sheets (listed in `sheets.data`, skipping `view` / `ANALYSIS_VIEW` sheets).
     for (idx, sheet_uid) in doc_index.data_sheet_ids.iter().enumerate() {
-        let Some((ds, data_set_uids)) =
-            import_external_data_sheet(zip_index, &id_index, &doc_index, sheet_uid, idx, &mut used_ids, &mut used_cells, &mut warnings)?
+        let Some((ds, data_set_uids)) = import_external_data_sheet(
+            zip_index,
+            &id_index,
+            &doc_index,
+            sheet_uid,
+            idx,
+            &mut used_ids,
+            &mut used_cells,
+            &mut remaining_attr_ranges,
+            &mut warnings,
+        )?
         else {
             continue;
         };
@@ -348,6 +405,7 @@ fn import_external_data_sheet(
     idx: usize,
     used_ids: &mut HashSet<String>,
     used_cells: &mut usize,
+    remaining_attr_ranges: &mut usize,
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<Option<(DataSheet, Vec<String>)>, FormatError> {
     let sheet_path = match id_index.find_data_sheet_json(sheet_uid) {
@@ -423,22 +481,22 @@ fn import_external_data_sheet(
 
     // Resolve row titles, X dataset, Y datasets, and optional subcolumn titles by whole-stem ID.
     let row_titles_set = match sheet_meta.table.row_titles_data_set.as_deref() {
-        Some(uid) => match load_required_dataset(zip_index, id_index, uid, sheet_uid, warnings)? {
+        Some(uid) => match load_required_dataset(zip_index, id_index, uid, sheet_uid, remaining_attr_ranges, warnings)? {
             Some(ds) => Some(ds),
             None => return Ok(None),
         },
         None => None,
     };
     let x_set = match sheet_meta.table.x_data_set.as_deref() {
-        Some(uid) => match load_required_dataset(zip_index, id_index, uid, sheet_uid, warnings)? {
+        Some(uid) => match load_required_dataset(zip_index, id_index, uid, sheet_uid, remaining_attr_ranges, warnings)? {
             Some(ds) => Some(ds),
             None => return Ok(None),
         },
         None => None,
     };
-    let mut y_sets = Vec::with_capacity(sheet_meta.table.data_sets.len());
+    let mut y_sets = Vec::with_capacity(sheet_meta.table.data_sets.len().min(curvebook_doc::MAX_DATA_SETS));
     for ds_uid in &sheet_meta.table.data_sets {
-        match load_required_dataset(zip_index, id_index, ds_uid, sheet_uid, warnings)? {
+        match load_required_dataset(zip_index, id_index, ds_uid, sheet_uid, remaining_attr_ranges, warnings)? {
             Some(ds) => y_sets.push(ds),
             None => return Ok(None),
         }
@@ -457,7 +515,7 @@ fn import_external_data_sheet(
     };
     let csv_text = std::str::from_utf8(&csv_bytes)
         .map_err(|err| FormatError::InvalidZip { reason: format!("table CSV `{csv_path}` is not valid UTF-8: {err}") })?;
-    let csv_opts = CsvOptions { header_rows: 0, has_row_titles: false, parse_asterisk_exclusions: true, ..CsvOptions::csv() };
+    let csv_opts = CsvOptions { header_rows: 0, has_row_titles: false, parse_asterisk_exclusions: false, ..CsvOptions::csv() };
     let records = parse_delimited_records(csv_text, &csv_opts)?;
 
     let row_count = records.len().max(1);
@@ -528,6 +586,7 @@ fn load_required_dataset(
     id_index: &ArchiveIdIndex,
     set_uid: &str,
     sheet_uid: &str,
+    remaining_attr_ranges: &mut usize,
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<Option<ExternalDataSetJson>, FormatError> {
     let path = match id_index.find_dataset_json(set_uid) {
@@ -556,7 +615,7 @@ fn load_required_dataset(
         return Ok(None);
     };
     match parse_bounded_json_outcome(&bytes) {
-        BoundedJsonOutcome::Value(val) => Ok(ExternalDataSetJson::from_json(&val)),
+        BoundedJsonOutcome::Value(val) => ExternalDataSetJson::from_json_bounded(&val, remaining_attr_ranges),
         BoundedJsonOutcome::BudgetExceeded(err) => Err(err),
         BoundedJsonOutcome::SyntaxOrType(err) => {
             warnings.push(ImportWarning::new(
@@ -965,7 +1024,8 @@ fn apply_survival_censored_flags(surv: &mut SurvivalTable, y_sets: &[ExternalDat
         let Some(cohort) = surv.cohorts.get_mut(col_idx) else {
             continue;
         };
-        for &row in &rep.censored_rows {
+        let row_count = cohort.cells.len();
+        for row in rep.censored_rows.iter_up_to(row_count) {
             if let Some(cell) = cohort.cell_mut(row, 0)
                 && cell.is_empty()
             {

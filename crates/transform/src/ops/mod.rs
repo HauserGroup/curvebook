@@ -228,6 +228,15 @@ pub fn enforce_summary_mode_matrix(sheet: &DataSheet, kind: &AnalysisKind) -> Re
 
 /// Execute any [`TransformAnalysisSpec`] against `source` without mutating `source`.
 pub fn execute_transform(source: &DataSheet, spec: &TransformAnalysisSpec, ctx: &TransformContext<'_>) -> Result<TransformOutput, TransformError> {
+    execute_transform_with_alpha(source, spec, ctx, 0.05)
+}
+
+fn execute_transform_with_alpha(
+    source: &DataSheet,
+    spec: &TransformAnalysisSpec,
+    ctx: &TransformContext<'_>,
+    ci_alpha: f64,
+) -> Result<TransformOutput, TransformError> {
     enforce_summary_mode_matrix(source, &AnalysisKind::Transform(spec.clone()))?;
     match spec {
         TransformAnalysisSpec::Math {
@@ -247,7 +256,7 @@ pub fn execute_transform(source: &DataSheet, spec: &TransformAnalysisSpec, ctx: 
                 zero_x_substitute: *zero_x_substitute,
                 asymmetric_ci_policy: *asymmetric_ci_policy,
             };
-            execute_math_transform_with_options(source, x_op.as_ref(), y_op.as_ref(), *error_propagation, &opts, ctx)
+            math::execute_math_transform_with_options_alpha(source, x_op.as_ref(), y_op.as_ref(), *error_propagation, &opts, ctx, ci_alpha)
         }
         TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, per_data_set } => {
             execute_normalize(source, zero_anchor, hundred_anchor, *output_percent, *per_data_set, ctx)
@@ -389,7 +398,29 @@ pub fn execute_transform(source: &DataSheet, spec: &TransformAnalysisSpec, ctx: 
 /// Execute an [`AnalysisSpec`] whose kind is [`AnalysisKind::Transform`],
 /// [`AnalysisKind::FitSplineLowess`], or [`AnalysisKind::AreaUnderCurve`] and populate a [`ResultSheet`].
 pub fn execute_analysis_transform(source: &DataSheet, analysis: &AnalysisSpec, ctx: &TransformContext<'_>) -> Result<ResultSheet, TransformError> {
-    if matches!(analysis.kind, AnalysisKind::Transform(_) | AnalysisKind::FitSplineLowess(_) | AnalysisKind::AreaUnderCurve(_)) {
+    execute_analysis_transform_cancellable(source, analysis, ctx, None)
+}
+
+/// Execute an [`AnalysisSpec`] handled by `curvebook-transform` with cooperative cancellation
+/// via `cancelled`.
+pub fn execute_analysis_transform_cancellable(
+    source: &DataSheet,
+    analysis: &AnalysisSpec,
+    ctx: &TransformContext<'_>,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ResultSheet, TransformError> {
+    if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(TransformError::Cancelled);
+    }
+    if matches!(
+        analysis.kind,
+        AnalysisKind::Transform(_)
+            | AnalysisKind::FitSplineLowess(_)
+            | AnalysisKind::AreaUnderCurve(_)
+            | AnalysisKind::RowStatistics(_)
+            | AnalysisKind::FractionOfTotal(_)
+            | AnalysisKind::CurveCalculus(_)
+    ) {
         enforce_summary_mode_matrix(source, &analysis.kind)?;
     }
     match &analysis.kind {
@@ -398,10 +429,23 @@ pub fn execute_analysis_transform(source: &DataSheet, analysis: &AnalysisSpec, c
             if local_ctx.selected_data_sets.is_empty() && !analysis.selected_data_sets.is_empty() {
                 local_ctx.selected_data_sets = analysis.selected_data_sets.clone();
             }
-            let output = execute_transform(source, spec, &local_ctx)?;
+            let output = execute_transform_with_alpha(source, spec, &local_ctx, analysis.confidence_level.alpha())?;
             let mut sheet = output.into_result_sheet(analysis.clone())?;
-            if let TransformAnalysisSpec::Math { pharmacology_preset: Some(PharmacologyTransformPreset::LineweaverBurk), .. } = spec {
-                append_lineweaver_burk_diagnostics(&mut sheet, &local_ctx.selected_data_sets);
+            if let TransformAnalysisSpec::Math {
+                pharmacology_preset: Some(PharmacologyTransformPreset::LineweaverBurk),
+                x_transform,
+                y_transform,
+                interchange_xy,
+                ..
+            } = spec
+            {
+                if x_transform.is_none() && y_transform.is_none() && !interchange_xy {
+                    append_lineweaver_burk_diagnostics(&mut sheet, &local_ctx.selected_data_sets);
+                } else if let Some(tab) = sheet.tabs.first_mut() {
+                    tab.footnotes.push(String::from(
+                        "Lineweaver-Burk 1/v vs 1/S regression diagnostics omitted because additional X/Y transforms or axis interchange modified the double-reciprocal coordinates.",
+                    ));
+                }
             }
             Ok(sheet)
         }
@@ -409,7 +453,7 @@ pub fn execute_analysis_transform(source: &DataSheet, analysis: &AnalysisSpec, c
         AnalysisKind::AreaUnderCurve(spec) => crate::curve::execute_area_under_curve(source, analysis, spec),
         AnalysisKind::RowStatistics(spec) => execute_row_statistics(source, analysis, spec, ctx),
         AnalysisKind::FractionOfTotal(spec) => execute_fraction_of_total(source, analysis, spec, ctx),
-        AnalysisKind::CurveCalculus(spec) => crate::curve::execute_curve_calculus(source, analysis, spec, ctx),
+        AnalysisKind::CurveCalculus(spec) => crate::curve::execute_curve_calculus_cancellable(source, analysis, spec, ctx, cancelled),
         _ => Err(TransformError::InvalidSpec {
             message: format!("analysis `{}` is not a supported transform analysis specification", analysis.effective_title()),
         }),

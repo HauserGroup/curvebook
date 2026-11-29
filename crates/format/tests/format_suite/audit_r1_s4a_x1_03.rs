@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::common::run_with_fifo_watchdog;
 use crate::common::{TempDirGuard, create_sparse_file};
 use curvebook_format::{
-    FormatError, FormatRegistry, ImportOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_PREFERENCES_FILE_BYTES, MAX_XML_BYTES,
+    FormatError, FormatRegistry, ImportOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_PREFERENCES_FILE_BYTES, MAX_XML_OPAQUE_BYTES,
     load_preferences_file, open_project_file, open_template_file,
 };
 
@@ -82,7 +82,7 @@ fn r1_x1_03_format_readers_enforce_per_format_caps_before_allocation() -> TestRe
         ("curvebook", "a.curvebook", MAX_ARCHIVE_FILE_BYTES),
         ("cbtemplate", "b.cbtemplate", MAX_ARCHIVE_FILE_BYTES),
         ("prism", "c.prism", MAX_ARCHIVE_FILE_BYTES),
-        ("pzfx", "d.pzfx", MAX_XML_BYTES),
+        ("pzfx", "d.pzfx", MAX_XML_OPAQUE_BYTES),
         ("csv", "e.csv", MAX_CSV_FILE_BYTES),
         ("tsv", "f.tsv", MAX_CSV_FILE_BYTES),
     ];

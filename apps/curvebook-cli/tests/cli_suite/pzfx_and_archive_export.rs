@@ -138,3 +138,23 @@ fn cli_export_and_batch_gate_experimental_archive_behind_explicit_flag() {
     assert_eq!(batch_json["exports_written"], json!(2));
     assert!(!batch_json["warnings"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn cli_export_and_convert_suppress_stderr_warnings_under_json_and_surface_them_in_plain_mode() {
+    let dir = TempDir::new("cli-cuc14-warnings").unwrap();
+    let (_doc, cb_path) = build_seed_project(&dir);
+    let json_pzfx = dir.child("json_quiet.pzfx");
+    let plain_pzfx = dir.child("plain_warn.pzfx");
+
+    let json_out = CliHarness::run(&["export", cb_path.to_str().unwrap(), json_pzfx.to_str().unwrap(), "--json"]).unwrap();
+    assert!(json_out.status.success());
+    let json_stderr = String::from_utf8_lossy(&json_out.stderr);
+    assert!(json_stderr.trim().is_empty(), "CUC-14: --json export must not emit warnings to stderr, got: {json_stderr}");
+    let payload: Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert!(payload["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains("DroppedContent")));
+
+    let plain_out = CliHarness::run(&["convert", cb_path.to_str().unwrap(), plain_pzfx.to_str().unwrap()]).unwrap();
+    assert!(plain_out.status.success());
+    let plain_stderr = String::from_utf8_lossy(&plain_out.stderr);
+    assert!(plain_stderr.contains("warning:") && plain_stderr.contains("DroppedContent"), "plain stderr: {plain_stderr}");
+}

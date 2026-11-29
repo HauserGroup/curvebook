@@ -17,7 +17,7 @@ use crate::export::{export_result_sheet_json, try_export_result_sheet_tidy_csv};
 use crate::prism::import_prism_bytes;
 use crate::pzfx::{export_pzfx_bytes, import_pzfx_bytes};
 use crate::xlsx::{XlsxImportOptions, import_xlsx_bytes, import_xlsx_bytes_with_options};
-use crate::xml::MAX_XML_BYTES;
+use crate::xml::MAX_XML_OPAQUE_BYTES;
 
 /// Coarse category of a supported file format or container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -511,7 +511,7 @@ impl Importer for PzfxAdapter {
     }
 
     fn max_input_bytes(&self) -> usize {
-        MAX_XML_BYTES
+        MAX_XML_OPAQUE_BYTES
     }
 
     fn import_bytes(&self, bytes: &[u8], _opts: &ImportOptions) -> Result<ImportPayload, FormatError> {

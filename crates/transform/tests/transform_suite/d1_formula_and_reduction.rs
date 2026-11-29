@@ -1162,3 +1162,386 @@ fn regression_select_and_rearrange_derived_subject_column_populates_row_titles()
     assert_eq!(xy.row_count(), 2);
     assert_eq!(xy.row_titles, vec!["S2", "S3"]);
 }
+
+#[test]
+fn row_statistics_geometric_mean_sd_uses_upper_lower_limits_and_no_n_modes_do_not_fabricate_replicates() {
+    // FT-2: GeometricMeanSd analyzable_data must use UpperLowerLimits `[GM, GM / GSD, GM * GSD]` rather than MeanSdN.
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 2).unwrap();
+    xy.x_cells[0][0] = num(1.0);
+    xy.x_cells[1][0] = num(2.0);
+    xy.data_sets[0].cells[0] = vec![num(1.0), num(10.0), num(100.0)];
+    xy.data_sets[0].cells[1] = vec![num(0.0), num(10.0), num(100.0)];
+    let src = DataSheet::new("xy-geo", "Geo", TableArchetype::Xy(xy)).unwrap();
+    let res = run_row_stats(&src, RowSummaryKind::GeometricMeanSd, None);
+    let out_xy = as_xy(res.analyzable_data.as_ref().unwrap());
+    assert_eq!(out_xy.y_subcolumn_mode, SubcolumnMode::UpperLowerLimits);
+    let gm = out_xy.data_sets[0].cells[0][0].active_number().unwrap();
+    let lo = out_xy.data_sets[0].cells[0][1].active_number().unwrap();
+    let hi = out_xy.data_sets[0].cells[0][2].active_number().unwrap();
+    let gsd = tab_num(&res.tabs[0].rows[0][1]);
+    assert_approx(gm, 10.0, 1e-12);
+    assert_approx(lo, gm / gsd, 1e-11);
+    assert_approx(hi, gm * gsd, 1e-11);
+    assert!(out_xy.data_sets[0].cells[1].iter().all(Cell::is_empty));
+
+    // FT-13: Non-N pre-summarized modes (MeanSd, MedianIqr) must not invoke from_raw_replicates or fabricate N = 1.
+    let mut xy_ms = XyTable::new(SubcolumnMode::MeanSd, 1, 1).unwrap();
+    xy_ms.x_cells[0][0] = num(1.0);
+    xy_ms.data_sets[0].cells[0] = vec![num(25.0), num(4.0)];
+    let ms_src = DataSheet::new("xy-ms", "MeanSd", TableArchetype::Xy(xy_ms)).unwrap();
+    let ms_sd = run_row_stats(&ms_src, RowSummaryKind::MeanSd, None);
+    assert_approx(tab_num(&ms_sd.tabs[0].rows[0][0]), 25.0, 1e-12);
+    assert_approx(tab_num(&ms_sd.tabs[0].rows[0][1]), 4.0, 1e-12);
+    assert_eq!(ms_sd.tabs[0].rows[0][2], ResultCell::Empty, "N must stay blank on MeanSd input");
+    let ms_geo = run_row_stats(&ms_src, RowSummaryKind::GeometricMeanSd, None);
+    assert_eq!(ms_geo.tabs[0].rows[0][0], ResultCell::Empty, "GeometricMean must not be fabricated from MeanSd");
+    let ms_med = run_row_stats(&ms_src, RowSummaryKind::MedianQuartiles, None);
+    assert_eq!(ms_med.tabs[0].rows[0][0], ResultCell::Empty, "Median must not be fabricated from MeanSd");
+
+    let mut xy_iqr = XyTable::new(SubcolumnMode::MedianIqr, 1, 1).unwrap();
+    xy_iqr.x_cells[0][0] = num(1.0);
+    xy_iqr.data_sets[0].cells[0] = vec![num(10.0), num(7.0), num(15.0)];
+    let iqr_src = DataSheet::new("xy-iqr", "MedianIqr", TableArchetype::Xy(xy_iqr)).unwrap();
+    let iqr_res = run_row_stats(&iqr_src, RowSummaryKind::MedianQuartiles, None);
+    assert_approx(tab_num(&iqr_res.tabs[0].rows[0][0]), 10.0, 1e-12);
+    assert_approx(tab_num(&iqr_res.tabs[0].rows[0][1]), 7.0, 1e-12);
+    assert_approx(tab_num(&iqr_res.tabs[0].rows[0][2]), 15.0, 1e-12);
+    assert_approx(tab_num(&iqr_res.tabs[0].rows[0][3]), 8.0, 1e-12);
+    assert_eq!(iqr_res.tabs[0].rows[0][4], ResultCell::Empty, "N must stay blank on MedianIqr input");
+}
+
+#[test]
+fn fraction_of_total_suppresses_binomial_ci_on_negative_denominators_and_averaged_replicates() {
+    let ctx = TransformContext::default();
+
+    // FT-14a: Negative value in a row invalidates binomial CIs for ALL cells sharing that row denominator.
+    let neg_sheet = col_nums("col-neg", &[("A", &[10.0, 4.0]), ("B", &[-2.0, 6.0])]);
+    let spec = FractionOfTotalSpec { denominator: FractionDenominator::RowTotal, output_percent: false, ci_method: ProportionCiMethod::Wilson };
+    let an = AnalysisSpec::new("an-neg", "col-neg", AnalysisKind::FractionOfTotal(spec)).unwrap();
+    let res = execute_analysis_transform(&neg_sheet, &an, &ctx).unwrap();
+    assert_eq!(res.tabs[0].rows[0][1], ResultCell::Empty, "row 0 has negative entry -> CI omitted");
+    assert_eq!(res.tabs[0].rows[0][2], ResultCell::Empty);
+    assert!(matches!(res.tabs[0].rows[1][1], ResultCell::Number { .. }), "row 1 valid non-neg integer counts -> CI computed");
+
+    // FT-14b: Averaged raw replicates (>= 2 replicates) are sample means, not raw counts -> omit CI.
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 1).unwrap();
+    grp.data_sets[0].cells[0] = vec![num(4.0), num(6.0)];
+    grp.data_sets[1].cells[0] = vec![num(10.0), num(10.0)];
+    let rep_sheet = DataSheet::new("grp-rep-fot", "Rep FoT", TableArchetype::Grouped(grp)).unwrap();
+    let an_rep = AnalysisSpec::new("an-rep", "grp-rep-fot", AnalysisKind::FractionOfTotal(spec)).unwrap();
+    let res_rep = execute_analysis_transform(&rep_sheet, &an_rep, &ctx).unwrap();
+    assert_eq!(res_rep.tabs[0].rows[0][1], ResultCell::Empty, "averaged replicates must omit binomial CI");
+    assert!(res_rep.tabs[0].footnotes.iter().any(|f| f.contains("Omitted binomial")));
+}
+
+#[test]
+fn math_transform_column_asymmetric_ci_alpha_exclusions_subtitles_pharma_and_zero_x() {
+    use curvebook_doc::{
+        AsymmetricCiTransformPolicy, CellCoord, CellExclusionNote, ColumnDesignHint, ColumnTable, ConfidenceLevel, PlateCellOrigin, XColumnMode,
+    };
+
+    let ctx = TransformContext::default();
+
+    // FT-15 & D-11: ColumnTable AsymmetricEndpoints respects analysis confidence_level, excluded spread/N,
+    // swaps exclusion notes & plate origins on reversing transforms, and clears stale subcolumn titles.
+    let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSemN, 1, 2).unwrap();
+    col.data_sets[0].subcolumn_titles = vec![String::from("Mean"), String::from("SEM"), String::from("N")];
+    col.data_sets[0].cells[0] = vec![num(10.0), num(1.0), num(5.0)];
+    col.data_sets[0].cells[1] = vec![num(10.0), Cell { value: curvebook_doc::CellValue::Number(1.0), excluded: true }, num(5.0)];
+    let mut col_sheet = DataSheet::new("col-asym", "Col Asym", TableArchetype::Column(col)).unwrap();
+    col_sheet.exclusion_notes.push(CellExclusionNote {
+        coord: CellCoord::new(0, 0, 1),
+        reason_tag: String::from("note"),
+        note: String::from("spread note"),
+        timestamp_utc: String::new(),
+    });
+    col_sheet.plate_well_origins.push(PlateCellOrigin { coord: CellCoord::new(0, 0, 1), well: String::from("A1") });
+
+    let mut an = AnalysisSpec::new(
+        "an-col-asym",
+        "col-asym",
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform: Some(MathTransformPreset::Reciprocal),
+            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+            pharmacology_preset: None,
+            interchange_xy: false,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::AsymmetricEndpoints,
+        }),
+    )
+    .unwrap();
+    an.confidence_level = ConfidenceLevel::from_percent(99.0).unwrap();
+    let res = execute_analysis_transform(&col_sheet, &an, &ctx).unwrap();
+    let out_sheet = res.analyzable_data.as_ref().unwrap();
+    let out_col = as_col(out_sheet);
+    assert_eq!(out_col.subcolumn_mode, SubcolumnMode::UpperLowerLimits);
+    assert!(out_col.data_sets[0].subcolumn_titles.is_empty(), "D-11: stale Mean/SEM/N subcolumn titles must be cleared");
+    let t99 = curvebook_math::dist::student_t_two_sided_isf(0.01, 4.0).unwrap();
+    assert_approx(out_col.data_sets[0].cells[0][0].active_number().unwrap(), 0.1, 1e-12);
+    assert_approx(out_col.data_sets[0].cells[0][1].active_number().unwrap(), 1.0 / (10.0 + t99), 1e-12);
+    assert_approx(out_col.data_sets[0].cells[0][2].active_number().unwrap(), 1.0 / (10.0 - t99), 1e-12);
+    assert!(out_col.data_sets[0].cells[1][1].excluded, "FT-15: excluded spread cell must remain excluded");
+    assert!(out_col.data_sets[0].cells[1][1].is_empty(), "FT-15: excluded spread must not generate CI bounds");
+    assert_eq!(out_sheet.exclusion_notes[0].coord, CellCoord::new(0, 0, 2), "FT-15: reversing transform must remap note subcol 1 -> 2");
+    assert_eq!(out_sheet.plate_well_origins[0].coord, CellCoord::new(0, 0, 2), "FT-15: reversing transform must remap origin subcol 1 -> 2");
+
+    // D-4: zero_x_substitute on pre-summarized X only replaces center (subcolumn 0), never SD=0.
+    let mut xy_zx = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSdN }, SubcolumnMode::Single, 1, 1).unwrap();
+    xy_zx.x_cells[0] = vec![num(0.0), num(0.0), num(3.0)];
+    xy_zx.data_sets[0].cells[0] = vec![num(5.0)];
+    let zx_sheet = DataSheet::new("xy-zx", "Zero X", TableArchetype::Xy(xy_zx)).unwrap();
+    let zx_out = execute_transform(
+        &zx_sheet,
+        &TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform: None,
+            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+            pharmacology_preset: None,
+            interchange_xy: false,
+            zero_x_substitute: Some(1e-6),
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        },
+        &ctx,
+    )
+    .unwrap();
+    let zx_xy = as_xy(&zx_out.data_sheet);
+    assert_approx(zx_xy.x_cells[0][0].active_number().unwrap(), 1e-6, 1e-15);
+    assert_approx(zx_xy.x_cells[0][1].active_number().unwrap(), 0.0, 1e-15);
+
+    // D-3: EadieHofstee & Scatchard drop unselected Y datasets instead of leaving stale columns.
+    let mut xy_eh = XyTable::new(SubcolumnMode::Single, 2, 2).unwrap();
+    xy_eh.x_cells = vec![vec![num(1.0)], vec![num(2.0)]];
+    xy_eh.data_sets[0].title = String::from("Keep");
+    xy_eh.data_sets[1].title = String::from("Drop");
+    xy_eh.data_sets[0].cells = vec![vec![num(2.0)], vec![num(6.0)]];
+    xy_eh.data_sets[1].cells = vec![vec![num(99.0)], vec![num(88.0)]];
+    let eh_sheet = DataSheet::new("xy-eh", "EH", TableArchetype::Xy(xy_eh)).unwrap();
+    for preset in [PharmacologyTransformPreset::EadieHofstee, PharmacologyTransformPreset::Scatchard] {
+        let out = execute_transform(
+            &eh_sheet,
+            &TransformAnalysisSpec::Math {
+                x_transform: None,
+                y_transform: None,
+                error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+                pharmacology_preset: Some(preset),
+                interchange_xy: false,
+                zero_x_substitute: None,
+                asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+            },
+            &TransformContext { selected_data_sets: vec![0], ..Default::default() },
+        )
+        .unwrap();
+        let out_xy = as_xy(&out.data_sheet);
+        assert_eq!(out_xy.data_sets.len(), 1, "{preset:?} must retain only selected dataset");
+        assert_eq!(out_xy.data_sets[0].title, "Keep");
+    }
+
+    // D-11: interchange_xy swaps x_subcolumn_titles and ds.subcolumn_titles.
+    let mut xy_sw = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::MeanSem, 1, 1).unwrap();
+    xy_sw.x_subcolumn_titles = vec![String::from("XMean"), String::from("XSD")];
+    xy_sw.data_sets[0].subcolumn_titles = vec![String::from("YMean"), String::from("YSEM")];
+    xy_sw.x_cells[0] = vec![num(1.0), num(0.1)];
+    xy_sw.data_sets[0].cells[0] = vec![num(10.0), num(0.5)];
+    let sw_sheet = DataSheet::new("xy-sw", "Swap", TableArchetype::Xy(xy_sw)).unwrap();
+    let sw_out = execute_transform(
+        &sw_sheet,
+        &TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform: None,
+            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+            pharmacology_preset: None,
+            interchange_xy: true,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        },
+        &TransformContext { selected_data_sets: vec![0], ..Default::default() },
+    )
+    .unwrap();
+    let sw_xy = as_xy(&sw_out.data_sheet);
+    assert_eq!(sw_xy.x_subcolumn_titles, vec!["YMean", "YSEM"]);
+    assert_eq!(sw_xy.data_sets[0].subcolumn_titles, vec!["XMean", "XSD"]);
+
+    // N8-2: LineweaverBurk with additional Y transform omits double-reciprocal OLS diagnostics tab.
+    let lb_sheet = xy_single("xy-lb", &[1.0, 2.0, 4.0], &[&[2.0, 3.0, 4.0]]);
+    let lb_an = AnalysisSpec::new(
+        "an-lb-extra",
+        "xy-lb",
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform: Some(MathTransformPreset::Log10),
+            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+            pharmacology_preset: Some(PharmacologyTransformPreset::LineweaverBurk),
+            interchange_xy: false,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        }),
+    )
+    .unwrap();
+    let lb_res = execute_analysis_transform(&lb_sheet, &lb_an, &ctx).unwrap();
+    assert!(lb_res.tabs.iter().all(|t| t.id != "lineweaver-burk-diagnostics"), "N8-2: extra Y transform must gate LB diagnostics");
+    assert!(lb_res.tabs[0].footnotes.iter().any(|f| f.contains("Lineweaver-Burk")));
+}
+
+#[test]
+fn select_rearrange_subject_column_validation_and_duplicate_warnings() {
+    // D-6: Non-MV subject_column is excluded from data columns and errors when no data columns remain.
+    let col_src = col_nums("col-subj", &[("ID", &[101.0, 102.0]), ("Resp", &[5.0, 9.0])]);
+    let out = execute_transform(
+        &col_src,
+        &TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Column,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: Some(0),
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+        },
+        &TransformContext::default(),
+    )
+    .unwrap();
+    let out_col = as_col(&out.data_sheet);
+    assert_eq!(out_col.data_sets.len(), 1, "D-6: subject_column must not remain as a data column");
+    assert_eq!(out_col.data_sets[0].title, "Resp");
+    assert_eq!(out_col.row_titles, vec!["101", "102"]);
+
+    // W6-2a: Grouped rearrangement with > 2 grouping variables returns InvalidSpec.
+    let mv_3grp = mv_sheet(
+        "mv-3grp",
+        &[
+            ("Subj", &[txt("S1"), txt("S2")]),
+            ("G1", &[txt("A"), txt("A")]),
+            ("G2", &[txt("B"), txt("B")]),
+            ("G3", &[txt("C"), txt("C")]),
+            ("Val", &[num(1.0), num(2.0)]),
+        ],
+    );
+    let err_3grp = execute_transform(
+        &mv_3grp,
+        &TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Grouped,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: Some(0),
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+        },
+        &TransformContext::default(),
+    );
+    assert!(matches!(err_3grp, Err(curvebook_transform::TransformError::InvalidSpec { .. })));
+
+    // W6-2b: Grouped rearrangement emits a warning when averaging duplicate (row, col, subject) cells.
+    let mv_dup = mv_sheet(
+        "mv-dup",
+        &[
+            ("Subj", &[txt("S1"), txt("S1")]),
+            ("Time", &[txt("T0"), txt("T0")]),
+            ("Arm", &[txt("Drug"), txt("Drug")]),
+            ("Val", &[num(10.0), num(20.0)]),
+        ],
+    );
+    let dup_out = execute_transform(
+        &mv_dup,
+        &TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Grouped,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: Some(0),
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+        },
+        &TransformContext::default(),
+    )
+    .unwrap();
+    assert!(dup_out.warnings.iter().any(|w| w.contains("averaged duplicate observations")));
+
+    // W6-3: Ambiguous multiple numeric continuous columns in subject rearrangement returns InvalidSpec.
+    let mv_ambig = mv_sheet(
+        "mv-ambig",
+        &[
+            ("Subj", &[txt("S1"), txt("S2")]),
+            ("Group", &[txt("A"), txt("B")]),
+            ("Response", &[num(10.0), num(20.0)]),
+            ("Covariate", &[num(1.0), num(2.0)]),
+        ],
+    );
+    let err_ambig = execute_transform(
+        &mv_ambig,
+        &TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Column,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: Some(0),
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+        },
+        &TransformContext::default(),
+    );
+    assert!(matches!(err_ambig, Err(curvebook_transform::TransformError::InvalidSpec { .. })));
+}
+
+#[test]
+fn formula_rng_propagation_text_trichotomy_and_null_column_shadowing() {
+    use curvebook_doc::{MultipleVariablesTable, VariableColumn, VariableRole, VariableSource};
+    use curvebook_transform::{
+        DependencyTarget, FormulaValue, evaluate_calculated_variables, evaluate_formula_for_sheet, extract_dependencies, parse_formula,
+    };
+
+    // FT-16: Independent RNG streams across aggregate and window subexpressions.
+    let sheet = col_nums("col-rng", &[("X", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])]);
+    let agg_diff = evaluate_formula_for_sheet("mean(gauss(0, 1)) - mean(gauss(0, 1))", &sheet, None).unwrap();
+    let d0 = agg_diff[0].as_finite_f64().unwrap();
+    assert!(d0.abs() > 1e-12, "FT-16: two mean(gauss(0, 1)) calls must not share identical RNG counter (got diff {d0})");
+    let win_diff = evaluate_formula_for_sheet("cumsum(rnd(0, 1)) - cumsum(rnd(0, 1))", &sheet, None).unwrap();
+    assert!(win_diff.iter().any(|v| v.as_finite_f64().unwrap_or(0.0).abs() > 1e-12), "FT-16: two cumsum(rnd(0, 1)) calls must draw distinct streams");
+
+    // FT-23: Case-insensitive text ordering satisfies trichotomy with `==`/`!=`.
+    let txt_sheet = mv_sheet("col-txt", &[("A", &[txt("a"), txt("b"), txt("A")])]);
+    let eq = evaluate_formula_for_sheet("A == \"A\"", &txt_sheet, None).unwrap();
+    let le = evaluate_formula_for_sheet("A <= \"A\"", &txt_sheet, None).unwrap();
+    let ge = evaluate_formula_for_sheet("A >= \"A\"", &txt_sheet, None).unwrap();
+    let lt = evaluate_formula_for_sheet("A < \"A\"", &txt_sheet, None).unwrap();
+    let gt = evaluate_formula_for_sheet("A > \"A\"", &txt_sheet, None).unwrap();
+    assert_eq!(
+        (eq[0].as_bool(), le[0].as_bool(), ge[0].as_bool(), lt[0].as_bool(), gt[0].as_bool()),
+        (Some(true), Some(true), Some(true), Some(false), Some(false))
+    );
+    assert_eq!(gt[1].as_bool(), Some(true), "\"b\" > \"A\" under case-folded ordering");
+
+    // D-10: Exact column titled "Null" beats null literal and is tracked in DAG; missing "Null" column falls back to Missing.
+    let no_null_res = evaluate_formula_for_sheet("null", &sheet, None).unwrap();
+    assert!(matches!(no_null_res[0], FormulaValue::Missing));
+    let deps = extract_dependencies(&parse_formula("Null + 1").unwrap());
+    assert!(deps.contains(&DependencyTarget::ColumnName(String::from("Null"))), "D-10: Null column must be tracked in DAG");
+
+    let mut mv = MultipleVariablesTable::new(0, 2).unwrap();
+    mv.variables.push(VariableColumn {
+        title: String::from("Null"),
+        role: VariableRole::Calculated,
+        role_inferred: false,
+        source: VariableSource::Calculated { formula: String::from("5") },
+        cells: vec![empty(), empty()],
+        display_decimals: None,
+        level_order: Default::default(),
+    });
+    mv.variables.push(VariableColumn {
+        title: String::from("Out"),
+        role: VariableRole::Calculated,
+        role_inferred: false,
+        source: VariableSource::Calculated { formula: String::from("Null + 10") },
+        cells: vec![empty(), empty()],
+        display_decimals: None,
+        level_order: Default::default(),
+    });
+    let order = evaluate_calculated_variables(&mut mv, None).unwrap();
+    assert_eq!(order, vec![0, 1], "D-10: Out must topologically depend on Null column");
+    assert_approx(mv.variables[1].cells[0].active_number().unwrap(), 15.0, 1e-12);
+}

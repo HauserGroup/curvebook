@@ -971,7 +971,7 @@ fn external_archive_post_tests_and_replicate_handling_translate_or_block() {
         ("Bonferroni-Dunn is Bonferroni", post("ALL_VS_ALL", "STATISTICAL", "BONFERRONI_DUNN"), Some(MultiplicityMethod::Bonferroni)),
         ("Bonferroni-Sidak is Sidak", post("ALL_VS_ALL", "STATISTICAL", "BONFERRONI_SIDAK"), Some(MultiplicityMethod::Sidak)),
         ("two-stage FDR", post("ALL_VS_ALL", "FDR", "BENJAMINI_KRIEGER_YEKUTIELI"), Some(MultiplicityMethod::TwoStageBkyFdr)),
-        ("no correction", post("ALL_VS_ALL", "NO_CORRECTION", "TUKEY"), Some(MultiplicityMethod::None)),
+        ("no correction uses Fisher LSD", post("ALL_VS_ALL", "NO_CORRECTION", "TUKEY"), Some(MultiplicityMethod::FisherLsd)),
         ("no test", post("ALL_VS_ALL", "STATISTICAL", "NO_TEST"), Some(MultiplicityMethod::None)),
         ("Dunnett keeps sheet control", post("CONTROL_VS_ALL", "STATISTICAL", "DUNNET"), Some(MultiplicityMethod::Dunnett { control_column: 2 })),
         ("unknown test name blocks", post("ALL_VS_ALL", "STATISTICAL", "UNKNOWN_POST_TEST"), None),
@@ -1028,22 +1028,28 @@ fn external_archive_post_tests_and_replicate_handling_translate_or_block() {
 fn issue_77_bonferroni_sidak_maps_to_sidak_across_anova_designs() {
     use curvebook_doc::{FactorialAnovaSpec, MultiplicityMethod, OneWayAnovaSpec};
 
-    let make_params = |design: &str, family: &str, test: &str, adjusted_p: bool| {
+    let make_params = |class: &str, design: &str, family: &str, test: &str, adjusted_p: bool| {
+        let mut pairwise_design = json!({"type": family, "controlID": {"col": {"idx": 0}}});
+        let mut pairwise_tests = json!({
+            "pairwiseDesign": pairwise_design,
+            "multipleComparisons": {
+                "type": "STATISTICAL",
+                "statistical": {
+                    "options": {"significanceLevel": 0.05},
+                    "report": {"adjustedPValues": adjusted_p},
+                    "test": test,
+                }
+            }
+        });
+        if class == "TWO_WAY_ANOVA" && family == "ALL_VS_ALL" {
+            pairwise_tests["meansDesignType"] = json!("COMPARE_CELLS_BY_COLUMNS_WITHIN_ROWS_SEPARATE_FAMILIES");
+        }
+        let _ = &mut pairwise_design;
         json!({"content": {
             "experimentalDesign": design,
             "postTests": {
                 "type": "PAIRWISE_TESTS",
-                "pairwiseTests": {
-                    "pairwiseDesign": {"type": family, "controlID": {"col": {"idx": 0}}},
-                    "multipleComparisons": {
-                        "type": "STATISTICAL",
-                        "statistical": {
-                            "options": {"significanceLevel": 0.05},
-                            "report": {"adjustedPValues": adjusted_p},
-                            "test": test,
-                        }
-                    }
-                }
+                "pairwiseTests": pairwise_tests
             }
         }})
     };
@@ -1177,7 +1183,7 @@ fn issue_77_bonferroni_sidak_maps_to_sidak_across_anova_designs() {
     ];
 
     for &(label, class, design, family, test, adjusted_p, expected) in cases {
-        let tr = translate_analysis_parameters(class, &make_params(design, family, test, adjusted_p)).unwrap();
+        let tr = translate_analysis_parameters(class, &make_params(class, design, family, test, adjusted_p)).unwrap();
         let method = match &tr.kind {
             AnalysisKind::OneWayAnova(OneWayAnovaSpec { multiplicity, .. })
             | AnalysisKind::FactorialAnova(FactorialAnovaSpec { multiplicity, .. }) => multiplicity.method,
@@ -3891,4 +3897,391 @@ fn issue_79_transform_cached_view_table_crosswalk_verification() {
     assert_eq!(diag_bad.disagreements.len(), 1);
     assert_eq!(diag_bad.disagreements[0].key, "TransformedY");
     assert_eq!(diag_bad.disagreements[0].data_set_index, Some(1));
+}
+
+#[test]
+fn prism_replicate_ranges_and_cell_attributes_avoid_oom_and_bound_budget() {
+    use curvebook_format::prism::schema::ExternalDataSetJson;
+
+    // 1. Out-of-bounds replicate range indices (>= MAX_SUBCOLUMNS) must be ignored and
+    //    huge row ranges across 512 replicates must NOT clone 512x BTreeSets or OOM.
+    //    Use an exact `0~511` x `0~999999` dataset only after compact representation is in place,
+    //    and first verify that excessive disjoint `cellAttributes` range entries exceed the
+    //    archive budget cleanly when imported.
+    let mut many_ranges = Vec::new();
+    for i in 0..70_000_usize {
+        many_ranges.push((i * 2).to_string());
+    }
+    let huge_disjoint_rows = many_ranges.join(",");
+    let doc_json = br#"{"sheets":{"data":["sh-budget"]}}"#;
+    let sheet_json = br#"{"uid":"sh-budget","title":"Budget","table":{"uid":"tb-budget","format":"column","dataSets":["ds-budget"]}}"#;
+    let ds_budget_json = format!(
+        r#"{{"title":"Y","replicates":[{{"valueType":"real","cellAttributes":[{{"rows":"{huge_disjoint_rows}","attributes":["EXCLUDED"]}}]}}]}}"#
+    );
+    let zip = build_zip_entries(&[
+        ("document.json", doc_json),
+        ("data/sheets/sh-budget/sheet.json", sheet_json),
+        ("data/tables/tb-budget/data.csv", b"1\n2\n3\n"),
+        ("data/sets/ds-budget.json", ds_budget_json.as_bytes()),
+    ]);
+    let err = import_prism_bytes(&zip).unwrap_err();
+    assert!(matches!(err, FormatError::ZipBomb { .. }), "expected FormatError::ZipBomb on excessive disjoint cellAttributes ranges, got {err:?}");
+
+    // 2. Verify compact `ExternalDataSetJson::from_json` handles `0~511` x `0~999999` cleanly
+    //    with accurate membership and drops out-of-range replicate indices (`600~605`).
+    let compact_val = json!({
+        "title": "X",
+        "replicate ranges": [
+            {
+                "range": "0~511",
+                "replicate": {
+                    "valueType": "real",
+                    "cellAttributes": [{ "rows": "0~999999", "attributes": ["EXCLUDED", "CENSORED"] }]
+                }
+            },
+            {
+                "range": "600~605",
+                "replicate": {
+                    "valueType": "real",
+                    "cellAttributes": [{ "rows": "0~10", "attributes": ["EXCLUDED"] }]
+                }
+            }
+        ]
+    });
+    let parsed = ExternalDataSetJson::from_json(&compact_val).unwrap();
+    assert_eq!(parsed.replicates.len(), curvebook_doc::MAX_SUBCOLUMNS);
+    assert!(parsed.replicates[0].excluded_rows.contains(&0));
+    assert!(parsed.replicates[511].excluded_rows.contains(&999_999));
+    assert!(parsed.replicates[511].censored_rows.contains(&500_000));
+    assert!(!parsed.replicates[0].excluded_rows.contains(&1_000_000));
+}
+
+#[test]
+fn prism_rich_text_overlapping_runs_stay_linear_and_preserve_markup() {
+    use std::time::Instant;
+
+    // 1. Overlapping runs preserve exact markup semantics (bold + italic + superscript + subscript,
+    //    `start~end`, `start,len`, and single-index syntax).
+    let mixed = json!({
+        "string": "IC50 = 10x2",
+        "formatting": [
+            { "range": "0~3", "attributes": { "bold": true } },
+            { "range": "2,2", "attributes": { "baseline": "subscript" } },
+            { "range": "9", "attributes": { "italic": true } },
+            { "range": "10~10", "attributes": { "baseline": "superscript" } }
+        ]
+    });
+    let (markup, plain) = curvebook_format::prism::parse_rich_text_value(&mixed);
+    assert_eq!(plain, "IC50 = 10x2");
+    assert_eq!(markup, "<b>IC</b><b><sub>50</sub></b> = 10<i>x</i><sup>2</sup>");
+
+    // 2. Adversarial overlapping formatting runs (`50_000`-char string x `10_000` full-span runs)
+    //    must complete in linear time (well under 1s) instead of O(|formatting| * |string|).
+    let text = "a".repeat(50_000);
+    let runs: Vec<serde_json::Value> = (0..10_000).map(|_| json!({ "range": "0~50000", "attributes": { "bold": true } })).collect();
+    let hostile = json!({ "string": text, "formatting": runs });
+    let start = Instant::now();
+    let (out_markup, out_plain) = curvebook_format::prism::parse_rich_text_value(&hostile);
+    let elapsed = start.elapsed();
+    assert_eq!(out_plain.len(), 50_000);
+    assert_eq!(out_markup, format!("<b>{out_plain}</b>"));
+    assert!(elapsed.as_secs_f64() < 1.0, "parse_rich_text_value took {elapsed:?} on overlapping runs (expected linear time)");
+}
+
+#[test]
+fn prism_cached_transform_table_rejects_excessive_3d_cell_product() {
+    use curvebook_format::prism::schema::ArchiveIdIndex;
+    use curvebook_format::zip::{ZipIndex, ZipLimits, ZipReadOptions};
+
+    // 256 datasets x 256 replicates x 20 rows = 1,310,720 cells (> 1,000,000 cap).
+    // Also test the full 256 x 256 x 10,000 = 655,360,000 cells (~10.5 GiB pre-fix) payload.
+    let ds_uids: Vec<String> = (0..256).map(|i| format!("ds-{i}")).collect();
+    let view_sheet = json!({
+        "uid": "view-dos",
+        "table": {
+            "uid": "tbl-dos",
+            "format": "view",
+            "replicatesCount": 256,
+            "dataSets": ds_uids
+        }
+    });
+    let view_sheet_bytes = serde_json::to_vec(&view_sheet).unwrap();
+    let analysis_sheet = json!({ "preferredResultSheet": "rs-dos" });
+    let rs_json = json!({ "dataSheet": "view-dos" });
+    let rs_bytes = serde_json::to_vec(&rs_json).unwrap();
+    let csv_small_over = "\n".repeat(20);
+    let zip_small_over = build_zip_entries(&[
+        ("analyses/an-dos/result_sheets/rs-dos.json", &rs_bytes),
+        ("data/sheets/view-dos/sheet.json", &view_sheet_bytes),
+        ("data/tables/tbl-dos/data.csv", csv_small_over.as_bytes()),
+    ]);
+    let mut zip_index = ZipIndex::from_bytes_with_options(&zip_small_over, ZipLimits::default(), ZipReadOptions::external_interop()).unwrap();
+    let id_index = ArchiveIdIndex::from_zip_index(&zip_index);
+    let err = load_cached_transform_table(&mut zip_index, &id_index, "an-dos", analysis_sheet.as_object().unwrap()).unwrap_err();
+    assert!(matches!(err, FormatError::ZipBomb { .. }), "expected FormatError::ZipBomb on 256x256x20 cached transform table, got {err:?}");
+
+    // Full 256 x 256 x 10,000 (~10.5 GiB pre-fix) payload must also fail fast without allocating.
+    let csv_10k = "\n".repeat(10_000);
+    let zip_10k = build_zip_entries(&[
+        ("analyses/an-dos/result_sheets/rs-dos.json", &rs_bytes),
+        ("data/sheets/view-dos/sheet.json", &view_sheet_bytes),
+        ("data/tables/tbl-dos/data.csv", csv_10k.as_bytes()),
+    ]);
+    let mut zip_index_10k = ZipIndex::from_bytes_with_options(&zip_10k, ZipLimits::default(), ZipReadOptions::external_interop()).unwrap();
+    let id_index_10k = ArchiveIdIndex::from_zip_index(&zip_index_10k);
+    let err_10k = load_cached_transform_table(&mut zip_index_10k, &id_index_10k, "an-dos", analysis_sheet.as_object().unwrap()).unwrap_err();
+    assert!(matches!(err_10k, FormatError::ZipBomb { .. }), "expected FormatError::ZipBomb on 256x256x10000 cached transform table, got {err_10k:?}");
+}
+
+#[test]
+fn prism_multiplicity_fixes_no_correction_two_way_means_design_dunn_and_thresholds() {
+    use curvebook_doc::{FactorialAnovaSpec, FactorialComparisonFamilyMode, MultiplicityMethod, OneWayAnovaSpec};
+
+    // 1. Two-way ALL_VS_ALL maps meansDesignType, blocks COMPARE_CELLS & missing meansDesignType & DUNN.
+    let two_way_ok = translate_analysis_parameters(
+        "TWO_WAY_ANOVA",
+        &json!({"content": {
+            "experimentalDesign": "ORDINARY_ANOVA",
+            "postTests": {
+                "type": "PAIRWISE_TESTS",
+                "pairwiseTests": {
+                    "meansDesignType": "COMPARE_CELLS_BY_COLUMNS_WITHIN_ROWS_SEPARATE_FAMILIES",
+                    "pairwiseDesign": { "type": "ALL_VS_ALL" },
+                    "multipleComparisons": { "type": "NO_CORRECTION", "statistical": { "options": { "significanceLevel": 0.01 } } }
+                }
+            }
+        }}),
+    )
+    .unwrap();
+    assert!(two_way_ok.blocking_options.is_empty(), "{:?}", two_way_ok.blocking_options);
+    assert_eq!(two_way_ok.confidence_level.map(|c| c.percent()), Some(99.0));
+    let AnalysisKind::FactorialAnova(FactorialAnovaSpec { multiplicity, control_factor, comparison_family_mode, .. }) = two_way_ok.kind else {
+        panic!("expected FactorialAnova");
+    };
+    assert_eq!(multiplicity.method, MultiplicityMethod::FisherLsd);
+    assert!((multiplicity.threshold - 0.01).abs() < 1e-12);
+    assert_eq!(control_factor, Some(1));
+    assert_eq!(comparison_family_mode, FactorialComparisonFamilyMode::PerSliceFamilies);
+
+    for bad_two_way in [
+        json!({"content": {"experimentalDesign": "ORDINARY_ANOVA", "postTests": {"type": "PAIRWISE_TESTS", "pairwiseTests": {
+            "meansDesignType": "COMPARE_CELLS", "pairwiseDesign": {"type": "ALL_VS_ALL"},
+            "multipleComparisons": {"type": "STATISTICAL", "statistical": {"test": "TUKEY"}}
+        }}}}),
+        json!({"content": {"experimentalDesign": "ORDINARY_ANOVA", "postTests": {"type": "PAIRWISE_TESTS", "pairwiseTests": {
+            "meansDesignType": "COMPARE_COLUMNS", "pairwiseDesign": {"type": "ALL_VS_ALL"},
+            "multipleComparisons": {"type": "STATISTICAL", "statistical": {"test": "DUNN"}}
+        }}}}),
+        json!({"content": {"experimentalDesign": "ORDINARY_ANOVA", "postTests": {"type": "PAIRWISE_TESTS", "pairwiseTests": {
+            "pairwiseDesign": {"type": "ALL_VS_ALL"},
+            "multipleComparisons": {"type": "STATISTICAL", "statistical": {"test": "TUKEY"}}
+        }}}}),
+    ] {
+        let tr = translate_analysis_parameters("TWO_WAY_ANOVA", &bad_two_way).unwrap();
+        assert!(!tr.blocking_options.is_empty(), "expected blocking for {bad_two_way}");
+    }
+
+    // 2. FDR Q option and invalid thresholds.
+    let fdr_q = translate_analysis_parameters(
+        "ONE_WAY_ANOVA",
+        &json!({"content": {"experimentalDesign": "ORDINARY_ANOVA", "postTests": {"type": "PAIRWISE_TESTS", "pairwiseTests": {
+            "pairwiseDesign": {"type": "ALL_VS_ALL"},
+            "multipleComparisons": {"type": "FDR", "fdr": {"test": "TWO_STAGE_BKY", "options": {"q": 0.1}}}
+        }}}}),
+    )
+    .unwrap();
+    assert!(fdr_q.blocking_options.is_empty());
+    let AnalysisKind::OneWayAnova(OneWayAnovaSpec { multiplicity: fdr_mult, .. }) = fdr_q.kind else { panic!() };
+    assert!((fdr_mult.threshold - 0.1).abs() < 1e-12);
+
+    let bad_alpha = translate_analysis_parameters(
+        "ONE_WAY_ANOVA",
+        &json!({"content": {"experimentalDesign": "ORDINARY_ANOVA", "postTests": {"type": "PAIRWISE_TESTS", "pairwiseTests": {
+            "pairwiseDesign": {"type": "ALL_VS_ALL"},
+            "multipleComparisons": {"type": "STATISTICAL", "statistical": {"test": "TUKEY", "options": {"significanceLevel": 1.5}}}
+        }}}}),
+    )
+    .unwrap();
+    assert!(!bad_alpha.blocking_options.is_empty());
+}
+
+#[test]
+fn prism_crosswalk_matches_rm_f_treatment_two_way_custom_titles_and_inhibitor_4pl_def() {
+    use curvebook_doc::{
+        AnalysisSpec, FactorialAnovaSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ResultProvenance, ResultScalarEntry, ResultSheet, SheetId,
+    };
+    use curvebook_format::extract_cached_analysis_reference_with_params;
+
+    // 1. One-way RM uses "F (treatment)".
+    let mut rm_spec = AnalysisSpec::new(
+        "res-rm",
+        "data-1",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            ..OneWayAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    rm_spec.id = SheetId::new("res-rm");
+    let mut rm_rs = ResultSheet::new_imported(rm_spec, "prism", "ONE_WAY_ANOVA", "test").unwrap();
+    rm_rs.provenance = ResultProvenance::Computed;
+    rm_rs.scalars = vec![
+        ResultScalarEntry { key: String::from("F (treatment)"), data_set_index: None, value: 8.5, units: None },
+        ResultScalarEntry { key: String::from("P value"), data_set_index: None, value: 0.01, units: None },
+    ];
+    let rm_cached = json!({"content": {"repeatedMeasuresGlmAnovaModel": {"anovaTable": {
+        "colFactor": {"fTest": {"f": 8.5, "pValue": {"value": 0.01}}},
+        "residual": {"ms": 999.0}
+    }}}});
+    let rm_diag = compare_recomputed_against_cached_results(&rm_rs, "ONE_WAY_ANOVA", &rm_cached, 1e-9, 1e-6);
+    assert_eq!(rm_diag.compared_count, 2);
+    assert!(rm_diag.disagreements.is_empty(), "{:?}", rm_diag.disagreements);
+
+    // 2. Two-way ANOVA with custom row_factor_title ("Dose").
+    let tw_spec = AnalysisSpec::new("res-tw", "data-1", AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).unwrap();
+    let mut tw_rs = ResultSheet::new(tw_spec).unwrap();
+    tw_rs.scalars = vec![
+        ResultScalarEntry { key: String::from("Dose: F"), data_set_index: None, value: 4.0, units: None },
+        ResultScalarEntry { key: String::from("Dose: P"), data_set_index: None, value: 0.02, units: None },
+        ResultScalarEntry { key: String::from("Treatment: F"), data_set_index: None, value: 9.0, units: None },
+        ResultScalarEntry { key: String::from("Treatment: P"), data_set_index: None, value: 0.001, units: None },
+        ResultScalarEntry { key: String::from("Dose × Treatment: F"), data_set_index: None, value: 2.0, units: None },
+        ResultScalarEntry { key: String::from("Dose × Treatment: P"), data_set_index: None, value: 0.25, units: None },
+        ResultScalarEntry { key: String::from("MS residual"), data_set_index: None, value: 1.5, units: None },
+    ];
+    let tw_cached = json!({"content": {"ordinaryAnovaModel": {"anovaTable": {
+        "rowFactor": {"fTest": {"f": 4.0, "pValue": {"value": 0.02}}},
+        "colFactor": {"fTest": {"f": 9.0, "pValue": {"value": 0.001}}},
+        "rowFactorVsColFactor": {"fTest": {"f": 2.0, "pValue": {"value": 0.25}}},
+        "residual": {"ms": 1.5}
+    }}}});
+    let tw_diag = compare_recomputed_against_cached_results(&tw_rs, "TWO_WAY_ANOVA", &tw_cached, 1e-9, 1e-6);
+    assert_eq!(tw_diag.compared_count, 7);
+    assert!(tw_diag.disagreements.is_empty(), "{:?}", tw_diag.disagreements);
+
+    // 3. (x-logic50) equation definition does NOT negate HillSlope in reference.
+    let params = json!({"content": {"model": {"equation": {
+        "name": "log(inhibitor) vs. response -- Variable slope (four parameters)",
+        "definition": "Y = Bottom + (Top - Bottom)/(1+10^((X-LogIC50)*HillSlope))"
+    }}}});
+    let results = json!({"content": {"models": {"m1": {
+        "id": {"model": {"name": "Model 1", "title": "log(inhibitor) vs. response -- Variable slope (four parameters)"}, "col": {"idx": 0}},
+        "value": {"parameters": {"HillSlope": {"s": {"value": {"estimate": -1.4}}}}}
+    }}}});
+    let ref_pos = extract_cached_analysis_reference_with_params("NONLINEAR_REGRESSION", Some(&params), &results);
+    assert!(!ref_pos.negate_inhibitor_4pl_hill_slope);
+    let nl_rs = ResultSheet {
+        scalars: vec![ResultScalarEntry { key: String::from("HillSlope"), data_set_index: Some(0), value: -1.4, units: None }],
+        ..ResultSheet::new(
+            AnalysisSpec::new("res-nl", "data-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_inhibitor_vs_response_4pl"))).unwrap(),
+        )
+        .unwrap()
+    };
+    let nl_diag = compare_recomputed_against_reference(&nl_rs, &ref_pos, 1e-9, 1e-6);
+    assert_eq!(nl_diag.compared_count, 1);
+    assert!(nl_diag.disagreements.is_empty(), "{:?}", nl_diag.disagreements);
+}
+
+#[test]
+fn prism_auc_outliers_blocking_and_writer_fidelity_regression_checks() {
+    use curvebook_doc::{
+        Cell, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, GroupedTable, InfoConstant, InfoSheet, NestedTable, ProjectDocument,
+        SubcolumnMode, TableArchetype, XColumnMode, XyTable,
+    };
+    use curvebook_format::prism::parse_archive_color;
+    use curvebook_palette::Rgba8;
+
+    // FI-11 + N3-3 blocking checks:
+    for auc_bad in [
+        json!({"content": {"calc": {"peak": {"height": {"minimumAmplitudePercentage": 10.0}}}}}),
+        json!({"content": {"data": {"handleReplicatesAs": "SUB_COLUMN"}}}),
+        json!({"content": {"calc": {"baseline": {"useSpecificValue": true, "value": "undefined"}}}}),
+        json!({"content": {"calc": {"peak": {"includeNegativePeaks": true}}}}),
+        json!({"content": {"calc": {"peak": {"width": {"minimumXUnitCount": 2.0}}}}}),
+    ] {
+        let tr = translate_analysis_parameters("AREA_UNDER_CURVE", &auc_bad).unwrap();
+        assert!(!tr.blocking_options.is_empty(), "AUC must block {auc_bad}");
+        assert_eq!(tr.verification, AnalysisVerificationStatus::Unverified);
+    }
+    for out_bad in [json!({"content": {"calc": {"method": "ROUT", "q": -1.0}}}), json!({"content": {"calc": {"method": "GRUBBS", "alpha": 1.2}}})] {
+        let tr = translate_analysis_parameters("IDENTIFY_OUTLIERS", &out_bad).unwrap();
+        assert!(!tr.blocking_options.is_empty(), "Outliers must block {out_bad}");
+        assert_eq!(tr.verification, AnalysisVerificationStatus::Unverified);
+    }
+
+    // E-2: rgba(..., 1) means opaque 255.
+    assert_eq!(parse_archive_color("rgba(220, 38, 38, 1)"), Some(Rgba8::rgb(220, 38, 38)));
+
+    // DELTA-core-1..3 + FI-13 + FI-14 + E-5 + E-6 round-trip checks:
+    let mut doc = ProjectDocument::new("Custom Export Title").unwrap();
+    let mut xy = XyTable::new_with_x_mode(XColumnMode::DateOrElapsedTime { unit_label: String::from("Hours") }, SubcolumnMode::Single, 1, 1).unwrap();
+    xy.x_display_decimals = None;
+    xy.data_sets[0].display_decimals = None;
+    xy.data_sets[0].subcolumn_titles = vec![String::from("Rep1")];
+    xy.x_cells[0][0] = Cell::number(1.0);
+    xy.data_sets[0].cells[0][0] = Cell::number(10.0);
+    doc.add_data_sheet(DataSheet::new("xy1", "TimeXY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 1, 1).unwrap();
+    grp.row_factor_title = String::from("Dose Factor");
+    grp.data_sets[0].cells[0] = vec![Cell::number(4.0)];
+    doc.add_data_sheet(DataSheet::new("g1", "Grp", TableArchetype::Grouped(grp)).unwrap()).unwrap();
+
+    let mut col_star = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap();
+    col_star.data_sets[0].cells[0][0] = Cell::text("WT*");
+    doc.add_data_sheet(DataSheet::new("c1", "StarText", TableArchetype::Column(col_star)).unwrap()).unwrap();
+
+    let mut nest = NestedTable::new(2, 2, 1).unwrap();
+    nest.groups[1].subcolumn_titles = vec![String::from("U1"), String::from("U2"), String::from("U3"), String::from("U4")];
+    nest.groups[1].cells[0] = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)];
+    doc.add_data_sheet(DataSheet::new("n1", "Nest", TableArchetype::Nested(nest)).unwrap()).unwrap();
+
+    let mut info = InfoSheet::new_preseeded("i1", "Meta").unwrap();
+    info.constants.push(InfoConstant::new("Conc", ConstantValue::Text(String::from("0042")), Some(String::from("uM"))).unwrap());
+    info.linked_data_sheets = vec![SheetId::new("xy1"), SheetId::new("g1")];
+    doc.add_info_sheet(info).unwrap();
+
+    let exp = export_prism_bytes_experimental(&doc).unwrap();
+    assert!(exp.warnings.iter().any(|w| w.message.contains("Custom Export Title")));
+    assert!(exp.warnings.iter().any(|w| w.message.contains("dropped units `uM`")));
+    assert!(exp.warnings.iter().any(|w| w.message.contains("preserves only the first")));
+
+    let re = import_prism_bytes(&exp.bytes).unwrap();
+    let TableArchetype::Xy(re_xy) = &re.document.data_sheets[0].archetype else { panic!() };
+    assert_eq!(re_xy.x_display_decimals, None);
+    assert_eq!(re_xy.data_sets[0].display_decimals, None);
+    let TableArchetype::Grouped(re_grp) = &re.document.data_sheets[1].archetype else { panic!() };
+    assert_eq!(re_grp.row_factor_title, "Dose Factor");
+    let TableArchetype::Column(re_col) = &re.document.data_sheets[2].archetype else { panic!() };
+    assert_eq!(re_col.data_sets[0].cell(0, 0), Some(&Cell::text("WT*")));
+    let TableArchetype::Nested(re_nest) = &re.document.data_sheets[3].archetype else { panic!() };
+    assert_eq!(re_nest.groups[1].biological_unit_count(), 4);
+    assert_eq!(re_nest.groups[1].cells[0][3], Cell::number(4.0));
+
+    // DELTA-core-2: Info-only doc emits currentSheetType="Info".
+    let mut info_only = ProjectDocument::new("Info Only").unwrap();
+    info_only.add_info_sheet(InfoSheet::new_preseeded("i-only", "Only Info").unwrap()).unwrap();
+    let info_exp = export_prism_bytes_experimental(&info_only).unwrap();
+    let info_zip = ZipArchive::from_bytes(&info_exp.bytes).unwrap();
+    let info_doc_json: serde_json::Value = serde_json::from_slice(info_zip.get("document.json").unwrap()).unwrap();
+    assert_eq!(info_doc_json["uiSettings"]["currentSheetType"], "Info");
+
+    // E-4: resolve_view_column_headers respects dataset-level series X and multi-subcolumn Y width.
+    let mut zw = curvebook_format::ZipWriter::new();
+    let mut add_j = |p: &str, v: serde_json::Value| zw.add_file(p, serde_json::to_vec(&v).unwrap()).unwrap();
+    add_j("document.json", json!({"formatVersion": "1-6-0", "sheets": {"analyses": ["an1"]}}));
+    add_j("analyses/an1/sheet.json", json!({"uid": "an1", "analysisClass": "CUSTOM", "preferredResultSheet": "rs1"}));
+    add_j("analyses/an1/result_sheets/rs1.json", json!({"uid": "rs1", "name": "Result", "dataSheet": "v1"}));
+    add_j(
+        "data/sheets/v1/sheet.json",
+        json!({"uid": "v1", "flags": ["ANALYSIS_VIEW"], "table": {
+            "uid": "t1", "format": "view", "dataFormat": "y_replicates", "replicatesCount": 2,
+            "xDataSet": "xs", "dataSets": ["ys"]
+        }}),
+    );
+    add_j("data/sets/xs.json", json!({"title": "GenX", "format": "series", "replicates": [{"valueType": "real"}]}));
+    add_j("data/sets/ys.json", json!({"title": "GroupA", "replicates": [{"valueType": "real"}, {"valueType": "real"}]}));
+    zw.add_file("data/tables/t1/data.csv", b"10,20\n".to_vec()).unwrap();
+    let e4_rep = import_prism_bytes(&zw.finish().unwrap()).unwrap();
+    assert_eq!(e4_rep.document.result_sheets[0].tabs[0].column_headers, vec!["GroupA (1)", "GroupA (2)"]);
 }

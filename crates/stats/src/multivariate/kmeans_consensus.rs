@@ -684,8 +684,21 @@ pub fn compute_kmeans_validity_indices(
     if n < 3 || p == 0 || k < 2 || k >= n {
         return Err(StatsError::InvalidParameter { name: "validity_k", value: k as f64 });
     }
-    if assignments.len() != n || dist_mat.len() != n {
+    if assignments.len() != n {
         return Err(StatsError::DimensionMismatch { expected: n, actual: assignments.len() });
+    }
+    if dist_mat.len() != n {
+        return Err(StatsError::DimensionMismatch { expected: n, actual: dist_mat.len() });
+    }
+    for r in rows {
+        if r.len() != p {
+            return Err(StatsError::DimensionMismatch { expected: p, actual: r.len() });
+        }
+    }
+    for row in dist_mat {
+        if row.len() != n {
+            return Err(StatsError::DimensionMismatch { expected: n, actual: row.len() });
+        }
     }
 
     let nf = n as f64;
@@ -1127,6 +1140,11 @@ pub fn consensus_optimal_k(
     let p = rows.first().map_or(0, Vec::len);
     if n < 4 || p == 0 {
         return Err(StatsError::InsufficientSampleSize { context: "consensus optimal-k clustering", required: 4, actual: n });
+    }
+    for r in rows {
+        if r.len() != p {
+            return Err(StatsError::DimensionMismatch { expected: p, actual: r.len() });
+        }
     }
     let n_distinct = count_distinct_rows(rows);
     let eff_min = k_min.max(2);

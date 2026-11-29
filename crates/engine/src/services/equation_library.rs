@@ -9,16 +9,24 @@
 //! (`user_equations.json`) is crash-safe and never partially written.
 
 use std::fmt::Write as _;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::ErrorKind;
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+use std::io::Read as _;
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use curvebook_doc::ErrorCode;
 use curvebook_fit::{CompiledDslModel, EquationCategory, ParametricModel, get_builtin_model};
+#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+use curvebook_platform::fs::read_regular_file_bytes_if_exists;
 #[cfg(not(target_arch = "wasm32"))]
-use curvebook_platform::fs::{read_regular_file_bytes_if_exists, write_atomic};
+use curvebook_platform::fs::write_atomic;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::EngineError;
+use crate::{EngineError, ExternalPathPolicy};
 
 /// Current on-disk JSON schema version for the user equation library store.
 pub const USER_EQUATION_LIBRARY_SCHEMA_VERSION: u32 = 1;
@@ -26,7 +34,7 @@ pub const USER_EQUATION_LIBRARY_SCHEMA_VERSION: u32 = 1;
 /// Canonical filename inside `CURVEBOOK_CONFIG_DIR`.
 pub const USER_EQUATION_LIBRARY_FILE_NAME: &str = "user_equations.json";
 
-/// Maximum file size permitted when reading `user_equations.json` (`4 MiB`).
+/// Maximum file size permitted when reading or writing `user_equations.json` (`4 MiB`).
 pub const MAX_USER_EQUATION_LIBRARY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Maximum number of saved user equations permitted in one store.
@@ -40,6 +48,9 @@ pub const MAX_USER_EQUATION_NAME_LEN: usize = 160;
 
 /// Maximum length of a user equation description in bytes.
 pub const MAX_USER_EQUATION_DESC_LEN: usize = 2_048;
+
+/// Maximum length of a single user equation's custom DSL source in bytes (`64 KiB`).
+pub const MAX_USER_EQUATION_DSL_BYTES: usize = 64 * 1024;
 
 /// One persisted user-defined equation entry in [`UserEquationStoreFile`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,13 +132,27 @@ pub struct ValidatedUserEquation {
 #[derive(Debug, Clone)]
 pub struct UserEquationLibrary {
     config_dir: PathBuf,
+    path_policy: ExternalPathPolicy,
 }
 
 impl UserEquationLibrary {
     /// Construct a library store rooted at an explicit configuration directory.
     #[must_use]
     pub fn new(config_dir: impl Into<PathBuf>) -> Self {
-        Self { config_dir: config_dir.into() }
+        Self { config_dir: config_dir.into(), path_policy: ExternalPathPolicy::Unconstrained }
+    }
+
+    /// Attach an [`ExternalPathPolicy`] confining reads and writes of `user_equations.json`.
+    #[must_use]
+    pub fn with_path_policy(mut self, policy: ExternalPathPolicy) -> Self {
+        self.path_policy = policy;
+        self
+    }
+
+    /// Borrow the active [`ExternalPathPolicy`] governing this library store.
+    #[must_use]
+    pub const fn path_policy(&self) -> &ExternalPathPolicy {
+        &self.path_policy
     }
 
     /// Resolve the default configuration directory from `CURVEBOOK_CONFIG_DIR` or OS standard paths.
@@ -188,14 +213,49 @@ impl UserEquationLibrary {
         self.config_dir.join(USER_EQUATION_LIBRARY_FILE_NAME)
     }
 
+    /// Validate that `user_equations.json` complies with `self.path_policy` and is not a symlink.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] if external access is disallowed,
+    /// `user_equations.json` is a symlink, or the resolved path escapes workdir confinement.
+    pub fn validate_store_path(&self) -> Result<PathBuf, EngineError> {
+        self.resolve_store_path()
+    }
+
+    fn resolve_store_path(&self) -> Result<PathBuf, EngineError> {
+        let candidate = self.store_path();
+        match &self.path_policy {
+            ExternalPathPolicy::RejectExternal => Err(EngineError::with_code(
+                ErrorCode::PathEscape,
+                "external filesystem access to the user equation library is disabled by session path policy",
+            )),
+            #[cfg(not(target_arch = "wasm32"))]
+            ExternalPathPolicy::Workdir(guard) => {
+                reject_symlink_store_file(&candidate)?;
+                let raw = candidate
+                    .to_str()
+                    .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
+                let resolved = guard.resolve(raw)?;
+                reject_symlink_store_file(&resolved)?;
+                Ok(resolved)
+            }
+            ExternalPathPolicy::Unconstrained => {
+                #[cfg(not(target_arch = "wasm32"))]
+                reject_symlink_store_file(&candidate)?;
+                Ok(candidate)
+            }
+        }
+    }
+
     /// Load the versioned store file from disk, returning an empty v1 store when absent.
     ///
     /// # Errors
-    /// Returns [`EngineError`] on I/O error, oversized file, invalid JSON, or unsupported version.
+    /// Returns [`EngineError`] on path-policy/symlink violation, I/O error, oversized file,
+    /// invalid JSON, or unsupported version.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load_store(&self) -> Result<UserEquationStoreFile, EngineError> {
-        let path = self.store_path();
-        let Some(bytes) = read_regular_file_bytes_if_exists(&path, MAX_USER_EQUATION_LIBRARY_BYTES)? else {
+        let path = self.resolve_store_path()?;
+        let Some(bytes) = read_store_bytes_no_symlink(&path)? else {
             return Ok(UserEquationStoreFile::default());
         };
         let mut store: UserEquationStoreFile = serde_json::from_slice(&bytes).map_err(|err| {
@@ -218,6 +278,7 @@ impl UserEquationLibrary {
     /// Load store stub on `wasm32` targets without host filesystem access.
     #[cfg(target_arch = "wasm32")]
     pub fn load_store(&self) -> Result<UserEquationStoreFile, EngineError> {
+        let _ = self.resolve_store_path()?;
         Ok(UserEquationStoreFile::default())
     }
 
@@ -226,17 +287,31 @@ impl UserEquationLibrary {
     fn persist_store(&self, store: &mut UserEquationStoreFile) -> Result<(), EngineError> {
         store.schema_version = USER_EQUATION_LIBRARY_SCHEMA_VERSION;
         store.equations.sort_by(|a, b| a.id.cmp(&b.id));
-        std::fs::create_dir_all(&self.config_dir).map_err(|err| {
-            EngineError::with_code(ErrorCode::IoError, format!("failed creating config dir `{}`: {err}", self.config_dir.display()))
-        })?;
         let bytes = serde_json::to_vec_pretty(store)
             .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed serializing user equations: {err}")))?;
-        write_atomic(&self.store_path(), &bytes)?;
+        if bytes.len() > MAX_USER_EQUATION_LIBRARY_BYTES {
+            return Err(EngineError::with_code(
+                ErrorCode::ResourceLimit,
+                format!(
+                    "user equation library serialized size ({} bytes) exceeds maximum limit ({MAX_USER_EQUATION_LIBRARY_BYTES} bytes)",
+                    bytes.len()
+                ),
+            )
+            .with_remediation("Remove unused user equations or shorten equation DSL/descriptions before saving."));
+        }
+        let path = self.resolve_store_path()?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed creating config dir `{}`: {err}", parent.display())))?;
+        }
+        let path = self.resolve_store_path()?;
+        write_atomic(&path, &bytes)?;
         Ok(())
     }
 
     #[cfg(target_arch = "wasm32")]
     fn persist_store(&self, _store: &mut UserEquationStoreFile) -> Result<(), EngineError> {
+        let _ = self.resolve_store_path()?;
         Err(EngineError::with_code(ErrorCode::UnsupportedFormat, "host user equation library persistence is unsupported on wasm32"))
     }
 
@@ -293,6 +368,23 @@ impl UserEquationLibrary {
             None => String::new(),
         };
 
+        let cloned_from_builtin = match req.cloned_from_builtin {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed.len() > MAX_USER_EQUATION_ID_LEN {
+                    return Err(EngineError::with_code(
+                        ErrorCode::BadInput,
+                        format!("`cloned_from_builtin` exceeds maximum length ({MAX_USER_EQUATION_ID_LEN} bytes)"),
+                    ));
+                } else {
+                    Some(trimmed.to_owned())
+                }
+            }
+            None => None,
+        };
+
         let validated = validate_user_equation_dsl(&id, &req.dsl_source)?;
         let entry = UserEquationEntry {
             id: id.clone(),
@@ -300,7 +392,7 @@ impl UserEquationLibrary {
             category,
             description,
             dsl_source: req.dsl_source.trim().to_owned(),
-            cloned_from_builtin: req.cloned_from_builtin.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            cloned_from_builtin,
             param_names: validated.param_names,
             mandatory_constants: validated.mandatory_constants,
             relational_constraints_count: validated.relational_constraints_count,
@@ -372,6 +464,168 @@ impl UserEquationLibrary {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn reject_symlink_store_file(path: &Path) -> Result<(), EngineError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(EngineError::with_code(ErrorCode::PathEscape, format!("refusing to follow symlinked user equation library `{}`", path.display()))
+                .with_remediation("Replace the symlink with a regular `user_equations.json` file inside the allowed directory."))
+        }
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(EngineError::with_code(ErrorCode::IoError, format!("failed inspecting user equation library `{}`: {err}", path.display()))),
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+const fn unix_store_open_flags() -> i32 {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    {
+        0x0004 | 0x0100
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64"
+        )
+    ))]
+    {
+        0x0800 | 0x0002_0000
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "arm", target_arch = "aarch64", target_arch = "powerpc", target_arch = "powerpc64")
+    ))]
+    {
+        0x0800 | 0x0001_0000
+    }
+    #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "mips", target_arch = "mips64")))]
+    {
+        0x0080 | 0x0002_0000
+    }
+    #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64")))]
+    {
+        0x4000 | 0x0002_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "arm",
+                target_arch = "aarch64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            )
+        )
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn is_unix_eloop(err: &std::io::Error) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    {
+        err.raw_os_error() == Some(62)
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        err.raw_os_error() == Some(40)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn read_store_bytes_no_symlink(path: &Path) -> Result<Option<Vec<u8>>, EngineError> {
+    reject_symlink_store_file(path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    let flags = unix_store_open_flags();
+    if flags != 0 {
+        opts.custom_flags(flags);
+    }
+    let file = match opts.open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) if is_unix_eloop(&err) => {
+            return Err(EngineError::with_code(
+                ErrorCode::PathEscape,
+                format!("refusing to follow symlinked user equation library `{}`", path.display()),
+            )
+            .with_remediation("Replace the symlink with a regular `user_equations.json` file inside the allowed directory."));
+        }
+        Err(err) => {
+            return Err(EngineError::with_code(ErrorCode::IoError, format!("failed opening user equation library `{}`: {err}", path.display())));
+        }
+    };
+    let meta = file
+        .metadata()
+        .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed inspecting user equation library `{}`: {err}", path.display())))?;
+    if !meta.file_type().is_file() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("user equation library `{}` must be a regular file", path.display())));
+    }
+    let max_u64 = u64::try_from(MAX_USER_EQUATION_LIBRARY_BYTES).unwrap_or(u64::MAX);
+    if meta.len() > max_u64 {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("user equation library `{}` exceeds maximum size ({MAX_USER_EQUATION_LIBRARY_BYTES} bytes)", path.display()),
+        ));
+    }
+    let reserve = usize::try_from(meta.len()).unwrap_or(0).min(MAX_USER_EQUATION_LIBRARY_BYTES);
+    let mut bytes = Vec::with_capacity(reserve);
+    file.take(max_u64.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed reading user equation library `{}`: {err}", path.display())))?;
+    if bytes.len() > MAX_USER_EQUATION_LIBRARY_BYTES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("user equation library `{}` exceeds maximum size ({MAX_USER_EQUATION_LIBRARY_BYTES} bytes)", path.display()),
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+fn read_store_bytes_no_symlink(path: &Path) -> Result<Option<Vec<u8>>, EngineError> {
+    reject_symlink_store_file(path)?;
+    Ok(read_regular_file_bytes_if_exists(path, MAX_USER_EQUATION_LIBRARY_BYTES)?)
+}
+
 /// Normalize a user equation ID into canonical lowercase snake_case.
 #[must_use]
 pub fn normalize_user_equation_id(raw: &str) -> String {
@@ -426,6 +680,12 @@ pub fn validate_user_equation_dsl(id: &str, dsl_source: &str) -> Result<Validate
     let trimmed = dsl_source.trim();
     if trimmed.is_empty() {
         return Err(EngineError::with_code(ErrorCode::BadInput, "`dsl_source` must not be empty"));
+    }
+    if trimmed.len() > MAX_USER_EQUATION_DSL_BYTES {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("`dsl_source` exceeds maximum length ({MAX_USER_EQUATION_DSL_BYTES} bytes)"),
+        ));
     }
     let compiled = CompiledDslModel::compile(id, trimmed).map_err(|err| {
         EngineError::with_code(ErrorCode::BadInput, format!("invalid custom equation DSL for `{id}`: {err}"))
@@ -957,5 +1217,134 @@ Ratio = \\
         let validated = validate_user_equation_dsl("unit_singular_transforms", dsl).expect("valid DSL");
         assert_eq!(validated.transforms_count, 3);
         assert_eq!(validated.relational_constraints_count, 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn save_rejects_oversized_fields_and_4mib_store_overflow_without_bricking_existing_store() {
+        let dir = std::env::temp_dir().join(format!("curvebook-eqlib-de6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let lib = UserEquationLibrary::new(&dir);
+
+        // Seed one valid equation on disk first.
+        lib.save(SaveUserEquationRequest {
+            id: String::from("seed_linear"),
+            name: String::from("Seed Linear"),
+            category: None,
+            description: None,
+            dsl_source: String::from("Y = A * X + B"),
+            cloned_from_builtin: None,
+            overwrite: true,
+        })
+        .expect("seed save");
+
+        // 1. Oversized `cloned_from_builtin` is rejected cleanly before writing.
+        let err_clone = lib
+            .save(SaveUserEquationRequest {
+                id: String::from("bad_clone"),
+                name: String::from("Bad Clone"),
+                category: None,
+                description: None,
+                dsl_source: String::from("Y = A * X + B"),
+                cloned_from_builtin: Some("x".repeat(MAX_USER_EQUATION_ID_LEN + 1)),
+                overwrite: false,
+            })
+            .expect_err("oversized cloned_from_builtin must fail");
+        assert_eq!(err_clone.code, ErrorCode::BadInput);
+
+        // 2. Oversized `dsl_source` is rejected cleanly before writing.
+        let big_comment = format!("Y = A * X + B\n# {}", "c".repeat(MAX_USER_EQUATION_DSL_BYTES));
+        let err_dsl = lib
+            .save(SaveUserEquationRequest {
+                id: String::from("bad_dsl"),
+                name: String::from("Bad DSL"),
+                category: None,
+                description: None,
+                dsl_source: big_comment,
+                cloned_from_builtin: None,
+                overwrite: false,
+            })
+            .expect_err("oversized dsl_source must fail");
+        assert_eq!(err_dsl.code, ErrorCode::BadInput);
+
+        // 3. Cumulative serialized store > MAX_USER_EQUATION_LIBRARY_BYTES fails BEFORE write_atomic.
+        let mut store = lib.load_store().expect("load seed store");
+        let pad_dsl = format!("Y = A * X + B\n# {}", "p".repeat(60_000));
+        let proto = store.equations[0].clone();
+        store.equations.clear();
+        for idx in 0..75 {
+            let mut e = proto.clone();
+            e.id = format!("big_eq_{idx:03}");
+            e.dsl_source = pad_dsl.clone();
+            store.equations.push(e);
+        }
+        let err_cap = lib.persist_store(&mut store).expect_err("store > 4 MiB must fail before write");
+        assert_eq!(err_cap.code, ErrorCode::ResourceLimit);
+
+        // Original on-disk store remains readable and intact.
+        let listed = lib.list().expect("existing store must stay loadable");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "seed_linear");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[test]
+    fn symlinked_store_file_is_rejected_for_read_and_write() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("curvebook-eqlib-de1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let workdir = root.join("work");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&workdir).expect("mkdir work");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+
+        let outside_existing = outside.join("secret.json");
+        std::fs::write(&outside_existing, r#"{"schema_version":1,"equations":[]}"#).expect("write secret");
+        symlink(&outside_existing, workdir.join(USER_EQUATION_LIBRARY_FILE_NAME)).expect("symlink existing");
+
+        let policy = ExternalPathPolicy::workdir(&workdir).expect("workdir policy");
+        let lib = UserEquationLibrary::new(&workdir).with_path_policy(policy.clone());
+
+        assert_eq!(lib.list().expect_err("list must reject symlink").code, ErrorCode::PathEscape);
+        assert_eq!(
+            lib.save(SaveUserEquationRequest {
+                id: String::from("esc_eq"),
+                name: String::from("Escape"),
+                category: None,
+                description: None,
+                dsl_source: String::from("Y = A * X + B"),
+                cloned_from_builtin: None,
+                overwrite: true,
+            })
+            .expect_err("save must reject symlink")
+            .code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(std::fs::read_to_string(&outside_existing).expect("read secret"), r#"{"schema_version":1,"equations":[]}"#);
+
+        // Dangling symlink pointing outside workdir must also be refused without creating the outside file.
+        std::fs::remove_file(workdir.join(USER_EQUATION_LIBRARY_FILE_NAME)).expect("rm old symlink");
+        let outside_dangling = outside.join("never_create.json");
+        symlink(&outside_dangling, workdir.join(USER_EQUATION_LIBRARY_FILE_NAME)).expect("symlink dangling");
+        assert_eq!(lib.list().expect_err("list must reject dangling symlink").code, ErrorCode::PathEscape);
+        assert_eq!(
+            lib.save(SaveUserEquationRequest {
+                id: String::from("esc_dangling"),
+                name: String::from("Escape Dangling"),
+                category: None,
+                description: None,
+                dsl_source: String::from("Y = A * X + B"),
+                cloned_from_builtin: None,
+                overwrite: true,
+            })
+            .expect_err("save must reject dangling symlink")
+            .code,
+            ErrorCode::PathEscape
+        );
+        assert!(!outside_dangling.exists(), "dangling symlink target must never be created");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

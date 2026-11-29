@@ -495,8 +495,8 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
                     clip: Some(r),
                 });
 
-                let lbl_x = (tx + ux * 5.0).clamp(r.x + 12.0, r.right() - 12.0);
-                let lbl_y = (ty + uy * 5.0).clamp(r.y + 10.0, r.bottom() - 4.0);
+                let lbl_x = crate::clamp_f64_safe(tx + ux * 5.0, r.x + 12.0, r.right() - 12.0);
+                let lbl_y = crate::clamp_f64_safe(ty + uy * 5.0, r.y + 10.0, r.bottom() - 4.0);
                 let anchor = if ux > 0.25 {
                     TextAnchor::Start
                 } else if ux < -0.25 {

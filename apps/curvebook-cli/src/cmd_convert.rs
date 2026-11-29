@@ -250,6 +250,9 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             for warning in &summary.warnings {
                 eprintln!("warning: {warning}");
             }
+            for warning in &summary.export_warnings {
+                eprintln!("warning: {warning}");
+            }
             println!(
                 "{verb} `{}` ({}) -> `{}` ({}, {} bytes)",
                 parsed.input_path, loaded.format_tag, summary.out_path, summary.format, summary.bytes_written
@@ -433,9 +436,6 @@ pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSumm
                     .map_err(|err| CliError::Runtime(format!("failed to create output directory `{}`: {err}", parent.display())))?;
             }
             write_atomic(req.out_path, &bytes)?;
-            for w in &export_warnings {
-                eprintln!("warning: {w}");
-            }
             return Ok(ExportOutcomeSummary {
                 out_path: req.out_path.to_string_lossy().into_owned(),
                 format: req.format.as_str(),

@@ -744,3 +744,252 @@ fn v9_result_export_provenance_and_csv_two_subcolumn_x() {
         assert_eq!(t.x_cells[0][1].active_number(), Some(0.1));
     }
 }
+
+#[test]
+fn v8_to_v9_migrations_remove_baseline_and_legacy_formulas() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BaselineOperation, ChecklistStatus, DerivedColumnFormula, ResultSheet, TableKind, TransformAnalysisSpec,
+    };
+    use curvebook_format::migrate_document_json;
+
+    // D-5: v8 RemoveBaseline JSON omitted `retain_unselected_columns`.
+    let mut rb_res = serde_json::to_value(
+        ResultSheet::new(
+            AnalysisSpec::new(
+                "res-rb",
+                "xy-1",
+                AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+                    baseline_columns: vec![0],
+                    operation: BaselineOperation::Difference,
+                    baseline_kind: None,
+                    retain_unselected_columns: false,
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    rb_res["analysis"]["kind"]["Transform"]["RemoveBaseline"].as_object_mut().unwrap().remove("retain_unselected_columns");
+
+    // D-7: v8 SelectAndTransform formula with `log(x)`, `int(y)`, string literal `"log(x)"`, `[int(z)]`, `log10(x)`, `count(A)`.
+    let st_res = serde_json::to_value(
+        ResultSheet::new(
+            AnalysisSpec::new(
+                "res-st",
+                "mv-1",
+                AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+                    filter_formula: Some(String::from("log(X) > 0 && Label != \"log(X)\"")),
+                    target_archetype: TableKind::MultipleVariables,
+                    derived_columns: vec![DerivedColumnFormula::new("Calc", "int(X) + log10(X) + [int(X)] + count(X)")],
+                    complete_rows_only: false,
+                    subject_column: None,
+                    row_title_column: None,
+                    contingency_count_column: None,
+                    include_variable_name_prefixes: false,
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let v8_doc = json!({
+        "schema_version": 8,
+        "title": "Legacy v8 Transforms",
+        "data_sheets": [],
+        "info_sheets": [],
+        "result_sheets": [rb_res, st_res],
+        "graph_sheets": [],
+        "layout_sheets": [],
+    });
+
+    let doc: curvebook_doc::ProjectDocument = serde_json::from_value(migrate_document_json(v8_doc, 8).unwrap()).unwrap();
+    assert_eq!(doc.schema_version, 9);
+
+    let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { retain_unselected_columns, .. }) = &doc.result_sheets[0].analysis.kind else {
+        panic!("expected RemoveBaseline");
+    };
+    assert!(*retain_unselected_columns, "D-5: v8 RemoveBaseline must default retain_unselected_columns to true");
+
+    let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) =
+        &doc.result_sheets[1].analysis.kind
+    else {
+        panic!("expected SelectAndTransform");
+    };
+    assert_eq!(filter_formula.as_deref(), Some("ln(X) > 0 && Label != \"log(X)\""));
+    assert_eq!(derived_columns[0].formula, "floor(X) + log10(X) + [int(X)] + count(X)");
+    assert!(doc.result_sheets[1].checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.explanation.contains("COUNT")));
+}
+
+#[test]
+fn v8_to_v9_migrations_remap_curve_and_pharma_equations() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, FitMethod, ModelComparisonSpec, NonlinearFitSpec, ParameterRule, ParameterScope, ResultSheet, WeightingScheme,
+    };
+    use curvebook_format::migrate_document_json;
+
+    // Build a realistic v8 JSON document exercising C-5 and C-6.
+    let make_nlr = |id: &str, eq_id: &str, rules: Vec<ParameterRule>, cmp: Option<ModelComparisonSpec>| -> Value {
+        let mut spec = NonlinearFitSpec::new(eq_id);
+        spec.method = FitMethod::LeastSquares;
+        spec.weighting = WeightingScheme::None;
+        spec.parameter_rules = rules;
+        spec.comparison = cmp;
+        let an = AnalysisSpec::new(id, "xy-1", AnalysisKind::NonlinearRegression(spec)).unwrap();
+        serde_json::to_value(ResultSheet::new(an).unwrap()).unwrap()
+    };
+
+    let rule = |name: &str, scope: ParameterScope, init: Option<f64>, lo: Option<f64>, hi: Option<f64>| ParameterRule {
+        name: String::from(name),
+        scope,
+        initial_override: init,
+        lower_bound: lo,
+        upper_bound: hi,
+    };
+
+    let v8_doc = json!({
+        "schema_version": 8,
+        "title": "Legacy v8 Equations",
+        "data_sheets": [],
+        "info_sheets": [],
+        "result_sheets": [
+            make_nlr("r-lor", "lorentzian", vec![rule("Width", ParameterScope::Constant(10.0), Some(8.0), Some(2.0), Some(20.0))], None),
+            make_nlr("r-sin", "sine_wave", vec![rule("Frequency", ParameterScope::Local, Some(0.5), None, None)], Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("sine_wave") })),
+            make_nlr("r-dsin", "damped_sine_wave", vec![rule("Frequency", ParameterScope::Constant(2.0), Some(4.0), Some(0.5), Some(5.0)), rule("Baseline", ParameterScope::Constant(1.0), None, None, None)], None),
+            make_nlr("r-sinc", "sinc_wave", vec![rule("Width", ParameterScope::Constant(2.0), None, None, None), rule("Center", ParameterScope::Constant(1.0), None, None, None), rule("Baseline", ParameterScope::Constant(0.0), None, None, None)], None),
+            make_nlr("r-5pl", "log_agonist_vs_response_5pl", vec![rule("LogXb", ParameterScope::Local, Some(-6.0), None, None)], None),
+            make_nlr("r-allo", "allosteric_ec50_shift", vec![rule("Kb", ParameterScope::Constant(100.0), Some(10.0), Some(1.0), Some(1000.0)), rule("alpha", ParameterScope::Constant(0.1), None, None, None)], None),
+            make_nlr("r-2ki", "two_sites_fit_ki", vec![rule("LogKi_1", ParameterScope::Local, None, None, None), rule("LogKi_2", ParameterScope::Local, None, None, None), rule("HotConc_nM", ParameterScope::Constant(5.0), None, None, None), rule("HotKd_nM", ParameterScope::Constant(2.0), None, None, None)], None),
+            make_nlr("r-assoc", "association_kinetics_one_conc", vec![rule("Kobs", ParameterScope::Local, Some(0.2), None, None)], None),
+            make_nlr("r-op-log", "operational_model_agonist", vec![rule("Emax", ParameterScope::SharedGlobal, Some(100.0), None, None)], None),
+            make_nlr("r-op-conc", "operational_model_agonist_conc", vec![rule("Emax", ParameterScope::SharedGlobal, Some(100.0), None, None)], None),
+        ],
+        "graph_sheets": [],
+        "layout_sheets": [],
+    });
+
+    let doc: curvebook_doc::ProjectDocument = serde_json::from_value(migrate_document_json(v8_doc, 8).unwrap()).unwrap();
+    let expect_nlr = |idx: usize| -> &NonlinearFitSpec {
+        let AnalysisKind::NonlinearRegression(spec) = &doc.result_sheets[idx].analysis.kind else {
+            panic!("expected NonlinearRegression at index {idx}");
+        };
+        spec
+    };
+
+    let lor = expect_nlr(0);
+    assert_eq!(
+        (
+            &lor.parameter_rules[0].scope,
+            lor.parameter_rules[0].initial_override,
+            lor.parameter_rules[0].lower_bound,
+            lor.parameter_rules[0].upper_bound
+        ),
+        (&ParameterScope::Constant(5.0), Some(4.0), Some(1.0), Some(10.0))
+    );
+
+    let sin = expect_nlr(1);
+    assert_eq!(
+        (sin.equation_id.as_str(), sin.comparison.as_ref().map(ModelComparisonSpec::alternative_equation_id)),
+        ("classic_sine_wave", Some("classic_sine_wave"))
+    );
+
+    let dsin = expect_nlr(2);
+    assert_eq!(
+        (
+            dsin.parameter_rules.len(),
+            dsin.parameter_rules[0].name.as_str(),
+            &dsin.parameter_rules[0].scope,
+            dsin.parameter_rules[0].lower_bound,
+            dsin.parameter_rules[0].upper_bound
+        ),
+        (1, "Wavelength", &ParameterScope::Constant(0.5), Some(0.2), Some(2.0))
+    );
+
+    let sinc = expect_nlr(3);
+    assert_eq!(
+        (sinc.parameter_rules.len(), sinc.parameter_rules[0].name.as_str(), &sinc.parameter_rules[0].scope),
+        (1, "Wavelength", &ParameterScope::Constant(4.0 * std::f64::consts::PI))
+    );
+
+    assert_eq!(expect_nlr(4).parameter_rules[0].name, "LogEC50");
+
+    let allo = expect_nlr(5);
+    assert_eq!(
+        (
+            allo.parameter_rules[0].name.as_str(),
+            &allo.parameter_rules[0].scope,
+            allo.parameter_rules[0].lower_bound,
+            allo.parameter_rules[0].upper_bound,
+            allo.parameter_rules[1].name.as_str(),
+            &allo.parameter_rules[1].scope,
+        ),
+        ("LogKB", &ParameterScope::Constant(2.0), Some(0.0), Some(3.0), "Logalpha", &ParameterScope::Constant(-1.0))
+    );
+
+    let ki2_names: Vec<&str> = expect_nlr(6).parameter_rules.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(ki2_names, vec!["LogKiHi", "LogKiLo", "HotNM", "HotKdNMHi", "HotKdNMLo"]);
+
+    assert_eq!((expect_nlr(7).equation_id.as_str(), expect_nlr(7).parameter_rules[0].name.as_str()), ("classic_one_phase_association", "K"));
+    assert_eq!(
+        (expect_nlr(8).equation_id.as_str(), expect_nlr(8).parameter_rules[0].name.as_str()),
+        ("operational_model_depletion_log", "EffectMax")
+    );
+    assert_eq!(
+        (expect_nlr(9).equation_id.as_str(), expect_nlr(9).parameter_rules[0].name.as_str()),
+        ("operational_model_depletion_conc", "EffectMax")
+    );
+}
+
+#[test]
+fn v8_to_v9_streamed_mv_formula_migration_preserves_v9_verbatim() {
+    use curvebook_doc::{MultipleVariablesTable, TableArchetype, VariableColumn, VariableRole, VariableSource};
+    use curvebook_format::save_project_bytes;
+
+    // Verify D-7 on streamed `.curvebook` archive with MultipleVariables calculated column:
+    // v8 archive rewrites `log(A) + int(A)` -> `ln(A) + floor(A)`, while v9 archive keeps `log(A) + int(A)` verbatim.
+    let mut mv = MultipleVariablesTable::new(0, 1).unwrap();
+    mv.variables.push(VariableColumn {
+        title: String::from("A"),
+        role: VariableRole::Continuous,
+        role_inferred: false,
+        source: VariableSource::Entered,
+        cells: vec![curvebook_doc::Cell::number(10.0)],
+        display_decimals: None,
+        level_order: Default::default(),
+    });
+    mv.variables.push(VariableColumn {
+        title: String::from("B"),
+        role: VariableRole::Calculated,
+        role_inferred: false,
+        source: VariableSource::Calculated { formula: String::from("log(A) + int(A)") },
+        cells: vec![curvebook_doc::Cell::number(1.0)],
+        display_decimals: None,
+        level_order: Default::default(),
+    });
+    let mut v9_proj = curvebook_doc::ProjectDocument::new("V9 Formula").unwrap();
+    v9_proj.add_data_sheet(curvebook_doc::DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    let v9_bytes = save_project_bytes(&v9_proj).unwrap();
+    let v9_reopened = open_project_bytes(&v9_bytes).unwrap();
+    let TableArchetype::MultipleVariables(v9_mv) = &v9_reopened.data_sheets[0].archetype else { panic!("mv") };
+    assert_eq!(v9_mv.variables[1].source, VariableSource::Calculated { formula: String::from("log(A) + int(A)") });
+
+    // Downgrade saved unpacked directory's manifest & document.json schema_version to 8 to exercise streamed v8 open.
+    let dir = TempDirGuard::new("w2b-v8-mv-formula").unwrap();
+    let unpacked = dir.child("legacy.curvebook.d");
+    save_project_unpacked_dir(&v9_proj, &unpacked).unwrap();
+    let doc_path = unpacked.join("document.json");
+    let mut doc_val: Value = serde_json::from_slice(&fs::read(&doc_path).unwrap()).unwrap();
+    doc_val["schema_version"] = json!(8);
+    let new_doc_bytes = serde_json::to_vec(&doc_val).unwrap();
+    fs::write(&doc_path, &new_doc_bytes).unwrap();
+    let manifest_path = unpacked.join("manifest.json");
+    let mut man_val: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    man_val["schema_version"] = json!(8);
+    man_val["document_crc32"] = json!(crc32fast::hash(&new_doc_bytes));
+    fs::write(&manifest_path, serde_json::to_vec(&man_val).unwrap()).unwrap();
+    let v8_opened = open_project_unpacked_dir(&unpacked).unwrap();
+    let TableArchetype::MultipleVariables(v8_mv) = &v8_opened.data_sheets[0].archetype else { panic!("mv") };
+    assert_eq!(v8_mv.variables[1].source, VariableSource::Calculated { formula: String::from("ln(A) + floor(A)") });
+}

@@ -14,7 +14,7 @@ mod inspect;
 
 pub use batch::{BatchCommandStep, BatchStepFailure, command_step_writes_filesystem};
 pub use equation_library::{
-    MAX_USER_EQUATION_LIBRARY_BYTES, MAX_USER_EQUATIONS, SaveUserEquationRequest, USER_EQUATION_LIBRARY_FILE_NAME,
+    MAX_USER_EQUATION_DSL_BYTES, MAX_USER_EQUATION_LIBRARY_BYTES, MAX_USER_EQUATIONS, SaveUserEquationRequest, USER_EQUATION_LIBRARY_FILE_NAME,
     USER_EQUATION_LIBRARY_SCHEMA_VERSION, UserEquationEntry, UserEquationLibrary, UserEquationStoreFile, ValidatedUserEquation,
     clone_builtin_equation_template, normalize_user_equation_id, validate_user_equation_dsl, validate_user_equation_id,
 };

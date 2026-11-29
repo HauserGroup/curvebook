@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, ConvergenceStrictness, DataSheet, DescriptiveSpec,
-    ErrorPropagationMode, FactorialAnovaSpec, FactorialComparisonFamilyMode, FitMethod, IdentifiabilityMode, MathTransformPreset,
+    AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, ConfidenceLevel, ConvergenceStrictness, DataSheet,
+    DescriptiveSpec, ErrorPropagationMode, FactorialAnovaSpec, FactorialComparisonFamilyMode, FitMethod, IdentifiabilityMode, MathTransformPreset,
     ModelComparisonMethod, ModelComparisonQuestion, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec,
     OneWayMethod, OutlierHandling, OutlierSpec, PairwiseComparisonRecord, ParameterRule, ParameterScope, ProjectDocument, RemlZeroVariancePolicy,
     RepeatedMeasuresDesign, ReplicateFitMode, ResultCell, ResultScalarEntry, ResultSheet, ResultTab, ResultTabKind, RmSphericityCorrection, SheetId,
     SubcolumnAggregation, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme,
-    WeightingSource, default_column_label,
+    WeightingSource, default_column_label, validate_confidence_level,
 };
 
 use crate::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
@@ -522,6 +522,8 @@ pub fn find_verified_analysis_design(key: &AnalysisDesignKey) -> Option<&'static
 pub struct TranslatedAnalysis {
     pub kind: AnalysisKind,
     pub verification: AnalysisVerificationStatus,
+    /// Optional confidence level derived from translated post-test `significanceLevel`.
+    pub confidence_level: Option<ConfidenceLevel>,
     /// Human-readable descriptions of options or equation settings that blocked lossless live translation.
     pub blocking_options: Vec<String>,
 }
@@ -730,9 +732,8 @@ pub const CACHED_SCALAR_LINKS: &[CachedScalarLink] = &[
     link(OW, "ordinaryAnovaModel.anovaTable.colFactor.fTest.pValue.value", "P value"),
     link(OW, "ordinaryAnovaModel.anovaTable.colFactor.r2", "R squared"),
     link(OW, "ordinaryAnovaModel.anovaTable.residual.ms", "MS residual"),
-    link(OW, "repeatedMeasuresGlmAnovaModel.anovaTable.colFactor.fTest.f", "F"),
+    link(OW, "repeatedMeasuresGlmAnovaModel.anovaTable.colFactor.fTest.f", "F (treatment)"),
     link(OW, "repeatedMeasuresGlmAnovaModel.anovaTable.colFactor.fTest.pValue.value", "P value"),
-    link(OW, "repeatedMeasuresGlmAnovaModel.anovaTable.residual.ms", "MS residual"),
     link(OW, "kruskalWallisTestModel.kruskalWallisTest.statistic", "Kruskal-Wallis H"),
     link(OW, "kruskalWallisTestModel.kruskalWallisTest.pValue.value", "P value"),
     link(OW, "friedmanTestModel.friedmanTest.pValue.value", "P value"),
@@ -1030,15 +1031,37 @@ fn collect_pairwise_refs_for_link(link: &CachedPairwiseLink, results_val: &serde
     }
 }
 
+/// Return `true` when `params.json` overrides `"log(inhibitor) vs. response -- variable slope (four parameters)"`
+/// with an explicit `(x-logic50)` definition matching CurveBook's unnegated HillSlope sign.
+fn params_has_inhibitor_4pl_positive_def(params_json: &serde_json::Value) -> bool {
+    let content = params_json.get("content").and_then(serde_json::Value::as_object).or_else(|| params_json.as_object());
+    let eq = get_obj(get_obj(content, "model"), "equation");
+    let Some(name) = get_str(eq, "name") else {
+        return false;
+    };
+    let definition = get_str(eq, "definition");
+    map_nonlinear_equation(name, definition).is_some_and(|m| m.equation_id == "log_inhibitor_vs_response_4pl" && !m.is_negated("HillSlope"))
+}
+
 /// Extract all crosswalked scalar and pairwise references from a `.prism` `results.json` document
 /// in one bounded pass.
 #[must_use]
 pub fn extract_cached_analysis_reference(foreign_class: &str, results_val: &serde_json::Value) -> CachedAnalysisReference {
+    extract_cached_analysis_reference_with_params(foreign_class, None, results_val)
+}
+
+/// Extract all crosswalked scalar and pairwise references from `.prism` `results.json`, consulting
+/// optional `parameters.json` (for example `(x-logic50)` equation definition overrides).
+#[must_use]
+pub fn extract_cached_analysis_reference_with_params(
+    foreign_class: &str,
+    params_val: Option<&serde_json::Value>,
+    results_val: &serde_json::Value,
+) -> CachedAnalysisReference {
     let class = foreign_class.trim();
-    let mut reference = CachedAnalysisReference {
-        negate_inhibitor_4pl_hill_slope: cached_results_has_negated_inhibitor_4pl_hill_slope(class, results_val),
-        ..CachedAnalysisReference::default()
-    };
+    let negate_hill =
+        cached_results_has_negated_inhibitor_4pl_hill_slope(class, results_val) && !params_val.is_some_and(params_has_inhibitor_4pl_positive_def);
+    let mut reference = CachedAnalysisReference { negate_inhibitor_4pl_hill_slope: negate_hill, ..CachedAnalysisReference::default() };
     for scalar_link in CACHED_SCALAR_LINKS.iter().filter(|l| l.foreign_class.eq_ignore_ascii_case(class)) {
         for (data_set_index, value, bound) in cached_values_with_bounds_for_link(scalar_link, results_val) {
             reference.scalars.push(CachedScalarRef {
@@ -1089,6 +1112,26 @@ fn scalar_display_meta(curvebook_key: &str, data_set_index: Option<usize>) -> (S
     (sym.to_owned(), label)
 }
 
+fn resolve_factorial_alias_scalar<'a>(recomputed: &'a ResultSheet, key: &str) -> Option<&'a ResultScalarEntry> {
+    if !matches!(&recomputed.analysis.kind, AnalysisKind::FactorialAnova(_)) {
+        return None;
+    }
+    let (nth_non_interaction, want_interaction, suffix) = match key {
+        "Row Factor: F" => (0, false, ": F"),
+        "Row Factor: P" => (0, false, ": P"),
+        "Column Factor: F" => (1, false, ": F"),
+        "Column Factor: P" => (1, false, ": P"),
+        "Row Factor × Column Factor: F" => (0, true, ": F"),
+        "Row Factor × Column Factor: P" => (0, true, ": P"),
+        _ => return None,
+    };
+    recomputed
+        .scalars
+        .iter()
+        .filter(|e| e.data_set_index.is_none() && e.value.is_finite() && e.key.ends_with(suffix) && e.key.contains(" × ") == want_interaction)
+        .nth(nth_non_interaction)
+}
+
 fn compare_scalar_ref(
     recomputed: &ResultSheet,
     scalar_ref: &CachedScalarRef,
@@ -1101,6 +1144,7 @@ fn compare_scalar_ref(
         .scalars
         .iter()
         .find(|e| e.key.eq_ignore_ascii_case(&scalar_ref.key) && e.data_set_index == scalar_ref.data_set_index && e.value.is_finite())
+        .or_else(|| if scalar_ref.data_set_index.is_none() { resolve_factorial_alias_scalar(recomputed, &scalar_ref.key) } else { None })
     else {
         return;
     };
@@ -1256,10 +1300,19 @@ pub fn translate_analysis_parameters(foreign_class: &str, params_json: &serde_js
     let content = params_json.get("content").and_then(serde_json::Value::as_object).or_else(|| params_json.as_object());
     let design_key = extract_analysis_design_key(row.foreign_class, params_json);
     let mut blocking = Vec::new();
+    let mut confidence_level = None;
     let kind = match row.foreign_class {
         "T_TESTS_AND_NONPARAMETRIC" => translate_two_group(content, &mut blocking),
-        "ONE_WAY_ANOVA" => translate_one_way_anova(content, &mut blocking),
-        "TWO_WAY_ANOVA" => translate_two_way_anova(content, &mut blocking),
+        "ONE_WAY_ANOVA" => {
+            let (k, cl) = translate_one_way_anova(content, &mut blocking);
+            confidence_level = cl;
+            k
+        }
+        "TWO_WAY_ANOVA" => {
+            let (k, cl) = translate_two_way_anova(content, &mut blocking);
+            confidence_level = cl;
+            k
+        }
         "NONLINEAR_REGRESSION" => translate_nonlinear(content, &mut blocking),
         "NORMALITY_TESTS" => translate_normality_tests(content, &mut blocking),
         "TRNSFORM" => translate_math_transform(content, &mut blocking),
@@ -1278,7 +1331,7 @@ pub fn translate_analysis_parameters(foreign_class: &str, params_json: &serde_js
     } else {
         AnalysisVerificationStatus::Unverified
     };
-    Some(TranslatedAnalysis { kind, verification, blocking_options: blocking })
+    Some(TranslatedAnalysis { kind, verification, confidence_level, blocking_options: blocking })
 }
 
 type JsonMap = serde_json::Map<String, serde_json::Value>;
@@ -1329,13 +1382,19 @@ fn translate_two_group(content: Option<&JsonMap>, blocking: &mut Vec<String>) ->
 
 struct ParsedPostTests {
     multiplicity: MultiplicitySpec,
+    confidence_level: Option<ConfidenceLevel>,
     control_factor: Option<usize>,
     comparison_family_mode: FactorialComparisonFamilyMode,
 }
 
 impl Default for ParsedPostTests {
     fn default() -> Self {
-        Self { multiplicity: MultiplicitySpec::default(), control_factor: None, comparison_family_mode: FactorialComparisonFamilyMode::Standard }
+        Self {
+            multiplicity: MultiplicitySpec::default(),
+            confidence_level: None,
+            control_factor: None,
+            comparison_family_mode: FactorialComparisonFamilyMode::Standard,
+        }
     }
 }
 
@@ -1534,6 +1593,63 @@ fn parse_selected_pairs_target(
 /// `selectedPairIDList` are skipped when at least one valid pair is present; empty lists,
 /// all-null placeholder lists, incomplete pairs, `STATISTICAL` with `NO_TEST`, unknown test names,
 /// and 2D `COMPARE_CELLS` targets stay explicitly blocked.
+fn parse_post_test_threshold(mc: Option<&JsonMap>, is_fdr: bool, blocking: &mut Vec<String>) -> (f64, Option<ConfidenceLevel>) {
+    let raw_opt = if is_fdr {
+        let opts = get_obj(get_obj(mc, "fdr"), "options");
+        opts.and_then(|o| o.get("q").or_else(|| o.get("Q")).or_else(|| o.get("desiredFdr")).or_else(|| o.get("significanceLevel")))
+    } else {
+        let opts = get_obj(get_obj(mc, "statistical"), "options");
+        opts.and_then(|o| o.get("significanceLevel"))
+    };
+    let Some(raw) = raw_opt else {
+        return (0.05, None);
+    };
+    let Some(alpha) = raw.as_f64().filter(|&v| v.is_finite() && v > 0.0 && v < 1.0) else {
+        let label = if is_fdr { "FDR threshold `Q`" } else { "statistical `significanceLevel`" };
+        blocking.push(format!("invalid {label}; must be finite in (0, 1)"));
+        return (0.05, None);
+    };
+    if is_fdr {
+        return (alpha, None);
+    }
+    let pct = (1.0 - alpha) * 100.0;
+    match validate_confidence_level(pct) {
+        Ok(cl) => (alpha, Some(cl)),
+        Err(_) => {
+            blocking.push(String::from("statistical `significanceLevel` yields confidence level outside [0.01, 99.99]%"));
+            (alpha, None)
+        }
+    }
+}
+
+fn map_all_vs_all_method(test: &str, is_two_way: bool, blocking: &mut Vec<String>) -> MultiplicityMethod {
+    match test {
+        "TUKEY" | "TUKEY_HSD" => MultiplicityMethod::TukeyHsd,
+        "HOLM_SIDAK" => MultiplicityMethod::HolmSidak,
+        "BONFERRONI_DUNN" | "BONFERRONI" => MultiplicityMethod::Bonferroni,
+        "BONFERRONI_SIDAK" | "SIDAK" => MultiplicityMethod::Sidak,
+        "DUNNET_T3" | "DUNNETT_T3" => MultiplicityMethod::DunnettT3,
+        "GAMES_HOWELL" => MultiplicityMethod::GamesHowell,
+        "TAMHANE_T2" => MultiplicityMethod::TamhaneT2,
+        "DUNN" if !is_two_way => MultiplicityMethod::DunnRankSum,
+        "BENJAMINI_HOCHBERG" => MultiplicityMethod::BenjaminiHochbergFdr,
+        "BENJAMINI_YEKUTIELI" => MultiplicityMethod::BenjaminiYekutieliFdr,
+        "TWO_STAGE_BKY" | "BENJAMINI_KRIEGER_YEKUTIELI" => MultiplicityMethod::TwoStageBkyFdr,
+        "FISHER_LSD" | "UNCORRECTED_FISHER_LSD" => MultiplicityMethod::FisherLsd,
+        other => {
+            blocking.push(format!("unmapped multipleComparisons test `{other}`"));
+            MultiplicityMethod::None
+        }
+    }
+}
+
+fn apply_two_way_all_vs_all_design(pairwise: Option<&JsonMap>, parsed: &mut ParsedPostTests, blocking: &mut Vec<String>) {
+    if let Some((tf, fm, _)) = map_two_way_means_design_type(pairwise, "all-versus-all", blocking) {
+        parsed.control_factor = Some(tf);
+        parsed.comparison_family_mode = fm;
+    }
+}
+
 fn parse_multiplicity(post_tests: Option<&JsonMap>, is_two_way: bool, blocking: &mut Vec<String>) -> ParsedPostTests {
     let mut parsed = ParsedPostTests::default();
     let Some(pt) = post_tests else {
@@ -1547,6 +1663,10 @@ fn parse_multiplicity(post_tests: Option<&JsonMap>, is_two_way: bool, blocking: 
     let mc_type = get_str(mc, "type");
     let design_obj = get_obj(pairwise, "pairwiseDesign");
     let family = get_str(design_obj, "type").unwrap_or("ALL_VS_ALL");
+    let is_fdr = mc_type == Some("FDR");
+    let (threshold, conf_level) = parse_post_test_threshold(mc, is_fdr, blocking);
+    parsed.multiplicity.threshold = threshold;
+    parsed.confidence_level = conf_level;
 
     let raw_test = match mc_type {
         Some("NO_CORRECTION") => {
@@ -1564,7 +1684,12 @@ fn parse_multiplicity(post_tests: Option<&JsonMap>, is_two_way: bool, blocking: 
                     parsed.control_factor = sel.control_factor;
                     parsed.comparison_family_mode = sel.family_mode;
                 }
-            } else if family != "ALL_VS_ALL" {
+            } else if family == "ALL_VS_ALL" {
+                parsed.multiplicity.method = MultiplicityMethod::FisherLsd;
+                if is_two_way {
+                    apply_two_way_all_vs_all_design(pairwise, &mut parsed, blocking);
+                }
+            } else {
                 blocking.push(format!("unadjusted pairwise comparison family `{family}`"));
             }
             return parsed;
@@ -1655,24 +1780,10 @@ fn parse_multiplicity(post_tests: Option<&JsonMap>, is_two_way: bool, blocking: 
             }
         }
         "ALL_VS_ALL" => {
-            parsed.multiplicity.method = match test {
-                "TUKEY" | "TUKEY_HSD" => MultiplicityMethod::TukeyHsd,
-                "HOLM_SIDAK" => MultiplicityMethod::HolmSidak,
-                "BONFERRONI_DUNN" | "BONFERRONI" => MultiplicityMethod::Bonferroni,
-                "BONFERRONI_SIDAK" | "SIDAK" => MultiplicityMethod::Sidak,
-                "DUNNET_T3" | "DUNNETT_T3" => MultiplicityMethod::DunnettT3,
-                "GAMES_HOWELL" => MultiplicityMethod::GamesHowell,
-                "TAMHANE_T2" => MultiplicityMethod::TamhaneT2,
-                "DUNN" => MultiplicityMethod::DunnRankSum,
-                "BENJAMINI_HOCHBERG" => MultiplicityMethod::BenjaminiHochbergFdr,
-                "BENJAMINI_YEKUTIELI" => MultiplicityMethod::BenjaminiYekutieliFdr,
-                "TWO_STAGE_BKY" | "BENJAMINI_KRIEGER_YEKUTIELI" => MultiplicityMethod::TwoStageBkyFdr,
-                "FISHER_LSD" | "UNCORRECTED_FISHER_LSD" => MultiplicityMethod::FisherLsd,
-                other => {
-                    blocking.push(format!("unmapped multipleComparisons test `{other}`"));
-                    MultiplicityMethod::None
-                }
-            };
+            parsed.multiplicity.method = map_all_vs_all_method(test, is_two_way, blocking);
+            if is_two_way {
+                apply_two_way_all_vs_all_design(pairwise, &mut parsed, blocking);
+            }
         }
         other => {
             blocking.push(format!("unmapped pairwise comparison family `{other}` with `{test}`"));
@@ -1709,7 +1820,7 @@ pub fn check_control_in_selection(kind: &AnalysisKind, selected: &[usize]) -> Re
     Ok(())
 }
 
-fn translate_one_way_anova(content: Option<&JsonMap>, blocking: &mut Vec<String>) -> AnalysisKind {
+fn translate_one_way_anova(content: Option<&JsonMap>, blocking: &mut Vec<String>) -> (AnalysisKind, Option<ConfidenceLevel>) {
     let rm = get_obj(content, "repeatedMeasures");
     let assume_sphericity = get_bool(rm, "assumeSphericity").unwrap_or(false);
     let design = get_str(content, "experimentalDesign").unwrap_or("ORDINARY_ANOVA");
@@ -1725,10 +1836,18 @@ fn translate_one_way_anova(content: Option<&JsonMap>, blocking: &mut Vec<String>
         }
     };
     let parsed = parse_multiplicity(get_obj(content, "postTests"), false, blocking);
-    AnalysisKind::OneWayAnova(OneWayAnovaSpec { method, compute_effect_sizes: true, multiplicity: parsed.multiplicity, ..OneWayAnovaSpec::default() })
+    (
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method,
+            compute_effect_sizes: true,
+            multiplicity: parsed.multiplicity,
+            ..OneWayAnovaSpec::default()
+        }),
+        parsed.confidence_level,
+    )
 }
 
-fn translate_two_way_anova(content: Option<&JsonMap>, blocking: &mut Vec<String>) -> AnalysisKind {
+fn translate_two_way_anova(content: Option<&JsonMap>, blocking: &mut Vec<String>) -> (AnalysisKind, Option<ConfidenceLevel>) {
     let design = get_str(content, "experimentalDesign").unwrap_or("ORDINARY_ANOVA");
     let repeated_measures = match design {
         "ORDINARY_ANOVA" => RepeatedMeasuresDesign::None,
@@ -1765,19 +1884,22 @@ fn translate_two_way_anova(content: Option<&JsonMap>, blocking: &mut Vec<String>
     let include_interaction = get_bool(get_obj(content, "options"), "includeInteractionTerm").unwrap_or(true);
     let max_interaction_order = if include_interaction { 2 } else { 1 };
     let parsed = parse_multiplicity(get_obj(content, "postTests"), true, blocking);
-    AnalysisKind::FactorialAnova(FactorialAnovaSpec {
-        max_interaction_order,
-        repeated_measures,
-        mixed_effects_reml,
-        fit_reml_on_missing,
-        sphericity_correction,
-        reml_zero_variance_policy,
-        compute_effect_sizes: true,
-        multiplicity: parsed.multiplicity,
-        control_factor: parsed.control_factor,
-        comparison_family_mode: parsed.comparison_family_mode,
-        ..FactorialAnovaSpec::default()
-    })
+    (
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            max_interaction_order,
+            repeated_measures,
+            mixed_effects_reml,
+            fit_reml_on_missing,
+            sphericity_correction,
+            reml_zero_variance_policy,
+            compute_effect_sizes: true,
+            multiplicity: parsed.multiplicity,
+            control_factor: parsed.control_factor,
+            comparison_family_mode: parsed.comparison_family_mode,
+            ..FactorialAnovaSpec::default()
+        }),
+        parsed.confidence_level,
+    )
 }
 
 /// Collapse ASCII whitespace runs, trim, and lowercase an external equation title.
@@ -2638,18 +2760,81 @@ fn translate_descriptive(content: Option<&JsonMap>, blocking: &mut Vec<String>) 
     })
 }
 
-fn translate_auc(content: Option<&JsonMap>, _blocking: &mut Vec<String>) -> AnalysisKind {
+fn translate_auc(content: Option<&JsonMap>, blocking: &mut Vec<String>) -> AnalysisKind {
+    match get_str(get_obj(content, "data"), "handleReplicatesAs") {
+        None | Some("AVERAGE") | Some("COLUMN") => {}
+        Some("SUB_COLUMN") => {
+            blocking.push(String::from("AUC per-subcolumn replicate handling `SUB_COLUMN` is not translated"));
+        }
+        Some(other) => {
+            blocking.push(format!("unmapped AUC handleReplicatesAs `{other}`"));
+        }
+    }
     let calc = get_obj(content, "calc");
     let baseline_obj = get_obj(calc, "baseline");
-    let baseline = if get_bool(baseline_obj, "useSpecificValue").unwrap_or(true) {
-        AucBaseline::Fixed { value: get_f64(baseline_obj, "value").unwrap_or(0.0) }
+    let use_specific = match baseline_obj.and_then(|b| b.get("useSpecificValue")) {
+        None => true,
+        Some(v) => match v.as_bool() {
+            Some(b) => b,
+            None => {
+                blocking.push(String::from("AUC baseline `useSpecificValue` is not boolean"));
+                true
+            }
+        },
+    };
+    let baseline = if use_specific {
+        let fixed_val = match baseline_obj.and_then(|b| b.get("value")) {
+            Some(raw) => match raw.as_f64().filter(|v| v.is_finite()) {
+                Some(v) => v,
+                None => {
+                    blocking.push(String::from("AUC specific baseline `value` is missing or non-numeric"));
+                    0.0
+                }
+            },
+            None => {
+                if get_bool(baseline_obj, "useSpecificValue") == Some(true) {
+                    blocking.push(String::from("AUC specific baseline missing numeric `value`"));
+                }
+                0.0
+            }
+        };
+        AucBaseline::Fixed { value: fixed_val }
     } else {
         AucBaseline::FirstPoint
     };
-    let peak_h = get_obj(get_obj(calc, "peak"), "height");
-    let min_peak_height = get_f64(peak_h, "minimumYUnitCount").filter(|&v| v >= 0.0).unwrap_or(0.0);
-    let min_area_fraction = get_f64(peak_h, "minimumAmplitudePercentage").map(|p| (p / 100.0).clamp(0.0, 1.0)).unwrap_or(0.0);
-    AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { baseline, min_peak_height, min_area_fraction, ..AreaUnderCurveSpec::default() })
+    let peak_obj = get_obj(calc, "peak");
+    if get_bool(calc, "includeNegativePeaks") == Some(true)
+        || get_bool(peak_obj, "includeNegativePeaks") == Some(true)
+        || get_bool(peak_obj, "peaksBelowBaseline") == Some(true)
+    {
+        blocking.push(String::from("AUC negative-peak / below-baseline integration is not translated"));
+    }
+    let peak_w = get_obj(peak_obj, "width");
+    if peak_obj.and_then(|p| get_f64(Some(p), "minimumWidth")).is_some_and(|w| w > 0.0)
+        || peak_w.and_then(|w| get_f64(Some(w), "minimumXUnitCount")).is_some_and(|w| w > 0.0)
+        || peak_w.and_then(|w| get_f64(Some(w), "minimumDataPointCount")).is_some_and(|c| c > 0.0)
+        || peak_obj.and_then(|p| get_f64(Some(p), "minimumXCount")).is_some_and(|c| c > 0.0)
+    {
+        blocking.push(String::from("AUC peak minimum-width / minimum-X-count filters are not translated"));
+    }
+    let peak_h = get_obj(peak_obj, "height");
+    let min_peak_height = match peak_h.and_then(|p| p.get("minimumYUnitCount")) {
+        None => 0.0,
+        Some(v) => match v.as_f64().filter(|&h| h.is_finite() && h >= 0.0) {
+            Some(h) => h,
+            None => {
+                blocking.push(String::from("invalid AUC `minimumYUnitCount` peak filter"));
+                0.0
+            }
+        },
+    };
+    if let Some(raw_amp) = peak_h.and_then(|p| p.get("minimumAmplitudePercentage"))
+        && raw_amp.as_f64().is_none_or(|p| !p.is_finite() || p != 0.0)
+    {
+        blocking
+            .push(String::from("AUC `minimumAmplitudePercentage` (peak height %) does not match CurveBook `min_area_fraction` (positive area %)"));
+    }
+    AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { baseline, min_peak_height, min_area_fraction: 0.0, ..AreaUnderCurveSpec::default() })
 }
 
 fn translate_outliers(content: Option<&JsonMap>, blocking: &mut Vec<String>) -> AnalysisKind {
@@ -2665,12 +2850,44 @@ fn translate_outliers(content: Option<&JsonMap>, blocking: &mut Vec<String>) -> 
     let calc = get_obj(content, "calc");
     let method = get_str(calc, "method").unwrap_or("ROUT");
     let spec = match method.to_ascii_uppercase().as_str() {
-        "ROUT" => OutlierSpec::Rout { fdr_q_percent: get_f64(calc, "q").filter(|&q| q > 0.0 && q <= 100.0).unwrap_or(1.0) },
+        "ROUT" => {
+            let q = match calc.and_then(|c| c.get("q")) {
+                None => 1.0,
+                Some(raw) => match raw.as_f64().filter(|&v| v.is_finite() && v > 0.0 && v <= 100.0) {
+                    Some(v) => v,
+                    None => {
+                        blocking.push(String::from("invalid ROUT outlier threshold `q`"));
+                        1.0
+                    }
+                },
+            };
+            OutlierSpec::Rout { fdr_q_percent: q }
+        }
         "GRUBBS_SINGLE" | "GRUBBS" => {
-            OutlierSpec::Grubbs { alpha: get_f64(calc, "alpha").filter(|&a| a > 0.0 && a < 1.0).unwrap_or(0.05), iterative: false }
+            let alpha = match calc.and_then(|c| c.get("alpha")) {
+                None => 0.05,
+                Some(raw) => match raw.as_f64().filter(|&v| v.is_finite() && v > 0.0 && v < 1.0) {
+                    Some(v) => v,
+                    None => {
+                        blocking.push(String::from("invalid Grubbs outlier threshold `alpha`"));
+                        0.05
+                    }
+                },
+            };
+            OutlierSpec::Grubbs { alpha, iterative: false }
         }
         "GRUBBS_ITERATIVE" | "ESD" => {
-            OutlierSpec::Grubbs { alpha: get_f64(calc, "alpha").filter(|&a| a > 0.0 && a < 1.0).unwrap_or(0.05), iterative: true }
+            let alpha = match calc.and_then(|c| c.get("alpha")) {
+                None => 0.05,
+                Some(raw) => match raw.as_f64().filter(|&v| v.is_finite() && v > 0.0 && v < 1.0) {
+                    Some(v) => v,
+                    None => {
+                        blocking.push(String::from("invalid Grubbs outlier threshold `alpha`"));
+                        0.05
+                    }
+                },
+            };
+            OutlierSpec::Grubbs { alpha, iterative: true }
         }
         other => {
             blocking.push(format!("unmapped outlier method `{other}`"));
@@ -2747,6 +2964,8 @@ struct LivePromotionRequest<'a> {
     analysis_class: &'a str,
     clamped_title: &'a str,
     kind: &'a AnalysisKind,
+    confidence_level: Option<ConfidenceLevel>,
+    params_val: Option<&'a serde_json::Value>,
     selected_data_sets: Vec<usize>,
     sheet_obj: &'a JsonMap,
 }
@@ -2758,12 +2977,16 @@ fn build_promoted_live_analysis(
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<(ResultSheet, PromotedAnalysisRef), FormatError> {
     let mut spec = AnalysisSpec::new(req.sid.clone(), req.src_id.clone(), req.kind.clone())?;
+    if let Some(cl) = req.confidence_level {
+        spec.confidence_level = cl;
+    }
     spec.selected_data_sets = req.selected_data_sets;
     spec.set_custom_title(Some(req.clamped_title.to_owned()))?;
     let rs = ResultSheet::new(spec)?;
 
     let results_val = load_analysis_json(zip_index, id_index, req.analysis_uid, "results.json", warnings)?;
-    let reference = results_val.as_ref().map(|rv| extract_cached_analysis_reference(req.analysis_class, rv)).unwrap_or_default();
+    let reference =
+        results_val.as_ref().map(|rv| extract_cached_analysis_reference_with_params(req.analysis_class, req.params_val, rv)).unwrap_or_default();
     let fallback_tabs = import_result_tabs_3hop(zip_index, id_index, req.analysis_uid, req.sheet_obj, warnings)?;
     let fallback_scalars = results_val.as_ref().map(extract_cached_scalars).unwrap_or_default();
     let (abs_tol, rel_tol) =
@@ -2864,6 +3087,8 @@ pub(crate) fn import_external_analyses(
                     analysis_class,
                     clamped_title: &clamped_title,
                     kind: &tr.kind,
+                    confidence_level: tr.confidence_level,
+                    params_val: params_val.as_ref(),
                     selected_data_sets,
                     sheet_obj,
                 },
@@ -3195,26 +3420,7 @@ fn load_single_result_tab(
     }))
 }
 
-fn resolve_view_column_headers(
-    zip_index: &mut ZipIndex<'_>,
-    id_index: &ArchiveIdIndex,
-    view_sheet: &ExternalDataSheetJson,
-) -> Result<Vec<String>, FormatError> {
-    let mut headers = Vec::new();
-    if let Some(x_uid) = view_sheet.table.x_data_set.as_deref()
-        && !view_sheet.table.x_data_set_format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("series"))
-    {
-        let x_title = read_dataset_title(zip_index, id_index, x_uid)?.unwrap_or_else(|| String::from("X"));
-        headers.push(x_title);
-    }
-    for (idx, ds_uid) in view_sheet.table.data_sets.iter().take(MAX_RESULT_TAB_COLS).enumerate() {
-        let title = read_dataset_title(zip_index, id_index, ds_uid)?.unwrap_or_else(|| default_column_label(idx));
-        headers.push(title);
-    }
-    Ok(headers)
-}
-
-fn read_dataset_title(zip_index: &mut ZipIndex<'_>, id_index: &ArchiveIdIndex, uid: &str) -> Result<Option<String>, FormatError> {
+fn read_dataset_meta(zip_index: &mut ZipIndex<'_>, id_index: &ArchiveIdIndex, uid: &str) -> Result<Option<ExternalDataSetJson>, FormatError> {
     let IdLookup::Found(path) = id_index.find_dataset_json(uid) else {
         return Ok(None);
     };
@@ -3222,10 +3428,60 @@ fn read_dataset_title(zip_index: &mut ZipIndex<'_>, id_index: &ArchiveIdIndex, u
         return Ok(None);
     };
     match parse_bounded_json_outcome(&bytes) {
-        BoundedJsonOutcome::Value(val) => Ok(ExternalDataSetJson::from_json(&val).and_then(|ds| ds.title_plain)),
+        BoundedJsonOutcome::Value(val) => Ok(ExternalDataSetJson::from_json(&val)),
         BoundedJsonOutcome::BudgetExceeded(err) => Err(err),
         BoundedJsonOutcome::SyntaxOrType(_) => Ok(None),
     }
+}
+
+fn resolve_view_column_headers(
+    zip_index: &mut ZipIndex<'_>,
+    id_index: &ArchiveIdIndex,
+    view_sheet: &ExternalDataSheetJson,
+) -> Result<Vec<String>, FormatError> {
+    let mut headers = Vec::new();
+    if let Some(x_uid) = view_sheet.table.x_data_set.as_deref() {
+        let x_meta = read_dataset_meta(zip_index, id_index, x_uid)?;
+        let x_fmt = view_sheet.table.x_data_set_format.as_deref().or_else(|| x_meta.as_ref().and_then(|ds| ds.format.as_deref()));
+        let x_width = match x_fmt.map(str::to_ascii_lowercase).as_deref() {
+            Some("series") => 0,
+            Some("y_errorbar" | "date_se") => 2,
+            _ => 1,
+        };
+        if x_width > 0 {
+            let x_title = x_meta.and_then(|ds| ds.title_plain).unwrap_or_else(|| String::from("X"));
+            headers.push(x_title.clone());
+            if x_width == 2 && headers.len() < MAX_RESULT_TAB_COLS {
+                headers.push(format!("{x_title} (±)"));
+            }
+        }
+    }
+    let fallback_rep = view_sheet.table.replicates_count.unwrap_or(1).clamp(1, MAX_RESULT_TAB_COLS);
+    let data_fmt_width = match view_sheet.table.data_format.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        Some("y_replicates" | "text_replicates") => fallback_rep,
+        Some("y_sd_n" | "y_se_n" | "y_plus_minus" | "y_high_low" | "y_cv_n") => 3,
+        Some("y_sd" | "y_se") => 2,
+        _ => 1,
+    };
+    for (idx, ds_uid) in view_sheet.table.data_sets.iter().take(MAX_RESULT_TAB_COLS).enumerate() {
+        if headers.len() >= MAX_RESULT_TAB_COLS {
+            break;
+        }
+        let ds_meta = read_dataset_meta(zip_index, id_index, ds_uid)?;
+        let width = ds_meta.as_ref().map(|ds| ds.replicates.len()).filter(|&n| n > 0).unwrap_or(data_fmt_width).clamp(1, MAX_RESULT_TAB_COLS);
+        let title = ds_meta.and_then(|ds| ds.title_plain).unwrap_or_else(|| default_column_label(idx));
+        if width <= 1 {
+            headers.push(title);
+        } else {
+            for s in 0..width {
+                if headers.len() >= MAX_RESULT_TAB_COLS {
+                    break;
+                }
+                headers.push(format!("{title} ({})", s + 1));
+            }
+        }
+    }
+    Ok(headers)
 }
 
 fn parse_result_cell_token(token: &str) -> ResultCell {
@@ -3390,6 +3646,15 @@ pub fn load_cached_transform_table(
     let x_col_idx = usize::from(has_row_titles);
     let y_col_start = x_col_idx.saturating_add(x_width);
     let row_limit = records.len().min(MAX_RESULT_TAB_ROWS);
+
+    const MAX_CACHED_TRANSFORM_CELLS: usize = 1_000_000;
+    let total_y_width = ds_widths.iter().copied().fold(0_usize, usize::saturating_add);
+    let total_cells = total_y_width.saturating_add(usize::from(x_width > 0)).saturating_mul(row_limit);
+    if total_cells > MAX_CACHED_TRANSFORM_CELLS {
+        return Err(FormatError::ZipBomb {
+            reason: format!("cached transform table cell count ({total_cells}) exceeds limit {MAX_CACHED_TRANSFORM_CELLS}"),
+        });
+    }
     let parse_opt_f64 = |rec: &[String], col: usize| -> Option<f64> {
         let token = rec.get(col)?.trim();
         if token.is_empty() {
@@ -3652,6 +3917,8 @@ mod tests {
                 analysis_class: "ONE_WAY_ANOVA",
                 clamped_title: "One-way ANOVA",
                 kind: &kind,
+                confidence_level: None,
+                params_val: None,
                 selected_data_sets: vec![0, 2],
                 sheet_obj: sheet_val.as_object().unwrap(),
             },

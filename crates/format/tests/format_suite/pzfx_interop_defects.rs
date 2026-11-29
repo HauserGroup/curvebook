@@ -294,3 +294,182 @@ fn external_indexed_archive_dialect_imports_headerless_csv_without_losing_first_
     let plain_csv_zip = build_zip_entries(&[("tables/dose.csv", b"A,B\n1,2\n3,4\n")]);
     assert_eq!(import_prism_bytes(&plain_csv_zip).unwrap().document.data_sheets.len(), 1);
 }
+
+#[test]
+fn pzfx_table_and_info_sequence_ordering_stays_linear_and_enforces_sheet_cap_early() {
+    use curvebook_doc::{DocError, MAX_SHEETS_PER_PROJECT};
+
+    // 1. Exceeding MAX_SHEETS_PER_PROJECT tables with many unmatched <TableSequence><Ref/> entries
+    //    must fail fast with DocError::TooManySheets instead of executing an O(|refs| * |tables|) scan.
+    let mut over_tables_xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?><PrismFile><TableSequence>");
+    for _ in 0..5_000 {
+        over_tables_xml.push_str("<Ref ID=\"missing\"/>");
+    }
+    over_tables_xml.push_str("</TableSequence>");
+    for i in 0..=MAX_SHEETS_PER_PROJECT {
+        over_tables_xml.push_str(&format!("<Table ID=\"T{i}\" TableType=\"OneWay\"/>"));
+    }
+    over_tables_xml.push_str("</PrismFile>");
+    let err = import_pzfx_str(&over_tables_xml).unwrap_err();
+    assert!(
+        matches!(err, FormatError::Doc(DocError::TooManySheets { max, .. }) if max == MAX_SHEETS_PER_PROJECT),
+        "expected TooManySheets on >MAX_SHEETS_PER_PROJECT tables, got {err:?}"
+    );
+
+    // 2. Exceeding MAX_SHEETS_PER_PROJECT infos with many unmatched <InfoSequence><Ref/> entries
+    //    must also fail fast with DocError::TooManySheets.
+    let mut over_infos_xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?><PrismFile><InfoSequence>");
+    for _ in 0..5_000 {
+        over_infos_xml.push_str("<Ref ID=\"missing\"/>");
+    }
+    over_infos_xml.push_str("</InfoSequence>");
+    for i in 0..=MAX_SHEETS_PER_PROJECT {
+        over_infos_xml.push_str(&format!("<Info ID=\"I{i}\"><Title>Info {i}</Title></Info>"));
+    }
+    over_infos_xml.push_str("</PrismFile>");
+    let info_err = import_pzfx_str(&over_infos_xml).unwrap_err();
+    assert!(
+        matches!(info_err, FormatError::Doc(DocError::TooManySheets { max, .. }) if max == MAX_SHEETS_PER_PROJECT),
+        "expected TooManySheets on >MAX_SHEETS_PER_PROJECT infos, got {info_err:?}"
+    );
+
+    // 3. Valid document with many unmatched <Ref/> entries + duplicate-ID tables/infos preserves
+    //    exact FIFO ordering for duplicate IDs in linear time.
+    let mut ordered_xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?><PrismFile><InfoSequence>");
+    for _ in 0..10_000 {
+        ordered_xml.push_str("<Ref ID=\"no-such-info\"/>");
+    }
+    ordered_xml.push_str("<Ref ID=\"I_DUP\"/><Ref ID=\"I_B\"/><Ref ID=\"I_DUP\"/></InfoSequence>");
+    ordered_xml.push_str("<Info ID=\"I_B\"><Title>Info B</Title></Info>");
+    ordered_xml.push_str("<Info ID=\"I_DUP\"><Title>Info Dup 1</Title></Info>");
+    ordered_xml.push_str("<Info ID=\"I_DUP\"><Title>Info Dup 2</Title></Info>");
+    ordered_xml.push_str("<TableSequence>");
+    for _ in 0..10_000 {
+        ordered_xml.push_str("<Ref ID=\"no-such-table\"/>");
+    }
+    ordered_xml.push_str("<Ref ID=\"T_DUP\"/><Ref ID=\"T_B\"/><Ref ID=\"T_DUP\"/></TableSequence>");
+    ordered_xml.push_str(
+        "<Table ID=\"T_B\" TableType=\"OneWay\"><Title>Table B</Title><YColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></YColumn></Table>",
+    );
+    ordered_xml.push_str("<Table ID=\"T_DUP\" TableType=\"OneWay\"><Title>Table Dup 1</Title><YColumn Subcolumns=\"1\"><Subcolumn><d>2</d></Subcolumn></YColumn></Table>");
+    ordered_xml.push_str("<Table ID=\"T_DUP\" TableType=\"OneWay\"><Title>Table Dup 2</Title><YColumn Subcolumns=\"1\"><Subcolumn><d>3</d></Subcolumn></YColumn></Table></PrismFile>");
+
+    let rep = import_pzfx_str(&ordered_xml).unwrap();
+    let info_titles: Vec<&str> = rep.document.info_sheets.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(info_titles, vec!["Info Dup 1", "Info B", "Info Dup 2"]);
+    let table_titles: Vec<&str> = rep.document.data_sheets.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(table_titles, vec!["Table Dup 1", "Table B", "Table Dup 2"]);
+}
+
+#[test]
+fn pzfx_asterisk_plain_text_and_numeric_text_roundtrip_without_false_exclusions() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable};
+    use curvebook_format::{compare_pzfx_data_layer, export_pzfx_bytes};
+
+    let xml = pzfx_tables(concat!(
+        "<Table ID=\"mv\" TableType=\"OneWay\" ExtTableType=\"MultipleVariables\" EVFormat=\"AsteriskAfterNumber\">",
+        "<YColumn><Subcolumn><d>WT*</d><d>5*</d><d>*</d><d Excluded=\"1\">Forced*</d></Subcolumn></YColumn></Table>",
+        "<Table ID=\"col\" TableType=\"OneWay\" EVFormat=\"AsteriskAfterNumber\">",
+        "<YColumn Subcolumns=\"1\"><Subcolumn><d>10.5</d><d>12.5*</d><d>Clone A*</d></Subcolumn></YColumn></Table>",
+    ));
+    let imported = import_pzfx_str(&xml).unwrap();
+    let TableArchetype::MultipleVariables(ref mv) = imported.document.data_sheet(&SheetId::new("mv")).unwrap().archetype else {
+        panic!("expected MV");
+    };
+    assert_eq!(mv.variables[0].cells[0], Cell::text("WT*"));
+    assert_eq!(mv.variables[0].cells[2], Cell::text("*"));
+    assert_eq!(mv.variables[0].cells[3], Cell { value: CellValue::Text(String::from("Forced*")), excluded: true });
+
+    let TableArchetype::Column(ref col) = imported.document.data_sheet(&SheetId::new("col")).unwrap().archetype else {
+        panic!("expected Column");
+    };
+    assert_eq!(col.data_sets[0].cell(1, 0), Some(&Cell::excluded_number(12.5)));
+    assert_eq!(col.data_sets[0].cell(2, 0), Some(&Cell::text("Clone A*")));
+
+    let mut doc = ProjectDocument::new("Asterisk Text Roundtrip").unwrap();
+    let mut mv_out = MultipleVariablesTable::new(1, 4).unwrap();
+    mv_out.variables[0].cells[0] = Cell::text("WT*");
+    mv_out.variables[0].cells[1] = Cell::text("5*");
+    mv_out.variables[0].cells[2] = Cell::text("*");
+    mv_out.variables[0].cells[3] = Cell::excluded_number(9.5);
+    mv_out.variables[0].refresh_inferred_role();
+    doc.add_data_sheet(DataSheet::new("mv1", "MV Asterisk", TableArchetype::MultipleVariables(mv_out)).unwrap()).unwrap();
+
+    let mut col_out = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
+    col_out.data_sets[0].cells[0][0] = Cell::text("5*");
+    col_out.data_sets[0].cells[1][0] = Cell::excluded_number(12.5);
+    doc.add_data_sheet(DataSheet::new("col1", "Col Asterisk", TableArchetype::Column(col_out)).unwrap()).unwrap();
+
+    let exported = export_pzfx_bytes(&doc).unwrap();
+    let re = import_pzfx_bytes(&exported.bytes).unwrap();
+    let diff = compare_pzfx_data_layer(&doc, &re.document);
+    assert!(diff.is_identical(), "asterisk text round-trip diff: {diff:?}");
+}
+
+#[test]
+fn pzfx_roundtrip_preserves_floating_note_info_notes_markup_and_escaped_literal_tags() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, FloatingNote, InfoSheet, RectPt};
+    use curvebook_format::{compare_pzfx_data_layer, export_pzfx_bytes};
+
+    let mut doc = ProjectDocument::new("Rich Text Notes").unwrap();
+    let mut info = InfoSheet::new_preseeded("info-1", "Assay").unwrap();
+    info.notes_markdown = String::from("5% CO<sub>2</sub>\nIncubated 24<sup>h</sup>");
+    doc.add_info_sheet(info).unwrap();
+
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap();
+    let mut ds = DataSheet::new("ds-1", r"a\<b>x\</b>", TableArchetype::Column(col)).unwrap();
+    ds.floating_notes.push(FloatingNote::new("fn-1", RectPt::new(10.0, 20.0, 120.0, 50.0), "<b>Alert</b>\n<i>Line 2</i>"));
+    doc.add_data_sheet(ds).unwrap();
+
+    let rep = export_pzfx_bytes(&doc).unwrap();
+    let xml = std::str::from_utf8(&rep.bytes).unwrap();
+    assert!(xml.contains("<Font><B>Alert</B><BR/><I>Line 2</I></Font>"), "xml={xml}");
+    assert!(xml.contains("<Notes>5% CO<SUB>2</SUB><BR/>Incubated 24<SUP>h</SUP></Notes>"), "xml={xml}");
+    assert!(xml.contains("<Title>a&lt;b&gt;x&lt;/b&gt;</Title>"), "xml={xml}");
+
+    let re = import_pzfx_bytes(&rep.bytes).unwrap();
+    let diff = compare_pzfx_data_layer(&doc, &re.document);
+    assert!(diff.is_identical(), "rich-text round-trip diff: {diff:?}");
+
+    // Literal escaped tags imported from an unformatted .pzfx <Title> stay escaped on second round-trip.
+    let raw_lit = pzfx_tables(
+        "<Table ID=\"lit\" TableType=\"OneWay\"><Title>a&lt;b&gt;x&lt;/b&gt;</Title><YColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></YColumn></Table>",
+    );
+    let lit_imp = import_pzfx_str(&raw_lit).unwrap();
+    assert_eq!(lit_imp.document.data_sheets[0].title, r"a\<b>x\</b>");
+    let lit_exp = export_pzfx_bytes(&lit_imp.document).unwrap();
+    let lit_xml = std::str::from_utf8(&lit_exp.bytes).unwrap();
+    assert!(lit_xml.contains("<Title>a&lt;b&gt;x&lt;/b&gt;</Title>"), "lit_xml={lit_xml}");
+}
+
+#[test]
+fn pzfx_warns_non_primary_shared_info_and_checks_x_error_replicates_coverage() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, InfoSheet, XyTable};
+    use curvebook_format::{PzfxDroppedKind, PzfxExportWarningKind, export_pzfx_bytes, lookup_pzfx_feature_coverage, preflight_pzfx_export};
+
+    let mut doc = ProjectDocument::new("Shared Info & Coverage").unwrap();
+    doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Primary").unwrap()).unwrap();
+    doc.add_info_sheet(InfoSheet::new_preseeded("info-2", "Secondary").unwrap()).unwrap();
+
+    for id in ["c1", "c2"] {
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap();
+        let mut ds = DataSheet::new(id, id, TableArchetype::Column(col)).unwrap();
+        ds.info_sheet_id = Some(SheetId::new("info-2"));
+        doc.add_data_sheet(ds).unwrap();
+    }
+
+    let xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::RawReplicates(7), 1, 1).unwrap();
+    doc.add_data_sheet(DataSheet::new("xy7", "Seven Reps", TableArchetype::Xy(xy)).unwrap()).unwrap();
+
+    let preflight = preflight_pzfx_export(&doc);
+    let unrep = preflight.group(PzfxDroppedKind::UnrepresentableTableFeatures).expect("expected shared info warning");
+    assert!(unrep.items.iter().any(|s| s.contains("info-2")), "items={:?}", unrep.items);
+
+    let rep = export_pzfx_bytes(&doc).unwrap();
+    let cov: Vec<_> = rep.warnings.iter().filter(|w| w.kind == PzfxExportWarningKind::InsufficientCorpusCoverage).collect();
+    assert!(cov.iter().any(|w| w.source == "xy7" && w.message.contains("x_format:error")), "cov={cov:?}");
+    assert!(cov.iter().any(|w| w.source == "xy7" && w.message.contains("Replicates=7")), "cov={cov:?}");
+
+    let d_bold = lookup_pzfx_feature_coverage("elem:d/B").unwrap();
+    assert!(d_bold.corpus_files >= d_bold.corpus_sources);
+}

@@ -11,9 +11,9 @@ use curvebook_doc::{
 };
 use curvebook_format::registry::FormatRegistry;
 use curvebook_format::{
-    CsvOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_BYTES, XlsxImportOptions, import_csv_sheets_with_filter, import_csv_to_datasheet,
-    import_prism_bytes, import_pzfx_bytes, import_pzfx_str, import_xlsx_bytes_with_options, list_xlsx_sheets, parse_cbplate_json,
-    parse_delimited_records,
+    CsvOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES, XlsxImportOptions, import_csv_sheets_with_filter,
+    import_csv_to_datasheet, import_prism_bytes, import_pzfx_bytes, import_pzfx_str, import_xlsx_bytes_with_options, list_xlsx_sheets,
+    parse_cbplate_json, parse_delimited_records,
 };
 use curvebook_transform::{
     ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, PlateGeometry, PlateGridBuildOptions, PlateKineticReducer, PlateMapTemplate,
@@ -1023,10 +1023,10 @@ pub(super) fn run_import_pzfx(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
     let merge = p.merge.unwrap_or(false);
     let source_path = p.path.clone();
     let report = if let Some(xml) = p.xml.as_deref() {
-        check_inline_payload_len(xml.len(), MAX_XML_BYTES, ".pzfx XML")?;
+        check_inline_payload_len(xml.len(), MAX_XML_OPAQUE_BYTES, ".pzfx XML")?;
         import_pzfx_str(xml)?
     } else if let Some(path) = p.path.as_deref() {
-        let bytes = ctx.session.path_policy.read_binary_file(path, ".pzfx file", MAX_XML_BYTES)?;
+        let bytes = ctx.session.path_policy.read_binary_file(path, ".pzfx file", MAX_XML_OPAQUE_BYTES)?;
         import_pzfx_bytes(&bytes)?
     } else if let Some(b64) = p.bytes_base64.as_deref() {
         let bytes = decode_base64(b64)?;

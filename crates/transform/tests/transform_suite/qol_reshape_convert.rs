@@ -482,3 +482,30 @@ fn qol1_mv_summary_to_grouped_ignores_blank_trailing_rows_without_marking_lossy(
     let (_, lossy_prev) = assert_lossy_convert(&lossy_s, TargetArchetypeKind::Grouped);
     assert_eq!(lossy_prev.dropped_cells, 1);
 }
+
+#[test]
+fn transpose_xy_replicates_drops_oob_and_overflowing_plate_well_origins_without_panicking() {
+    // FT-8 regression: `remap_transposed_plate_well_origins` must enforce `col < src_cols`,
+    // `row < src_rows`, and checked arithmetic instead of overflowing `origin.coord.col * stride + subcol`.
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 2).unwrap();
+    xy.x_cells[0][0] = num(1.0);
+    xy.x_cells[1][0] = num(2.0);
+    xy.data_sets[0].cells[0] = vec![num(10.0), num(11.0)];
+    xy.data_sets[0].cells[1] = vec![num(20.0), num(21.0)];
+    xy.data_sets[1].cells[0] = vec![num(30.0), num(31.0)];
+    xy.data_sets[1].cells[1] = vec![num(40.0), num(41.0)];
+
+    let mut ds = DataSheet::new("xy-plate-oob", "XY Plate", TableArchetype::Xy(xy)).unwrap();
+    ds.plate_well_origins = vec![
+        curvebook_doc::PlateCellOrigin { coord: CellCoord::new(1, 0, 1), well: String::from("A2") },
+        curvebook_doc::PlateCellOrigin { coord: CellCoord::new(0, usize::MAX, 0), well: String::from("OVERFLOW") },
+        curvebook_doc::PlateCellOrigin { coord: CellCoord::new(99, 0, 0), well: String::from("OOB_ROW") },
+        curvebook_doc::PlateCellOrigin { coord: CellCoord::new(0, 0, 99), well: String::from("OOB_SUBCOL") },
+    ];
+
+    let ctx = curvebook_transform::TransformContext::default();
+    let out = curvebook_transform::execute_transpose(&ds, true, &ctx).expect("transpose must not panic on OOB/overflow plate origins");
+    assert_eq!(out.data_sheet.plate_well_origins.len(), 1);
+    assert_eq!(out.data_sheet.plate_well_origins[0].coord, CellCoord::new(1, 1, 0));
+    assert_eq!(out.data_sheet.plate_well_origins[0].well, "A2");
+}

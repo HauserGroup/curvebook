@@ -972,3 +972,89 @@ proptest! {
         prop_assert!(outcome.is_ok(), "panic on adversarial CSV/TSV input");
     }
 }
+
+#[test]
+fn schema_v9_streaming_deserializer_rejects_empty_array_amplification() {
+    // Build a valid schema-v9 archive baseline so manifest metadata and CRC32 match.
+    let mut doc = ProjectDocument::new("Streamed V9 Hardening").unwrap();
+    doc.add_data_sheet(col_sheet("data-1", 1, 1)).unwrap();
+    let mut res = result_sheet_with_kind("res-1", "data-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()));
+    res.status = ResultStatus::UpToDate;
+    res.tabs.push(ResultTab {
+        id: String::from("main"),
+        title: String::from("Main"),
+        kind: ResultTabKind::ParametersAndConfidenceIntervals,
+        column_headers: vec![String::from("Col")],
+        row_labels: vec![String::from("Row 1")],
+        rows: vec![vec![ResultCell::Empty]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(res).unwrap();
+
+    let saved = save_project_bytes(&doc).unwrap();
+    let archive = ZipArchive::from_bytes(&saved).unwrap();
+    let base_doc_json = std::str::from_utf8(archive.get("document.json").unwrap()).unwrap();
+    let mut manifest_val: Value = serde_json::from_slice(archive.get("manifest.json").unwrap()).unwrap();
+
+    let mut build_v9_zip_with_doc = |mutated_doc: &[u8]| -> Vec<u8> {
+        let crc = crc32fast::hash(mutated_doc);
+        manifest_val["document_crc32"] = json!(crc);
+        let manifest_bytes = serde_json::to_vec(&manifest_val).unwrap();
+        let mut entries = vec![RawZipEntry::deflated(b"manifest.json", &manifest_bytes), RawZipEntry::deflated(b"document.json", mutated_doc)];
+        if let Some(csv) = archive.get("sheets/data-1.csv") {
+            entries.push(RawZipEntry::deflated(b"sheets/data-1.csv", csv));
+        }
+        build_raw_zip(&entries, b"")
+    };
+
+    // 1. ResultTab::rows with MAX_ROWS + 1 empty rows must be rejected by the streaming
+    //    BoundedSeqDeserializer rather than accepted via bare `serde_json::from_slice`.
+    let huge_empty_rows = format!("[[]{}]", ",[]".repeat(curvebook_doc::MAX_ROWS));
+    let needle = "\"rows\": [\n            [\n              \"Empty\"\n            ]\n          ]";
+    let mutated_rows_doc = if base_doc_json.contains(needle) {
+        base_doc_json.replacen(needle, &format!("\"rows\": {huge_empty_rows}"), 1)
+    } else {
+        // Fallback if compact formatting was used.
+        base_doc_json.replacen("\"rows\":[[\"Empty\"]]", &format!("\"rows\":{huge_empty_rows}"), 1)
+    };
+    assert_ne!(mutated_rows_doc, base_doc_json, "expected to splice ResultTab::rows in schema-v9 document.json");
+    let rows_zip = build_v9_zip_with_doc(mutated_rows_doc.as_bytes());
+    let rows_err = open_project_bytes(&rows_zip).unwrap_err();
+    assert!(
+        matches!(&rows_err, FormatError::Json(msg) if msg.contains("JSON array length exceeds limit")),
+        "expected streaming sequence limit error on schema-v9 ResultTab::rows, got {rows_err:?}"
+    );
+
+    // 2. XyTable x_cells with MAX_ROWS + 1 empty rows must also be rejected during streaming
+    //    deserialization BEFORE allocating unbounded Vec<Vec<Cell>>.
+    let mut xy_doc = ProjectDocument::new("Streamed V9 XY").unwrap();
+    let xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::Single, 1, 1).unwrap();
+    xy_doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let xy_saved = save_project_bytes(&xy_doc).unwrap();
+    let xy_archive = ZipArchive::from_bytes(&xy_saved).unwrap();
+    let xy_doc_str = std::str::from_utf8(xy_archive.get("document.json").unwrap()).unwrap();
+    let mut xy_val: Value = serde_json::from_str(xy_doc_str).unwrap();
+    xy_val["data_sheets"][0]["archetype"]["Xy"]["x_cells"] = json!(["__MARKER__"]);
+    let mut xy_json = serde_json::to_string(&xy_val).unwrap();
+    xy_json = xy_json.replacen("[\"__MARKER__\"]", &huge_empty_rows, 1);
+    let mut xy_manifest: Value = serde_json::from_slice(xy_archive.get("manifest.json").unwrap()).unwrap();
+    xy_manifest["document_crc32"] = json!(crc32fast::hash(xy_json.as_bytes()));
+    let xy_zip = build_raw_zip(
+        &[
+            RawZipEntry::deflated(b"manifest.json", &serde_json::to_vec(&xy_manifest).unwrap()),
+            RawZipEntry::deflated(b"document.json", xy_json.as_bytes()),
+            RawZipEntry::deflated(b"sheets/xy-1.csv", xy_archive.get("sheets/xy-1.csv").unwrap()),
+        ],
+        b"",
+    );
+    let xy_err = open_project_bytes(&xy_zip).unwrap_err();
+    assert!(
+        matches!(&xy_err, FormatError::Json(msg) if msg.contains("JSON array length exceeds limit")),
+        "expected streaming sequence limit error on schema-v9 x_cells, got {xy_err:?}"
+    );
+
+    // 3. Control: rich eight-archetype schema-v9 project still round-trips identically.
+    let rich = build_rich_eight_archetype_project();
+    let rich_bytes = save_project_bytes(&rich).unwrap();
+    assert_eq!(open_project_bytes(&rich_bytes).unwrap(), rich);
+}

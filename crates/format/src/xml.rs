@@ -383,7 +383,6 @@ impl<'opts> XmlTreeBuilder<'opts> {
             if !is_xml_whitespace_only(&text) {
                 self.bump_node_count(offset, "text node")?;
             }
-            self.charge_dom_bytes(text.len(), offset)?;
             if let Some(parent) = self.stack.last_mut() {
                 parent.children.push(XmlNode::Text(text));
             }
@@ -427,7 +426,8 @@ impl<'opts> XmlTreeBuilder<'opts> {
                 return Err(FormatError::XmlParse { offset, reason: format!("duplicate attribute `{key}`") });
             }
             let raw_val: &str = attr.value.as_ref();
-            let decoded = decode_xml_entities(raw_val, offset)?;
+            let attr_norm = normalize_xml10_attr_value(raw_val);
+            let decoded = decode_xml_entities(&attr_norm, offset)?;
             validate_decoded_xml10_chars(&decoded, offset)?;
             self.charge_dom_bytes(key.len().saturating_add(decoded.len()), offset)?;
             attrs.push((key.to_owned(), decoded));
@@ -453,8 +453,10 @@ impl<'opts> XmlTreeBuilder<'opts> {
             }
             return Ok(());
         }
-        let decoded = decode_xml_entities(raw, offset)?;
+        let eol_norm = normalize_xml10_line_endings(raw);
+        let decoded = decode_xml_entities(&eol_norm, offset)?;
         validate_decoded_xml10_chars(&decoded, offset)?;
+        self.charge_dom_bytes(decoded.len(), offset)?;
         self.pending_text.push_str(&decoded);
         Ok(())
     }
@@ -464,6 +466,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
             return Err(FormatError::XmlParse { offset, reason: String::from("unexpected character data outside root element") });
         }
         let ch = decode_xml_entity_name(entity, offset)?;
+        self.charge_dom_bytes(ch.len_utf8(), offset)?;
         self.pending_text.push(ch);
         Ok(())
     }
@@ -472,14 +475,16 @@ impl<'opts> XmlTreeBuilder<'opts> {
         if self.stack.is_empty() {
             return Err(FormatError::XmlParse { offset, reason: String::from("unexpected CDATA outside root element") });
         }
-        validate_decoded_xml10_chars(cdata, offset)?;
+        if cdata.is_empty() {
+            return Ok(());
+        }
+        let eol_norm = normalize_xml10_line_endings(cdata);
+        validate_decoded_xml10_chars(&eol_norm, offset)?;
         self.flush_pending_text(offset)?;
-        if !cdata.is_empty() {
-            self.bump_node_count(offset, "CDATA node")?;
-            self.charge_dom_bytes(cdata.len(), offset)?;
-            if let Some(parent) = self.stack.last_mut() {
-                parent.children.push(XmlNode::Text(cdata.to_owned()));
-            }
+        self.bump_node_count(offset, "CDATA node")?;
+        self.charge_dom_bytes(eol_norm.len(), offset)?;
+        if let Some(parent) = self.stack.last_mut() {
+            parent.children.push(XmlNode::Text(eol_norm.into_owned()));
         }
         Ok(())
     }
@@ -621,6 +626,10 @@ impl<'opts> XmlTreeBuilder<'opts> {
         }
     }
 
+    fn non_opaque_text_event_cap(&self) -> Option<(usize, usize)> {
+        (self.active_opaque.is_none() && !self.stack.is_empty()).then(|| (self.dom_bytes_cap.saturating_sub(self.dom_bytes_used), self.dom_bytes_cap))
+    }
+
     fn parse_utf16_slice(&mut self, src: &[u8], bom_len: usize, big_endian: bool) -> Result<usize, FormatError> {
         let adapter = Utf16ToUtf8Reader::new(src, big_endian);
         let mut reader = Reader::from_reader(adapter);
@@ -630,6 +639,8 @@ impl<'opts> XmlTreeBuilder<'opts> {
 
         loop {
             scratch.clear();
+            let text_cap = self.non_opaque_text_event_cap();
+            reader.get_mut().begin_event(text_cap);
             let pre_pos = reader.get_ref().raw_input_pos();
             let diag_offset = bom_len.saturating_add(pre_pos);
             let event = match reader.read_event_into(&mut scratch) {
@@ -662,6 +673,8 @@ impl<'opts> XmlTreeBuilder<'opts> {
 
         loop {
             scratch.clear();
+            let text_cap = self.non_opaque_text_event_cap();
+            reader.get_mut().begin_event(text_cap);
             let pre_pos = reader.get_ref().raw_input_pos();
             let diag_offset = bom_len.saturating_add(pre_pos);
             let event = match reader.read_event_into(&mut scratch) {
@@ -694,6 +707,45 @@ impl<'opts> XmlTreeBuilder<'opts> {
         }
         self.root.take().ok_or_else(|| FormatError::XmlParse { offset: eof_offset, reason: String::from("empty XML document") })
     }
+}
+
+/// Normalize literal XML 1.0 end-of-line sequences (§2.11): `\r\n` and lone `\r` -> `\n`.
+fn normalize_xml10_line_endings(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains('\r') {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                let _ = chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Normalize literal XML 1.0 attribute whitespace (§3.3.3 after §2.11):
+/// `\r\n` / `\r` -> `\n`, then literal `\t` / `\n` -> `' '` before entity decoding
+/// so character references such as `&#10;` remain preserved.
+fn normalize_xml10_attr_value(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains(['\r', '\n', '\t']) {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let eol = normalize_xml10_line_endings(raw);
+    let mut out = String::with_capacity(eol.len());
+    for ch in eol.chars() {
+        if ch == '\n' || ch == '\t' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 fn is_xml_whitespace_only(text: &str) -> bool {

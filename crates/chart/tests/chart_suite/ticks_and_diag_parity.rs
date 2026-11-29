@@ -531,3 +531,32 @@ fn residual_plot_consumes_nonlinear_regression_residuals_tab() -> TestResult {
     assert_eq!(filled_circle_centers(&qq_sc).len(), 7);
     Ok(())
 }
+
+#[test]
+fn pca_biplot_does_not_panic_on_narrow_or_short_canvases() -> TestResult {
+    // CUC-1 regression: narrow/short canvases can invert `(r.x + 12.0, r.right() - 12.0)` or
+    // `(r.y + 10.0, r.bottom() - 4.0)` by >= 1 ULP; `clamp_f64_safe` must never panic.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5)?;
+    let data = [[1.0, 2.0, 0.5], [2.0, 3.8, 1.1], [3.0, 6.2, 1.4], [4.0, 7.9, 2.2], [5.0, 10.1, 2.9]];
+    for (r, row) in data.iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("pca-narrow-ds"), "PCA Narrow", TableArchetype::Column(col))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+
+    for (w, h) in [(17.0, 24.0), (24.0, 16.0), (31.0, 31.0), (35.0, 35.0), (38.0, 38.0), (40.3, 40.3), (41.2, 41.2), (90.0, 60.0)] {
+        let mut gs = diag_graph_for_result("g-pca-narrow", &ds, ds.id.clone(), DiagnosticPlotKind::PcaBiplot)?;
+        gs.spec.canvas_size_pt = SizePt::new(w, h);
+        let sc = compile_graph(&gs, &doc)?;
+        assert!(!sc.primitives.is_empty(), "expected compiled primitives for {w}x{h}");
+        for prim in &sc.primitives {
+            if let ScenePrimitive::Text(t) = prim {
+                assert!(t.anchor_pt.x.is_finite() && t.anchor_pt.y.is_finite(), "non-finite text anchor at {w}x{h}: {:?}", t.anchor_pt);
+            }
+        }
+    }
+    Ok(())
+}

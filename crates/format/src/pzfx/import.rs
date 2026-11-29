@@ -19,14 +19,14 @@
 //!   `<TableSequence>` / `<InfoSequence>` ordering & `Selected="1"` selection, per-table embedded
 //!   `<Table><Info ID="...">` links, and colour tags (`Table@Highlighted`, `FloatingNote@Color`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
-    Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, FloatingNote, GroupedTable,
-    InfoConstant, InfoSheet, MAX_DISPLAY_DECIMALS, MAX_TITLE_BYTES, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable,
-    ProjectDocument, RectPt, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableRole, XColumnMode,
-    XyTable, default_column_label, validate_data_sets, validate_rows, validate_subcolumns,
+    Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, DocError, FloatingNote, GroupedTable,
+    InfoConstant, InfoSheet, MAX_DISPLAY_DECIMALS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, MultipleVariablesTable, NestedGroupColumn, NestedTable,
+    PartsOfWholeTable, ProjectDocument, RectPt, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableRole,
+    XColumnMode, XyTable, default_column_label, validate_data_sets, validate_rows, validate_subcolumns,
 };
 
 use super::export::PZFX_ROOT_ELEMENT;
@@ -132,10 +132,12 @@ fn import_parsed_pzfx(parsed: ParsedXml, used_cells: &mut usize) -> Result<Impor
     let clamped_title = clamp_title(&title, "project", &mut warnings);
     let mut doc = ProjectDocument::new(clamped_title)?;
     let mut used_ids = HashSet::new();
-    let doc_decimal =
-        DocDecimalContext { root_decimal_comma: detect_decimal_separator_attr(root), doc_evidence: collect_document_decimal_evidence(root) };
+    let ordered_tables = collect_ordered_table_elements(root)?;
+    let doc_decimal = DocDecimalContext {
+        root_decimal_comma: detect_decimal_separator_attr(root),
+        doc_evidence: collect_document_decimal_evidence(root, &ordered_tables.entries),
+    };
 
-    let ordered_tables = collect_ordered_table_elements(root);
     let info_summary = import_info_sections(root, &ordered_tables.entries, &mut doc, &mut used_ids, &mut warnings, doc_decimal)?;
     let table_summary = import_table_sections(&ordered_tables, &info_summary, &mut doc, &mut used_ids, &mut warnings, used_cells, doc_decimal)?;
     attach_root_notes(root, &mut doc, &mut used_ids, &mut warnings)?;
@@ -336,12 +338,15 @@ fn is_table_element_local_name(local: &str) -> Option<bool> {
     }
 }
 
-fn collect_ordered_table_elements(root: &XmlElement) -> OrderedTables<'_> {
+fn collect_ordered_table_elements(root: &XmlElement) -> Result<OrderedTables<'_>, FormatError> {
     let (sequence_selected, refs) = collect_sequence_refs(root, "TableSequence");
     let mut raw_tables: Vec<(&XmlElement, bool)> = Vec::new();
     for seq in root.children_named("TableSequence") {
         for child in seq.child_elements() {
             if let Some(is_huge) = is_table_element_local_name(child.local_name()) {
+                if raw_tables.len() >= MAX_SHEETS_PER_PROJECT {
+                    return Err(FormatError::Doc(DocError::TooManySheets { count: raw_tables.len() + 1, max: MAX_SHEETS_PER_PROJECT }));
+                }
                 raw_tables.push((child, is_huge));
             }
         }
@@ -349,23 +354,35 @@ fn collect_ordered_table_elements(root: &XmlElement) -> OrderedTables<'_> {
     for seq in root.children_named("HugeTableSequence") {
         for child in seq.child_elements() {
             if is_table_element_local_name(child.local_name()).is_some() {
+                if raw_tables.len() >= MAX_SHEETS_PER_PROJECT {
+                    return Err(FormatError::Doc(DocError::TooManySheets { count: raw_tables.len() + 1, max: MAX_SHEETS_PER_PROJECT }));
+                }
                 raw_tables.push((child, true));
             }
         }
     }
     for child in root.child_elements() {
         if let Some(is_huge) = is_table_element_local_name(child.local_name()) {
+            if raw_tables.len() >= MAX_SHEETS_PER_PROJECT {
+                return Err(FormatError::Doc(DocError::TooManySheets { count: raw_tables.len() + 1, max: MAX_SHEETS_PER_PROJECT }));
+            }
             raw_tables.push((child, is_huge));
+        }
+    }
+
+    let mut by_id: HashMap<&str, VecDeque<usize>> = HashMap::with_capacity(raw_tables.len());
+    for (idx, &(el, _)) in raw_tables.iter().enumerate() {
+        if let Some(id) = el.attr("ID").map(str::trim) {
+            by_id.entry(id).or_default().push_back(idx);
         }
     }
 
     let mut consumed = vec![false; raw_tables.len()];
     let mut entries = Vec::with_capacity(raw_tables.len());
     for seq_ref in &refs {
-        if let Some((idx, &(el, is_huge))) = raw_tables
-            .iter()
-            .enumerate()
-            .find(|(idx, (el, _))| !consumed.get(*idx).copied().unwrap_or(true) && el.attr("ID").map(str::trim) == Some(seq_ref.id))
+        if let Some(queue) = by_id.get_mut(seq_ref.id)
+            && let Some(idx) = queue.pop_front()
+            && let Some(&(el, is_huge)) = raw_tables.get(idx)
         {
             if let Some(slot) = consumed.get_mut(idx) {
                 *slot = true;
@@ -378,7 +395,7 @@ fn collect_ordered_table_elements(root: &XmlElement) -> OrderedTables<'_> {
             entries.push(OrderedTableEntry { el, is_huge, selected_from_ref: is_truthy_attr(el.attr("Selected")) });
         }
     }
-    OrderedTables { sequence_selected, entries }
+    Ok(OrderedTables { sequence_selected, entries })
 }
 
 struct CandidateInfo<'a> {
@@ -404,27 +421,51 @@ fn import_info_sections(
 ) -> Result<InfoImportSummary, FormatError> {
     let (sequence_selected, refs) = collect_sequence_refs(root, "InfoSequence");
     let mut candidates: Vec<CandidateInfo<'_>> = Vec::new();
+    let max_infos = MAX_SHEETS_PER_PROJECT.saturating_sub(ordered_tables.len());
     for seq in root.children_named("InfoSequence") {
         for info_el in seq.children_named("Info") {
+            if candidates.len() >= max_infos {
+                return Err(FormatError::Doc(DocError::TooManySheets {
+                    count: ordered_tables.len().saturating_add(candidates.len()).saturating_add(1),
+                    max: MAX_SHEETS_PER_PROJECT,
+                }));
+            }
             candidates.push(CandidateInfo { el: info_el, owner_table_idx: None });
         }
     }
     for info_el in root.children_named("Info") {
+        if candidates.len() >= max_infos {
+            return Err(FormatError::Doc(DocError::TooManySheets {
+                count: ordered_tables.len().saturating_add(candidates.len()).saturating_add(1),
+                max: MAX_SHEETS_PER_PROJECT,
+            }));
+        }
         candidates.push(CandidateInfo { el: info_el, owner_table_idx: None });
     }
     for (table_idx, entry) in ordered_tables.iter().enumerate() {
         for info_el in entry.el.children_named("Info") {
+            if candidates.len() >= max_infos {
+                return Err(FormatError::Doc(DocError::TooManySheets {
+                    count: ordered_tables.len().saturating_add(candidates.len()).saturating_add(1),
+                    max: MAX_SHEETS_PER_PROJECT,
+                }));
+            }
             candidates.push(CandidateInfo { el: info_el, owner_table_idx: Some(table_idx) });
+        }
+    }
+
+    let mut by_id: HashMap<&str, VecDeque<usize>> = HashMap::with_capacity(candidates.len());
+    for (idx, cand) in candidates.iter().enumerate() {
+        if let Some(id) = cand.el.attr("ID").map(str::trim) {
+            by_id.entry(id).or_default().push_back(idx);
         }
     }
 
     let mut consumed = vec![false; candidates.len()];
     let mut ordered: Vec<(usize, bool)> = Vec::with_capacity(candidates.len());
     for seq_ref in &refs {
-        if let Some((idx, _)) = candidates
-            .iter()
-            .enumerate()
-            .find(|(idx, cand)| !consumed.get(*idx).copied().unwrap_or(true) && cand.el.attr("ID").map(str::trim) == Some(seq_ref.id))
+        if let Some(queue) = by_id.get_mut(seq_ref.id)
+            && let Some(idx) = queue.pop_front()
         {
             if let Some(slot) = consumed.get_mut(idx) {
                 *slot = true;
@@ -2130,13 +2171,12 @@ fn peek_table_kind_quiet(table_type: Option<&str>, ext_table_type: Option<&str>)
     }
 }
 
-fn collect_document_decimal_evidence(root: &XmlElement) -> DecimalEvidence {
+fn collect_document_decimal_evidence(root: &XmlElement, ordered_tables: &[OrderedTableEntry<'_>]) -> DecimalEvidence {
     let mut ev = DecimalEvidence::default();
     for info_el in root.children_named("InfoSequence").flat_map(|s| s.children_named("Info")).chain(root.children_named("Info")) {
         ev.merge(collect_info_decimal_evidence(info_el));
     }
-    let ordered_tables = collect_ordered_table_elements(root);
-    for entry in &ordered_tables.entries {
+    for entry in ordered_tables {
         for info_el in entry.el.children_named("Info") {
             ev.merge(collect_info_decimal_evidence(info_el));
         }
@@ -2156,7 +2196,13 @@ fn parse_pzfx_cell_with_context(d_el: &XmlElement, opts: CellParseOptions, ctx: 
     let (candidate, asterisk_excluded) = strip_asterisk_for_ev(trimmed, opts.ev_role, attr_excluded);
     let excluded = attr_excluded || asterisk_excluded;
     match classify_pzfx_numeric_token(candidate) {
-        PzfxTokenClass::Empty => Cell { value: CellValue::Empty, excluded },
+        PzfxTokenClass::Empty => {
+            if !attr_excluded && asterisk_excluded {
+                Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded: false }
+            } else {
+                Cell { value: CellValue::Empty, excluded }
+            }
+        }
         PzfxTokenClass::NeutralNumber(num) | PzfxTokenClass::DotNumber(num) | PzfxTokenClass::CommaNumber(num) => {
             Cell { value: CellValue::Number(num), excluded }
         }
@@ -2175,14 +2221,14 @@ fn parse_pzfx_cell_with_context(d_el: &XmlElement, opts: CellParseOptions, ctx: 
             }
             AmbiguousCommaResolution::ConflictingKeepText => {
                 stats.numeric_looking_kept_as_text = stats.numeric_looking_kept_as_text.saturating_add(1);
-                Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded }
+                Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded: attr_excluded }
             }
         },
         PzfxTokenClass::MalformedNumeric => {
             stats.numeric_looking_kept_as_text = stats.numeric_looking_kept_as_text.saturating_add(1);
-            Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded }
+            Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded: attr_excluded }
         }
-        PzfxTokenClass::PlainText => Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded },
+        PzfxTokenClass::PlainText => Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded: attr_excluded },
     }
 }
 

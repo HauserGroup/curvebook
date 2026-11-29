@@ -374,6 +374,10 @@ pub(crate) struct SingleByteToUtf8Reader<'a> {
     encoding: XmlEncoding,
     buf: Vec<u8>,
     buf_pos: usize,
+    text_event_cap: Option<(usize, usize)>,
+    event_utf8_bytes: usize,
+    event_started: bool,
+    event_is_markup: bool,
     decode_error: Option<FormatError>,
 }
 
@@ -386,7 +390,25 @@ impl<'a> SingleByteToUtf8Reader<'a> {
             encoding,
             buf: Vec::with_capacity(STREAM_CHUNK_CAPACITY),
             buf_pos: 0,
+            text_event_cap: None,
+            event_utf8_bytes: 0,
+            event_started: false,
+            event_is_markup: false,
             decode_error: None,
+        }
+    }
+
+    pub(crate) fn begin_event(&mut self, text_event_cap: Option<(usize, usize)>) {
+        self.text_event_cap = text_event_cap;
+        let rem = self.buf.get(self.buf_pos..).unwrap_or_default();
+        if let Some(&first) = rem.first() {
+            self.event_started = true;
+            self.event_is_markup = matches!(first, b'<' | b'&');
+            self.event_utf8_bytes = if self.event_is_markup { 0 } else { rem.len() };
+        } else {
+            self.event_started = false;
+            self.event_is_markup = false;
+            self.event_utf8_bytes = 0;
         }
     }
 
@@ -430,7 +452,7 @@ impl<'a> SingleByteToUtf8Reader<'a> {
             let Some(&byte) = self.input.get(self.input_pos) else {
                 break;
             };
-            if byte == b'<' && !self.buf.is_empty() {
+            if (byte == b'<' || (byte == b'&' && !self.event_is_markup)) && !self.buf.is_empty() {
                 break;
             }
             let ch = match self.decode_byte(byte, self.input_pos) {
@@ -440,11 +462,29 @@ impl<'a> SingleByteToUtf8Reader<'a> {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid single-byte XML character"));
                 }
             };
-            self.input_pos += 1;
+            if !self.event_started {
+                self.event_started = true;
+                self.event_is_markup = matches!(byte, b'<' | b'&');
+            }
             let mut enc = [0_u8; 4];
             let encoded = ch.encode_utf8(&mut enc);
+            if !self.event_is_markup
+                && let Some((remaining_dom, dom_cap)) = self.text_event_cap
+            {
+                let next_event = self.event_utf8_bytes.saturating_add(encoded.len());
+                if next_event > remaining_dom {
+                    let attempted = dom_cap.saturating_sub(remaining_dom).saturating_add(next_event);
+                    self.decode_error = Some(FormatError::XmlParse {
+                        offset: self.input_pos,
+                        reason: format!("parsed XML DOM byte length {attempted} exceeds limit {dom_cap}"),
+                    });
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "parsed XML DOM byte length limit exceeded"));
+                }
+                self.event_utf8_bytes = next_event;
+            }
+            self.input_pos += 1;
             self.buf.extend_from_slice(encoded.as_bytes());
-            if byte == b'>' {
+            if byte == b'>' || (byte == b';' && self.event_is_markup && self.buf.first() == Some(&b'&')) {
                 break;
             }
         }
@@ -517,6 +557,10 @@ pub(crate) struct Utf16ToUtf8Reader<'a> {
     big_endian: bool,
     buf: Vec<u8>,
     buf_pos: usize,
+    text_event_cap: Option<(usize, usize)>,
+    event_utf8_bytes: usize,
+    event_started: bool,
+    event_is_markup: bool,
     decode_error: Option<FormatError>,
 }
 
@@ -531,7 +575,25 @@ impl<'a> Utf16ToUtf8Reader<'a> {
             big_endian,
             buf: Vec::with_capacity(STREAM_CHUNK_CAPACITY),
             buf_pos: 0,
+            text_event_cap: None,
+            event_utf8_bytes: 0,
+            event_started: false,
+            event_is_markup: false,
             decode_error: None,
+        }
+    }
+
+    pub(crate) fn begin_event(&mut self, text_event_cap: Option<(usize, usize)>) {
+        self.text_event_cap = text_event_cap;
+        let rem = self.buf.get(self.buf_pos..).unwrap_or_default();
+        if let Some(&first) = rem.first() {
+            self.event_started = true;
+            self.event_is_markup = matches!(first, b'<' | b'&');
+            self.event_utf8_bytes = if self.event_is_markup { 0 } else { rem.len() };
+        } else {
+            self.event_started = false;
+            self.event_is_markup = false;
+            self.event_utf8_bytes = 0;
         }
     }
 
@@ -574,14 +636,33 @@ impl<'a> Utf16ToUtf8Reader<'a> {
             let Some(unit) = self.read_unit(self.input_pos) else {
                 break;
             };
-            if unit == u16::from(b'<') && !self.buf.is_empty() {
+            if (unit == u16::from(b'<') || (unit == u16::from(b'&') && !self.event_is_markup)) && !self.buf.is_empty() {
                 break;
             }
+            let char_offset = self.input_pos;
             let ch = self.decode_next_char(unit)?;
+            if !self.event_started {
+                self.event_started = true;
+                self.event_is_markup = unit == u16::from(b'<') || unit == u16::from(b'&');
+            }
             let mut enc = [0_u8; 4];
             let encoded = ch.encode_utf8(&mut enc);
+            if !self.event_is_markup
+                && let Some((remaining_dom, dom_cap)) = self.text_event_cap
+            {
+                let next_event = self.event_utf8_bytes.saturating_add(encoded.len());
+                if next_event > remaining_dom {
+                    let attempted = dom_cap.saturating_sub(remaining_dom).saturating_add(next_event);
+                    self.decode_error = Some(FormatError::XmlParse {
+                        offset: char_offset,
+                        reason: format!("parsed XML DOM byte length {attempted} exceeds limit {dom_cap}"),
+                    });
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "parsed XML DOM byte length limit exceeded"));
+                }
+                self.event_utf8_bytes = next_event;
+            }
             self.buf.extend_from_slice(encoded.as_bytes());
-            if unit == u16::from(b'>') {
+            if unit == u16::from(b'>') || (unit == u16::from(b';') && self.event_is_markup && self.buf.first() == Some(&b'&')) {
                 break;
             }
         }

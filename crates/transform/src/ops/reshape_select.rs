@@ -127,6 +127,8 @@ fn remap_transposed_plate_well_origins(source: &DataSheet) -> Vec<PlateCellOrigi
     if source.plate_well_origins.is_empty() {
         return Vec::new();
     }
+    let src_rows = source.archetype.row_count();
+    let src_cols = source.archetype.column_count();
     let xy_rep_stride = match &source.archetype {
         TableArchetype::Xy(t) => match t.y_subcolumn_mode {
             SubcolumnMode::RawReplicates(n) if n >= 2 => Some(n),
@@ -139,11 +141,15 @@ fn remap_transposed_plate_well_origins(source: &DataSheet) -> Vec<PlateCellOrigi
         .plate_well_origins
         .iter()
         .filter_map(|origin| {
+            if origin.coord.col >= src_cols || origin.coord.row >= src_rows {
+                return None;
+            }
             let new_coord = if let Some(stride) = xy_rep_stride {
                 if origin.coord.subcol >= stride {
                     return None;
                 }
-                CellCoord::new(origin.coord.col * stride + origin.coord.subcol, origin.coord.row, 0)
+                let new_row = origin.coord.col.checked_mul(stride)?.checked_add(origin.coord.subcol)?;
+                CellCoord::new(new_row, origin.coord.row, 0)
             } else {
                 CellCoord::new(origin.coord.col, origin.coord.row, origin.coord.subcol)
             };
@@ -1212,7 +1218,7 @@ pub fn execute_select_and_rearrange(
         );
     }
 
-    let effective_output_cols = exclude_row_title_col(&output_cols, options.row_title_column);
+    let effective_output_cols = exclude_label_cols(&output_cols, options.row_title_column, options.subject_column)?;
 
     let (mut projected, projected_notes, projected_origins) = if working.kind() == target_archetype {
         let needs_col_filter = !ctx.selected_data_sets.is_empty() || !parsed_derived.is_empty() || effective_output_cols.len() != working_col_count;
@@ -1292,13 +1298,17 @@ fn try_mv_specialized_rearrange(
     Ok(None)
 }
 
-fn exclude_row_title_col(output_cols: &[usize], row_title_column: Option<usize>) -> Vec<usize> {
-    if let Some(rt_col) = row_title_column {
-        let filtered: Vec<usize> = output_cols.iter().copied().filter(|&c| c != rt_col).collect();
-        if filtered.is_empty() { output_cols.to_vec() } else { filtered }
-    } else {
-        output_cols.to_vec()
+fn exclude_label_cols(output_cols: &[usize], row_title_column: Option<usize>, subject_column: Option<usize>) -> Result<Vec<usize>, TransformError> {
+    if row_title_column.is_none() && subject_column.is_none() {
+        return Ok(output_cols.to_vec());
     }
+    let filtered: Vec<usize> = output_cols.iter().copied().filter(|&c| Some(c) != row_title_column && Some(c) != subject_column).collect();
+    if filtered.is_empty() && !output_cols.is_empty() {
+        return Err(TransformError::InvalidSpec {
+            message: String::from("excluding row_title_column / subject_column leaves no data columns to output"),
+        });
+    }
+    Ok(filtered)
 }
 
 fn project_selected_archetype(
@@ -1556,10 +1566,22 @@ fn rearrange_mv_by_subject(
         let var = &mv.variables[c];
         matches!(var.role, VariableRole::Continuous | VariableRole::Calculated) && var.cells.iter().any(|cell| cell.active_number().is_some())
     };
-    let val_col =
-        remaining.iter().copied().rev().find(|&c| is_numeric_var(c)).ok_or_else(|| TransformError::InvalidSpec {
-            message: String::from("subject rearrangement requires at least one numeric value variable"),
-        })?;
+    let numeric_cols: Vec<usize> = remaining.iter().copied().filter(|&c| is_numeric_var(c)).collect();
+    let val_col = match numeric_cols.as_slice() {
+        [] => {
+            return Err(TransformError::InvalidSpec { message: String::from("subject rearrangement requires at least one numeric value variable") });
+        }
+        [only] => *only,
+        many => {
+            let names: Vec<&str> = many.iter().map(|&c| mv.variables[c].title.as_str()).collect();
+            return Err(TransformError::InvalidSpec {
+                message: format!(
+                    "subject rearrangement found multiple ambiguous numeric value variables ({}); select a single numeric response variable or mark grouping factors as Categorical",
+                    names.join(", ")
+                ),
+            });
+        }
+    };
     let group_cols: Vec<usize> = remaining.into_iter().filter(|&c| c != val_col).collect();
 
     if target == TableKind::Column {
@@ -1633,6 +1655,11 @@ fn rearrange_mv_by_subject(
             message: String::from("Grouped rearrangement with subject_column requires 2 grouping variables plus a numeric value variable"),
         });
     }
+    if group_cols.len() > 2 {
+        return Err(TransformError::InvalidSpec {
+            message: format!("Grouped rearrangement with subject_column supports at most 2 grouping variables (got {})", group_cols.len()),
+        });
+    }
     let row_var = &mv.variables[group_cols[0]];
     let col_var = &mv.variables[group_cols[1]];
     let val_var = &mv.variables[val_col];
@@ -1679,17 +1706,24 @@ fn rearrange_mv_by_subject(
     tbl.row_factor_title = row_var.title.clone();
     tbl.column_factor_title = col_var.title.clone();
     tbl.row_titles = row_levels.iter().map(|lvl| format_level_label(&row_var.title, lvl, include_prefixes)).collect();
+    let mut dup_cells = 0_usize;
     for (c_idx, cl) in col_levels.iter().enumerate() {
         tbl.data_sets[c_idx].title = format_level_label(&col_var.title, cl, include_prefixes);
         for r_idx in 0..row_levels.len() {
             for s_idx in 0..subj_levels.len() {
-                if let Some(vals) = buckets.get(&(r_idx, c_idx, s_idx))
-                    && let Ok(m) = sum::mean(vals)
-                {
-                    tbl.data_sets[c_idx].cells[r_idx][s_idx] = Cell::number(m);
+                if let Some(vals) = buckets.get(&(r_idx, c_idx, s_idx)) {
+                    if vals.len() > 1 {
+                        dup_cells += 1;
+                    }
+                    if let Ok(m) = sum::mean(vals) {
+                        tbl.data_sets[c_idx].cells[r_idx][s_idx] = Cell::number(m);
+                    }
                 }
             }
         }
+    }
+    if dup_cells > 0 {
+        warnings.push(format!("averaged duplicate observations in {dup_cells} row x column x subject cell(s) during rearrangement"));
     }
     tbl.validate()?;
     Ok(TableArchetype::Grouped(tbl))

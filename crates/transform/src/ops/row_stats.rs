@@ -62,6 +62,7 @@ pub fn quantile_type6_sorted(sorted: &[f64], p: f64) -> Option<f64> {
 #[derive(Debug, Clone, Copy, Default)]
 struct RowMetrics {
     n: usize,
+    n_unknown: bool,
     total: Option<f64>,
     mean: Option<f64>,
     sd: Option<f64>,
@@ -161,6 +162,7 @@ impl RowMetrics {
 
         Self {
             n,
+            n_unknown: false,
             total,
             mean,
             sd,
@@ -181,6 +183,63 @@ impl RowMetrics {
             geo_ci,
             has_non_positive,
         }
+    }
+
+    fn from_pre_summarized_no_n(mode: SubcolumnMode, subcells: &[Cell]) -> Self {
+        let mut m = Self { n_unknown: true, ..Self::default() };
+        match mode {
+            SubcolumnMode::MeanSd => {
+                m.mean = subcells.first().and_then(Cell::active_number);
+                m.sd = subcells.get(1).and_then(Cell::active_number).filter(|&s| s >= 0.0);
+                if let (Some(mean), Some(sd)) = (m.mean, m.sd)
+                    && mean != 0.0
+                {
+                    let cv = (100.0 * sd) / mean.abs();
+                    m.cv_percent = cv.is_finite().then_some(cv);
+                }
+            }
+            SubcolumnMode::MeanSem => {
+                m.mean = subcells.first().and_then(Cell::active_number);
+                m.sem = subcells.get(1).and_then(Cell::active_number).filter(|&s| s >= 0.0);
+            }
+            SubcolumnMode::MeanLowHigh => {
+                m.mean = subcells.first().and_then(Cell::active_number);
+                let lo_err = subcells.get(1).and_then(Cell::active_number).filter(|&e| e >= 0.0);
+                let hi_err = subcells.get(2).and_then(Cell::active_number).filter(|&e| e >= 0.0);
+                if let Some(mean) = m.mean {
+                    m.min = lo_err.map(|e| mean - e).filter(|v| v.is_finite());
+                    m.max = hi_err.map(|e| mean + e).filter(|v| v.is_finite());
+                    if let (Some(lo), Some(hi)) = (m.min, m.max) {
+                        let range = hi - lo;
+                        m.range = range.is_finite().then_some(range);
+                    }
+                }
+            }
+            SubcolumnMode::UpperLowerLimits => {
+                m.mean = subcells.first().and_then(Cell::active_number);
+                m.min = subcells.get(1).and_then(Cell::active_number);
+                m.max = subcells.get(2).and_then(Cell::active_number);
+                if let (Some(lo), Some(hi)) = (m.min, m.max)
+                    && hi >= lo
+                {
+                    let range = hi - lo;
+                    m.range = range.is_finite().then_some(range);
+                }
+            }
+            SubcolumnMode::MedianIqr => {
+                m.median = subcells.first().and_then(Cell::active_number);
+                m.q1 = subcells.get(1).and_then(Cell::active_number);
+                m.q3 = subcells.get(2).and_then(Cell::active_number);
+                if let (Some(q1), Some(q3)) = (m.q1, m.q3)
+                    && q3 >= q1
+                {
+                    let iqr = q3 - q1;
+                    m.iqr = iqr.is_finite().then_some(iqr);
+                }
+            }
+            _ => {}
+        }
+        m
     }
 
     fn from_summarized_point(pt: SummarizedPoint, alpha: f64) -> Self {
@@ -312,8 +371,7 @@ fn extract_dataset_series(
                     None => RowMetrics::default(),
                 }
             } else if is_pre_sum {
-                let active: Vec<f64> = subcells.first().and_then(Cell::active_number).into_iter().collect();
-                RowMetrics::from_raw_replicates(&active, alpha, upper_p)
+                RowMetrics::from_pre_summarized_no_n(mode, subcells)
             } else {
                 let active: Vec<f64> = subcells.iter().filter_map(Cell::active_number).collect();
                 RowMetrics::from_raw_replicates(&active, alpha, upper_p)
@@ -489,7 +547,7 @@ fn format_percentile_label(p: f64) -> String {
 
 fn push_metrics_cells(m: &RowMetrics, summary: RowSummaryKind, out: &mut Vec<ResultCell>) {
     #[allow(clippy::cast_precision_loss)]
-    let n_cell = ResultCell::Number { value: m.n as f64, prefix: None, units: None };
+    let n_cell = if m.n_unknown { ResultCell::Empty } else { ResultCell::Number { value: m.n as f64, prefix: None, units: None } };
     match summary {
         RowSummaryKind::Total => {
             out.push(num_or_empty(m.total));
@@ -630,13 +688,14 @@ fn build_row_stats_tab(
 
 fn target_subcolumn_mode(summary: RowSummaryKind, for_grouped: bool) -> SubcolumnMode {
     match summary {
-        RowSummaryKind::MeanSd | RowSummaryKind::GeometricMeanSd => SubcolumnMode::MeanSdN,
+        RowSummaryKind::MeanSd => SubcolumnMode::MeanSdN,
         RowSummaryKind::MeanSem => SubcolumnMode::MeanSemN,
         RowSummaryKind::MeanCv => SubcolumnMode::MeanCvN,
         RowSummaryKind::MeanCi
         | RowSummaryKind::MeanMinMax
         | RowSummaryKind::MedianMinMax
         | RowSummaryKind::MedianPercentiles
+        | RowSummaryKind::GeometricMeanSd
         | RowSummaryKind::GeometricMeanCi => SubcolumnMode::UpperLowerLimits,
         RowSummaryKind::MedianQuartiles => SubcolumnMode::MedianIqr,
         RowSummaryKind::Total => {
@@ -651,7 +710,7 @@ fn target_subcolumn_mode(summary: RowSummaryKind, for_grouped: bool) -> Subcolum
 
 fn metrics_to_subcells(m: &RowMetrics, summary: RowSummaryKind) -> Vec<Cell> {
     #[allow(clippy::cast_precision_loss)]
-    let n_cell = if m.n > 0 { Cell::number(m.n as f64) } else { Cell::empty() };
+    let n_cell = if !m.n_unknown && m.n > 0 { Cell::number(m.n as f64) } else { Cell::empty() };
     match summary {
         RowSummaryKind::Total => vec![cell_or_empty(m.total)],
         RowSummaryKind::MeanSd => vec![cell_or_empty(m.mean), cell_or_empty(m.sd), n_cell],
@@ -663,8 +722,15 @@ fn metrics_to_subcells(m: &RowMetrics, summary: RowSummaryKind) -> Vec<Cell> {
         RowSummaryKind::MedianMinMax => vec![cell_or_empty(m.median), cell_or_empty(m.min), cell_or_empty(m.max)],
         RowSummaryKind::MedianPercentiles => vec![cell_or_empty(m.median), cell_or_empty(m.p_low), cell_or_empty(m.p_high)],
         RowSummaryKind::GeometricMeanSd => {
-            let n_geo = if m.geo_mean.is_some() { n_cell } else { Cell::empty() };
-            vec![cell_or_empty(m.geo_mean), cell_or_empty(m.geo_sd_factor), n_geo]
+            // Encode multiplicative geometric SD bounds `[GM / GSD, GM * GSD]` in `UpperLowerLimits`
+            // so downstream plots/analyses never treat the dimensionless factor as an additive SD.
+            let (lo, hi) = match (m.geo_mean, m.geo_sd_factor) {
+                (Some(gm), Some(gsd)) if gm.is_finite() && gsd.is_finite() && gsd > 0.0 => {
+                    ((gm / gsd).is_finite().then_some(gm / gsd), (gm * gsd).is_finite().then_some(gm * gsd))
+                }
+                _ => (None, None),
+            };
+            vec![cell_or_empty(m.geo_mean), cell_or_empty(lo), cell_or_empty(hi)]
         }
         RowSummaryKind::GeometricMeanCi => {
             vec![cell_or_empty(m.geo_mean), cell_or_empty(m.geo_ci.map(|(lo, _)| lo)), cell_or_empty(m.geo_ci.map(|(_, hi)| hi))]

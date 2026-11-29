@@ -250,3 +250,94 @@ fn s10_4_project_merge_and_merge_imports_wal_checkpoint_survive_mutated_or_delet
     assert_eq!(recovered.document(), &expected_doc);
     Ok(())
 }
+
+#[test]
+fn ancova_manova_and_competing_risks_survive_batch_normalization_and_wal_replay() -> Result<(), Box<dyn std::error::Error>> {
+    // N9-1 regression: `normalize_command_params_in_place` (invoked by `curvebook.batch.v1`
+    // manifests and WAL journaling) must NOT rewrite `group_column`/`response_column` to `mv_*`
+    // for `ancova`, `manova`, or `competing_risks`.
+    let seed_edits = json!([
+        // Row 0..5: Group (col 0), Y1 (col 1), Y2/Cov (col 2), Time (col 3), Status (col 4)
+        { "row": 0, "col": 0, "value": "Ctrl" }, { "row": 0, "col": 1, "value": 10.0 }, { "row": 0, "col": 2, "value": 1.0 }, { "row": 0, "col": 3, "value": 2.0 }, { "row": 0, "col": 4, "value": 1.0 },
+        { "row": 1, "col": 0, "value": "Ctrl" }, { "row": 1, "col": 1, "value": 12.0 }, { "row": 1, "col": 2, "value": 2.0 }, { "row": 1, "col": 3, "value": 4.0 }, { "row": 1, "col": 4, "value": 2.0 },
+        { "row": 2, "col": 0, "value": "Ctrl" }, { "row": 2, "col": 1, "value": 13.5 }, { "row": 2, "col": 2, "value": 3.0 }, { "row": 2, "col": 3, "value": 6.0 }, { "row": 2, "col": 4, "value": 0.0 },
+        { "row": 3, "col": 0, "value": "Drug" }, { "row": 3, "col": 1, "value": 18.0 }, { "row": 3, "col": 2, "value": 1.2 }, { "row": 3, "col": 3, "value": 3.0 }, { "row": 3, "col": 4, "value": 1.0 },
+        { "row": 4, "col": 0, "value": "Drug" }, { "row": 4, "col": 1, "value": 21.0 }, { "row": 4, "col": 2, "value": 2.4 }, { "row": 4, "col": 3, "value": 5.0 }, { "row": 4, "col": 4, "value": 1.0 },
+        { "row": 5, "col": 0, "value": "Drug" }, { "row": 5, "col": 1, "value": 22.5 }, { "row": 5, "col": 2, "value": 3.1 }, { "row": 5, "col": 3, "value": 8.0 }, { "row": 5, "col": 4, "value": 2.0 },
+    ]);
+
+    let ancova_params = json!({
+        "sheet_id": "res-ancova",
+        "source_sheet_id": "mv-1",
+        "kind": "ancova",
+        "group_column": 0,
+        "response_column": 1,
+        "covariate_columns": [2],
+    });
+    let manova_params = json!({
+        "sheet_id": "res-manova",
+        "source_sheet_id": "mv-1",
+        "kind": "manova",
+        "group_column": 0,
+        "response_columns": [1, 2],
+    });
+    let cr_params = json!({
+        "sheet_id": "res-cr",
+        "source_sheet_id": "mv-1",
+        "kind": "competing_risks",
+        "group_column": 0,
+        "time_column": 3,
+        "status_column": 4,
+        "primary_event_code": 1,
+        "competing_event_code": 2,
+        "censored_code": 0,
+    });
+
+    // 1. Batch v1 manifest normalization + execution.
+    let mut manifest = json!({
+        "schema": "curvebook.batch.v1",
+        "commands": [
+            { "cmd": "sheet.createData", "params": { "sheet_id": "mv-1", "title": "Study", "kind": "MultipleVariables", "cols": 5, "rows": 6 } },
+            { "cmd": "table.setVariableRole", "params": { "sheet_id": "mv-1", "col": 0, "role": "Categorical" } },
+            { "cmd": "table.setCells", "params": { "sheet_id": "mv-1", "edits": seed_edits.clone() } },
+            { "cmd": "stats.run", "params": ancova_params.clone() },
+            { "cmd": "stats.run", "params": manova_params.clone() },
+            { "cmd": "stats.run", "params": cr_params.clone() },
+        ]
+    });
+    let warnings = curvebook_format::normalize_batch_manifest_v1_with_warnings(&mut manifest)?;
+    assert!(warnings.is_empty(), "canonical ANCOVA/MANOVA/CompetingRisks batch keys must emit zero alias warnings, got {warnings:?}");
+    let mut batch_sess = Session::new();
+    for step in manifest["commands"].as_array().ok_or("commands array")? {
+        let cmd = step["cmd"].as_str().ok_or("cmd")?;
+        batch_sess.execute(cmd, step["params"].clone())?;
+    }
+    for sid in ["res-ancova", "res-manova", "res-cr"] {
+        let rs = batch_sess.document().result_sheet(&SheetId::new(sid)).ok_or_else(|| format!("missing `{sid}`"))?;
+        assert_eq!(rs.status, curvebook_doc::ResultStatus::UpToDate, "`{sid}` must compute UpToDate in batch");
+    }
+
+    // 2. Live WAL recording + crash recovery replay.
+    let (mut live, mut journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "n9-1-live", 5_000, 1_000)?;
+    live.execute_and_record(
+        &mut journal,
+        "sheet.createData",
+        json!({ "sheet_id": "mv-1", "title": "Study", "kind": "MultipleVariables", "cols": 5, "rows": 6 }),
+    )?;
+    live.execute_and_record(&mut journal, "table.setVariableRole", json!({ "sheet_id": "mv-1", "col": 0, "role": "Categorical" }))?;
+    live.execute_and_record(&mut journal, "table.setCells", json!({ "sheet_id": "mv-1", "edits": seed_edits }))?;
+    live.execute_and_record(&mut journal, "stats.run", ancova_params)?;
+    live.execute_and_record(&mut journal, "stats.run", manova_params)?;
+    live.execute_and_record(&mut journal, "stats.run", cr_params)?;
+
+    let (recovered, _, report) = Session::open_with_recovery(journal.abandon(), "n9-1-rec", 5_000, 7_000)?;
+    assert_eq!(report.recovered_commands.len(), 6);
+    for sid in ["res-ancova", "res-manova", "res-cr"] {
+        let live_rs = live.document().result_sheet(&SheetId::new(sid)).ok_or("missing live result")?;
+        let rec_rs = recovered.document().result_sheet(&SheetId::new(sid)).ok_or("missing recovered result")?;
+        assert_eq!(rec_rs.status, curvebook_doc::ResultStatus::UpToDate, "`{sid}` must replay UpToDate");
+        assert_eq!(rec_rs.analysis.kind, live_rs.analysis.kind);
+        assert_eq!(rec_rs.scalars, live_rs.scalars);
+    }
+    Ok(())
+}

@@ -683,3 +683,29 @@ fn validation_non_numeric_x_selection_and_backwards_compat_apis() {
     assert_approx_eq(legacy_sheet.net_area, 9.0, TOL, 0.0, "legacy compute_sheet_auc");
     assert!(matches!(compute_sheet_auc(&valid_sheet, 0, &AucOptions { baseline: f64::NAN, ..legacy_opts }), Err(TransformError::InvalidSpec { .. })));
 }
+
+#[test]
+fn auc_skips_unreadable_summary_rows_per_series_without_aborting_siblings() {
+    // R19b-1: Series A has one invalid MeanSdN row (N = 0), while remaining rows & Series B are valid.
+    let mut xy = XyTable::new(SubcolumnMode::MeanSdN, 2, 3).unwrap();
+    xy.data_sets[0].title = String::from("HasBadRow");
+    xy.data_sets[1].title = String::from("Clean");
+    for (r, x) in [0.0, 2.0, 4.0].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+    }
+    xy.data_sets[0].cells[0] = vec![Cell::number(1.0), Cell::number(0.2), Cell::number(4.0)];
+    xy.data_sets[0].cells[1] = vec![Cell::number(99.0), Cell::number(0.5), Cell::number(0.0)]; // invalid N = 0
+    xy.data_sets[0].cells[2] = vec![Cell::number(3.0), Cell::number(0.2), Cell::number(4.0)];
+    xy.data_sets[1].cells[0] = vec![Cell::number(2.0), Cell::number(0.2), Cell::number(4.0)];
+    xy.data_sets[1].cells[1] = vec![Cell::number(4.0), Cell::number(0.2), Cell::number(4.0)];
+    xy.data_sets[1].cells[2] = vec![Cell::number(2.0), Cell::number(0.2), Cell::number(4.0)];
+
+    let sheet = DataSheet::new("auc-bad-row", "AUC Bad Row", TableArchetype::Xy(xy)).unwrap();
+    let spec = AreaUnderCurveSpec::default();
+    let analysis = auc_spec("auc-bad-row", spec.clone()).unwrap();
+    let res = execute_area_under_curve(&sheet, &analysis, &spec).unwrap();
+    // Series A bridges (0, 1) -> (4, 3): area = 4 * 2 = 8.0.
+    assert_approx_eq(res.lookup_scalar("NetArea", Some(0)).unwrap(), 8.0, TOL, 0.0, "series A skips invalid row");
+    // Series B (0, 2) -> (2, 4) -> (4, 2): area = 6 + 6 = 12.0.
+    assert_approx_eq(res.lookup_scalar("NetArea", Some(1)).unwrap(), 12.0, TOL, 0.0, "series B unaffected");
+}

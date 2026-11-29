@@ -458,8 +458,12 @@ fn lookup_tables(tables: &[&[&'static str]], key: &str) -> Option<&'static str> 
 }
 
 fn analysis_shorthand_alias(kind: Option<&str>, key: &str) -> Option<&'static str> {
-    let norm_kind = kind.map(|k| k.trim().to_ascii_lowercase());
-    let desc_id = norm_kind.as_deref().and_then(crate::analysis::resolve_analysis_descriptor).map(|d| d.id);
+    let raw_kind = kind.map(str::trim);
+    let norm_kind = raw_kind.map(str::to_ascii_lowercase);
+    let desc_id = raw_kind
+        .and_then(crate::analysis::resolve_analysis_descriptor)
+        .or_else(|| norm_kind.as_deref().and_then(crate::analysis::resolve_analysis_descriptor))
+        .map(|d| d.id);
     let is_pvalue_stack = desc_id == Some(crate::analysis::AnalysisKindId::PValueStack)
         || matches!(
             norm_kind.as_deref(),
@@ -550,9 +554,45 @@ fn analysis_shorthand_alias(kind: Option<&str>, key: &str) -> Option<&'static st
     if is_km_survival && let Some(c) = lookup_tables(&[MV_TIME_COLUMN, MV_STATUS_COLUMN, MV_GROUP_COLUMN], key) {
         return Some(c);
     }
+    let uses_unprefixed_group_or_response = matches!(
+        desc_id,
+        Some(
+            crate::analysis::AnalysisKindId::Ancova
+                | crate::analysis::AnalysisKindId::Manova
+                | crate::analysis::AnalysisKindId::CompetingRisks
+                | crate::analysis::AnalysisKindId::FactorialAnova
+        )
+    ) || matches!(
+        norm_kind.as_deref(),
+        Some(
+            "ancova"
+                | "general_ancova"
+                | "one_way_ancova"
+                | "analysis_of_covariance"
+                | "stats.ancova"
+                | "manova"
+                | "one_way_manova"
+                | "multivariate_anova"
+                | "stats.manova"
+                | "competing_risks"
+                | "competing_risk"
+                | "cif"
+                | "aalen_johansen"
+                | "gray_test"
+                | "stats.competing_risks"
+                | "two_way_anova"
+                | "factorial_anova"
+                | "three_way_anova"
+                | "two_way_rm_anova"
+                | "two_way_mixed_anova"
+                | "three_way_rm_anova"
+                | "n_way_anova"
+        )
+    );
     if norm_kind.is_some()
         && !is_glm_or_mv_model
         && !is_cox
+        && !uses_unprefixed_group_or_response
         && let Some(c) = lookup_tables(&[MV_GROUP_COLUMN, MV_RESPONSE_COLUMN], key)
     {
         return Some(c);
@@ -1498,5 +1538,31 @@ mod tests {
         assert_eq!(canonical_batch_input_key("sheetId"), Some("sheet"));
         assert_eq!(canonical_batch_export_key("pdfVersion"), Some("pdf_version"));
         assert_eq!(canonical_batch_command_key("method"), Some("cmd"));
+    }
+
+    #[test]
+    fn ancova_manova_competing_risks_and_factorial_preserve_canonical_column_keys() {
+        for kind in ["ancova", "general_ancova", "one_way_ancova", "analysis_of_covariance", "stats.ancova", "Ancova"] {
+            assert_eq!(canonical_command_param_alias("stats.run", &[], Some(kind), "group_column"), None, "kind={kind}");
+            assert_eq!(canonical_command_param_alias("stats.run", &[], Some(kind), "response_column"), None, "kind={kind}");
+            assert_eq!(canonical_command_param_alias("analysis.run", &["params"], Some(kind), "group_column"), None, "kind={kind}");
+            assert_eq!(canonical_command_param_alias("analysis.run", &["params"], Some(kind), "response_column"), None, "kind={kind}");
+        }
+        for kind in ["manova", "one_way_manova", "multivariate_anova", "stats.manova", "Manova"] {
+            assert_eq!(canonical_command_param_alias("stats.run", &[], Some(kind), "group_column"), None, "kind={kind}");
+            assert_eq!(canonical_command_param_alias("analysis.run", &["params"], Some(kind), "group_column"), None, "kind={kind}");
+        }
+        for kind in ["competing_risks", "competing_risk", "cif", "aalen_johansen", "gray_test", "stats.competing_risks", "CompetingRisks"] {
+            assert_eq!(canonical_command_param_alias("stats.run", &[], Some(kind), "group_column"), None, "kind={kind}");
+            assert_eq!(canonical_command_param_alias("stats.run", &[], Some(kind), "time_column"), None, "kind={kind}");
+            assert_eq!(canonical_command_param_alias("stats.run", &[], Some(kind), "status_column"), None, "kind={kind}");
+        }
+        for kind in ["two_way_anova", "factorial_anova", "three_way_anova", "FactorialAnova"] {
+            assert_eq!(canonical_command_param_alias("stats.run", &[], Some(kind), "response_column"), None, "kind={kind}");
+        }
+        // Two-group and Kaplan-Meier comparisons still normalize legacy column aliases to `mv_*`.
+        assert_eq!(canonical_command_param_alias("stats.run", &[], Some("unpaired_t"), "group_column"), Some("mv_group_column"));
+        assert_eq!(canonical_command_param_alias("stats.run", &[], Some("unpaired_t"), "response_column"), Some("mv_response_column"));
+        assert_eq!(canonical_command_param_alias("stats.run", &[], Some("kaplan_meier"), "group_column"), Some("mv_group_column"));
     }
 }

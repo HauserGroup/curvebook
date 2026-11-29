@@ -2,15 +2,85 @@
 //! polymorphic rich-text conversion, strict ISO-8601 dates, and color parsing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use curvebook_doc::MAX_ROWS;
 use curvebook_palette::Rgba8;
 
+use crate::error::FormatError;
 use crate::zip::ZipIndex;
 
-/// Maximum expanded row indices accepted from a single `cellAttributes[].rows` or
-/// `replicate ranges[].range` token so adversarial ranges cannot cause unbounded allocation.
-const MAX_EXPANDED_RANGE_ITEMS: usize = MAX_ROWS;
+/// Maximum cumulative `(start, end)` row-index intervals accepted from `cellAttributes` within a
+/// single `.prism` dataset JSON when parsed standalone via [`ExternalDataSetJson::from_json`].
+const MAX_DATASET_CELL_ATTR_RANGES: usize = 65_536;
+
+/// Maximum cumulative `(start, end)` row-index intervals accepted across all `.prism` datasets in
+/// a single archive import via [`ExternalDataSetJson::from_json_bounded`].
+pub(crate) const MAX_ARCHIVE_CELL_ATTR_RANGES: usize = 262_144;
+
+/// Maximum formatting runs processed per `.prism` rich-text value so adversarial JSON cannot force
+/// excessive work.
+const MAX_RICH_TEXT_FORMATTING_RUNS: usize = 65_536;
+
+/// Maximum raw UTF-8 byte length eligible for per-character rich-text markup reconstruction.
+const MAX_RICH_TEXT_STYLING_BYTES: usize = 262_144;
+
+/// Compact set of 0-based row indices stored as sorted, disjoint, inclusive `(start, end)`
+/// intervals clamped to `0..MAX_ROWS`.
+///
+/// Represents huge contiguous ranges (such as `"0~999999"` across 512 replicates) in `O(1)` memory
+/// rather than materializing millions of `BTreeSet` entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RowIndexSet {
+    ranges: Vec<(usize, usize)>,
+}
+
+impl RowIndexSet {
+    /// Construct a normalized [`RowIndexSet`] from arbitrary inclusive `(start, end)` intervals.
+    #[must_use]
+    pub fn from_ranges(mut ranges: Vec<(usize, usize)>) -> Self {
+        if ranges.is_empty() {
+            return Self { ranges };
+        }
+        ranges.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut()
+                && start <= last.1.saturating_add(1)
+            {
+                last.1 = last.1.max(end);
+                continue;
+            }
+            merged.push((start, end));
+        }
+        Self { ranges: merged }
+    }
+
+    /// Return `true` when no row indices are present.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
+    /// Return `true` when `row` is contained in any interval (`O(log R)` binary search).
+    #[must_use]
+    pub fn contains(&self, row: &usize) -> bool {
+        let target = *row;
+        let idx = self.ranges.partition_point(|&(start, _)| start <= target);
+        if idx == 0 {
+            return false;
+        }
+        self.ranges.get(idx - 1).is_some_and(|&(start, end)| target >= start && target <= end)
+    }
+
+    /// Iterate over all contained row indices strictly below `exclusive_end` in ascending order.
+    pub fn iter_up_to(&self, exclusive_end: usize) -> impl Iterator<Item = usize> + '_ {
+        self.ranges.iter().take_while(move |&&(start, _)| start < exclusive_end).flat_map(move |&(start, end)| {
+            let capped = end.min(exclusive_end.saturating_sub(1));
+            start..=capped
+        })
+    }
+}
 
 /// Routing dialect detected from `document.json` inside a `.prism` archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -486,8 +556,8 @@ pub struct ExternalReplicate {
     pub decimals_length: Option<u8>,
     pub start_value: Option<f64>,
     pub interval: Option<f64>,
-    pub excluded_rows: BTreeSet<usize>,
-    pub censored_rows: BTreeSet<usize>,
+    pub excluded_rows: RowIndexSet,
+    pub censored_rows: RowIndexSet,
 }
 
 /// Parsed `data/sets/<uid>.json` (`@class="DataSet"`).
@@ -497,13 +567,29 @@ pub struct ExternalDataSetJson {
     pub title_plain: Option<String>,
     pub format: Option<String>,
     pub date_time_units: Option<String>,
-    pub replicates: Vec<ExternalReplicate>,
+    pub replicates: Vec<Arc<ExternalReplicate>>,
 }
 
 impl ExternalDataSetJson {
     #[must_use]
     pub fn from_json(val: &serde_json::Value) -> Option<Self> {
-        let obj = val.as_object()?;
+        let mut remaining = MAX_DATASET_CELL_ATTR_RANGES;
+        Self::from_json_inner(val, &mut remaining, false).ok().flatten()
+    }
+
+    pub(crate) fn from_json_bounded(val: &serde_json::Value, remaining_attr_ranges: &mut usize) -> Result<Option<Self>, FormatError> {
+        let mut local_remaining = (*remaining_attr_ranges).min(MAX_DATASET_CELL_ATTR_RANGES);
+        let initial_local = local_remaining;
+        let res = Self::from_json_inner(val, &mut local_remaining, true);
+        let consumed = initial_local.saturating_sub(local_remaining);
+        *remaining_attr_ranges = remaining_attr_ranges.saturating_sub(consumed);
+        res
+    }
+
+    fn from_json_inner(val: &serde_json::Value, remaining_attr_ranges: &mut usize, strict_budget: bool) -> Result<Option<Self>, FormatError> {
+        let Some(obj) = val.as_object() else {
+            return Ok(None);
+        };
         let (title_markup, title_plain) = match obj.get("title") {
             Some(tv) => {
                 let (m, p) = parse_rich_text_value(tv);
@@ -516,15 +602,16 @@ impl ExternalDataSetJson {
         let format = obj.get("format").and_then(serde_json::Value::as_str).map(str::to_owned);
         let date_time_units = obj.get("dateTimeConversion").and_then(|d| d.get("units")).and_then(serde_json::Value::as_str).map(str::to_owned);
 
-        let mut rep_by_idx: BTreeMap<usize, ExternalReplicate> = BTreeMap::new();
+        let mut rep_by_idx: BTreeMap<usize, Arc<ExternalReplicate>> = BTreeMap::new();
         if let Some(arr) = obj.get("replicates").and_then(serde_json::Value::as_array) {
-            for (idx, item) in arr.iter().enumerate() {
-                if let Some(rep) = parse_external_replicate(item) {
-                    rep_by_idx.insert(idx, rep);
+            for (idx, item) in arr.iter().take(curvebook_doc::MAX_SUBCOLUMNS).enumerate() {
+                if let Some(rep) = parse_external_replicate(item, remaining_attr_ranges, strict_budget)? {
+                    rep_by_idx.insert(idx, Arc::new(rep));
                 }
             }
         }
         if let Some(ranges) = obj.get("replicate ranges").and_then(serde_json::Value::as_array) {
+            let mut range_tokens_remaining = curvebook_doc::MAX_SUBCOLUMNS.saturating_mul(4);
             for item in ranges {
                 let Some(item_obj) = item.as_object() else {
                     continue;
@@ -535,35 +622,49 @@ impl ExternalDataSetJson {
                 let Some(rep_val) = item_obj.get("replicate") else {
                     continue;
                 };
-                let Some(rep) = parse_external_replicate(rep_val) else {
+                let subcol_spans = parse_bounded_index_intervals(range_str, curvebook_doc::MAX_SUBCOLUMNS, &mut range_tokens_remaining, false)?;
+                if subcol_spans.is_empty() {
+                    continue;
+                }
+                let Some(rep) = parse_external_replicate(rep_val, remaining_attr_ranges, strict_budget)? else {
                     continue;
                 };
-                for idx in parse_row_index_ranges(range_str, curvebook_doc::MAX_SUBCOLUMNS) {
-                    rep_by_idx.insert(idx, rep.clone());
+                let shared_rep = Arc::new(rep);
+                for (start, end) in subcol_spans {
+                    for idx in start..=end {
+                        rep_by_idx.insert(idx, Arc::clone(&shared_rep));
+                    }
                 }
             }
         }
 
         let replicates = if let Some((&max_idx, _)) = rep_by_idx.last_key_value() {
             let count = max_idx.saturating_add(1).min(curvebook_doc::MAX_SUBCOLUMNS);
-            (0..count).map(|i| rep_by_idx.remove(&i).unwrap_or_default()).collect()
+            let default_rep = Arc::new(ExternalReplicate::default());
+            (0..count).map(|i| rep_by_idx.remove(&i).unwrap_or_else(|| Arc::clone(&default_rep))).collect()
         } else {
             Vec::new()
         };
 
-        Some(Self { title_markup, title_plain, format, date_time_units, replicates })
+        Ok(Some(Self { title_markup, title_plain, format, date_time_units, replicates }))
     }
 }
 
-fn parse_external_replicate(val: &serde_json::Value) -> Option<ExternalReplicate> {
-    let obj = val.as_object()?;
+fn parse_external_replicate(
+    val: &serde_json::Value,
+    remaining_attr_ranges: &mut usize,
+    strict_budget: bool,
+) -> Result<Option<ExternalReplicate>, FormatError> {
+    let Some(obj) = val.as_object() else {
+        return Ok(None);
+    };
     let value_type = obj.get("valueType").and_then(serde_json::Value::as_str).map(str::to_owned);
     let decimals_length = obj.get("decimalsLength").and_then(serde_json::Value::as_u64).and_then(|d| u8::try_from(d).ok()).filter(|&d| d <= 15);
     let start_value = obj.get("startValue").and_then(serde_json::Value::as_f64).filter(|v| v.is_finite());
     let interval = obj.get("interval").and_then(serde_json::Value::as_f64).filter(|v| v.is_finite());
 
-    let mut excluded_rows = BTreeSet::new();
-    let mut censored_rows = BTreeSet::new();
+    let mut excluded_intervals: Vec<(usize, usize)> = Vec::new();
+    let mut censored_intervals: Vec<(usize, usize)> = Vec::new();
     if let Some(cell_attrs) = obj.get("cellAttributes").and_then(serde_json::Value::as_array) {
         for entry in cell_attrs {
             let Some(eobj) = entry.as_object() else {
@@ -578,19 +679,77 @@ fn parse_external_replicate(val: &serde_json::Value) -> Option<ExternalReplicate
             let is_excluded = attrs.iter().any(|a| a.as_str().is_some_and(|s| s.eq_ignore_ascii_case("EXCLUDED")));
             let is_censored = attrs.iter().any(|a| a.as_str().is_some_and(|s| s.eq_ignore_ascii_case("CENSORED")));
             if is_excluded || is_censored {
-                for row_idx in parse_row_index_ranges(rows_str, MAX_EXPANDED_RANGE_ITEMS) {
-                    if is_excluded {
-                        excluded_rows.insert(row_idx);
-                    }
-                    if is_censored {
-                        censored_rows.insert(row_idx);
-                    }
+                let parsed = parse_bounded_index_intervals(rows_str, MAX_ROWS, remaining_attr_ranges, strict_budget)?;
+                if is_excluded && is_censored {
+                    excluded_intervals.extend_from_slice(&parsed);
+                    censored_intervals.extend(parsed);
+                } else if is_excluded {
+                    excluded_intervals.extend(parsed);
+                } else {
+                    censored_intervals.extend(parsed);
                 }
             }
         }
     }
 
-    Some(ExternalReplicate { value_type, decimals_length, start_value, interval, excluded_rows, censored_rows })
+    Ok(Some(ExternalReplicate {
+        value_type,
+        decimals_length,
+        start_value,
+        interval,
+        excluded_rows: RowIndexSet::from_ranges(excluded_intervals),
+        censored_rows: RowIndexSet::from_ranges(censored_intervals),
+    }))
+}
+
+fn parse_bounded_index_intervals(
+    spec: &str,
+    exclusive_max_index: usize,
+    remaining_ranges: &mut usize,
+    strict_budget: bool,
+) -> Result<Vec<(usize, usize)>, FormatError> {
+    if exclusive_max_index == 0 {
+        return Ok(Vec::new());
+    }
+    let max_idx = exclusive_max_index - 1;
+    let mut out = Vec::new();
+    for part in spec.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let span = if let Some((start_s, end_s)) = trimmed.split_once('~') {
+            let Ok(start) = start_s.trim().parse::<usize>() else {
+                continue;
+            };
+            let Ok(end) = end_s.trim().parse::<usize>() else {
+                continue;
+            };
+            if start > end || start > max_idx {
+                continue;
+            }
+            (start, end.min(max_idx))
+        } else if let Ok(single) = trimmed.parse::<usize>() {
+            if single > max_idx {
+                continue;
+            }
+            (single, single)
+        } else {
+            continue;
+        };
+
+        if *remaining_ranges == 0 {
+            if strict_budget {
+                return Err(FormatError::ZipBomb {
+                    reason: format!("`.prism` cellAttributes range entry count exceeds limit {MAX_DATASET_CELL_ATTR_RANGES}"),
+                });
+            }
+            break;
+        }
+        *remaining_ranges -= 1;
+        out.push(span);
+    }
+    Ok(out)
 }
 
 /// Parsed `SubColumnTitlesDataSet` JSON (`data/sets/<uid>.json`).
@@ -785,15 +944,18 @@ pub fn parse_rich_text_value(val: &serde_json::Value) -> (String, String) {
     let Some(formatting) = obj.get("formatting").and_then(serde_json::Value::as_array) else {
         return (plain.to_owned(), plain.to_owned());
     };
-    if plain.is_empty() || formatting.is_empty() {
+    if plain.is_empty() || formatting.is_empty() || plain.len() > MAX_RICH_TEXT_STYLING_BYTES {
         return (plain.to_owned(), plain.to_owned());
     }
 
     let chars: Vec<char> = plain.chars().collect();
-    let mut styles = vec![RichStyle::default(); chars.len()];
+    let char_len = chars.len();
+    // Difference array for `[bold, italic, superscript, subscript]` so overlapping runs execute in
+    // `O(|string| + min(|formatting|, MAX_RICH_TEXT_FORMATTING_RUNS))` instead of quadratic time.
+    let mut diffs = vec![[0_i32; 4]; char_len.saturating_add(1)];
     let mut any_style = false;
 
-    for run in formatting {
+    for run in formatting.iter().take(MAX_RICH_TEXT_FORMATTING_RUNS) {
         let Some(robj) = run.as_object() else {
             continue;
         };
@@ -813,19 +975,38 @@ pub fn parse_rich_text_value(val: &serde_json::Value) -> (String, String) {
             continue;
         }
 
-        for idx in parse_rich_text_range(range_str, chars.len()) {
-            if let Some(slot) = styles.get_mut(idx) {
-                slot.bold |= bold;
-                slot.italic |= italic;
-                slot.superscript |= superscript;
-                slot.subscript |= subscript;
-                any_style = true;
+        let Some((start, end_excl)) = parse_rich_text_span(range_str, char_len) else {
+            continue;
+        };
+        let flags = [bold, italic, superscript, subscript];
+        if let Some(start_slot) = diffs.get_mut(start) {
+            for (slot, &flag) in start_slot.iter_mut().zip(&flags) {
+                if flag {
+                    *slot = slot.saturating_add(1);
+                }
             }
         }
+        if let Some(end_slot) = diffs.get_mut(end_excl) {
+            for (slot, &flag) in end_slot.iter_mut().zip(&flags) {
+                if flag {
+                    *slot = slot.saturating_sub(1);
+                }
+            }
+        }
+        any_style = true;
     }
 
     if !any_style {
         return (plain.to_owned(), plain.to_owned());
+    }
+
+    let mut styles = Vec::with_capacity(char_len);
+    let mut active = [0_i32; 4];
+    for delta in diffs.iter().take(char_len) {
+        for (acc, &d) in active.iter_mut().zip(delta) {
+            *acc = acc.saturating_add(d);
+        }
+        styles.push(RichStyle { bold: active[0] > 0, italic: active[1] > 0, superscript: active[2] > 0, subscript: active[3] > 0 });
     }
 
     let escape_stars = chars.iter().filter(|&&c| c == '*').count() >= 2;
@@ -869,33 +1050,32 @@ pub fn parse_rich_text_value(val: &serde_json::Value) -> (String, String) {
     (out, plain.to_owned())
 }
 
-fn parse_rich_text_range(range_str: &str, char_len: usize) -> Vec<usize> {
+fn parse_rich_text_span(range_str: &str, char_len: usize) -> Option<(usize, usize)> {
     let trimmed = range_str.trim();
     if let Some((a, b)) = trimmed.split_once('~') {
         if let (Ok(start), Ok(end)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
             && start <= end
             && start < char_len
         {
-            return (start..=end.min(char_len.saturating_sub(1))).collect();
+            return Some((start, end.min(char_len.saturating_sub(1)).saturating_add(1)));
         }
-        return Vec::new();
+        return None;
     }
     if let Some((a, b)) = trimmed.split_once(',') {
         if let (Ok(start), Ok(len)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
             && start < char_len
             && len > 0
         {
-            let end_excl = start.saturating_add(len).min(char_len);
-            return (start..end_excl).collect();
+            return Some((start, start.saturating_add(len).min(char_len)));
         }
-        return Vec::new();
+        return None;
     }
     if let Ok(single) = trimmed.parse::<usize>()
         && single < char_len
     {
-        return vec![single];
+        return Some((single, single.saturating_add(1)));
     }
-    Vec::new()
+    None
 }
 
 fn escape_inline_markup_text(text: &str, escape_stars: bool, escape_dollars: bool, has_following: bool) -> String {
@@ -1049,12 +1229,13 @@ pub fn parse_archive_color(raw: &str) -> Option<Rgba8> {
             )
         {
             let a_str = parts.get(3).copied().unwrap_or("");
-            let a = if let Ok(a_u8) = a_str.parse::<u8>() {
-                a_u8
-            } else if let Ok(a_f) = a_str.parse::<f64>()
+            let a = if let Ok(a_f) = a_str.parse::<f64>()
+                && a_f.is_finite()
                 && (0.0..=1.0).contains(&a_f)
             {
                 (a_f * 255.0).round() as u8
+            } else if let Ok(a_u8) = a_str.parse::<u8>() {
+                a_u8
             } else {
                 return None;
             };

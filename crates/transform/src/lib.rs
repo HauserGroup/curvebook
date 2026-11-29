@@ -37,8 +37,10 @@ pub mod spline;
 
 pub use archetype_convert::{ConversionPreview, TargetArchetypeKind, convert_datasheet_archetype, preview_datasheet_conversion};
 pub use curve::{
-    AucOptions, AucResult, CurveSheetOp, DerivativeOrder, PeakSummary, SmoothMethod, apply_curve_calculus_to_sheet, compute_auc, compute_auc_with_se,
-    compute_sheet_auc, differentiate_xy, execute_curve_calculus, integrate_xy, savitzky_golay_derivative, smooth_xy,
+    AucOptions, AucResult, CurveSheetOp, DerivativeOrder, MAX_SAVITZKY_GOLAY_WINDOW, PeakSummary, SmoothMethod, apply_curve_calculus_to_sheet,
+    apply_curve_calculus_to_sheet_cancellable, compute_auc, compute_auc_with_se, compute_sheet_auc, differentiate_xy, execute_curve_calculus,
+    execute_curve_calculus_cancellable, integrate_xy, savitzky_golay_derivative, savitzky_golay_derivative_cancellable, smooth_xy,
+    smooth_xy_cancellable,
 };
 pub use error::TransformError;
 pub use formula::{
@@ -49,10 +51,10 @@ pub use formula::{
 pub use import::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline, detect_link_cycles};
 pub use ops::{
     BaselineKind, MathTransformOp, MathTransformOptions, PruneMethod, SelectRearrangeOptions, SelectRule, TransformContext, TransformOutput,
-    clopper_pearson_ci, enforce_summary_mode_matrix, execute_analysis_transform, execute_fraction_of_total, execute_math_op, execute_math_transform,
-    execute_math_transform_with_options, execute_normalize, execute_prune, execute_remove_baseline, execute_remove_baseline_kind,
-    execute_remove_baseline_with_options, execute_row_statistics, execute_select, execute_select_and_rearrange, execute_select_with_derived,
-    execute_transform, execute_transpose, quantile_type6_sorted, wilson_score_ci,
+    clopper_pearson_ci, enforce_summary_mode_matrix, execute_analysis_transform, execute_analysis_transform_cancellable, execute_fraction_of_total,
+    execute_math_op, execute_math_transform, execute_math_transform_with_options, execute_normalize, execute_prune, execute_remove_baseline,
+    execute_remove_baseline_kind, execute_remove_baseline_with_options, execute_row_statistics, execute_select, execute_select_and_rearrange,
+    execute_select_with_derived, execute_transform, execute_transpose, quantile_type6_sorted, wilson_score_ci,
 };
 pub use plate_and_tidy::{
     ExtractedPlateValues, PlateGeometry, PlateGridBuildOptions, PlateKineticReducer, PlateMapOutput, PlateMapTemplate, PlateSourceExtraction,

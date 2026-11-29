@@ -922,7 +922,11 @@ fn pzfx_roundtrip_preserves_xformat_time_with_empty_title_and_distinct_unit_labe
     assert_eq!(xy1.x_mode, XColumnMode::DateOrElapsedTime { unit_label: String::from("Elapsed (min)") });
 
     let exp = export_pzfx_bytes(&first.document).unwrap();
-    assert!(exp.warnings.is_empty(), "expected zero export warnings, got {:?}", exp.warnings);
+    assert!(
+        exp.warnings.iter().all(|w| w.kind == PzfxExportWarningKind::InsufficientCorpusCoverage && w.message.contains("x_format:time")),
+        "expected only x_format:time coverage warnings, got {:?}",
+        exp.warnings
+    );
     let re = import_pzfx_bytes(&exp.bytes).unwrap();
     let diff = compare_pzfx_data_layer(&first.document, &re.document);
     assert!(diff.is_identical(), "unexpected time-mode diff: {diff:?}");

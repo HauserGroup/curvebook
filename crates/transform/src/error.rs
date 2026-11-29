@@ -88,6 +88,8 @@ pub enum TransformError {
         /// Explanation of why the input points or payload could not be processed.
         message: String,
     },
+    /// Cooperative cancellation requested by the caller before the transform completed.
+    Cancelled,
 }
 
 impl fmt::Display for TransformError {
@@ -118,6 +120,7 @@ impl fmt::Display for TransformError {
             Self::MissingHook { description } => write!(f, "missing hooked constant: {description}"),
             Self::UnknownEquation { equation_id } => write!(f, "unknown simulation equation `{equation_id}`"),
             Self::InvalidInput { message } => write!(f, "invalid input: {message}"),
+            Self::Cancelled => write!(f, "transform operation cancelled by caller"),
         }
     }
 }

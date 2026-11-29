@@ -12,8 +12,8 @@ use curvebook_doc::{
 use curvebook_fit::HookContext;
 use curvebook_format::MAX_CSV_FILE_BYTES;
 use curvebook_transform::{
-    ImportPipelineOptions, ImportSourcePayload, TransformContext, apply_import_link_pipeline, detect_link_cycles,
-    evaluate_data_sheet_calculated_variables, execute_analysis_transform,
+    ImportPipelineOptions, ImportSourcePayload, TransformContext, TransformError, apply_import_link_pipeline, detect_link_cycles,
+    evaluate_data_sheet_calculated_variables, execute_analysis_transform_cancellable,
 };
 
 use crate::{EngineError, ExternalPathPolicy};
@@ -1344,7 +1344,11 @@ fn recompute_result_sheet(
                     output_id: Some(existing.id.as_str().to_owned()),
                     output_title: Some(existing.title().to_owned()),
                 };
-                execute_analysis_transform(&source_ds, &existing.analysis, &ctx).map_err(|err| err.to_string())
+                match execute_analysis_transform_cancellable(&source_ds, &existing.analysis, &ctx, cancelled) {
+                    Ok(rs) => Ok(rs),
+                    Err(TransformError::Cancelled) => return Err(EngineError::from(TransformError::Cancelled)),
+                    Err(err) => Err(err.to_string()),
+                }
             }
         }
         AnalysisRecomputeStrategy::Fit => {

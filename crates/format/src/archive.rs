@@ -9,11 +9,12 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use curvebook_doc::{
-    AnalysisKind, CURRENT_SCHEMA_VERSION, CellExclusionNote, CloneDataSheetOptions, DataSheet, DocError, FittedCurveOverlay, FloatingNote,
-    GraphAnnotation, GraphSheet, HookSource, ImageMimeKind, InfoSheet, LayoutItem, LayoutSheet, LinkedDataRegion, MAX_IMAGE_ASSET_BYTES,
-    MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint, NormalizeAnchor, ParameterScope, PlateCellOrigin,
-    ProjectDocument, ResultSheet, ResultStatus, ResultTab, SheetId, SheetSection, SourceCellId, TableArchetype, TransformAnalysisSpec,
-    extract_template_hooks, is_valid_asset_id, validate_project_cells, validate_title,
+    AnalysisKind, AnalysisSpec, CURRENT_SCHEMA_VERSION, CellExclusionNote, ChecklistItem, CloneDataSheetOptions, DataSheet, DocError,
+    FittedCurveOverlay, FloatingNote, GraphAnnotation, GraphSheet, HookSource, ImageMimeKind, InfoSheet, LayoutItem, LayoutSheet, LinkedDataRegion,
+    MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint, NormalizeAnchor,
+    ObservationAccounting, PairwiseComparisonRecord, ParameterScope, PlateCellOrigin, ProjectDocument, ProjectImageAsset, ResultCellDetail,
+    ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SheetSection, SourceCellId, TableArchetype,
+    TransformAnalysisSpec, extract_template_hooks, is_valid_asset_id, validate_project_cells, validate_title,
 };
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
@@ -698,6 +699,14 @@ fn parse_and_validate_manifest(manifest_text: &str) -> Result<ArchiveManifest, F
 const MAX_MIGRATION_JSON_NODES: usize = 1_000_000;
 const MIN_MIGRATION_JSON_BYTES: usize = 1_048_576;
 const MAX_MIGRATION_JSON_BYTES: usize = 64 * 1024 * 1024;
+/// Cumulative JSON sequence elements permitted across an entire streamed `ProjectDocument`.
+///
+/// A valid 256 MiB schema-v9 `document.json` holds at most ~7.9M cells (~10–12M JSON array
+/// elements including row vectors), so 20M provides ample headroom while blocking multi-GiB
+/// empty-array amplification across sheets and result tabs.
+const MAX_PROJECT_STREAMED_SEQ_ELEMS: usize = 20_000_000;
+/// Maximum keys allowed inside any single JSON object during bounded typed deserialization.
+const MAX_SINGLE_MAP_KEYS: usize = 100_000;
 
 #[derive(serde::Deserialize)]
 struct DocumentSchemaPeek {
@@ -871,17 +880,19 @@ struct StreamedDocContext {
     seq_budget_exceeded: bool,
     saw_data_sheets_key: bool,
     used_project_cells: usize,
+    remaining_project_seq_elems: usize,
 }
 
 struct SeqBudget {
     max_single_seq: usize,
     remaining_total: usize,
+    max_map_keys: usize,
     exceeded: bool,
 }
 
 impl SeqBudget {
     fn new(max_single_seq: usize, remaining_total: usize) -> Self {
-        Self { max_single_seq, remaining_total, exceeded: false }
+        Self { max_single_seq, remaining_total, max_map_keys: MAX_SINGLE_MAP_KEYS, exceeded: false }
     }
 
     fn charge_item<E: serde::de::Error>(&mut self, seq_count: usize) -> Result<(), E> {
@@ -894,6 +905,14 @@ impl SeqBudget {
             return Err(serde::de::Error::custom("JSON table element count exceeds sheet migration limit"));
         }
         self.remaining_total -= 1;
+        Ok(())
+    }
+
+    fn charge_map_key<E: serde::de::Error>(&mut self, map_count: usize) -> Result<(), E> {
+        if map_count > self.max_map_keys {
+            self.exceeded = true;
+            return Err(serde::de::Error::custom(format!("JSON object key count exceeds limit {}", self.max_map_keys)));
+        }
         Ok(())
     }
 }
@@ -917,6 +936,7 @@ struct BoundedSeqAccess<'a, A> {
 struct BoundedMapAccess<'a, A> {
     inner: A,
     budget: &'a mut SeqBudget,
+    count: usize,
 }
 
 struct BoundedSeed<'a, S> {
@@ -957,7 +977,7 @@ where
     }
 
     fn size_hint(&self) -> Option<usize> {
-        self.inner.size_hint()
+        self.inner.size_hint().map(|hint| hint.min(self.budget.max_single_seq.saturating_sub(self.count)).min(self.budget.remaining_total))
     }
 }
 
@@ -971,7 +991,12 @@ where
     where
         K: serde::de::DeserializeSeed<'de>,
     {
-        self.inner.next_key_seed(BoundedSeed { inner: seed, budget: self.budget })
+        let next = self.inner.next_key_seed(BoundedSeed { inner: seed, budget: self.budget })?;
+        if next.is_some() {
+            self.count = self.count.saturating_add(1);
+            self.budget.charge_map_key(self.count)?;
+        }
+        Ok(next)
     }
 
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
@@ -993,7 +1018,7 @@ where
     }
 
     fn size_hint(&self) -> Option<usize> {
-        self.inner.size_hint()
+        self.inner.size_hint().map(|hint| hint.min(self.budget.max_map_keys.saturating_sub(self.count)))
     }
 }
 
@@ -1073,7 +1098,7 @@ where
     }
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-        self.inner.visit_map(BoundedMapAccess { inner: map, budget: self.budget })
+        self.inner.visit_map(BoundedMapAccess { inner: map, budget: self.budget, count: 0 })
     }
 }
 
@@ -1240,8 +1265,11 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        let mut seq_budget = SeqBudget::new(self.max_single_seq, self.max_total_elems);
+        let initial_total = self.max_total_elems.min(self.ctx.remaining_project_seq_elems);
+        let mut seq_budget = SeqBudget::new(self.max_single_seq, initial_total);
         let res = T::deserialize(BoundedSeqDeserializer { inner: deserializer, budget: &mut seq_budget });
+        let consumed = initial_total.saturating_sub(seq_budget.remaining_total);
+        self.ctx.remaining_project_seq_elems = self.ctx.remaining_project_seq_elems.saturating_sub(consumed);
         if seq_budget.exceeded {
             self.ctx.seq_budget_exceeded = true;
         }
@@ -1615,6 +1643,382 @@ impl<'de> serde::de::DeserializeSeed<'de> for HybridDocumentSeed<'_> {
     }
 }
 
+struct BoundedTypedVecSeed<'a, T> {
+    ctx: &'a mut StreamedDocContext,
+    max_items: usize,
+    item_max_single_seq: usize,
+    item_max_total_elems: usize,
+    limit_label: &'static str,
+    _marker: std::marker::PhantomData<T>,
+}
+
+impl<'a, T> BoundedTypedVecSeed<'a, T> {
+    fn new(
+        ctx: &'a mut StreamedDocContext,
+        max_items: usize,
+        item_max_single_seq: usize,
+        item_max_total_elems: usize,
+        limit_label: &'static str,
+    ) -> Self {
+        Self { ctx, max_items, item_max_single_seq, item_max_total_elems, limit_label, _marker: std::marker::PhantomData }
+    }
+}
+
+impl<'de, T> serde::de::DeserializeSeed<'de> for BoundedTypedVecSeed<'_, T>
+where
+    T: serde::Deserialize<'de>,
+{
+    type Value = Vec<T>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SeqVisitor<'a, T> {
+            ctx: &'a mut StreamedDocContext,
+            max_items: usize,
+            item_max_single_seq: usize,
+            item_max_total_elems: usize,
+            limit_label: &'static str,
+            _marker: std::marker::PhantomData<T>,
+        }
+
+        impl<'de, T> serde::de::Visitor<'de> for SeqVisitor<'_, T>
+        where
+            T: serde::Deserialize<'de>,
+        {
+            type Value = Vec<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a bounded JSON array")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                loop {
+                    if items.len() >= self.max_items {
+                        if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                            self.ctx.seq_budget_exceeded = true;
+                            return Err(serde::de::Error::custom(format!(
+                                "JSON array length exceeds limit {} ({})",
+                                self.max_items, self.limit_label
+                            )));
+                        }
+                        break;
+                    }
+                    let Some(item) =
+                        seq.next_element_seed(BoundedTypedSeed::<T>::new(self.ctx, self.item_max_single_seq, self.item_max_total_elems))?
+                    else {
+                        break;
+                    };
+                    items.push(item);
+                }
+                Ok(items)
+            }
+        }
+
+        deserializer.deserialize_seq(SeqVisitor {
+            ctx: self.ctx,
+            max_items: self.max_items,
+            item_max_single_seq: self.item_max_single_seq,
+            item_max_total_elems: self.item_max_total_elems,
+            limit_label: self.limit_label,
+            _marker: std::marker::PhantomData,
+        })
+    }
+}
+
+struct CurrentResultSheetSeed<'a>(&'a mut StreamedDocContext);
+
+impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
+    type Value = ResultSheet;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ResultSheetVisitor<'a>(&'a mut StreamedDocContext);
+
+        impl<'de> serde::de::Visitor<'de> for ResultSheetVisitor<'_> {
+            type Value = ResultSheet;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a ResultSheet JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut id: Option<SheetId> = None;
+                let mut analysis: Option<AnalysisSpec> = None;
+                let mut status: Option<ResultStatus> = None;
+                let mut provenance: Option<ResultProvenance> = None;
+                let mut analyzable_data: Option<Option<DataSheet>> = None;
+                let mut tabs: Option<Vec<ResultTab>> = None;
+                let mut scalars: Option<Vec<ResultScalarEntry>> = None;
+                let mut pairwise_comparisons: Option<Vec<PairwiseComparisonRecord>> = None;
+                let mut fitted_curves: Option<Vec<FittedCurveOverlay>> = None;
+                let mut eliminated_outliers: Option<Vec<SourceCellId>> = None;
+                let mut checklist: Option<Vec<ChecklistItem>> = None;
+                let mut cell_details: Option<Vec<ResultCellDetail>> = None;
+                let mut observation_accounting: Option<Option<ObservationAccounting>> = None;
+                let mut floating_notes: Option<Vec<FloatingNote>> = None;
+                let mut color_tag: Option<Option<curvebook_palette::Rgba8>> = None;
+                let mut origin: Option<Option<SheetOrigin>> = None;
+
+                let max_heavy_total = MAX_PROJECT_STREAMED_SEQ_ELEMS;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "id" => id = Some(map.next_value()?),
+                        "analysis" => {
+                            analysis = Some(map.next_value_seed(BoundedTypedSeed::<AnalysisSpec>::new(self.0, 100_000, 500_000))?);
+                        }
+                        "status" => status = Some(map.next_value()?),
+                        "provenance" => provenance = Some(map.next_value()?),
+                        "analyzable_data" => analyzable_data = Some(map.next_value_seed(OptionLegacyDataSheetSeed(self.0))?),
+                        "tabs" => {
+                            tabs = Some(map.next_value_seed(BoundedTypedSeed::<Vec<ResultTab>>::new(self.0, MAX_ROWS, max_heavy_total))?);
+                        }
+                        "scalars" => {
+                            scalars = Some(map.next_value_seed(BoundedTypedSeed::<Vec<ResultScalarEntry>>::new(self.0, 200_000, 500_000))?);
+                        }
+                        "pairwise_comparisons" => {
+                            pairwise_comparisons =
+                                Some(map.next_value_seed(BoundedTypedSeed::<Vec<PairwiseComparisonRecord>>::new(self.0, 500_000, 1_000_000))?);
+                        }
+                        "fitted_curves" => {
+                            fitted_curves =
+                                Some(map.next_value_seed(BoundedTypedSeed::<Vec<FittedCurveOverlay>>::new(self.0, MAX_ROWS, max_heavy_total))?);
+                        }
+                        "eliminated_outliers" => {
+                            eliminated_outliers =
+                                Some(map.next_value_seed(BoundedTypedSeed::<Vec<SourceCellId>>::new(self.0, MAX_ROWS, max_heavy_total))?);
+                        }
+                        "checklist" => {
+                            checklist = Some(map.next_value_seed(BoundedTypedSeed::<Vec<ChecklistItem>>::new(self.0, 100_000, 200_000))?);
+                        }
+                        "cell_details" => {
+                            cell_details =
+                                Some(map.next_value_seed(BoundedTypedSeed::<Vec<ResultCellDetail>>::new(self.0, MAX_ROWS, max_heavy_total))?);
+                        }
+                        "observation_accounting" => {
+                            observation_accounting =
+                                Some(map.next_value_seed(BoundedTypedSeed::<Option<ObservationAccounting>>::new(self.0, 100_000, 200_000))?);
+                        }
+                        "floating_notes" => {
+                            floating_notes = Some(map.next_value_seed(BoundedTypedSeed::<Vec<FloatingNote>>::new(self.0, 10_000, 100_000))?);
+                        }
+                        "color_tag" => color_tag = Some(map.next_value()?),
+                        "origin" => origin = Some(map.next_value()?),
+                        _ => {
+                            let _ = map.next_value_seed(BoundedTypedSeed::<serde::de::IgnoredAny>::new(self.0, MAX_ROWS, max_heavy_total))?;
+                        }
+                    }
+                }
+
+                let sheet = ResultSheet {
+                    id: id.ok_or_else(|| serde::de::Error::missing_field("id"))?,
+                    analysis: analysis.ok_or_else(|| serde::de::Error::missing_field("analysis"))?,
+                    status: status.ok_or_else(|| serde::de::Error::missing_field("status"))?,
+                    provenance: provenance.unwrap_or_default(),
+                    analyzable_data: analyzable_data.unwrap_or(None),
+                    tabs: tabs.ok_or_else(|| serde::de::Error::missing_field("tabs"))?,
+                    scalars: scalars.ok_or_else(|| serde::de::Error::missing_field("scalars"))?,
+                    pairwise_comparisons: pairwise_comparisons.ok_or_else(|| serde::de::Error::missing_field("pairwise_comparisons"))?,
+                    fitted_curves: fitted_curves.ok_or_else(|| serde::de::Error::missing_field("fitted_curves"))?,
+                    eliminated_outliers: eliminated_outliers.unwrap_or_default(),
+                    checklist: checklist.ok_or_else(|| serde::de::Error::missing_field("checklist"))?,
+                    cell_details: cell_details.unwrap_or_default(),
+                    observation_accounting: observation_accounting.unwrap_or(None),
+                    floating_notes: floating_notes.ok_or_else(|| serde::de::Error::missing_field("floating_notes"))?,
+                    color_tag: color_tag.unwrap_or(None),
+                    origin: origin.unwrap_or(None),
+                };
+                sheet.validate().map_err(serde::de::Error::custom)?;
+                Ok(sheet)
+            }
+        }
+
+        deserializer.deserialize_map(ResultSheetVisitor(self.0))
+    }
+}
+
+struct CurrentResultSheetsSeqSeed<'a>(&'a mut StreamedDocContext);
+
+impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetsSeqSeed<'_> {
+    type Value = Vec<ResultSheet>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SeqVisitor<'a>(&'a mut StreamedDocContext);
+
+        impl<'de> serde::de::Visitor<'de> for SeqVisitor<'_> {
+            type Value = Vec<ResultSheet>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a sequence of ResultSheet objects")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut sheets = Vec::new();
+                loop {
+                    if sheets.len() >= MAX_SHEETS_PER_PROJECT {
+                        if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                            return Err(serde::de::Error::custom(DocError::TooManySheets {
+                                count: MAX_SHEETS_PER_PROJECT + 1,
+                                max: MAX_SHEETS_PER_PROJECT,
+                            }));
+                        }
+                        break;
+                    }
+                    let Some(sheet) = seq.next_element_seed(CurrentResultSheetSeed(self.0))? else {
+                        break;
+                    };
+                    sheets.push(sheet);
+                }
+                Ok(sheets)
+            }
+        }
+
+        deserializer.deserialize_seq(SeqVisitor(self.0))
+    }
+}
+
+struct CurrentDocumentSeed<'a>(&'a mut StreamedDocContext);
+
+impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
+    type Value = ProjectDocument;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct RootVisitor<'a>(&'a mut StreamedDocContext);
+
+        impl<'de> serde::de::Visitor<'de> for RootVisitor<'_> {
+            type Value = ProjectDocument;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a schema-v9 ProjectDocument JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut schema_version: Option<u32> = None;
+                let mut title: Option<String> = None;
+                let mut data_sheets: Option<Vec<DataSheet>> = None;
+                let mut info_sheets: Option<Vec<InfoSheet>> = None;
+                let mut result_sheets: Option<Vec<ResultSheet>> = None;
+                let mut graph_sheets: Option<Vec<GraphSheet>> = None;
+                let mut layout_sheets: Option<Vec<LayoutSheet>> = None;
+                let mut active_sheet_id: Option<Option<SheetId>> = None;
+                let mut family_anchor_sheet_id: Option<Option<SheetId>> = None;
+                let mut checkpoints: Option<Vec<NamedCheckpoint>> = None;
+                let mut image_assets: Option<Vec<ProjectImageAsset>> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "schema_version" => schema_version = Some(map.next_value()?),
+                        "title" => title = Some(map.next_value()?),
+                        "data_sheets" => {
+                            self.0.saw_data_sheets_key = true;
+                            data_sheets = Some(map.next_value_seed(DataSheetsSeqSeed(self.0))?);
+                        }
+                        "info_sheets" => {
+                            info_sheets = Some(map.next_value_seed(BoundedTypedVecSeed::<InfoSheet>::new(
+                                self.0,
+                                MAX_SHEETS_PER_PROJECT,
+                                100_000,
+                                200_000,
+                                "info_sheets",
+                            ))?);
+                        }
+                        "result_sheets" => result_sheets = Some(map.next_value_seed(CurrentResultSheetsSeqSeed(self.0))?),
+                        "graph_sheets" => {
+                            graph_sheets = Some(map.next_value_seed(BoundedTypedVecSeed::<GraphSheet>::new(
+                                self.0,
+                                MAX_SHEETS_PER_PROJECT,
+                                100_000,
+                                200_000,
+                                "graph_sheets",
+                            ))?);
+                        }
+                        "layout_sheets" => {
+                            layout_sheets = Some(map.next_value_seed(BoundedTypedVecSeed::<LayoutSheet>::new(
+                                self.0,
+                                MAX_SHEETS_PER_PROJECT,
+                                100_000,
+                                200_000,
+                                "layout_sheets",
+                            ))?);
+                        }
+                        "active_sheet_id" => active_sheet_id = Some(map.next_value()?),
+                        "family_anchor_sheet_id" => family_anchor_sheet_id = Some(map.next_value()?),
+                        "checkpoints" => {
+                            checkpoints = Some(map.next_value_seed(BoundedTypedVecSeed::<NamedCheckpoint>::new(
+                                self.0,
+                                MAX_CHECKPOINTS_PER_PROJECT + 1,
+                                1_000,
+                                4_000,
+                                "checkpoints",
+                            ))?);
+                        }
+                        "image_assets" => {
+                            image_assets = Some(map.next_value_seed(BoundedTypedVecSeed::<ProjectImageAsset>::new(
+                                self.0,
+                                MAX_PROJECT_IMAGE_ASSETS + 1,
+                                1_000,
+                                4_000,
+                                "image_assets",
+                            ))?);
+                        }
+                        _ => {
+                            let _ = map.next_value_seed(BoundedTypedSeed::<serde::de::IgnoredAny>::new(
+                                self.0,
+                                MAX_ROWS,
+                                MAX_PROJECT_STREAMED_SEQ_ELEMS,
+                            ))?;
+                        }
+                    }
+                }
+
+                let mut doc = ProjectDocument {
+                    schema_version: schema_version.ok_or_else(|| serde::de::Error::missing_field("schema_version"))?,
+                    title: title.ok_or_else(|| serde::de::Error::missing_field("title"))?,
+                    data_sheets: data_sheets.ok_or_else(|| serde::de::Error::missing_field("data_sheets"))?,
+                    info_sheets: info_sheets.ok_or_else(|| serde::de::Error::missing_field("info_sheets"))?,
+                    result_sheets: result_sheets.ok_or_else(|| serde::de::Error::missing_field("result_sheets"))?,
+                    graph_sheets: graph_sheets.ok_or_else(|| serde::de::Error::missing_field("graph_sheets"))?,
+                    layout_sheets: layout_sheets.ok_or_else(|| serde::de::Error::missing_field("layout_sheets"))?,
+                    active_sheet_id: active_sheet_id.unwrap_or(None),
+                    family_anchor_sheet_id: family_anchor_sheet_id.unwrap_or(None),
+                    checkpoints: checkpoints.unwrap_or_default(),
+                    image_assets: image_assets.unwrap_or_default(),
+                };
+                doc.schema_version = CURRENT_SCHEMA_VERSION;
+                doc.validate_structural_limits().map_err(serde::de::Error::custom)?;
+                Ok(doc)
+            }
+        }
+
+        deserializer.deserialize_map(RootVisitor(self.0))
+    }
+}
+
+fn parse_current_document(doc_bytes: &[u8]) -> Result<ProjectDocument, FormatError> {
+    let max_bytes = doc_bytes.len().saturating_mul(6).clamp(MIN_MIGRATION_JSON_BYTES, MAX_MIGRATION_JSON_BYTES);
+    let mut ctx = StreamedDocContext {
+        dom_budget: JsonDomBudget { remaining_nodes: MAX_MIGRATION_JSON_NODES, remaining_bytes: max_bytes, budget_exceeded: false },
+        seq_budget_exceeded: false,
+        saw_data_sheets_key: false,
+        used_project_cells: 0,
+        remaining_project_seq_elems: MAX_PROJECT_STREAMED_SEQ_ELEMS,
+    };
+    let mut de = serde_json::Deserializer::from_slice(doc_bytes);
+    let doc = serde::de::DeserializeSeed::deserialize(CurrentDocumentSeed(&mut ctx), &mut de)?;
+    de.end()?;
+    Ok(doc)
+}
+
 pub(crate) fn parse_streamed_document_outcome(doc_bytes: &[u8]) -> StreamedDocumentOutcome {
     let max_bytes = doc_bytes.len().saturating_mul(6).clamp(MIN_MIGRATION_JSON_BYTES, MAX_MIGRATION_JSON_BYTES);
     let mut ctx = StreamedDocContext {
@@ -1622,6 +2026,7 @@ pub(crate) fn parse_streamed_document_outcome(doc_bytes: &[u8]) -> StreamedDocum
         seq_budget_exceeded: false,
         saw_data_sheets_key: false,
         used_project_cells: 0,
+        remaining_project_seq_elems: MAX_PROJECT_STREAMED_SEQ_ELEMS,
     };
     let mut de = serde_json::Deserializer::from_slice(doc_bytes);
     match serde::de::DeserializeSeed::deserialize(HybridDocumentSeed(&mut ctx), &mut de) {
@@ -1674,9 +2079,7 @@ fn parse_and_migrate_document(doc_bytes: &[u8], manifest_schema_version: u32) ->
         return Err(FormatError::UnsupportedSchemaVersion { version: doc_version, max_supported: CURRENT_SCHEMA_VERSION });
     }
     if doc_version == CURRENT_SCHEMA_VERSION && peek.schema_version.is_some() {
-        let mut parsed: ProjectDocument = serde_json::from_slice(doc_bytes)?;
-        parsed.schema_version = CURRENT_SCHEMA_VERSION;
-        Ok(parsed)
+        parse_current_document(doc_bytes)
     } else {
         let streamed = match parse_streamed_document_outcome(doc_bytes) {
             StreamedDocumentOutcome::Parsed(doc) => *doc,
@@ -1688,7 +2091,11 @@ fn parse_and_migrate_document(doc_bytes: &[u8], manifest_schema_version: u32) ->
             }
         };
         let migrated_value = migrate_document_json(streamed.meta_doc, doc_version)?;
-        finalize_migrated_document(migrated_value, streamed.heavy)
+        let mut doc = finalize_migrated_document(migrated_value, streamed.heavy)?;
+        if doc_version <= 8 {
+            migrate_v8_streamed_data_sheets(&mut doc.data_sheets);
+        }
+        Ok(doc)
     }
 }
 
@@ -3573,12 +3980,574 @@ fn migrate_v7_to_v8(value: &mut serde_json::Value) -> Result<(), FormatError> {
 
 fn migrate_v8_to_v9(value: &mut serde_json::Value) -> Result<(), FormatError> {
     migrate_result_sheet_step(value, 9);
+    if let Some(result_sheets) = value.get_mut("result_sheets").and_then(serde_json::Value::as_array_mut) {
+        for res in result_sheets {
+            migrate_v8_result_sheet_to_v9(res);
+        }
+    }
     if let Some(data_sheets) = value.get_mut("data_sheets").and_then(serde_json::Value::as_array_mut) {
         for ds in data_sheets {
             backfill_data_sheet_defaults(ds);
+            migrate_v8_data_sheet_json_to_v9(ds);
         }
     }
     Ok(())
+}
+
+fn migrate_v8_streamed_data_sheets(data_sheets: &mut [DataSheet]) {
+    for ds in data_sheets {
+        if let curvebook_doc::TableArchetype::MultipleVariables(mv) = &mut ds.archetype {
+            for var in &mut mv.variables {
+                if let curvebook_doc::VariableSource::Calculated { formula } = &mut var.source {
+                    let (rewritten, _) = migrate_v8_formula_str(formula);
+                    *formula = rewritten;
+                }
+            }
+        }
+    }
+}
+
+fn migrate_v8_data_sheet_json_to_v9(ds: &mut serde_json::Value) {
+    let Some(mv) = ds.get_mut("archetype").and_then(|a| a.get_mut("MultipleVariables")).and_then(serde_json::Value::as_object_mut) else {
+        return;
+    };
+    let Some(variables) = mv.get_mut("variables").and_then(serde_json::Value::as_array_mut) else {
+        return;
+    };
+    for var in variables {
+        if let Some(calc) = var.get_mut("source").and_then(|s| s.get_mut("Calculated")).and_then(serde_json::Value::as_object_mut)
+            && let Some(formula) = calc.get("formula").and_then(serde_json::Value::as_str)
+        {
+            let (rewritten, _) = migrate_v8_formula_str(formula);
+            calc.insert(String::from("formula"), serde_json::Value::String(rewritten));
+        }
+    }
+}
+
+fn push_migration_checklist_item(res_obj: &mut serde_json::Map<String, serde_json::Value>, status: &str, assumption: &str, explanation: String) {
+    let checklist = res_obj.entry(String::from("checklist")).or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if let Some(arr) = checklist.as_array_mut() {
+        arr.push(serde_json::json!({
+            "assumption": assumption,
+            "status": status,
+            "diagnostic_metric": serde_json::Value::Null,
+            "explanation": explanation,
+        }));
+    }
+}
+
+fn map_rule_numeric_values(rule_obj: &mut serde_json::Map<String, serde_json::Value>, mut f: impl FnMut(f64) -> Option<f64>) {
+    for key in ["initial_override", "lower_bound", "upper_bound"] {
+        if let Some(v) = rule_obj.get(key).and_then(serde_json::Value::as_f64) {
+            match f(v).filter(|x| x.is_finite()) {
+                Some(mapped) => {
+                    rule_obj.insert(String::from(key), serde_json::Value::from(mapped));
+                }
+                None => {
+                    rule_obj.insert(String::from(key), serde_json::Value::Null);
+                }
+            }
+        }
+    }
+    if let Some(scope_obj) = rule_obj.get_mut("scope").and_then(serde_json::Value::as_object_mut) {
+        if let Some(v) = scope_obj.get("Constant").and_then(serde_json::Value::as_f64)
+            && let Some(mapped) = f(v).filter(|x| x.is_finite())
+        {
+            scope_obj.insert(String::from("Constant"), serde_json::Value::from(mapped));
+        }
+        if let Some(pairs) = scope_obj.get_mut("PerDatasetConstant").and_then(serde_json::Value::as_array_mut) {
+            for pair in pairs {
+                if let Some(arr) = pair.as_array_mut()
+                    && arr.len() == 2
+                    && let Some(val_slot) = arr.get_mut(1)
+                    && let Some(v) = val_slot.as_f64()
+                    && let Some(mapped) = f(v).filter(|x| x.is_finite())
+                {
+                    *val_slot = serde_json::Value::from(mapped);
+                }
+            }
+        }
+    }
+}
+
+fn invert_positive_rule_values(rule_obj: &mut serde_json::Map<String, serde_json::Value>) {
+    let old_lo = rule_obj.get("lower_bound").and_then(serde_json::Value::as_f64);
+    let old_hi = rule_obj.get("upper_bound").and_then(serde_json::Value::as_f64);
+    let new_lo = old_hi.filter(|&u| u > 0.0).map(|u| 1.0 / u).filter(|v| v.is_finite());
+    let new_hi = old_lo.filter(|&l| l > 0.0).map(|l| 1.0 / l).filter(|v| v.is_finite());
+    rule_obj.insert(String::from("lower_bound"), new_lo.map_or(serde_json::Value::Null, serde_json::Value::from));
+    rule_obj.insert(String::from("upper_bound"), new_hi.map_or(serde_json::Value::Null, serde_json::Value::from));
+    if let Some(v) = rule_obj.get("initial_override").and_then(serde_json::Value::as_f64) {
+        let mapped = (v > 0.0).then(|| 1.0 / v).filter(|x| x.is_finite());
+        rule_obj.insert(String::from("initial_override"), mapped.map_or(serde_json::Value::Null, serde_json::Value::from));
+    }
+    if let Some(scope_obj) = rule_obj.get_mut("scope").and_then(serde_json::Value::as_object_mut) {
+        if let Some(v) = scope_obj.get("Constant").and_then(serde_json::Value::as_f64)
+            && v > 0.0
+            && (1.0 / v).is_finite()
+        {
+            scope_obj.insert(String::from("Constant"), serde_json::Value::from(1.0 / v));
+        }
+        if let Some(pairs) = scope_obj.get_mut("PerDatasetConstant").and_then(serde_json::Value::as_array_mut) {
+            for pair in pairs {
+                if let Some(arr) = pair.as_array_mut()
+                    && arr.len() == 2
+                    && let Some(val_slot) = arr.get_mut(1)
+                    && let Some(v) = val_slot.as_f64()
+                    && v > 0.0
+                    && (1.0 / v).is_finite()
+                {
+                    *val_slot = serde_json::Value::from(1.0 / v);
+                }
+            }
+        }
+    }
+}
+
+fn remap_v8_alt_equation_id(eq_id: &str) -> Option<&'static str> {
+    match eq_id {
+        "sine_wave" => Some("classic_sine_wave"),
+        "association_kinetics_one_conc" => Some("classic_one_phase_association"),
+        "operational_model_agonist" => Some("operational_model_depletion_log"),
+        "operational_model_agonist_conc" => Some("operational_model_depletion_conc"),
+        _ => None,
+    }
+}
+
+fn migrate_v8_result_sheet_to_v9(res: &mut serde_json::Value) {
+    let Some(res_obj) = res.as_object_mut() else {
+        return;
+    };
+    let mut notes: Vec<(&'static str, &'static str, String)> = Vec::new();
+
+    if let Some(kind) = res_obj.get_mut("analysis").and_then(|a| a.get_mut("kind")).and_then(serde_json::Value::as_object_mut) {
+        // D-5 & D-7: Transform analysis migrations (RemoveBaseline retention + legacy v8 formulas).
+        if let Some(tx) = kind.get_mut("Transform").and_then(serde_json::Value::as_object_mut) {
+            if let Some(rb) = tx.get_mut("RemoveBaseline").and_then(serde_json::Value::as_object_mut) {
+                rb.entry(String::from("retain_unselected_columns")).or_insert(serde_json::Value::Bool(true));
+            }
+            if let Some(st) = tx.get_mut("SelectAndTransform").and_then(serde_json::Value::as_object_mut) {
+                if let Some(f) = st.get("filter_formula").and_then(serde_json::Value::as_str) {
+                    let (rewritten, advisories) = migrate_v8_formula_str(f);
+                    st.insert(String::from("filter_formula"), serde_json::Value::String(rewritten));
+                    for msg in advisories {
+                        notes.push(("Warn", "Schema v8 to v9 formula migration", msg));
+                    }
+                }
+                if let Some(derived) = st.get_mut("derived_columns").and_then(serde_json::Value::as_array_mut) {
+                    for col in derived {
+                        if let Some(col_obj) = col.as_object_mut()
+                            && let Some(f) = col_obj.get("formula").and_then(serde_json::Value::as_str)
+                        {
+                            let (rewritten, advisories) = migrate_v8_formula_str(f);
+                            col_obj.insert(String::from("formula"), serde_json::Value::String(rewritten));
+                            for msg in advisories {
+                                notes.push(("Warn", "Schema v8 to v9 formula migration", msg));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(math) = tx.get_mut("Math").and_then(serde_json::Value::as_object_mut) {
+                for axis_key in ["x_transform", "y_transform"] {
+                    if let Some(custom_obj) = math.get_mut(axis_key).and_then(serde_json::Value::as_object_mut)
+                        && let Some(expr) = custom_obj.get("CustomExpression").and_then(serde_json::Value::as_str)
+                    {
+                        let (rewritten, advisories) = migrate_v8_formula_str(expr);
+                        custom_obj.insert(String::from("CustomExpression"), serde_json::Value::String(rewritten));
+                        for msg in advisories {
+                            notes.push(("Warn", "Schema v8 to v9 formula migration", msg));
+                        }
+                    }
+                }
+            }
+        }
+
+        // C-5 & C-6: Built-in nonlinear regression equation reparameterizations between schema v8 and v9.
+        if let Some(fit) = kind.get_mut("NonlinearRegression").and_then(serde_json::Value::as_object_mut)
+            && fit.get("custom_dsl").is_none_or(serde_json::Value::is_null)
+        {
+            migrate_v8_nonlinear_fit_to_v9(fit, &mut notes);
+        }
+    }
+
+    for (status, assumption, explanation) in notes {
+        push_migration_checklist_item(res_obj, status, assumption, explanation);
+    }
+}
+
+fn migrate_v8_nonlinear_fit_to_v9(fit: &mut serde_json::Map<String, serde_json::Value>, notes: &mut Vec<(&'static str, &'static str, String)>) {
+    // Remap competing alternative_equation_id references where a classic v8 equivalent exists.
+    if let Some(cmp_obj) = fit.get_mut("comparison").and_then(serde_json::Value::as_object_mut) {
+        for variant_val in cmp_obj.values_mut() {
+            if let Some(inner) = variant_val.as_object_mut()
+                && let Some(alt_id) = inner.get("alternative_equation_id").and_then(serde_json::Value::as_str)
+                && let Some(mapped) = remap_v8_alt_equation_id(alt_id)
+            {
+                inner.insert(String::from("alternative_equation_id"), serde_json::Value::String(String::from(mapped)));
+            }
+        }
+    }
+    if let Some(q_obj) = fit.get_mut("comparison_question").and_then(|q| q.get_mut("AlternativeEquation")).and_then(serde_json::Value::as_object_mut)
+        && let Some(alt_id) = q_obj.get("alternative_equation_id").and_then(serde_json::Value::as_str)
+        && let Some(mapped) = remap_v8_alt_equation_id(alt_id)
+    {
+        q_obj.insert(String::from("alternative_equation_id"), serde_json::Value::String(String::from(mapped)));
+    }
+
+    let Some(eq_id) = fit.get("equation_id").and_then(serde_json::Value::as_str).map(str::to_owned) else {
+        return;
+    };
+
+    if !migrate_v8_curve_equation_to_v9(fit, eq_id.as_str(), notes) {
+        migrate_v8_pharma_equation_to_v9(fit, eq_id.as_str(), notes);
+    }
+}
+
+fn migrate_v8_curve_equation_to_v9(
+    fit: &mut serde_json::Map<String, serde_json::Value>,
+    eq_id: &str,
+    notes: &mut Vec<(&'static str, &'static str, String)>,
+) -> bool {
+    match eq_id {
+        // C-5: Lorentzian Width changed from FWHM (v8) to HWHM (v9).
+        "lorentzian" => {
+            if let Some(rules) = fit.get_mut("parameter_rules").and_then(serde_json::Value::as_array_mut) {
+                for rule in rules {
+                    if let Some(r_obj) = rule.as_object_mut()
+                        && r_obj.get("name").and_then(serde_json::Value::as_str) == Some("Width")
+                    {
+                        map_rule_numeric_values(r_obj, |v| Some(0.5 * v));
+                    }
+                }
+            }
+            notes.push((
+                "Warn",
+                "Schema v8 to v9 equation migration (lorentzian)",
+                String::from(
+                    "Migrated v8 Lorentzian `Width` parameter rules from FWHM to v9 HWHM (scaled by 0.5). Re-run the fit to refresh cached parameter estimates.",
+                ),
+            ));
+            true
+        }
+        // C-5: v8 sine_wave (Frequency parameterization) maps losslessly to classic_sine_wave.
+        "sine_wave" => {
+            fit.insert(String::from("equation_id"), serde_json::Value::String(String::from("classic_sine_wave")));
+            notes.push((
+                "Info",
+                "Schema v8 to v9 equation migration (sine_wave)",
+                String::from(
+                    "Remapped v8 `sine_wave` (frequency parameterization) to `classic_sine_wave` to preserve exact v8 parameter rules and model semantics.",
+                ),
+            ));
+            true
+        }
+        // C-5: damped_sine_wave changed from (Frequency, Baseline) to Wavelength = 1/Frequency without Baseline.
+        "damped_sine_wave" => {
+            let mut dropped_baseline = false;
+            if let Some(rules) = fit.get_mut("parameter_rules").and_then(serde_json::Value::as_array_mut) {
+                rules.retain_mut(|rule| {
+                    let Some(r_obj) = rule.as_object_mut() else {
+                        return true;
+                    };
+                    match r_obj.get("name").and_then(serde_json::Value::as_str) {
+                        Some("Frequency") => {
+                            r_obj.insert(String::from("name"), serde_json::Value::String(String::from("Wavelength")));
+                            invert_positive_rule_values(r_obj);
+                            true
+                        }
+                        Some("Baseline") => {
+                            dropped_baseline = true;
+                            false
+                        }
+                        _ => true,
+                    }
+                });
+            }
+            let extra = if dropped_baseline { " Dropped obsolete `Baseline` parameter rule." } else { "" };
+            notes.push((
+                "Warn",
+                "Schema v8 to v9 equation migration (damped_sine_wave)",
+                format!(
+                    "Migrated v8 `damped_sine_wave` `Frequency` rules to v9 `Wavelength = 1 / Frequency` (v9 omits the additive `Baseline` offset).{extra} Re-run the fit to refresh estimates."
+                ),
+            ));
+            true
+        }
+        // C-5: sinc_wave changed from (Amplitude, Center, Width, Baseline) to (Amplitude, Wavelength = 2*pi*Width).
+        "sinc_wave" => {
+            let mut dropped_params: Vec<&'static str> = Vec::new();
+            if let Some(rules) = fit.get_mut("parameter_rules").and_then(serde_json::Value::as_array_mut) {
+                rules.retain_mut(|rule| {
+                    let Some(r_obj) = rule.as_object_mut() else {
+                        return true;
+                    };
+                    match r_obj.get("name").and_then(serde_json::Value::as_str) {
+                        Some("Width") => {
+                            r_obj.insert(String::from("name"), serde_json::Value::String(String::from("Wavelength")));
+                            map_rule_numeric_values(r_obj, |v| (v > 0.0).then_some(2.0 * std::f64::consts::PI * v));
+                            true
+                        }
+                        Some("Center") => {
+                            dropped_params.push("Center");
+                            false
+                        }
+                        Some("Baseline") => {
+                            dropped_params.push("Baseline");
+                            false
+                        }
+                        _ => true,
+                    }
+                });
+            }
+            let extra = if dropped_params.is_empty() {
+                String::new()
+            } else {
+                format!(" Dropped obsolete parameter rule(s): {}.", dropped_params.join(", "))
+            };
+            notes.push((
+                "Warn",
+                "Schema v8 to v9 equation migration (sinc_wave)",
+                format!(
+                    "Migrated v8 `sinc_wave` `Width` rules to v9 `Wavelength = 2*pi*Width` (v9 centers the sinc peak at X = 0 with zero baseline).{extra} Re-run the fit to refresh estimates."
+                ),
+            ));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn migrate_v8_pharma_equation_to_v9(
+    fit: &mut serde_json::Map<String, serde_json::Value>,
+    eq_id: &str,
+    notes: &mut Vec<(&'static str, &'static str, String)>,
+) {
+    match eq_id {
+        // C-6: 5PL Richards renamed LogXb -> LogEC50.
+        "log_agonist_vs_response_5pl" => {
+            if let Some(rules) = fit.get_mut("parameter_rules").and_then(serde_json::Value::as_array_mut) {
+                for rule in rules {
+                    if let Some(r_obj) = rule.as_object_mut()
+                        && r_obj.get("name").and_then(serde_json::Value::as_str) == Some("LogXb")
+                    {
+                        r_obj.insert(String::from("name"), serde_json::Value::String(String::from("LogEC50")));
+                    }
+                }
+            }
+            notes.push((
+                "Warn",
+                "Schema v8 to v9 equation migration (log_agonist_vs_response_5pl)",
+                String::from(
+                    "Renamed v8 `LogXb` parameter rule to v9 `LogEC50` on `log_agonist_vs_response_5pl`; re-run the fit to refresh half-maximal potency estimates.",
+                ),
+            ));
+        }
+        // C-6: Allosteric EC50 shift changed linear (Kb, alpha) -> log10 (LogKB, Logalpha).
+        "allosteric_ec50_shift" => {
+            if let Some(rules) = fit.get_mut("parameter_rules").and_then(serde_json::Value::as_array_mut) {
+                for rule in rules {
+                    if let Some(r_obj) = rule.as_object_mut() {
+                        match r_obj.get("name").and_then(serde_json::Value::as_str) {
+                            Some("Kb") => {
+                                r_obj.insert(String::from("name"), serde_json::Value::String(String::from("LogKB")));
+                                map_rule_numeric_values(r_obj, |v| (v > 0.0).then(|| v.log10()));
+                            }
+                            Some("alpha") => {
+                                r_obj.insert(String::from("name"), serde_json::Value::String(String::from("Logalpha")));
+                                map_rule_numeric_values(r_obj, |v| (v > 0.0).then(|| v.log10()));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            notes.push((
+                "Warn",
+                "Schema v8 to v9 equation migration (allosteric_ec50_shift)",
+                String::from(
+                    "Migrated v8 `allosteric_ec50_shift` parameter rules `Kb -> LogKB` and `alpha -> Logalpha` via log10 transformation; re-run the fit to refresh estimates.",
+                ),
+            ));
+        }
+        // C-6: Two-site Ki renamed LogKi_1/2, HotConc_nM, and split HotKd_nM into HotKdNMHi + HotKdNMLo.
+        "two_sites_fit_ki" => {
+            if let Some(rules) = fit.get_mut("parameter_rules").and_then(serde_json::Value::as_array_mut) {
+                let mut duplicated_kd_lo: Vec<serde_json::Value> = Vec::new();
+                for rule in rules.iter_mut() {
+                    if let Some(r_obj) = rule.as_object_mut() {
+                        match r_obj.get("name").and_then(serde_json::Value::as_str) {
+                            Some("LogKi_1") => {
+                                r_obj.insert(String::from("name"), serde_json::Value::String(String::from("LogKiHi")));
+                            }
+                            Some("LogKi_2") => {
+                                r_obj.insert(String::from("name"), serde_json::Value::String(String::from("LogKiLo")));
+                            }
+                            Some("HotConc_nM") => {
+                                r_obj.insert(String::from("name"), serde_json::Value::String(String::from("HotNM")));
+                            }
+                            Some("HotKd_nM") => {
+                                r_obj.insert(String::from("name"), serde_json::Value::String(String::from("HotKdNMHi")));
+                                let mut lo_clone = r_obj.clone();
+                                lo_clone.insert(String::from("name"), serde_json::Value::String(String::from("HotKdNMLo")));
+                                duplicated_kd_lo.push(serde_json::Value::Object(lo_clone));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                rules.extend(duplicated_kd_lo);
+            }
+            notes.push((
+                "Info",
+                "Schema v8 to v9 equation migration (two_sites_fit_ki)",
+                String::from(
+                    "Migrated v8 `two_sites_fit_ki` parameter rules (`LogKi_1/2 -> LogKiHi/LogKiLo`, `HotConc_nM -> HotNM`, `HotKd_nM -> HotKdNMHi & HotKdNMLo`).",
+                ),
+            ));
+        }
+        // C-6: v8 association_kinetics_one_conc (Ymax, Kobs) maps losslessly to classic_one_phase_association (Ymax, K).
+        "association_kinetics_one_conc" => {
+            fit.insert(String::from("equation_id"), serde_json::Value::String(String::from("classic_one_phase_association")));
+            if let Some(rules) = fit.get_mut("parameter_rules").and_then(serde_json::Value::as_array_mut) {
+                for rule in rules {
+                    if let Some(r_obj) = rule.as_object_mut()
+                        && r_obj.get("name").and_then(serde_json::Value::as_str) == Some("Kobs")
+                    {
+                        r_obj.insert(String::from("name"), serde_json::Value::String(String::from("K")));
+                    }
+                }
+            }
+            notes.push((
+                "Info",
+                "Schema v8 to v9 equation migration (association_kinetics_one_conc)",
+                String::from(
+                    "Remapped v8 `association_kinetics_one_conc` (`Ymax`, `Kobs`) to `classic_one_phase_association` (`Ymax`, `K`) to preserve exact v8 kinetics semantics.",
+                ),
+            ));
+        }
+        // C-6: v8 5-parameter operational_model_agonist[_conc] maps to operational_model_depletion_{log,conc} with Emax -> EffectMax.
+        "operational_model_agonist" | "operational_model_agonist_conc" => {
+            let target_id = if eq_id == "operational_model_agonist" { "operational_model_depletion_log" } else { "operational_model_depletion_conc" };
+            fit.insert(String::from("equation_id"), serde_json::Value::String(String::from(target_id)));
+            if let Some(rules) = fit.get_mut("parameter_rules").and_then(serde_json::Value::as_array_mut) {
+                for rule in rules {
+                    if let Some(r_obj) = rule.as_object_mut()
+                        && r_obj.get("name").and_then(serde_json::Value::as_str) == Some("Emax")
+                    {
+                        r_obj.insert(String::from("name"), serde_json::Value::String(String::from("EffectMax")));
+                    }
+                }
+            }
+            notes.push((
+                "Info",
+                "Schema v8 to v9 equation migration (operational_model_agonist)",
+                format!(
+                    "Remapped v8 5-parameter `{eq_id}` (`Emax -> EffectMax`) to `{target_id}` to preserve single-curve operational model semantics."
+                ),
+            ));
+        }
+        _ => {}
+    }
+}
+
+fn scan_delimited_token(bytes: &[u8], start: usize, close: u8) -> usize {
+    let len = bytes.len();
+    let mut i = start + 1;
+    while let Some(&ch) = bytes.get(i) {
+        if ch == b'\\' && i + 1 < len {
+            i += 2;
+            continue;
+        }
+        i += 1;
+        if ch == close {
+            break;
+        }
+    }
+    i
+}
+
+/// Token-aware rewriter migrating schema-v8 formula expressions to schema-v9 semantics:
+/// - `log(` -> `ln(` (v8 `log()` was natural logarithm; v9 `log()` is base-10)
+/// - `int(` -> `floor(` (v8 `int()` was floor; v9 `int()` truncates toward zero)
+///
+/// String literals (`"..."`, `'...'`) and bracketed column identifiers (`[...]`) are preserved verbatim.
+fn migrate_v8_formula_str(formula: &str) -> (String, Vec<String>) {
+    let bytes = formula.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut advisories: Vec<String> = Vec::new();
+    let mut saw_count_adv = false;
+    let mut saw_order_by_adv = false;
+    let mut i = 0_usize;
+
+    while let Some(&b) = bytes.get(i) {
+        // Preserve string literals and bracketed identifiers verbatim.
+        if b == b'"' || b == b'\'' || b == b'[' {
+            let close = if b == b'[' { b']' } else { b };
+            let end = scan_delimited_token(bytes, i, close);
+            if let Some(seg) = formula.get(i..end) {
+                out.push_str(seg);
+            }
+            i = end;
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            let prev_is_ident = start
+                .checked_sub(1)
+                .and_then(|idx| bytes.get(idx))
+                .is_some_and(|&pb| pb.is_ascii_alphanumeric() || pb == b'_' || pb == b'.' || pb == b'$');
+            i += 1;
+            while bytes.get(i).is_some_and(|&cb| cb.is_ascii_alphanumeric() || cb == b'_') {
+                i += 1;
+            }
+            let ident = formula.get(start..i).unwrap_or("");
+            let mut look = i;
+            while bytes.get(look).is_some_and(u8::is_ascii_whitespace) {
+                look += 1;
+            }
+            let followed_by_paren = bytes.get(look) == Some(&b'(');
+            if !prev_is_ident && followed_by_paren {
+                if ident.eq_ignore_ascii_case("log") {
+                    out.push_str("ln");
+                    continue;
+                }
+                if ident.eq_ignore_ascii_case("int") {
+                    out.push_str("floor");
+                    continue;
+                }
+                if ident.eq_ignore_ascii_case("count") && !saw_count_adv {
+                    saw_count_adv = true;
+                    advisories.push(String::from(
+                        "Legacy v8 formula uses `COUNT(...)`; in v9 `COUNT` counts finite numbers only (use `COUNTA(...)` to count non-empty text cells).",
+                    ));
+                }
+            } else if !prev_is_ident && ident.eq_ignore_ascii_case("order") && !saw_order_by_adv {
+                // Check if followed by `BY` without a later `ROWS` framing keyword.
+                let rest = formula.get(look..).map_or("", str::trim_start);
+                if rest.as_bytes().get(..2).is_some_and(|pair| pair.eq_ignore_ascii_case(b"by"))
+                    && rest.as_bytes().get(2).is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'_')
+                    && !formula.to_ascii_lowercase().contains("rows")
+                {
+                    saw_order_by_adv = true;
+                    advisories.push(String::from(
+                        "Legacy v8 formula uses `ORDER BY` without an explicit `ROWS` frame; v9 evaluates unframed `ORDER BY` windows over the full partition.",
+                    ));
+                }
+            }
+            out.push_str(ident);
+            continue;
+        }
+        // Advance one UTF-8 character safely.
+        if let Some(ch) = formula.get(i..).and_then(|s| s.chars().next()) {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    (out, advisories)
 }
 
 fn backfill_top_level_fields(obj: &mut serde_json::Map<String, serde_json::Value>) {

@@ -962,3 +962,133 @@ fn xml_writer_write_element_handles_empty_and_mixed_dom() {
     assert_eq!(out, "<Root b=\"2\" a=\"1\">lead <Tag/> tail</Root>");
     assert_eq!(parse_xml(&out).unwrap(), dom);
 }
+
+#[test]
+fn xml_empty_cdata_coalesces_whitespace_and_pending_text_respects_dom_cap() {
+    // 1. Alternating whitespace + empty `<![CDATA[]]>` must NOT split into thousands of
+    //    XmlNode::Text children bypassing `max_nodes`.
+    let repeats = 5_000_usize;
+    let mut xml = String::with_capacity(repeats * 13 + 8);
+    xml.push_str("<A>");
+    for _ in 0..repeats {
+        xml.push_str(" <![CDATA[]]>");
+    }
+    xml.push_str("</A>");
+
+    let root = parse_xml_with_limits(&xml, XmlLimits { max_bytes: 256 * 1024, max_depth: 16, max_nodes: 2 }).unwrap();
+    assert_eq!(root.children.len(), 1, "empty CDATA sections must not split whitespace text into {} separate DOM children", root.children.len());
+    assert_eq!(root.plain_text().len(), repeats);
+
+    // 2. Single-byte Windows-1252 `0x80` (U+20AC, 1 byte -> 3 UTF-8 bytes) inside a single
+    //    non-opaque text node must fail incrementally when decoded UTF-8 exceeds `dom_bytes_cap`,
+    //    aborting before the closing tag is ever reached.
+    let header = b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><Root>";
+    let footer = b"</Root>";
+    let payload_len = 2_000_usize; // 2,000 raw bytes -> 6,000 UTF-8 bytes > max_bytes (4,096)
+    let mut cp1252 = Vec::with_capacity(header.len() + payload_len + footer.len());
+    cp1252.extend_from_slice(header);
+    cp1252.resize(header.len() + payload_len, 0x80);
+    let closing_tag_offset = cp1252.len();
+    cp1252.extend_from_slice(footer);
+
+    let opts = XmlParseOptions::default().with_limits(XmlLimits { max_bytes: 4_096, max_depth: 16, max_nodes: 100 });
+    let err = parse_xml_bytes_with_options(&cp1252, &opts).unwrap_err();
+    match err {
+        FormatError::XmlParse { offset, reason } => {
+            assert!(reason.contains("DOM byte length"), "expected DOM byte cap error, got `{reason}`");
+            assert!(offset < closing_tag_offset, "expected incremental abort before closing tag at {closing_tag_offset}, aborted at {offset}");
+        }
+        other => panic!("expected FormatError::XmlParse on Windows-1252 expansion, got {other:?}"),
+    }
+
+    // 3. Entity-split `pending_text` (`\x80\x80\x80&amp;` chunks: 8 raw bytes -> 10 UTF-8 bytes)
+    //    must also fail incrementally before reaching the closing tag.
+    let mut mixed_cp1252 = Vec::with_capacity(header.len() + 450 * 8 + footer.len());
+    mixed_cp1252.extend_from_slice(header);
+    for _ in 0..450 {
+        mixed_cp1252.extend_from_slice(b"\x80\x80\x80&amp;");
+    }
+    let mixed_close_offset = mixed_cp1252.len();
+    mixed_cp1252.extend_from_slice(footer);
+    let mixed_err = parse_xml_bytes_with_options(&mixed_cp1252, &opts).unwrap_err();
+    match mixed_err {
+        FormatError::XmlParse { offset, reason } => {
+            assert!(reason.contains("DOM byte length"), "expected DOM byte cap error, got `{reason}`");
+            assert!(
+                offset < mixed_close_offset,
+                "expected incremental pending_text abort before closing tag at {mixed_close_offset}, aborted at {offset}"
+            );
+        }
+        other => panic!("expected FormatError::XmlParse on mixed pending_text expansion, got {other:?}"),
+    }
+}
+
+#[test]
+fn zip_writer_rejects_file_dir_collisions_and_marks_dir_attributes() {
+    use curvebook_format::ZipWriter;
+
+    let mut zw1 = ZipWriter::new();
+    zw1.add_dir("foo").unwrap();
+    assert!(matches!(zw1.add_file("foo", b"data".to_vec()), Err(FormatError::DuplicateEntry { .. })));
+
+    let mut zw2 = ZipWriter::new();
+    zw2.add_file("bar", b"data".to_vec()).unwrap();
+    assert!(matches!(zw2.add_dir("bar/"), Err(FormatError::DuplicateEntry { .. })));
+
+    let mut zw = ZipWriter::new();
+    zw.add_dir("dir_entry/").unwrap();
+    zw.add_file("dir_entry/file.txt", b"hello".to_vec()).unwrap();
+    let archive_bytes = zw.finish().unwrap();
+
+    // Verify Central Directory external attributes: 0x41ED_0010 for dir, 0 for file.
+    let eocd_off = archive_bytes.windows(4).rposition(|w| w == b"PK\x05\x06").expect("EOCD");
+    let cd_offset = u32::from_le_bytes(archive_bytes[eocd_off + 16..eocd_off + 20].try_into().unwrap()) as usize;
+    let mut pos = cd_offset;
+    let mut attrs_by_name = std::collections::BTreeMap::new();
+    while pos + 46 <= eocd_off && &archive_bytes[pos..pos + 4] == b"PK\x01\x02" {
+        let name_len = u16::from_le_bytes(archive_bytes[pos + 28..pos + 30].try_into().unwrap()) as usize;
+        let extra_len = u16::from_le_bytes(archive_bytes[pos + 30..pos + 32].try_into().unwrap()) as usize;
+        let comment_len = u16::from_le_bytes(archive_bytes[pos + 32..pos + 34].try_into().unwrap()) as usize;
+        let ext_attr = u32::from_le_bytes(archive_bytes[pos + 38..pos + 42].try_into().unwrap());
+        let name = std::str::from_utf8(&archive_bytes[pos + 46..pos + 46 + name_len]).unwrap().to_owned();
+        attrs_by_name.insert(name, ext_attr);
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    assert_eq!(attrs_by_name.get("dir_entry/"), Some(&0x41ED_0010));
+    assert_eq!(attrs_by_name.get("dir_entry/file.txt"), Some(&0));
+}
+
+#[test]
+fn xml_normalizes_line_endings_and_attribute_whitespace_per_xml10() {
+    let xml = "<Root a=\"x\r\ny\tz&#10;w\" b=\"p\rq\"><T>line1\r\nline2\rline3</T><C><![CDATA[c1\r\nc2\rc3]]></C></Root>";
+    let root = parse_xml(xml).unwrap();
+    assert_eq!(root.attr("a"), Some("x y z\nw"));
+    assert_eq!(root.attr("b"), Some("p q"));
+    assert_eq!(root.first_child("T").unwrap().plain_text(), "line1\nline2\nline3");
+    assert_eq!(root.first_child("C").unwrap().plain_text(), "c1\nc2\nc3");
+}
+
+#[test]
+fn batch_schema_accepts_prism_export_format_and_registry_allows_128mib_pzfx() {
+    use curvebook_format::schemas::batch_v1_schema;
+    use curvebook_format::{FormatRegistry, ImportOptions};
+
+    let schema = batch_v1_schema();
+    let formats = schema["$defs"]["BatchExport"]["properties"]["format"]["enum"].as_array().unwrap();
+    assert!(formats.contains(&serde_json::json!("prism")), "batch schema missing `prism`: {formats:?}");
+
+    let reg = FormatRegistry::default_registry();
+    let pzfx_imp = reg.importer_by_format("pzfx").expect("pzfx adapter");
+    assert_eq!(pzfx_imp.max_input_bytes(), MAX_XML_OPAQUE_BYTES);
+
+    let prefix = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><PrismFile><Table ID=\"t1\" TableType=\"OneWay\"><YColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></YColumn></Table><Template>";
+    let suffix = b"</Template></PrismFile>";
+    let body_len = MAX_XML_BYTES + 1024 * 1024;
+    let mut big_pzfx = Vec::with_capacity(prefix.len() + body_len + suffix.len());
+    big_pzfx.extend_from_slice(prefix);
+    big_pzfx.resize(prefix.len() + body_len, b'x');
+    big_pzfx.extend_from_slice(suffix);
+    assert!(big_pzfx.len() > MAX_XML_BYTES && big_pzfx.len() <= MAX_XML_OPAQUE_BYTES);
+    let rep = pzfx_imp.import_bytes(&big_pzfx, &ImportOptions::default()).expect("65 MiB opaque pzfx should import via registry");
+    assert_eq!(rep.into_document().unwrap().data_sheets.len(), 1);
+}

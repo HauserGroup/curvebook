@@ -32,8 +32,8 @@ pub use analyses::{
     PromotedAnalysisRef, TranslatedAnalysis, VERIFIED_ANALYSIS_DESIGNS, VerifiedAnalysisDesign, cached_values_for_link, check_control_in_selection,
     check_source_sheet_option_compatibility, compare_recomputed_against_cached_results, compare_recomputed_against_reference,
     compare_recomputed_transform_against_cached_table, count_analyzable_finite_cells, extract_analysis_design_key, extract_cached_analysis_reference,
-    find_analysis_mapping, find_verified_analysis_design, load_cached_transform_table, primary_input_data_sheet_uid, resolve_selected_data_sets,
-    translate_analysis_parameters,
+    extract_cached_analysis_reference_with_params, find_analysis_mapping, find_verified_analysis_design, load_cached_transform_table,
+    primary_input_data_sheet_uid, resolve_selected_data_sets, translate_analysis_parameters,
 };
 pub use export::{ArchiveExportOptions, ArchiveExportReport, export_prism_bytes_experimental, export_prism_bytes_with_options};
 pub use graphs::REBUILT_GRAPH_WARNING_LABEL;

@@ -71,8 +71,20 @@ pub struct PcaExtraMatrices {
 pub fn compute_pca_extra_matrices(data: &DenseMatrix, pca: &PcaResult) -> Result<PcaExtraMatrices, StatsError> {
     let n = data.nrows();
     let p = data.ncols();
-    if n != pca.n || p != pca.p {
+    if n != pca.n {
         return Err(StatsError::DimensionMismatch { expected: pca.n, actual: n });
+    }
+    if p != pca.p {
+        return Err(StatsError::DimensionMismatch { expected: pca.p, actual: p });
+    }
+    let k_comp = pca.eigenvalues.len();
+    if pca.loadings.len() != p {
+        return Err(StatsError::DimensionMismatch { expected: p, actual: pca.loadings.len() });
+    }
+    for load_row in &pca.loadings {
+        if load_row.len() != k_comp {
+            return Err(StatsError::DimensionMismatch { expected: k_comp, actual: load_row.len() });
+        }
     }
     let mut scaled_cols = Vec::with_capacity(p);
     let mut col_vars = Vec::with_capacity(p);
@@ -103,7 +115,6 @@ pub fn compute_pca_extra_matrices(data: &DenseMatrix, pca: &PcaResult) -> Result
             cov_or_corr[j][i] = val;
         }
     }
-    let k_comp = pca.eigenvalues.len();
     let mut variable_cos2 = vec![vec![0.0_f64; k_comp]; p];
     for i in 0..p {
         let var_i = col_vars[i];

@@ -267,6 +267,10 @@ impl ZipWriter {
     pub fn add_dir(&mut self, path: &str) -> Result<(), FormatError> {
         let with_slash = if path.ends_with('/') { path.to_owned() } else { format!("{path}/") };
         let clean = sanitize_zip_path(&with_slash)?;
+        let file_key = clean.trim_end_matches('/');
+        if self.entries.contains_key(file_key) {
+            return Err(FormatError::DuplicateEntry { path: clean });
+        }
         if self.entries.contains_key(&clean) {
             return Ok(());
         }
@@ -283,7 +287,8 @@ impl ZipWriter {
         if clean.ends_with('/') {
             return Err(FormatError::UnsafePath { path: path.to_owned() });
         }
-        if self.entries.contains_key(&clean) {
+        let dir_key = format!("{clean}/");
+        if self.entries.contains_key(&clean) || self.entries.contains_key(&dir_key) {
             return Err(FormatError::DuplicateEntry { path: clean });
         }
         if self.entries.len() >= self.limits.max_entries {
@@ -394,7 +399,8 @@ fn write_central_header(out: &mut Vec<u8>, rec: &CentralRecord) {
     out.extend_from_slice(&0_u16.to_le_bytes());
     out.extend_from_slice(&0_u16.to_le_bytes());
     out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
+    let ext_attrs: u32 = if rec.name_bytes.ends_with(b"/") { 0x41ED_0010 } else { 0 };
+    out.extend_from_slice(&ext_attrs.to_le_bytes());
     out.extend_from_slice(&rec.local_offset.to_le_bytes());
     out.extend_from_slice(&rec.name_bytes);
 }

@@ -25,7 +25,10 @@ use curvebook_doc::{
     ProjectDocument, ReplicateStacking, SheetId, SubcolumnMode, TableArchetype, VariableRole, VariableSource, XColumnMode,
 };
 
-use super::richtext::{color_to_pzfx_floating_note_name, color_to_pzfx_highlighted, write_pzfx_floating_note_body, write_pzfx_markup_element};
+use super::richtext::{
+    color_to_pzfx_floating_note_name, color_to_pzfx_highlighted, write_pzfx_floating_note_body, write_pzfx_markup_element,
+    write_pzfx_markup_element_with_breaks,
+};
 use crate::archive::validate_project_document;
 use crate::error::FormatError;
 use crate::xml::XmlWriter;
@@ -384,7 +387,7 @@ pub const PZFX_FEATURE_CORPUS_COVERAGE: &[PzfxFeatureCoverageRow] = &[
     PzfxFeatureCoverageRow { feature: "elem:Title/I", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 129, corpus_sources: 28 },
     PzfxFeatureCoverageRow { feature: "elem:Title/SUP", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 88, corpus_sources: 28 },
     PzfxFeatureCoverageRow { feature: "elem:Title/SUB", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 44, corpus_sources: 29 },
-    PzfxFeatureCoverageRow { feature: "elem:d/B", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 8, corpus_sources: 9 },
+    PzfxFeatureCoverageRow { feature: "elem:d/B", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 8, corpus_sources: 8 },
     PzfxFeatureCoverageRow { feature: "elem:d/I", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 25, corpus_sources: 16 },
     PzfxFeatureCoverageRow { feature: "elem:d/SUP", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 16, corpus_sources: 11 },
     PzfxFeatureCoverageRow { feature: "elem:d/SUB", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 7, corpus_sources: 6 },
@@ -564,12 +567,14 @@ pub fn preflight_pzfx_export(doc: &ProjectDocument) -> PzfxExportPreflight {
     let mut formula_items = Vec::new();
     let mut unrep_items = Vec::new();
 
+    let (embedded_by_table, _) = plan_per_table_embedded_infos(doc);
+    let primary_info_id = doc.info_sheets.first().map(|s| &s.id);
     for ds in &doc.data_sheets {
         if !ds.linked_regions.is_empty() {
             link_count = link_count.saturating_add(ds.linked_regions.len());
             link_sheets.push(ds.title.clone());
         }
-        collect_data_sheet_preflight_notes(ds, &mut formula_count, &mut formula_items, &mut unrep_items);
+        collect_data_sheet_preflight_notes(ds, doc, primary_info_id, &embedded_by_table, &mut formula_count, &mut formula_items, &mut unrep_items);
     }
     for info in &doc.info_sheets {
         collect_info_sheet_preflight_notes(info, &mut unrep_items);
@@ -619,13 +624,34 @@ pub fn preflight_pzfx_export(doc: &ProjectDocument) -> PzfxExportPreflight {
     PzfxExportPreflight { dropped, data_sheet_count: doc.data_sheets.len(), info_sheet_count: doc.info_sheets.len() }
 }
 
-fn collect_data_sheet_preflight_notes(ds: &DataSheet, formula_count: &mut usize, formula_items: &mut Vec<String>, unrep_items: &mut Vec<String>) {
-    collect_sheet_metadata_preflight_notes(ds, unrep_items);
+fn collect_data_sheet_preflight_notes(
+    ds: &DataSheet,
+    doc: &ProjectDocument,
+    primary_info_id: Option<&SheetId>,
+    embedded_by_table: &HashMap<SheetId, SheetId>,
+    formula_count: &mut usize,
+    formula_items: &mut Vec<String>,
+    unrep_items: &mut Vec<String>,
+) {
+    collect_sheet_metadata_preflight_notes(ds, doc, primary_info_id, embedded_by_table, unrep_items);
     collect_archetype_preflight_notes(&ds.title, &ds.archetype, formula_count, formula_items, unrep_items);
 }
 
-fn collect_sheet_metadata_preflight_notes(ds: &DataSheet, unrep_items: &mut Vec<String>) {
+fn collect_sheet_metadata_preflight_notes(
+    ds: &DataSheet,
+    doc: &ProjectDocument,
+    primary_info_id: Option<&SheetId>,
+    embedded_by_table: &HashMap<SheetId, SheetId>,
+    unrep_items: &mut Vec<String>,
+) {
     let label = &ds.title;
+    if let Some(info_id) = &ds.info_sheet_id
+        && doc.info_sheet(info_id).is_some()
+        && primary_info_id != Some(info_id)
+        && embedded_by_table.get(&ds.id) != Some(info_id)
+    {
+        unrep_items.push(format!("{label}: link to non-primary info sheet `{info_id}`"));
+    }
     if ds.frozen {
         unrep_items.push(format!("{label}: sheet freeze state"));
     }
@@ -884,7 +910,7 @@ fn write_info_element(w: &mut XmlWriter, info: &InfoSheet) -> Result<(), FormatE
     if info.notes_markdown.is_empty() {
         w.empty_element("Notes", &[])?;
     } else {
-        w.text_element("Notes", &[], &info.notes_markdown)?;
+        write_pzfx_markup_element_with_breaks(w, "Notes", &[], &info.notes_markdown)?;
     }
     for constant in &info.constants {
         w.start_element("Constant", &[])?;
@@ -1023,8 +1049,14 @@ fn resolve_xy_x_format_attrs(
 ) -> (&'static str, Option<&'static str>) {
     match x_mode {
         XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single } | XColumnMode::GeneratedSequence { .. } => ("numbers", None),
-        XColumnMode::DateOrElapsedTime { .. } => ("time", None),
-        XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd } => ("error", None),
+        XColumnMode::DateOrElapsedTime { .. } => {
+            record_feature_coverage(table_id, "x_format:time", warnings, emitted);
+            ("time", None)
+        }
+        XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd } => {
+            record_feature_coverage(table_id, "x_format:error", warnings, emitted);
+            ("error", None)
+        }
         XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(_) } => {
             record_feature_coverage(table_id, "x_format:replicates", warnings, emitted);
             ("replicates", None)
@@ -1059,7 +1091,11 @@ fn resolve_y_format_attrs(
 ) -> (Option<&'static str>, Option<String>) {
     match mode {
         SubcolumnMode::Single => (None, None),
-        SubcolumnMode::RawReplicates(n) => (Some("replicates"), Some(n.to_string())),
+        SubcolumnMode::RawReplicates(n) => {
+            let feat = format!("y_format:replicates|Subcolumns=<missing>|Replicates={n}");
+            record_feature_coverage(table_id, &feat, warnings, emitted);
+            (Some("replicates"), Some(n.to_string()))
+        }
         SubcolumnMode::MeanSd => {
             record_feature_coverage(table_id, "y_format:SD|Subcolumns=<missing>|Replicates=<missing>", warnings, emitted);
             (Some("SD"), None)
@@ -1121,7 +1157,8 @@ fn write_table_element(
     if let Some(ext) = header.ext_table_type {
         attrs.push(("ExtTableType", ext));
     }
-    attrs.push(("EVFormat", "AsteriskAfterNumber"));
+    let ev_format = if table_has_active_asterisk_text(ds) { "WorkingWithExcluded" } else { "AsteriskAfterNumber" };
+    attrs.push(("EVFormat", ev_format));
     if let Some(color) = ds.color_tag
         && tag_name != "Table1024"
     {
@@ -1537,6 +1574,36 @@ where
     w.text("")?;
     write_cells(w)?;
     w.end_element_named("Subcolumn")
+}
+
+fn is_ev_ambiguous_asterisk_text(s: &str) -> bool {
+    let t = s.trim();
+    let Some(core) = t.strip_suffix('*').or_else(|| t.strip_prefix('*')) else {
+        return false;
+    };
+    let c = core.trim();
+    c.is_empty() || !c.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+fn slice_has_active_asterisk_text(cells: &[Cell]) -> bool {
+    cells.iter().any(|c| !c.excluded && matches!(&c.value, CellValue::Text(s) if is_ev_ambiguous_asterisk_text(s)))
+}
+
+fn cols_have_active_asterisk_text(cols: &[DataSetColumn]) -> bool {
+    cols.iter().any(|col| col.cells.iter().any(|row| slice_has_active_asterisk_text(row)))
+}
+
+fn table_has_active_asterisk_text(ds: &DataSheet) -> bool {
+    match &ds.archetype {
+        TableArchetype::Xy(xy) => xy.x_cells.iter().any(|row| slice_has_active_asterisk_text(row)) || cols_have_active_asterisk_text(&xy.data_sets),
+        TableArchetype::Column(c) => cols_have_active_asterisk_text(&c.data_sets),
+        TableArchetype::Grouped(g) => cols_have_active_asterisk_text(&g.data_sets),
+        TableArchetype::Contingency(c) => cols_have_active_asterisk_text(&c.data_sets),
+        TableArchetype::PartsOfWhole(p) => cols_have_active_asterisk_text(&p.data_sets),
+        TableArchetype::Survival(s) => slice_has_active_asterisk_text(&s.times) || cols_have_active_asterisk_text(&s.cohorts),
+        TableArchetype::MultipleVariables(mv) => mv.variables.iter().any(|v| slice_has_active_asterisk_text(&v.cells)),
+        TableArchetype::Nested(n) => n.groups.iter().any(|g| g.cells.iter().any(|row| slice_has_active_asterisk_text(row))),
+    }
 }
 
 const fn is_unexcluded_empty_cell(cell: &Cell) -> bool {

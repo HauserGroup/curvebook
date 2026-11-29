@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use crate::archive::validate_project_document;
 use crate::csv::{CsvOptions, format_cell_token, write_delimited_records};
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
+use crate::prism::schema::parse_strict_iso8601_date;
 use crate::zip::ZipWriter;
 
 const SCHEMA_DOCUMENT: &str = "document.schema.json";
@@ -144,6 +145,13 @@ pub fn export_prism_bytes_experimental(doc: &ProjectDocument) -> Result<ArchiveE
 }
 
 fn push_dropped_sheet_warnings(doc: &ProjectDocument, warnings: &mut Vec<ImportWarning>) {
+    if !doc.title.trim().is_empty() && doc.title != "Untitled Project" && doc.title != "Imported Project" {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::MissingMetadata,
+            "document",
+            format!("omitted project title `{}` during experimental `.prism` export (external `.prism` derives title from filename)", doc.title),
+        ));
+    }
     if !doc.result_sheets.is_empty() {
         warnings.push(ImportWarning::new(
             ImportWarningKind::UnsupportedAnalysis,
@@ -185,7 +193,7 @@ fn build_document_json(
     }
 
     let active_is_info = doc.active_sheet_id.as_ref().is_some_and(|id| info_uid_set.contains_key(id));
-    let current_sheet_type = if active_is_info { "Info" } else { "Data" };
+    let current_sheet_type = if active_is_info || (data_uids.is_empty() && !info_uids.is_empty()) { "Info" } else { "Data" };
     let mut current_sheets = serde_json::Map::new();
     if let Some(active_id) = &doc.active_sheet_id
         && let Some(uid) = sheet_id_to_uid.get(active_id)
@@ -322,7 +330,12 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
     let row_count = ds.archetype.row_count();
     let row_titles = extract_row_titles(&ds.archetype);
     let has_row_titles = row_titles.iter().any(|t| !t.trim().is_empty());
-    let rt_uid = if has_row_titles {
+    let row_factor_title = match &ds.archetype {
+        TableArchetype::Grouped(g) => g.row_factor_title.trim(),
+        TableArchetype::Contingency(c) => c.row_factor_title.trim(),
+        _ => "",
+    };
+    let rt_uid = if has_row_titles || !row_factor_title.is_empty() {
         let uid = ctx.alloc.next_uid();
         let fen = ctx.alloc.next_fen_id();
         let rt_json = json!({
@@ -332,7 +345,7 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
             "fenID": fen,
             "format": "text",
             "attributes": ["DS_ATTR_RT"],
-            "title": "",
+            "title": row_factor_title,
             "replicates": [build_replicate_json("string", None, row_count, &[], &[])]
         });
         ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&rt_json)?)?;
@@ -344,9 +357,10 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
     let (table_format, table_class, data_format, reps_count, x_info, y_export_cols, subcol_titles_uid) = prepare_archetype_export(ctx, ds)?;
 
     // Build headerless CSV rows: [rowTitles?][X? (0 cols if series)][Y datasets...]
+    let emit_rt_col = rt_uid.is_some();
     let mut csv_rows: Vec<Vec<String>> = vec![Vec::new(); row_count];
-    let mut expected_cols = usize::from(has_row_titles);
-    if has_row_titles {
+    let mut expected_cols = usize::from(emit_rt_col);
+    if emit_rt_col {
         for (r, row) in csv_rows.iter_mut().enumerate() {
             row.push(row_titles.get(r).cloned().unwrap_or_default());
         }
@@ -401,8 +415,8 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
         table_obj.insert(String::from("xDataSet"), Value::String(x.uid.clone()));
         table_obj.insert(String::from("xDataSetFormat"), Value::String(x.format.to_owned()));
     }
-    if let Some(st_uid) = subcol_titles_uid {
-        table_obj.insert(String::from("subcolumnTitlesDataSet"), Value::String(st_uid));
+    if let Some(ref st_uid) = subcol_titles_uid {
+        table_obj.insert(String::from("subcolumnTitlesDataSet"), Value::String(st_uid.clone()));
     }
 
     let mut sheet_obj = serde_json::Map::new();
@@ -432,8 +446,15 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
     sheet_obj.insert(String::from("firstSubColumn"), json!(0));
     sheet_obj.insert(String::from("xRowWidth"), json!(70));
     sheet_obj.insert(String::from("rowTitlesWidth"), json!(70));
-    sheet_obj.insert(String::from("subColumnTitleType"), Value::String(String::from("default")));
-    sheet_obj.insert(String::from("dateTimeConversion"), json!({ "units": "Minutes", "zeroDate": "" }));
+    let dt_units = match &ds.archetype {
+        TableArchetype::Xy(xy) => match &xy.x_mode {
+            XColumnMode::DateOrElapsedTime { unit_label } if !unit_label.trim().is_empty() => unit_label.as_str(),
+            _ => "Minutes",
+        },
+        _ => "Minutes",
+    };
+    sheet_obj.insert(String::from("subColumnTitleType"), Value::String(String::from(if subcol_titles_uid.is_some() { "text" } else { "default" })));
+    sheet_obj.insert(String::from("dateTimeConversion"), json!({ "units": dt_units, "zeroDate": "" }));
 
     ctx.writer.add_dir(&format!("data/sheets/{sheet_uid}/"))?;
     ctx.writer.add_file(&format!("data/sheets/{sheet_uid}/sheet.json"), serde_json::to_vec_pretty(&Value::Object(sheet_obj))?)?;
@@ -530,7 +551,7 @@ fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) -> Result<P
             Ok(("multivariable", "DataTable", "y_single", None, None, y_cols, None))
         }
         TableArchetype::Nested(nested) => {
-            let units = nested.groups.first().map_or(1, |g| g.biological_unit_count().max(1));
+            let units = nested.groups.iter().map(curvebook_doc::NestedGroupColumn::biological_unit_count).max().unwrap_or(1).max(1);
             let mut y_cols = Vec::with_capacity(nested.groups.len());
             let mut st_entries = Vec::new();
             for (g_idx, grp) in nested.groups.iter().enumerate() {
@@ -561,7 +582,7 @@ fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) -> Result<P
                 y_cols.push(ExportedYColumn { uid, csv_width: units, csv_rows });
 
                 let rep_titles: Vec<Value> =
-                    grp.subcolumn_titles.iter().enumerate().map(|(s, name)| json!({ "replicate": s, "name": name })).collect();
+                    grp.subcolumn_titles.iter().take(units).enumerate().map(|(s, name)| json!({ "replicate": s, "name": name })).collect();
                 st_entries.push(json!({ "column": g_idx, "replicates": rep_titles }));
             }
             let st_uid = if st_entries.is_empty() {
@@ -601,7 +622,9 @@ fn write_xy_x_dataset(
             rep.insert(String::from("@class"), Value::String(String::from("DriverReplicate")));
             rep.insert(String::from("valueType"), Value::String(String::from("real")));
             rep.insert(String::from("commonAttributes"), json!(["NUMERIC"]));
-            rep.insert(String::from("decimalsLength"), json!(xy.x_display_decimals.unwrap_or(15)));
+            if let Some(d) = xy.x_display_decimals {
+                rep.insert(String::from("decimalsLength"), json!(d));
+            }
             rep.insert(String::from("significantDigitsCount"), json!(7));
             rep.insert(String::from("startValue"), json!(start));
             rep.insert(String::from("interval"), json!(step));
@@ -838,6 +861,18 @@ fn write_info_sheet_entry(
     ctx.sheet_attrs.insert(info_uid.to_owned(), build_sheet_attr_obj(&info.title, info.color_tag, false));
     let fen = ctx.alloc.next_fen_id();
 
+    if info.linked_data_sheets.len() > 1 {
+        ctx.warnings.push(ImportWarning::new(
+            ImportWarningKind::MissingMetadata,
+            info.id.as_str(),
+            format!(
+                "info sheet `{}` links {} data sheets; `.prism` export preserves only the first (`linkedDataSheetID`)",
+                info.title,
+                info.linked_data_sheets.len()
+            ),
+        ));
+    }
+
     let mut experiment_date = String::new();
     let mut constants_arr = Vec::new();
     for c in &info.constants {
@@ -846,6 +881,29 @@ fn write_info_sheet_entry(
         {
             experiment_date = d.clone();
             continue;
+        }
+        if let Some(ref units) = c.units
+            && !units.trim().is_empty()
+        {
+            ctx.warnings.push(ImportWarning::new(
+                ImportWarningKind::MissingMetadata,
+                info.id.as_str(),
+                format!("dropped units `{units}` on info constant `{}` during `.prism` export", c.name),
+            ));
+        }
+        if let ConstantValue::Text(ref raw) = c.value {
+            let trimmed = raw.trim();
+            let would_coerce = trimmed.parse::<f64>().is_ok_and(f64::is_finite) || parse_strict_iso8601_date(trimmed).is_some();
+            if would_coerce {
+                ctx.warnings.push(ImportWarning::new(
+                    ImportWarningKind::CoercedValue,
+                    info.id.as_str(),
+                    format!(
+                        "text constant `{}` (`{raw}`) on info sheet `{}` exports untyped in `.prism` and may coerce on re-import",
+                        c.name, info.title
+                    ),
+                ));
+            }
         }
         constants_arr.push(json!({ "name": c.name, "value": c.value.display_text() }));
     }
@@ -908,9 +966,16 @@ fn build_replicate_json(value_type: &str, decimals: Option<u8>, row_count: usize
     let mut map = serde_json::Map::new();
     map.insert(String::from("@class"), Value::String(String::from("DriverReplicate")));
     map.insert(String::from("valueType"), Value::String(value_type.to_owned()));
-    map.insert(String::from("commonAttributes"), json!(["NUMERIC"]));
-    map.insert(String::from("decimalsLength"), json!(decimals.unwrap_or(15)));
-    map.insert(String::from("significantDigitsCount"), json!(7));
+    let is_numeric = matches!(value_type, "real" | "int");
+    if is_numeric {
+        map.insert(String::from("commonAttributes"), json!(["NUMERIC"]));
+        map.insert(String::from("significantDigitsCount"), json!(7));
+    }
+    if value_type != "string"
+        && let Some(d) = decimals
+    {
+        map.insert(String::from("decimalsLength"), json!(d));
+    }
     if row_count > 0 {
         map.insert(String::from("firstRow"), json!(0));
         map.insert(String::from("lastRow"), json!(row_count - 1));

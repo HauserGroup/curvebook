@@ -22,6 +22,7 @@ use crate::special::gamma::ln_factorial;
 
 const MAX_SERIES_ITERS: usize = 2_048;
 const MAX_MILLER_ORDER: u32 = 200_000;
+const MAX_RECURRENCE_ORDER: u32 = MAX_MILLER_ORDER;
 const RESCALE_LIMIT: f64 = 1e100;
 const INV_RESCALE_LIMIT: f64 = 1e-100;
 const LN_RESCALE_LIMIT: f64 = 230.258_509_299_404_58; // 100 * ln(10)
@@ -252,6 +253,9 @@ fn bessel_y_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
     if x >= 35.0 && mf * mf <= 0.5 * x {
         return Ok(hankel_j_y(m, x).1);
     }
+    if m > MAX_RECURRENCE_ORDER {
+        return Err(MathError::NotConverged { algorithm: "bessel_y_upward", iterations: MAX_RECURRENCE_ORDER as usize });
+    }
     let (y0, y1) = if x >= 35.0 {
         (hankel_j_y(0, x).1, hankel_j_y(1, x).1)
     } else if x <= 4.0 {
@@ -365,20 +369,32 @@ fn bessel_i_series(m: u32, x: f64) -> Result<f64, MathError> {
     let mf = f64::from(m);
     let half_x = 0.5 * x;
     let ln_pref = if m == 0 { 0.0 } else { mf * half_x.ln() - ln_factorial(u64::from(m)) };
-    let q = half_x * half_x;
+    if ln_pref > 715.0 {
+        return Ok(f64::INFINITY);
+    }
+    // Since `prod_{j=1}^k (m + j) >= (m + 1)^k`, `I_m(x) <= exp(ln_pref + (x/2)^2 / (m + 1))`.
+    if ln_pref + (half_x / (mf + 1.0)) * half_x < -750.0 {
+        return Ok(0.0);
+    }
     let mut term = 1.0_f64;
     let mut sum = 1.0_f64;
     let mut log_scale = 0.0_f64;
     for k in 1..=MAX_SERIES_ITERS {
         let kf = k as f64;
-        term *= q / (kf * (mf + kf));
+        let ratio = (half_x / kf) * (half_x / (mf + kf));
+        term *= ratio;
         sum += term;
         if sum > RESCALE_LIMIT || term > RESCALE_LIMIT {
             sum *= INV_RESCALE_LIMIT;
             term *= INV_RESCALE_LIMIT;
             log_scale += LN_RESCALE_LIMIT;
         }
-        if term <= 0.25 * f64::EPSILON * sum && kf > half_x {
+        if !sum.is_finite() || !term.is_finite() || (ln_pref + log_scale + sum.ln()) > 715.0 {
+            return Ok(f64::INFINITY);
+        }
+        // Terms are strictly positive and `ratio` is strictly decreasing in `k`. Once `ratio < 1`,
+        // the infinite tail is strictly bounded by `term * ratio / (1 - ratio) < term / (1 - ratio)`.
+        if ratio < 1.0 && term <= 0.25 * f64::EPSILON * sum * (1.0 - ratio) {
             let ln_res = ln_pref + log_scale + sum.ln();
             return Ok(ln_res.exp());
         }
@@ -387,6 +403,13 @@ fn bessel_i_series(m: u32, x: f64) -> Result<f64, MathError> {
 }
 
 fn bessel_k_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
+    let mf = f64::from(m);
+    if x >= 40.0 && mf * mf <= 0.5 * x {
+        return Ok(bessel_k_scaled_asymptotic(m, x) * (-x).exp());
+    }
+    if m > MAX_RECURRENCE_ORDER {
+        return Err(MathError::NotConverged { algorithm: "bessel_k_upward", iterations: MAX_RECURRENCE_ORDER as usize });
+    }
     if x <= 2.0 {
         let k0 = bessel_k0_small(x)?;
         if m == 0 {
@@ -499,6 +522,9 @@ fn bessel_k_scaled_asymptotic(m: u32, x: f64) -> f64 {
 
 /// Strictly positive upward recurrence for `K_m(x)` carrying an explicit `log_scale` offset.
 fn bessel_k_upward_scaled(m: u32, x: f64, mut k_prev: f64, mut k_curr: f64, mut log_scale: f64) -> Result<f64, MathError> {
+    if m > MAX_RECURRENCE_ORDER {
+        return Err(MathError::NotConverged { algorithm: "bessel_k_upward", iterations: MAX_RECURRENCE_ORDER as usize });
+    }
     let inv_x = 1.0 / x;
     for k in 1..m {
         let k_next = k_prev + (2.0 * f64::from(k) * inv_x) * k_curr;
@@ -508,6 +534,9 @@ fn bessel_k_upward_scaled(m: u32, x: f64, mut k_prev: f64, mut k_curr: f64, mut 
             k_prev *= INV_RESCALE_LIMIT;
             k_curr *= INV_RESCALE_LIMIT;
             log_scale += LN_RESCALE_LIMIT;
+            if log_scale + k_curr.ln() > 715.0 {
+                return Ok(f64::INFINITY);
+            }
         }
         if !k_curr.is_finite() {
             return Ok(f64::INFINITY);
@@ -584,5 +613,43 @@ mod tests {
         assert_eq!(bessel_i(1, 0.0).unwrap(), 0.0);
         assert!(bessel_k(0, 0.0).is_err());
         assert!(bessel_k(0, -2.0).is_err());
+    }
+
+    #[test]
+    fn bessel_i_series_converges_when_half_x_exceeds_max_series_iters() {
+        // With x = 4200, half_x = 2100 > MAX_SERIES_ITERS (2048), so the monotonic power series
+        // must terminate via its geometric tail bound rather than waiting for k > half_x.
+        let val = bessel_i(6_000, 4_200.0).unwrap();
+        let expected = 1.298_417_541_190_366_4e170;
+        assert!((val - expected).abs() <= 1e-12 * expected, "I_6000(4200) = {val:e} vs {expected:e}");
+        // Overflow and underflow short-circuits in the strictly positive series.
+        assert_eq!(bessel_i(6_000, 6_000.0).unwrap(), f64::INFINITY);
+        assert_eq!(bessel_i(100_000, 50_000.0).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn bessel_y_and_k_reject_extreme_upward_recurrence_orders_without_hanging() {
+        for (n, x) in [(1_000_000_000, 1e10), (-1_000_000_000, 1e10), (200_001, 1e5)] {
+            assert!(
+                matches!(bessel_y(n, x), Err(crate::error::MathError::NotConverged { algorithm: "bessel_y_upward", .. })),
+                "bessel_y({n}, {x}) should reject unbounded upward recurrence"
+            );
+        }
+        for (n, x) in [(i32::MAX, 1e10), (i32::MIN, 1e10), (200_001, 1e5)] {
+            assert!(
+                matches!(bessel_k(n, x), Err(crate::error::MathError::NotConverged { algorithm: "bessel_k_upward", .. })),
+                "bessel_k({n}, {x}) should reject unbounded upward recurrence"
+            );
+        }
+        // Large-x asymptotic K_n(x) branch (x >= 40, n^2 <= 0.5*x) satisfies exact Wronskian.
+        for &x in &[40.0, 100.0, 500.0] {
+            let expected = 1.0 / x;
+            for n in [0, 3, 4, 7] {
+                if f64::from(n) * f64::from(n) <= 0.5 * x {
+                    let w = bessel_i(n, x).unwrap() * bessel_k(n + 1, x).unwrap() + bessel_i(n + 1, x).unwrap() * bessel_k(n, x).unwrap();
+                    assert!((w - expected).abs() <= 1e-12 * expected, "K asymp Wronskian n={n}, x={x}: {w} vs {expected}");
+                }
+            }
+        }
     }
 }

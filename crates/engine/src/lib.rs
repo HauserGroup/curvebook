@@ -341,6 +341,7 @@ impl From<TransformError> for EngineError {
             }
             TransformError::UnknownEquation { equation_id } => (ErrorCode::NotFound, Some(json!({ "equation_id": equation_id })), None),
             TransformError::InvalidInput { message } => (ErrorCode::BadInput, Some(json!({ "reason": message })), None),
+            TransformError::Cancelled => return EngineError::with_code(ErrorCode::Cancelled, msg).with_retryable(true),
         };
         build_mapped_error(code, msg, details, remediation, false)
     }

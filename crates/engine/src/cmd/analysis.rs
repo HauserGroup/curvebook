@@ -907,19 +907,24 @@ fn schema_user_equation_clone_builtin() -> Value {
 }
 
 fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_override: Option<&str>) -> Result<UserEquationLibrary, EngineError> {
-    if let Some(raw_dir) = dir_override {
+    let lib = if let Some(raw_dir) = dir_override {
         let resolved = policy.resolve_target_path(raw_dir, "user equation library directory")?;
-        return Ok(UserEquationLibrary::new(resolved));
-    }
-    match policy {
-        ExternalPathPolicy::RejectExternal => Err(EngineError::with_code(
-            ErrorCode::PathEscape,
-            "external filesystem access to the user equation library is disabled by session path policy",
-        )),
-        #[cfg(not(target_arch = "wasm32"))]
-        ExternalPathPolicy::Workdir(guard) => Ok(UserEquationLibrary::new(guard.canonical_root().to_path_buf())),
-        ExternalPathPolicy::Unconstrained => UserEquationLibrary::open_default(),
-    }
+        UserEquationLibrary::new(resolved).with_path_policy(policy.clone())
+    } else {
+        match policy {
+            ExternalPathPolicy::RejectExternal => {
+                return Err(EngineError::with_code(
+                    ErrorCode::PathEscape,
+                    "external filesystem access to the user equation library is disabled by session path policy",
+                ));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ExternalPathPolicy::Workdir(guard) => UserEquationLibrary::new(guard.canonical_root().to_path_buf()).with_path_policy(policy.clone()),
+            ExternalPathPolicy::Unconstrained => UserEquationLibrary::open_default()?,
+        }
+    };
+    let _ = lib.validate_store_path()?;
+    Ok(lib)
 }
 
 fn run_fit_list_user_equations(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
