@@ -2508,6 +2508,10 @@ fn resolve_graph_option(option_id: &str, requested_kind: Option<GraphKind>) -> O
             let kind = if requested_kind == Some(GraphKind::Contingency) { GraphKind::Contingency } else { GraphKind::Grouped };
             Some((kind, Some(GroupedArrangement::Stacked), Some("grouped.stacked")))
         }
+        "grouped.superimposed" => {
+            let kind = if requested_kind == Some(GraphKind::Contingency) { GraphKind::Contingency } else { GraphKind::Grouped };
+            Some((kind, Some(GroupedArrangement::Superimposed), Some("grouped.superimposed")))
+        }
         "survival.km" => Some((GraphKind::Survival, None, Some("survival.km"))),
         "parts.donut" => Some((GraphKind::PartsOfWhole, None, Some("parts.donut"))),
         "parts.pie" => Some((GraphKind::PartsOfWhole, None, Some("parts.pie"))),
@@ -2558,7 +2562,7 @@ fn default_gdo_for_option(preset: &str, color: Rgba8) -> GraphicalDataObject {
             half_violin_with_points: true,
         },
         "col.aligned_dot" => GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::Mean, marker, show_crossbar: true },
-        "col.bar_replicates" | "grouped.interleaved" | "grouped.stacked" => GraphicalDataObject::BarWithReplicates {
+        "col.bar_replicates" | "grouped.interleaved" | "grouped.stacked" | "grouped.superimposed" => GraphicalDataObject::BarWithReplicates {
             summary: SummaryMeasure::Mean,
             fill_color: color.with_alpha(210),
             border_color: Rgba8::BLACK,

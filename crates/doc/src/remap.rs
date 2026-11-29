@@ -407,7 +407,7 @@ fn sheet_has_paired_info(doc: &ProjectDocument, sheet_id: &SheetId) -> bool {
 }
 
 /// Before merging `doc` into another project, pin unscoped `{{info:Name}}` tokens and hooks on
-/// sheets without a paired [`InfoSheet`] to `doc.info_sheets[0]` so host Info sheets cannot shadow them.
+/// sheets without a paired [`crate::InfoSheet`] to `doc.info_sheets[0]` so host Info sheets cannot shadow them.
 pub fn pin_unscoped_info_hooks_in_document(doc: &mut ProjectDocument) {
     let Some(default_info_id) = doc.info_sheets.first().map(|info| info.id.clone()) else {
         return;

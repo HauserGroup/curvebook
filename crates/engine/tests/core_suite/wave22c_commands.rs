@@ -143,8 +143,14 @@ fn graph_set_kind_honors_option_id_and_preserves_kind_compat() {
     assert!(matches!(gs(&session, "g-1").spec.series[0].gdo, GraphicalDataObject::Violin { .. }));
 
     for (kind, expected) in [("grouped", GraphKind::Grouped), ("contingency", GraphKind::Contingency)] {
-        ok_cmd(&mut session, "graph.setKind", json!({ "sheet_id": "g-1", "kind": kind, "option_id": "grouped.stacked" }));
-        assert_eq!((gs(&session, "g-1").spec.kind, gs(&session, "g-1").spec.grouped_arrangement), (expected, GroupedArrangement::Stacked));
+        for (option_id, arr) in [
+            ("grouped.interleaved", GroupedArrangement::Interleaved),
+            ("grouped.stacked", GroupedArrangement::Stacked),
+            ("grouped.superimposed", GroupedArrangement::Superimposed),
+        ] {
+            ok_cmd(&mut session, "graph.setKind", json!({ "sheet_id": "g-1", "kind": kind, "option_id": option_id }));
+            assert_eq!((gs(&session, "g-1").spec.kind, gs(&session, "g-1").spec.grouped_arrangement), (expected, arr));
+        }
     }
 
     ok_cmd(&mut session, "graph.setKind", json!({ "sheet_id": "g-1", "kind": "survival" }));
