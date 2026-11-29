@@ -813,7 +813,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
             name: String::from("save_file"),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
             description: String::from(concat!(
-                "Save the current document as a .curvebook archive, .curvebook.d unpacked directory, .cbtemplate template, data-only .pzfx XML file (written to match the .pzfx structure of real files; not tested in other applications), or experimental .prism archive (requires experimental: true). Exporting .pzfx or .prism never mutates session file_path or dirty state. Docs: manual/v",
+                "Save the current document as a .curvebook archive, .curvebook.d unpacked directory, .cbtemplate template, data-only .pzfx XML file (written to match the .pzfx structure of real files; not tested in other applications), or data-only .prism archive (data tables, info sheets, and data-sheet floating notes). Exporting .pzfx or .prism never mutates session file_path or dirty state. Docs: manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -824,7 +824,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 "properties": {
                     "path": { "type": "string", "description": "Destination file path (atomically overwrites any existing target; defaults to current project path for native formats, required for .pzfx and .prism)." },
                     "format": { "type": "string", "enum": ["curvebook", "curvebook.d", "cbtemplate", "pzfx", "prism"] },
-                    "experimental": { "type": "boolean", "description": "Required (must be true) when exporting experimental data-only .prism archives (defaults to false; writes data tables and info sheets only)." }
+                    "experimental": { "type": "boolean", "description": "Optional legacy flag retained for backwards compatibility (no longer required for .prism export)." }
                 },
                 "additionalProperties": false
             }),
@@ -943,7 +943,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
             name: String::from("export"),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
             description: String::from(concat!(
-                "Export a sheet or project to svg, pdf, emf, png, tiff, csv, tsv, json, data-only pzfx (written to match the .pzfx structure of real files; not tested in other applications), or experimental .prism (requires experimental: true) to disk or inline. Docs: manual/v",
+                "Export a sheet or project to svg, pdf, emf, png, tiff, csv, tsv, json, data-only pzfx (written to match the .pzfx structure of real files; not tested in other applications), or data-only .prism (data tables, info sheets, and data-sheet floating notes) to disk or inline. Docs: manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -957,7 +957,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                     "sheet_id": { "type": "string" },
                     "output_path": { "type": "string", "description": "Optional destination path (atomically overwrites any existing file)." },
                     "path": { "type": "string", "description": "Alias for output_path (atomically overwrites any existing file)." },
-                    "experimental": { "type": "boolean", "description": "Required (must be true) when exporting experimental data-only .prism archives (defaults to false; writes data tables and info sheets only)." },
+                    "experimental": { "type": "boolean", "description": "Optional legacy flag retained for backwards compatibility (no longer required for .prism export)." },
                     "width_px": { "type": "integer", "minimum": 1, "maximum": 8192 },
                     "height_px": { "type": "integer", "minimum": 1, "maximum": 8192 },
                     "dpi": { "type": "integer", "minimum": 18, "maximum": 2400 },

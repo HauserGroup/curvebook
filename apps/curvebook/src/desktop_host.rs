@@ -1670,6 +1670,7 @@ pub fn menu_action_triggers_native_file_dialog(command_id: &str) -> bool {
             | "project.saveTemplate"
             | "project.instantiateTemplate"
             | "project.exportPzfx"
+            | "project.exportPrism"
             | "ui.import.data.open"
             | "table.importCsv"
             | "table.importPrism"
@@ -1679,6 +1680,7 @@ pub fn menu_action_triggers_native_file_dialog(command_id: &str) -> bool {
             | "layout.insertImage"
             | "ui.export.allTablesCsv"
             | "ui.export.pzfx.open"
+            | "ui.export.archive.open"
     ) || native_export_spec_for_command(command_id).is_some()
 }
 
@@ -2648,6 +2650,43 @@ impl DesktopHostRuntime {
                 }
                 self.execute_native_pzfx_export_with_adapter(window_id, &win_locale, adapter.as_ref())?
             }
+            "ui.export.archive.open" => {
+                if self.window(window_id)?.app().has_open_modal() {
+                    return Err(String::from("Close the active dialog before exporting to .prism."));
+                }
+                let preflight = {
+                    let win = self.window(window_id)?;
+                    curvebook_format::preflight_archive_export(win.app().document())
+                };
+                if preflight.total_dropped_count() > 0 {
+                    let total_dropped = preflight.total_dropped_count();
+                    let win = self.window_mut(window_id)?;
+                    win.app_mut().open_archive_export_confirm_dialog(preflight.clone());
+                    DesktopEventOutcome {
+                        handled: true,
+                        action: String::from("native_file_dialog.confirm_archive_export:ui.export.archive.open"),
+                        window_id: Some(window_id),
+                        command_id: Some(String::from("ui.export.archive.open")),
+                        command_result: Some(json!({
+                            "prompted": true,
+                            "total_dropped_count": total_dropped,
+                            "preflight": preflight,
+                        })),
+                        ..Default::default()
+                    }
+                } else {
+                    self.execute_native_archive_export_with_adapter(window_id, &win_locale, adapter.as_ref())?
+                }
+            }
+            "project.exportPrism" => {
+                let win_app = self.window(window_id)?.app();
+                if win_app.has_open_modal()
+                    && !matches!(win_app.canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ArchiveExportConfirm { .. })
+                {
+                    return Err(String::from("Close the active dialog before exporting to .prism."));
+                }
+                self.execute_native_archive_export_with_adapter(window_id, &win_locale, adapter.as_ref())?
+            }
             "project.instantiateTemplate" | "table.importCsv" | "table.importPrism" | "table.importPzfx" | "table.importXlsx" => {
                 // Refuse before showing the picker: neither replace-or-merge prompts nor file
                 // imports/templates may open behind an active modal dialog (`R0.36`).
@@ -2942,6 +2981,48 @@ impl DesktopHostRuntime {
             action: String::from("native_file_dialog.completed:project.exportPzfx"),
             window_id: Some(window_id),
             command_id: Some(String::from("project.exportPzfx")),
+            command_result: Some(Value::Object(payload)),
+            ..Default::default()
+        })
+    }
+
+    fn execute_native_archive_export_with_adapter(
+        &mut self,
+        window_id: DesktopWindowId,
+        win_locale: &str,
+        adapter: &dyn NativeFileDialogAdapter,
+    ) -> Result<DesktopEventOutcome, String> {
+        let req = NativeFileDialogRequest {
+            command_id: String::from("project.exportPrism"),
+            kind: NativeFileDialogKind::SaveFile,
+            filter_label: tr(win_locale, "w6.view.shell.filter_archive").to_owned(),
+            extensions: vec![String::from(curvebook_format::registry::DESC_PRISM.id)],
+            default_file_name: Some(String::from("export.prism")),
+        };
+        let Some(path) = adapter.pick(&req)? else {
+            return Ok(Self::cancelled_file_dialog_outcome(window_id, "project.exportPrism"));
+        };
+        let path_str = path.to_string_lossy().into_owned();
+        let win = self.window_mut(window_id)?;
+        let export_outcome = win.execute_and_journal("project.exportPrism", json!({ "path": path_str, "return_bytes": false }))?;
+        let status_summary = curvebook_ui_egui::format_pzfx_export_status_summary(Some(&path), &export_outcome.payload, &export_outcome.warnings);
+        let mut payload = serde_json::Map::new();
+        payload.insert(String::from("path"), json!(path.to_string_lossy()));
+        for key in ["data_sheet_count", "info_sheet_count", "total_dropped_count"] {
+            if let Some(val) = export_outcome.payload.get(key) {
+                payload.insert(key.to_owned(), val.clone());
+            }
+        }
+        payload.insert(String::from("warnings_count"), json!(export_outcome.warnings.len()));
+        if !export_outcome.warnings.is_empty() {
+            payload.insert(String::from("warnings"), json!(export_outcome.warnings));
+        }
+        payload.insert(String::from("status_summary"), Value::String(status_summary));
+        Ok(DesktopEventOutcome {
+            handled: true,
+            action: String::from("native_file_dialog.completed:project.exportPrism"),
+            window_id: Some(window_id),
+            command_id: Some(String::from("project.exportPrism")),
             command_result: Some(Value::Object(payload)),
             ..Default::default()
         })
@@ -4631,10 +4712,9 @@ fn resolve_project_or_sheet_route(
             engine_command_id: String::from("project.exportPzfx"),
             params: json!({ "return_bytes": true }),
         })),
-        "project.exportPrism" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::CommandPalette,
-            target_sheet_id: None,
-            query: Some(String::from("project.exportPrism")),
+        "project.exportPrism" => Ok(Some(DesktopCommandRoute::EngineCommand {
+            engine_command_id: String::from("project.exportPrism"),
+            params: json!({ "return_bytes": true }),
         })),
         "project.createCheckpoint" | "project.listCheckpoints" | "project.restoreCheckpoint" | "project.deleteCheckpoint" => {
             Ok(Some(DesktopCommandRoute::UiDialogOpener { kind: DesktopDialogOpener::Checkpoints, target_sheet_id: None, query: None }))

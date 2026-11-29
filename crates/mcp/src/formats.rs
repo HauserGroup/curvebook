@@ -30,10 +30,10 @@ use std::sync::atomic::Ordering;
 
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, SheetId, SubcolumnMode, TableKind, validate_project_cells};
 use curvebook_engine::services::{
-    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportOptionsSpec, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE, RasterMetadata,
-    compile_visual_scene_for_sheet, export_document_artifact, finalize_import_report, import_registered_path, load_validated_ttf_font_bytes,
-    parse_csv_delimiter_opt, parse_dpi, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, resolve_open_importer,
-    resolve_preview_sheet_id, resolve_project_save_exporter, resolve_tidy_flag,
+    ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportOptionsSpec,
+    PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE, RasterMetadata, compile_visual_scene_for_sheet, export_document_artifact,
+    finalize_import_report, import_registered_path, load_validated_ttf_font_bytes, parse_csv_delimiter_opt, parse_dpi, parse_pdf_color_space,
+    parse_pdf_version, parse_tiff_compression, resolve_open_importer, resolve_preview_sheet_id, resolve_project_save_exporter, resolve_tidy_flag,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use curvebook_engine::services::{pdf_color_space_str, pdf_version_str, tiff_compression_str};
@@ -42,8 +42,8 @@ use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
 use curvebook_format::list_xlsx_sheets;
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{
-    ArchiveExportOptions, CsvOptions, ExportOptions, ExportSource, FormatRegistry, ImportOptions, ImportPayload, XlsxImportOptions,
-    decode_delimited_text_bytes, export_prism_bytes_with_options, export_pzfx_bytes, strip_project_data_for_template,
+    CsvOptions, ExportOptions, ExportSource, FormatRegistry, ImportOptions, ImportPayload, XlsxImportOptions, decode_delimited_text_bytes,
+    export_prism_bytes, export_pzfx_bytes, strip_project_data_for_template,
 };
 use curvebook_pdf::{PdfColorSpace, PdfVersion};
 use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, TiffCompression};
@@ -1227,9 +1227,7 @@ fn handle_foreign_project_export(
             if let Some(dest) = resolved_path {
                 obj.insert(String::from("path"), json!(dest.display().to_string()));
             }
-            if !is_pzfx {
-                obj.insert(String::from("experimental"), json!(experimental));
-            }
+            let _ = experimental;
         }
         let remote = match state.send_live_control("engine.execute", json!({ "command_id": cmd_id, "params": cmd_params })) {
             Ok(v) => v,
@@ -1286,23 +1284,24 @@ fn handle_foreign_project_export(
             obj
         };
         if let Some(map) = out.as_object_mut() {
+            if let Some(preflight) = payload.get("preflight") {
+                map.insert(String::from("preflight"), preflight.clone());
+            }
+            if let Some(c) = payload.get("data_sheet_count") {
+                map.insert(String::from("data_sheet_count"), c.clone());
+            }
+            if let Some(c) = payload.get("info_sheet_count") {
+                map.insert(String::from("info_sheet_count"), c.clone());
+            }
+            if let Some(c) = payload.get("total_dropped_count") {
+                map.insert(String::from("total_dropped_count"), c.clone());
+            }
             if is_pzfx {
-                if let Some(preflight) = payload.get("preflight") {
-                    map.insert(String::from("preflight"), preflight.clone());
-                }
-                if let Some(c) = payload.get("data_sheet_count") {
-                    map.insert(String::from("data_sheet_count"), c.clone());
-                }
-                if let Some(c) = payload.get("info_sheet_count") {
-                    map.insert(String::from("info_sheet_count"), c.clone());
-                }
-                if let Some(c) = payload.get("total_dropped_count") {
-                    map.insert(String::from("total_dropped_count"), c.clone());
-                }
                 map.insert(String::from("data_only_notice"), json!(PZFX_EXPORT_DATA_ONLY_NOTICE));
                 map.insert(String::from("notice"), json!(PZFX_EXPORT_STRUCTURE_NOTICE));
             } else {
-                map.insert(String::from("experimental"), json!(true));
+                map.insert(String::from("data_only_notice"), json!(ARCHIVE_EXPORT_DATA_ONLY_NOTICE));
+                map.insert(String::from("notice"), json!(ARCHIVE_EXPORT_STRUCTURE_NOTICE));
             }
         }
         return ToolCallResult::ok_json(&out);
@@ -1354,7 +1353,8 @@ fn handle_foreign_project_export(
         }));
     }
 
-    let report = match export_prism_bytes_with_options(doc, ArchiveExportOptions { experimental }) {
+    let _ = experimental;
+    let report = match export_prism_bytes(doc) {
         Ok(rep) => rep,
         Err(err) => return Ok(errors::result_from_engine_error(&EngineError::from(err))),
     };
@@ -1366,10 +1366,15 @@ fn handle_foreign_project_export(
         let mut out = json!({
             status_key: true,
             "format": DESC_PRISM.id,
-            "experimental": true,
             "path": dest.display().to_string(),
             "bytes_written": report.bytes.len(),
+            "data_sheet_count": report.preflight.data_sheet_count,
+            "info_sheet_count": report.preflight.info_sheet_count,
+            "total_dropped_count": report.preflight.total_dropped_count(),
+            "preflight": report.preflight,
             "warnings": report.warnings,
+            "data_only_notice": ARCHIVE_EXPORT_DATA_ONLY_NOTICE,
+            "notice": ARCHIVE_EXPORT_STRUCTURE_NOTICE,
         });
         if !as_save_file && let Some(map) = out.as_object_mut() {
             map.insert(String::from("sheet_id"), json!("project"));
@@ -1379,12 +1384,17 @@ fn handle_foreign_project_export(
     ToolCallResult::ok_json(&json!({
         "exported": true,
         "format": DESC_PRISM.id,
-        "experimental": true,
         "sheet_id": "project",
         "encoding": "base64",
         "bytes_len": report.bytes.len(),
         "data": encode_base64(&report.bytes),
+        "data_sheet_count": report.preflight.data_sheet_count,
+        "info_sheet_count": report.preflight.info_sheet_count,
+        "total_dropped_count": report.preflight.total_dropped_count(),
+        "preflight": report.preflight,
         "warnings": report.warnings,
+        "data_only_notice": ARCHIVE_EXPORT_DATA_ONLY_NOTICE,
+        "notice": ARCHIVE_EXPORT_STRUCTURE_NOTICE,
     }))
 }
 

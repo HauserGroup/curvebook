@@ -76,46 +76,29 @@ fn cli_export_and_convert_write_pzfx_with_stderr_and_json_warnings_and_roundtrip
 }
 
 #[test]
-fn cli_export_and_batch_gate_experimental_archive_behind_explicit_flag() {
-    let dir = TempDir::new("cli-exp-archive").unwrap();
+fn cli_export_and_batch_write_archive_without_experimental_flag() {
+    let dir = TempDir::new("cli-archive").unwrap();
     let (_doc, cb_path) = build_seed_project(&dir);
-    let refused_path = dir.child("refused.prism");
-    let allowed_path = dir.child("allowed.prism");
+    let default_path = dir.child("default.prism");
+    let legacy_path = dir.child("legacy.prism");
 
-    // 1. Without `--experimental`, export fails cleanly pointing to `.pzfx` and writes nothing.
-    let refused = CliHarness::run(&["export", cb_path.to_str().unwrap(), refused_path.to_str().unwrap(), "--json"]).unwrap();
-    assert!(!refused.status.success(), "expected refusal without --experimental");
-    assert!(!refused_path.exists());
-    let err_json: Value = serde_json::from_slice(&refused.stdout).unwrap();
-    assert!(err_json["error"]["message"].as_str().unwrap_or("").contains(".pzfx"), "refusal message should guide users to .pzfx: {err_json}");
-
-    // 2. With `--experimental`, export succeeds, emits warnings, and `info` reads the output cleanly.
-    let ok = CliHarness::run(&["export", cb_path.to_str().unwrap(), allowed_path.to_str().unwrap(), "--experimental", "--json"]).unwrap();
+    // 1. Default export succeeds without `--experimental`, emits dropped-item warnings, and `info` reads the output cleanly.
+    let ok = CliHarness::run(&["export", cb_path.to_str().unwrap(), default_path.to_str().unwrap(), "--json"]).unwrap();
     assert!(ok.status.success(), "stderr={}", String::from_utf8_lossy(&ok.stderr));
-    assert!(allowed_path.is_file());
+    assert!(default_path.is_file());
     let ok_json: Value = serde_json::from_slice(&ok.stdout).unwrap();
     assert_eq!(ok_json["format"], json!(DESC_PRISM.id));
     assert!(!ok_json["warnings"].as_array().unwrap().is_empty());
 
-    let info_out = CliHarness::run(&["info", allowed_path.to_str().unwrap(), "--json"]).unwrap();
+    let info_out = CliHarness::run(&["info", default_path.to_str().unwrap(), "--json"]).unwrap();
     assert!(info_out.status.success(), "info failed on exported archive: {}", String::from_utf8_lossy(&info_out.stderr));
 
-    // 3. Batch manifest: `.pzfx` export succeeds without flag; `.prism` fails without `experimental: true` and succeeds with it.
-    let bad_manifest = dir.child("bad_batch.json");
-    fs::write(
-        &bad_manifest,
-        serde_json::to_vec_pretty(&json!({
-            "schema": "curvebook.batch.v1",
-            "project": cb_path.file_name().unwrap().to_str().unwrap(),
-            "exports": [{ "out": "batch_refused.prism" }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let bad_batch = CliHarness::run(&["batch", bad_manifest.to_str().unwrap(), "--json"]).unwrap();
-    assert!(!bad_batch.status.success(), "batch archive export without experimental: true must fail");
-    assert!(!dir.child("batch_refused.prism").exists());
+    // 2. Legacy `--experimental` flag remains accepted as a backwards-compatible no-op.
+    let legacy = CliHarness::run(&["export", cb_path.to_str().unwrap(), legacy_path.to_str().unwrap(), "--experimental", "--json"]).unwrap();
+    assert!(legacy.status.success(), "stderr={}", String::from_utf8_lossy(&legacy.stderr));
+    assert_eq!(fs::read(&legacy_path).unwrap(), fs::read(&default_path).unwrap());
 
+    // 3. Batch manifest: both `.pzfx` and `.prism` succeed without `experimental: true` (and accept legacy `experimental: true`).
     let ok_manifest = dir.child("ok_batch.json");
     fs::write(
         &ok_manifest,
@@ -124,7 +107,8 @@ fn cli_export_and_batch_gate_experimental_archive_behind_explicit_flag() {
             "project": cb_path.file_name().unwrap().to_str().unwrap(),
             "exports": [
                 { "out": "batch_out.pzfx", "format": "pzfx" },
-                { "out": "batch_out.prism", "experimental": true }
+                { "out": "batch_out.prism" },
+                { "out": "batch_legacy.prism", "experimental": true }
             ]
         }))
         .unwrap(),
@@ -134,8 +118,9 @@ fn cli_export_and_batch_gate_experimental_archive_behind_explicit_flag() {
     assert!(good_batch.status.success(), "stderr={}", String::from_utf8_lossy(&good_batch.stderr));
     assert!(dir.child("batch_out.pzfx").is_file());
     assert!(dir.child("batch_out.prism").is_file());
+    assert!(dir.child("batch_legacy.prism").is_file());
     let batch_json: Value = serde_json::from_slice(&good_batch.stdout).unwrap();
-    assert_eq!(batch_json["exports_written"], json!(2));
+    assert_eq!(batch_json["exports_written"], json!(3));
     assert!(!batch_json["warnings"].as_array().unwrap().is_empty());
 }
 

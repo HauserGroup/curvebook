@@ -285,7 +285,8 @@ fn classify_active_dialog_surface(app: &UiApp) -> HybridModalSurface {
         | ActiveDialog::ImportProjectMode { .. }
         | ActiveDialog::CsvExportOptions(_)
         | ActiveDialog::ExportAllTablesExistingFiles { .. }
-        | ActiveDialog::PzfxExportConfirm { .. } => HybridModalSurface::EguiAppModal,
+        | ActiveDialog::PzfxExportConfirm { .. }
+        | ActiveDialog::ArchiveExportConfirm { .. } => HybridModalSurface::EguiAppModal,
         ActiveDialog::CommandPalette => HybridModalSurface::EguiCommandPalette,
         ActiveDialog::AnalyzeSheet { .. } => HybridModalSurface::EguiAnalyzeSheet,
         ActiveDialog::DuplicateAnalysisPrompt { .. } => HybridModalSurface::EguiDuplicateAnalysis,

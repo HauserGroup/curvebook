@@ -496,6 +496,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 | ActiveDialog::CsvExportOptions(_)
                 | ActiveDialog::ExportAllTablesExistingFiles { .. }
                 | ActiveDialog::PzfxExportConfirm { .. }
+                | ActiveDialog::ArchiveExportConfirm { .. }
                 | ActiveDialog::None => {
                     if app.canvas_dialogs.active_dialog == ActiveDialog::ImportWarnings {
                         app.import_warnings.panel_open = false;

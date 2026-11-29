@@ -249,6 +249,7 @@ fn build_file_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut export_children, app, "analysis.exportJson", None);
     export_children.push(CuratedMenuNode::Separator);
     push_action(&mut export_children, app, "ui.export.pzfx.open", None);
+    push_action(&mut export_children, app, "ui.export.archive.open", None);
     export_children.push(CuratedMenuNode::Separator);
     push_action(&mut export_children, app, "result.generateReport", Some("menu.file.save_methods_report"));
     nodes.push(submenu_node("menu.file.export", "menu.file.export", app, export_children));

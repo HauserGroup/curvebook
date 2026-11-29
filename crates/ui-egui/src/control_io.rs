@@ -1105,6 +1105,7 @@ fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHandler> {
         "ui.export.allTablesCsv.open" => Some(|app, p| map_ui_err(dispatch_ui_csv_export_open(app, p, CsvExportOpenMode::AllDataTables))),
         "ui.export.allTablesCsv" => Some(|app, p| map_ui_err(dispatch_ui_export_all_tables_csv_fallback(app, p))),
         "ui.export.pzfx.open" => Some(|app, p| map_ui_err(dispatch_ui_pzfx_export_open(app, p))),
+        "ui.export.archive.open" => Some(|app, p| map_ui_err(dispatch_ui_archive_export_open(app, p))),
         "ui.print.open" | "file.print" => Some(|app, p| map_ui_err(dispatch_ui_print_open(app, p))),
         "app.feedback" => Some(dispatch_ui_app_feedback),
         #[cfg(not(target_arch = "wasm32"))]
@@ -3217,6 +3218,29 @@ fn dispatch_ui_pzfx_export_open(app: &mut UiApp, _params: &Value) -> Result<Valu
     }
 }
 
+fn dispatch_ui_archive_export_open(app: &mut UiApp, _params: &Value) -> Result<Value, String> {
+    let preflight = curvebook_format::preflight_archive_export(app.document());
+    let total_dropped = preflight.total_dropped_count();
+    if total_dropped > 0 {
+        app.canvas_dialogs.active_dialog = ActiveDialog::ArchiveExportConfirm { preflight: preflight.clone() };
+        Ok(json!({
+            "dialog": "ArchiveExportConfirm",
+            "prompted": true,
+            "total_dropped_count": total_dropped,
+            "preflight": preflight,
+        }))
+    } else {
+        app.canvas_dialogs.active_dialog = ActiveDialog::None;
+        Ok(json!({
+            "dialog": Value::Null,
+            "prompted": false,
+            "ready_to_export": true,
+            "total_dropped_count": 0,
+            "preflight": preflight,
+        }))
+    }
+}
+
 fn dispatch_ui_copy_for_slides(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
     require_params_object_or_null(params, "ui.clipboard.copyForSlides")?;
     let sheet_id = resolve_renderable_sheet_id(app.document(), params).map_err(ControlCallError::from)?;
@@ -3945,6 +3969,7 @@ const fn active_dialog_name(dialog: &ActiveDialog) -> &'static str {
         ActiveDialog::CsvExportOptions(_) => "CsvExportOptions",
         ActiveDialog::ExportAllTablesExistingFiles { .. } => "ExportAllTablesExistingFiles",
         ActiveDialog::PzfxExportConfirm { .. } => "PzfxExportConfirm",
+        ActiveDialog::ArchiveExportConfirm { .. } => "ArchiveExportConfirm",
     }
 }
 

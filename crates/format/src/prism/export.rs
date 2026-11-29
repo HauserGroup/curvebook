@@ -1,27 +1,27 @@
-//! Experimental `.prism` structural archive writer (§6.3).
+//! Clean-room data-only `.prism` structural archive writer (§6.3).
 //!
 //! Controlled clean-room write probes (Set C and Set D) confirmed that omitting
 //! `data/tables/<uid>/data.dt` and `misc/used_fonts.bin` does not prevent external `.prism`
 //! readers from opening all eight data-table archetypes, linked info sheets, and sheet-level
 //! floating notes. Editable graphs and layouts still require proprietary `PCFFGRA4` binary blobs
-//! (`data.bin`), and uncalculated analysis write-back without `parameters.dt` triggered recovery.
-//! `.prism` export therefore remains **gated behind [`ArchiveExportOptions::experimental`]**
-//! (default `false`), while `.pzfx` serves as the default data-only interchange format for Beta.
+//! (`data.bin`), and uncalculated analysis write-back without `parameters.dt` triggered recovery;
+//! analyses, graphs, and layouts therefore remain in `.curvebook` and are listed explicitly in
+//! [`preflight_archive_export`] and [`ArchiveExportReport::warnings`].
 //!
-//! When `experimental: true` is opted in explicitly, this writer produces a deterministic,
-//! clean-room ID-indexed ZIP container matching the open UTF-8 JSON/CSV schema of external
-//! `.prism` archives (schema `$id` paths, uppercase deterministic UUIDs, `fenID`,
-//! `DriverReplicate` / `SeriesReplicate` / `VariableDataSet` descriptors, inferred decimal
-//! precision, `HIDE_ROW_TITLES` and `DATASETS_USES_OWN_TITLES` flags, `hh:mm:ss` `timeSpan`
-//! values, non-overlapping rich-text titles, sheet-level `FloatingNote` entries, object-typed
-//! `uiSettings.currentSheets`, and neutral deterministic metadata with zero vendor branding or
-//! user PII) and round-tripping cleanly through CurveBook's own `.prism` importer.
+//! [`export_prism_bytes`] produces a deterministic, clean-room ID-indexed ZIP container matching
+//! the open UTF-8 JSON/CSV schema of external `.prism` archives (schema `$id` paths, uppercase
+//! deterministic UUIDs, `fenID`, `DriverReplicate` / `SeriesReplicate` / `VariableDataSet`
+//! descriptors, inferred decimal precision, `HIDE_ROW_TITLES` and `DATASETS_USES_OWN_TITLES`
+//! flags, `hh:mm:ss` `timeSpan` values, non-overlapping rich-text titles, sheet-level
+//! `FloatingNote` entries, object-typed `uiSettings.currentSheets`, and neutral deterministic
+//! metadata with zero vendor branding or user PII) and round-tripping cleanly through CurveBook's
+//! own `.prism` importer.
 
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
     Cell, CellValue, ConstantValue, DataSetColumn, DataSheet, FloatingNote, InfoSheet, MultipleVariablesTable, ProjectDocument, SequenceProgression,
-    SheetId, SubcolumnMode, TableArchetype, VariableRole, XColumnMode,
+    SheetId, SubcolumnMode, TableArchetype, VariableRole, VariableSource, XColumnMode,
 };
 use curvebook_palette::Rgba8;
 use serde_json::{Value, json};
@@ -30,6 +30,7 @@ use crate::archive::validate_project_document;
 use crate::csv::{CsvOptions, format_cell_token, write_delimited_records};
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
 use crate::prism::schema::{elapsed_unit_seconds_factor, parse_strict_iso8601_date};
+use crate::pzfx::{PzfxDroppedGroup, PzfxDroppedKind, PzfxExportPreflight};
 use crate::zip::ZipWriter;
 
 const SCHEMA_DOCUMENT: &str = "document.schema.json";
@@ -42,34 +43,152 @@ const SCHEMA_FLOATING_NOTE: &str = "floating_note/floating_note.schema.json";
 const DETERMINISTIC_TIMESTAMP: &str = "1970-01-01T00:00:00Z";
 const MIN_FORMAT_APP_VERSION_KEY: &str = "minPrismVersion";
 
-/// Options controlling experimental `.prism` archive export (§6.3).
+/// Legacy options struct retained for API compatibility with [`export_prism_bytes_with_options`].
+///
+/// Data-only `.prism` export is enabled by default for Beta; `experimental` is accepted as a
+/// backwards-compatible no-op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ArchiveExportOptions {
-    /// Must be set to `true` to write an experimental data-only `.prism` container. Defaults to
-    /// `false` while experimental validation continues (`.pzfx` is the default Beta data-only
-    /// interchange format).
+    /// Retained for backwards compatibility with pre-Beta callers; `.prism` export is un-gated.
     pub experimental: bool,
 }
 
-/// Result of exporting a CurveBook project to an experimental `.prism` container.
+/// Result of exporting a CurveBook project to a data-only `.prism` container.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArchiveExportReport {
     pub bytes: Vec<u8>,
+    pub preflight: PzfxExportPreflight,
     pub warnings: Vec<ImportWarning>,
 }
 
-/// Export `doc` to a `.prism` archive honoring [`ArchiveExportOptions`].
+/// Pure preflight audit computing every item dropped or flattened when exporting `doc` to `.prism`.
 ///
-/// Refuses with [`FormatError::UnsupportedFormat`] unless `options.experimental == true`.
-pub fn export_prism_bytes_with_options(doc: &ProjectDocument, options: ArchiveExportOptions) -> Result<ArchiveExportReport, FormatError> {
-    if !options.experimental {
-        return Err(FormatError::UnsupportedFormat {
-            reason: String::from(
-                "`.prism` export is experimental and requires explicit `experimental` opt-in (writes data tables, info sheets, and data-sheet floating notes only; analyses, graphs, and layouts stay in `.curvebook`); export `.pzfx` for standard data interchange or enable `experimental` explicitly",
+/// Shared verbatim by GUI confirmation modals and [`export_prism_bytes`] so preview counts and
+/// sheet names never diverge from the final [`ArchiveExportReport`].
+#[must_use]
+pub fn preflight_archive_export(doc: &ProjectDocument) -> PzfxExportPreflight {
+    let mut dropped = Vec::new();
+
+    if !doc.result_sheets.is_empty() {
+        let items: Vec<String> = doc.result_sheets.iter().map(|s| s.title().to_owned()).collect();
+        let count = items.len();
+        dropped.push(PzfxDroppedGroup {
+            kind: PzfxDroppedKind::AnalysesAndResults,
+            count,
+            items,
+            summary: format!(
+                "dropped {count} analysis/result sheet(s) (`.prism` export stores data tables, info sheets, and data-sheet floating notes only)"
             ),
         });
     }
-    export_prism_bytes_experimental(doc)
+    if !doc.graph_sheets.is_empty() {
+        let items: Vec<String> = doc.graph_sheets.iter().map(|s| s.title.clone()).collect();
+        let count = items.len();
+        dropped.push(PzfxDroppedGroup {
+            kind: PzfxDroppedKind::Graphs,
+            count,
+            items,
+            summary: format!("dropped {count} graph sheet(s) (`.prism` export is data-only; graph visuals require binary blobs)"),
+        });
+    }
+    if !doc.layout_sheets.is_empty() {
+        let items: Vec<String> = doc.layout_sheets.iter().map(|s| s.title.clone()).collect();
+        let count = items.len();
+        dropped.push(PzfxDroppedGroup {
+            kind: PzfxDroppedKind::Layouts,
+            count,
+            items,
+            summary: format!("dropped {count} layout sheet(s) (`.prism` export is data-only; layout geometry requires binary blobs)"),
+        });
+    }
+
+    let mut link_count = 0_usize;
+    let mut link_sheets = Vec::new();
+    let mut formula_count = 0_usize;
+    let mut formula_items = Vec::new();
+    let mut unrep_items = Vec::new();
+
+    for ds in &doc.data_sheets {
+        if !ds.linked_regions.is_empty() {
+            link_count = link_count.saturating_add(ds.linked_regions.len());
+            link_sheets.push(ds.title.clone());
+        }
+        if let TableArchetype::MultipleVariables(mv) = &ds.archetype {
+            for col in &mv.variables {
+                if matches!(col.source, VariableSource::Calculated { .. }) {
+                    formula_count = formula_count.saturating_add(1);
+                    formula_items.push(format!("{}: {}", ds.title, col.title));
+                }
+            }
+        }
+        if !ds.exclusion_notes.is_empty() {
+            unrep_items.push(format!("{} ({} exclusion note(s))", ds.title, ds.exclusion_notes.len()));
+        }
+        if !ds.plate_well_origins.is_empty() {
+            unrep_items.push(format!("{} (plate well origin metadata)", ds.title));
+        }
+    }
+    for info in &doc.info_sheets {
+        if !info.floating_notes.is_empty() {
+            unrep_items.push(format!("{} ({} info-sheet floating note(s))", info.title, info.floating_notes.len()));
+        }
+    }
+
+    if link_count > 0 {
+        dropped.push(PzfxDroppedGroup {
+            kind: PzfxDroppedKind::LiveLinks,
+            count: link_count,
+            items: link_sheets,
+            summary: format!("dropped {link_count} live linked region(s) (current cell values exported statically)"),
+        });
+    }
+    if !doc.image_assets.is_empty() {
+        let items: Vec<String> = doc.image_assets.iter().map(|a| a.asset_id.clone()).collect();
+        let count = items.len();
+        dropped.push(PzfxDroppedGroup { kind: PzfxDroppedKind::Images, count, items, summary: format!("dropped {count} embedded image asset(s)") });
+    }
+    if !doc.checkpoints.is_empty() {
+        let items: Vec<String> = doc.checkpoints.iter().map(|cp| cp.name.clone()).collect();
+        let count = items.len();
+        dropped.push(PzfxDroppedGroup {
+            kind: PzfxDroppedKind::Checkpoints,
+            count,
+            items,
+            summary: format!("dropped {count} project checkpoint(s)"),
+        });
+    }
+    if formula_count > 0 {
+        dropped.push(PzfxDroppedGroup {
+            kind: PzfxDroppedKind::FormulasWrittenAsValues,
+            count: formula_count,
+            items: formula_items,
+            summary: format!("exported {formula_count} calculated-variable formula column(s) as their current evaluated values"),
+        });
+    }
+    if !unrep_items.is_empty() {
+        let count = unrep_items.len();
+        dropped.push(PzfxDroppedGroup {
+            kind: PzfxDroppedKind::UnrepresentableTableFeatures,
+            count,
+            items: unrep_items,
+            summary: format!("{count} table/sheet feature(s) have no `.prism` equivalent and were materialized or omitted"),
+        });
+    }
+
+    PzfxExportPreflight { dropped, data_sheet_count: doc.data_sheets.len(), info_sheet_count: doc.info_sheets.len() }
+}
+
+/// Export `doc` to a deterministic data-only `.prism` archive honoring [`ArchiveExportOptions`].
+///
+/// Kept for backwards compatibility with callers passing [`ArchiveExportOptions`]; delegates
+/// directly to [`export_prism_bytes`].
+pub fn export_prism_bytes_with_options(doc: &ProjectDocument, _options: ArchiveExportOptions) -> Result<ArchiveExportReport, FormatError> {
+    export_prism_bytes(doc)
+}
+
+/// Backwards-compatible alias for [`export_prism_bytes`].
+pub fn export_prism_bytes_experimental(doc: &ProjectDocument) -> Result<ArchiveExportReport, FormatError> {
+    export_prism_bytes(doc)
 }
 
 #[derive(Debug, Default)]
@@ -97,17 +216,13 @@ struct ExportCtx<'a> {
     warnings: &'a mut Vec<ImportWarning>,
 }
 
-/// Export `doc` to a deterministic experimental `.prism` ID-indexed ZIP archive (§6.3).
-pub fn export_prism_bytes_experimental(doc: &ProjectDocument) -> Result<ArchiveExportReport, FormatError> {
+/// Export `doc` to a deterministic data-only `.prism` ID-indexed ZIP archive (§6.3).
+pub fn export_prism_bytes(doc: &ProjectDocument) -> Result<ArchiveExportReport, FormatError> {
     validate_project_document(doc)?;
 
-    let mut warnings = vec![ImportWarning::new(
-        ImportWarningKind::UnsupportedChunk,
-        "archive",
-        String::from(
-            "experimental `.prism` export writes data tables, info sheets, and data-sheet floating notes without optional `.dt` digests or proprietary binary graph/layout blobs; analyses, graphs, and layouts stay in `.curvebook`",
-        ),
-    )];
+    let preflight = preflight_archive_export(doc);
+    let mut warnings = Vec::new();
+    push_preflight_warnings(doc, &preflight, &mut warnings);
 
     let mut writer = ZipWriter::new();
     let mut ctx = ExportCtx { writer: &mut writer, alloc: ArchiveIdAlloc::default(), sheet_attrs: serde_json::Map::new(), warnings: &mut warnings };
@@ -141,46 +256,33 @@ pub fn export_prism_bytes_experimental(doc: &ProjectDocument) -> Result<ArchiveE
         write_info_sheet_entry(&mut ctx, info, &uid, &sheet_id_to_uid)?;
     }
 
-    push_dropped_sheet_warnings(doc, ctx.warnings);
-
     let doc_json = build_document_json(doc, &data_uids, &info_uids, &sheet_id_to_uid, &info_uid_set, ctx.sheet_attrs);
     ctx.writer.add_file("document.json", serde_json::to_vec_pretty(&doc_json)?)?;
 
     let bytes = writer.finish()?;
-    Ok(ArchiveExportReport { bytes, warnings })
+    Ok(ArchiveExportReport { bytes, preflight, warnings })
 }
 
-fn push_dropped_sheet_warnings(doc: &ProjectDocument, warnings: &mut Vec<ImportWarning>) {
+fn push_preflight_warnings(doc: &ProjectDocument, preflight: &PzfxExportPreflight, warnings: &mut Vec<ImportWarning>) {
     if !doc.title.trim().is_empty() && doc.title != "Untitled Project" && doc.title != "Imported Project" {
         warnings.push(ImportWarning::new(
             ImportWarningKind::MissingMetadata,
             "document",
-            format!("omitted project title `{}` during experimental `.prism` export (external `.prism` derives title from filename)", doc.title),
+            format!("omitted project title `{}` during `.prism` export (external `.prism` derives title from filename)", doc.title),
         ));
     }
-    if !doc.result_sheets.is_empty() {
-        warnings.push(ImportWarning::new(
-            ImportWarningKind::UnsupportedAnalysis,
-            "analyses",
-            format!("dropped {} analysis/result sheet(s) during experimental `.prism` export", doc.result_sheets.len()),
-        ));
-    }
-    if !doc.graph_sheets.is_empty() {
-        warnings.push(ImportWarning::new(
-            ImportWarningKind::UnsupportedGraphOrLayout,
-            "graphs",
-            format!("dropped {} graph sheet(s) during experimental `.prism` export (graph visuals require binary blobs)", doc.graph_sheets.len()),
-        ));
-    }
-    if !doc.layout_sheets.is_empty() {
-        warnings.push(ImportWarning::new(
-            ImportWarningKind::UnsupportedGraphOrLayout,
-            "layouts",
-            format!(
-                "dropped {} layout sheet(s) during experimental `.prism` export (layout geometry requires binary blobs)",
-                doc.layout_sheets.len()
-            ),
-        ));
+    for group in &preflight.dropped {
+        let (kind, source) = match group.kind {
+            PzfxDroppedKind::AnalysesAndResults => (ImportWarningKind::UnsupportedAnalysis, "analyses"),
+            PzfxDroppedKind::Graphs => (ImportWarningKind::UnsupportedGraphOrLayout, "graphs"),
+            PzfxDroppedKind::Layouts => (ImportWarningKind::UnsupportedGraphOrLayout, "layouts"),
+            PzfxDroppedKind::LiveLinks => (ImportWarningKind::UnsupportedChunk, "live_links"),
+            PzfxDroppedKind::Images => (ImportWarningKind::UnsupportedChunk, "images"),
+            PzfxDroppedKind::Checkpoints => (ImportWarningKind::UnsupportedChunk, "checkpoints"),
+            PzfxDroppedKind::FormulasWrittenAsValues => (ImportWarningKind::UnsupportedChunk, "formulas"),
+            PzfxDroppedKind::UnrepresentableTableFeatures => (ImportWarningKind::UnsupportedChunk, "table_features"),
+        };
+        warnings.push(ImportWarning::new(kind, source, group.summary.clone()));
     }
 }
 

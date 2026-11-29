@@ -2312,15 +2312,12 @@ fn experimental_archive_writer_fail_closed_deterministic_and_round_trips_all_arc
     doc.add_info_sheet(info).unwrap();
     doc.select_in_navigator(&SheetId::new("col-1")).unwrap();
 
-    // 1. Fail-closed default!
-    assert!(!ArchiveExportOptions::default().experimental);
-    assert!(matches!(export_prism_bytes_with_options(&doc, ArchiveExportOptions::default()), Err(FormatError::UnsupportedFormat { .. })));
-
-    // 2. Experimental opt-in is deterministic and emits explicit experimental warning.
-    let exp1 = export_prism_bytes_with_options(&doc, ArchiveExportOptions { experimental: true }).unwrap();
+    // 1. Default export succeeds without requiring experimental opt-in and is byte-deterministic.
+    let exp1 = export_prism_bytes_with_options(&doc, ArchiveExportOptions::default()).unwrap();
     let exp2 = export_prism_bytes_experimental(&doc).unwrap();
-    assert_eq!(exp1.bytes, exp2.bytes, "experimental `.prism` output must be byte-deterministic");
-    assert!(exp1.warnings.iter().any(|w| w.message.contains("experimental")));
+    assert_eq!(exp1.bytes, exp2.bytes, "`.prism` output must be byte-deterministic");
+    assert_eq!(exp1.preflight.data_sheet_count, 8);
+    assert_eq!(exp1.preflight.info_sheet_count, 1);
 
     // Verify wire document.json schema shape and CSV for `xy-1` (`[rowTitle, Y, +Err, -Err]`, 0 X cols for `series` AND swapped offsets!).
     assert_experimental_archive_wire_schema(&exp1.bytes);

@@ -602,10 +602,12 @@ fn is_intercepted_host_file_command(command_id: &str, params: &Value) -> bool {
         | "table.importPzfx"
         | "table.importXlsx"
         | "ui.export.allTablesCsv"
-        | "ui.export.pzfx.open" => true,
+        | "ui.export.pzfx.open"
+        | "ui.export.archive.open" => true,
         "project.open"
         | "file.open"
         | "project.exportPzfx"
+        | "project.exportPrism"
         | "table.exportCsv"
         | "analysis.exportCsv"
         | "analysis.exportJson"
@@ -995,6 +997,29 @@ fn execute_intercepted_host_file_command(
                 return Ok(Vec::new());
             };
             let out = commit_single_engine_command(app, "project.exportPzfx", json!({ "path": path.to_string_lossy(), "return_bytes": false }))?;
+            Ok(vec![out])
+        }
+        "ui.export.archive.open" => {
+            let preflight = curvebook_format::preflight_archive_export(app.document());
+            if preflight.total_dropped_count() > 0 {
+                app.open_archive_export_confirm_dialog(preflight);
+                Ok(Vec::new())
+            } else {
+                execute_intercepted_host_file_command(app, adapter, pending_all_tables_export, "project.exportPrism", &json!({}))
+            }
+        }
+        "project.exportPrism" => {
+            let req = NativeFileDialogRequest {
+                command_id: String::from("project.exportPrism"),
+                kind: NativeFileDialogKind::SaveFile,
+                filter_label: tr(&app.locale, "w6.view.shell.filter_archive").to_owned(),
+                extensions: vec![String::from("prism")],
+                default_file_name: Some(String::from("export.prism")),
+            };
+            let Some(path) = adapter.pick(&req)? else {
+                return Ok(Vec::new());
+            };
+            let out = commit_single_engine_command(app, "project.exportPrism", json!({ "path": path.to_string_lossy(), "return_bytes": false }))?;
             Ok(vec![out])
         }
         "table.exportCsv" | "analysis.exportCsv" | "analysis.exportJson" | "result.generateReport" => {

@@ -1,5 +1,5 @@
 //! Clean-room `.prism` ZIP container importer, analysis translator, preview ingestor, and
-//! experimental structural writer.
+//! data-only structural writer.
 //!
 //! Architecture:
 //! - [`schema`]: external ID-indexed JSON models, whole-segment archive ID resolution,
@@ -13,12 +13,10 @@
 //! - [`graphs`] & [`layouts`]: basic editable graph reconstruction from `inputDataSets` +
 //!   `floatingNotes` text annotations (without decoding `data.bin`), raster `preview.png` /
 //!   `media/*` asset ingestion, and structured `UnsupportedGraphOrLayout` warnings.
-//! - [`export`]: experimental data-only `.prism` structural writer gated behind
-//!   [`ArchiveExportOptions::experimental`] (writes all eight data-table archetypes, linked info
-//!   sheets, and data-sheet floating notes without optional `.dt` digests or proprietary binary
-//!   graph/layout blobs; controlled probes verified all eight table archetypes and floating notes
-//!   open in external readers, while uncalculated analysis write-back without `parameters.dt`
-//!   triggered recovery and graphs/layouts remain proprietary `PCFFGRA4` binary blobs).
+//! - [`export`]: deterministic data-only `.prism` structural writer ([`export_prism_bytes`] and
+//!   [`preflight_archive_export`]): writes all eight data-table archetypes, linked info sheets,
+//!   and data-sheet floating notes without optional `.dt` digests or proprietary binary
+//!   graph/layout blobs, while reporting dropped analyses, graphs, and layouts explicitly.
 
 pub mod analyses;
 pub mod export;
@@ -38,7 +36,10 @@ pub use analyses::{
     extract_cached_analysis_reference_with_params, find_analysis_mapping, find_verified_analysis_design, load_cached_transform_table,
     primary_input_data_sheet_uid, resolve_selected_data_sets, translate_analysis_parameters,
 };
-pub use export::{ArchiveExportOptions, ArchiveExportReport, export_prism_bytes_experimental, export_prism_bytes_with_options};
+pub use export::{
+    ArchiveExportOptions, ArchiveExportReport, export_prism_bytes, export_prism_bytes_experimental, export_prism_bytes_with_options,
+    preflight_archive_export,
+};
 pub use graphs::REBUILT_GRAPH_WARNING_LABEL;
 pub use import::{MAX_PROJECT_CELLS, import_prism_bytes, import_prism_bytes_with_limits};
 pub use schema::{

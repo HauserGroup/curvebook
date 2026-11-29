@@ -57,6 +57,8 @@ pub const DESKTOP_HOST_ROUTED_COMMANDS: &[&str] = &[
     "ui.export.allTablesCsv",
     "ui.export.pzfx.open",
     "project.exportPzfx",
+    "ui.export.archive.open",
+    "project.exportPrism",
     "result.generateReport",
     "graph.insertImage",
     "layout.insertImage",

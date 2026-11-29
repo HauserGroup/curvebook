@@ -166,9 +166,9 @@ fn format_registry_lookup_and_roundtrips() {
     );
     assert_eq!(
         reg.supported_export_formats().into_iter().map(|d| d.id).collect::<Vec<_>>(),
-        vec!["curvebook", "curvebook.d", "cbtemplate", "pzfx", "csv", "tsv", "json", "svg", "pdf", "png", "tiff", "emf"]
+        vec!["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "csv", "tsv", "json", "svg", "pdf", "png", "tiff", "emf"]
     );
-    assert!(reg.exporter_by_format("prism").is_none(), ".prism export stays experimental-gated and unregistered in default FormatRegistry");
+    assert_eq!(reg.exporter_by_format("prism").unwrap().descriptor().kind, FormatKind::ForeignProject);
 
     assert_eq!(
         (

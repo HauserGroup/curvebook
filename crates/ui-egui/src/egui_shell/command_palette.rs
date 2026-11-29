@@ -990,6 +990,7 @@ fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) 
             Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenCheckpointsDialog))
         }
         "project.exportPzfx" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.export.pzfx.open"), params: json!({}) }),
+        "project.exportPrism" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.export.archive.open"), params: json!({}) }),
         _ => None,
     }
 }
@@ -1064,7 +1065,6 @@ fn is_palette_hidden_engine_command(command_id: &str) -> bool {
         "sheet.rename"
             | "sheet.reorder"
             | "project.saveTemplate"
-            | "project.exportPrism"
             | "table.setCell"
             | "table.setCells"
             | "table.setXCells"

@@ -114,14 +114,14 @@ const EXPORT_CONVERT_FLAGS: &[CliFlagSpec] = &[
         short: None,
         value_placeholder: Some("<fmt>"),
         default_value: "inferred from `<out>` extension",
-        description: "Explicit target format (`curvebook`, `curvebook.d`, `pzfx`, `svg`, `pdf`, `emf`, `png`, `tiff`, `csv`, `tsv`, `json`; `.pzfx` exports data tables and info sheets only, written to match the `.pzfx` structure of real files and not tested in other applications).",
+        description: "Explicit target format (`curvebook`, `curvebook.d`, `pzfx`, `.prism`, `svg`, `pdf`, `emf`, `png`, `tiff`, `csv`, `tsv`, `json`; `.pzfx` and `.prism` export data tables and info sheets only).",
     },
     CliFlagSpec {
         long: "--experimental",
         short: None,
         value_placeholder: None,
         default_value: "false",
-        description: "Explicit opt-in required for experimental data-only `.prism` export (writes data tables and info sheets without optional `.dt` digests or binary graph/layout blobs; use `.pzfx` for standard data interchange).",
+        description: "Backwards-compatible no-op flag (data-only `.prism` export is enabled by default and no longer requires `--experimental`).",
     },
     CliFlagSpec {
         long: "--sheet",

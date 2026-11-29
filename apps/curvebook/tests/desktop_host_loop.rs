@@ -462,7 +462,10 @@ fn desktop_host_pzfx_export_preflight_prompt_skip_and_session_invariance() -> Re
     assert_eq!(reimported.document.data_sheets.len(), 1);
     assert_eq!(reimported.document.data_sheets[0].cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(15.5));
 
-    // 3. Delete graph so project is data-only -> ui.export.pzfx.open skips prompt and exports directly.
+    // 3. Verify .prism export preflight modal & SaveFile flow while dropped graph is present.
+    verify_desktop_host_archive_export_with_drops(&mut rt, wid, &adapter, &dir.child("with_drops.prism"))?;
+
+    // 4. Delete graph so project is data-only -> both ui.export.pzfx.open and ui.export.archive.open skip prompt and export directly.
     rt.window_mut(wid)?.app_mut().canvas_dialogs.close_dialog();
     rt.window_mut(wid)?.execute_and_journal("sheet.delete", json!({ "sheet_id": "g1" }))?;
     adapter.push_response("project.exportPzfx", Some(export_clean_path.clone()));
@@ -470,7 +473,40 @@ fn desktop_host_pzfx_export_preflight_prompt_skip_and_session_invariance() -> Re
     assert_eq!(direct_out.action, "native_file_dialog.completed:project.exportPzfx");
     assert_eq!(rt.window(wid)?.app().canvas_dialogs.active_dialog, ActiveDialog::None);
     assert!(export_clean_path.is_file());
+    let export_archive_clean_path = dir.child("data_only.prism");
+    adapter.push_response("project.exportPrism", Some(export_archive_clean_path.clone()));
+    let direct_archive = rt.dispatch_native_file_command(wid, "ui.export.archive.open")?.ok_or("expected direct archive export outcome")?;
+    assert_eq!(direct_archive.action, "native_file_dialog.completed:project.exportPrism");
+    assert_eq!(rt.window(wid)?.app().canvas_dialogs.active_dialog, ActiveDialog::None);
+    assert!(export_archive_clean_path.is_file());
     assert_eq!(rt.window(wid)?.app().session().file_path(), Some(proj_path.as_path()));
     assert!(rt.window(wid)?.has_unsaved_changes());
+    Ok(())
+}
+
+fn verify_desktop_host_archive_export_with_drops(
+    rt: &mut DesktopHostRuntime,
+    wid: DesktopWindowId,
+    adapter: &curvebook::desktop_host::StubNativeFileDialogAdapter,
+    export_archive_drops_path: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
+
+    rt.window_mut(wid)?.app_mut().canvas_dialogs.close_dialog();
+    let archive_prompt = rt.dispatch_native_file_command(wid, "ui.export.archive.open")?.ok_or("expected archive prompt outcome")?;
+    assert_eq!(archive_prompt.action, "native_file_dialog.confirm_archive_export:ui.export.archive.open");
+    assert!(
+        matches!(rt.window(wid)?.app().canvas_dialogs.active_dialog, ActiveDialog::ArchiveExportConfirm { ref preflight } if preflight.total_dropped_count() == 1)
+    );
+    adapter.push_response("project.exportPrism", Some(export_archive_drops_path.to_path_buf()));
+    let archive_exp = rt.dispatch_native_file_command(wid, "project.exportPrism")?.ok_or("expected archive export outcome")?;
+    assert_eq!(archive_exp.action, "native_file_dialog.completed:project.exportPrism");
+    let archive_res = archive_exp.command_result.as_ref().ok_or("missing archive export payload")?;
+    assert_eq!(archive_res["total_dropped_count"], json!(1));
+    let archive_summary = archive_res["status_summary"].as_str().ok_or("missing archive status_summary")?;
+    assert!(archive_summary.contains("with_drops.prism") && archive_summary.contains("1 dropped"), "unexpected summary: {archive_summary}");
+    let re_archive = curvebook_format::import_prism_bytes(&fs::read(export_archive_drops_path)?)?;
+    assert_eq!(re_archive.document.data_sheets.len(), 1);
+    assert_eq!(re_archive.document.data_sheets[0].cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(15.5));
     Ok(())
 }

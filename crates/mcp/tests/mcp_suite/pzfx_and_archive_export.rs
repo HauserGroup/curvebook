@@ -118,37 +118,31 @@ fn mcp_save_file_and_export_pzfx_preserve_file_path_dirty_and_roundtrip_with_war
 }
 
 #[test]
-fn mcp_save_file_and_export_gate_experimental_archive_and_preserve_session_state() {
+fn mcp_save_file_and_export_archive_preserve_session_state() {
     let dir = TempDir::new_canonical("mcp-archive").unwrap();
     let (mut state, _expected_doc, cb_path) = seed_workdir_session(&dir);
 
-    // 1. Default (without `experimental: true`) refuses cleanly pointing to `.pzfx`.
-    let refused_save = call_tool(&mut state, "save_file", json!({ "path": "refused.prism" })).unwrap();
-    assert!(refused_save.is_error);
-    assert!(!dir.child("refused.prism").exists());
-    let refused_save_json = parse_result_json(&refused_save).unwrap();
-    assert!(refused_save_json.to_string().contains(".pzfx"), "expected .pzfx guidance: {refused_save_json}");
-
-    let refused_exp = call_tool(&mut state, "export", json!({ "format": DESC_PRISM.id, "path": "refused2.prism" })).unwrap();
-    assert!(refused_exp.is_error);
-    assert!(!dir.child("refused2.prism").exists());
-
-    // 2. Explicit `experimental: true` succeeds on disk and inline without touching `file_path` or `dirty`.
-    let ok_save = call_tool(&mut state, "save_file", json!({ "path": "allowed.prism", "experimental": true })).unwrap();
-    assert!(!ok_save.is_error, "experimental save_file failed: {:?}", ok_save.structured_content);
+    // 1. Default save_file and export succeed without `experimental: true`, preserving `file_path` and `dirty`.
+    let ok_save = call_tool(&mut state, "save_file", json!({ "path": "study.prism" })).unwrap();
+    assert!(!ok_save.is_error, "save_file failed: {:?}", ok_save.structured_content);
     let ok_save_json = parse_result_json(&ok_save).unwrap();
     assert_eq!(ok_save_json["format"], json!(DESC_PRISM.id));
-    assert_eq!(ok_save_json["experimental"], json!(true));
+    assert_eq!(ok_save_json["data_sheet_count"], json!(1));
     assert!(!ok_save_json["warnings"].as_array().unwrap().is_empty());
-    assert!(dir.child("allowed.prism").is_file());
+    assert!(dir.child("study.prism").is_file());
     assert_eq!(state.session().file_path(), Some(cb_path.as_path()));
     assert!(state.session().is_dirty());
 
-    let ok_inline = call_tool(&mut state, "export", json!({ "format": DESC_PRISM.id, "experimental": true })).unwrap();
-    assert!(!ok_inline.is_error);
+    let ok_inline = call_tool(&mut state, "export", json!({ "format": DESC_PRISM.id })).unwrap();
+    assert!(!ok_inline.is_error, "inline export failed: {:?}", ok_inline.structured_content);
     let ok_inline_json = parse_result_json(&ok_inline).unwrap();
     assert_eq!(ok_inline_json["encoding"], json!("base64"));
     assert!(!ok_inline_json["data"].as_str().unwrap().is_empty());
+
+    // 2. Legacy `experimental: true` remains accepted as a backwards-compatible no-op.
+    let legacy_exp = call_tool(&mut state, "export", json!({ "format": DESC_PRISM.id, "path": "legacy.prism", "experimental": true })).unwrap();
+    assert!(!legacy_exp.is_error);
+    assert!(dir.child("legacy.prism").is_file());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -215,22 +209,17 @@ fn mcp_live_attach_pzfx_save_file_and_export_unwrap_payload() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn mcp_live_attach_experimental_archive_export_unwraps_payload() {
+fn mcp_live_attach_archive_export_unwraps_payload() {
     let dir = TempDir::new_canonical("mcp-live-archive").unwrap();
     let (headless_seed, _expected_doc, cb_path) = seed_workdir_session(&dir);
     let live_session = headless_seed.session().clone();
     let desktop = Arc::new(Mutex::named("test.live_archive.session", live_session));
     let mut state = live_attach_state_for_session(&desktop);
 
-    let refused = call_tool(&mut state, "export", json!({ "format": DESC_PRISM.id })).unwrap();
-    assert!(refused.is_error);
-    assert!(parse_result_json(&refused).unwrap().to_string().contains(".pzfx"));
-
-    let exp_inline = call_tool(&mut state, "export", json!({ "format": DESC_PRISM.id, "experimental": true })).unwrap();
-    assert!(!exp_inline.is_error, "live experimental archive export failed: {:?}", exp_inline.structured_content);
+    let exp_inline = call_tool(&mut state, "export", json!({ "format": DESC_PRISM.id })).unwrap();
+    assert!(!exp_inline.is_error, "live archive export failed: {:?}", exp_inline.structured_content);
     let exp_json = parse_result_json(&exp_inline).unwrap();
     assert_eq!(exp_json["mode"], json!("live_attach"));
-    assert_eq!(exp_json["experimental"], json!(true));
     assert_eq!(exp_json["encoding"], json!("base64"));
     assert!(exp_json["bytes_len"].as_u64().unwrap_or(0) > 0);
     assert!(!exp_json["data"].as_str().unwrap().is_empty());

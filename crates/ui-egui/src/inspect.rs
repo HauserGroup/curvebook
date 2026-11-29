@@ -319,6 +319,7 @@ pub(crate) fn active_dialog_slug(dialog: &ActiveDialog) -> String {
         ActiveDialog::CsvExportOptions(_) => String::from("csv_export_options"),
         ActiveDialog::ExportAllTablesExistingFiles { .. } => String::from("export_all_tables_existing_files"),
         ActiveDialog::PzfxExportConfirm { .. } => String::from("pzfx_export_confirm"),
+        ActiveDialog::ArchiveExportConfirm { .. } => String::from("archive_export_confirm"),
     }
 }
 
