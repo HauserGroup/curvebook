@@ -5,7 +5,7 @@
 //! 1. `MultipleVariablesFormula`: MV Variable & Formula Studio (with live colored operand highlights)
 //! 2. `TableSelection`: Structured Table & Selection Studio (decimals, linked provenance, subset exclusion/styling)
 //! 3. `MetadataHooks`: Metadata & Hooks Studio (`InfoSheet` typed constant editor + downstream `Referenced By` jump list)
-//! 4. `ResultsInterpret`: Results Interpret & Diagnostics (`Assumptions`, diagnostics-only `Guidance`, copyable `Methods`)
+//! 4. `ResultsInterpret`: Results Interpret & Diagnostics (`Assumptions`, copyable `Methods`)
 //! 5. `GraphInspector`: 5-Tab Graph Inspector (`Data`, `Axes`, `Legends`, `Annotations`, `Canvas` + `More…` modal triggers)
 //! 6. `DataPointDrillBack`: Data Point Drill-Back (datum coords, row/col coords, exclude toggle, `Jump to Datasheet Cell`)
 //! 7. `PageLayoutComposer`: Page Layout Composer (`85 mm` / `114 mm` / `174 mm` presets, margins, DPI, snap, alignment)
@@ -91,7 +91,6 @@ impl StudioContextSurface {
 pub enum ResultsStudioTab {
     #[default]
     Assumptions,
-    Guidance,
     Methods,
 }
 

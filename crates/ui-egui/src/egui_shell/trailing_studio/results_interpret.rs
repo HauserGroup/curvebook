@@ -1,4 +1,4 @@
-//! Results Interpret & Diagnostics studio surface (`Assumptions`, `Guidance`, `Methods`).
+//! Results Interpret & Diagnostics studio surface (`Assumptions`, `Methods`).
 
 use curvebook_doc::{ChecklistStatus, ProjectDocument, ResultSheet, ResultStatus};
 use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_r9::sanitize_diagnostics_only_text_for_shortcut;
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, doc_sheet_title, widgets};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
@@ -97,7 +97,6 @@ pub(super) fn render_results_interpret_studio(
 ) {
     let tokens = ctx_in.tokens;
     let locale = &tokens.locale;
-    let doc = app.document();
 
     // Clear stale copy confirmation whenever switching to a different ResultSheet (`AUD-09-46`).
     if state.methods_cache_key.as_ref().is_some_and(|(sid, _, _, _)| sid != &rs.id) {
@@ -133,18 +132,16 @@ pub(super) fn render_results_interpret_studio(
     ui.add_space(4.0);
     let cur_tab_idx = match state.results_tab {
         ResultsStudioTab::Assumptions => 0,
-        ResultsStudioTab::Guidance => 1,
-        ResultsStudioTab::Methods => 2,
+        ResultsStudioTab::Methods => 1,
     };
     let tabs = [
-        ("Assumptions", "inspector.results.tab.assumptions", tr(locale, "results.assumptions"), ResultsStudioTab::Assumptions),
-        ("Guidance", "inspector.results.tab.guidance", tr(locale, "results.narrative"), ResultsStudioTab::Guidance),
-        ("Methods", "inspector.results.tab.methods", tr(locale, "results.methods"), ResultsStudioTab::Methods),
+        ("inspector.results.tab.assumptions", tr(locale, "results.assumptions"), ResultsStudioTab::Assumptions),
+        ("inspector.results.tab.methods", tr(locale, "results.methods"), ResultsStudioTab::Methods),
     ];
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let per_w = ((ui.available_width() - 8.0) / 3.0).max(52.0);
-        for (idx, (_, wid, lbl, tab_val)) in tabs.into_iter().enumerate() {
+        ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+        let per_w = ((ui.available_width() - tokens.metrics.space_xs) * 0.5).max(72.0);
+        for (idx, (wid, lbl, tab_val)) in tabs.into_iter().enumerate() {
             if studio_chip(
                 ui,
                 tokens,
@@ -242,26 +239,6 @@ pub(super) fn render_results_interpret_studio(
             }
             if shown == 0 {
                 widgets::dim_label(ui, tr(locale, "results.no_checklist"));
-            }
-        }
-        ResultsStudioTab::Guidance => {
-            ui.add(egui::Label::new(egui::RichText::new(tr(locale, "results.diagnostics_only")).size(small).color(tokens.text_muted)).wrap());
-            ui.add_space(4.0);
-            let src_title = rs.analysis.source_sheet_id.as_ref().map_or("None (unlinked)", |sid| doc_sheet_title(doc, sid).unwrap_or(sid.as_str()));
-            ui.add(egui::Label::new(egui::RichText::new(format!("Analysis: {}", rs.title())).size(small).strong().color(tokens.text_strong)).wrap());
-            widgets::dim_label(ui, &format!("Source table: {src_title} • Pairwise comparisons: {}", rs.pairwise_comparisons.len()));
-            if !rs.scalars.is_empty() {
-                ui.add_space(4.0);
-                widgets::subheader(ui, "Key Diagnostic Scalars");
-                for scalar in rs.scalars.iter().take(6) {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(&scalar.key).size(small).color(tokens.text_muted)).wrap());
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(format!("{:.4}", scalar.value)).size(small).strong().color(tokens.text_primary))
-                                .wrap(),
-                        );
-                    });
-                }
             }
         }
         ResultsStudioTab::Methods => {

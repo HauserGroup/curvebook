@@ -3016,8 +3016,16 @@ fn apply_marker_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(),
         return Ok(());
     }
     match gdo {
-        GraphicalDataObject::ScatterAndLine { marker, .. } | GraphicalDataObject::BeforeAfterLines { marker, .. } => {
-            let mut style = marker.unwrap_or_default();
+        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
+            let mut style = marker.unwrap_or_else(|| {
+                let base = line.map_or(Rgba8::BLACK, |l| l.color);
+                MarkerStyle { fill_color: base, stroke_color: base, ..MarkerStyle::default() }
+            });
+            apply_marker_patch(&mut style, val)?;
+            *marker = Some(style);
+        }
+        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
+            let mut style = marker.unwrap_or_else(|| MarkerStyle { fill_color: *line_color, stroke_color: *line_color, ..MarkerStyle::default() });
             apply_marker_patch(&mut style, val)?;
             *marker = Some(style);
         }
@@ -3063,16 +3071,16 @@ fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), E
     let parsed_dash = patch.dash_style.as_ref().map(parse_line_dash_style).transpose()?;
     let parsed_color = patch.color.as_ref().map(parse_rgba8).transpose()?;
 
-    if let GraphicalDataObject::ScatterAndLine { line, .. } = gdo {
+    if let GraphicalDataObject::ScatterAndLine { marker, line, .. } = gdo {
         if is_none_kind {
             *line = None;
             return Ok(());
         }
-        let mut style = line.unwrap_or(ConnectingLineStyle {
+        let mut style = line.unwrap_or_else(|| ConnectingLineStyle {
             kind: LineConnectionKind::PointToPoint,
             dash_style: LineDashStyle::Solid,
             stroke_width_pt: 1.5,
-            color: Rgba8::BLACK,
+            color: marker.map_or(Rgba8::BLACK, |m| m.fill_color),
         });
         if let Some(k) = parsed_kind {
             style.kind = k;
@@ -3087,6 +3095,15 @@ fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), E
             style.color = c;
         }
         *line = Some(style);
+    } else if let GraphicalDataObject::BeforeAfterLines { line_color, stroke_width_pt, .. } = gdo
+        && !is_none_kind
+    {
+        if let Some(c) = parsed_color {
+            *line_color = c;
+        }
+        if let Some(w) = patch.stroke_width_pt {
+            *stroke_width_pt = w;
+        }
     } else if let GraphicalDataObject::KaplanMeierStep { line_color, stroke_width_pt, .. } = gdo
         && !is_none_kind
     {

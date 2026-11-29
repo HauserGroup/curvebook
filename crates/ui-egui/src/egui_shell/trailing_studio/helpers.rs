@@ -511,6 +511,268 @@ pub(super) fn studio_disclosure_button(
     enabled && resp.clicked()
 }
 
+pub(super) enum SeriesChipSwatch<'a> {
+    Single(Color32),
+    Multi(&'a [Color32]),
+}
+
+pub(super) struct StudioSeriesChipSpec<'a> {
+    pub(super) label: &'a str,
+    pub(super) tooltip: &'a str,
+    pub(super) max_w: f32,
+    pub(super) selected: bool,
+    pub(super) enabled: bool,
+    pub(super) swatch: SeriesChipSwatch<'a>,
+    pub(super) widget_id: &'a str,
+}
+
+/// Calm neutral series-target chip with painted colored dot(s) and accent-only active selection.
+pub(super) fn studio_series_chip(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioSeriesChipSpec<'_>,
+) -> bool {
+    let m = tokens.metrics;
+    let h = m.min_hit_target_pt;
+    let pad_l = m.space_sm;
+    let pad_r = m.space_sm;
+    let dot_r = m.space_xs;
+    let multi_r = m.space_xxs + 1.0;
+    let dot_area_w = match spec.swatch {
+        SeriesChipSwatch::Single(_) => dot_r * 2.0 + m.space_xs,
+        SeriesChipSwatch::Multi(colors) => {
+            let n = colors.len().clamp(1, 3) as f32;
+            multi_r * 2.0 + (n - 1.0) * (multi_r * 1.45) + m.space_xs
+        }
+    };
+    let fg = if !spec.enabled {
+        tokens.text_disabled
+    } else if spec.selected {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
+    let font = egui::FontId::proportional(m.font_ui_small_pt);
+    let max_text_w = (spec.max_w - pad_l - dot_area_w - pad_r).max(m.min_hit_target_pt);
+    let (galley, ellipsized) = crate::egui_shell::ui_kit::elided_galley(ui.painter(), spec.label, font, fg, max_text_w, false);
+    let w = (pad_l + dot_area_w + galley.size().x + pad_r).clamp(m.min_hit_target_pt, spec.max_w.max(m.min_hit_target_pt));
+
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + h <= vis_clip.top() {
+        ui.allocate_space(Vec2::new(w, h));
+        return false;
+    }
+
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, h), if spec.enabled { Sense::click() } else { Sense::hover() });
+    if ui.is_rect_visible(rect) {
+        let fill = if !spec.enabled {
+            tokens.panel_bg
+        } else if spec.selected {
+            tokens.active_bg
+        } else if resp.hovered() {
+            tokens.hover_bg
+        } else {
+            tokens.button_bg
+        };
+        let border = if !spec.enabled {
+            tokens.divider
+        } else if spec.selected {
+            tokens.accent
+        } else if resp.hovered() {
+            tokens.hover_border
+        } else {
+            tokens.button_border
+        };
+        let r = egui::CornerRadius::same(m.radius_md);
+        ui.painter().rect(rect, r, fill, Stroke::new(m.stroke_thin_pt, border), StrokeKind::Inside);
+
+        let cy = rect.center().y;
+        let dot_ring = Stroke::new(m.stroke_thin_pt, if spec.enabled { tokens.border } else { tokens.divider });
+        match spec.swatch {
+            SeriesChipSwatch::Single(color) => {
+                let cx = rect.left() + pad_l + dot_r;
+                let fill_col = if spec.enabled { color } else { tokens.text_disabled };
+                ui.painter().circle(Pos2::new(cx, cy), dot_r, fill_col, dot_ring);
+            }
+            SeriesChipSwatch::Multi(colors) => {
+                let shown: &[Color32] = if colors.len() > 3 { &colors[..3] } else { colors };
+                if shown.is_empty() {
+                    let cx = rect.left() + pad_l + multi_r;
+                    ui.painter().circle(Pos2::new(cx, cy), multi_r, tokens.accent, dot_ring);
+                } else {
+                    for (idx, &col) in shown.iter().enumerate() {
+                        let cx = rect.left() + pad_l + multi_r + (idx as f32) * (multi_r * 1.45);
+                        let fill_col = if spec.enabled { col } else { tokens.text_disabled };
+                        if idx > 0 {
+                            ui.painter().circle_filled(Pos2::new(cx, cy), multi_r + m.stroke_thin_pt, fill);
+                        }
+                        ui.painter().circle(Pos2::new(cx, cy), multi_r, fill_col, dot_ring);
+                    }
+                }
+            }
+        }
+
+        let text_x = rect.left() + pad_l + dot_area_w;
+        ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(
+            Pos2::new(text_x, cy - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+    }
+
+    let acc_lbl = spec.label.to_owned();
+    let en = spec.enabled;
+    let sel = spec.selected;
+    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, en, sel, acc_lbl.clone()));
+    if !spec.tooltip.is_empty() || ellipsized {
+        let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(spec.label);
+        if !spec.tooltip.is_empty() {
+            tip = tip.with_summary(spec.tooltip);
+        }
+        resp = crate::egui_shell::ui_kit::show_tooltip_for_control(&resp, tokens, spec.label, ellipsized, tip);
+    }
+    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: spec.widget_id,
+                role: "button",
+                label: spec.label,
+                command_id: None,
+                value: Some(json!({ "selected": spec.selected })),
+                enabled: spec.enabled,
+                disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
+                z_layer: ZLayer::Workspace,
+                ellipsized,
+                full_label: ellipsized.then_some(spec.label),
+            },
+        );
+    }
+    spec.enabled && resp.clicked()
+}
+
+pub(super) struct StudioPaletteCardSpec<'a> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) tooltip: &'a str,
+    pub(super) swatches: [Color32; 4],
+    pub(super) width: f32,
+    pub(super) selected: bool,
+    pub(super) enabled: bool,
+}
+
+/// Equal-width palette preset card with an inline 4-color preview strip.
+pub(super) fn studio_palette_card(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioPaletteCardSpec<'_>,
+) -> bool {
+    let m = tokens.metrics;
+    let h = m.min_hit_target_pt;
+    let w = spec.width.max(m.min_hit_target_pt * 3.0);
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + h <= vis_clip.top() {
+        ui.allocate_space(Vec2::new(w, h));
+        return false;
+    }
+
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, h), if spec.enabled { Sense::click() } else { Sense::hover() });
+    let fg = if !spec.enabled {
+        tokens.text_disabled
+    } else if spec.selected {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
+    let strip_cell_w = m.space_xs + 1.0;
+    let strip_h = m.space_md + m.space_xxs;
+    let strip_w = strip_cell_w * 4.0;
+    let pad = m.space_sm;
+    let text_x = rect.left() + pad + strip_w + m.space_sm;
+    let max_text_w = (rect.right() - pad - text_x).max(m.min_hit_target_pt);
+    let (galley, ellipsized) = crate::egui_shell::ui_kit::elided_galley(
+        ui.painter(),
+        spec.label,
+        egui::FontId::proportional(m.font_ui_small_pt),
+        fg,
+        max_text_w,
+        false,
+    );
+
+    if ui.is_rect_visible(rect) {
+        let fill = if !spec.enabled {
+            tokens.panel_bg
+        } else if spec.selected {
+            tokens.active_bg
+        } else if resp.hovered() {
+            tokens.hover_bg
+        } else {
+            tokens.button_bg
+        };
+        let border = if !spec.enabled {
+            tokens.divider
+        } else if spec.selected {
+            tokens.accent
+        } else if resp.hovered() {
+            tokens.hover_border
+        } else {
+            tokens.button_border
+        };
+        let r = egui::CornerRadius::same(m.radius_md);
+        ui.painter().rect(rect, r, fill, Stroke::new(m.stroke_thin_pt, border), StrokeKind::Inside);
+
+        let strip_min = Pos2::new(rect.left() + pad, rect.center().y - strip_h * 0.5);
+        for (i, &sw) in spec.swatches.iter().enumerate() {
+            let cell = egui::Rect::from_min_size(Pos2::new(strip_min.x + (i as f32) * strip_cell_w, strip_min.y), Vec2::new(strip_cell_w, strip_h));
+            ui.painter().rect_filled(cell, egui::CornerRadius::ZERO, if spec.enabled { sw } else { tokens.text_disabled });
+        }
+        let strip_rect = egui::Rect::from_min_size(strip_min, Vec2::new(strip_w, strip_h));
+        ui.painter().rect_stroke(strip_rect, egui::CornerRadius::same(m.radius_sm), Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
+
+        ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(
+            Pos2::new(text_x, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+    }
+
+    let acc_lbl = spec.label.to_owned();
+    let en = spec.enabled;
+    let sel = spec.selected;
+    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, en, sel, acc_lbl.clone()));
+    if !spec.tooltip.is_empty() || ellipsized {
+        let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(spec.label);
+        if !spec.tooltip.is_empty() && !spec.tooltip.eq_ignore_ascii_case(spec.label) {
+            tip = tip.with_summary(spec.tooltip);
+        }
+        resp = crate::egui_shell::ui_kit::show_tooltip_for_control(&resp, tokens, spec.label, ellipsized, tip);
+    }
+    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: spec.widget_id,
+                role: "button",
+                label: spec.label,
+                command_id: Some("graph.setSpec"),
+                value: Some(json!({ "selected": spec.selected })),
+                enabled: spec.enabled,
+                disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
+                z_layer: ZLayer::Workspace,
+                ellipsized,
+                full_label: ellipsized.then_some(spec.label),
+            },
+        );
+    }
+    spec.enabled && resp.clicked()
+}
+
 pub(super) struct StudioMenuTriggerSpec<'a> {
     pub(super) widget_id: &'a str,
     pub(super) label: &'a str,
@@ -522,7 +784,8 @@ pub(super) struct StudioMenuTriggerSpec<'a> {
     pub(super) command_id: Option<&'a str>,
 }
 
-/// Compact dropdown menu trigger row (`24 pt` tall) with optional color swatch and vector chevron.
+/// Two-column Inspector property dropdown row (`24 pt` tall): muted label on the left,
+/// input-styled dropdown trigger with optional color swatch and chevron flush right.
 pub(super) fn studio_menu_trigger(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -530,7 +793,7 @@ pub(super) fn studio_menu_trigger(
     spec: &StudioMenuTriggerSpec<'_>,
 ) -> (egui::Response, bool) {
     let m = tokens.metrics;
-    let width = ui.available_width().max(64.0);
+    let width = ui.available_width().max(96.0);
     let height = m.min_hit_target_pt;
     let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
     let row_top = ui.cursor().top();
@@ -538,11 +801,49 @@ pub(super) fn studio_menu_trigger(
         let (_, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
         return (resp, false);
     }
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), if spec.enabled { Sense::click() } else { Sense::hover() });
+
     let clean_label = spec.label.trim_end_matches([':', '：', ' ']);
     let combined_label = format!("{clean_label}: {}", spec.value_text);
+    let has_label = !clean_label.is_empty();
+    let (label_w, trigger_w) = if !has_label {
+        (0.0, width)
+    } else {
+        let right = (width * 0.62).clamp(m.min_hit_target_pt * 3.5, 160.0);
+        let left = (width - right - m.space_sm).max(m.min_hit_target_pt * 2.0);
+        (left, (width - left - m.space_sm).max(m.min_hit_target_pt * 3.0))
+    };
 
-    if ui.is_rect_visible(rect) {
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let trigger_rect = if has_label {
+        egui::Rect::from_min_size(Pos2::new(row_rect.right() - trigger_w, row_rect.top()), Vec2::new(trigger_w, height))
+    } else {
+        row_rect
+    };
+    let resp = ui.interact(
+        trigger_rect,
+        ui.make_persistent_id(("egui_shell.studio_menu_trigger", spec.widget_id)),
+        if spec.enabled { Sense::click() } else { Sense::hover() },
+    );
+
+    if ui.is_rect_visible(row_rect) {
+        if has_label {
+            let lbl_rect = egui::Rect::from_min_size(row_rect.min, Vec2::new(label_w, height));
+            let lbl_fg = if spec.enabled { tokens.text_muted } else { tokens.text_disabled };
+            let (lbl_galley, _) = crate::egui_shell::ui_kit::elided_galley(
+                ui.painter(),
+                clean_label,
+                egui::FontId::proportional(m.font_ui_body_pt),
+                lbl_fg,
+                label_w,
+                false,
+            );
+            ui.painter().with_clip_rect(lbl_rect).galley(
+                Pos2::new(lbl_rect.left(), lbl_rect.center().y - lbl_galley.size().y * 0.5),
+                lbl_galley,
+                lbl_fg,
+            );
+        }
+
         let fill = if !spec.enabled {
             tokens.panel_bg
         } else if spec.open {
@@ -550,22 +851,24 @@ pub(super) fn studio_menu_trigger(
         } else if resp.hovered() {
             tokens.hover_bg
         } else {
-            tokens.button_bg
+            tokens.input_bg
         };
-        let border_col = if spec.open && spec.enabled {
+        let border_col = if !spec.enabled {
+            tokens.divider
+        } else if spec.open {
             tokens.accent
-        } else if spec.enabled && resp.hovered() {
+        } else if resp.hovered() {
             tokens.text_muted
         } else {
-            tokens.border
+            tokens.input_border
         };
         let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(rect, r, fill, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
+        ui.painter().rect(trigger_rect, r, fill, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
 
-        let mut cursor_x = rect.left() + m.space_sm;
+        let mut cursor_x = trigger_rect.left() + m.space_sm;
         if let Some(sw) = spec.swatch {
             let sw_side = m.space_md + m.space_xs;
-            let sw_rect = egui::Rect::from_min_size(Pos2::new(cursor_x, rect.center().y - sw_side * 0.5), Vec2::splat(sw_side));
+            let sw_rect = egui::Rect::from_min_size(Pos2::new(cursor_x, trigger_rect.center().y - sw_side * 0.5), Vec2::splat(sw_side));
             ui.painter().rect_filled(sw_rect, egui::CornerRadius::same(m.radius_sm), sw);
             ui.painter().rect_stroke(
                 sw_rect,
@@ -576,24 +879,35 @@ pub(super) fn studio_menu_trigger(
             cursor_x += sw_side + m.space_sm;
         }
 
-        let chev_x = rect.right() - m.space_md;
-        let chev_y = rect.center().y;
+        let chev_x = trigger_rect.right() - m.space_md;
+        let chev_y = trigger_rect.center().y;
         let chev_col = if spec.enabled { tokens.text_muted } else { tokens.text_disabled };
         let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, chev_col);
         ui.painter().line_segment([Pos2::new(chev_x - 3.0, chev_y - 1.5), Pos2::new(chev_x, chev_y + 2.0)], chev_stroke);
         ui.painter().line_segment([Pos2::new(chev_x, chev_y + 2.0), Pos2::new(chev_x + 3.0, chev_y - 1.5)], chev_stroke);
 
-        let fg = if spec.enabled { tokens.text_primary } else { tokens.text_disabled };
-        let text_max_w = (chev_x - m.space_sm - cursor_x).max(16.0);
+        let is_mixed = spec.value_text == "Mixed";
+        let fg = if !spec.enabled {
+            tokens.text_disabled
+        } else if is_mixed {
+            tokens.text_muted
+        } else {
+            tokens.text_primary
+        };
+        let text_max_w = (chev_x - m.space_sm - cursor_x).max(m.space_xl);
         let (galley, _) = crate::egui_shell::ui_kit::elided_galley(
             ui.painter(),
-            &combined_label,
+            spec.value_text,
             egui::FontId::proportional(m.font_ui_body_pt),
             fg,
             text_max_w,
             false,
         );
-        ui.painter().with_clip_rect(rect).galley(Pos2::new(cursor_x, rect.center().y - galley.size().y * 0.5), galley, fg);
+        ui.painter().with_clip_rect(trigger_rect).galley(
+            Pos2::new(cursor_x, trigger_rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
     }
 
     let acc_lbl = combined_label.clone();
@@ -610,7 +924,7 @@ pub(super) fn studio_menu_trigger(
     } else {
         resp
     };
-    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+    if trigger_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
         meta.record_response(
             ui,
             &resp,

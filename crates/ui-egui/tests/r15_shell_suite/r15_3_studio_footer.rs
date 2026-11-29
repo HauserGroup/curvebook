@@ -223,12 +223,9 @@ fn verify_studio_results_graph_drillback_and_layout(driver: &mut EguiHumanPathDr
     assert_eq!(resolve_studio_surface(&driver.state().app), StudioContextSurface::ResultsInterpret);
     driver.click_widget_id("inspector.results.filter_flagged")?;
     assert!(driver.state().views.trailing_studio.results_severity_flagged_only);
-    for (wid, expected) in
-        [("inspector.results.tab.guidance", ResultsStudioTab::Guidance), ("inspector.results.tab.methods", ResultsStudioTab::Methods)]
-    {
-        driver.click_widget_id(wid)?;
-        assert_eq!(driver.state().views.trailing_studio.results_tab, expected);
-    }
+    driver.click_widget_id("inspector.results.tab.methods")?;
+    assert_eq!(driver.state().views.trailing_studio.results_tab, ResultsStudioTab::Methods);
+    assert!(driver.frame_meta().find_by_widget_id("inspector.results.tab.guidance").is_none());
     driver.click_widget_id("inspector.methods.fmt.plain")?;
     driver.click_widget_id("inspector.copy_methods")?;
     assert!(driver.state().views.trailing_studio.last_copied_methods);
@@ -1724,5 +1721,102 @@ fn r10_40_closed_inspector_opens_via_toolbar_format_and_canvas_double_click() ->
     assert_eq!(driver.state().views.trailing_studio.graph_tab, GraphStudioTab::Data);
     assert_eq!(driver.state().views.trailing_studio.graph_series_index, 1);
     assert!(driver.state().app.brushed_cell.is_none(), "double-clicking series must open Graph Inspector Data rather than Brush drill-back");
+    Ok(())
+}
+
+#[test]
+fn graph_inspector_all_series_selector_preserves_colors_and_resets_across_sheets() -> BoxRes {
+    let mut app = seed_r10_40_inspector_app()?;
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "g-xy-40" }))?;
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.sync_views();
+
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(app).with_sync_raster().with_commit_all(), ViewportMetrics::new(1440.0, 900.0, 1.0), tokens);
+
+    let g_xy = SheetId::new("g-xy-40");
+    let primary_color = |s: &curvebook_doc::SeriesSpec| -> curvebook_palette::Rgba8 {
+        match &s.gdo {
+            curvebook_doc::GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } => m.fill_color,
+            curvebook_doc::GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.color,
+            curvebook_doc::GraphicalDataObject::BarWithReplicates { fill_color, .. } => *fill_color,
+            _ => curvebook_palette::Rgba8::BLACK,
+        }
+    };
+    let series_colors = |drv: &EguiHumanPathDriver<'_, ShellTestState>| -> Vec<curvebook_palette::Rgba8> {
+        drv.state().app.document().graph_sheet(&g_xy).expect("g-xy-40").spec.series.iter().map(primary_color).collect()
+    };
+    let orig_colors = series_colors(&driver);
+    assert_eq!(orig_colors.len(), 2);
+    assert_ne!(orig_colors[0], orig_colors[1], "seeded series must start with distinct colors");
+
+    // 1. Selecting `All series` enters all-series mode and shows Mixed color readout.
+    click_studio_inspector(&mut driver, "inspector.graph.apply_all")?;
+    assert!(driver.state().views.trailing_studio.graph_inspector.apply_all_series);
+    let color_node = driver.frame_meta().find_by_widget_id("inspector.graph.series_color").ok_or("missing series_color")?;
+    assert_eq!(color_node.value, Some(json!("Mixed")));
+
+    // 2. Changing Line Style with `All series` active updates dash style on both series WITHOUT clobbering colors.
+    click_studio_inspector(&mut driver, "inspector.graph.line_dash")?;
+    driver.click_widget_id("inspector.graph.line_dash.dashed")?;
+    {
+        let gs = driver.state().app.document().graph_sheet(&g_xy).ok_or("g-xy-40")?;
+        for (idx, s) in gs.spec.series.iter().enumerate() {
+            match s.gdo {
+                curvebook_doc::GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => {
+                    assert_eq!(l.dash_style, curvebook_palette::LineDashStyle::Dashed, "series {idx} dash");
+                    assert_eq!(l.color, orig_colors[idx], "series {idx} line color must stay preserved");
+                }
+                ref other => return Err(format!("unexpected gdo on series {idx}: {other:?}").into()),
+            }
+        }
+    }
+
+    // 3. Toggling Show symbols OFF then ON preserves each series's own marker color.
+    click_studio_inspector(&mut driver, "inspector.graph.data.advanced_toggle")?;
+    click_studio_inspector(&mut driver, "inspector.graph.show_symbols")?;
+    click_studio_inspector(&mut driver, "inspector.graph.show_symbols")?;
+    assert_eq!(series_colors(&driver), orig_colors, "re-enabling symbols under All series must preserve per-series colors");
+
+    // 4. Switching Series Display (Bar -> Scatter) preserves each series's own color (alpha may normalize to 200 on Bar).
+    click_studio_inspector(&mut driver, "inspector.graph.series_gdo.bar_replicates")?;
+    {
+        let gs = driver.state().app.document().graph_sheet(&g_xy).ok_or("g-xy-40")?;
+        for (idx, s) in gs.spec.series.iter().enumerate() {
+            let c = primary_color(s);
+            assert_eq!((c.r, c.g, c.b), (orig_colors[idx].r, orig_colors[idx].g, orig_colors[idx].b), "bar series {idx} RGB preserved");
+        }
+    }
+    click_studio_inspector(&mut driver, "inspector.graph.series_gdo.scatter_line")?;
+    for (idx, c) in series_colors(&driver).iter().enumerate() {
+        assert_eq!((c.r, c.g, c.b), (orig_colors[idx].r, orig_colors[idx].g, orig_colors[idx].b), "scatter series {idx} RGB preserved");
+    }
+
+    // 5. Partial error bar direction patch leaves off-series disabled and preserves per-series metric.
+    click_studio_inspector(&mut driver, "inspector.graph.series.1")?;
+    assert!(!driver.state().views.trailing_studio.graph_inspector.apply_all_series, "clicking an individual series chip exits All series");
+    assert_eq!(driver.state().views.trailing_studio.graph_series_index, 1);
+    click_studio_inspector(&mut driver, "inspector.graph.eb_metric")?;
+    driver.click_widget_id("inspector.graph.eb.off")?;
+    click_studio_inspector(&mut driver, "inspector.graph.series.0")?;
+    click_studio_inspector(&mut driver, "inspector.graph.eb_metric")?;
+    driver.click_widget_id("inspector.graph.eb.sem")?;
+    click_studio_inspector(&mut driver, "inspector.graph.apply_all")?;
+    assert_eq!(driver.frame_meta().find_by_widget_id("inspector.graph.eb_metric").and_then(|n| n.value.clone()), Some(json!("Mixed")));
+    click_studio_inspector(&mut driver, "inspector.graph.eb_dir.upper")?;
+    {
+        let gs = driver.state().app.document().graph_sheet(&g_xy).ok_or("g-xy-40")?;
+        let eb0 = gs.spec.series[0].y_error_bars.ok_or("series 0 eb should remain enabled")?;
+        assert_eq!(eb0.metric, curvebook_doc::ErrorBarMetric::Sem);
+        assert_eq!(eb0.direction, curvebook_doc::ErrorBarDirection::UpperOnly);
+        assert!(gs.spec.series[1].y_error_bars.is_none(), "series 1 error bars must stay off when patching direction");
+    }
+
+    // 6. Switching to another graph sheet resets `apply_all_series`.
+    let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "g-col-40" }))?;
+    driver.run_settled();
+    assert!(!driver.state().views.trailing_studio.graph_inspector.apply_all_series, "switching graphs must reset All series");
     Ok(())
 }

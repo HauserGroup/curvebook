@@ -3433,6 +3433,7 @@ fn open_graph_inspector_impl(
         }
         if let Some(s_idx) = clamped_series {
             app.egui_views.trailing_studio.graph_series_index = s_idx;
+            app.egui_views.trailing_studio.graph_inspector.apply_all_series = false;
         } else if series_len > 0 && app.egui_views.trailing_studio.graph_series_index >= series_len {
             app.egui_views.trailing_studio.graph_series_index = 0;
         }

@@ -491,7 +491,7 @@ fn r10_2_and_r10_16_and_r10_20_full_sheets_26_dialogs_tabs_and_7_inspectors_pari
     verify_modal_tab_sweep(
         &app,
         metrics,
-        &["inspector.results.tab.assumptions", "inspector.results.tab.guidance", "inspector.results.tab.methods"],
+        &["inspector.results.tab.assumptions", "inspector.results.tab.methods"],
         "result_interpret",
     )?;
 

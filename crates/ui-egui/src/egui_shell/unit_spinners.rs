@@ -2,7 +2,7 @@
 //! buffered for single-commit `Session::execute` (`Caller::Ui`) settlement (`R15.4`,
 //! `gui-layout-spec.md` §9.3).
 
-use egui::{Align2, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui, Vec2};
 use serde_json::json;
 
 use crate::grid_view::parse_localized_number_input;
@@ -211,11 +211,23 @@ fn render_scrub_text_editor(
     bounds: &ScrubChipBounds,
     cfg: &ScrubUnitFieldConfig<'_>,
     preset: &LocalePreset,
+    tokens: &Tokens,
     state: &mut ScrubUnitFieldState,
     committed_value: &mut Option<f64>,
 ) {
     let edit_id = Id::unique(("scrub_unit_edit", cfg.widget_id));
-    let edit = ui.add(TextEdit::singleline(&mut state.draft_text).id(edit_id).desired_width(bounds.chip_w));
+    let row_h = tokens.metrics.min_hit_target_pt;
+    let edit = ui
+        .allocate_ui_with_layout(Vec2::new(bounds.chip_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(
+                TextEdit::singleline(&mut state.draft_text)
+                    .id(edit_id)
+                    .desired_width(bounds.chip_w)
+                    .min_size(Vec2::new(bounds.chip_w, row_h))
+                    .align(Align2::CENTER_CENTER),
+            )
+        })
+        .inner;
     if ui.ctx().data(|d| d.get_temp::<bool>(bounds.focus_edit_flag)).unwrap_or(false) {
         edit.request_focus();
         ui.ctx().data_mut(|d| d.remove::<bool>(bounds.focus_edit_flag));
@@ -251,8 +263,9 @@ fn render_scrub_value_chip(
     state: &mut ScrubUnitFieldState,
     committed_value: &mut Option<f64>,
 ) {
+    let m = tokens.metrics;
     let formatted = format_display_number(bounds.active_display, bounds.decimals, preset);
-    let (chip_rect, val_btn) = ui.allocate_exact_size(Vec2::new(bounds.chip_w, 22.0), Sense::click_and_drag());
+    let (chip_rect, val_btn) = ui.allocate_exact_size(Vec2::new(bounds.chip_w, m.min_hit_target_pt), Sense::click_and_drag());
     let chip_bg = if !cfg.enabled {
         tokens.panel_bg
     } else if state.dragging {
@@ -260,27 +273,37 @@ fn render_scrub_value_chip(
     } else if val_btn.hovered() {
         tokens.hover_bg
     } else {
-        tokens.button_bg
+        tokens.input_bg
     };
-    let r_sm = CornerRadius::same(tokens.metrics.radius_sm);
-    ui.painter().rect_filled(chip_rect, r_sm, chip_bg);
-    ui.painter().rect_stroke(chip_rect, r_sm, Stroke::new(1.0, tokens.border), egui::StrokeKind::Inside);
+    let chip_border = if !cfg.enabled {
+        tokens.divider
+    } else if state.dragging || val_btn.has_focus() {
+        tokens.focus_ring
+    } else if val_btn.hovered() {
+        tokens.text_muted
+    } else {
+        tokens.input_border
+    };
+    let stroke_w = if cfg.enabled && (state.dragging || val_btn.has_focus()) { m.stroke_focus_pt } else { m.stroke_thin_pt };
+    let r_md = CornerRadius::same(m.radius_md);
+    ui.painter().rect_filled(chip_rect, r_md, chip_bg);
+    ui.painter().rect_stroke(chip_rect, r_md, Stroke::new(stroke_w, chip_border), egui::StrokeKind::Inside);
 
     if cfg.enabled && state.dragging && bounds.max_val > bounds.min_val {
         let frac = ((bounds.active_display - bounds.min_val) / (bounds.max_val - bounds.min_val)).clamp(0.0, 1.0) as f32;
-        let fill_w = (chip_rect.width() * frac).max(2.0);
+        let fill_w = (chip_rect.width() * frac).max(m.space_xxs);
         let bar = Rect::from_min_max(
-            Pos2::new(chip_rect.left() + 1.0, chip_rect.bottom() - 3.0),
-            Pos2::new((chip_rect.left() + fill_w).min(chip_rect.right() - 1.0), chip_rect.bottom() - 1.0),
+            Pos2::new(chip_rect.left() + m.stroke_thin_pt, chip_rect.bottom() - m.space_xxs - m.stroke_thin_pt),
+            Pos2::new((chip_rect.left() + fill_w).min(chip_rect.right() - m.stroke_thin_pt), chip_rect.bottom() - m.stroke_thin_pt),
         );
         ui.painter().rect_filled(bar, CornerRadius::same(1), tokens.accent);
     }
 
-    ui.painter().with_clip_rect(chip_rect.shrink(2.0)).text(
+    ui.painter().with_clip_rect(chip_rect.shrink(m.space_xxs)).text(
         chip_rect.center(),
         Align2::CENTER_CENTER,
         &formatted,
-        FontId::proportional(11.5),
+        FontId::proportional(m.font_ui_body_pt),
         if cfg.enabled { tokens.text_primary } else { tokens.text_disabled },
     );
 
@@ -339,10 +362,11 @@ fn render_scrub_unit_badge(
     state: &mut ScrubUnitFieldState,
     committed_value: &mut Option<f64>,
 ) -> bool {
+    let m = tokens.metrics;
     let mut converted = false;
     if state.unit.is_length() && cfg.allow_unit_switch {
         let unit_lbl = state.unit.suffix();
-        let (u_rect, unit_btn) = ui.allocate_exact_size(Vec2::new(bounds.unit_w, 22.0), Sense::click());
+        let (u_rect, unit_btn) = ui.allocate_exact_size(Vec2::new(bounds.unit_w, m.min_hit_target_pt), Sense::click());
         let u_bg = if !cfg.enabled {
             tokens.panel_bg
         } else if unit_btn.hovered() {
@@ -350,14 +374,21 @@ fn render_scrub_unit_badge(
         } else {
             tokens.button_bg
         };
-        let r_sm = CornerRadius::same(tokens.metrics.radius_sm);
-        ui.painter().rect_filled(u_rect, r_sm, u_bg);
-        ui.painter().rect_stroke(u_rect, r_sm, Stroke::new(1.0, tokens.border), egui::StrokeKind::Inside);
+        let u_border = if !cfg.enabled {
+            tokens.divider
+        } else if unit_btn.hovered() {
+            tokens.hover_border
+        } else {
+            tokens.button_border
+        };
+        let r_md = CornerRadius::same(m.radius_md);
+        ui.painter().rect_filled(u_rect, r_md, u_bg);
+        ui.painter().rect_stroke(u_rect, r_md, Stroke::new(m.stroke_thin_pt, u_border), egui::StrokeKind::Inside);
         ui.painter().text(
             u_rect.center(),
             Align2::CENTER_CENTER,
             unit_lbl,
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            FontId::proportional(m.font_ui_small_pt),
             if cfg.enabled { tokens.text_primary } else { tokens.text_disabled },
         );
         if cfg.enabled && unit_btn.clicked() {
@@ -384,7 +415,7 @@ fn render_scrub_unit_badge(
         }
     } else if !state.unit.suffix().is_empty() {
         let color = if cfg.enabled { tokens.text_muted } else { tokens.text_disabled };
-        ui.add_sized(Vec2::new(bounds.unit_w, 20.0), egui::Label::new(egui::RichText::new(state.unit.suffix()).small().color(color)));
+        ui.add_sized(Vec2::new(bounds.unit_w, m.min_hit_target_pt), egui::Label::new(egui::RichText::new(state.unit.suffix()).small().color(color)));
     }
     converted
 }
@@ -397,6 +428,9 @@ pub fn render_scrub_unit_field(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
 ) -> ScrubUnitFieldOutput {
+    let m = tokens.metrics;
+    let row_h = m.min_hit_target_pt;
+    let gap = m.space_xs;
     let min_val = cfg.min.min(cfg.max);
     let max_val = cfg.max.max(cfg.min);
     let clamped_in = if value_in_unit.is_finite() { value_in_unit.clamp(min_val, max_val) } else { min_val };
@@ -412,8 +446,8 @@ pub fn render_scrub_unit_field(
     let avail_w = ui.available_width().max(110.0);
     let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
     let row_top = ui.cursor().top();
-    if !state.editing && !state.dragging && (row_top >= vis_clip.bottom() || row_top + 26.0 <= vis_clip.top()) {
-        let (_, resp) = ui.allocate_exact_size(Vec2::new(avail_w, 26.0), Sense::hover());
+    if !state.editing && !state.dragging && (row_top >= vis_clip.bottom() || row_top + row_h <= vis_clip.top()) {
+        let (_, resp) = ui.allocate_exact_size(Vec2::new(avail_w, row_h), Sense::hover());
         return ScrubUnitFieldOutput { response: resp, display_value: clamped_in, display_unit: state.unit, committed_value: None };
     }
     let has_unit_widget = (state.unit.is_length() && cfg.allow_unit_switch) || !state.unit.suffix().is_empty();
@@ -424,64 +458,80 @@ pub fn render_scrub_unit_field(
     } else {
         0.0
     };
-    let label_cap = (avail_w - unit_w - 68.0).clamp(40.0, 150.0);
-    let chip_w = if cfg.label.trim().is_empty() {
-        (avail_w - unit_w - 16.0).clamp(48.0, 96.0)
+    let unit_slot = if has_unit_widget { unit_w + gap } else { 0.0 };
+    let has_label = !cfg.label.trim().is_empty();
+
+    // Align the value+unit group to the trailing edge on the same 36% / 64% two-column grid as
+    // `studio_menu_trigger`, letting longer labels borrow width gracefully without clipping the value box.
+    let (label_w, chip_w) = if !has_label {
+        (0.0, (avail_w - unit_slot).max(48.0))
     } else {
-        (avail_w - label_cap - unit_w - 22.0).clamp(46.0, 84.0)
+        let min_chip = 56.0_f32;
+        let min_right = min_chip + unit_slot;
+        let ideal_right = (avail_w * 0.62).clamp(min_right, 160.0);
+        let ideal_label = (avail_w - ideal_right - m.space_sm).max(40.0);
+        let natural_lbl_w = ui
+            .painter()
+            .layout_no_wrap(cfg.label.to_owned(), FontId::proportional(m.font_ui_body_pt), tokens.text_muted)
+            .size()
+            .x;
+        let max_label = (avail_w - min_right - m.space_sm).max(40.0);
+        let chosen_label = natural_lbl_w.ceil().clamp(ideal_label.min(max_label), max_label);
+        let chosen_chip = (avail_w - chosen_label - m.space_sm - unit_slot).max(min_chip);
+        (chosen_label, chosen_chip)
     };
     let bounds = ScrubChipBounds { min_val, max_val, active_display, clamped_in, decimals, chip_w, unit_w, focus_edit_flag };
 
-    let border_col = if !cfg.enabled {
-        tokens.border
-    } else if state.dragging || state.editing {
-        tokens.focus_ring
-    } else {
-        tokens.input_border
-    };
+    let resp = ui
+        .allocate_ui_with_layout(Vec2::new(avail_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
 
-    let outer = Frame::NONE
-        .fill(if cfg.enabled { tokens.input_bg } else { tokens.panel_bg })
-        .stroke(Stroke::new(if state.dragging || state.editing { 1.5 } else { 1.0 }, border_col))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Vec2::new(5.0, 2.0));
-
-    let resp = outer
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-
-                if !cfg.label.trim().is_empty() {
-                    let mut label_galley = egui::text::LayoutJob::single_section(
-                        cfg.label.to_owned(),
-                        egui::TextFormat::simple(FontId::proportional(11.5), if cfg.enabled { tokens.text_primary } else { tokens.text_disabled }),
-                    );
-                    label_galley.wrap =
-                        egui::text::TextWrapping { max_width: label_cap, max_rows: 1, break_anywhere: false, overflow_character: Some('…') };
-                    let galley = ui.fonts_mut(|f| f.layout_job(label_galley));
-                    let lbl_w = galley.size().x.min(label_cap);
-                    let (lbl_rect, label_btn) = ui.allocate_exact_size(Vec2::new(lbl_w, 20.0), Sense::click_and_drag());
-                    ui.painter().with_clip_rect(lbl_rect).galley(
-                        Pos2::new(lbl_rect.left(), lbl_rect.center().y - galley.size().y * 0.5),
-                        galley,
-                        if cfg.enabled { tokens.text_primary } else { tokens.text_disabled },
-                    );
-                    apply_drag_interaction(&label_btn, ui, cfg, &bounds, state, &mut committed_value);
-                }
-
-                if state.editing && cfg.enabled {
-                    render_scrub_text_editor(ui, &bounds, &cfg, &preset, state, &mut committed_value);
+            if has_label {
+                let (lbl_rect, label_btn) = ui.allocate_exact_size(Vec2::new(label_w, row_h), Sense::click_and_drag());
+                let lbl_fg = if !cfg.enabled {
+                    tokens.text_disabled
+                } else if state.dragging || label_btn.hovered() {
+                    tokens.text_primary
                 } else {
-                    render_scrub_value_chip(ui, &bounds, cfg, &preset, tokens, state, &mut committed_value);
+                    tokens.text_muted
+                };
+                let (galley, ellipsized) = super::ui_kit::elided_galley(
+                    ui.painter(),
+                    cfg.label,
+                    FontId::proportional(m.font_ui_body_pt),
+                    lbl_fg,
+                    label_w,
+                    false,
+                );
+                ui.painter().with_clip_rect(lbl_rect).galley(
+                    Pos2::new(lbl_rect.left(), lbl_rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    lbl_fg,
+                );
+                if ellipsized {
+                    let _ = super::ui_kit::show_tooltip(&label_btn, tokens, super::ui_kit::TooltipSpec::new(cfg.label));
                 }
+                apply_drag_interaction(&label_btn, ui, cfg, &bounds, state, &mut committed_value);
+                if cfg.enabled && label_btn.clicked() && !state.dragging {
+                    state.editing = true;
+                    state.draft_text = format_display_number(bounds.active_display, bounds.decimals, &preset);
+                    ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
+                }
+                ui.add_space(m.space_sm);
+            }
 
-                if has_unit_widget {
-                    unit_switched_conversion = render_scrub_unit_badge(ui, &bounds, &cfg, &preset, tokens, state, &mut committed_value);
-                }
-            })
-            .response
+            if state.editing && cfg.enabled {
+                render_scrub_text_editor(ui, &bounds, &cfg, &preset, tokens, state, &mut committed_value);
+            } else {
+                render_scrub_value_chip(ui, &bounds, cfg, &preset, tokens, state, &mut committed_value);
+            }
+
+            if has_unit_widget {
+                ui.add_space(gap);
+                unit_switched_conversion = render_scrub_unit_badge(ui, &bounds, &cfg, &preset, tokens, state, &mut committed_value);
+            }
         })
-        .inner;
+        .response;
 
     let display_after = if state.dragging || unit_switched_conversion { state.drag_current_value } else { committed_value.unwrap_or(clamped_in) };
     let val_json = json!({

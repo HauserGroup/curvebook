@@ -41,6 +41,7 @@ pub struct GraphInspectorEguiState {
     pub axes_advanced_open: bool,
     pub annotations_advanced_open: bool,
     pub apply_all_series: bool,
+    pub series_scope_sheet: Option<SheetId>,
     pub active_popup: Option<GraphInspectorPopup>,
     pub cvd_preview: Option<CvdKind>,
 
@@ -114,6 +115,7 @@ impl Default for GraphInspectorEguiState {
             axes_advanced_open: false,
             annotations_advanced_open: false,
             apply_all_series: false,
+            series_scope_sheet: None,
             active_popup: None,
             cvd_preview: None,
             symbol_size_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
@@ -259,6 +261,13 @@ pub(super) fn push_series_patch(gs: &GraphSheet, sel_idx: usize, apply_all: bool
     intents.push_engine("graph.setSeries", Value::Object(fields));
 }
 
+pub(super) fn push_per_series_patches(gs: &GraphSheet, patches: Vec<Value>, intents: &mut PendingUiIntents) {
+    if patches.is_empty() {
+        return;
+    }
+    intents.push_engine("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "series": patches }));
+}
+
 pub(super) fn push_axis_update(gs: &GraphSheet, target: u8, next_axis: &AxisSpec, intents: &mut PendingUiIntents) {
     let axis_key = match target {
         0 => "x_axis",
@@ -316,7 +325,15 @@ pub(in crate::egui_shell::trailing_studio) fn render_graph_inspector_studio(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    if state.graph_inspector.series_scope_sheet.as_ref() != Some(&gs.id) {
+        state.graph_inspector.series_scope_sheet = Some(gs.id.clone());
+        state.graph_inspector.apply_all_series = false;
+        state.graph_inspector.active_popup = None;
+    }
     let series_count = gs.spec.series.len();
+    if series_count <= 1 {
+        state.graph_inspector.apply_all_series = false;
+    }
     if series_count > 0 && state.graph_series_index >= series_count {
         state.graph_series_index = 0;
     }
