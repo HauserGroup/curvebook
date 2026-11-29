@@ -239,14 +239,14 @@ fn run_release_snapshot(root: &Path, version_raw: &str, manual_dir: &Path, check
         for (rel, title, desc, target) in [
             (
                 "docs/get-started.html",
-                "Get Started & Installation",
-                "Redirecting to CurveBook Get Started & Installation in the reference manual.",
+                "Install CurveBook",
+                "Redirecting to Install CurveBook in the reference manual.",
                 "manual/latest/get-started.html",
             ),
             (
                 "docs/troubleshooting.html",
-                "Troubleshooting and Known Issues",
-                "Redirecting to CurveBook Troubleshooting and Known Issues in the reference manual.",
+                "Troubleshooting and known issues",
+                "Redirecting to Troubleshooting and known issues in the reference manual.",
                 "manual/latest/troubleshooting.html#known-issues",
             ),
         ] {

@@ -10,7 +10,7 @@ pub const STRICT_CSP: &str = "default-src 'none'; style-src 'self'; img-src 'sel
 pub const SOCIAL_IMAGE_ALT: &str = "CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.";
 pub const SOCIAL_IMAGE_WIDTH: &str = "1440";
 pub const SOCIAL_IMAGE_HEIGHT: &str = "900";
-const FOOTER_TEXT: &str = "<strong>License:</strong> MIT OR Apache-2.0. Clean-room implementation from published scientific references without commercial software or copied proprietary assets. CurveBook runs locally with zero telemetry; GitHub Pages logs visitor IPs for security.";
+const FOOTER_TEXT: &str = "<strong>Licence:</strong> MIT OR Apache-2.0. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteMeta {
@@ -137,7 +137,7 @@ fn write_main_site_header(out: &mut String, assets: &str, home_href: &str, docs_
 fn write_doc_close(out: &mut String, privacy_href: &str, privacy_label: &str, extra_links: &str, commit_sha: Option<&str>) {
     let _ = write!(
         out,
-        "    <footer class=\"site-footer\">\n      <p>{FOOTER_TEXT}</p>\n      <p class=\"footer-links\">\n        <a href=\"{}\">{privacy_label}</a>\n{extra_links}        <a href=\"https://github.com/HauserGroup/curvebook\">Source code &amp; credits <span aria-hidden=\"true\">↗</span></a>\n",
+        "    <footer class=\"site-footer\">\n      <p>{FOOTER_TEXT}</p>\n      <p class=\"footer-links\">\n        <a href=\"{}\">{privacy_label}</a>\n{extra_links}        <a href=\"https://github.com/HauserGroup/curvebook\">Source code and credits <span aria-hidden=\"true\">↗</span></a>\n",
         eh(privacy_href)
     );
     if let Some(sha) = commit_sha {
@@ -187,7 +187,7 @@ pub fn render_page(spec: &PageSpec<'_>) -> String {
     let (p_href, p_label) = if spec.meta.is_release_snapshot {
         (format!("{assets}privacy.html"), "Privacy Policy")
     } else {
-        (format!("{root}privacy-security.html"), "Privacy, Licences and Security")
+        (format!("{root}privacy-security.html"), "Privacy, licences and security")
     };
     let mut extra = format!("        <a href=\"{}section-contribute.html\">Contribute</a>\n", eh(&root));
     if spec.meta.is_release_snapshot {
@@ -238,7 +238,7 @@ fn render_header(spec: &PageSpec<'_>, root: &str, assets: &str, out: &mut String
         ("Reference", "reference.html"),
         ("Automation", "section-automation.html"),
         ("Support", "support.html"),
-        ("A–Z Index", "az-index.html"),
+        ("A–Z index", "az-index.html"),
     ] {
         let cur = if target == active { " aria-current=\"page\"" } else { "" };
         let _ = writeln!(out, "          <a href=\"{r}{target}\"{cur}>{label}</a>");
@@ -263,6 +263,9 @@ fn render_version_banner(spec: &PageSpec<'_>, out: &mut String) {
     }
     if let Some(date) = &spec.meta.release_date {
         let _ = write!(out, " · {}", eh(date));
+    }
+    if !spec.meta.is_tagged_release {
+        out.push_str(" · May describe features that are not in a release yet");
     }
     out.push_str("</span>\n    </div>\n");
 }
@@ -418,7 +421,7 @@ pub fn render_release_redirect_index(version_dir: &str, version_label: &str, ava
     write_main_site_header(&mut out, "../", "../index.html", &target, true);
     let _ = writeln!(
         out,
-        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <h1 id=\"page-title\" tabindex=\"-1\">CurveBook Reference Manual</h1>\n        <p>Redirecting to the latest manual snapshot: <a href=\"{}\">{}</a>.</p>",
+        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <h1 id=\"page-title\" tabindex=\"-1\">CurveBook reference manual</h1>\n        <p>Redirecting to the latest manual snapshot: <a href=\"{}\">{}</a>.</p>",
         eh(&target),
         eh(version_label)
     );
@@ -483,12 +486,12 @@ pub fn render_not_found_page(base_path: &str) -> String {
     write_main_site_header(&mut out, base_path, base_path, &format!("{base_path}manual/latest/index.html"), false);
     let _ = write!(
         out,
-        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <p class=\"eyebrow\">HTTP 404</p>\n        <h1 id=\"page-title\" tabindex=\"-1\">Page not found.</h1>\n        <p class=\"lead\">The page you requested does not exist on the CurveBook site, or it moved when documentation URLs were updated.</p>\n        <div class=\"action-row\">\n          <a class=\"button primary\" href=\"{b}\">CurveBook Home</a>\n          <a class=\"button secondary\" href=\"{b}manual/latest/get-started.html\">Get started <span aria-hidden=\"true\">→</span></a>\n        </div>\n        <h2>Helpful links</h2>\n        <ul>\n"
+        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <p class=\"eyebrow\">HTTP 404</p>\n        <h1 id=\"page-title\" tabindex=\"-1\">Page not found.</h1>\n        <p class=\"lead\">The page you requested does not exist on the CurveBook site, or it moved when documentation URLs were updated.</p>\n        <div class=\"action-row\">\n          <a class=\"button primary\" href=\"{b}\">CurveBook home</a>\n          <a class=\"button secondary\" href=\"{b}manual/latest/get-started.html\">Get started <span aria-hidden=\"true\">→</span></a>\n        </div>\n        <h2>Helpful links</h2>\n        <ul>\n"
     );
     for (rel, link_html, desc) in [
-        ("manual/latest/get-started.html", "Get Started &amp; Installation", "installers, checksums, and first run."),
+        ("manual/latest/get-started.html", "Install CurveBook", "installers, checksums, and first run."),
         ("open-pzfx-files.html", "Open <code>.pzfx</code> and <code>.prism</code> files", "inspect tables and export to CSV."),
-        ("faq.html", "FAQ &amp; Quick Facts", "licence, platforms, formats, and offline guarantees."),
+        ("faq.html", "FAQ and quick facts", "licence, platforms, formats, and offline guarantees."),
     ] {
         let _ = writeln!(out, "          <li><a href=\"{b}{rel}\">{link_html}</a> — {desc}</li>");
     }
@@ -540,7 +543,12 @@ mod tests {
             next: None,
             meta: &dev_meta,
         });
-        assert!(page.contains("sec&quot; onclick=&quot;x.html") && page.contains("Development build · main @ <code>0123456789</code> · 2026-11-26"));
+        assert!(
+            page.contains("sec&quot; onclick=&quot;x.html")
+                && page.contains(
+                    "Development build · main @ <code>0123456789</code> · 2026-11-26 · May describe features that are not in a release yet"
+                )
+        );
         let (p0, p1, p2) = (page.find("<p>Intro.</p>").unwrap(), page.find("<h1 id=\"custom\"").unwrap(), page.find("<nav class=\"toc\"").unwrap());
         assert!(p0 < p1 && p1 < p2 && page.contains("<ul>\n                <li><a href=\"#global\">Global</a></li>\n              </ul>"));
 

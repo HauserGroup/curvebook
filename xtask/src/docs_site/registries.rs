@@ -148,7 +148,7 @@ fn build_commands_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -
     let (mut toc, mut body) = (Vec::new(), String::with_capacity(32_768));
     let _ = writeln!(
         body,
-        "<p class=\"lead\">Complete catalog of <strong>{}</strong> engine commands compiled from <code>curvebook_engine::cmd::registry()</code> and <strong>{}</strong> desktop shell commands from <code>UI_COMMANDS</code>.</p>\n<p>For wire execution syntax across MCP, CLI, and loopback <code>--control</code>, see <a href=\"../automation/mcp.html\">MCP Server Reference</a>, <a href=\"../automation/cli.html\">CLI Reference</a>, and <a href=\"mcp-tools.html\">MCP Tools Registry</a>.</p>",
+        "<p class=\"lead\">Complete catalog of <strong>{}</strong> engine commands compiled from <code>curvebook_engine::cmd::registry()</code> and <strong>{}</strong> desktop shell commands from <code>UI_COMMANDS</code>.</p>\n<p>For wire execution syntax across MCP, CLI, and loopback <code>--control</code>, see <a href=\"../automation/mcp.html\">MCP server reference</a>, <a href=\"../automation/cli.html\">CLI reference</a>, and <a href=\"mcp-tools.html\">MCP tools registry</a>.</p>",
         specs.len(),
         UI_COMMANDS.len()
     );
@@ -192,7 +192,7 @@ fn build_commands_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -
         }
     });
     reg_page(
-        "Engine & UI Command Registry",
+        "Engine and UI command registry",
         "Complete registry of CurveBook engine commands, JSON input schemas, effect masks, and UI commands.",
         "registry/commands.html",
         toc,
@@ -205,7 +205,7 @@ fn build_mcp_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> Reg
     let (core_tools, gui_tools, groups) = (list_tools(), list_gui_tools(), curvebook_engine::cmd::CommandGroup::all());
     let _ = writeln!(
         body,
-        "<p class=\"lead\">Complete MCP JSON-RPC 2.0 surface generated from <code>curvebook-mcp</code>: <strong>{}</strong> core tools, <strong>{}</strong> interactive <code>gui</code> tools, <strong>{}</strong> dynamic <code>CommandGroup</code> toolsets, resources, and prompts.</p>\n<p>See <a href=\"../automation/mcp.html\">MCP Server Reference</a> for transport framing and live attachment details.</p>",
+        "<p class=\"lead\">Complete MCP JSON-RPC 2.0 surface generated from <code>curvebook-mcp</code>: <strong>{}</strong> core tools, <strong>{}</strong> interactive <code>gui</code> tools, <strong>{}</strong> dynamic <code>CommandGroup</code> toolsets, resources, and prompts.</p>\n<p>See <a href=\"../automation/mcp.html\">MCP server reference</a> for transport framing and live attachment details.</p>",
         core_tools.len(),
         gui_tools.len(),
         groups.len()
@@ -273,7 +273,7 @@ fn build_mcp_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> Reg
         let _ = writeln!(body, "  <pre><code class=\"language-json\">{}</code></pre>\n</div>", eh(&req));
     }
     reg_page(
-        "MCP Tools, Toolsets, Resources & Prompts",
+        "MCP tools, toolsets, resources and prompts",
         "Machine-generated schemas, tool annotations, single-call JSON examples, resources, and prompts for CurveBook MCP.",
         "registry/mcp-tools.html",
         toc,
@@ -352,7 +352,7 @@ fn build_cli_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> Reg
     let (mut toc, mut body) = (Vec::new(), String::with_capacity(16_384));
     let _ = writeln!(
         body,
-        "<p class=\"lead\">Typed command and flag catalog shared between <code>curvebook-cli --help</code> and this manual page (<strong>{}</strong> subcommands, <strong>{}</strong> exit codes).</p>\n<p>See <a href=\"../automation/cli.html\">CLI Reference</a> for direct command flag mapping rules and error envelopes.</p>",
+        "<p class=\"lead\">Typed command and flag catalog shared between <code>curvebook-cli --help</code> and this manual page (<strong>{}</strong> subcommands, <strong>{}</strong> exit codes).</p>\n<p>See <a href=\"../automation/cli.html\">CLI reference</a> for direct command flag mapping rules and error envelopes.</p>",
         cli_catalog::CLI_COMMANDS.len(),
         cli_catalog::CLI_EXIT_CODES.len()
     );
@@ -407,7 +407,7 @@ fn build_cli_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> Reg
         }
     });
     reg_page(
-        "CLI Subcommands & Flags Registry",
+        "CLI subcommands and flags registry",
         "Generated subcommand usage, flags, defaults, and exit codes for curvebook-cli.",
         "registry/cli.html",
         toc,
@@ -438,7 +438,7 @@ fn build_equations_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
     let (mut toc, mut body) = (Vec::new(), String::with_capacity(49_152));
     let _ = writeln!(
         body,
-        "<p class=\"lead\">Complete catalog of <strong>{}</strong> built-in parametric models compiled from <code>curvebook_fit::list_builtin_equations()</code>, together with fitting methods, weighting schemes, and solver defaults.</p>\n<p>See <a href=\"../fitting.html\">Curve Fitting Reference</a> for statistical theory, custom DSL equations, ODE models, and outlier handling.</p>",
+        "<p class=\"lead\">Complete catalog of <strong>{}</strong> built-in parametric models compiled from <code>curvebook_fit::list_builtin_equations()</code>, together with fitting methods, weighting schemes, and solver defaults.</p>\n<p>See <a href=\"../fitting.html\">Curve fitting reference</a> for statistical theory, custom DSL equations, ODE models, and outlier handling.</p>",
         entries.len()
     );
     for &(cat, cat_id, cat_title) in CATS {
@@ -562,7 +562,7 @@ fn build_equations_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
         }
     });
     reg_page(
-        "Parametric Equations & Fitting Registry",
+        "Parametric equations and fitting registry",
         "Complete built-in curve fitting equations, formulas, parameter bounds, fitting methods, and weighting schemes.",
         "registry/equations.html",
         toc,
@@ -663,7 +663,7 @@ fn build_tables_page(defined_analysis_anchors: &BTreeSet<String>, az: &mut Vec<A
         }
     });
     reg_page(
-        "Tables, Analyses & Error Codes Registry",
+        "Tables, analyses and error codes registry",
         "Registry of CurveBook table archetypes, subcolumn modes, analysis kinds, info keys, and error codes.",
         "registry/tables.html",
         toc,
@@ -849,7 +849,7 @@ fn build_graphs_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> 
     }
     body.push_str("</ul>\n");
     reg_page(
-        "Graphs, Scales & Palettes Registry",
+        "Graphs, scales and palettes registry",
         "Registry of CurveBook graph kinds, style presets, axis scales, qualitative palettes, and colormaps.",
         "registry/graphs.html",
         toc,
@@ -963,7 +963,7 @@ fn build_formats_page(root: &Path, az: &mut Vec<AzEntry>, expected: &mut Expecte
         LOCALES.len()
     );
     Ok(reg_page(
-        "Formats, Schemas & Locales Registry",
+        "Formats, schemas and locales registry",
         "Registered import/export file formats, JSON Schemas (preferences, batch-v1, document, archive, journal, plate-map), and supported locales.",
         "registry/formats.html",
         toc,

@@ -16,14 +16,14 @@ const GITHUB_REPO_URL: &str = "https://github.com/HauserGroup/curvebook";
 const INTERNAL_TARGETS: &[&str] = &["roadmap.md", "status.md", "audit/", "planning/", "evidence/", "history/"];
 
 const KEY_PAGES: &[(&str, &str, &str)] = &[
-    ("CurveBook Home", "index.html", "Overview, feature summary with links into the manual, and Beta release downloads."),
+    ("CurveBook home", "index.html", "Overview, feature summary with links into the manual, and Beta release downloads."),
     (
-        "Open .pzfx and .prism Files",
+        "Open .pzfx and .prism files",
         "open-pzfx-files.html",
         "Open .pzfx and .prism data files offline on macOS, Windows, and Linux, inspect read-only .prism analysis snapshots, and export tables to CSV, data-only .pzfx, or CurveBook projects.",
     ),
     (
-        "Empirical .prism and .pzfx Specification",
+        "Empirical .prism and .pzfx specification",
         "pzfx-format-specification.html",
         "Clean-room empirical specification of .prism (ZIP/JSON/CSV, .dt digests, and proprietary vendor blobs) and .pzfx (XML and legacy PCFF) files observed across 3,719 public Zenodo files.",
     ),
@@ -33,13 +33,13 @@ const KEY_PAGES: &[(&str, &str, &str)] = &[
         "Native pure-Rust biostatistics and nonlinear curve fitting AppImage for Linux (x86_64 and aarch64), Wayland/X11, headless CLI, and local MCP.",
     ),
     (
-        "Frequently Asked Questions",
+        "Frequently asked questions",
         "faq.html",
         "Quick facts and direct answers on licensing, file formats, offline privacy, platforms, statistical methods, and MCP automation.",
     ),
     ("Privacy Policy", "privacy.html", "Local-first architecture, zero telemetry, no outbound network connections, and no auto-updater."),
     (
-        "Full Reference Compilation (llms-full.txt)",
+        "Full reference compilation (llms-full.txt)",
         "llms-full.txt",
         "Single-file plain-Markdown compilation of the CurveBook summary, quick facts, and all hand-written reference guides.",
     ),
@@ -48,7 +48,7 @@ const KEY_PAGES: &[(&str, &str, &str)] = &[
 const MANUAL_HUBS_AND_REGISTRIES: &[(&str, &str, &str)] = &[
     (
         "index.html",
-        "CurveBook Reference Manual",
+        "CurveBook reference manual",
         "Section map and typed reference manual for CurveBook statistical analyses, curve fitting, graphics, MCP, and CLI automation.",
     ),
     (
@@ -63,40 +63,40 @@ const MANUAL_HUBS_AND_REGISTRIES: &[(&str, &str, &str)] = &[
     ),
     (
         "registry/tables.html",
-        "Tables, Analyses & Error Codes Registry",
+        "Tables, analyses and error codes registry",
         "Live typed registry of table archetypes, subcolumn modes, analysis kinds, and engine error codes.",
     ),
     (
         "registry/equations.html",
-        "Parametric Equations & Fitting Registry",
+        "Parametric equations and fitting registry",
         "Live typed registry of built-in nonlinear regression equations, parameters, and constraints.",
     ),
     (
         "registry/graphs.html",
-        "Graphs, Scales & Palettes Registry",
+        "Graphs, scales and palettes registry",
         "Live typed registry of graph kinds, axis scales, error bar options, palettes, and layout features.",
     ),
     (
         "registry/formats.html",
-        "Formats & Schemas Registry",
+        "Formats and schemas registry",
         "Live typed registry of supported import/export formats, archive schemas, and user preference keys.",
     ),
-    ("registry/commands.html", "Engine & UI Commands Registry", "Live typed registry of CurveBook engine commands and desktop UI actions."),
+    ("registry/commands.html", "Engine and UI command registry", "Live typed registry of CurveBook engine commands and desktop UI actions."),
     (
         "registry/mcp-tools.html",
-        "MCP Tools, Resources & Prompts Registry",
+        "MCP tools, toolsets, resources and prompts",
         "Live typed registry of CurveBook Model Context Protocol tools, resource URI schemes, and prompts.",
     ),
-    ("registry/cli.html", "CLI Subcommands Registry", "Live typed registry of headless curvebook-cli subcommands and flags."),
+    ("registry/cli.html", "CLI subcommands and flags registry", "Live typed registry of headless curvebook-cli subcommands and flags."),
     (
         "az-index.html",
-        "A–Z Reference Index",
+        "A–Z reference index",
         "Alphabetical index of CurveBook analyses, equations, graph kinds, tables, commands, MCP tools, CLI flags, formats, and preferences.",
     ),
 ];
 
 const QUICK_FACTS: &[(&str, &str)] = &[
-    ("License", "Dual-licensed under MIT OR Apache-2.0"),
+    ("Licence", "Dual-licensed under MIT OR Apache-2.0"),
     ("Platforms", "macOS, Windows, Linux (plus FreeBSD preview)"),
     ("Implementation", "Pure Rust, independently implemented from peer-reviewed scientific literature"),
     ("Privacy & network", "Offline-first, zero telemetry, no outbound network connections, no auto-updater"),

@@ -104,7 +104,7 @@ const BETA_SECTIONS: &[SectionDef] = &[
     ),
     sec(
         "graphs",
-        "Graphs and Page Layouts",
+        "Graphs and page layouts",
         RF,
         "Graph types, axis scales, frames, colour palettes, multi-panel page layouts, and vector and image export for publication.",
     ),
@@ -154,37 +154,37 @@ const BETA_SECTIONS: &[SectionDef] = &[
 ];
 
 const CONTRIBUTOR_GITHUB_GUIDES: &[(&str, &str, &str)] = &[
-    ("AGENTS Rules & Workspace Policy", "AGENTS.md", "Repository contributor rules, task reading guide, and core engineering invariants."),
+    ("AGENTS rules and workspace policy", "AGENTS.md", "Repository contributor rules, task reading guide, and core engineering invariants."),
     (
-        "Clean-Room & Branding Policy",
+        "Clean-room and branding policy",
         "docs/clean-room.md",
         "Clean-room boundaries, neutral naming, .pzfx/.prism rules, upstream GUI reuse, and local reference policy.",
     ),
-    ("Workspace Architecture", "docs/architecture.md", "Crate dependency layers (L0–L7), rendering pipeline, and headless/GUI separation."),
-    ("Developer Setup & Commands", "docs/development.md", "Building, testing, coverage reporting, font env vars, and verification workflows."),
+    ("Workspace architecture", "docs/architecture.md", "Crate dependency layers (L0–L7), rendering pipeline, and headless/GUI separation."),
+    ("Developer setup and commands", "docs/development.md", "Building, testing, coverage reporting, font env vars, and verification workflows."),
     ("Extending CurveBook", "docs/extending.md", "How to add new engine commands, statistical analyses, equations, and UI menus."),
-    ("Engineering Pitfalls", "docs/pitfalls.md", "Recurring pitfalls prevented by repository gates and review checklists."),
-    ("General Engineering Pitfalls", "docs/pitfalls-engineering.md", "General Rust, tooling, persistence, and process rules adopted for CurveBook."),
+    ("Engineering pitfalls", "docs/pitfalls.md", "Recurring pitfalls prevented by repository gates and review checklists."),
+    ("General engineering pitfalls", "docs/pitfalls-engineering.md", "General Rust, tooling, persistence, and process rules adopted for CurveBook."),
     (
-        "Command ID Stability Contract",
+        "Command ID stability contract",
         "docs/command-ids.md",
         "Naming conventions, area prefixes, and backward-compatibility guarantees for engine command IDs.",
     ),
     (
-        "Archive & Format Specifications",
+        "Archive and format specifications",
         "docs/file-formats.md",
         "Technical format boundaries for .curvebook archives, unpacked directories, templates, and foreign imports.",
     ),
-    ("Licences & Third-Party Policy", "docs/licences.md", "Dual-licence policy, cargo-deny rules, and asset attribution gates."),
-    ("Localization Architecture", "docs/localization.md", "Translation catalog conventions, ICU/number formatting, and locale testing."),
+    ("Licences and third-party policy", "docs/licences.md", "Dual-licence policy, cargo-deny rules, and asset attribution gates."),
+    ("Localization architecture", "docs/localization.md", "Translation catalog conventions, ICU/number formatting, and locale testing."),
     (
-        "CurveBook Design Language",
+        "CurveBook design language",
         "docs/design-language.md",
         "OKLab/OKLCH perceptual colour tokens, fixed scales, ActionRank priority hierarchy, and UI gates.",
     ),
-    ("CI Stages & Gates", "docs/ci.md", "Repository cargo xtask ci stage matrix, budgets, and compliance scanners."),
+    ("CI stages and gates", "docs/ci.md", "Repository cargo xtask ci stage matrix, budgets, and compliance scanners."),
     (
-        "Releasing & Snapshot Publication",
+        "Releasing and snapshot publication",
         "docs/release/releasing.md",
         "Cutting releases, artifact verification, checksums, and publishing versioned docs snapshots.",
     ),
@@ -218,105 +218,105 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
     ),
     guide(
         "desktop-gui.html",
-        "Desktop App Overview",
+        "Desktop app overview",
         "A tour of the desktop app: starting a project, entering data, running analyses, building graphs, and exporting.",
         "get-started",
         "docs/reference/desktop-gui.md",
     ),
     guide(
         "mcp-for-beginners.html",
-        "MCP Setup for Beginners",
+        "MCP setup for beginners",
         "Connect an AI assistant to CurveBook through MCP and check that the connection works.",
         "get-started",
         "docs/mcp-for-beginners.md",
     ),
     guide(
         "concepts.html",
-        "Concepts and Recalculation",
+        "Concepts and recalculation",
         "Project structure, the five sheet types, automatic recalculation, exclusions, checkpoints, and undo.",
         "concepts",
         "docs/reference/concepts.md",
     ),
     guide(
         "tables.html",
-        "Data Tables, Formulas and Transforms",
+        "Data tables, formulas and transforms",
         "Table types, replicate and summary subcolumns, the Calculated Variables formula language, and data transforms.",
         "tables",
         "docs/reference/tables.md",
     ),
     guide(
         "analyses.html",
-        "Statistical Analyses Reference",
+        "Statistical analyses reference",
         "Every statistical analysis in CurveBook, with its options, outputs, assumption checks, and literature references.",
         "analyses",
         "docs/reference/analyses.md",
     ),
     guide(
         "fitting.html",
-        "Curve Fitting Reference",
+        "Curve fitting reference",
         "Nonlinear regression methods, the equation library, weighting, robust and ROUT fitting, confidence bands, custom equations, and ODE models.",
         "fitting",
         "docs/reference/fitting.md",
     ),
     guide(
         "graphs.html",
-        "Graphs and Page Layouts",
+        "Graphs and page layouts",
         "Graph types and the tables they plot, axis scales, error bars, colour palettes, and page layouts.",
         "graphs",
         "docs/reference/graphs.md",
     ),
     guide(
         "qol.html",
-        "Calculators and Everyday Tools",
+        "Calculators and everyday tools",
         "Scientific calculators, quick statistics, and everyday tools that speed up routine work.",
         "qol",
         "docs/reference/qol.md",
     ),
     guide(
         "files.html",
-        "Files, Import and Export",
+        "Files, import and export",
         "Project files, unpacked .curvebook.d folders, templates, crash recovery, and the formats CurveBook imports and exports.",
         "files",
         "docs/reference/files.md",
     ),
     guide(
         "automation/mcp.html",
-        "MCP Server Reference",
+        "MCP server reference",
         "The CurveBook Model Context Protocol server: transports, tools, toolsets, resources, and prompts.",
         "automation",
         "docs/reference/automation/mcp.md",
     ),
     guide(
         "automation/cli.html",
-        "CLI Reference (curvebook-cli)",
+        "CLI reference (curvebook-cli)",
         "Command-line subcommands, running engine commands directly, exit codes, and PDF and format options.",
         "automation",
         "docs/reference/automation/cli.md",
     ),
     guide(
         "automation/control-and-batch.html",
-        "Control Protocol, Batch Format and Errors",
+        "Control protocol, batch format and errors",
         "The local --control JSON-lines protocol, curvebook.batch.v1 manifests, run scripts, and engine error codes.",
         "automation",
         "docs/reference/automation/control-and-batch.md",
     ),
     guide(
         "settings.html",
-        "Settings and Languages",
+        "Settings and languages",
         "Preference settings, custom keyboard shortcuts, interface languages, and regional number formats.",
         "settings",
         "docs/reference/settings.md",
     ),
     guide(
         "privacy-security.html",
-        "Privacy, Licences and Security",
+        "Privacy, licences and security",
         "Offline operation without telemetry, local-only control connections, dual licensing, and how to report a vulnerability.",
         "privacy-security",
         "docs/reference/privacy-security.md",
     ),
     guide(
         "troubleshooting.html",
-        "Troubleshooting and Known Issues",
+        "Troubleshooting and known issues",
         "Fixes for common problems with installation, fonts, MCP connections, file recovery, and curve-fit convergence.",
         "troubleshooting",
         "docs/reference/troubleshooting.md",
@@ -331,16 +331,16 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
 ];
 
 const FALLBACK_REGS: &[(&str, &str, &str)] = &[
-    ("get-started.html", "Format & Package Reference", "registry/formats.html"),
-    ("desktop-gui.html", "UI Command Catalog", "registry/commands.html#ui-commands"),
-    ("concepts.html", "Table & Analysis Registry", "registry/tables.html"),
-    ("tables.html", "Table Archetypes & Subcolumn Registry", "registry/tables.html#table-archetypes"),
-    ("fitting.html", "Parametric Equations & Fitting Registry", "registry/equations.html"),
-    ("graphs.html", "Graphs, Scales & Palettes Registry", "registry/graphs.html"),
-    ("qol.html", "UI & Engine Commands", "registry/commands.html"),
-    ("files.html", "Formats & Schemas Registry", "registry/formats.html"),
-    ("settings.html", "Preferences Schema & Locales Registry", "registry/formats.html#schema-preferences"),
-    ("troubleshooting.html", "Engine Error Codes", "registry/tables.html#error-codes"),
+    ("get-started.html", "Format and package reference", "registry/formats.html"),
+    ("desktop-gui.html", "UI command catalog", "registry/commands.html#ui-commands"),
+    ("concepts.html", "Table and analysis registry", "registry/tables.html"),
+    ("tables.html", "Table archetypes and subcolumn registry", "registry/tables.html#table-archetypes"),
+    ("fitting.html", "Parametric equations and fitting registry", "registry/equations.html"),
+    ("graphs.html", "Graphs, scales and palettes registry", "registry/graphs.html"),
+    ("qol.html", "UI and engine commands", "registry/commands.html"),
+    ("files.html", "Formats and schemas registry", "registry/formats.html"),
+    ("settings.html", "Preferences schema and locales registry", "registry/formats.html#schema-preferences"),
+    ("troubleshooting.html", "Engine error codes", "registry/tables.html#error-codes"),
 ];
 
 enum PageSource {
@@ -510,7 +510,7 @@ pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, Strin
     let mut ordered = vec![
         build_grouped_hub(
             "index.html",
-            "CurveBook Reference Manual",
+            "CurveBook reference manual",
             "Section map and typed reference manual for CurveBook statistical analyses, curve fitting, graphics, MCP, and CLI automation.",
             None,
             "Complete static reference manual for CurveBook scientific tables, statistical methods, nonlinear regression, publication graphics, MCP/CLI automation, and contributor guides on GitHub.",
@@ -686,7 +686,7 @@ fn render_fallback_page(current_rel: &str) -> Result<super::markdown::RenderedMa
         "analyses.html" => {
             let _ = writeln!(
                 html,
-                "<p class=\"lead\">Complete statistical analysis catalog covering every CurveBook <code>AnalysisKind</code>.</p>\n<p>See the generated <a href=\"{}\">Tables, Analyses &amp; Error Codes Registry</a> for tabular summaries.</p>",
+                "<p class=\"lead\">Complete statistical analysis catalog covering every CurveBook <code>AnalysisKind</code>.</p>\n<p>See the generated <a href=\"{}\">tables, analyses and error codes registry</a> for tabular summaries.</p>",
                 eh(&rel_href(current_rel, "registry/tables.html#analysis-kinds"))
             );
             for (slug, name, desc) in all_analysis_kinds_meta() {
@@ -840,7 +840,7 @@ fn build_grouped_hub(
                 "    ",
                 "h3",
                 "az-index.html",
-                "A–Z Reference Index",
+                "A–Z reference index",
                 "Alphabetical symbol directory covering every analysis kind, fit equation, graph type, table type, command, MCP tool, CLI flag, format, and setting key.",
                 Some(&format!("{n} entries")),
             );
@@ -965,14 +965,14 @@ fn build_az_index_page(sorted: &[AzEntry]) -> PageItem {
     }
     PageItem {
         rel_path: String::from("az-index.html"),
-        title: String::from("A–Z Reference Index"),
+        title: String::from("A–Z reference index"),
         description: String::from(
             "Alphabetical index of CurveBook analyses, equations, graph kinds, tables, commands, MCP tools, CLI flags, formats, and preferences.",
         ),
         section_id: None,
         nav_group: None,
         is_hub: false,
-        source: PageSource::PreRendered { h1: String::from("A–Z Reference Index"), toc: Vec::new(), body_html: body },
+        source: PageSource::PreRendered { h1: String::from("A–Z reference index"), toc: Vec::new(), body_html: body },
     }
 }
 
