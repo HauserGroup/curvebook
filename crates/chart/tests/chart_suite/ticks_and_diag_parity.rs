@@ -560,3 +560,257 @@ fn pca_biplot_does_not_panic_on_narrow_or_short_canvases() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn homoscedasticity_trendline_zero_clip_cox_exclusion_and_factorial_source() -> TestResult {
+    use curvebook_doc::{FactorialAnovaSpec, MultipleVariablesTable, VariableRole};
+
+    // CUC-7: OLS trendline on |residual| crosses y = 0 inside the X span and must clip at exact
+    // zero-intercept (`x = 5.142857`) rather than clamping the right endpoint at `x_max + x_pad`.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4)?;
+    for (r, (x, y)) in [(0.0, 6.0), (2.0, 3.0), (4.0, 0.0), (6.0, 0.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new(SheetId::new("homo-clip-ds"), "Clip DS", TableArchetype::Xy(xy))?;
+    let mut res =
+        ResultSheet::new(AnalysisSpec::new(SheetId::new("res-clip"), ds.id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+    res.status = ResultStatus::UpToDate;
+    res.tabs.push(ResultTab {
+        id: String::from("ols-resid"),
+        title: String::from("Residuals"),
+        kind: ResultTabKind::Residuals,
+        column_headers: vec![String::from("Predicted"), String::from("Residual")],
+        row_labels: vec![String::from("1"), String::from("2"), String::from("3"), String::from("4")],
+        rows: vec![
+            vec![ResultCell::Number { value: 0.0, prefix: None, units: None }, ResultCell::Number { value: 6.0, prefix: None, units: None }],
+            vec![ResultCell::Number { value: 2.0, prefix: None, units: None }, ResultCell::Number { value: 3.0, prefix: None, units: None }],
+            vec![ResultCell::Number { value: 4.0, prefix: None, units: None }, ResultCell::Number { value: 0.0, prefix: None, units: None }],
+            vec![ResultCell::Number { value: 6.0, prefix: None, units: None }, ResultCell::Number { value: 0.0, prefix: None, units: None }],
+        ],
+        footnotes: Vec::new(),
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(res.clone())?;
+    let gs = diag_graph_for_result("g-homo-clip", &ds, res.id.clone(), DiagnosticPlotKind::HomoscedasticityPlot)?;
+    let sc = compile_graph(&gs, &doc)?;
+    let dashed_line = line_primitives(&sc)
+        .into_iter()
+        .find(|(a, b, d)| *d == LineDashStyle::Dashed && (b.0 - a.0).abs() > 20.0 && (b.1 - a.1).abs() > 5.0)
+        .expect("expected sloped dashed OLS reference line");
+    let right_x_pt = dashed_line.0.0.max(dashed_line.1.0);
+    // Point at x = 6.0 sits further right than x_zero = 5.142857!
+    let px_at_6 = sc.plotted_points.iter().map(|p| p.center_pt.x).fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        right_x_pt < px_at_6 - 1.0,
+        "OLS line must clip at x_zero=5.143 left of x=6.0 ({px_at_6}), not clamp endpoint at x_max+pad ({right_x_pt})"
+    );
+
+    // I-5: Cox residual tabs (`cox-snell-residuals`, `cox-covariate-residuals`) must be excluded from HomoscedasticityPlot.
+    let mut cox_res = ResultSheet::new(AnalysisSpec::new(
+        SheetId::new("res-cox-excl"),
+        ds.id.clone(),
+        AnalysisKind::DescriptiveStats(DescriptiveSpec::default()),
+    )?)?;
+    cox_res.status = ResultStatus::UpToDate;
+    for tid in ["cox-snell-residuals", "cox-covariate-residuals"] {
+        cox_res.tabs.push(ResultTab {
+            id: String::from(tid),
+            title: String::from(tid),
+            kind: ResultTabKind::Residuals,
+            column_headers: vec![String::from("Predicted"), String::from("Residual")],
+            row_labels: vec![String::from("1"), String::from("2")],
+            rows: vec![
+                vec![ResultCell::Number { value: 1.0, prefix: None, units: None }, ResultCell::Number { value: 0.4, prefix: None, units: None }],
+                vec![ResultCell::Number { value: 2.0, prefix: None, units: None }, ResultCell::Number { value: -0.2, prefix: None, units: None }],
+            ],
+            footnotes: Vec::new(),
+        });
+    }
+    doc.add_result_sheet(cox_res.clone())?;
+    let gs_cox = diag_graph_for_result("g-cox-excl", &ds, cox_res.id, DiagnosticPlotKind::HomoscedasticityPlot)?;
+    let sc_cox = compile_graph(&gs_cox, &doc)?;
+    assert!(sc_cox.warnings.iter().any(|w| w.code == "empty_homoscedasticity"), "Cox tabs must be ignored: {:?}", sc_cox.warnings);
+
+    // I-6: Factorial ANOVA HomoscedasticityPlot on MultipleVariables attributes SourceCellId to response col (2), not col 0.
+    let mut mv = MultipleVariablesTable::new(3, 8)?;
+    mv.variables[0].title = String::from("Drug");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[1].title = String::from("Dose");
+    mv.variables[1].lock_role(VariableRole::Categorical);
+    mv.variables[2].title = String::from("Response");
+    let fac_rows = [
+        ("A", "Low", 10.0),
+        ("A", "Low", 12.0),
+        ("A", "High", 18.0),
+        ("A", "High", 22.0),
+        ("B", "Low", 14.0),
+        ("B", "Low", 16.0),
+        ("B", "High", 24.0),
+        ("B", "High", 28.0),
+    ];
+    for (r, (f1, f2, y)) in fac_rows.into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(f1);
+        mv.variables[1].cells[r] = Cell::text(f2);
+        mv.variables[2].cells[r] = Cell::number(y);
+    }
+    let ds_fac = DataSheet::new(SheetId::new("mv-fac"), "Factorial MV", TableArchetype::MultipleVariables(mv))?;
+    let fac_spec = FactorialAnovaSpec {
+        response_column: Some(2),
+        multifactor_columns: vec![0, 1],
+        emit_consolidated_data_tab: true,
+        ..FactorialAnovaSpec::default()
+    };
+    let an_fac = AnalysisSpec::new(SheetId::new("res-fac-mv"), ds_fac.id.clone(), AnalysisKind::FactorialAnova(fac_spec.clone()))?;
+    let res_fac = curvebook_stats::anova::run_factorial_anova(&ds_fac, &an_fac, &fac_spec)?;
+    let mut doc_fac = ProjectDocument::default();
+    doc_fac.add_data_sheet(ds_fac.clone())?;
+    doc_fac.add_result_sheet(res_fac.clone())?;
+    let gs_fac = diag_graph_for_result("g-fac-mv", &ds_fac, res_fac.id, DiagnosticPlotKind::HomoscedasticityPlot)?;
+    let sc_fac = compile_graph(&gs_fac, &doc_fac)?;
+    assert_eq!(sc_fac.plotted_points.len(), 8);
+    assert!(sc_fac.plotted_points.iter().all(|p| p.source_cell.sheet_id == ds_fac.id && p.source_cell.col == 2));
+    Ok(())
+}
+
+#[test]
+fn dendrogram_column_fallback_param_corr_large_square_and_pca_biplot_meta() -> TestResult {
+    use curvebook_doc::{ClusterDirection, ClusterDistance, ClusterLinkage, MultipleVariablesTable, MultivariateSpec, VariableRole};
+
+    // CUC-12: Fallback to `"hierarchical-dendrogram-columns"` sets axis title `"Variables"` and uses variable labels.
+    let ds = build_minimal_doc_graph()?.0.data_sheets.pop().unwrap();
+    let mut res_d = ResultSheet::new(AnalysisSpec::new(
+        SheetId::new("res-dendro-col"),
+        ds.id.clone(),
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: None,
+            distance: ClusterDistance::Euclidean,
+            linkage: ClusterLinkage::Ward,
+            k_sweep_max: None,
+            consensus_optimal_k: false,
+            kmeans_algorithm: curvebook_doc::KMeansAlgorithm::default(),
+            cluster_direction: ClusterDirection::Rows,
+            cut_height: None,
+            emit_anova_tab: false,
+        }),
+    )?)?;
+    res_d.status = ResultStatus::UpToDate;
+    res_d.tabs.push(ResultTab {
+        id: String::from("hierarchical-dendrogram-columns"),
+        title: String::from("Column Dendrogram"),
+        kind: ResultTabKind::Diagnostics,
+        column_headers: vec![String::from("Left"), String::from("Right"), String::from("Distance"), String::from("Size")],
+        row_labels: vec![String::from("M1"), String::from("M2"), String::from("M3")],
+        rows: vec![
+            vec![
+                ResultCell::Number { value: -1.0, prefix: None, units: None },
+                ResultCell::Number { value: -2.0, prefix: None, units: None },
+                ResultCell::Number { value: 1.0, prefix: None, units: None },
+                ResultCell::Number { value: 2.0, prefix: None, units: None },
+            ],
+            vec![
+                ResultCell::Number { value: -3.0, prefix: None, units: None },
+                ResultCell::Number { value: -4.0, prefix: None, units: None },
+                ResultCell::Number { value: 1.5, prefix: None, units: None },
+                ResultCell::Number { value: 2.0, prefix: None, units: None },
+            ],
+            vec![
+                ResultCell::Number { value: 0.0, prefix: None, units: None },
+                ResultCell::Number { value: 1.0, prefix: None, units: None },
+                ResultCell::Number { value: 3.0, prefix: None, units: None },
+                ResultCell::Number { value: 4.0, prefix: None, units: None },
+            ],
+        ],
+        footnotes: Vec::new(),
+    });
+    res_d.tabs.push(ResultTab {
+        id: String::from("hierarchical-height-cut-columns"),
+        title: String::from("Height Cut"),
+        kind: ResultTabKind::Diagnostics,
+        column_headers: vec![String::from("Cluster")],
+        row_labels: vec![String::from("VarAlpha"), String::from("VarBeta"), String::from("VarGamma"), String::from("VarDelta")],
+        rows: vec![vec![ResultCell::Number { value: 1.0, prefix: None, units: None }]; 4],
+        footnotes: Vec::new(),
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(res_d.clone())?;
+    let gs_d = diag_graph_for_result("g-dendro-col", &ds, res_d.id, DiagnosticPlotKind::Dendrogram)?;
+    let sc_d = compile_graph(&gs_d, &doc)?;
+    let d_texts = plain_texts(&sc_d);
+    assert!(d_texts.iter().any(|t| t == "Variables"), "expected Variables X-axis title in {d_texts:?}");
+    assert!(d_texts.iter().any(|t| t == "VarAlpha"), "expected VarAlpha leaf label in {d_texts:?}");
+
+    // I-3: Large 165x165 covariance matrix truncates symmetrically to 158x158 (not 1000x25) and normalizes cov->corr.
+    let n_cov = 165_usize;
+    let cov_headers: Vec<String> = (1..=n_cov).map(|i| format!("P{i}")).collect();
+    let cov_rows: Vec<Vec<ResultCell>> = (0..n_cov)
+        .map(|i| (0..n_cov).map(|j| ResultCell::Number { value: if i == j { 4.0 } else { 2.0 }, prefix: None, units: None }).collect())
+        .collect();
+    let mut res_cov =
+        ResultSheet::new(AnalysisSpec::new(SheetId::new("res-cov-165"), ds.id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+    res_cov.status = ResultStatus::UpToDate;
+    res_cov.tabs.push(ResultTab {
+        id: String::from("covariance-matrix"),
+        title: String::from("Parameter Covariance Matrix"),
+        kind: ResultTabKind::CovarianceMatrix,
+        column_headers: cov_headers.clone(),
+        row_labels: cov_headers,
+        rows: cov_rows,
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(res_cov.clone())?;
+    let gs_cov = diag_graph_for_result("g-cov-165", &ds, res_cov.id, DiagnosticPlotKind::ParameterCorrelationHeatmap)?;
+    let sc_cov = compile_graph(&gs_cov, &doc)?;
+    assert!(sc_cov.warnings.iter().any(|w| w.code == "heatmap_cell_budget_exceeded"));
+    assert!(sc_cov.warnings.iter().any(|w| w.message.contains("158x158")), "expected symmetric 158x158 warning: {:?}", sc_cov.warnings);
+    let tile_colors: Vec<Rgba8> = sc_cov
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), stroke: Some(_), clip: None } if path.commands.len() >= 4 => Some(f.color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tile_colors.len(), 158 * 158, "expected square 158x158 rendered tiles");
+    let diag_color = tile_colors[0];
+    let off_diag_color = tile_colors[1];
+    assert_ne!(diag_color, off_diag_color, "cov->corr normalization must distinguish r=1.0 diagonal from r=0.5 off-diagonal");
+
+    // N10-4: PCA Biplot tracks original MV (sheet_id, row, first_numeric_col) across skipped NaN rows and separates missing-group points.
+    let mut mv = MultipleVariablesTable::new(3, 6)?;
+    mv.variables[0].title = String::from("Group");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[1].title = String::from("X1");
+    mv.variables[2].title = String::from("X2");
+    let mv_data = [
+        (Some("Ctrl"), 1.0, 2.0),
+        (Some("Ctrl"), f64::NAN, 3.0), // Row 1 skipped
+        (Some("Ctrl"), 2.0, 4.1),
+        (Some("Trt"), 4.0, 7.9),
+        (None, 3.0, 6.2), // Row 4 ungrouped
+        (Some("Trt"), 5.0, 10.1),
+    ];
+    for (r, (g, x1, x2)) in mv_data.into_iter().enumerate() {
+        if let Some(lbl) = g {
+            mv.variables[0].cells[r] = Cell::text(lbl);
+        }
+        if x1.is_finite() {
+            mv.variables[1].cells[r] = Cell::number(x1);
+        }
+        mv.variables[2].cells[r] = Cell::number(x2);
+    }
+    let ds_pca = DataSheet::new(SheetId::new("mv-pca-n104"), "PCA N10-4", TableArchetype::MultipleVariables(mv))?;
+    let mut doc_pca = ProjectDocument::default();
+    doc_pca.add_data_sheet(ds_pca.clone())?;
+    let gs_pca = diag_graph_for_result("g-pca-n104", &ds_pca, ds_pca.id.clone(), DiagnosticPlotKind::PcaBiplot)?;
+    let sc_pca = compile_graph(&gs_pca, &doc_pca)?;
+    assert_eq!(sc_pca.plotted_points.len(), 5);
+    let orig_rows: Vec<usize> = sc_pca.plotted_points.iter().map(|p| p.source_cell.row).collect();
+    assert_eq!(orig_rows, vec![0, 2, 3, 4, 5], "source_cell.row must preserve pre-filter row indices");
+    assert!(sc_pca.plotted_points.iter().all(|p| p.source_cell.sheet_id == ds_pca.id && p.source_cell.col == 1));
+    assert_eq!(sc_pca.plotted_points[3].series_label, "Ungrouped");
+    assert!(plain_texts(&sc_pca).iter().any(|t| t == "Ungrouped"), "missing-group points must appear as Ungrouped in legend");
+    Ok(())
+}

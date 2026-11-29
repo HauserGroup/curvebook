@@ -206,3 +206,190 @@ fn estimation_plot_grouped_paired_aligns_coordinates_and_skips_incomplete_pairs(
         "aligned paired difference must equal exactly Δ = 3"
     );
 }
+
+#[test]
+fn estimation_plot_verifies_ci_geometry_pairing_precedence_method_estimators_and_axis_guards() {
+    // R2-4: Explicit group-mean CI and difference CI whisker pixel verification across UnpairedT, WelchT, and PairedT.
+    let a = [10.0, 11.0, 12.0, 10.5, 11.5, 11.0];
+    let b = [14.0, 18.0, 12.0, 16.0, 20.0, 15.0];
+    let ds = two_group_column_sheet("col-r24", ColumnDesignHint::PairedRepeatedMeasures, &a, &b);
+
+    let run_with_method = |method: TwoGroupMethod, paired_lines: bool, y_scale_opt: Option<Vec<curvebook_doc::AxisSegment>>| {
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let spec = AnalysisSpec::new(
+            SheetId::new("res-r24"),
+            ds.id.clone(),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..TwoGroupSpec::default() }),
+        )
+        .expect("spec");
+        let rs = curvebook_stats::run_analysis(&ds, &spec).expect("run two group");
+        doc.add_result_sheet(rs).expect("add rs");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-r24"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+        gs.spec.primary_source_sheet_id = SheetId::new("res-r24");
+        gs.spec.estimation_paired_lines = paired_lines;
+        if let Some(segs) = y_scale_opt {
+            gs.spec.y_axis.segments = segs;
+        }
+        doc.add_graph_sheet(gs.clone()).expect("add gs");
+        compile_graph(&gs, &doc).expect("compile estimation plot")
+    };
+
+    let extract_vertical_whisker_spans = |scene: &curvebook_chart::ChartScene| -> Vec<(f64, f64)> {
+        let mut spans: Vec<(f64, f64, f64)> = scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, stroke: Some(st), clip: Some(_), .. }
+                    if st.dash == LineDashStyle::Solid && (st.width_pt - 1.5).abs() < 0.05 || (st.width_pt - 2.0).abs() < 0.05 =>
+                {
+                    if let [PathCmd::MoveTo(p0), PathCmd::LineTo(p1)] = path.commands.as_slice()
+                        && (p0.x - p1.x).abs() < 1e-6
+                        && (p1.y - p0.y).abs() > 2.0
+                    {
+                        Some((p0.x, p0.y.min(p1.y), p0.y.max(p1.y)))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+        spans.into_iter().map(|(_, top, bot)| (top, bot)).collect()
+    };
+
+    let sc_unpaired = run_with_method(TwoGroupMethod::UnpairedT, false, None);
+    let sc_welch = run_with_method(TwoGroupMethod::WelchT, false, None);
+    let sc_paired = run_with_method(TwoGroupMethod::PairedT, true, None);
+    assert!(sc_unpaired.warnings.is_empty());
+    assert!(sc_welch.warnings.is_empty());
+    assert!(sc_paired.warnings.is_empty());
+
+    let w_unpaired = extract_vertical_whisker_spans(&sc_unpaired);
+    let w_welch = extract_vertical_whisker_spans(&sc_welch);
+    let w_paired = extract_vertical_whisker_spans(&sc_paired);
+    // Group A CI, Group B CI, and Difference CI (3 vertical CI stems).
+    assert_eq!(w_unpaired.len(), 3, "expected 3 CI stems (A, B, Diff), got {w_unpaired:?}");
+    assert_eq!(w_welch.len(), 3);
+    assert_eq!(w_paired.len(), 3);
+
+    // Group A & B individual CIs have identical sample means/SEs across UnpairedT and WelchT, while
+    // Welch's Satterthwaite df makes the difference CI slightly wider than pooled Student t.
+    let len_u_a = w_unpaired[0].1 - w_unpaired[0].0;
+    let len_u_b = w_unpaired[1].1 - w_unpaired[1].0;
+    let len_u_diff = w_unpaired[2].1 - w_unpaired[2].0;
+    let len_w_diff = w_welch[2].1 - w_welch[2].0;
+    let len_p_diff = w_paired[2].1 - w_paired[2].0;
+    assert!(len_u_b > len_u_a * 2.0, "Group B variance is much larger than Group A");
+    assert!(len_w_diff > len_u_diff, "Welch diff CI ({len_w_diff}) must be wider than pooled ({len_u_diff}) for equal n, unequal var");
+    assert!((len_p_diff - len_u_diff).abs() > 1e-3, "Paired diff CI must differ from unpaired diff CI");
+
+    // CUC-4 #2 & N10-1: PairedRepeatedMeasures + linked UnpairedT with estimation_paired_lines = true
+    // must ignore slope lines (emit warning, 0 slope lines) and match UnpairedT diff CI exactly.
+    let sc_unpaired_toggled = run_with_method(TwoGroupMethod::UnpairedT, true, None);
+    assert!(sc_unpaired_toggled.warnings.iter().any(|w| w.code == "paired_lines_ignored_for_unpaired_test"));
+    let slope_count = sc_unpaired_toggled
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, stroke: Some(st), .. }
+                    if st.dash == LineDashStyle::Solid
+                        && matches!(path.commands.as_slice(), [PathCmd::MoveTo(p0), PathCmd::LineTo(p1)]
+                            if (p1.x - p0.x).abs() > 20.0 && (p1.y - p0.y).abs() > 1.0)
+            )
+        })
+        .count();
+    assert_eq!(slope_count, 0, "unpaired test must not draw paired slope lines");
+    let w_toggled = extract_vertical_whisker_spans(&sc_unpaired_toggled);
+    assert!(((w_toggled[2].1 - w_toggled[2].0) - len_u_diff).abs() < 1e-6);
+
+    // Unlinked PairedRepeatedMeasures with estimation_paired_lines = false must NOT force paired mode.
+    let mut doc_unlinked = ProjectDocument::default();
+    doc_unlinked.add_data_sheet(ds.clone()).expect("add ds");
+    let mut gs_unlinked = GraphSheet::new_uninitialized_for_data(SheetId::new("g-unlinked"), &ds).expect("gs");
+    gs_unlinked.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_unlinked.spec.estimation_paired_lines = false;
+    let sc_unlinked = compile_graph(&gs_unlinked, &doc_unlinked).expect("compile unlinked");
+    assert!(
+        !sc_unlinked.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("Paired"))),
+        "PairedRepeatedMeasures must not force paired mode when estimation_paired_lines == false"
+    );
+
+    // CUC-4 #3: Ratio/Lognormal & Nonparametric method estimators.
+    for method in [TwoGroupMethod::LognormalUnpairedT, TwoGroupMethod::LognormalWelchT, TwoGroupMethod::RatioPairedT] {
+        let sc = run_with_method(method, matches!(method, TwoGroupMethod::RatioPairedT), None);
+        assert!(sc.warnings.is_empty(), "{method:?} warnings: {:?}", sc.warnings);
+        assert!(
+            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("Ratio = "))),
+            "{method:?} must display Ratio footer"
+        );
+        assert!(
+            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("geometric means"))),
+            "{method:?} must label geometric mean ratio axis"
+        );
+    }
+    for method in [TwoGroupMethod::MannWhitneyU, TwoGroupMethod::WilcoxonSignedRank, TwoGroupMethod::PairedSignTest] {
+        let sc = run_with_method(method, !matches!(method, TwoGroupMethod::MannWhitneyU), None);
+        assert!(sc.warnings.is_empty(), "{method:?} warnings: {:?}", sc.warnings);
+        assert!(
+            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} med = "))),
+            "{method:?} must display nonparametric median/HL difference footer"
+        );
+    }
+
+    // CUC-4 #1: Segmented Y-axis & incompatible non-linear Y-axis emit warnings and fall back cleanly,
+    // whereas RatioPairedT on Log10 Y-axis succeeds natively.
+    let seg_broken = vec![
+        curvebook_doc::AxisSegment {
+            min: Some(0.0),
+            max: Some(12.0),
+            scale: curvebook_math::AxisScale::Linear,
+            length_share: 1.0,
+            ..Default::default()
+        },
+        curvebook_doc::AxisSegment {
+            min: Some(14.0),
+            max: Some(25.0),
+            scale: curvebook_math::AxisScale::Linear,
+            length_share: 1.0,
+            ..Default::default()
+        },
+    ];
+    let sc_broken = run_with_method(TwoGroupMethod::UnpairedT, false, Some(seg_broken));
+    assert!(sc_broken.warnings.iter().any(|w| w.code == "estimation_plot_segmented_y_unsupported"));
+
+    let seg_log = vec![curvebook_doc::AxisSegment { scale: curvebook_math::AxisScale::Log10, ..Default::default() }];
+    let sc_log_lin = run_with_method(TwoGroupMethod::UnpairedT, false, Some(seg_log.clone()));
+    assert!(sc_log_lin.warnings.iter().any(|w| w.code == "estimation_plot_nonlinear_y_unsupported"));
+    let sc_log_ratio = run_with_method(TwoGroupMethod::RatioPairedT, true, Some(seg_log));
+    assert!(sc_log_ratio.warnings.is_empty(), "RatioPairedT on Log10 should not warn: {:?}", sc_log_ratio.warnings);
+
+    // CUC-4 #4: Unequal paired MultipleVariables with Label IDs matches by subject ID and drops unmatched dots.
+    let mut mv = MultipleVariablesTable::new(3, 5).expect("mv");
+    mv.variables[0].title = String::from("Subject");
+    mv.variables[0].lock_role(VariableRole::Label);
+    mv.variables[1].title = String::from("Arm");
+    mv.variables[1].lock_role(VariableRole::Categorical);
+    mv.variables[2].title = String::from("Resp");
+    let rows = [("S1", "Pre", 10.0), ("S2", "Pre", 12.0), ("S2", "Post", 15.0), ("S1", "Post", 13.0), ("S3", "Post", 99.0)];
+    for (r, (s, arm, y)) in rows.into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(s);
+        mv.variables[1].cells[r] = Cell::text(arm);
+        mv.variables[2].cells[r] = Cell::number(y);
+    }
+    let ds_mv = DataSheet::new(SheetId::new("mv-unequal"), "MV Paired", TableArchetype::MultipleVariables(mv)).expect("ds_mv");
+    let mut gs_mv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-unequal"), &ds_mv).expect("gs_mv");
+    gs_mv.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_mv.spec.estimation_paired_lines = true;
+    let mut doc_mv = ProjectDocument::default();
+    doc_mv.add_data_sheet(ds_mv).expect("add mv");
+    let sc_mv = compile_graph(&gs_mv, &doc_mv).expect("compile mv unequal");
+    assert!(sc_mv.warnings.iter().any(|w| w.code == "unmatched_mv_paired_observations_omitted"));
+    assert_eq!(sc_mv.plotted_points.len(), 4, "unmatched S3 must be omitted from plotted points too");
+    // Paired difference (S1: 13-10=3, S2: 15-12=3) -> Δ = 3 (exact match by subject ID, not occurrence order).
+    assert!(sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3"))));
+}

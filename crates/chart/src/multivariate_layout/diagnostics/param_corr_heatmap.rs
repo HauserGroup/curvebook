@@ -271,7 +271,12 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
 fn extract_tab_matrix(tab: &ResultTab, warnings: &mut Vec<ChartWarning>) -> ParamCorrMatrix {
     let orig_rows = tab.rows.len();
     let orig_cols = tab.column_headers.len();
-    let (n_rows, n_cols, _) = cap_heatmap_dimensions(orig_rows, orig_cols, warnings);
+    let (n_rows, n_cols, _) = if orig_rows > 0 && orig_rows == orig_cols {
+        let (k, truncated) = super::heatmap::cap_symmetric_heatmap_dimension(orig_rows, warnings);
+        (k, k, truncated)
+    } else {
+        cap_heatmap_dimensions(orig_rows, orig_cols, warnings)
+    };
     let mut raw = Vec::with_capacity(n_rows);
     for row in tab.rows.iter().take(n_rows) {
         let mut vals = Vec::with_capacity(n_cols);

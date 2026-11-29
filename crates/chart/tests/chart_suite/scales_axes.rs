@@ -842,6 +842,73 @@ fn render_annotations_supports_model_equation_boxes_with_stacked_fractions() {
     assert!(has_num_above && has_den_below, "numerator and denominator must bracket vinculum at y={vin_y}");
 }
 
+#[test]
+fn log_and_prob_tick_fallbacks_strip_incompatible_major_tick_interval() {
+    use curvebook_chart::scales::compute_axis_ticks_with_warnings;
+    let policy = LocaleNumberPolicy::publication();
+    let mut cfg = TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None };
+    let plot_rect = curvebook_chart::RectPt::new(40.0, 20.0, 200.0, 200.0);
+
+    // CUC-10: Log10 span < 1 decade ([0.02, 0.08]) with explicit decade interval = 1.0
+    // produces 0 real explicit decade ticks -> warns `major_tick_interval_ignored`, strips
+    // `major_tick_interval`, and emits clean sub-decade linear ticks (> 2 ticks, not `[lo, hi]`).
+    let mut seg_log10 =
+        AxisSegment { min: Some(0.02), max: Some(0.08), scale: AxisScale::Log10, major_tick_interval: Some(1.0), ..AxisSegment::default() };
+    let mut w_log10 = Vec::new();
+    let axis_log10 = ResolvedAxis::resolve(
+        &AxisSpec { segments: vec![seg_log10.clone()], ..AxisSpec::linear("Y") },
+        AxisOrientation::Vertical,
+        plot_rect,
+        None,
+        &mut w_log10,
+    );
+    let ticks_log10 = compute_axis_ticks_with_warnings(&axis_log10, cfg, &mut w_log10);
+    assert!(w_log10.iter().any(|w| w.code == "major_tick_interval_ignored"), "expected ignored warning: {w_log10:?}");
+    let majors_log10: Vec<f64> = ticks_log10.iter().filter(|t| t.kind == TickKind::Major).map(|t| t.value).collect();
+    assert!(majors_log10.len() >= 3, "sub-decade Log10 fallback must emit >= 3 clean ticks, got {majors_log10:?}");
+
+    // CUC-10: Log2 span ([2.2, 3.8]) with ignored interval = 2.0 also strips interval cleanly.
+    seg_log10.min = Some(2.2);
+    seg_log10.max = Some(3.8);
+    seg_log10.scale = AxisScale::Log2;
+    seg_log10.major_tick_interval = Some(2.0);
+    let mut w_log2 = Vec::new();
+    let axis_log2 = ResolvedAxis::resolve(
+        &AxisSpec { segments: vec![seg_log10], ..AxisSpec::linear("Y") },
+        AxisOrientation::Vertical,
+        plot_rect,
+        None,
+        &mut w_log2,
+    );
+    let ticks_log2 = compute_axis_ticks_with_warnings(&axis_log2, cfg, &mut w_log2);
+    assert!(w_log2.iter().any(|w| w.code == "major_tick_interval_ignored"));
+    let majors_log2: Vec<f64> = ticks_log2.iter().filter(|t| t.kind == TickKind::Major).map(|t| t.value).collect();
+    assert!(majors_log2.len() >= 3, "sub-octave Log2 fallback must emit >= 3 clean ticks, got {majors_log2:?}");
+
+    // CUC-10: Probit ([20.0, 30.0]) with out-of-range explicit step 200.0 ignores it and falls back cleanly.
+    cfg.auto_log_minor_ticks = false;
+    let mut w_prob = Vec::new();
+    let axis_probit = ResolvedAxis::resolve(
+        &AxisSpec {
+            segments: vec![AxisSegment {
+                min: Some(20.0),
+                max: Some(30.0),
+                scale: AxisScale::Probit,
+                major_tick_interval: Some(200.0),
+                ..AxisSegment::default()
+            }],
+            ..AxisSpec::linear("Y")
+        },
+        AxisOrientation::Vertical,
+        plot_rect,
+        None,
+        &mut w_prob,
+    );
+    let ticks_prob = compute_axis_ticks_with_warnings(&axis_probit, cfg, &mut w_prob);
+    assert!(w_prob.iter().any(|w| w.code == "major_tick_interval_ignored"));
+    assert!(ticks_prob.iter().filter(|t| t.kind == TickKind::Major).count() >= 2);
+}
+
 proptest! {
     #[test]
     fn prop_all_axis_scales_roundtrip_monotonically(u_frac in 0.05f64..0.95) {

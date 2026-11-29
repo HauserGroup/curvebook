@@ -28,8 +28,9 @@ struct BiplotScore {
     label: String,
     pc1: f64,
     pc2: f64,
-    group_idx: usize,
+    group_idx: Option<usize>,
     group_label: Option<String>,
+    source: SourceCellId,
 }
 
 struct BiplotLoading {
@@ -51,71 +52,104 @@ fn is_pca_result(res: &ResultSheet) -> bool {
         || (res.tabs.iter().any(|t| t.id == "pca-loadings") && res.tabs.iter().any(|t| t.id == "pca-eigenvalues"))
 }
 
-fn extract_optional_mv_groups(
+fn extract_optional_mv_meta(
     doc: &ProjectDocument,
     source_sheet_id: Option<&curvebook_doc::SheetId>,
     selected_cols: &[usize],
     expected_n: usize,
-) -> (Vec<Option<String>>, Vec<String>) {
+) -> (Vec<Option<String>>, Vec<String>, Option<Vec<SourceCellId>>) {
     let Some(sid) = source_sheet_id else {
-        return (vec![None; expected_n], Vec::new());
+        return (vec![None; expected_n], Vec::new(), None);
     };
     let Some(ds) = doc.data_sheet(sid) else {
-        return (vec![None; expected_n], Vec::new());
+        return (vec![None; expected_n], Vec::new(), None);
     };
-    let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
-        return (vec![None; expected_n], Vec::new());
-    };
-    let Some(cat_col) = mv.variables.iter().position(|v| v.role == VariableRole::Categorical) else {
-        return (vec![None; expected_n], Vec::new());
-    };
-    let num_cols: Vec<usize> = if selected_cols.is_empty() {
-        mv.variables
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
-            .map(|(i, _)| i)
-            .collect()
-    } else {
-        selected_cols.iter().copied().filter(|&c| c < mv.variables.len()).collect()
-    };
-    if num_cols.len() < 2 {
-        return (vec![None; expected_n], Vec::new());
-    }
-    let mut row_groups = Vec::new();
-    let mut group_names = Vec::new();
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-    for r in 0..mv.row_count() {
-        let complete =
-            num_cols.iter().all(|&c| mv.variables.get(c).and_then(|v| v.cells.get(r)).and_then(Cell::active_number).is_some_and(f64::is_finite));
-        if !complete {
-            continue;
-        }
-        let grp = mv.variables[cat_col].cells.get(r).and_then(|cell| {
-            if cell.excluded {
-                return None;
+    match &ds.archetype {
+        TableArchetype::MultipleVariables(mv) => {
+            let cat_col = mv.variables.iter().position(|v| v.role == VariableRole::Categorical);
+            let num_cols: Vec<usize> = if selected_cols.is_empty() {
+                mv.variables
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
+                    .map(|(i, _)| i)
+                    .collect()
+            } else {
+                selected_cols.iter().copied().filter(|&c| c < mv.variables.len()).collect()
+            };
+            if num_cols.len() < 2 {
+                return (vec![None; expected_n], Vec::new(), None);
             }
-            cell.active_text()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .or_else(|| cell.active_number().filter(|v| v.is_finite()).map(|v| format!("{v}")))
-        });
-        if let Some(ref g) = grp
-            && !seen.contains_key(g)
-        {
-            seen.insert(g.clone(), group_names.len());
-            group_names.push(g.clone());
+            let primary_col = num_cols[0];
+            let mut row_groups = Vec::new();
+            let mut group_names = Vec::new();
+            let mut row_sources = Vec::new();
+            let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+            for r in 0..mv.row_count() {
+                let complete = num_cols
+                    .iter()
+                    .all(|&c| mv.variables.get(c).and_then(|v| v.cells.get(r)).and_then(Cell::active_number).is_some_and(f64::is_finite));
+                if !complete {
+                    continue;
+                }
+                row_sources.push(SourceCellId { sheet_id: ds.id.clone(), row: r, col: primary_col, subcol: 0 });
+                let grp = cat_col.and_then(|cc| {
+                    let cell = mv.variables.get(cc)?.cells.get(r)?;
+                    if cell.excluded {
+                        return None;
+                    }
+                    cell.active_text()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| cell.active_number().filter(|v| v.is_finite()).map(|v| format!("{v}")))
+                });
+                if let Some(ref g) = grp
+                    && !seen.contains_key(g)
+                {
+                    seen.insert(g.clone(), group_names.len());
+                    group_names.push(g.clone());
+                }
+                row_groups.push(grp);
+            }
+            let sources_opt = (row_sources.len() == expected_n).then_some(row_sources);
+            if row_groups.len() != expected_n || group_names.is_empty() {
+                return (vec![None; expected_n], Vec::new(), sources_opt);
+            }
+            (row_groups, group_names, sources_opt)
         }
-        row_groups.push(grp);
+        TableArchetype::Column(col) => {
+            let cols: Vec<usize> = if selected_cols.is_empty() {
+                (0..col.data_sets.len()).collect()
+            } else {
+                selected_cols.iter().copied().filter(|&c| c < col.data_sets.len()).collect()
+            };
+            if cols.len() < 2 {
+                return (vec![None; expected_n], Vec::new(), None);
+            }
+            let primary_col = cols[0];
+            let mut row_sources = Vec::new();
+            for r in 0..col.row_count() {
+                let complete = cols.iter().all(|&c| {
+                    col.data_sets
+                        .get(c)
+                        .and_then(|d| d.cells.get(r))
+                        .and_then(|s| s.first())
+                        .and_then(Cell::active_number)
+                        .is_some_and(f64::is_finite)
+                });
+                if complete {
+                    row_sources.push(SourceCellId { sheet_id: ds.id.clone(), row: r, col: primary_col, subcol: 0 });
+                }
+            }
+            let sources_opt = (row_sources.len() == expected_n).then_some(row_sources);
+            (vec![None; expected_n], Vec::new(), sources_opt)
+        }
+        _ => (vec![None; expected_n], Vec::new(), None),
     }
-    if row_groups.len() != expected_n || group_names.is_empty() {
-        return (vec![None; expected_n], Vec::new());
-    }
-    (row_groups, group_names)
 }
 
 fn compute_biplot_from_datasheet(ds: &curvebook_doc::DataSheet, selected: &[usize], standardize: bool) -> Option<PcaBiplotExtracted> {
-    let (var_labels, obs_labels, rows, row_groups, group_names) = match &ds.archetype {
+    let (var_labels, obs_labels, rows, row_groups, group_names, row_sources) = match &ds.archetype {
         TableArchetype::MultipleVariables(mv) => {
             let num_cols: Vec<usize> = if selected.is_empty() {
                 mv.variables
@@ -130,6 +164,7 @@ fn compute_biplot_from_datasheet(ds: &curvebook_doc::DataSheet, selected: &[usiz
             if num_cols.len() < 2 {
                 return None;
             }
+            let primary_col = num_cols[0];
             let label_col = mv.variables.iter().position(|v| v.role == VariableRole::Label);
             let cat_col = mv.variables.iter().position(|v| v.role == VariableRole::Categorical);
             let v_labels: Vec<String> = num_cols.iter().map(|&c| mv.variables[c].title.clone()).collect();
@@ -137,6 +172,7 @@ fn compute_biplot_from_datasheet(ds: &curvebook_doc::DataSheet, selected: &[usiz
             let mut mat_rows = Vec::new();
             let mut r_groups = Vec::new();
             let mut g_names = Vec::new();
+            let mut r_sources = Vec::new();
             let mut seen: BTreeMap<String, usize> = BTreeMap::new();
             for r in 0..mv.row_count() {
                 let vals: Option<Vec<f64>> =
@@ -162,9 +198,10 @@ fn compute_biplot_from_datasheet(ds: &curvebook_doc::DataSheet, selected: &[usiz
                     o_labels.push(ol);
                     mat_rows.push(v);
                     r_groups.push(grp);
+                    r_sources.push(SourceCellId { sheet_id: ds.id.clone(), row: r, col: primary_col, subcol: 0 });
                 }
             }
-            (v_labels, o_labels, mat_rows, r_groups, g_names)
+            (v_labels, o_labels, mat_rows, r_groups, g_names, r_sources)
         }
         TableArchetype::Column(col) => {
             if col.subcolumn_mode.is_pre_summarized() || col.data_sets.len() < 2 {
@@ -178,19 +215,22 @@ fn compute_biplot_from_datasheet(ds: &curvebook_doc::DataSheet, selected: &[usiz
             if cols.len() < 2 {
                 return None;
             }
+            let primary_col = cols[0];
             let v_labels: Vec<String> = cols.iter().map(|&c| col.data_sets[c].title.clone()).collect();
             let mut o_labels = Vec::new();
             let mut mat_rows = Vec::new();
+            let mut r_sources = Vec::new();
             for r in 0..col.row_count() {
                 let vals: Option<Vec<f64>> =
                     cols.iter().map(|&c| col.data_sets.get(c)?.cells.get(r)?.first()?.active_number().filter(|v| v.is_finite())).collect();
                 if let Some(v) = vals {
                     o_labels.push(format!("Row {}", r + 1));
                     mat_rows.push(v);
+                    r_sources.push(SourceCellId { sheet_id: ds.id.clone(), row: r, col: primary_col, subcol: 0 });
                 }
             }
             let n = mat_rows.len();
-            (v_labels, o_labels, mat_rows, vec![None; n], Vec::new())
+            (v_labels, o_labels, mat_rows, vec![None; n], Vec::new(), r_sources)
         }
         _ => return None,
     };
@@ -218,13 +258,15 @@ fn compute_biplot_from_datasheet(ds: &curvebook_doc::DataSheet, selected: &[usiz
             let pc1 = *row.first()?;
             let pc2 = *row.get(1)?;
             let gl = row_groups.get(i).cloned().flatten();
-            let g_idx = gl.as_deref().and_then(|g| g_index.get(g).copied()).unwrap_or(0);
+            let g_idx = gl.as_deref().and_then(|g| g_index.get(g).copied());
+            let source = row_sources.get(i).cloned().unwrap_or_else(|| SourceCellId { sheet_id: ds.id.clone(), row: i, col: 0, subcol: 0 });
             Some(BiplotScore {
                 label: obs_labels.get(i).cloned().unwrap_or_else(|| format!("Obs {}", i + 1)),
                 pc1,
                 pc2,
                 group_idx: g_idx,
                 group_label: gl,
+                source,
             })
         })
         .collect();
@@ -263,8 +305,8 @@ fn extract_pca_biplot_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             let pc1_var_pct = ev_tab.and_then(|t| t.rows.first()).and_then(|r| r.get(1)).and_then(result_cell_num);
             let pc2_var_pct = ev_tab.and_then(|t| t.rows.get(1)).and_then(|r| r.get(1)).and_then(result_cell_num);
 
-            let (row_groups, group_names) =
-                extract_optional_mv_groups(doc, res.analysis.source_sheet_id.as_ref(), &res.analysis.selected_data_sets, st.rows.len());
+            let (row_groups, group_names, row_sources) =
+                extract_optional_mv_meta(doc, res.analysis.source_sheet_id.as_ref(), &res.analysis.selected_data_sets, st.rows.len());
             let mut g_index: BTreeMap<&str, usize> = BTreeMap::new();
             for (idx, name) in group_names.iter().enumerate() {
                 g_index.insert(name.as_str(), idx);
@@ -278,13 +320,20 @@ fn extract_pca_biplot_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
                     let pc1 = result_cell_num(row.first()?)?;
                     let pc2 = result_cell_num(row.get(1)?)?;
                     let gl = row_groups.get(i).cloned().flatten();
-                    let g_idx = gl.as_deref().and_then(|g| g_index.get(g).copied()).unwrap_or(0);
+                    let g_idx = gl.as_deref().and_then(|g| g_index.get(g).copied());
+                    let source = row_sources.as_ref().and_then(|srcs| srcs.get(i).cloned()).unwrap_or_else(|| SourceCellId {
+                        sheet_id: res.id.clone(),
+                        row: i,
+                        col: 0,
+                        subcol: 0,
+                    });
                     Some(BiplotScore {
                         label: st.row_labels.get(i).cloned().unwrap_or_else(|| format!("Obs {}", i + 1)),
                         pc1,
                         pc2,
                         group_idx: g_idx,
                         group_label: gl,
+                        source,
                     })
                 })
                 .collect();
@@ -421,13 +470,17 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     }
 
     // 2. Observation score scatter markers.
-    let sheet_id = graph.spec.primary_source_sheet_id.clone();
+    let ungrouped_color = Rgba8::rgb(125, 132, 144);
     let show_obs_labels = data.scores.len() <= 28;
-    for (idx, sc) in data.scores.iter().enumerate() {
+    for sc in &data.scores {
         let (Some((_, px)), Some((_, py))) = (x_axis.map_value(sc.pc1), y_axis.map_value(sc.pc2)) else {
             continue;
         };
-        let col = graph.spec.palette.color_at(sc.group_idx);
+        let col = if data.group_names.is_empty() {
+            graph.spec.palette.color_at(0)
+        } else {
+            sc.group_idx.map_or(ungrouped_color, |gi| graph.spec.palette.color_at(gi))
+        };
         let marker = MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: MarkerFillMode::Filled,
@@ -451,8 +504,8 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         scene.plotted_points.push(PlottedPointMeta {
             center_pt: center,
             radius_pt: 3.5,
-            source_cell: SourceCellId { sheet_id: sheet_id.clone(), row: idx, col: 0, subcol: 0 },
-            series_label: sc.group_label.clone().unwrap_or_else(|| String::from("Scores")),
+            source_cell: sc.source.clone(),
+            series_label: sc.group_label.clone().unwrap_or_else(|| String::from(if data.group_names.is_empty() { "Scores" } else { "Ungrouped" })),
             value_summary: format!("{}: PC1={}, PC2={}", sc.label, format_point_value(sc.pc1), format_point_value(sc.pc2)),
         });
     }
@@ -518,10 +571,16 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
 
     // 4. Compact group legend when categorical groups colored the score points.
     if !data.group_names.is_empty() && graph.spec.legend.visible {
+        let has_ungrouped = data.scores.iter().any(|s| s.group_idx.is_none());
+        let max_named = if has_ungrouped { 7 } else { 8 };
+        let mut legend_entries: Vec<(Rgba8, String)> =
+            data.group_names.iter().take(max_named).enumerate().map(|(idx, gname)| (graph.spec.palette.color_at(idx), gname.clone())).collect();
+        if has_ungrouped {
+            legend_entries.push((ungrouped_color, String::from("Ungrouped")));
+        }
         let mut ly = r.y + 10.0;
         let lx = r.right() - 6.0;
-        for (idx, gname) in data.group_names.iter().take(8).enumerate() {
-            let col = graph.spec.palette.color_at(idx);
+        for (col, gname) in legend_entries {
             let m = MarkerStyle {
                 shape: MarkerShape::Circle,
                 fill_mode: MarkerFillMode::Filled,
@@ -532,7 +591,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
             };
             emit_marker(&mut scene.primitives, PointPt::new(lx - 4.0, ly - 2.5), &m, Some(r));
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: RichText::plain(gname.clone()),
+                rich: RichText::plain(gname),
                 anchor_pt: PointPt::new(lx - 10.0, ly),
                 anchor: TextAnchor::End,
                 font_size_pt: 7.5,

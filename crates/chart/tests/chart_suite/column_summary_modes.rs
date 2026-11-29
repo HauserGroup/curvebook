@@ -213,3 +213,168 @@ fn column_mean_sd_and_sem_render_symmetric_whiskers_and_warn_on_multi_row_unpool
         );
     }
 }
+
+#[test]
+fn percentile_whiskers_match_type6_quartiles_and_bar_width_overrides_honor_superimposed_mv_and_contingency() {
+    use curvebook_doc::{
+        ContingencyTable, GroupedArrangement, GroupedTable, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, VariableRole,
+    };
+
+    // N8-1: [0, 10, 20], [0, 10, 20, 30], and [0, 10, 20, 30, 40] with Percentile10To90 must
+    // never render whiskers inside the Q1..Q3 box.
+    for (vals, expect_outer_stems) in [(vec![0.0, 10.0, 20.0], false), (vec![0.0, 10.0, 20.0, 30.0], true), (vec![0.0, 10.0, 20.0, 30.0, 40.0], true)]
+    {
+        let mut col = ColumnTable::new(ColumnDesignHint::default(), 1, vals.len()).unwrap();
+        col.data_sets[0].title = String::from("BoxSeries");
+        col.data_sets[0].cells = vals.iter().map(|&v| vec![Cell::number(v)]).collect();
+        let mut doc = ProjectDocument::new("Box Whisker Type6").unwrap();
+        doc.add_data_sheet(DataSheet::new("col-box", "Box", TableArchetype::Column(col)).unwrap()).unwrap();
+        let mut spec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+        spec.series[0].gdo = GraphicalDataObject::BoxAndWhisker {
+            whiskers: WhiskerMethod::Percentile10To90,
+            fill_color: Rgba8::rgba(140, 180, 220, 200),
+            stroke_color: Rgba8::BLACK,
+            show_outliers: true,
+            show_all_points: false,
+        };
+        let gs = GraphSheet {
+            id: SheetId::new("g-box"),
+            title: String::from("Box"),
+            initialized: true,
+            spec,
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        };
+        let scene = compile_graph(&gs, &doc).unwrap();
+        let boxes = filled_bar_rects(&scene);
+        assert_eq!(boxes.len(), 1);
+        let (_, box_top_y, _, box_bot_y) = boxes[0];
+        let stems = vertical_error_bar_stem_endpoints(&scene);
+        if expect_outer_stems {
+            assert!(!stems.is_empty(), "expected outer whisker stems for {vals:?}");
+            // In screen Y (top smaller, bottom larger), upper whisker goes <= box_top_y and lower goes >= box_bot_y.
+            let min_whisker_y = stems.iter().map(|s| s.1).fold(f64::INFINITY, f64::min);
+            let max_whisker_y = stems.iter().map(|s| s.2).fold(f64::NEG_INFINITY, f64::max);
+            assert!(min_whisker_y < box_top_y - 1.0, "upper whisker ({min_whisker_y}) must extend above box top ({box_top_y}) for {vals:?}");
+            assert!(max_whisker_y > box_bot_y + 1.0, "lower whisker ({max_whisker_y}) must extend below box bottom ({box_bot_y}) for {vals:?}");
+        } else {
+            // For n=3, Type-6 P10 == Q1 == 0 and P90 == Q3 == 20, so no whisker stem lies strictly inside Q1..Q3.
+            assert!(
+                stems.iter().all(|s| s.1 <= box_top_y + 1e-6 && s.2 >= box_bot_y - 1e-6),
+                "no whisker stem may lie inside box ({box_top_y}..{box_bot_y}) for {vals:?}: {stems:?}"
+            );
+        }
+    }
+
+    // DELTA-sci-3: Grouped Superimposed bars narrow rank >= 1 bars even when bar_width_override_pt is set.
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 1).unwrap();
+    grp.data_sets[0].cells = vec![vec![Cell::number(18.0)]];
+    grp.data_sets[1].cells = vec![vec![Cell::number(12.0)]];
+    let mut doc_sup = ProjectDocument::new("Superimposed").unwrap();
+    doc_sup.add_data_sheet(DataSheet::new("grp-sup", "Sup", TableArchetype::Grouped(grp)).unwrap()).unwrap();
+    let mut spec_sup = GraphSpec::default_for_data_sheet(&doc_sup.data_sheets[0]);
+    spec_sup.grouped_arrangement = GroupedArrangement::Superimposed;
+    let c_back = Rgba8::rgb(200, 60, 60);
+    let c_front = Rgba8::rgb(60, 60, 200);
+    for (idx, c) in [(0, c_back), (1, c_front)] {
+        spec_sup.series[idx].bar_width_override_pt = Some(25.0);
+        spec_sup.series[idx].gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: c,
+            border_color: c,
+            border_width_pt: 1.0,
+            replicate_overlay: None,
+        };
+    }
+    let gs_sup = GraphSheet {
+        id: SheetId::new("g-sup"),
+        title: String::from("Sup"),
+        initialized: true,
+        spec: spec_sup,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    let sc_sup = compile_graph(&gs_sup, &doc_sup).unwrap();
+    let widths_sup: Vec<f64> = filled_bar_rects(&sc_sup).into_iter().map(|(x0, _, x1, _)| x1 - x0).collect();
+    assert_eq!(widths_sup.len(), 2);
+    assert!((widths_sup[0] - 25.0).abs() < 1e-6, "back superimposed bar should be 25pt: {widths_sup:?}");
+    assert!((widths_sup[1] - 22.0).abs() < 1e-6, "front superimposed bar should narrow by 0.88 -> 22pt: {widths_sup:?}");
+
+    // DELTA-sci-4a: Multivariate Categorical BarWithReplicates & FloatingBar honor bar_width_override_pt.
+    let mut mv = MultipleVariablesTable::new(2, 4).unwrap();
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    for (r, (g, y)) in [("A", 10.0), ("A", 14.0), ("B", 20.0), ("B", 26.0)].into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(g);
+        mv.variables[1].cells[r] = Cell::number(y);
+    }
+    let mut doc_mv = ProjectDocument::new("MV Width").unwrap();
+    doc_mv.add_data_sheet(DataSheet::new("mv-w", "MV", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    for gdo in [
+        GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: Rgba8::rgb(80, 130, 200),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: None,
+        },
+        GraphicalDataObject::FloatingBar {
+            summary: Some(SummaryMeasure::Mean),
+            fill_color: Rgba8::rgb(80, 180, 130),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+        },
+    ] {
+        let mut spec_mv = GraphSpec::default_for_data_sheet(&doc_mv.data_sheets[0]);
+        spec_mv.multivariate = Some(MultivariateGraphEncoding {
+            plot_mode: MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars: None },
+            x_column: 0,
+            y_column: 1,
+            color: curvebook_doc::ColorChannelMapping::Constant(Rgba8::rgb(0, 114, 178)),
+            size: curvebook_doc::SizeChannelMapping::Constant { radius_pt: 4.0 },
+            label_column: None,
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+        spec_mv.series[1].bar_width_override_pt = Some(19.0);
+        let gs_mv = GraphSheet {
+            id: SheetId::new("g-mv-w"),
+            title: String::from("MV W"),
+            initialized: true,
+            spec: spec_mv,
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        };
+        let sc_mv = compile_graph(&gs_mv, &doc_mv).unwrap();
+        let mv_widths: Vec<f64> = filled_bar_rects(&sc_mv).into_iter().map(|(x0, _, x1, _)| x1 - x0).collect();
+        assert_eq!(mv_widths.len(), 2);
+        assert!(mv_widths.iter().all(|&w| (w - 19.0).abs() < 1e-6), "expected 19pt MV bars, got {mv_widths:?}");
+    }
+
+    // DELTA-sci-4b: Contingency Grouped bars honor per-series bar_width_override_pt.
+    let mut ct = ContingencyTable::new(2, 2).unwrap();
+    ct.data_sets[0].cells = vec![vec![Cell::number(12.0)], vec![Cell::number(18.0)]];
+    ct.data_sets[1].cells = vec![vec![Cell::number(24.0)], vec![Cell::number(15.0)]];
+    let mut doc_ct = ProjectDocument::new("Contingency Width").unwrap();
+    doc_ct.add_data_sheet(DataSheet::new("ct-w", "CT", TableArchetype::Contingency(ct)).unwrap()).unwrap();
+    let mut spec_ct = GraphSpec::default_for_data_sheet(&doc_ct.data_sheets[0]);
+    spec_ct.grouped_arrangement = GroupedArrangement::Interleaved;
+    spec_ct.series[0].bar_width_override_pt = Some(15.0);
+    spec_ct.series[1].bar_width_override_pt = Some(9.0);
+    let gs_ct = GraphSheet {
+        id: SheetId::new("g-ct-w"),
+        title: String::from("CT W"),
+        initialized: true,
+        spec: spec_ct,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    let sc_ct = compile_graph(&gs_ct, &doc_ct).unwrap();
+    let ct_widths: Vec<f64> = filled_bar_rects(&sc_ct).into_iter().map(|(x0, _, x1, _)| x1 - x0).collect();
+    assert_eq!(ct_widths.len(), 4);
+    assert!((ct_widths[0] - 15.0).abs() < 1e-6 && (ct_widths[1] - 9.0).abs() < 1e-6, "contingency bars must honor overrides: {ct_widths:?}");
+}

@@ -256,7 +256,11 @@ fn prepare_superimposed_items(items: &mut Vec<CategorySlotItem>) {
             }
             for (rank_at_x, &(_, pos)) in cluster.iter().enumerate().skip(1) {
                 if matches!(items[pos].gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. }) {
-                    items[pos].slot_width_data *= (1.0 - 0.12 * (rank_at_x as f64).min(4.0)).max(0.35);
+                    let narrow = (1.0 - 0.12 * (rank_at_x as f64).min(4.0)).max(0.35);
+                    items[pos].slot_width_data *= narrow;
+                    if let Some(ref mut w_pt) = items[pos].bar_width_override_pt {
+                        *w_pt *= narrow;
+                    }
                 }
             }
         }

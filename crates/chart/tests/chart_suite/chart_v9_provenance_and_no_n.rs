@@ -1,7 +1,7 @@
 //! Chart rendering tests for schema v9 imported curve overlay labels, imported-hook isolation,
 //! and 2-subcolumn `SubcolumnMode::MeanSd` / `MeanSem` error bars (schema v9 §3.4, §3.5).
 
-use curvebook_chart::{ScenePrimitive, compile_graph, extract_fit_summary_entries};
+use curvebook_chart::{PathCmd, ScenePrimitive, compile_graph, extract_fit_summary_entries};
 use curvebook_doc::{
     AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, CurveSamplePoint, DataSheet, ErrorBarMetric, ErrorBarSpec, FittedCurveOverlay, GraphSheet,
     GraphSpec, ProjectDocument, RegressionOverlaySpec, ResultScalarEntry, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype,
@@ -101,6 +101,7 @@ fn v9_mean_sd_and_mean_sem_plot_error_bars_and_warn_when_ci95_requested() {
     doc.add_data_sheet(DataSheet::new("xy-sd", "XY MeanSd", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
     let mut gspec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+    gspec.series[0].x_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sem, ..ErrorBarSpec::default() });
     gspec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
     let gs_sd = GraphSheet {
         id: SheetId::new("g-xy-sd"),
@@ -114,6 +115,28 @@ fn v9_mean_sd_and_mean_sem_plot_error_bars_and_warn_when_ci95_requested() {
     let scene_sd = compile_graph(&gs_sd, &doc).unwrap();
     assert!(!scene_sd.primitives.is_empty());
     assert!(!scene_sd.warnings.iter().any(|w| w.code == "missing_sample_size_for_ci"));
+    // TA-6: Verify actual XY vertical MeanSd and horizontal MeanSem error-bar stems centered on each point.
+    assert_eq!(scene_sd.plotted_points.len(), 3);
+    for pt in &scene_sd.plotted_points {
+        let has_vert_stem = scene_sd.primitives.iter().any(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) }
+                    if matches!(path.commands.as_slice(), [PathCmd::MoveTo(a), PathCmd::LineTo(b)]
+                        if (a.x - b.x).abs() < 1e-4 && (a.x - pt.center_pt.x).abs() < 1e-4 && (a.y - b.y).abs() > 2.0)
+            )
+        });
+        let has_horiz_stem = scene_sd.primitives.iter().any(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) }
+                    if matches!(path.commands.as_slice(), [PathCmd::MoveTo(a), PathCmd::LineTo(b)]
+                        if (a.y - b.y).abs() < 1e-4 && (a.y - pt.center_pt.y).abs() < 1e-4 && (a.x - b.x).abs() > 2.0)
+            )
+        });
+        assert!(has_vert_stem, "expected vertical MeanSd error bar stem at {:?}", pt.center_pt);
+        assert!(has_horiz_stem, "expected horizontal MeanSem error bar stem at {:?}", pt.center_pt);
+    }
 
     // Requesting 95% CI on MeanSd (no N) emits `missing_sample_size_for_ci` warning without panicking.
     gspec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::ConfidenceInterval95, ..ErrorBarSpec::default() });
@@ -150,4 +173,24 @@ fn v9_mean_sd_and_mean_sem_plot_error_bars_and_warn_when_ci95_requested() {
     };
     let scene_col = compile_graph(&gs_col, &doc).unwrap();
     assert!(!scene_col.primitives.is_empty());
+    let vert_stems: Vec<(f64, f64, f64)> = scene_col
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } => {
+                if let [PathCmd::MoveTo(a), PathCmd::LineTo(b)] = path.commands.as_slice()
+                    && (a.x - b.x).abs() < 1e-4
+                    && (a.y - b.y).abs() > 2.0
+                    && a.x > scene_col.plot_rect_pt.x + 1.0
+                    && a.x < scene_col.plot_rect_pt.right() - 1.0
+                {
+                    Some((a.x, a.y.min(b.y), a.y.max(b.y)))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(vert_stems.len() >= 2, "expected Column MeanSem vertical error-bar stems for both bars, got {vert_stems:?}");
 }

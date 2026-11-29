@@ -45,6 +45,8 @@ fn is_tabular_homoscedasticity_tab(tab: &ResultTab) -> bool {
             | "glm-logistic-classification"
             | "pca-scores"
             | "pca-standardized-data"
+            | "cox-snell-residuals"
+            | "cox-covariate-residuals"
     ) {
         return false;
     }
@@ -204,11 +206,24 @@ fn emit_homoscedasticity_reference_line(
     for seg_x in &x_axis.segments {
         let sx0 = seg_x.domain_min.min(seg_x.domain_max);
         let sx1 = seg_x.domain_min.max(seg_x.domain_max);
-        let sy0 = (intercept + slope * sx0).max(0.0);
-        let sy1 = (intercept + slope * sx1).max(0.0);
+        let raw_y0 = intercept + slope * sx0;
+        let raw_y1 = intercept + slope * sx1;
+        if raw_y0 < 0.0 && raw_y1 < 0.0 {
+            continue;
+        }
+        let (cx0, sy0, cx1, sy1) = if raw_y0 < 0.0 && slope > 0.0 {
+            ((-intercept / slope).clamp(sx0, sx1), 0.0, sx1, raw_y1)
+        } else if raw_y1 < 0.0 && slope < 0.0 {
+            (sx0, raw_y0, (-intercept / slope).clamp(sx0, sx1), 0.0)
+        } else {
+            (sx0, raw_y0.max(0.0), sx1, raw_y1.max(0.0))
+        };
+        if (cx1 - cx0).abs() <= 1e-12 && (sy1 - sy0).abs() <= 1e-12 {
+            continue;
+        }
         if let (Some(px0), Some(px1), Some((_, py0)), Some((_, py1))) = (
-            seg_x.mapping().map_value(sx0, seg_x.span_start_pt, seg_x.span_end_pt),
-            seg_x.mapping().map_value(sx1, seg_x.span_start_pt, seg_x.span_end_pt),
+            seg_x.mapping().map_value(cx0, seg_x.span_start_pt, seg_x.span_end_pt),
+            seg_x.mapping().map_value(cx1, seg_x.span_start_pt, seg_x.span_end_pt),
             y_axis.map_value(sy0),
             y_axis.map_value(sy1),
         ) {
@@ -265,7 +280,7 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
         }
     }
 
-    if has_blocked_matching_result(graph, doc, is_homoscedasticity_result) {
+    if has_blocked_matching_result(graph, doc, is_homoscedasticity_result) || doc.result_sheet(&graph.spec.primary_source_sheet_id).is_some() {
         return default_out(Vec::new(), "Predicted Value", "|Residual|", None);
     }
 
@@ -481,6 +496,72 @@ fn extract_grouped_table_spread(sheet_id: &curvebook_doc::SheetId, g: &curvebook
 }
 
 fn extract_factorial_group_spread(res: &ResultSheet, fac: &FactorialAnovaSpec, graph: &GraphSheet, doc: &ProjectDocument) -> Vec<DiagPoint> {
+    if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
+        let from_ds = match &ds.archetype {
+            TableArchetype::Grouped(g) => extract_grouped_table_spread(&ds.id, g, &res.analysis.selected_data_sets),
+            TableArchetype::MultipleVariables(mv) => {
+                let y_col = fac
+                    .response_column
+                    .or_else(|| mv.variables.iter().position(|v| matches!(v.role, VariableRole::Continuous | VariableRole::Calculated)));
+                if let Some(yi) = y_col {
+                    let factor_cols: Vec<usize> = if !fac.multifactor_columns.is_empty() {
+                        fac.multifactor_columns.iter().copied().filter(|&c| c < mv.variables.len() && c != yi).collect()
+                    } else {
+                        mv.variables.iter().enumerate().filter(|&(i, v)| i != yi && v.role == VariableRole::Categorical).map(|(i, _)| i).collect()
+                    };
+                    if factor_cols.is_empty() {
+                        Vec::new()
+                    } else {
+                        let mut cells: BTreeMap<Vec<String>, Vec<(f64, usize)>> = BTreeMap::new();
+                        for r in 0..mv.row_count() {
+                            let Some(y) = mv.variables.get(yi).and_then(|v| v.cells.get(r)).and_then(|c| c.active_number()).filter(|v| v.is_finite())
+                            else {
+                                continue;
+                            };
+                            let mut key = Vec::with_capacity(factor_cols.len());
+                            let mut valid = true;
+                            for &fc in &factor_cols {
+                                if let Some(tok) = mv.variables.get(fc).and_then(|v| cell_token(v, r)) {
+                                    key.push(tok);
+                                } else {
+                                    valid = false;
+                                    break;
+                                }
+                            }
+                            if valid {
+                                cells.entry(key).or_default().push((y, r));
+                            }
+                        }
+                        let mut out = Vec::new();
+                        for (key, items) in cells {
+                            if items.is_empty() {
+                                continue;
+                            }
+                            let mean = items.iter().map(|(v, _)| *v).sum::<f64>() / (items.len() as f64);
+                            let lbl = key.join(" / ");
+                            for (y, r) in items {
+                                out.push(DiagPoint {
+                                    x: mean,
+                                    y: (y - mean).abs(),
+                                    label: Some(lbl.clone()),
+                                    source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: yi, subcol: 0 },
+                                    series_label: lbl.clone(),
+                                });
+                            }
+                        }
+                        out
+                    }
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        };
+        if !from_ds.is_empty() {
+            return from_ds;
+        }
+    }
+
     if let Some(tab) = res.tabs.iter().find(|t| t.id == "consolidated-data")
         && tab.column_headers.len() >= 2
     {
@@ -510,12 +591,7 @@ fn extract_factorial_group_spread(res: &ResultSheet, fac: &FactorialAnovaSpec, g
                     x: mean,
                     y: (y - mean).abs(),
                     label: Some(lbl.clone()),
-                    source: SourceCellId {
-                        sheet_id: res.analysis.source_sheet_id.clone().unwrap_or_else(|| res.id.clone()),
-                        row: row_idx,
-                        col: 0,
-                        subcol: 0,
-                    },
+                    source: SourceCellId { sheet_id: res.id.clone(), row: row_idx, col: val_col, subcol: 0 },
                     series_label: lbl.clone(),
                 });
             }
@@ -525,62 +601,5 @@ fn extract_factorial_group_spread(res: &ResultSheet, fac: &FactorialAnovaSpec, g
         }
     }
 
-    let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) else {
-        return Vec::new();
-    };
-    match &ds.archetype {
-        TableArchetype::Grouped(g) => extract_grouped_table_spread(&ds.id, g, &res.analysis.selected_data_sets),
-        TableArchetype::MultipleVariables(mv) => {
-            let y_col = fac
-                .response_column
-                .or_else(|| mv.variables.iter().position(|v| matches!(v.role, VariableRole::Continuous | VariableRole::Calculated)));
-            let Some(yi) = y_col else { return Vec::new() };
-            let factor_cols: Vec<usize> = if !fac.multifactor_columns.is_empty() {
-                fac.multifactor_columns.iter().copied().filter(|&c| c < mv.variables.len() && c != yi).collect()
-            } else {
-                mv.variables.iter().enumerate().filter(|&(i, v)| i != yi && v.role == VariableRole::Categorical).map(|(i, _)| i).collect()
-            };
-            if factor_cols.is_empty() {
-                return Vec::new();
-            }
-            let mut cells: BTreeMap<Vec<String>, Vec<(f64, usize)>> = BTreeMap::new();
-            for r in 0..mv.row_count() {
-                let Some(y) = mv.variables.get(yi).and_then(|v| v.cells.get(r)).and_then(|c| c.active_number()).filter(|v| v.is_finite()) else {
-                    continue;
-                };
-                let mut key = Vec::with_capacity(factor_cols.len());
-                let mut valid = true;
-                for &fc in &factor_cols {
-                    if let Some(tok) = mv.variables.get(fc).and_then(|v| cell_token(v, r)) {
-                        key.push(tok);
-                    } else {
-                        valid = false;
-                        break;
-                    }
-                }
-                if valid {
-                    cells.entry(key).or_default().push((y, r));
-                }
-            }
-            let mut out = Vec::new();
-            for (key, items) in cells {
-                if items.is_empty() {
-                    continue;
-                }
-                let mean = items.iter().map(|(v, _)| *v).sum::<f64>() / (items.len() as f64);
-                let lbl = key.join(" / ");
-                for (y, r) in items {
-                    out.push(DiagPoint {
-                        x: mean,
-                        y: (y - mean).abs(),
-                        label: Some(lbl.clone()),
-                        source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: yi, subcol: 0 },
-                        series_label: lbl.clone(),
-                    });
-                }
-            }
-            out
-        }
-        _ => Vec::new(),
-    }
+    Vec::new()
 }

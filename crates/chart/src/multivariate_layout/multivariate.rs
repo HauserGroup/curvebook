@@ -875,7 +875,16 @@ fn compile_categorical_summary(
         let slot_hi = x_axis.map_value((idx + 1) as f64).map_or(r.right(), |(_, pt)| pt);
         let slot_w = (slot_hi - slot_lo).abs().max(8.0);
         let color = graph.spec.palette.color_at(idx);
-        let box_w = (slot_w * 0.56).min(38.0);
+        let box_w = if matches!(gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. }) {
+            override_series_index
+                .and_then(|si| graph.spec.series.get(si))
+                .or_else(|| graph.spec.series.first())
+                .and_then(|s| s.bar_width_override_pt)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or_else(|| (slot_w * 0.56).min(38.0))
+        } else {
+            (slot_w * 0.56).min(38.0)
+        };
         let top_data_val = draw_categorical_summary_slot(
             scene,
             slot,

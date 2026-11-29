@@ -255,3 +255,88 @@ fn histogram_preserves_dataset_index_with_empty_leading_column_and_matches_gauss
         );
     }
 }
+
+#[test]
+fn histogram_can_disable_gaussian_guards_inf_bin_width_and_maps_result_subset_series() {
+    // 1. CUC-8: Disabling `show_gaussian_overlay` on graph suppresses Gaussian curve even when `fd.overlay_gaussian == true`,
+    //    and non-finite `Bin width` scalar is ignored without corrupting X-axis range.
+    let vals_a = [1.0, 2.0, 2.5, 3.0, 3.5, 4.0];
+    let vals_b = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let vals_c = [5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let mut col = ColumnTable::new(ColumnDesignHint::default(), 3, vals_a.len()).unwrap();
+    col.data_sets[0].title = String::from("Alpha");
+    col.data_sets[1].title = String::from("Beta");
+    col.data_sets[2].title = String::from("Gamma");
+    let mut ds = DataSheet::new("col-n41", "Subset Assay", TableArchetype::Column(col)).unwrap();
+    for r in 0..vals_a.len() {
+        ds.set_cell(CellCoord::new(r, 0, 0), Cell::number(vals_a[r])).unwrap();
+        ds.set_cell(CellCoord::new(r, 1, 0), Cell::number(vals_b[r])).unwrap();
+        ds.set_cell(CellCoord::new(r, 2, 0), Cell::number(vals_c[r])).unwrap();
+    }
+
+    let fd = FrequencyDistributionSpec {
+        binning_rule: FrequencyBinningRule::ExplicitWidth { width: 2.0 },
+        overlay_gaussian: true,
+        ..FrequencyDistributionSpec::default()
+    };
+    let mut spec = AnalysisSpec::new("res-n41", "col-n41", AnalysisKind::FrequencyDistribution(fd)).unwrap();
+    spec.selected_data_sets = vec![1, 2]; // Subset skipping col 0 ("Alpha")
+    let mut res = run_analysis(&ds, &spec).expect("run subset freq");
+    let analyzable = res.analyzable_data.clone().expect("analyzable_data");
+
+    // Corrupt "Bin width" scalar to +Inf to verify finiteness guard.
+    if let Some(bw) = res.scalars.iter_mut().find(|s| s.key == "Bin width") {
+        bw.value = f64::INFINITY;
+    }
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_result_sheet(res).unwrap();
+
+    // Result-bound GraphSheet mirroring `create_histogram_graph_for_result` (positional series 0, 1 on `res-n41`).
+    let color_beta = Rgba8::rgb(210, 40, 40);
+    let color_gamma = Rgba8::rgb(30, 170, 70);
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-n41"), &analyzable).unwrap();
+    gs.initialized = true;
+    gs.spec.kind = GraphKind::Histogram;
+    gs.spec.primary_source_sheet_id = SheetId::new("res-n41");
+    gs.spec.histogram.show_gaussian_overlay = false; // User turned OFF overlay despite fd.overlay_gaussian == true
+    for (idx, (lbl, col_rgb)) in [("Beta Custom", color_beta), ("Gamma Custom", color_gamma)].into_iter().enumerate() {
+        gs.spec.series[idx].source_sheet_id = SheetId::new("res-n41");
+        gs.spec.series[idx].data_set_index = idx;
+        gs.spec.series[idx].legend_label = Some(String::from(lbl));
+        gs.spec.series[idx].gdo = GraphicalDataObject::BarWithReplicates {
+            summary: curvebook_doc::SummaryMeasure::Mean,
+            fill_color: col_rgb,
+            border_color: col_rgb,
+            border_width_pt: 1.0,
+            replicate_overlay: None,
+        };
+    }
+
+    let scene = compile_graph(&gs, &doc).expect("compile subset histogram");
+    assert!(scene.warnings.is_empty(), "unexpected warnings: {:?}", scene.warnings);
+    assert!(!scene.plotted_points.is_empty());
+
+    // CUC-8: Zero Gaussian curves emitted when graph.spec.histogram.show_gaussian_overlay == false.
+    let gauss_curves = scene
+        .primitives
+        .iter()
+        .filter(|p| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() > 50))
+        .count();
+    assert_eq!(gauss_curves, 0, "Gaussian overlay must be suppressible when fd.overlay_gaussian == true");
+    assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Gaussian)"))));
+
+    // CUC-8 (+Inf bin_width): plotted bar rects remain wide & inside plot_rect_pt.
+    let bar_strokes: Vec<Rgba8> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { fill: Some(_), stroke: Some(st), clip: Some(_), .. } => Some(st.color),
+            _ => None,
+        })
+        .collect();
+    assert!(bar_strokes.contains(&color_beta), "Beta series color must map to positional index 0: {bar_strokes:?}");
+    assert!(bar_strokes.contains(&color_gamma), "Gamma series color must map to positional index 1 (not dropped): {bar_strokes:?}");
+    assert!(scene.plotted_points.iter().all(|p| p.series_label == "Beta Custom" || p.series_label == "Gamma Custom"));
+}

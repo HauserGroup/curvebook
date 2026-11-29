@@ -23,6 +23,15 @@ struct ContingencyMatrix {
     counts: Vec<Vec<f64>>,
 }
 
+fn contingency_bar_width_override(spec: &GraphSpec, s_idx: usize) -> Option<f64> {
+    spec.series
+        .iter()
+        .find(|s| s.data_set_index == s_idx)
+        .or_else(|| spec.series.first())
+        .and_then(|s| s.bar_width_override_pt)
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
 pub(super) fn compile_contingency(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
     let Some(mat) = extract_contingency_matrix(graph, doc, &mut scene.warnings) else {
         scene.warnings.push(ChartWarning::new("empty_contingency_data", "no contingency counts found"));
@@ -87,7 +96,7 @@ pub(super) fn compile_contingency(graph: &GraphSheet, doc: &ProjectDocument, sce
         let slot_right = x_axis.map_value((cat_idx + 1) as f64).map_or(r.right(), |(_, pt)| pt);
         let slot_w = (slot_right - slot_left).abs().max(8.0);
         if is_stacked {
-            let bar_w = (slot_w * 0.62).min(48.0);
+            let bar_w = contingency_bar_width_override(&graph.spec, 0).unwrap_or_else(|| (slot_w * 0.62).min(48.0));
             let mut acc = 0.0;
             for (s_idx, &val) in row_vals.iter().enumerate() {
                 if !val.is_finite() || val <= 0.0 {
@@ -129,12 +138,16 @@ pub(super) fn compile_contingency(graph: &GraphSheet, doc: &ProjectDocument, sce
                 acc = top_val;
             }
         } else if is_superimposed {
-            let base_w = (slot_w * 0.62).min(44.0);
+            let default_base_w = (slot_w * 0.62).min(44.0);
             let mut order: Vec<(usize, f64)> = row_vals.iter().copied().enumerate().collect();
             order.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()).then_with(|| a.0.cmp(&b.0)));
             for (rank, &(s_idx, val)) in order.iter().enumerate() {
                 let Some((_, y_top)) = y_axis.map_value(val) else { continue };
-                let bar_w = (base_w * (1.0 - 0.12 * (rank as f64).min(4.0))).max(4.0);
+                let narrow = (1.0 - 0.12 * (rank as f64).min(4.0)).max(0.35);
+                let bar_w = match contingency_bar_width_override(&graph.spec, s_idx) {
+                    Some(ov) => ov * narrow,
+                    None => (default_base_w * narrow).max(4.0),
+                };
                 let rect = RectPt::new(center_x - bar_w * 0.5, y_top.min(y_base_pt), bar_w, (y_base_pt - y_top).abs().max(0.5));
                 let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
                 scene.primitives.push(ScenePrimitive::Path {
@@ -148,20 +161,28 @@ pub(super) fn compile_contingency(graph: &GraphSheet, doc: &ProjectDocument, sce
             let n_s = mat.series_labels.len().max(1);
             let group_ratio = if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Separated) { 0.58 } else { 0.74 };
             let group_w = slot_w * group_ratio;
-            let bar_w = (group_w / (n_s as f64)).min(32.0);
-            let total_w = bar_w * (n_s as f64);
-            let start_x = center_x - total_w * 0.5;
+            let default_bar_w = (group_w / (n_s as f64)).min(32.0);
+            let col_geoms: Vec<(f64, f64)> = (0..n_s)
+                .map(|s_idx| match contingency_bar_width_override(&graph.spec, s_idx) {
+                    Some(ov) => (ov, ov + 1.0),
+                    None => ((default_bar_w - 1.0).max(2.0), default_bar_w),
+                })
+                .collect();
+            let total_w: f64 = col_geoms.iter().map(|&(_, step)| step).sum();
+            let mut x_left = center_x - total_w * 0.5;
             for (s_idx, &val) in row_vals.iter().enumerate() {
-                let Some((_, y_top)) = y_axis.map_value(val) else { continue };
-                let x_left = start_x + (s_idx as f64) * bar_w;
-                let rect = RectPt::new(x_left, y_top.min(y_base_pt), (bar_w - 1.0).max(2.0), (y_base_pt - y_top).abs().max(0.5));
-                let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::rect(rect),
-                    fill: Some(FillPaint::solid(color)),
-                    stroke: Some(bar_border),
-                    clip: Some(r),
-                });
+                let (drawn_w, step_w) = col_geoms.get(s_idx).copied().unwrap_or(((default_bar_w - 1.0).max(2.0), default_bar_w));
+                if let Some((_, y_top)) = y_axis.map_value(val) {
+                    let rect = RectPt::new(x_left, y_top.min(y_base_pt), drawn_w, (y_base_pt - y_top).abs().max(0.5));
+                    let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
+                    scene.primitives.push(ScenePrimitive::Path {
+                        path: Path2D::rect(rect),
+                        fill: Some(FillPaint::solid(color)),
+                        stroke: Some(bar_border),
+                        clip: Some(r),
+                    });
+                }
+                x_left += step_w;
             }
         }
     }

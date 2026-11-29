@@ -8,7 +8,7 @@ use curvebook_doc::{
 };
 use curvebook_math::sum::SummaryMoments;
 use curvebook_palette::{LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
-use curvebook_stats::common::{quantile_sorted, quartiles_hinge, sorted_finite};
+use curvebook_stats::common::{quantile_type6_sorted, quartiles_hinge, sorted_finite};
 
 use super::horizontal::HorizontalSlotBound;
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
@@ -868,8 +868,8 @@ fn compute_box_whiskers(sorted: &[f64], q1: f64, q3: f64, method: WhiskerMethod)
 }
 
 fn percentile_whiskers(sorted: &[f64], p_lo: f64, p_hi: f64) -> (f64, f64, Vec<usize>) {
-    let w_lo = quantile_sorted(sorted, p_lo).unwrap_or(0.0);
-    let w_hi = quantile_sorted(sorted, p_hi).unwrap_or(w_lo);
+    let w_lo = quantile_type6_sorted(sorted, p_lo).unwrap_or(0.0);
+    let w_hi = quantile_type6_sorted(sorted, p_hi).unwrap_or(w_lo);
     let outliers = sorted.iter().enumerate().filter_map(|(idx, &v)| (v < w_lo - 1e-12 || v > w_hi + 1e-12).then_some(idx)).collect();
     (w_lo, w_hi, outliers)
 }

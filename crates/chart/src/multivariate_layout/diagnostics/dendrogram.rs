@@ -61,8 +61,8 @@ fn extract_dendrogram_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             _ => (ClusterDirection::Rows, None, String::from("Hierarchical")),
         };
 
-        let use_columns = direction == ClusterDirection::Columns && res.tabs.iter().any(|t| t.id == "hierarchical-dendrogram-columns");
-        let dendro_tab = if use_columns {
+        let prefer_columns = direction == ClusterDirection::Columns && res.tabs.iter().any(|t| t.id == "hierarchical-dendrogram-columns");
+        let dendro_tab = if prefer_columns {
             res.tabs.iter().find(|t| t.id == "hierarchical-dendrogram-columns")
         } else {
             res.tabs
@@ -70,6 +70,7 @@ fn extract_dendrogram_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
                 .find(|t| t.id == "hierarchical-dendrogram")
                 .or_else(|| res.tabs.iter().find(|t| t.id == "hierarchical-dendrogram-columns"))
         }?;
+        let use_columns = dendro_tab.id == "hierarchical-dendrogram-columns";
 
         let n_leaves = dendro_tab.rows.len().saturating_add(1);
         if n_leaves < 2 {

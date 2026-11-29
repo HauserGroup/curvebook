@@ -83,11 +83,8 @@ fn series_spec_for_dataset(graph: &GraphSheet, data_set_index: usize) -> Option<
         .or_else(|| graph.spec.series.iter().find(|s| s.data_set_index == data_set_index))
 }
 
-fn series_colors_for_dataset(graph: &GraphSheet, data_set_index: usize, fallback_color: Rgba8) -> (Rgba8, Rgba8) {
-    let Some(spec) = series_spec_for_dataset(graph, data_set_index) else {
-        return (fallback_color, fallback_color);
-    };
-    match &spec.gdo {
+fn gdo_colors(gdo: &GraphicalDataObject, fallback_color: Rgba8) -> (Rgba8, Rgba8) {
+    match gdo {
         GraphicalDataObject::BarWithReplicates { fill_color, border_color, .. }
         | GraphicalDataObject::FloatingBar { fill_color, border_color, .. } => (*fill_color, *border_color),
         GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } | GraphicalDataObject::Violin { fill_color, stroke_color, .. } => {
@@ -103,6 +100,13 @@ fn series_colors_for_dataset(graph: &GraphSheet, data_set_index: usize, fallback
         }
         GraphicalDataObject::PartsOfWhole { .. } => (fallback_color, fallback_color),
     }
+}
+
+fn series_colors_for_dataset(graph: &GraphSheet, data_set_index: usize, fallback_color: Rgba8) -> (Rgba8, Rgba8) {
+    let Some(spec) = series_spec_for_dataset(graph, data_set_index) else {
+        return (fallback_color, fallback_color);
+    };
+    gdo_colors(&spec.gdo, fallback_color)
 }
 
 fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &FrequencyDistributionSpec) -> Option<CompiledHistogramData> {
@@ -132,17 +136,20 @@ fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &Fre
         edges.push(hi);
         centers.push(center);
     }
+    let fallback_bw = if edges.len() >= 2 { (edges[1] - edges[0]).abs().max(1e-12) } else { 1.0 };
     let bin_width = res
         .scalars
         .iter()
         .find(|s| s.key == "Bin width" && s.data_set_index.is_none())
         .map(|s| s.value)
-        .unwrap_or_else(|| if edges.len() >= 2 { (edges[1] - edges[0]).abs().max(1e-12) } else { 1.0 });
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(fallback_bw);
     let e_first = *edges.first()?;
     let e_last = *edges.last()?;
 
-    let show_gauss = graph.spec.histogram.show_gaussian_overlay || fd.overlay_gaussian;
+    let show_gauss = graph.spec.histogram.show_gaussian_overlay;
     let result_dsi_order: Vec<usize> = res.scalars.iter().filter(|sc| sc.key == "N").filter_map(|sc| sc.data_set_index).collect();
+    let result_bound_series = graph.spec.series.iter().any(|s| s.source_sheet_id == res.id);
     let mut out_series = Vec::with_capacity(series_count);
 
     for s_idx in 0..series_count {
@@ -156,12 +163,19 @@ fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &Fre
             bins.push(CompiledHistBin { edge_low, edge_high, center, value });
         }
 
-        let dsi = result_dsi_order.get(s_idx).copied().or_else(|| graph.spec.series.get(s_idx).map(|s| s.data_set_index)).unwrap_or(s_idx);
+        let orig_dsi = result_dsi_order.get(s_idx).copied();
+        let series_spec = if result_bound_series {
+            graph.spec.series.iter().find(|s| s.source_sheet_id == res.id && s.data_set_index == s_idx).or_else(|| graph.spec.series.get(s_idx))
+        } else {
+            orig_dsi.and_then(|d| series_spec_for_dataset(graph, d)).or_else(|| graph.spec.series.get(s_idx))
+        };
+        let dsi = orig_dsi.or_else(|| series_spec.map(|s| s.data_set_index)).unwrap_or(s_idx);
+        let palette_idx = if result_bound_series { s_idx } else { dsi };
         let summary_label = summary_tab.and_then(|st| st.row_labels.get(s_idx)).cloned();
-        let spec_label = series_spec_for_dataset(graph, dsi).and_then(|s| s.legend_label.clone());
+        let spec_label = series_spec.and_then(|s| s.legend_label.clone());
         let label = spec_label.or(summary_label).unwrap_or_else(|| format!("Series {}", dsi + 1));
-        let fallback = graph.spec.palette.color_at(dsi);
-        let (color, border_color) = series_colors_for_dataset(graph, dsi, fallback);
+        let fallback = graph.spec.palette.color_at(palette_idx);
+        let (color, border_color) = series_spec.map_or((fallback, fallback), |sp| gdo_colors(&sp.gdo, fallback));
 
         let gaussian = if show_gauss {
             let cached = if effective_mode == fd.output_mode {
@@ -398,7 +412,9 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
         (Some(lo), Some(hi)) if hi > lo => (lo, hi),
         _ => (0.0, 1.0),
     };
-    let x_pad = 0.15 * data.bin_width.max((e_last - e_first) * 0.02);
+    let span = e_last - e_first;
+    let safe_bw = if data.bin_width.is_finite() && data.bin_width > 0.0 { data.bin_width } else { span * 0.02 };
+    let x_pad = 0.15 * safe_bw.clamp(span * 0.02, span.max(1e-12) * 2.0);
     let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, r.x, r.right(), (e_first - x_pad, e_last + x_pad));
 
     let mut y_samples = vec![0.0_f64];

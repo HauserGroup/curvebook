@@ -70,7 +70,7 @@ fn max_square_heatmap_side() -> usize {
 ///
 /// Unlike [`cap_heatmap_dimensions`], rows and columns are truncated together so cell `(i, j)`
 /// keeps meaning `r(variable i, variable j)` and the unit diagonal stays on the diagonal.
-fn cap_symmetric_heatmap_dimension(n: usize, warnings: &mut Vec<ChartWarning>) -> (usize, bool) {
+pub(super) fn cap_symmetric_heatmap_dimension(n: usize, warnings: &mut Vec<ChartWarning>) -> (usize, bool) {
     let k = n.min(max_square_heatmap_side());
     let truncated = k < n;
     if truncated {

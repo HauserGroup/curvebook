@@ -581,7 +581,10 @@ fn explicit_log_major_ticks(lo: f64, hi: f64, base: f64, exp_step: f64, target_m
     if !t_lo.is_finite() || !t_hi.is_finite() || t_hi <= t_lo {
         return (Vec::new(), exp_step);
     }
-    let (exp_ticks, eff_step, _) = compute_safe_linear_ticks(t_lo, t_hi, Some(exp_step), target_major, warnings);
+    let (exp_ticks, eff_step, count) = compute_safe_linear_ticks(t_lo, t_hi, Some(exp_step), target_major, warnings);
+    if count < 2 {
+        return (Vec::new(), eff_step);
+    }
     let lo_tol = lo * (1.0 - 1e-9);
     let hi_tol = if hi <= f64::MAX / (1.0 + 1e-9) { hi * (1.0 + 1e-9) } else { f64::MAX };
     let majors = exp_ticks
@@ -706,7 +709,7 @@ fn log10_major_minor(
     }
 
     if majors.len() < 2 {
-        let (lin_maj, _) = linear_major_minor(seg, 4, warnings);
+        let (lin_maj, _) = linear_fallback_without_interval(seg, 4, warnings);
         if lin_maj.len() >= 2 {
             majors = lin_maj;
         }
@@ -761,7 +764,7 @@ fn log_base_major_minor(seg: &ResolvedSegment, base: f64, target_major: usize, w
         k = next_k;
     }
     if majors.len() < 2 {
-        return linear_major_minor(seg, 4, warnings);
+        return linear_fallback_without_interval(seg, 4, warnings);
     }
 
     let minors = compute_log_spaced_minors(&majors, seg.minor_ticks_per_interval);
@@ -798,8 +801,12 @@ fn candidate_prob_ticks(seg: &ResolvedSegment, candidates: &[f64], target_major:
     let lo = seg.domain_min.min(seg.domain_max);
     let hi = seg.domain_min.max(seg.domain_max);
     if let Some(step) = seg.major_tick_interval.filter(|s| s.is_finite() && *s > 0.0) {
-        let (raw_majors, _, _) = compute_safe_linear_ticks(lo, hi, Some(step), target_major, warnings);
-        let majors: Vec<f64> = raw_majors.into_iter().filter(|&v| v.is_finite() && scale_transform(seg.scale, v).is_some()).collect();
+        let (raw_majors, _, count) = compute_safe_linear_ticks(lo, hi, Some(step), target_major, warnings);
+        let majors: Vec<f64> = if count >= 2 {
+            raw_majors.into_iter().filter(|&v| v.is_finite() && scale_transform(seg.scale, v).is_some()).collect()
+        } else {
+            Vec::new()
+        };
         if majors.len() >= 2 {
             let minors = compute_transformed_prob_minors(seg, &majors);
             return (majors, minors);
@@ -828,7 +835,7 @@ fn candidate_prob_ticks(seg: &ResolvedSegment, candidates: &[f64], target_major:
         let minors = compute_transformed_prob_minors(seg, &majors);
         (majors, minors)
     } else {
-        linear_major_minor(seg, 4, warnings)
+        linear_fallback_without_interval(seg, 4, warnings)
     }
 }
 
@@ -853,7 +860,13 @@ fn reciprocal_major_minor(seg: &ResolvedSegment, target_major: usize, warnings: 
     let (t_majors, t_minors) = linear_major_minor(&temp_seg, target_major, warnings);
     let majors: Vec<f64> = t_majors.into_iter().filter_map(|t| scale_inverse(AxisScale::Reciprocal, t)).collect();
     let minors: Vec<f64> = t_minors.into_iter().filter_map(|t| scale_inverse(AxisScale::Reciprocal, t)).collect();
-    if majors.len() >= 2 { (majors, minors) } else { linear_major_minor(seg, target_major, warnings) }
+    if majors.len() >= 2 { (majors, minors) } else { linear_fallback_without_interval(seg, target_major, warnings) }
+}
+
+fn linear_fallback_without_interval(seg: &ResolvedSegment, target_major: usize, warnings: &mut Vec<ChartWarning>) -> (Vec<f64>, Vec<f64>) {
+    let mut fallback_seg = *seg;
+    fallback_seg.major_tick_interval = None;
+    linear_major_minor(&fallback_seg, target_major, warnings)
 }
 
 pub(super) fn clean_zero(v: f64) -> f64 {
