@@ -881,3 +881,67 @@ fn edge_07_large_span_baptista_pike_or_ci() {
     assert_approx_eq(lo_lg, 1.994_579_8, 1e-6, 1e-6, "BP large-total lo");
     assert_approx_eq(hi_lg, 2.005_435_8, 1e-6, 1e-6, "BP large-total hi");
 }
+
+#[test]
+fn edge_08_kw_untied_4x5_asymptotic_fallback_and_result_sheet_exact_p_disclosure() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, OneWayAnovaSpec, OneWayMethod, ResultCell, SheetId,
+        TableArchetype,
+    };
+    use curvebook_stats::run_analysis;
+
+    // N1-2: Untied 4 x 5 has C(20, 10) / 2 = 92_378 distinct splits > KW_EXACT_KGE4_MAX_SPLITS (50_000)
+    // and must fall back immediately to asymptotic chi-square(3) without stalling.
+    let g1 = [1.0, 5.0, 9.0, 13.0, 17.0];
+    let g2 = [2.0, 6.0, 10.0, 14.0, 18.0];
+    let g3 = [3.0, 7.0, 11.0, 15.0, 19.0];
+    let g4 = [4.0, 8.0, 12.0, 16.0, 20.0];
+    let kw_auto = kruskal_wallis_test(&[&g1, &g2, &g3, &g4]).unwrap();
+    let kw_asymp = kruskal_wallis_test_with_method(&[&g1, &g2, &g3, &g4], KruskalWallisPMethod::Asymptotic).unwrap();
+    assert!(!kw_auto.exact_p_used, "N1-2 untied 4x5 must fall back to asymptotic chi2(3)");
+    assert_approx_eq(kw_auto.p_value, kw_asymp.p_value, 1e-14, 1e-14, "untied 4x5 matches asymptotic chi2(3)");
+
+    // W3-7 / N1-3: Kruskal-Wallis ResultSheet discloses `Exact P used` on the result tab, footnote, and checklist
+    // for both exact (small k=3) and asymptotic (untied 4x5) runs.
+    let run_kw_sheet = |cols: &[&[f64]]| {
+        let max_len = cols.iter().map(|c| c.len()).max().unwrap_or(0);
+        let mut ct = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols.len(), max_len).unwrap();
+        for (ci, data) in cols.iter().enumerate() {
+            ct.data_sets[ci].title = format!("G{}", ci + 1);
+            for (ri, &v) in data.iter().enumerate() {
+                ct.data_sets[ci].cells[ri][0] = Cell::number(v);
+            }
+        }
+        let ds = DataSheet::new(SheetId::new("kw-sh"), "KW", TableArchetype::Column(ct)).unwrap();
+        let spec = AnalysisSpec::new(
+            SheetId::new("res-kw"),
+            ds.id.clone(),
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::KruskalWallis, ..OneWayAnovaSpec::default() }),
+        )
+        .unwrap();
+        run_analysis(&ds, &spec).unwrap()
+    };
+
+    let rs_exact = run_kw_sheet(&[&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0], &[7.0, 8.0, 9.0]]);
+    let tab_e = rs_exact.tabs.iter().find(|t| t.id == "kruskal-wallis").unwrap();
+    assert_eq!(tab_e.column_headers.last().map(String::as_str), Some("Exact P used"));
+    assert_eq!(tab_e.rows[0].last(), Some(&ResultCell::Boolean(true)));
+    assert!(tab_e.footnotes.iter().any(|f| f.contains("exact conditional permutation")));
+    assert!(
+        rs_exact
+            .checklist
+            .iter()
+            .any(|c| c.assumption == "Rank-based omnibus test" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("exact P = true")))
+    );
+
+    let rs_asymp = run_kw_sheet(&[&g1, &g2, &g3, &g4]);
+    let tab_a = rs_asymp.tabs.iter().find(|t| t.id == "kruskal-wallis").unwrap();
+    assert_eq!(tab_a.rows[0].last(), Some(&ResultCell::Boolean(false)));
+    assert!(tab_a.footnotes.iter().any(|f| f.contains("asymptotic chi-square")));
+    assert!(
+        rs_asymp
+            .checklist
+            .iter()
+            .any(|c| c.assumption == "Rank-based omnibus test" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("exact P = false")))
+    );
+}

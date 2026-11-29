@@ -33,7 +33,7 @@ use crate::anova::{
 use crate::column::one_sample_t_test;
 use crate::common::{t_crit_two_sided, validate_finite_slice};
 use crate::error::StatsError;
-use crate::multiplicity::{GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, adjust_p_values};
+use crate::multiplicity::{GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, try_adjust_p_values};
 use crate::two_group::{PairedTResult, UnpairedTResult, lognormal_unpaired_t_test, ratio_paired_t_test, welch_t_test};
 
 /// Count finite values that are impossible under a strictly positive lognormal model (`x <= 0.0`).
@@ -354,25 +354,10 @@ pub fn multiple_row_lognormal_t_tests(
     threshold: f64,
     confidence: ConfidenceLevel,
 ) -> Result<Vec<LognormalMultipleRowEntry>, StatsError> {
-    if matches!(
-        procedure,
-        MultiplicityProcedure::TukeyKramer
-            | MultiplicityProcedure::NewmanKeuls
-            | MultiplicityProcedure::Duncan
-            | MultiplicityProcedure::Dunnett { .. }
-            | MultiplicityProcedure::DunnettT3
-            | MultiplicityProcedure::GamesHowell
-            | MultiplicityProcedure::DunnRankSum
-            | MultiplicityProcedure::LinearTrend
-            | MultiplicityProcedure::TamhaneT2
-    ) {
-        return Err(StatsError::IncompatibleAnalysisSpec {
-            expected: "raw p-value multiplicity procedure (None, Bonferroni, Sidak, HolmBonferroni, HolmSidak, BenjaminiHochbergFdr, BenjaminiYekutieliFdr, or TwoStageBkyFdr)",
-        });
-    }
     if !threshold.is_finite() || threshold <= 0.0 || threshold >= 1.0 {
         return Err(StatsError::InvalidParameter { name: "threshold", value: threshold });
     }
+    let _ = try_adjust_p_values(&[], procedure, threshold)?;
     if group_a_rows.len() != group_b_rows.len() {
         return Err(StatsError::DimensionMismatch { expected: group_a_rows.len(), actual: group_b_rows.len() });
     }
@@ -428,7 +413,7 @@ pub fn multiple_row_lognormal_t_tests(
         }
     }
 
-    let (adj, _) = adjust_p_values(&raw_p, procedure, threshold);
+    let (adj, _) = try_adjust_p_values(&raw_p, procedure, threshold)?;
     Ok(staged
         .into_iter()
         .zip(adj)

@@ -304,8 +304,7 @@ fn build_manuscript_sample_size_paragraph(res: &ResultSheet, source_ds: Option<&
     }
 
     if let Some(ds) = source_ds {
-        let excluded_count = count_excluded_cells(ds);
-        let documented_count = count_active_exclusion_notes(ds);
+        let (excluded_count, documented_count) = resolve_exclusion_counts(ds, res);
         if excluded_count == 0 {
             if paired_accounting.is_none() {
                 sentences.push(String::from("No observations were manually excluded prior to analysis."));
@@ -688,8 +687,7 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
             bullets.push(bullet_kv(scope, [plain(selected_labels.join(", "))]));
         }
 
-        let excluded_count = count_excluded_cells(ds);
-        let documented_count = count_active_exclusion_notes(ds);
+        let (excluded_count, documented_count) = resolve_exclusion_counts(ds, res);
         bullets.push(exclusion_audit_bullet(excluded_count, documented_count));
     } else if let Some(src_id) = &res.analysis.source_sheet_id {
         bullets.push(bullet_kv("Source table ID", [code(src_id.as_str())]));
@@ -874,19 +872,19 @@ fn describe_analysis_kind(doc: &ProjectDocument, spec: &AnalysisSpec, res: &Resu
         AnalysisKind::Contingency(s) => describe_contingency(s, spec, source_ds, res),
         AnalysisKind::Survival(s) => describe_survival(s, res, source_ds),
         AnalysisKind::RocCurve(s) => describe_roc(s),
-        AnalysisKind::GeneralizedLinearModel(s) => describe_glm(s, source_ds),
+        AnalysisKind::GeneralizedLinearModel(s) => describe_glm(s, res, source_ds),
         AnalysisKind::Multivariate(s) => describe_multivariate(s, res, source_ds),
         AnalysisKind::LinearRegression(s) => describe_linear_regression(s),
         AnalysisKind::NonlinearRegression(s) => describe_nonlinear_regression(s, res),
         AnalysisKind::FitSplineLowess(s) => describe_spline_lowess(s),
         AnalysisKind::AreaUnderCurve(s) => describe_area_under_curve(s),
-        AnalysisKind::DescriptiveStats(s) => describe_descriptive(s),
+        AnalysisKind::DescriptiveStats(s) => describe_descriptive(s, res, source_ds),
         AnalysisKind::OutlierDetection(s) => describe_outlier_detection(s),
         AnalysisKind::Transform(s) => describe_transform(s),
         AnalysisKind::SimpleLogisticRegression(s) => describe_simple_logistic(s),
         AnalysisKind::LeveneTest(s) => describe_levene_test(s),
         AnalysisKind::Manova(s) => describe_manova(s, source_ds),
-        AnalysisKind::CompetingRisks(s) => describe_competing_risks(s, source_ds),
+        AnalysisKind::CompetingRisks(s) => describe_competing_risks(s, res, source_ds),
         AnalysisKind::CochranMantelHaenszel(s) => describe_cmh(s, source_ds),
         AnalysisKind::ImportedSnapshot(s) => {
             let label = if s.original_kind_label.trim().is_empty() { "Imported analysis" } else { s.original_kind_label.as_str() };
@@ -896,16 +894,36 @@ fn describe_analysis_kind(doc: &ProjectDocument, spec: &AnalysisSpec, res: &Resu
         AnalysisKind::FractionOfTotal(s) => describe_fraction_of_total(s, spec.confidence_level.percent()),
         AnalysisKind::CurveCalculus(s) => describe_curve_calculus(s),
         AnalysisKind::MonteCarloSimulation(s) => describe_monte_carlo(s),
-        AnalysisKind::FrequencyDistribution(s) => describe_frequency_distribution(s),
+        AnalysisKind::FrequencyDistribution(s) => describe_frequency_distribution(s, res),
     }
 }
 
-fn describe_frequency_distribution(s: &FrequencyDistributionSpec) -> Vec<ReportBlock> {
-    let rule_desc = match s.binning_rule {
+fn describe_frequency_distribution(s: &FrequencyDistributionSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    let requested_desc = match s.binning_rule {
         FrequencyBinningRule::AutoSturges => String::from("Sturges' rule (Sturges, 1926)"),
         FrequencyBinningRule::AutoScott => String::from("Scott's normal-reference rule (Scott, 1979)"),
         FrequencyBinningRule::AutoFreedmanDiaconis => String::from("the Freedman-Diaconis interquartile-range rule (Freedman & Diaconis, 1981)"),
         FrequencyBinningRule::ExplicitWidth { width } => format!("an explicit uniform bin width of {}", format_exact_float(width)),
+    };
+    let effective_note = if res.is_computed_up_to_date() {
+        res.checklist.iter().find(|c| c.assumption == "Binning rule" && c.status == ChecklistStatus::Warn).map(|c| c.explanation.as_str())
+    } else {
+        None
+    };
+    let rule_desc = match effective_note {
+        Some(note) if note.contains("single unit-width bin") => {
+            String::from("a single unit-width bin centered on the constant active data value (automatic binning fallback)")
+        }
+        Some(note) if note.contains("to Sturges' rule") => {
+            format!("Sturges' rule (Sturges, 1926; fallback from {requested_desc})")
+        }
+        Some(note) if note.contains("to Scott's rule") => {
+            format!("Scott's normal-reference rule (Scott, 1979; fallback from {requested_desc} due to zero IQR)")
+        }
+        Some(note) if note.contains("capped at") => {
+            format!("{requested_desc} (bin count capped at the automatic safety ceiling)")
+        }
+        _ => requested_desc,
     };
     let bounds_desc = match (s.first_bin_center, s.last_bin_center) {
         (Some(lo), Some(hi)) => format!(" spanning bin centers from {} to {}", format_exact_float(lo), format_exact_float(hi)),
@@ -957,7 +975,11 @@ fn describe_row_statistics(s: &RowStatisticsSpec, conf_percent: f64) -> Vec<Repo
         RowSummaryKind::MedianPercentiles => {
             let upper = s.upper_percentile.unwrap_or(90.0);
             let lower = 100.0 - upper;
-            format!("median with symmetric {}th and {}th percentiles (Hyndman-Fan type 6)", format_exact_float(lower), format_exact_float(upper))
+            format!(
+                "median (Hyndman-Fan type 6) with symmetric {}th and {}th percentiles (Hyndman-Fan type 7)",
+                format_exact_float(lower),
+                format_exact_float(upper)
+            )
         }
         RowSummaryKind::GeometricMeanSd => String::from("geometric mean and geometric SD factor over strictly positive replicates"),
         RowSummaryKind::GeometricMeanCi => {
@@ -1138,24 +1160,25 @@ fn describe_two_group(s: &TwoGroupSpec, source_ds: Option<&DataSheet>) -> Vec<Re
 }
 
 fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &ResultSheet) -> Vec<ReportBlock> {
-    let family = match (s.nonparametric, s.lognormal_mode, s.paired, s.assume_equal_sd) {
-        (true, _, true, _) => "Wilcoxon matched-pairs signed-rank tests",
-        (true, _, false, _) => "Mann-Whitney U rank-sum tests",
-        (false, LognormalRowTestMode::RatioPaired, _, _) => {
+    let effective_paired = s.paired || s.lognormal_mode == LognormalRowTestMode::RatioPaired;
+    let family = match (s.lognormal_mode, effective_paired, s.nonparametric, s.assume_equal_sd) {
+        (LognormalRowTestMode::RatioPaired, _, _, _) => {
             "ratio paired t-tests on natural-logarithm-transformed positive pairs (reporting geometric mean ratios)"
         }
-        (false, LognormalRowTestMode::Lognormal, true, _) => {
+        (LognormalRowTestMode::Lognormal, true, _, _) => {
             "lognormal paired t-tests on natural-logarithm-transformed positive pairs (reporting geometric mean ratios)"
         }
-        (false, LognormalRowTestMode::Lognormal, false, true) => {
+        (LognormalRowTestMode::Lognormal, false, _, true) => {
             "unpaired lognormal Student's t-tests assuming equal log-scale SD (reporting geometric mean ratios)"
         }
-        (false, LognormalRowTestMode::Lognormal, false, false) => {
+        (LognormalRowTestMode::Lognormal, false, _, false) => {
             "unpaired lognormal Welch t-tests without assuming equal log-scale SD (reporting geometric mean ratios)"
         }
-        (false, LognormalRowTestMode::None, true, _) => "paired Student's t-tests",
-        (false, LognormalRowTestMode::None, false, true) => "unpaired Student's t-tests assuming equal SD",
-        (false, LognormalRowTestMode::None, false, false) => "Welch's unpaired t-tests without assuming equal SD",
+        (LognormalRowTestMode::None, true, true, _) => "Wilcoxon matched-pairs signed-rank tests",
+        (LognormalRowTestMode::None, false, true, _) => "Mann-Whitney U rank-sum tests",
+        (LognormalRowTestMode::None, true, false, _) => "paired Student's t-tests",
+        (LognormalRowTestMode::None, false, false, true) => "unpaired Student's t-tests assuming equal SD",
+        (LognormalRowTestMode::None, false, false, false) => "Welch's unpaired t-tests without assuming equal SD",
     };
     let mut runs = vec![plain(format!("Row-wise two-group comparisons were evaluated using {family}. "))];
     let mult_spec = MultiplicitySpec { report_confidence_intervals: false, ..s.multiplicity.clone() };
@@ -1239,9 +1262,46 @@ fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Opt
             "Groups with potentially unequal variances were compared using Welch's ANOVA (W) and the Brown-Forsythe F* ANOVA without assuming variance homogeneity.",
         )],
         OneWayMethod::RepeatedMeasures { geisser_greenhouse } => describe_rm_one_way_header(s, res, geisser_greenhouse),
-        OneWayMethod::KruskalWallis => vec![plain(
-            "Independent rank distributions were compared using the nonparametric Kruskal-Wallis H test with tie correction and epsilon-squared effect size.",
-        )],
+        OneWayMethod::KruskalWallis => {
+            let exact_p_used = if res.is_computed_up_to_date() {
+                res.tabs
+                    .iter()
+                    .find(|t| t.id == "kruskal-wallis")
+                    .and_then(|tab| {
+                        let col_idx = tab.column_headers.iter().position(|h| h == "Exact P used")?;
+                        match tab.rows.first()?.get(col_idx) {
+                            Some(ResultCell::Boolean(b)) => Some(*b),
+                            _ => None,
+                        }
+                    })
+                    .or_else(|| {
+                        res.checklist.iter().find(|c| c.assumption == "Rank-based omnibus test").and_then(|c| {
+                            let m = c.diagnostic_metric.as_deref()?;
+                            if m.contains("exact P = true") {
+                                Some(true)
+                            } else if m.contains("exact P = false") {
+                                Some(false)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+            } else {
+                None
+            };
+            let p_desc = match exact_p_used {
+                Some(true) => {
+                    "Independent rank distributions were compared using the nonparametric Kruskal-Wallis H test with tie correction, epsilon-squared effect size, and exact conditional permutation P values given the observed group sizes and tie structure."
+                }
+                Some(false) => {
+                    "Independent rank distributions were compared using the nonparametric Kruskal-Wallis H test with tie correction, epsilon-squared effect size, and the tie-corrected asymptotic chi-square(k - 1) P-value approximation."
+                }
+                None => {
+                    "Independent rank distributions were compared using the nonparametric Kruskal-Wallis H test with tie correction and epsilon-squared effect size."
+                }
+            };
+            vec![plain(p_desc)]
+        }
         OneWayMethod::Friedman => {
             vec![plain("Matched subject blocks were compared using the nonparametric Friedman rank test with Kendall's W concordance.")]
         }
@@ -1359,6 +1419,11 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                             | MultiplicityMethod::BenjaminiHochbergFdr
                             | MultiplicityMethod::BenjaminiYekutieliFdr
                             | MultiplicityMethod::TwoStageBkyFdr
+                            | MultiplicityMethod::TukeyHsd
+                            | MultiplicityMethod::Dunnett { .. }
+                            | MultiplicityMethod::NewmanKeuls
+                            | MultiplicityMethod::Duncan
+                            | MultiplicityMethod::Scheffe
                     );
                 if paired_gg {
                     runs.push(plain("Without assuming sphericity, matched-pair difference t contrasts (df = n - 1) were used: "));
@@ -1436,7 +1501,15 @@ fn describe_ancova(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&DataShe
     }
     runs.push(plain(" Estimated marginal (adjusted) group means and standard errors were evaluated at the grand covariate mean(s)."));
     if s.test_homogeneity_of_slopes {
-        runs.push(plain(" Homogeneity of regression slopes was tested via the group-by-covariate interaction F-test comparing separate-slope and common-slope models."));
+        if !res.is_computed_up_to_date() || res.tabs.iter().any(|t| t.id == "ancova-homogeneity") {
+            runs.push(plain(
+                " Homogeneity of regression slopes was tested via the group-by-covariate interaction F-test comparing separate-slope and common-slope models.",
+            ));
+        } else {
+            runs.push(plain(
+                " Homogeneity-of-slopes interaction testing was requested but skipped due to insufficient residual degrees of freedom or rank deficiency in the interaction model.",
+            ));
+        }
     }
     if s.compute_effect_sizes {
         runs.push(plain(" Partial eta-squared and partial omega-squared effect sizes were reported for the group factor and each covariate."));
@@ -1615,25 +1688,29 @@ fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds
         runs.push(code(resp_lbl));
         runs.push(plain("."));
     }
-    match s.sphericity_correction {
-        RmSphericityCorrection::None => {}
-        RmSphericityCorrection::GreenhouseGeisser => {
-            runs.push(plain(" Repeated-measures F-test P values applied the Greenhouse-Geisser (1959) epsilon sphericity correction."));
-        }
-        RmSphericityCorrection::HuynhFeldt => {
-            runs.push(plain(" Repeated-measures F-test P values applied the Huynh-Feldt / Lecoutre epsilon sphericity correction."));
+    if rm_estimator == RmEstimator::ClassicalBalancedOls {
+        match s.sphericity_correction {
+            RmSphericityCorrection::None => {}
+            RmSphericityCorrection::GreenhouseGeisser => {
+                runs.push(plain(" Repeated-measures F-test P values applied the Greenhouse-Geisser (1959) epsilon sphericity correction."));
+            }
+            RmSphericityCorrection::HuynhFeldt => {
+                runs.push(plain(" Repeated-measures F-test P values applied the Huynh-Feldt / Lecoutre epsilon sphericity correction."));
+            }
         }
     }
-    match s.reml_zero_variance_policy {
-        RemlZeroVariancePolicy::BoundAtZero => {}
-        RemlZeroVariancePolicy::DropZeroRandomTerm => {
-            runs.push(plain(" Zero random-effect variance components in REML were dropped and the reduced model was refitted."));
-        }
-        RemlZeroVariancePolicy::Unbounded => {
-            runs.push(plain(" REML random-effect variance components were estimated without a lower zero bound."));
-        }
-        RemlZeroVariancePolicy::LegacyFallback => {
-            runs.push(plain(" REML zero-variance boundary fits fell back to classical moment-based ANOVA."));
+    if matches!(rm_estimator, RmEstimator::CompoundSymmetryReml | RmEstimator::UnstructuredReml) {
+        match s.reml_zero_variance_policy {
+            RemlZeroVariancePolicy::BoundAtZero => {}
+            RemlZeroVariancePolicy::DropZeroRandomTerm => {
+                runs.push(plain(" Zero random-effect variance components in REML were dropped and the reduced model was refitted."));
+            }
+            RemlZeroVariancePolicy::Unbounded => {
+                runs.push(plain(" REML random-effect variance components were estimated without a lower zero bound."));
+            }
+            RemlZeroVariancePolicy::LegacyFallback => {
+                runs.push(plain(" REML zero-variance boundary fits fell back to classical moment-based ANOVA."));
+            }
         }
     }
     if let Some(flags) = s.three_way_rm_factors {
@@ -1839,18 +1916,25 @@ fn describe_manova(s: &ManovaSpec, source_ds: Option<&DataSheet>) -> Vec<ReportB
     vec![ReportBlock::Paragraph(runs)]
 }
 
-fn describe_competing_risks(s: &CompetingRisksSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+fn describe_competing_risks(s: &CompetingRisksSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let ci_desc = if s.log_log_ci {
         "complementary log-log transformed confidence intervals (Choudhury 2002)"
     } else {
         "linear symmetric Wald confidence intervals clipped to [0, 1]"
     };
+    let gray_clause = if !res.is_computed_up_to_date() || res.tabs.iter().any(|t| t.id == "cr-gray-test") {
+        format!(
+            " Between-group equality of primary-event CIFs was evaluated using Gray's K-sample weighted subdistribution test (Gray 1988; Fine & Gray 1999) with weight exponent rho = {}.",
+            format_exact_float(s.gray_rho)
+        )
+    } else {
+        String::from(" A single cohort was analyzed without between-group hypothesis testing.")
+    };
     let mut runs = vec![plain(format!(
-        "Cumulative incidence functions (CIF) in the presence of competing risks were estimated nonparametrically via the Aalen-Johansen estimator (Aalen & Johansen 1978) with Greenwood/Marubini-Valsecchi standard errors and {ci_desc}, encoding censored = {}, primary event = {}, and competing event = {}. Between-group equality of primary-event CIFs was evaluated using Gray's K-sample weighted subdistribution test (Gray 1988; Fine & Gray 1999) with weight exponent rho = {}.",
+        "Cumulative incidence functions (CIF) in the presence of competing risks were estimated nonparametrically via the Aalen-Johansen estimator (Aalen & Johansen 1978) with Greenwood/Marubini-Valsecchi standard errors and {ci_desc}, encoding censored = {}, primary event = {}, and competing event = {}.{gray_clause}",
         format_exact_float(s.censored_code),
         format_exact_float(s.primary_event_code),
         s.competing_event_code.map_or_else(|| String::from("all other non-censored codes"), format_exact_float),
-        format_exact_float(s.gray_rho),
     ))];
     if let Some(tc) = s.time_column {
         runs.push(plain(" Time column: "));
@@ -2276,7 +2360,7 @@ fn describe_roc(s: &RocSpec) -> Vec<ReportBlock> {
     ))])]
 }
 
-fn describe_glm(s: &GlmSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let family_desc = match s.family {
         GlmFamily::Linear => {
             "ordinary least-squares multiple linear regression (with F-test, adjusted R^2, AICc, Durbin-Watson autocorrelation, and Cook's distance)"
@@ -2312,7 +2396,32 @@ fn describe_glm(s: &GlmSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> 
         }
     }
     if s.ci_method == RegressionCiMethod::ProfileLikelihood {
-        runs.push(plain(" Parameter confidence intervals used Venzon-Moolgavkar profile likelihood."));
+        if s.family == GlmFamily::Linear {
+            runs.push(plain(" Parameter confidence intervals used Student-t intervals."));
+        } else {
+            let tab_id = if s.family == GlmFamily::Logistic { "glm-logistic-ratios" } else { "glm-poisson-ratios" };
+            let tab_ci = if res.is_computed_up_to_date() {
+                res.tabs.iter().find(|t| t.id == tab_id).and_then(|tab| {
+                    let col_idx = tab.column_headers.iter().position(|h| h == "CI method")?;
+                    match tab.rows.first()?.get(col_idx) {
+                        Some(ResultCell::Text(txt)) => Some(txt.as_str()),
+                        _ => None,
+                    }
+                })
+            } else {
+                None
+            };
+            let used_profile = match tab_ci {
+                Some("Profile likelihood") => true,
+                Some("Wald") => false,
+                _ => s.dispersion_mode != GlmDispersionMode::RobustSandwich,
+            };
+            if used_profile {
+                runs.push(plain(" Parameter confidence intervals used Venzon-Moolgavkar profile likelihood."));
+            } else {
+                runs.push(plain(" Parameter confidence intervals used asymptotic Wald intervals."));
+            }
+        }
     }
     if s.formula.is_some() {
         runs.push(plain(" An explicit model formula specified intercept, interaction, or nonlinear predictor terms."));
@@ -3345,9 +3454,88 @@ fn describe_model_comparison_runs(cmp: &ModelComparisonSpec) -> Vec<TextRun> {
     }
 }
 
-fn describe_descriptive(s: &DescriptiveSpec) -> Vec<ReportBlock> {
+fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+    let summary_mode = source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode()).filter(|m| m.is_pre_summarized());
+    let summary_tab_id = if res.is_computed_up_to_date() {
+        res.tabs
+            .iter()
+            .find(|t| {
+                matches!(
+                    t.id.as_str(),
+                    "desc-pooled" | "desc-summary-no-n" | "desc-summary-median-iqr" | "desc-summary-limits" | "desc-summary-interval"
+                )
+            })
+            .map(|t| t.id.as_str())
+    } else {
+        None
+    };
+    let is_summary = summary_tab_id.is_some() || (!res.is_computed_up_to_date() && summary_mode.is_some());
+    let has_normality = if res.is_computed_up_to_date() {
+        res.tabs.iter().any(|t| t.id == "normality")
+    } else {
+        !is_summary && (s.run_normality_battery || s.normality_only)
+    };
+    let has_qq = if res.is_computed_up_to_date() {
+        res.tabs.iter().any(|t| t.id == "normal-qq" || t.id == "lognormal-qq")
+    } else {
+        !is_summary && (s.emit_qq_tabs || s.normality_only)
+    };
+    let one_sample_tab = if res.is_computed_up_to_date() { res.tabs.iter().find(|t| t.id == "one-sample") } else { None };
+    let has_one_sample =
+        if res.is_computed_up_to_date() { one_sample_tab.is_some() } else { !is_summary && !s.normality_only && s.hypothetical_value.is_some() };
+
+    let qq_note = if has_qq { " Normal and lognormal Q-Q coordinate tables were emitted." } else { "" };
+    let sig_note = s.significant_digits.map_or_else(String::new, |d| format!(" Results were formatted to {d} significant digits."));
+
+    if is_summary {
+        let base = match summary_tab_id {
+            Some("desc-pooled") => {
+                "Pre-summarized descriptive statistics reconstructed pooled mean, pooled SD, pooled SEM, and confidence intervals of the mean from entered Mean, Spread, and N entries (raw quantiles, normality tests, Q-Q plots, and rank-based tests require raw replicates)."
+            }
+            Some("desc-summary-no-n") => {
+                "Pre-summarized descriptive statistics reported entered means and single-row spread without fabricating sample size N (pooled variance, confidence intervals, quantiles, and normality tests require N or raw replicates)."
+            }
+            Some("desc-summary-median-iqr") => {
+                "Pre-summarized descriptive statistics reported entered medians and interquartile bounds (Q1, Q3, IQR) without fabricating arithmetic mean, SD, SEM, sample size N, confidence intervals, or normality tests."
+            }
+            Some("desc-summary-limits" | "desc-summary-interval") => {
+                "Pre-summarized descriptive statistics reported entered means and summary interval bounds without fabricating sample size N, SD, SEM, confidence intervals, quantiles, or normality tests."
+            }
+            _ => match summary_mode {
+                Some(SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanCvN) => {
+                    "Pre-summarized descriptive statistics reconstructed pooled mean, pooled SD, pooled SEM, and confidence intervals of the mean from entered Mean, Spread, and N entries (raw quantiles, normality tests, Q-Q plots, and rank-based tests require raw replicates)."
+                }
+                Some(SubcolumnMode::MedianIqr) => {
+                    "Pre-summarized descriptive statistics reported entered medians and interquartile bounds (Q1, Q3, IQR) without fabricating arithmetic mean, SD, SEM, sample size N, confidence intervals, or normality tests."
+                }
+                _ => {
+                    "Pre-summarized descriptive statistics reported entered summary values and bounds without fabricating missing sample size N, dispersion, quantiles, or normality tests."
+                }
+            },
+        };
+        let norm = if has_normality {
+            " Normality and lognormality were evaluated using D'Agostino-Pearson, Shapiro-Wilk, Kolmogorov-Smirnov (Lilliefors), and Anderson-Darling tests."
+        } else {
+            ""
+        };
+        let hypo = if has_one_sample {
+            if let Some(v) = s.hypothetical_value {
+                let has_wilcoxon = one_sample_tab.is_some_and(|t| t.row_labels.iter().any(|l| l.contains("Wilcoxon")));
+                if has_wilcoxon {
+                    format!(" One-sample t and Wilcoxon tests evaluated departures from hypothetical reference {}.", format_exact_float(v))
+                } else {
+                    format!(" One-sample t tests evaluated departures from hypothetical reference {}.", format_exact_float(v))
+                }
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        return vec![ReportBlock::Paragraph(vec![plain(format!("{base}{norm}{qq_note}{hypo}{sig_note}"))])];
+    }
+
     if s.normality_only {
-        let qq_note = if s.emit_qq_tabs { " Normal and lognormal Q-Q coordinate tables were emitted." } else { "" };
         return vec![ReportBlock::Paragraph(vec![plain(format!(
             "Normality and lognormality assessment ran the four-test battery (D'Agostino-Pearson, Shapiro-Wilk, Kolmogorov-Smirnov/Lilliefors, and Anderson-Darling) on both raw and natural-logarithm-transformed strictly positive observations, together with exact Jacobian-corrected AICc relative likelihood comparing Gaussian versus lognormal distributions.{qq_note}"
         ))])];
@@ -3357,23 +3545,25 @@ fn describe_descriptive(s: &DescriptiveSpec) -> Vec<ReportBlock> {
         SubcolumnAggregation::PerSubcolumn => "individual replicate subcolumns",
         SubcolumnAggregation::PooledGrandSample => "pooled replicate observations",
     };
-    let norm = if s.run_normality_battery {
+    let norm = if has_normality {
         " Normality and lognormality were evaluated using D'Agostino-Pearson, Shapiro-Wilk, Kolmogorov-Smirnov (Lilliefors), and Anderson-Darling tests."
     } else {
         ""
     };
-    let qq_note = if s.emit_qq_tabs { " Normal and lognormal Q-Q coordinate tables were emitted." } else { "" };
     let pct_note = s.custom_upper_percentile.map_or_else(String::new, |p_hi| {
         let p_lo = ((100.0 - p_hi) * 1e6).round() / 1e6;
         format!(" Custom symmetric percentiles ({p_lo}% and {p_hi}%) were computed via Hyndman-Fan Type 6 linear interpolation matching standard quartiles.")
     });
-    let sig_note = s.significant_digits.map_or_else(String::new, |d| format!(" Results were formatted to {d} significant digits."));
     let hidden_count = s.visible_metrics.hidden_count();
     let vis_note =
         if hidden_count > 0 { format!(" A customized metric subset was displayed ({hidden_count} metric group(s) hidden).") } else { String::new() };
-    let hypo = s.hypothetical_value.map_or_else(String::new, |v| {
-        format!(" One-sample t and Wilcoxon tests evaluated departures from hypothetical reference {}.", format_exact_float(v))
-    });
+    let hypo = if has_one_sample {
+        s.hypothetical_value.map_or_else(String::new, |v| {
+            format!(" One-sample t and Wilcoxon tests evaluated departures from hypothetical reference {}.", format_exact_float(v))
+        })
+    } else {
+        String::new()
+    };
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{pct_note}{norm}{qq_note}{hypo}{sig_note}{vis_note}"
     ))])]
@@ -4042,17 +4232,96 @@ fn column_title_at(source_ds: Option<&DataSheet>, col_idx: usize) -> String {
     }
 }
 
-fn count_active_exclusion_notes(ds: &DataSheet) -> usize {
-    ds.exclusion_notes.iter().filter(|note| ds.archetype.data_cell(note.coord).is_some_and(|cell| cell.excluded)).count()
+fn analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize> {
+    let total = ds.archetype.column_count();
+    let mut cols: Vec<usize> = if !spec.selected_data_sets.is_empty() {
+        selected_indices(total, &spec.selected_data_sets)
+    } else {
+        match &spec.kind {
+            AnalysisKind::TwoGroupComparison(s) => {
+                if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) && (s.mv_group_column.is_some() || s.mv_response_column.is_some()) {
+                    [s.mv_group_column, s.mv_response_column].into_iter().flatten().filter(|&i| i < total).collect()
+                } else if matches!(ds.archetype, TableArchetype::Column(_) | TableArchetype::Grouped(_)) && total >= 2 {
+                    vec![0, 1]
+                } else {
+                    (0..total).collect()
+                }
+            }
+            AnalysisKind::Ancova(s) if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) => std::iter::once(s.response_column)
+                .chain(std::iter::once(s.group_column))
+                .chain(s.covariate_columns.iter().copied())
+                .filter(|&i| i < total)
+                .collect(),
+            AnalysisKind::GeneralizedLinearModel(s) => std::iter::once(s.response_column)
+                .chain(s.predictor_columns.iter().copied())
+                .chain(match s.weights {
+                    GlmWeightSpec::Column(c) => Some(c),
+                    GlmWeightSpec::None | GlmWeightSpec::Scheme(_) => None,
+                })
+                .filter(|&i| i < total)
+                .collect(),
+            AnalysisKind::PassingBablok(s) => {
+                if matches!(ds.archetype, TableArchetype::Xy(_)) {
+                    (s.y_column < total).then_some(s.y_column).into_iter().collect()
+                } else {
+                    [s.x_column, s.y_column].into_iter().filter(|&i| i < total).collect()
+                }
+            }
+            AnalysisKind::CompetingRisks(s) if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) => {
+                let explicit: Vec<usize> = [s.time_column, s.status_column, s.group_column].into_iter().flatten().filter(|&i| i < total).collect();
+                if explicit.is_empty() { (0..total).collect() } else { explicit }
+            }
+            AnalysisKind::CochranMantelHaenszel(s) if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) => {
+                let explicit: Vec<usize> =
+                    [s.exposure_column, s.outcome_column, s.stratum_column, s.count_column].into_iter().flatten().filter(|&i| i < total).collect();
+                if explicit.is_empty() { (0..total).collect() } else { explicit }
+            }
+            AnalysisKind::Manova(s) if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) => {
+                if s.group_column.is_none() && s.response_columns.is_empty() {
+                    (0..total).collect()
+                } else {
+                    s.group_column.into_iter().chain(s.response_columns.iter().copied()).filter(|&i| i < total).collect()
+                }
+            }
+            AnalysisKind::FactorialAnova(s) if !s.multifactor_columns.is_empty() && matches!(ds.archetype, TableArchetype::MultipleVariables(_)) => {
+                s.response_column.into_iter().chain(s.multifactor_columns.iter().copied()).filter(|&i| i < total).collect()
+            }
+            _ => (0..total).collect(),
+        }
+    };
+    cols.sort_unstable();
+    cols.dedup();
+    cols
 }
 
-fn count_excluded_cells(ds: &DataSheet) -> usize {
+const fn analysis_uses_xy_x(kind: &AnalysisKind) -> bool {
+    matches!(
+        kind,
+        AnalysisKind::LinearRegression(_)
+            | AnalysisKind::NonlinearRegression(_)
+            | AnalysisKind::FitSplineLowess(_)
+            | AnalysisKind::AreaUnderCurve(_)
+            | AnalysisKind::CurveCalculus(_)
+            | AnalysisKind::SimpleLogisticRegression(_)
+            | AnalysisKind::PassingBablok(_)
+            | AnalysisKind::GeneralizedLinearModel(_)
+            | AnalysisKind::Ancova(_)
+    )
+}
+
+fn count_excluded_cells_scoped(ds: &DataSheet, spec: &AnalysisSpec, analyzed_cols: &[usize]) -> usize {
     let cols_excluded = |cols: &[curvebook_doc::DataSetColumn]| -> usize {
-        cols.iter().flat_map(|c| c.cells.iter()).flat_map(|row| row.iter()).filter(|cell| cell.excluded).count()
+        analyzed_cols
+            .iter()
+            .filter_map(|&idx| cols.get(idx))
+            .flat_map(|c| c.cells.iter())
+            .flat_map(|row| row.iter())
+            .filter(|cell| cell.excluded)
+            .count()
     };
     match &ds.archetype {
         TableArchetype::Xy(t) => {
-            let x_ex = t.x_cells.iter().flat_map(|r| r.iter()).filter(|c| c.excluded).count();
+            let x_ex = if analysis_uses_xy_x(&spec.kind) { t.x_cells.iter().flat_map(|r| r.iter()).filter(|c| c.excluded).count() } else { 0 };
             x_ex + cols_excluded(&t.data_sets)
         }
         TableArchetype::Column(t) => cols_excluded(&t.data_sets),
@@ -4063,9 +4332,37 @@ fn count_excluded_cells(ds: &DataSheet) -> usize {
             t_ex + cols_excluded(&t.cohorts)
         }
         TableArchetype::PartsOfWhole(t) => cols_excluded(&t.data_sets),
-        TableArchetype::MultipleVariables(t) => t.variables.iter().flat_map(|v| v.cells.iter()).filter(|c| c.excluded).count(),
-        TableArchetype::Nested(t) => t.groups.iter().flat_map(|g| g.cells.iter()).flat_map(|r| r.iter()).filter(|c| c.excluded).count(),
+        TableArchetype::MultipleVariables(t) => {
+            analyzed_cols.iter().filter_map(|&idx| t.variables.get(idx)).flat_map(|v| v.cells.iter()).filter(|c| c.excluded).count()
+        }
+        TableArchetype::Nested(t) => analyzed_cols
+            .iter()
+            .filter_map(|&idx| t.groups.get(idx))
+            .flat_map(|g| g.cells.iter())
+            .flat_map(|r| r.iter())
+            .filter(|c| c.excluded)
+            .count(),
     }
+}
+
+fn count_active_exclusion_notes_scoped(ds: &DataSheet, analyzed_cols: &[usize]) -> usize {
+    ds.exclusion_notes
+        .iter()
+        .filter(|note| analyzed_cols.contains(&note.coord.col) && ds.archetype.data_cell(note.coord).is_some_and(|cell| cell.excluded))
+        .count()
+}
+
+fn resolve_exclusion_counts(ds: &DataSheet, res: &ResultSheet) -> (usize, usize) {
+    let analyzed_cols = analyzed_column_indices(ds, &res.analysis);
+    let excluded_count = if res.is_computed_up_to_date()
+        && let Some(acc) = res.observation_accounting()
+    {
+        acc.excluded_cells
+    } else {
+        count_excluded_cells_scoped(ds, &res.analysis, &analyzed_cols)
+    };
+    let documented_count = count_active_exclusion_notes_scoped(ds, &analyzed_cols).min(excluded_count);
+    (excluded_count, documented_count)
 }
 
 fn p_format_label(fmt: PValueFormat) -> String {

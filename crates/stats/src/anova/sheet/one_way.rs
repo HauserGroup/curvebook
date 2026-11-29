@@ -144,9 +144,14 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             push_scalar(&mut out, "P value", None, kw.p_value);
             push_scalar(&mut out, "Epsilon squared", None, kw.epsilon_squared);
 
+            let p_method_footnote = if kw.exact_p_used {
+                "Omnibus P value was computed from the exact conditional permutation distribution of Kruskal-Wallis H given the observed group sizes and tie structure."
+            } else {
+                "Omnibus P value was computed from the tie-corrected asymptotic chi-square(k - 1) approximation (sample size or permutation splits exceeded the exact enumeration budget)."
+            };
             out.tabs.push(
                 TabBuilder::new("kruskal-wallis", "Kruskal-Wallis test", ResultTabKind::AnovaTable)
-                    .headers(["Statistic H", "df", "P value", "Tie correction", "Epsilon squared"])
+                    .headers(["Statistic H", "df", "P value", "Tie correction", "Epsilon squared", "Exact P used"])
                     .row(
                         "Kruskal-Wallis",
                         [
@@ -155,8 +160,10 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                             p_cell_at_alpha(kw.p_value, p_fmt, confidence.alpha()),
                             num_cell(kw.tie_correction),
                             num_cell(kw.epsilon_squared),
+                            ResultCell::Boolean(kw.exact_p_used),
                         ],
                     )
+                    .footnote(p_method_footnote)
                     .build(),
             );
 
@@ -218,8 +225,12 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             out.checklist.push(checklist_item(
                 "Rank-based omnibus test",
                 ChecklistStatus::Pass,
-                Some(format!("H = {:.4}, N = {}", kw.h_statistic, kw.total_n)),
-                "Kruskal-Wallis compares group rank distributions without assuming Gaussian residuals.",
+                Some(format!("H = {:.4}, N = {}, exact P = {}", kw.h_statistic, kw.total_n, kw.exact_p_used)),
+                if kw.exact_p_used {
+                    "Kruskal-Wallis compares group rank distributions without assuming Gaussian residuals; exact conditional permutation P value used."
+                } else {
+                    "Kruskal-Wallis compares group rank distributions without assuming Gaussian residuals; tie-corrected asymptotic chi-square(k - 1) P value used."
+                },
             ));
         }
         OneWayMethod::LognormalOrdinary => {

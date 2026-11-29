@@ -879,6 +879,17 @@ fn validate_three_way_subject_data(subject_data: &[Vec<Vec<Vec<f64>>>]) -> Resul
     Ok((dims, grand_sum.total() / (total_n as f64), data_max_abs, total_n))
 }
 
+#[derive(Debug, Clone)]
+pub(in crate::anova) struct RmThreeWayPostHocModel {
+    pub(in crate::anova) dims: [usize; 4],
+    pub(in crate::anova) rm_factors: [bool; 3],
+    pub(in crate::anova) cell_means: Vec<Vec<Vec<f64>>>,
+    /// Per within-subject subset bitmask `u` in `0..8` (bit `f` corresponds to factor `f` in `0..3`;
+    /// entries with `(u & wth_mask_3) == u` are populated): `(MS_u, df_u)`.
+    pub(in crate::anova) stratum_ms_df: [(f64, f64); 8],
+    pub(in crate::anova) subject_data: Vec<Vec<Vec<Vec<f64>>>>,
+}
+
 /// Repeated-measures / mixed three-way ANOVA on complete balanced subject arrays
 /// `subject_data[s][a][b][c]` supporting all 8 within/between factor combinations
 /// (`rm_factors = [rm_a, rm_b, rm_c]`), with exact per-stratum Mauchly, Greenhouse–Geisser,
@@ -889,8 +900,18 @@ pub fn fit_rm_three_way_anova(
     rm_factors: [bool; 3],
     correction: RmSphericityCorrection,
 ) -> Result<RmThreeWayAnovaResult, StatsError> {
+    let (res, _) = fit_rm_three_way_anova_with_posthoc(subject_data, factor_names, rm_factors, correction)?;
+    Ok(res)
+}
+
+pub(in crate::anova) fn fit_rm_three_way_anova_with_posthoc(
+    subject_data: &[Vec<Vec<Vec<f64>>>],
+    factor_names: [&str; 3],
+    rm_factors: [bool; 3],
+    correction: RmSphericityCorrection,
+) -> Result<(RmThreeWayAnovaResult, RmThreeWayPostHocModel), StatsError> {
     let (dims, gm, data_max_abs, total_n) = validate_three_way_subject_data(subject_data)?;
-    let s_count = dims[0];
+    let [s_count, a, b, c] = dims;
     let ss_mask = compute_three_way_lattice_ss(subject_data, dims, gm, data_max_abs, total_n);
     let ss_total: f64 = ss_mask.iter().skip(1).sum();
 
@@ -918,6 +939,24 @@ pub fn fit_rm_three_way_anova(
     ];
 
     let bet_prod: f64 = (1..=3).filter(|&b_i| (bet_mask & (1 << b_i)) != 0).map(|b_i| dims[b_i] as f64).product::<f64>();
+    let wth_mask_3 = wth_mask >> 1;
+    let mut stratum_ms_df = [(0.0_f64, 1.0_f64); 8];
+    for (u_mask, slot) in stratum_ms_df.iter_mut().enumerate() {
+        if (u_mask & wth_mask_3) != u_mask {
+            continue;
+        }
+        let e_wth = u_mask << 1;
+        let mut e_ss = 0.0_f64;
+        for u in 0..16_usize {
+            if (u & bet_mask) == u {
+                e_ss += ss_mask[1 | u | e_wth];
+            }
+        }
+        let wth_df: f64 = (1..=3).filter(|&b_i| (e_wth & (1 << b_i)) != 0).map(|b_i| (dims[b_i] - 1) as f64).product();
+        let e_df = bet_prod * ((s_count - 1) as f64) * wth_df;
+        *slot = (e_ss / e_df.max(1.0), e_df.max(1.0));
+    }
+
     let mut terms = Vec::with_capacity(7);
     let mut term_error_dfs = Vec::with_capacity(7);
     let mut term_error_ss = Vec::with_capacity(7);
@@ -955,6 +994,20 @@ pub fn fit_rm_three_way_anova(
         term_sphericities.push(sph_opt);
     }
 
+    let mut cell_means = vec![vec![vec![0.0_f64; c]; b]; a];
+    let inv_s = 1.0 / (s_count as f64);
+    for ai in 0..a {
+        for bi in 0..b {
+            for ci in 0..c {
+                let mut sum = NeumaierSum::new();
+                for subj in subject_data {
+                    sum.add(subj[ai][bi][ci]);
+                }
+                cell_means[ai][bi][ci] = sum.total() * inv_s;
+            }
+        }
+    }
+
     let ss_resid = *term_error_ss.last().unwrap_or(&0.0);
     let df_resid = *term_error_dfs.last().unwrap_or(&1.0);
     let ms_resid = ss_resid / df_resid.max(1.0);
@@ -970,7 +1023,8 @@ pub fn fit_rm_three_way_anova(
         ss_type: SumOfSquaresType::TypeIII,
     };
 
-    Ok(RmThreeWayAnovaResult { anova, rm_factors, correction, term_error_dfs, term_error_ss, term_sphericities })
+    let post_hoc = RmThreeWayPostHocModel { dims, rm_factors, cell_means, stratum_ms_df, subject_data: subject_data.to_vec() };
+    Ok((RmThreeWayAnovaResult { anova, rm_factors, correction, term_error_dfs, term_error_ss, term_sphericities }, post_hoc))
 }
 
 /// Repeated-measures two-way ANOVA (`RowFactorMatched`, `ColumnFactorMatched`, or `BothFactorsMatched`)

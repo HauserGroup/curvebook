@@ -22,8 +22,8 @@
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AncovaSpec, Cell, ChecklistStatus, DataSheet, MultiplicityMethod, MultiplicitySpec, PValueFormat, ResultCell,
-    ResultSheet, ResultTabKind, SubcolumnMode, SumOfSquaresType, TableArchetype,
+    AnalysisKind, AnalysisSpec, AncovaSpec, Cell, ChecklistStatus, DataSheet, MultiplicityMethod, MultiplicitySpec, ObservationAccounting,
+    ObservationAccountingKind, PValueFormat, ResultCell, ResultSheet, ResultTabKind, SubcolumnMode, SumOfSquaresType, TableArchetype,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{f_sf, student_t_two_sided_p};
@@ -36,8 +36,9 @@ use crate::anova::factorial::checked_dense_vec;
 use crate::anova::posthoc::{ContrastEstimate, ContrastFamilyEval, collect_factor_pairs, compare_contrast_family};
 use crate::anova::reml::symmetrize_dense;
 use crate::common::{
-    build_tab, checklist_item, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
-    resolve_selected_indices, sanitize_result_sheet_floats, t_crit_two_sided,
+    append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, build_tab, checklist_item,
+    enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha,
+    push_scalar, record_omitted_row_reason, resolve_selected_indices, sanitize_result_sheet_floats, t_crit_two_sided,
 };
 use crate::error::StatsError;
 use crate::multiplicity::{PairwiseComparisonDetail, build_multiplicity_tab};
@@ -231,12 +232,29 @@ fn matrix_numerical_rank(x: &DenseMatrix) -> Result<usize, StatsError> {
 fn invert_spd_full_rank(x: &DenseMatrix) -> Result<DenseMatrix, StatsError> {
     let p = x.ncols();
     let xtx = symmetrize_dense(&x.transpose().matmul(x)?)?;
-    let eig = sym_eigen(&xtx)?;
+    // Symmetrically equilibrate D^{-1/2} (X^T X) D^{-1/2} to unit diagonal before eigendecomposition
+    // so extreme covariate unit scales do not lose precision or trigger spurious singularity.
+    let mut inv_sqrt_d = vec![0.0_f64; p];
+    for i in 0..p {
+        let d = xtx.get(i, i).unwrap_or(0.0);
+        if !d.is_finite() || d <= 0.0 {
+            return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: 0, expected_rank: p }));
+        }
+        inv_sqrt_d[i] = 1.0 / d.sqrt();
+    }
+    let mut corr_data = checked_dense_vec(p, p)?;
+    for i in 0..p {
+        for j in 0..p {
+            corr_data[i * p + j] = xtx.get(i, j).unwrap_or(0.0) * inv_sqrt_d[i] * inv_sqrt_d[j];
+        }
+    }
+    let corr = symmetrize_dense(&DenseMatrix::from_row_major(p, p, corr_data)?)?;
+    let eig = sym_eigen(&corr)?;
     let max_ev = eig.eigenvalues.iter().copied().fold(0.0_f64, f64::max);
     if !max_ev.is_finite() || max_ev <= 0.0 {
         return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: 0, expected_rank: p }));
     }
-    let tol = max_ev.max(1.0) * (p.max(1) as f64) * 1e-11;
+    let tol = max_ev * (p.max(1) as f64) * 1e-11;
     let rank = eig.eigenvalues.iter().filter(|&&ev| ev.is_finite() && ev > tol).count();
     if rank < p {
         return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank, expected_rank: p }));
@@ -245,9 +263,9 @@ fn invert_spd_full_rank(x: &DenseMatrix) -> Result<DenseMatrix, StatsError> {
     for (k, &ev) in eig.eigenvalues.iter().enumerate() {
         let inv_ev = 1.0 / ev;
         for i in 0..p {
-            let vi = eig.eigenvectors.get(i, k).unwrap_or(0.0);
+            let vi = eig.eigenvectors.get(i, k).unwrap_or(0.0) * inv_sqrt_d[i];
             for j in 0..p {
-                let vj = eig.eigenvectors.get(j, k).unwrap_or(0.0);
+                let vj = eig.eigenvectors.get(j, k).unwrap_or(0.0) * inv_sqrt_d[j];
                 inv_data[i * p + j] += vi * inv_ev * vj;
             }
         }
@@ -317,16 +335,32 @@ pub fn fit_general_ancova(
 
     let nf = n as f64;
     let cov_means: Vec<f64> = cov_sums.iter().map(|s| s.total() / nf).collect();
+    // Standardize centered covariates by RMS scale so QR/SVD/normal-equation operations are
+    // invariant to covariate unit scaling (e.g. <= 1e-6 or >= 1e5); slopes and SEs are unscaled below.
+    let mut cov_scales = Vec::with_capacity(q);
+    for (j, &cm) in cov_means.iter().enumerate() {
+        let mut ss = NeumaierSum::new();
+        for (_, covs, _) in &obs.rows {
+            let d = covs[j] - cm;
+            ss.add(d * d);
+        }
+        let rms = (ss.total() / nf).sqrt();
+        if !rms.is_finite() || rms <= 0.0 {
+            return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: k, expected_rank: p_add }));
+        }
+        cov_scales.push(rms);
+    }
+
     let y_moments = SummaryMoments::from_slice(&y_vec)?;
     let ss_total = y_moments.css.max(0.0);
     let df_total = (n - 1) as f64;
 
-    // Build cell-means + grand-mean-centered covariate additive design matrix Z_add (n x (k + q)).
+    // Build cell-means + standardized centered-covariate additive design matrix Z_add (n x (k + q)).
     let mut z_add_data = checked_dense_vec(n, p_add)?;
     for (i, &(g, ref covs, _)) in obs.rows.iter().enumerate() {
         z_add_data[i * p_add + g] = 1.0;
         for j in 0..q {
-            z_add_data[i * p_add + k + j] = covs[j] - cov_means[j];
+            z_add_data[i * p_add + k + j] = (covs[j] - cov_means[j]) / cov_scales[j];
         }
     }
     let z_add = DenseMatrix::from_row_major(n, p_add, z_add_data)?;
@@ -359,12 +393,12 @@ pub fn fit_general_ancova(
     let r_squared = if ss_total > 0.0 { (1.0 - ss_error / ss_total).clamp(0.0, 1.0) } else { 0.0 };
     let adjusted_r_squared = if ss_total > 0.0 && df_error > 0.0 { 1.0 - (1.0 - r_squared) * (df_total / df_error) } else { 0.0 };
 
-    // Reduced model without Group (intercept + all covariates) supplies Group SS for both Type III and Type I (covariates entered before group).
+    // Reduced model without Group (intercept + all standardized covariates) supplies Group SS for both Type III and Type I.
     let mut z_no_group_data = checked_dense_vec(n, 1 + q)?;
     for (i, (_, covs, _)) in obs.rows.iter().enumerate() {
         z_no_group_data[i * (1 + q)] = 1.0;
         for j in 0..q {
-            z_no_group_data[i * (1 + q) + 1 + j] = covs[j] - cov_means[j];
+            z_no_group_data[i * (1 + q) + 1 + j] = (covs[j] - cov_means[j]) / cov_scales[j];
         }
     }
     let z_no_group = DenseMatrix::from_row_major(n, 1 + q, z_no_group_data)?;
@@ -390,7 +424,7 @@ pub fn fit_general_ancova(
                 for (i, (_, covs, _)) in obs.rows.iter().enumerate() {
                     z_seq_data[i * cols_j] = 1.0;
                     for m in 0..=j {
-                        z_seq_data[i * cols_j + 1 + m] = covs[m] - cov_means[m];
+                        z_seq_data[i * cols_j + 1 + m] = (covs[m] - cov_means[m]) / cov_scales[m];
                     }
                 }
                 let z_seq = DenseMatrix::from_row_major(n, cols_j, z_seq_data)?;
@@ -404,7 +438,7 @@ pub fn fit_general_ancova(
 
     let t_crit = t_crit_two_sided(confidence, df_error)?;
 
-    // Adjusted group means (EMMs) at grand covariate means.
+    // Adjusted group means (EMMs) at grand covariate means (invariant to covariate scaling).
     let mut adjusted_means = Vec::with_capacity(k);
     for (g, label) in obs.group_levels.iter().enumerate() {
         let est = theta[g];
@@ -423,12 +457,12 @@ pub fn fit_general_ancova(
         });
     }
 
-    // Covariate common slopes.
+    // Covariate common slopes (unscaled back to original covariate units).
     let mut covariate_slopes = Vec::with_capacity(q);
     for (j, name) in obs.covariate_names.iter().enumerate() {
-        let est = theta[k + j];
+        let est = theta[k + j] / cov_scales[j];
         let var_b = (ms_error * xtx_inv.get(k + j, k + j).unwrap_or(0.0)).max(0.0);
-        let se = var_b.sqrt();
+        let se = var_b.sqrt() / cov_scales[j];
         let (t_stat, p_val) = if se > 0.0 {
             let t = est / se;
             (t, student_t_two_sided_p(t, df_error)?)
@@ -450,8 +484,11 @@ pub fn fit_general_ancova(
     }
 
     // Optional homogeneity-of-slopes interaction test (`Y ~ Group + Covs + Group:Covs`).
-    let (homogeneity_of_slopes, homogeneity_unavailable_reason) =
-        if test_homogeneity_of_slopes { compute_homogeneity_of_slopes(obs, &cov_means, &y_vec, k, q, p_add, ss_error)? } else { (None, None) };
+    let (homogeneity_of_slopes, homogeneity_unavailable_reason) = if test_homogeneity_of_slopes {
+        compute_homogeneity_of_slopes(obs, &cov_means, &cov_scales, &y_vec, k, q, p_add, ss_error)?
+    } else {
+        (None, None)
+    };
 
     // Optional covariate-adjusted pairwise comparisons across group levels.
     let (pairwise_comparisons, pairwise_note) = if multiplicity.method != MultiplicityMethod::None {
@@ -522,9 +559,11 @@ pub fn fit_general_ancova(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_homogeneity_of_slopes(
     obs: &AncovaObservations,
     cov_means: &[f64],
+    cov_scales: &[f64],
     y_vec: &[f64],
     k: usize,
     q: usize,
@@ -545,7 +584,7 @@ fn compute_homogeneity_of_slopes(
     for (i, &(g, ref covs, _)) in obs.rows.iter().enumerate() {
         z_full_data[i * p_full + g] = 1.0;
         for j in 0..q {
-            z_full_data[i * p_full + k * (1 + j) + g] = covs[j] - cov_means[j];
+            z_full_data[i * p_full + k * (1 + j) + g] = (covs[j] - cov_means[j]) / cov_scales[j];
         }
     }
     let z_full = DenseMatrix::from_row_major(n, p_full, z_full_data)?;
@@ -579,11 +618,12 @@ fn compute_homogeneity_of_slopes(
                 z_red_data[i * p_red + g] = 1.0;
                 col_out += k;
                 for j in 0..q {
+                    let x_std = (covs[j] - cov_means[j]) / cov_scales[j];
                     if j == j_drop {
-                        z_red_data[i * p_red + col_out] = covs[j] - cov_means[j];
+                        z_red_data[i * p_red + col_out] = x_std;
                         col_out += 1;
                     } else {
-                        z_red_data[i * p_red + col_out + g] = covs[j] - cov_means[j];
+                        z_red_data[i * p_red + col_out + g] = x_std;
                         col_out += k;
                     }
                 }
@@ -626,14 +666,21 @@ fn cell_category_label(cell: &Cell) -> Option<String> {
             if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
         }
         curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-            let rounded = v.round();
-            if (*v - rounded).abs() <= 1e-12 && rounded.abs() < 1e15 { Some(format!("{}", rounded as i64)) } else { Some(format!("{v}")) }
+            let vn = if *v == 0.0 { 0.0 } else { *v };
+            let rounded = vn.round();
+            if (vn - rounded).abs() <= 1e-12 && rounded.abs() < 1e15 { Some(format!("{}", rounded as i64)) } else { Some(format!("{vn}")) }
         }
         _ => None,
     }
 }
 
-fn extract_ancova_observations(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: &AncovaSpec) -> Result<AncovaObservations, StatsError> {
+struct AncovaExtraction {
+    observations: AncovaObservations,
+    accounting: ObservationAccounting,
+    ignored_non_numeric: Vec<(String, usize)>,
+}
+
+fn extract_ancova_observations(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: &AncovaSpec) -> Result<AncovaExtraction, StatsError> {
     match &sheet.archetype {
         TableArchetype::MultipleVariables(mv) => {
             let n_cols = mv.variables.len();
@@ -670,26 +717,61 @@ fn extract_ancova_observations(sheet: &DataSheet, spec: &AnalysisSpec, ancova_sp
             let mut group_levels: Vec<String> = Vec::new();
             let mut rows = Vec::new();
             let mut omitted_rows = 0_usize;
+            let mut accounting = ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, 0);
+            let mut resp_non_num = 0_usize;
+            let mut cov_non_num = vec![0_usize; cov_cols.len()];
+            let cell_has_entry = |c: Option<&Cell>| c.is_some_and(|cell| cell.excluded || !cell.is_empty());
 
             for r in 0..mv.row_count() {
-                let y_opt = y_var.cells.get(r).and_then(Cell::active_number).filter(|v| v.is_finite());
-                let g_opt = g_var.cells.get(r).and_then(cell_category_label);
+                let yc = y_var.cells.get(r);
+                let gc = g_var.cells.get(r);
+                let any_cov_entry = cov_cols.iter().any(|&c| cell_has_entry(mv.variables[c].cells.get(r)));
+                if !cell_has_entry(yc) && !cell_has_entry(gc) && !any_cov_entry {
+                    continue;
+                }
+
+                let mut row_has_excluded = false;
+                let mut row_has_non_numeric = false;
+                if yc.is_some_and(|c| c.excluded) {
+                    row_has_excluded = true;
+                    accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+                } else if yc.is_some_and(is_ignored_non_numeric_cell) {
+                    row_has_non_numeric = true;
+                    resp_non_num += 1;
+                }
+                if gc.is_some_and(|c| c.excluded) {
+                    row_has_excluded = true;
+                    accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+                }
+
+                let y_opt = yc.and_then(Cell::active_number).filter(|v| v.is_finite());
+                let g_opt = gc.and_then(cell_category_label);
                 let mut cov_vals = Vec::with_capacity(cov_cols.len());
                 let mut covs_ok = true;
-                for &c in &cov_cols {
-                    if let Some(v) = mv.variables[c].cells.get(r).and_then(Cell::active_number).filter(|v| v.is_finite()) {
+                for (j, &c) in cov_cols.iter().enumerate() {
+                    let cc = mv.variables[c].cells.get(r);
+                    if cc.is_some_and(|cell| cell.excluded) {
+                        row_has_excluded = true;
+                        accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+                        covs_ok = false;
+                    } else if cc.is_some_and(is_ignored_non_numeric_cell) {
+                        row_has_non_numeric = true;
+                        cov_non_num[j] += 1;
+                        covs_ok = false;
+                    } else if let Some(v) = cc.and_then(Cell::active_number).filter(|v| v.is_finite()) {
                         cov_vals.push(v);
                     } else {
                         covs_ok = false;
-                        break;
                     }
                 }
                 let (Some(y), Some(g_lbl)) = (y_opt, g_opt) else {
                     omitted_rows += 1;
+                    record_omitted_row_reason(&mut accounting, row_has_excluded, row_has_non_numeric, false);
                     continue;
                 };
                 if !covs_ok {
                     omitted_rows += 1;
+                    record_omitted_row_reason(&mut accounting, row_has_excluded, row_has_non_numeric, false);
                     continue;
                 }
                 let g_idx = if let Some(&idx) = level_map.get(&g_lbl) {
@@ -703,13 +785,29 @@ fn extract_ancova_observations(sheet: &DataSheet, spec: &AnalysisSpec, ancova_sp
                 rows.push((g_idx, cov_vals, y));
             }
 
-            Ok(AncovaObservations {
-                response_name: y_var.title.clone(),
-                group_name: g_var.title.clone(),
-                group_levels,
-                covariate_names: cov_names,
-                rows,
-                omitted_rows,
+            let mut ignored_non_numeric = Vec::new();
+            if resp_non_num > 0 {
+                ignored_non_numeric.push((y_var.title.clone(), resp_non_num));
+            }
+            for (j, &cnt) in cov_non_num.iter().enumerate() {
+                if cnt > 0 {
+                    ignored_non_numeric.push((cov_names[j].clone(), cnt));
+                }
+            }
+            accounting.analyzed = rows.len();
+            accounting.ignored_non_numeric_cells = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+
+            Ok(AncovaExtraction {
+                observations: AncovaObservations {
+                    response_name: y_var.title.clone(),
+                    group_name: g_var.title.clone(),
+                    group_levels,
+                    covariate_names: cov_names,
+                    rows,
+                    omitted_rows,
+                },
+                accounting,
+                ignored_non_numeric,
             })
         }
         TableArchetype::Xy(xy) => {
@@ -724,6 +822,8 @@ fn extract_ancova_observations(sheet: &DataSheet, spec: &AnalysisSpec, ancova_sp
             let cov_name = if xy.x_title.trim().is_empty() { String::from("X") } else { xy.x_title.clone() };
             let mut rows = Vec::new();
             let mut omitted_rows = 0_usize;
+            let mut accounting = ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, 0);
+            let mut col_non_num = vec![0_usize; selected.len()];
             for r in 0..xy.row_count() {
                 let x_opt = xy.x_summary_at(r).ok().flatten().filter(|v| v.is_finite());
                 for (g_pos, &ds_idx) in selected.iter().enumerate() {
@@ -735,27 +835,42 @@ fn extract_ancova_observations(sheet: &DataSheet, spec: &AnalysisSpec, ancova_sp
                         SubcolumnMode::RawReplicates(k) => k.max(1),
                         _ => 1,
                     };
-                    for sub in 0..y_subs.min(sub_cells.len()) {
-                        let cell = &sub_cells[sub];
-                        if let Some(y) = cell.active_number().filter(|v| v.is_finite()) {
+                    for cell in sub_cells.iter().take(y_subs) {
+                        if cell.excluded {
+                            accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+                            omitted_rows += 1;
+                            record_omitted_row_reason(&mut accounting, true, false, false);
+                        } else if let Some(y) = cell.active_number().filter(|v| v.is_finite()) {
                             if let Some(x) = x_opt {
                                 rows.push((g_pos, vec![x], y));
                             } else {
                                 omitted_rows += 1;
+                                record_omitted_row_reason(&mut accounting, false, false, false);
                             }
-                        } else if !cell.is_empty() || cell.excluded {
+                        } else if is_ignored_non_numeric_cell(cell) {
+                            col_non_num[g_pos] += 1;
                             omitted_rows += 1;
+                            record_omitted_row_reason(&mut accounting, false, true, false);
                         }
                     }
                 }
             }
-            Ok(AncovaObservations {
-                response_name: String::from("Y"),
-                group_name: String::from("Group"),
-                group_levels,
-                covariate_names: vec![cov_name],
-                rows,
-                omitted_rows,
+            let ignored_non_numeric: Vec<(String, usize)> =
+                col_non_num.into_iter().enumerate().filter(|&(_, c)| c > 0).map(|(g, c)| (group_levels[g].clone(), c)).collect();
+            accounting.analyzed = rows.len();
+            accounting.ignored_non_numeric_cells = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+
+            Ok(AncovaExtraction {
+                observations: AncovaObservations {
+                    response_name: String::from("Y"),
+                    group_name: String::from("Group"),
+                    group_levels,
+                    covariate_names: vec![cov_name],
+                    rows,
+                    omitted_rows,
+                },
+                accounting,
+                ignored_non_numeric,
             })
         }
         other => Err(StatsError::IncompatibleTable { analysis: "general ANCOVA", actual: other.kind() }),
@@ -766,7 +881,7 @@ fn extract_ancova_observations(sheet: &DataSheet, spec: &AnalysisSpec, ancova_sp
 /// produce a complete [`ResultSheet`].
 pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: &AncovaSpec) -> Result<ResultSheet, StatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::Ancova(ancova_spec.clone()))?;
-    let obs = extract_ancova_observations(sheet, spec, ancova_spec)?;
+    let AncovaExtraction { observations: obs, accounting, ignored_non_numeric } = extract_ancova_observations(sheet, spec, ancova_spec)?;
     let res =
         fit_general_ancova(&obs, ancova_spec.ss_type, ancova_spec.test_homogeneity_of_slopes, &ancova_spec.multiplicity, spec.confidence_level)?;
 
@@ -1016,6 +1131,9 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
             "All rows had finite response, group, and covariate values."
         },
     ));
+    append_listwise_filtered_checklist_and_footnote(&mut out, "ANCOVA", obs.omitted_rows, res.n);
+    append_ignored_text_checklist_and_footnote(&mut out, "ANCOVA", &ignored_non_numeric);
+    out.observation_accounting = Some(accounting);
 
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)

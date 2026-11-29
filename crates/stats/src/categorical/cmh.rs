@@ -17,7 +17,8 @@
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    AnalysisSpec, ChecklistStatus, CmhSpec, DataSheet, ResultCell, ResultSheet, ResultTabKind, TableArchetype, VariableColumn, VariableRole,
+    AnalysisSpec, ChecklistStatus, CmhSpec, DataSheet, ObservationAccounting, ObservationAccountingKind, ResultCell, ResultSheet, ResultTabKind,
+    TableArchetype, VariableColumn, VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{chi2_sf, norm_two_sided_isf};
@@ -25,8 +26,9 @@ use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    TabBuilder, append_listwise_filtered_checklist_and_footnote, checklist_item, init_result_sheet, num_cell, opt_ci_cell, opt_num_cell,
-    p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, init_result_sheet,
+    is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
+    sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use crate::error::StatsError;
 
@@ -109,8 +111,12 @@ pub struct CmhResult {
 
 /// Solve the Mantel–Haenszel constant-OR quadratic for fitted cell count $\tilde{a}_k$ in
 /// $[\max(0, r_{1k} + c_{1k} - n_k), \min(r_{1k}, c_{1k})]$.
+///
+/// Normalizes margins by `n` (and scales by `1 / psi` when `psi > 1`) and evaluates roots via
+/// Citardauq's sign-safe formulation so $\tilde{a}_k$ stays free of catastrophic cancellation near
+/// $\psi \to 1$ and free of intermediate overflow for extreme counts or odds ratios.
 fn solve_fitted_a(r1: f64, c1: f64, n: f64, psi: f64) -> Option<f64> {
-    if !psi.is_finite() || psi <= 0.0 || r1 <= 0.0 || c1 <= 0.0 || r1 >= n || c1 >= n {
+    if !psi.is_finite() || psi <= 0.0 || !n.is_finite() || n <= 0.0 || r1 <= 0.0 || c1 <= 0.0 || r1 >= n || c1 >= n {
         return None;
     }
     let lo = (r1 + c1 - n).max(0.0);
@@ -118,23 +124,28 @@ fn solve_fitted_a(r1: f64, c1: f64, n: f64, psi: f64) -> Option<f64> {
     if hi <= lo {
         return None;
     }
-    if (psi - 1.0).abs() <= 1e-12 {
-        return Some(r1 * c1 / n);
+    if psi == 1.0 {
+        return Some((r1 * c1 / n).clamp(lo, hi));
     }
-    let a_coef = psi - 1.0;
-    let b_coef = -(r1 * psi + c1 * psi + (n - r1 - c1));
-    let c_coef = psi * r1 * c1;
-    let disc = (b_coef * b_coef - 4.0 * a_coef * c_coef).max(0.0).sqrt();
-    let root1 = (-b_coef + disc) / (2.0 * a_coef);
-    let root2 = (-b_coef - disc) / (2.0 * a_coef);
-    let eps = 1e-9 * n.max(1.0);
-    if root1 >= lo - eps && root1 <= hi + eps {
-        Some(root1.clamp(lo, hi))
-    } else if root2 >= lo - eps && root2 <= hi + eps {
-        Some(root2.clamp(lo, hi))
+    let pr = r1 / n;
+    let pc = c1 / n;
+    let (a_coef, b_coef, c_coef) = if psi > 1.0 {
+        let inv_psi = 1.0 / psi;
+        (1.0 - inv_psi, -(pr + pc + (1.0 - pr - pc) * inv_psi), pr * pc)
     } else {
-        None
+        (psi - 1.0, -(psi * (pr + pc) + (1.0 - pr - pc)), psi * pr * pc)
+    };
+    let disc = (b_coef * b_coef - 4.0 * a_coef * c_coef).max(0.0).sqrt();
+    let sign_b = if b_coef >= 0.0 { 1.0 } else { -1.0 };
+    let q = -0.5 * (b_coef + sign_b * disc);
+    let eps = 1e-9 * n.max(1.0);
+    let candidates = [(q != 0.0).then(|| (c_coef / q) * n), (a_coef != 0.0).then(|| (q / a_coef) * n)];
+    for root in candidates.into_iter().flatten() {
+        if root.is_finite() && root >= lo - eps && root <= hi + eps {
+            return Some(root.clamp(lo, hi));
+        }
     }
+    None
 }
 
 /// Compute the stratified `2 × 2 × K` Cochran–Mantel–Haenszel test (with and without continuity
@@ -330,11 +341,8 @@ fn mv_token(col: &VariableColumn, row: usize) -> Option<String> {
             (!t.is_empty()).then(|| t.to_owned())
         }
         curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-            if v.fract().abs() < 1e-12 {
-                Some(format!("{v:.0}"))
-            } else {
-                Some(format!("{v}"))
-            }
+            let vn = if *v == 0.0 { 0.0 } else { *v };
+            if vn.fract().abs() < 1e-12 { Some(format!("{vn:.0}")) } else { Some(format!("{vn}")) }
         }
         _ => None,
     }
@@ -348,10 +356,16 @@ fn parse_nonneg_int_count(v: f64) -> Result<u64, StatsError> {
     Ok(v.round() as u64)
 }
 
-fn extract_cmh_contingency_strata(
-    table: &curvebook_doc::ContingencyTable,
-    selected_data_sets: &[usize],
-) -> Result<(Vec<CmhStratum>, usize), StatsError> {
+struct CmhExtraction {
+    strata: Vec<CmhStratum>,
+    retained_rows: usize,
+    omitted_rows: usize,
+    accounting: ObservationAccounting,
+    ignored_non_numeric: Vec<(String, usize)>,
+    note: String,
+}
+
+fn extract_cmh_contingency_strata(table: &curvebook_doc::ContingencyTable, selected_data_sets: &[usize]) -> Result<CmhExtraction, StatsError> {
     table.validate_counts()?;
     let selected = try_resolve_selected_indices(selected_data_sets, table.data_sets.len())?;
     if selected.len() != 4 {
@@ -359,52 +373,112 @@ fn extract_cmh_contingency_strata(
     }
     let mut strata = Vec::new();
     let mut omitted_rows = 0_usize;
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, 0);
+    let mut ignored_per_col = [0_usize; 4];
+
     for row in 0..table.row_count() {
         let mut vals = [0_u64; 4];
-        let mut any_non_empty = false;
+        let mut any_entry = false;
+        let mut row_has_excluded = false;
+        let mut row_has_non_numeric = false;
         let mut complete = true;
         for (slot, &c_idx) in selected.iter().enumerate() {
-            let cell = &table.data_sets[c_idx].cells[row][0];
-            if cell.is_empty() || cell.excluded {
+            let Some(cell) = table.data_sets.get(c_idx).and_then(|ds| ds.cells.get(row)).and_then(|subs| subs.first()) else {
+                complete = false;
+                continue;
+            };
+            if cell.excluded {
+                any_entry = true;
+                row_has_excluded = true;
+                accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+                complete = false;
+            } else if cell.is_empty() {
                 complete = false;
             } else if let Some(v) = cell.active_number() {
-                any_non_empty = true;
+                any_entry = true;
                 vals[slot] = parse_nonneg_int_count(v)?;
             } else {
+                any_entry = true;
+                row_has_non_numeric = true;
+                ignored_per_col[slot] += 1;
                 complete = false;
             }
         }
-        if complete && any_non_empty {
+        if !any_entry {
+            continue;
+        }
+        if complete {
             let lbl =
                 table.row_titles.get(row).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Stratum {}", row + 1), str::to_owned);
             strata.push(CmhStratum { label: lbl, a: vals[0], b: vals[1], c: vals[2], d: vals[3] });
-        } else if any_non_empty {
+        } else {
             omitted_rows += 1;
+            record_omitted_row_reason(&mut accounting, row_has_excluded, row_has_non_numeric, false);
         }
     }
-    Ok((strata, omitted_rows))
+    let retained_rows = strata.len();
+    let ignored_non_numeric: Vec<(String, usize)> = ignored_per_col
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, cnt)| cnt > 0)
+        .map(|(slot, cnt)| {
+            let title = table.data_sets.get(selected[slot]).map_or_else(|| format!("Col {}", slot + 1), |ds| ds.title.clone());
+            (title, cnt)
+        })
+        .collect();
+    accounting.analyzed = retained_rows;
+    accounting.ignored_non_numeric_cells = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+
+    Ok(CmhExtraction { strata, retained_rows, omitted_rows, accounting, ignored_non_numeric, note: String::new() })
 }
 
-fn pick_cmh_cat_column(
-    explicit: Option<usize>,
-    fallback_pos: usize,
-    cat_cols: &[usize],
-    n_vars: usize,
-    used: &[usize],
-    name: &'static str,
-) -> Result<usize, StatsError> {
+fn pick_cmh_cat_column(explicit: Option<usize>, cat_cols: &[usize], n_vars: usize, used: &[usize], name: &'static str) -> Result<usize, StatsError> {
     if let Some(idx) = explicit {
         if idx >= n_vars || used.contains(&idx) {
             return Err(StatsError::InvalidParameter { name, value: idx as f64 });
         }
         return Ok(idx);
     }
-    cat_cols
-        .get(fallback_pos)
-        .copied()
-        .filter(|c| !used.contains(c))
-        .or_else(|| (0..n_vars).find(|c| !used.contains(c)))
-        .ok_or(StatsError::InvalidParameter { name, value: fallback_pos as f64 })
+    cat_cols.iter().copied().find(|c| !used.contains(c)).ok_or(StatsError::IncompatibleAnalysisSpec {
+        expected: "at least 3 categorical columns (exposure, outcome, stratum) or explicit exposure_column, outcome_column, and stratum_column indices for CMH on MultipleVariablesTable",
+    })
+}
+
+fn is_count_like_title(title: &str) -> bool {
+    let t = title.trim().to_ascii_lowercase();
+    matches!(
+        t.as_str(),
+        "count"
+            | "counts"
+            | "freq"
+            | "frequency"
+            | "frequencies"
+            | "n"
+            | "weight"
+            | "weights"
+            | "cases"
+            | "subjects"
+            | "total"
+            | "obs"
+            | "observations"
+    ) || t.contains("count")
+        || t.contains("freq")
+}
+
+fn column_is_valid_auto_count(col: &VariableColumn) -> bool {
+    if !matches!(col.role, VariableRole::Continuous | VariableRole::Calculated) || !is_count_like_title(&col.title) {
+        return false;
+    }
+    let mut saw_active = false;
+    for cell in &col.cells {
+        if let Some(v) = cell.active_number() {
+            if !v.is_finite() || v < 0.0 || (v - v.round()).abs() > 1e-9 || v > (u64::MAX as f64) {
+                return false;
+            }
+            saw_active = true;
+        }
+    }
+    saw_active
 }
 
 fn order_active_levels(col: &VariableColumn, active_first_seen: Vec<String>) -> Vec<String> {
@@ -422,21 +496,19 @@ fn order_active_levels(col: &VariableColumn, active_first_seen: Vec<String>) -> 
     ordered
 }
 
-fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &CmhSpec) -> Result<(Vec<CmhStratum>, usize, String), StatsError> {
+fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &CmhSpec) -> Result<CmhExtraction, StatsError> {
     let n_vars = mv.variables.len();
     if n_vars < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "CMH columns (exposure, outcome, stratum)", required: 3, actual: n_vars });
     }
     let cat_cols: Vec<usize> = (0..n_vars).filter(|&i| mv.variables[i].role == VariableRole::Categorical).collect();
-    let exp_col = pick_cmh_cat_column(cmh_spec.exposure_column, 0, &cat_cols, n_vars, &[], "exposure_column")?;
-    let out_col = pick_cmh_cat_column(cmh_spec.outcome_column, 1, &cat_cols, n_vars, &[exp_col], "outcome_column")?;
-    let str_col = pick_cmh_cat_column(cmh_spec.stratum_column, 2, &cat_cols, n_vars, &[exp_col, out_col], "stratum_column")?;
-    let cnt_col = match cmh_spec.count_column {
-        Some(idx) if idx < n_vars && idx != exp_col && idx != out_col && idx != str_col => Some(idx),
+    let exp_col = pick_cmh_cat_column(cmh_spec.exposure_column, &cat_cols, n_vars, &[], "exposure_column")?;
+    let out_col = pick_cmh_cat_column(cmh_spec.outcome_column, &cat_cols, n_vars, &[exp_col], "outcome_column")?;
+    let str_col = pick_cmh_cat_column(cmh_spec.stratum_column, &cat_cols, n_vars, &[exp_col, out_col], "stratum_column")?;
+    let (cnt_col, auto_detected_count) = match cmh_spec.count_column {
+        Some(idx) if idx < n_vars && idx != exp_col && idx != out_col && idx != str_col => (Some(idx), false),
         Some(idx) => return Err(StatsError::InvalidParameter { name: "count_column", value: idx as f64 }),
-        None => (0..n_vars).find(|&i| {
-            i != exp_col && i != out_col && i != str_col && matches!(mv.variables[i].role, VariableRole::Continuous | VariableRole::Calculated)
-        }),
+        None => ((0..n_vars).find(|&i| i != exp_col && i != out_col && i != str_col && column_is_valid_auto_count(&mv.variables[i])), true),
     };
 
     let mut exp_seen: Vec<String> = Vec::new();
@@ -445,15 +517,45 @@ fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &
 
     let mut rows_parsed: Vec<(String, String, String, u64)> = Vec::new();
     let mut omitted_rows = 0_usize;
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, 0);
+    let mut count_non_num = 0_usize;
+    let cell_has_entry = |c: Option<&curvebook_doc::Cell>| c.is_some_and(|cell| cell.excluded || !cell.is_empty());
+
     for row in 0..mv.row_count() {
+        let any_cat_entry = [exp_col, out_col, str_col].into_iter().any(|c| cell_has_entry(mv.variables[c].cells.get(row)));
+        let any_cnt_entry = cnt_col.is_some_and(|cc| cell_has_entry(mv.variables[cc].cells.get(row)));
+        if !any_cat_entry && !any_cnt_entry {
+            continue;
+        }
+        let mut row_has_excluded = false;
+        let mut row_has_non_numeric = false;
+        for c in [exp_col, out_col, str_col] {
+            if mv.variables[c].cells.get(row).is_some_and(|cell| cell.excluded) {
+                row_has_excluded = true;
+                accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+            }
+        }
         let e_tok = mv_token(&mv.variables[exp_col], row);
         let o_tok = mv_token(&mv.variables[out_col], row);
         let s_tok = mv_token(&mv.variables[str_col], row);
         let c_val = match cnt_col {
-            Some(cc) => match mv.variables[cc].cells.get(row).and_then(|c| c.active_number()) {
-                Some(v) => Some(parse_nonneg_int_count(v)?),
-                None => None,
-            },
+            Some(cc) => {
+                let cell = mv.variables[cc].cells.get(row);
+                if cell.is_some_and(|c| c.excluded) {
+                    row_has_excluded = true;
+                    accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+                    None
+                } else if cell.is_some_and(is_ignored_non_numeric_cell) {
+                    row_has_non_numeric = true;
+                    count_non_num += 1;
+                    None
+                } else {
+                    match cell.and_then(|c| c.active_number()) {
+                        Some(v) => Some(parse_nonneg_int_count(v)?),
+                        None => None,
+                    }
+                }
+            }
             None => Some(1_u64),
         };
         if let (Some(e), Some(o), Some(s), Some(cnt)) = (e_tok, o_tok, s_tok, c_val) {
@@ -467,8 +569,9 @@ fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &
                 str_seen.push(s.clone());
             }
             rows_parsed.push((e, o, s, cnt));
-        } else if [exp_col, out_col, str_col].into_iter().any(|c| mv.variables[c].cells.get(row).is_some_and(|cell| !cell.is_empty())) {
+        } else {
             omitted_rows += 1;
+            record_omitted_row_reason(&mut accounting, row_has_excluded, row_has_non_numeric, false);
         }
     }
 
@@ -482,10 +585,23 @@ fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &
     if out_levels.len() != 2 {
         return Err(StatsError::InvalidParameter { name: "outcome_levels_must_be_2", value: out_levels.len() as f64 });
     }
+    let count_note = match cnt_col {
+        Some(cc) if auto_detected_count => format!("Count column: {} (auto-detected)", mv.variables[cc].title),
+        Some(cc) => format!("Count column: {}", mv.variables[cc].title),
+        None => String::from("Count weighting: 1 observation per row"),
+    };
     let note = format!(
-        "Exposure levels: [{} vs {}]; Outcome levels: [{} vs {}]; Stratum column: {}.",
+        "Exposure levels: [{} vs {}]; Outcome levels: [{} vs {}]; Stratum column: {}; {count_note}.",
         exp_levels[0], exp_levels[1], out_levels[0], out_levels[1], mv.variables[str_col].title
     );
+
+    let retained_rows = rows_parsed.len();
+    let ignored_non_numeric = match cnt_col {
+        Some(cc) if count_non_num > 0 => vec![(mv.variables[cc].title.clone(), count_non_num)],
+        _ => Vec::new(),
+    };
+    accounting.analyzed = retained_rows;
+    accounting.ignored_non_numeric_cells = count_non_num;
 
     let mut cells_by_stratum: BTreeMap<String, [u64; 4]> = BTreeMap::new();
     for (e, o, s, cnt) in rows_parsed {
@@ -501,7 +617,7 @@ fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &
             strata.push(CmhStratum { label: lbl, a: arr[0], b: arr[1], c: arr[2], d: arr[3] });
         }
     }
-    Ok((strata, omitted_rows, note))
+    Ok(CmhExtraction { strata, retained_rows, omitted_rows, accounting, ignored_non_numeric, note })
 }
 
 fn push_cmh_scalars(out: &mut ResultSheet, res: &CmhResult, primary_chi2: f64, primary_p: f64) {
@@ -544,11 +660,8 @@ fn push_cmh_scalars(out: &mut ResultSheet, res: &CmhResult, primary_chi2: f64, p
 /// (`K × 4` `[a, b, c, d]` strata rows) or `MultipleVariables` (`exposure`, `outcome`, `stratum`,
 /// optional `count`) [`DataSheet`].
 pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSpec) -> Result<ResultSheet, StatsError> {
-    let (strata, omitted_rows, exposure_levels_note) = match &sheet.archetype {
-        TableArchetype::Contingency(table) => {
-            let (s, omitted) = extract_cmh_contingency_strata(table, &spec.selected_data_sets)?;
-            (s, omitted, String::new())
-        }
+    let extraction = match &sheet.archetype {
+        TableArchetype::Contingency(table) => extract_cmh_contingency_strata(table, &spec.selected_data_sets)?,
         TableArchetype::MultipleVariables(mv) => extract_cmh_mv_strata(mv, cmh_spec)?,
         other => {
             return Err(StatsError::IncompatibleTable { analysis: "Cochran-Mantel-Haenszel test", actual: other.kind() });
@@ -558,7 +671,7 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
     let confidence = spec.confidence_level;
     let alpha = confidence.alpha();
     let p_fmt = spec.p_value_format;
-    let res = cochran_mantel_haenszel(&strata, confidence)?;
+    let res = cochran_mantel_haenszel(&extraction.strata, confidence)?;
 
     let mut out = init_result_sheet(spec)?;
     let (primary_chi2, primary_p) = if cmh_spec.continuity_correction {
@@ -612,8 +725,8 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
         "Analyzed {} strata ({} informative, N = {}). Common OR CI uses the Robins-Breslow-Greenland (1986) variance estimator.",
         res.n_strata, res.informative_strata, res.total_count
     ));
-    if !exposure_levels_note.is_empty() {
-        main_tab.footnotes.push(exposure_levels_note);
+    if !extraction.note.is_empty() {
+        main_tab.footnotes.push(extraction.note);
     }
     out.tabs.push(main_tab);
 
@@ -677,7 +790,9 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
             },
         ));
     }
-    append_listwise_filtered_checklist_and_footnote(&mut out, "CMH stratified analysis", omitted_rows, res.total_count as usize);
+    append_listwise_filtered_checklist_and_footnote(&mut out, "CMH stratified analysis", extraction.omitted_rows, extraction.retained_rows);
+    append_ignored_text_checklist_and_footnote(&mut out, "CMH stratified analysis", &extraction.ignored_non_numeric);
+    out.observation_accounting = Some(extraction.accounting);
 
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)

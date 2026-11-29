@@ -511,7 +511,7 @@ pub fn adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, threshol
 
 /// Fallibly adjust a family of raw *p*-values, rejecting ANOVA-only comparison procedures.
 ///
-/// Rejects `TukeyKramer`, `NewmanKeuls`, `Duncan`, `Dunnett`, `DunnettT3`, `GamesHowell`,
+/// Rejects `TukeyKramer`, `NewmanKeuls`, `Duncan`, `Scheffe`, `Dunnett`, `DunnettT3`, `GamesHowell`,
 /// `DunnRankSum`, `LinearTrend`, and `TamhaneT2` with [`StatsError::IncompatibleAnalysisSpec`]
 /// because those procedures depend on group means, sample sizes, variance estimates, or rank sums
 /// rather than a standalone family of *p*-values (Hsu 1996; Benjamini, Krieger & Yekutieli 2006).

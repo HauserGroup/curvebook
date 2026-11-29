@@ -1019,7 +1019,8 @@ fn oracle_rm_2way_and_3way_sphericity_and_all_8_topologies() {
         }
     }
 
-    // 3-way sheet with Consolidate Data tab via MultipleVariables
+    // 3-way sheet with Consolidate Data tab via MultipleVariables (explicit Subject Label column per N2-1)
+    let mut c_subj = Vec::new();
     let mut c_a = Vec::new();
     let mut c_b = Vec::new();
     let mut c_c = Vec::new();
@@ -1028,6 +1029,7 @@ fn oracle_rm_2way_and_3way_sphericity_and_all_8_topologies() {
         for (a_idx, a_lbl) in ["A1", "A2"].iter().enumerate() {
             for (b_idx, b_lbl) in ["B1", "B2"].iter().enumerate() {
                 for (c_idx, c_lbl) in ["C1", "C2", "C3"].iter().enumerate() {
+                    c_subj.push(Cell::text(format!("S{}", s + 1)));
                     c_a.push(Cell::text(*a_lbl));
                     c_b.push(Cell::text(*b_lbl));
                     c_c.push(Cell::text(*c_lbl));
@@ -1039,6 +1041,7 @@ fn oracle_rm_2way_and_3way_sphericity_and_all_8_topologies() {
     let mv_3w = mv_cells_sheet(
         "rm3_mv",
         &[
+            ("Subject", Some(VariableRole::Label), &c_subj),
             ("A", Some(VariableRole::Categorical), &c_a),
             ("B", Some(VariableRole::Categorical), &c_b),
             ("C", Some(VariableRole::Categorical), &c_c),
@@ -1049,8 +1052,8 @@ fn oracle_rm_2way_and_3way_sphericity_and_all_8_topologies() {
         &mv_3w,
         AnalysisKind::FactorialAnova(FactorialAnovaSpec {
             three_way: true,
-            multifactor_columns: vec![0, 1, 2],
-            response_column: Some(3),
+            multifactor_columns: vec![1, 2, 3],
+            response_column: Some(4),
             three_way_rm_factors: Some([false, true, true]),
             sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
             emit_consolidated_data_tab: true,
@@ -1087,8 +1090,39 @@ fn oracle_two_way_one_factor_families_spearman_formula_and_reml_policies() {
     }
     let sheet_3x3 = grouped_sheet_entries("ofd_3x3", "Row", "Col", &["R1", "R2", "R3"], &["C1", "C2", "C3"], 4, &entries);
 
-    // Tier 1: SingleGrandFamily (m = 18) Sidak & Bonferroni
+    // Tier 1a: CellsDifferingByOneFactor (m = 18) Sidak & Bonferroni
     for (method, p_field) in [(MultiplicityMethod::Sidak, "p_sidak_m18"), (MultiplicityMethod::Bonferroni, "p_bonf_m18")] {
+        let res = run_kind(
+            &sheet_3x3,
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                comparison_family_mode: FactorialComparisonFamilyMode::CellsDifferingByOneFactor,
+                multiplicity: MultiplicitySpec { method, ..MultiplicitySpec::default() },
+                ..FactorialAnovaSpec::default()
+            }),
+        )
+        .unwrap();
+        assert_all_sheet_numbers_finite(&res, "CellsDifferingByOneFactor");
+        let mc = tab_by_id(&res, "multiple-comparisons-one-factor-diff");
+        assert_eq!(mc.rows.len(), 18, "must emit all 18 one-factor-diff pairs");
+
+        for (row_lbl, pair_key) in [("R1:C1 vs. R1:C2", "R1:C1_vs_R1:C2"), ("R1:C1 vs. R3:C1", "R1:C1_vs_R3:C1")] {
+            let po = ofd.get("pairs").get(pair_key);
+            assert_approx_eq(cell_num(row_cell(mc, row_lbl, 0)), f64_at(po, "diff"), 1e-10, 1e-10, pair_key);
+            assert_approx_eq(cell_num(row_cell(mc, row_lbl, 1)), f64_at(po, "se"), 1e-10, 1e-10, pair_key);
+            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 4)), f64_at(po, "p_unadj"), 1e-9, 1e-7, "p_unadj");
+            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 5)), f64_at(po, p_field), 1e-9, 1e-7, p_field);
+        }
+    }
+
+    // Tier 1b (A-1 / W5-7): SingleGrandFamily enumerates all C(9, 2) = 36 cell pairs (including diagonal pairs)
+    // Cross-validated directly against R 4.5.2 (df_e = 27, ms_e = 0.3225, se = 0.401559460105226, m = 36).
+    let grand_oracles: [(&str, f64, f64, f64, f64); 4] = [
+        ("R1:C1 vs. R1:C2", -2.15, 1.177_741_417_790_6e-05, 4.238_995_363_521_251e-04, 4.239_869_104_046_161e-04),
+        ("R1:C1 vs. R3:C1", -1.325, 2.723_207_361_551_203e-03, 9.350_448_219_058_749e-02, 9.803_546_501_584_33e-02),
+        ("R1:C1 vs. R2:C2", -8.35, 3.788_358_457_610_65e-18, 1.363_809_044_739_834e-16, 1.363_809_044_739_834e-16),
+        ("R1:C2 vs. R2:C1", -1.70, 2.380_115_342_225_915e-04, 8.532_822_134_575_955e-03, 8.568_415_232_013_293e-03),
+    ];
+    for (method, is_bonf) in [(MultiplicityMethod::Sidak, false), (MultiplicityMethod::Bonferroni, true)] {
         let res = run_kind(
             &sheet_3x3,
             AnalysisKind::FactorialAnova(FactorialAnovaSpec {
@@ -1098,16 +1132,15 @@ fn oracle_two_way_one_factor_families_spearman_formula_and_reml_policies() {
             }),
         )
         .unwrap();
-        assert_all_sheet_numbers_finite(&res, "SingleGrandFamily");
+        assert_all_sheet_numbers_finite(&res, "SingleGrandFamily (m=36)");
         let mc = tab_by_id(&res, "multiple-comparisons-grand-family");
-        assert_eq!(mc.rows.len(), 18, "must emit all 18 one-factor-diff pairs");
-
-        for (row_lbl, pair_key) in [("R1:C1 vs. R1:C2", "R1:C1_vs_R1:C2"), ("R1:C1 vs. R3:C1", "R1:C1_vs_R3:C1")] {
-            let po = ofd.get("pairs").get(pair_key);
-            assert_approx_eq(cell_num(row_cell(mc, row_lbl, 0)), f64_at(po, "diff"), 1e-10, 1e-10, pair_key);
-            assert_approx_eq(cell_num(row_cell(mc, row_lbl, 1)), f64_at(po, "se"), 1e-10, 1e-10, pair_key);
-            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 4)), f64_at(po, "p_unadj"), 1e-9, 1e-7, "p_unadj");
-            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 5)), f64_at(po, p_field), 1e-9, 1e-7, p_field);
+        assert_eq!(mc.rows.len(), 36, "SingleGrandFamily on 3x3 must emit all C(9,2)=36 cell pairs");
+        for &(row_lbl, exp_diff, exp_pu, exp_sidak, exp_bonf) in &grand_oracles {
+            assert_approx_eq(cell_num(row_cell(mc, row_lbl, 0)), exp_diff, 1e-10, 1e-10, row_lbl);
+            assert_approx_eq(cell_num(row_cell(mc, row_lbl, 1)), 0.401_559_460_105_226, 1e-10, 1e-10, row_lbl);
+            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 4)), exp_pu, 1e-9, 1e-7, "SingleGrandFamily p_unadj");
+            let exp_adj = if is_bonf { exp_bonf } else { exp_sidak };
+            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 5)), exp_adj, 1e-9, 1e-7, "SingleGrandFamily p_adj (m=36)");
         }
     }
 
@@ -2139,5 +2172,126 @@ fn regression_w1c_clustering_inversions_kmin_consensus_logdet_and_pcr_extras() {
     assert!(matches!(
         kmeans_feature_anova(&two_clusters[..6], &[String::from("X"), String::from("Y")], &[0, 0, 0, 1, 1, 1], 3),
         Err(StatsError::InsufficientSampleSize { required: 3, actual: 2, .. })
+    ));
+}
+
+#[test]
+fn w1b_mv_three_way_rm_subject_id_invariance_and_lognormal_scheffe_rejection() {
+    // 1. N2-1: Three-way RM on MultipleVariablesTable requires explicit `VariableRole::Label` subject ID,
+    //    rejects missing subject column and duplicate subject cells, and is bit-invariant under row permutation.
+    let mut rows: Vec<(String, &'static str, &'static str, &'static str, f64)> = Vec::new();
+    for s in 0..4 {
+        for (a_i, a) in ["A1", "A2"].iter().enumerate() {
+            for (b_i, b) in ["B1", "B2"].iter().enumerate() {
+                for (c_i, c) in ["C1", "C2", "C3"].iter().enumerate() {
+                    let y = 20.0
+                        + 5.0 * (s as f64)
+                        + 3.0 * (a_i as f64)
+                        + 2.0 * (b_i as f64)
+                        + 1.5 * (c_i as f64)
+                        + 1.1 * (a_i as f64) * (b_i as f64)
+                        + 0.7 * (a_i as f64) * (c_i as f64)
+                        - 0.6 * (b_i as f64) * (c_i as f64)
+                        + 0.9 * (a_i as f64) * (b_i as f64) * (c_i as f64)
+                        + 0.45 * ((s as f64) + 1.0).sin() * ((b_i as f64) + 1.0)
+                        + 0.55 * (((s + 1) * (c_i + 2)) as f64).cos()
+                        + 0.4 * (((s * 7 + a_i * 3 + b_i * 2 + c_i + s * b_i * c_i) % 5) as f64);
+                    rows.push((format!("S{}_{a}", s + 1), *a, *b, *c, y));
+                }
+            }
+        }
+    }
+    let build_mv = |data: &[(String, &str, &str, &str, f64)], include_subj: bool| {
+        let c_s: Vec<Cell> = data.iter().map(|r| Cell::text(r.0.clone())).collect();
+        let c_a: Vec<Cell> = data.iter().map(|r| Cell::text(r.1)).collect();
+        let c_b: Vec<Cell> = data.iter().map(|r| Cell::text(r.2)).collect();
+        let c_c: Vec<Cell> = data.iter().map(|r| Cell::text(r.3)).collect();
+        let c_y: Vec<Cell> = data.iter().map(|r| Cell::number(r.4)).collect();
+        if include_subj {
+            mv_cells_sheet(
+                "n21_mv",
+                &[
+                    ("Subject", Some(VariableRole::Label), &c_s),
+                    ("A", Some(VariableRole::Categorical), &c_a),
+                    ("B", Some(VariableRole::Categorical), &c_b),
+                    ("C", Some(VariableRole::Categorical), &c_c),
+                    ("Y", Some(VariableRole::Continuous), &c_y),
+                ],
+            )
+        } else {
+            mv_cells_sheet(
+                "n21_nosubj",
+                &[
+                    ("A", Some(VariableRole::Categorical), &c_a),
+                    ("B", Some(VariableRole::Categorical), &c_b),
+                    ("C", Some(VariableRole::Categorical), &c_c),
+                    ("Y", Some(VariableRole::Continuous), &c_y),
+                ],
+            )
+        }
+    };
+    let sh_orig = build_mv(&rows, true);
+    let mut rows_shuf = rows.clone();
+    rows_shuf.reverse();
+    rows_shuf.rotate_left(13);
+    let sh_shuf = build_mv(&rows_shuf, true);
+
+    let spec_ok = AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+        three_way: true,
+        multifactor_columns: vec![1, 2, 3],
+        response_column: Some(4),
+        three_way_rm_factors: Some([false, true, true]),
+        sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
+        ..FactorialAnovaSpec::default()
+    });
+    let r_orig = run_kind(&sh_orig, spec_ok.clone()).expect("explicit Label subject ID succeeds");
+    let r_shuf = run_kind(&sh_shuf, spec_ok).expect("shuffled rows with explicit Label subject ID succeed");
+    for (s1, s2) in r_orig.scalars.iter().zip(r_shuf.scalars.iter()) {
+        assert_eq!(s1.key, s2.key);
+        assert_approx_eq(s1.value, s2.value, 1e-12, 1e-12, "N2-1 row-shuffle invariance");
+    }
+
+    // Missing Label subject-ID column -> IncompatibleAnalysisSpec.
+    let sh_nosubj = build_mv(&rows, false);
+    assert!(matches!(
+        run_kind(
+            &sh_nosubj,
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                three_way: true,
+                multifactor_columns: vec![0, 1, 2],
+                response_column: Some(3),
+                three_way_rm_factors: Some([false, true, true]),
+                ..FactorialAnovaSpec::default()
+            })
+        ),
+        Err(StatsError::IncompatibleAnalysisSpec { .. })
+    ));
+
+    // Duplicate (subject, within-condition) cell -> IncompatibleAnalysisSpec.
+    let mut rows_dup = rows.clone();
+    rows_dup[1].0 = rows_dup[0].0.clone();
+    rows_dup[1].3 = rows_dup[0].3;
+    let sh_dup = build_mv(&rows_dup, true);
+    assert!(matches!(
+        run_kind(
+            &sh_dup,
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                three_way: true,
+                multifactor_columns: vec![1, 2, 3],
+                response_column: Some(4),
+                three_way_rm_factors: Some([false, true, true]),
+                ..FactorialAnovaSpec::default()
+            })
+        ),
+        Err(StatsError::IncompatibleAnalysisSpec { .. })
+    ));
+
+    // 2. SM-9: `multiple_row_lognormal_t_tests` must reject `MultiplicityProcedure::Scheffe`.
+    let row_labels = vec!["R1".to_owned(), "R2".to_owned()];
+    let grp_a = vec![vec![1.2, 1.5, 1.8], vec![2.1, 2.4, 2.7]];
+    let grp_b = vec![vec![2.5, 2.9, 3.1], vec![4.0, 4.5, 4.9]];
+    assert!(matches!(
+        multiple_row_lognormal_t_tests(&row_labels, &grp_a, &grp_b, false, false, MultiplicityProcedure::Scheffe, 0.05, ConfidenceLevel::DEFAULT_95,),
+        Err(StatsError::IncompatibleAnalysisSpec { .. })
     ));
 }

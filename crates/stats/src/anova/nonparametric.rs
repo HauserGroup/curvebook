@@ -40,8 +40,9 @@ pub enum KruskalWallisPMethod {
     /// Exact conditional permutation distribution (Streitberg & Röhmel 1986 1D shift DP for
     /// `k = 2` up to `N <= 250`; exact 2D rank-sum DP for `k = 3` up to `N <= 25` within
     /// `2_500_000` cells; exact meet-in-the-middle / symmetry-canonicalized branch-and-bound for
-    /// `k >= 4` within `100_000` splits), falling back to the tie-corrected $\chi^2(k - 1)$
-    /// approximation above that budget (Kruskal & Wallis 1952; Meyer & Seaman 2013).
+    /// `k >= 4` within `50_000` distinct multiset splits and bounded DP work), falling back to
+    /// the tie-corrected $\chi^2(k - 1)$ approximation above that budget (Kruskal & Wallis 1952;
+    /// Meyer & Seaman 2013).
     #[default]
     Auto,
     /// Tie-corrected asymptotic $\chi^2(k - 1)$ approximation (Kruskal & Wallis 1952; Zar 2010,
@@ -66,8 +67,16 @@ const KW_EXACT_K3_MAX_CELLS: usize = 2_500_000;
 /// Maximum combined sample size for exact `k >= 4` meet-in-the-middle / branch-and-bound.
 const KW_EXACT_KGE4_MAX_N: usize = 30;
 
-/// Maximum worst-case meet-in-the-middle split leaves for exact `k >= 4` (~10 ms release budget).
-const KW_EXACT_KGE4_MAX_SPLITS: u128 = 100_000;
+/// Maximum distinct meet-in-the-middle split leaves for exact `k >= 4`.
+///
+/// Untied `4 × 5` (`C(20, 10) / 2 = 92_378` splits) falls back immediately to asymptotic
+/// $\chi^2(3)$ rather than stalling, while tied small-sample designs (few distinct multiset
+/// splits) and `k = 5, n = (3, 3, 3, 3, 3)` (`42_042` splits) remain exact and fast.
+const KW_EXACT_KGE4_MAX_SPLITS: u128 = 50_000;
+
+/// Cooperative inner-DP operation budget for exact `k >= 4` evaluation so worst-case instances
+/// bail out cleanly to asymptotic $\chi^2(k - 1)$ within interactive latency.
+const KW_EXACT_KGE4_MAX_DP_OPS: u64 = 40_000_000;
 
 const fn gcd_usize(mut a: usize, mut b: usize) -> usize {
     while b != 0 {
@@ -496,7 +505,14 @@ fn next_combination(idx: &mut [usize], n: usize) -> bool {
 
 /// Build sorted `(q_half, count)` histogram over all `C(m, n_sub)` splits of sorted `ws` into
 /// groups of sizes `(n_sub, ws.len() - n_sub)` with multipliers `(m_first, m_second)`.
-fn fill_half_q_hist(ws: &[u128], n_sub: usize, m_pair: (u128, u128), buf: &mut HalfDpScratch, out_hist: &mut Vec<(u128, u64)>) -> Option<()> {
+fn fill_half_q_hist(
+    ws: &[u128],
+    n_sub: usize,
+    m_pair: (u128, u128),
+    buf: &mut HalfDpScratch,
+    out_hist: &mut Vec<(u128, u64)>,
+    work_remaining: &mut u64,
+) -> Option<()> {
     let (m_first, m_second) = m_pair;
     let m = ws.len();
     let min_w = *ws.first()?;
@@ -508,6 +524,8 @@ fn fill_half_q_hist(ws: &[u128], n_sub: usize, m_pair: (u128, u128), buf: &mut H
     let max_sum: usize = buf.ws_shift.iter().rev().take(n_sub).sum();
     let stride = max_sum.checked_add(1)?;
     let cells = n_sub.checked_add(1)?.checked_mul(stride)?;
+    let op_cost = (cells as u64).max(1);
+    *work_remaining = work_remaining.checked_sub(op_cost)?;
     buf.dp.clear();
     buf.dp.resize(cells, 0_u64);
     if let Some(first) = buf.dp.first_mut() {
@@ -592,12 +610,121 @@ fn convolve_hist_ge(qa_hist: &[(u128, u64)], qb_hist: &[(u128, u64)], q_target: 
     Some(hits)
 }
 
-/// Exact count of partitions of sorted `ws` into 4 labeled groups of sorted sizes `ns` achieving
-/// `sum_{g=0..4} ms[g] * S_g^2 >= q_target`, via meet-in-the-middle `(n0, n1)` vs `(n2, n3)`.
-fn count_k4_mitm(ws: &[u128], ns: [usize; 4], ms: [u128; 4], lcm: u128, q_target: u128, scratch: &mut MitmScratch) -> Option<u128> {
-    let n = ws.len();
+/// Evaluate one `(a_vals, b_vals)` split leaf for `k == 4` meet-in-the-middle.
+fn eval_k4_leaf(
+    ns: [usize; 4],
+    ms: [u128; 4],
+    lcm: u128,
+    q_target: u128,
+    ways_ab: u128,
+    scratch: &mut MitmScratch,
+    work_remaining: &mut u64,
+) -> Option<u128> {
     let [n0, n1, n2, n3] = ns;
     let [m0, m1, m2, m3] = ms;
+    let (m_a, m_b) = (n0 + n1, n2 + n3);
+    let sa: u128 = scratch.a_vals.iter().copied().try_fold(0_u128, u128::checked_add)?;
+    let sb: u128 = scratch.b_vals.iter().copied().try_fold(0_u128, u128::checked_add)?;
+    let max_qa = max_pair_q(&scratch.a_vals, n0, m0, m1, sa)?;
+    let max_qb = max_pair_q(&scratch.b_vals, n2, m2, m3, sb)?;
+    if max_qa.checked_add(max_qb)? < q_target {
+        return Some(0);
+    }
+    let min_qa = lcm.checked_mul(sa.checked_mul(sa)?)?.checked_add((m_a as u128) - 1)? / (m_a as u128);
+    let min_qb = lcm.checked_mul(sb.checked_mul(sb)?)?.checked_add((m_b as u128) - 1)? / (m_b as u128);
+    if min_qa.checked_add(min_qb)? >= q_target {
+        return Some(ways_ab);
+    }
+    fill_half_q_hist(&scratch.a_vals, n0, (m0, m1), &mut scratch.half_dp, &mut scratch.qa_hist, work_remaining)?;
+    fill_half_q_hist(&scratch.b_vals, n2, (m2, m3), &mut scratch.half_dp, &mut scratch.qb_hist, work_remaining)?;
+    convolve_hist_ge(&scratch.qa_hist, &scratch.qb_hist, q_target)
+}
+
+struct K4MultisetCtx<'a> {
+    runs: &'a [(u128, usize)],
+    suffix_cap: &'a [usize],
+    ns: [usize; 4],
+    ms: [u128; 4],
+    lcm: u128,
+    q_target: u128,
+    ways_ab: u128,
+    sym_halves: bool,
+}
+
+fn k4_mitm_multiset_dfs(
+    ctx: &K4MultisetCtx<'_>,
+    idx: usize,
+    need: usize,
+    mult_weight: u128,
+    take: &mut Vec<usize>,
+    scratch: &mut MitmScratch,
+    work_remaining: &mut u64,
+) -> Option<u128> {
+    if idx == ctx.runs.len() {
+        if need != 0 {
+            return Some(0);
+        }
+        let sym_mult: u128 = if ctx.sym_halves {
+            let mut cmp_ord = std::cmp::Ordering::Equal;
+            for (&k_i, &(_, m_i)) in take.iter().zip(ctx.runs.iter()) {
+                let ord = (2 * k_i).cmp(&m_i);
+                if ord != std::cmp::Ordering::Equal {
+                    cmp_ord = ord;
+                    break;
+                }
+            }
+            match cmp_ord {
+                std::cmp::Ordering::Greater => return Some(0),
+                std::cmp::Ordering::Equal => 1,
+                std::cmp::Ordering::Less => 2,
+            }
+        } else {
+            1
+        };
+        scratch.a_vals.clear();
+        scratch.b_vals.clear();
+        for (&k_i, &(val, m_i)) in take.iter().zip(ctx.runs.iter()) {
+            for _ in 0..k_i {
+                scratch.a_vals.push(val);
+            }
+            for _ in k_i..m_i {
+                scratch.b_vals.push(val);
+            }
+        }
+        let leaf_hits = eval_k4_leaf(ctx.ns, ctx.ms, ctx.lcm, ctx.q_target, ctx.ways_ab, scratch, work_remaining)?;
+        return leaf_hits.checked_mul(mult_weight)?.checked_mul(sym_mult);
+    }
+    let m_i = ctx.runs[idx].1;
+    let rem_after = ctx.suffix_cap[idx + 1];
+    let t_min = need.saturating_sub(rem_after);
+    let t_max = m_i.min(need);
+    let mut hits = 0_u128;
+    for t in t_min..=t_max {
+        let next_w = mult_weight.checked_mul(binom_u128(m_i, t)?)?;
+        take.push(t);
+        let sub = k4_mitm_multiset_dfs(ctx, idx + 1, need - t, next_w, take, scratch, work_remaining)?;
+        take.pop();
+        hits = hits.checked_add(sub)?;
+    }
+    Some(hits)
+}
+
+/// Exact count of partitions of sorted `ws` into 4 labeled groups of sorted sizes `ns` achieving
+/// `sum_{g=0..4} ms[g] * S_g^2 >= q_target`, via meet-in-the-middle `(n0, n1)` vs `(n2, n3)`.
+///
+/// Deduplicates tied values into exact multiset splits weighted by $\prod \binom{m_i}{k_i}$
+/// whenever ties are present.
+fn count_k4_mitm(
+    ws: &[u128],
+    ns: [usize; 4],
+    ms: [u128; 4],
+    lcm: u128,
+    q_target: u128,
+    scratch: &mut MitmScratch,
+    work_remaining: &mut u64,
+) -> Option<u128> {
+    let n = ws.len();
+    let [n0, n1, n2, n3] = ns;
     let (m_a, m_b) = (n0 + n1, n2 + n3);
     if m_a + m_b != n {
         return None;
@@ -606,8 +733,29 @@ fn count_k4_mitm(ws: &[u128], ns: [usize; 4], ms: [u128; 4], lcm: u128, q_target
         return multinomial_u128(&ns);
     }
     let ways_ab = binom_u128(m_a, n0)?.checked_mul(binom_u128(m_b, n2)?)?;
-
     let sym_halves = n0 == n2 && n1 == n3;
+
+    // Collect distinct value runs to exploit tie multiplicities when ties exist.
+    let mut runs: Vec<(u128, usize)> = Vec::with_capacity(n);
+    for &w in ws {
+        if let Some(last) = runs.last_mut()
+            && last.0 == w
+        {
+            last.1 += 1;
+        } else {
+            runs.push((w, 1));
+        }
+    }
+    if runs.len() < n {
+        let mut suffix_cap = vec![0_usize; runs.len() + 1];
+        for i in (0..runs.len()).rev() {
+            suffix_cap[i] = suffix_cap[i + 1] + runs[i].1;
+        }
+        let ctx = K4MultisetCtx { runs: &runs, suffix_cap: &suffix_cap, ns, ms, lcm, q_target, ways_ab, sym_halves };
+        let mut take = Vec::with_capacity(runs.len());
+        return k4_mitm_multiset_dfs(&ctx, 0, m_a, 1, &mut take, scratch, work_remaining);
+    }
+
     let sym_factor: u128 = if sym_halves { 2 } else { 1 };
     let (pick_count, pool_len, shift) = if sym_halves { (m_a - 1, n - 1, 1) } else { (m_a, n, 0) };
     let mut comb: Vec<usize> = (0..pick_count).collect();
@@ -635,22 +783,8 @@ fn count_k4_mitm(ws: &[u128], ns: [usize; 4], ms: [u128; 4], lcm: u128, q_target
             }
         }
 
-        let sa: u128 = scratch.a_vals.iter().copied().try_fold(0_u128, u128::checked_add)?;
-        let sb: u128 = scratch.b_vals.iter().copied().try_fold(0_u128, u128::checked_add)?;
-        let max_qa = max_pair_q(&scratch.a_vals, n0, m0, m1, sa)?;
-        let max_qb = max_pair_q(&scratch.b_vals, n2, m2, m3, sb)?;
-
-        if max_qa.checked_add(max_qb)? >= q_target {
-            let min_qa = lcm.checked_mul(sa.checked_mul(sa)?)?.checked_add((m_a as u128) - 1)? / (m_a as u128);
-            let min_qb = lcm.checked_mul(sb.checked_mul(sb)?)?.checked_add((m_b as u128) - 1)? / (m_b as u128);
-            if min_qa.checked_add(min_qb)? >= q_target {
-                hits = hits.checked_add(ways_ab)?;
-            } else {
-                fill_half_q_hist(&scratch.a_vals, n0, (m0, m1), &mut scratch.half_dp, &mut scratch.qa_hist)?;
-                fill_half_q_hist(&scratch.b_vals, n2, (m2, m3), &mut scratch.half_dp, &mut scratch.qb_hist)?;
-                hits = hits.checked_add(convolve_hist_ge(&scratch.qa_hist, &scratch.qb_hist, q_target)?)?;
-            }
-        }
+        let leaf_hits = eval_k4_leaf(ns, ms, lcm, q_target, ways_ab, scratch, work_remaining)?;
+        hits = hits.checked_add(leaf_hits)?;
 
         if !next_combination(&mut comb, pool_len) {
             break;
@@ -660,8 +794,44 @@ fn count_k4_mitm(ws: &[u128], ns: [usize; 4], ms: [u128; 4], lcm: u128, q_target
     hits.checked_mul(sym_factor)
 }
 
+/// Exact number of distinct `k == 4` multiset half-splits of `mults` into `(m_a, N - m_a)`.
+fn count_multiset_k4_splits(mults: &[usize], m_a: usize, sym_halves: bool) -> Option<u128> {
+    let mut dp = vec![0_u128; m_a + 1];
+    dp[0] = 1;
+    for &m in mults {
+        for s in (1..=m_a).rev() {
+            let max_take = m.min(s);
+            let mut add = 0_u128;
+            for t in 1..=max_take {
+                add = add.checked_add(dp[s - t])?;
+            }
+            dp[s] = dp[s].checked_add(add)?;
+        }
+    }
+    let total = dp[m_a];
+    if sym_halves {
+        let has_self_conj = mults.iter().all(|&m| m % 2 == 0);
+        Some((total.checked_add(u128::from(has_self_conj))?) / 2)
+    } else {
+        Some(total)
+    }
+}
+
 /// Worst-case number of `k == 4` meet-in-the-middle split leaves for sorted `ns` (`len >= 4`).
-fn estimate_kge4_splits(ns: &[usize]) -> Option<u128> {
+fn estimate_kge4_splits(ns: &[usize], mults: &[usize]) -> Option<u128> {
+    let k = ns.len();
+    let n: usize = ns.iter().try_fold(0_usize, |acc, &x| acc.checked_add(x))?;
+    if k == 4 {
+        let [n0, n1, n2, n3] = [ns[0], ns[1], ns[2], ns[3]];
+        return count_multiset_k4_splits(mults, n0 + n1, n0 == n2 && n1 == n3);
+    }
+    let all_equal = ns.first() == ns.last();
+    let branch = if all_equal { binom_u128(n - 1, ns[0] - 1)? } else { binom_u128(n, ns[0])? };
+    let sub = estimate_kge4_splits_untied(ns.get(1..)?)?;
+    branch.checked_mul(sub)
+}
+
+fn estimate_kge4_splits_untied(ns: &[usize]) -> Option<u128> {
     let k = ns.len();
     let n: usize = ns.iter().try_fold(0_usize, |acc, &x| acc.checked_add(x))?;
     if k == 4 {
@@ -671,17 +841,27 @@ fn estimate_kge4_splits(ns: &[usize]) -> Option<u128> {
     }
     let all_equal = ns.first() == ns.last();
     let branch = if all_equal { binom_u128(n - 1, ns[0] - 1)? } else { binom_u128(n, ns[0])? };
-    let sub = estimate_kge4_splits(ns.get(1..)?)?;
+    let sub = estimate_kge4_splits_untied(ns.get(1..)?)?;
     branch.checked_mul(sub)
 }
 
 /// Recursive symmetry-canonicalized branch-and-bound for `k >= 5` delegating to `count_k4_mitm`.
-fn count_kge4_recursive(ws: &[u128], ns: &[usize], ms: &[u128], lcm: u128, cur_q: u128, q_obs: u128, scratch: &mut MitmScratch) -> Option<u128> {
+#[allow(clippy::too_many_arguments)]
+fn count_kge4_recursive(
+    ws: &[u128],
+    ns: &[usize],
+    ms: &[u128],
+    lcm: u128,
+    cur_q: u128,
+    q_obs: u128,
+    scratch: &mut MitmScratch,
+    work_remaining: &mut u64,
+) -> Option<u128> {
     let k = ns.len();
     let r = ws.len();
     if k == 4 {
         let q_target = q_obs.saturating_sub(cur_q);
-        return count_k4_mitm(ws, [ns[0], ns[1], ns[2], ns[3]], [ms[0], ms[1], ms[2], ms[3]], lcm, q_target, scratch);
+        return count_k4_mitm(ws, [ns[0], ns[1], ns[2], ns[3]], [ms[0], ms[1], ms[2], ms[3]], lcm, q_target, scratch, work_remaining);
     }
     if cur_q >= q_obs {
         return multinomial_u128(ns);
@@ -753,7 +933,7 @@ fn count_kge4_recursive(ws: &[u128], ns: &[usize], ms: &[u128], lcm: u128, cur_q
             }
         }
         let next_q = cur_q.checked_add(mg.checked_mul(s_g.checked_mul(s_g)?)?)?;
-        let sub_hits = count_kge4_recursive(&next_ws, ns.get(1..)?, ms.get(1..)?, lcm, next_q, q_obs, scratch)?;
+        let sub_hits = count_kge4_recursive(&next_ws, ns.get(1..)?, ms.get(1..)?, lcm, next_q, q_obs, scratch, work_remaining)?;
         hits = hits.checked_add(sub_hits)?;
 
         if !next_combination(&mut comb, pool_len) {
@@ -764,8 +944,9 @@ fn count_kge4_recursive(ws: &[u128], ns: &[usize], ms: &[u128], lcm: u128, cur_q
     hits.checked_mul(sym_factor)
 }
 
-/// Exact conditional permutation *P* value for `k >= 4` Kruskal–Wallis within `KW_EXACT_KGE4_MAX_SPLITS`.
-fn kw_exact_kge4_p(two_ranks: &[usize], group_sizes: &[usize], lcm: u128, q_obs: u128) -> Option<f64> {
+/// Exact conditional permutation *P* value for `k >= 4` Kruskal–Wallis within `KW_EXACT_KGE4_MAX_SPLITS`
+/// and `KW_EXACT_KGE4_MAX_DP_OPS`.
+fn kw_exact_kge4_p(two_ranks: &[usize], group_sizes: &[usize], lcm: u128) -> Option<f64> {
     let n = two_ranks.len();
     if n > KW_EXACT_KGE4_MAX_N || group_sizes.len() < 4 {
         return None;
@@ -775,7 +956,35 @@ fn kw_exact_kge4_p(two_ranks: &[usize], group_sizes: &[usize], lcm: u128, q_obs:
     if *ns.first()? == 0 {
         return None;
     }
-    let splits = estimate_kge4_splits(&ns)?;
+    let min_r = two_ranks.iter().copied().min()?;
+    let g = two_ranks.iter().try_fold(0_usize, |acc, &r| Some(gcd_usize(acc, r.checked_sub(min_r)?)))?;
+    if g == 0 {
+        return Some(1.0);
+    }
+    // Shift and GCD-scale doubled ranks (order-preserving because Q_orig = const + g^2 * Q_scaled).
+    let mut q_obs_w = 0_u128;
+    let mut offset = 0_usize;
+    for &ni in group_sizes {
+        let s_w: u128 = two_ranks.get(offset..offset + ni)?.iter().map(|&r| ((r - min_r) / g) as u128).sum();
+        let m_i = lcm / (ni as u128);
+        q_obs_w = q_obs_w.checked_add(m_i.checked_mul(s_w.checked_mul(s_w)?)?)?;
+        offset += ni;
+    }
+    let mut ws: Vec<u128> = two_ranks.iter().map(|&r| ((r - min_r) / g) as u128).collect();
+    ws.sort_unstable();
+    let mut mults: Vec<usize> = Vec::with_capacity(n);
+    let mut prev: Option<u128> = None;
+    for &w in &ws {
+        if prev == Some(w)
+            && let Some(last) = mults.last_mut()
+        {
+            *last += 1;
+        } else {
+            mults.push(1);
+            prev = Some(w);
+        }
+    }
+    let splits = estimate_kge4_splits(&ns, &mults)?;
     if splits > KW_EXACT_KGE4_MAX_SPLITS {
         return None;
     }
@@ -783,11 +992,10 @@ fn kw_exact_kge4_p(two_ranks: &[usize], group_sizes: &[usize], lcm: u128, q_obs:
     if total_ways == 0 {
         return None;
     }
-    let mut ws: Vec<u128> = two_ranks.iter().map(|&r| r as u128).collect();
-    ws.sort_unstable();
     let ms: Vec<u128> = ns.iter().map(|&ni| lcm / (ni as u128)).collect();
     let mut scratch = MitmScratch::new(n);
-    let hits = count_kge4_recursive(&ws, &ns, &ms, lcm, 0, q_obs, &mut scratch)?;
+    let mut work_remaining = KW_EXACT_KGE4_MAX_DP_OPS;
+    let hits = count_kge4_recursive(&ws, &ns, &ms, lcm, 0, q_obs_w, &mut scratch, &mut work_remaining)?;
     Some(((hits as f64) / (total_ways as f64)).clamp(0.0, 1.0))
 }
 
@@ -828,7 +1036,7 @@ fn kruskal_wallis_exact_p(ranks: &[f64], group_sizes: &[usize]) -> Option<f64> {
         return Some(1.0);
     }
 
-    if k == 3 { kw_exact_k3_p(&two_ranks, group_sizes, lcm, q_obs) } else { kw_exact_kge4_p(&two_ranks, group_sizes, lcm, q_obs) }
+    if k == 3 { kw_exact_k3_p(&two_ranks, group_sizes, lcm, q_obs) } else { kw_exact_kge4_p(&two_ranks, group_sizes, lcm) }
 }
 
 /// Kruskal–Wallis one-way ANOVA on ranks with tie correction, exact small-sample conditional
@@ -837,9 +1045,10 @@ fn kruskal_wallis_exact_p(ranks: &[f64], group_sizes: &[usize]) -> Option<f64> {
 /// `H = 12 / (N (N + 1)) sum R_i^2 / n_i - 3 (N + 1)`, divided by the tie correction
 /// `1 - sum (t^3 - t) / (N^3 - N)` (Kruskal & Wallis, 1952; Zar, 2010, ch. 10). Within bounded
 /// exact-enumeration limits (`k = 2` up to `N <= 250`; `k = 3` up to `N <= 25`, `<= 2_500_000`
-/// cells; `k >= 4` up to `100_000` meet-in-the-middle splits), evaluates the exact conditional
-/// permutation *P* value (Iman, Quade & Alexander 1975; Streitberg & Röhmel 1986; Baglivo,
-/// Olivier & Pagano 1992; Meyer & Seaman 2013); above that budget falls back to $\chi^2(k - 1)$.
+/// cells; `k >= 4` up to `50_000` distinct multiset splits and bounded DP work), evaluates the
+/// exact conditional permutation *P* value (Iman, Quade & Alexander 1975; Streitberg & Röhmel 1986;
+/// Baglivo, Olivier & Pagano 1992; Meyer & Seaman 2013); above that budget falls back to
+/// $\chi^2(k - 1)$.
 /// When all values are tied (`tie_correction = 0`), reports `H = 0` and `p = 1`.
 ///
 /// Effect size is rank epsilon-squared `epsilon^2_R = H / (N - 1)` (Tomczak & Tomczak, 2014, eq. 5).

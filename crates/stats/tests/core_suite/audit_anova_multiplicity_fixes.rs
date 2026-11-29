@@ -753,7 +753,12 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
         }),
     )
     .unwrap();
-    assert_close(cell_num(&tab_by_id(&rgh, "multiple-comparisons-factor-a").rows[0][3]), 38.554_216_867_469_9, 1e-8, "GH Welch df");
+    // R2-3 / Satterthwaite (1946): cells (0,1) and (1,0) are singletons (n=1, 0 df), so their pooled
+    // MS_resid = 0.5*(s_00^2 + s_11^2) is NOT independent of s_00^2 and s_11^2; expanding singleton
+    // MS_resid into the independent cell-variance weights gives two equal-weight df=8 chi-square
+    // components with equal variances (s_00^2 = s_11^2 = 1.5), whose exact Welch-Satterthwaite df is
+    // (2w)^2 / (2 w^2 / 8) = 16.0 == df_resid (verified in R 4.5.2; never exceeds df_resid = 16).
+    assert_close(cell_num(&tab_by_id(&rgh, "multiple-comparisons-factor-a").rows[0][3]), 16.0, 1e-10, "GH Welch df (R2-3 exact)");
 
     // 2. Split-plot R aov + REML KR simple-effects oracles & non-colliding IDs (R2-S02-01).
     let subj_u = [-12.0, -5.0, 1.0, 6.0, 10.0, -9.0, -3.0, 0.0, 4.0, 8.0];
@@ -2166,4 +2171,318 @@ fn issue_82_posttest_families_match_scalar_studentized_range_sf() {
         let scalar_p = max_studentized_range_sf(q, 1, 6, df).unwrap();
         assert_approx_eq(p, scalar_p, 1e-14, 1e-11, "two-way marginal A vs scalar");
     }
+}
+
+#[test]
+fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_oracles() {
+    use curvebook_doc::{FactorialComparisonFamilyMode, ThreeWayColumnGrouping};
+
+    // 1. MSC-4: 3-way classical RM ANOVA post-hocs use exact per-term error strata (MS_{S(B)},
+    //    MS_{S×W}, Satterthwaite pooling) rather than global pooled residual.
+    //    Cross-validated against R 4.5.2 `aov(y ~ A*B*C + Error(S/(B*C)))` and `t.test` (rm_flags = [false, true, true]).
+    let y_vals: [f64; 60] = [
+        30.496355818542,
+        31.690929742683,
+        31.592737988023,
+        25.674445889797,
+        26.018172288894,
+        26.400383539116,
+        41.251550137182,
+        42.034225430586,
+        44.074319750469,
+        40.000007674244,
+        41.322723551244,
+        41.431783749573,
+        51.681223384082,
+        54.650630899637,
+        56.416773255778,
+        55.472058450180,
+        56.490484992062,
+        58.739870809581,
+        61.461654534428,
+        64.162612333517,
+        68.131154136351,
+        67.735043662063,
+        70.848935824662,
+        72.666296923008,
+        65.121511998809,
+        69.979366786385,
+        74.799894134184,
+        76.123439709787,
+        78.812445442351,
+        82.745597888911,
+        39.394162585657,
+        40.531223384082,
+        40.450630899637,
+        35.816773255778,
+        36.272058450180,
+        36.740484992062,
+        50.102246988233,
+        50.961654534428,
+        53.112612333517,
+        50.331154136351,
+        51.685043662063,
+        51.748935824662,
+        56.703539782059,
+        59.771511998809,
+        61.579366786385,
+        61.799894134184,
+        62.723439709787,
+        64.862445442351,
+        64.622896904013,
+        67.299854334537,
+        71.179848711262,
+        71.872288991410,
+        74.904246410622,
+        76.707722457839,
+        69.185459890809,
+        73.931909836235,
+        78.663352087075,
+        81.162030424003,
+        83.902082227085,
+        87.938186288776,
+    ];
+    let mut gt3 = GroupedTable::new(SubcolumnMode::RawReplicates(5), 4, 3).unwrap();
+    gt3.row_factor_title = "C".into();
+    gt3.row_titles = vec!["C1".into(), "C2".into(), "C3".into()];
+    gt3.three_way_grouping = Some(ThreeWayColumnGrouping {
+        factor_1_name: "A".into(),
+        factor_1_levels: ["A1".into(), "A2".into()],
+        factor_2_name: "B".into(),
+        factor_2_levels: ["B1".into(), "B2".into()],
+    });
+    let mut idx = 0;
+    for a in 0..2 {
+        for s in 0..5 {
+            for b in 0..2 {
+                for c in 0..3 {
+                    gt3.data_sets[a * 2 + b].cells[c][s] = Cell::number(y_vals[idx]);
+                    idx += 1;
+                }
+            }
+        }
+    }
+    let sh3 = DataSheet::new("rm3-msc4", "RM3 MSC4", TableArchetype::Grouped(gt3)).unwrap();
+    let r_rm3_std = run_kind(
+        &sh3,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            three_way_rm_factors: Some([false, true, true]),
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    // Marginal A (between-subject MS_{S(A)} = 1832.736, df = 8)
+    let ta = tab_by_id(&r_rm3_std, "multiple-comparisons-factor-a");
+    assert_close(cell_num(&ta.rows[0][0]), -6.597_680_891_258_74, 1e-8, "RM3 marg A diff");
+    assert_close(cell_num(&ta.rows[0][1]), 11.053_615_653_438_689, 1e-8, "RM3 marg A SE");
+    assert_close(cell_num(&ta.rows[0][3]), 8.0, 1e-12, "RM3 marg A df");
+    assert_close(cell_p(&ta.rows[0][4]), 5.670_915_243_647_405e-1, 1e-8, "RM3 marg A p");
+    // Marginal B (within-subject MS_{S(A)xB} = 48.4125, df = 8)
+    let tb = tab_by_id(&r_rm3_std, "multiple-comparisons-factor-b");
+    assert_close(cell_num(&tb.rows[0][0]), -2.797_108_847_174_506, 1e-8, "RM3 marg B diff");
+    assert_close(cell_num(&tb.rows[0][1]), 1.796_525_100_743_909, 1e-8, "RM3 marg B SE");
+    assert_close(cell_num(&tb.rows[0][3]), 8.0, 1e-12, "RM3 marg B df");
+    assert_close(cell_p(&tb.rows[0][4]), 1.580_946_741_936_36e-1, 1e-8, "RM3 marg B p");
+    // Marginal C1 vs C2 (within-subject MS_{S(A)xC} = 4.1118, df = 16)
+    let tc = tab_by_id(&r_rm3_std, "multiple-comparisons-factor-3");
+    assert_close(cell_num(&tc.rows[0][0]), -2.099_290_674_411_897, 1e-8, "RM3 marg C12 diff");
+    assert_close(cell_num(&tc.rows[0][1]), 0.641_235_471_656_609, 1e-8, "RM3 marg C12 SE");
+    assert_close(cell_num(&tc.rows[0][3]), 16.0, 1e-12, "RM3 marg C12 df");
+    assert_close(cell_p(&tc.rows[0][4]), 4.775_458_324_898_322e-3, 1e-8, "RM3 marg C12 p");
+
+    // Simple cell pairs via PreselectedPairs (0 = A1:B1:C1, 1 = A1:B1:C2, 6 = A2:B1:C1): Satterthwaite pooling
+    let r_rm3_cells = run_kind(
+        &sh3,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            three_way_rm_factors: Some([false, true, true]),
+            comparison_family_mode: FactorialComparisonFamilyMode::PreselectedPairs,
+            preselected_pairs: vec![(0, 6), (0, 1)],
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let tpre = tab_by_id(&r_rm3_cells, "multiple-comparisons-preselected");
+    assert_close(cell_num(&tpre.rows[0][0]), -5.999_202_055_545_709, 1e-8, "RM3 cell A1B1C1-A2B1C1 diff");
+    assert_close(cell_num(&tpre.rows[0][1]), 11.225_131_011_621_233, 1e-8, "RM3 cell A1B1C1-A2B1C1 Satterthwaite SE");
+    assert_close(cell_num(&tpre.rows[0][3]), 8.502_191_628_326_477, 1e-8, "RM3 cell A1B1C1-A2B1C1 Satterthwaite df");
+    assert_close(cell_num(&tpre.rows[1][0]), -2.501_093_863_952_91, 1e-8, "RM3 cell A1B1C1-A1B1C2 diff");
+    assert_close(cell_num(&tpre.rows[1][1]), 0.943_645_677_555_656, 1e-8, "RM3 cell A1B1C1-A1B1C2 Satterthwaite SE");
+    assert_close(cell_num(&tpre.rows[1][3]), 18.631_917_222_871_948, 1e-8, "RM3 cell A1B1C1-A1B1C2 Satterthwaite df");
+
+    // Unequal-variance Games-Howell on 3-way RM uses exact Welch / paired subject-score variances!
+    let r_rm3_gh = run_kind(
+        &sh3,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            three_way_rm_factors: Some([false, true, true]),
+            comparison_family_mode: FactorialComparisonFamilyMode::PreselectedPairs,
+            preselected_pairs: vec![(0, 6), (0, 1)],
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::GamesHowell, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let tgh = tab_by_id(&r_rm3_gh, "multiple-comparisons-preselected");
+    assert_close(cell_num(&tgh.rows[0][1]), 8.303_693_840_034_69, 1e-8, "RM3 Welch cell A SE");
+    assert_close(cell_num(&tgh.rows[0][3]), 7.724_282_791_441_037, 1e-8, "RM3 Welch cell A df");
+    assert_close(cell_num(&tgh.rows[1][1]), 0.723_655_375_738_268, 1e-8, "RM3 paired cell C SE");
+    assert_close(cell_num(&tgh.rows[1][3]), 4.0, 1e-12, "RM3 paired cell C df");
+
+    // 2. MSC-6 & N6-2: No silent Sidak fallback for Duncan/NewmanKeuls/Dunnett, exact swap_direction signs,
+    //    and 2-level simple-effects Duncan uses span c=2 (NOT span=m_rem).
+    //    Use moderate effect sizes with non-trivial noise so adjusted P values lie in (0.005, 0.5) where
+    //    Duncan, Newman-Keuls, and Sidak separate sharply.
+    let sh33 = grouped_sheet_fill("msc6_3x3", 3, 3, 4, |c, r, s| {
+        Some(10.0 + 0.65 * (r as f64) + 0.55 * (c as f64) + 0.25 * ((r * c) as f64) + [-1.1, -0.35, 0.4, 1.05][s])
+    });
+    for mode in [
+        FactorialComparisonFamilyMode::PerSliceFamilies,
+        FactorialComparisonFamilyMode::TwoFactorFamilies,
+        FactorialComparisonFamilyMode::SingleGrandFamily,
+    ] {
+        for method in [MultiplicityMethod::Duncan, MultiplicityMethod::NewmanKeuls] {
+            let r_d = run_kind(
+                &sh33,
+                AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                    comparison_family_mode: mode,
+                    multiplicity: MultiplicitySpec { method, ..Default::default() },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+            let r_s = run_kind(
+                &sh33,
+                AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                    comparison_family_mode: mode,
+                    multiplicity: MultiplicitySpec { method: MultiplicityMethod::Sidak, ..Default::default() },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+            assert!(!r_d.pairwise_comparisons.is_empty());
+            // Verify it actually ran Studentized-range Duncan/SNK (not silently downgraded to Sidak).
+            let differs_from_sidak =
+                r_d.pairwise_comparisons.iter().zip(r_s.pairwise_comparisons.iter()).any(|(a, b)| (a.raw_p_or_q - b.raw_p_or_q).abs() > 1e-4);
+            assert!(differs_from_sidak, "{method:?} on {mode:?} must not silently fall back to Sidak");
+            // Swap direction preserves non-negative q statistic while negating mean_diff.
+            let r_sw = run_kind(
+                &sh33,
+                AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                    comparison_family_mode: mode,
+                    swap_direction: true,
+                    multiplicity: MultiplicitySpec { method, ..Default::default() },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+            for (orig, sw) in r_d.pairwise_comparisons.iter().zip(r_sw.pairwise_comparisons.iter()) {
+                assert_close(sw.estimate_diff.unwrap(), -orig.estimate_diff.unwrap(), 1e-12, "swap_direction diff");
+            }
+            for tab in r_sw.tabs.iter().filter(|t| t.kind == curvebook_doc::ResultTabKind::MultipleComparisons) {
+                for row in &tab.rows {
+                    assert!(cell_num(&row[2]) >= 0.0, "unsigned Studentized range q must remain >= 0 under swap_direction");
+                }
+            }
+        }
+    }
+    // Arbitrary subset modes (CellsDifferingByOneFactor, PreselectedPairs) reject Duncan/NewmanKeuls/Dunnett cleanly.
+    for bad_m in [MultiplicityMethod::Duncan, MultiplicityMethod::NewmanKeuls, MultiplicityMethod::Dunnett { control_column: 0 }] {
+        assert!(matches!(
+            run_kind(
+                &sh33,
+                AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                    comparison_family_mode: FactorialComparisonFamilyMode::CellsDifferingByOneFactor,
+                    multiplicity: MultiplicitySpec { method: bad_m, ..Default::default() },
+                    ..Default::default()
+                })
+            ),
+            Err(StatsError::IncompatibleAnalysisSpec { .. })
+        ));
+        assert!(matches!(
+            run_kind(
+                &sh33,
+                AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                    comparison_family_mode: FactorialComparisonFamilyMode::PreselectedPairs,
+                    preselected_pairs: vec![(0, 1)],
+                    multiplicity: MultiplicitySpec { method: bad_m, ..Default::default() },
+                    ..Default::default()
+                })
+            ),
+            Err(StatsError::IncompatibleAnalysisSpec { .. })
+        ));
+    }
+
+    // N6-2: 2-level simple-effects Duncan across 3 slices (2x3 grid, varying 2-level row factor across 3 col slices)
+    let sh_2x3 = grouped_sheet_fill("n62_2x3", 3, 2, 4, |c, r, s| Some(10.0 + (r as f64) * (1.2 + 0.8 * (c as f64)) + [-0.4, -0.1, 0.2, 0.3][s]));
+    let r_n62 = run_kind(
+        &sh_2x3,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Duncan, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let t_s = tab_by_id(&r_n62, "multiple-comparisons-simple-a-within-b");
+    assert_eq!(t_s.rows.len(), 3);
+    // For 2-level slices with m_rem remaining slices, step-down uses c=2 (not c=m_rem):
+    // largest q uses max_studentized_range_sf(q_max, 3, 2, df=18) directly (span 2 => protection exp=1).
+    let (q_max, df_max, p_min_adj) =
+        t_s.rows.iter().map(|row| (cell_num(&row[2]), cell_num(&row[3]), cell_p(&row[5]))).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    let want_n62 = max_studentized_range_sf(q_max, 3, 2, df_max).unwrap();
+    assert_approx_eq(p_min_adj, want_n62, 1e-12, 1e-10, "N6-2 2-level simple-effects Duncan uses r=3, c=2");
+
+    // 3. MSC-7 & W2-3: Compaction remapping for control_factor=None, selected_pairs, 3-way active_rows, and PreselectedPairs.
+    let mut gt_blank = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 3).unwrap();
+    gt_blank.row_titles = vec!["BlankR0".into(), "R1".into(), "R2".into()];
+    for c in 0..3 {
+        gt_blank.data_sets[c].title = format!("C{c}");
+        for r in 1..3 {
+            for s in 0..3 {
+                gt_blank.data_sets[c].cells[r][s] = Cell::number(5.0 + 3.0 * (r as f64) + 2.0 * (c as f64) + (s as f64) * 0.2);
+            }
+        }
+    }
+    let sh_blank = DataSheet::new("msc7-blank", "BlankR0", TableArchetype::Grouped(gt_blank)).unwrap();
+    // control_factor: None + control_column: 2 targets active row "R2" (original index 2 -> compacted pos 1), NOT column "C2"!
+    let r_dun_none = run_kind(
+        &sh_blank,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            control_factor: None,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 2 }, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert!(r_dun_none.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a"));
+    assert_eq!(r_dun_none.pairwise_comparisons[0].label_b, "R2");
+    // PreselectedPairs (3 = R1:C0, 8 = R2:C2) remaps across dropped BlankR0!
+    let r_pre_remap = run_kind(
+        &sh_blank,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            comparison_family_mode: FactorialComparisonFamilyMode::PreselectedPairs,
+            preselected_pairs: vec![(3, 8)],
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let t_pr = tab_by_id(&r_pre_remap, "multiple-comparisons-preselected");
+    assert_eq!(t_pr.row_labels, vec!["R1:C0 vs. R2:C2"]);
+    // PreselectedPairs referencing dropped BlankR0 (flat 0) returns InvalidParameter.
+    assert!(matches!(
+        run_kind(
+            &sh_blank,
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                comparison_family_mode: FactorialComparisonFamilyMode::PreselectedPairs,
+                preselected_pairs: vec![(0, 8)],
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..Default::default() },
+                ..Default::default()
+            })
+        ),
+        Err(StatsError::InvalidParameter { name: "preselected_pairs", .. })
+    ));
 }

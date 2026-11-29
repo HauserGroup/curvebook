@@ -24,15 +24,19 @@
 
 use std::collections::BTreeMap;
 
-use curvebook_doc::{AnalysisSpec, ChecklistStatus, DataSheet, ManovaSpec, ResultSheet, ResultTabKind, TableArchetype, VariableColumn, VariableRole};
+use curvebook_doc::{
+    AnalysisSpec, ChecklistStatus, DataSheet, ManovaSpec, ObservationAccounting, ObservationAccountingKind, ResultCell, ResultSheet, ResultTabKind,
+    TableArchetype, VariableColumn, VariableRole,
+};
 use curvebook_math::dist::f_sf;
 use curvebook_math::linalg::{DenseMatrix, cholesky, sym_eigen};
 use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    TabBuilder, append_listwise_filtered_checklist_and_footnote, checklist_item, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha,
-    push_scalar, sanitize_result_sheet_floats, text_cell,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, init_result_sheet,
+    is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats,
+    text_cell,
 };
 use crate::error::StatsError;
 
@@ -200,8 +204,20 @@ fn compute_manova_sscp(observations: &[Vec<f64>], grouped: &BTreeMap<&str, Vec<u
 }
 
 fn manova_generalized_eigenvalues(h_sscp: &[Vec<f64>], e_sscp: &[Vec<f64>], p: usize) -> Result<Vec<f64>, StatsError> {
-    let e_mat = DenseMatrix::from_fn(p, p, |r, c| e_sscp[r][c])?;
-    let chol = cholesky(&e_mat).map_err(|_| StatsError::ZeroVariance { context: "MANOVA error SSCP matrix E" })?;
+    // Symmetrically scale H and E by D = diag(1 / sqrt(E_ii)): E^{-1} H = D (D E D)^{-1} (D H D) D^{-1}
+    // preserves all generalized eigenvalues identically while eliminating artificial ill-conditioning
+    // from mixed response measurement units (e.g. meters vs nanometers).
+    let mut inv_sqrt_diag = vec![0.0_f64; p];
+    for i in 0..p {
+        let diag = e_sscp[i][i];
+        if !diag.is_finite() || diag <= 0.0 {
+            return Err(StatsError::ZeroVariance { context: "MANOVA error SSCP matrix E" });
+        }
+        inv_sqrt_diag[i] = 1.0 / diag.sqrt();
+    }
+    let e_scaled =
+        DenseMatrix::from_fn(p, p, |r, c| if r == c { 1.0 } else { (e_sscp[r][c] * inv_sqrt_diag[r] * inv_sqrt_diag[c]).clamp(-1.0, 1.0) })?;
+    let chol = cholesky(&e_scaled).map_err(|_| StatsError::ZeroVariance { context: "MANOVA error SSCP matrix E" })?;
     let l_mat = chol.l();
     let diag_max = (0..p).map(|i| l_mat.get(i, i).unwrap_or(0.0)).fold(0.0_f64, f64::max);
     let diag_min = (0..p).map(|i| l_mat.get(i, i).unwrap_or(0.0)).fold(f64::INFINITY, f64::min);
@@ -211,7 +227,7 @@ fn manova_generalized_eigenvalues(h_sscp: &[Vec<f64>], e_sscp: &[Vec<f64>], p: u
 
     let mut z_cols = vec![vec![0.0_f64; p]; p];
     for col in 0..p {
-        let h_col: Vec<f64> = (0..p).map(|row| h_sscp[row][col]).collect();
+        let h_col: Vec<f64> = (0..p).map(|row| h_sscp[row][col] * inv_sqrt_diag[row] * inv_sqrt_diag[col]).collect();
         z_cols[col] = forward_solve_lower(l_mat, &h_col)?;
     }
     let mut s_rows = vec![vec![0.0_f64; p]; p];
@@ -448,8 +464,11 @@ fn compute_wilks(eigs: &[f64], p: f64, df_h: f64, df_e: f64) -> Result<ManovaTes
 fn compute_hotelling_lawley(eigs: &[f64], s: f64, m: f64, n: f64) -> Result<ManovaTestResult, StatsError> {
     let u: f64 = eigs.iter().copied().sum();
     let num_df = s * (2.0 * m + s + 1.0);
-    let den_df = 2.0 * (s * n + 1.0);
-    let (approx_f, p_value) = if num_df > 0.0 && den_df > 0.0 {
+    // Pillai (1955) / Rencher (2002) F-approximation for Hotelling-Lawley trace:
+    // For s == 1, exact Hotelling's T^2 has den_df = df_e - p + 1 = 2*(n + 1) > 0 whenever df_e >= p.
+    // For s > 1, E[E^{-1}] exists only when df_e > p + 1 (n > 0); for n <= 0 the F-approximation is undefined.
+    let den_df = if s <= 1.0 || n > 0.0 { 2.0 * (s * n + 1.0) } else { f64::NAN };
+    let (approx_f, p_value) = if num_df > 0.0 && den_df.is_finite() && den_df > 0.0 {
         if u <= 0.0 {
             (0.0, 1.0)
         } else {
@@ -504,11 +523,8 @@ fn cell_group_token(col: &VariableColumn, row: usize) -> Option<String> {
             (!t.is_empty()).then(|| t.to_owned())
         }
         curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-            if (v.fract()).abs() < 1e-12 {
-                Some(format!("{v:.0}"))
-            } else {
-                Some(format!("{v}"))
-            }
+            let vn = if *v == 0.0 { 0.0 } else { *v };
+            if vn.fract().abs() < 1e-12 { Some(format!("{vn:.0}")) } else { Some(format!("{vn}")) }
         }
         _ => None,
     }
@@ -578,34 +594,54 @@ pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: 
     let mut group_labels = Vec::new();
     let mut observations = Vec::new();
     let mut omitted_rows = 0_usize;
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, 0);
+    let mut ignored_per_resp = vec![0_usize; response_cols.len()];
+    let cell_has_entry = |c: Option<&curvebook_doc::Cell>| c.is_some_and(|cell| cell.excluded || !cell.is_empty());
 
     for row in 0..total_rows {
-        let Some(g_lbl) = cell_group_token(group_col, row) else {
-            // Check whether any response cell was populated to count as listwise omitted.
-            let any_resp = response_cols.iter().any(|&c| mv.variables[c].cells.get(row).is_some_and(|cell| !cell.is_empty()));
-            if any_resp {
-                omitted_rows += 1;
-            }
+        let g_cell = group_col.cells.get(row);
+        let any_resp_entry = response_cols.iter().any(|&c| cell_has_entry(mv.variables[c].cells.get(row)));
+        if !cell_has_entry(g_cell) && !any_resp_entry {
             continue;
-        };
+        }
+        let mut row_has_excluded = false;
+        let mut row_has_non_numeric = false;
+        if g_cell.is_some_and(|c| c.excluded) {
+            row_has_excluded = true;
+            accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+        }
         let mut vals = Vec::with_capacity(response_cols.len());
         let mut complete = true;
-        for &c in &response_cols {
-            match mv.variables[c].cells.get(row).and_then(|cell| cell.active_number()) {
-                Some(v) if v.is_finite() => vals.push(v),
-                _ => {
-                    complete = false;
-                    break;
-                }
+        for (pos, &c) in response_cols.iter().enumerate() {
+            let cell = mv.variables[c].cells.get(row);
+            if cell.is_some_and(|cl| cl.excluded) {
+                row_has_excluded = true;
+                accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+                complete = false;
+            } else if cell.is_some_and(is_ignored_non_numeric_cell) {
+                row_has_non_numeric = true;
+                ignored_per_resp[pos] += 1;
+                complete = false;
+            } else if let Some(v) = cell.and_then(|cl| cl.active_number()).filter(|v| v.is_finite()) {
+                vals.push(v);
+            } else {
+                complete = false;
             }
         }
-        if complete {
+        if let Some(g_lbl) = cell_group_token(group_col, row)
+            && complete
+        {
             group_labels.push(g_lbl);
             observations.push(vals);
         } else {
             omitted_rows += 1;
+            record_omitted_row_reason(&mut accounting, row_has_excluded, row_has_non_numeric, false);
         }
     }
+    let ignored_non_numeric: Vec<(String, usize)> =
+        ignored_per_resp.into_iter().enumerate().filter(|&(_, cnt)| cnt > 0).map(|(pos, cnt)| (response_names[pos].clone(), cnt)).collect();
+    accounting.analyzed = observations.len();
+    accounting.ignored_non_numeric_cells = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
 
     let level_order: Vec<String> = group_col.ordered_levels().into_iter().map(|s| s.level).collect();
     let order_opt = (!level_order.is_empty()).then_some(level_order.as_slice());
@@ -649,21 +685,25 @@ pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: 
         "Notes",
     ]);
     for test in [&res.pillai, &res.wilks, &res.hotelling_lawley, &res.roy] {
-        let note = if test.name.starts_with("Roy") && !test.is_exact {
+        let f_defined = test.approx_f.is_finite() && test.den_df.is_finite() && test.den_df > 0.0;
+        let note = if !f_defined {
+            "F-approximation undefined (insufficient error df)"
+        } else if test.name.starts_with("Roy") && !test.is_exact {
             "Upper bound on F"
         } else if test.is_exact {
             "Exact F"
         } else {
             "Approximate F"
         };
+        let p_cell = if f_defined && test.p_value.is_finite() { p_cell_at_alpha(test.p_value, p_fmt, alpha) } else { ResultCell::Empty };
         mv_tab.push_row(
             test.name.clone(),
             [
                 num_cell(test.statistic),
-                opt_num_cell(test.approx_f.is_finite().then_some(test.approx_f)),
+                opt_num_cell(f_defined.then_some(test.approx_f)),
                 num_cell(test.num_df),
-                opt_num_cell((test.den_df.is_finite() && test.den_df > 0.0).then_some(test.den_df)),
-                p_cell_at_alpha(test.p_value, p_fmt, alpha),
+                opt_num_cell(f_defined.then_some(test.den_df)),
+                p_cell,
                 text_cell(note),
             ],
         );
@@ -688,8 +728,9 @@ pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: 
         "Eta squared",
     ]);
     for (idx, row) in res.univariate.iter().enumerate() {
-        push_scalar(&mut out, "Univariate F", Some(idx), row.f_statistic);
-        push_scalar(&mut out, "Univariate P", Some(idx), row.p_value);
+        let col_idx = response_cols[idx];
+        push_scalar(&mut out, "Univariate F", Some(col_idx), row.f_statistic);
+        push_scalar(&mut out, "Univariate P", Some(col_idx), row.p_value);
         uni_tab.push_row(
             row.variable_name.clone(),
             [
@@ -751,6 +792,8 @@ pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: 
         ));
     }
     append_listwise_filtered_checklist_and_footnote(&mut out, "MANOVA", omitted_rows, res.n_observations);
+    append_ignored_text_checklist_and_footnote(&mut out, "MANOVA", &ignored_non_numeric);
+    out.observation_accounting = Some(accounting);
 
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)

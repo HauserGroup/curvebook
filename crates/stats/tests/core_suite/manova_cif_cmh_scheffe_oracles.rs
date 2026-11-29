@@ -666,3 +666,211 @@ fn regression_competing_risks_codes_autopick_source_tags_and_accounting() {
     assert_close(rs_mv.lookup_scalar("Total subjects", None).unwrap(), 8.0, 1e-12, "N7-2 all 8 subjects retained");
     assert!(rs_mv.tabs.iter().any(|t| t.id == "cr-gray-test"));
 }
+
+#[test]
+fn w1b_manova_ancova_cmh_scaling_accounting_and_edge_regressions() {
+    use curvebook_doc::{AncovaSpec, ObservationAccountingKind, SumOfSquaresType};
+    use curvebook_stats::anova::{AncovaObservations, fit_general_ancova};
+
+    // 1. N5-1: MANOVA symmetric D = diag(1/sqrt(E_ii)) scaling makes mixed-unit responses match R 4.5.2 identically.
+    let groups: Vec<String> = ["A", "A", "A", "A", "A", "B", "B", "B", "B", "B", "C", "C", "C", "C", "C"].into_iter().map(String::from).collect();
+    let y1 = [5.1, 4.9, 4.7, 5.4, 5.0, 6.4, 6.9, 6.5, 6.2, 6.8, 7.1, 7.6, 7.3, 6.9, 7.4];
+    let y2 = [3.5, 3.0, 3.2, 3.9, 3.6, 3.2, 3.1, 2.8, 2.9, 3.0, 3.0, 3.4, 2.9, 3.1, 3.2];
+    let y3 = [1.4, 1.4, 1.3, 1.7, 1.5, 4.5, 4.9, 4.6, 4.3, 4.8, 5.9, 6.6, 6.3, 5.1, 6.1];
+    let obs_scaled: Vec<Vec<f64>> = (0..15).map(|i| vec![y1[i] * 1e5, y2[i] * 1e-9, y3[i]]).collect();
+    let names = vec![String::from("Y1_big"), String::from("Y2_tiny"), String::from("Y3")];
+    let res_sc = one_way_manova(&groups, &obs_scaled, &names, None).expect("mixed-unit MANOVA must succeed");
+    assert_close(res_sc.pillai.statistic, 1.184_770_310_520, 1e-10, "N5-1 scaled Pillai");
+    assert_close(res_sc.wilks.statistic, 0.018_586_984_644, 1e-10, "N5-1 scaled Wilks");
+    assert_close(res_sc.hotelling_lawley.statistic, 41.860_244_416_977, 1e-9, "N5-1 scaled HL");
+    assert_close(res_sc.roy.statistic, 41.597_225_824_900, 1e-9, "N5-1 scaled Roy");
+
+    // 2. SM-13 & SM-18: MANOVA original column scalar tags, -0.0 group normalization, excluded group-only row accounting,
+    //    and Hotelling-Lawley n <= 0 guard (df_e == p + 1 with s == 2 vs exact s == 1).
+    let mut mv = MultipleVariablesTable::new(5, 8).unwrap();
+    mv.variables[0].title = String::from("Unused");
+    mv.variables[1].title = String::from("Group");
+    mv.variables[1].lock_role(VariableRole::Categorical);
+    mv.variables[2].title = String::from("Y1");
+    mv.variables[3].title = String::from("Skip");
+    mv.variables[4].title = String::from("Y2");
+    let rows_sm18: [(f64, f64, f64); 6] = [(0.0, 1.0, 2.0), (-0.0, 2.0, 4.5), (1.0, 5.0, 1.0), (1.0, 6.5, 2.0), (2.0, 9.0, 7.0), (2.0, 10.2, 8.1)];
+    for (r, &(g, a, b)) in rows_sm18.iter().enumerate() {
+        mv.variables[1].cells[r] = Cell::number(g);
+        mv.variables[2].cells[r] = Cell::number(a);
+        mv.variables[4].cells[r] = Cell::number(b);
+    }
+    // Row 6: excluded group-only row (must count as omitted_excluded in observation_accounting!)
+    let mut excl_g = Cell::number(1.0);
+    excl_g.excluded = true;
+    mv.variables[1].cells[6] = excl_g;
+    // Row 7: non-numeric response text cell
+    mv.variables[1].cells[7] = Cell::number(0.0);
+    mv.variables[2].cells[7] = Cell::text("NA");
+    mv.variables[4].cells[7] = Cell::number(3.0);
+
+    let ds_sm = DataSheet::new(SheetId::new("mv-sm13"), "MANOVA SM13", TableArchetype::MultipleVariables(mv)).unwrap();
+    let spec_sm = AnalysisSpec::new(
+        SheetId::new("res-sm13"),
+        ds_sm.id.clone(),
+        AnalysisKind::Manova(ManovaSpec { group_column: Some(1), response_columns: vec![2, 4] }),
+    )
+    .unwrap();
+    let rs_sm = run_analysis(&ds_sm, &spec_sm).expect("MANOVA SM13/SM18 succeeds");
+    // -0.0 and +0.0 merged into single group "0" -> 3 groups (not 4), df_e = 6 - 3 = 3 == p + 1 => n = 0, s = 2!
+    assert_close(rs_sm.scalars.iter().find(|s| s.key == "Groups").unwrap().value, 3.0, 1e-12, "SM-13 -0.0 merged");
+    assert!(
+        rs_sm.scalars.iter().all(|s| s.key != "Hotelling-Lawley F" && s.key != "Hotelling-Lawley den df" && s.key != "Hotelling-Lawley P"),
+        "SM-18 HL n == 0 with s == 2 must omit undefined F/den_df/P"
+    );
+    // Univariate scalars tagged with original column indices 2 and 4 (NOT dense 0 and 1)!
+    let uni_cols: Vec<Option<usize>> = rs_sm.scalars.iter().filter(|s| s.key == "Univariate F").map(|s| s.data_set_index).collect();
+    assert_eq!(uni_cols, vec![Some(2), Some(4)]);
+    let acc = rs_sm.observation_accounting.as_ref().expect("MANOVA observation_accounting populated");
+    assert_eq!(acc.kind, ObservationAccountingKind::ListwiseAnova);
+    assert_eq!(acc.analyzed, 6);
+    assert_eq!(acc.omitted_excluded, 1);
+    assert_eq!(acc.omitted_non_numeric, 1);
+    assert_eq!(acc.ignored_non_numeric_cells, 1);
+
+    // 3. MSC-5 & MSC-11: ANCOVA covariate scale invariance (1e-6 and 1e5) + blank trailing rows not omitted.
+    let base_rows = vec![
+        (0, vec![1.0], 10.2),
+        (0, vec![2.5], 13.1),
+        (0, vec![4.0], 16.5),
+        (0, vec![5.5], 19.0),
+        (0, vec![7.0], 22.4),
+        (1, vec![1.5], 14.8),
+        (1, vec![3.0], 17.5),
+        (1, vec![5.0], 22.1),
+        (1, vec![6.5], 24.9),
+        (2, vec![2.0], 19.2),
+        (2, vec![3.5], 22.8),
+        (2, vec![4.5], 24.6),
+        (2, vec![6.0], 28.0),
+        (2, vec![8.0], 31.9),
+    ];
+    for scale in [1e-6_f64, 1e5_f64] {
+        let obs_s = AncovaObservations {
+            response_name: "Y".into(),
+            group_name: "Group".into(),
+            group_levels: vec!["Ctrl".into(), "Low".into(), "High".into()],
+            covariate_names: vec!["X".into()],
+            rows: base_rows.iter().map(|(g, xv, y)| (*g, vec![xv[0] * scale], *y)).collect(),
+            omitted_rows: 0,
+        };
+        let r = fit_general_ancova(&obs_s, SumOfSquaresType::TypeIII, true, &MultiplicitySpec::default(), ConfidenceLevel::DEFAULT_95)
+            .expect("scaled ANCOVA must succeed");
+        assert_close(r.group_term.f_statistic, 1_243.728_17, 1e-4, "MSC-5 scaled ANCOVA Group F");
+        assert_close(r.adjusted_means[0].adjusted_mean, 16.829_071_306_052_4, 1e-9, "MSC-5 scaled EMM Ctrl");
+        assert_close(r.covariate_slopes[0].estimate * scale, 2.061_749_571_183_53, 1e-9, "MSC-5 scaled slope");
+        assert_close(r.covariate_slopes[0].se * scale, 0.030_355_287_368_939_7, 1e-9, "MSC-5 scaled slope SE");
+        let hom = r.homogeneity_of_slopes.as_ref().expect("MSC-5 scaled homogeneity test");
+        assert_close(hom.f_statistic, 0.750_68, 1e-4, "MSC-5 scaled homogeneity F");
+    }
+    // MV ANCOVA with 5 blank trailing rows -> 0 omitted rows & structured observation_accounting populated.
+    let mut mv_anc = MultipleVariablesTable::new(3, 14).unwrap();
+    mv_anc.variables[0].title = "Y".into();
+    mv_anc.variables[1].title = "G".into();
+    mv_anc.variables[1].lock_role(VariableRole::Categorical);
+    mv_anc.variables[2].title = "X".into();
+    for (r, (y, g, x)) in [
+        (10.0, "A", 1.0),
+        (12.2, "A", 2.0),
+        (14.1, "A", 3.0),
+        (14.0, "B", 1.0),
+        (16.1, "B", 2.0),
+        (18.0, "B", 3.0),
+        (20.0, "C", 1.0),
+        (22.2, "C", 2.0),
+        (24.1, "C", 3.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        mv_anc.variables[0].cells[r] = Cell::number(y);
+        mv_anc.variables[1].cells[r] = Cell::text(g);
+        mv_anc.variables[2].cells[r] = Cell::number(x);
+    }
+    let ds_anc = DataSheet::new(SheetId::new("mv-anc-blank"), "ANCOVA Blank", TableArchetype::MultipleVariables(mv_anc)).unwrap();
+    let spec_anc = AnalysisSpec::new(
+        SheetId::new("res-anc-blank"),
+        ds_anc.id.clone(),
+        AnalysisKind::Ancova(AncovaSpec { response_column: 0, group_column: 1, covariate_columns: vec![2], ..AncovaSpec::default() }),
+    )
+    .unwrap();
+    let rs_anc = run_analysis(&ds_anc, &spec_anc).expect("ANCOVA with trailing blanks succeeds");
+    let anc_acc = rs_anc.observation_accounting.as_ref().expect("ANCOVA observation_accounting populated");
+    assert_eq!(anc_acc.analyzed, 9);
+    assert_eq!(anc_acc.rows_omitted(), 0, "MSC-11 blank trailing rows must not count as omitted");
+
+    // 4. MSC-8, N5-2, N5-3, MSC-11: CMH Citardauq stability near psi=1+2e-12, strict MV column/count picking,
+    //    and row-unit observation_accounting.
+    // Near psi = 1 + 2e-12 with large counts (a*d / (b*c) very slightly above 1)
+    let near1_strata = vec![
+        CmhStratum { label: "S1".into(), a: 500_000_001, b: 500_000_000, c: 500_000_000, d: 500_000_001 },
+        CmhStratum { label: "S2".into(), a: 500_000_000, b: 500_000_000, c: 500_000_000, d: 500_000_000 },
+    ];
+    let r_near1 = cochran_mantel_haenszel(&near1_strata, ConfidenceLevel::DEFAULT_95).expect("near-1 large CMH succeeds");
+    let a_hat0 = r_near1.strata[0].fitted_a_mh.expect("MSC-8 fitted_a_mh must not fail near psi=1");
+    let b_hat0 = 1_000_000_001.0 - a_hat0;
+    let c_hat0 = 1_000_000_001.0 - a_hat0;
+    let d_hat0 = 2_000_000_002.0 - 2_000_000_002.0 + a_hat0;
+    let psi_check = (a_hat0 * d_hat0) / (b_hat0 * c_hat0);
+    assert_close(psi_check, r_near1.common_or.unwrap(), 1e-11, "MSC-8 Citardauq fitted a satisfies OR = psi");
+
+    // N5-2: MV CMH with 3 categorical cols + numeric "Age" column (integers!) must NOT treat "Age" as frequency weight!
+    let mut mv_age = MultipleVariablesTable::new(4, 10).unwrap();
+    mv_age.variables[0].title = "Exposure".into();
+    mv_age.variables[0].lock_role(VariableRole::Categorical);
+    mv_age.variables[1].title = "Outcome".into();
+    mv_age.variables[1].lock_role(VariableRole::Categorical);
+    mv_age.variables[2].title = "Stratum".into();
+    mv_age.variables[2].lock_role(VariableRole::Categorical);
+    mv_age.variables[3].title = "Age".into();
+    let age_rows = [
+        ("E", "Y", "S1", 45.0),
+        ("E", "N", "S1", 52.0),
+        ("U", "Y", "S1", 61.0),
+        ("U", "N", "S1", 39.0),
+        ("E", "Y", "S2", 48.0),
+        ("E", "Y", "S2", 55.0),
+        ("E", "N", "S2", 42.0),
+        ("U", "Y", "S2", 50.0),
+        ("U", "N", "S2", 37.0),
+        ("U", "N", "S2", 64.0),
+    ];
+    for (r, &(e, o, s, age)) in age_rows.iter().enumerate() {
+        mv_age.variables[0].cells[r] = Cell::text(e);
+        mv_age.variables[1].cells[r] = Cell::text(o);
+        mv_age.variables[2].cells[r] = Cell::text(s);
+        mv_age.variables[3].cells[r] = Cell::number(age);
+    }
+    let ds_age = DataSheet::new(SheetId::new("mv-cmh-age"), "CMH Age", TableArchetype::MultipleVariables(mv_age)).unwrap();
+    let spec_age =
+        AnalysisSpec::new(SheetId::new("res-cmh-age"), ds_age.id.clone(), AnalysisKind::CochranMantelHaenszel(CmhSpec::default())).unwrap();
+    let rs_age = run_analysis(&ds_age, &spec_age).expect("CMH with Age column succeeds");
+    assert_close(
+        rs_age.scalars.iter().find(|s| s.key == "Total N").unwrap().value,
+        10.0,
+        1e-12,
+        "N5-2 Age column must not be silently used as count weights",
+    );
+    assert!(rs_age.tabs[0].footnotes.iter().any(|f| f.contains("1 observation per row")));
+    let cmh_acc = rs_age.observation_accounting.as_ref().expect("N5-3/MSC-11 CMH observation_accounting populated");
+    assert_eq!(cmh_acc.analyzed, 10);
+
+    // N5-2: MV CMH with only 2 categorical columns + 1 numeric column must reject (no numeric-as-stratum fallback).
+    let mut mv_2cat = MultipleVariablesTable::new(3, 4).unwrap();
+    mv_2cat.variables[0].lock_role(VariableRole::Categorical);
+    mv_2cat.variables[1].lock_role(VariableRole::Categorical);
+    for (r, &(e, o, x)) in [("E", "Y", 1.0), ("E", "N", 1.0), ("U", "Y", 2.0), ("U", "N", 2.0)].iter().enumerate() {
+        mv_2cat.variables[0].cells[r] = Cell::text(e);
+        mv_2cat.variables[1].cells[r] = Cell::text(o);
+        mv_2cat.variables[2].cells[r] = Cell::number(x);
+    }
+    let ds_2cat = DataSheet::new(SheetId::new("mv-cmh-2cat"), "CMH 2Cat", TableArchetype::MultipleVariables(mv_2cat)).unwrap();
+    let spec_2cat =
+        AnalysisSpec::new(SheetId::new("res-cmh-2cat"), ds_2cat.id.clone(), AnalysisKind::CochranMantelHaenszel(CmhSpec::default())).unwrap();
+    assert!(matches!(run_analysis(&ds_2cat, &spec_2cat), Err(StatsError::IncompatibleAnalysisSpec { .. })));
+}

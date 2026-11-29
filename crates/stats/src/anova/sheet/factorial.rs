@@ -6,25 +6,24 @@
 //!   Comparison Perspective* (2nd ed.). Lawrence Erlbaum.
 //! - Searle, S. R. (1987). *Linear Models for Unbalanced Data*. Wiley.
 
+use std::collections::BTreeMap;
+
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistStatus, DataSheet, FactorialAnovaSpec, MixedModelDfMethod, ObservationAccounting, ObservationAccountingKind,
-    PValueFormat, RepeatedMeasuresDesign, ResidualCovariance, ResultCell, ResultSheet, ResultTab, ResultTabKind, SubcolumnMode, SumOfSquaresType,
-    TableArchetype,
+    AnalysisKind, AnalysisSpec, ChecklistStatus, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, MixedModelDfMethod,
+    MultiplicityMethod, ObservationAccounting, ObservationAccountingKind, PValueFormat, RepeatedMeasuresDesign, ResidualCovariance, ResultCell,
+    ResultSheet, ResultTab, ResultTabKind, SubcolumnMode, SumOfSquaresType, TableArchetype, VariableRole,
 };
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::SummaryMoments;
 
-use crate::anova::factorial::{
-    FactorialObservations, build_xtx_pinv_and_proj, finalize_term_p_values, fit_factorial_anova_with_model,
-    fit_factorial_anova_with_model_and_subsets,
-};
+use crate::anova::factorial::{FactorialObservations, build_xtx_pinv_and_proj, finalize_term_p_values, fit_factorial_anova_with_model_and_subsets};
 use crate::anova::posthoc::{FactorialPostHocContext, RemlContrastModel, run_factorial_multiplicity_with_options};
 use crate::anova::reml::RemlContrastCore;
 use crate::anova::results::{
     FactorialAnovaResult, FactorialAnovaTerm, RmSphericityCorrection, RmThreeWayAnovaResult, RmTwoWayAnovaResult, SphericityResult,
 };
 use crate::anova::rm_two_way::{
-    apply_rm_sphericity_p, fit_rm_three_way_anova, fit_rm_two_way_anova_with_posthoc, fit_rm_two_way_split_plot_with_posthoc,
+    apply_rm_sphericity_p, fit_rm_three_way_anova_with_posthoc, fit_rm_two_way_anova_with_posthoc, fit_rm_two_way_split_plot_with_posthoc,
 };
 use crate::anova::sheet::one_way::{
     RemlEffectDesign, build_reml_effect_design, emit_multi_vc_rm_reml_with_policy, emit_random_intercept_reml_with_policy, emit_unstructured_rm_reml,
@@ -63,6 +62,7 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         aux_tabs,
         estimator_note,
         factor_source_indices,
+        source_factor_radices,
         accounting,
         ignored_non_numeric,
     } = outcome;
@@ -123,7 +123,16 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         append_spearman_heteroscedasticity(&mut out, &obs, &post_hoc, p_fmt, confidence.alpha())?;
     }
 
+    let find_source_pos = |factor: usize, raw_idx: usize| -> Option<usize> {
+        if let Some(Some(src_indices)) = factor_source_indices.get(factor) {
+            src_indices.iter().position(|&idx| idx == raw_idx)
+        } else {
+            (raw_idx < obs.factor_levels.get(factor).map_or(0, Vec::len)).then_some(raw_idx)
+        }
+    };
+
     let mut effective_mult = fac_spec.multiplicity.clone();
+    let mut effective_control_factor = fac_spec.control_factor;
     match crate::multiplicity::validate_multiplicity_family_spec(&effective_mult)? {
         crate::multiplicity::MultiplicityFamilySelection::AllPairs => {}
         crate::multiplicity::MultiplicityFamilySelection::ControlVsAll(raw_ctrl) => {
@@ -131,13 +140,15 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
                 if target_f >= obs.factor_levels.len() {
                     return Err(StatsError::InvalidParameter { name: "control_factor", value: target_f as f64 });
                 }
-                if let Some(Some(src_indices)) = factor_source_indices.get(target_f) {
-                    let pos = src_indices
-                        .iter()
-                        .position(|&idx| idx == raw_ctrl)
-                        .ok_or(StatsError::InvalidParameter { name: "control_column", value: raw_ctrl as f64 })?;
-                    effective_mult = effective_mult.with_control_column(pos);
-                }
+                let pos =
+                    find_source_pos(target_f, raw_ctrl).ok_or(StatsError::InvalidParameter { name: "control_column", value: raw_ctrl as f64 })?;
+                effective_mult = effective_mult.with_control_column(pos);
+            } else {
+                let (target_f, pos) = (0..obs.factor_levels.len())
+                    .find_map(|f| (obs.factor_levels[f].len() >= 2).then(|| find_source_pos(f, raw_ctrl).map(|pos| (f, pos))).flatten())
+                    .ok_or(StatsError::InvalidParameter { name: "control_column", value: raw_ctrl as f64 })?;
+                effective_mult = effective_mult.with_control_column(pos);
+                effective_control_factor = Some(target_f);
             }
         }
         crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(raw_pairs) => {
@@ -145,13 +156,33 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
                 if target_f >= obs.factor_levels.len() {
                     return Err(StatsError::InvalidParameter { name: "control_factor", value: target_f as f64 });
                 }
-                if let Some(Some(src_indices)) = factor_source_indices.get(target_f) {
-                    let remapped = crate::multiplicity::resolve_selected_pair_positions(raw_pairs, |idx| src_indices.iter().position(|&c| c == idx))?;
-                    effective_mult = effective_mult.with_selected_pairs(remapped);
-                }
+                let remapped = crate::multiplicity::resolve_selected_pair_positions(raw_pairs, |idx| find_source_pos(target_f, idx))?;
+                effective_mult = effective_mult.with_selected_pairs(remapped);
+            } else {
+                let max_idx = raw_pairs.iter().map(|&(a, b)| a.max(b)).max().unwrap_or(0);
+                let (target_f, remapped) = (0..obs.factor_levels.len())
+                    .find_map(|f| {
+                        (obs.factor_levels[f].len() >= 2)
+                            .then(|| {
+                                crate::multiplicity::resolve_selected_pair_positions(raw_pairs, |idx| find_source_pos(f, idx)).ok().map(|r| (f, r))
+                            })
+                            .flatten()
+                    })
+                    .ok_or(StatsError::InvalidParameter { name: "selected_pairs", value: max_idx as f64 })?;
+                effective_mult = effective_mult.with_selected_pairs(remapped);
+                effective_control_factor = Some(target_f);
             }
         }
     }
+
+    let effective_preselected_pairs: Vec<(usize, usize)> = if effective_mult.method != MultiplicityMethod::None
+        && fac_spec.comparison_family_mode == FactorialComparisonFamilyMode::PreselectedPairs
+        && !fac_spec.preselected_pairs.is_empty()
+    {
+        remap_preselected_cell_pairs(&fac_spec.preselected_pairs, &source_factor_radices, &obs.factor_levels, &factor_source_indices)?
+    } else {
+        fac_spec.preselected_pairs.clone()
+    };
 
     run_factorial_multiplicity_with_options(
         &mut out,
@@ -159,9 +190,9 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         &post_hoc,
         &result,
         &effective_mult,
-        fac_spec.control_factor,
+        effective_control_factor,
         fac_spec.comparison_family_mode,
-        &fac_spec.preselected_pairs,
+        &effective_preselected_pairs,
         fac_spec.swap_direction,
         p_fmt,
         confidence,
@@ -198,6 +229,59 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
     Ok(out)
 }
 
+fn remap_preselected_cell_pairs(
+    raw_pairs: &[(usize, usize)],
+    source_radices: &[usize],
+    compacted_levels: &[Vec<String>],
+    factor_source_indices: &[Option<Vec<usize>>],
+) -> Result<Vec<(usize, usize)>, StatsError> {
+    let n_factors = compacted_levels.len();
+    if source_radices.len() != n_factors {
+        return Ok(raw_pairs.to_vec());
+    }
+    let total_source: usize = source_radices
+        .iter()
+        .try_fold(1_usize, |acc, &r| acc.checked_mul(r))
+        .ok_or(StatsError::InvalidParameter { name: "preselected_pairs", value: f64::INFINITY })?;
+    let compacted_radices: Vec<usize> = compacted_levels.iter().map(Vec::len).collect();
+    let map_flat = |flat: usize| -> Result<usize, StatsError> {
+        if flat >= total_source {
+            return Err(StatsError::InvalidParameter { name: "preselected_pairs", value: flat as f64 });
+        }
+        let mut rem = flat;
+        let mut coords = vec![0_usize; n_factors];
+        for pos in (0..n_factors).rev() {
+            let r = source_radices[pos];
+            if r == 0 {
+                return Err(StatsError::InvalidParameter { name: "preselected_pairs", value: flat as f64 });
+            }
+            coords[pos] = rem % r;
+            rem /= r;
+        }
+        let mut mapped_flat = 0_usize;
+        for f in 0..n_factors {
+            let orig_coord = coords[f];
+            let new_coord = if let Some(Some(src_indices)) = factor_source_indices.get(f) {
+                src_indices
+                    .iter()
+                    .position(|&idx| idx == orig_coord)
+                    .ok_or(StatsError::InvalidParameter { name: "preselected_pairs", value: flat as f64 })?
+            } else if orig_coord < compacted_radices[f] {
+                orig_coord
+            } else {
+                return Err(StatsError::InvalidParameter { name: "preselected_pairs", value: flat as f64 });
+            };
+            mapped_flat = mapped_flat * compacted_radices[f] + new_coord;
+        }
+        Ok(mapped_flat)
+    };
+    let mut out = Vec::with_capacity(raw_pairs.len());
+    for &(a, b) in raw_pairs {
+        out.push((map_flat(a)?, map_flat(b)?));
+    }
+    Ok(out)
+}
+
 pub(in crate::anova) struct GroupedFactorialOutcome {
     pub(in crate::anova) result: FactorialAnovaResult,
     pub(in crate::anova) observations: FactorialObservations,
@@ -205,6 +289,7 @@ pub(in crate::anova) struct GroupedFactorialOutcome {
     pub(in crate::anova) aux_tabs: Vec<ResultTab>,
     pub(in crate::anova) estimator_note: Option<String>,
     pub(in crate::anova) factor_source_indices: Vec<Option<Vec<usize>>>,
+    pub(in crate::anova) source_factor_radices: Vec<usize>,
     pub(in crate::anova) accounting: ObservationAccounting,
     pub(in crate::anova) ignored_non_numeric: Vec<(String, usize)>,
 }
@@ -731,16 +816,14 @@ pub(in crate::anova) fn run_grouped_factorial(
                         }
                     }
                 }
-                let rm3 = fit_rm_three_way_anova(&subject_data, [&f1_name, &f2_name, &f3_name], rm_flags, fac_spec.sphericity_correction)?;
+                let (rm3, rm3_post_hoc) =
+                    fit_rm_three_way_anova_with_posthoc(&subject_data, [&f1_name, &f2_name, &f3_name], rm_flags, fac_spec.sphericity_correction)?;
                 let sph_tab = push_rm_three_way_sphericity_outputs(out, &rm3, p_fmt, alpha)?;
                 let data = FactorialObservations {
                     factor_names: vec![f1_name, f2_name, f3_name],
                     factor_levels: vec![f1_levels, f2_levels, f3_levels],
                     rows: obs,
                 };
-                let (_, mut post_model) = fit_factorial_anova_with_model(&data, 3, SumOfSquaresType::TypeIII)?;
-                post_model.ms_resid = rm3.anova.ms_residual;
-                post_model.df_resid = rm3.anova.df_residual;
                 let corr_lbl = match fac_spec.sphericity_correction {
                     RmSphericityCorrection::None => "uncorrected",
                     RmSphericityCorrection::GreenhouseGeisser => "Greenhouse-Geisser corrected",
@@ -765,10 +848,11 @@ pub(in crate::anova) fn run_grouped_factorial(
                 return Ok(GroupedFactorialOutcome {
                     result: rm3.anova,
                     observations: data,
-                    post_hoc: FactorialPostHocContext::Ols(post_model),
+                    post_hoc: FactorialPostHocContext::RmThreeWay(rm3_post_hoc),
                     aux_tabs: sph_tab.into_iter().collect(),
                     estimator_note: Some(format!("Estimator: {estimator_desc}.")),
-                    factor_source_indices: vec![None, None, None],
+                    factor_source_indices: vec![Some(vec![0, 1]), Some(vec![0, 1]), Some(active_rows)],
+                    source_factor_radices: vec![2, 2, grouped.row_count()],
                     accounting,
                     ignored_non_numeric,
                 });
@@ -799,6 +883,8 @@ pub(in crate::anova) fn run_grouped_factorial(
         }
         let (f1_levels, l1_remap) = compact_binary_levels(&raw_f1, &obs_a);
         let (f2_levels, l2_remap) = compact_binary_levels(&raw_f2, &obs_b);
+        let active_a: Vec<usize> = (0..2).filter(|&i| obs_a[i]).collect();
+        let active_b: Vec<usize> = (0..2).filter(|&i| obs_b[i]).collect();
         let obs = raw_obs.into_iter().map(|(l1, l2, r_pos, y)| (vec![l1_remap[l1], l2_remap[l2], r_pos], y)).collect();
         let data =
             FactorialObservations { factor_names: vec![f1_name, f2_name, f3_name], factor_levels: vec![f1_levels, f2_levels, f3_levels], rows: obs };
@@ -813,7 +899,8 @@ pub(in crate::anova) fn run_grouped_factorial(
             post_hoc: FactorialPostHocContext::Ols(model),
             aux_tabs: Vec::new(),
             estimator_note: Some(String::from("Estimator: Ordinary least-squares three-way factorial ANOVA.")),
-            factor_source_indices: vec![None, None, None],
+            factor_source_indices: vec![Some(active_a), Some(active_b), Some(active_rows)],
+            source_factor_radices: vec![2, 2, grouped.row_count()],
             accounting,
             ignored_non_numeric,
         });
@@ -1003,6 +1090,7 @@ pub(in crate::anova) fn run_grouped_factorial(
             aux_tabs: sph_tab.into_iter().collect(),
             estimator_note: Some(format!("Estimator: {estimator_desc}.")),
             factor_source_indices: vec![Some(active_rows), Some(active_cols)],
+            source_factor_radices: vec![grouped.row_count(), grouped.data_sets.len()],
             accounting,
             ignored_non_numeric,
         });
@@ -1036,6 +1124,7 @@ pub(in crate::anova) fn run_grouped_factorial(
         aux_tabs: Vec::new(),
         estimator_note: Some(String::from("Estimator: Ordinary least-squares two-way factorial ANOVA.")),
         factor_source_indices: vec![Some(active_rows), Some(active_cols)],
+        source_factor_radices: vec![grouped.row_count(), grouped.data_sets.len()],
         accounting,
         ignored_non_numeric,
     })
@@ -1461,7 +1550,13 @@ pub(in crate::anova) fn run_rm_grouped_reml(
         df_method: reml_core.df_method,
         observed_cells,
     };
-    let factor_source_indices = if is_three_way { vec![None, None, None] } else { vec![Some(active_rows.to_vec()), Some(active_cols.to_vec())] };
+    let (factor_source_indices, source_factor_radices) = if is_three_way {
+        let active_a: Vec<usize> = (0..2).filter(|&i| obs_a[i]).collect();
+        let active_b: Vec<usize> = (0..2).filter(|&i| obs_b[i]).collect();
+        (vec![Some(active_a), Some(active_b), Some(active_rows.to_vec())], vec![2, 2, grouped.row_count()])
+    } else {
+        (vec![Some(active_rows.to_vec()), Some(active_cols.to_vec())], vec![grouped.row_count(), grouped.data_sets.len()])
+    };
     let (accounting, ignored_non_numeric) = scan_grouped_rm_cell_accounting(
         grouped,
         active_rows,
@@ -1478,6 +1573,177 @@ pub(in crate::anova) fn run_rm_grouped_reml(
         aux_tabs: Vec::new(),
         estimator_note: Some(format!("Estimator: {estimator_desc}.")),
         factor_source_indices,
+        source_factor_radices,
+        accounting,
+        ignored_non_numeric,
+    })
+}
+
+fn is_subject_like_title(title: &str) -> bool {
+    let t = title.trim().to_ascii_lowercase();
+    t == "id"
+        || t.ends_with("_id")
+        || t.ends_with(" id")
+        || t.contains("subject")
+        || t.contains("subj")
+        || t.contains("patient")
+        || t.contains("participant")
+        || t.contains("donor")
+        || t.contains("animal")
+        || t.contains("block")
+}
+
+fn mv_cell_token(cell: &curvebook_doc::Cell) -> Option<String> {
+    if cell.excluded {
+        return None;
+    }
+    match &cell.value {
+        curvebook_doc::CellValue::Text(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        curvebook_doc::CellValue::Number(v) if v.is_finite() => {
+            let vn = if *v == 0.0 { 0.0 } else { *v };
+            let rounded = vn.round();
+            if (vn - rounded).abs() <= 1e-12 && rounded.abs() < 1e15 { Some(format!("{}", rounded as i64)) } else { Some(format!("{vn}")) }
+        }
+        _ => None,
+    }
+}
+
+type WithinCellMap = BTreeMap<Vec<usize>, f64>;
+type BetweenSubjectCells = BTreeMap<Vec<usize>, BTreeMap<String, WithinCellMap>>;
+
+fn resolve_mv_three_way_subject_column(
+    mv: &curvebook_doc::MultipleVariablesTable,
+    resp_idx: usize,
+    seen_factor_cols: &std::collections::BTreeSet<usize>,
+) -> Result<usize, StatsError> {
+    let label_candidates: Vec<usize> =
+        (0..mv.variables.len()).filter(|&i| i != resp_idx && !seen_factor_cols.contains(&i) && mv.variables[i].role == VariableRole::Label).collect();
+    match label_candidates.as_slice() {
+        [only] => Ok(*only),
+        many if many.len() > 1 => {
+            let subj_named: Vec<usize> = many.iter().copied().filter(|&i| is_subject_like_title(&mv.variables[i].title)).collect();
+            if subj_named.len() == 1 {
+                Ok(subj_named[0])
+            } else {
+                Err(StatsError::IncompatibleAnalysisSpec {
+                    expected: "a single explicit subject-ID column (VariableRole::Label) for three-way repeated-measures ANOVA on MultipleVariablesTable",
+                })
+            }
+        }
+        _ => Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "an explicit subject-ID column (VariableRole::Label) for three-way repeated-measures ANOVA on MultipleVariablesTable",
+        }),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fit_mv_three_way_rm_outcome(
+    out: &mut ResultSheet,
+    data: FactorialObservations,
+    obs_subjects: &[String],
+    subj_col_title: &str,
+    rm_flags: [bool; 3],
+    fac_spec: &FactorialAnovaSpec,
+    factor_source_indices: Vec<Option<Vec<usize>>>,
+    source_factor_radices: Vec<usize>,
+    accounting: ObservationAccounting,
+    ignored_non_numeric: Vec<(String, usize)>,
+    p_fmt: PValueFormat,
+    alpha: f64,
+) -> Result<GroupedFactorialOutcome, StatsError> {
+    if data.factor_levels.len() != 3 {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "exactly 3 categorical factors for three-way repeated-measures ANOVA on MultipleVariablesTable",
+        });
+    }
+    let (la, lb, lc) = (data.factor_levels[0].len(), data.factor_levels[1].len(), data.factor_levels[2].len());
+    let between_axes: Vec<usize> = (0..3).filter(|&f| !rm_flags[f]).collect();
+    let within_axes: Vec<usize> = (0..3).filter(|&f| rm_flags[f]).collect();
+    let expected_between_cells: usize = between_axes.iter().map(|&f| data.factor_levels[f].len()).product();
+    let expected_within_cells: usize = within_axes.iter().map(|&f| data.factor_levels[f].len()).product();
+
+    let mut groups_by_between: BetweenSubjectCells = BTreeMap::new();
+    for ((lvls, y), sid) in data.rows.iter().zip(obs_subjects.iter()) {
+        let b_key: Vec<usize> = between_axes.iter().map(|&f| lvls[f]).collect();
+        let w_key: Vec<usize> = within_axes.iter().map(|&f| lvls[f]).collect();
+        let subj_cells = groups_by_between.entry(b_key).or_default().entry(sid.clone()).or_default();
+        if subj_cells.insert(w_key, *y).is_some() {
+            return Err(StatsError::IncompatibleAnalysisSpec {
+                expected: "at most one observation per (subject, within-subject condition) cell for classical three-way RM ANOVA on MultipleVariablesTable",
+            });
+        }
+    }
+    if groups_by_between.len() != expected_between_cells {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "complete balanced between-subject cells for classical three-way RM ANOVA on MultipleVariablesTable",
+        });
+    }
+    let s_count = groups_by_between.values().next().map_or(0, BTreeMap::len);
+    if s_count < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "three-way RM ANOVA replicates per cell", required: 2, actual: s_count });
+    }
+    for subj_map in groups_by_between.values() {
+        if subj_map.len() != s_count {
+            return Err(StatsError::IncompatibleAnalysisSpec {
+                expected: "balanced subject counts across between-subject groups for classical three-way RM ANOVA on MultipleVariablesTable",
+            });
+        }
+        for within_map in subj_map.values() {
+            if within_map.len() != expected_within_cells {
+                return Err(StatsError::IncompatibleAnalysisSpec {
+                    expected: "complete within-subject observations for every subject in classical three-way RM ANOVA on MultipleVariablesTable",
+                });
+            }
+        }
+    }
+    let mut subject_data = vec![vec![vec![vec![0.0_f64; lc]; lb]; la]; s_count];
+    for (b_key, subj_map) in &groups_by_between {
+        for (s_pos, within_map) in subj_map.values().enumerate() {
+            for (w_key, &y) in within_map {
+                let mut cell = [0_usize; 3];
+                for (&ax, &v) in between_axes.iter().zip(b_key.iter()) {
+                    cell[ax] = v;
+                }
+                for (&ax, &v) in within_axes.iter().zip(w_key.iter()) {
+                    cell[ax] = v;
+                }
+                subject_data[s_pos][cell[0]][cell[1]][cell[2]] = y;
+            }
+        }
+    }
+    let (rm3, rm3_post_hoc) = fit_rm_three_way_anova_with_posthoc(
+        &subject_data,
+        [data.factor_names[0].as_str(), data.factor_names[1].as_str(), data.factor_names[2].as_str()],
+        rm_flags,
+        fac_spec.sphericity_correction,
+    )?;
+    let sph_tab = push_rm_three_way_sphericity_outputs(out, &rm3, p_fmt, alpha)?;
+    let corr_lbl = match fac_spec.sphericity_correction {
+        RmSphericityCorrection::None => "uncorrected",
+        RmSphericityCorrection::GreenhouseGeisser => "Greenhouse-Geisser corrected",
+        RmSphericityCorrection::HuynhFeldt => "Huynh-Feldt corrected",
+    };
+    let estimator_desc = format!("Classical balanced three-way RM ANOVA ({corr_lbl}; subject ID: {subj_col_title})");
+    out.checklist.push(checklist_item(
+        "Repeated-measures estimator",
+        ChecklistStatus::Info,
+        Some(estimator_desc.clone()),
+        format!(
+            "Fitted classical balanced three-way RM ANOVA with within-subject flags {:?}, explicit subject ID column `{subj_col_title}`, and {corr_lbl} sphericity.",
+            rm_flags
+        ),
+    ));
+    Ok(GroupedFactorialOutcome {
+        result: rm3.anova,
+        observations: data,
+        post_hoc: FactorialPostHocContext::RmThreeWay(rm3_post_hoc),
+        aux_tabs: sph_tab.into_iter().collect(),
+        estimator_note: Some(format!("Estimator: {estimator_desc}.")),
+        factor_source_indices,
+        source_factor_radices,
         accounting,
         ignored_non_numeric,
     })
@@ -1519,21 +1785,32 @@ pub(in crate::anova) fn run_multifactor_mv(
         factor_levels.push(levels);
     }
 
+    // Three-way RM on MultipleVariablesTable requires an explicit subject-ID column (`VariableRole::Label`)
+    // rather than pairing observations by raw input row order (N2-1).
+    let three_way_rm_flags = if fac_spec.three_way { fac_spec.three_way_rm_factors.filter(|f| f.iter().any(|&v| v)) } else { None };
+    let subject_col_idx: Option<usize> =
+        if three_way_rm_flags.is_some() { Some(resolve_mv_three_way_subject_column(mv, resp_idx, &seen_factor_cols)?) } else { None };
+
+    let source_factor_radices: Vec<usize> = factor_levels.iter().map(Vec::len).collect();
+
     let n_rows = mv.row_count();
     let cell_has_entry = |c: Option<&curvebook_doc::Cell>| c.is_some_and(|cell| cell.excluded || !cell.is_empty());
     let active_end = (0..n_rows).rfind(|&r| {
         cell_has_entry(resp_var.cells.get(r))
+            || subject_col_idx.is_some_and(|s_idx| mv.variables.get(s_idx).is_some_and(|v| cell_has_entry(v.cells.get(r))))
             || fac_spec.multifactor_columns.iter().any(|&c_idx| mv.variables.get(c_idx).is_some_and(|v| cell_has_entry(v.cells.get(r))))
     });
     let mut obs = Vec::new();
+    let mut obs_subjects: Vec<String> = Vec::new();
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, 0);
     let mut resp_non_num = 0_usize;
     if let Some(end_row) = active_end {
         for r in 0..=end_row {
             let rc = resp_var.cells.get(r);
+            let sc = subject_col_idx.and_then(|s_idx| mv.variables.get(s_idx).and_then(|v| v.cells.get(r)));
             let any_factor_entry =
                 fac_spec.multifactor_columns.iter().any(|&c_idx| mv.variables.get(c_idx).is_some_and(|v| cell_has_entry(v.cells.get(r))));
-            if !cell_has_entry(rc) && !any_factor_entry {
+            if !cell_has_entry(rc) && !cell_has_entry(sc) && !any_factor_entry {
                 continue;
             }
             let mut row_has_excluded = false;
@@ -1545,8 +1822,24 @@ pub(in crate::anova) fn run_multifactor_mv(
             if row_resp_non_num {
                 resp_non_num += 1;
             }
-            let mut lvls = Vec::with_capacity(fac_spec.multifactor_columns.len());
             let mut valid = true;
+            let subj_tok = if subject_col_idx.is_some() {
+                if sc.is_some_and(|c| c.excluded) {
+                    row_has_excluded = true;
+                    accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+                    valid = false;
+                    None
+                } else {
+                    let tok = sc.and_then(mv_cell_token);
+                    if tok.is_none() {
+                        valid = false;
+                    }
+                    tok
+                }
+            } else {
+                None
+            };
+            let mut lvls = Vec::with_capacity(fac_spec.multifactor_columns.len());
             for (f_pos, &c_idx) in fac_spec.multifactor_columns.iter().enumerate() {
                 let factor_var = mv.variables.get(c_idx).ok_or(StatsError::MissingColumn { index: c_idx })?;
                 let cell = factor_var.cells.get(r).ok_or(StatsError::DimensionMismatch { expected: n_rows, actual: factor_var.cells.len() })?;
@@ -1561,7 +1854,10 @@ pub(in crate::anova) fn run_multifactor_mv(
                 }
                 let tok = match &cell.value {
                     curvebook_doc::CellValue::Text(s) => s.trim().to_owned(),
-                    curvebook_doc::CellValue::Number(v) if v.is_finite() => format!("{v}"),
+                    curvebook_doc::CellValue::Number(v) if v.is_finite() => {
+                        let vn = if *v == 0.0 { 0.0 } else { *v };
+                        format!("{vn}")
+                    }
                     _ => {
                         valid = false;
                         continue;
@@ -1576,6 +1872,9 @@ pub(in crate::anova) fn run_multifactor_mv(
             if let Some(y) = rc.and_then(|c| c.active_number())
                 && valid
             {
+                if let Some(sid) = subj_tok {
+                    obs_subjects.push(sid);
+                }
                 obs.push((lvls, y));
             } else {
                 record_omitted_row_reason(&mut accounting, row_has_excluded, row_resp_non_num, false);
@@ -1591,6 +1890,7 @@ pub(in crate::anova) fn run_multifactor_mv(
     // Drop unobserved/excluded factor levels after complete-case row filtering before effect coding (#30).
     let n_factors = factor_levels.len();
     let mut remaps = Vec::with_capacity(n_factors);
+    let mut factor_source_indices: Vec<Option<Vec<usize>>> = Vec::with_capacity(n_factors);
     for (f_pos, levels) in factor_levels.iter_mut().enumerate() {
         let mut seen = vec![false; levels.len()];
         for (row_lvls, _) in &obs {
@@ -1598,10 +1898,12 @@ pub(in crate::anova) fn run_multifactor_mv(
         }
         let mut remap = vec![0_usize; levels.len()];
         let mut compacted = Vec::with_capacity(levels.len());
+        let mut orig_active = Vec::with_capacity(levels.len());
         for (orig_idx, lvl) in levels.drain(..).enumerate() {
             if seen[orig_idx] {
                 remap[orig_idx] = compacted.len();
                 compacted.push(lvl);
+                orig_active.push(orig_idx);
             }
         }
         if compacted.is_empty() {
@@ -1609,6 +1911,7 @@ pub(in crate::anova) fn run_multifactor_mv(
         }
         *levels = compacted;
         remaps.push(remap);
+        factor_source_indices.push(Some(orig_active));
     }
     for (row_lvls, _) in &mut obs {
         for (f_pos, lvl) in row_lvls.iter_mut().enumerate() {
@@ -1616,75 +1919,22 @@ pub(in crate::anova) fn run_multifactor_mv(
         }
     }
     let data = FactorialObservations { factor_names, factor_levels, rows: obs };
-    // Three-way RM on MultipleVariablesTable uses `[factor_0, factor_1, factor_2]` axis order
-    // matching `multifactor_columns`. Require balanced complete replicates (>= 2 per cell) rather
-    // than silently degrading to independent-observations OLS.
-    if fac_spec.three_way
-        && let Some(rm_flags) = fac_spec.three_way_rm_factors
-        && rm_flags.iter().any(|&v| v)
-    {
-        if data.factor_levels.len() != 3 {
-            return Err(StatsError::IncompatibleAnalysisSpec {
-                expected: "exactly 3 categorical factors for three-way repeated-measures ANOVA on MultipleVariablesTable",
-            });
-        }
-        let (la, lb, lc) = (data.factor_levels[0].len(), data.factor_levels[1].len(), data.factor_levels[2].len());
-        let mut cell_buckets = vec![vec![vec![Vec::new(); lc]; lb]; la];
-        for (lvls, y) in &data.rows {
-            cell_buckets[lvls[0]][lvls[1]][lvls[2]].push(*y);
-        }
-        let s_count = cell_buckets[0][0][0].len();
-        if s_count < 2 {
-            return Err(StatsError::InsufficientSampleSize { context: "three-way RM ANOVA replicates per cell", required: 2, actual: s_count });
-        }
-        let balanced = cell_buckets.iter().all(|p| p.iter().all(|r| r.iter().all(|v| v.len() == s_count)));
-        if !balanced {
-            return Err(StatsError::IncompatibleAnalysisSpec {
-                expected: "balanced replicates across all 3-way cells for classical three-way RM ANOVA on MultipleVariablesTable",
-            });
-        }
-        let mut subject_data = vec![vec![vec![vec![0.0_f64; lc]; lb]; la]; s_count];
-        for s in 0..s_count {
-            for a in 0..la {
-                for b in 0..lb {
-                    for c in 0..lc {
-                        subject_data[s][a][b][c] = cell_buckets[a][b][c][s];
-                    }
-                }
-            }
-        }
-        let rm3 = fit_rm_three_way_anova(
-            &subject_data,
-            [data.factor_names[0].as_str(), data.factor_names[1].as_str(), data.factor_names[2].as_str()],
+    if let Some(rm_flags) = three_way_rm_flags {
+        let subj_col_title = subject_col_idx.and_then(|i| mv.variables.get(i)).map_or("Subject", |v| v.title.as_str());
+        return fit_mv_three_way_rm_outcome(
+            out,
+            data,
+            &obs_subjects,
+            subj_col_title,
             rm_flags,
-            fac_spec.sphericity_correction,
-        )?;
-        let sph_tab = push_rm_three_way_sphericity_outputs(out, &rm3, p_fmt, alpha)?;
-        let (_, mut post_model) = fit_factorial_anova_with_model(&data, 3, SumOfSquaresType::TypeIII)?;
-        post_model.ms_resid = rm3.anova.ms_residual;
-        post_model.df_resid = rm3.anova.df_residual;
-        let corr_lbl = match fac_spec.sphericity_correction {
-            RmSphericityCorrection::None => "uncorrected",
-            RmSphericityCorrection::GreenhouseGeisser => "Greenhouse-Geisser corrected",
-            RmSphericityCorrection::HuynhFeldt => "Huynh-Feldt corrected",
-        };
-        let estimator_desc = format!("Classical balanced three-way RM ANOVA ({corr_lbl})");
-        out.checklist.push(checklist_item(
-            "Repeated-measures estimator",
-            ChecklistStatus::Info,
-            Some(estimator_desc.clone()),
-            format!("Fitted classical balanced three-way RM ANOVA with within-subject flags {:?} and {corr_lbl} sphericity.", rm_flags),
-        ));
-        return Ok(GroupedFactorialOutcome {
-            result: rm3.anova,
-            observations: data,
-            post_hoc: FactorialPostHocContext::Ols(post_model),
-            aux_tabs: sph_tab.into_iter().collect(),
-            estimator_note: Some(format!("Estimator: {estimator_desc}.")),
-            factor_source_indices: vec![None, None, None],
+            fac_spec,
+            factor_source_indices,
+            source_factor_radices,
             accounting,
             ignored_non_numeric,
-        });
+            p_fmt,
+            alpha,
+        );
     }
     let explicit_subsets = fac_spec
         .formula
@@ -1692,14 +1942,14 @@ pub(in crate::anova) fn run_multifactor_mv(
         .map(|f| resolve_factorial_formula_subsets(f, data.factor_names.len(), &fac_spec.multifactor_columns))
         .transpose()?;
     let (res, model) = fit_factorial_anova_with_model_and_subsets(&data, fac_spec.max_interaction_order, explicit_subsets, fac_spec.ss_type)?;
-    let n_fac = data.factor_levels.len();
     Ok(GroupedFactorialOutcome {
         result: res,
         observations: data,
         post_hoc: FactorialPostHocContext::Ols(model),
         aux_tabs: Vec::new(),
         estimator_note: None,
-        factor_source_indices: vec![None; n_fac],
+        factor_source_indices,
+        source_factor_radices,
         accounting,
         ignored_non_numeric,
     })

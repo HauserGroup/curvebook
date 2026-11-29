@@ -989,3 +989,377 @@ fn issue_76_engine_selected_pairs_commands_report_and_table_convert() {
         panic!("expected OneWayAnova");
     }
 }
+
+#[test]
+fn w3b_methods_report_accuracy_fixes() {
+    use curvebook_doc::{
+        AncovaSpec, CellExclusionNote, ColumnTable, CompetingRisksSpec, DescriptiveMetricVisibility, DescriptiveSpec, FrequencyBinningRule,
+        FrequencyDistributionSpec, GlmDispersionMode, GlmFamily, GlmSpec, LognormalRowTestMode, MultipleVariablesTable, RegressionCiMethod,
+        RemlZeroVariancePolicy, RmSphericityCorrection, RowStatisticsSpec, RowSummaryKind, SubcolumnMode, SumOfSquaresType, VariableRole,
+    };
+
+    // 1. VC-3: One-way RM GG post-hoc covers Tukey/Dunnett/NewmanKeuls/Duncan/Scheffe, and factorial gates sphericity/REML clauses.
+    let rm_col = seed_rm_three_group_column("rm-vc3");
+    let grp_fac = grouped_rep_sheet(
+        "grp-vc3",
+        "FactorialVC3",
+        &["R0", "R1"],
+        &[("C0", &[&[10.0, 11.0, 12.0], &[13.0, 14.0, 15.0]]), ("C1", &[&[16.0, 17.0, 18.0], &[20.0, 21.0, 22.0]])],
+    );
+    let mut s_vc3 = session_with("VC3", vec![rm_col, grp_fac]);
+    for (sid, mult) in [("rm-tuk", MultiplicityMethod::TukeyHsd), ("rm-dun", MultiplicityMethod::Dunnett { control_column: 0 })] {
+        let spec = AnalysisSpec::new(
+            sid,
+            "rm-vc3",
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+                multiplicity: MultiplicitySpec { method: mult, ..Default::default() },
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        ok_cmd(&mut s_vc3, "analysis.run", json!({ "spec": spec }));
+        let rep = rep_txt(s_vc3.document(), sid);
+        assert!(rep.contains("Without assuming sphericity, matched-pair difference t contrasts (df = n - 1) were used"), "{sid}:\n{rep}");
+    }
+    let fac_none = AnalysisSpec::new(
+        "fac-none",
+        "grp-vc3",
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::None,
+            sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
+            reml_zero_variance_policy: RemlZeroVariancePolicy::DropZeroRandomTerm,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    ok_cmd(&mut s_vc3, "analysis.run", json!({ "spec": fac_none }));
+    let rep_fac_none = rep_txt(s_vc3.document(), "fac-none");
+    assert!(!rep_fac_none.contains("Greenhouse-Geisser") && !rep_fac_none.contains("REML were dropped"), "{rep_fac_none}");
+
+    let fac_reml = AnalysisSpec::new(
+        "fac-reml",
+        "grp-vc3",
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            mixed_effects_reml: true,
+            sphericity_correction: RmSphericityCorrection::HuynhFeldt,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    ok_cmd(&mut s_vc3, "analysis.run", json!({ "spec": fac_reml }));
+    assert!(!rep_txt(s_vc3.document(), "fac-reml").contains("Huynh-Feldt"));
+
+    let fac_ols = AnalysisSpec::new(
+        "fac-ols",
+        "grp-vc3",
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            mixed_effects_reml: false,
+            fit_reml_on_missing: false,
+            reml_zero_variance_policy: RemlZeroVariancePolicy::DropZeroRandomTerm,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    ok_cmd(&mut s_vc3, "analysis.run", json!({ "spec": fac_ols }));
+    assert!(!rep_txt(s_vc3.document(), "fac-ols").contains("REML were dropped"));
+
+    // 2. W3-1: GLM ProfileLikelihood vs Linear / RobustSandwich / canonical Logistic.
+    let mut mv = MultipleVariablesTable::new(3, 8).unwrap();
+    mv.variables[0].title = String::from("Y");
+    mv.variables[1].title = String::from("X1");
+    mv.variables[2].title = String::from("X2");
+    let rows_glm =
+        [(0.0, 1.0, 2.0), (0.0, 2.0, 1.0), (1.0, 3.0, 3.0), (0.0, 4.0, 2.0), (1.0, 5.0, 5.0), (0.0, 6.0, 4.0), (1.0, 7.0, 6.0), (1.0, 8.0, 5.0)];
+    for (r, (y, x1, x2)) in rows_glm.into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::number(y);
+        mv.variables[1].cells[r] = Cell::number(x1);
+        mv.variables[2].cells[r] = Cell::number(x2);
+    }
+    let mut s_glm = session_with("W3-1 GLM", vec![DataSheet::new("mv-glm", "MV GLM", TableArchetype::MultipleVariables(mv)).unwrap()]);
+    for (sid, family, disp, expect_prof, expect_text) in [
+        ("glm-lin", GlmFamily::Linear, GlmDispersionMode::Canonical, false, "Student-t intervals"),
+        ("glm-rob", GlmFamily::Logistic, GlmDispersionMode::RobustSandwich, false, "asymptotic Wald intervals"),
+        ("glm-can", GlmFamily::Logistic, GlmDispersionMode::Canonical, true, "Venzon-Moolgavkar profile likelihood"),
+    ] {
+        let glm = GlmSpec {
+            family,
+            dispersion_mode: disp,
+            ci_method: RegressionCiMethod::ProfileLikelihood,
+            response_column: 0,
+            predictor_columns: vec![1],
+            ..Default::default()
+        };
+        ok_cmd(&mut s_glm, "analysis.run", json!({ "spec": AnalysisSpec::new(sid, "mv-glm", AnalysisKind::GeneralizedLinearModel(glm)).unwrap() }));
+        let rep = rep_txt(s_glm.document(), sid);
+        assert!(rep.contains(expect_text), "{sid}:\n{rep}");
+        assert_eq!(rep.contains("Venzon-Moolgavkar"), expect_prof, "{sid}:\n{rep}");
+    }
+
+    // 3. W3-2: MultipleRowTTests lognormal_mode precedence over nonparametric.
+    let grp_mr = grouped_rep_sheet(
+        "grp-mr",
+        "MR",
+        &["GeneA", "GeneB"],
+        &[("Ctrl", &[&[10.0, 12.0, 11.0], &[20.0, 22.0, 21.0]]), ("Drug", &[&[20.0, 24.0, 22.0], &[40.0, 44.0, 42.0]])],
+    );
+    let mut s_mr = session_with("W3-2", vec![grp_mr]);
+    let mr_spec = AnalysisSpec::new(
+        "mr-ratio",
+        "grp-mr",
+        AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+            nonparametric: true,
+            lognormal_mode: LognormalRowTestMode::RatioPaired,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    ok_cmd(&mut s_mr, "analysis.run", json!({ "spec": mr_spec }));
+    let rep_mr = curvebook_engine::methods_report::generate_methods_report_with_scope(
+        s_mr.document(),
+        &SheetId::new("mr-ratio"),
+        ReportFormat::PlainText,
+        curvebook_engine::methods_report::ReportScope::Methods,
+    )
+    .unwrap();
+    assert!(rep_mr.contains("ratio paired t-tests") && !rep_mr.contains("Wilcoxon") && !rep_mr.contains("Mann-Whitney"), "{rep_mr}");
+
+    // 4. R19a-3: Unselected column excluded cells must not leak into manuscript or exclusion audit.
+    let mut ds_3col = seed_three_group_column("col-ex");
+    if let TableArchetype::Column(col) = &mut ds_3col.archetype {
+        col.data_sets[2].cells[0][0] = Cell::excluded_number(999.0);
+        col.data_sets[2].cells[1][0] = Cell::excluded_number(888.0);
+    }
+    ds_3col.exclusion_notes.push(CellExclusionNote {
+        coord: curvebook_doc::CellCoord::new(0, 2, 0),
+        reason_tag: String::from("outlier"),
+        note: String::from("excluded"),
+        timestamp_utc: String::from("2026-11-28T00:00:00Z"),
+    });
+    let mut s_ex = session_with("R19a-3", vec![ds_3col]);
+    let mut aov_sel = AnalysisSpec::new("aov-01", "col-ex", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+    aov_sel.selected_data_sets = vec![0, 1];
+    ok_cmd(&mut s_ex, "analysis.run", json!({ "spec": aov_sel }));
+    let rep_ex = rep_txt(s_ex.document(), "aov-01");
+    let rep_ex_methods = curvebook_engine::methods_report::generate_methods_report_with_scope(
+        s_ex.document(),
+        &SheetId::new("aov-01"),
+        ReportFormat::PlainText,
+        curvebook_engine::methods_report::ReportScope::Methods,
+    )
+    .unwrap();
+    assert!(
+        rep_ex.contains("0 cells masked as excluded prior to analysis.")
+            && !rep_ex.contains("2 observation(s)")
+            && rep_ex_methods.contains("No observations were manually excluded prior to analysis.")
+            && !rep_ex_methods.contains("2 observation(s)"),
+        "full:\n{rep_ex}\nmethods:\n{rep_ex_methods}"
+    );
+    ok_cmd(
+        &mut s_ex,
+        "analysis.run",
+        json!({ "spec": AnalysisSpec::new("tg-01", "col-ex", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap() }),
+    );
+    let rep_tg = rep_txt(s_ex.document(), "tg-01");
+    assert!(rep_tg.contains("0 cells masked as excluded prior to analysis."), "{rep_tg}");
+
+    // 5. W3-6: Frequency binning fallback disclosed in methods report.
+    let col_const = col_sheet("col-const", "Const", &[("X", &[5.0, 5.0, 5.0, 5.0])]);
+    let col_iqr0 = col_sheet("col-iqr0", "IQR0", &[("X", &[1.0, 2.0, 2.0, 2.0, 2.0, 3.0])]);
+    let mut s_freq = session_with("W3-6", vec![col_const, col_iqr0]);
+    ok_cmd(
+        &mut s_freq,
+        "analysis.run",
+        json!({
+            "spec": AnalysisSpec::new(
+                "freq-const",
+                "col-const",
+                AnalysisKind::FrequencyDistribution(FrequencyDistributionSpec {
+                    binning_rule: FrequencyBinningRule::AutoScott,
+                    ..Default::default()
+                }),
+            ).unwrap()
+        }),
+    );
+    let rep_fc = rep_txt(s_freq.document(), "freq-const");
+    assert!(rep_fc.contains("single unit-width bin") && !rep_fc.contains("Scott's normal-reference rule"), "{rep_fc}");
+
+    ok_cmd(
+        &mut s_freq,
+        "analysis.run",
+        json!({
+            "spec": AnalysisSpec::new(
+                "freq-iqr0",
+                "col-iqr0",
+                AnalysisKind::FrequencyDistribution(FrequencyDistributionSpec {
+                    binning_rule: FrequencyBinningRule::AutoFreedmanDiaconis,
+                    ..Default::default()
+                }),
+            ).unwrap()
+        }),
+    );
+    let rep_iqr = rep_txt(s_freq.document(), "freq-iqr0");
+    assert!(rep_iqr.contains("Scott's normal-reference rule") && rep_iqr.contains("fallback"), "{rep_iqr}");
+
+    // 6. W3-7: Kruskal-Wallis discloses exact permutation vs asymptotic chi-square P.
+    let kw_small = col_sheet("kw-sm", "Small", &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0]), ("C", &[7.0, 8.0, 9.0])]);
+    let big_a: Vec<f64> = (1..=15).map(f64::from).collect();
+    let big_b: Vec<f64> = (16..=30).map(f64::from).collect();
+    let big_c: Vec<f64> = (31..=45).map(f64::from).collect();
+    let kw_big = col_sheet("kw-lg", "Large", &[("A", &big_a), ("B", &big_b), ("C", &big_c)]);
+    let mut s_kw = session_with("W3-7", vec![kw_small, kw_big]);
+    for (sid, src, expected) in [
+        ("kw-res-sm", "kw-sm", "exact conditional permutation P values"),
+        ("kw-res-lg", "kw-lg", "asymptotic chi-square(k - 1) P-value approximation"),
+    ] {
+        ok_cmd(
+            &mut s_kw,
+            "analysis.run",
+            json!({
+                "spec": AnalysisSpec::new(
+                    sid,
+                    src,
+                    AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::KruskalWallis, ..Default::default() }),
+                ).unwrap()
+            }),
+        );
+        let rep = rep_txt(s_kw.document(), sid);
+        assert!(rep.contains(expected), "{sid}:\n{rep}");
+    }
+
+    // 7. N9-3: Competing risks 1-cohort omits Gray's test; ANCOVA skipped homogeneity disclosed.
+    let cr_1 = survival_sheet("cr-1", "OneCohort", &["Only"], &[(5.0, &[Some(1.0)]), (10.0, &[Some(2.0)]), (15.0, &[Some(0.0)])]);
+    let cr_2 = survival_sheet(
+        "cr-2",
+        "TwoCohort",
+        &["A", "B"],
+        &[(5.0, &[Some(1.0), Some(2.0)]), (10.0, &[Some(0.0), Some(1.0)]), (15.0, &[Some(1.0), Some(0.0)])],
+    );
+    let mut mv_anc = MultipleVariablesTable::new(3, 4).unwrap();
+    mv_anc.variables[0].title = String::from("Y");
+    mv_anc.variables[1].title = String::from("Grp");
+    mv_anc.variables[1].role = VariableRole::Categorical;
+    mv_anc.variables[2].title = String::from("Cov");
+    for (r, (y, g, c)) in [(10.0, "A", 1.0), (12.0, "A", 2.0), (15.0, "B", 1.0), (17.0, "B", 2.0)].into_iter().enumerate() {
+        mv_anc.variables[0].cells[r] = Cell::number(y);
+        mv_anc.variables[1].cells[r] = Cell::text(g);
+        mv_anc.variables[2].cells[r] = Cell::number(c);
+    }
+    let mut s_n9 = session_with("N9-3", vec![cr_1, cr_2, DataSheet::new("mv-anc", "MV ANCOVA", TableArchetype::MultipleVariables(mv_anc)).unwrap()]);
+    ok_cmd(
+        &mut s_n9,
+        "analysis.run",
+        json!({ "spec": AnalysisSpec::new("res-cr1", "cr-1", AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).unwrap() }),
+    );
+    let rep_cr1 = rep_txt(s_n9.document(), "res-cr1");
+    assert!(!rep_cr1.contains("Gray's K-sample") && rep_cr1.contains("single cohort"), "{rep_cr1}");
+
+    ok_cmd(
+        &mut s_n9,
+        "analysis.run",
+        json!({ "spec": AnalysisSpec::new("res-cr2", "cr-2", AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).unwrap() }),
+    );
+    assert!(rep_txt(s_n9.document(), "res-cr2").contains("Gray's K-sample"));
+
+    ok_cmd(
+        &mut s_n9,
+        "analysis.run",
+        json!({
+            "spec": AnalysisSpec::new(
+                "res-anc-skip",
+                "mv-anc",
+                AnalysisKind::Ancova(AncovaSpec {
+                    response_column: 0,
+                    group_column: 1,
+                    covariate_columns: vec![2],
+                    ss_type: SumOfSquaresType::TypeIII,
+                    test_homogeneity_of_slopes: true,
+                    multiplicity: MultiplicitySpec::default(),
+                    compute_effect_sizes: true,
+                }),
+            ).unwrap()
+        }),
+    );
+    assert!(rs(&s_n9, "res-anc-skip").tabs.iter().all(|t| t.id != "ancova-homogeneity"));
+    let rep_anc = rep_txt(s_n9.document(), "res-anc-skip");
+    assert!(!rep_anc.contains("Homogeneity of regression slopes was tested") && rep_anc.contains("skipped"), "{rep_anc}");
+
+    // 8. G-5 + W6-1 / N8-5: RowStatistics MedianPercentiles cites Type 7; summary-mode Descriptive avoids false raw-mode claims.
+    let rs_grp = grouped_rep_sheet("grp-rs", "RowStatsSrc", &["R0", "R1"], &[("C0", &[&[1.0, 2.0, 3.0, 4.0], &[10.0, 20.0, 30.0, 40.0]])]);
+    let mut sum_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::MeanSdN, 1, 2).unwrap();
+    sum_col.data_sets[0].title = String::from("Cohort");
+    for (r, (m, sd, n)) in [(10.0, 2.0, 5.0), (14.0, 3.0, 6.0)].into_iter().enumerate() {
+        sum_col.data_sets[0].cells[r][0] = Cell::number(m);
+        sum_col.data_sets[0].cells[r][1] = Cell::number(sd);
+        sum_col.data_sets[0].cells[r][2] = Cell::number(n);
+    }
+    let mut iqr_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::MedianIqr, 1, 1).unwrap();
+    iqr_col.data_sets[0].title = String::from("MedIQR");
+    iqr_col.data_sets[0].cells[0][0] = Cell::number(12.0);
+    iqr_col.data_sets[0].cells[0][1] = Cell::number(8.0);
+    iqr_col.data_sets[0].cells[0][2] = Cell::number(16.0);
+
+    let mut s_g5 = session_with(
+        "G5-W6",
+        vec![
+            rs_grp,
+            DataSheet::new("col-sum", "Summary", TableArchetype::Column(sum_col)).unwrap(),
+            DataSheet::new("col-iqr", "MedIQR", TableArchetype::Column(iqr_col)).unwrap(),
+        ],
+    );
+    ok_cmd(
+        &mut s_g5,
+        "analysis.run",
+        json!({
+            "spec": AnalysisSpec::new(
+                "res-rs-pct",
+                "grp-rs",
+                AnalysisKind::RowStatistics(RowStatisticsSpec { summary: RowSummaryKind::MedianPercentiles, upper_percentile: Some(90.0) }),
+            ).unwrap()
+        }),
+    );
+    let rep_rs = rep_txt(s_g5.document(), "res-rs-pct");
+    assert!(rep_rs.contains("Hyndman-Fan type 7") && !rep_rs.contains("percentiles (Hyndman-Fan type 6)"), "{rep_rs}");
+
+    let vis = DescriptiveMetricVisibility { sum: false, ..Default::default() };
+    ok_cmd(
+        &mut s_g5,
+        "analysis.run",
+        json!({
+            "spec": AnalysisSpec::new(
+                "res-desc-sum",
+                "col-sum",
+                AnalysisKind::DescriptiveStats(DescriptiveSpec {
+                    normality_only: true,
+                    run_normality_battery: true,
+                    emit_qq_tabs: true,
+                    hypothetical_value: Some(10.0),
+                    visible_metrics: vis,
+                    ..Default::default()
+                }),
+            ).unwrap()
+        }),
+    );
+    let rep_sum = rep_txt(s_g5.document(), "res-desc-sum");
+    assert!(
+        rep_sum.contains("Pre-summarized descriptive statistics")
+            && !rep_sum.contains("four-test battery")
+            && !rep_sum.contains("Q-Q coordinate tables")
+            && !rep_sum.contains("One-sample t and Wilcoxon")
+            && !rep_sum.contains("metric group(s) hidden"),
+        "{rep_sum}"
+    );
+
+    ok_cmd(
+        &mut s_g5,
+        "analysis.run",
+        json!({ "spec": AnalysisSpec::new("res-desc-iqr", "col-iqr", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap() }),
+    );
+    let rep_iqr_desc = rep_txt(s_g5.document(), "res-desc-iqr");
+    assert!(
+        rep_iqr_desc.contains("entered medians and interquartile bounds") && !rep_iqr_desc.contains("arithmetic mean, SD, SEM, median, IQR, range"),
+        "{rep_iqr_desc}"
+    );
+}

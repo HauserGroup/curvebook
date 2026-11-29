@@ -28,7 +28,7 @@ use curvebook_math::sum::SummaryMoments;
 
 use crate::anova::factorial::{FactorialObservations, OlsPostHocModel};
 use crate::anova::results::FactorialAnovaResult;
-use crate::anova::rm_two_way::RmBalancedPostHocModel;
+use crate::anova::rm_two_way::{RmBalancedPostHocModel, RmThreeWayPostHocModel};
 use crate::error::StatsError;
 use crate::multiplicity::{MultiplicityProcedure, PairwiseComparisonDetail, build_multiplicity_tab, try_adjust_p_values};
 
@@ -55,6 +55,7 @@ pub(in crate::anova) struct RemlContrastModel {
 pub(in crate::anova) enum FactorialPostHocContext {
     Ols(OlsPostHocModel),
     RmBalanced(RmBalancedPostHocModel),
+    RmThreeWay(RmThreeWayPostHocModel),
     Reml(RemlContrastModel),
 }
 
@@ -322,7 +323,14 @@ impl OlsPostHocModel {
         if unequal_var && chosen.iter().all(|t| self.pair_cells_exist(other_factors, t, fixed_a, fixed_b)) {
             let w = 1.0 / (chosen.len() as f64);
             let w2 = w * w;
-            let mut terms = Vec::with_capacity(chosen.len() * 2);
+            // Accumulate weights on independent cell variances `s_c^2` (`n_c >= 2`) directly, and
+            // collect total singleton weight `W_sing` for cells with `n_c < 2` whose variance is
+            // estimated by `self.ms_resid`. Expanding `W_sing * MS_resid` into its underlying
+            // independent within-cell variances `(n_k - 1) / df_resid * s_k^2` (plus independent
+            // lack-of-fit residual SS, if any) guarantees every term passed to Welch–Satterthwaite
+            // is mutually independent and `df <= df_resid`.
+            let mut cell_var_weights: BTreeMap<Vec<usize>, f64> = BTreeMap::new();
+            let mut singleton_weight = 0.0_f64;
             let mut cell = vec![0_usize; self.factor_levels.len()];
             for tup in chosen {
                 for (&f, &v) in other_factors.iter().zip(tup.iter()) {
@@ -333,10 +341,40 @@ impl OlsPostHocModel {
                         cell[f] = lvl;
                     }
                     if let Some(st) = self.cell_stats.get(&cell) {
-                        let (v_c, df_c) =
-                            if st.count >= 2 { (st.var_unbiased / (st.count as f64), (st.count - 1) as f64) } else { (self.ms_resid, self.df_resid) };
-                        terms.push((w2 * v_c, df_c));
+                        if st.count >= 2 {
+                            *cell_var_weights.entry(cell.clone()).or_insert(0.0) += w2 / (st.count as f64);
+                        } else {
+                            singleton_weight += w2;
+                        }
                     }
+                }
+            }
+            let mut terms = Vec::with_capacity(self.cell_stats.len() + 1);
+            if singleton_weight > 0.0 && self.df_resid > 0.0 {
+                let mut df_pure = 0.0_f64;
+                let mut ss_pure = 0.0_f64;
+                for (k_cell, st) in &self.cell_stats {
+                    if st.count >= 2 {
+                        let df_k = (st.count - 1) as f64;
+                        df_pure += df_k;
+                        ss_pure += df_k * st.var_unbiased;
+                        *cell_var_weights.entry(k_cell.clone()).or_insert(0.0) += singleton_weight * (df_k / self.df_resid);
+                    }
+                }
+                let df_lof = (self.df_resid - df_pure).max(0.0);
+                let ss_lof = (self.ms_resid * self.df_resid - ss_pure).max(0.0);
+                if df_pure <= 0.0 {
+                    terms.push((singleton_weight * self.ms_resid, self.df_resid));
+                } else if df_lof > 1e-9 && ss_lof > 0.0 {
+                    terms.push((singleton_weight * (ss_lof / self.df_resid), df_lof));
+                }
+            }
+            for (k_cell, weight) in cell_var_weights {
+                if weight > 0.0
+                    && let Some(st) = self.cell_stats.get(&k_cell)
+                    && st.count >= 2
+                {
+                    terms.push((weight * st.var_unbiased, (st.count - 1) as f64));
                 }
             }
             let (se, df) = welch_stats_from_weighted_terms(&terms);
@@ -480,6 +518,7 @@ impl RmBalancedPostHocModel {
         let inv_g = 1.0 / (n_between as f64);
         let w2 = inv_g * inv_g;
         let mut terms = Vec::with_capacity(n_between);
+        let mut pooled_fallback_var = 0.0_f64;
         for g in 0..n_between {
             let (sa, sb) = if f_idx == 1 {
                 (&self.cell_samples[g][lvl_a], &self.cell_samples[g][lvl_b])
@@ -491,10 +530,14 @@ impl RmBalancedPostHocModel {
                 let (_, g_se, g_df) = paired_diff_stats(&diffs)?;
                 terms.push((w2 * g_se * g_se, g_df));
             } else {
-                terms.push((w2 * 2.0 * self.err_ab_ms, self.err_ab_df));
+                pooled_fallback_var += w2 * 2.0 * self.err_ab_ms;
             }
         }
-        let (se, df) = welch_stats_from_weighted_terms(&terms);
+        if pooled_fallback_var > 0.0 {
+            terms.push((pooled_fallback_var, self.err_ab_df));
+        }
+        let (se, raw_df) = welch_stats_from_weighted_terms(&terms);
+        let df = if pooled_fallback_var > 0.0 { raw_df.min(self.err_ab_df) } else { raw_df };
         Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: None }))
     }
 
@@ -610,6 +653,293 @@ impl RmBalancedPostHocModel {
 
     pub(in crate::anova) fn predict_cell(&self, cell: &[usize]) -> f64 {
         if cell.len() >= 2 { self.cell_means[cell[0]][cell[1]] } else { 0.0 }
+    }
+}
+
+fn project_three_way_within_stratum(v: &[f64], dims3: [usize; 3], rm_factors: [bool; 3], u_mask: usize) -> Vec<f64> {
+    let mut cur = v.to_vec();
+    let [la, lb, lc] = dims3;
+    for (axis, &is_rm) in rm_factors.iter().enumerate() {
+        if !is_rm {
+            continue;
+        }
+        let center = (u_mask & (1 << axis)) != 0;
+        let inv = 1.0 / (dims3[axis] as f64);
+        match axis {
+            0 => {
+                for b in 0..lb {
+                    for c in 0..lc {
+                        let mean = (0..la).map(|a| cur[(a * lb + b) * lc + c]).sum::<f64>() * inv;
+                        for a in 0..la {
+                            let idx = (a * lb + b) * lc + c;
+                            cur[idx] = if center { cur[idx] - mean } else { mean };
+                        }
+                    }
+                }
+            }
+            1 => {
+                for a in 0..la {
+                    for c in 0..lc {
+                        let mean = (0..lb).map(|b| cur[(a * lb + b) * lc + c]).sum::<f64>() * inv;
+                        for b in 0..lb {
+                            let idx = (a * lb + b) * lc + c;
+                            cur[idx] = if center { cur[idx] - mean } else { mean };
+                        }
+                    }
+                }
+            }
+            _ => {
+                for a in 0..la {
+                    for b in 0..lb {
+                        let base = (a * lb + b) * lc;
+                        let mean = cur[base..base + lc].iter().sum::<f64>() * inv;
+                        for c in 0..lc {
+                            let idx = base + c;
+                            cur[idx] = if center { cur[idx] - mean } else { mean };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cur
+}
+
+impl RmThreeWayPostHocModel {
+    fn dims3(&self) -> [usize; 3] {
+        [self.dims[1], self.dims[2], self.dims[3]]
+    }
+
+    fn flat_len(&self) -> usize {
+        self.dims[1] * self.dims[2] * self.dims[3]
+    }
+
+    fn flat_idx(&self, a: usize, b: usize, c: usize) -> usize {
+        (a * self.dims[2] + b) * self.dims[3] + c
+    }
+
+    fn eval_contrast_weights(&self, w_a: &[f64], w_b: &[f64], unequal_var: bool) -> Result<Option<ContrastEstimate>, StatsError> {
+        let [s_count, la, lb, lc] = self.dims;
+        let total_cells = self.flat_len();
+        if w_a.len() != total_cells || w_b.len() != total_cells {
+            return Ok(None);
+        }
+        let c_vec: Vec<f64> = w_a.iter().zip(w_b.iter()).map(|(&a, &b)| a - b).collect();
+        let mut diff = 0.0_f64;
+        for a in 0..la {
+            for b in 0..lb {
+                for c in 0..lc {
+                    let w = c_vec[self.flat_idx(a, b, c)];
+                    if w != 0.0 {
+                        diff += w * self.cell_means[a][b][c];
+                    }
+                }
+            }
+        }
+
+        if !unequal_var {
+            let mut wth_mask_3 = 0_usize;
+            for (f_idx, &is_rm) in self.rm_factors.iter().enumerate() {
+                if is_rm {
+                    wth_mask_3 |= 1_usize << f_idx;
+                }
+            }
+            let inv_s = 1.0 / (s_count as f64);
+            let dims3 = self.dims3();
+            let mut terms = Vec::with_capacity(8);
+            let mut cov_c = vec![0.0_f64; total_cells];
+            for u_mask in 0..8_usize {
+                if (u_mask & wth_mask_3) != u_mask {
+                    continue;
+                }
+                let qc = project_three_way_within_stratum(&c_vec, dims3, self.rm_factors, u_mask);
+                let norm_sq = dot_slice(&qc, &qc);
+                if norm_sq > 1e-24 {
+                    let (ms_u, df_u) = self.stratum_ms_df[u_mask];
+                    let scale = ms_u * inv_s;
+                    terms.push((norm_sq * scale, df_u));
+                    for (dst, &qv) in cov_c.iter_mut().zip(qc.iter()) {
+                        *dst += scale * qv;
+                    }
+                }
+            }
+            let (se, df) = welch_stats_from_weighted_terms(&terms);
+            return Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: Some((c_vec, cov_c)) }));
+        }
+
+        // Unequal-variance / non-sphericity path: form one subject-level scalar contrast score per
+        // independent between-subject stratum, then combine independent strata via Welch–Satterthwaite.
+        let bet_axes: Vec<usize> = (0..3).filter(|&f| !self.rm_factors[f]).collect();
+        let wth_axes: Vec<usize> = (0..3).filter(|&f| self.rm_factors[f]).collect();
+        let dims3 = self.dims3();
+        let bet_radices: Vec<usize> = bet_axes.iter().map(|&f| dims3[f]).collect();
+        let wth_radices: Vec<usize> = wth_axes.iter().map(|&f| dims3[f]).collect();
+        let bet_tuples = enumerate_cartesian(&bet_radices)?;
+        let wth_tuples = enumerate_cartesian(&wth_radices)?;
+        let mut terms = Vec::with_capacity(bet_tuples.len());
+        let sf = s_count as f64;
+        let df_s = (s_count.saturating_sub(1)).max(1) as f64;
+        for b_tup in &bet_tuples {
+            let mut active = false;
+            for w_tup in &wth_tuples {
+                let mut coord = [0_usize; 3];
+                for (&ax, &v) in bet_axes.iter().zip(b_tup.iter()) {
+                    coord[ax] = v;
+                }
+                for (&ax, &v) in wth_axes.iter().zip(w_tup.iter()) {
+                    coord[ax] = v;
+                }
+                if c_vec[self.flat_idx(coord[0], coord[1], coord[2])].abs() > 1e-15 {
+                    active = true;
+                    break;
+                }
+            }
+            if !active {
+                continue;
+            }
+            let mut subj_scores = Vec::with_capacity(s_count);
+            for s in 0..s_count {
+                let mut score = 0.0_f64;
+                for w_tup in &wth_tuples {
+                    let mut coord = [0_usize; 3];
+                    for (&ax, &v) in bet_axes.iter().zip(b_tup.iter()) {
+                        coord[ax] = v;
+                    }
+                    for (&ax, &v) in wth_axes.iter().zip(w_tup.iter()) {
+                        coord[ax] = v;
+                    }
+                    let w = c_vec[self.flat_idx(coord[0], coord[1], coord[2])];
+                    if w != 0.0 {
+                        score += w * self.subject_data[s][coord[0]][coord[1]][coord[2]];
+                    }
+                }
+                subj_scores.push(score);
+            }
+            let mom = SummaryMoments::from_slice(&subj_scores)?;
+            let v_b = if s_count >= 2 { (mom.css / df_s).max(0.0) / sf } else { 0.0 };
+            terms.push((v_b, df_s));
+        }
+        let (se, df) = welch_stats_from_weighted_terms(&terms);
+        Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: None }))
+    }
+
+    pub(in crate::anova) fn eval_marginal_pair(
+        &self,
+        f_idx: usize,
+        lvl_a: usize,
+        lvl_b: usize,
+        unequal_var: bool,
+    ) -> Result<Option<ContrastEstimate>, StatsError> {
+        let [la, lb, lc] = self.dims3();
+        if f_idx >= 3 || lvl_a >= self.dims3()[f_idx] || lvl_b >= self.dims3()[f_idx] {
+            return Ok(None);
+        }
+        let other_count = (self.flat_len() / self.dims3()[f_idx]) as f64;
+        let inv = 1.0 / other_count;
+        let mut wa = vec![0.0_f64; self.flat_len()];
+        let mut wb = vec![0.0_f64; self.flat_len()];
+        for a in 0..la {
+            for b in 0..lb {
+                for c in 0..lc {
+                    let coord = [a, b, c];
+                    let idx = self.flat_idx(a, b, c);
+                    if coord[f_idx] == lvl_a {
+                        wa[idx] = inv;
+                    } else if coord[f_idx] == lvl_b {
+                        wb[idx] = inv;
+                    }
+                }
+            }
+        }
+        self.eval_contrast_weights(&wa, &wb, unequal_var)
+    }
+
+    pub(in crate::anova) fn eval_simple_pair(
+        &self,
+        cond_f: usize,
+        cond_lvl: usize,
+        tgt_f: usize,
+        t_a: usize,
+        t_b: usize,
+        unequal_var: bool,
+    ) -> Result<Option<ContrastEstimate>, StatsError> {
+        let dims3 = self.dims3();
+        if cond_f >= 3 || tgt_f >= 3 || cond_f == tgt_f || cond_lvl >= dims3[cond_f] || t_a >= dims3[tgt_f] || t_b >= dims3[tgt_f] {
+            return Ok(None);
+        }
+        let rem_f = 3 - cond_f - tgt_f;
+        let inv = 1.0 / (dims3[rem_f] as f64);
+        let [la, lb, lc] = dims3;
+        let mut wa = vec![0.0_f64; self.flat_len()];
+        let mut wb = vec![0.0_f64; self.flat_len()];
+        for a in 0..la {
+            for b in 0..lb {
+                for c in 0..lc {
+                    let coord = [a, b, c];
+                    if coord[cond_f] != cond_lvl {
+                        continue;
+                    }
+                    let idx = self.flat_idx(a, b, c);
+                    if coord[tgt_f] == t_a {
+                        wa[idx] = inv;
+                    } else if coord[tgt_f] == t_b {
+                        wb[idx] = inv;
+                    }
+                }
+            }
+        }
+        self.eval_contrast_weights(&wa, &wb, unequal_var)
+    }
+
+    pub(in crate::anova) fn eval_cell_pair(
+        &self,
+        cell_a: &[usize],
+        cell_b: &[usize],
+        unequal_var: bool,
+    ) -> Result<Option<ContrastEstimate>, StatsError> {
+        let dims3 = self.dims3();
+        if cell_a.len() != 3 || cell_b.len() != 3 {
+            return Ok(None);
+        }
+        for f in 0..3 {
+            if cell_a[f] >= dims3[f] || cell_b[f] >= dims3[f] {
+                return Ok(None);
+            }
+        }
+        let mut wa = vec![0.0_f64; self.flat_len()];
+        let mut wb = vec![0.0_f64; self.flat_len()];
+        wa[self.flat_idx(cell_a[0], cell_a[1], cell_a[2])] = 1.0;
+        wb[self.flat_idx(cell_b[0], cell_b[1], cell_b[2])] = 1.0;
+        self.eval_contrast_weights(&wa, &wb, unequal_var)
+    }
+
+    pub(in crate::anova) fn level_mean_estimate(&self, f_idx: usize, lvl: usize) -> Option<f64> {
+        let dims3 = self.dims3();
+        if f_idx >= 3 || lvl >= dims3[f_idx] {
+            return None;
+        }
+        let [la, lb, lc] = dims3;
+        let mut sum = 0.0_f64;
+        let mut cnt = 0_usize;
+        for a in 0..la {
+            for b in 0..lb {
+                for c in 0..lc {
+                    if [a, b, c][f_idx] == lvl {
+                        sum += self.cell_means[a][b][c];
+                        cnt += 1;
+                    }
+                }
+            }
+        }
+        (cnt > 0).then(|| sum / (cnt as f64))
+    }
+
+    pub(in crate::anova) fn predict_cell(&self, cell: &[usize]) -> f64 {
+        if cell.len() >= 3 && cell[0] < self.dims[1] && cell[1] < self.dims[2] && cell[2] < self.dims[3] {
+            self.cell_means[cell[0]][cell[1]][cell[2]]
+        } else {
+            0.0
+        }
     }
 }
 
@@ -748,6 +1078,7 @@ impl FactorialPostHocContext {
         match self {
             Self::Ols(m) => m.eval_marginal_pair(f_idx, lvl_a, lvl_b, unequal_var),
             Self::RmBalanced(m) => m.eval_marginal_pair(f_idx, lvl_a, lvl_b, unequal_var),
+            Self::RmThreeWay(m) => m.eval_marginal_pair(f_idx, lvl_a, lvl_b, unequal_var),
             Self::Reml(m) => m.eval_marginal_pair(f_idx, lvl_a, lvl_b),
         }
     }
@@ -764,6 +1095,7 @@ impl FactorialPostHocContext {
         match self {
             Self::Ols(m) => m.eval_simple_pair(cond_f, cond_lvl, tgt_f, t_a, t_b, unequal_var),
             Self::RmBalanced(m) => m.eval_simple_pair(cond_f, cond_lvl, tgt_f, t_a, t_b, unequal_var),
+            Self::RmThreeWay(m) => m.eval_simple_pair(cond_f, cond_lvl, tgt_f, t_a, t_b, unequal_var),
             Self::Reml(m) => m.eval_simple_pair(cond_f, cond_lvl, tgt_f, t_a, t_b),
         }
     }
@@ -777,6 +1109,7 @@ impl FactorialPostHocContext {
         match self {
             Self::Ols(m) => m.eval_cell_pair(cell_a, cell_b, unequal_var),
             Self::RmBalanced(m) => m.eval_cell_pair(cell_a, cell_b, unequal_var),
+            Self::RmThreeWay(m) => m.eval_cell_pair(cell_a, cell_b, unequal_var),
             Self::Reml(m) => m.eval_cell_pair(cell_a, cell_b),
         }
     }
@@ -785,6 +1118,7 @@ impl FactorialPostHocContext {
         match self {
             Self::Ols(m) => m.predict_cell(cell),
             Self::RmBalanced(m) => m.predict_cell(cell),
+            Self::RmThreeWay(m) => m.predict_cell(cell),
             Self::Reml(m) => m.predict_cell(cell),
         }
     }
@@ -793,6 +1127,7 @@ impl FactorialPostHocContext {
         match self {
             Self::Ols(m) => m.level_mean_estimate(f_idx, lvl),
             Self::RmBalanced(m) => Ok(Some(if f_idx == 0 { m.row_means[lvl] } else { m.col_means[lvl] })),
+            Self::RmThreeWay(m) => Ok(m.level_mean_estimate(f_idx, lvl)),
             Self::Reml(m) => m.level_mean_estimate(f_idx, lvl),
         }
     }
@@ -860,13 +1195,11 @@ pub(in crate::anova) fn compare_independent_newman_keuls(
         let m_rem = m - rank;
         let cand = if e.se > 0.0 {
             let t_abs = (e.diff / e.se).abs();
-            if use_duncan {
-                let span = m_rem + 1;
-                let p_rng = crit_memo.max_sf(std::f64::consts::SQRT_2 * t_abs, 1, span, e.df)?;
-                crate::multiplicity::duncan_range_adjusted_p(p_rng, span)
-            } else {
-                crit_memo.max_sf(std::f64::consts::SQRT_2 * t_abs, m_rem, 2, e.df)?
-            }
+            // Each independent 2-level slice spans `c = 2` means (`m_rem` remaining slices),
+            // where Duncan's protection level `alpha_2 = alpha` coincides with step-down SNK
+            // Studentized Maximum Modulus `max_sf(sqrt(2)*|t|, m_rem, 2, df)`.
+            let p_rng = crit_memo.max_sf(std::f64::consts::SQRT_2 * t_abs, m_rem, 2, e.df)?;
+            if use_duncan { crate::multiplicity::duncan_range_adjusted_p(p_rng, 2) } else { p_rng }
         } else {
             raw_p[orig_idx]
         };
@@ -2030,10 +2363,10 @@ fn unflatten_cell_index(radices: &[usize], mut flat: usize) -> Option<Vec<usize>
     Some(out)
 }
 
-fn apply_swap_direction(details: &mut [PairwiseComparisonDetail], method: MultiplicityMethod) {
+fn apply_swap_direction(details: &mut [PairwiseComparisonDetail], proc_eff: MultiplicityProcedure) {
     let is_unsigned_q = matches!(
-        method,
-        MultiplicityMethod::TukeyHsd | MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan | MultiplicityMethod::GamesHowell
+        proc_eff,
+        MultiplicityProcedure::TukeyKramer | MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan | MultiplicityProcedure::GamesHowell
     );
     for d in details {
         std::mem::swap(&mut d.group_a, &mut d.group_b);
@@ -2199,6 +2532,12 @@ fn evaluate_cell_pair_family(
         }
         out_det
     } else {
+        let proc_req = MultiplicityProcedure::from(mult_spec.method);
+        if matches!(proc_req, MultiplicityProcedure::Dunnett { .. } | MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan) {
+            return Err(StatsError::IncompatibleAnalysisSpec {
+                expected: "a multiplicity procedure supported for arbitrary cell-pair subsets (None, TukeyHsd, GamesHowell, Scheffe, Bonferroni, Sidak, HolmBonferroni, HolmSidak, TamhaneT2, DunnettT3, FisherLsd, or FDR); use Standard, PerSliceFamilies, TwoFactorFamilies, or SingleGrandFamily for Duncan/NewmanKeuls",
+            });
+        }
         let entries: Vec<NamedSliceContrast<'_>> = labels_owned
             .iter()
             .map(|(ia, ib, la, lb, est)| NamedSliceContrast {
@@ -2211,16 +2550,9 @@ fn evaluate_cell_pair_family(
                 df: est.df,
             })
             .collect();
-        let proc_eff = match MultiplicityProcedure::from(mult_spec.method) {
-            MultiplicityProcedure::Dunnett { .. }
-            | MultiplicityProcedure::NewmanKeuls
-            | MultiplicityProcedure::Duncan
-            | MultiplicityProcedure::Scheffe => MultiplicityProcedure::Sidak,
-            other => other,
-        };
         compare_independent_contrast_family_with_memo(
             &entries,
-            proc_eff,
+            proc_req,
             mult_spec.threshold,
             ci_alpha,
             mult_spec.report_confidence_intervals,
@@ -2228,7 +2560,7 @@ fn evaluate_cell_pair_family(
         )?
     };
     if opts.swap_direction {
-        apply_swap_direction(&mut details, mult_spec.method);
+        apply_swap_direction(&mut details, MultiplicityProcedure::from(mult_spec.method));
     }
     Ok(details)
 }
@@ -2408,9 +2740,115 @@ fn evaluate_target_factor_slices(
         all_det
     };
     if swap_direction {
-        apply_swap_direction(&mut details, mult_spec.method);
+        apply_swap_direction(&mut details, MultiplicityProcedure::from(mult_spec.method));
     }
     Ok((details, n_slices, extra_note))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_single_grand_family_posthoc(
+    out: &mut ResultSheet,
+    obs: &FactorialObservations,
+    post_hoc: &FactorialPostHocContext,
+    mult_spec: &MultiplicitySpec,
+    swap_direction: bool,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let radices: Vec<usize> = obs.factor_levels.iter().map(Vec::len).collect();
+    let all_cells = enumerate_cartesian(&radices)?;
+    let total_cells = all_cells.len();
+    let mut crit_memo = CriticalValueMemo::new();
+    let details = if matches!(mult_spec.method, MultiplicityMethod::Duncan | MultiplicityMethod::NewmanKeuls) {
+        let unequal = is_unequal_variance_method(mult_spec.method);
+        let cell_levels: Vec<(usize, String)> = all_cells.iter().map(|c| (flatten_cell_index(&radices, c), format_cell_label(obs, c))).collect();
+        let cell_means: Vec<Option<f64>> = all_cells.iter().map(|c| Some(post_hoc.predict_cell(c))).collect();
+        let mut pairs = Vec::with_capacity(total_cells * total_cells.saturating_sub(1) / 2);
+        for i in 0..total_cells {
+            for j in (i + 1)..total_cells {
+                if let Some(est) = post_hoc.eval_cell_pair(&all_cells[i], &all_cells[j], unequal)? {
+                    pairs.push((i, j, est));
+                }
+            }
+        }
+        let (mut det, _) = compare_contrast_family_with_memo(
+            ContrastFamilyEval { levels: &cell_levels, level_means: &cell_means, mult_spec, confidence, n_slices: 1, pairs },
+            &mut crit_memo,
+        )?;
+        if swap_direction {
+            apply_swap_direction(&mut det, MultiplicityProcedure::from(mult_spec.method));
+        }
+        det
+    } else {
+        let mut all_pairs = Vec::with_capacity(total_cells * total_cells.saturating_sub(1) / 2);
+        for i in 0..total_cells {
+            for j in (i + 1)..total_cells {
+                all_pairs.push((all_cells[i].clone(), all_cells[j].clone()));
+            }
+        }
+        evaluate_cell_pair_family(
+            obs,
+            post_hoc,
+            &all_pairs,
+            &CellPairFamilyOptions { mult_spec, confidence, swap_direction, tukey_family_hint: Some((1, total_cells)) },
+            &mut crit_memo,
+        )?
+    };
+    let note = format!("Single grand family pooling all {} pairwise cell comparisons across {} cells.", details.len(), total_cells);
+    push_pairwise_outputs_with_footnote(
+        out,
+        &details,
+        "multiple-comparisons-grand-family",
+        "Multiple comparisons: single grand family",
+        p_fmt,
+        confidence,
+        Some(note),
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_one_factor_diff_posthoc(
+    out: &mut ResultSheet,
+    obs: &FactorialObservations,
+    post_hoc: &FactorialPostHocContext,
+    mult_spec: &MultiplicitySpec,
+    swap_direction: bool,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let mut all_pairs = Vec::new();
+    // Order: within-row (varying column factor = 1 first for 2-way, matching R oracle), then within-col (varying row = 0), then remaining factors.
+    let factor_order: Vec<usize> = if obs.factor_levels.len() >= 2 {
+        let mut ord = vec![1, 0];
+        ord.extend(2..obs.factor_levels.len());
+        ord
+    } else {
+        (0..obs.factor_levels.len()).collect()
+    };
+    for f_var in factor_order {
+        all_pairs.extend(collect_one_factor_diff_pairs_by_factor(obs, f_var)?);
+    }
+    let total_cells: usize = obs.factor_levels.iter().map(Vec::len).product();
+    let mut crit_memo = CriticalValueMemo::new();
+    let details = evaluate_cell_pair_family(
+        obs,
+        post_hoc,
+        &all_pairs,
+        &CellPairFamilyOptions { mult_spec, confidence, swap_direction, tukey_family_hint: Some((1, total_cells)) },
+        &mut crit_memo,
+    )?;
+    let note = format!("Single family across all {} cell pairs differing by exactly one factor.", details.len());
+    push_pairwise_outputs_with_footnote(
+        out,
+        &details,
+        "multiple-comparisons-one-factor-diff",
+        "Multiple comparisons: cells differing by one factor",
+        p_fmt,
+        confidence,
+        Some(note),
+    );
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2453,48 +2891,21 @@ pub(in crate::anova) fn run_factorial_multiplicity_with_options(
             }
             Ok(())
         }
-        FactorialComparisonFamilyMode::CellsDifferingByOneFactor | FactorialComparisonFamilyMode::SingleGrandFamily => {
+        FactorialComparisonFamilyMode::CellsDifferingByOneFactor => {
             if family_target.is_some() {
                 return Err(StatsError::IncompatibleAnalysisSpec {
                     expected: "Standard, PerSliceFamilies, or TwoFactorFamilies comparison_family_mode for control-vs-all or selected-pairs factorial comparisons",
                 });
             }
-            let mut all_pairs = Vec::new();
-            // Order: within-row (varying column factor = 1 first for 2-way, matching R oracle), then within-col (varying row = 0), then remaining factors.
-            let factor_order: Vec<usize> = if obs.factor_levels.len() >= 2 {
-                let mut ord = vec![1, 0];
-                ord.extend(2..obs.factor_levels.len());
-                ord
-            } else {
-                (0..obs.factor_levels.len()).collect()
-            };
-            for f_var in factor_order {
-                all_pairs.extend(collect_one_factor_diff_pairs_by_factor(obs, f_var)?);
+            run_one_factor_diff_posthoc(out, obs, post_hoc, mult_spec, swap_direction, p_fmt, confidence)
+        }
+        FactorialComparisonFamilyMode::SingleGrandFamily => {
+            if family_target.is_some() {
+                return Err(StatsError::IncompatibleAnalysisSpec {
+                    expected: "Standard, PerSliceFamilies, or TwoFactorFamilies comparison_family_mode for control-vs-all or selected-pairs factorial comparisons",
+                });
             }
-            let total_cells: usize = obs.factor_levels.iter().map(Vec::len).product();
-            let mut crit_memo = CriticalValueMemo::new();
-            let details = evaluate_cell_pair_family(
-                obs,
-                post_hoc,
-                &all_pairs,
-                &CellPairFamilyOptions { mult_spec, confidence, swap_direction, tukey_family_hint: Some((1, total_cells)) },
-                &mut crit_memo,
-            )?;
-            let (tab_id, title, note) = if family_mode == FactorialComparisonFamilyMode::CellsDifferingByOneFactor {
-                (
-                    "multiple-comparisons-one-factor-diff",
-                    "Multiple comparisons: cells differing by one factor",
-                    format!("Single grand family across all {} cell pairs differing by exactly one factor.", details.len()),
-                )
-            } else {
-                (
-                    "multiple-comparisons-grand-family",
-                    "Multiple comparisons: single grand family",
-                    format!("Single grand family pooling all {} comparisons.", details.len()),
-                )
-            };
-            push_pairwise_outputs_with_footnote(out, &details, tab_id, title, p_fmt, confidence, Some(note));
-            Ok(())
+            run_single_grand_family_posthoc(out, obs, post_hoc, mult_spec, swap_direction, p_fmt, confidence)
         }
         FactorialComparisonFamilyMode::TwoFactorFamilies => {
             if let Some(target) = family_target.as_ref() {
@@ -2537,26 +2948,30 @@ pub(in crate::anova) fn run_factorial_multiplicity_with_options(
             } else {
                 (0..n_factors).collect()
             };
-            let mut crit_memo = CriticalValueMemo::new();
             for f_var in factor_order {
-                let pairs = collect_one_factor_diff_pairs_by_factor(obs, f_var)?;
-                if pairs.is_empty() {
+                let k_var = obs.factor_levels[f_var].len();
+                if k_var < 2 {
                     continue;
                 }
-                let k_var = obs.factor_levels[f_var].len();
-                let n_slices: usize =
-                    obs.factor_levels.iter().enumerate().filter(|&(f, _)| f != f_var).map(|(_, lvls)| lvls.len()).product::<usize>().max(1);
-                let details = evaluate_cell_pair_family(
-                    obs,
-                    post_hoc,
-                    &pairs,
-                    &CellPairFamilyOptions { mult_spec, confidence, swap_direction, tukey_family_hint: Some((n_slices, k_var)) },
-                    &mut crit_memo,
-                )?;
+                let mut all_pairs = Vec::with_capacity(k_var * (k_var - 1) / 2);
+                for a in 0..k_var {
+                    for b in (a + 1)..k_var {
+                        all_pairs.push((a, b));
+                    }
+                }
+                let (details, _n_slices, extra_note) =
+                    evaluate_target_factor_slices(obs, post_hoc, f_var, &all_pairs, mult_spec, confidence, swap_direction, false)?;
+                if details.is_empty() {
+                    continue;
+                }
                 let f_name = obs.factor_names.get(f_var).map_or("Factor", String::as_str);
                 let tab_id = format!("multiple-comparisons-family-factor-{}", f_var + 1);
                 let title = format!("Multiple comparisons: family varying {f_name}");
-                let note = format!("Multiplicity adjusted within the factor family of {} comparisons varying {f_name}.", details.len());
+                let mut note = format!("Multiplicity adjusted within the factor family of {} comparisons varying {f_name}.", details.len());
+                if let Some(extra) = extra_note {
+                    note.push(' ');
+                    note.push_str(&extra);
+                }
                 push_pairwise_outputs_with_footnote(out, &details, &tab_id, &title, p_fmt, confidence, Some(note));
             }
             Ok(())
@@ -2601,46 +3016,31 @@ pub(in crate::anova) fn run_factorial_multiplicity_with_options(
             } else {
                 (0..n_factors).collect()
             };
-            let mut crit_memo = CriticalValueMemo::new();
             for f_var in factor_order {
-                let other_factors: Vec<usize> = (0..n_factors).filter(|&f| f != f_var).collect();
-                let other_radices: Vec<usize> = other_factors.iter().map(|&f| obs.factor_levels[f].len()).collect();
-                let other_tuples = enumerate_cartesian(&other_radices)?;
                 let k_var = obs.factor_levels[f_var].len();
-                let mut all_slice_details = Vec::new();
-                for tup in &other_tuples {
-                    let mut slice_pairs = Vec::new();
-                    for a in 0..k_var {
-                        for b in (a + 1)..k_var {
-                            let mut ca = vec![0_usize; n_factors];
-                            let mut cb = vec![0_usize; n_factors];
-                            for (&f, &v) in other_factors.iter().zip(tup.iter()) {
-                                ca[f] = v;
-                                cb[f] = v;
-                            }
-                            ca[f_var] = a;
-                            cb[f_var] = b;
-                            slice_pairs.push((ca, cb));
-                        }
-                    }
-                    let slice_det = evaluate_cell_pair_family(
-                        obs,
-                        post_hoc,
-                        &slice_pairs,
-                        &CellPairFamilyOptions { mult_spec, confidence, swap_direction, tukey_family_hint: Some((1, k_var)) },
-                        &mut crit_memo,
-                    )?;
-                    all_slice_details.extend(slice_det);
+                if k_var < 2 {
+                    continue;
                 }
+                let mut all_pairs = Vec::with_capacity(k_var * (k_var - 1) / 2);
+                for a in 0..k_var {
+                    for b in (a + 1)..k_var {
+                        all_pairs.push((a, b));
+                    }
+                }
+                let (all_slice_details, n_slices, extra_note) =
+                    evaluate_target_factor_slices(obs, post_hoc, f_var, &all_pairs, mult_spec, confidence, swap_direction, true)?;
                 if !all_slice_details.is_empty() {
                     let f_name = obs.factor_names.get(f_var).map_or("Factor", String::as_str);
                     let tab_id = format!("multiple-comparisons-per-slice-factor-{}", f_var + 1);
                     let title = format!("Multiple comparisons (per-slice families): {f_name}");
-                    let note = format!(
+                    let mut note = format!(
                         "Each slice of {} levels of {f_name} is adjusted independently as its own comparison family ({} slices).",
-                        k_var,
-                        other_tuples.len()
+                        k_var, n_slices
                     );
+                    if let Some(extra) = extra_note {
+                        note.push(' ');
+                        note.push_str(&extra);
+                    }
                     push_pairwise_outputs_with_footnote(out, &all_slice_details, &tab_id, &title, p_fmt, confidence, Some(note));
                 }
             }
@@ -2853,8 +3253,8 @@ mod tests {
 
     #[test]
     fn rm_nonsphericity_duncan_exceeds_raw_p_and_matches_studentized_range() -> Result<(), Box<dyn std::error::Error>> {
-        // 1. Direct verification against R 4.5.2 Studentized range formula:
-        //    df = 12, t = 2.5 -> raw_p = 0.0279153, span 3 -> 0.034091, span 4 -> 0.038261.
+        // 1a. Independent 2-level slice contrasts (N6-2): each slice spans c = 2 means, so Duncan
+        //     protection alpha_2 = alpha coincides with step-down SNK across m_rem slices.
         let df = 12.0;
         let entries = [
             NamedSliceContrast { id_a: 0, id_b: 3, label_a: "A", label_b: "D", diff: 3.0, se: 1.0, df },
@@ -2866,15 +3266,35 @@ mod tests {
         let mut memo = CriticalValueMemo::new();
         let duncan = compare_independent_newman_keuls(&entries, &stats, &raw_p, 0.05, &mut memo, true)?;
         let snk = compare_independent_newman_keuls(&entries, &stats, &raw_p, 0.05, &mut memo, false)?;
-        // Rank 0 (m_rem = 3, span = 4, t = 3.0) and rank 1 (m_rem = 2, span = 3, t = 2.5) must strictly exceed raw_p and match R 4.5.2.
-        assert!(duncan[0].adjusted_p_or_q > raw_p[0] + 1e-4, "span 4 Duncan must exceed raw_p");
-        assert!((duncan[0].adjusted_p_or_q - 0.016_051).abs() < 1e-4, "span 4 Duncan vs R 4.5.2: got {}", duncan[0].adjusted_p_or_q);
-        assert!(duncan[1].adjusted_p_or_q > raw_p[1] + 1e-4, "span 3 Duncan must exceed raw_p");
-        assert!((duncan[1].adjusted_p_or_q - 0.034_091).abs() < 1e-4, "span 3 Duncan vs R 4.5.2: got {}", duncan[1].adjusted_p_or_q);
-        assert!((duncan[2].adjusted_p_or_q - raw_p[2]).abs() < 1e-12, "span 2 Duncan equals raw_p");
         for i in 0..3 {
-            assert!(duncan[i].adjusted_p_or_q <= snk[i].adjusted_p_or_q + 1e-12, "Duncan <= SNK violated at {i}");
+            assert!((duncan[i].adjusted_p_or_q - snk[i].adjusted_p_or_q).abs() < 1e-12, "2-level slice Duncan == SNK at {i}");
         }
+        assert!(duncan[0].adjusted_p_or_q > raw_p[0] + 1e-3);
+        assert!((duncan[2].adjusted_p_or_q - raw_p[2]).abs() < 1e-12, "final 1-slice step equals raw_p");
+
+        // 1b. Direct 4-mean Duncan contrast-family check against R 4.5.2 Studentized range formula:
+        //     df = 12, span 4 (t = 3.0) -> 0.016051, span 3 (t = 2.5) -> 0.034091.
+        let levels = vec![(0, "A".into()), (1, "B".into()), (2, "C".into()), (3, "D".into())];
+        let level_means = vec![Some(0.0), Some(1.0), Some(2.5), Some(3.0)];
+        let pairs = vec![
+            (0, 3, super::ContrastEstimate { diff: -3.0, se: 1.0, df, ctrl_var_pair: None, cov_vectors: None }),
+            (0, 2, super::ContrastEstimate { diff: -2.5, se: 1.0, df, ctrl_var_pair: None, cov_vectors: None }),
+            (1, 3, super::ContrastEstimate { diff: -2.0, se: 1.0, df, ctrl_var_pair: None, cov_vectors: None }),
+            (0, 1, super::ContrastEstimate { diff: -1.0, se: 1.0, df, ctrl_var_pair: None, cov_vectors: None }),
+            (1, 2, super::ContrastEstimate { diff: -1.5, se: 1.0, df, ctrl_var_pair: None, cov_vectors: None }),
+            (2, 3, super::ContrastEstimate { diff: -0.5, se: 1.0, df, ctrl_var_pair: None, cov_vectors: None }),
+        ];
+        let mspec = MultiplicitySpec { method: MultiplicityMethod::Duncan, ..MultiplicitySpec::default() };
+        let (fam_dunc, _) = super::compare_contrast_family(super::ContrastFamilyEval {
+            levels: &levels,
+            level_means: &level_means,
+            mult_spec: &mspec,
+            confidence: curvebook_math::ConfidenceLevel::DEFAULT_95,
+            n_slices: 1,
+            pairs,
+        })?;
+        assert!((fam_dunc[0].adjusted_p_or_q - 0.016_051).abs() < 1e-4, "span 4 Duncan vs R 4.5.2: got {}", fam_dunc[0].adjusted_p_or_q);
+        assert!((fam_dunc[1].adjusted_p_or_q - 0.034_091).abs() < 1e-4, "span 3 Duncan vs R 4.5.2: got {}", fam_dunc[1].adjusted_p_or_q);
 
         // 2. End-to-end non-sphericity RM one-way ANOVA (Geisser-Greenhouse) with Duncan vs Fisher LSD vs SNK.
         let mut tbl = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 4, 6)?;
