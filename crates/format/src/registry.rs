@@ -361,7 +361,7 @@ const DESC_TEMPLATE: FormatDescriptor =
 /// Static format descriptor for versioned `.cbplate` microplate layout files (`R17.7`).
 pub const DESC_PLATE_MAP: FormatDescriptor =
     FormatDescriptor { id: "cbplate", label: "CurveBook Plate Map Layout", extensions: &["cbplate"], kind: FormatKind::Template };
-/// Static format descriptor for external `.prism` project archives (import-only by default at Beta; §6.3).
+/// Static format descriptor for external `.prism` project archives (import + opt-in experimental data-only export; §6.3).
 pub const DESC_PRISM: FormatDescriptor =
     FormatDescriptor { id: "prism", label: ".prism files", extensions: &["prism"], kind: FormatKind::ForeignProject };
 /// Static format descriptor for `.pzfx` XML interchange files (import + deterministic data-only export).

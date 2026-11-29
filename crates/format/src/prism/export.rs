@@ -1,17 +1,19 @@
 //! Experimental `.prism` structural archive writer (§6.3).
 //!
-//! External `.prism` archives in the corpus unanimously require undocumented 32-hex `.dt`
-//! dirty-tracking tokens (`data/tables/<uid>/data.dt`) and opaque binary `PCFFGRA4` blobs
-//! (`graphs/<uid>/data.bin`, `layouts/<uid>/data.bin`, `misc/used_fonts.bin`). Per §6.3, `.prism`
-//! export therefore remains **gated behind [`ArchiveExportOptions::experimental`]** (default
-//! `false`), while `.pzfx` serves as the supported interchange export format for Beta.
+//! Controlled clean-room write probes confirmed that omitting `data/tables/<uid>/data.dt` and
+//! `misc/used_fonts.bin` does not prevent external `.prism` readers from opening data tables
+//! (Column tables, XY tables with replicates and cell exclusions) and linked info sheets.
+//! Editable graphs and layouts still require proprietary `PCFFGRA4` binary blobs (`data.bin`),
+//! and the remaining six table archetypes plus summary modes await broader external verification.
+//! `.prism` export therefore remains **gated behind [`ArchiveExportOptions::experimental`]**
+//! (default `false`), while `.pzfx` serves as the default data-only interchange format for Beta.
 //!
 //! When `experimental: true` is opted in explicitly, this writer produces a deterministic,
 //! clean-room ID-indexed ZIP container matching the open UTF-8 JSON/CSV schema of external
 //! `.prism` archives (schema `$id` paths, uppercase deterministic UUIDs, `fenID`,
-//! `DriverReplicate` descriptors, object-typed `uiSettings.currentSheets`, and neutral
-//! deterministic metadata with zero vendor branding or user PII) and round-tripping cleanly
-//! through CurveBook's own `.prism` importer.
+//! `DriverReplicate` descriptors, `HIDE_ROW_TITLES` when row titles are absent, object-typed
+//! `uiSettings.currentSheets`, and neutral deterministic metadata with zero vendor branding or
+//! user PII) and round-tripping cleanly through CurveBook's own `.prism` importer.
 
 use std::collections::BTreeMap;
 
@@ -40,8 +42,9 @@ const MIN_FORMAT_APP_VERSION_KEY: &str = "minPrismVersion";
 /// Options controlling experimental `.prism` archive export (§6.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ArchiveExportOptions {
-    /// Must be set to `true` to write an experimental `.prism` container. Defaults to `false`
-    /// (import-only policy for Beta per §6.3).
+    /// Must be set to `true` to write an experimental data-only `.prism` container. Defaults to
+    /// `false` while full archetype verification is in progress (`.pzfx` is the default Beta
+    /// data-only interchange format).
     pub experimental: bool,
 }
 
@@ -59,7 +62,7 @@ pub fn export_prism_bytes_with_options(doc: &ProjectDocument, options: ArchiveEx
     if !options.experimental {
         return Err(FormatError::UnsupportedFormat {
             reason: String::from(
-                "`.prism` export is experimental and disabled by default (`.prism` is import-only for Beta because external archives require undocumented `.dt` digest tokens and binary `.bin` blobs); export `.pzfx` for interchange or enable `experimental` explicitly",
+                "`.prism` export is experimental and requires explicit `experimental` opt-in (writes data tables and info sheets only; graphs and layouts require proprietary binary blobs, and full archetype coverage is still experimental); export `.pzfx` for standard data interchange or enable `experimental` explicitly",
             ),
         });
     }
@@ -99,7 +102,7 @@ pub fn export_prism_bytes_experimental(doc: &ProjectDocument) -> Result<ArchiveE
         ImportWarningKind::UnsupportedChunk,
         "archive",
         String::from(
-            "experimental `.prism` export omits undocumented `.dt` digest tokens and opaque binary `.bin` blobs; not verified to open in external applications",
+            "experimental `.prism` export writes data tables and info sheets without optional `.dt` digests or proprietary binary graph/layout blobs; Column, XY, exclusions, and linked info sheets are verified to open in external readers while other table types remain experimental",
         ),
     )];
 
@@ -427,6 +430,17 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
     sheet_obj.insert(String::from("title"), Value::String(ds.title.clone()));
     if let Some(c) = ds.color_tag {
         sheet_obj.insert(String::from("highlightColor"), Value::String(format_rgba_hex(c)));
+    }
+    let hide_row_titles = match &ds.archetype {
+        TableArchetype::Xy(t) => !has_row_titles && !t.row_titles_expanded,
+        TableArchetype::Column(t) => !has_row_titles && !t.row_titles_expanded,
+        TableArchetype::Survival(t) => !has_row_titles && !t.row_titles_expanded,
+        TableArchetype::MultipleVariables(t) => !has_row_titles && !t.row_titles_expanded,
+        TableArchetype::Nested(t) => !has_row_titles && !t.row_titles_expanded,
+        TableArchetype::Grouped(_) | TableArchetype::Contingency(_) | TableArchetype::PartsOfWhole(_) => false,
+    };
+    if hide_row_titles {
+        sheet_obj.insert(String::from("flags"), json!(["HIDE_ROW_TITLES"]));
     }
     sheet_obj.insert(String::from("table"), Value::Object(table_obj));
     sheet_obj.insert(String::from("font"), json!({ "family": "Arial", "size": 10.0 }));

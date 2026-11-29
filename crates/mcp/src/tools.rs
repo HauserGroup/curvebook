@@ -824,7 +824,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 "properties": {
                     "path": { "type": "string", "description": "Destination file path (atomically overwrites any existing target; defaults to current project path for native formats, required for .pzfx and .prism)." },
                     "format": { "type": "string", "enum": ["curvebook", "curvebook.d", "cbtemplate", "pzfx", "prism"] },
-                    "experimental": { "type": "boolean", "description": "Required (must be true) when exporting experimental .prism archives (defaults to false; .prism is import-only at Beta)." }
+                    "experimental": { "type": "boolean", "description": "Required (must be true) when exporting experimental data-only .prism archives (defaults to false; writes data tables and info sheets only)." }
                 },
                 "additionalProperties": false
             }),
@@ -957,7 +957,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                     "sheet_id": { "type": "string" },
                     "output_path": { "type": "string", "description": "Optional destination path (atomically overwrites any existing file)." },
                     "path": { "type": "string", "description": "Alias for output_path (atomically overwrites any existing file)." },
-                    "experimental": { "type": "boolean", "description": "Required (must be true) when exporting experimental .prism archives (defaults to false; .prism is import-only at Beta)." },
+                    "experimental": { "type": "boolean", "description": "Required (must be true) when exporting experimental data-only .prism archives (defaults to false; writes data tables and info sheets only)." },
                     "width_px": { "type": "integer", "minimum": 1, "maximum": 8192 },
                     "height_px": { "type": "integer", "minimum": 1, "maximum": 8192 },
                     "dpi": { "type": "integer", "minimum": 18, "maximum": 2400 },

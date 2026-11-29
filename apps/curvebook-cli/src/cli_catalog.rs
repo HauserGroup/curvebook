@@ -121,7 +121,7 @@ const EXPORT_CONVERT_FLAGS: &[CliFlagSpec] = &[
         short: None,
         value_placeholder: None,
         default_value: "false",
-        description: "Explicit opt-in required for experimental `.prism` archive export (`.prism` is import-only at Beta; use `.pzfx` for standard data interchange).",
+        description: "Explicit opt-in required for experimental data-only `.prism` export (writes data tables and info sheets without optional `.dt` digests or binary graph/layout blobs; use `.pzfx` for standard data interchange).",
     },
     CliFlagSpec {
         long: "--sheet",

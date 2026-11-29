@@ -92,8 +92,8 @@
                 <tr>
                   <th scope="row"><code>.prism</code> (ZIP)</th>
                   <td>All 8 table types, info sheets, exclusions, live verified analyses, read-only snapshots, graph previews when available</td>
-                  <td>Import only during Beta</td>
-                  <td>Proprietary binary data and undocumented digest files prevent safe export. Export to <code>.pzfx</code> or CSV instead.</td>
+                  <td>Not yet in Beta desktop app</td>
+                  <td>Graphs and layouts stay locked in proprietary binary blobs; full table-type export verification is in progress. Export to <code>.pzfx</code> or CSV for now.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>.pzf</code> / binary <code>PCFF</code></th>
@@ -122,8 +122,8 @@
             <p>A <code>.prism</code> file is a ZIP archive of CSV and JSON files, so it is often called <a href="https://www.nature.com/articles/sdata201618">FAIR</a> (Wilkinson et al., <em>Scientific Data</em>, 2016) <span aria-hidden="true">↗</span>. Without a published schema, three barriers remain:</p>
             <ul>
               <li><strong>Raw CSVs lose headers and exclusions:</strong> The unzipped CSV files have no column titles or outlier masks, so R, Python, or Excel silently include excluded points.</li>
-              <li><strong>Graphs stay locked in binary:</strong> Figures and layouts are stored as proprietary binary data.</li>
-              <li><strong>Undocumented digest files block writing:</strong> Companion integrity files prevent independent tools from writing <code>.prism</code> archives safely.</li>
+              <li><strong>Graphs stay locked in binary:</strong> Figures and layouts are stored as proprietary binary data, so no independent tool can read or write editable graphs.</li>
+              <li><strong>Schemas, analyses, and digests remain undocumented:</strong> Data tables and info sheets can be written without companion digest files, while analysis definitions and edit-detection digests still have no published specification.</li>
             </ul>
             <p>Proprietary formats slow down science. Publicly funded data belong to science, not to a vendor's licence. Read our <a href="pzfx-format-specification.html">empirical .prism and .pzfx specification</a>, or save your work in the open <a href="manual/latest/files.html">.curvebook format</a>.</p>
           </aside>

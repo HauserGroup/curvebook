@@ -232,7 +232,7 @@
                   <th scope="row"><code>misc/used_fonts.bin</code></th>
                   <td><code>933 / 960</code> deduplicated valid archives</td>
                   <td><code>PCFF </code> binary</td>
-                  <td>Proprietary blob hidden by the vendor. It holds a legacy binary table of font records.</td>
+                  <td>Proprietary blob hidden by the vendor. It holds a legacy binary table of font records; controlled write probes confirm omitting it does not prevent external readers from opening data tables or info sheets.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>misc/&lt;uid&gt;.bin</code></th>
@@ -244,17 +244,26 @@
                   <th scope="row"><code>data/tables/&lt;uid&gt;/data.dt</code></th>
                   <td><code>20,872</code> entries (<code>960 / 960</code> deduplicated valid archives)</td>
                   <td>32-character lowercase hex (128-bit)</td>
-                  <td>Undocumented 128-bit digest used to detect external edits. It is a strict one-to-one, deterministic function of the exact raw <code>data.csv</code> bytes alone (<code>0 / 15,097</code> divergences), and all <code>1,483</code> zero-byte tables map to <code>130ab2f63ec643bee541b74c960e10db</code>. It matches no standard unkeyed cryptographic or non-cryptographic hash that was tested, which indicates a keyed, salted, or custom proprietary algorithm. The tests included an exact algebraic inversion that rules out all 2<sup>64</sup> seeds of <code>MurmurHash3_x64_128</code>.</td>
+                  <td>Undocumented 128-bit digest used to detect external edits. It is a strict one-to-one, deterministic function of the exact raw <code>data.csv</code> bytes alone (<code>0 / 15,097</code> divergences), and all <code>1,483</code> zero-byte tables map to <code>130ab2f63ec643bee541b74c960e10db</code>. It matches no standard unkeyed cryptographic or non-cryptographic hash that was tested, which indicates a keyed, salted, or custom proprietary algorithm. The tests included an exact algebraic inversion that rules out all 2<sup>64</sup> seeds of <code>MurmurHash3_x64_128</code>. Controlled write probes confirm it is optional for loading data tables: archives with omitted, all-zero, or mismatched <code>data.dt</code> open cleanly in external readers.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>analyses/&lt;uid&gt;/parameters.dt</code></th>
                   <td><code>7,021</code> entries (<code>686 / 686</code> deduplicated archives with analyses)</td>
                   <td>32-character lowercase hex (128-bit)</td>
-                  <td>Undocumented 128-bit digest. It is a strict one-to-one, deterministic function of the exact raw <code>parameters.json</code> bytes alone (<code>0 / 2,818</code> divergences). It matches no standard unkeyed hash that was tested (CRC32, MD2/4/5, RIPEMD-128, SHA-1/2/3, BLAKE2/3, SHAKE, XXH3, FNV-1a, CityHash, SpookyHash, SipHash, or MurmurHash3), which indicates a keyed, salted, or custom proprietary algorithm.</td>
+                  <td>Undocumented 128-bit digest. It is a strict one-to-one, deterministic function of the exact raw <code>parameters.json</code> bytes alone (<code>0 / 2,818</code> divergences). It matches no standard unkeyed hash that was tested (CRC32, MD2/4/5, RIPEMD-128, SHA-1/2/3, BLAKE2/3, SHAKE, XXH3, FNV-1a, CityHash, SpookyHash, SipHash, or MurmurHash3), which indicates a keyed, salted, or custom proprietary algorithm. Whether analyses open or recompute without <code>parameters.dt</code> has not yet been tested.</td>
                 </tr>
               </tbody>
             </table>
           </div>
+
+          <h3>Write-path probes: optional <code>.dt</code> digests vs. required open JSON</h3>
+          <p>Although <code>data.dt</code> appears in all <code>960 / 960</code> deduplicated corpus archives and <code>misc/used_fonts.bin</code> in <code>933 / 960</code>, ten orthogonal clean-room probe archives (including direct output from CurveBook’s experimental writer) all opened cleanly in an external <code>.prism</code> reader with zero warnings or recovery errors:</p>
+          <ul>
+            <li><strong>Optional container entries for tables:</strong> Omitting <code>data/tables/&lt;uid&gt;/data.dt</code>, writing an all-zero <code>data.dt</code>, leaving a mismatched <code>data.dt</code>, omitting <code>misc/used_fonts.bin</code>, omitting explicit ZIP directory entries, and using Stored (method <code>0</code>) instead of Deflate (method <code>8</code>) all opened cleanly. This confirms <code>data.dt</code> acts as a dirty-tracking or external-edit digest rather than a hard reader gate for data tables.</li>
+            <li><strong>Verified structures without <code>.dt</code>:</strong> Empty and populated Column tables, XY tables with multiple replicate subcolumns, out-of-band <code>EXCLUDED</code> cell attributes, and linked <code>InfoSheet</code> entries (<code>linkedDataSheetID</code>) all opened intact.</li>
+            <li><strong>Required open-JSON fields:</strong> External readers require schema <code>$id</code> paths (<code>document.schema.json</code> and <code>sheets/...schema.json</code>), uppercase UUIDv4-shaped UIDs, sequential integer <code>fenID</code> values, <code>@class: "DriverReplicate"</code> on replicate descriptors, object-typed <code>uiSettings.currentSheets</code> alongside <code>uiSettings.printer</code> and <code>uiSettings.navigator</code>, version metadata (<code>formatVersion</code>, <code>minFormatVersion</code>, and the minimum application version key), <code>InfoSheet.{uiState,selectedCellsRange}</code>, and <code>flags: ["HIDE_ROW_TITLES"]</code> when row titles are hidden.</li>
+            <li><strong>Remaining barriers:</strong> Editable graphs and layouts still depend on proprietary <code>PCFFGRA4</code> binary <code>data.bin</code> blobs, analysis write-back without <code>parameters.dt</code> is untested, and the remaining six table archetypes (<code>grouped</code>, <code>survival</code>, <code>contingency</code>, <code>parts_of_whole</code>, <code>multivariable</code>, <code>nested</code>) plus summary subcolumn modes await probe verification.</li>
+          </ul>
         </section>
 
         <hr>

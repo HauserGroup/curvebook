@@ -13,9 +13,11 @@
 //! - [`graphs`] & [`layouts`]: basic editable graph reconstruction from `inputDataSets` +
 //!   `floatingNotes` text annotations (without decoding `data.bin`), raster `preview.png` /
 //!   `media/*` asset ingestion, and structured `UnsupportedGraphOrLayout` warnings.
-//! - [`export`]: experimental `.prism` structural writer gated behind
-//!   [`ArchiveExportOptions::experimental`] (import-only for Beta because external archives
-//!   require undocumented `.dt` digest tokens and opaque binary `.bin` blobs).
+//! - [`export`]: experimental data-only `.prism` structural writer gated behind
+//!   [`ArchiveExportOptions::experimental`] (writes data tables and info sheets without optional
+//!   `.dt` digests or proprietary binary graph/layout blobs; Column, XY, exclusions, and linked
+//!   info sheets are verified to open in external readers while remaining table types await
+//!   broader verification).
 
 pub mod analyses;
 pub mod export;

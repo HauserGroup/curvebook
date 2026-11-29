@@ -33,8 +33,8 @@ Registered commands: 121
 
 - **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
 - **Menu:** `File/Export/Export .prism File (Experimental)...`
-- **Summary:** Experimental `.prism` archive export (disabled by default; requires `experimental: true`).
-- **Beginner note:** Requires explicit `experimental: true` opt-in because `.prism` is import-only at Beta; use `project.exportPzfx` for standard data interchange. Never changes the active file path or unsaved state.
+- **Summary:** Experimental data-only `.prism` archive export (requires `experimental: true`).
+- **Beginner note:** Writes data tables and info sheets without optional `.dt` digests or binary graph/layout blobs (Column, XY, exclusions, and linked info sheets verified; remaining table types experimental). Requires `experimental: true` and never changes the active file path or unsaved state.
 - **Parameters:** `experimental` (boolean|null), `path` (string|null), `return_bytes` (boolean|null)
 
 ### `project.exportPzfx` — Export .pzfx File

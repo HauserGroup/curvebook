@@ -2383,6 +2383,15 @@ fn assert_experimental_archive_wire_schema(bytes: &[u8]) {
     assert_eq!(first_y_json["$id"], "sheets/data_sheet/data_table/data_set.schema.json");
     assert!(first_y_json["fenID"].as_u64().is_some());
     assert_eq!(first_y_json["replicates"][0]["@class"], "DriverReplicate");
+
+    assert_row_title_flags(&archive, &first_sheet_json, second_sheet_uid);
+}
+
+fn assert_row_title_flags(archive: &ZipArchive, populated_rt_sheet: &serde_json::Value, empty_rt_col_uid: &str) {
+    assert!(populated_rt_sheet.get("flags").is_none(), "sheet with populated row titles must not emit HIDE_ROW_TITLES");
+    let second_sheet_json: serde_json::Value =
+        serde_json::from_slice(archive.get(&format!("data/sheets/{empty_rt_col_uid}/sheet.json")).unwrap()).unwrap();
+    assert_eq!(second_sheet_json["flags"], json!(["HIDE_ROW_TITLES"]), "optional-row-title sheet without row titles must emit HIDE_ROW_TITLES");
 }
 
 #[test]

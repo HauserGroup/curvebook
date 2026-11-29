@@ -780,7 +780,7 @@ struct ExportPrismParams {
     path: Option<String>,
     /// Include base64-encoded `.prism` archive bytes in response (defaults to true when `path` is omitted).
     return_bytes: Option<bool>,
-    /// Explicit opt-in required to write experimental `.prism` archives (defaults to false; `.prism` is import-only at Beta per §6.3).
+    /// Explicit opt-in required to write experimental data-only `.prism` archives (defaults to false; use `project.exportPzfx` for standard data interchange).
     experimental: Option<bool>,
 }
 
@@ -1299,8 +1299,8 @@ static SPECS: &[CommandSpec] = &command_specs!(
         id: "project.exportPrism",
         label: "Export .prism File (Experimental)",
         menu_path: "File/Export/Export .prism File (Experimental)...",
-        summary: "Experimental `.prism` archive export (disabled by default; requires `experimental: true`).",
-        beginner: "Requires explicit `experimental: true` opt-in because `.prism` is import-only at Beta; use `project.exportPzfx` for standard data interchange. Never changes the active file path or unsaved state.",
+        summary: "Experimental data-only `.prism` archive export (requires `experimental: true`).",
+        beginner: "Writes data tables and info sheets without optional `.dt` digests or binary graph/layout blobs (Column, XY, exclusions, and linked info sheets verified; remaining table types experimental). Requires `experimental: true` and never changes the active file path or unsaved state.",
         effects: Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT),
         input_schema: command_schema::<ExportPrismParams>,
         enabled: always_enabled,
