@@ -9,8 +9,16 @@ use std::fmt::Write as _;
 /// Collective or individual author entry recorded in `CITATION.cff` and software references.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SoftwareAuthor {
-    /// Collective entity or display name.
+    /// Collective entity or full display name.
     pub name: &'static str,
+    /// Optional given name(s) for individual authors (emits CFF `given-names`/`family-names`).
+    pub given_name: Option<&'static str>,
+    /// Optional family name(s) for individual authors.
+    pub family_name: Option<&'static str>,
+    /// Optional canonical ORCID URL (`https://orcid.org/XXXX-XXXX-XXXX-XXXX`).
+    pub orcid: Option<&'static str>,
+    /// Optional institutional affiliation.
+    pub affiliation: Option<&'static str>,
     /// Optional public website URL associated with the entity or author.
     pub website: Option<&'static str>,
 }
@@ -29,7 +37,10 @@ pub struct SoftwareCitation {
     pub repository_url: &'static str,
     /// Canonical public website URL.
     pub website_url: &'static str,
-    /// Individual SPDX licence identifiers listed in CFF 1.2.0 `license`.
+    /// Primary SPDX licence identifier emitted as a single string in `CITATION.cff`
+    /// (Zenodo's `CitationMetadataSchema` requires a single string rather than a YAML list).
+    pub cff_license: &'static str,
+    /// Individual SPDX licence identifiers under which the project is dual-licensed.
     pub spdx_licenses: &'static [&'static str],
     /// Human-readable SPDX licence expression for BibTeX and documentation.
     pub license_expression: &'static str,
@@ -46,13 +57,31 @@ pub struct SoftwareCitation {
 pub const CURVEBOOK_CITATION: SoftwareCitation = SoftwareCitation {
     title: "CurveBook",
     cff_message: "If you use CurveBook in your research, please cite it using the metadata from this file.",
-    authors: &[SoftwareAuthor { name: "CurveBook Contributors", website: Some("https://hausergroup.org") }],
+    authors: &[
+        SoftwareAuthor {
+            name: "Jakob Madsen",
+            given_name: Some("Jakob"),
+            family_name: Some("Madsen"),
+            orcid: Some("https://orcid.org/0000-0002-2841-7284"),
+            affiliation: Some("University of Copenhagen"),
+            website: None,
+        },
+        SoftwareAuthor {
+            name: "CurveBook Contributors",
+            given_name: None,
+            family_name: None,
+            orcid: None,
+            affiliation: None,
+            website: Some("https://hausergroup.org"),
+        },
+    ],
     repository_url: "https://github.com/HauserGroup/curvebook",
     website_url: "https://curvebook.org/",
+    cff_license: "Apache-2.0",
     spdx_licenses: &["MIT", "Apache-2.0"],
     license_expression: "MIT OR Apache-2.0",
     concept_doi: None,
-    release_date: "2026-11-27",
+    release_date: "2026-11-29",
     release_year: 2026,
 };
 
@@ -145,7 +174,11 @@ impl SoftwareCitation {
             if idx > 0 {
                 author_field.push_str(" and ");
             }
-            let _ = write!(author_field, "{{{}}}", author.name);
+            if let (Some(family), Some(given)) = (author.family_name, author.given_name) {
+                let _ = write!(author_field, "{family}, {given}");
+            } else {
+                let _ = write!(author_field, "{{{}}}", author.name);
+            }
         }
 
         let mut out = String::new();
@@ -181,17 +214,25 @@ impl SoftwareCitation {
         let _ = writeln!(out, "type: software");
         let _ = writeln!(out, "authors:");
         for author in self.authors {
-            let _ = writeln!(out, "  - name: {}", author.name);
+            if let (Some(family), Some(given)) = (author.family_name, author.given_name) {
+                let _ = writeln!(out, "  - family-names: {family}");
+                let _ = writeln!(out, "    given-names: {given}");
+                if let Some(orcid) = author.orcid {
+                    let _ = writeln!(out, "    orcid: {orcid}");
+                }
+                if let Some(affiliation) = author.affiliation {
+                    let _ = writeln!(out, "    affiliation: {affiliation}");
+                }
+            } else {
+                let _ = writeln!(out, "  - name: {}", author.name);
+            }
             if let Some(site) = author.website {
                 let _ = writeln!(out, "    website: {site}");
             }
         }
         let _ = writeln!(out, "repository-code: {}", self.repository_url);
         let _ = writeln!(out, "url: {}", self.website_url);
-        let _ = writeln!(out, "license:");
-        for lic in self.spdx_licenses {
-            let _ = writeln!(out, "  - {lic}");
-        }
+        let _ = writeln!(out, "license: {}", self.cff_license);
         let _ = writeln!(out, "version: {}", version.trim());
         let _ = writeln!(out, "date-released: {}", self.release_date);
         if let Some(doi) = concept_doi.map(str::trim).filter(|d| !d.is_empty()) {
@@ -222,19 +263,19 @@ mod tests {
 
         assert_eq!(
             CURVEBOOK_CITATION.plain_text_reference_with_doi(Some("0.1.0-alpha.2"), None),
-            "CurveBook Contributors (2026). CurveBook (Version 0.1.0-alpha.2) [Computer software]. https://github.com/HauserGroup/curvebook"
+            "Jakob Madsen, CurveBook Contributors (2026). CurveBook (Version 0.1.0-alpha.2) [Computer software]. https://github.com/HauserGroup/curvebook"
         );
         assert_eq!(
             CURVEBOOK_CITATION.plain_text_reference_with_doi(None, None),
-            "CurveBook Contributors (2026). CurveBook [Computer software]. https://github.com/HauserGroup/curvebook"
+            "Jakob Madsen, CurveBook Contributors (2026). CurveBook [Computer software]. https://github.com/HauserGroup/curvebook"
         );
         assert_eq!(
             CURVEBOOK_CITATION.plain_text_reference_with_doi(Some("1.4.0"), Some("10.5281/zenodo.1234567")),
-            "CurveBook Contributors (2026). CurveBook (Version 1.4.0) [Computer software]. https://doi.org/10.5281/zenodo.1234567"
+            "Jakob Madsen, CurveBook Contributors (2026). CurveBook (Version 1.4.0) [Computer software]. https://doi.org/10.5281/zenodo.1234567"
         );
 
         let bib_no_doi = CURVEBOOK_CITATION.bibtex_with_doi(Some("0.1.0-alpha.2"), None);
-        assert!(bib_no_doi.contains("author  = {{CurveBook Contributors}},"));
+        assert!(bib_no_doi.contains("author  = {Madsen, Jakob and {CurveBook Contributors}},"));
         assert!(bib_no_doi.contains("version = {0.1.0-alpha.2},"));
         assert!(!bib_no_doi.contains("doi"));
         assert!(bib_no_doi.ends_with("  url     = {https://github.com/HauserGroup/curvebook}\n}"));
@@ -245,7 +286,9 @@ mod tests {
 
         let cff_no_doi = CURVEBOOK_CITATION.render_citation_cff_with_doi("0.1.0-alpha.2", None);
         assert!(cff_no_doi.starts_with("cff-version: 1.2.0\ntitle: CurveBook\n"));
-        assert!(cff_no_doi.contains("license:\n  - MIT\n  - Apache-2.0\n"));
+        assert!(cff_no_doi.contains("  - family-names: Madsen\n    given-names: Jakob\n    orcid: https://orcid.org/0000-0002-2841-7284\n    affiliation: University of Copenhagen\n"));
+        assert!(cff_no_doi.contains("  - name: CurveBook Contributors\n    website: https://hausergroup.org\n"));
+        assert!(cff_no_doi.contains("license: Apache-2.0\n"));
         assert!(cff_no_doi.contains("version: 0.1.0-alpha.2\n"));
         assert!(!cff_no_doi.contains("identifiers:"));
 

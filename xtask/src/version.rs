@@ -60,9 +60,7 @@ pub fn check_citation_cff(root: &Path) -> Result<(), String> {
             "{CITATION_CFF_REL}: `version` `{cff_ver}` does not match Cargo.toml `[workspace.package] version` `{ws_ver}`; run `cargo xtask version set {ws_ver}`"
         ));
     }
-    for required in
-        ["cff-version: 1.2.0", "title: CurveBook", "repository-code: https://github.com/HauserGroup/curvebook", "  - MIT", "  - Apache-2.0"]
-    {
+    for required in ["cff-version: 1.2.0", "title: CurveBook", "repository-code: https://github.com/HauserGroup/curvebook", "license: Apache-2.0"] {
         if !cff_raw.lines().any(|line| line.trim_end() == required) {
             return Err(format!("{CITATION_CFF_REL}: missing required metadata line `{required}`"));
         }
@@ -246,7 +244,7 @@ mod tests {
     fn citation_cff_version_check_and_replacement_enforce_parity() {
         let dir = TestDir::new("version-citation-cff");
         dir.write("Cargo.toml", "[workspace.package]\nversion = \"0.2.0-beta.1\"\n");
-        let cff = "cff-version: 1.2.0\ntitle: CurveBook\nmessage: Please cite this software.\nauthors:\n  - name: CurveBook Contributors\nrepository-code: https://github.com/HauserGroup/curvebook\nlicense:\n  - MIT\n  - Apache-2.0\nversion: 0.2.0-beta.1\ndate-released: 2026-11-27\n";
+        let cff = "cff-version: 1.2.0\ntitle: CurveBook\nmessage: Please cite this software.\nauthors:\n  - family-names: Madsen\n    given-names: Jakob\n    orcid: https://orcid.org/0000-0002-2841-7284\n    affiliation: University of Copenhagen\n  - name: CurveBook Contributors\nrepository-code: https://github.com/HauserGroup/curvebook\nlicense: Apache-2.0\nversion: 0.2.0-beta.1\ndate-released: 2026-11-29\n";
         dir.write("CITATION.cff", cff);
         check_citation_cff(dir.path()).unwrap();
 
@@ -256,10 +254,10 @@ mod tests {
         assert!(check_citation_cff(dir.path()).unwrap_err().contains("does not match"));
 
         for bad_date in ["2026-13-01", "2026-02-29", "2026-04-31", "2026-00-10", "2026-01-00"] {
-            dir.write("CITATION.cff", &cff.replace("2026-11-27", bad_date));
+            dir.write("CITATION.cff", &cff.replace("2026-11-29", bad_date));
             assert!(check_citation_cff(dir.path()).unwrap_err().contains("invalid `date-released`"), "expected date rejection for {bad_date}");
         }
-        dir.write("CITATION.cff", &cff.replace("2026-11-27", "2024-02-29"));
+        dir.write("CITATION.cff", &cff.replace("2026-11-29", "2024-02-29"));
         check_citation_cff(dir.path()).unwrap();
     }
 }

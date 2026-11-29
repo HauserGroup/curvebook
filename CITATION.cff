@@ -3,12 +3,14 @@ title: CurveBook
 message: "If you use CurveBook in your research, please cite it using the metadata from this file."
 type: software
 authors:
+  - family-names: Madsen
+    given-names: Jakob
+    orcid: https://orcid.org/0000-0002-2841-7284
+    affiliation: University of Copenhagen
   - name: CurveBook Contributors
     website: https://hausergroup.org
 repository-code: https://github.com/HauserGroup/curvebook
 url: https://curvebook.org/
-license:
-  - MIT
-  - Apache-2.0
+license: Apache-2.0
 version: 0.1.0-alpha.4
-date-released: 2026-11-27
+date-released: 2026-11-29
