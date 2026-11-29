@@ -91,7 +91,13 @@ pub fn quantile_type6_sorted(sorted: &[f64], p: f64) -> Option<f64> {
     let frac = pos - (k as f64);
     let lo = k.saturating_sub(1).min(n - 1);
     let hi = (lo + 1).min(n - 1);
-    Some(sorted[lo] + frac * (sorted[hi] - sorted[lo]))
+    if frac <= 0.0 || sorted[lo] == sorted[hi] {
+        Some(sorted[lo])
+    } else if frac >= 1.0 {
+        Some(sorted[hi])
+    } else {
+        Some((1.0 - frac) * sorted[lo] + frac * sorted[hi])
+    }
 }
 
 /// Output of `rank_with_ties`: 1-based average ranks and counts of tied groups of size >= 2.
@@ -450,6 +456,9 @@ pub fn enforce_summary_mode_matrix(sheet: &DataSheet, kind: &AnalysisKind) -> Re
     };
     if !mode.is_pre_summarized() {
         return Ok(());
+    }
+    if matches!(kind, AnalysisKind::DescriptiveStats(desc) if desc.normality_only) {
+        return Err(StatsError::RequiresRawReplicates);
     }
     let Some(row) = summary_mode_row_for_spec(kind, table_kind) else {
         return Ok(());

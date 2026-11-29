@@ -287,6 +287,12 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
     let is_live_attached = state.control_port().is_some();
     #[cfg(target_arch = "wasm32")]
     let is_live_attached = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(port) = state.control_port()
+        && matches!(format_id, "curvebook" | "curvebook.d" | "cbtemplate")
+    {
+        return apply_native_project_live(state, port, &resolved_path, format_id, title_override.as_deref(), append);
+    }
     if !is_live_attached && append && matches!(format_id, "curvebook" | "curvebook.d" | "cbtemplate") {
         return apply_project_merge_append_via_path(state, &resolved_path, format_id);
     }
@@ -300,6 +306,95 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
     };
 
     apply_imported_payload(state, &resolved_path, format_id, payload, raw_bytes, title_override.as_deref(), &import_opts, append)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_native_project_live(
+    state: &mut McpServerState,
+    port: u16,
+    resolved_path: &Path,
+    format_id: &str,
+    title_override: Option<&str>,
+    append: bool,
+) -> Result<ToolCallResult, ToolCallError> {
+    if append {
+        let mut params = Map::new();
+        params.insert(String::from("path"), json!(resolved_path.display().to_string()));
+        if format_id == "curvebook.d" {
+            params.insert(String::from("unpacked"), json!(true));
+        }
+        let res = match state.send_live_control("engine.execute", json!({ "command_id": "project.merge", "params": Value::Object(params) })) {
+            Ok(v) => v,
+            Err(err) => return Ok(live_attach_import_error(err)),
+        };
+        let title = res.pointer("/payload/title").and_then(Value::as_str).unwrap_or("");
+        let sheet_count = res.pointer("/payload/sheet_count").and_then(Value::as_u64).unwrap_or(0);
+        let added_sheets = res.pointer("/payload/added_sheets").and_then(Value::as_u64).unwrap_or(0);
+        let merged_sheet_ids = res.pointer("/payload/merged_sheet_ids").cloned().unwrap_or_else(|| json!([]));
+        let source_label = res.pointer("/payload/source_label").and_then(Value::as_str).unwrap_or("");
+        let warnings = res.get("warnings").cloned().unwrap_or_else(|| json!([]));
+        return ToolCallResult::ok_json(&json!({
+            "opened": true,
+            "merged": true,
+            "mode": "live_attach",
+            "control_port": port,
+            "format": format_id,
+            "path": resolved_path.display().to_string(),
+            "title": title,
+            "total_sheet_count": sheet_count,
+            "added_sheets": added_sheets,
+            "merged_sheet_ids": merged_sheet_ids,
+            "source_label": source_label,
+            "warnings": warnings,
+        }));
+    }
+    if format_id == "cbtemplate" {
+        let mut params = Map::new();
+        params.insert(String::from("path"), json!(resolved_path.display().to_string()));
+        if let Some(title) = title_override {
+            params.insert(String::from("title"), json!(title));
+        }
+        let res = match state
+            .send_live_control("engine.execute", json!({ "command_id": "project.instantiateTemplate", "params": Value::Object(params) }))
+        {
+            Ok(v) => v,
+            Err(err) => return Ok(live_attach_import_error(err)),
+        };
+        let title = res.pointer("/payload/title").and_then(Value::as_str).unwrap_or("");
+        let sheet_count = res.pointer("/payload/sheet_count").and_then(Value::as_u64).unwrap_or(0);
+        let warnings = res.get("warnings").cloned().unwrap_or_else(|| json!([]));
+        return ToolCallResult::ok_json(&json!({
+            "opened": true,
+            "mode": "live_attach",
+            "control_port": port,
+            "format": "cbtemplate",
+            "path": resolved_path.display().to_string(),
+            "title": title,
+            "total_sheet_count": sheet_count,
+            "warnings": warnings,
+        }));
+    }
+    let params = json!({
+        "path": resolved_path.display().to_string(),
+        "unpacked": format_id == "curvebook.d",
+    });
+    let res = match state.send_live_control("engine.execute", json!({ "command_id": "project.open", "params": params })) {
+        Ok(v) => v,
+        Err(err) => return Ok(live_attach_import_error(err)),
+    };
+    let title = res.pointer("/payload/title").and_then(Value::as_str).unwrap_or("");
+    let sheet_count = res.pointer("/payload/sheet_count").and_then(Value::as_u64).unwrap_or(0);
+    let warnings = res.get("warnings").cloned().unwrap_or_else(|| json!([]));
+    ToolCallResult::ok_json(&json!({
+        "opened": true,
+        "mode": "live_attach",
+        "control_port": port,
+        "format": format_id,
+        "path": resolved_path.display().to_string(),
+        "title": title,
+        "total_sheet_count": sheet_count,
+        "warnings": warnings,
+    }))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

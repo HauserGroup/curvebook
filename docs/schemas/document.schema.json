@@ -341,6 +341,7 @@
           "items": {
             "$ref": "#/$defs/FloatingNote"
           },
+          "maxItems": 64,
           "type": "array"
         },
         "frozen": {
@@ -514,6 +515,7 @@
       "additionalProperties": false,
       "properties": {
         "body_markdown": {
+          "maxLength": 65536,
           "type": "string"
         },
         "bounds_pt": {
@@ -559,6 +561,7 @@
           "items": {
             "$ref": "#/$defs/FloatingNote"
           },
+          "maxItems": 64,
           "type": "array"
         },
         "id": {
@@ -818,6 +821,7 @@
           "items": {
             "$ref": "#/$defs/FloatingNote"
           },
+          "maxItems": 64,
           "type": "array"
         },
         "id": {
@@ -877,6 +881,7 @@
           "items": {
             "$ref": "#/$defs/FloatingNote"
           },
+          "maxItems": 64,
           "type": "array"
         },
         "id": {
@@ -1876,6 +1881,7 @@
           "items": {
             "$ref": "#/$defs/FloatingNote"
           },
+          "maxItems": 64,
           "type": "array"
         },
         "id": {

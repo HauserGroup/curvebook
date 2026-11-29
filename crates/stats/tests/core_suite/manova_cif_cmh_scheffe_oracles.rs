@@ -582,3 +582,87 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
     let expected_pre_p = f_sf((t_cell * t_cell) / 5.0, 5.0, df_e_fac).unwrap();
     assert_close(p_pre_sch, expected_pre_p, 1e-10, "PreselectedPairs Scheffe exact df1 = 5");
 }
+
+#[test]
+fn regression_competing_risks_codes_autopick_source_tags_and_accounting() {
+    // N7-1: SurvivalTable with inverted (event_code = 0, censored_code = 1) + competing code 2
+    // must match standard (event_code = 1, censored_code = 0) CIFs identically.
+    let times = [1., 2., 2., 3., 4., 5., 6., 8.];
+    let std_codes = [1., 1., 2., 0., 1., 2., 1., 0.];
+    let inv_codes = [0., 0., 2., 1., 0., 2., 0., 1.];
+
+    let mut st_std = SurvivalTable::new(2, 8).unwrap();
+    let mut st_inv = SurvivalTable::new(2, 8).unwrap();
+    st_inv.event_code = 0;
+    st_inv.censored_code = 1;
+    for r in 0..8 {
+        st_std.times[r] = Cell::number(times[r]);
+        st_std.cohorts[0].cells[r][0] = Cell::number(std_codes[r]);
+        st_std.cohorts[1].cells[r][0] = Cell::number(std_codes[r]);
+        st_inv.times[r] = Cell::number(times[r]);
+        st_inv.cohorts[0].cells[r][0] = Cell::number(inv_codes[r]);
+        st_inv.cohorts[1].cells[r][0] = Cell::number(inv_codes[r]);
+    }
+    // Add an excluded status cell in cohort 1 to verify SM-12 symmetric omission & accounting.
+    st_std.cohorts[1].cells[7][0].excluded = true;
+    st_inv.cohorts[1].cells[7][0].excluded = true;
+
+    let ds_std = DataSheet::new(SheetId::new("cr-std"), "CR Std", TableArchetype::Survival(st_std)).unwrap();
+    let ds_inv = DataSheet::new(SheetId::new("cr-inv"), "CR Inv", TableArchetype::Survival(st_inv)).unwrap();
+    let sp_std = AnalysisSpec::new(SheetId::new("r-cr-std"), ds_std.id.clone(), AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).unwrap();
+    let sp_inv = AnalysisSpec::new(SheetId::new("r-cr-inv"), ds_inv.id.clone(), AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).unwrap();
+    let rs_std = run_analysis(&ds_std, &sp_std).unwrap();
+    let rs_inv = run_analysis(&ds_inv, &sp_inv).unwrap();
+    assert_close(
+        rs_inv.lookup_scalar("Final CIF (primary)", Some(0)).unwrap(),
+        rs_std.lookup_scalar("Final CIF (primary)", Some(0)).unwrap(),
+        1e-12,
+        "N7-1 inverted SurvivalTable primary CIF matches standard",
+    );
+    assert_close(
+        rs_inv.lookup_scalar("Final CIF (competing)", Some(0)).unwrap(),
+        rs_std.lookup_scalar("Final CIF (competing)", Some(0)).unwrap(),
+        1e-12,
+        "N7-1 inverted SurvivalTable competing CIF matches standard",
+    );
+    let acc = rs_inv.observation_accounting.expect("SM-12 competing risks must populate observation_accounting");
+    assert_eq!(acc.analyzed, 15);
+    assert_eq!(acc.omitted_excluded, 1);
+    assert_eq!(acc.excluded_cells, 1);
+
+    // SM-12: selected_data_sets rejects duplicates & OOB, and tags scalars/curves by source cohort index c_idx.
+    let mut sp_dup = sp_std.clone();
+    sp_dup.selected_data_sets = vec![0, 0];
+    assert!(matches!(run_analysis(&ds_std, &sp_dup), Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })));
+    let mut sp_oob = sp_std.clone();
+    sp_oob.selected_data_sets = vec![5];
+    assert!(matches!(run_analysis(&ds_std, &sp_oob), Err(StatsError::MissingColumn { index: 5 })));
+    let mut sp_sub = sp_std;
+    sp_sub.selected_data_sets = vec![1];
+    let rs_sub = run_analysis(&ds_std, &sp_sub).unwrap();
+    assert!(rs_sub.lookup_scalar("Final CIF (primary)", Some(1)).is_some());
+    assert!(rs_sub.lookup_scalar("Final CIF (primary)", Some(0)).is_none());
+    assert_eq!(rs_sub.fitted_curves[0].data_set_index, 1);
+
+    // N7-2 & SM-12 (-0.0 group normalization): MV table with numeric-coded Categorical col 0
+    // (including -0.0 and +0.0) must NOT steal col 0 as time/status and must merge -0.0/+0.0 into "0".
+    let mut mv = MultipleVariablesTable::new(3, 8).unwrap();
+    mv.variables[0].title = String::from("ArmCode");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[1].title = String::from("FollowUpTime");
+    mv.variables[2].title = String::from("EventStatus");
+    let grp_vals = [-0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let mv_times = [2.0, 4.0, 6.0, 8.0, 3.0, 5.0, 7.0, 9.0];
+    let mv_stats = [1.0, 2.0, 1.0, 0.0, 2.0, 1.0, 2.0, 0.0];
+    for r in 0..8 {
+        mv.variables[0].cells[r] = Cell::number(grp_vals[r]);
+        mv.variables[1].cells[r] = Cell::number(mv_times[r]);
+        mv.variables[2].cells[r] = Cell::number(mv_stats[r]);
+    }
+    let ds_mv = DataSheet::new(SheetId::new("cr-mv-numcat"), "CR MV NumCat", TableArchetype::MultipleVariables(mv)).unwrap();
+    let sp_mv = AnalysisSpec::new(SheetId::new("r-cr-mv"), ds_mv.id.clone(), AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).unwrap();
+    let rs_mv = run_analysis(&ds_mv, &sp_mv).unwrap();
+    assert_close(rs_mv.lookup_scalar("Groups", None).unwrap(), 2.0, 1e-12, "N7-2/SM-12 2 groups (-0.0 merged into 0)");
+    assert_close(rs_mv.lookup_scalar("Total subjects", None).unwrap(), 8.0, 1e-12, "N7-2 all 8 subjects retained");
+    assert!(rs_mv.tabs.iter().any(|t| t.id == "cr-gray-test"));
+}

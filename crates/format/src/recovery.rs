@@ -1532,19 +1532,25 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
         let record = JournalOpRecord::new(seq, command_json)?;
         let line = record.to_ndjson_line()?;
         if line.len() > self.limits.max_line_bytes {
-            return Err(FormatError::Io(format!(
-                "journal `{JOURNAL_FILE_NAME}` record size ({} bytes) exceeds maximum line limit ({} bytes)",
-                line.len(),
-                self.limits.max_line_bytes
-            )));
+            return Err(FormatError::JournalLimitExceeded {
+                reason: format!(
+                    "journal `{JOURNAL_FILE_NAME}` record size ({} bytes) exceeds maximum line limit ({} bytes)",
+                    line.len(),
+                    self.limits.max_line_bytes
+                ),
+            });
         }
         let next_record_count = self.pending_record_count.checked_add(1).filter(|&count| count <= self.limits.max_records).ok_or_else(|| {
-            FormatError::Io(format!("journal `{JOURNAL_FILE_NAME}` record count exceeds maximum limit ({} records)", self.limits.max_records))
+            FormatError::JournalLimitExceeded {
+                reason: format!("journal `{JOURNAL_FILE_NAME}` record count exceeds maximum limit ({} records)", self.limits.max_records),
+            }
         })?;
         let appended_bytes = if line.ends_with('\n') { line.len() } else { line.len().saturating_add(1) };
         let next_journal_bytes =
             self.pending_journal_bytes.checked_add(appended_bytes).filter(|&total| total <= self.limits.max_bytes).ok_or_else(|| {
-                FormatError::Io(format!("journal `{JOURNAL_FILE_NAME}` size exceeds maximum replay limit ({} bytes)", self.limits.max_bytes))
+                FormatError::JournalLimitExceeded {
+                    reason: format!("journal `{JOURNAL_FILE_NAME}` size exceeds maximum replay limit ({} bytes)", self.limits.max_bytes),
+                }
             })?;
         self.backend.append_journal_line(&line)?;
         self.pending_record_count = next_record_count;

@@ -342,6 +342,8 @@ fn is_pid_alive(pid: u32) -> Option<bool> {
         // Bounded, cleaned-environment probe via the crate's process helper.
         let result = crate::process::ProcessCommand::new(bin)
             .args(["-0", "--", &pid_str])
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
             // Generous bound: a heavily loaded host can take seconds to spawn `kill`, and a timeout
             // only makes the sweep keep the file (fail safe), never delete it.
             .wall_timeout(Duration::from_secs(10))

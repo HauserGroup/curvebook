@@ -404,27 +404,26 @@ pub fn resolve_factorial_formula_subsets(
     Ok(subsets)
 }
 
-/// Remap column indices inside a [`ModelFormulaSpec`] into local `0..source_columns.len()`
-/// indices against `source_columns` (e.g. `GlmSpec::predictor_columns` or
-/// `CoxProportionalHazards::predictor_columns`).
+/// Remap table-level column indices inside a [`ModelFormulaSpec`] into local
+/// `0..source_columns.len()` indices against `source_columns` (e.g. `GlmSpec::predictor_columns`
+/// or `CoxProportionalHazards::predictor_columns`).
 ///
-/// If every referenced column index exists inside `source_columns`, indices are interpreted as
-/// table column indices and mapped to their position in `source_columns`. Otherwise, if every
-/// referenced index is already in `0..source_columns.len()`, local indices are accepted directly.
+/// Every column referenced in `formula.terms` must appear explicitly in `source_columns`;
+/// out-of-scope indices return [`StatsError::MissingColumn`] rather than silently falling back to
+/// local positional indexing. Valid intercept-only formulas (`include_intercept == true`,
+/// `terms.is_empty()`) are preserved cleanly for nested null-model comparisons.
 pub fn remap_formula_columns(formula: &ModelFormulaSpec, source_columns: &[usize]) -> Result<ModelFormulaSpec, StatsError> {
-    if source_columns.is_empty() || formula.terms.is_empty() {
+    if source_columns.is_empty() {
         return Err(StatsError::EmptyInput);
     }
-    let referenced = collect_formula_columns(formula);
-    let all_in_source = referenced.iter().all(|c| source_columns.contains(c));
-    let all_local = referenced.iter().all(|&c| c < source_columns.len());
-    if !all_in_source && !all_local {
-        let bad = referenced.into_iter().find(|c| !source_columns.contains(c)).unwrap_or(0);
-        return Err(StatsError::MissingColumn { index: bad });
+    if formula.terms.is_empty() {
+        if formula.include_intercept {
+            return Ok(ModelFormulaSpec { include_intercept: true, terms: Vec::new() });
+        }
+        return Err(StatsError::EmptyInput);
     }
-    let map_idx = |c: usize| -> Result<usize, StatsError> {
-        if all_in_source { source_columns.iter().position(|&sc| sc == c).ok_or(StatsError::MissingColumn { index: c }) } else { Ok(c) }
-    };
+    let map_idx =
+        |c: usize| -> Result<usize, StatsError> { source_columns.iter().position(|&sc| sc == c).ok_or(StatsError::MissingColumn { index: c }) };
     let mut terms = Vec::with_capacity(formula.terms.len());
     for &t in &formula.terms {
         let mapped = match t {

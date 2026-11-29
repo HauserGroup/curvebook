@@ -91,7 +91,10 @@ pub use graph::{
     PointStyleOverride, RegressionOverlaySpec, ReplicateLineMode, ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping,
     SummaryMeasure, SurvivalDisplayMetric, TickDirection, TickLabelFormat, WhiskerMethod,
 };
-pub use ids::{FloatingNote, HookSource, NoteId, RectPt, SheetId, SheetOrigin, SizePt, SourceCellId, extract_template_hooks};
+pub use ids::{
+    FloatingNote, HookSource, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, NoteId, RectPt, SheetId, SheetOrigin, SizePt, SourceCellId,
+    extract_template_hooks, validate_floating_notes, validate_floating_notes_metadata,
+};
 pub use image::{
     CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS, MAX_PROJECT_IMAGE_ASSETS,
     ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id, sha256_bytes,
@@ -108,7 +111,8 @@ pub use links::{
 pub use plate::{MAX_PLATE_WELLS, PlateGeometry, PlateWellRole};
 pub use project::{NamedCheckpoint, ProjectDocument, SheetFolderKind};
 pub use remap::{
-    remap_document_sheet_ids, remap_document_sheet_references, remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,
+    pin_unscoped_info_hooks_in_document, remap_analysis_kind_references, remap_document_sheet_ids, remap_document_sheet_references,
+    remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,
 };
 pub use result::{
     ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, ErrorCategory, ErrorCode, FittedCurveOverlay, ObservationAccounting,

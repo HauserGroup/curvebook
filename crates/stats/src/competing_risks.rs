@@ -24,11 +24,11 @@
 //! - Marubini, E., & Valsecchi, M. G. (1995). *Analysing Survival Data from Clinical Trials and
 //!   Observational Studies*. Chichester: Wiley.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
-    AnalysisSpec, ChecklistStatus, CompetingRisksSpec, CurveSamplePoint, DataSheet, FittedCurveOverlay, ResultSheet, ResultTabKind, TableArchetype,
-    VariableColumn, VariableRole,
+    AnalysisSpec, Cell, ChecklistStatus, CompetingRisksSpec, CurveSamplePoint, DataSheet, FittedCurveOverlay, ObservationAccounting,
+    ObservationAccountingKind, ResultSheet, ResultTabKind, TableArchetype, VariableColumn, VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{chi2_sf, norm_two_sided_isf};
@@ -36,8 +36,9 @@ use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    TabBuilder, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha,
-    push_scalar, resolve_selected_indices, sanitize_result_sheet_floats, text_cell,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
+    init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
+    sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
 };
 use crate::error::StatsError;
 
@@ -649,8 +650,14 @@ fn classify_code(code: f64, spec: &CompetingRisksSpec) -> Option<CompetingRiskSt
     }
 }
 
-fn mv_column_has_numbers(col: &VariableColumn) -> bool {
-    matches!(col.role, VariableRole::Continuous | VariableRole::Calculated) || col.cells.iter().any(|c| c.active_number().is_some())
+fn mv_column_is_numeric_candidate(col: &VariableColumn) -> bool {
+    !matches!(col.role, VariableRole::Categorical | VariableRole::Label)
+        && (matches!(col.role, VariableRole::Continuous | VariableRole::Calculated) || col.cells.iter().any(|c| c.active_number().is_some()))
+}
+
+fn title_matches_any(title: &str, hints: &[&str]) -> bool {
+    let lower = title.to_ascii_lowercase();
+    hints.iter().any(|h| lower.contains(h))
 }
 
 fn mv_cell_group_token(col: &VariableColumn, row: usize) -> Option<String> {
@@ -664,75 +671,163 @@ fn mv_cell_group_token(col: &VariableColumn, row: usize) -> Option<String> {
             (!t.is_empty()).then(|| t.to_owned())
         }
         curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-            if v.fract().abs() < 1e-12 {
-                Some(format!("{v:.0}"))
-            } else {
-                Some(format!("{v}"))
-            }
+            let vn = if *v == 0.0 { 0.0 } else { *v };
+            if vn.fract().abs() < 1e-12 { Some(format!("{vn:.0}")) } else { Some(format!("{vn}")) }
         }
         _ => None,
     }
 }
 
-type CrGroupVec = Vec<(String, Vec<CompetingRiskObservation>)>;
+struct CrGroup {
+    source_index: usize,
+    label: String,
+    observations: Vec<CompetingRiskObservation>,
+}
+
+struct CrExtraction {
+    groups: Vec<CrGroup>,
+    omitted_rows: usize,
+    ignored_non_numeric: Vec<(String, usize)>,
+    accounting: ObservationAccounting,
+}
+
+fn resolve_survival_table_cr_spec(table: &curvebook_doc::SurvivalTable, cr_spec: &CompetingRisksSpec) -> Result<CompetingRisksSpec, StatsError> {
+    if (cr_spec.censored_code - 0.0).abs() <= 1e-9
+        && (cr_spec.primary_event_code - 1.0).abs() <= 1e-9
+        && (table.censored_code != 0 || table.event_code != 1)
+    {
+        let mut eff = cr_spec.clone();
+        eff.censored_code = table.censored_code as f64;
+        eff.primary_event_code = table.event_code as f64;
+        if (eff.censored_code - eff.primary_event_code).abs() <= 1e-9 {
+            return Err(StatsError::InvalidParameter { name: "primary_event_code", value: eff.primary_event_code });
+        }
+        if let Some(cc) = eff.competing_event_code
+            && ((cc - eff.censored_code).abs() <= 1e-9 || (cc - eff.primary_event_code).abs() <= 1e-9)
+        {
+            return Err(StatsError::InvalidParameter { name: "competing_event_code", value: cc });
+        }
+        return Ok(eff);
+    }
+    Ok(cr_spec.clone())
+}
 
 fn extract_cr_survival_groups(
     table: &curvebook_doc::SurvivalTable,
     selected_data_sets: &[usize],
     cr_spec: &CompetingRisksSpec,
-) -> Result<(CrGroupVec, usize), StatsError> {
-    let selected = resolve_selected_indices(selected_data_sets, table.cohorts.len());
+) -> Result<CrExtraction, StatsError> {
+    let eff_spec = resolve_survival_table_cr_spec(table, cr_spec)?;
+    let selected = try_resolve_selected_indices(selected_data_sets, table.cohorts.len())?;
     let mut groups = Vec::new();
     let mut omitted_rows = 0_usize;
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Survival, 0);
+    let mut ignored_non_numeric = Vec::new();
+    let mut counted_time_excluded: BTreeSet<usize> = BTreeSet::new();
+    let mut counted_time_non_num: BTreeSet<usize> = BTreeSet::new();
+    let mut time_non_num = 0_usize;
+
     for &c_idx in &selected {
         let cohort = &table.cohorts[c_idx];
+        let lbl = if cohort.title.trim().is_empty() { format!("Cohort {}", c_idx + 1) } else { cohort.title.clone() };
         let mut obs = Vec::new();
+        let mut cohort_non_num = 0_usize;
         for (row, subs) in cohort.cells.iter().enumerate() {
             let Some(scell) = subs.first() else { continue };
-            if scell.excluded || scell.is_empty() {
+            if scell.excluded {
+                accounting.excluded_cells += 1;
+                if let Some(tcell) = table.times.get(row) {
+                    if tcell.excluded && counted_time_excluded.insert(row) {
+                        accounting.excluded_cells += 1;
+                    } else if is_ignored_non_numeric_cell(tcell) && counted_time_non_num.insert(row) {
+                        time_non_num += 1;
+                    }
+                }
+                omitted_rows += 1;
+                record_omitted_row_reason(&mut accounting, true, false, false);
                 continue;
             }
-            let Some(tcell) = table.times.get(row) else { continue };
-            if tcell.excluded || tcell.is_empty() {
+            if scell.is_empty() {
+                continue;
+            }
+            let s_non_num = is_ignored_non_numeric_cell(scell);
+            if s_non_num {
+                cohort_non_num += 1;
+            }
+            let tcell = table.times.get(row);
+            let t_excluded = tcell.is_some_and(|c| c.excluded);
+            let t_non_num = tcell.is_some_and(is_ignored_non_numeric_cell);
+            if t_excluded && counted_time_excluded.insert(row) {
+                accounting.excluded_cells += 1;
+            }
+            if t_non_num && counted_time_non_num.insert(row) {
+                time_non_num += 1;
+            }
+            let Some(tcell) = tcell else {
                 omitted_rows += 1;
+                record_omitted_row_reason(&mut accounting, false, s_non_num, false);
+                continue;
+            };
+            if t_excluded || tcell.is_empty() {
+                omitted_rows += 1;
+                record_omitted_row_reason(&mut accounting, t_excluded, s_non_num, false);
                 continue;
             }
             let (Some(t), Some(code)) = (tcell.active_number(), scell.active_number()) else {
                 omitted_rows += 1;
+                record_omitted_row_reason(&mut accounting, false, t_non_num || s_non_num, false);
                 continue;
             };
             if !t.is_finite() || t < 0.0 {
                 return Err(StatsError::InvalidParameter { name: "survival_time", value: t });
             }
-            if let Some(status) = classify_code(code, cr_spec) {
+            if let Some(status) = classify_code(code, &eff_spec) {
                 obs.push(CompetingRiskObservation { time: normalize_time(t), status });
             } else {
                 omitted_rows += 1;
+                record_omitted_row_reason(&mut accounting, false, false, true);
             }
         }
+        if cohort_non_num > 0 {
+            ignored_non_numeric.push((lbl.clone(), cohort_non_num));
+        }
         if !obs.is_empty() {
-            let lbl = if cohort.title.trim().is_empty() { format!("Cohort {}", c_idx + 1) } else { cohort.title.clone() };
-            groups.push((lbl, obs));
+            groups.push(CrGroup { source_index: c_idx, label: lbl, observations: obs });
         }
     }
-    Ok((groups, omitted_rows))
+    if time_non_num > 0 {
+        let time_lbl = if table.time_title.trim().is_empty() { String::from("Time") } else { table.time_title.clone() };
+        ignored_non_numeric.insert(0, (time_lbl, time_non_num));
+    }
+    accounting.ignored_non_numeric_cells = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+    Ok(CrExtraction { groups, omitted_rows, ignored_non_numeric, accounting })
 }
 
-fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &CompetingRisksSpec) -> Result<(CrGroupVec, usize), StatsError> {
+fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &CompetingRisksSpec) -> Result<CrExtraction, StatsError> {
     let n_vars = mv.variables.len();
     if n_vars < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "competing-risks columns (time + status)", required: 2, actual: n_vars });
     }
-    let numeric_cols: Vec<usize> = (0..n_vars).filter(|&i| mv_column_has_numbers(&mv.variables[i])).collect();
+    let numeric_cols: Vec<usize> = (0..n_vars).filter(|&i| mv_column_is_numeric_candidate(&mv.variables[i])).collect();
     let time_col = match cr_spec.time_column {
         Some(idx) if idx < n_vars => idx,
         Some(idx) => return Err(StatsError::InvalidParameter { name: "time_column", value: idx as f64 }),
-        None => *numeric_cols.first().ok_or(StatsError::EmptyInput)?,
+        None => numeric_cols
+            .iter()
+            .copied()
+            .find(|&i| title_matches_any(&mv.variables[i].title, &["time", "surv", "follow", "dur"]))
+            .or_else(|| numeric_cols.first().copied())
+            .ok_or(StatsError::EmptyInput)?,
     };
     let status_col = match cr_spec.status_column {
         Some(idx) if idx < n_vars && idx != time_col => idx,
         Some(idx) => return Err(StatsError::InvalidParameter { name: "status_column", value: idx as f64 }),
-        None => *numeric_cols.iter().find(|&&i| i != time_col).ok_or(StatsError::InvalidParameter { name: "status_column", value: 1.0 })?,
+        None => numeric_cols
+            .iter()
+            .copied()
+            .find(|&i| i != time_col && title_matches_any(&mv.variables[i].title, &["status", "event", "cause", "censor"]))
+            .or_else(|| numeric_cols.iter().copied().find(|&i| i != time_col))
+            .ok_or(StatsError::InvalidParameter { name: "status_column", value: 1.0 })?,
     };
     let group_col = match cr_spec.group_column {
         Some(idx) if idx < n_vars && idx != time_col && idx != status_col => Some(idx),
@@ -745,13 +840,58 @@ fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &Co
     let mut map: BTreeMap<String, Vec<CompetingRiskObservation>> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut omitted_rows = 0_usize;
-    for row in 0..mv.row_count() {
-        let t_opt = mv.variables[time_col].cells.get(row).and_then(|c| c.active_number());
-        let s_opt = mv.variables[status_col].cells.get(row).and_then(|c| c.active_number());
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Survival, 0);
+    let mut time_non_num = 0_usize;
+    let mut status_non_num = 0_usize;
+
+    let active_end = (0..mv.row_count())
+        .rfind(|&r| {
+            mv.variables[time_col].cells.get(r).is_some_and(|c| !c.is_empty() || c.excluded)
+                || mv.variables[status_col].cells.get(r).is_some_and(|c| !c.is_empty() || c.excluded)
+                || group_col.is_some_and(|gc| mv.variables[gc].cells.get(r).is_some_and(|c| !c.is_empty() || c.excluded))
+        })
+        .map_or(0, |r| r + 1);
+
+    for row in 0..active_end {
+        let t_cell = mv.variables[time_col].cells.get(row);
+        let s_cell = mv.variables[status_col].cells.get(row);
+        let g_cell = group_col.and_then(|gc| mv.variables[gc].cells.get(row));
+
+        let t_excl = t_cell.is_some_and(|c| c.excluded);
+        let s_excl = s_cell.is_some_and(|c| c.excluded);
+        let g_excl = g_cell.is_some_and(|c| c.excluded);
+        if t_excl {
+            accounting.excluded_cells += 1;
+        }
+        if s_excl {
+            accounting.excluded_cells += 1;
+        }
+        if g_excl {
+            accounting.excluded_cells += 1;
+        }
+        let t_nn = t_cell.is_some_and(is_ignored_non_numeric_cell);
+        let s_nn = s_cell.is_some_and(is_ignored_non_numeric_cell);
+        if t_nn {
+            time_non_num += 1;
+        }
+        if s_nn {
+            status_non_num += 1;
+        }
+
+        let has_any = t_cell.is_some_and(|c| !c.is_empty() || c.excluded)
+            || s_cell.is_some_and(|c| !c.is_empty() || c.excluded)
+            || g_cell.is_some_and(|c| !c.is_empty() || c.excluded);
+        if !has_any {
+            continue;
+        }
+
         let g_opt = match group_col {
             Some(gc) => mv_cell_group_token(&mv.variables[gc], row),
             None => Some(String::from("All subjects")),
         };
+        let t_opt = t_cell.and_then(Cell::active_number);
+        let s_opt = s_cell.and_then(Cell::active_number);
+
         if let (Some(t), Some(code), Some(glbl)) = (t_opt, s_opt, g_opt) {
             if !t.is_finite() || t < 0.0 {
                 return Err(StatsError::InvalidParameter { name: "survival_time", value: t });
@@ -764,11 +904,11 @@ fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &Co
                 entry.push(CompetingRiskObservation { time: normalize_time(t), status });
             } else {
                 omitted_rows += 1;
+                record_omitted_row_reason(&mut accounting, false, false, true);
             }
-        } else if mv.variables[time_col].cells.get(row).is_some_and(|c| !c.is_empty())
-            || mv.variables[status_col].cells.get(row).is_some_and(|c| !c.is_empty())
-        {
+        } else {
             omitted_rows += 1;
+            record_omitted_row_reason(&mut accounting, t_excl || s_excl || g_excl, t_nn || s_nn, false);
         }
     }
     if let Some(gc) = group_col {
@@ -786,8 +926,20 @@ fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &Co
         }
         order = sorted_labels;
     }
-    let groups = order.into_iter().filter_map(|lbl| map.remove(&lbl).map(|obs| (lbl, obs))).collect();
-    Ok((groups, omitted_rows))
+    let groups: Vec<CrGroup> = order
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, lbl)| map.remove(&lbl).map(|observations| CrGroup { source_index: idx, label: lbl, observations }))
+        .collect();
+    let mut ignored_non_numeric = Vec::new();
+    if time_non_num > 0 {
+        ignored_non_numeric.push((mv.variables[time_col].title.clone(), time_non_num));
+    }
+    if status_non_num > 0 {
+        ignored_non_numeric.push((mv.variables[status_col].title.clone(), status_non_num));
+    }
+    accounting.ignored_non_numeric_cells = time_non_num + status_non_num;
+    Ok(CrExtraction { groups, omitted_rows, ignored_non_numeric, accounting })
 }
 
 fn append_gray_results(out: &mut ResultSheet, gp: &GrayTestResult, gc: &GrayTestResult, spec: &AnalysisSpec) {
@@ -862,7 +1014,7 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
         return Err(StatsError::InvalidParameter { name: "gray_rho", value: cr_spec.gray_rho });
     }
 
-    let (groups, omitted_rows) = match &sheet.archetype {
+    let mut extraction = match &sheet.archetype {
         TableArchetype::Survival(table) => extract_cr_survival_groups(table, &spec.selected_data_sets, cr_spec)?,
         TableArchetype::MultipleVariables(mv) => extract_cr_mv_groups(mv, cr_spec)?,
         other => {
@@ -870,20 +1022,22 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
         }
     };
 
-    if groups.is_empty() {
+    if extraction.groups.is_empty() {
         return Err(StatsError::EmptyInput);
     }
 
     let confidence = spec.confidence_level;
-    let mut cohorts = Vec::with_capacity(groups.len());
-    for (lbl, obs) in &groups {
-        cohorts.push(aalen_johansen_cif(lbl.clone(), obs, confidence, cr_spec.log_log_ci)?);
+    let mut cohorts = Vec::with_capacity(extraction.groups.len());
+    for g in &extraction.groups {
+        cohorts.push(aalen_johansen_cif(g.label.clone(), &g.observations, confidence, cr_spec.log_log_ci)?);
     }
 
-    let (gray_primary, gray_competing) = if groups.len() >= 2 {
+    let (gray_primary, gray_competing) = if extraction.groups.len() >= 2 {
+        let gray_groups: Vec<(String, Vec<CompetingRiskObservation>)> =
+            extraction.groups.iter().map(|g| (g.label.clone(), g.observations.clone())).collect();
         (
-            Some(gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, cr_spec.gray_rho)?),
-            Some(gray_k_sample_test(&groups, CompetingRiskStatus::CompetingEvent, cr_spec.gray_rho)?),
+            Some(gray_k_sample_test(&gray_groups, CompetingRiskStatus::PrimaryEvent, cr_spec.gray_rho)?),
+            Some(gray_k_sample_test(&gray_groups, CompetingRiskStatus::CompetingEvent, cr_spec.gray_rho)?),
         )
     } else {
         (None, None)
@@ -891,6 +1045,12 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
 
     let mut out = init_result_sheet(spec)?;
     let total_subjects: usize = cohorts.iter().map(|c| c.n_total).sum();
+    let total_primary: usize = cohorts.iter().map(|c| c.n_primary).sum();
+    let total_competing: usize = cohorts.iter().map(|c| c.n_competing).sum();
+    let total_censored: usize = cohorts.iter().map(|c| c.n_censored).sum();
+    extraction.accounting.analyzed = total_subjects;
+    extraction.accounting.events = Some(total_primary + total_competing);
+    extraction.accounting.censored = Some(total_censored);
     push_scalar(&mut out, "Total subjects", None, total_subjects as f64);
     push_scalar(&mut out, "Groups", None, cohorts.len() as f64);
 
@@ -906,12 +1066,13 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
         String::from("Final competing CIF"),
         format!("Competing {ci_pct:.0}% CI"),
     ]);
-    for (idx, c) in cohorts.iter().enumerate() {
-        push_scalar(&mut out, "Final CIF (primary)", Some(idx), c.final_cif_primary);
-        push_scalar(&mut out, "Final CIF (competing)", Some(idx), c.final_cif_competing);
-        push_scalar(&mut out, "Primary events", Some(idx), c.n_primary as f64);
-        push_scalar(&mut out, "Competing events", Some(idx), c.n_competing as f64);
-        push_scalar(&mut out, "Censored", Some(idx), c.n_censored as f64);
+    for (g, c) in extraction.groups.iter().zip(cohorts.iter()) {
+        let src_idx = Some(g.source_index);
+        push_scalar(&mut out, "Final CIF (primary)", src_idx, c.final_cif_primary);
+        push_scalar(&mut out, "Final CIF (competing)", src_idx, c.final_cif_competing);
+        push_scalar(&mut out, "Primary events", src_idx, c.n_primary as f64);
+        push_scalar(&mut out, "Competing events", src_idx, c.n_competing as f64);
+        push_scalar(&mut out, "Censored", src_idx, c.n_censored as f64);
         summary_tab.push_row(
             c.label.clone(),
             [
@@ -940,7 +1101,7 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
     }
 
     // Per-cohort CIF curve tabs + FittedCurveOverlay for primary CIF.
-    for (idx, c) in cohorts.iter().enumerate() {
+    for (idx, (g, c)) in extraction.groups.iter().zip(cohorts.iter()).enumerate() {
         let mut tab = TabBuilder::new(format!("cr-cif-{idx}"), format!("CIF schedule: {}", c.label), ResultTabKind::CurveCoordinates).headers([
             String::from("Time"),
             String::from("At Risk"),
@@ -986,7 +1147,7 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
         }
         out.tabs.push(tab.build());
         out.fitted_curves.push(FittedCurveOverlay {
-            data_set_index: idx,
+            data_set_index: g.source_index,
             equation_id: String::from("aalen_johansen_cif"),
             converged: true,
             ambiguous: false,
@@ -994,7 +1155,9 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
         });
     }
 
-    append_listwise_filtered_checklist_and_footnote(&mut out, "Competing-risks CIF", omitted_rows, total_subjects);
+    out.observation_accounting = Some(extraction.accounting);
+    append_listwise_filtered_checklist_and_footnote(&mut out, "Competing-risks CIF", extraction.omitted_rows, total_subjects);
+    append_ignored_text_checklist_and_footnote(&mut out, "Competing-risks CIF", &extraction.ignored_non_numeric);
 
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)

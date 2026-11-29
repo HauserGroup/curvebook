@@ -713,20 +713,6 @@ fn transform_cov_from_standardized(cov_z: &DenseMatrix, means: &[f64], scales: &
     Ok(DenseMatrix::from_row_major(p, p, out)?)
 }
 
-fn center_logistic_design(x: &DenseMatrix, means: &[f64], has_const_intercept: bool) -> Result<DenseMatrix, StatsError> {
-    let n = x.nrows();
-    let p = x.ncols();
-    let mut c_flat = Vec::with_capacity(n * p);
-    for r in 0..n {
-        for j in 0..p {
-            let raw = x.get(r, j).unwrap_or(0.0);
-            let shift = if has_const_intercept && j > 0 { means[j] } else { 0.0 };
-            c_flat.push(raw - shift);
-        }
-    }
-    Ok(DenseMatrix::from_row_major(n, p, c_flat)?)
-}
-
 fn uncenter_beta(beta_c: &[f64], means: &[f64], scales: &[f64], has_const_intercept: bool) -> Vec<f64> {
     let p = beta_c.len();
     let mut beta = vec![0.0_f64; p];
@@ -823,7 +809,6 @@ fn run_logistic_irls_solver(x: &DenseMatrix, y_binary: &[f64], beta: &mut [f64],
 }
 
 fn logistic_irls_loop(
-    x: &DenseMatrix,
     z_mat: &DenseMatrix,
     means: &[f64],
     scales: &[f64],
@@ -851,21 +836,15 @@ fn logistic_irls_loop(
     }
 
     // Phase 2: Separation confirmed geometrically or by Fisher collapse — solve penalized IRLS
-    // on centered predictors and report unpenalized non-convergence alongside the safeguard flag.
-    let c_mat = center_logistic_design(x, means, has_const_intercept)?;
-    let mut beta_c = vec![0.0_f64; p];
+    // directly in affine-standardized coordinates so the ridge safeguard (and resulting OR/SD
+    // and Wald P values) is invariant to predictor measurement units (Albert & Anderson 1984).
+    let mut beta_z_p2 = vec![0.0_f64; p];
     if has_const_intercept && p > 0 {
-        beta_c[0] = init_b0;
+        beta_z_p2[0] = init_b0;
     }
-    let _ = run_logistic_irls_solver(&c_mat, y_binary, &mut beta_c, 1.0e-2, 60)?;
-    let unit_scales = vec![1.0_f64; p];
-    let beta_p2 = uncenter_beta(&beta_c, means, &unit_scales, has_const_intercept);
-    if has_const_intercept && p > 0 {
-        beta_z[0] = beta_c[0];
-    }
-    for j in start..p {
-        beta_z[j] = beta_c[j] * scales[j];
-    }
+    let _ = run_logistic_irls_solver(z_mat, y_binary, &mut beta_z_p2, 1.0e-2, 60)?;
+    let beta_p2 = uncenter_beta(&beta_z_p2, means, scales, has_const_intercept);
+    beta_z.copy_from_slice(&beta_z_p2);
     Ok((beta_p2, false, true))
 }
 
@@ -956,7 +935,7 @@ fn multiple_logistic_regression_with_options(
     if has_const_intercept {
         beta_z[0] = (p_bar / (1.0 - p_bar)).ln();
     }
-    let (beta, converged, separation_detected) = logistic_irls_loop(x, &z_mat, &means, &scales, has_const_intercept, y_binary, &mut beta_z)?;
+    let (beta, converged, separation_detected) = logistic_irls_loop(&z_mat, &means, &scales, has_const_intercept, y_binary, &mut beta_z)?;
 
     // Recompute unpenalized log-likelihood & Fisher information covariance matrix I_z(theta)^{-1}
     // in standardized coordinates (McCullagh & Nelder 1989, §2.5 & §4.3; Albert & Anderson 1984)
@@ -996,7 +975,13 @@ fn multiple_logistic_regression_with_options(
     let (beta_cis, used_profile_ci) =
         if ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode == GlmDispersionMode::Canonical && converged && !separation_detected
         {
-            (profile_ci_logistic(x, y_binary, &beta, &se_canonical, ll_unpen, confidence)?, true)
+            let prof = profile_ci_logistic(x, y_binary, &beta, &se_canonical, ll_unpen, confidence)?;
+            if prof.iter().all(|&(lo, hi)| !lo.is_nan() && !hi.is_nan()) {
+                (prof, true)
+            } else {
+                let wald: Vec<(f64, f64)> = (0..p).map(|j| (beta[j] - z_crit * se_effective[j], beta[j] + z_crit * se_effective[j])).collect();
+                (wald, false)
+            }
         } else {
             let wald: Vec<(f64, f64)> = (0..p).map(|j| (beta[j] - z_crit * se_effective[j], beta[j] + z_crit * se_effective[j])).collect();
             (wald, false)
@@ -1447,7 +1432,13 @@ fn multiple_poisson_regression_with_options(
     let (beta_cis, used_profile_ci) =
         if ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode != GlmDispersionMode::RobustSandwich && converged {
             let quasi_disp = (dispersion_mode == GlmDispersionMode::QuasiPoisson).then_some((dispersion, df_resid));
-            (profile_ci_poisson(x, y_counts, &beta, &se_effective, ll_curr, quasi_disp, confidence)?, true)
+            let prof = profile_ci_poisson(x, y_counts, &beta, &se_effective, ll_curr, quasi_disp, confidence)?;
+            if prof.iter().all(|&(lo, hi)| !lo.is_nan() && !hi.is_nan()) {
+                (prof, true)
+            } else {
+                let wald: Vec<(f64, f64)> = (0..p).map(|j| (beta[j] - crit_val * se_effective[j], beta[j] + crit_val * se_effective[j])).collect();
+                (wald, false)
+            }
         } else {
             let wald: Vec<(f64, f64)> = (0..p).map(|j| (beta[j] - crit_val * se_effective[j], beta[j] + crit_val * se_effective[j])).collect();
             (wald, false)
@@ -1472,14 +1463,32 @@ fn multiple_poisson_regression_with_options(
         });
     }
 
-    let lr_chi2 = (dev_null - dev_resid).max(0.0);
+    let raw_dev_diff = (dev_null - dev_resid).max(0.0);
     let lr_df = if has_const_intercept { (p - 1).max(1) as f64 } else { p as f64 };
-    let lr_p = chi2_sf(lr_chi2, lr_df)?;
-
     let pf = p as f64;
-    let aic = -2.0 * ll_curr + 2.0 * pf;
-    let aicc = if nf - pf - 1.0 > 0.0 { aic + (2.0 * pf * (pf + 1.0)) / (nf - pf - 1.0) } else { f64::INFINITY };
-    let bic = -2.0 * ll_curr + pf * nf.ln();
+    let (lr_chi2, lr_p, aic, aicc, bic) = if dispersion_mode == GlmDispersionMode::QuasiPoisson {
+        // Quasi-Poisson omnibus deviance F-test (McCullagh & Nelder 1989, §9.2; R `anova(..., test="F")`)
+        // and quasi-likelihood information criteria QAIC / QAICc (Burnham & Anderson 2002, §2.4,
+        // with K = p + 1 including the estimated dispersion parameter phi).
+        if dispersion.is_finite() && dispersion > 0.0 {
+            let scaled_dev = raw_dev_diff / dispersion;
+            let quasi_f = scaled_dev / lr_df;
+            let p_val = if df_resid > 0.0 && quasi_f.is_finite() { f_sf(quasi_f, lr_df, df_resid)? } else { f64::NAN };
+            let k_q = pf + 1.0;
+            let qaic = -2.0 * ll_curr / dispersion + 2.0 * k_q;
+            let qaicc = if nf - k_q - 1.0 > 0.0 { qaic + (2.0 * k_q * (k_q + 1.0)) / (nf - k_q - 1.0) } else { f64::INFINITY };
+            let qbic = -2.0 * ll_curr / dispersion + k_q * nf.ln();
+            (scaled_dev, p_val, qaic, qaicc, qbic)
+        } else {
+            (f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN)
+        }
+    } else {
+        let p_val = chi2_sf(raw_dev_diff, lr_df)?;
+        let aic_v = -2.0 * ll_curr + 2.0 * pf;
+        let aicc_v = if nf - pf - 1.0 > 0.0 { aic_v + (2.0 * pf * (pf + 1.0)) / (nf - pf - 1.0) } else { f64::INFINITY };
+        let bic_v = -2.0 * ll_curr + pf * nf.ln();
+        (raw_dev_diff, p_val, aic_v, aicc_v, bic_v)
+    };
 
     let result = MultiplePoissonResult {
         n,
@@ -2027,7 +2036,7 @@ fn build_mv_glm_design(mv: &curvebook_doc::MultipleVariablesTable, selected: &[u
     let pred_refs: Vec<FormulaPredictorColumn<'_>> = owned_preds.iter().map(OwnedFormulaPred::as_col).collect();
     let compiled = compile_formula_design(&pred_refs, &primary_local, CategoricalCoding::ReferenceFirstNoInterceptFull)?;
     let n_cols = compiled.matrix.ncols();
-    if compiled.has_intercept && n_cols <= 1 {
+    if compiled.has_intercept && n_cols <= 1 && !primary_local.terms.is_empty() {
         return Err(StatsError::ZeroVariance { context: "GLM categorical predictor has fewer than 2 levels after complete-case filtering" });
     }
     if n_obs <= n_cols {
@@ -3091,6 +3100,9 @@ fn append_deviance_nested_comparison(
     red_df: f64,
     full_aicc: f64,
     red_aicc: f64,
+    full_converged: bool,
+    red_converged: bool,
+    quasi_phi: Option<f64>,
     p_fmt: PValueFormat,
     alpha: f64,
 ) -> Result<(), StatsError> {
@@ -3101,7 +3113,55 @@ fn append_deviance_nested_comparison(
     };
     let df_diff = df_small - df_big;
     let delta_aicc = aicc_big - aicc_small;
-    let (chi2, p_val) = if df_diff > 0.0 {
+    let both_converged = full_converged && red_converged;
+    let dev_tol = 1e-6 * dev_small.abs().max(dev_big.abs()).max(1.0);
+    let dev_order_ok = dev_big.is_finite() && dev_small.is_finite() && dev_big <= dev_small + dev_tol;
+
+    if let Some(phi) = quasi_phi {
+        let phi_ok = phi.is_finite() && phi > 0.0;
+        let (scaled_dev, quasi_f, p_val) = if df_diff > 0.0 && df_big > 0.0 && both_converged && dev_order_ok && phi_ok {
+            let s_dev = (dev_small - dev_big).max(0.0) / phi;
+            let f_val = s_dev / df_diff;
+            (s_dev, f_val, f_sf(f_val, df_diff, df_big)?)
+        } else {
+            (f64::NAN, f64::NAN, f64::NAN)
+        };
+        push_scalar(out, "Nested Quasi-F", None, quasi_f);
+        push_scalar(out, "Nested F", None, quasi_f);
+        push_scalar(out, "Nested LRT chi2", None, scaled_dev);
+        push_scalar(out, "Nested LRT df", None, df_diff);
+        push_scalar(out, "Nested LRT df2", None, df_big);
+        push_scalar(out, "Nested LRT P", None, p_val);
+        push_scalar(out, "Delta QAICc (full - reduced)", None, delta_aicc);
+        push_scalar(out, "Delta AICc (full - reduced)", None, delta_aicc);
+
+        let mut kv =
+            KvTabBuilder::new("glm-nested-comparison", "Nested quasi-Poisson deviance F comparison", ResultTabKind::ModelComparison, "Value")
+                .num("Full model deviance", dev_big)
+                .num("Reduced model deviance", dev_small)
+                .num("Full model residual df", df_big)
+                .num("Reduced model residual df", df_small)
+                .num("Dispersion (phi_full)", phi)
+                .num("Scaled deviance (Delta D / phi)", scaled_dev)
+                .num("Quasi-F statistic", quasi_f)
+                .num("Numerator df", df_diff)
+                .num("Denominator df (full)", df_big)
+                .p("Quasi-F P value", p_val, p_fmt, alpha)
+                .num("Full model QAICc", aicc_big)
+                .num("Reduced model QAICc", aicc_small)
+                .num("Delta QAICc (full - reduced)", delta_aicc);
+        if df_diff <= 0.0 {
+            kv = kv.footnote("Nested quasi-F comparison requires strictly different residual degrees of freedom between the two models.");
+        } else if !both_converged {
+            kv = kv.footnote("Nested quasi-F test omitted because at least one model did not converge.");
+        } else if !dev_order_ok {
+            kv = kv.footnote("Nested quasi-F test omitted because the larger model had higher residual deviance than the reduced model (models may not be strictly nested).");
+        }
+        out.tabs.push(kv.build());
+        return Ok(());
+    }
+
+    let (chi2, p_val) = if df_diff > 0.0 && both_converged && dev_order_ok {
         let c = (dev_small - dev_big).max(0.0);
         (c, chi2_sf(c, df_diff)?)
     } else {
@@ -3126,6 +3186,10 @@ fn append_deviance_nested_comparison(
             .num("Delta AICc (full - reduced)", delta_aicc);
     if df_diff <= 0.0 {
         kv = kv.footnote("Nested deviance LRT requires strictly different residual degrees of freedom between the two models.");
+    } else if !both_converged {
+        kv = kv.footnote("Nested deviance LRT omitted because at least one model did not converge.");
+    } else if !dev_order_ok {
+        kv = kv.footnote("Nested deviance LRT omitted because the larger model had higher residual deviance than the reduced model (models may not be strictly nested).");
     }
     out.tabs.push(kv.build());
     Ok(())
@@ -3594,6 +3658,9 @@ fn populate_logistic_glm_sheet(
             red_df,
             res.aicc,
             red_b.result.aicc,
+            res.converged,
+            red_b.result.converged,
+            None,
             p_fmt,
             confidence.alpha(),
         )?;
@@ -3673,6 +3740,12 @@ fn populate_poisson_glm_sheet(
     push_scalar(out, "Pearson dispersion", None, res.dispersion_pearson);
     push_scalar(out, "LR chi-square", None, res.lr_chi2);
     push_scalar(out, "LR P value", None, res.lr_p);
+    if glm_spec.dispersion_mode == GlmDispersionMode::QuasiPoisson {
+        let quasi_f = if res.lr_df > 0.0 { res.lr_chi2 / res.lr_df } else { f64::NAN };
+        push_scalar(out, "Quasi-F", None, quasi_f);
+        push_scalar(out, "QAIC", None, res.aic);
+        push_scalar(out, "QAICc", None, res.aicc);
+    }
     push_scalar(out, "AIC", None, res.aic);
     push_scalar(out, "AICc", None, res.aicc);
     push_scalar(out, "McFadden R squared", None, mcfadden_r2);
@@ -3758,14 +3831,34 @@ fn populate_poisson_glm_sheet(
             RegressionCiMethod::Wald,
             confidence,
         )?;
+        let (full_aicc, red_aicc, quasi_phi) = if glm_spec.dispersion_mode == GlmDispersionMode::QuasiPoisson {
+            // Burnham & Anderson (2002, §2.4): evaluate both models' QAICc at the global (full)
+            // model's dispersion parameter phi_full and compare via quasi-F on (Delta df, df_full).
+            let phi_global = if red_b.result.df_residual >= res.df_residual { res.dispersion_pearson } else { red_b.result.dispersion_pearson };
+            let nf = res.n as f64;
+            let qaicc_at = |ll: f64, n_params: usize| -> f64 {
+                if !phi_global.is_finite() || phi_global <= 0.0 {
+                    return f64::NAN;
+                }
+                let k_q = (n_params as f64) + 1.0;
+                let qaic = -2.0 * ll / phi_global + 2.0 * k_q;
+                if nf - k_q - 1.0 > 0.0 { qaic + (2.0 * k_q * (k_q + 1.0)) / (nf - k_q - 1.0) } else { f64::INFINITY }
+            };
+            (qaicc_at(res.log_lik_model, res.terms.len()), qaicc_at(red_b.result.log_lik_model, red_b.result.terms.len()), Some(phi_global))
+        } else {
+            (res.aicc, red_b.result.aicc, None)
+        };
         append_deviance_nested_comparison(
             out,
             res.deviance_residual,
             red_b.result.deviance_residual,
             res.df_residual,
             red_b.result.df_residual,
-            res.aicc,
-            red_b.result.aicc,
+            full_aicc,
+            red_aicc,
+            res.converged,
+            red_b.result.converged,
+            quasi_phi,
             p_fmt,
             confidence.alpha(),
         )?;

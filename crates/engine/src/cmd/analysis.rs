@@ -2508,12 +2508,17 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
         }
         AnalysisKind::FitSplineLowess(sp) => validate_spline_lowess_spec_semantics(sp)?,
         AnalysisKind::AreaUnderCurve(auc) => validate_area_under_curve_spec_semantics(auc)?,
-        AnalysisKind::OneWayAnova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true)?,
-        AnalysisKind::Ancova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true)?,
-        AnalysisKind::FactorialAnova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true)?,
-        AnalysisKind::NestedComparison(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true)?,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => validate_multiplicity_spec_semantics(multiplicity, true)?,
-        AnalysisKind::MultipleRowTTests(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, false)?,
+        AnalysisKind::OneWayAnova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true)?,
+        AnalysisKind::Ancova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true)?,
+        AnalysisKind::FactorialAnova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true)?,
+        AnalysisKind::NestedComparison(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true)?,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            validate_multiplicity_spec_semantics(multiplicity, true, true)?
+        }
+        AnalysisKind::MultipleRowTTests(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, false, false)?,
+        AnalysisKind::CompetingRisks(cr) if !cr.gray_rho.is_finite() || cr.gray_rho < 0.0 => {
+            return Err(EngineError::with_code(ErrorCode::BadInput, "`gray_rho` must be finite and >= 0"));
+        }
         _ => {}
     }
     Ok(())
@@ -2535,7 +2540,10 @@ fn validate_selected_pairs_list(pairs: &[(usize, usize)]) -> Result<(), EngineEr
     Ok(())
 }
 
-fn validate_multiplicity_spec_semantics(mult: &MultiplicitySpec, allow_selected_pairs: bool) -> Result<(), EngineError> {
+fn validate_multiplicity_spec_semantics(mult: &MultiplicitySpec, allow_selected_pairs: bool, allow_control_column: bool) -> Result<(), EngineError> {
+    if !allow_control_column && (mult.control_column.is_some() || matches!(mult.method, MultiplicityMethod::Dunnett { .. })) {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "`control_column` and `Dunnett` are not supported for this analysis kind"));
+    }
     if let Some(pairs) = mult.selected_pairs.as_deref() {
         if !allow_selected_pairs {
             return Err(EngineError::with_code(ErrorCode::BadInput, "`selected_pairs` is not supported for this analysis kind"));
@@ -2661,9 +2669,6 @@ fn validate_nonlinear_spec_semantics(nl: &NonlinearFitSpec) -> Result<(), Engine
         }
     }
     if nl.parameter_rules.is_empty() && nl.relational_constraints.is_empty() {
-        return Ok(());
-    }
-    if nl.plot_distribution.is_some() && nl.parameter_rules.is_empty() && nl.relational_constraints.is_empty() {
         return Ok(());
     }
     let model = resolve_model_from_spec(nl)
@@ -3150,9 +3155,9 @@ fn is_key_allowed_for_transform(tr: &TransformAnalysisSpec, key: &str) -> bool {
     }
 }
 
-fn is_key_allowed_for_multiplicity(mult: &MultiplicitySpec, key: &str, allow_selected_pairs: bool) -> bool {
+fn is_key_allowed_for_multiplicity(mult: &MultiplicitySpec, key: &str, allow_selected_pairs: bool, allow_control_column: bool) -> bool {
     matches!(key, "multiplicity" | "report_confidence_intervals" | "alpha")
-        || (MultiplicitySpec::supports_control_column(mult.method) && key == "control_column")
+        || (allow_control_column && MultiplicitySpec::supports_control_column(mult.method) && key == "control_column")
         || (allow_selected_pairs && MultiplicitySpec::supports_selected_pairs(mult.method) && key == "selected_pairs")
 }
 
@@ -3262,19 +3267,19 @@ fn is_key_allowed_for_stats(kind: &AnalysisKind, key: &str, allow_ui_update_comp
         AnalysisKind::PassingBablok(_) => matches!(key, "x_column" | "y_column"),
         AnalysisKind::MultipleRowTTests(mr) => {
             matches!(key, "paired" | "nonparametric" | "assume_equal_sd" | "lognormal_mode")
-                || is_key_allowed_for_multiplicity(&mr.multiplicity, key, false)
+                || is_key_allowed_for_multiplicity(&mr.multiplicity, key, false, false)
         }
         AnalysisKind::OneWayAnova(spec) => {
             matches!(key, "mixed_effects_reml" | "df_method" | "residual_covariance" | "compute_effect_sizes")
                 || (matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
                     && key == "geisser_greenhouse")
-                || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true)
+                || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
         }
         AnalysisKind::Ancova(spec) => {
             matches!(
                 key,
                 "response_column" | "group_column" | "covariate_columns" | "ss_type" | "test_homogeneity_of_slopes" | "compute_effect_sizes"
-            ) || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true)
+            ) || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
         }
         AnalysisKind::FactorialAnova(spec) => {
             matches!(
@@ -3300,10 +3305,10 @@ fn is_key_allowed_for_stats(kind: &AnalysisKind, key: &str, allow_ui_update_comp
                     | "formula"
                     | "three_way_rm_factors"
                     | "emit_consolidated_data_tab"
-            ) || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true)
+            ) || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
         }
         AnalysisKind::NestedComparison(spec) => {
-            matches!(key, "two_group_t_test" | "df_method") || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true)
+            matches!(key, "two_group_t_test" | "df_method") || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
         }
         AnalysisKind::Contingency(c) => {
             matches!(
@@ -3333,7 +3338,7 @@ fn is_key_allowed_for_stats(kind: &AnalysisKind, key: &str, allow_ui_update_comp
                     | "ratio_median_ci"
                     | "mv_status_columns"
                     | "mv_group_columns"
-            ) || is_key_allowed_for_multiplicity(multiplicity, key, true)
+            ) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => {
             matches!(
@@ -3916,8 +3921,10 @@ fn resolve_fit_shorthand(
         other => {
             if get_builtin_model(other).is_some() {
                 other
-            } else if explicit_dsl.is_some() {
-                "custom_dsl"
+            } else if let Some(dsl) = explicit_dsl {
+                let mut fit = NonlinearFitSpec::new(explicit_eq.unwrap_or(other));
+                fit.custom_dsl = Some(dsl.to_owned());
+                return Ok(AnalysisKind::NonlinearRegression(fit));
             } else if let Some(user_eq) = lookup_user_eq(other) {
                 let mut fit = NonlinearFitSpec::new(user_eq.id);
                 fit.custom_dsl = Some(user_eq.dsl_source);
@@ -4396,7 +4403,7 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
         }
         AnalysisKind::MultipleRowTTests(spec) => {
             apply_enum_field(norm, "lognormal_mode", &mut spec.lognormal_mode, "`lognormal_mode`")?;
-            apply_multiplicity_override(&mut spec.multiplicity, norm, false)?;
+            apply_multiplicity_override(&mut spec.multiplicity, norm, false, false)?;
         }
         AnalysisKind::OneWayAnova(spec) => {
             if let OneWayMethod::RepeatedMeasures { ref mut geisser_greenhouse }
@@ -4406,15 +4413,15 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
             }
             apply_enum_field(norm, "df_method", &mut spec.df_method, "`df_method`")?;
             apply_enum_field(norm, "residual_covariance", &mut spec.residual_covariance, "`residual_covariance`")?;
-            apply_multiplicity_override(&mut spec.multiplicity, norm, true)?;
+            apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
         }
         AnalysisKind::Ancova(spec) => {
             apply_enum_field(norm, "ss_type", &mut spec.ss_type, "ANCOVA `ss_type`")?;
-            apply_multiplicity_override(&mut spec.multiplicity, norm, true)?;
+            apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
         }
         AnalysisKind::NestedComparison(spec) => {
             apply_enum_field(norm, "df_method", &mut spec.df_method, "`df_method`")?;
-            apply_multiplicity_override(&mut spec.multiplicity, norm, true)?;
+            apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
         }
         AnalysisKind::FactorialAnova(spec) => {
             apply_enum_field(norm, "ss_type", &mut spec.ss_type, "`ss_type`")?;
@@ -4424,7 +4431,7 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
             apply_enum_field(norm, "sphericity_correction", &mut spec.sphericity_correction, "`sphericity_correction`")?;
             apply_enum_field(norm, "reml_zero_variance_policy", &mut spec.reml_zero_variance_policy, "`reml_zero_variance_policy`")?;
             apply_enum_field(norm, "comparison_family_mode", &mut spec.comparison_family_mode, "`comparison_family_mode`")?;
-            apply_multiplicity_override(&mut spec.multiplicity, norm, true)?;
+            apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
         }
         AnalysisKind::PValueStack(spec) => {
             apply_enum_field(norm, "method", &mut spec.method, "P-value stack `method`")?;
@@ -4476,7 +4483,7 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
         AnalysisKind::Survival(spec) => match spec {
             SurvivalAnalysisSpec::KaplanMeier { multiplicity, treat_other_as, .. } => {
                 apply_enum_field(norm, "treat_other_as", treat_other_as, "`treat_other_as`")?;
-                apply_multiplicity_override(multiplicity, norm, true)?;
+                apply_multiplicity_override(multiplicity, norm, true, true)?;
             }
             SurvivalAnalysisSpec::CoxProportionalHazards { reference_levels, tie_method, ci_method, treat_other_as, .. } => {
                 if let Some(rl) = norm.get("reference_levels") {
@@ -4654,7 +4661,12 @@ fn parse_selected_pairs_json(val: &Value) -> Result<Vec<(usize, usize)>, EngineE
     Ok(pairs)
 }
 
-fn apply_multiplicity_override(mult: &mut MultiplicitySpec, params: &Value, allow_selected_pairs: bool) -> Result<(), EngineError> {
+fn apply_multiplicity_override(
+    mult: &mut MultiplicitySpec,
+    params: &Value,
+    allow_selected_pairs: bool,
+    allow_control_column: bool,
+) -> Result<(), EngineError> {
     if let Some(m_val) = params.get("multiplicity")
         && !m_val.is_null()
     {
@@ -4669,6 +4681,9 @@ fn apply_multiplicity_override(mult: &mut MultiplicitySpec, params: &Value, allo
         } else if let Ok(parsed) = serde_json::from_value::<MultiplicitySpec>(m_val.clone()) {
             *mult = parsed;
         } else if m_val.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("dunnett")) {
+            if !allow_control_column {
+                return Err(EngineError::with_code(ErrorCode::BadInput, "`Dunnett` is not supported for this analysis kind"));
+            }
             mult.method = MultiplicityMethod::Dunnett { control_column: 0 };
             mult.control_column = None;
             mult.selected_pairs = None;
@@ -4694,6 +4709,9 @@ fn apply_multiplicity_override(mult: &mut MultiplicitySpec, params: &Value, allo
             }
         }
     }
+    if !allow_control_column && matches!(mult.method, MultiplicityMethod::Dunnett { .. }) {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "`Dunnett` is not supported for this analysis kind"));
+    }
     let has_non_null_ctrl = params.get("control_column").is_some_and(|v| !v.is_null());
     let has_non_null_pairs = params.get("selected_pairs").is_some_and(|v| !v.is_null());
     if has_non_null_ctrl && has_non_null_pairs {
@@ -4705,6 +4723,8 @@ fn apply_multiplicity_override(mult: &mut MultiplicitySpec, params: &Value, allo
     } else if let Some(ctrl_val) = params.get("control_column") {
         if ctrl_val.is_null() {
             mult.control_column = None;
+        } else if !allow_control_column {
+            return Err(EngineError::with_code(ErrorCode::BadInput, "`control_column` is not supported for this analysis kind"));
         } else if MultiplicitySpec::supports_control_column(mult.method) {
             mult.control_column = Some(parse_usize_json_value(ctrl_val, "control_column")?);
             mult.selected_pairs = None;
@@ -4786,6 +4806,8 @@ fn apply_multivariate_custom_overrides(spec: &mut MultivariateSpec, norm: &Value
                     *method = Some(parsed);
                     *spearman_rank = parsed == CorrelationMethod::Spearman;
                 }
+            } else if norm.get("spearman_rank").is_some_and(|v| !v.is_null()) {
+                *method = Some(if *spearman_rank { CorrelationMethod::Spearman } else { CorrelationMethod::Pearson });
             }
         }
     }

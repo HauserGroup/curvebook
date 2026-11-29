@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use curvebook_chart::ChartScene;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, DataSetColumn, DataSheet, GraphKind, GraphSheet, GraphSpec, HookSource, InfoSheet, LayoutSheet, LayoutSpec,
-    NormalizeAnchor, ParameterScope, ProjectDocument, ResultCell, ResultSheet, ResultTab, SheetId, TableArchetype, TransformAnalysisSpec,
-    VariableRole, validate_title,
+    AnalysisSpec, DataSetColumn, DataSheet, GraphKind, GraphSheet, GraphSpec, InfoSheet, LayoutSheet, LayoutSpec, ProjectDocument, ResultCell,
+    ResultSheet, ResultTab, SheetId, TableArchetype, VariableRole, validate_title,
 };
 use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
 use curvebook_palette::Rgba8;
@@ -463,48 +462,22 @@ fn parse_long_hex(hex: &str, orig: &str) -> Result<Rgba8, EngineError> {
     Ok(Rgba8::rgba(r, g, b, a))
 }
 
-/// Replace `id` in place if `id_map` contains a mapping for it.
-pub(super) fn remap_sheet_id(id: &mut SheetId, id_map: &HashMap<SheetId, SheetId>) {
-    if let Some(mapped) = id_map.get(id) {
-        *id = mapped.clone();
-    }
-}
-
-/// Remap explicit upstream `SheetId` targets inside a [`HookSource`].
-pub(super) fn remap_hook_source(source: &mut HookSource, id_map: &HashMap<SheetId, SheetId>) {
-    match source {
-        HookSource::InfoConstant { info_sheet_id: Some(iid), .. } => remap_sheet_id(iid, id_map),
-        HookSource::ResultScalar { result_sheet_id, .. } => remap_sheet_id(result_sheet_id, id_map),
-        HookSource::ColumnTitleValue { data_sheet_id, .. } => remap_sheet_id(data_sheet_id, id_map),
-        HookSource::InfoConstant { info_sheet_id: None, .. } => {}
-    }
-}
-
-/// Remap embedded [`HookSource`] references inside `spec` (`Normalize` anchors and `NonlinearRegression` rules).
+/// Remap embedded [`HookSource`] references inside `spec` via `curvebook_doc::remap_analysis_kind_references`.
 pub(super) fn remap_analysis_hooks(spec: &mut AnalysisSpec, id_map: &HashMap<SheetId, SheetId>) {
-    match &mut spec.kind {
-        AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) => {
-            if let NormalizeAnchor::Hooked(hook) = zero_anchor {
-                remap_hook_source(hook, id_map);
-            }
-            if let NormalizeAnchor::Hooked(hook) = hundred_anchor {
-                remap_hook_source(hook, id_map);
-            }
-        }
-        AnalysisKind::NonlinearRegression(nl) => {
-            for rule in &mut nl.parameter_rules {
-                if let ParameterScope::HookedConstant(source) = &mut rule.scope {
-                    remap_hook_source(source, id_map);
-                }
-            }
-        }
-        AnalysisKind::PowerAnalysis(p) => {
-            if let Some(ref mut info_id) = p.info_sheet_id {
-                remap_sheet_id(info_id, id_map);
-            }
-        }
-        _ => {}
+    if id_map.is_empty() {
+        return;
     }
+    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    curvebook_doc::remap_analysis_kind_references(&mut spec.kind, &btree);
+}
+
+/// Remap inline template hook tokens (`{{info:...}}`, `{{result:...}}`, `{{scalar:...}}`) inside `text`.
+pub(super) fn remap_inline_hook_tokens(text: &mut String, id_map: &HashMap<SheetId, SheetId>) {
+    if id_map.is_empty() || !text.contains("{{") {
+        return;
+    }
+    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    curvebook_doc::remap_inline_hook_tokens(text, &btree);
 }
 
 /// Remap all internal sheet IDs and inline template hook tokens inside a [`GraphSpec`].

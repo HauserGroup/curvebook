@@ -522,3 +522,137 @@ fn section_10_2_consolidated_remap_updates_every_sheet_id_field_and_inline_hook(
     }
     assert!(doc.validate_selection_ids().is_ok());
 }
+
+#[test]
+fn w3a_doc_remapping_validation_and_legacy_waffle_compat() {
+    use curvebook_doc::{
+        AdditionalTick, AxisThreshold, BracketLabelMode, BracketStyle, ColumnDesignHint, ColumnSimulationSpec, ConstantValue, FloatingNote,
+        GraphSheet, GraphSpec, GraphicalDataObject, InfoConstant, InfoSheet, LayoutItem, LayoutSheet, LayoutSpec, PairwiseBracketSpec,
+        PartsOfWholeLayout, RectPt, SimulationMode, TransformAnalysisSpec, pin_unscoped_info_hooks_in_document, project_document_schema,
+        validate_floating_notes,
+    };
+
+    // 1. DE-3 + W1-1: GraphSpec::inline_hooks & remap_document_sheet_ids cover additional_ticks,
+    // thresholds, custom brackets, and ColumnSimulationSpec::hooked_means.
+    let mut doc = ProjectDocument::new("W3A Remap").unwrap();
+    let mut info = InfoSheet::new_preseeded("info-old", "Info").unwrap();
+    info.constants.push(InfoConstant::new("Dose", ConstantValue::Number(42.0), None).unwrap());
+    doc.add_info_sheet(info).unwrap();
+
+    let ds = DataSheet::new("d-old", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+    doc.add_data_sheet(ds).unwrap();
+
+    let sim_kind = AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
+        seed: 1,
+        row_count: 5,
+        replicates: 1,
+        x_min: 0.0,
+        x_max: 1.0,
+        equation_id: String::from("linear"),
+        parameters: Vec::new(),
+        noise: curvebook_doc::SimulationNoise::None,
+        simulation_mode: Some(SimulationMode::Column(ColumnSimulationSpec {
+            column_means: vec![1.0],
+            hooked_means: vec![Some(HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-old")), constant_name: String::from("Dose") })],
+            ..ColumnSimulationSpec::default()
+        })),
+    });
+    let rs = ResultSheet::new(AnalysisSpec::new("res-sim", "d-old", sim_kind).unwrap()).unwrap();
+    doc.add_result_sheet(rs).unwrap();
+
+    let mut gspec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+    gspec.x_axis.additional_ticks.push(AdditionalTick { value: 1.0, label: Some(String::from("Dose={{info:info-old:Dose}}")), draw_gridline: false });
+    gspec.y_axis.thresholds.push(AxisThreshold {
+        value: 2.0,
+        shade_to: None,
+        color: Rgba8::BLACK,
+        dash_style: curvebook_palette::LineDashStyle::Dashed,
+        stroke_width_pt: 1.0,
+        label: Some(String::from("Thr={{result:res-sim:Mean}}")),
+    });
+    gspec.comparisons.push(PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res-sim"),
+        group_a: 0,
+        group_b: 1,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::Custom(String::from("Bracket={{info:info-old:Dose}}")),
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 10.0,
+        bracket_step_pt: 12.0,
+    });
+    assert_eq!(gspec.inline_hooks().len(), 3, "inline_hooks must detect ticks, thresholds, and custom brackets");
+    doc.add_graph_sheet(GraphSheet {
+        id: SheetId::new("g-old"),
+        title: String::from("Graph"),
+        initialized: true,
+        spec: gspec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    })
+    .unwrap();
+
+    // W1-4: Unscoped {{info:Dose}} in LayoutSheet pins to doc.info_sheets[0] before merge remap.
+    let mut ls = LayoutSheet::new("l-old", "Layout", LayoutSpec::default()).unwrap();
+    ls.spec.items.push(LayoutItem::TextCallout {
+        id: String::from("tc-1"),
+        markdown: String::from("Unscoped {{info:Dose}}"),
+        bounds_pt: RectPt::new(10.0, 10.0, 100.0, 20.0),
+        font_size_pt: 10.0,
+    });
+    doc.add_layout_sheet(ls).unwrap();
+
+    pin_unscoped_info_hooks_in_document(&mut doc);
+    let remap = BTreeMap::from([(SheetId::new("info-old"), SheetId::new("info-new")), (SheetId::new("res-sim"), SheetId::new("res-new"))]);
+    remap_document_sheet_ids(&mut doc, &remap);
+    assert_eq!(
+        doc.layout_sheets[0].spec.items[0],
+        LayoutItem::TextCallout {
+            id: String::from("tc-1"),
+            markdown: String::from("Unscoped {{info:info-new:Dose}}"),
+            bounds_pt: RectPt::new(10.0, 10.0, 100.0, 20.0),
+            font_size_pt: 10.0,
+        }
+    );
+    let gs_after = &doc.graph_sheets[0].spec;
+    assert_eq!(gs_after.x_axis.additional_ticks[0].label.as_deref(), Some("Dose={{info:info-new:Dose}}"));
+    assert_eq!(gs_after.y_axis.thresholds[0].label.as_deref(), Some("Thr={{result:res-new:Mean}}"));
+    assert_eq!(gs_after.comparisons[0].label_mode, BracketLabelMode::Custom(String::from("Bracket={{info:info-new:Dose}}")));
+    let AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: Some(SimulationMode::Column(col_sim)), .. }) =
+        &doc.result_sheets[0].analysis.kind
+    else {
+        panic!("expected Column simulation");
+    };
+    assert_eq!(
+        col_sim.hooked_means[0],
+        Some(HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-new")), constant_name: String::from("Dose") })
+    );
+
+    // 2. DE-9 + R1032-A3: Floating notes validation & schema alignment.
+    assert!(validate_floating_notes(&[FloatingNote::new(" note-1", RectPt::new(0.0, 0.0, 20.0, 20.0), "bad")]).is_err());
+    assert!(
+        validate_floating_notes(&[
+            FloatingNote::new("n1", RectPt::new(0.0, 0.0, 20.0, 20.0), "a"),
+            FloatingNote::new("n1", RectPt::new(10.0, 10.0, 20.0, 20.0), "b"),
+        ])
+        .is_err()
+    );
+    let too_many: Vec<FloatingNote> = (0..65).map(|i| FloatingNote::new(format!("n-{i}"), RectPt::new(0.0, 0.0, 10.0, 10.0), "x")).collect();
+    assert!(validate_floating_notes(&too_many).is_err());
+    let oversized_body = "x".repeat(curvebook_doc::MAX_FLOATING_NOTE_BODY_BYTES + 1);
+    assert!(validate_floating_notes(&[FloatingNote::new("n1", RectPt::new(0.0, 0.0, 10.0, 10.0), oversized_body)]).is_err());
+    let schema = project_document_schema();
+    assert_eq!(schema.defs["FloatingNote"].properties["body_markdown"].max_length, Some(65_536));
+    assert_eq!(schema.defs["GraphSheet"].properties["floating_notes"].max_items, Some(64));
+
+    // 3. DE-11: ResultSheet::validate rejects id != analysis.id.
+    let mut bad_rs = doc.result_sheets[0].clone();
+    bad_rs.id = SheetId::new("mismatch");
+    assert!(bad_rs.validate().is_err());
+
+    // 4. N13-1: PartsOfWholeLayout deserializes legacy "Waffle10x10" to Donut.
+    let gdo: GraphicalDataObject =
+        serde_json::from_str(r#"{"PartsOfWhole":{"layout":"Waffle10x10","show_center_total":true}}"#).expect("legacy waffle alias");
+    assert_eq!(gdo, GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Donut, show_center_total: true });
+}

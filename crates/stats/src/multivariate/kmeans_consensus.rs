@@ -57,8 +57,8 @@ use curvebook_math::sum::{SummaryMoments, pearson_r};
 use serde::{Deserialize, Serialize};
 
 use super::clustering::{
-    MAX_CLUSTERING_N, compute_mean_silhouette_from_dist, count_distinct_rows, kmeans_pp_from_dist, pairwise_distance_matrix, repair_empty_clusters,
-    seed_kmeans_pp_centroids,
+    MAX_CLUSTERING_N, compute_mean_silhouette_from_dist, count_distinct_rows, kmeans_pp_from_dist, pairwise_distance_matrix,
+    pairwise_distance_unchecked, repair_empty_clusters, seed_kmeans_pp_centroids,
 };
 use super::types::KMeansResult;
 use crate::common::validate_finite_slice;
@@ -483,30 +483,36 @@ fn finite_opt(v: f64) -> Option<f64> {
     v.is_finite().then_some(v)
 }
 
-fn sym_det_and_inv(mat: &DenseMatrix) -> Option<(f64, DenseMatrix)> {
+fn sym_log_det_and_inv(mat: &DenseMatrix) -> Option<(f64, DenseMatrix)> {
     let p = mat.nrows();
     if p == 0 || mat.ncols() != p {
         return None;
     }
-    let eig = sym_eigen(mat).ok()?;
+    let scale = (0..p).flat_map(|i| (0..p).map(move |j| mat.get(i, j).unwrap_or(0.0).abs())).fold(0.0_f64, f64::max);
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let scaled_data: Vec<f64> = (0..p).flat_map(|i| (0..p).map(move |j| mat.get(i, j).unwrap_or(0.0) / scale)).collect();
+    let scaled_mat = DenseMatrix::from_row_major(p, p, scaled_data).ok()?;
+    let eig = sym_eigen(&scaled_mat).ok()?;
     let max_ev = eig.eigenvalues.iter().copied().fold(0.0_f64, f64::max);
     if !max_ev.is_finite() || max_ev <= 0.0 {
         return None;
     }
     let tol = 1e-14 * max_ev;
-    let mut det = 1.0_f64;
+    let mut log_det = (p as f64) * scale.ln();
     for &ev in &eig.eigenvalues {
         if !ev.is_finite() || ev <= tol {
             return None;
         }
-        det *= ev;
+        log_det += ev.ln();
     }
-    if !det.is_finite() || det <= 1e-300 {
+    if !log_det.is_finite() {
         return None;
     }
     let mut inv_data = vec![0.0_f64; p * p];
     for (k_i, &ev) in eig.eigenvalues.iter().enumerate() {
-        let inv_ev = 1.0 / ev;
+        let inv_ev = 1.0 / (ev * scale);
         for i in 0..p {
             let qi = eig.eigenvectors.get(i, k_i).unwrap_or(0.0);
             for j in i..p {
@@ -520,19 +526,34 @@ fn sym_det_and_inv(mat: &DenseMatrix) -> Option<(f64, DenseMatrix)> {
         }
     }
     let inv = DenseMatrix::from_row_major(p, p, inv_data).ok()?;
-    Some((det, inv))
+    Some((log_det, inv))
 }
 
-fn sym_det_only(mat: &DenseMatrix) -> Option<f64> {
-    let eig = sym_eigen(mat).ok()?;
-    let mut det = 1.0_f64;
+fn sym_log_det_only(mat: &DenseMatrix) -> Option<f64> {
+    let p = mat.nrows();
+    if p == 0 || mat.ncols() != p {
+        return None;
+    }
+    let scale = (0..p).flat_map(|i| (0..p).map(move |j| mat.get(i, j).unwrap_or(0.0).abs())).fold(0.0_f64, f64::max);
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let scaled_data: Vec<f64> = (0..p).flat_map(|i| (0..p).map(move |j| mat.get(i, j).unwrap_or(0.0) / scale)).collect();
+    let scaled_mat = DenseMatrix::from_row_major(p, p, scaled_data).ok()?;
+    let eig = sym_eigen(&scaled_mat).ok()?;
+    let max_ev = eig.eigenvalues.iter().copied().fold(0.0_f64, f64::max);
+    if !max_ev.is_finite() || max_ev <= 0.0 {
+        return None;
+    }
+    let tol = 1e-14 * max_ev;
+    let mut log_det = (p as f64) * scale.ln();
     for &ev in &eig.eigenvalues {
-        if !ev.is_finite() || ev < 0.0 {
+        if !ev.is_finite() || ev <= tol {
             return None;
         }
-        det *= ev;
+        log_det += ev.ln();
     }
-    det.is_finite().then_some(det)
+    log_det.is_finite().then_some(log_det)
 }
 
 fn compute_davies_bouldin(centroids: &[Vec<f64>], scatters: &[f64], k: usize) -> Option<f64> {
@@ -652,14 +673,14 @@ fn compute_scatter_det_indices(p: usize, kf: f64, w_data: &[f64], t_data: &[f64]
     let t_mat = DenseMatrix::from_row_major(p, p, t_data.to_vec())?;
     let b_data: Vec<f64> = t_data.iter().zip(w_data.iter()).map(|(&tv, &wv)| tv - wv).collect();
     let b_mat = DenseMatrix::from_row_major(p, p, b_data)?;
-    Ok(if let Some((det_w, w_inv)) = sym_det_and_inv(&w_mat) {
-        let rubin = sym_det_only(&t_mat).and_then(|det_t| finite_opt(det_t / det_w));
+    Ok(if let Some((log_det_w, w_inv)) = sym_log_det_and_inv(&w_mat) {
+        let rubin = sym_log_det_only(&t_mat).and_then(|log_det_t| finite_opt((log_det_t - log_det_w).exp()));
         let wb = w_inv.matmul(&b_mat).ok();
         let friedman = wb.and_then(|m| {
             let tr: f64 = (0..p).map(|i| m.get(i, i).unwrap_or(0.0)).sum();
             finite_opt(tr)
         });
-        let marriot = finite_opt(kf * kf * det_w);
+        let marriot = finite_opt((2.0 * kf.ln() + log_det_w).exp());
         ScatterDetIndices { rubin, friedman, marriot }
     } else {
         ScatterDetIndices { rubin: None, friedman: None, marriot: None }
@@ -836,19 +857,20 @@ pub fn compute_kmeans_validity_indices(
 pub struct GapCurvePoint {
     /// Candidate cluster count `k >= 1`.
     pub k: usize,
-    /// Empirical `ln(W_k)` where `W_k` is the within-cluster dispersion (`0.5 * WCSS` / `WCSS`, constant shift cancels in Gap).
+    /// Empirical `ln(W_k)` where `W_k = sum_{c=1}^k (1 / (2 n_c)) sum_{i < j in C_c} d(x_i, x_j)`
+    /// matches Tibshirani, Walther & Hastie (2001) and R `cluster::clusGap`.
     pub log_w: f64,
     /// Monte Carlo reference expectation `E^*[ln(W_k^*)]` over `B` uniform bounding-box draws.
     pub expected_log_w: f64,
     /// Gap statistic `Gap(k) = E^*[ln(W_k^*)] - ln(W_k)`.
     pub gap: f64,
-    /// Simulation standard error `s_k = sd(ln W_k^*) * sqrt(1 + 1/B)`.
+    /// Simulation standard error `s_k = sd_pop(ln W_k^*) * sqrt(1 + 1/B)` (`1/B` variance denominator per Tibshirani et al. 2001 eq. 5).
     pub se_sim: f64,
 }
 
-/// Within-cluster Euclidean dispersion `W_k = sum_{c=1}^k (1 / (2 n_c)) sum_{i < j in C_c} ||x_i - x_j||_2`
+/// Within-cluster pairwise dispersion `W_k = sum_{c=1}^k (1 / (2 n_c)) sum_{i < j in C_c} d(x_i, x_j)`
 /// matching Tibshirani, Walther & Hastie (2001) and R `cluster::clusGap`.
-fn gap_within_dispersion(rows: &[Vec<f64>], assignments: &[usize], k: usize) -> f64 {
+fn gap_within_dispersion_with_distance(rows: &[Vec<f64>], assignments: &[usize], k: usize, distance: ClusterDistance) -> f64 {
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); k];
     for (i, &c) in assignments.iter().enumerate() {
         if c < k {
@@ -864,7 +886,7 @@ fn gap_within_dispersion(rows: &[Vec<f64>], assignments: &[usize], k: usize) -> 
         let mut sum_d = 0.0_f64;
         for (a_pos, &i) in idxs.iter().enumerate() {
             for &j in idxs.iter().skip(a_pos + 1) {
-                sum_d += sq_euclidean(&rows[i], &rows[j]).sqrt();
+                sum_d += pairwise_distance_unchecked(&rows[i], &rows[j], distance);
             }
         }
         total += sum_d / (2.0 * (nc as f64));
@@ -907,6 +929,17 @@ pub fn compute_gap_statistic(
     algorithm: KMeansAlgorithm,
     seed: u64,
 ) -> Result<(Vec<GapCurvePoint>, usize), StatsError> {
+    compute_gap_statistic_with_distance(rows, k_max, b_refs, ClusterDistance::Euclidean, algorithm, seed)
+}
+
+fn compute_gap_statistic_with_distance(
+    rows: &[Vec<f64>],
+    k_max: usize,
+    b_refs: usize,
+    distance: ClusterDistance,
+    algorithm: KMeansAlgorithm,
+    seed: u64,
+) -> Result<(Vec<GapCurvePoint>, usize), StatsError> {
     let n = rows.len();
     let p = rows.first().map_or(0, Vec::len);
     if n < 3 || p == 0 || k_max < 2 || k_max >= n {
@@ -931,14 +964,14 @@ pub fn compute_gap_statistic(
     // Observed log(W_k) for k = 1..=k_max.
     let mut obs_log_w = Vec::with_capacity(k_max);
     let all_zero = vec![0_usize; n];
-    let w1 = gap_within_dispersion(rows, &all_zero, 1);
+    let w1 = gap_within_dispersion_with_distance(rows, &all_zero, 1, distance);
     if !w1.is_finite() {
         return Err(StatsError::InvalidParameter { name: "gap_dispersion", value: w1 });
     }
     obs_log_w.push(w1.max(1e-300).ln());
     for k in 2..=k_max {
-        let fit = kmeans_multistart(rows, k, ClusterDistance::Euclidean, algorithm, 8, seed.wrapping_add(k as u64))?;
-        let wk = gap_within_dispersion(rows, &fit.assignments, k);
+        let fit = kmeans_multistart(rows, k, distance, algorithm, 8, seed.wrapping_add(k as u64))?;
+        let wk = gap_within_dispersion_with_distance(rows, &fit.assignments, k, distance);
         if !wk.is_finite() {
             return Err(StatsError::InvalidParameter { name: "gap_dispersion", value: wk });
         }
@@ -961,12 +994,12 @@ pub fn compute_gap_statistic(
                 };
             }
         }
-        let rw1 = gap_within_dispersion(&ref_rows, &all_zero, 1);
+        let rw1 = gap_within_dispersion_with_distance(&ref_rows, &all_zero, 1, distance);
         ref_log_ws[0].push(rw1.max(1e-300).ln());
         for k in 2..=k_max {
             let sub_seed = seed.wrapping_add(((b_idx + 1) * 131 + k) as u64);
-            let rw = kmeans_multistart(&ref_rows, k, ClusterDistance::Euclidean, algorithm, 4, sub_seed)
-                .map_or(rw1, |f| gap_within_dispersion(&ref_rows, &f.assignments, k));
+            let rw = kmeans_multistart(&ref_rows, k, distance, algorithm, 4, sub_seed)
+                .map_or(rw1, |f| gap_within_dispersion_with_distance(&ref_rows, &f.assignments, k, distance));
             ref_log_ws[k - 1].push(rw.max(1e-300).ln());
         }
     }
@@ -976,7 +1009,7 @@ pub fn compute_gap_statistic(
     for k in 1..=k_max {
         let m = SummaryMoments::from_slice(&ref_log_ws[k - 1])?;
         let exp_lw = m.mean;
-        let sd_lw = m.sample_sd().unwrap_or(0.0);
+        let sd_lw = m.population_sd();
         let se_sim = sd_lw * se_mult;
         let lw = obs_log_w[k - 1];
         curve.push(GapCurvePoint { k, log_w: lw, expected_log_w: exp_lw, gap: exp_lw - lw, se_sim });
@@ -1051,14 +1084,18 @@ fn vote_argmin(pairs: &[(usize, Option<f64>)], name: &'static str) -> ConsensusI
     }
 }
 
-fn vote_max_first_drop(pairs: &[(usize, Option<f64>)], name: &'static str) -> ConsensusIndexVote {
-    // Maximize val(k-1) - val(k) over consecutive entries, assigning vote to k (or k_prev for Hartigan).
+fn vote_max_first_drop(pairs: &[(usize, Option<f64>)], name: &'static str, k_min: usize, k_max: usize) -> ConsensusIndexVote {
+    // Maximize val(k-1) - val(k) over consecutive entries whose candidate k lies in k_min..=k_max.
     let mut best: Option<(usize, f64)> = None;
     for w in pairs.windows(2) {
+        let cand_k = w[1].0;
+        if cand_k < k_min || cand_k > k_max || w[0].0 + 1 != cand_k {
+            continue;
+        }
         if let (Some(v_prev), Some(v_cur)) = (w[0].1, w[1].1) {
             let drop = v_prev - v_cur;
             if drop.is_finite() && best.is_none_or(|(_, bd)| drop > bd + 1e-12) {
-                best = Some((w[1].0, drop));
+                best = Some((cand_k, drop));
             }
         }
     }
@@ -1072,13 +1109,17 @@ fn vote_max_first_drop(pairs: &[(usize, Option<f64>)], name: &'static str) -> Co
     }
 }
 
-fn vote_max_first_rise(pairs: &[(usize, Option<f64>)], name: &'static str) -> ConsensusIndexVote {
+fn vote_max_first_rise(pairs: &[(usize, Option<f64>)], name: &'static str, k_min: usize, k_max: usize) -> ConsensusIndexVote {
     let mut best: Option<(usize, f64)> = None;
     for w in pairs.windows(2) {
+        let cand_k = w[1].0;
+        if cand_k < k_min || cand_k > k_max || w[0].0 + 1 != cand_k {
+            continue;
+        }
         if let (Some(v_prev), Some(v_cur)) = (w[0].1, w[1].1) {
             let rise = v_cur - v_prev;
             if rise.is_finite() && best.is_none_or(|(_, br)| rise > br + 1e-12) {
-                best = Some((w[1].0, rise));
+                best = Some((cand_k, rise));
             }
         }
     }
@@ -1092,9 +1133,13 @@ fn vote_max_first_rise(pairs: &[(usize, Option<f64>)], name: &'static str) -> Co
     }
 }
 
-fn vote_second_diff(pairs: &[(usize, Option<f64>)], name: &'static str, maximize: bool) -> ConsensusIndexVote {
+fn vote_second_diff(pairs: &[(usize, Option<f64>)], name: &'static str, maximize: bool, k_min: usize, k_max: usize) -> ConsensusIndexVote {
     let mut best: Option<(usize, f64)> = None;
     for w in pairs.windows(3) {
+        let cand_k = w[1].0;
+        if cand_k < k_min || cand_k > k_max || w[0].0 + 1 != cand_k || cand_k + 1 != w[2].0 {
+            continue;
+        }
         if let (Some(v_prev), Some(v_cur), Some(v_next)) = (w[0].1, w[1].1, w[2].1) {
             let d2 = (v_next - v_cur) - (v_cur - v_prev);
             if !d2.is_finite() {
@@ -1111,7 +1156,7 @@ fn vote_second_diff(pairs: &[(usize, Option<f64>)], name: &'static str, maximize
                 }
             };
             if better {
-                best = Some((w[1].0, d2));
+                best = Some((cand_k, d2));
             }
         }
     }
@@ -1125,6 +1170,68 @@ fn vote_second_diff(pairs: &[(usize, Option<f64>)], name: &'static str, maximize
     }
 }
 
+fn build_k1_validity_indices(
+    rows: &[Vec<f64>],
+    dist_mat: &[Vec<f64>],
+    grand_mean: &[f64],
+    w1: f64,
+    wcss_by_k: &[(usize, f64)],
+) -> Result<KMeansValidityIndices, StatsError> {
+    let n = rows.len();
+    let p = grand_mean.len();
+    let m_pairs = n * (n - 1) / 2;
+    let mut sw = 0.0_f64;
+    for i in 0..n {
+        for j in (i + 1)..n {
+            sw += dist_mat[i][j];
+        }
+    }
+    let mean_within_dist = if m_pairs > 0 { finite_opt(sw / (m_pairs as f64)) } else { None };
+    let mut t_data = vec![0.0_f64; p * p];
+    for r in rows {
+        for a in 0..p {
+            let da = r[a] - grand_mean[a];
+            for b in a..p {
+                let db = r[b] - grand_mean[b];
+                t_data[a * p + b] += da * db;
+                if a != b {
+                    t_data[b * p + a] += da * db;
+                }
+            }
+        }
+    }
+    let t_mat = DenseMatrix::from_row_major(p, p, t_data)?;
+    let log_det_t = sym_log_det_only(&t_mat);
+    let marriot = log_det_t.and_then(|ld| finite_opt(ld.exp()));
+    let rubin = log_det_t.map(|_| 1.0);
+    let friedman = log_det_t.map(|_| 0.0);
+    let hartigan = wcss_by_k
+        .iter()
+        .find(|&&(kk, _)| kk == 2)
+        .and_then(|&(_, w2)| if w2 > 1e-30 && n > 2 { finite_opt((w1 / w2 - 1.0) * ((n - 2) as f64)) } else { None });
+    Ok(KMeansValidityIndices {
+        k: 1,
+        mean_within_dist,
+        mean_between_dist: Some(0.0),
+        trace_w: finite_opt(w1),
+        ball_hall: finite_opt(w1),
+        calinski_harabasz: None,
+        c_index: None,
+        davies_bouldin: None,
+        dunn: None,
+        frey: None,
+        friedman,
+        hartigan,
+        krzanowski_lai: None,
+        marriot,
+        mcclain: None,
+        ptbiserial: None,
+        ratkowsky: None,
+        rubin,
+        silhouette: None,
+    })
+}
+
 /// Evaluate all 17 consensus optimal-*k* indices (Charrad et al. 2014; Tibshirani et al. 2001)
 /// over `k_min..=k_max`, returning per-index votes with `SkipIndex` finite guards, majority-vote
 /// tie-breaking (smallest `k` on ties), per-`k` metrics, Gap curve, and the optimal partition.
@@ -1136,6 +1243,17 @@ pub fn consensus_optimal_k(
     algorithm: KMeansAlgorithm,
     seed: u64,
 ) -> Result<ConsensusOptimalKResult, StatsError> {
+    consensus_optimal_k_with_fits(rows, k_min, k_max, distance, algorithm, seed).map(|(res, _)| res)
+}
+
+pub(super) fn consensus_optimal_k_with_fits(
+    rows: &[Vec<f64>],
+    k_min: usize,
+    k_max: usize,
+    distance: ClusterDistance,
+    algorithm: KMeansAlgorithm,
+    seed: u64,
+) -> Result<(ConsensusOptimalKResult, Vec<KMeansResult>), StatsError> {
     let n = rows.len();
     let p = rows.first().map_or(0, Vec::len);
     if n < 4 || p == 0 {
@@ -1153,45 +1271,54 @@ pub fn consensus_optimal_k(
         return Err(StatsError::InvalidParameter { name: "k_sweep_max", value: k_max as f64 });
     }
 
-    let dist_mat = pairwise_distance_matrix(rows, ClusterDistance::Euclidean)?;
+    let dist_mat = pairwise_distance_matrix(rows, distance)?;
     let grand_mean: Vec<f64> = (0..p).map(|j| rows.iter().map(|r| r[j]).sum::<f64>() / (n as f64)).collect();
     let w1: f64 = rows.iter().map(|r| sq_euclidean(r, &grand_mean)).sum();
 
-    // Fit partitions for k in eff_min..=eff_max (plus eff_max + 1 if possible for Hartigan/KL).
-    let upper_fit_k = (eff_max + 1).min(n - 1).min(n_distinct);
+    // Evaluate neighbors k_min - 1 and k_max + 1 so difference-based criteria (Ball-Hall,
+    // Hartigan, Friedman, TraceW, Marriot, Rubin, Frey, Krzanowski-Lai) can vote across the
+    // entire eff_min..=eff_max candidate range including k_min = 2 (Charrad et al. 2014).
+    let eval_min = eff_min.saturating_sub(1).max(1);
+    let eval_max = (eff_max + 1).min(n - 1).min(n_distinct);
     let mut fits: BTreeMap<usize, KMeansResult> = BTreeMap::new();
     let mut wcss_by_k: Vec<(usize, f64)> = vec![(1, w1)];
-    for k in eff_min..=upper_fit_k {
+    for k in eval_min.max(2)..=eval_max {
         let fit = kmeans_multistart(rows, k, distance, algorithm, 8, seed.wrapping_add((k as u64) * 31))?;
         let w_euclid: f64 = rows.iter().zip(fit.assignments.iter()).map(|(r, &c)| sq_euclidean(r, &fit.centroids[c])).sum();
         wcss_by_k.push((k, w_euclid));
         fits.insert(k, fit);
     }
 
-    let mut metrics_by_k = Vec::with_capacity(eff_max - eff_min + 1);
-    for k in eff_min..=eff_max {
+    let mut extended_metrics = Vec::with_capacity(eval_max - eval_min + 1);
+    if eval_min == 1 {
+        extended_metrics.push(build_k1_validity_indices(rows, &dist_mat, &grand_mean, w1, &wcss_by_k)?);
+    }
+    for k in eval_min.max(2)..=eval_max {
         let Some(fit) = fits.get(&k) else {
             continue;
         };
-        metrics_by_k.push(compute_kmeans_validity_indices(rows, &dist_mat, &fit.assignments, k, &wcss_by_k)?);
+        extended_metrics.push(compute_kmeans_validity_indices(rows, &dist_mat, &fit.assignments, k, &wcss_by_k)?);
     }
 
-    // Populate Frey & van Groenewoud (1972) index using adjacent mean between/within distances.
-    for i in 0..metrics_by_k.len().saturating_sub(1) {
-        let cur_b = metrics_by_k[i].mean_between_dist;
-        let cur_w = metrics_by_k[i].mean_within_dist;
-        let nxt_b = metrics_by_k[i + 1].mean_between_dist;
-        let nxt_w = metrics_by_k[i + 1].mean_within_dist;
+    // Populate Frey & van Groenewoud (1972) index using adjacent mean between/within distances
+    // across the full neighbor-padded range (including k = 1 -> 2 and k_max -> k_max + 1).
+    for i in 0..extended_metrics.len().saturating_sub(1) {
+        let cur_b = extended_metrics[i].mean_between_dist;
+        let cur_w = extended_metrics[i].mean_within_dist;
+        let nxt_b = extended_metrics[i + 1].mean_between_dist;
+        let nxt_w = extended_metrics[i + 1].mean_within_dist;
         if let (Some(cb), Some(cw), Some(nb), Some(nw)) = (cur_b, cur_w, nxt_b, nxt_w) {
             let denom = nw - cw;
             if denom.abs() > 1e-30 {
-                metrics_by_k[i].frey = finite_opt((nb - cb) / denom);
+                extended_metrics[i].frey = finite_opt((nb - cb) / denom);
             }
         }
     }
 
+    let metrics_by_k: Vec<KMeansValidityIndices> = extended_metrics.iter().filter(|m| m.k >= eff_min && m.k <= eff_max).cloned().collect();
+
     // Gap statistic (Tibshirani et al. 2001) with deterministic reference draws.
-    let (gap_curve, gap_k_raw) = compute_gap_statistic(rows, eff_max, 25, algorithm, seed)?;
+    let (gap_curve, gap_k_raw) = compute_gap_statistic_with_distance(rows, eff_max, 25, distance, algorithm, seed)?;
     let gap_vote = if gap_k_raw >= eff_min && gap_k_raw <= eff_max {
         ConsensusIndexVote { index_name: String::from("Gap"), voted_k: Some(gap_k_raw), skip_reason: None }
     } else {
@@ -1204,14 +1331,15 @@ pub fn consensus_optimal_k(
     // drops below 1.0 (i.e. k_last_lt_one + 1, where k_last_lt_one is the largest k with Frey(k) < 1.0).
     let frey_vote = {
         let mut last_lt_one: Option<usize> = None;
-        for m in &metrics_by_k {
-            if let Some(fv) = m.frey
+        for m in &extended_metrics {
+            if m.k < eff_max
+                && let Some(fv) = m.frey
                 && fv < 1.0
             {
                 last_lt_one = Some(m.k);
             }
         }
-        match last_lt_one.map(|k| k + 1).filter(|&k| k <= eff_max) {
+        match last_lt_one.map(|k| k + 1).filter(|&k| k >= eff_min && k <= eff_max) {
             Some(k) => ConsensusIndexVote { index_name: String::from("Frey"), voted_k: Some(k), skip_reason: None },
             None => ConsensusIndexVote {
                 index_name: String::from("Frey"),
@@ -1221,25 +1349,28 @@ pub fn consensus_optimal_k(
         }
     };
 
-    let extract = |f: fn(&KMeansValidityIndices) -> Option<f64>| -> Vec<(usize, Option<f64>)> { metrics_by_k.iter().map(|m| (m.k, f(m))).collect() };
+    let extract_cand =
+        |f: fn(&KMeansValidityIndices) -> Option<f64>| -> Vec<(usize, Option<f64>)> { metrics_by_k.iter().map(|m| (m.k, f(m))).collect() };
+    let extract_ext =
+        |f: fn(&KMeansValidityIndices) -> Option<f64>| -> Vec<(usize, Option<f64>)> { extended_metrics.iter().map(|m| (m.k, f(m))).collect() };
     let index_votes = vec![
-        vote_max_first_drop(&extract(|m| m.ball_hall), "Ball-Hall"),
-        vote_argmax(&extract(|m| m.calinski_harabasz), "Calinski-Harabasz"),
-        vote_argmin(&extract(|m| m.c_index), "C-Index"),
-        vote_argmin(&extract(|m| m.davies_bouldin), "Davies-Bouldin"),
-        vote_argmax(&extract(|m| m.dunn), "Dunn"),
+        vote_max_first_drop(&extract_ext(|m| m.ball_hall), "Ball-Hall", eff_min, eff_max),
+        vote_argmax(&extract_cand(|m| m.calinski_harabasz), "Calinski-Harabasz"),
+        vote_argmin(&extract_cand(|m| m.c_index), "C-Index"),
+        vote_argmin(&extract_cand(|m| m.davies_bouldin), "Davies-Bouldin"),
+        vote_argmax(&extract_cand(|m| m.dunn), "Dunn"),
         frey_vote,
-        vote_max_first_rise(&extract(|m| m.friedman), "Friedman"),
+        vote_max_first_rise(&extract_ext(|m| m.friedman), "Friedman", eff_min, eff_max),
         gap_vote,
-        vote_max_first_drop(&extract(|m| m.hartigan), "Hartigan"),
-        vote_argmax(&extract(|m| m.krzanowski_lai), "Krzanowski-Lai"),
-        vote_second_diff(&extract(|m| m.marriot), "Marriot", true),
-        vote_argmin(&extract(|m| m.mcclain), "McClain"),
-        vote_argmax(&extract(|m| m.ptbiserial), "Ptbiserial"),
-        vote_argmax(&extract(|m| m.ratkowsky), "Ratkowsky"),
-        vote_second_diff(&extract(|m| m.rubin), "Rubin", false),
-        vote_argmax(&extract(|m| m.silhouette), "Silhouette"),
-        vote_second_diff(&extract(|m| m.trace_w), "TraceW", true),
+        vote_max_first_drop(&extract_ext(|m| m.hartigan), "Hartigan", eff_min, eff_max),
+        vote_argmax(&extract_cand(|m| m.krzanowski_lai), "Krzanowski-Lai"),
+        vote_second_diff(&extract_ext(|m| m.marriot), "Marriot", true, eff_min, eff_max),
+        vote_argmin(&extract_cand(|m| m.mcclain), "McClain"),
+        vote_argmax(&extract_cand(|m| m.ptbiserial), "Ptbiserial"),
+        vote_argmax(&extract_cand(|m| m.ratkowsky), "Ratkowsky"),
+        vote_second_diff(&extract_ext(|m| m.rubin), "Rubin", false, eff_min, eff_max),
+        vote_argmax(&extract_cand(|m| m.silhouette), "Silhouette"),
+        vote_second_diff(&extract_ext(|m| m.trace_w), "TraceW", true, eff_min, eff_max),
     ];
 
     let mut tally: BTreeMap<usize, usize> = BTreeMap::new();
@@ -1251,9 +1382,13 @@ pub fn consensus_optimal_k(
     // Majority vote; break ties in favor of smallest k (parsimony).
     let optimal_k = tally.iter().max_by(|(ka, va), (kb, vb)| va.cmp(vb).then_with(|| kb.cmp(ka))).map(|(&k, _)| k).unwrap_or(eff_min);
     let vote_counts: Vec<(usize, usize)> = tally.into_iter().collect();
+    let sweep_fits: Vec<KMeansResult> = (eff_min..=eff_max).filter_map(|k| fits.get(&k).cloned()).collect();
     let best_fit = fits.remove(&optimal_k).ok_or(StatsError::EmptyInput)?;
 
-    Ok(ConsensusOptimalKResult { k_min: eff_min, k_max: eff_max, optimal_k, vote_counts, index_votes, metrics_by_k, gap_curve, best_fit })
+    Ok((
+        ConsensusOptimalKResult { k_min: eff_min, k_max: eff_max, optimal_k, vote_counts, index_votes, metrics_by_k, gap_curve, best_fit },
+        sweep_fits,
+    ))
 }
 
 /// Per-feature one-way ANOVA summary across *k*-means clusters.
@@ -1310,10 +1445,20 @@ pub fn kmeans_feature_anova(
             return Err(StatsError::InvalidParameter { name: "kmeans_anova_value", value: bad });
         }
     }
+    let mut cluster_counts = vec![0_usize; k];
     for &c in assignments {
         if c >= k {
             return Err(StatsError::InvalidParameter { name: "cluster_assignment", value: c as f64 });
         }
+        cluster_counts[c] += 1;
+    }
+    let populated_clusters = cluster_counts.iter().filter(|&&cnt| cnt > 0).count();
+    if populated_clusters < k {
+        return Err(StatsError::InsufficientSampleSize {
+            context: "k-means cluster ANOVA (non-empty clusters)",
+            required: k,
+            actual: populated_clusters,
+        });
     }
     let df_b = (k - 1) as f64;
     let df_w = (n - k) as f64;

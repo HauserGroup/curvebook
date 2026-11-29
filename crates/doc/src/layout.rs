@@ -475,7 +475,8 @@ impl LayoutSpec {
         }
         for item in &self.items {
             match item {
-                LayoutItem::LiveGraph { bounds_pt, scale_percent, .. } => {
+                LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, .. } => {
+                    graph_sheet_id.validate_non_empty_bounded()?;
                     if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
                         return Err(geom_err("layout item bounds width and height must be finite and > 0"));
                     }
@@ -483,7 +484,8 @@ impl LayoutSpec {
                         return Err(geom_err("layout live_graph scale_percent must be finite and > 0"));
                     }
                 }
-                LayoutItem::LiveTable { bounds_pt, style, .. } => {
+                LayoutItem::LiveTable { source_sheet_id, bounds_pt, style, .. } => {
+                    source_sheet_id.validate_non_empty_bounded()?;
                     if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
                         return Err(geom_err("layout item bounds width and height must be finite and > 0"));
                     }
@@ -625,9 +627,7 @@ impl LayoutSheet {
         self.id.validate_non_empty_bounded()?;
         validate_title(&self.title)?;
         self.spec.validate()?;
-        for note in &self.floating_notes {
-            note.validate()?;
-        }
+        crate::ids::validate_floating_notes(&self.floating_notes)?;
         if let Some(origin) = &self.origin {
             origin.validate()?;
         }

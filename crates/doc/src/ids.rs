@@ -213,18 +213,25 @@ pub struct FloatingNote {
 impl FloatingNote {
     /// Validate identifier bounds on this floating note without inspecting numeric geometry.
     pub fn validate_id(&self) -> Result<(), DocError> {
-        if self.id.as_str().trim().is_empty() {
+        let raw = self.id.as_str();
+        if raw.trim().is_empty() {
             return Err(DocError::EmptyIdentifier);
         }
-        if self.id.as_str().len() > MAX_SHEET_ID_BYTES {
+        if raw != raw.trim() {
+            return Err(DocError::InvalidIdentifier { reason: "note_id must not contain leading or trailing whitespace" });
+        }
+        if raw.len() > MAX_SHEET_ID_BYTES {
             return Err(DocError::InvalidIdentifier { reason: "note_id must be at most 256 UTF-8 bytes" });
         }
         Ok(())
     }
 
-    /// Validate identifier bounds and finite non-negative geometry on this floating note.
+    /// Validate identifier bounds, body size, and finite non-negative geometry on this floating note.
     pub fn validate(&self) -> Result<(), DocError> {
         self.validate_id()?;
+        if self.body_markdown.len() > MAX_FLOATING_NOTE_BODY_BYTES {
+            return Err(DocError::InvalidIdentifier { reason: "floating note body_markdown must be at most 65536 UTF-8 bytes" });
+        }
         if !self.bounds_pt.x.is_finite()
             || !self.bounds_pt.y.is_finite()
             || !self.bounds_pt.width.is_finite()
@@ -252,6 +259,33 @@ impl FloatingNote {
     pub fn new(id: impl Into<String>, bounds_pt: RectPt, body_markdown: impl Into<String>) -> Self {
         Self { id: NoteId::new(id), fill_color: Self::DEFAULT_FILL, bounds_pt, minimized: false, body_markdown: body_markdown.into() }
     }
+}
+
+/// Validate per-sheet [`FloatingNote`] count, unique IDs, and body byte limits without enforcing float finiteness.
+pub fn validate_floating_notes_metadata(notes: &[FloatingNote]) -> Result<(), DocError> {
+    if notes.len() > MAX_FLOATING_NOTES_PER_SHEET {
+        return Err(DocError::InvalidIdentifier { reason: "floating_notes count exceeds maximum 64 per sheet" });
+    }
+    let mut seen = std::collections::HashSet::with_capacity(notes.len());
+    for note in notes {
+        note.validate_id()?;
+        if note.body_markdown.len() > MAX_FLOATING_NOTE_BODY_BYTES {
+            return Err(DocError::InvalidIdentifier { reason: "floating note body_markdown must be at most 65536 UTF-8 bytes" });
+        }
+        if !seen.insert(note.id.as_str()) {
+            return Err(DocError::InvalidIdentifier { reason: "duplicate floating note identifier on sheet" });
+        }
+    }
+    Ok(())
+}
+
+/// Validate per-sheet [`FloatingNote`] count, unique IDs, body limits, and finite non-negative geometry.
+pub fn validate_floating_notes(notes: &[FloatingNote]) -> Result<(), DocError> {
+    validate_floating_notes_metadata(notes)?;
+    for note in notes {
+        note.validate()?;
+    }
+    Ok(())
 }
 
 /// Upstream source for a hooked constant used in regression parameter constraints, normalization

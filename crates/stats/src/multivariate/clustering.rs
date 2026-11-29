@@ -1071,6 +1071,7 @@ pub fn cut_dendrogram_at_height(n: usize, merges: &[DendrogramMerge], cut_height
     }
     let mut node_members: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
     let mut active_roots: Vec<bool> = vec![true; n + merges.len()];
+    let mut subtree_max_height: Vec<f64> = vec![0.0; n + merges.len()];
     for (step, merge) in merges.iter().enumerate() {
         let left_slot = if merge.left < 0 { (-merge.left - 1) as usize } else { n + (merge.left as usize) };
         let right_slot = if merge.right < 0 { (-merge.right - 1) as usize } else { n + (merge.right as usize) };
@@ -1079,7 +1080,12 @@ pub fn cut_dendrogram_at_height(n: usize, merges: &[DendrogramMerge], cut_height
         }
         let mut combined = node_members[left_slot].clone();
         combined.extend_from_slice(&node_members[right_slot]);
-        if merge.distance <= cut_height {
+        // Monotonic upper-envelope cut guards against Centroid/Median linkage height inversions:
+        // a node is merged below `cut_height` only if its own merge height and every descendant
+        // merge inside both subtrees are <= `cut_height`.
+        let eff_height = merge.distance.max(subtree_max_height[left_slot]).max(subtree_max_height[right_slot]);
+        subtree_max_height[n + step] = eff_height;
+        if eff_height <= cut_height {
             active_roots[left_slot] = false;
             active_roots[right_slot] = false;
         } else {

@@ -35,7 +35,7 @@ use curvebook_doc::{
     ResultTabKind, SheetId, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole,
 };
 use curvebook_math::DeterministicRng;
-use curvebook_transform::{TransformContext, execute_analysis_transform, quantile_type6_sorted, wilson_score_ci};
+use curvebook_transform::{TransformContext, TransformError, execute_analysis_transform_cancellable, quantile_type6_sorted, wilson_score_ci};
 
 use crate::{EngineError, dag};
 
@@ -173,9 +173,10 @@ pub(crate) fn execute_monte_carlo_analysis(
     for iter_idx in 0..mc.iterations {
         check_cancelled(cancelled)?;
         let iter_seed = derive_iteration_seed(mc.seed, iter_idx);
-        let sim_ds = match generate_iteration_sheet(doc, &generator, iter_seed) {
+        let sim_ds = match generate_iteration_sheet(doc, &generator, iter_seed, cancelled) {
             Ok(ds) => ds,
-            Err(_) => {
+            Err(MonteCarloExecError::Cancelled(err)) => return Err(MonteCarloExecError::Cancelled(err)),
+            Err(MonteCarloExecError::Domain(_)) => {
                 failed_iters = failed_iters.saturating_add(1);
                 if preview_all.len() < MAX_MC_PREVIEW_ROWS {
                     preview_all.push(PreviewRow {
@@ -447,7 +448,21 @@ fn resolve_sheet_table_for_mc(doc: &ProjectDocument, id: &SheetId) -> Result<Dat
     Err(MonteCarloExecError::Domain(format!("upstream source table `{id}` not found or has no analyzable data")))
 }
 
-fn generate_iteration_sheet(doc: &ProjectDocument, generator: &IterationGenerator, iter_seed: u64) -> Result<DataSheet, String> {
+fn map_mc_transform_err(err: TransformError) -> MonteCarloExecError {
+    if matches!(err, TransformError::Cancelled) {
+        MonteCarloExecError::Cancelled(EngineError::with_code(ErrorCode::Cancelled, "Monte Carlo execution cancelled"))
+    } else {
+        MonteCarloExecError::Domain(err.to_string())
+    }
+}
+
+fn generate_iteration_sheet(
+    doc: &ProjectDocument,
+    generator: &IterationGenerator,
+    iter_seed: u64,
+    cancelled: Option<&AtomicBool>,
+) -> Result<DataSheet, MonteCarloExecError> {
+    check_cancelled(cancelled)?;
     match generator {
         IterationGenerator::UpstreamSimulate { base_source_ds, template_spec } => {
             let mut spec = template_spec.clone();
@@ -464,8 +479,8 @@ fn generate_iteration_sheet(doc: &ProjectDocument, generator: &IterationGenerato
                 output_id: Some(spec.id.as_str().to_owned()),
                 output_title: Some(spec.effective_title().to_owned()),
             };
-            let res = execute_analysis_transform(base_source_ds, &spec, &ctx).map_err(|e| e.to_string())?;
-            res.analyzable_data.ok_or_else(|| String::from("simulation transform emitted no analyzable_data"))
+            let res = execute_analysis_transform_cancellable(base_source_ds, &spec, &ctx, cancelled).map_err(map_mc_transform_err)?;
+            res.analyzable_data.ok_or_else(|| MonteCarloExecError::Domain(String::from("simulation transform emitted no analyzable_data")))
         }
         IterationGenerator::UpstreamRandomSample { base_source_ds, template_spec } => {
             let mut spec = template_spec.clone();
@@ -482,24 +497,25 @@ fn generate_iteration_sheet(doc: &ProjectDocument, generator: &IterationGenerato
                 output_id: Some(spec.id.as_str().to_owned()),
                 output_title: Some(spec.effective_title().to_owned()),
             };
-            let res = execute_analysis_transform(base_source_ds, &spec, &ctx).map_err(|e| e.to_string())?;
-            res.analyzable_data.ok_or_else(|| String::from("random_sample transform emitted no analyzable_data"))
+            let res = execute_analysis_transform_cancellable(base_source_ds, &spec, &ctx, cancelled).map_err(map_mc_transform_err)?;
+            res.analyzable_data.ok_or_else(|| MonteCarloExecError::Domain(String::from("random_sample transform emitted no analyzable_data")))
         }
-        IterationGenerator::BootstrapDataSheet { template_ds } => bootstrap_resample_datasheet(template_ds, iter_seed),
+        IterationGenerator::BootstrapDataSheet { template_ds } => bootstrap_resample_datasheet(template_ds, iter_seed, cancelled),
     }
 }
 
-fn bootstrap_resample_datasheet(template: &DataSheet, seed: u64) -> Result<DataSheet, String> {
+fn bootstrap_resample_datasheet(template: &DataSheet, seed: u64, cancelled: Option<&AtomicBool>) -> Result<DataSheet, MonteCarloExecError> {
+    check_cancelled(cancelled)?;
     let mut rng = DeterministicRng::from_seed(seed);
     let mut out = template.clone();
     match &mut out.archetype {
-        TableArchetype::Xy(xy) => resample_xy_table(&mut rng, xy)?,
+        TableArchetype::Xy(xy) => resample_xy_table(&mut rng, xy).map_err(MonteCarloExecError::Domain)?,
         TableArchetype::Column(col) => resample_column_table(&mut rng, col),
         TableArchetype::Grouped(grp) => resample_row_columns(&mut rng, &mut grp.row_titles, &mut grp.data_sets),
         TableArchetype::PartsOfWhole(pow) => resample_row_columns(&mut rng, &mut pow.slice_labels, &mut pow.data_sets),
-        TableArchetype::Contingency(cont) => resample_contingency_table(&mut rng, cont),
-        TableArchetype::Survival(surv) => resample_survival_table(&mut rng, surv)?,
-        TableArchetype::MultipleVariables(mv) => resample_mv_table(&mut rng, mv)?,
+        TableArchetype::Contingency(cont) => resample_contingency_table(&mut rng, cont, cancelled)?,
+        TableArchetype::Survival(surv) => resample_survival_table(&mut rng, surv).map_err(MonteCarloExecError::Domain)?,
+        TableArchetype::MultipleVariables(mv) => resample_mv_table(&mut rng, mv).map_err(MonteCarloExecError::Domain)?,
         TableArchetype::Nested(nt) => resample_nested_table(&mut rng, nt),
     }
     Ok(out)
@@ -510,7 +526,17 @@ fn resample_xy_table(rng: &mut DeterministicRng, xy: &mut curvebook_doc::XyTable
     if n == 0 {
         return Err(String::from("cannot bootstrap empty XY table"));
     }
-    let orig_x = xy.x_cells.clone();
+    let orig_x: Vec<Vec<Cell>> = if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. })
+        && (xy.x_cells.len() < n || xy.x_cells.iter().any(Vec::is_empty))
+    {
+        let mat: Vec<Vec<Cell>> =
+            (0..n).map(|r| xy.x_cells.get(r).filter(|row| !row.is_empty()).cloned().unwrap_or_else(|| vec![xy.materialized_x_cell_at(r)])).collect();
+        xy.x_cells = mat.clone();
+        xy.x_mode = curvebook_doc::XColumnMode::Numbers { subcolumn_mode: curvebook_doc::SubcolumnMode::Single };
+        mat
+    } else {
+        xy.x_cells.clone()
+    };
     let orig_titles = xy.row_titles.clone();
     let orig_sets: Vec<Vec<Vec<Cell>>> = xy.data_sets.iter().map(|c| c.cells.clone()).collect();
     let picks = sample_bootstrap_indices(rng, n);
@@ -554,8 +580,108 @@ fn resample_column_table(rng: &mut DeterministicRng, col: &mut curvebook_doc::Co
     }
 }
 
-fn resample_contingency_table(rng: &mut DeterministicRng, cont: &mut curvebook_doc::ContingencyTable) {
-    // Multinomial count resampling preserving total count N across all non-negative cells.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_possible_wrap)]
+fn sample_binomial(rng: &mut DeterministicRng, n: u64, p_in: f64) -> u64 {
+    if n == 0 || !p_in.is_finite() || p_in <= 0.0 {
+        return 0;
+    }
+    if p_in >= 1.0 {
+        return n;
+    }
+    if p_in > 0.5 {
+        return n.saturating_sub(sample_binomial(rng, n, 1.0 - p_in));
+    }
+    let p = p_in;
+    let nf = n as f64;
+    let np = nf * p;
+    if np < 30.0 {
+        let q = 1.0 - p;
+        let s = p / q;
+        let a = (nf + 1.0) * s;
+        let mut r = q.powf(nf);
+        let mut u = rng.next_f64();
+        let mut x = 0_u64;
+        while u > r && x < n && r > 0.0 {
+            u -= r;
+            x += 1;
+            r *= a / (x as f64) - s;
+        }
+        return x;
+    }
+    // Exact BTPE algorithm (Kachitvichyanukul & Schmeiser 1988) in O(1) expected time.
+    let q = 1.0 - p;
+    let r_ratio = p / q;
+    let ln_r = r_ratio.ln();
+    let fm = np + p;
+    let m = fm.floor() as i64;
+    let mf = m as f64;
+    let p1 = (2.195 * (np * q).sqrt() - 4.6 * q).floor() + 0.5;
+    let xm = mf + 0.5;
+    let xl = xm - p1;
+    let xr = xm + p1;
+    let c = 0.134 + 20.5 / (15.3 + mf);
+    let a = (fm - xl) / (fm - xl * p);
+    let laml = a * (1.0 + a * 0.5);
+    let a2 = (xr - fm) / (xr * q);
+    let lamr = a2 * (1.0 + a2 * 0.5);
+    let p2 = p1 * (1.0 + 2.0 * c);
+    let p3 = p2 + c / laml;
+    let p4 = p3 + c / lamr;
+    let log_m =
+        curvebook_math::special::ln_gamma(mf + 1.0).unwrap_or(0.0) + curvebook_math::special::ln_gamma((n as i64 - m) as f64 + 1.0).unwrap_or(0.0);
+
+    for _ in 0..10_000 {
+        let u = rng.next_f64() * p4;
+        let mut v = rng.next_f64();
+        let y: i64;
+        if u <= p1 {
+            y = (xm - p1 * v + u).floor() as i64;
+            if y >= 0 && (y as u64) <= n {
+                return y as u64;
+            }
+            continue;
+        } else if u <= p2 {
+            let x = xl + (u - p1) / c;
+            v = v * c + 1.0 - (xm - x).abs() / p1;
+            if v > 1.0 || v <= 0.0 {
+                continue;
+            }
+            y = x.floor() as i64;
+        } else if u <= p3 {
+            let x = xl + v.max(1e-18).ln() / laml;
+            if x < 0.0 {
+                continue;
+            }
+            y = x.floor() as i64;
+            v *= (u - p2) * laml;
+        } else {
+            let x = xr - v.max(1e-18).ln() / lamr;
+            if x > nf {
+                continue;
+            }
+            y = x.floor() as i64;
+            v *= (u - p3) * lamr;
+        }
+        if y < 0 || (y as u64) > n {
+            continue;
+        }
+        let yu = y as u64;
+        let log_y = curvebook_math::special::ln_gamma(yu as f64 + 1.0).unwrap_or(0.0)
+            + curvebook_math::special::ln_gamma((n - yu) as f64 + 1.0).unwrap_or(0.0);
+        let log_accept = log_m - log_y + ((y - m) as f64) * ln_r;
+        if v.max(1e-300).ln() <= log_accept {
+            return yu;
+        }
+    }
+    (np + (np * q).sqrt() * rng.standard_normal()).round().clamp(0.0, nf) as u64
+}
+
+fn resample_contingency_table(
+    rng: &mut DeterministicRng,
+    cont: &mut curvebook_doc::ContingencyTable,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), MonteCarloExecError> {
+    // O(k) multinomial count resampling via sequential binomial conditional draws.
     let mut coords: Vec<(usize, usize)> = Vec::new();
     let mut weights: Vec<f64> = Vec::new();
     let mut total_n = 0_u64;
@@ -575,25 +701,29 @@ fn resample_contingency_table(rng: &mut DeterministicRng, cont: &mut curvebook_d
     }
     let sum_w: f64 = weights.iter().sum();
     if sum_w <= 0.0 || total_n == 0 || coords.is_empty() {
-        return;
-    }
-    let mut cdf = Vec::with_capacity(weights.len());
-    let mut acc = 0.0_f64;
-    for w in &weights {
-        acc += w / sum_w;
-        cdf.push(acc);
-    }
-    if let Some(last) = cdf.last_mut() {
-        *last = 1.0;
+        return Ok(());
     }
     let mut counts = vec![0_u64; coords.len()];
-    let draws = total_n.min(1_000_000);
-    for _ in 0..draws {
-        let u = rng.next_f64();
-        let pos = cdf.partition_point(|&p| p < u).min(coords.len().saturating_sub(1));
-        if let Some(slot) = counts.get_mut(pos) {
-            *slot = slot.saturating_add(1);
+    let mut remaining_n = total_n;
+    let mut remaining_w = sum_w;
+    for (idx, &w) in weights.iter().enumerate() {
+        check_cancelled(cancelled)?;
+        if remaining_n == 0 || remaining_w <= 0.0 {
+            break;
         }
+        if idx + 1 == weights.len() {
+            if let Some(slot) = counts.get_mut(idx) {
+                *slot = remaining_n;
+            }
+            break;
+        }
+        let p = (w / remaining_w).clamp(0.0, 1.0);
+        let drawn = sample_binomial(rng, remaining_n, p);
+        if let Some(slot) = counts.get_mut(idx) {
+            *slot = drawn;
+        }
+        remaining_n = remaining_n.saturating_sub(drawn);
+        remaining_w = (remaining_w - w).max(0.0);
     }
     for (&(c_idx, r_idx), &cnt) in coords.iter().zip(&counts) {
         if let Some(cell) = cont.data_sets.get_mut(c_idx).and_then(|c| c.cells.get_mut(r_idx)).and_then(|r| r.first_mut()) {
@@ -603,6 +733,7 @@ fn resample_contingency_table(rng: &mut DeterministicRng, cont: &mut curvebook_d
             }
         }
     }
+    Ok(())
 }
 
 fn resample_survival_table(rng: &mut DeterministicRng, surv: &mut curvebook_doc::SurvivalTable) -> Result<(), String> {
@@ -870,6 +1001,20 @@ fn assemble_scratch_doc(
                         needed_data.insert(up);
                     } else if doc.result_sheet(&up).is_some() {
                         needed_static_results.insert(up);
+                    }
+                }
+            }
+        }
+    }
+    let mut static_queue: Vec<SheetId> = needed_static_results.iter().cloned().collect();
+    while let Some(rs_id) = static_queue.pop() {
+        if let Some(rs) = doc.result_sheet(&rs_id) {
+            for up in rs.analysis.source_sheet_id.iter().cloned().chain(rs.analysis.kind.upstream_sheet_ids()) {
+                if !chain_set.contains(&up) {
+                    if doc.data_sheet(&up).is_some() {
+                        needed_data.insert(up);
+                    } else if doc.result_sheet(&up).is_some() && needed_static_results.insert(up.clone()) {
+                        static_queue.push(up);
                     }
                 }
             }
@@ -1241,7 +1386,7 @@ fn build_monte_carlo_result_sheet(
             conf_pct_label,
         ],
         rows: vec![
-            vec![num_cell(mc.seed as f64)],
+            vec![curvebook_doc::ResultCell::Text(mc.seed.to_string())],
             vec![num_cell(counts.requested as f64)],
             vec![num_cell(counts.completed as f64)],
             vec![num_cell(counts.retained as f64)],
@@ -1485,7 +1630,12 @@ fn build_analyzable_mc_table(existing: &ResultSheet, tracked: &[ResolvedTrackedS
     variables.extend(scalar_cols);
 
     let mv = MultipleVariablesTable { row_titles: vec![String::new(); n], row_titles_expanded: false, variables };
-    let out_id = format!("{}_mc_samples", existing.id.as_str());
+    const SUFFIX: &str = "_mc_samples";
+    let max_prefix_bytes = curvebook_doc::error::MAX_SHEET_ID_BYTES.saturating_sub(SUFFIX.len());
+    let prefix_end =
+        existing.id.as_str().char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|&end| end <= max_prefix_bytes).last().unwrap_or(0);
+    let prefix = existing.id.as_str().get(..prefix_end).unwrap_or("");
+    let out_id = format!("{prefix}{SUFFIX}");
     let out_title = format!("{} — Samples", existing.title());
     DataSheet::new(out_id, out_title, TableArchetype::MultipleVariables(mv)).ok()
 }

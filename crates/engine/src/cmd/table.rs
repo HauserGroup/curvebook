@@ -2986,6 +2986,8 @@ fn run_sort_rows(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Engine
     }
 
     let raw_id = p.sheet_id.clone();
+    let mut materialized_generated_x = false;
+    let mut pinned_entry_order_cols: Vec<String> = Vec::new();
     let (id, (), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let info_snapshot = doc.data_sheet(id).and_then(|ds| ds.info_sheet_id.as_ref()).and_then(|iid| doc.info_sheet(iid)).cloned();
         let extra_x_cells = doc.data_sheet(id).map_or(0, |ds| match &ds.archetype {
@@ -3000,6 +3002,18 @@ fn run_sort_rows(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Engine
         }
         {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            materialized_generated_x = matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }));
+            if let TableArchetype::MultipleVariables(mv) = &mut ds.archetype {
+                for var in &mut mv.variables {
+                    if var.role == VariableRole::Categorical && var.level_order.order == LevelOrderKind::EntryOrder {
+                        let pre_levels: Vec<String> = var.ordered_levels_with(&var.level_order).into_iter().map(|s| s.level).collect();
+                        if pre_levels.len() > 1 {
+                            var.level_order.order = LevelOrderKind::Explicit(pre_levels);
+                            pinned_entry_order_cols.push(var.title.clone());
+                        }
+                    }
+                }
+            }
             ds.permute_rows(&perm)?;
             evaluate_data_sheet_calculated_variables(ds, info_snapshot.as_ref())?;
         }
@@ -3007,6 +3021,16 @@ fn run_sort_rows(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Engine
         Ok(())
     })?;
 
+    let mut warnings = Vec::new();
+    if materialized_generated_x {
+        warnings.push(format!("materialized generated X sequence into explicit Numbers column on `{id}` so row order stays preserved"));
+    }
+    if !pinned_entry_order_cols.is_empty() {
+        warnings.push(format!(
+            "pinned EntryOrder categorical level order to pre-sort sequence on column(s) [{}] of `{id}`",
+            pinned_entry_order_cols.join(", ")
+        ));
+    }
     Ok(CommandOutcome::mutated(
         "table.sortRows",
         "sorted table rows",
@@ -3015,10 +3039,12 @@ fn run_sort_rows(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Engine
             "rows_sorted": rows_sorted,
             "changed": true,
             "direction": direction.as_str(),
+            "materialized_generated_x": materialized_generated_x,
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(warnings))
 }
 
 // ---------------------------------------------------------------------------

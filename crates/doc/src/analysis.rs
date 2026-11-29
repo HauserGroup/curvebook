@@ -1219,7 +1219,7 @@ pub enum LognormalRowTestMode {
     /// Analyze natural-log-transformed strictly positive observations (`ln(Y)`) and back-transform geometric mean ratios.
     #[serde(alias = "lognormal")]
     Lognormal,
-    /// Perform paired ratio *t*-tests on `ln(B / A)` across strictly positive matched subcolumns.
+    /// Perform paired ratio *t*-tests on `ln(A / B)` across strictly positive matched subcolumns.
     #[serde(alias = "ratio_paired", alias = "ratio")]
     RatioPaired,
 }
@@ -4787,6 +4787,11 @@ impl AnalysisSpec {
         }
         if let AnalysisKind::PowerAnalysis(ref p) = self.kind {
             p.validate_domain()?;
+        }
+        for hook in self.kind.hooked_sources() {
+            if let Some(sid) = hook.upstream_sheet_id() {
+                sid.validate_non_empty_bounded()?;
+            }
         }
         Ok(())
     }

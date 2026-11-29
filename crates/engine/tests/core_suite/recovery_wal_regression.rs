@@ -341,3 +341,62 @@ fn ancova_manova_and_competing_risks_survive_batch_normalization_and_wal_replay(
     }
     Ok(())
 }
+
+#[test]
+fn r1_3_and_g1_wal_auto_checkpoint_on_capacity_and_disk_user_equation() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_engine::UserEquationLibrary;
+    use curvebook_format::recovery::{CrashRecoveryJournal, JournalLimits, MemoryJournalBackend};
+
+    // 1. R1-3: Exceeding WAL max_records or max_line_bytes triggers automatic checkpointing cleanly with zero split-brain.
+    let limits = JournalLimits { max_line_bytes: 256, max_records: 2, max_bytes: 512 };
+    let (mut journal, _) = CrashRecoveryJournal::open_or_recover_with_limits(MemoryJournalBackend::new(), "r1-3-owner", 5_000, 1_000, limits)?;
+    let mut sess = Session::new();
+    sess.execute_and_record(&mut journal, "sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "Xy", "cols": 1, "rows": 3 }))?;
+    sess.execute_and_record(&mut journal, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 10.0 }] }))?;
+    // 3rd edit crosses max_records=2 -> auto-checkpoints cleanly!
+    sess.execute_and_record(&mut journal, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 1, "col": 0, "value": 20.0 }] }))?;
+    // Large single line crosses max_line_bytes=256 -> auto-checkpoints cleanly!
+    let long_title = "T".repeat(300);
+    sess.execute_and_record(&mut journal, "sheet.rename", json!({ "sheet_id": "d1", "title": long_title }))?;
+
+    let (recovered, _, _report) = Session::open_with_recovery(journal.abandon(), "r1-3-rec", 5_000, 7_000)?;
+    assert_eq!(recovered.document().data_sheet(&SheetId::new("d1")).ok_or("missing d1")?.title, long_title);
+
+    // 2. G-1: User equation resolved from disk checkpoints WAL so crash recovery stays identical even after file deletion.
+    let dir = TempDir::new("g1-wal");
+    let lib = UserEquationLibrary::new(&dir.path);
+    lib.save(curvebook_engine::services::SaveUserEquationRequest {
+        id: String::from("my_wal_eq"),
+        name: String::from("My WAL Eq"),
+        dsl_source: String::from("Y = a * X + b"),
+        description: None,
+        category: None,
+        cloned_from_builtin: None,
+        overwrite: true,
+    })?;
+    let policy = ExternalPathPolicy::Workdir(curvebook_platform::WorkdirGuard::new(&dir.path)?);
+    let (mut live, mut wal, _) = Session::open_with_recovery_and_policy(MemoryJournalBackend::new(), "g1-live", 5_000, 1_000, policy.clone(), false)?;
+    live.execute_and_record(
+        &mut wal,
+        "sheet.createData",
+        json!({ "sheet_id": "d1", "title": "XY", "kind": "Xy", "cols": 1, "rows": 4, "x_mode": { "GeneratedSequence": { "start": 1.0, "step": 1.0, "progression": "Arithmetic" } } }),
+    )?;
+    live.execute_and_record(
+        &mut wal,
+        "table.setCells",
+        json!({ "sheet_id": "d1", "edits": [
+            { "row": 0, "col": 0, "value": 3.0 },
+            { "row": 1, "col": 0, "value": 5.0 },
+            { "row": 2, "col": 0, "value": 7.0 },
+            { "row": 3, "col": 0, "value": 9.0 }
+        ] }),
+    )?;
+    live.execute_and_record(&mut wal, "fit.run", json!({ "sheet_id": "res-fit", "source_sheet_id": "d1", "equation_id": "my_wal_eq" }))?;
+    // Delete user_equations.json before replay!
+    let _ = fs::remove_file(dir.path.join("user_equations.json"));
+    let (rec_g1, _, _) = Session::open_with_recovery_and_policy(wal.abandon(), "g1-rec", 5_000, 7_000, policy, false)?;
+    let rec_fit = rec_g1.document().result_sheet(&SheetId::new("res-fit")).ok_or("missing recovered res-fit")?;
+    assert_eq!(rec_fit.status, curvebook_doc::ResultStatus::UpToDate);
+    assert_eq!(rec_fit.scalars, live.document().result_sheet(&SheetId::new("res-fit")).ok_or("missing live")?.scalars);
+    Ok(())
+}

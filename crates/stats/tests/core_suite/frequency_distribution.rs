@@ -323,3 +323,49 @@ fn explicit_width_half_open_bounds_avoid_ulp_underflow_and_overflow() {
         assert_eq!(counts, vec![2, 1, 1], "{label}: expected counts [2, 1, 1]");
     }
 }
+
+#[test]
+fn regression_frequency_decimal_fuzz_small_scale_large_mag_and_accounting() {
+    // N1-1: Decimal boundary 8.3 with e0 = 0.2 and width = 0.1 (edge[81] = 8.299999999999999)
+    // must bin consistently into (8.2, 8.3] (index 80), not overflow into (8.3, 8.4].
+    let spec_dec = FrequencyDistributionSpec {
+        binning_rule: FrequencyBinningRule::ExplicitWidth { width: 0.1 },
+        first_bin_center: Some(0.25),
+        last_bin_center: Some(8.45),
+        ..FrequencyDistributionSpec::default()
+    };
+    let dec_res = compute_histogram(&[0.2, 8.3, 8.4], &spec_dec).unwrap();
+    assert_eq!(dec_res.series[0].bins[80].count, 1, "N1-1 value 8.3 must fall into right-closed bin (8.2, 8.3]");
+    assert_eq!(dec_res.series[0].bins[81].count, 1, "N1-1 value 8.4 must fall into right-closed bin (8.3, 8.4]");
+
+    // SM-11: Small-scale 1e-12 explicit width must not be distorted by a hardcoded 1.0 ulp_tol floor.
+    let spec_tiny = FrequencyDistributionSpec {
+        binning_rule: FrequencyBinningRule::ExplicitWidth { width: 1e-12 },
+        first_bin_center: Some(0.5e-12),
+        ..FrequencyDistributionSpec::default()
+    };
+    let tiny_res = compute_histogram(&[0.5e-12, 1.5e-12, 2.5e-12], &spec_tiny).unwrap();
+    assert_eq!(tiny_res.series[0].bins.len(), 3);
+    assert!(tiny_res.series[0].bins.iter().all(|b| b.count == 1));
+
+    // SM-11: Large-magnitude auto-rule edges near 1e16 must remain strictly ascending with positive widths.
+    let big_vals = [1e16, 1e16 + 2.0, 1e16 + 4.0, 1e16 + 6.0];
+    let big_res = compute_histogram(&big_vals, &FrequencyDistributionSpec::default()).unwrap();
+    assert!(big_res.edges.windows(2).all(|w| w[0] < w[1]), "auto edges must be strictly ascending: {:?}", big_res.edges);
+    assert!(big_res.series[0].bins.iter().all(|b| b.width > 0.0));
+    assert_eq!(big_res.series[0].bins.iter().map(|b| b.count).sum::<usize>(), 4);
+
+    // SM-11 / SM-15: Sheet-level frequency distribution populates observation_accounting including
+    // excluded cells from all-excluded empty columns.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+    col.data_sets[0].cells[0][0] = Cell::number(1.0);
+    col.data_sets[0].cells[1][0] = Cell::number(2.0);
+    col.data_sets[0].cells[2][0] = Cell::excluded_number(3.0);
+    col.data_sets[1].cells[0][0] = Cell::excluded_number(9.0);
+    let ds = DataSheet::new("freq-acc", "Freq Acc", TableArchetype::Column(col)).unwrap();
+    let sp = AnalysisSpec::new("res-freq-acc", "freq-acc", AnalysisKind::FrequencyDistribution(FrequencyDistributionSpec::default())).unwrap();
+    let res = run_analysis(&ds, &sp).unwrap();
+    let acc = res.observation_accounting.expect("SM-11 frequency distribution must populate observation_accounting");
+    assert_eq!(acc.analyzed, 2);
+    assert_eq!(acc.excluded_cells, 2, "must count excluded cells in both populated and all-excluded columns");
+}

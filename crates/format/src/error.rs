@@ -27,6 +27,7 @@ pub enum FormatError {
     XmlDepthExceeded { depth: usize, max: usize },
     UnsupportedFormat { reason: String },
     InvalidPipeline { reason: String },
+    JournalLimitExceeded { reason: String },
 }
 
 impl fmt::Display for FormatError {
@@ -66,6 +67,7 @@ impl fmt::Display for FormatError {
             Self::XmlDepthExceeded { depth, max } => write!(f, "XML nesting depth {depth} exceeds maximum {max}"),
             Self::UnsupportedFormat { reason } => write!(f, "unsupported format: {reason}"),
             Self::InvalidPipeline { reason } => write!(f, "invalid import pipeline: {reason}"),
+            Self::JournalLimitExceeded { reason } => write!(f, "crash-recovery journal capacity limit exceeded: {reason}"),
         }
     }
 }

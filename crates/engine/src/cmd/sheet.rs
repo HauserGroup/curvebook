@@ -672,11 +672,7 @@ fn result_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, rs: &'a ResultSheet
 }
 
 fn result_hooks_data_or_result_sheet(rs: &ResultSheet, target_id: &SheetId) -> bool {
-    rs.analysis.kind.hooked_sources().into_iter().any(|hook| match hook {
-        HookSource::ResultScalar { result_sheet_id, .. } => &result_sheet_id == target_id,
-        HookSource::ColumnTitleValue { data_sheet_id, .. } => &data_sheet_id == target_id,
-        HookSource::InfoConstant { .. } => false,
-    })
+    rs.analysis.kind.upstream_sheet_ids().iter().any(|id| id == target_id)
 }
 
 fn result_hooks_info_sheet(doc: &ProjectDocument, rs: &ResultSheet, info_id: &SheetId) -> bool {
@@ -1282,10 +1278,16 @@ fn clone_paired_info(
     let new_info_id = next_unique_id_with_reserved(doc, &candidate, reserved)?;
     reserved.insert(new_info_id.as_str().to_owned());
     cloned_info.id = new_info_id.clone();
+    cloned_info.origin = None;
     cloned_info.linked_data_sheets = vec![cloned_ds.id.clone()];
     let info_title = format!("{} Info", cloned_ds.title);
     validate_title(&info_title)?;
     cloned_info.title = info_title;
+    let info_remap = HashMap::from([(src_info_id.clone(), new_info_id.clone())]);
+    crate::cmd::helpers::remap_inline_hook_tokens(&mut cloned_info.notes_markdown, &info_remap);
+    for note in &mut cloned_info.floating_notes {
+        crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, &info_remap);
+    }
     doc.add_info_sheet(cloned_info)?;
     cloned_ds.info_sheet_id = Some(new_info_id.clone());
     Ok(Some(new_info_id))
@@ -1437,10 +1439,14 @@ fn clone_downstream_graphs(
         reserved.insert(new_graph_id.as_str().to_owned());
         let mut cloned = gs.clone();
         cloned.id = new_graph_id.clone();
+        cloned.origin = None;
         let next_title = format!("{} ({suffix_label})", gs.title);
         validate_title(&next_title)?;
         cloned.title = next_title;
         remap_graph_spec_references(&mut cloned.spec, id_map);
+        for note in &mut cloned.floating_notes {
+            crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+        }
         id_map.insert(gs.id.clone(), new_graph_id.clone());
         created.push(new_graph_id.as_str().to_owned());
         doc.add_graph_sheet(cloned)?;
@@ -1471,10 +1477,14 @@ fn clone_downstream_layouts(
         reserved.insert(new_layout_id.as_str().to_owned());
         let mut cloned = ls.clone();
         cloned.id = new_layout_id.clone();
+        cloned.origin = None;
         let next_title = format!("{} ({suffix_label})", ls.title);
         validate_title(&next_title)?;
         cloned.title = next_title;
         remap_layout_spec_references(&mut cloned.spec, id_map);
+        for note in &mut cloned.floating_notes {
+            crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+        }
         created.push(new_layout_id.as_str().to_owned());
         doc.add_layout_sheet(cloned)?;
     }
@@ -2226,14 +2236,14 @@ fn run_sheet_add_floating_note(ctx: &mut Ctx<'_>, params: Value) -> Result<Comma
             if trimmed.is_empty() {
                 return Err(bad_input_ptr("/note_id", "floating note `note_id` must not be empty"));
             }
-            if notes.iter().any(|existing| existing.id.as_str() == raw) {
+            if notes.iter().any(|existing| existing.id.as_str() == trimmed) {
                 return Err(EngineError::with_code(
                     ErrorCode::AlreadyExists,
-                    format!("floating note `{raw}` already exists on sheet `{}`", sheet_id.as_str()),
+                    format!("floating note `{trimmed}` already exists on sheet `{}`", sheet_id.as_str()),
                 )
-                .with_details(json!({ "sheet_id": sheet_id.as_str(), "note_id": raw })));
+                .with_details(json!({ "sheet_id": sheet_id.as_str(), "note_id": trimmed })));
             }
-            NoteId::new(raw)
+            NoteId::new(trimmed)
         }
         None => next_unique_floating_note_id(notes)?,
     };

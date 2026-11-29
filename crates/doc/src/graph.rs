@@ -722,6 +722,11 @@ impl AxisSpec {
                 validate_title(label)?;
             }
         }
+        for threshold in &self.thresholds {
+            if let Some(label) = &threshold.label {
+                validate_title(label)?;
+            }
+        }
         self.validate_geometry_and_bounds()
     }
 }
@@ -813,6 +818,7 @@ pub enum PartsOfWholeLayout {
     Pie,
     /// Annular ring chart leaving a central cutout (with optional total readout).
     #[default]
+    #[serde(alias = "Waffle10x10")]
     Donut,
     /// Single `100%` stacked rectangular bar partitioned into proportional segments.
     StackedFractionBar,
@@ -2052,6 +2058,24 @@ impl GraphSpec {
     /// Validate axis segment counts, title byte ceilings, geometry bounds, and float finiteness.
     pub fn validate(&self) -> Result<(), DocError> {
         validate_title(&self.title)?;
+        self.primary_source_sheet_id.validate_non_empty_bounded()?;
+        for s in &self.series {
+            s.source_sheet_id.validate_non_empty_bounded()?;
+            if let Some(ov) = &s.regression_overlay {
+                ov.result_sheet_id.validate_non_empty_bounded()?;
+            }
+        }
+        for cmp in &self.comparisons {
+            cmp.result_sheet_id.validate_non_empty_bounded()?;
+        }
+        if let Some(cld) = &self.compact_letter_display {
+            cld.result_sheet_id.validate_non_empty_bounded()?;
+        }
+        for ann in &self.annotations {
+            if let GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } | GraphAnnotation::ModelEquation { result_sheet_id, .. } = ann {
+                result_sheet_id.validate_non_empty_bounded()?;
+            }
+        }
         self.x_axis.validate()?;
         self.y_axis.validate()?;
         if let Some(y2) = &self.y2_axis {
@@ -2178,10 +2202,33 @@ impl GraphSpec {
     #[must_use]
     pub fn inline_hooks(&self) -> Vec<HookSource> {
         let mut hooks = extract_template_hooks(&self.title);
-        hooks.extend(extract_template_hooks(&self.x_axis.title));
-        hooks.extend(extract_template_hooks(&self.y_axis.title));
+        let collect_axis_hooks = |axis: &AxisSpec, out: &mut Vec<HookSource>| {
+            out.extend(extract_template_hooks(&axis.title));
+            for tick in &axis.additional_ticks {
+                if let Some(label) = &tick.label {
+                    out.extend(extract_template_hooks(label));
+                }
+            }
+            for thr in &axis.thresholds {
+                if let Some(label) = &thr.label {
+                    out.extend(extract_template_hooks(label));
+                }
+            }
+        };
+        collect_axis_hooks(&self.x_axis, &mut hooks);
+        collect_axis_hooks(&self.y_axis, &mut hooks);
         if let Some(y2) = &self.y2_axis {
-            hooks.extend(extract_template_hooks(&y2.title));
+            collect_axis_hooks(y2, &mut hooks);
+        }
+        for series in &self.series {
+            if let Some(label) = &series.legend_label {
+                hooks.extend(extract_template_hooks(label));
+            }
+        }
+        for cmp in &self.comparisons {
+            if let BracketLabelMode::Custom(label) = &cmp.label_mode {
+                hooks.extend(extract_template_hooks(label));
+            }
         }
         for ann in &self.annotations {
             if let GraphAnnotation::TextBox { markdown, .. } = ann {
@@ -2509,9 +2556,7 @@ impl GraphSheet {
         self.id.validate_non_empty_bounded()?;
         validate_title(&self.title)?;
         self.spec.validate()?;
-        for note in &self.floating_notes {
-            note.validate()?;
-        }
+        crate::ids::validate_floating_notes(&self.floating_notes)?;
         if let Some(origin) = &self.origin {
             origin.validate()?;
         }

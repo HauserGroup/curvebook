@@ -229,6 +229,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         FormatError::XmlDepthExceeded { depth: 200, max: 128 },
         FormatError::UnsupportedFormat { reason: String::from("unknown") },
         FormatError::InvalidPipeline { reason: String::from("bad") },
+        FormatError::JournalLimitExceeded { reason: String::from("cap") },
     ] {
         let code = match &err {
             FormatError::Io(_) => ErrorCode::IoError,
@@ -243,7 +244,10 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             FormatError::UnsupportedCompression { .. } | FormatError::InvalidArchiveKind { .. } | FormatError::UnsupportedFormat { .. } => {
                 ErrorCode::UnsupportedFormat
             }
-            FormatError::ZipBomb { .. } | FormatError::FileTooLarge { .. } | FormatError::XmlDepthExceeded { .. } => ErrorCode::ResourceLimit,
+            FormatError::ZipBomb { .. }
+            | FormatError::FileTooLarge { .. }
+            | FormatError::XmlDepthExceeded { .. }
+            | FormatError::JournalLimitExceeded { .. } => ErrorCode::ResourceLimit,
             FormatError::UnsafePath { .. } => ErrorCode::PathEscape,
             FormatError::DuplicateEntry { .. } => ErrorCode::AlreadyExists,
             FormatError::UnsupportedSchemaVersion { .. } => ErrorCode::UnsupportedVersion,

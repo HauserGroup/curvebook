@@ -984,7 +984,7 @@ fn remap_analysis_kind_columns(kind: &mut AnalysisKind, plan: &ConversionColPlan
             plan.map_one_or_oob(&mut spec.response_column, "Ancova response_column", err);
             plan.map_one_or_oob(&mut spec.group_column, "Ancova group_column", err);
             spec.covariate_columns = plan.map_col_list_or_oob(&spec.covariate_columns, "Ancova covariate_columns", err);
-            remap_multiplicity_columns(&mut spec.multiplicity, "Ancova multiplicity columns", plan, err);
+            // `spec.multiplicity` indices refer to factor levels of `group_column`, not table columns.
         }
         AnalysisKind::MultipleRowTTests(spec) => {
             remap_multiplicity_columns(&mut spec.multiplicity, "MultipleRowTTests multiplicity columns", plan, err);
@@ -1006,9 +1006,10 @@ fn remap_analysis_kind_columns(kind: &mut AnalysisKind, plan: &ConversionColPlan
         }
         AnalysisKind::PValueStack(spec) => plan.map_opt_or_oob(&mut spec.column, "PValueStack column", err),
         AnalysisKind::FactorialAnova(spec) => {
+            let is_mv_factorial = !spec.multifactor_columns.is_empty() || spec.response_column.is_some();
             spec.multifactor_columns = plan.map_col_list_or_oob(&spec.multifactor_columns, "FactorialAnova multifactor_columns", err);
             plan.map_opt_or_oob(&mut spec.response_column, "FactorialAnova response_column", err);
-            if spec.control_factor != Some(0) {
+            if !is_mv_factorial && spec.control_factor != Some(0) {
                 remap_multiplicity_columns(&mut spec.multiplicity, "FactorialAnova multiplicity columns", plan, err);
             }
         }

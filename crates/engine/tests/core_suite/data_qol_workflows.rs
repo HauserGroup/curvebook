@@ -406,3 +406,198 @@ fn qol11_checkpoints_and_unpacked_dir_open_save() {
     assert_eq!(reopened.document().checkpoints.len(), 1);
     assert!(err_cmd(&mut reopened, "project.deleteCheckpoint", json!({ "name": "Missing" })).to_string().contains("not found"));
 }
+
+#[test]
+fn w3a_engine_commands_mc_sort_and_analysis_regressions() {
+    use curvebook_doc::{AnalysisKind, CorrelationMethod, LevelOrderKind, ResultCell, TableArchetype};
+
+    // 1. N13-2: graph.setKind rejects unknown option_id (including removed `parts.waffle`).
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "p1", "title": "Parts", "kind": "PartsOfWhole", "cols": 1, "rows": 3 }));
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "p1", "kind": "parts_of_whole" }));
+    let waffle_err = err_cmd(&mut s, "graph.setKind", json!({ "sheet_id": "g1", "kind": "parts_of_whole", "option_id": "parts.waffle" }));
+    assert_eq!(waffle_err.code, curvebook_doc::ErrorCode::BadInput);
+    assert!(waffle_err.message().contains("parts.waffle"), "unexpected error: {waffle_err}");
+
+    // 2. R1032-A3: sheet.addFloatingNote trims note_id before dedupe.
+    ok_cmd(&mut s, "sheet.addFloatingNote", json!({ "sheet_id": "p1", "note_id": " note-a ", "body_markdown": "first" }));
+    let dup_err = err_cmd(&mut s, "sheet.addFloatingNote", json!({ "sheet_id": "p1", "note_id": "note-a", "body_markdown": "dup" }));
+    assert_eq!(dup_err.code, curvebook_doc::ErrorCode::AlreadyExists);
+
+    // 3. R1032-A2: table.sortRows on GeneratedSequence emits materialized_generated_x + warning.
+    ok_cmd(
+        &mut s,
+        "sheet.createData",
+        json!({ "sheet_id": "xy-seq", "title": "Seq", "kind": "Xy", "cols": 1, "rows": 4, "x_mode": { "GeneratedSequence": { "start": 1.0, "step": 1.0, "progression": "Arithmetic" } } }),
+    );
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({ "sheet_id": "xy-seq", "edits": [
+            { "row": 0, "col": 0, "value": 30.0 },
+            { "row": 1, "col": 0, "value": 10.0 },
+            { "row": 2, "col": 0, "value": 20.0 },
+            { "row": 3, "col": 0, "value": 40.0 }
+        ] }),
+    );
+    let sort_seq = ok_cmd(&mut s, "table.sortRows", json!({ "sheet_id": "xy-seq", "by": "column", "col": 0, "direction": "asc" }));
+    assert_eq!(sort_seq.payload["materialized_generated_x"], json!(true));
+    assert!(!sort_seq.warnings.is_empty());
+
+    // 4. R1032-A1: table.sortRows on MV table pins EntryOrder categorical levels to pre-sort sequence + warning.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv-sort", "title": "MV", "kind": "MultipleVariables", "cols": 2, "rows": 3 }));
+    ok_cmd(&mut s, "table.setVariableRole", json!({ "sheet_id": "mv-sort", "col": 0, "role": "Categorical" }));
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({ "sheet_id": "mv-sort", "edits": [
+            { "row": 0, "col": 0, "value": "Ctrl" }, { "row": 0, "col": 1, "value": 100.0 },
+            { "row": 1, "col": 0, "value": "Drug" }, { "row": 1, "col": 1, "value": 10.0 },
+            { "row": 2, "col": 0, "value": "Veh" }, { "row": 2, "col": 1, "value": 50.0 }
+        ] }),
+    );
+    let sort_mv = ok_cmd(&mut s, "table.sortRows", json!({ "sheet_id": "mv-sort", "by": "column", "col": 1, "direction": "asc" }));
+    assert!(sort_mv.warnings.iter().any(|w| w.contains("EntryOrder")));
+    let TableArchetype::MultipleVariables(mv) = &s.document().data_sheet(&SheetId::new("mv-sort")).unwrap().archetype else {
+        panic!("expected MV");
+    };
+    assert_eq!(mv.variables[0].level_order.order, LevelOrderKind::Explicit(vec![String::from("Ctrl"), String::from("Drug"), String::from("Veh")]));
+
+    // 5. DE-5: table.convertArchetype does not remap MV FactorialAnova factor-level indices as columns.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv-fact", "title": "Fact", "kind": "MultipleVariables", "cols": 3, "rows": 8 }));
+    ok_cmd(&mut s, "table.setVariableRole", json!({ "sheet_id": "mv-fact", "col": 0, "role": "Categorical" }));
+    ok_cmd(&mut s, "table.setVariableRole", json!({ "sheet_id": "mv-fact", "col": 1, "role": "Categorical" }));
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({ "sheet_id": "mv-fact", "edits": [
+            { "row": 0, "col": 0, "value": "A" }, { "row": 0, "col": 1, "value": "X" }, { "row": 0, "col": 2, "value": 10.0 },
+            { "row": 1, "col": 0, "value": "A" }, { "row": 1, "col": 1, "value": "Y" }, { "row": 1, "col": 2, "value": 12.0 },
+            { "row": 2, "col": 0, "value": "B" }, { "row": 2, "col": 1, "value": "X" }, { "row": 2, "col": 2, "value": 20.0 },
+            { "row": 3, "col": 0, "value": "B" }, { "row": 3, "col": 1, "value": "Y" }, { "row": 3, "col": 2, "value": 22.0 },
+            { "row": 4, "col": 0, "value": "A" }, { "row": 4, "col": 1, "value": "X" }, { "row": 4, "col": 2, "value": 11.0 },
+            { "row": 5, "col": 0, "value": "A" }, { "row": 5, "col": 1, "value": "Y" }, { "row": 5, "col": 2, "value": 13.0 },
+            { "row": 6, "col": 0, "value": "B" }, { "row": 6, "col": 1, "value": "X" }, { "row": 6, "col": 2, "value": 21.0 },
+            { "row": 7, "col": 0, "value": "B" }, { "row": 7, "col": 1, "value": "Y" }, { "row": 7, "col": 2, "value": 23.0 }
+        ] }),
+    );
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-fact",
+            "source_sheet_id": "mv-fact",
+            "kind": "two_way_anova",
+            "multifactor_columns": [0, 1],
+            "response_column": 2,
+            "control_factor": 1,
+            "multiplicity": "bonferroni",
+            "control_column": 1
+        }),
+    );
+    let preview = ok_cmd(
+        &mut s,
+        "table.convertArchetype",
+        json!({ "sheet_id": "mv-fact", "target_kind": "Grouped", "allow_lossy": true, "preview_only": true }),
+    );
+    assert!(
+        !preview.payload["broken_analysis_ids"].as_array().is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("res-fact"))),
+        "FactorialAnova control_column level index must not be treated as an OOB column during conversion: {:?}",
+        preview.payload
+    );
+
+    // N4-6: MultipleRowTTests rejects `control_column` and `Dunnett`.
+    let mrow_err = err_cmd(
+        &mut s,
+        "analysis.run",
+        json!({ "sheet_id": "res-mrow", "source_sheet_id": "xy-seq", "kind": "multiple_row_t_tests", "control_column": 0 }),
+    );
+    assert_eq!(mrow_err.code, curvebook_doc::ErrorCode::BadInput);
+
+    // 6. N9-4: CorrelationMatrix syncs `method` when `spearman_rank` patched without `method`.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv-anc", "title": "Corr", "kind": "MultipleVariables", "cols": 3, "rows": 4 }));
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({ "sheet_id": "mv-anc", "edits": [
+            { "row": 0, "col": 1, "value": 1.0 }, { "row": 0, "col": 2, "value": 10.0 },
+            { "row": 1, "col": 1, "value": 2.0 }, { "row": 1, "col": 2, "value": 12.0 },
+            { "row": 2, "col": 1, "value": 3.0 }, { "row": 2, "col": 2, "value": 20.0 },
+            { "row": 3, "col": 1, "value": 4.0 }, { "row": 3, "col": 2, "value": 24.0 }
+        ] }),
+    );
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "res-corr", "source_sheet_id": "mv-anc", "kind": "kendall", "selected_data_sets": [1, 2] }));
+    ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "res-corr", "spearman_rank": true }));
+    let AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::CorrelationMatrix { spearman_rank, method }) =
+        &s.document().result_sheet(&SheetId::new("res-corr")).unwrap().analysis.kind
+    else {
+        panic!("expected CorrelationMatrix");
+    };
+    assert!(*spearman_rank);
+    assert_eq!(*method, Some(CorrelationMethod::Spearman));
+
+    // 7. DE-4 + DE-8 + DE-10 + G-4 + DE-13: Monte Carlo on GeneratedSequence + RandomSample scratch doc
+    // + Contingency O(k) + exact u64 seed + long ID + delete protection on MC tracked_scalars.
+    let big_seed: u64 = (1_u64 << 53) + 123;
+    let long_mc_id = "m".repeat(250);
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "res-xy-lin", "source_sheet_id": "xy-seq", "kind": "linear" }));
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({
+            "sheet_id": long_mc_id,
+            "source_sheet_id": "xy-seq",
+            "kind": "monte_carlo",
+            "downstream_result_sheet_id": "res-xy-lin",
+            "iterations": 20,
+            "seed": big_seed
+        }),
+    );
+    let mc_rs = s.document().result_sheet(&SheetId::new(&long_mc_id)).unwrap();
+    assert_eq!(mc_rs.status, curvebook_doc::ResultStatus::UpToDate);
+    assert!(mc_rs.analyzable_data.as_ref().is_some_and(|ad| ad.id.as_str().ends_with("_mc_samples") && ad.id.as_str().len() <= 256));
+    let overview = mc_rs.tabs.iter().find(|t| t.id == "mc-overview").unwrap();
+    assert!(overview.rows.iter().any(|r| r == &vec![ResultCell::Text(big_seed.to_string())]));
+
+    // DE-10 + DE-8: RandomSample -> LinearRegression -> MonteCarlo.
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({ "sheet_id": "res-rsamp", "source_sheet_id": "xy-seq", "kind": "random_sample", "sample_size": 3, "seed": 11 }),
+    );
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "res-rsamp-lin", "source_sheet_id": "res-rsamp", "kind": "linear" }));
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({
+            "sheet_id": "mc-chain",
+            "source_sheet_id": "res-rsamp",
+            "kind": "monte_carlo",
+            "downstream_result_sheet_id": "res-rsamp-lin",
+            "iterations": 10,
+            "seed": 5
+        }),
+    );
+    assert_eq!(s.document().result_sheet(&SheetId::new("mc-chain")).unwrap().status, curvebook_doc::ResultStatus::UpToDate);
+    let del_err = err_cmd(&mut s, "sheet.delete", json!({ "sheet_id": "res-rsamp-lin", "cascade": false }));
+    assert_eq!(del_err.code, curvebook_doc::ErrorCode::Conflict);
+
+    // Contingency O(k) resampling with N = 5_000_000 completes quickly.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "cont-big", "title": "BigCont", "kind": "Contingency", "cols": 2, "rows": 2 }));
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({ "sheet_id": "cont-big", "edits": [
+            { "row": 0, "col": 0, "value": 2_500_000.0 },
+            { "row": 0, "col": 1, "value": 1_000_000.0 },
+            { "row": 1, "col": 0, "value": 1_000_000.0 },
+            { "row": 1, "col": 1, "value": 500_000.0 }
+        ] }),
+    );
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({ "sheet_id": "mc-cont", "source_sheet_id": "cont-big", "kind": "monte_carlo", "iterations": 25, "seed": 7 }),
+    );
+    assert_eq!(s.document().result_sheet(&SheetId::new("mc-cont")).unwrap().status, curvebook_doc::ResultStatus::UpToDate);
+}

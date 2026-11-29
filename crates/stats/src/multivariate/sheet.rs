@@ -21,8 +21,8 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, ChecklistStatus, ClusterDirection, ClusterDistance, ClusterLinkage, CorrelationMethod, DataSheet, KMeansAlgorithm,
-    MultivariateSpec, PValueFormat, PcaRetentionRule, ResultCell, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype, VariableRole,
-    XColumnMode,
+    MultivariateSpec, ObservationAccounting, ObservationAccountingKind, PValueFormat, PcaRetentionRule, ResultCell, ResultSheet, ResultTabKind,
+    SubcolumnMode, TableArchetype, VariableRole, XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::student_t_two_sided_p;
@@ -35,13 +35,14 @@ use super::clustering::{
     hierarchical_clustering_from_dist, pairwise_distance_matrix, pairwise_distance_unchecked,
 };
 use super::correlation::correlation_matrix_with_method;
-use super::kmeans_consensus::{ConsensusOptimalKResult, consensus_optimal_k, kmeans_feature_anova, kmeans_with_algorithm};
+use super::kmeans_consensus::{ConsensusOptimalKResult, consensus_optimal_k_with_fits, kmeans_feature_anova, kmeans_with_algorithm};
 use super::mice::mice_predictive_mean_matching;
 use super::pca::{compute_pca_extra_matrices, pca_analysis, select_pca_retained_components};
 use super::types::{KMeansResult, MultipleImputationConfig, MultipleImputationResult, PcaResult};
 use crate::common::{
-    build_tab, checklist_item, ci_cell, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha,
-    push_scalar, resolve_selected_indices, sanitize_result_sheet_floats, t_crit_two_sided,
+    append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet,
+    is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, resolve_selected_indices,
+    sanitize_result_sheet_floats, t_crit_two_sided, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
 use crate::regression::multiple_linear_regression;
@@ -53,8 +54,8 @@ fn run_correlation_matrix_branch(
     method: CorrelationMethod,
     p_fmt: PValueFormat,
 ) -> Result<(), StatsError> {
-    let (labels, opt_cols) = extract_optional_columns(sheet, &spec.selected_data_sets)?;
-    let refs: Vec<(&str, &[Option<f64>])> = labels.iter().zip(opt_cols.iter()).map(|(l, v)| (l.as_str(), v.as_slice())).collect();
+    let extracted = extract_optional_columns_with_accounting(sheet, &spec.selected_data_sets)?;
+    let refs: Vec<(&str, &[Option<f64>])> = extracted.labels.iter().zip(extracted.cols.iter()).map(|(l, v)| (l.as_str(), v.as_slice())).collect();
     let res = correlation_matrix_with_method(&refs, method)?;
 
     let tab_title = match method {
@@ -116,6 +117,58 @@ fn run_correlation_matrix_branch(
             "Upper-triangle P values are adjusted for false discovery rate via Benjamini-Hochberg."
         },
     ));
+    let analyzed_cells: usize = extracted.cols.iter().map(|c| c.iter().filter(|v| v.is_some_and(f64::is_finite)).count()).sum();
+    let ignored_total: usize = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+    out.observation_accounting = Some(unpaired_observation_accounting(analyzed_cells, ignored_total, extracted.excluded_cells));
+    append_ignored_text_checklist_and_footnote(out, "correlation matrix", &extracted.ignored_non_numeric);
+    Ok(())
+}
+
+fn append_pca_extra_matrix_tabs(
+    out: &mut ResultSheet,
+    mat: &DenseMatrix,
+    pca: &PcaResult,
+    var_labels: &[String],
+    obs_labels: &[String],
+) -> Result<(), StatsError> {
+    let pc_labels_all: Vec<String> = (1..=pca.eigenvalues.len()).map(|i| format!("PC{i}")).collect();
+    let extra = compute_pca_extra_matrices(mat, pca)?;
+    let scaled_rows: Vec<Vec<ResultCell>> = extra.scaled_data.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
+    out.tabs.push(build_tab(
+        "pca-standardized-data",
+        if pca.standardized { "PCA standardized data matrix" } else { "PCA centered data matrix" },
+        ResultTabKind::Residuals,
+        var_labels.to_vec(),
+        obs_labels.to_vec(),
+        scaled_rows,
+    ));
+    let cov_rows: Vec<Vec<ResultCell>> = extra.cov_or_corr.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
+    out.tabs.push(build_tab(
+        "pca-cov-corr-matrix",
+        if pca.standardized { "PCA correlation matrix" } else { "PCA covariance matrix" },
+        ResultTabKind::CovarianceMatrix,
+        var_labels.to_vec(),
+        var_labels.to_vec(),
+        cov_rows,
+    ));
+    let cos2_rows: Vec<Vec<ResultCell>> = extra.variable_cos2.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
+    out.tabs.push(build_tab(
+        "pca-squared-cosines",
+        "PCA variable squared cosines (cos^2)",
+        ResultTabKind::Diagnostics,
+        pc_labels_all.clone(),
+        var_labels.to_vec(),
+        cos2_rows,
+    ));
+    let contrib_rows: Vec<Vec<ResultCell>> = pca.variable_contributions_pct.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
+    out.tabs.push(build_tab(
+        "pca-variable-contributions",
+        "PCA variable contributions (%)",
+        ResultTabKind::Diagnostics,
+        pc_labels_all,
+        var_labels.to_vec(),
+        contrib_rows,
+    ));
     Ok(())
 }
 
@@ -128,7 +181,8 @@ fn run_unsupervised_pca_branch(
     retention_rule: PcaRetentionRule,
     emit_extra_matrices: bool,
 ) -> Result<(), StatsError> {
-    let (labels, obs_labels, rows) = extract_complete_matrix_rows_with_names(sheet, &spec.selected_data_sets)?;
+    let extracted = extract_complete_matrix_rows_with_accounting(sheet, &spec.selected_data_sets)?;
+    let (labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
     let n = rows.len();
     let p = labels.len();
     let flat: Vec<f64> = rows.into_iter().flat_map(|r| r.into_iter()).collect();
@@ -139,45 +193,11 @@ fn run_unsupervised_pca_branch(
     let pc_labels_all: Vec<String> = (1..=pca.eigenvalues.len()).map(|i| format!("PC{i}")).collect();
     let score_rows_all: Vec<Vec<ResultCell>> = pca.scores.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
     if emit_extra_matrices {
-        let extra = compute_pca_extra_matrices(&mat, &pca)?;
-        let scaled_rows: Vec<Vec<ResultCell>> = extra.scaled_data.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
-        out.tabs.push(build_tab(
-            "pca-standardized-data",
-            if pca.standardized { "PCA standardized data matrix" } else { "PCA centered data matrix" },
-            ResultTabKind::Residuals,
-            labels.clone(),
-            obs_labels.clone(),
-            scaled_rows,
-        ));
-        let cov_rows: Vec<Vec<ResultCell>> = extra.cov_or_corr.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
-        out.tabs.push(build_tab(
-            "pca-cov-corr-matrix",
-            if pca.standardized { "PCA correlation matrix" } else { "PCA covariance matrix" },
-            ResultTabKind::CovarianceMatrix,
-            labels.clone(),
-            labels.clone(),
-            cov_rows,
-        ));
-        let cos2_rows: Vec<Vec<ResultCell>> = extra.variable_cos2.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
-        out.tabs.push(build_tab(
-            "pca-squared-cosines",
-            "PCA variable squared cosines (cos^2)",
-            ResultTabKind::Diagnostics,
-            pc_labels_all.clone(),
-            labels.clone(),
-            cos2_rows,
-        ));
-        let contrib_rows: Vec<Vec<ResultCell>> = pca.variable_contributions_pct.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
-        out.tabs.push(build_tab(
-            "pca-variable-contributions",
-            "PCA variable contributions (%)",
-            ResultTabKind::Diagnostics,
-            pc_labels_all.clone(),
-            labels,
-            contrib_rows,
-        ));
+        append_pca_extra_matrix_tabs(out, &mat, &pca, &labels, &obs_labels)?;
     }
     out.tabs.push(build_tab("pca-scores", "PCA observation component scores", ResultTabKind::Residuals, pc_labels_all, obs_labels, score_rows_all));
+    out.observation_accounting = Some(extracted.accounting);
+    append_ignored_text_checklist_and_footnote(out, "PCA", &extracted.ignored_non_numeric);
     Ok(())
 }
 
@@ -270,27 +290,35 @@ fn append_column_hierarchical_tabs(
     dist_label: &str,
     link_label: &str,
     cut_height: Option<f64>,
-) -> Result<(), StatsError> {
+) -> Result<Option<f64>, StatsError> {
     let p = var_labels.len();
     if p < 2 {
-        return Ok(());
+        return Ok(None);
     }
     let mut col_vecs: Vec<Vec<f64>> = (0..p).map(|j| rows.iter().map(|r| r[j]).collect()).collect();
     for col in &mut col_vecs {
-        if let Ok(m) = SummaryMoments::from_slice(col)
-            && let Ok(sd) = m.sample_sd()
-            && sd > 1e-15
-        {
-            for v in col.iter_mut() {
-                *v = (*v - m.mean) / sd;
+        if let Ok(m) = SummaryMoments::from_slice(col) {
+            if let Ok(sd) = m.sample_sd()
+                && sd > 1e-15
+            {
+                for v in col.iter_mut() {
+                    *v = (*v - m.mean) / sd;
+                }
+            } else {
+                // Center constant columns to 0.0 so Euclidean/Manhattan distances reflect zero
+                // standardized variance rather than unstandardized raw scale offsets.
+                for v in col.iter_mut() {
+                    *v = 0.0;
+                }
             }
         }
     }
     let col_dist = pairwise_distance_matrix(&col_vecs, dist_metric)?;
     let col_merges = hierarchical_clustering_from_dist(&col_dist, link_rule)?;
     let col_coph = cophenetic_distance_matrix(p, &col_merges)?;
-    if let Some(r_col) = cophenetic_correlation(&col_dist, &col_coph) {
-        push_scalar(out, "cophenetic_r_columns", None, r_col);
+    let r_col = cophenetic_correlation(&col_dist, &col_coph);
+    if let Some(rc) = r_col {
+        push_scalar(out, "cophenetic_r_columns", None, rc);
     }
     let cd_headers = vec![String::from("Left"), String::from("Right"), format!("{link_label} distance"), String::from("Cluster size")];
     let cd_labels: Vec<String> = (1..=col_merges.len()).map(|s| format!("Merge {s}")).collect();
@@ -320,6 +348,112 @@ fn append_column_hierarchical_tabs(
             cut_rows,
         ));
     }
+    Ok(r_col)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_row_hierarchical_tabs(
+    out: &mut ResultSheet,
+    n: usize,
+    merges: &[super::types::DendrogramMerge],
+    coph_mat: &[Vec<f64>],
+    dist_mat: &[Vec<f64>],
+    obs_labels: &[String],
+    dist_label: &str,
+    link_label: &str,
+    cut_height: Option<f64>,
+) -> Result<(), StatsError> {
+    let d_headers = vec![String::from("Left"), String::from("Right"), format!("{link_label} distance"), String::from("Cluster size")];
+    let d_labels: Vec<String> = (1..=merges.len()).map(|s| format!("Merge {s}")).collect();
+    let d_rows: Vec<Vec<ResultCell>> = merges
+        .iter()
+        .map(|m| vec![num_cell(m.left as f64), num_cell(m.right as f64), num_cell(m.distance), num_cell(m.cluster_size as f64)])
+        .collect();
+    out.tabs.push(build_tab(
+        "hierarchical-dendrogram",
+        format!("{link_label} dendrogram linkage ({dist_label})"),
+        ResultTabKind::ModelComparison,
+        d_headers,
+        d_labels,
+        d_rows,
+    ));
+
+    if let Some(h) = cut_height {
+        let cut_assigns = cut_dendrogram_at_height(n, merges, h)?;
+        let k_cut = cut_assigns.iter().copied().max().map_or(0, |m| m + 1);
+        push_scalar(out, "Cut-height clusters (rows)", None, k_cut as f64);
+        let cut_rows: Vec<Vec<ResultCell>> = cut_assigns.iter().map(|&c| vec![num_cell((c + 1) as f64)]).collect();
+        out.tabs.push(build_tab(
+            "hierarchical-height-cut",
+            format!("Hierarchical row clusters at height <= {h:.4}"),
+            ResultTabKind::ParametersAndConfidenceIntervals,
+            vec![String::from("Assigned cluster")],
+            obs_labels.to_vec(),
+            cut_rows,
+        ));
+    }
+
+    let max_hier_k = n.saturating_sub(1).min(8);
+    if max_hier_k >= 2 {
+        let mut h_labels = Vec::with_capacity(max_hier_k - 1);
+        let mut h_rows = Vec::with_capacity(max_hier_k - 1);
+        for k_cut in 2..=max_hier_k {
+            let assigns = cut_dendrogram(n, merges, k_cut)?;
+            let sil = compute_mean_silhouette_from_dist(dist_mat, &assigns, k_cut);
+            let mut counts = vec![0_usize; k_cut];
+            for &c in &assigns {
+                counts[c] += 1;
+            }
+            let min_sz = counts.iter().copied().min().unwrap_or(0);
+            let max_sz = counts.iter().copied().max().unwrap_or(0);
+            let cut_h = merges.get(n - k_cut).map_or(0.0, |m| m.distance);
+            h_labels.push(format!("k = {k_cut}"));
+            h_rows.push(vec![num_cell(k_cut as f64), num_cell(cut_h), num_cell(sil), num_cell(min_sz as f64), num_cell(max_sz as f64)]);
+        }
+        out.tabs.push(build_tab(
+            "hierarchical-cut-silhouettes",
+            format!("Hierarchical cut silhouette widths ({link_label}, {dist_label})"),
+            ResultTabKind::Diagnostics,
+            vec![
+                String::from("Clusters (k)"),
+                String::from("Cut height"),
+                String::from("Mean silhouette"),
+                String::from("Min cluster size"),
+                String::from("Max cluster size"),
+            ],
+            h_labels,
+            h_rows,
+        ));
+    }
+
+    if n <= MAX_CLUSTER_MATRIX_TAB_N {
+        let dist_rows: Vec<Vec<ResultCell>> = dist_mat.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
+        out.tabs.push(build_tab(
+            "clustering-distance-matrix",
+            format!("Pairwise dissimilarity matrix ({dist_label})"),
+            ResultTabKind::CovarianceMatrix,
+            obs_labels.to_vec(),
+            obs_labels.to_vec(),
+            dist_rows,
+        ));
+
+        let coph_rows: Vec<Vec<ResultCell>> = coph_mat.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
+        out.tabs.push(build_tab(
+            "cophenetic-distance-matrix",
+            format!("Cophenetic distance matrix ({link_label})"),
+            ResultTabKind::CovarianceMatrix,
+            obs_labels.to_vec(),
+            obs_labels.to_vec(),
+            coph_rows,
+        ));
+    } else {
+        out.checklist.push(checklist_item(
+            "Dense pairwise & cophenetic matrices omitted for large n",
+            ChecklistStatus::Info,
+            Some(format!("n = {n} exceeds dense table cap ({MAX_CLUSTER_MATRIX_TAB_N})")),
+            "Cophenetic correlation (r), dendrogram linkage schedule, and cluster assignments are still reported.",
+        ));
+    }
     Ok(())
 }
 
@@ -335,7 +469,7 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
         }
         MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, retention_rule, emit_extra_matrices } => {
             if let Some(outcome_col) = *pcr_outcome_column {
-                return run_pcr_branch(sheet, spec, *standardize, *parallel_analysis_seed, outcome_col, *retention_rule);
+                return run_pcr_branch(sheet, spec, *standardize, *parallel_analysis_seed, outcome_col, *retention_rule, *emit_extra_matrices);
             }
             run_unsupervised_pca_branch(&mut out, sheet, spec, *standardize, *parallel_analysis_seed, *retention_rule, *emit_extra_matrices)?;
         }
@@ -360,7 +494,8 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
             {
                 return Err(StatsError::InvalidParameter { name: "cut_height", value: *h });
             }
-            let (var_labels, obs_labels, rows) = extract_complete_matrix_rows_with_names(sheet, &spec.selected_data_sets)?;
+            let extracted = extract_complete_matrix_rows_with_accounting(sheet, &spec.selected_data_sets)?;
+            let (var_labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
             let n = rows.len();
             if n > MAX_CLUSTERING_N {
                 return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 });
@@ -369,28 +504,36 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
             let dist_metric = *distance;
             let link_rule = *linkage;
             let km_algo = *kmeans_algorithm;
+            let cluster_rows = matches!(*cluster_direction, ClusterDirection::Rows | ClusterDirection::Both);
+            let cluster_cols = matches!(*cluster_direction, ClusterDirection::Columns | ClusterDirection::Both);
 
             let dist_mat = pairwise_distance_matrix(&rows, dist_metric)?;
-            let merges = hierarchical_clustering_from_dist(&dist_mat, link_rule)?;
-            let coph_mat = cophenetic_distance_matrix(n, &merges)?;
-            let cophenetic_r = cophenetic_correlation(&dist_mat, &coph_mat);
+            let (row_merges, row_coph_mat, row_cophenetic_r) = if cluster_rows {
+                let merges = hierarchical_clustering_from_dist(&dist_mat, link_rule)?;
+                let coph_mat = cophenetic_distance_matrix(n, &merges)?;
+                let coph_r = cophenetic_correlation(&dist_mat, &coph_mat);
+                (Some(merges), Some(coph_mat), coph_r)
+            } else {
+                (None, None, None)
+            };
 
             let n_distinct = count_distinct_rows(&rows).min(count_distinct_by_dist(&dist_mat));
             let k_max = match k_sweep_max {
                 Some(req) => (*req).min(n_distinct).min(MAX_CLUSTER_K_SWEEP),
                 None => 6.min(n.saturating_sub(1)).min(n_distinct).max(2.min(n_distinct)),
             };
-            let mut sweep_results: Vec<KMeansResult> = Vec::new();
-            for k_try in 2..=k_max {
-                if let Ok(res) = kmeans_with_algorithm(&rows, k_try, dist_metric, km_algo, 0xC105_7E57) {
-                    sweep_results.push(res);
-                }
-            }
 
-            let consensus_res = if *use_consensus && n >= 4 && k_max >= 2 {
-                Some(consensus_optimal_k(&rows, 2, k_max, dist_metric, km_algo, 0xC105_7E57)?)
+            let (consensus_res, sweep_results) = if *use_consensus && n >= 4 && k_max >= 2 {
+                let (cons, cons_fits) = consensus_optimal_k_with_fits(&rows, 2, k_max, dist_metric, km_algo, 0xC105_7E57)?;
+                (Some(cons), cons_fits)
             } else {
-                None
+                let mut sr: Vec<KMeansResult> = Vec::new();
+                for k_try in 2..=k_max {
+                    if let Ok(res) = kmeans_with_algorithm(&rows, k_try, dist_metric, km_algo, 0xC105_7E57) {
+                        sr.push(res);
+                    }
+                }
+                (None, sr)
             };
 
             let km = if let Some(k) = k_means_k {
@@ -421,7 +564,7 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
             push_scalar(&mut out, "Clusters (k)", None, km.k as f64);
             push_scalar(&mut out, "Total WCSS", None, km.wcss);
             push_scalar(&mut out, "Mean silhouette", None, km.mean_silhouette);
-            if let Some(r_coph) = cophenetic_r {
+            if let Some(r_coph) = row_cophenetic_r {
                 push_scalar(&mut out, "cophenetic_r", None, r_coph);
             }
             if let Some(ref cons) = consensus_res {
@@ -430,11 +573,13 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
 
             let dist_label = cluster_distance_label(dist_metric);
             let link_label = cluster_linkage_label(link_rule);
-            let algo_label = match km_algo {
+            let req_algo_label = match km_algo {
                 KMeansAlgorithm::Lloyd => "Lloyd",
                 KMeansAlgorithm::HartiganWong => "Hartigan-Wong",
                 KMeansAlgorithm::MacQueen => "MacQueen",
             };
+            let lloyd_fallback = dist_metric != ClusterDistance::Euclidean && km_algo != KMeansAlgorithm::Lloyd;
+            let eff_algo_label = if lloyd_fallback { "Lloyd" } else { req_algo_label };
 
             if k_means_k.is_some() || k_sweep_max.is_some() || !sweep_results.is_empty() || consensus_res.is_some() {
                 let mut c_headers = vec![String::from("Cluster"), String::from("Size")];
@@ -448,14 +593,30 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
                     r.extend(cent.iter().map(|&v| num_cell(v)));
                     c_rows.push(r);
                 }
-                out.tabs.push(build_tab(
+                let mut km_tab = build_tab(
                     "kmeans-clusters",
-                    format!("k-means++ cluster centroids ({algo_label}, {dist_label})"),
+                    format!("k-means++ cluster centroids ({eff_algo_label}, {dist_label})"),
                     ResultTabKind::MainSummary,
                     c_headers,
                     c_labels,
                     c_rows,
-                ));
+                );
+                if lloyd_fallback {
+                    km_tab.footnotes.push(format!(
+                        "{req_algo_label} requires Euclidean squared-error updates; fell back to Lloyd's algorithm for {dist_label} dissimilarity."
+                    ));
+                }
+                out.tabs.push(km_tab);
+                if lloyd_fallback {
+                    out.checklist.push(checklist_item(
+                        "K-means algorithm fallback",
+                        ChecklistStatus::Info,
+                        Some(format!("{req_algo_label} -> Lloyd ({dist_label})")),
+                        format!(
+                            "{req_algo_label} requires Euclidean distance; Lloyd's algorithm was used to partition observations under {dist_label} dissimilarity."
+                        ),
+                    ));
+                }
 
                 let mut assign_rows = Vec::with_capacity(n);
                 for (i, row_vec) in rows.iter().enumerate() {
@@ -533,118 +694,33 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
                 }
             }
 
-            if matches!(*cluster_direction, ClusterDirection::Rows | ClusterDirection::Both) {
-                let d_headers = vec![String::from("Left"), String::from("Right"), format!("{link_label} distance"), String::from("Cluster size")];
-                let d_labels: Vec<String> = (1..=merges.len()).map(|s| format!("Merge {s}")).collect();
-                let d_rows: Vec<Vec<ResultCell>> = merges
-                    .iter()
-                    .map(|m| vec![num_cell(m.left as f64), num_cell(m.right as f64), num_cell(m.distance), num_cell(m.cluster_size as f64)])
-                    .collect();
-                out.tabs.push(build_tab(
-                    "hierarchical-dendrogram",
-                    format!("{link_label} dendrogram linkage ({dist_label})"),
-                    ResultTabKind::ModelComparison,
-                    d_headers,
-                    d_labels,
-                    d_rows,
-                ));
-
-                if let Some(h) = *cut_height {
-                    let cut_assigns = cut_dendrogram_at_height(n, &merges, h)?;
-                    let k_cut = cut_assigns.iter().copied().max().map_or(0, |m| m + 1);
-                    push_scalar(&mut out, "Cut-height clusters (rows)", None, k_cut as f64);
-                    let cut_rows: Vec<Vec<ResultCell>> = cut_assigns.iter().map(|&c| vec![num_cell((c + 1) as f64)]).collect();
-                    out.tabs.push(build_tab(
-                        "hierarchical-height-cut",
-                        format!("Hierarchical row clusters at height <= {h:.4}"),
-                        ResultTabKind::ParametersAndConfidenceIntervals,
-                        vec![String::from("Assigned cluster")],
-                        obs_labels.clone(),
-                        cut_rows,
-                    ));
-                }
+            if let (Some(merges), Some(coph_mat)) = (&row_merges, &row_coph_mat) {
+                append_row_hierarchical_tabs(&mut out, n, merges, coph_mat, &dist_mat, &obs_labels, dist_label, link_label, *cut_height)?;
             }
 
-            if matches!(*cluster_direction, ClusterDirection::Columns | ClusterDirection::Both) {
-                append_column_hierarchical_tabs(&mut out, &rows, &var_labels, dist_metric, link_rule, dist_label, link_label, *cut_height)?;
-            }
-
-            let max_hier_k = n.saturating_sub(1).min(8);
-            if max_hier_k >= 2 {
-                let mut h_labels = Vec::with_capacity(max_hier_k - 1);
-                let mut h_rows = Vec::with_capacity(max_hier_k - 1);
-                for k_cut in 2..=max_hier_k {
-                    let assigns = cut_dendrogram(n, &merges, k_cut)?;
-                    let sil = compute_mean_silhouette_from_dist(&dist_mat, &assigns, k_cut);
-                    let mut counts = vec![0_usize; k_cut];
-                    for &c in &assigns {
-                        counts[c] += 1;
-                    }
-                    let min_sz = counts.iter().copied().min().unwrap_or(0);
-                    let max_sz = counts.iter().copied().max().unwrap_or(0);
-                    let cut_height = merges.get(n - k_cut).map_or(0.0, |m| m.distance);
-                    h_labels.push(format!("k = {k_cut}"));
-                    h_rows.push(vec![num_cell(k_cut as f64), num_cell(cut_height), num_cell(sil), num_cell(min_sz as f64), num_cell(max_sz as f64)]);
-                }
-                out.tabs.push(build_tab(
-                    "hierarchical-cut-silhouettes",
-                    format!("Hierarchical cut silhouette widths ({link_label}, {dist_label})"),
-                    ResultTabKind::Diagnostics,
-                    vec![
-                        String::from("Clusters (k)"),
-                        String::from("Cut height"),
-                        String::from("Mean silhouette"),
-                        String::from("Min cluster size"),
-                        String::from("Max cluster size"),
-                    ],
-                    h_labels,
-                    h_rows,
-                ));
-            }
-
-            if n <= MAX_CLUSTER_MATRIX_TAB_N {
-                let dist_rows: Vec<Vec<ResultCell>> = dist_mat.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
-                out.tabs.push(build_tab(
-                    "clustering-distance-matrix",
-                    format!("Pairwise dissimilarity matrix ({dist_label})"),
-                    ResultTabKind::CovarianceMatrix,
-                    obs_labels.clone(),
-                    obs_labels.clone(),
-                    dist_rows,
-                ));
-
-                let coph_rows: Vec<Vec<ResultCell>> = coph_mat.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
-                out.tabs.push(build_tab(
-                    "cophenetic-distance-matrix",
-                    format!("Cophenetic distance matrix ({link_label})"),
-                    ResultTabKind::CovarianceMatrix,
-                    obs_labels.clone(),
-                    obs_labels,
-                    coph_rows,
-                ));
+            let col_cophenetic_r = if cluster_cols {
+                append_column_hierarchical_tabs(&mut out, &rows, &var_labels, dist_metric, link_rule, dist_label, link_label, *cut_height)?
             } else {
-                out.checklist.push(checklist_item(
-                    "Dense pairwise & cophenetic matrices omitted for large n",
-                    ChecklistStatus::Info,
-                    Some(format!("n = {n} exceeds dense table cap ({MAX_CLUSTER_MATRIX_TAB_N})")),
-                    "Cophenetic correlation (r), dendrogram linkage schedule, and cluster assignments are still reported.",
-                ));
-            }
+                None
+            };
 
+            let reported_coph_r = if cluster_rows { row_cophenetic_r } else { col_cophenetic_r };
+            let coph_row_label =
+                if cluster_rows { String::from("Cophenetic correlation (r)") } else { String::from("Column cophenetic correlation (r)") };
             out.tabs.push(build_tab(
                 "clustering-diagnostics",
                 "Clustering configuration & cophenetic diagnostics",
                 ResultTabKind::Diagnostics,
                 vec![String::from("Value")],
                 vec![
-                    String::from("Cophenetic correlation (r)"),
+                    coph_row_label,
                     String::from("Distance metric"),
                     String::from("Linkage rule"),
                     String::from("Complete observations (n)"),
                     String::from("Variables (p)"),
                 ],
                 vec![
-                    vec![opt_num_cell(cophenetic_r)],
+                    vec![opt_num_cell(reported_coph_r)],
                     vec![ResultCell::Text(dist_label.to_owned())],
                     vec![ResultCell::Text(link_label.to_owned())],
                     vec![num_cell(n as f64)],
@@ -660,12 +736,14 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
                     km.k,
                     km.mean_silhouette,
                     km.wcss,
-                    cophenetic_r.map_or_else(|| String::from("n/a"), |r| format!("{r:.3}"))
+                    reported_coph_r.map_or_else(|| String::from("n/a"), |r| format!("{r:.3}"))
                 )),
                 format!(
                     "Mean silhouette near +1 indicates tight, well-separated clusters under {dist_label} dissimilarity; {link_label} dendrogram cophenetic r measures ultrametric tree fidelity."
                 ),
             ));
+            out.observation_accounting = Some(extracted.accounting);
+            append_ignored_text_checklist_and_footnote(&mut out, "clustering", &extracted.ignored_non_numeric);
         }
         MultivariateSpec::MultipleImputation { imputations_m, max_iters, seed, response_column, predictor_columns } => {
             let extracted = extract_mi_columns(sheet, &spec.selected_data_sets, *response_column, predictor_columns)?;
@@ -679,6 +757,11 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
             };
             let res = mice_predictive_mean_matching(&extracted.labels, &extracted.cols, &config)?;
             populate_mi_result_sheet(&mut out, &res, p_fmt, spec.confidence_level);
+            let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, res.n_rows);
+            accounting.excluded_cells = extracted.excluded_cells;
+            accounting.ignored_non_numeric_cells = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+            out.observation_accounting = Some(accounting);
+            append_ignored_text_checklist_and_footnote(&mut out, "multiple imputation", &extracted.ignored_non_numeric);
         }
     }
 
@@ -691,6 +774,8 @@ struct ExtractedMiData {
     cols: Vec<Vec<Option<f64>>>,
     model_response_col: Option<usize>,
     model_predictor_cols: Vec<usize>,
+    excluded_cells: usize,
+    ignored_non_numeric: Vec<(String, usize)>,
 }
 
 const fn xy_x_is_pre_summarized(xy: &curvebook_doc::XyTable) -> bool {
@@ -708,10 +793,20 @@ fn xy_x_active_at(xy: &curvebook_doc::XyTable, row: usize, sub: usize, x_subs: u
     if x_subs > 1 { xy.x_cells.get(row).and_then(|subs| subs.get(sub)).and_then(curvebook_doc::Cell::active_number) } else { xy.x_value_at(row) }
 }
 
+fn xy_x_cell_flags(xy: &curvebook_doc::XyTable, row: usize, sub: usize, x_subs: usize) -> (bool, bool, bool) {
+    let cell = if x_subs > 1 { xy.x_cells.get(row).and_then(|subs| subs.get(sub)) } else { xy.x_cells.get(row).and_then(|subs| subs.first()) };
+    match cell {
+        Some(c) => (c.excluded, is_ignored_non_numeric_cell(c), !c.is_empty() || c.excluded),
+        None => (false, false, false),
+    }
+}
+
 struct RawOptionalColumns {
     labels: Vec<String>,
     cols: Vec<Vec<Option<f64>>>,
     is_label: Vec<bool>,
+    excluded_per_col: Vec<usize>,
+    non_numeric_per_col: Vec<usize>,
 }
 
 fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns, StatsError> {
@@ -720,12 +815,27 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
             let mut labels = Vec::with_capacity(mv.variables.len());
             let mut cols = Vec::with_capacity(mv.variables.len());
             let mut is_label = Vec::with_capacity(mv.variables.len());
+            let mut excluded_per_col = Vec::with_capacity(mv.variables.len());
+            let mut non_numeric_per_col = Vec::with_capacity(mv.variables.len());
             for v in &mv.variables {
                 labels.push(v.title.clone());
-                cols.push(v.cells.iter().map(|c| c.active_number()).collect());
+                let mut ex = 0_usize;
+                let mut nn = 0_usize;
+                let mut col_vals = Vec::with_capacity(v.cells.len());
+                for c in &v.cells {
+                    if c.excluded {
+                        ex += 1;
+                    } else if is_ignored_non_numeric_cell(c) {
+                        nn += 1;
+                    }
+                    col_vals.push(c.active_number());
+                }
+                cols.push(col_vals);
                 is_label.push(matches!(v.role, VariableRole::Label));
+                excluded_per_col.push(ex);
+                non_numeric_per_col.push(nn);
             }
-            Ok(RawOptionalColumns { labels, cols, is_label })
+            Ok(RawOptionalColumns { labels, cols, is_label, excluded_per_col, non_numeric_per_col })
         }
         TableArchetype::Column(col_tab) => {
             if col_tab.subcolumn_mode.is_pre_summarized() {
@@ -734,11 +844,33 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
             if matches!(col_tab.subcolumn_mode, SubcolumnMode::RawReplicates(k) if k > 1) {
                 return Err(StatsError::IncompatibleTable { analysis: "multiple imputation", actual: curvebook_doc::TableKind::Column });
             }
-            let labels = col_tab.data_sets.iter().map(|ds| ds.title.clone()).collect();
-            let cols =
-                col_tab.data_sets.iter().map(|ds| ds.cells.iter().map(|subs| subs.first().and_then(|c| c.active_number())).collect()).collect();
+            let mut labels = Vec::with_capacity(col_tab.data_sets.len());
+            let mut cols = Vec::with_capacity(col_tab.data_sets.len());
+            let mut excluded_per_col = Vec::with_capacity(col_tab.data_sets.len());
+            let mut non_numeric_per_col = Vec::with_capacity(col_tab.data_sets.len());
+            for ds in &col_tab.data_sets {
+                labels.push(ds.title.clone());
+                let mut ex = 0_usize;
+                let mut nn = 0_usize;
+                let mut col_vals = Vec::with_capacity(ds.cells.len());
+                for subs in &ds.cells {
+                    if let Some(c) = subs.first() {
+                        if c.excluded {
+                            ex += 1;
+                        } else if is_ignored_non_numeric_cell(c) {
+                            nn += 1;
+                        }
+                        col_vals.push(c.active_number());
+                    } else {
+                        col_vals.push(None);
+                    }
+                }
+                cols.push(col_vals);
+                excluded_per_col.push(ex);
+                non_numeric_per_col.push(nn);
+            }
             let is_label = vec![false; col_tab.data_sets.len()];
-            Ok(RawOptionalColumns { labels, cols, is_label })
+            Ok(RawOptionalColumns { labels, cols, is_label, excluded_per_col, non_numeric_per_col })
         }
         TableArchetype::Xy(xy) => {
             if xy.y_subcolumn_mode.is_pre_summarized() {
@@ -753,6 +885,8 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
                 labels.push(ds.title.clone());
             }
             let mut cols = vec![Vec::new(); 1 + xy.data_sets.len()];
+            let mut excluded_per_col = vec![0_usize; 1 + xy.data_sets.len()];
+            let mut non_numeric_per_col = vec![0_usize; 1 + xy.data_sets.len()];
             for r in 0..xy.row_count() {
                 for sub in 0..n_subs {
                     if n_subs > 1 && sub > 0 {
@@ -762,14 +896,29 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
                             continue;
                         }
                     }
+                    let (x_ex, x_nn, _) = xy_x_cell_flags(xy, r, sub, x_subs);
+                    if x_ex {
+                        excluded_per_col[0] += 1;
+                    } else if x_nn {
+                        non_numeric_per_col[0] += 1;
+                    }
                     cols[0].push(xy_x_active_at(xy, r, sub, x_subs));
                     for (d_idx, ds) in xy.data_sets.iter().enumerate() {
-                        cols[1 + d_idx].push(ds.cell(r, sub).and_then(curvebook_doc::Cell::active_number));
+                        if let Some(c) = ds.cell(r, sub) {
+                            if c.excluded {
+                                excluded_per_col[1 + d_idx] += 1;
+                            } else if is_ignored_non_numeric_cell(c) {
+                                non_numeric_per_col[1 + d_idx] += 1;
+                            }
+                            cols[1 + d_idx].push(c.active_number());
+                        } else {
+                            cols[1 + d_idx].push(None);
+                        }
                     }
                 }
             }
             let is_label = vec![false; labels.len()];
-            Ok(RawOptionalColumns { labels, cols, is_label })
+            Ok(RawOptionalColumns { labels, cols, is_label, excluded_per_col, non_numeric_per_col })
         }
         other => Err(StatsError::IncompatibleTable { analysis: "multiple imputation", actual: other.kind() }),
     }
@@ -900,7 +1049,16 @@ fn extract_mi_columns(
         Vec::new()
     };
 
-    Ok(ExtractedMiData { labels, cols: padded_cols, model_response_col, model_predictor_cols })
+    let excluded_cells: usize = chosen_orig.iter().map(|&idx| raw.excluded_per_col.get(idx).copied().unwrap_or(0)).sum();
+    let ignored_non_numeric: Vec<(String, usize)> = chosen_orig
+        .iter()
+        .filter_map(|&idx| {
+            let cnt = raw.non_numeric_per_col.get(idx).copied().unwrap_or(0);
+            (cnt > 0).then(|| (raw_labels[idx].clone(), cnt))
+        })
+        .collect();
+
+    Ok(ExtractedMiData { labels, cols: padded_cols, model_response_col, model_predictor_cols, excluded_cells, ignored_non_numeric })
 }
 
 fn populate_mi_result_sheet(out: &mut ResultSheet, res: &MultipleImputationResult, p_fmt: curvebook_doc::PValueFormat, confidence: ConfidenceLevel) {
@@ -1103,9 +1261,24 @@ fn validate_selected_data_sets(selected: &[usize], total: usize) -> Result<(), S
     Ok(())
 }
 
-type OptionalColumnsPair = (Vec<String>, Vec<Vec<Option<f64>>>);
+struct ExtractedOptionalColumns {
+    labels: Vec<String>,
+    cols: Vec<Vec<Option<f64>>>,
+    row_labels: Vec<String>,
+    row_has_excluded: Vec<bool>,
+    row_has_non_numeric: Vec<bool>,
+    row_has_any_entry: Vec<bool>,
+    excluded_cells: usize,
+    ignored_non_numeric: Vec<(String, usize)>,
+}
 
-type OptionalColumnsWithRowLabels = (Vec<String>, Vec<Vec<Option<f64>>>, Vec<String>);
+struct ExtractedCompleteMatrix {
+    labels: Vec<String>,
+    obs_labels: Vec<String>,
+    rows: Vec<Vec<f64>>,
+    accounting: ObservationAccounting,
+    ignored_non_numeric: Vec<(String, usize)>,
+}
 
 fn format_obs_row_labels(row_titles: &[String], n_rows: usize) -> Vec<String> {
     (0..n_rows)
@@ -1113,7 +1286,96 @@ fn format_obs_row_labels(row_titles: &[String], n_rows: usize) -> Vec<String> {
         .collect()
 }
 
-fn extract_optional_columns_with_row_labels(sheet: &DataSheet, selected: &[usize]) -> Result<OptionalColumnsWithRowLabels, StatsError> {
+fn extract_xy_optional_columns(xy: &curvebook_doc::XyTable, selected: &[usize]) -> Result<ExtractedOptionalColumns, StatsError> {
+    if xy.y_subcolumn_mode.is_pre_summarized() {
+        return Err(StatsError::RequiresRawReplicates);
+    }
+    let total_cols = 1 + xy.data_sets.len();
+    validate_selected_data_sets(selected, total_cols)?;
+    let indices = resolve_selected_indices(selected, total_cols);
+    if indices.contains(&0) && xy_x_is_pre_summarized(xy) {
+        return Err(StatsError::RequiresRawReplicates);
+    }
+    let x_subs = xy_x_raw_subcols(xy);
+    let y_subs = xy.y_subcolumn_mode.subcolumn_count().max(1);
+    let uses_y = indices.iter().any(|&i| i > 0);
+    let uses_x = indices.contains(&0);
+    let n_subs = if uses_y && uses_x {
+        y_subs.max(x_subs)
+    } else if uses_y {
+        y_subs
+    } else {
+        x_subs
+    };
+
+    let labels: Vec<String> = indices.iter().map(|&idx| if idx == 0 { xy.x_title.clone() } else { xy.data_sets[idx - 1].title.clone() }).collect();
+    let mut cols = vec![Vec::new(); indices.len()];
+    let mut col_nn = vec![0_usize; indices.len()];
+    let mut row_labels = Vec::new();
+    let mut row_has_excluded = Vec::new();
+    let mut row_has_non_numeric = Vec::new();
+    let mut row_has_any_entry = Vec::new();
+    let mut excluded_cells = 0_usize;
+    for r in 0..xy.row_count() {
+        let base_lbl = xy.row_titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Obs {}", r + 1), ToOwned::to_owned);
+        for sub in 0..n_subs {
+            if n_subs > 1 && sub > 0 {
+                let any_selected_entry = indices.iter().any(|&idx| {
+                    if idx == 0 {
+                        x_subs > 1 && xy.x_cells.get(r).and_then(|s| s.get(sub)).is_some_and(|c| !c.is_empty() || c.excluded)
+                    } else {
+                        xy.data_sets[idx - 1].cell(r, sub).is_some_and(|c| !c.is_empty() || c.excluded)
+                    }
+                });
+                if !any_selected_entry {
+                    continue;
+                }
+            }
+            let mut r_ex = false;
+            let mut r_nn = false;
+            let mut r_any = false;
+            for (pos, &idx) in indices.iter().enumerate() {
+                let (val, c_ex, c_nn, c_any) = if idx == 0 {
+                    let (ex, nn, any) = xy_x_cell_flags(xy, r, sub, x_subs);
+                    (xy_x_active_at(xy, r, sub, x_subs), ex, nn, any)
+                } else if let Some(c) = xy.data_sets[idx - 1].cell(r, sub) {
+                    (c.active_number(), c.excluded, is_ignored_non_numeric_cell(c), !c.is_empty() || c.excluded)
+                } else {
+                    (None, false, false, false)
+                };
+                if c_ex {
+                    excluded_cells += 1;
+                    r_ex = true;
+                } else if c_nn {
+                    col_nn[pos] += 1;
+                    r_nn = true;
+                }
+                if c_any {
+                    r_any = true;
+                }
+                cols[pos].push(val);
+            }
+            row_has_excluded.push(r_ex);
+            row_has_non_numeric.push(r_nn);
+            row_has_any_entry.push(r_any);
+            row_labels.push(if n_subs > 1 { format!("{base_lbl} (rep {})", sub + 1) } else { base_lbl.clone() });
+        }
+    }
+    let ignored_non_numeric: Vec<(String, usize)> =
+        labels.iter().zip(col_nn.iter()).filter(|&(_, &cnt)| cnt > 0).map(|(lbl, &cnt)| (lbl.clone(), cnt)).collect();
+    Ok(ExtractedOptionalColumns {
+        labels,
+        cols,
+        row_labels,
+        row_has_excluded,
+        row_has_non_numeric,
+        row_has_any_entry,
+        excluded_cells,
+        ignored_non_numeric,
+    })
+}
+
+fn extract_optional_columns_with_accounting(sheet: &DataSheet, selected: &[usize]) -> Result<ExtractedOptionalColumns, StatsError> {
     match &sheet.archetype {
         TableArchetype::MultipleVariables(mv) => {
             validate_selected_data_sets(selected, mv.variables.len())?;
@@ -1122,15 +1384,52 @@ fn extract_optional_columns_with_row_labels(sheet: &DataSheet, selected: &[usize
             } else {
                 resolve_selected_indices(selected, mv.variables.len())
             };
+            let n_rows = mv.row_count();
             let mut labels = Vec::with_capacity(indices.len());
             let mut cols = Vec::with_capacity(indices.len());
+            let mut row_has_excluded = vec![false; n_rows];
+            let mut row_has_non_numeric = vec![false; n_rows];
+            let mut row_has_any_entry = vec![false; n_rows];
+            let mut excluded_cells = 0_usize;
+            let mut ignored_non_numeric = Vec::new();
             for idx in indices {
                 let v = &mv.variables[idx];
                 labels.push(v.title.clone());
-                cols.push(v.cells.iter().map(|c| c.active_number()).collect());
+                let mut col_vals = Vec::with_capacity(n_rows);
+                let mut col_nn = 0_usize;
+                for r in 0..n_rows {
+                    if let Some(c) = v.cells.get(r) {
+                        if !c.is_empty() || c.excluded {
+                            row_has_any_entry[r] = true;
+                        }
+                        if c.excluded {
+                            excluded_cells += 1;
+                            row_has_excluded[r] = true;
+                        } else if is_ignored_non_numeric_cell(c) {
+                            col_nn += 1;
+                            row_has_non_numeric[r] = true;
+                        }
+                        col_vals.push(c.active_number());
+                    } else {
+                        col_vals.push(None);
+                    }
+                }
+                if col_nn > 0 {
+                    ignored_non_numeric.push((v.title.clone(), col_nn));
+                }
+                cols.push(col_vals);
             }
-            let row_labels = format_obs_row_labels(&mv.row_titles, mv.row_count());
-            Ok((labels, cols, row_labels))
+            let row_labels = format_obs_row_labels(&mv.row_titles, n_rows);
+            Ok(ExtractedOptionalColumns {
+                labels,
+                cols,
+                row_labels,
+                row_has_excluded,
+                row_has_non_numeric,
+                row_has_any_entry,
+                excluded_cells,
+                ignored_non_numeric,
+            })
         }
         TableArchetype::Column(col_tab) => {
             if col_tab.subcolumn_mode.is_pre_summarized() {
@@ -1141,87 +1440,57 @@ fn extract_optional_columns_with_row_labels(sheet: &DataSheet, selected: &[usize
             }
             validate_selected_data_sets(selected, col_tab.data_sets.len())?;
             let indices = resolve_selected_indices(selected, col_tab.data_sets.len());
+            let n_rows = col_tab.row_count();
             let mut labels = Vec::with_capacity(indices.len());
             let mut cols = Vec::with_capacity(indices.len());
+            let mut row_has_excluded = vec![false; n_rows];
+            let mut row_has_non_numeric = vec![false; n_rows];
+            let mut row_has_any_entry = vec![false; n_rows];
+            let mut excluded_cells = 0_usize;
+            let mut ignored_non_numeric = Vec::new();
             for idx in indices {
                 let ds = &col_tab.data_sets[idx];
                 labels.push(ds.title.clone());
-                cols.push(ds.cells.iter().map(|subs| subs.first().and_then(|c| c.active_number())).collect());
-            }
-            let row_labels = format_obs_row_labels(&col_tab.row_titles, col_tab.row_count());
-            Ok((labels, cols, row_labels))
-        }
-        TableArchetype::Xy(xy) => {
-            if xy.y_subcolumn_mode.is_pre_summarized() {
-                return Err(StatsError::RequiresRawReplicates);
-            }
-            let total_cols = 1 + xy.data_sets.len();
-            validate_selected_data_sets(selected, total_cols)?;
-            let indices = resolve_selected_indices(selected, total_cols);
-            if indices.contains(&0) && xy_x_is_pre_summarized(xy) {
-                return Err(StatsError::RequiresRawReplicates);
-            }
-            let x_subs = xy_x_raw_subcols(xy);
-            let y_subs = xy.y_subcolumn_mode.subcolumn_count().max(1);
-            let uses_y = indices.iter().any(|&i| i > 0);
-            let uses_x = indices.contains(&0);
-            let n_subs = if uses_y && uses_x {
-                y_subs.max(x_subs)
-            } else if uses_y {
-                y_subs
-            } else {
-                x_subs
-            };
-
-            let mut labels = Vec::with_capacity(indices.len());
-            for &idx in &indices {
-                if idx == 0 {
-                    labels.push(xy.x_title.clone());
-                } else {
-                    labels.push(xy.data_sets[idx - 1].title.clone());
-                }
-            }
-            let mut cols = vec![Vec::new(); indices.len()];
-            let mut row_labels = Vec::new();
-            for r in 0..xy.row_count() {
-                let base_lbl =
-                    xy.row_titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Obs {}", r + 1), ToOwned::to_owned);
-                for sub in 0..n_subs {
-                    if n_subs > 1 && sub > 0 {
-                        let any_selected_entry = indices.iter().any(|&idx| {
-                            if idx == 0 {
-                                x_subs > 1 && xy.x_cells.get(r).and_then(|s| s.get(sub)).is_some_and(|c| !c.is_empty() || c.excluded)
-                            } else {
-                                xy.data_sets[idx - 1].cell(r, sub).is_some_and(|c| !c.is_empty() || c.excluded)
-                            }
-                        });
-                        if !any_selected_entry {
-                            continue;
+                let mut col_vals = Vec::with_capacity(n_rows);
+                let mut col_nn = 0_usize;
+                for r in 0..n_rows {
+                    if let Some(c) = ds.cells.get(r).and_then(|subs| subs.first()) {
+                        if !c.is_empty() || c.excluded {
+                            row_has_any_entry[r] = true;
                         }
+                        if c.excluded {
+                            excluded_cells += 1;
+                            row_has_excluded[r] = true;
+                        } else if is_ignored_non_numeric_cell(c) {
+                            col_nn += 1;
+                            row_has_non_numeric[r] = true;
+                        }
+                        col_vals.push(c.active_number());
+                    } else {
+                        col_vals.push(None);
                     }
-                    for (pos, &idx) in indices.iter().enumerate() {
-                        let val = if idx == 0 {
-                            xy_x_active_at(xy, r, sub, x_subs)
-                        } else {
-                            xy.data_sets[idx - 1].cell(r, sub).and_then(curvebook_doc::Cell::active_number)
-                        };
-                        cols[pos].push(val);
-                    }
-                    row_labels.push(if n_subs > 1 { format!("{base_lbl} (rep {})", sub + 1) } else { base_lbl.clone() });
                 }
+                if col_nn > 0 {
+                    ignored_non_numeric.push((ds.title.clone(), col_nn));
+                }
+                cols.push(col_vals);
             }
-            Ok((labels, cols, row_labels))
+            let row_labels = format_obs_row_labels(&col_tab.row_titles, n_rows);
+            Ok(ExtractedOptionalColumns {
+                labels,
+                cols,
+                row_labels,
+                row_has_excluded,
+                row_has_non_numeric,
+                row_has_any_entry,
+                excluded_cells,
+                ignored_non_numeric,
+            })
         }
+        TableArchetype::Xy(xy) => extract_xy_optional_columns(xy, selected),
         other => Err(StatsError::IncompatibleTable { analysis: "multivariate correlation", actual: other.kind() }),
     }
 }
-
-fn extract_optional_columns(sheet: &DataSheet, selected: &[usize]) -> Result<OptionalColumnsPair, StatsError> {
-    let (labels, cols, _) = extract_optional_columns_with_row_labels(sheet, selected)?;
-    Ok((labels, cols))
-}
-
-type CompleteMatrixWithNames = (Vec<String>, Vec<String>, Vec<Vec<f64>>);
 
 fn append_pca_outputs(out: &mut ResultSheet, pca: &PcaResult, labels: Vec<String>, retained_pcs: usize, retention_rule: PcaRetentionRule) {
     if let Some(ev1) = pca.eigenvalues.first() {
@@ -1323,13 +1592,15 @@ fn run_pcr_branch(
     parallel_analysis_seed: Option<u64>,
     outcome_col: usize,
     retention_rule: PcaRetentionRule,
+    emit_extra_matrices: bool,
 ) -> Result<ResultSheet, StatsError> {
     let pred_indices = validate_pcr_column_indices(sheet, &spec.selected_data_sets, outcome_col)?;
     let p = pred_indices.len();
     let mut combined_cols = pred_indices;
     combined_cols.push(outcome_col);
 
-    let (mut all_labels, obs_labels, rows) = extract_complete_matrix_rows_with_names(sheet, &combined_cols)?;
+    let extracted = extract_complete_matrix_rows_with_accounting(sheet, &combined_cols)?;
+    let (mut all_labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
     let outcome_label = all_labels.pop().unwrap_or_else(|| format!("Column {}", outcome_col + 1));
     let pred_labels = all_labels;
     let n = rows.len();
@@ -1438,7 +1709,10 @@ fn run_pcr_branch(
     push_scalar(&mut out, "PCR Retained components", None, k_ret as f64);
     push_scalar(&mut out, "PCR Predictor count", None, p as f64);
     push_scalar(&mut out, "PCR Observation count", None, n as f64);
-    append_pca_outputs(&mut out, &pca, pred_labels, k_ret, retention_rule);
+    append_pca_outputs(&mut out, &pca, pred_labels.clone(), k_ret, retention_rule);
+    if emit_extra_matrices {
+        append_pca_extra_matrix_tabs(&mut out, &x_mat, &pca, &pred_labels, &obs_labels)?;
+    }
 
     out.tabs.insert(
         0,
@@ -1548,22 +1822,29 @@ fn run_pcr_branch(
         Some(format!("Outcome = `{outcome_label}` (col {outcome_col}), retained PCs = {k_ret}/{k_avail}")),
         "Outcome column was strictly excluded from PCA decomposition and regressed on retained orthogonal component scores.",
     ));
+    out.observation_accounting = Some(extracted.accounting);
+    append_ignored_text_checklist_and_footnote(&mut out, "PCR", &extracted.ignored_non_numeric);
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
 }
 
-fn extract_complete_matrix_rows_with_names(sheet: &DataSheet, selected: &[usize]) -> Result<CompleteMatrixWithNames, StatsError> {
-    let (labels, opt_cols, all_row_labels) = extract_optional_columns_with_row_labels(sheet, selected)?;
-    if labels.len() < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "multivariate variables", required: 2, actual: labels.len() });
+fn extract_complete_matrix_rows_with_accounting(sheet: &DataSheet, selected: &[usize]) -> Result<ExtractedCompleteMatrix, StatsError> {
+    let opt = extract_optional_columns_with_accounting(sheet, selected)?;
+    if opt.labels.len() < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "multivariate variables", required: 2, actual: opt.labels.len() });
     }
-    let n_rows = opt_cols[0].len();
+    let n_rows = opt.cols[0].len();
+    let active_end = (0..n_rows).rfind(|&r| opt.row_has_any_entry.get(r).copied().unwrap_or(false)).map_or(0, |r| r + 1);
     let mut obs_labels = Vec::new();
     let mut rows = Vec::new();
-    for r in 0..n_rows {
-        let mut row = Vec::with_capacity(labels.len());
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, 0);
+    accounting.excluded_cells = opt.excluded_cells;
+    accounting.ignored_non_numeric_cells = opt.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+
+    for r in 0..active_end {
+        let mut row = Vec::with_capacity(opt.labels.len());
         let mut ok = true;
-        for col in &opt_cols {
+        for col in &opt.cols {
             if let Some(v) = col.get(r).and_then(|x| *x)
                 && v.is_finite()
             {
@@ -1574,15 +1855,32 @@ fn extract_complete_matrix_rows_with_names(sheet: &DataSheet, selected: &[usize]
             }
         }
         if ok {
-            let r_label = all_row_labels.get(r).cloned().unwrap_or_else(|| format!("Obs {}", r + 1));
+            let r_label = opt.row_labels.get(r).cloned().unwrap_or_else(|| format!("Obs {}", r + 1));
             obs_labels.push(r_label);
             rows.push(row);
+        } else if opt.row_has_any_entry.get(r).copied().unwrap_or(false) {
+            record_omitted_row_reason(
+                &mut accounting,
+                opt.row_has_excluded.get(r).copied().unwrap_or(false),
+                opt.row_has_non_numeric.get(r).copied().unwrap_or(false),
+                false,
+            );
         }
     }
     if rows.len() < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "multivariate complete rows", required: 3, actual: rows.len() });
     }
-    Ok((labels, obs_labels, rows))
+    accounting.analyzed = rows.len();
+    Ok(ExtractedCompleteMatrix { labels: opt.labels, obs_labels, rows, accounting, ignored_non_numeric: opt.ignored_non_numeric })
+}
+
+#[cfg(test)]
+type OptionalColumnPair = (Vec<String>, Vec<Vec<Option<f64>>>);
+
+#[cfg(test)]
+fn extract_optional_columns(sheet: &DataSheet, selected: &[usize]) -> Result<OptionalColumnPair, StatsError> {
+    let opt = extract_optional_columns_with_accounting(sheet, selected)?;
+    Ok((opt.labels, opt.cols))
 }
 
 /// Expose Pearson `r` helper directly for pairwise convenience.

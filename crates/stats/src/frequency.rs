@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use crate::column::extract_indexed_series_for_descriptive;
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_num_cell,
-    push_scalar, quantile_sorted, sanitize_result_sheet_floats, sorted_finite, validate_finite_slice,
+    push_scalar, quantile_sorted, sanitize_result_sheet_floats, sorted_finite, unpaired_observation_accounting, validate_finite_slice,
 };
 use crate::error::StatsError;
 
@@ -280,8 +280,8 @@ fn build_explicit_edges(
     if !width.is_finite() || width <= 0.0 {
         return Err(StatsError::InvalidParameter { name: param_name, value: width });
     }
-    let ulp_tol_low = 1e-9 * width.max(data_min.abs()).max(1.0);
-    let ulp_tol_high = 1e-9 * width.max(data_max.abs()).max(1.0);
+    let ulp_tol_low = 1e-9 * width.max(data_min.abs());
+    let ulp_tol_high = 1e-9 * width.max(data_max.abs());
     let (edge0, k_f, exact_upper, cover_low, cover_high) = match (first_bin_center, last_bin_center) {
         (Some(c0), Some(c1)) => {
             let e0 = c0 - 0.5 * width;
@@ -447,22 +447,47 @@ fn resolve_bin_edges(all_values: &[f64], spec: &FrequencyDistributionSpec) -> Re
         (None, None) => None,
     };
 
-    let auto_width = range / (k as f64);
-    if !auto_width.is_finite() || auto_width <= 0.0 {
-        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "bin_width", value: auto_width }));
-    }
+    let join_notes = |a: Option<String>, b: Option<String>| match (a, b) {
+        (Some(x), Some(y)) => Some(format!("{x} {y}")),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    };
 
     if spec.first_bin_center.is_some() || spec.last_bin_center.is_some() {
+        let auto_width = range / (k as f64);
+        if !auto_width.is_finite() || auto_width <= 0.0 {
+            return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "bin_width", value: auto_width }));
+        }
         let (edges, w) = build_explicit_edges(data_min, data_max, auto_width, spec.first_bin_center, spec.last_bin_center, "first_bin_center")?;
         return Ok((edges, w, effective_note));
     }
 
-    let mut edges = Vec::with_capacity(k + 1);
-    for j in 0..k {
-        edges.push(data_min + (j as f64) * auto_width);
-    }
-    edges.push(data_max);
-    Ok((edges, auto_width, effective_note))
+    let mut eff_k = k;
+    let mut precision_note: Option<String> = None;
+    let (edges, auto_width) = loop {
+        let w = range / (eff_k as f64);
+        if !w.is_finite() || w <= 0.0 {
+            return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "bin_width", value: w }));
+        }
+        let mut cand = Vec::with_capacity(eff_k + 1);
+        for j in 0..eff_k {
+            cand.push(data_min + (j as f64) * w);
+        }
+        cand.push(data_max);
+        if cand.windows(2).all(|pair| pair[0] < pair[1]) {
+            break (cand, w);
+        }
+        if eff_k == 1 {
+            return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "bin_edges", value: data_min }));
+        }
+        eff_k = (eff_k / 2).max(1);
+        precision_note = Some(format!(
+            "Floating-point resolution at data magnitude {:.3e} could not distinguish {k} bins; reduced to {eff_k} strictly ascending bin(s).",
+            data_min.abs().max(data_max.abs())
+        ));
+    };
+    Ok((edges, auto_width, join_notes(effective_note, precision_note)))
 }
 
 fn bin_series_against_edges(
@@ -489,15 +514,18 @@ fn bin_series_against_edges(
     let mut underflow_count = 0_usize;
     let mut overflow_count = 0_usize;
 
+    // Relative boundary fuzz (1e-12) ensures decimal values on computed right-closed edges
+    // (e.g. 8.3 vs 0.2 + 81 * 0.1 = 8.299999999999999) consistently bin into (e_j, e_{j+1}].
+    let edge_fuzz = |e: f64| 1e-12 * bin_width.max(e.abs());
     for &x in values {
-        if x < e_first {
+        if x < e_first - edge_fuzz(e_first) {
             underflow_count += 1;
-        } else if x > e_last {
+        } else if x > e_last + edge_fuzz(e_last) {
             overflow_count += 1;
-        } else if x <= e_second {
+        } else if x <= e_second + edge_fuzz(e_second) {
             counts[0] += 1;
         } else {
-            let idx = edges.partition_point(|&e| e < x);
+            let idx = edges.partition_point(|&e| e + edge_fuzz(e) < x);
             let bin_idx = idx.saturating_sub(1).min(k - 1);
             counts[bin_idx] += 1;
         }
@@ -624,11 +652,17 @@ fn build_analyzable_xy_sheet(spec: &AnalysisSpec, dist: &FrequencyDistributionRe
     Ok(ds)
 }
 
+struct SheetFrequencyRun {
+    dist: FrequencyDistributionResult,
+    ignored_non_numeric: Vec<(String, usize)>,
+    total_excluded_cells: usize,
+}
+
 fn compute_sheet_frequency_distribution_with_ignored(
     sheet: &DataSheet,
     selected_data_sets: &[usize],
     fd: &FrequencyDistributionSpec,
-) -> Result<(FrequencyDistributionResult, Vec<(String, usize)>), StatsError> {
+) -> Result<SheetFrequencyRun, StatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::FrequencyDistribution(fd.clone()))?;
     if !matches!(
         sheet.archetype,
@@ -645,7 +679,7 @@ fn compute_sheet_frequency_distribution_with_ignored(
     let inputs: Vec<(usize, &str, &[f64], usize)> =
         extracted.raw.iter().map(|s| (s.data_set_index, s.label.as_str(), s.values.as_slice(), s.excluded_count)).collect();
     let dist = compute_frequency_distribution(&inputs, fd)?;
-    Ok((dist, extracted.ignored_non_numeric))
+    Ok(SheetFrequencyRun { dist, ignored_non_numeric: extracted.ignored_non_numeric, total_excluded_cells: extracted.total_excluded_cells })
 }
 
 /// Extract raw indexed series from `sheet` (preserving each non-empty column's true
@@ -656,7 +690,7 @@ pub fn compute_sheet_frequency_distribution(
     selected_data_sets: &[usize],
     fd: &FrequencyDistributionSpec,
 ) -> Result<FrequencyDistributionResult, StatsError> {
-    compute_sheet_frequency_distribution_with_ignored(sheet, selected_data_sets, fd).map(|(dist, _)| dist)
+    compute_sheet_frequency_distribution_with_ignored(sheet, selected_data_sets, fd).map(|run| run.dist)
 }
 
 /// Execute a standalone [`FrequencyDistributionSpec`] against a raw `Column`, `Xy`, `Grouped`, or
@@ -666,7 +700,8 @@ pub fn run_frequency_distribution_analysis(
     spec: &AnalysisSpec,
     fd: &FrequencyDistributionSpec,
 ) -> Result<ResultSheet, StatsError> {
-    let (dist, ignored_non_numeric) = compute_sheet_frequency_distribution_with_ignored(sheet, &spec.selected_data_sets, fd)?;
+    let SheetFrequencyRun { dist, ignored_non_numeric, total_excluded_cells } =
+        compute_sheet_frequency_distribution_with_ignored(sheet, &spec.selected_data_sets, fd)?;
 
     let mut res = init_result_sheet(spec)?;
     let k = dist.centers.len();
@@ -846,7 +881,9 @@ pub fn run_frequency_distribution_analysis(
         ));
     }
 
-    let excluded_total: usize = dist.series.iter().map(|s| s.excluded_count).sum();
+    let analyzed_total: usize = dist.series.iter().map(|s| s.n).sum();
+    let ignored_total: usize = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+    let excluded_total = total_excluded_cells;
     if excluded_total > 0 {
         res.checklist.push(checklist_item(
             "Excluded cells",
@@ -856,6 +893,7 @@ pub fn run_frequency_distribution_analysis(
         ));
     }
 
+    res.observation_accounting = Some(unpaired_observation_accounting(analyzed_total, ignored_total, excluded_total));
     append_ignored_text_checklist_and_footnote(&mut res, "Frequency distribution", &ignored_non_numeric);
     sanitize_result_sheet_floats(&mut res)?;
     Ok(res)

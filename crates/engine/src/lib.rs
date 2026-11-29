@@ -297,6 +297,9 @@ impl From<FormatError> for EngineError {
             FormatError::XmlDepthExceeded { depth, max } => (ErrorCode::ResourceLimit, Some(json!({ "depth": depth, "max": max })), None, false),
             FormatError::UnsupportedFormat { reason } => (ErrorCode::UnsupportedFormat, Some(json!({ "reason": reason })), None, false),
             FormatError::InvalidPipeline { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
+            FormatError::JournalLimitExceeded { reason } => {
+                (ErrorCode::ResourceLimit, Some(json!({ "reason": reason })), Some("Checkpoint the crash-recovery journal to reclaim space."), true)
+            }
         };
         build_mapped_error(code, msg, details, remediation, retryable)
     }
@@ -738,6 +741,13 @@ impl CommandOutcome {
     pub fn read_only(command_id: impl Into<String>, message: impl Into<String>, payload: serde_json::Value) -> Self {
         Self { command_id: command_id.into(), mutated: false, message: message.into(), payload, warnings: Vec::new() }
     }
+
+    /// Attach non-fatal execution or load warnings to this outcome.
+    #[must_use]
+    pub fn with_warnings(mut self, warnings: Vec<String>) -> Self {
+        self.warnings = warnings;
+        self
+    }
 }
 
 /// Maximum number of document snapshots retained on a session's undo stack.
@@ -1130,11 +1140,35 @@ impl Session {
         if !mutated {
             return Ok(());
         }
-        if Self::command_requires_wal_checkpoint(command_id) {
+        let mut needs_checkpoint = Self::command_requires_wal_checkpoint(command_id);
+        if !needs_checkpoint
+            && matches!(command_id, "fit.run" | "analysis.add" | "analysis.run" | "analysis.updateParams")
+            && !params.get("custom_dsl").is_some_and(|v| !v.is_null())
+        {
+            let target_rs = params
+                .get("sheet_id")
+                .and_then(Value::as_str)
+                .and_then(|sid| self.doc.result_sheet(&SheetId::new(sid)))
+                .or_else(|| self.doc.result_sheets.last());
+            if let Some(rs) = target_rs
+                && matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(ref nl) if nl.custom_dsl.is_some())
+            {
+                needs_checkpoint = true;
+            }
+        }
+        if needs_checkpoint {
             return self.checkpoint_journal(journal);
         }
-        let _ = self.record_to_journal(journal, command_id, params)?;
-        Ok(())
+        let mut journal_params = params.clone();
+        let _ = normalize_command_params_in_place(command_id, &mut journal_params);
+        match journal.record_command(json!({
+            "command_id": command_id,
+            "params": journal_params,
+        })) {
+            Ok(_) => Ok(()),
+            Err(FormatError::JournalLimitExceeded { .. }) => self.checkpoint_journal(journal),
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Execute `command_id` transactionally and persist its effect to `journal` only when the

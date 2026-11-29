@@ -2024,3 +2024,120 @@ fn kmeans_validity_consensus_and_pca_extra_matrices_reject_malformed_dimensions_
     let wide_mat = DenseMatrix::from_row_major(4, 3, vec![1.0; 12]).unwrap();
     assert!(matches!(compute_pca_extra_matrices(&wide_mat, &pca), Err(StatsError::DimensionMismatch { expected: 2, actual: 3 })));
 }
+
+#[test]
+fn regression_w1c_clustering_inversions_kmin_consensus_logdet_and_pcr_extras() {
+    // 1. SM-4: Centroid linkage height inversion [(0,0), (2,0), (1,1.8)] has merge heights [2.0, 1.8].
+    //    Cutting at h = 1.9 must return 3 valid singleton clusters (never a corrupted 2-cluster split).
+    let inv_pts = vec![vec![0.0, 0.0], vec![2.0, 0.0], vec![1.0, 1.8]];
+    let inv_merges = hierarchical_clustering_with_metrics(&inv_pts, ClusterDistance::Euclidean, ClusterLinkage::Centroid).unwrap();
+    assert!(inv_merges[0].distance > inv_merges[1].distance, "fixture must produce Centroid inversion");
+    let cut_19 = cut_dendrogram_at_height(3, &inv_merges, 1.9).unwrap();
+    assert_eq!(cut_19, vec![0, 1, 2], "SM-4 monotonic cut below inversion height yields 3 singletons");
+    let cut_20 = cut_dendrogram_at_height(3, &inv_merges, 2.0).unwrap();
+    assert_eq!(cut_20, vec![0, 0, 0], "SM-4 cut at/above max subtree height merges all");
+
+    // 2. SM-6: Clean 2-cluster dataset across k = 2..=5 must allow difference-based indices
+    //    (Ball-Hall, Hartigan, Friedman, TraceW, Marriot, Rubin, Frey) to vote k = 2 and select optimal_k == 2.
+    let two_clusters = vec![
+        vec![0.0, 0.0],
+        vec![0.2, -0.1],
+        vec![-0.1, 0.2],
+        vec![0.1, 0.15],
+        vec![-0.2, -0.15],
+        vec![0.15, -0.2],
+        vec![-0.15, 0.1],
+        vec![0.05, -0.05],
+        vec![20.0, 20.0],
+        vec![20.2, 19.9],
+        vec![19.9, 20.2],
+        vec![20.1, 20.15],
+        vec![19.8, 19.85],
+        vec![20.15, 19.8],
+        vec![19.85, 20.1],
+        vec![20.05, 19.95],
+    ];
+    let cons2 = consensus_optimal_k(&two_clusters, 2, 5, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 7).unwrap();
+    assert_eq!(cons2.optimal_k, 2, "SM-6 consensus must select k = 2 on clean 2-cluster data, votes={:?}", cons2.index_votes);
+    for idx_name in ["Ball-Hall", "Hartigan", "TraceW", "Frey"] {
+        let vote = cons2.index_votes.iter().find(|v| v.index_name == idx_name).unwrap();
+        assert_eq!(vote.voted_k, Some(2), "SM-6 {idx_name} must be able to vote k = 2, got {vote:?}");
+    }
+
+    // 3. SM-16: High-magnitude scatter determinant overflow must not drop Friedman or Rubin.
+    let big_rows: Vec<Vec<f64>> = (0..18)
+        .map(|i| {
+            let base = if i < 9 { 0.0 } else { 100.0 };
+            let f = (i % 9) as f64;
+            (0..6).map(|d| (base + (d as f64 + 1.0) * f + ((i * (d + 2) + d * d * 3 + i * i) % 11) as f64 * 0.3) * 1e60).collect()
+        })
+        .collect();
+    let big_dist = pairwise_distance_matrix(&big_rows, ClusterDistance::Euclidean).unwrap();
+    let big_assign: Vec<usize> = (0..18).map(|i| usize::from(i >= 9)).collect();
+    let big_idx = compute_kmeans_validity_indices(&big_rows, &big_dist, &big_assign, 2, &[]).unwrap();
+    assert!(big_idx.friedman.is_some_and(f64::is_finite), "SM-16 Friedman must survive det(W) overflow");
+    assert!(big_idx.rubin.is_some_and(f64::is_finite), "SM-16 Rubin log-det ratio must survive det(W) overflow");
+
+    // 4. SM-16 & SM-18: Lloyd fallback disclosure, sweep/consensus WCSS agreement, Column-only
+    //    row-tab gating & constant-col centering, PCR emit_extra_matrices, observation_accounting,
+    //    and empty-cluster refusal in kmeans_feature_anova.
+    let x0: Vec<f64> = two_clusters.iter().map(|r| r[0]).collect();
+    let x1: Vec<f64> = two_clusters.iter().map(|r| r[1]).collect();
+    let x_const = vec![1000.0; two_clusters.len()];
+    let y_pcr: Vec<f64> = x0.iter().zip(&x1).enumerate().map(|(i, (&a, &b))| 2.0 * a - b + (i as f64) * 0.1).collect();
+    let mv_cl = mv_num_sheet("mv-w1c-cl", &[("X0", &x0), ("X1", &x1), ("Const", &x_const), ("Y", &y_pcr)]);
+
+    let r_fallback = run_kind_sel(
+        &mv_cl,
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: None,
+            distance: ClusterDistance::Manhattan,
+            linkage: ClusterLinkage::Upgma,
+            k_sweep_max: Some(4),
+            consensus_optimal_k: true,
+            kmeans_algorithm: KMeansAlgorithm::HartiganWong,
+            cluster_direction: ClusterDirection::Columns,
+            cut_height: None,
+            emit_anova_tab: false,
+        }),
+        vec![0, 1, 2],
+    )
+    .unwrap();
+    assert!(r_fallback.observation_accounting.is_some(), "SM-16 clustering must populate observation_accounting");
+    assert!(tab_by_id(&r_fallback, "kmeans-clusters").title.contains("Lloyd"), "SM-16 Lloyd fallback must be disclosed in tab title");
+    assert!(r_fallback.checklist.iter().any(|c| c.assumption == "K-means algorithm fallback"));
+    // Sweep curve WCSS at optimal k must match Total WCSS scalar identically.
+    let opt_k = scalar(&r_fallback, "Clusters (k)") as usize;
+    let sweep_tab = tab_by_id(&r_fallback, "kmeans-sweep-curve");
+    let opt_row = sweep_tab.rows.iter().find(|r| (cell_num(&r[0]) - opt_k as f64).abs() < 1e-9).unwrap();
+    assert_approx_eq(cell_num(&opt_row[1]), scalar(&r_fallback, "Total WCSS"), 1e-10, 1e-10, "SM-16 sweep WCSS == Total WCSS");
+    // Column-only clustering must omit row-wise dendrogram/distance/cophenetic/silhouette tabs.
+    for row_tab in ["hierarchical-dendrogram", "hierarchical-cut-silhouettes", "clustering-distance-matrix", "cophenetic-distance-matrix"] {
+        assert!(!r_fallback.tabs.iter().any(|t| t.id == row_tab), "SM-16 Columns direction must omit row tab {row_tab}");
+    }
+    assert!(r_fallback.tabs.iter().any(|t| t.id == "hierarchical-dendrogram-columns"));
+
+    // PCR with emit_extra_matrices: true emits all 4 extra PCA diagnostic tabs + observation_accounting.
+    let r_pcr = run_kind_sel(
+        &mv_cl,
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: true,
+            parallel_analysis_seed: None,
+            pcr_outcome_column: Some(3),
+            retention_rule: PcaRetentionRule::FixedCount(2),
+            emit_extra_matrices: true,
+        }),
+        vec![0, 1],
+    )
+    .unwrap();
+    assert!(r_pcr.observation_accounting.is_some(), "SM-16 PCR must populate observation_accounting");
+    for tab_id in ["pca-standardized-data", "pca-cov-corr-matrix", "pca-squared-cosines", "pca-variable-contributions"] {
+        assert!(r_pcr.tabs.iter().any(|t| t.id == tab_id), "SM-16 PCR emit_extra_matrices must include {tab_id}");
+    }
+
+    // SM-18: kmeans_feature_anova rejects empty clusters instead of dividing by k - 1 with empty groups.
+    assert!(matches!(
+        kmeans_feature_anova(&two_clusters[..6], &[String::from("X"), String::from("Y")], &[0, 0, 0, 1, 1, 1], 3),
+        Err(StatsError::InsufficientSampleSize { required: 3, actual: 2, .. })
+    ));
+}

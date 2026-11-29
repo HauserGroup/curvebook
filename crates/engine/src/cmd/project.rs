@@ -11,10 +11,10 @@ use curvebook_doc::{
 };
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{
-    ArchiveExportOptions, ArchiveKind, MAX_ARCHIVE_FILE_BYTES, export_prism_bytes_with_options, export_pzfx_bytes, instantiate_template_bytes,
-    migrate_document_json, open_archive_bytes_with_warnings, open_project_bytes, open_project_file, open_project_unpacked_dir,
-    open_project_unpacked_dir_with_warnings, sanitize_circular_hooks, save_project_bytes, save_project_unpacked_dir, save_template_bytes,
-    strip_project_data_for_template, validate_project_document,
+    ArchiveExportOptions, ArchiveKind, MAX_ARCHIVE_FILE_BYTES, export_prism_bytes_with_options, export_pzfx_bytes,
+    instantiate_template_bytes_with_warnings, migrate_document_json, open_archive_bytes_with_warnings, open_project_bytes_with_warnings,
+    open_project_file_with_warnings, open_project_unpacked_dir_with_warnings, sanitize_circular_hooks, save_project_bytes, save_project_unpacked_dir,
+    save_template_bytes, strip_project_data_for_template, validate_project_document,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -180,16 +180,174 @@ pub(super) fn collect_all_sheet_ids(doc: &ProjectDocument) -> HashSet<String> {
     ids
 }
 
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let end = s.char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|&end| end <= max_bytes).last().unwrap_or(0);
+    s.get(..end).unwrap_or("")
+}
+
 pub(super) fn next_collision_free_sheet_id(original: &SheetId, reserved: &mut HashSet<String>) -> Result<SheetId, EngineError> {
     let raw = original.as_str().trim();
     let base = if raw.is_empty() { "sheet" } else { raw };
     for suffix in 2..=100_000_usize {
-        let candidate = SheetId::try_new(format!("{base}-{suffix}"))?;
+        let suffix_tag = format!("-{suffix}");
+        let budget = curvebook_doc::error::MAX_SHEET_ID_BYTES.saturating_sub(suffix_tag.len());
+        let prefix = truncate_utf8_prefix(base, budget);
+        let candidate_raw = if prefix.is_empty() { format!("s{suffix_tag}") } else { format!("{prefix}{suffix_tag}") };
+        let candidate = SheetId::try_new(candidate_raw)?;
         if reserved.insert(candidate.as_str().to_owned()) {
             return Ok(candidate);
         }
     }
     Err(EngineError::with_code(ErrorCode::ResourceLimit, format!("exhausted collision-free sheet IDs for `{raw}`")))
+}
+
+fn collect_inline_hook_sheet_ids(text: &str, out: &mut HashSet<SheetId>) {
+    for hook in curvebook_doc::extract_template_hooks(text) {
+        if let Some(sid) = hook.upstream_sheet_id() {
+            out.insert(sid.clone());
+        }
+    }
+    let mut rest = text;
+    while let Some((_, after_open)) = rest.split_once("{{") {
+        let Some((inner, tail)) = after_open.split_once("}}") else {
+            break;
+        };
+        let parts: Vec<&str> = inner.trim().split(':').map(str::trim).collect();
+        if let ["scalar", sheet, rest_parts @ ..] = parts.as_slice()
+            && !sheet.is_empty()
+            && !rest_parts.is_empty()
+        {
+            out.insert(SheetId::new(*sheet));
+        }
+        rest = tail;
+    }
+}
+
+fn collect_all_referenced_sheet_ids(doc: &ProjectDocument) -> HashSet<SheetId> {
+    let mut refs = HashSet::new();
+    for ds in &doc.data_sheets {
+        if let Some(iid) = &ds.info_sheet_id {
+            refs.insert(iid.clone());
+        }
+        for reg in &ds.linked_regions {
+            if let Some(up) = reg.spec.source.upstream_sheet_id() {
+                refs.insert(up.clone());
+            }
+        }
+        for note in &ds.floating_notes {
+            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
+        }
+    }
+    for info in &doc.info_sheets {
+        for ds_id in &info.linked_data_sheets {
+            refs.insert(ds_id.clone());
+        }
+        collect_inline_hook_sheet_ids(&info.notes_markdown, &mut refs);
+        for note in &info.floating_notes {
+            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
+        }
+    }
+    for rs in &doc.result_sheets {
+        if let Some(src) = &rs.analysis.source_sheet_id {
+            refs.insert(src.clone());
+        }
+        for up in rs.analysis.kind.upstream_sheet_ids() {
+            refs.insert(up);
+        }
+        for o in &rs.eliminated_outliers {
+            refs.insert(o.sheet_id.clone());
+        }
+        for note in &rs.floating_notes {
+            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
+        }
+    }
+    for gs in &doc.graph_sheets {
+        refs.insert(gs.spec.primary_source_sheet_id.clone());
+        for s in &gs.spec.series {
+            refs.insert(s.source_sheet_id.clone());
+            if let Some(ov) = &s.regression_overlay {
+                refs.insert(ov.result_sheet_id.clone());
+            }
+        }
+        for cmp in &gs.spec.comparisons {
+            refs.insert(cmp.result_sheet_id.clone());
+        }
+        if let Some(cld) = &gs.spec.compact_letter_display {
+            refs.insert(cld.result_sheet_id.clone());
+        }
+        for ann in &gs.spec.annotations {
+            match ann {
+                curvebook_doc::GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. }
+                | curvebook_doc::GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
+                    refs.insert(result_sheet_id.clone());
+                }
+                curvebook_doc::GraphAnnotation::TextBox { markdown, .. } => collect_inline_hook_sheet_ids(markdown, &mut refs),
+                _ => {}
+            }
+        }
+        for h in gs.spec.inline_hooks() {
+            if let Some(sid) = h.upstream_sheet_id() {
+                refs.insert(sid.clone());
+            }
+        }
+        collect_inline_hook_sheet_ids(&gs.spec.title, &mut refs);
+        collect_inline_hook_sheet_ids(&gs.spec.x_axis.title, &mut refs);
+        collect_inline_hook_sheet_ids(&gs.spec.y_axis.title, &mut refs);
+        if let Some(y2) = &gs.spec.y2_axis {
+            collect_inline_hook_sheet_ids(&y2.title, &mut refs);
+        }
+        for note in &gs.floating_notes {
+            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
+        }
+    }
+    for ls in &doc.layout_sheets {
+        for item in &ls.spec.items {
+            match item {
+                curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } => {
+                    refs.insert(graph_sheet_id.clone());
+                }
+                curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } => {
+                    refs.insert(source_sheet_id.clone());
+                }
+                curvebook_doc::LayoutItem::TextCallout { markdown, .. } => collect_inline_hook_sheet_ids(markdown, &mut refs),
+                curvebook_doc::LayoutItem::EmbeddedImage { .. } => {}
+            }
+        }
+        for note in &ls.floating_notes {
+            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
+        }
+    }
+    refs
+}
+
+fn plan_dangling_host_collision_remap(
+    host: &ProjectDocument,
+    imported: &ProjectDocument,
+) -> Result<(BTreeMap<SheetId, SheetId>, Vec<String>), EngineError> {
+    let host_ids: HashSet<String> = collect_all_sheet_ids(host);
+    let imported_ids: HashSet<String> = collect_all_sheet_ids(imported);
+    let mut reserved: HashSet<String> = host_ids.union(&imported_ids).cloned().collect();
+    let mut remap = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut candidates: Vec<SheetId> = collect_all_referenced_sheet_ids(imported).into_iter().collect();
+    candidates.sort();
+    for ref_id in candidates {
+        if !imported_ids.contains(ref_id.as_str()) && host_ids.contains(ref_id.as_str()) {
+            let unlinked_base = SheetId::new(format!("unlinked-{}", ref_id.as_str()));
+            let isolated = next_collision_free_sheet_id(&unlinked_base, &mut reserved)?;
+            warnings.push(format!(
+                "isolated dangling imported reference `{}` as `{}` so it does not silently bind to host sheet `{}`",
+                ref_id.as_str(),
+                isolated.as_str(),
+                ref_id.as_str()
+            ));
+            remap.insert(ref_id, isolated);
+        }
+    }
+    Ok((remap, warnings))
 }
 
 fn plan_imported_id_remap(doc: &ProjectDocument, imported: &ProjectDocument) -> Result<HashMap<SheetId, SheetId>, EngineError> {
@@ -233,8 +391,16 @@ pub(super) fn merge_imported_document(doc: &mut ProjectDocument, imported: Proje
 /// collision-renumbering map (`original_sheet_id -> merged_sheet_id`) applied to colliding sheets.
 pub(super) fn merge_imported_document_with_remap(
     doc: &mut ProjectDocument,
-    mut imported: ProjectDocument,
+    imported: ProjectDocument,
 ) -> Result<BTreeMap<SheetId, SheetId>, EngineError> {
+    let (remap, _warnings) = merge_imported_document_with_remap_and_warnings(doc, imported)?;
+    Ok(remap)
+}
+
+fn merge_imported_document_with_remap_and_warnings(
+    doc: &mut ProjectDocument,
+    mut imported: ProjectDocument,
+) -> Result<(BTreeMap<SheetId, SheetId>, Vec<String>), EngineError> {
     let total_sheets = doc.total_sheet_count().saturating_add(imported.total_sheet_count());
     if total_sheets > MAX_SHEETS_PER_PROJECT {
         return Err(EngineError::from(DocError::TooManySheets { count: total_sheets, max: MAX_SHEETS_PER_PROJECT }));
@@ -256,6 +422,11 @@ pub(super) fn merge_imported_document_with_remap(
 
     let id_map = plan_imported_id_remap(doc, &imported)?;
     let btree_map: BTreeMap<SheetId, SheetId> = id_map.into_iter().collect();
+    curvebook_doc::pin_unscoped_info_hooks_in_document(&mut imported);
+    let (dangling_remap, dangling_warnings) = plan_dangling_host_collision_remap(doc, &imported)?;
+    if !dangling_remap.is_empty() {
+        curvebook_doc::remap_document_sheet_references(&mut imported, &dangling_remap);
+    }
     if !btree_map.is_empty() {
         curvebook_doc::remap_document_sheet_ids(&mut imported, &btree_map);
     }
@@ -279,7 +450,7 @@ pub(super) fn merge_imported_document_with_remap(
         doc.add_layout_sheet(ls)?;
     }
     let _ = dag::topological_order(doc)?;
-    Ok(btree_map)
+    Ok((btree_map, dangling_warnings))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -321,19 +492,19 @@ struct OpenProjectParams {
 fn run_project_open(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: OpenProjectParams = parse_params(&command_schema::<OpenProjectParams>(), params)?;
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
-    let (loaded, used_unpacked, opened_path) = if let Some(ref path) = parsed.path {
+    let ((loaded, open_warnings), used_unpacked, opened_path) = if let Some(ref path) = parsed.path {
         if path.trim().is_empty() {
             return Err(bad_input("project.open `path` must not be empty"));
         }
         let (resolved, use_unpacked) = ctx.session.path_policy.resolve_project_open_target(path, explicit_unpacked)?;
-        let opened = if use_unpacked { open_project_unpacked_dir(&resolved)? } else { open_project_file(&resolved)? };
+        let opened = if use_unpacked { open_project_unpacked_dir_with_warnings(&resolved)? } else { open_project_file_with_warnings(&resolved)? };
         (opened, use_unpacked, Some(resolved))
     } else if explicit_unpacked {
         return Err(bad_input("project.open with `unpacked: true` requires `path`")
             .with_remediation("Provide a directory path in `path` when opening an unpacked project."));
     } else if let Some(ref b64) = parsed.bytes_base64 {
         let bytes = decode_base64_capped(b64, MAX_ARCHIVE_FILE_BYTES, "/bytes_base64")?;
-        (open_project_bytes(&bytes)?, false, None)
+        (open_project_bytes_with_warnings(&bytes)?, false, None)
     } else {
         return Err(bad_input("project.open requires `path` or `bytes_base64`").with_remediation("Pass either `path` or `bytes_base64`."));
     };
@@ -351,7 +522,8 @@ fn run_project_open(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, 
             "checkpoint_count": ctx.session.doc.checkpoints.len(),
             "unpacked": used_unpacked,
         }),
-    ))
+    )
+    .with_warnings(open_warnings))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -425,7 +597,7 @@ fn run_project_merge(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome,
     let before_layouts = ctx.session.doc.layout_sheets.len();
     let added_sheets = loaded.total_sheet_count();
 
-    merge_imported_document(&mut ctx.session.doc, loaded)?;
+    let (_, merge_warnings) = merge_imported_document_with_remap_and_warnings(&mut ctx.session.doc, loaded)?;
     sync_info_linked_data_sheets(&mut ctx.session.doc, &HashSet::new());
 
     if prev_active.is_some() {
@@ -462,7 +634,9 @@ fn run_project_merge(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome,
             "unpacked": used_unpacked,
         }),
     );
-    outcome.warnings = load_warnings;
+    let mut warnings = load_warnings;
+    warnings.extend(merge_warnings);
+    outcome.warnings = warnings;
     Ok(outcome)
 }
 
@@ -664,7 +838,7 @@ fn run_project_instantiate_template(ctx: &mut Ctx<'_>, params: Value) -> Result<
             .with_remediation("Pass either `path` or `bytes_base64` pointing to a template archive."));
     };
 
-    let instantiated = instantiate_template_bytes(&bytes, parsed.title.as_deref())?;
+    let (instantiated, warnings) = instantiate_template_bytes_with_warnings(&bytes, parsed.title.as_deref())?;
     ctx.session.doc = instantiated;
     ctx.session.set_file_path(None, false);
     Ok(CommandOutcome::mutated(
@@ -678,7 +852,8 @@ fn run_project_instantiate_template(ctx: &mut Ctx<'_>, params: Value) -> Result<
             "result_sheets": ctx.session.doc.result_sheets.len(),
             "graph_sheets": ctx.session.doc.graph_sheets.len(),
         }),
-    ))
+    )
+    .with_warnings(warnings))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -836,6 +1011,12 @@ fn run_project_create_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<Com
             if trimmed.is_empty() {
                 return Err(bad_input("checkpoint `id` must not be empty"));
             }
+            if trimmed.len() > curvebook_doc::error::MAX_SHEET_ID_BYTES {
+                return Err(bad_input_ptr(
+                    "/id",
+                    format!("checkpoint `id` byte length ({}) exceeds maximum {}", trimmed.len(), curvebook_doc::error::MAX_SHEET_ID_BYTES),
+                ));
+            }
             validate_title(&trimmed)?;
             trimmed
         }
@@ -876,6 +1057,7 @@ fn run_project_create_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<Com
 
     let mut snapshot_doc = ctx.session.doc.clone();
     snapshot_doc.checkpoints.clear();
+    validate_project_document(&snapshot_doc)?;
     let snapshot_json = serde_json::to_string(&snapshot_doc)
         .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed serializing checkpoint snapshot: {err}")))?;
 
@@ -991,6 +1173,10 @@ fn run_project_restore_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<Co
         .map_err(|err| EngineError::with_code(ErrorCode::CorruptData, format!("corrupt checkpoint `{}` snapshot: {err}", cp.id)))?;
     restored.checkpoints.clear();
     let sanitized_cycles = sanitize_circular_hooks(&mut restored);
+    let mut warnings = restored.clear_dangling_selection_ids();
+    if !sanitized_cycles.is_empty() {
+        warnings.push(format!("cleared {} circular inline hook(s) while restoring checkpoint `{}`", sanitized_cycles.len(), cp.id));
+    }
     restored.checkpoints.clone_from(&ctx.session.doc.checkpoints);
     validate_project_document(&restored)?;
     ctx.session.doc = restored;
@@ -1007,7 +1193,8 @@ fn run_project_restore_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<Co
             "checkpoint_count": ctx.session.doc.checkpoints.len(),
             "sanitized_cycles": sanitized_cycles.len(),
         }),
-    ))
+    )
+    .with_warnings(warnings))
 }
 
 fn run_project_delete_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {

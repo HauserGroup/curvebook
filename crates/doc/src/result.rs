@@ -794,8 +794,15 @@ impl ResultSheet {
                 }
             }
         }
-        for note in &self.floating_notes {
-            note.validate()?;
+        if self.id != self.analysis.id {
+            return Err(DocError::InvalidIdentifier { reason: "ResultSheet id must equal analysis.id" });
+        }
+        for outlier in &self.eliminated_outliers {
+            outlier.sheet_id.validate_non_empty_bounded()?;
+        }
+        crate::ids::validate_floating_notes(&self.floating_notes)?;
+        if let Some(origin) = &self.origin {
+            origin.validate()?;
         }
         Ok(())
     }

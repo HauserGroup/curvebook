@@ -108,6 +108,10 @@ pub struct KaplanMeierStep {
     pub ci_upper: f64,
 }
 
+const fn default_km_confidence() -> ConfidenceLevel {
+    ConfidenceLevel::DEFAULT_95
+}
+
 /// Complete Kaplan–Meier summary for a single cohort.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KaplanMeierCohortResult {
@@ -123,6 +127,9 @@ pub struct KaplanMeierCohortResult {
     pub median_survival: Option<f64>,
     /// Two-sided Brookmeyer–Crowley (1982) confidence interval `(lower, upper)` for median survival (`None` endpoints when median or upper/lower crossing is not reached).
     pub median_ci: (Option<f64>, Option<f64>),
+    /// Confidence level at which pointwise survival CIs and `median_ci` were constructed.
+    #[serde(default = "default_km_confidence")]
+    pub confidence_level: ConfidenceLevel,
     /// Chronologically ordered event/censoring steps across distinct follow-up times.
     pub steps: Vec<KaplanMeierStep>,
 }
@@ -380,6 +387,7 @@ pub fn kaplan_meier_curve(
         n_censored: n_censored_total,
         median_survival,
         median_ci,
+        confidence_level: confidence,
         steps,
     })
 }
@@ -1944,8 +1952,11 @@ fn extract_survival_table_cohorts_with_accounting(
     let mut counted_time_non_num = vec![false; table.row_count()];
     let mut cohort_non_num = vec![0_usize; indices.len()];
 
-    for tc in &table.times {
-        if tc.excluded {
+    for (row, tc) in table.times.iter().enumerate() {
+        let any_selected_entry =
+            indices.iter().any(|&c_idx| table.cohorts.get(c_idx).is_some_and(|c| cell_has_entry(c.cells.get(row).and_then(|s| s.first()))));
+        let any_cohort_entry = table.cohorts.iter().any(|c| cell_has_entry(c.cells.get(row).and_then(|s| s.first())));
+        if tc.excluded && (any_selected_entry || !any_cohort_entry) {
             accounting.excluded_cells += 1;
         }
     }
@@ -2088,7 +2099,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             mv_status_columns,
             mv_group_columns,
         } => {
-            let (mut cohorts, mut accounting, ignored_non_numeric) = match &sheet.archetype {
+            let (mut cohorts, mut accounting, ignored_non_numeric, multi_status) = match &sheet.archetype {
                 TableArchetype::Survival(table) => {
                     validate_selected_data_sets(&spec.selected_data_sets, table.cohorts.len())?;
                     let indices = resolve_selected_indices(&spec.selected_data_sets, table.cohorts.len());
@@ -2096,7 +2107,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                         return Err(StatsError::EmptyInput);
                     }
                     let ext = extract_survival_table_cohorts_with_accounting(table, &indices, *event_code, *censored_code, *treat_other_as)?;
-                    (ext.cohorts, ext.accounting, ext.ignored_non_numeric)
+                    (ext.cohorts, ext.accounting, ext.ignored_non_numeric, false)
                 }
                 TableArchetype::MultipleVariables(mv) => {
                     let mv_ext = extract_mv_km_cohorts(
@@ -2111,7 +2122,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                         *censored_code,
                         *treat_other_as,
                     )?;
-                    (mv_ext.cohorts, mv_ext.accounting, mv_ext.ignored_non_numeric)
+                    (mv_ext.cohorts, mv_ext.accounting, mv_ext.ignored_non_numeric, mv_ext.multi_status)
                 }
                 other => {
                     return Err(StatsError::IncompatibleTable { analysis: "Kaplan-Meier survival", actual: other.kind() });
@@ -2219,8 +2230,22 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             }
             out.tabs.push(nar_tab.build());
 
-            // Curve comparisons if >= 2 cohorts.
-            if cohort_obs.len() >= 2 {
+            // Curve comparisons if >= 2 independent cohorts (suppressed when cohorts come from
+            // multiple status columns on identical subjects, which violate independence).
+            if cohort_obs.len() >= 2 && multi_status {
+                let msg = String::from(
+                    "Independent-sample survival comparisons (log-rank, Gehan-Breslow-Wilcoxon, trend, hazard ratios, pairwise comparisons, and median-ratio CIs) were omitted because cohorts arise from multiple status columns measured on the same subjects (paired/correlated endpoints).",
+                );
+                if let Some(tab) = out.tabs.first_mut() {
+                    tab.footnotes.push(msg.clone());
+                }
+                out.checklist.push(checklist_item(
+                    "Paired multi-status endpoints (independent comparisons skipped)",
+                    ChecklistStatus::Warn,
+                    Some(format!("{} multi-status cohort curves", cohort_obs.len())),
+                    msg,
+                ));
+            } else if cohort_obs.len() >= 2 {
                 let refs: Vec<&[SurvivalObservation]> = cohort_obs.iter().map(Vec::as_slice).collect();
                 let mut cmp_tab = TabBuilder::new("curve-comparison", "Comparison of survival curves", ResultTabKind::ModelComparison).headers([
                     "Chi-square",
@@ -2380,10 +2405,19 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
 
             let (beta_cis, used_profile_ci) = if *ci_method == RegressionCiMethod::ProfileLikelihood && cox.converged {
                 let prof = cox_profile_likelihood_ci(&extraction.subjects, &beta_hat, &se_hat, cox.log_lik_model, *tie_method, confidence)?;
-                for (cov, &(lo, hi)) in cox.covariates.iter_mut().zip(prof.iter()) {
-                    cov.hr_ci = (lo.exp(), hi.exp());
+                if prof.iter().all(|&(lo, hi)| !lo.is_nan() && !hi.is_nan()) {
+                    for (cov, &(lo, hi)) in cox.covariates.iter_mut().zip(prof.iter()) {
+                        cov.hr_ci = (lo.exp(), hi.exp());
+                    }
+                    (prof, true)
+                } else {
+                    let wald: Vec<(f64, f64)> = cox
+                        .covariates
+                        .iter()
+                        .map(|c| if c.se.is_finite() { (c.beta - z_crit * c.se, c.beta + z_crit * c.se) } else { (f64::NAN, f64::NAN) })
+                        .collect();
+                    (wald, false)
                 }
-                (prof, true)
             } else {
                 let wald: Vec<(f64, f64)> = cox
                     .covariates
@@ -2618,7 +2652,10 @@ fn append_cox_nested_comparison(
     let (_, full_aicc) = cox_aic_and_aicc_by_events(full.log_lik_model, full.covariates.len(), full.n_events);
     let (_, red_aicc) = cox_aic_and_aicc_by_events(red.log_lik_model, red.covariates.len(), red.n_events);
     let delta_aicc = full_aicc - red_aicc;
-    let (chi2, p_val) = if df > 0.0 {
+    let both_converged = full.converged && red.converged;
+    let ll_tol = 1e-6 * full.log_lik_model.abs().max(red.log_lik_model.abs()).max(1.0);
+    let ll_order_ok = full.log_lik_model.is_finite() && red.log_lik_model.is_finite() && full.log_lik_model + ll_tol >= red.log_lik_model;
+    let (chi2, p_val) = if df > 0.0 && both_converged && ll_order_ok {
         let c = (2.0 * (full.log_lik_model - red.log_lik_model)).max(0.0);
         (c, chi2_sf(c, df)?)
     } else {
@@ -2642,6 +2679,10 @@ fn append_cox_nested_comparison(
         .num("Delta AICc (full - reduced)", delta_aicc);
     if df <= 0.0 {
         kv = kv.footnote("Nested Cox LRT requires strictly different parameter counts between the full and reduced models.");
+    } else if !both_converged {
+        kv = kv.footnote("Nested Cox LRT omitted because at least one model did not converge.");
+    } else if !ll_order_ok {
+        kv = kv.footnote("Nested Cox LRT omitted because the larger model had lower partial log-likelihood than the reduced model (models may not be strictly nested).");
     }
     out.tabs.push(kv.build());
     Ok(())
@@ -3191,11 +3232,17 @@ fn build_cox_design_subjects(
         None => ModelFormulaSpec { include_intercept: false, terms: (0..pred_cols.len()).map(FormulaTerm::Main).collect() },
     };
     primary_local.include_intercept = false;
+    if primary_local.terms.is_empty() {
+        return Err(StatsError::EmptyInput);
+    }
 
     let nested_local = nested_comparison
         .map(|nf| {
             let mut m = remap_formula_columns(nf, &pred_cols)?;
             m.include_intercept = false;
+            if m.terms.is_empty() {
+                return Err(StatsError::EmptyInput);
+            }
             Ok::<ModelFormulaSpec, StatsError>(m)
         })
         .transpose()?;
@@ -3382,6 +3429,7 @@ struct MvKmExtraction {
     cohorts: Vec<(usize, String, Vec<SurvivalObservation>)>,
     accounting: ObservationAccounting,
     ignored_non_numeric: Vec<(String, usize)>,
+    multi_status: bool,
 }
 
 fn build_composite_group_levels(mv: &MultipleVariablesTable, group_cols: &[usize]) -> Vec<String> {
@@ -3408,11 +3456,8 @@ fn build_composite_group_levels(mv: &MultipleVariablesTable, group_cols: &[usize
 
 struct SingleStatusKmResult {
     cohorts: Vec<(String, Vec<SurvivalObservation>)>,
-    accounting: ObservationAccounting,
-    time_non_num: usize,
+    omitted_rows: Vec<(usize, (bool, bool, bool))>,
     status_non_num: usize,
-    time_excluded: usize,
-    group_excluded: usize,
     status_excluded: usize,
 }
 
@@ -3424,22 +3469,15 @@ fn collect_mv_km_for_status(
     group_cols: &[usize],
     levels: &[String],
     multi_status: bool,
+    active_end: Option<usize>,
     event_code: Option<f64>,
     censored_code: Option<f64>,
     treat_other_as: SurvivalOtherValuePolicy,
 ) -> Result<SingleStatusKmResult, StatsError> {
     let time_var = &mv.variables[time_col];
     let status_var = &mv.variables[status_col];
-    let active_end = (0..mv.row_count()).rfind(|&r| {
-        cell_has_entry(time_var.cells.get(r))
-            || cell_has_entry(status_var.cells.get(r))
-            || group_cols.iter().any(|&gc| cell_has_entry(mv.variables[gc].cells.get(r)))
-    });
-    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Survival, 0);
-    let mut time_non_num = 0_usize;
+    let mut omitted_rows: Vec<(usize, (bool, bool, bool))> = Vec::new();
     let mut status_non_num = 0_usize;
-    let mut time_excluded = 0_usize;
-    let mut group_excluded = 0_usize;
     let mut status_excluded = 0_usize;
     let mut cohorts = Vec::new();
 
@@ -3456,41 +3494,40 @@ fn collect_mv_km_for_status(
                 let t_excl = tc.is_some_and(|c| c.excluded);
                 let s_excl = sc.is_some_and(|c| c.excluded);
                 let g_excl_count = group_cols.iter().filter(|&&gc| mv.variables[gc].cells.get(r).is_some_and(|c| c.excluded)).count();
-                time_excluded += usize::from(t_excl);
                 status_excluded += usize::from(s_excl);
-                group_excluded += g_excl_count;
                 let row_has_excl = t_excl || s_excl || g_excl_count > 0;
                 let t_non_num = tc.is_some_and(is_ignored_non_numeric_cell);
                 let s_non_num = sc.is_some_and(is_ignored_non_numeric_cell);
-                time_non_num += usize::from(t_non_num);
                 status_non_num += usize::from(s_non_num);
                 let row_has_non_num = t_non_num || s_non_num;
-                let (Some(t), Some(st)) = (tc.and_then(Cell::active_number), sc.and_then(Cell::active_number)) else {
-                    record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
-                    continue;
-                };
-                if !t.is_finite() || t < 0.0 {
-                    return Err(StatsError::InvalidParameter { name: "survival_time", value: t });
-                }
-                let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
-                    record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
-                    continue;
-                };
+                // Check group exclusions/missing tokens BEFORE validating time or status so an
+                // excluded subject row with a placeholder negative time/status is skipped cleanly.
                 let mut toks = Vec::with_capacity(group_cols.len());
                 for &gc in group_cols {
                     if let Some(tok) = mv.variables[gc].cells.get(r).and_then(mv_survival_token) {
                         toks.push(tok);
                     }
                 }
-                if toks.len() != group_cols.len() {
-                    record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
+                if g_excl_count > 0 || toks.len() != group_cols.len() {
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
                     continue;
                 }
+                let (Some(t), Some(st)) = (tc.and_then(Cell::active_number), sc.and_then(Cell::active_number)) else {
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
+                    continue;
+                };
+                if !t.is_finite() || t < 0.0 {
+                    return Err(StatsError::InvalidParameter { name: "survival_time", value: t });
+                }
+                let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, true)));
+                    continue;
+                };
                 let key = if toks.len() == 1 { toks[0].clone() } else { toks.join(" / ") };
                 if let Some(pos) = levels.iter().position(|lvl| lvl == &key) {
                     buckets[pos].push(SurvivalObservation { row: r, time: t, status });
                 } else {
-                    record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
                 }
             }
         }
@@ -3511,23 +3548,21 @@ fn collect_mv_km_for_status(
                 }
                 let t_excl = tc.is_some_and(|c| c.excluded);
                 let s_excl = sc.is_some_and(|c| c.excluded);
-                time_excluded += usize::from(t_excl);
                 status_excluded += usize::from(s_excl);
                 let row_has_excl = t_excl || s_excl;
                 let t_non_num = tc.is_some_and(is_ignored_non_numeric_cell);
                 let s_non_num = sc.is_some_and(is_ignored_non_numeric_cell);
-                time_non_num += usize::from(t_non_num);
                 status_non_num += usize::from(s_non_num);
                 let row_has_non_num = t_non_num || s_non_num;
                 let (Some(t), Some(st)) = (tc.and_then(Cell::active_number), sc.and_then(Cell::active_number)) else {
-                    record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
                     continue;
                 };
                 if !t.is_finite() || t < 0.0 {
                     return Err(StatsError::InvalidParameter { name: "survival_time", value: t });
                 }
                 let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
-                    record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, true)));
                     continue;
                 };
                 obs.push(SurvivalObservation { row: r, time: t, status });
@@ -3544,7 +3579,7 @@ fn collect_mv_km_for_status(
             cohorts.push((lbl, obs));
         }
     }
-    Ok(SingleStatusKmResult { cohorts, accounting, time_non_num, status_non_num, time_excluded, group_excluded, status_excluded })
+    Ok(SingleStatusKmResult { cohorts, omitted_rows, status_non_num, status_excluded })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3658,40 +3693,77 @@ fn extract_mv_km_cohorts(
     let multi_status = status_cols.len() > 1;
     let mut all_cohorts: Vec<(usize, String, Vec<SurvivalObservation>)> = Vec::new();
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Survival, 0);
-    let mut time_non_num_counted = false;
-    let mut shared_excluded_counted = false;
     let mut ignored_non_numeric: Vec<(String, usize)> = Vec::new();
 
-    for &status_col in &status_cols {
-        let res = collect_mv_km_for_status(mv, time_col, status_col, &group_cols, &levels, multi_status, event_code, censored_code, treat_other_as)?;
-        accounting.omitted_excluded += res.accounting.omitted_excluded;
-        accounting.omitted_non_numeric += res.accounting.omitted_non_numeric;
-        accounting.omitted_invalid += res.accounting.omitted_invalid;
-        accounting.omitted_missing += res.accounting.omitted_missing;
-        if !shared_excluded_counted {
-            accounting.excluded_cells += res.time_excluded + res.group_excluded;
-            shared_excluded_counted = true;
+    // Compute union active row span across time, group, and ALL status columns so shared
+    // exclusions and non-numeric time cells are counted accurately and deduplicated once.
+    let union_active_end = (0..mv.row_count()).rfind(|&r| {
+        cell_has_entry(mv.variables[time_col].cells.get(r))
+            || status_cols.iter().any(|&sc| cell_has_entry(mv.variables[sc].cells.get(r)))
+            || group_cols.iter().any(|&gc| cell_has_entry(mv.variables[gc].cells.get(r)))
+    });
+    if let Some(end_row) = union_active_end {
+        let mut time_non_num_total = 0_usize;
+        for r in 0..=end_row {
+            let tc = mv.variables[time_col].cells.get(r);
+            if tc.is_some_and(|c| c.excluded) {
+                accounting.excluded_cells += 1;
+            }
+            if tc.is_some_and(is_ignored_non_numeric_cell) {
+                time_non_num_total += 1;
+            }
+            for &gc in &group_cols {
+                if mv.variables[gc].cells.get(r).is_some_and(|c| c.excluded) {
+                    accounting.excluded_cells += 1;
+                }
+            }
         }
+        if time_non_num_total > 0 {
+            ignored_non_numeric.push((mv.variables[time_col].title.clone(), time_non_num_total));
+            accounting.ignored_non_numeric_cells += time_non_num_total;
+        }
+    }
+
+    // Deduplicate per-row omission reasons across status columns so multi-status extraction
+    // counts each skipped subject row at most once rather than multiplying by `status_cols.len()`.
+    let mut omitted_by_row: std::collections::BTreeMap<usize, (bool, bool, bool)> = std::collections::BTreeMap::new();
+    for &status_col in &status_cols {
+        let res = collect_mv_km_for_status(
+            mv,
+            time_col,
+            status_col,
+            &group_cols,
+            &levels,
+            multi_status,
+            union_active_end,
+            event_code,
+            censored_code,
+            treat_other_as,
+        )?;
         accounting.excluded_cells += res.status_excluded;
+        for (row, (ex, nn, inv)) in res.omitted_rows {
+            let entry = omitted_by_row.entry(row).or_insert((false, false, false));
+            entry.0 |= ex;
+            entry.1 |= nn;
+            entry.2 |= inv;
+        }
         for (lbl, obs) in res.cohorts {
             let idx = all_cohorts.len();
             all_cohorts.push((idx, lbl, obs));
-        }
-        if !time_non_num_counted && res.time_non_num > 0 {
-            ignored_non_numeric.push((mv.variables[time_col].title.clone(), res.time_non_num));
-            accounting.ignored_non_numeric_cells += res.time_non_num;
-            time_non_num_counted = true;
         }
         if res.status_non_num > 0 {
             ignored_non_numeric.push((mv.variables[status_col].title.clone(), res.status_non_num));
             accounting.ignored_non_numeric_cells += res.status_non_num;
         }
     }
+    for (ex, nn, inv) in omitted_by_row.into_values() {
+        record_omitted_row_reason(&mut accounting, ex, nn, inv);
+    }
 
     if all_cohorts.is_empty() {
         return Err(StatsError::EmptyInput);
     }
-    Ok(MvKmExtraction { cohorts: all_cohorts, accounting, ignored_non_numeric })
+    Ok(MvKmExtraction { cohorts: all_cohorts, accounting, ignored_non_numeric, multi_status })
 }
 
 struct SurvivalPairwisePlan {

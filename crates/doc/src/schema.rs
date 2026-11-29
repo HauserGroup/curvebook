@@ -742,12 +742,16 @@ fn floating_note_schema() -> SchemaNode {
             ("fill_color", ref_schema("Rgba8")),
             ("bounds_pt", ref_schema("RectPt")),
             ("minimized", bool_schema()),
-            ("body_markdown", string_schema()),
+            ("body_markdown", string_schema().with_max_length(crate::ids::MAX_FLOATING_NOTE_BODY_BYTES as u64)),
         ],
         &["id", "fill_color", "bounds_pt", "minimized", "body_markdown"],
         false,
     )
     .with_title("FloatingNote")
+}
+
+fn floating_notes_array_schema() -> SchemaNode {
+    SchemaNode { max_items: Some(crate::ids::MAX_FLOATING_NOTES_PER_SHEET as u64), ..array_schema(ref_schema("FloatingNote")) }
 }
 
 fn cell_coord_schema() -> SchemaNode {
@@ -1023,7 +1027,7 @@ fn data_sheet_schema() -> SchemaNode {
             ("frozen", bool_schema()),
             ("info_sheet_id", nullable_schema(ref_schema(SheetId::schema_name()))),
             ("linked_regions", array_schema(ref_schema("LinkedDataRegion"))),
-            ("floating_notes", array_schema(ref_schema("FloatingNote"))),
+            ("floating_notes", floating_notes_array_schema()),
             ("color_tag", nullable_schema(ref_schema("Rgba8"))),
             ("exclusion_notes", array_schema(ref_schema("CellExclusionNote"))),
             ("plate_well_origins", array_schema(ref_schema("PlateCellOrigin"))),
@@ -1043,7 +1047,7 @@ fn info_sheet_schema() -> SchemaNode {
             ("linked_data_sheets", array_schema(ref_schema(SheetId::schema_name()))),
             ("constants", array_schema(ref_schema("InfoConstant"))),
             ("notes_markdown", string_schema()),
-            ("floating_notes", array_schema(ref_schema("FloatingNote"))),
+            ("floating_notes", floating_notes_array_schema()),
             ("color_tag", nullable_schema(ref_schema("Rgba8"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),
         ],
@@ -1124,7 +1128,7 @@ fn result_sheet_schema() -> SchemaNode {
             ("checklist", array_schema(ref_schema(ChecklistItem::schema_name()))),
             ("cell_details", array_schema(ref_schema("ResultCellDetail"))),
             ("observation_accounting", nullable_schema(ref_schema("ObservationAccounting"))),
-            ("floating_notes", array_schema(ref_schema("FloatingNote"))),
+            ("floating_notes", floating_notes_array_schema()),
             ("color_tag", nullable_schema(ref_schema("Rgba8"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),
         ],
@@ -1153,7 +1157,7 @@ fn graph_sheet_schema() -> SchemaNode {
             ("title", title_string_schema()),
             ("initialized", bool_schema()),
             ("spec", ref_schema("GraphSpec")),
-            ("floating_notes", array_schema(ref_schema("FloatingNote"))),
+            ("floating_notes", floating_notes_array_schema()),
             ("color_tag", nullable_schema(ref_schema("Rgba8"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),
         ],
@@ -1169,7 +1173,7 @@ fn layout_sheet_schema() -> SchemaNode {
             ("id", ref_schema(SheetId::schema_name())),
             ("title", title_string_schema()),
             ("spec", ref_schema("LayoutSpec")),
-            ("floating_notes", array_schema(ref_schema("FloatingNote"))),
+            ("floating_notes", floating_notes_array_schema()),
             ("color_tag", nullable_schema(ref_schema("Rgba8"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),
         ],

@@ -1571,9 +1571,11 @@ fn run_graph_set_kind(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, E
     let params: GraphSetKindParams = parse_params(&schema, raw)?;
     let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let requested_kind = parse_graph_kind(&params.kind).ok();
-    let resolved_opt = option_id.and_then(|opt| resolve_graph_option(opt, requested_kind));
-    let (kind, opt_arrangement, gdo_preset) = match resolved_opt {
-        Some(spec) => spec,
+    let (kind, opt_arrangement, gdo_preset) = match option_id {
+        Some(opt) => resolve_graph_option(opt, requested_kind).ok_or_else(|| {
+            bad_input_ptr("/option_id", format!("unsupported graph `option_id` `{opt}`"))
+                .with_remediation("Supply a supported `option_id` (such as `parts.donut`, `parts.pie`, `xy.scatter`, or `col.bar_replicates`).")
+        })?,
         None => (parse_graph_kind(&params.kind)?, None, None),
     };
     let id = parse_sheet_id(&params.sheet_id)?;

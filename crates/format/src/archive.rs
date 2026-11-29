@@ -133,11 +133,16 @@ pub fn save_template_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError
 
 /// Load and validate a `.curvebook` project archive from raw bytes.
 pub fn open_project_bytes(bytes: &[u8]) -> Result<ProjectDocument, FormatError> {
-    let (kind, doc) = open_archive_bytes(bytes)?;
+    open_project_bytes_with_warnings(bytes).map(|(doc, _)| doc)
+}
+
+/// Load and validate a `.curvebook` project archive from raw bytes, returning non-fatal load warnings.
+pub fn open_project_bytes_with_warnings(bytes: &[u8]) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    let (kind, doc, warnings) = open_archive_bytes_with_warnings(bytes)?;
     if kind != ArchiveKind::Project {
         return Err(FormatError::InvalidArchiveKind { expected: ArchiveKind::Project.as_str(), found: kind.as_str() });
     }
-    Ok(doc)
+    Ok((doc, warnings))
 }
 
 /// Load and validate a `.cbtemplate` archive from raw bytes.
@@ -152,13 +157,19 @@ pub fn open_template_bytes(bytes: &[u8]) -> Result<ProjectDocument, FormatError>
 /// Load a `.cbtemplate` (or `.curvebook`) archive and instantiate a clean [`ProjectDocument`]
 /// ready for new experimental data, optionally assigning a new project title.
 pub fn instantiate_template_bytes(bytes: &[u8], new_title: Option<&str>) -> Result<ProjectDocument, FormatError> {
-    let (_, raw_doc) = open_archive_bytes(bytes)?;
+    instantiate_template_bytes_with_warnings(bytes, new_title).map(|(doc, _)| doc)
+}
+
+/// Load a `.cbtemplate` (or `.curvebook`) archive and instantiate a clean [`ProjectDocument`]
+/// ready for new experimental data, returning non-fatal migration/load warnings alongside the document.
+pub fn instantiate_template_bytes_with_warnings(bytes: &[u8], new_title: Option<&str>) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    let (_, raw_doc, warnings) = open_archive_bytes_with_warnings(bytes)?;
     let mut doc = strip_project_data_for_template(&raw_doc)?;
     if let Some(t) = new_title {
         validate_title(t)?;
         doc.title = t.to_owned();
     }
-    Ok(doc)
+    Ok((doc, warnings))
 }
 
 /// Load any native CurveBook archive (`.curvebook` or `.cbtemplate`), returning its [`ArchiveKind`]
@@ -234,9 +245,9 @@ pub fn open_archive_bytes_with_limits_and_warnings(
         hydrated_assets.insert(entry.asset_id.clone(), (entry.media_type, asset_bytes.to_vec()));
     }
 
-    let mut doc = parse_and_migrate_document(doc_bytes, manifest.schema_version)?;
+    let (mut doc, mut warnings) = parse_and_migrate_document_with_warnings(doc_bytes, manifest.schema_version)?;
     hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
-    let warnings = doc.clear_dangling_selection_ids();
+    warnings.extend(doc.clear_dangling_selection_ids());
     validate_project_document(&doc)?;
     Ok((manifest.kind, doc, warnings))
 }
@@ -404,8 +415,13 @@ pub fn save_project_file(path: &Path, doc: &ProjectDocument) -> Result<(), Forma
 
 /// Read a `.curvebook` archive from disk.
 pub fn open_project_file(path: &Path) -> Result<ProjectDocument, FormatError> {
+    open_project_file_with_warnings(path).map(|(doc, _)| doc)
+}
+
+/// Read a `.curvebook` archive from disk, returning non-fatal load and migration warnings.
+pub fn open_project_file_with_warnings(path: &Path) -> Result<(ProjectDocument, Vec<String>), FormatError> {
     let bytes = platform_read_regular_file(path, MAX_ARCHIVE_FILE_BYTES)?;
-    open_project_bytes(&bytes)
+    open_project_bytes_with_warnings(&bytes)
 }
 
 /// Write a `.cbtemplate` archive to disk.
@@ -2073,13 +2089,61 @@ pub(crate) fn finalize_migrated_document(migrated_meta: serde_json::Value, heavy
 }
 
 fn parse_and_migrate_document(doc_bytes: &[u8], manifest_schema_version: u32) -> Result<ProjectDocument, FormatError> {
+    parse_and_migrate_document_with_warnings(doc_bytes, manifest_schema_version).map(|(doc, _)| doc)
+}
+
+fn count_legacy_waffle_layouts_in_json(value: &serde_json::Value) -> usize {
+    let mut count = 0_usize;
+    let Some(graphs) = value.get("graph_sheets").and_then(serde_json::Value::as_array) else {
+        return 0;
+    };
+    for gs in graphs {
+        let Some(series) = gs.pointer("/spec/series").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for s in series {
+            if s.pointer("/gdo/PartsOfWhole/layout").and_then(serde_json::Value::as_str) == Some("Waffle10x10") {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn normalize_legacy_waffle_in_graph(gs: &mut serde_json::Value) -> usize {
+    let mut normalized = 0_usize;
+    let Some(series) = gs.pointer_mut("/spec/series").and_then(serde_json::Value::as_array_mut) else {
+        return 0;
+    };
+    for s in series {
+        if let Some(layout) = s.pointer_mut("/gdo/PartsOfWhole/layout")
+            && layout.as_str() == Some("Waffle10x10")
+        {
+            *layout = serde_json::Value::String(String::from("Donut"));
+            normalized += 1;
+        }
+    }
+    normalized
+}
+
+fn parse_and_migrate_document_with_warnings(doc_bytes: &[u8], manifest_schema_version: u32) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    let mut warnings = Vec::new();
     let peek: DocumentSchemaPeek = serde_json::from_slice(doc_bytes)?;
     let doc_version = peek.schema_version.map(clamp_peek_schema_version).unwrap_or(manifest_schema_version);
     if doc_version > CURRENT_SCHEMA_VERSION {
         return Err(FormatError::UnsupportedSchemaVersion { version: doc_version, max_supported: CURRENT_SCHEMA_VERSION });
     }
     if doc_version == CURRENT_SCHEMA_VERSION && peek.schema_version.is_some() {
-        parse_current_document(doc_bytes)
+        let doc = parse_current_document(doc_bytes)?;
+        if doc_bytes.windows(13).any(|w| w == b"\"Waffle10x10\"")
+            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(doc_bytes)
+        {
+            let waffle_count = count_legacy_waffle_layouts_in_json(&val);
+            if waffle_count > 0 {
+                warnings.push(format!("normalized {waffle_count} legacy `Waffle10x10` Parts-of-Whole series to `Donut` layout"));
+            }
+        }
+        Ok((doc, warnings))
     } else {
         let streamed = match parse_streamed_document_outcome(doc_bytes) {
             StreamedDocumentOutcome::Parsed(doc) => *doc,
@@ -2090,12 +2154,16 @@ fn parse_and_migrate_document(doc_bytes: &[u8], manifest_schema_version: u32) ->
                 return Err(err);
             }
         };
+        let waffle_count = count_legacy_waffle_layouts_in_json(&streamed.meta_doc);
+        if waffle_count > 0 {
+            warnings.push(format!("normalized {waffle_count} legacy `Waffle10x10` Parts-of-Whole series to `Donut` layout"));
+        }
         let migrated_value = migrate_document_json(streamed.meta_doc, doc_version)?;
         let mut doc = finalize_migrated_document(migrated_value, streamed.heavy)?;
         if doc_version <= 8 {
             migrate_v8_streamed_data_sheets(&mut doc.data_sheets);
         }
-        Ok(doc)
+        Ok((doc, warnings))
     }
 }
 
@@ -3158,9 +3226,9 @@ fn verify_and_read_snapshot(canon_snap: &Path, limits: ZipLimits, collect_entrie
         hydrated_assets.insert(entry.asset_id.clone(), (entry.media_type, asset_bytes));
     }
 
-    let mut doc = parse_and_migrate_document(&doc_bytes, manifest.schema_version)?;
+    let (mut doc, mut warnings) = parse_and_migrate_document_with_warnings(&doc_bytes, manifest.schema_version)?;
     hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
-    let warnings = doc.clear_dangling_selection_ids();
+    warnings.extend(doc.clear_dangling_selection_ids());
     validate_project_document(&doc)?;
     Ok(VerifiedUnpackedSnapshot { manifest, entries, doc, warnings })
 }
@@ -3781,7 +3849,8 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
     out.schema_version = CURRENT_SCHEMA_VERSION;
     out.checkpoints.clear();
 
-    // Drop imported result snapshots (they cannot be recomputed from template data) and collect their IDs.
+    // Drop imported result snapshots (they cannot be recomputed from template data) and transitively
+    // drop any computed ResultSheet downstream of a dropped snapshot.
     let mut dropped_result_ids: HashSet<SheetId> = HashSet::new();
     out.result_sheets.retain(|res| {
         if res.is_imported() || matches!(res.analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
@@ -3791,6 +3860,23 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
             true
         }
     });
+    loop {
+        let mut newly_dropped = Vec::new();
+        out.result_sheets.retain(|res| {
+            let dead_src = res.analysis.source_sheet_id.as_ref().is_some_and(|id| dropped_result_ids.contains(id));
+            let dead_hook = res.analysis.kind.upstream_sheet_ids().iter().any(|id| dropped_result_ids.contains(id));
+            if dead_src || dead_hook {
+                newly_dropped.push(res.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if newly_dropped.is_empty() {
+            break;
+        }
+        dropped_result_ids.extend(newly_dropped);
+    }
 
     for ds in &mut out.data_sheets {
         let was_frozen = ds.frozen;
@@ -4587,6 +4673,13 @@ fn backfill_compatible_fields(value: &mut serde_json::Value, bump_schema_version
     if let Some(result_sheets) = obj.get_mut("result_sheets").and_then(serde_json::Value::as_array_mut) {
         for res in result_sheets {
             backfill_result_sheet_defaults(res);
+            if bump_schema_version
+                && let Some(res_obj) = res.as_object_mut()
+                && let Some(outer_id) = res_obj.get("id").cloned()
+                && let Some(analysis) = res_obj.get_mut("analysis").and_then(serde_json::Value::as_object_mut)
+            {
+                analysis.insert(String::from("id"), outer_id);
+            }
         }
     }
     if let Some(graph_sheets) = obj.get_mut("graph_sheets").and_then(serde_json::Value::as_array_mut) {
@@ -4715,6 +4808,7 @@ fn backfill_result_sheet_defaults(res: &mut serde_json::Value) {
 }
 
 fn backfill_graph_sheet_defaults(gs: &mut serde_json::Value) {
+    let _ = normalize_legacy_waffle_in_graph(gs);
     let Some(gs_obj) = gs.as_object_mut() else {
         return;
     };
@@ -4798,7 +4892,7 @@ fn validate_checkpoints(doc: &ProjectDocument) -> Result<(), FormatError> {
     if doc.checkpoints.len() > MAX_CHECKPOINTS_PER_PROJECT {
         return Err(FormatError::Json(format!("checkpoint count {} exceeds maximum {MAX_CHECKPOINTS_PER_PROJECT}", doc.checkpoints.len())));
     }
-    let max_total_bytes = usize::try_from(crate::zip::MAX_ZIP_ENTRY_BYTES).unwrap_or(usize::MAX);
+    let max_total_bytes = MAX_ARCHIVE_FILE_BYTES;
     let mut total_snapshot_bytes = 0_usize;
     let mut seen_ids = HashSet::with_capacity(doc.checkpoints.len());
     for cp in &doc.checkpoints {
@@ -4806,6 +4900,9 @@ fn validate_checkpoints(doc: &ProjectDocument) -> Result<(), FormatError> {
             return Err(FormatError::Doc(curvebook_doc::DocError::EmptyIdentifier));
         }
         validate_title(&cp.id)?;
+        if cp.id.len() > curvebook_doc::error::MAX_SHEET_ID_BYTES {
+            return Err(FormatError::Doc(curvebook_doc::DocError::InvalidIdentifier { reason: "checkpoint id must be at most 256 UTF-8 bytes" }));
+        }
         validate_title(&cp.name)?;
         validate_title(&cp.note)?;
         validate_title(&cp.created_utc)?;

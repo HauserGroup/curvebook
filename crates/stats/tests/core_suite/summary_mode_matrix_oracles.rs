@@ -657,3 +657,101 @@ fn d1_oracle_descriptive_statistics_across_all_eight_summary_modes() {
         assert_close(res.lookup_scalar("TotalN", None).unwrap(), 52.0, 1e-12, &format!("Power {mode:?} TotalN"));
     }
 }
+
+#[test]
+fn regression_descriptive_summary_normality_visibility_and_extreme_floats() {
+    use curvebook_doc::{ChecklistStatus, DescriptiveMetricVisibility};
+    use curvebook_stats::column::normality_battery;
+    use curvebook_stats::common::quantile_type6_sorted;
+
+    // 1. D-9: normality_only on every pre-summarized subcolumn mode must return RequiresRawReplicates.
+    let norm_only = AnalysisKind::DescriptiveStats(DescriptiveSpec { normality_only: true, ..DescriptiveSpec::default() });
+    for mode in SUMMARY_SUBCOLUMN_MODES {
+        let sh = make_summary_sheet(TableKind::Column, mode);
+        let sp = AnalysisSpec::new("d9", sh.id.as_str(), norm_only.clone()).unwrap();
+        assert!(
+            matches!(run_analysis(&sh, &sp), Err(StatsError::RequiresRawReplicates)),
+            "D-9 normality_only on {mode:?} must return RequiresRawReplicates"
+        );
+    }
+
+    // 2. W6-1 & N8-5: Pooled MeanSdN computes exact parametric one-sample t for hypothetical_value,
+    //    warns on normality/QQ flags, honors visible_metrics, and populates observation_accounting.
+    let mut pool_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 1, 1).unwrap();
+    pool_col.data_sets[0].cells = vec![vec![Cell::number(12.0), Cell::number(2.5), Cell::number(16.0)]];
+    let pool_sheet = DataSheet::new("w6-pool", "W6 Pool", TableArchetype::Column(pool_col)).unwrap();
+    let vis_hide_mean = DescriptiveMetricVisibility { mean_sd_sem: false, ci_of_mean: false, ci_of_sd: false, ..DescriptiveMetricVisibility::all() };
+    let res_pool = run_analysis(
+        &pool_sheet,
+        &AnalysisSpec::new(
+            "r-w6-pool",
+            "w6-pool",
+            AnalysisKind::DescriptiveStats(DescriptiveSpec {
+                hypothetical_value: Some(10.0),
+                run_normality_battery: true,
+                emit_qq_tabs: true,
+                visible_metrics: vis_hide_mean,
+                ..DescriptiveSpec::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(res_pool.observation_accounting.is_some(), "SM-15 pooled descriptive must populate observation_accounting");
+    assert_close(tab_num(&res_pool, "t statistic"), 3.2, 1e-12, "W6-1 pooled one-sample t");
+    assert_close(tab_num(&res_pool, "df"), 15.0, 1e-12, "W6-1 pooled one-sample df");
+    assert!(res_pool.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("Normality battery")));
+    let pooled_tab = res_pool.tabs.iter().find(|t| t.id == "desc-pooled").unwrap();
+    assert!(!pooled_tab.row_labels.iter().any(|l| l == "Pooled Mean"), "N8-5 visible_metrics must hide Pooled Mean");
+
+    // W6-1 & N8-5 on No-N (MeanSd) & Interval (MedianIqr): warns on hypothetical_value & honors visible_metrics.
+    let no_n_sh = make_summary_sheet(TableKind::Column, SubcolumnMode::MeanSd);
+    let res_no_n = run_analysis(
+        &no_n_sh,
+        &AnalysisSpec::new(
+            "r-w6-non",
+            no_n_sh.id.as_str(),
+            AnalysisKind::DescriptiveStats(DescriptiveSpec {
+                hypothetical_value: Some(10.0),
+                visible_metrics: vis_hide_mean,
+                ..DescriptiveSpec::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(res_no_n.observation_accounting.is_some());
+    assert!(res_no_n.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("One-sample hypothesis test")));
+    let no_n_tab = res_no_n.tabs.iter().find(|t| t.id == "desc-summary-no-n").unwrap();
+    assert!(!no_n_tab.row_labels.iter().any(|l| l.starts_with("Mean (entered")));
+
+    // 3. SM-15: Extreme-float quantile_type6_sorted, normality_battery log-MLE variance at 1e154,
+    //    and empty all-excluded column preserving excluded_cells.
+    assert_eq!(quantile_type6_sorted(&[-1e308, -1e308, 1e308], 0.5), Some(-1e308));
+    assert_eq!(quantile_type6_sorted(&[-1e308, 1e308], 0.5), Some(0.0));
+    let bat_big = normality_battery(&[1e154, 1.5e154, 2e154, 2.5e154, 3e154], 0.05).unwrap();
+    assert!(bat_big.ll_normal.is_some_and(f64::is_finite), "SM-15 ll_normal must not overflow at 1e154");
+    assert!(bat_big.normal_vs_lognormal_log_lr.is_some_and(f64::is_finite), "SM-15 log_lr must be finite at 1e154");
+
+    let mut ex_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    for (r, v) in [1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
+        ex_col.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    ex_col.data_sets[1].cells[0][0] = Cell::excluded_number(99.0);
+    ex_col.data_sets[1].cells[1][0] = Cell::excluded_number(100.0);
+    let ex_sh = DataSheet::new("sm15-ex", "SM15 Ex", TableArchetype::Column(ex_col)).unwrap();
+    let ex_res = run_analysis(
+        &ex_sh,
+        &AnalysisSpec::new(
+            "r-sm15-ex",
+            "sm15-ex",
+            AnalysisKind::DescriptiveStats(DescriptiveSpec { custom_upper_percentile: Some(97.3), ..DescriptiveSpec::default() }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ex_res.observation_accounting.unwrap().excluded_cells, 2, "SM-15 all-excluded column must preserve excluded_cells");
+    // R19a-1: 100.0 - 97.3 rounds cleanly to "2.7% Percentile (Type 6)", not "2.700000000000003%".
+    let desc_tab = ex_res.tabs.iter().find(|t| t.id == "desc-summary").unwrap();
+    assert!(desc_tab.row_labels.iter().any(|l| l == "2.7% Percentile (Type 6)"), "R19a-1 expected clean 2.7% label, got: {:?}", desc_tab.row_labels);
+}

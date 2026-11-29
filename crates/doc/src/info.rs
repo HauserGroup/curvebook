@@ -152,12 +152,13 @@ impl InfoSheet {
     pub fn validate(&self) -> Result<(), DocError> {
         self.id.validate_non_empty_bounded()?;
         validate_title(&self.title)?;
+        for ds_id in &self.linked_data_sheets {
+            ds_id.validate_non_empty_bounded()?;
+        }
         for constant in &self.constants {
             constant.validate()?;
         }
-        for note in &self.floating_notes {
-            note.validate()?;
-        }
+        crate::ids::validate_floating_notes(&self.floating_notes)?;
         if let Some(origin) = &self.origin {
             origin.validate()?;
         }

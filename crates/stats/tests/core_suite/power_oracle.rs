@@ -10,6 +10,7 @@
 //!   for Rates and Proportions* (2nd ed., Wiley); Fisher (1921) *Metron* 1:3–32.
 
 use curvebook_math::dist::{f_isf, ncf_sf};
+use curvebook_stats::StatsError;
 use curvebook_stats::power::{
     CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily, TailMode,
     TwoProportionsMethod, cohens_h, compute_power_curve, compute_sensitivity_table, solve_power,
@@ -381,4 +382,43 @@ fn power_monotonically_increases_with_n_effect_and_alpha_across_all_families() {
         assert!(table[2].continuous_n < table[3].continuous_n); // power 0.80 < 0.90 at alpha 0.05
         assert!(table[2].continuous_n < table[0].continuous_n); // alpha 0.05 < alpha 0.01 at power 0.80
     }
+}
+
+#[test]
+fn regression_logrank_target_events_mutual_exclusivity() {
+    // SM-7: Reject target_events on non-survival families, when solving SampleSize, or when
+    // combined with sample_size / sample_size_group2; accept standalone target_events consistently.
+    let mut bad_family = PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80);
+    bad_family.solve_target = PowerSolveTarget::Power;
+    bad_family.sample_size = Some(30.0);
+    bad_family.target_events = Some(50.0);
+    assert!(matches!(solve_power(&bad_family), Err(StatsError::IncompatibleAnalysisSpec { .. })));
+
+    let mut bad_solve_n = PowerAnalysisRequest::log_rank_survival(0.7, 0.05, 0.80);
+    bad_solve_n.target_events = Some(100.0);
+    assert!(matches!(solve_power(&bad_solve_n), Err(StatsError::IncompatibleAnalysisSpec { .. })));
+
+    let mut bad_both_mde = PowerAnalysisRequest::log_rank_survival(0.7, 0.05, 0.80);
+    bad_both_mde.solve_target = PowerSolveTarget::DetectableEffect;
+    bad_both_mde.effect = PowerEffectSpec::Unspecified;
+    bad_both_mde.sample_size = Some(40.0);
+    bad_both_mde.target_events = Some(200.0);
+    assert!(matches!(solve_power(&bad_both_mde), Err(StatsError::IncompatibleAnalysisSpec { .. })));
+
+    let mut bad_n2 = PowerAnalysisRequest::log_rank_survival(0.7, 0.05, 0.80);
+    bad_n2.solve_target = PowerSolveTarget::Power;
+    bad_n2.sample_size_group2 = Some(50.0);
+    bad_n2.target_events = Some(120.0);
+    assert!(matches!(solve_power(&bad_n2), Err(StatsError::IncompatibleAnalysisSpec { .. })));
+
+    let mut clean_mde = PowerAnalysisRequest::log_rank_survival(0.7, 0.05, 0.80);
+    clean_mde.solve_target = PowerSolveTarget::DetectableEffect;
+    clean_mde.effect = PowerEffectSpec::Unspecified;
+    clean_mde.target_events = Some(200.0);
+    clean_mde.event_prob_group1 = Some(0.5);
+    clean_mde.event_prob_group2 = Some(0.5);
+    let res = solve_power(&clean_mde).unwrap();
+    assert!((res.required_events.unwrap() - 200.0).abs() < 1e-12);
+    assert!((res.power_at_continuous_n - 0.80).abs() < 1e-6);
+    assert!(res.achieved_power >= 0.80 - 1e-9);
 }

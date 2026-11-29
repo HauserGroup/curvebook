@@ -37,8 +37,11 @@ fn validate_hazard_ratio(hazard_ratio: f64) -> Result<(), MathError> {
     Ok(())
 }
 
-fn validate_power(power: f64) -> Result<(), MathError> {
-    if !power.is_finite() || power <= 0.0 || power >= 1.0 {
+/// Target power must satisfy `alpha < power < 1` because a level-`alpha` log-rank test already
+/// achieves rejection probability `alpha` at the null (`HR = 1`) and strictly greater than `alpha`
+/// for any non-null effect under both one-sided and two-sided alternatives.
+fn validate_power(power: f64, alpha: f64) -> Result<(), MathError> {
+    if !power.is_finite() || power <= alpha || power >= 1.0 {
         return Err(MathError::InvalidParameter { name: "power", value: power });
     }
     Ok(())
@@ -71,12 +74,13 @@ fn normal_power_from_drift(drift: f64, alpha: f64, two_sided: bool) -> Result<f6
 /// `D = ((1 + k)^2 / k) * (z_alpha + z_beta)^2 / (ln HR)^2`.
 ///
 /// # Errors
-/// Returns [`MathError::InvalidParameter`] if `hazard_ratio <= 0` or `== 1`, `alpha` or `power`
-/// lies outside `(0, 1)`, or `allocation_ratio <= 0`.
+/// Returns [`MathError::InvalidParameter`] if `hazard_ratio <= 0` or `== 1`, `alpha` lies outside
+/// `(0, 1)`, `power` lies outside `(alpha, 1)`, or `allocation_ratio <= 0`, or
+/// [`MathError::DomainError`] if the required event count overflows `f64`.
 pub fn schoenfeld_logrank_events(hazard_ratio: f64, alpha: f64, power: f64, allocation_ratio: f64, two_sided: bool) -> Result<f64, MathError> {
     validate_survival_common(alpha, allocation_ratio)?;
     validate_hazard_ratio(hazard_ratio)?;
-    validate_power(power)?;
+    validate_power(power, alpha)?;
     let (z_a, z_b) = z_alpha_and_beta(alpha, power, two_sided)?;
     let sum_z = z_a + z_b;
     if sum_z <= 0.0 {
@@ -84,8 +88,11 @@ pub fn schoenfeld_logrank_events(hazard_ratio: f64, alpha: f64, power: f64, allo
     }
     let ln_hr = hazard_ratio.ln();
     let k = allocation_ratio;
-    let inv_p1p2 = ((1.0 + k) * (1.0 + k)) / k;
-    let events = inv_p1p2 * (sum_z * sum_z) / (ln_hr * ln_hr);
+    // Rewrite `(1 + k)^2 / k = k + 2 + 1 / k` so extreme `k` (e.g. `1e200` or `1e-200`) never
+    // overflows `(1 + k)^2` when the true event count is finite.
+    let inv_p1p2 = k + 2.0 + 1.0 / k;
+    let z_over_ln = sum_z / ln_hr;
+    let events = inv_p1p2 * (z_over_ln * z_over_ln);
     if !events.is_finite() {
         return Err(MathError::DomainError { name: "hazard_ratio", value: hazard_ratio });
     }
@@ -93,7 +100,7 @@ pub fn schoenfeld_logrank_events(hazard_ratio: f64, alpha: f64, power: f64, allo
 }
 
 /// Achieved statistical power `1 - beta` for a two-arm log-rank test given `total_events` under
-/// Schoenfeld's (1983) approximation (`drift = sqrt(D * k) / (1 + k) * |ln HR|`).
+/// Schoenfeld's (1983) approximation (`drift = sqrt(D) / (sqrt(k) + 1 / sqrt(k)) * |ln HR|`).
 ///
 /// # Errors
 /// Returns [`MathError::InvalidParameter`] if any argument lies outside its valid domain.
@@ -101,8 +108,10 @@ pub fn schoenfeld_logrank_power(total_events: f64, hazard_ratio: f64, alpha: f64
     validate_survival_common(alpha, allocation_ratio)?;
     validate_events(total_events)?;
     validate_hazard_ratio(hazard_ratio)?;
-    let k = allocation_ratio;
-    let drift = (total_events * k).sqrt() / (1.0 + k) * hazard_ratio.ln().abs();
+    let sk = allocation_ratio.sqrt();
+    let inv_sk = 1.0 / sk;
+    // Separate `sqrt(D)` from `sqrt(k) + 1/sqrt(k)` so `total_events * k` never overflows to `+inf`.
+    let drift = (total_events.sqrt() / (sk + inv_sk)) * hazard_ratio.ln().abs();
     normal_power_from_drift(drift, alpha, two_sided)
 }
 
@@ -110,7 +119,8 @@ pub fn schoenfeld_logrank_power(total_events: f64, hazard_ratio: f64, alpha: f64
 /// for a given `total_events` under Schoenfeld's (1983) formula.
 ///
 /// # Errors
-/// Returns [`MathError::InvalidParameter`] if any argument lies outside its valid domain.
+/// Returns [`MathError::InvalidParameter`] if any argument lies outside its valid domain (including
+/// `power <= alpha`), or [`MathError::DomainError`] if the detectable hazard ratio overflows/underflows.
 pub fn schoenfeld_logrank_detectable_hr(
     total_events: f64,
     alpha: f64,
@@ -121,14 +131,15 @@ pub fn schoenfeld_logrank_detectable_hr(
 ) -> Result<f64, MathError> {
     validate_survival_common(alpha, allocation_ratio)?;
     validate_events(total_events)?;
-    validate_power(power)?;
+    validate_power(power, alpha)?;
     let (z_a, z_b) = z_alpha_and_beta(alpha, power, two_sided)?;
     let sum_z = z_a + z_b;
     if sum_z <= 0.0 {
         return Err(MathError::InvalidParameter { name: "power", value: power });
     }
-    let k = allocation_ratio;
-    let abs_ln_hr = sum_z * (1.0 + k) / (total_events * k).sqrt();
+    let sk = allocation_ratio.sqrt();
+    let inv_sk = 1.0 / sk;
+    let abs_ln_hr = (sum_z / total_events.sqrt()) * (sk + inv_sk);
     let hr = if hr_greater_than_one { abs_ln_hr.exp() } else { (-abs_ln_hr).exp() };
     if !hr.is_finite() || hr <= 0.0 {
         return Err(MathError::DomainError { name: "total_events", value: total_events });
@@ -140,20 +151,30 @@ pub fn schoenfeld_logrank_detectable_hr(
 /// `D = (z_alpha + z_beta)^2 * (1 + k * HR)^2 / (k * (HR - 1)^2)` (Freedman 1982; Collett 2015).
 ///
 /// # Errors
-/// Returns [`MathError::InvalidParameter`] if `hazard_ratio <= 0` or `== 1`, `alpha` or `power`
-/// lies outside `(0, 1)`, or `allocation_ratio <= 0`.
+/// Returns [`MathError::InvalidParameter`] if `hazard_ratio <= 0` or `== 1`, `alpha` lies outside
+/// `(0, 1)`, `power` lies outside `(alpha, 1)`, or `allocation_ratio <= 0`, or
+/// [`MathError::DomainError`] if the required event count overflows `f64`.
 pub fn freedman_logrank_events(hazard_ratio: f64, alpha: f64, power: f64, allocation_ratio: f64, two_sided: bool) -> Result<f64, MathError> {
     validate_survival_common(alpha, allocation_ratio)?;
     validate_hazard_ratio(hazard_ratio)?;
-    validate_power(power)?;
+    validate_power(power, alpha)?;
     let (z_a, z_b) = z_alpha_and_beta(alpha, power, two_sided)?;
     let sum_z = z_a + z_b;
     if sum_z <= 0.0 {
         return Err(MathError::InvalidParameter { name: "power", value: power });
     }
-    let k = allocation_ratio;
-    let ratio = (1.0 + k * hazard_ratio) / (hazard_ratio - 1.0);
-    let events = (sum_z * sum_z) * (ratio * ratio) / k;
+    let sk = allocation_ratio.sqrt();
+    let inv_sk = 1.0 / sk;
+    // Factor `sqrt(k)` inside the square and split `HR > 1` vs `HR < 1` so neither `k * HR` nor
+    // intermediate squares overflow prematurely and arm-relabeling `(HR, k) <-> (1/HR, 1/k)` is exact.
+    let factor = if hazard_ratio > 1.0 {
+        let inv_hr = 1.0 / hazard_ratio;
+        (inv_sk * inv_hr + sk) / (1.0 - inv_hr)
+    } else {
+        (inv_sk + sk * hazard_ratio) / (1.0 - hazard_ratio)
+    };
+    let scaled = sum_z * factor;
+    let events = scaled * scaled;
     if !events.is_finite() {
         return Err(MathError::DomainError { name: "hazard_ratio", value: hazard_ratio });
     }
@@ -169,8 +190,14 @@ pub fn freedman_logrank_power(total_events: f64, hazard_ratio: f64, alpha: f64, 
     validate_survival_common(alpha, allocation_ratio)?;
     validate_events(total_events)?;
     validate_hazard_ratio(hazard_ratio)?;
-    let k = allocation_ratio;
-    let drift = (total_events * k).sqrt() * (hazard_ratio - 1.0).abs() / (1.0 + k * hazard_ratio);
+    let sk = allocation_ratio.sqrt();
+    let inv_sk = 1.0 / sk;
+    let drift = if hazard_ratio > 1.0 {
+        let inv_hr = 1.0 / hazard_ratio;
+        total_events.sqrt() * (1.0 - inv_hr) / (inv_sk * inv_hr + sk)
+    } else {
+        total_events.sqrt() * (1.0 - hazard_ratio) / (inv_sk + sk * hazard_ratio)
+    };
     normal_power_from_drift(drift, alpha, two_sided)
 }
 
@@ -182,8 +209,9 @@ pub fn freedman_logrank_power(total_events: f64, hazard_ratio: f64, alpha: f64, 
 /// [`MathError::DomainError`] is returned.
 ///
 /// # Errors
-/// Returns [`MathError::InvalidParameter`] if any input lies outside its valid domain, or
-/// [`MathError::DomainError`] if `total_events` is too small for any finite detectable HR.
+/// Returns [`MathError::InvalidParameter`] if any input lies outside its valid domain (including
+/// `power <= alpha`), or [`MathError::DomainError`] if `total_events` is too small for any finite
+/// detectable HR.
 pub fn freedman_logrank_detectable_hr(
     total_events: f64,
     alpha: f64,
@@ -194,29 +222,34 @@ pub fn freedman_logrank_detectable_hr(
 ) -> Result<f64, MathError> {
     validate_survival_common(alpha, allocation_ratio)?;
     validate_events(total_events)?;
-    validate_power(power)?;
+    validate_power(power, alpha)?;
     let (z_a, z_b) = z_alpha_and_beta(alpha, power, two_sided)?;
     let sum_z = z_a + z_b;
     if sum_z <= 0.0 {
         return Err(MathError::InvalidParameter { name: "power", value: power });
     }
-    let k = allocation_ratio;
-    let s = sum_z / (total_events * k).sqrt();
+    let sk = allocation_ratio.sqrt();
+    let inv_sk = 1.0 / sk;
+    // Separate `sqrt(D)` and `sqrt(k)` so `s = sum_z / sqrt(D * k)` and `s * k = sum_z * sqrt(k / D)`
+    // remain overflow-free even when `D * k` exceeds `f64::MAX`.
+    let z_over_sqrt_d = sum_z / total_events.sqrt();
+    let s = z_over_sqrt_d * inv_sk;
+    let sk_s = z_over_sqrt_d * sk;
     // Solve |HR - 1| / (1 + k * HR) = s:
     // If HR > 1: HR - 1 = s * (1 + k * HR) => HR * (1 - s * k) = 1 + s => HR = (1 + s) / (1 - s * k).
     // If 0 < HR < 1: 1 - HR = s * (1 + k * HR) => HR * (1 + s * k) = 1 - s => HR = (1 - s) / (1 + s * k).
     let hr = if hr_greater_than_one {
-        let denom = 1.0 - s * k;
-        if denom <= 0.0 {
+        let denom = 1.0 - sk_s;
+        if !denom.is_finite() || denom <= 0.0 {
             return Err(MathError::DomainError { name: "total_events", value: total_events });
         }
         (1.0 + s) / denom
     } else {
         let num = 1.0 - s;
-        if num <= 0.0 {
+        if !num.is_finite() || num <= 0.0 {
             return Err(MathError::DomainError { name: "total_events", value: total_events });
         }
-        num / (1.0 + s * k)
+        num / (1.0 + sk_s)
     };
     if !hr.is_finite() || hr <= 0.0 {
         return Err(MathError::DomainError { name: "total_events", value: total_events });
@@ -233,7 +266,8 @@ pub fn freedman_logrank_detectable_hr(
 ///
 /// # Errors
 /// Returns [`MathError::InvalidParameter`] if `total_events <= 0`, `allocation_ratio <= 0`, or
-/// either event probability lies outside `(0, 1]` (or both cannot produce a positive pooled rate).
+/// either event probability lies outside `(0, 1]`, or [`MathError::DomainError`] if the resulting
+/// sample sizes overflow `f64`.
 pub fn survival_sample_size_from_events(
     total_events: f64,
     event_prob_group1: f64,
@@ -251,10 +285,25 @@ pub fn survival_sample_size_from_events(
         return Err(MathError::InvalidParameter { name: "event_prob_group2", value: event_prob_group2 });
     }
     let k = allocation_ratio;
-    let p_bar = (event_prob_group1 + k * event_prob_group2) / (1.0 + k);
-    let total_n = total_events / p_bar;
-    let n1 = total_n / (1.0 + k);
-    let n2 = k * n1;
+    let (p_bar, n1, n2, total_n) = if k > 1.0 {
+        let inv_k = 1.0 / k;
+        let denom = inv_k + 1.0;
+        let p_bar = (event_prob_group1 * inv_k + event_prob_group2) / denom;
+        let total_n = total_events / p_bar;
+        let n2 = total_n / denom;
+        let n1 = n2 * inv_k;
+        (p_bar, n1, n2, total_n)
+    } else {
+        let denom = 1.0 + k;
+        let p_bar = (event_prob_group1 + k * event_prob_group2) / denom;
+        let total_n = total_events / p_bar;
+        let n1 = total_n / denom;
+        let n2 = k * n1;
+        (p_bar, n1, n2, total_n)
+    };
+    if !p_bar.is_finite() || p_bar <= 0.0 || !total_n.is_finite() || !n1.is_finite() || !n2.is_finite() {
+        return Err(MathError::DomainError { name: "total_events", value: total_events });
+    }
     Ok((n1, n2, total_n))
 }
 

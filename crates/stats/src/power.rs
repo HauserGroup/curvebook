@@ -1268,6 +1268,17 @@ fn build_context(req: &PowerAnalysisRequest) -> Result<ResolvedContext, StatsErr
 
     let target_events = match req.target_events {
         Some(ev) => {
+            if req.family != PowerTestFamily::LogRankSurvival {
+                return Err(StatsError::IncompatibleAnalysisSpec { expected: "target_events is only valid for LogRankSurvival" });
+            }
+            if req.solve_target == PowerSolveTarget::SampleSize {
+                return Err(StatsError::IncompatibleAnalysisSpec { expected: "target_events cannot be specified when solving for SampleSize" });
+            }
+            if req.sample_size.is_some() || req.sample_size_group2.is_some() {
+                return Err(StatsError::IncompatibleAnalysisSpec {
+                    expected: "specify either target_events or sample_size/sample_size_group2 for LogRankSurvival, not both",
+                });
+            }
             if !ev.is_finite() || ev <= 0.0 || ev > MAX_CONTINUOUS_N {
                 return Err(StatsError::InvalidParameter { name: "target_events", value: ev });
             }

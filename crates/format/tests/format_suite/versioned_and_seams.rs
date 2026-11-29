@@ -993,3 +993,119 @@ fn v8_to_v9_streamed_mv_formula_migration_preserves_v9_verbatim() {
     let TableArchetype::MultipleVariables(v8_mv) = &v8_opened.data_sheets[0].archetype else { panic!("mv") };
     assert_eq!(v8_mv.variables[1].source, VariableSource::Calculated { formula: String::from("ln(A) + floor(A)") });
 }
+
+#[test]
+fn w3a_template_transitive_prune_waffle_migration_wal_limits_and_checkpoint_budget() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, DescriptiveSpec, GraphKind, GraphSheet, GraphSpec, NamedCheckpoint, PartsOfWholeLayout, ProjectDocument,
+        ResultSheet, SheetId, TableArchetype,
+    };
+    use curvebook_format::archive::{MAX_ARCHIVE_FILE_BYTES, open_project_bytes_with_warnings};
+    use curvebook_format::recovery::{CrashRecoveryJournal, JournalLimits, MemoryJournalBackend};
+    use curvebook_format::{FormatError, save_project_bytes, strip_project_data_for_template, validate_project_document};
+
+    // 1. F-6: strip_project_data_for_template transitively drops computed ResultSheets chained onto dropped snapshots.
+    let mut doc = build_v9_provenance_fixture();
+    let imp_id = doc.result_sheets[0].id.clone();
+    let chained =
+        ResultSheet::new(AnalysisSpec::new("res-chained", imp_id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap())
+            .unwrap();
+    doc.add_result_sheet(chained).unwrap();
+    let mut gs = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+    gs.kind = GraphKind::Xy;
+    gs.primary_source_sheet_id = SheetId::new("res-chained");
+    gs.series.clear();
+    doc.add_graph_sheet(GraphSheet {
+        id: SheetId::new("g-chained"),
+        title: String::from("Chained"),
+        initialized: true,
+        spec: gs,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    })
+    .unwrap();
+    let stripped = strip_project_data_for_template(&doc).unwrap();
+    assert!(stripped.result_sheet(&SheetId::new("res-chained")).is_none(), "chained result sourced from dropped snapshot must be pruned");
+    assert!(stripped.graph_sheet(&SheetId::new("g-chained")).is_none(), "graph sourced only from pruned chained result must be dropped");
+
+    // 2. FI-3 + DE-12: checkpoints allow >64 MiB up to 128 MiB budget and reject id > 256 bytes.
+    let mut cp_doc = ProjectDocument::new("CP Budget").unwrap();
+    let empty_doc_str = serde_json::to_string(&ProjectDocument::new("Snap").unwrap()).unwrap();
+    let mut heavy_snap = ProjectDocument::new("Heavy").unwrap();
+    let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 500_000).unwrap();
+    for cell_row in &mut col.data_sets[0].cells {
+        cell_row[0] = curvebook_doc::Cell::number(1.25);
+    }
+    heavy_snap.add_data_sheet(curvebook_doc::DataSheet::new("d1", "D1", TableArchetype::Column(col)).unwrap()).unwrap();
+    let heavy_json = serde_json::to_string(&heavy_snap).unwrap();
+    let big_count = (66 * 1024 * 1024) / heavy_json.len() + 1;
+    assert!(big_count <= 32 && heavy_json.len() * big_count < MAX_ARCHIVE_FILE_BYTES);
+    for idx in 0..big_count {
+        cp_doc.checkpoints.push(NamedCheckpoint {
+            id: format!("cp-{idx}"),
+            name: format!("CP {idx}"),
+            note: String::new(),
+            created_utc: String::from("2026-11-28T00:00:00Z"),
+            snapshot_json: heavy_json.clone(),
+        });
+    }
+    assert!(validate_project_document(&cp_doc).is_ok(), "66+ MiB checkpoints within 128 MiB must pass archive validation");
+    cp_doc.checkpoints.clear();
+    cp_doc.checkpoints.push(NamedCheckpoint {
+        id: "c".repeat(257),
+        name: String::from("Bad ID"),
+        note: String::new(),
+        created_utc: String::from("2026-11-28T00:00:00Z"),
+        snapshot_json: empty_doc_str,
+    });
+    assert!(validate_project_document(&cp_doc).is_err(), "checkpoint id > 256 bytes must fail validation");
+
+    // 3. N13-1: legacy "Waffle10x10" in .curvebook ZIP opens normalized to Donut with warning.
+    let mut base_doc = ProjectDocument::new("Waffle Compat").unwrap();
+    let parts_ds =
+        curvebook_doc::DataSheet::new("d1", "Parts", TableArchetype::PartsOfWhole(curvebook_doc::PartsOfWholeTable::new(1, 3).unwrap())).unwrap();
+    base_doc.add_data_sheet(parts_ds).unwrap();
+    let mut g_parts = GraphSpec::default_for_data_sheet(&base_doc.data_sheets[0]);
+    g_parts.series[0].gdo = curvebook_doc::GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Donut, show_center_total: true };
+    base_doc
+        .add_graph_sheet(GraphSheet {
+            id: SheetId::new("g1"),
+            title: String::from("Parts Graph"),
+            initialized: true,
+            spec: g_parts,
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        })
+        .unwrap();
+    let saved_bytes = save_project_bytes(&base_doc).unwrap();
+    // Rewrite document.json inside zip to simulate a pre-e24ad32 v9 archive containing Waffle10x10.
+    let orig_zip = curvebook_format::ZipArchive::from_bytes(&saved_bytes).unwrap();
+    let doc_text = std::str::from_utf8(orig_zip.get("document.json").unwrap()).unwrap().replace("\"Donut\"", "\"Waffle10x10\"");
+    let mut manifest: serde_json::Value = serde_json::from_str(orig_zip.get_utf8("manifest.json").unwrap().unwrap()).unwrap();
+    manifest["document_crc32"] = serde_json::json!(crc32fast::hash(doc_text.as_bytes()));
+    let mut zw = curvebook_format::ZipWriter::new();
+    for (name, bytes) in orig_zip.iter() {
+        if name != "manifest.json" && name != "document.json" {
+            zw.add_file(name, bytes.to_vec()).unwrap();
+        }
+    }
+    zw.add_file("manifest.json", serde_json::to_vec(&manifest).unwrap()).unwrap();
+    zw.add_file("document.json", doc_text.into_bytes()).unwrap();
+    let legacy_bytes = zw.finish().unwrap();
+    let (opened_doc, open_warnings) = open_project_bytes_with_warnings(&legacy_bytes).unwrap();
+    assert!(open_warnings.iter().any(|w| w.contains("Waffle10x10") && w.contains("Donut")));
+    let curvebook_doc::GraphicalDataObject::PartsOfWhole { layout, .. } = &opened_doc.graph_sheets[0].spec.series[0].gdo else {
+        panic!("expected PartsOfWhole");
+    };
+    assert_eq!(*layout, PartsOfWholeLayout::Donut);
+
+    // 4. R1-3: CrashRecoveryJournal returns JournalLimitExceeded on line/count/byte limits.
+    let limits = JournalLimits { max_line_bytes: 128, max_records: 2, max_bytes: 200 };
+    let mut j = CrashRecoveryJournal::open_or_recover_with_limits(MemoryJournalBackend::new(), "owner", 5_000, 100, limits).unwrap().0;
+    assert!(matches!(
+        j.record_command(serde_json::json!({ "command_id": "sheet.rename", "params": { "title": "a".repeat(200) } })),
+        Err(FormatError::JournalLimitExceeded { .. })
+    ));
+}

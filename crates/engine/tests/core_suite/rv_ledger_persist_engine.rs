@@ -15,7 +15,9 @@ fn pointer_of(err: &curvebook_engine::EngineError) -> Option<&str> {
 
 #[test]
 fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_lost_lease() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Simulate `max_records` journal failure: second recorded mutation must leave doc, undo, redo, dirty, and file_path untouched.
+    // 1. Simulate `max_records` journal limit: raw `record_command` still enforces `max_records`,
+    // `execute_and_record` auto-checkpoints when healthy (`R1-3`), and if that fallback checkpoint
+    // cannot persist (e.g., lost lease), doc, undo, redo, and dirty stay rolled back.
     let rec_limits = JournalLimits { max_records: 1, ..JournalLimits::default() };
     let (mut journal_rec, _) =
         CrashRecoveryJournal::open_or_recover_with_limits(MemoryJournalBackend::new(), "rv04-max-rec", 30_000, 1_000, rec_limits)?;
@@ -25,41 +27,58 @@ fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_l
         "sheet.createData",
         json!({ "sheet_id": "d1", "title": "Cohort", "archetype": "column", "cols": 2, "rows": 3 }),
     )?;
+    let raw_rec_err = journal_rec
+        .record_command(json!({ "command_id": "table.setCell", "params": { "sheet_id": "d1", "row": 0, "col": 0, "value": 99.5 } }))
+        .expect_err("raw record_command exceeding max_records must fail");
+    assert!(raw_rec_err.to_string().contains("record count exceeds maximum limit"), "unexpected error: {raw_rec_err}");
+    // Healthy `execute_and_record` auto-checkpoints across `max_records` without split-brain (`R1-3`).
+    session_rec.execute_and_record(&mut journal_rec, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 }))?;
+    session_rec.execute_and_record(&mut journal_rec, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 1, "value": 43.0 }))?;
+
     let before_doc = session_rec.document().clone();
     let before_undo = session_rec.undo_depth();
     let before_redo = session_rec.redo_depth();
     let before_dirty = session_rec.is_dirty();
 
-    let err_max_rec = session_rec
+    journal_rec.backend_mut().set_lock_lease(None);
+    let _err_max_rec = session_rec
         .execute_and_record(&mut journal_rec, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 99.5 }))
-        .expect_err("exceeding max_records must fail execute_and_record");
-    assert!(err_max_rec.message().contains("record count exceeds maximum limit"), "unexpected error: {err_max_rec}");
-    assert_eq!(session_rec.document(), &before_doc, "document must roll back on max_records failure");
-    assert_eq!(session_rec.undo_depth(), before_undo, "undo_stack must roll back on max_records failure");
-    assert_eq!(session_rec.redo_depth(), before_redo, "redo_stack must remain unchanged on max_records failure");
-    assert_eq!(session_rec.is_dirty(), before_dirty, "dirty flag must roll back on max_records failure");
+        .expect_err("exceeding max_records when checkpoint fallback fails must fail execute_and_record");
+    assert_eq!(session_rec.document(), &before_doc, "document must roll back on max_records fallback failure");
+    assert_eq!(session_rec.undo_depth(), before_undo, "undo_stack must roll back on max_records fallback failure");
+    assert_eq!(session_rec.redo_depth(), before_redo, "redo_stack must remain unchanged on max_records fallback failure");
+    assert_eq!(session_rec.is_dirty(), before_dirty, "dirty flag must roll back on max_records fallback failure");
 
-    // 2. Simulate `max_bytes` journal failure.
+    // 2. Simulate `max_bytes` journal limit: raw `record_command` rejects `max_bytes`,
+    // healthy `execute_and_record` auto-checkpoints, and checkpoint failure rolls back atomically.
     let byte_limits = JournalLimits { max_bytes: 240, ..JournalLimits::default() };
     let (mut journal_bytes, _) =
         CrashRecoveryJournal::open_or_recover_with_limits(MemoryJournalBackend::new(), "rv04-max-bytes", 30_000, 1_000, byte_limits)?;
     let mut session_bytes = Session::new();
     session_bytes.execute_and_record(&mut journal_bytes, "project.new", json!({ "title": "A" }))?;
+    let raw_bytes_err = journal_bytes
+        .record_command(json!({
+            "command_id": "sheet.createData",
+            "params": { "sheet_id": "d-overflow", "title": "Overflowing Journal Budget", "archetype": "xy", "cols": 2, "rows": 4 }
+        }))
+        .expect_err("raw record_command exceeding max_bytes must fail");
+    assert!(raw_bytes_err.to_string().contains("exceeds maximum replay limit"), "unexpected error: {raw_bytes_err}");
+
     session_bytes.set_file_path(Some(PathBuf::from("clean-baseline.curvebook")), true);
     assert!(!session_bytes.is_dirty());
     let snap_doc = session_bytes.document().clone();
     let snap_undo = session_bytes.undo_depth();
 
-    let err_max_bytes = session_bytes
+    journal_bytes.backend_mut().set_lock_lease(None);
+    let _err_max_bytes = session_bytes
         .execute_and_record(
             &mut journal_bytes,
             "sheet.createData",
             json!({ "sheet_id": "d-overflow", "title": "Overflowing Journal Budget", "archetype": "xy", "cols": 2, "rows": 4 }),
         )
-        .expect_err("exceeding max_bytes must fail execute_and_record");
-    assert!(err_max_bytes.message().contains("exceeds maximum replay limit"), "unexpected error: {err_max_bytes}");
-    assert_eq!(session_bytes.document(), &snap_doc, "document must roll back on max_bytes failure");
-    assert_eq!(session_bytes.undo_depth(), snap_undo, "undo_stack must roll back on max_bytes failure");
+        .expect_err("exceeding max_bytes when checkpoint fallback fails must fail execute_and_record");
+    assert_eq!(session_bytes.document(), &snap_doc, "document must roll back on max_bytes fallback failure");
+    assert_eq!(session_bytes.undo_depth(), snap_undo, "undo_stack must roll back on max_bytes fallback failure");
     assert!(!session_bytes.is_dirty(), "clean session must stay clean when journal append fails");
     assert_eq!(session_bytes.file_path(), Some(PathBuf::from("clean-baseline.curvebook").as_path()));
 

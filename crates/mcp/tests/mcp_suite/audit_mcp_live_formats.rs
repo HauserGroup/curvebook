@@ -947,3 +947,32 @@ fn da_06_02_live_attach_absolutizes_relative_paths_against_mcp_cwd() -> TestResu
     assert_eq!(shot_call.1.get("path").and_then(Value::as_str), Some(expected_shot.to_string_lossy().as_ref()));
     Ok(())
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn de_14_live_attach_curvebook_open_skips_redundant_parse_and_forwards_warnings() -> TestResult {
+    let tmp = TempDir::new("de14-live")?;
+    let cb_path = tmp.path().join("unreadable_fake.curvebook");
+    fs::write(&cb_path, b"NOT_A_VALID_ZIP_SO_LOCAL_PARSE_WOULD_FAIL").map_err(|e| e.to_string())?;
+    let cbt_path = tmp.path().join("unreadable_fake.cbtemplate");
+    fs::write(&cbt_path, b"NOT_A_VALID_ZIP_EITHER").map_err(|e| e.to_string())?;
+
+    let mut state = McpServerState::with_control_port(49305)?.with_control_handler(|method, params| match method {
+        "ping" => Ok(json!({ "pong": true })),
+        "engine.execute" => {
+            let cmd = params.get("command_id").and_then(Value::as_str).unwrap_or("");
+            Ok(json!({
+                "mutated": true,
+                "payload": { "title": format!("Live {cmd}"), "sheet_count": 3, "added_sheets": 3, "merged_sheet_ids": ["d1"], "source_label": "f" },
+                "warnings": [format!("warning from {cmd}")]
+            }))
+        }
+        other => Err(format!("unexpected method {other}")),
+    });
+
+    let open_res = call_ok_json(&mut state, "open_file", json!({ "path": cb_path.display().to_string() }))?;
+    assert_eq!(open_res["warnings"], json!(["warning from project.open"]));
+    let tpl_res = call_ok_json(&mut state, "open_file", json!({ "path": cbt_path.display().to_string() }))?;
+    assert_eq!(tpl_res["warnings"], json!(["warning from project.instantiateTemplate"]));
+    Ok(())
+}

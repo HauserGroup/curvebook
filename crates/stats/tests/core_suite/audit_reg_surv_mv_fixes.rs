@@ -681,11 +681,28 @@ fn audit_84_85_101_103_logistic_poisson_and_singular_fisher() {
         multiple_poisson_regression(&xm_col, &yc, &["I".into(), "x1".into(), "x2".into()], true, conf),
         Err(StatsError::Math(MathError::SingularMatrix { rank: 2, expected_rank: 3 }))
     ));
-    let x_sat = DenseMatrix::from_row_major(8, 2, [-1e4, -1e4, -1e4, -1e4, 1e4, 1e4, 1e4, 1e4].iter().flat_map(|&v| [1.0, v]).collect()).unwrap();
-    assert!(matches!(
-        multiple_logistic_regression(&x_sat, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &["I".into(), "x".into()], false, conf),
-        Err(StatsError::Math(MathError::SingularMatrix { .. }))
-    ));
+    // W4-1: Completely separated logistic regression applies ridge regularization in standardized
+    // predictor coordinates so slopes (beta_1 * scale), z-statistics, P values, and deviance are
+    // strictly invariant to predictor unit rescaling (1e4 vs 1.0 vs 1e-6).
+    let y_sep8 = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let fit_sep_unit = multiple_logistic_regression(
+        &DenseMatrix::from_row_major(8, 2, [-1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0].iter().flat_map(|&v| [1.0, v]).collect()).unwrap(),
+        &y_sep8,
+        &["I".into(), "x".into()],
+        false,
+        conf,
+    )
+    .unwrap();
+    assert!(!fit_sep_unit.converged);
+    for sc in [1e4_f64, 1e-6_f64] {
+        let x_sc = DenseMatrix::from_row_major(8, 2, [-sc, -sc, -sc, -sc, sc, sc, sc, sc].iter().flat_map(|&v| [1.0, v]).collect()).unwrap();
+        let fit_sc = multiple_logistic_regression(&x_sc, &y_sep8, &["I".into(), "x".into()], false, conf).unwrap();
+        assert!(!fit_sc.converged);
+        assert_close(fit_sc.terms[1].beta * sc, fit_sep_unit.terms[1].beta, 1e-10, "W4-1 unit-invariant slope");
+        assert_close(fit_sc.terms[1].z_statistic, fit_sep_unit.terms[1].z_statistic, 1e-10, "W4-1 unit-invariant z");
+        assert_close(fit_sc.terms[1].p_value, fit_sep_unit.terms[1].p_value, 1e-10, "W4-1 unit-invariant P");
+        assert_close(fit_sc.deviance_residual, fit_sep_unit.deviance_residual, 1e-10, "W4-1 unit-invariant deviance");
+    }
     let x_psep =
         DenseMatrix::from_row_major(10, 2, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0].iter().flat_map(|&g| [1.0, g]).collect()).unwrap();
     assert!(matches!(

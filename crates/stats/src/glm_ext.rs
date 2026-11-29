@@ -855,6 +855,10 @@ pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], c
 
     let se_diag: Vec<f64> = (0..p).map(|j| cov_canonical.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
     let df_m1 = (n as f64) - (p as f64) - 1.0;
+    // Match R's `stats::dfbetas(glm)` (`stats::influence.glm` / `stats::lm.influence` with
+    // `weighted.residuals(glm) = residuals(glm, type = "deviance")` and leave-one-out deviance
+    // scale `s_del = sqrt((D - r_D^2 / (1 - h)) / (n - p - 1))`), rather than Pregibon (1981)
+    // one-step Pearson `r_P` with fixed canonical `phi = 1`.
     let mut dfbetas = Vec::with_capacity(n);
     for r in 0..n {
         let hi = leverage[r];
@@ -884,7 +888,13 @@ pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], c
     })
 }
 
-/// Compute Pregibon (1981) / R `influence.glm` row-level diagnostics for a fitted Poisson GLM.
+/// Compute R `stats::influence.glm` / `stats::rstandard` / `stats::dfbetas` row-level diagnostics
+/// for a fitted Poisson or quasi-Poisson GLM (Pregibon 1981; Davison & Snell 1991).
+///
+/// Standardized Pearson and deviance residuals divide by `sqrt(phi * (1 - h_ii))` matching R's
+/// `rstandard(glm_fit, type = "pearson" | "deviance")`, Cook's distance scales by `1 / (phi * p)`,
+/// and DFBETAs match R's `stats::dfbetas(glm)` using deviance residuals (`weighted.residuals`)
+/// and leave-one-out deviance scale `s_del`.
 pub fn compute_poisson_diagnostics(
     x: &DenseMatrix,
     y: &[f64],
@@ -907,6 +917,7 @@ pub fn compute_poisson_diagnostics(
         return Err(StatsError::DimensionMismatch { expected: p, actual: cov_canonical.ncols() });
     }
     let phi = if dispersion_phi.is_finite() && dispersion_phi > 0.0 { dispersion_phi } else { 1.0 };
+    let phi_sqrt = phi.sqrt();
     let mut leverage = Vec::with_capacity(n);
     let mut pearson = Vec::with_capacity(n);
     let mut deviance = Vec::with_capacity(n);
@@ -940,13 +951,16 @@ pub fn compute_poisson_diagnostics(
         dev_total += dev_i;
         pearson.push(rp);
         deviance.push(rd);
-        std_p.push(rp / omh.sqrt());
-        std_d.push(rd / omh.sqrt());
+        let std_denom = phi_sqrt * omh.sqrt();
+        std_p.push(rp / std_denom);
+        std_d.push(rd / std_denom);
         cooks.push((rp * rp / (phi * (p as f64))) * hi / (omh * omh));
     }
 
     let se_diag: Vec<f64> = (0..p).map(|j| cov_canonical.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
     let df_m1 = (n as f64) - (p as f64) - 1.0;
+    // Matches R's `stats::dfbetas(glm)` (`weighted.residuals` = deviance residuals, leave-one-out
+    // deviance scale `s_del`; invariant to dispersion `phi`).
     let mut dfbetas = Vec::with_capacity(n);
     for r in 0..n {
         let hi = leverage[r];
@@ -1137,6 +1151,81 @@ fn eval_logistic_offset_ll(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_re
     val.is_finite().then_some((val, probs))
 }
 
+struct StandardizedProfileNuisance {
+    z_rest: DenseMatrix,
+    col_j_adj: Vec<f64>,
+    b_warm_std_init: Vec<f64>,
+}
+
+/// Standardize nuisance columns `x_rest` for well-conditioned, unit-invariant profile-likelihood
+/// optimization. When `x_rest` contains a constant intercept column (`1.0`), non-intercept columns
+/// and the profiled column `col_j` are centered (with the intercept absorbing the exact mean shift
+/// without altering the profile log-likelihood); otherwise, columns are scaled by RMS norm only.
+fn standardize_profile_nuisance(x_rest: &DenseMatrix, col_j: &[f64], b0: f64, b_rest_mle: &[f64]) -> Result<StandardizedProfileNuisance, StatsError> {
+    let n = x_rest.nrows();
+    let q = x_rest.ncols();
+    if q == 0 {
+        return Ok(StandardizedProfileNuisance { z_rest: DenseMatrix::zeros(n, 0)?, col_j_adj: col_j.to_vec(), b_warm_std_init: Vec::new() });
+    }
+    let nf = n.max(1) as f64;
+    let intercept_col = (0..q).find(|&c| (0..n).all(|r| (x_rest.get(r, c).unwrap_or(0.0) - 1.0).abs() <= 1e-12));
+
+    let mut means = vec![0.0_f64; q];
+    let mut scales = vec![1.0_f64; q];
+    let mut col_j_mean = 0.0_f64;
+    if let Some(ic) = intercept_col {
+        col_j_mean = col_j.iter().sum::<f64>() / nf;
+        for c in 0..q {
+            if c == ic {
+                continue;
+            }
+            let mean_c = (0..n).map(|r| x_rest.get(r, c).unwrap_or(0.0)).sum::<f64>() / nf;
+            let ss_c: f64 = (0..n)
+                .map(|r| {
+                    let d = x_rest.get(r, c).unwrap_or(0.0) - mean_c;
+                    d * d
+                })
+                .sum();
+            let sd_c = (ss_c / nf).sqrt();
+            means[c] = mean_c;
+            scales[c] = if sd_c.is_finite() && sd_c > 1e-15 { sd_c } else { 1.0 };
+        }
+    } else {
+        for c in 0..q {
+            let ss_c: f64 = (0..n).map(|r| x_rest.get(r, c).unwrap_or(0.0).powi(2)).sum();
+            let rms_c = (ss_c / nf).sqrt();
+            scales[c] = if rms_c.is_finite() && rms_c > 1e-15 { rms_c } else { 1.0 };
+        }
+    }
+
+    let mut z_data = Vec::with_capacity(n * q);
+    for r in 0..n {
+        for c in 0..q {
+            let v = x_rest.get(r, c).unwrap_or(0.0);
+            z_data.push(if Some(c) == intercept_col { 1.0 } else { (v - means[c]) / scales[c] });
+        }
+    }
+    let z_rest = DenseMatrix::from_row_major(n, q, z_data)?;
+    let col_j_adj: Vec<f64> = if intercept_col.is_some() { col_j.iter().map(|&v| v - col_j_mean).collect() } else { col_j.to_vec() };
+    let mut b_warm_std_init = vec![0.0_f64; q];
+    if let Some(ic) = intercept_col {
+        let mut ic_val = b_rest_mle[ic] + b0 * col_j_mean;
+        for c in 0..q {
+            if c == ic {
+                continue;
+            }
+            ic_val += b_rest_mle[c] * means[c];
+            b_warm_std_init[c] = b_rest_mle[c] * scales[c];
+        }
+        b_warm_std_init[ic] = ic_val;
+    } else {
+        for c in 0..q {
+            b_warm_std_init[c] = b_rest_mle[c] * scales[c];
+        }
+    }
+    Ok(StandardizedProfileNuisance { z_rest, col_j_adj, b_warm_std_init })
+}
+
 fn solve_logistic_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_warm: &mut [f64]) -> Option<f64> {
     let n = y.len();
     let q = b_warm.len();
@@ -1144,7 +1233,8 @@ fn solve_logistic_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_wa
     if q == 0 {
         return Some(ll_curr);
     }
-    for _ in 0..40 {
+    let grad_tol = 1e-7 * (n as f64).max(1.0);
+    for _ in 0..80 {
         let mut grad = vec![0.0_f64; q];
         let mut info = vec![0.0_f64; q * q];
         for r in 0..n {
@@ -1163,6 +1253,13 @@ fn solve_logistic_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_wa
                 info[j * q + k] = info[k * q + j];
             }
         }
+        let max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        if !max_grad.is_finite() {
+            return None;
+        }
+        if max_grad < 1e-10 {
+            return Some(ll_curr);
+        }
         let info_mat = DenseMatrix::from_row_major(q, q, info).ok()?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
             chol.solve(&grad).ok()?
@@ -1174,10 +1271,14 @@ fn solve_logistic_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_wa
         if !max_step.is_finite() {
             return None;
         }
-        if max_step < 1e-11 {
+        let max_eta = (0..n).map(|r| (0..q).map(|j| x_rest.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
+        if !max_eta.is_finite() {
+            return None;
+        }
+        if max_eta < 1e-11 && max_step < 1e-11 {
             return Some(ll_curr);
         }
-        let mut scale = if max_step > 5.0 { 5.0 / max_step } else { 1.0 };
+        let mut scale = if max_eta > 8.0 { 8.0 / max_eta } else { 1.0 };
         let mut accepted = false;
         for _ in 0..24 {
             let cand: Vec<f64> = b_warm.iter().zip(step.iter()).map(|(&b, &s)| b + scale * s).collect();
@@ -1189,7 +1290,7 @@ fn solve_logistic_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_wa
                 ll_curr = ll_c;
                 probs = p_c;
                 accepted = true;
-                if delta < 1e-12 && max_step * scale < 1e-9 {
+                if delta < 1e-12 && max_eta * scale < 1e-9 {
                     return Some(ll_curr);
                 }
                 break;
@@ -1197,14 +1298,23 @@ fn solve_logistic_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_wa
             scale *= 0.5;
         }
         if !accepted {
-            break;
+            return (max_grad <= grad_tol).then_some(ll_curr);
         }
     }
-    Some(ll_curr)
+    // Check final gradient before giving up: never return an unconverged profile log-likelihood.
+    let mut final_grad = vec![0.0_f64; q];
+    for r in 0..n {
+        let diff = y[r] - probs[r];
+        for j in 0..q {
+            final_grad[j] += x_rest.get(r, j).unwrap_or(0.0) * diff;
+        }
+    }
+    let final_max_grad = final_grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    (final_max_grad.is_finite() && final_max_grad <= grad_tol).then_some(ll_curr)
 }
 
 /// Compute Venzon–Moolgavkar (1988) profile-likelihood confidence intervals for every parameter
-/// in a Logistic GLM via warm-started offset IRLS and bounded Brent root-finding.
+/// in a Logistic GLM via standardized warm-started offset IRLS and bounded Brent root-finding.
 pub fn profile_ci_logistic(
     x: &DenseMatrix,
     y: &[f64],
@@ -1238,31 +1348,36 @@ pub fn profile_ci_logistic(
         let col_j: Vec<f64> = (0..n).map(|r| x.get(r, j).unwrap_or(0.0)).collect();
         let x_rest = if p > 1 { drop_col_from_dense(x, j)? } else { DenseMatrix::zeros(n, 0)? };
         let b_rest_mle: Vec<f64> = beta_hat.iter().enumerate().filter(|&(k, _)| k != j).map(|(_, &v)| v).collect();
+        let std_nuis = standardize_profile_nuisance(&x_rest, &col_j, b0, &b_rest_mle)?;
 
         let solve_side = |dir: f64| -> f64 {
-            let mut b_warm = b_rest_mle.clone();
+            let mut b_warm = std_nuis.b_warm_std_init.clone();
             let mut eval_diff = |bj: f64| -> Option<f64> {
-                let offset: Vec<f64> = col_j.iter().map(|&xj| bj * xj).collect();
-                let ll = solve_logistic_nuisance(&x_rest, &offset, y, &mut b_warm)?;
+                let offset: Vec<f64> = std_nuis.col_j_adj.iter().map(|&xj| bj * xj).collect();
+                let ll = solve_logistic_nuisance(&std_nuis.z_rest, &offset, y, &mut b_warm)?;
                 Some(ll - thresh)
             };
             let mut prev_x = b0;
             let mut prev_f = ll_max - thresh;
-            let base_step = (z * se).max(1e-4);
+            let base_step = (z * se).max(1e-12 * (1.0 + b0.abs()));
             let mut cur_step = base_step;
-            let max_dist = (40.0 * se).max(50.0);
-            for _ in 0..24 {
+            let max_dist = (50.0 * se).max(20.0 * base_step);
+            let brent_tol = 1e-10 * (se + b0.abs()).max(1e-12);
+            for _ in 0..32 {
                 let cand = prev_x + dir * cur_step;
                 if (cand - b0).abs() > max_dist {
                     return if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
                 }
                 let Some(fc) = eval_diff(cand) else {
                     cur_step *= 0.5;
+                    if cur_step < 1e-10 * base_step {
+                        return f64::NAN;
+                    }
                     continue;
                 };
                 if fc <= 0.0 {
                     let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
-                    return brent_root(eval_diff, a, fa, b, fb, 1e-10 * (1.0 + b0.abs())).unwrap_or(cand);
+                    return brent_root(eval_diff, a, fa, b, fb, brent_tol).unwrap_or(f64::NAN);
                 }
                 prev_x = cand;
                 prev_f = fc;
@@ -1307,7 +1422,9 @@ fn solve_poisson_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], ln_fa
     if q == 0 {
         return Some(ll_curr);
     }
-    for _ in 0..40 {
+    let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+    let grad_tol = 1e-7 * (n as f64).max(1.0) * y_scale;
+    for _ in 0..80 {
         let mut grad = vec![0.0_f64; q];
         let mut info = vec![0.0_f64; q * q];
         for r in 0..n {
@@ -1326,6 +1443,13 @@ fn solve_poisson_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], ln_fa
                 info[j * q + k] = info[k * q + j];
             }
         }
+        let max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        if !max_grad.is_finite() {
+            return None;
+        }
+        if max_grad < 1e-10 * y_scale {
+            return Some(ll_curr);
+        }
         let info_mat = DenseMatrix::from_row_major(q, q, info).ok()?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
             chol.solve(&grad).ok()?
@@ -1337,10 +1461,13 @@ fn solve_poisson_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], ln_fa
         if !max_step.is_finite() {
             return None;
         }
-        if max_step < 1e-11 {
+        let max_eta = (0..n).map(|r| (0..q).map(|j| x_rest.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
+        if !max_eta.is_finite() {
+            return None;
+        }
+        if max_eta < 1e-11 && max_step < 1e-11 {
             return Some(ll_curr);
         }
-        let max_eta = (0..n).map(|r| (0..q).map(|j| x_rest.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
         let mut scale = if max_eta > 8.0 { 8.0 / max_eta } else { 1.0 };
         let mut accepted = false;
         for _ in 0..24 {
@@ -1353,7 +1480,7 @@ fn solve_poisson_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], ln_fa
                 ll_curr = ll_c;
                 mus = m_c;
                 accepted = true;
-                if delta < 1e-12 && max_step * scale < 1e-9 {
+                if delta < 1e-12 && max_eta * scale < 1e-9 {
                     return Some(ll_curr);
                 }
                 break;
@@ -1361,14 +1488,23 @@ fn solve_poisson_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], ln_fa
             scale *= 0.5;
         }
         if !accepted {
-            break;
+            return (max_grad <= grad_tol).then_some(ll_curr);
         }
     }
-    Some(ll_curr)
+    let mut final_grad = vec![0.0_f64; q];
+    for r in 0..n {
+        let diff = y[r] - mus[r];
+        for j in 0..q {
+            final_grad[j] += x_rest.get(r, j).unwrap_or(0.0) * diff;
+        }
+    }
+    let final_max_grad = final_grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    (final_max_grad.is_finite() && final_max_grad <= grad_tol).then_some(ll_curr)
 }
 
 /// Compute Venzon–Moolgavkar (1988) profile-likelihood confidence intervals for every parameter
-/// in a Poisson (or quasi-Poisson) GLM via warm-started offset IRLS and bounded Brent root-finding.
+/// in a Poisson (or quasi-Poisson) GLM via standardized warm-started offset IRLS and bounded Brent
+/// root-finding.
 #[allow(clippy::too_many_arguments)]
 pub fn profile_ci_poisson(
     x: &DenseMatrix,
@@ -1414,31 +1550,36 @@ pub fn profile_ci_poisson(
         let col_j: Vec<f64> = (0..n).map(|r| x.get(r, j).unwrap_or(0.0)).collect();
         let x_rest = if p > 1 { drop_col_from_dense(x, j)? } else { DenseMatrix::zeros(n, 0)? };
         let b_rest_mle: Vec<f64> = beta_hat.iter().enumerate().filter(|&(k, _)| k != j).map(|(_, &v)| v).collect();
+        let std_nuis = standardize_profile_nuisance(&x_rest, &col_j, b0, &b_rest_mle)?;
 
         let solve_side = |dir: f64| -> f64 {
-            let mut b_warm = b_rest_mle.clone();
+            let mut b_warm = std_nuis.b_warm_std_init.clone();
             let mut eval_diff = |bj: f64| -> Option<f64> {
-                let offset: Vec<f64> = col_j.iter().map(|&xj| bj * xj).collect();
-                let ll = solve_poisson_nuisance(&x_rest, &offset, y, &ln_fact, &mut b_warm)?;
+                let offset: Vec<f64> = std_nuis.col_j_adj.iter().map(|&xj| bj * xj).collect();
+                let ll = solve_poisson_nuisance(&std_nuis.z_rest, &offset, y, &ln_fact, &mut b_warm)?;
                 Some(ll - thresh)
             };
             let mut prev_x = b0;
             let mut prev_f = ll_max - thresh;
-            let base_step = (step_mult * se).max(1e-4);
+            let base_step = (step_mult * se).max(1e-12 * (1.0 + b0.abs()));
             let mut cur_step = base_step;
-            let max_dist = (40.0 * se).max(20.0 * base_step).max(50.0);
-            for _ in 0..24 {
+            let max_dist = (50.0 * se).max(20.0 * base_step);
+            let brent_tol = 1e-10 * (se + b0.abs()).max(1e-12);
+            for _ in 0..32 {
                 let cand = prev_x + dir * cur_step;
                 if (cand - b0).abs() > max_dist {
                     return if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
                 }
                 let Some(fc) = eval_diff(cand) else {
                     cur_step *= 0.5;
+                    if cur_step < 1e-10 * base_step {
+                        return f64::NAN;
+                    }
                     continue;
                 };
                 if fc <= 0.0 {
                     let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
-                    return brent_root(eval_diff, a, fa, b, fb, 1e-10 * (1.0 + b0.abs())).unwrap_or(cand);
+                    return brent_root(eval_diff, a, fa, b, fb, brent_tol).unwrap_or(f64::NAN);
                 }
                 prev_x = cand;
                 prev_f = fc;
@@ -1454,6 +1595,9 @@ pub fn profile_ci_poisson(
 
 /// Compute out-of-sample Linear GLM predictions, confidence intervals (for mean response), and
 /// prediction intervals (for a new observation at unit weight).
+///
+/// Rows with non-zero weight on an aliased/non-estimable (`!beta[j].is_finite()`) coefficient
+/// yield `NaN` predictions and intervals rather than silently dropping the aliased term.
 pub fn predict_linear_oos(
     x_new: &DenseMatrix,
     beta: &[f64],
@@ -1475,17 +1619,41 @@ pub fn predict_linear_oos(
     let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid.max(1.0))?;
     let mut out = Vec::with_capacity(x_new.nrows());
     for r in 0..x_new.nrows() {
+        let mut non_estimable = false;
         let mut fit = 0.0_f64;
         let mut var_fit = 0.0_f64;
         for j in 0..p {
             let xj = x_new.get(r, j).unwrap_or(0.0);
+            if !xj.is_finite() || (!beta[j].is_finite() && xj.abs() > 1e-12) {
+                non_estimable = true;
+                break;
+            }
             if beta[j].is_finite() {
                 fit += xj * beta[j];
             }
             for k in 0..p {
                 let xk = x_new.get(r, k).unwrap_or(0.0);
-                var_fit += xj * cov_beta[j].get(k).copied().unwrap_or(0.0) * xk;
+                if !xk.is_finite() || (!beta[k].is_finite() && xk.abs() > 1e-12) {
+                    non_estimable = true;
+                    break;
+                }
+                let cjk = cov_beta[j].get(k).copied().unwrap_or(0.0);
+                if !cjk.is_finite() {
+                    if xj.abs() > 1e-12 && xk.abs() > 1e-12 {
+                        non_estimable = true;
+                        break;
+                    }
+                    continue;
+                }
+                var_fit += xj * cjk * xk;
             }
+            if non_estimable {
+                break;
+            }
+        }
+        if non_estimable || !fit.is_finite() || !var_fit.is_finite() {
+            out.push(LinearOosPrediction { fit: f64::NAN, se_fit: f64::NAN, ci: (f64::NAN, f64::NAN), pi: (f64::NAN, f64::NAN) });
+            continue;
         }
         let vf = var_fit.max(0.0);
         let se_fit = vf.sqrt();

@@ -378,7 +378,16 @@ impl DataSheet {
             }
         }
         for note in &self.floating_notes {
-            note.validate_id()?;
+            let _ = note;
+        }
+        crate::ids::validate_floating_notes_metadata(&self.floating_notes)?;
+        if let Some(info_id) = &self.info_sheet_id {
+            info_id.validate_non_empty_bounded()?;
+        }
+        for region in &self.linked_regions {
+            if let Some(up) = region.spec.source.upstream_sheet_id() {
+                up.validate_non_empty_bounded()?;
+            }
         }
         if let Some(origin) = &self.origin {
             origin.validate()?;
@@ -394,9 +403,7 @@ impl DataSheet {
             TableArchetype::Grouped(g) => g.validate_finite()?,
             _ => {}
         }
-        for note in &self.floating_notes {
-            note.validate()?;
-        }
+        crate::ids::validate_floating_notes(&self.floating_notes)?;
         Ok(())
     }
 

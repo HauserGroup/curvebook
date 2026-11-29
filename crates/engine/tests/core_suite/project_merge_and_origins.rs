@@ -484,3 +484,89 @@ fn sheet_origin_set_on_all_merge_paths_absent_on_replace_cleared_by_command_and_
 
     assert_clear_origin_commands(&mut session, &alpha1_id, &alpha2_id, &beta_id, &gamma_id);
 }
+
+#[test]
+fn w3a_checkpoint_restore_and_merge_isolation_and_truncation() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, ConstantValue, InfoConstant, LayoutItem, LayoutSpec, RectPt};
+
+    // 1. DE-2 + DE-12 + W6-5: checkpoint validation, id limit <= 256, and restoreCheckpoint clearing dangling IDs.
+    let mut s = Session::new();
+    s.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "Column", "cols": 1, "rows": 2 })).unwrap();
+    let long_id_err = s.execute("project.createCheckpoint", json!({ "name": "TooLongId", "id": "x".repeat(257) })).unwrap_err();
+    assert_eq!(long_id_err.code, curvebook_doc::ErrorCode::BadInput);
+    s.execute("project.createCheckpoint", json!({ "name": "GoodCP", "id": "cp-ok" })).unwrap();
+    // Inject dangling active_sheet_id inside checkpoint snapshot and verify restore clears it with warning.
+    let mut corrupted = s.document().clone();
+    corrupted.checkpoints.clear();
+    corrupted.active_sheet_id = Some(SheetId::new("missing-sheet"));
+    let mut host_doc = s.document().clone();
+    host_doc.checkpoints[0].snapshot_json = serde_json::to_string(&corrupted).unwrap();
+    let mut s2 = Session::from_document(host_doc);
+    let restored = s2.execute("project.restoreCheckpoint", json!({ "id": "cp-ok" })).unwrap();
+    assert_eq!(s2.document().active_sheet_id, None);
+    assert!(restored.warnings.iter().any(|w| w.contains("missing-sheet")));
+
+    // 2. DE-7 + W1-2 + W1-4: 256-byte collision-free merge ID truncation, dangling host collision isolation,
+    // and unscoped Info hook pinning on layouts.
+    let mut host = Session::new();
+    let max_id = "h".repeat(256);
+    host.execute(
+        "sheet.createData",
+        json!({ "sheet_id": max_id, "title": "HostMax", "kind": "Column", "cols": 1, "rows": 2, "auto_info": true, "info_sheet_id": "shared-res" }),
+    )
+    .unwrap();
+    host.execute("info.setConstant", json!({ "sheet_id": "shared-res", "name": "Dose", "value": 999.0 })).unwrap();
+
+    let mut imp = ProjectDocument::new("Imported").unwrap();
+    let mut imp_info = curvebook_doc::InfoSheet::new_preseeded("imp-info", "Imp Info").unwrap();
+    imp_info.constants.push(InfoConstant::new("Dose", ConstantValue::Number(7.5), None).unwrap());
+    imp.add_info_sheet(imp_info).unwrap();
+    imp.add_data_sheet(
+        DataSheet::new(
+            max_id.clone(),
+            "ImpMax",
+            curvebook_doc::TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap()),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut imp_layout = curvebook_doc::LayoutSheet::new("imp-lay", "Imp Layout", LayoutSpec::default()).unwrap();
+    imp_layout.spec.items.push(LayoutItem::TextCallout {
+        id: String::from("tc"),
+        markdown: String::from("{{info:Dose}}"),
+        bounds_pt: RectPt::new(10.0, 10.0, 100.0, 20.0),
+        font_size_pt: 10.0,
+    });
+    imp.add_layout_sheet(imp_layout).unwrap();
+    // Dangling reference to `shared-res` (exists on host, absent from imp): must NOT bind to host's `shared-res`.
+    let mut gspec = curvebook_doc::GraphSpec::default_for_data_sheet(&imp.data_sheets[0]);
+    gspec.title = String::from("Ref {{info:shared-res:Dose}}");
+    imp.add_graph_sheet(curvebook_doc::GraphSheet {
+        id: SheetId::new("imp-g"),
+        title: String::from("G"),
+        initialized: true,
+        spec: gspec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    })
+    .unwrap();
+
+    let imp_bytes = save_project_bytes(&imp).unwrap();
+    let imp_b64 = curvebook_platform::base64::encode(&imp_bytes);
+    let merge_res = host.execute("project.merge", json!({ "bytes_base64": imp_b64 })).unwrap();
+    assert!(host.document().data_sheets.iter().any(|ds| ds.id.as_str() != max_id && ds.id.as_str().len() <= 256));
+    assert!(merge_res.warnings.iter().any(|w| w.contains("shared-res")), "expected warning isolating dangling collision: {:?}", merge_res.warnings);
+    let merged_graph = host.document().graph_sheet(&SheetId::new("imp-g")).unwrap();
+    assert!(!merged_graph.spec.title.contains("{{info:shared-res:Dose}}"), "dangling host ref must be isolated");
+    let merged_layout = host.document().layout_sheet(&SheetId::new("imp-lay")).unwrap();
+    assert_eq!(
+        merged_layout.spec.items[0],
+        LayoutItem::TextCallout {
+            id: String::from("tc"),
+            markdown: String::from("{{info:imp-info:Dose}}"),
+            bounds_pt: RectPt::new(10.0, 10.0, 100.0, 20.0),
+            font_size_pt: 10.0,
+        }
+    );
+}

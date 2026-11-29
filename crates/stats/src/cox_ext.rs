@@ -117,6 +117,10 @@ pub fn parse_survival_status_with_policy(
 /// Compute the ratio of two independent Kaplan–Meier median survival times (`m_A / m_B` and
 /// `m_B / m_A`) along with a log-scale confidence interval propagated from each arm's finite
 /// Brookmeyer–Crowley (1982) median CI bounds.
+///
+/// Each arm's log-median standard error is recovered using that arm's own `confidence_level`
+/// (`z_a`, `z_b`) and then expanded by `z_out` for the requested `confidence`, preventing
+/// algebraic cancellation when `confidence` differs from the arms' CI level.
 #[must_use]
 pub fn median_survival_ratio_ci(
     km_a: &KaplanMeierCohortResult,
@@ -131,17 +135,19 @@ pub fn median_survival_ratio_ci(
     }
     let ratio_ab = ma / mb;
     let ratio_ba = mb / ma;
-    let z = norm_two_sided_isf(confidence.alpha()).ok()?;
+    let z_out = norm_two_sided_isf(confidence.alpha()).ok()?;
+    let z_a = norm_two_sided_isf(km_a.confidence_level.alpha()).ok()?;
+    let z_b = norm_two_sided_isf(km_b.confidence_level.alpha()).ok()?;
 
     let ci_ab = match (km_a.median_ci, km_b.median_ci) {
-        ((Some(la), Some(ua)), (Some(lb), Some(ub))) if la > 0.0 && ua > la && lb > 0.0 && ub > lb => {
-            let se_log_a = (ua.ln() - la.ln()) / (2.0 * z);
-            let se_log_b = (ub.ln() - lb.ln()) / (2.0 * z);
+        ((Some(la), Some(ua)), (Some(lb), Some(ub))) if la > 0.0 && ua >= la && lb > 0.0 && ub >= lb && (ua > la || ub > lb) => {
+            let se_log_a = (ua.ln() - la.ln()) / (2.0 * z_a);
+            let se_log_b = (ub.ln() - lb.ln()) / (2.0 * z_b);
             let se_log_r = se_log_a.hypot(se_log_b);
             if se_log_r.is_finite() && se_log_r > 0.0 {
                 let ln_r = ratio_ab.ln();
-                let lo = (ln_r - z * se_log_r).exp();
-                let hi = (ln_r + z * se_log_r).exp();
+                let lo = (ln_r - z_out * se_log_r).exp();
+                let hi = (ln_r + z_out * se_log_r).exp();
                 (lo.is_finite() && hi.is_finite() && lo > 0.0).then_some((lo, hi))
             } else {
                 None
@@ -246,7 +252,11 @@ pub fn compute_cox_snell_rows(
     for (i, s) in subjects.iter().enumerate() {
         let lp: f64 = s.x.iter().zip(beta.iter()).map(|(&x, &b)| x * b).sum();
         let delta = if s.event { 1.0 } else { 0.0 };
-        let cs = (delta - martingale_residuals[i]).max(0.0);
+        let m_i = martingale_residuals[i];
+        if !m_i.is_finite() {
+            return Err(StatsError::InvalidParameter { name: "martingale_residual", value: m_i });
+        }
+        let cs = (delta - m_i).max(0.0);
         lps.push(lp);
         r_cs.push(cs);
         obs.push(SurvivalObservation { row: i, time: cs, status: if s.event { SurvivalStatus::Event } else { SurvivalStatus::Censored } });
@@ -312,7 +322,15 @@ fn solve_cox_nuisance_ll(
         grad = reset.1;
         info = reset.2;
     }
-    for _ in 0..50 {
+    let grad_tol = 1e-7 * (ordered_rest.len().max(1) as f64);
+    for _ in 0..80 {
+        let max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        if !max_grad.is_finite() {
+            return None;
+        }
+        if max_grad < 1e-10 {
+            return Some(ll_curr);
+        }
         let info_mat = DenseMatrix::from_row_major(q, q, info.clone()).ok()?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
             chol.solve(&grad).ok()?
@@ -328,10 +346,13 @@ fn solve_cox_nuisance_ll(
         if !max_step.is_finite() {
             return None;
         }
-        if max_step < 1e-11 {
+        let max_lp = ordered_rest.iter().map(|s| s.2.iter().zip(step.iter()).map(|(&x, &d)| x * d).sum::<f64>().abs()).fold(0.0_f64, f64::max);
+        if !max_lp.is_finite() {
+            return None;
+        }
+        if max_lp < 1e-11 && max_step < 1e-11 {
             return Some(ll_curr);
         }
-        let max_lp = ordered_rest.iter().map(|s| s.2.iter().zip(step.iter()).map(|(&x, &d)| x * d).sum::<f64>().abs()).fold(0.0_f64, f64::max);
         let mut scale = if max_lp > 8.0 { 8.0 / max_lp } else { 1.0 };
         let mut accepted = false;
         for _ in 0..24 {
@@ -346,7 +367,7 @@ fn solve_cox_nuisance_ll(
                 grad = g_c;
                 info = i_c;
                 accepted = true;
-                if delta < 1e-12 && max_step * scale < 1e-9 {
+                if delta < 1e-12 && max_lp * scale < 1e-9 {
                     return Some(ll_curr);
                 }
                 break;
@@ -354,10 +375,11 @@ fn solve_cox_nuisance_ll(
             scale *= 0.5;
         }
         if !accepted {
-            break;
+            return (max_grad <= grad_tol).then_some(ll_curr);
         }
     }
-    Some(ll_curr)
+    let final_max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    (final_max_grad.is_finite() && final_max_grad <= grad_tol).then_some(ll_curr)
 }
 
 /// Compute Venzon–Moolgavkar (1988) profile-likelihood confidence intervals on the log-hazard
@@ -395,8 +417,11 @@ pub fn cox_profile_likelihood_ci(
             out.push((f64::NAN, f64::NAN));
             continue;
         }
-        // Raw covariate column j aligned with ordered_full (using orig_idx).
-        let xj_ordered: Vec<f64> = ordered_full.iter().map(|s| subjects[s.3].x[j]).collect();
+        // Center covariate column j (partial likelihood is shift-invariant) so large offsets
+        // (e.g. timestamps ~1e9) do not lose precision in `exp(eta)`.
+        let xj_raw: Vec<f64> = ordered_full.iter().map(|s| subjects[s.3].x[j]).collect();
+        let xj_mean = xj_raw.iter().sum::<f64>() / (xj_raw.len().max(1) as f64);
+        let xj_ordered: Vec<f64> = xj_raw.into_iter().map(|v| v - xj_mean).collect();
 
         // Build reduced subjects with column j removed and standardize them for conditioning.
         let q = p - 1;
@@ -426,20 +451,25 @@ pub fn cox_profile_likelihood_ci(
             };
             let mut prev_x = b0;
             let mut prev_f = ll_max - thresh;
-            let mut cur_step = (z * se).max(1e-4);
-            let max_dist = (40.0 * se).max(50.0);
-            for _ in 0..24 {
+            let base_step = (z * se).max(1e-12 * (1.0 + b0.abs()));
+            let mut cur_step = base_step;
+            let max_dist = (50.0 * se).max(20.0 * base_step);
+            let brent_tol = 1e-10 * (se + b0.abs()).max(1e-12);
+            for _ in 0..32 {
                 let cand = prev_x + dir * cur_step;
                 if (cand - b0).abs() > max_dist {
                     return if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
                 }
                 let Some(fc) = eval_diff(cand) else {
                     cur_step *= 0.5;
+                    if cur_step < 1e-10 * base_step {
+                        return f64::NAN;
+                    }
                     continue;
                 };
                 if fc <= 0.0 {
                     let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
-                    return brent_root(eval_diff, a, fa, b, fb, 1e-10 * (1.0 + b0.abs())).unwrap_or(cand);
+                    return brent_root(eval_diff, a, fa, b, fb, brent_tol).unwrap_or(f64::NAN);
                 }
                 prev_x = cand;
                 prev_f = fc;
