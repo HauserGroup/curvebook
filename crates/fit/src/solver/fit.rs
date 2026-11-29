@@ -98,6 +98,9 @@ pub fn fit_nonlinear(
     }
 
     let layout = ParameterLayout::build_with_constraints(model, active_datasets, hooks, &config.parameter_rules, &config.relational_constraints)?;
+    if active_datasets.len() > 1 && !uses_shared_global(&config.parameter_rules) && !layout.free_slots.iter().any(|s| s.is_shared) {
+        return fit_independent_datasets(model, active_datasets, hooks, config, layout);
+    }
     let k_free = layout.k_free();
     let use_rep_moments = uses_replicate_summary_moments(config);
     let obs = build_observations_with_source(active_datasets, config.weighting, config.weighting_source, use_rep_moments)?;
@@ -107,9 +110,6 @@ pub fn fit_nonlinear(
         return Err(FitError::InsufficientData { required: min_required, actual: n_total_obs });
     }
 
-    if active_datasets.len() > 1 && !uses_shared_global(&config.parameter_rules) && !layout.free_slots.iter().any(|s| s.is_shared) {
-        return fit_independent_datasets(model, active_datasets, hooks, config, layout, obs);
-    }
     fit_single_or_shared(model, active_datasets, config, layout, obs)
 }
 
@@ -243,6 +243,7 @@ pub(in crate::solver) fn fit_plot_function_only(
             rsdr: None,
             runs_test: None,
             status: FitStatus::Converged,
+            failure_reason: None,
             identifiability: FitIdentifiability::NotAssessed,
             ambiguous: false,
             iterations: 0,
@@ -654,12 +655,15 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
 
     // Greedy Hessian reduction under `IdentifiabilityMode::IdentifyUnstableParameters` (§2.5.1):
     // drop maximally ill-conditioned rows/columns while keeping well-conditioned parameters' SE/CIs.
-    let greedy_reduction =
-        if effective_mode == Some(IdentifiabilityMode::IdentifyUnstableParameters) && k_free > 0 && df > 0 && lm_out.status != FitStatus::Diverged {
-            Some(apply_greedy_hessian_reduction(&lm_out.j_mat, &lm_out.theta, lm_out.weighted_ss, df, is_poisson, config, &mut cov)?)
-        } else {
-            None
-        };
+    let greedy_reduction = if effective_mode == Some(IdentifiabilityMode::IdentifyUnstableParameters)
+        && k_free > 0
+        && df > 0
+        && lm_out.status.is_converged_or_ambiguous()
+    {
+        Some(apply_greedy_hessian_reduction(&lm_out.j_mat, &lm_out.theta, lm_out.weighted_ss, df, is_poisson, config, &mut cov)?)
+    } else {
+        None
+    };
 
     if report_all {
         cov.ambiguous = false;
@@ -685,19 +689,12 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
     };
 
     let full_rank = cov.numerical_rank == k_free;
-    let hougaard_enabled = config.compute_hougaard
-        && full_rank
-        && !cov.ambiguous
-        && df > 0
-        && !matches!(lm_out.status, FitStatus::Diverged | FitStatus::ImpossibleWeights | FitStatus::BadInitialValues);
+    let hougaard_enabled = config.compute_hougaard && full_rank && !cov.ambiguous && df > 0 && lm_out.status.is_converged_or_ambiguous();
     let mut hougaard = compute_fit_hougaard(model, layout, obs, lm_out, cov_unscaled.as_ref(), sigma_w, is_poisson, hougaard_enabled);
 
     let bounds = layout.bounds();
-    let profile_computed = config.compute_profile_ci
-        && k_free > 0
-        && df > 0
-        && ((full_rank && !cov.ambiguous) || has_reduced_stable)
-        && lm_out.status != FitStatus::ImpossibleWeights;
+    let profile_computed =
+        config.compute_profile_ci && k_free > 0 && df > 0 && ((full_rank && !cov.ambiguous) || has_reduced_stable) && lm_out.status.is_converged_or_ambiguous();
     let mut profile_cis = match config.method {
         FitMethod::RobustCauchy => vec![(CiBound::Open, CiBound::Open); k_free],
         FitMethod::PoissonDeviance => {
@@ -760,7 +757,7 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
 
     let mut identifiability = if let Some(mode) = effective_mode
         && k_free > 0
-        && lm_out.status != FitStatus::Diverged
+        && matches!(lm_out.status, FitStatus::Converged | FitStatus::Ambiguous | FitStatus::HitMaxIters)
     {
         identifiability::assess_for_mode(
             mode,

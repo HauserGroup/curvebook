@@ -1953,6 +1953,33 @@ pub(super) fn render_clipped_text(ui: &mut Ui, meta: &mut FrameInspectMeta, spec
     .unwrap_or_else(|| ui.allocate_exact_size(Vec2::ZERO, Sense::hover()).1)
 }
 
+/// Render a wrapping, selectable status/warning/error label with `FrameInspectMeta` registration
+/// so users can highlight and copy modal diagnostics (`Cmd/Ctrl+C`).
+pub(super) fn render_selectable_status_text(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ClippedTextSpec<'_>) -> Response {
+    let mut resp = ui.add(egui::Label::new(egui::RichText::new(spec.text).size(spec.font_size).color(spec.color)).wrap().selectable(true));
+    if let Some(tip) = spec.tooltip {
+        resp = resp.on_hover_text(tip);
+    }
+    if spec.record_meta {
+        record_widget(
+            ui,
+            meta,
+            &resp,
+            spec.widget_id,
+            spec.role,
+            spec.text,
+            None,
+            Some(json!(spec.text)),
+            ui.is_enabled(),
+            None,
+            spec.z_layer,
+            false,
+            None,
+        );
+    }
+    resp
+}
+
 pub(super) fn render_modal_checkbox(
     ui: &mut Ui,
     tokens: &Tokens,

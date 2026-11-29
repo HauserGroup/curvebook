@@ -1001,7 +1001,7 @@ fn render_callout_box(ui: &mut Ui, meta: &mut FrameInspectMeta, tokens: &Tokens,
         .inner_margin(egui::Margin::same(tokens.metrics.space_sm as i8))
         .show(ui, |box_ui| {
             box_ui.set_max_width((body_w - tokens.metrics.space_md).max(200.0));
-            let resp = box_ui.add(egui::Label::new(RichText::new(message).small().color(col)).wrap());
+            let resp = box_ui.add(egui::Label::new(RichText::new(message).small().color(col)).wrap().selectable(true));
             ui_kit::record_modal_text(box_ui, &resp, meta, widget_id, message);
         });
 }

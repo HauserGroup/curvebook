@@ -479,60 +479,109 @@ pub(in crate::solver) fn assemble_dataset_results(
             None
         };
 
-        let converged_or_ambig = lm_out.status == FitStatus::Converged || lm_out.status == FitStatus::Ambiguous;
+        let converged_or_ambig = lm_out.status.is_converged_or_ambiguous();
         let curve_overlay = (cfg.solver.curve_overlay_segments > 0).then(|| {
-            build_curve_overlay(&CurveOverlayContext {
-                model,
-                layout,
-                theta: &lm_out.theta,
-                ds_params: &ds_params,
-                ds,
-                ds_local_idx,
-                cov_unscaled: if is_robust { None } else { cfg.cov_unscaled },
-                sigma: if is_robust { f64::NAN } else { cfg.sigma_w },
-                t_crit: if is_robust { f64::NAN } else { cfg.t_crit },
-                converged: converged_or_ambig,
-                ambiguous: if is_robust { false } else { cfg.ambiguous },
-                solver: cfg.solver,
-            })
+            if converged_or_ambig {
+                build_curve_overlay(&CurveOverlayContext {
+                    model,
+                    layout,
+                    theta: &lm_out.theta,
+                    ds_params: &ds_params,
+                    ds,
+                    ds_local_idx,
+                    cov_unscaled: if is_robust { None } else { cfg.cov_unscaled },
+                    sigma: if is_robust { f64::NAN } else { cfg.sigma_w },
+                    t_crit: if is_robust { f64::NAN } else { cfg.t_crit },
+                    converged: true,
+                    ambiguous: if is_robust { false } else { cfg.ambiguous },
+                    solver: cfg.solver,
+                })
+            } else {
+                curvebook_doc::FittedCurveOverlay {
+                    data_set_index: ds.data_set_index,
+                    equation_id: model.id().to_owned(),
+                    converged: false,
+                    ambiguous: false,
+                    points: Vec::new(),
+                }
+            }
         });
 
         if cfg.solver.interpolate_unknowns {
-            let interp_cov = if is_robust { None } else { cfg.cov_unscaled };
-            let interp_sigma = if is_robust { f64::NAN } else { cfg.sigma_w };
-            let interp_t = if is_robust { f64::NAN } else { cfg.t_crit };
-            for target in inverse_targets(&ds.unknowns_y) {
-                interpolated_x.push(interpolate_x_from_y(
-                    model,
-                    layout,
-                    &lm_out.theta,
-                    &ds_params,
-                    ds,
-                    ds_local_idx,
-                    target,
-                    interp_cov,
-                    interp_sigma,
-                    interp_t,
-                    inference_availability,
-                    cfg.solver,
-                ));
-            }
-            for &(row, x_val) in &ds.unknowns_x {
-                interpolated_y.push(interpolate_y_from_x(
-                    model,
-                    layout,
-                    &lm_out.theta,
-                    &ds_params,
-                    ds,
-                    ds_local_idx,
-                    row,
-                    x_val,
-                    interp_cov,
-                    interp_sigma,
-                    interp_t,
-                    inference_availability,
-                    cfg.solver,
-                ));
+            if converged_or_ambig {
+                let interp_cov = if is_robust { None } else { cfg.cov_unscaled };
+                let interp_sigma = if is_robust { f64::NAN } else { cfg.sigma_w };
+                let interp_t = if is_robust { f64::NAN } else { cfg.t_crit };
+                for target in inverse_targets(&ds.unknowns_y) {
+                    interpolated_x.push(interpolate_x_from_y(
+                        model,
+                        layout,
+                        &lm_out.theta,
+                        &ds_params,
+                        ds,
+                        ds_local_idx,
+                        target,
+                        interp_cov,
+                        interp_sigma,
+                        interp_t,
+                        inference_availability,
+                        cfg.solver,
+                    ));
+                }
+                for &(row, x_val) in &ds.unknowns_x {
+                    interpolated_y.push(interpolate_y_from_x(
+                        model,
+                        layout,
+                        &lm_out.theta,
+                        &ds_params,
+                        ds,
+                        ds_local_idx,
+                        row,
+                        x_val,
+                        interp_cov,
+                        interp_sigma,
+                        interp_t,
+                        inference_availability,
+                        cfg.solver,
+                    ));
+                }
+            } else {
+                for target in inverse_targets(&ds.unknowns_y) {
+                    let (row, replicate_subcolumn, input_value) = match target.response {
+                        crate::types::UnknownResponse::Single((row, val)) => (row, None, val),
+                        crate::types::UnknownResponse::Replicate { row, subcol, value } => (row, Some(subcol), value),
+                    };
+                    interpolated_x.push(InterpolatedUnknown {
+                        data_set_index: ds.data_set_index,
+                        row,
+                        replicate_subcolumn,
+                        replicate_mean_count: target.replicate_mean_count,
+                        input_value,
+                        output_estimate: f64::NAN,
+                        ci_lower: CiBound::Unavailable,
+                        ci_upper: CiBound::Unavailable,
+                        pred_lower: CiBound::Unavailable,
+                        pred_upper: CiBound::Unavailable,
+                        note: Some(String::from("Dataset fit did not converge")),
+                        inference_availability,
+                    });
+                }
+                for &(row, x_val) in &ds.unknowns_x {
+                    interpolated_y.push(InterpolatedUnknown {
+                        data_set_index: ds.data_set_index,
+                        row,
+                        replicate_subcolumn: None,
+                        replicate_mean_count: None,
+                        input_value: x_val,
+                        output_estimate: f64::NAN,
+                        ci_lower: CiBound::Unavailable,
+                        ci_upper: CiBound::Unavailable,
+                        pred_lower: CiBound::Unavailable,
+                        pred_upper: CiBound::Unavailable,
+                        note: Some(String::from("Dataset fit did not converge")),
+                        inference_availability,
+                    });
+                }
             }
         }
 
@@ -571,6 +620,7 @@ pub(in crate::solver) fn assemble_dataset_results(
             rsdr: ds_rsdr,
             runs_test: ds_runs_test,
             status: lm_out.status,
+            failure_reason: None,
             identifiability: FitIdentifiability::NotAssessed,
             ambiguous: cfg.ambiguous || lm_out.status == FitStatus::Ambiguous,
             iterations: lm_out.iterations,

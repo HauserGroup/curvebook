@@ -467,6 +467,9 @@ pub struct FittedDatasetResult {
     /// Solver convergence status for this dataset fit (equals the global status for shared/single fits).
     #[serde(default = "default_fit_status")]
     pub status: FitStatus,
+    /// Optional diagnostic explanation when this dataset failed or did not converge (e.g. insufficient data, invalid weights, evaluation failure).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
     /// Per-dataset parameter identifiability assessment.
     #[serde(default)]
     pub identifiability: FitIdentifiability,
@@ -520,6 +523,14 @@ pub struct FittedDatasetResult {
     pub poisson_ll: Option<f64>,
     /// Sampled fitted curve polyline and optional two-sided confidence/prediction bands (`None` when `compute_bands` is `false` and overlay omitted).
     pub curve_overlay: Option<FittedCurveOverlay>,
+}
+
+impl FittedDatasetResult {
+    /// Return `true` when this dataset converged cleanly or with ambiguity (producing a valid fitted curve).
+    #[must_use]
+    pub const fn is_converged_or_ambiguous(&self) -> bool {
+        self.status.is_converged_or_ambiguous()
+    }
 }
 
 /// Model comparison output (`Extra-SS F`, `AICc`, Likelihood Ratio Test, or `NotApplicableInRobustMode`).
@@ -708,6 +719,15 @@ impl NonlinearFitResult {
     #[must_use]
     pub fn is_independent_multi_dataset(&self) -> bool {
         !self.has_shared_parameters && self.datasets.len() > 1
+    }
+
+    /// Return `true` when an independent multi-dataset fit converged on at least one dataset
+    /// while failing or not converging on at least one other dataset.
+    #[must_use]
+    pub fn has_partial_independent_convergence(&self) -> bool {
+        self.is_independent_multi_dataset()
+            && self.datasets.iter().any(FittedDatasetResult::is_converged_or_ambiguous)
+            && self.datasets.iter().any(|ds| !ds.is_converged_or_ambiguous())
     }
     /// Return `true` when parametric least-squares inference is suppressed due to Robust (Cauchy) fitting.
     #[must_use]

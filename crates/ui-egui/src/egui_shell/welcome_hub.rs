@@ -1122,7 +1122,7 @@ fn render_middle_import_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
 
     if let Some(err_msg) = cx.state.open_file_error.as_deref() {
         ui.add_space(tokens.metrics.space_xs);
-        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap());
+        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap().selectable(true));
         cx.meta.record_response(
             ui,
             &err_resp,
@@ -1229,7 +1229,7 @@ fn render_middle_sample_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
 
     if let Some(err_msg) = cx.state.sample_error.as_deref() {
         ui.add_space(tokens.metrics.space_xs);
-        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap());
+        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap().selectable(true));
         cx.meta.record_response(
             ui,
             &err_resp,
@@ -1880,7 +1880,7 @@ fn render_middle_starter_templates(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<
     }
     if let Some(ref err_msg) = state.template_error {
         ui.add_space(4.0);
-        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap());
+        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap().selectable(true));
         meta.record_response(
             ui,
             &err_resp,
@@ -2117,7 +2117,7 @@ fn render_middle_open_file(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
     }
     if let Some(err_msg) = state.open_file_error.as_deref() {
         ui.add_space(4.0);
-        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap());
+        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap().selectable(true));
         meta.record_response(
             ui,
             &err_resp,

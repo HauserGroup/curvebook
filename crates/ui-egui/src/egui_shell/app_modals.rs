@@ -2892,8 +2892,8 @@ fn render_import_warnings_modal(
                         (true, false) => item.source.trim().to_owned(),
                         (true, true) => format!("#{}", idx + 1),
                     };
-                    ui.label(egui::RichText::new(header).small().strong().color(tokens.warning));
-                    let msg_resp = ui.add(egui::Label::new(egui::RichText::new(&item.message).color(tokens.text_primary)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(header).small().strong().color(tokens.warning)).wrap().selectable(true));
+                    let msg_resp = ui.add(egui::Label::new(egui::RichText::new(&item.message).color(tokens.text_primary)).wrap().selectable(true));
                     let wid = format!("import_warnings.item.{idx}");
                     app_text(ui, &msg_resp, meta, &wid, &item.message);
                 });

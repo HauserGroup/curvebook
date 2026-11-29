@@ -217,6 +217,9 @@ fn result_cell_is_ambiguous(cell: &ResultCell, is_survival_summary: bool) -> boo
                 || contains_ascii_case_insensitive(s, b"ambiguous")
                 || contains_ascii_case_insensitive(s, b"unstable")
                 || contains_ascii_case_insensitive(s, b"very wide")
+                || contains_ascii_case_insensitive(s, b"not converged")
+                || contains_ascii_case_insensitive(s, b"did not converge")
+                || contains_ascii_case_insensitive(s, b"failed (")
         }
     }
 }
@@ -325,7 +328,10 @@ fn format_result_cell_semantic_localized(
             } else {
                 let is_amb = contains_ascii_case_insensitive(trimmed, b"ambiguous")
                     || contains_ascii_case_insensitive(trimmed, b"unstable")
-                    || contains_ascii_case_insensitive(trimmed, b"very wide");
+                    || contains_ascii_case_insensitive(trimmed, b"very wide")
+                    || contains_ascii_case_insensitive(trimmed, b"not converged")
+                    || contains_ascii_case_insensitive(trimmed, b"did not converge")
+                    || contains_ascii_case_insensitive(trimmed, b"failed (");
                 FormattedCellDisplay { text: s.clone(), is_ambiguous: is_amb, is_significant: false, is_muted: false }
             }
         }
@@ -726,6 +732,9 @@ pub(super) fn render_results_view_for_sheet_with_options(
 
         if rs.is_imported() {
             render_imported_result_banner(ui, rs, tokens, enabled, meta, intents);
+        }
+        if matches!(rs.status, ResultStatus::Failed { .. }) && !rs.tabs.is_empty() {
+            render_failed_result_banner(ui, rs, tokens, enabled, meta, intents);
         }
 
         let Some(tab) = rs.tabs.get(active_idx) else {
@@ -1425,6 +1434,7 @@ pub(super) fn trigger_horizontal_line_comparison(
                     curvebook_fit::HorizontalLineClassification::NotDistinguishableFromHorizontalLine => "Horizontal line wins",
                     curvebook_fit::HorizontalLineClassification::IncompleteOrUnboundedCurve => "Real trend / unbounded",
                     curvebook_fit::HorizontalLineClassification::NotApplicableInRobustMode => "Not applicable (Robust)",
+                    curvebook_fit::HorizontalLineClassification::PrimaryFitDidNotConverge => "Did not converge",
                 };
                 detail_lines.push(format!("{} — {}: {}", ds.label, tag, ds.summary));
             }
@@ -1524,7 +1534,7 @@ pub(super) fn render_horizontal_line_comparison_popup(
                         });
                     });
                     if let Some(err) = &readout.error_message {
-                        let err_resp = inner_ui.colored_label(tokens.warning, RichText::new(err).small());
+                        let err_resp = inner_ui.add(egui::Label::new(RichText::new(err).small().color(tokens.warning)).wrap().selectable(true));
                         meta.record_response(
                             inner_ui,
                             &err_resp,
@@ -1617,8 +1627,10 @@ fn render_standalone_nl_diagnostic_banner(
     let dismiss_lbl = tr_or_fallback(locale, "results.banner.dismiss", "Dismiss");
 
     let text_budget = (inner.width() - 400.0).max(80.0);
-    let lbl_resp = bar_ui
-        .add_sized([text_budget, inner.height()], egui::Label::new(RichText::new(&banner.summary).small().color(tokens.text_strong)).truncate());
+    let lbl_resp = bar_ui.add_sized(
+        [text_budget, inner.height()],
+        egui::Label::new(RichText::new(&banner.summary).small().color(tokens.text_strong)).truncate().selectable(true),
+    );
     let lbl_resp = show_tooltip(&lbl_resp, tokens, TooltipSpec::new(&banner.summary));
     meta.record_response(
         &bar_ui,
@@ -1700,7 +1712,11 @@ fn render_standalone_nl_diagnostic_banner(
             .show(ui.ctx(), |pop_ui| {
                 egui::Frame::popup(pop_ui.style()).fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.warning)).show(pop_ui, |inner_ui| {
                     inner_ui.set_width(pop_w);
-                    inner_ui.label(RichText::new(&banner.limitation_note).small().color(tokens.text_primary));
+                    inner_ui.add(egui::Label::new(RichText::new(&banner.limitation_note).small().color(tokens.text_primary)).wrap().selectable(true));
+                    inner_ui.add_space(4.0);
+                    if inner_ui.small_button("Copy").clicked() {
+                        inner_ui.ctx().copy_text(format!("{}\n{}", banner.summary, banner.limitation_note));
+                    }
                 });
             });
     }
@@ -1740,7 +1756,7 @@ fn render_imported_result_banner(
         ui.set_clip_rect(banner_rect);
         ui.expand_to_include_rect(banner_rect);
         ui.horizontal(|ui| {
-            let lbl = ui.add(egui::Label::new(RichText::new(&msg).small().color(tokens.text_strong)).truncate());
+            let lbl = ui.add(egui::Label::new(RichText::new(&msg).small().color(tokens.text_strong)).truncate().selectable(true));
             meta.record_response(
                 ui,
                 &lbl,
@@ -1815,7 +1831,7 @@ fn render_ambiguity_callout(
                 "results.banner.ambiguous_summary",
                 "Ambiguous / unbounded fit: profile-likelihood bounds did not close or parameters are unstable.",
             );
-            let lbl = ui.add(egui::Label::new(RichText::new(msg).small().color(tokens.text_strong)).truncate());
+            let lbl = ui.add(egui::Label::new(RichText::new(msg).small().color(tokens.text_strong)).truncate().selectable(true));
             meta.record_response(
                 ui,
                 &lbl,
@@ -2976,6 +2992,95 @@ fn render_result_context_menu(
     }
 }
 
+fn render_failed_result_banner(
+    ui: &mut egui::Ui,
+    rs: &ResultSheet,
+    tokens: &Tokens,
+    enabled: bool,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let ResultStatus::Failed { code, message } = &rs.status else {
+        return;
+    };
+    let fail_msg = format!("Analysis failed ({}): {message}", code.as_str());
+    let banner_h = 30.0_f32;
+    let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), banner_h)).1;
+    let fill = rgba8_to_color32(lerp_oklab(color32_to_rgba8(tokens.surface_bg), color32_to_rgba8(tokens.link_red), 0.12));
+    ui.painter().rect_filled(banner_rect, CornerRadius::ZERO, fill);
+    ui.painter().rect_stroke(banner_rect, CornerRadius::ZERO, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.link_red), StrokeKind::Inside);
+
+    let inner = banner_rect.shrink2(vec2(tokens.metrics.space_md, tokens.metrics.space_xxs));
+    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    bar_ui.set_clip_rect(banner_rect);
+
+    let text_budget = (inner.width() - 180.0).max(80.0);
+    let lbl = bar_ui.add_sized(
+        [text_budget, inner.height()],
+        egui::Label::new(RichText::new(&fail_msg).small().color(tokens.link_red)).truncate().selectable(true),
+    );
+    let lbl = show_tooltip(&lbl, tokens, TooltipSpec::new(&fail_msg));
+    meta.record_response(
+        &bar_ui,
+        &lbl,
+        FrameInspectEntryInput {
+            widget_id: "result.failed_banner",
+            role: "status",
+            label: &fail_msg,
+            command_id: None,
+            value: Some(json!(&fail_msg)),
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::Workspace,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+
+    bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
+        let edit_btn = btns.add_enabled(enabled, egui::Button::new(RichText::new("Edit Parameters").small()));
+        meta.record_response(
+            btns,
+            &edit_btn,
+            FrameInspectEntryInput {
+                widget_id: "result.failed.edit_params",
+                role: "button",
+                label: "Edit Parameters",
+                command_id: Some("ui.editParams.open"),
+                value: None,
+                enabled,
+                disabled_reason: (!enabled).then_some("modal dialog is active"),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+        if edit_btn.clicked() && enabled {
+            intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
+        }
+        let copy_btn = btns.add_enabled(enabled, egui::Button::new(RichText::new("Copy").small()));
+        meta.record_response(
+            btns,
+            &copy_btn,
+            FrameInspectEntryInput {
+                widget_id: "result.failed.copy",
+                role: "button",
+                label: "Copy",
+                command_id: None,
+                value: None,
+                enabled,
+                disabled_reason: (!enabled).then_some("modal dialog is active"),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+        if copy_btn.clicked() && enabled {
+            btns.ctx().copy_text(fail_msg.clone());
+        }
+    });
+}
+
 fn render_empty_or_failed_result_body(
     ui: &mut egui::Ui,
     rs: &ResultSheet,
@@ -2985,11 +3090,48 @@ fn render_empty_or_failed_result_body(
     intents: &mut PendingUiIntents,
 ) {
     ui.add_space(12.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.add_space(12.0);
         match &rs.status {
             ResultStatus::Failed { code, message } => {
-                ui.colored_label(tokens.link_red, format!("Analysis failed ({}): {message}", code.as_str()));
+                let fail_msg = format!("Analysis failed ({}): {message}", code.as_str());
+                let lbl = ui.add(egui::Label::new(RichText::new(&fail_msg).color(tokens.link_red)).wrap().selectable(true));
+                meta.record_response(
+                    ui,
+                    &lbl,
+                    FrameInspectEntryInput {
+                        widget_id: "result.failed.message",
+                        role: "status",
+                        label: &fail_msg,
+                        command_id: None,
+                        value: Some(json!(&fail_msg)),
+                        enabled: true,
+                        disabled_reason: None,
+                        z_layer: ZLayer::Workspace,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+                let copy_btn = ui.add_enabled(enabled, egui::Button::new("Copy"));
+                meta.record_response(
+                    ui,
+                    &copy_btn,
+                    FrameInspectEntryInput {
+                        widget_id: "result.failed.copy",
+                        role: "button",
+                        label: "Copy",
+                        command_id: None,
+                        value: None,
+                        enabled,
+                        disabled_reason: (!enabled).then_some("modal dialog is active"),
+                        z_layer: ZLayer::Workspace,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+                if copy_btn.clicked() && enabled {
+                    ui.ctx().copy_text(fail_msg);
+                }
                 let btn = ui.add_enabled(enabled, egui::Button::new("Edit Parameters"));
                 meta.record_response(
                     ui,

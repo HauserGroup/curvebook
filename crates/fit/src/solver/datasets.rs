@@ -4,12 +4,13 @@
 //! - Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
 //! - Seber, G. A. F. & Wild, C. J. (1989). *Nonlinear Regression*. Wiley.
 
-use curvebook_doc::{CiBound, FitMethod, IdentifiabilityMode, OutlierHandling, ParameterRule, ParameterScope};
+use curvebook_doc::{CiBound, FitMethod, FittedCurveOverlay, IdentifiabilityMode, OutlierHandling, ParameterRule, ParameterScope};
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::{
     CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_information_criteria_with_log_weight_penalty, compute_rsdr,
 };
+use crate::dsl::{DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_ode_fit_budget};
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::assembly::{DatasetAssemblyConfig, assemble_dataset_results, build_fitted_parameter_summaries};
@@ -17,9 +18,9 @@ use crate::solver::fit::{finalize_fit_uncertainty, solve_lm_by_method};
 use crate::solver::identifiability;
 use crate::solver::identifiability::Assessment;
 use crate::solver::inference::{
-    compute_adj_r_squared, compute_poisson_gof, compute_r_squared, compute_residual_diagnostics, compute_rmse, compute_studentized_residuals,
-    compute_weighted_gof, information_criteria_from_poisson_ll, poisson_information_criteria, poisson_log_likelihood_from_obs,
-    predicted_y_neg_log_weight_sum, rout_detect_outliers_mb2006,
+    ResidualDiagnosticsBundle, compute_adj_r_squared, compute_poisson_gof, compute_r_squared, compute_residual_diagnostics, compute_rmse,
+    compute_studentized_residuals, compute_weighted_gof, information_criteria_from_poisson_ll, poisson_information_criteria,
+    poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum, rout_detect_outliers_mb2006,
 };
 use crate::solver::irls::{finalize_cauchy_weighted_residuals, fit_cauchy_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
@@ -28,7 +29,7 @@ use crate::solver::layout::{
 };
 use crate::solver::lm::solve_with_warm_start;
 use crate::solver::results::{FittedDatasetResult, InferenceAvailability, InterpolatedUnknown, NonlinearFitResult, SolverConfig};
-use crate::types::{DatasetSeries, DerivedScalar, HookContext, per_dataset_parameter_key};
+use crate::types::{DatasetSeries, DerivedScalar, HookContext, UnknownResponse, per_dataset_parameter_key};
 
 pub(in crate::solver) fn fit_single_or_shared(
     model: &dyn ParametricModel,
@@ -270,6 +271,14 @@ pub(in crate::solver) fn solve_single_dataset_unit(
             out
         }
     };
+    let mut failure_reason: Option<String> = None;
+    if config.method == FitMethod::PoissonDeviance
+        && lm_out.status.is_converged_or_ambiguous()
+        && lm_out.y_hat.iter().any(|&yh| !yh.is_finite() || yh <= 0.0)
+    {
+        lm_out.status = FitStatus::ImpossibleWeights;
+        failure_reason = Some("Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned());
+    }
     let rel_bound_hits = ds_layout.relational_bound_hits(&lm_out.theta);
     if ds_layout.has_relational {
         let theta_orig = ds_layout.u_to_theta(&lm_out.theta);
@@ -304,7 +313,7 @@ pub(in crate::solver) fn solve_single_dataset_unit(
         raw_rss_d.add(rec.raw_ss_within);
     }
     let rsd_d = if df_d > 0 && !is_robust { (raw_rss_d.total() / (df_d as f64)).sqrt() } else { f64::NAN };
-    let stud_d = if is_robust {
+    let stud_d = if is_robust || !lm_out.status.is_converged_or_ambiguous() {
         Vec::new()
     } else {
         compute_studentized_residuals(&lm_out.j_mat, &lm_out.weighted_res, unc.cov_unscaled.as_ref(), unc.sigma_w, cov.ambiguous)
@@ -330,22 +339,30 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     );
 
     let mut ds_result = assembled.ds_results.into_iter().next().ok_or(FitError::EmptyInput)?;
-    let derived = assembled.derived_scalars.into_iter().next().unwrap_or_default();
-    let poisson_ll = if config.method == FitMethod::PoissonDeviance { poisson_log_likelihood_from_obs(&ds_obs, &lm_out.y_hat) } else { None };
+    let converged_or_ambig = lm_out.status.is_converged_or_ambiguous();
+    let derived = if converged_or_ambig { assembled.derived_scalars.into_iter().next().unwrap_or_default() } else { Vec::new() };
+    let poisson_ll =
+        if converged_or_ambig && config.method == FitMethod::PoissonDeviance { poisson_log_likelihood_from_obs(&ds_obs, &lm_out.y_hat) } else { None };
     let obs_moments = ds_obs.iter().map(|o| (o.sqrt_weight, o.rep_n, o.ss_within, o.raw_ss_within)).collect();
-    let (ds_pred_nlw, ds_ic) = compute_independent_ic(config, &ds_obs, lm_out.weighted_ss, n_d, p_d, poisson_ll);
-    let ds_diag = compute_residual_diagnostics(
-        &ds_obs,
-        std::slice::from_ref(&ds_result),
-        &lm_out.y_hat,
-        &ds_result.residuals,
-        lm_out.weighted_ss,
-        df_d,
-        config,
-    );
+    let (ds_pred_nlw, ds_ic) =
+        if converged_or_ambig { compute_independent_ic(config, &ds_obs, lm_out.weighted_ss, n_d, p_d, poisson_ll) } else { (None, None) };
+    let ds_diag = if converged_or_ambig {
+        compute_residual_diagnostics(&ds_obs, std::slice::from_ref(&ds_result), &lm_out.y_hat, &ds_result.residuals, lm_out.weighted_ss, df_d, config)
+    } else {
+        ds_result.runs_test = None;
+        ResidualDiagnosticsBundle {
+            runs_test: None,
+            lack_of_fit: None,
+            normality: None,
+            normality_anderson_darling: None,
+            normality_lilliefors_ks: None,
+            homoscedasticity: None,
+        }
+    };
     ds_result.status = lm_out.status;
+    ds_result.failure_reason = failure_reason;
     ds_result.identifiability = unc.identifiability.fit.clone();
-    ds_result.ambiguous = cov.ambiguous || unc.identifiability.fit.is_ambiguous() || lm_out.status == FitStatus::Ambiguous;
+    ds_result.ambiguous = converged_or_ambig && (cov.ambiguous || unc.identifiability.fit.is_ambiguous() || lm_out.status == FitStatus::Ambiguous);
     ds_result.iterations = lm_out.iterations;
     ds_result.n_obs = n_d;
     ds_result.k_free = p_d;
@@ -381,58 +398,350 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     })
 }
 
+fn classify_recoverable_dataset_error(err: &FitError) -> Option<(FitStatus, String)> {
+    match err {
+        FitError::EmptyInput | FitError::InsufficientData { .. } => Some((FitStatus::InsufficientData, err.to_string())),
+        FitError::ImpossibleWeights { .. } => Some((FitStatus::ImpossibleWeights, err.to_string())),
+        FitError::BadInitialValues { .. } => Some((FitStatus::BadInitialValues, err.to_string())),
+        FitError::DslEvalError { .. }
+        | FitError::OdeIntegrationFailed { .. }
+        | FitError::ImplicitSolveFailed { .. }
+        | FitError::Math(_) => Some((FitStatus::Diverged, err.to_string())),
+        FitError::UnknownEquation { .. }
+        | FitError::InvalidParameter { .. }
+        | FitError::IncompatibleTable { .. }
+        | FitError::RequiresRawReplicates
+        | FitError::UnsupportedSubcolumnMode { .. }
+        | FitError::DslCompileError { .. }
+        | FitError::HookResolutionError { .. }
+        | FitError::Doc(_) => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn synthesize_failed_dataset_outcome(
+    model: &dyn ParametricModel,
+    ds: &DatasetSeries,
+    hooks: &HookContext,
+    ds_rules: &[ParameterRule],
+    config: &SolverConfig,
+    column_titles: &[f64],
+    status: FitStatus,
+    reason: String,
+) -> Result<SingleDatasetOutcome, FitError> {
+    let ds_slice = std::slice::from_ref(ds);
+    let ds_layout = ParameterLayout::build_with_options(model, ds_slice, hooks, ds_rules, &config.relational_constraints, Some(column_titles))?;
+    let p_d = ds_layout.k_free();
+    let is_robust = config.method == FitMethod::RobustCauchy;
+    let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
+    let n_obs: usize = ds
+        .points
+        .iter()
+        .map(|pt| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            if let Some(n) = pt.n.filter(|v| v.is_finite() && *v >= 1.0 && *v <= 1e9) { n.round() as usize } else { 1 }
+        })
+        .sum();
+    let curve_overlay = (config.curve_overlay_segments > 0).then(|| FittedCurveOverlay {
+        data_set_index: ds.data_set_index,
+        equation_id: model.id().to_owned(),
+        converged: false,
+        ambiguous: false,
+        points: Vec::new(),
+    });
+    let mut interpolated_x = Vec::new();
+    let mut interpolated_y = Vec::new();
+    if config.interpolate_unknowns {
+        for unk in &ds.unknowns_y {
+            let (row, replicate_subcolumn, input_value) = match *unk {
+                UnknownResponse::Single((row, val)) => (row, None, val),
+                UnknownResponse::Replicate { row, subcol, value } => (row, Some(subcol), value),
+            };
+            interpolated_x.push(InterpolatedUnknown {
+                data_set_index: ds.data_set_index,
+                row,
+                replicate_subcolumn,
+                replicate_mean_count: None,
+                input_value,
+                output_estimate: f64::NAN,
+                ci_lower: CiBound::Unavailable,
+                ci_upper: CiBound::Unavailable,
+                pred_lower: CiBound::Unavailable,
+                pred_upper: CiBound::Unavailable,
+                note: Some(reason.clone()),
+                inference_availability,
+            });
+        }
+        for &(row, x_val) in &ds.unknowns_x {
+            interpolated_y.push(InterpolatedUnknown {
+                data_set_index: ds.data_set_index,
+                row,
+                replicate_subcolumn: None,
+                replicate_mean_count: None,
+                input_value: x_val,
+                output_estimate: f64::NAN,
+                ci_lower: CiBound::Unavailable,
+                ci_upper: CiBound::Unavailable,
+                pred_lower: CiBound::Unavailable,
+                pred_upper: CiBound::Unavailable,
+                note: Some(reason.clone()),
+                inference_availability,
+            });
+        }
+    }
+    let cov = CovarianceDiagnostics {
+        standard_errors: vec![f64::NAN; p_d],
+        symmetric_ci_lower: vec![f64::NAN; p_d],
+        symmetric_ci_upper: vec![f64::NAN; p_d],
+        covariance_matrix: if is_robust { Vec::new() } else { vec![vec![f64::NAN; p_d]; p_d] },
+        correlation_matrix: if is_robust { Vec::new() } else { vec![vec![f64::NAN; p_d]; p_d] },
+        dependencies: vec![f64::NAN; p_d],
+        numerical_rank: 0,
+        ambiguous: false,
+    };
+    let ds_result = FittedDatasetResult {
+        data_set_index: ds.data_set_index,
+        label: ds.label.clone(),
+        params: vec![f64::NAN; model.param_names().len()],
+        param_names: model.param_names().to_vec(),
+        observed_x_range: None,
+        y_hat: Vec::new(),
+        residuals: Vec::new(),
+        weighted_residuals: Vec::new(),
+        studentized_residuals: Vec::new(),
+        ss_residual: f64::NAN,
+        r_squared: f64::NAN,
+        sy_x: f64::NAN,
+        rsdr: None,
+        runs_test: None,
+        status,
+        failure_reason: Some(reason),
+        identifiability: FitIdentifiability::NotAssessed,
+        ambiguous: false,
+        iterations: 0,
+        n_obs,
+        k_free: p_d,
+        df: 0,
+        weighted_ss: f64::NAN,
+        aic_c: None,
+        bic: None,
+        normality: None,
+        normality_anderson_darling: None,
+        normality_lilliefors_ks: None,
+        homoscedasticity: None,
+        lack_of_fit: None,
+        n_outliers: 0,
+        predicted_y_neg_log_weight_sum: None,
+        poisson_ll: None,
+        curve_overlay,
+    };
+    Ok(SingleDatasetOutcome {
+        layout: ds_layout,
+        theta: vec![f64::NAN; p_d],
+        rel_bound_hits: vec![false; p_d],
+        status,
+        iterations: 0,
+        weighted_ss: f64::NAN,
+        cov,
+        hougaard: vec![f64::NAN; p_d],
+        profile_cis: vec![(CiBound::Unavailable, CiBound::Unavailable); p_d],
+        identifiability: Assessment { fit: FitIdentifiability::NotAssessed, unstable: vec![false; p_d] },
+        ds_result,
+        derived_scalars: Vec::new(),
+        interpolated_x,
+        interpolated_y,
+        obs_moments: Vec::new(),
+        poisson_ll: None,
+    })
+}
+
+struct IndependentSolveBatch {
+    active_datasets: Option<Vec<DatasetSeries>>,
+    sub_fits: Vec<SingleDatasetOutcome>,
+    rout_result: Option<RoutDetectionResult>,
+    n_outliers_excluded: usize,
+}
+
+fn solve_independent_batch(
+    model: &dyn ParametricModel,
+    datasets: &[DatasetSeries],
+    hooks: &HookContext,
+    config: &SolverConfig,
+    all_column_titles: &[f64],
+) -> Result<IndependentSolveBatch, FitError> {
+    let outlier_handling = config.effective_outlier_handling();
+    let mut first_hard_err: Option<FitError> = None;
+    let mut any_non_hard = false;
+
+    if outlier_handling != OutlierHandling::None {
+        let pre = run_independent_rout_prefilter(
+            model,
+            datasets,
+            hooks,
+            config,
+            all_column_titles,
+            config.effective_rout_q_percent(),
+            outlier_handling == OutlierHandling::Eliminate,
+        )?;
+        let mut active = Vec::with_capacity(datasets.len());
+        let mut built = Vec::with_capacity(datasets.len());
+        for (ds, slot) in datasets.iter().zip(pre.slots) {
+            match slot {
+                RoutSlotOutcome::Failed { outcome, hard_error } => {
+                    if let Some(err) = hard_error {
+                        first_hard_err.get_or_insert(err);
+                    } else {
+                        any_non_hard = true;
+                    }
+                    active.push(ds.clone());
+                    built.push(*outcome);
+                }
+                RoutSlotOutcome::Ready { cleaned, seed, n_outliers } => {
+                    let ds_rules = rules_for_dataset(&config.parameter_rules, cleaned.data_set_index);
+                    let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
+                    let mut sub = match solve_single_dataset_unit(
+                        model,
+                        &cleaned,
+                        hooks,
+                        &ds_rules,
+                        config,
+                        Some(seed.as_slice()),
+                        Some(all_column_titles),
+                    ) {
+                        Ok(sub) => {
+                            any_non_hard = true;
+                            sub
+                        }
+                        Err(err) => {
+                            let Some((status, reason)) = classify_recoverable_dataset_error(&err) else {
+                                return Err(err);
+                            };
+                            first_hard_err.get_or_insert(err);
+                            synthesize_failed_dataset_outcome(model, &cleaned, hooks, &ds_rules, config, all_column_titles, status, reason)?
+                        }
+                    };
+                    sub.ds_result.n_outliers = n_outliers;
+                    active.push(cleaned);
+                    built.push(sub);
+                }
+            }
+        }
+        if !any_non_hard && let Some(err) = first_hard_err {
+            return Err(err);
+        }
+        return Ok(IndependentSolveBatch { active_datasets: Some(active), sub_fits: built, rout_result: pre.rout, n_outliers_excluded: pre.excluded });
+    }
+
+    let mut built = Vec::with_capacity(datasets.len());
+    for ds in datasets {
+        let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
+        let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
+        let sub = match solve_single_dataset_unit(model, ds, hooks, &ds_rules, config, None, Some(all_column_titles)) {
+            Ok(sub) => {
+                any_non_hard = true;
+                sub
+            }
+            Err(err) => {
+                let Some((status, reason)) = classify_recoverable_dataset_error(&err) else {
+                    return Err(err);
+                };
+                first_hard_err.get_or_insert(err);
+                synthesize_failed_dataset_outcome(model, ds, hooks, &ds_rules, config, all_column_titles, status, reason)?
+            }
+        };
+        built.push(sub);
+    }
+    if !any_non_hard && let Some(err) = first_hard_err {
+        return Err(err);
+    }
+    Ok(IndependentSolveBatch { active_datasets: None, sub_fits: built, rout_result: None, n_outliers_excluded: 0 })
+}
+
+struct IndependentCovBlock<'a> {
+    global_theta: &'a mut [f64],
+    global_se: &'a mut [f64],
+    global_sym_lo: &'a mut [f64],
+    global_sym_hi: &'a mut [f64],
+    global_deps: &'a mut [f64],
+    global_hougaard: &'a mut [f64],
+    global_profile_cis: &'a mut [(CiBound, CiBound)],
+    global_unstable: &'a mut [bool],
+    global_rel_bound_hits: &'a mut [bool],
+    global_cov_mat: &'a mut [Vec<f64>],
+    global_corr_mat: &'a mut [Vec<f64>],
+}
+
+fn scatter_dataset_slots(
+    global_layout: &ParameterLayout,
+    d_idx: usize,
+    sub: &SingleDatasetOutcome,
+    is_robust: bool,
+    out: &mut IndependentCovBlock<'_>,
+) {
+    let ds_ok = sub.status.is_converged_or_ambiguous();
+    let p_d = sub.layout.k_free();
+    let mut l2g = vec![0_usize; p_d];
+    for p_idx in 0..global_layout.p_model {
+        if let (ParamBinding::Free(g_slot), ParamBinding::Free(l_slot)) = (&global_layout.bindings[d_idx][p_idx], &sub.layout.bindings[0][p_idx]) {
+            l2g[*l_slot] = *g_slot;
+            out.global_theta[*g_slot] = sub.theta[*l_slot];
+            if ds_ok {
+                out.global_se[*g_slot] = sub.cov.standard_errors[*l_slot];
+                out.global_sym_lo[*g_slot] = sub.cov.symmetric_ci_lower[*l_slot];
+                out.global_sym_hi[*g_slot] = sub.cov.symmetric_ci_upper[*l_slot];
+                out.global_deps[*g_slot] = sub.cov.dependencies[*l_slot];
+                out.global_hougaard[*g_slot] = sub.hougaard[*l_slot];
+                out.global_profile_cis[*g_slot] = sub.profile_cis[*l_slot];
+                out.global_unstable[*g_slot] = sub.identifiability.unstable.get(*l_slot).copied().unwrap_or(false);
+                out.global_rel_bound_hits[*g_slot] = sub.rel_bound_hits.get(*l_slot).copied().unwrap_or(false);
+            } else if sub.status == FitStatus::HitMaxIters && sub.identifiability.fit.is_ambiguous() {
+                out.global_unstable[*g_slot] = sub.identifiability.unstable.get(*l_slot).copied().unwrap_or(false);
+            }
+        }
+    }
+    if is_robust {
+        return;
+    }
+    if ds_ok && !sub.cov.covariance_matrix.is_empty() {
+        for (a, &g_a) in l2g.iter().enumerate() {
+            for (b, &g_b) in l2g.iter().enumerate() {
+                out.global_cov_mat[g_a][g_b] = sub.cov.covariance_matrix[a][b];
+                out.global_corr_mat[g_a][g_b] = sub.cov.correlation_matrix[a][b];
+            }
+        }
+    } else if !ds_ok {
+        for &g_a in &l2g {
+            for &g_b in &l2g {
+                out.global_cov_mat[g_a][g_b] = f64::NAN;
+                out.global_corr_mat[g_a][g_b] = f64::NAN;
+            }
+        }
+    }
+}
+
 pub(in crate::solver) fn fit_independent_datasets(
     model: &dyn ParametricModel,
     datasets: &[DatasetSeries],
     hooks: &HookContext,
     config: &SolverConfig,
     global_layout: ParameterLayout,
-    _initial_obs: Vec<ObsRecord>,
 ) -> Result<NonlinearFitResult, FitError> {
     let k_free = global_layout.k_free();
     let all_column_titles = collect_column_title_values(datasets);
-    let outlier_handling = config.effective_outlier_handling();
-    let (clean_storage, cauchy_seeds, rout_result, n_outliers_excluded, per_ds_outliers, aborted_sub_fits) =
-        if outlier_handling != OutlierHandling::None {
-            match run_independent_rout_prefilter(
-                model,
-                datasets,
-                hooks,
-                config,
-                &all_column_titles,
-                config.effective_rout_q_percent(),
-                outlier_handling == OutlierHandling::Eliminate,
-            )? {
-                IndependentRoutPrefilter::Clean { cleaned, seeds, rout, excluded, per_ds_outliers } => {
-                    (Some(cleaned), Some(seeds), Some(rout), excluded, per_ds_outliers, None)
-                }
-                IndependentRoutPrefilter::Aborted { sub_fits } => (None, None, None, 0, Vec::new(), Some(sub_fits)),
-            }
-        } else {
-            (None, None, None, 0, Vec::new(), None)
-        };
+    let IndependentSolveBatch { active_datasets: active_datasets_owned, sub_fits, rout_result, n_outliers_excluded } =
+        solve_independent_batch(model, datasets, hooks, config, &all_column_titles)?;
 
-    let active_datasets = clean_storage.as_deref().unwrap_or(datasets);
-    let sub_fits = if let Some(failed_subs) = aborted_sub_fits {
-        failed_subs
-    } else {
-        let mut built = Vec::with_capacity(active_datasets.len());
-        for (d_idx, ds) in active_datasets.iter().enumerate() {
-            let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
-            let seed = cauchy_seeds.as_ref().map(|v| v[d_idx].as_slice());
-            built.push(solve_single_dataset_unit(model, ds, hooks, &ds_rules, config, seed, Some(&all_column_titles))?);
-        }
-        built
-    };
+    let active_datasets = active_datasets_owned.as_deref().unwrap_or(datasets);
+    let any_converged = sub_fits.iter().any(|s| s.status.is_converged_or_ambiguous());
 
     let is_robust = config.method == FitMethod::RobustCauchy;
-    let mut global_theta = vec![0.0_f64; k_free];
+    let mut global_theta = vec![f64::NAN; k_free];
     let mut global_se = vec![f64::NAN; k_free];
     let mut global_sym_lo = vec![f64::NAN; k_free];
     let mut global_sym_hi = vec![f64::NAN; k_free];
     let mut global_deps = vec![f64::NAN; k_free];
     let mut global_hougaard = vec![f64::NAN; k_free];
-    let mut global_profile_cis = vec![(CiBound::Open, CiBound::Open); k_free];
+    let mut global_profile_cis = vec![(CiBound::Unavailable, CiBound::Unavailable); k_free];
     let mut global_unstable = vec![false; k_free];
     let mut global_rel_bound_hits = vec![false; k_free];
     let mut identifiability = FitIdentifiability::NotAssessed;
@@ -441,15 +750,18 @@ pub(in crate::solver) fn fit_independent_datasets(
 
     let mut total_rank = 0_usize;
     let mut any_impossible_weights = false;
+    let mut any_bad_initial_values = false;
     let mut any_diverged = false;
     let mut any_ambiguous = false;
     let mut any_max_iters = false;
+    let mut any_insufficient_data = false;
     let mut any_unassessed_free = false;
     let mut max_iterations = 0_usize;
     let mut total_weighted_ss = NeumaierSum::new();
     let mut total_raw_rss = NeumaierSum::new();
     let mut total_y_sum = NeumaierSum::new();
     let mut n_obs = 0_usize;
+    let mut pooled_k_free = 0_usize;
 
     let mut ds_results = Vec::with_capacity(sub_fits.len());
     let mut derived_scalars = Vec::with_capacity(sub_fits.len());
@@ -464,69 +776,73 @@ pub(in crate::solver) fn fit_independent_datasets(
 
     let fixed_constants = collect_independent_fixed_constants(model, active_datasets, &sub_fits, config);
 
-    for (d_idx, (mut sub, ds)) in sub_fits.into_iter().zip(active_datasets.iter()).enumerate() {
-        sub.ds_result.n_outliers = per_ds_outliers.get(d_idx).copied().unwrap_or(0);
+    for (d_idx, (sub, ds)) in sub_fits.into_iter().zip(active_datasets.iter()).enumerate() {
+        let ds_ok = sub.status.is_converged_or_ambiguous();
         let p_d = sub.layout.k_free();
-        if p_d > 0 && matches!(sub.identifiability.fit, FitIdentifiability::NotAssessed) {
-            any_unassessed_free = true;
-        }
-        let mut l2g = vec![0_usize; p_d];
-        for p_idx in 0..global_layout.p_model {
-            if let (ParamBinding::Free(g_slot), ParamBinding::Free(l_slot)) = (&global_layout.bindings[d_idx][p_idx], &sub.layout.bindings[0][p_idx])
-            {
-                l2g[*l_slot] = *g_slot;
-                global_theta[*g_slot] = sub.theta[*l_slot];
-                global_se[*g_slot] = sub.cov.standard_errors[*l_slot];
-                global_sym_lo[*g_slot] = sub.cov.symmetric_ci_lower[*l_slot];
-                global_sym_hi[*g_slot] = sub.cov.symmetric_ci_upper[*l_slot];
-                global_deps[*g_slot] = sub.cov.dependencies[*l_slot];
-                global_hougaard[*g_slot] = sub.hougaard[*l_slot];
-                global_profile_cis[*g_slot] = sub.profile_cis[*l_slot];
-                global_unstable[*g_slot] = sub.identifiability.unstable.get(*l_slot).copied().unwrap_or(false);
-                global_rel_bound_hits[*g_slot] = sub.rel_bound_hits.get(*l_slot).copied().unwrap_or(false);
-            }
-        }
-        if !is_robust && !sub.cov.covariance_matrix.is_empty() {
-            for (a, &g_a) in l2g.iter().enumerate() {
-                for (b, &g_b) in l2g.iter().enumerate() {
-                    global_cov_mat[g_a][g_b] = sub.cov.covariance_matrix[a][b];
-                    global_corr_mat[g_a][g_b] = sub.cov.correlation_matrix[a][b];
-                }
-            }
-        }
+        any_unassessed_free |= p_d > 0 && matches!(sub.identifiability.fit, FitIdentifiability::NotAssessed);
+        scatter_dataset_slots(
+            &global_layout,
+            d_idx,
+            &sub,
+            is_robust,
+            &mut IndependentCovBlock {
+                global_theta: &mut global_theta,
+                global_se: &mut global_se,
+                global_sym_lo: &mut global_sym_lo,
+                global_sym_hi: &mut global_sym_hi,
+                global_deps: &mut global_deps,
+                global_hougaard: &mut global_hougaard,
+                global_profile_cis: &mut global_profile_cis,
+                global_unstable: &mut global_unstable,
+                global_rel_bound_hits: &mut global_rel_bound_hits,
+                global_cov_mat: &mut global_cov_mat,
+                global_corr_mat: &mut global_corr_mat,
+            },
+        );
 
-        identifiability::include_dataset(&mut identifiability, sub.identifiability.fit, &ds.label);
-        total_rank += sub.cov.numerical_rank;
+        if ds_ok {
+            identifiability::include_dataset(&mut identifiability, sub.identifiability.fit, &ds.label);
+            total_rank += sub.cov.numerical_rank;
+            any_ambiguous |= sub.cov.ambiguous || sub.status == FitStatus::Ambiguous;
+        } else if sub.status == FitStatus::HitMaxIters && sub.identifiability.fit.is_ambiguous() {
+            identifiability::include_dataset(&mut identifiability, sub.identifiability.fit, &ds.label);
+        }
         any_impossible_weights |= sub.status == FitStatus::ImpossibleWeights;
+        any_bad_initial_values |= sub.status == FitStatus::BadInitialValues;
         any_diverged |= sub.status == FitStatus::Diverged;
-        any_ambiguous |= sub.cov.ambiguous || sub.status == FitStatus::Ambiguous;
         any_max_iters |= sub.status == FitStatus::HitMaxIters;
+        any_insufficient_data |= sub.status == FitStatus::InsufficientData;
         max_iterations = max_iterations.max(sub.iterations);
-        total_weighted_ss.add(sub.weighted_ss);
-        total_raw_rss.add(sub.ds_result.ss_residual);
-        all_poisson_ll = all_poisson_ll.zip(sub.poisson_ll).map(|(a, b)| a + b);
 
-        for (((pt, &yh), &res), &obs_mom) in
-            ds.points.iter().zip(sub.ds_result.y_hat.iter()).zip(sub.ds_result.residuals.iter()).zip(sub.obs_moments.iter())
-        {
-            all_obs.push(ObsRecord {
-                point: pt.clone(),
-                ds_local_idx: d_idx,
-                sqrt_weight: obs_mom.0,
-                rep_n: obs_mom.1,
-                ss_within: obs_mom.2,
-                raw_ss_within: obs_mom.3,
-            });
-            all_points.push(pt.clone());
-            all_y_hat.push(yh);
-            all_raw_residuals.push(res);
-            all_moments.push((obs_mom.1, obs_mom.3));
-            total_y_sum.add((obs_mom.1 as f64) * pt.y);
-            n_obs += obs_mom.1;
+        let include_in_pool = if any_converged { ds_ok } else { sub.weighted_ss.is_finite() && sub.ds_result.ss_residual.is_finite() };
+        if include_in_pool {
+            pooled_k_free += p_d;
+            total_weighted_ss.add(sub.weighted_ss);
+            total_raw_rss.add(sub.ds_result.ss_residual);
+            all_poisson_ll = all_poisson_ll.zip(sub.poisson_ll).map(|(a, b)| a + b);
+
+            for (((pt, &yh), &res), &obs_mom) in
+                ds.points.iter().zip(sub.ds_result.y_hat.iter()).zip(sub.ds_result.residuals.iter()).zip(sub.obs_moments.iter())
+            {
+                all_obs.push(ObsRecord {
+                    point: pt.clone(),
+                    ds_local_idx: d_idx,
+                    sqrt_weight: obs_mom.0,
+                    rep_n: obs_mom.1,
+                    ss_within: obs_mom.2,
+                    raw_ss_within: obs_mom.3,
+                });
+                all_points.push(pt.clone());
+                all_y_hat.push(yh);
+                all_raw_residuals.push(res);
+                all_moments.push((obs_mom.1, obs_mom.3));
+                total_y_sum.add((obs_mom.1 as f64) * pt.y);
+                n_obs += obs_mom.1;
+            }
         }
 
         ds_results.push(sub.ds_result);
-        derived_scalars.push(sub.derived_scalars);
+        derived_scalars.push(if ds_ok { sub.derived_scalars } else { Vec::new() });
         interpolated_x.extend(sub.interpolated_x);
         interpolated_y.extend(sub.interpolated_y);
     }
@@ -534,7 +850,14 @@ pub(in crate::solver) fn fit_independent_datasets(
     if any_unassessed_free && matches!(identifiability, FitIdentifiability::Identifiable) {
         identifiability = FitIdentifiability::NotAssessed;
     }
-    let status = resolve_independent_status(any_impossible_weights, any_diverged, any_max_iters, any_ambiguous);
+    let status = resolve_independent_status(
+        any_impossible_weights,
+        any_bad_initial_values,
+        any_diverged,
+        any_max_iters,
+        any_insufficient_data,
+        any_ambiguous,
+    );
     let cov = CovarianceDiagnostics {
         standard_errors: global_se,
         symmetric_ci_lower: global_sym_lo,
@@ -560,9 +883,10 @@ pub(in crate::solver) fn fit_independent_datasets(
         report_all,
     );
 
-    let raw_rss = total_raw_rss.total();
-    let weighted_ss = total_weighted_ss.total();
-    let df = n_obs.saturating_sub(k_free);
+    let raw_rss = if n_obs > 0 { total_raw_rss.total() } else { f64::NAN };
+    let weighted_ss = if n_obs > 0 { total_weighted_ss.total() } else { f64::NAN };
+    let pool_k = if any_converged { pooled_k_free } else { k_free };
+    let df = n_obs.saturating_sub(pool_k);
     let y_mean = if n_obs > 0 { total_y_sum.total() / (n_obs as f64) } else { 0.0 };
     let mut tss_acc = NeumaierSum::new();
     for (pt, &(rep_n, ss_w)) in all_points.iter().zip(all_moments.iter()) {
@@ -572,16 +896,29 @@ pub(in crate::solver) fn fit_independent_datasets(
     }
     let tss = tss_acc.total();
     let is_poisson = config.method == FitMethod::PoissonDeviance;
-    let r_squared = compute_r_squared(raw_rss, tss, n_obs);
-    let adj_r_squared = compute_adj_r_squared(r_squared, n_obs, df);
-    let rmse = compute_rmse(raw_rss, n_obs);
-    let rsd = if df > 0 && !is_robust { (raw_rss / (df as f64)).sqrt() } else { f64::NAN };
-    let w_gof = if !is_robust && !is_poisson { compute_weighted_gof(&all_obs, weighted_ss, n_obs, df) } else { Default::default() };
-    let poisson_gof = if is_poisson { compute_poisson_gof(&all_obs, &all_y_hat, df) } else { None };
-    let rsdr = compute_independent_rsdr(is_robust, &ds_results, &all_obs, &all_raw_residuals, k_free);
-    let (predicted_y_neg_log_weight_sum, ic) = compute_independent_ic(config, &all_obs, weighted_ss, n_obs, k_free, all_poisson_ll);
+    let r_squared = if n_obs > 0 { compute_r_squared(raw_rss, tss, n_obs) } else { f64::NAN };
+    let adj_r_squared = if n_obs > 0 { compute_adj_r_squared(r_squared, n_obs, df) } else { f64::NAN };
+    let rmse = if n_obs > 0 { compute_rmse(raw_rss, n_obs) } else { f64::NAN };
+    let rsd = if df > 0 && !is_robust && raw_rss.is_finite() { (raw_rss / (df as f64)).sqrt() } else { f64::NAN };
+    let w_gof =
+        if !is_robust && !is_poisson && n_obs > 0 { compute_weighted_gof(&all_obs, weighted_ss, n_obs, df) } else { Default::default() };
+    let poisson_gof = if is_poisson && n_obs > 0 { compute_poisson_gof(&all_obs, &all_y_hat, df) } else { None };
+    let rsdr = if n_obs > 0 { compute_independent_rsdr(is_robust, &ds_results, &all_obs, &all_raw_residuals, pool_k) } else { None };
+    let (predicted_y_neg_log_weight_sum, ic) =
+        if n_obs > 0 { compute_independent_ic(config, &all_obs, weighted_ss, n_obs, pool_k, all_poisson_ll) } else { (None, None) };
 
-    let res_diag = compute_residual_diagnostics(&all_obs, &ds_results, &all_y_hat, &all_raw_residuals, weighted_ss, df, config);
+    let res_diag = if n_obs > 0 {
+        compute_residual_diagnostics(&all_obs, &ds_results, &all_y_hat, &all_raw_residuals, weighted_ss, df, config)
+    } else {
+        ResidualDiagnosticsBundle {
+            runs_test: None,
+            lack_of_fit: None,
+            normality: None,
+            normality_anderson_darling: None,
+            normality_lilliefors_ks: None,
+            homoscedasticity: None,
+        }
+    };
 
     Ok(NonlinearFitResult {
         equation_id: model.id().to_owned(),
@@ -628,13 +965,24 @@ pub(in crate::solver) fn fit_independent_datasets(
     })
 }
 
-fn resolve_independent_status(any_impossible_weights: bool, any_diverged: bool, any_max_iters: bool, any_ambiguous: bool) -> FitStatus {
+fn resolve_independent_status(
+    any_impossible_weights: bool,
+    any_bad_initial_values: bool,
+    any_diverged: bool,
+    any_max_iters: bool,
+    any_insufficient_data: bool,
+    any_ambiguous: bool,
+) -> FitStatus {
     if any_impossible_weights {
         FitStatus::ImpossibleWeights
+    } else if any_bad_initial_values {
+        FitStatus::BadInitialValues
     } else if any_diverged {
         FitStatus::Diverged
     } else if any_max_iters {
         FitStatus::HitMaxIters
+    } else if any_insufficient_data {
+        FitStatus::InsufficientData
     } else if any_ambiguous {
         FitStatus::Ambiguous
     } else {
@@ -728,9 +1076,15 @@ fn collect_independent_fixed_constants(
     fixed_constants
 }
 
-enum IndependentRoutPrefilter {
-    Clean { cleaned: Vec<DatasetSeries>, seeds: Vec<Vec<f64>>, rout: RoutDetectionResult, excluded: usize, per_ds_outliers: Vec<usize> },
-    Aborted { sub_fits: Vec<SingleDatasetOutcome> },
+enum RoutSlotOutcome {
+    Ready { cleaned: DatasetSeries, seed: Vec<f64>, n_outliers: usize },
+    Failed { outcome: Box<SingleDatasetOutcome>, hard_error: Option<FitError> },
+}
+
+struct IndependentRoutPrefilter {
+    slots: Vec<RoutSlotOutcome>,
+    rout: Option<RoutDetectionResult>,
+    excluded: usize,
 }
 
 fn run_independent_rout_prefilter(
@@ -750,41 +1104,77 @@ fn run_independent_rout_prefilter(
     cauchy_cfg.compute_bands = false;
     cauchy_cfg.interpolate_unknowns = false;
 
-    let mut stage1_subs = Vec::with_capacity(datasets.len());
-    let mut any_stage1_failed = false;
-    for ds in datasets {
-        let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
-        let sub = solve_single_dataset_unit(model, ds, hooks, &ds_rules, &cauchy_cfg, None, Some(column_titles))?;
-        if matches!(sub.status, FitStatus::ImpossibleWeights | FitStatus::Diverged | FitStatus::BadInitialValues) {
-            any_stage1_failed = true;
-        }
-        stage1_subs.push(sub);
-    }
-    if any_stage1_failed {
-        return Ok(IndependentRoutPrefilter::Aborted { sub_fits: stage1_subs });
-    }
-
-    let mut cleaned = Vec::with_capacity(datasets.len());
-    let mut seeds = Vec::with_capacity(datasets.len());
-    let mut per_ds_outliers = Vec::with_capacity(datasets.len());
+    let mut slots = Vec::with_capacity(datasets.len());
     let mut combined_outliers = Vec::new();
     let mut combined_audit = Vec::new();
     let mut rsdr_weighted_sq = 0.0_f64;
     let mut total_rout_df = 0_usize;
-    let mut remaining_obs = 0_usize;
-    let mut total_pts = 0_usize;
+    let mut excluded = 0_usize;
     let mut pt_offset = 0_usize;
+    let mut any_ready = false;
 
-    for (ds, sub) in datasets.iter().zip(stage1_subs) {
+    for ds in datasets {
+        let ds_len = ds.points.len();
+        let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
+        let stage1 = {
+            let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
+            solve_single_dataset_unit(model, ds, hooks, &ds_rules, &cauchy_cfg, None, Some(column_titles))
+        };
+        let sub = match stage1 {
+            Ok(sub) => sub,
+            Err(err) => {
+                let Some((status, reason)) = classify_recoverable_dataset_error(&err) else {
+                    return Err(err);
+                };
+                let outcome = synthesize_failed_dataset_outcome(model, ds, hooks, &ds_rules, config, column_titles, status, reason)?;
+                slots.push(RoutSlotOutcome::Failed { outcome: Box::new(outcome), hard_error: Some(err) });
+                pt_offset += ds_len;
+                continue;
+            }
+        };
+        if !sub.status.is_converged_or_ambiguous() && sub.status != FitStatus::HitMaxIters {
+            slots.push(RoutSlotOutcome::Failed { outcome: Box::new(sub), hard_error: None });
+            pt_offset += ds_len;
+            continue;
+        }
+
         let p_d = sub.layout.k_free();
         let sqrt_w_d: Vec<f64> = sub.obs_moments.iter().map(|&(sw, _, _, _)| sw).collect();
         let w_res_d: Vec<f64> = sub.ds_result.residuals.iter().zip(sqrt_w_d.iter()).map(|(&r, &sw)| r * sw).collect();
-        let rout_d = rout_detect_outliers_mb2006(&ds.points, &w_res_d, &sqrt_w_d, p_d, fdr_q_percent)?;
-        per_ds_outliers.push(rout_d.outlier_indices.len());
+        let rout_d = match rout_detect_outliers_mb2006(&ds.points, &w_res_d, &sqrt_w_d, p_d, fdr_q_percent) {
+            Ok(rout_d) => rout_d,
+            Err(err) => {
+                let Some((status, reason)) = classify_recoverable_dataset_error(&err) else {
+                    return Err(err);
+                };
+                let outcome = synthesize_failed_dataset_outcome(model, ds, hooks, &ds_rules, config, column_titles, status, reason)?;
+                slots.push(RoutSlotOutcome::Failed { outcome: Box::new(outcome), hard_error: Some(err) });
+                pt_offset += ds_len;
+                continue;
+            }
+        };
 
-        let mut is_out = vec![false; ds.points.len()];
+        let mut is_out = vec![false; ds_len];
         for &local_idx in &rout_d.outlier_indices {
-            is_out[local_idx] = true;
+            if let Some(flag) = is_out.get_mut(local_idx) {
+                *flag = true;
+            }
+        }
+        let mut ds_c = ds.clone();
+        if eliminate_outliers {
+            let mut idx_iter = is_out.iter().copied();
+            ds_c.points.retain(|_| !idx_iter.next().unwrap_or(false));
+            if ds_c.points.len() <= p_d {
+                let err = FitError::InsufficientData { required: p_d + 1, actual: ds_c.points.len() };
+                let reason = format!("After ROUT outlier elimination, {err}");
+                let outcome = synthesize_failed_dataset_outcome(model, ds, hooks, &ds_rules, config, column_titles, FitStatus::InsufficientData, reason)?;
+                slots.push(RoutSlotOutcome::Failed { outcome: Box::new(outcome), hard_error: Some(err) });
+                pt_offset += ds_len;
+                continue;
+            }
+        }
+
+        for &local_idx in &rout_d.outlier_indices {
             combined_outliers.push(pt_offset + local_idx);
         }
         for mut entry in rout_d.audit {
@@ -795,30 +1185,21 @@ fn run_independent_rout_prefilter(
             rsdr_weighted_sq += (rout_d.df as f64) * rout_d.rsdr * rout_d.rsdr;
             total_rout_df += rout_d.df;
         }
-
-        let mut ds_c = ds.clone();
-        if eliminate_outliers {
-            let mut idx_iter = is_out.iter().copied();
-            ds_c.points.retain(|_| !idx_iter.next().unwrap_or(false));
-            if ds_c.points.len() <= p_d {
-                return Err(FitError::InsufficientData { required: p_d + 1, actual: ds_c.points.len() });
-            }
-        }
-        total_pts += ds.points.len();
-        remaining_obs += ds_c.points.len();
-        pt_offset += ds.points.len();
-        cleaned.push(ds_c);
-        seeds.push(sub.theta);
+        excluded += ds_len.saturating_sub(ds_c.points.len());
+        pt_offset += ds_len;
+        any_ready = true;
+        slots.push(RoutSlotOutcome::Ready { cleaned: ds_c, seed: sub.theta, n_outliers: rout_d.outlier_indices.len() });
     }
 
-    let combined_rsdr = if total_rout_df > 0 { (rsdr_weighted_sq / (total_rout_df as f64)).sqrt() } else { 0.0 };
-    let rout = RoutDetectionResult {
-        rsdr: combined_rsdr,
-        df: total_rout_df,
-        q_threshold_percent: fdr_q_percent,
-        outlier_indices: combined_outliers,
-        audit: combined_audit,
-    };
-    let excluded = total_pts - remaining_obs;
-    Ok(IndependentRoutPrefilter::Clean { cleaned, seeds, rout, excluded, per_ds_outliers })
+    let rout = any_ready.then(|| {
+        let combined_rsdr = if total_rout_df > 0 { (rsdr_weighted_sq / (total_rout_df as f64)).sqrt() } else { 0.0 };
+        RoutDetectionResult {
+            rsdr: combined_rsdr,
+            df: total_rout_df,
+            q_threshold_percent: fdr_q_percent,
+            outlier_indices: combined_outliers,
+            audit: combined_audit,
+        }
+    });
+    Ok(IndependentRoutPrefilter { slots, rout, excluded })
 }

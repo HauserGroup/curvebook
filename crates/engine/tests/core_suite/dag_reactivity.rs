@@ -896,3 +896,149 @@ fn aud_02_27_and_13_04_07_22_dag_cycles_failed_fits_source_resolution_and_cancel
     assert_eq!(s_c.execute_with_caller("analyze.run", json!({}), Caller::Cli, &cancelled).unwrap_err().code, ErrorCode::Cancelled);
     assert_eq!(rs(&s_c, "res-c").status, ResultStatus::Dirty);
 }
+
+#[test]
+fn allow_failed_preserves_failed_nonlinear_result_without_blocking_or_rollback() {
+    let mut session = session_with(
+        "NonBlockingFailedFit",
+        vec![
+            xy_sheet("xy-osc", "Oscillating", "X", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[("A", &[100.0, 1.0, 99.0, 2.0, 98.0, 3.0])]),
+            xy_sheet("xy-lin", "Linear", "X", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[("A", &[2.0, 4.0, 6.0, 8.0, 10.0, 12.0])]),
+        ],
+    );
+
+    // 1. Default (`allow_failed` omitted) still returns SolverFailed and rolls back.
+    assert_err_code(
+        &mut session,
+        "analysis.run",
+        json!({ "sheet_id": "fit-rollback", "source_sheet_id": "xy-osc", "kind": "log_agonist_vs_response_4pl", "max_iters": 1 }),
+        ErrorCode::SolverFailed,
+    );
+    assert!(session.document().result_sheet(&SheetId::new("fit-rollback")).is_none());
+
+    // 2. `allow_failed: true` commits the ResultSheet in `ResultStatus::Failed` and surfaces a warning.
+    let run_out = ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "sheet_id": "fit-nb",
+            "source_sheet_id": "xy-osc",
+            "kind": "log_agonist_vs_response_4pl",
+            "max_iters": 1,
+            "allow_failed": true
+        }),
+    );
+    assert_eq!(run_out.payload["analysis_failed"], json!(true));
+    assert_eq!(run_out.payload["fit_status"], json!("Failed"));
+    let notice = run_out.payload["failure_notice"].as_str().expect("failure_notice");
+    assert!(notice.starts_with("analysis `fit-nb` failed (solver_failed):"), "unexpected notice: {notice}");
+    assert!(run_out.warnings.iter().any(|w| w == notice));
+    assert!(matches!(rs(&session, "fit-nb").status, ResultStatus::Failed { code: ErrorCode::SolverFailed, .. }));
+
+    // 3. `analysis.updateParams` with `allow_failed: true` commits failing parameters cleanly and supports Undo.
+    ok_cmd(&mut session, "analysis.run", json!({ "sheet_id": "fit-edit", "source_sheet_id": "xy-osc", "kind": "straight_line" }));
+    assert_eq!(rs(&session, "fit-edit").status, ResultStatus::UpToDate);
+    let upd_out = ok_cmd(
+        &mut session,
+        "analysis.updateParams",
+        json!({
+            "sheet_id": "fit-edit",
+            "equation_id": "log_agonist_vs_response_4pl",
+            "max_iters": 1,
+            "allow_failed": true
+        }),
+    );
+    assert_eq!(upd_out.payload["analysis_failed"], json!(true));
+    assert!(matches!(rs(&session, "fit-edit").status, ResultStatus::Failed { code: ErrorCode::SolverFailed, .. }));
+    ok_cmd(&mut session, "edit.undo", json!({}));
+    assert_eq!(rs(&session, "fit-edit").status, ResultStatus::UpToDate);
+
+    // 4. `analysis.retargetData` with `allow_failed: true` commits retarget onto failing data.
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({ "sheet_id": "fit-ret", "source_sheet_id": "xy-lin", "kind": "log_agonist_vs_response_4pl", "max_iters": 1, "allow_failed": true }),
+    );
+    let ret_out = ok_cmd(&mut session, "analysis.retargetData", json!({ "sheet_id": "fit-ret", "source_sheet_id": "xy-osc", "allow_failed": true }));
+    assert_eq!(ret_out.payload["analysis_failed"], json!(true));
+    assert_eq!(rs(&session, "fit-ret").analysis.source_sheet_id, Some(SheetId::new("xy-osc")));
+
+    // 5. Validation errors (`BadInput`) still return Err even when `allow_failed: true`.
+    assert_bad_input(&mut session, "analysis.updateParams", json!({ "sheet_id": "fit-edit", "confidence_percent": 150.0, "allow_failed": true }));
+}
+
+#[test]
+fn partial_multi_dataset_nonlinear_fit_commits_up_to_date_with_diagnostics() {
+    use curvebook_doc::{Cell, SubcolumnMode, TableArchetype, XyTable};
+
+    let xs = [0.0_f64, 1.0, 2.0, 4.0, 8.0, 12.0];
+    let mut xy = XyTable::new(SubcolumnMode::Single, 8, xs.len()).unwrap();
+    let titles = ["Curve1", "Curve2", "ShortCurve", "Curve4", "Curve5", "ZeroWeight", "Curve7", "Curve8"];
+    for (c, title) in titles.iter().enumerate() {
+        xy.data_sets[c].title = (*title).to_owned();
+    }
+    for (r, &x) in xs.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        for c in 0..8 {
+            match c {
+                2 => {
+                    // Only 2 points -> hard InsufficientData for 3-parameter one_phase_decay.
+                    if r < 2 {
+                        xy.data_sets[c].cells[r][0] = Cell::number(50.0 - 4.0 * x);
+                    }
+                }
+                5 => {
+                    // Y = 0 on row 2 -> hard ImpossibleWeights under 1/Y^2 weighting.
+                    let y = if r == 2 { 0.0 } else { 10.0 + 80.0 * (-0.3 * x).exp() };
+                    xy.data_sets[c].cells[r][0] = Cell::number(y);
+                }
+                _ => {
+                    let k = 0.20 + 0.04 * (c as f64);
+                    xy.data_sets[c].cells[r][0] = Cell::number(10.0 + 90.0 * (-k * x).exp());
+                }
+            }
+        }
+    }
+    let ds = DataSheet::new("xy-8", "EightCurves", TableArchetype::Xy(xy)).unwrap();
+    let mut session = session_with("PartialEight", vec![ds]);
+
+    // Succeeds even WITHOUT `allow_failed: true` because 6 of 8 curves converged.
+    let out = ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "sheet_id": "fit-8",
+            "source_sheet_id": "xy-8",
+            "kind": "one_phase_decay",
+            "weighting": "1/y2",
+            "profile_likelihood_ci": false
+        }),
+    );
+    assert_eq!(out.payload["fit_status"], json!("NotConverged"));
+    assert_eq!(out.payload["converged_datasets_count"], json!(6));
+    assert_eq!(out.payload["ambiguous_datasets_count"], json!(0));
+    assert_eq!(out.payload["not_converged_datasets_count"], json!(2));
+    assert_eq!(out.payload["not_converged_datasets"], json!(["ShortCurve", "ZeroWeight"]));
+    assert_eq!(
+        out.payload["failing_datasets_summary"],
+        json!("Did not converge in 2 of 8 datasets (ShortCurve, ZeroWeight)")
+    );
+    assert!(out.warnings.iter().any(|w| w.contains("Solver convergence") && w.contains("ShortCurve") && w.contains("ZeroWeight")));
+
+    let sheet = rs(&session, "fit-8");
+    assert_eq!(sheet.status, ResultStatus::UpToDate);
+    assert_eq!(sheet.fitted_curves.len(), 8);
+    assert_eq!(sheet.fitted_curves.iter().filter(|fc| fc.converged && !fc.points.is_empty()).count(), 6);
+    assert_eq!(sheet.fitted_curves.iter().filter(|fc| !fc.converged && fc.points.is_empty()).count(), 2);
+    assert!(sheet.lookup_scalar("K", Some(0)).is_some());
+    assert!(sheet.lookup_scalar("K", Some(2)).is_none());
+    assert!(sheet.lookup_scalar("K", Some(5)).is_none());
+
+    // Compare vs horizontal line service also handles partial convergence cleanly.
+    let cmp = curvebook_engine::services::compare_result_vs_horizontal_line(session.document(), &SheetId::new("fit-8")).unwrap();
+    assert_eq!(cmp.per_dataset.len(), 8);
+    assert_eq!(
+        cmp.per_dataset.iter().filter(|d| d.classification == curvebook_fit::HorizontalLineClassification::PrimaryFitDidNotConverge).count(),
+        2
+    );
+}

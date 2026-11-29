@@ -683,3 +683,93 @@ fn r2_s08_03_point_override_subcol_targets_single_replicate() -> TestResult {
     assert!(!grp_scene.plotted_points.iter().any(|p| p.source_cell.row == 0 && p.source_cell.subcol == 0));
     Ok(())
 }
+
+#[test]
+fn partial_unconverged_xy_graph_omits_bad_curve_tags_legend_summary_and_equation() -> TestResult {
+    use curvebook_chart::{CompileOptions, FitSummarySpec, compile_graph_with_options};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, EquationDisplayMode, GraphAnnotation, NonlinearFitSpec, RectPt as DocRectPt, RegressionOverlaySpec, ResultStatus,
+    };
+
+    let xs = [0.0_f64, 1.0, 2.0, 4.0, 8.0, 12.0];
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, xs.len())?;
+    xy.data_sets[0].title = String::from("ConvergedCurve");
+    xy.data_sets[1].title = String::from("BrokenCurve");
+    for (r, &x) in xs.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x))?;
+        xy.data_sets[0].cells[r][0] = Cell::number(10.0 + 90.0 * (-0.35 * x).exp());
+        if r < 2 {
+            xy.data_sets[1].cells[r][0] = Cell::number(40.0 + 5.0 * x);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("xy-partial"), "PartialXY", TableArchetype::Xy(xy))?;
+    let nl_spec = NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("one_phase_decay") };
+    let an_spec = AnalysisSpec::new(SheetId::new("fit-partial"), ds.id.clone(), AnalysisKind::NonlinearRegression(nl_spec))?;
+    let res = curvebook_fit::execute_analysis(&an_spec, &ds, &curvebook_fit::HookContext::default())?;
+    assert_eq!(res.status, ResultStatus::UpToDate);
+    assert!(res.fitted_curves[0].converged && !res.fitted_curves[1].converged && res.fitted_curves[1].points.is_empty());
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-partial"), &ds)?;
+    for s in &mut gs.spec.series {
+        s.show_raw_data = true;
+        s.gdo = GraphicalDataObject::ScatterAndLine {
+            marker: Some(MarkerStyle::default()),
+            line: None,
+            area_fill: None,
+            replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+        };
+        s.regression_overlay = Some(RegressionOverlaySpec {
+            result_sheet_id: res.id.clone(),
+            sample_segments: 256,
+            show_confidence_band: false,
+            show_prediction_band: false,
+            shaded_ribbon: true,
+        });
+    }
+    gs.spec.annotations.push(GraphAnnotation::ModelEquation {
+        result_sheet_id: res.id.clone(),
+        data_set_index: 0,
+        mode: EquationDisplayMode::Substituted,
+        bounds_pt: DocRectPt::new(80.0, 30.0, 220.0, 36.0),
+        font_size_pt: 8.5,
+        bordered: false,
+    });
+    gs.spec.annotations.push(GraphAnnotation::ModelEquation {
+        result_sheet_id: res.id.clone(),
+        data_set_index: 1,
+        mode: EquationDisplayMode::Substituted,
+        bounds_pt: DocRectPt::new(80.0, 74.0, 220.0, 36.0),
+        font_size_pt: 8.5,
+        bordered: false,
+    });
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds)?;
+    doc.add_result_sheet(res.clone())?;
+    doc.add_graph_sheet(gs.clone())?;
+
+    let options = CompileOptions { fit_summary: FitSummarySpec { enabled: true, ..FitSummarySpec::default() } };
+    let scene = compile_graph_with_options(&gs, &doc, &options)?;
+    assert!(scene.warnings.iter().any(|w| w.code == "unconverged_fitted_curve"), "expected unconverged warning: {:?}", scene.warnings);
+    // Raw data markers must remain visible for both datasets (6 points + 2 points = 8).
+    assert_eq!(scene.plotted_points.iter().filter(|p| p.source_cell.col == 0).count(), 6);
+    assert_eq!(scene.plotted_points.iter().filter(|p| p.source_cell.col == 1).count(), 2);
+
+    // Legend tags unconverged series with `[Not converged]` and leaves converged label clean.
+    let texts = scene_texts(&scene);
+    assert!(texts.iter().any(|t| t == "ConvergedCurve"), "expected clean converged legend label in {texts:?}");
+    assert!(texts.iter().any(|t| t == "BrokenCurve [Not converged]"), "expected [Not converged] legend label in {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("Did not converge")), "expected Fit Summary 'Did not converge' in {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("(Fit did not converge)")), "expected Equation Box placeholder in {texts:?}");
+
+    // Fit summary entries must NOT leak pooled R² onto the failed series.
+    let summary_entries = curvebook_chart::fit_summary::extract_fit_summary_entries(&gs, &doc, 4);
+    assert_eq!(summary_entries.len(), 2);
+    assert!(summary_entries[0].converged && !summary_entries[0].metrics.is_empty());
+    assert!(!summary_entries[1].converged && summary_entries[1].metrics.is_empty(), "failed entry leaked metrics: {:?}", summary_entries[1].metrics);
+
+    // Equation resolution returns Some(TeX) for converged DS0 and None for unconverged DS1.
+    assert!(curvebook_chart::equation_box::resolve_model_equation_tex(&doc, &res.id, 0, EquationDisplayMode::Substituted).is_some());
+    assert!(curvebook_chart::equation_box::resolve_model_equation_tex(&doc, &res.id, 1, EquationDisplayMode::Substituted).is_none());
+    Ok(())
+}

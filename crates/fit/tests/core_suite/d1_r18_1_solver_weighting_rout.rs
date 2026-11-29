@@ -354,22 +354,24 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
     let m_lin = get_builtin_model("straight_line").unwrap();
     let m_quad = get_builtin_model("quadratic").unwrap();
 
-    // AUD-03-07: independent ROUT PredictedY ImpossibleWeights aborts cleanly without fabricating rout audit.
+    // AUD-03-07: independent ROUT PredictedY ImpossibleWeights isolates ZeroHit without fabricating its rout audit, while keeping Pos converged.
+    let zero_hit = series_xy(1, "ZeroHit", &[-2.0, -1.0, 0.0, 1.0, 2.0, 3.0], &[-4.0, -2.0, 0.0, 2.0, 4.0, 6.0]);
+    let rout_py_cfg = SolverConfig {
+        method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
+        outlier_handling: OutlierHandling::Eliminate,
+        weighting: WeightingScheme::RelativeSquare,
+        weighting_source: WeightingSource::PredictedY,
+        ..cfg_fast()
+    };
     let fit_imp = fit_with(
         m_lin.as_ref(),
-        &[
-            series_xy(0, "Pos", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0]),
-            series_xy(1, "ZeroHit", &[-2.0, -1.0, 0.0, 1.0, 2.0, 3.0], &[-4.0, -2.0, 0.0, 2.0, 4.0, 6.0]),
-        ],
-        &SolverConfig {
-            method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
-            outlier_handling: OutlierHandling::Eliminate,
-            weighting: WeightingScheme::RelativeSquare,
-            weighting_source: WeightingSource::PredictedY,
-            ..cfg_fast()
-        },
+        &[series_xy(0, "Pos", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0]), zero_hit.clone()],
+        &rout_py_cfg,
     );
-    assert_eq!((fit_imp.status, fit_imp.rout.is_none(), fit_imp.n_outliers_excluded), (FitStatus::ImpossibleWeights, true, 0));
+    assert_eq!((fit_imp.status, fit_imp.datasets[0].status, fit_imp.datasets[1].status), (FitStatus::ImpossibleWeights, FitStatus::Converged, FitStatus::ImpossibleWeights));
+    assert!(fit_imp.rout.as_ref().is_none_or(|r| r.audit.iter().all(|a| a.data_set_index == 0)), "ZeroHit must not have fabricated ROUT audit entries");
+    let single_imp = fit_with(m_lin.as_ref(), std::slice::from_ref(&zero_hit), &rout_py_cfg);
+    assert_eq!((single_imp.status, single_imp.rout.is_none(), single_imp.n_outliers_excluded), (FitStatus::ImpossibleWeights, true, 0));
 
     // AUD-03-09: PredictedY AICc & LRT include exact -sum ln w_i = sum 2 ln|y_hat_i| Jacobian term.
     let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];

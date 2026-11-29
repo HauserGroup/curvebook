@@ -270,7 +270,7 @@ pub fn render_fit_modal(
                         } else {
                             format!("X-scale mismatch: {} Transform X to log10(X) before fitting this log-X model.", warn.reason)
                         };
-                        render_clipped_text(
+                        crate::egui_shell::stat_anova_modal::render_selectable_status_text(
                             ui,
                             meta,
                             ClippedTextSpec {
@@ -319,7 +319,7 @@ pub fn render_fit_modal(
                     .inner_margin(Vec2::new(8.0, 4.0))
                     .show(ui, |ui| {
                         for (idx, alert) in alerts.iter().enumerate() {
-                            render_clipped_text(
+                            crate::egui_shell::stat_anova_modal::render_selectable_status_text(
                                 ui,
                                 meta,
                                 ClippedTextSpec {

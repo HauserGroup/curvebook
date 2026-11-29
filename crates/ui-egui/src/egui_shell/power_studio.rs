@@ -1213,7 +1213,7 @@ fn render_stage4_results(
 
     let Some(res) = &pw.result else {
         if let Some(err) = pw.validation_error.as_deref() {
-            let resp = ui.colored_label(tokens.link_red, err);
+            let resp = ui.add(egui::Label::new(egui::RichText::new(err).color(tokens.link_red)).wrap().selectable(true));
             record_widget(
                 ui,
                 meta,

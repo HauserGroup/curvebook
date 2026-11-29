@@ -944,6 +944,7 @@ impl UiApp {
         })?;
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);
+        self.surface_analysis_failure_status(command_id, &outcome);
         Ok(outcome)
     }
 
@@ -1473,6 +1474,7 @@ impl UiApp {
         })?;
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);
+        self.surface_analysis_failure_status(command_id, &outcome);
         self.sync_views();
         Ok(outcome)
     }
@@ -1496,6 +1498,26 @@ impl UiApp {
         }
         let path_opt = outcome.payload.get("path").and_then(serde_json::Value::as_str).map(std::path::Path::new);
         self.canvas_dialogs.status_banner = Some(format_pzfx_export_status_summary(path_opt, &outcome.payload, &outcome.warnings));
+    }
+
+    /// Surface non-blocking analysis failure notices (e.g. non-converged nonlinear regressions
+    /// committed with `allow_failed: true`) into `status_banner`, and clear any stale failure
+    /// banner for the same result sheet once a later recalculation succeeds.
+    pub fn surface_analysis_failure_status(&mut self, command_id: &str, outcome: &CommandOutcome) {
+        if outcome.payload.get("analysis_failed").and_then(serde_json::Value::as_bool) == Some(true)
+            && let Some(notice) = outcome.payload.get("failure_notice").and_then(serde_json::Value::as_str)
+        {
+            self.canvas_dialogs.status_banner = Some(notice.to_owned());
+            return;
+        }
+        if matches!(
+            command_id,
+            "analysis.run" | "analysis.add" | "fit.run" | "stats.run" | "transform.run" | "analysis.updateParams" | "analysis.retargetData"
+        ) && let Some(sheet_id) = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str)
+            && self.canvas_dialogs.status_banner.as_deref().is_some_and(|banner| banner.starts_with(&format!("analysis `{sheet_id}` failed ")))
+        {
+            self.canvas_dialogs.status_banner = None;
+        }
     }
 
     /// Execute an external control-protocol command (`Caller::Control`).

@@ -111,7 +111,11 @@ pub(super) fn render_results_interpret_studio(
         ResultStatus::Imported => ("Imported (not computed by CurveBook)", tokens.link_blue),
         ResultStatus::ImportedStale => ("Imported (stale — upstream data changed)", tokens.stale),
         ResultStatus::Failed { message, .. } => {
-            ui.add(egui::Label::new(egui::RichText::new(format!("Failed: {message}")).size(small).color(tokens.link_red)).wrap());
+            let fail_text = format!("Failed: {message}");
+            ui.add(egui::Label::new(egui::RichText::new(&fail_text).size(small).color(tokens.link_red)).wrap().selectable(true));
+            if ui.add_enabled(ctx_in.enabled, egui::Button::new(egui::RichText::new("Copy").size(small))).clicked() {
+                ui.ctx().copy_text(fail_text);
+            }
             ("Failed", tokens.link_red)
         }
     };
@@ -227,13 +231,17 @@ pub(super) fn render_results_interpret_studio(
                     .show(ui, |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         ui.horizontal_wrapped(|ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(tag).size(small).strong().color(clr)));
-                            ui.add(egui::Label::new(egui::RichText::new(&item.assumption).size(small).strong().color(tokens.text_strong)).wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(tag).size(small).strong().color(clr)).selectable(true));
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&item.assumption).size(small).strong().color(tokens.text_strong))
+                                    .wrap()
+                                    .selectable(true),
+                            );
                         });
                         if let Some(metric) = &item.diagnostic_metric {
-                            ui.add(egui::Label::new(egui::RichText::new(metric).size(small).color(tokens.text_primary)).wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(metric).size(small).color(tokens.text_primary)).wrap().selectable(true));
                         }
-                        ui.add(egui::Label::new(egui::RichText::new(safe_text).size(small).color(tokens.text_muted)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(safe_text).size(small).color(tokens.text_muted)).wrap().selectable(true));
                     });
                 ui.add_space(3.0);
             }

@@ -734,6 +734,8 @@ pub enum HorizontalLineClassification {
     IncompleteOrUnboundedCurve,
     /// Parametric comparison is undefined under `FitMethod::RobustCauchy`.
     NotApplicableInRobustMode,
+    /// Primary nonlinear fit did not converge for this dataset, so null-model comparison was skipped.
+    PrimaryFitDidNotConverge,
 }
 
 /// Per-dataset diagnostic entry comparing a fitted curve against `Y = Mean`.
@@ -1011,6 +1013,32 @@ pub fn compare_vs_horizontal_line(
     let per_dataset = if !primary_fit.has_shared_parameters && active_datasets.len() == primary_fit.datasets.len() && !active_datasets.is_empty() {
         let mut out = Vec::with_capacity(active_datasets.len());
         for (ds, ds_fit) in active_datasets.iter().zip(&primary_fit.datasets) {
+            if !ds_fit.is_converged_or_ambiguous() {
+                let mean_y = if ds.points.is_empty() {
+                    f64::NAN
+                } else {
+                    let finite_ys: Vec<f64> = ds.points.iter().map(|p| p.y).filter(|v| v.is_finite()).collect();
+                    if finite_ys.is_empty() { f64::NAN } else { finite_ys.iter().sum::<f64>() / (finite_ys.len() as f64) }
+                };
+                let summary = ds_fit
+                    .failure_reason
+                    .clone()
+                    .unwrap_or_else(|| format!("Primary nonlinear fit did not converge ({:?})", ds_fit.status));
+                out.push(HorizontalLineDatasetDiagnostic {
+                    data_set_index: ds.data_set_index,
+                    label: ds.label.clone(),
+                    primary_ambiguous: false,
+                    horizontal_mean: mean_y,
+                    p_value: None,
+                    f_statistic: None,
+                    delta_aicc: None,
+                    aicc_primary: None,
+                    aicc_horizontal: None,
+                    classification: HorizontalLineClassification::PrimaryFitDidNotConverge,
+                    summary,
+                });
+                continue;
+            }
             let horiz_fit = fit_nonlinear(&null_model, std::slice::from_ref(ds), hooks, &horiz_cfg)?;
             let n_obs = if ds_fit.n_obs > 0 { ds_fit.n_obs } else { horiz_fit.n_obs };
             let primary_ss = if ds_fit.weighted_ss.is_finite() { ds_fit.weighted_ss } else { ds_fit.ss_residual };
@@ -1076,37 +1104,56 @@ pub fn compare_vs_horizontal_line(
         .filter(|d| d.classification == HorizontalLineClassification::IncompleteOrUnboundedCurve && d.primary_ambiguous)
         .map(|d| d.label.as_str())
         .collect();
+    let not_converged_labels: Vec<&str> = per_dataset
+        .iter()
+        .filter(|d| d.classification == HorizontalLineClassification::PrimaryFitDidNotConverge)
+        .map(|d| d.label.as_str())
+        .collect();
 
-    let (overall_classification, overall_summary) = if !flat_labels.is_empty() && partial_labels.is_empty() && flat_labels.len() == per_dataset.len()
-    {
-        (
-            HorizontalLineClassification::NotDistinguishableFromHorizontalLine,
-            format!("Not distinguishable from horizontal line in all {} datasets ({})", flat_labels.len(), flat_labels.join(", ")),
-        )
-    } else if !flat_labels.is_empty() || !partial_labels.is_empty() {
-        let mut parts = Vec::new();
-        if !flat_labels.is_empty() {
-            parts.push(format!("Not distinguishable from horizontal line in {} dataset(s) ({})", flat_labels.len(), flat_labels.join(", ")));
-        }
-        if !partial_labels.is_empty() {
-            parts.push(format!(
-                "Incomplete / unbounded curve (plateau or EC50 outside tested range) in {} ambiguous dataset(s) ({})",
-                partial_labels.len(),
-                partial_labels.join(", ")
-            ));
-        }
-        let overall = if flat_labels.is_empty() {
-            HorizontalLineClassification::IncompleteOrUnboundedCurve
+    let (overall_classification, overall_summary) =
+        if !not_converged_labels.is_empty() && not_converged_labels.len() == per_dataset.len() {
+            (
+                HorizontalLineClassification::PrimaryFitDidNotConverge,
+                format!("Primary nonlinear fit did not converge in all {} datasets ({})", not_converged_labels.len(), not_converged_labels.join(", ")),
+            )
+        } else if !flat_labels.is_empty() && partial_labels.is_empty() && not_converged_labels.is_empty() && flat_labels.len() == per_dataset.len() {
+            (
+                HorizontalLineClassification::NotDistinguishableFromHorizontalLine,
+                format!("Not distinguishable from horizontal line in all {} datasets ({})", flat_labels.len(), flat_labels.join(", ")),
+            )
+        } else if !flat_labels.is_empty() || !partial_labels.is_empty() || !not_converged_labels.is_empty() {
+            let mut parts = Vec::new();
+            if !not_converged_labels.is_empty() {
+                parts.push(format!(
+                    "Primary fit did not converge in {} dataset(s) ({})",
+                    not_converged_labels.len(),
+                    not_converged_labels.join(", ")
+                ));
+            }
+            if !flat_labels.is_empty() {
+                parts.push(format!("Not distinguishable from horizontal line in {} dataset(s) ({})", flat_labels.len(), flat_labels.join(", ")));
+            }
+            if !partial_labels.is_empty() {
+                parts.push(format!(
+                    "Incomplete / unbounded curve (plateau or EC50 outside tested range) in {} ambiguous dataset(s) ({})",
+                    partial_labels.len(),
+                    partial_labels.join(", ")
+                ));
+            }
+            let overall = if !flat_labels.is_empty() {
+                HorizontalLineClassification::NotDistinguishableFromHorizontalLine
+            } else if !partial_labels.is_empty() {
+                HorizontalLineClassification::IncompleteOrUnboundedCurve
+            } else {
+                HorizontalLineClassification::PrimaryFitDidNotConverge
+            };
+            (overall, parts.join("; "))
         } else {
-            HorizontalLineClassification::NotDistinguishableFromHorizontalLine
+            (
+                HorizontalLineClassification::IncompleteOrUnboundedCurve,
+                format!("All {} datasets significantly outperform a horizontal line (P < {alpha:.2})", per_dataset.len()),
+            )
         };
-        (overall, parts.join("; "))
-    } else {
-        (
-            HorizontalLineClassification::IncompleteOrUnboundedCurve,
-            format!("All {} datasets significantly outperform a horizontal line (P < {alpha:.2})", per_dataset.len()),
-        )
-    };
 
     let (p_value, delta_aicc) = if per_dataset.len() == 1 { (per_dataset[0].p_value, per_dataset[0].delta_aicc) } else { (None, None) };
 

@@ -183,7 +183,7 @@ pub(super) fn render_contingency_design(
     });
     if let Some(err) = ep.unsupported_contingency_ci_error() {
         ui.add_space(4.0);
-        let resp = ui.label(egui::RichText::new(&err).small().color(tokens.error));
+        let resp = ui.add(egui::Label::new(egui::RichText::new(&err).small().color(tokens.error)).wrap().selectable(true));
         record_widget(ui, meta, &resp, "edit.contingency.ci.error", "alert", &err, None, None, true, None, ZLayer::ModalDialog, false, None);
     }
 }
@@ -1062,7 +1062,7 @@ fn render_linear_numeric_input(
 fn render_numeric_field_errors(ui: &mut Ui, state: &StatsModalsEguiState, tokens: &Tokens, widget_ids: &[&str]) {
     for &wid in widget_ids {
         if let Some(err) = state.numeric_field_errors.get(wid) {
-            ui.label(egui::RichText::new(err).small().color(tokens.link_red));
+            ui.add(egui::Label::new(egui::RichText::new(err).small().color(tokens.link_red)).wrap().selectable(true));
         }
     }
 }

@@ -1907,7 +1907,19 @@ fn render_bottom_banner(
             (sheet_id, "result.diagnostic_banner", banner.summary.clone(), why)
         }
         BottomBannerKind::GraphClipping { sheet_id, count, details } => {
-            (sheet_id, "canvas.clipping_banner", format!("{count} chart clipping / preflight notice(s)"), details.first().cloned())
+            let unconverged_count = details.iter().filter(|d| d.starts_with("unconverged_fitted_curve:")).count();
+            let banner_summary = if unconverged_count > 0 && unconverged_count == details.len() {
+                if unconverged_count == 1 {
+                    String::from("1 fitted curve did not converge")
+                } else {
+                    format!("{unconverged_count} fitted curves did not converge")
+                }
+            } else if unconverged_count > 0 {
+                format!("{count} chart / fit notice(s)")
+            } else {
+                format!("{count} chart clipping / preflight notice(s)")
+            };
+            (sheet_id, "canvas.clipping_banner", banner_summary, details.first().cloned())
         }
         BottomBannerKind::DataLinkedRegion { sheet_id, region_count, .. } => (
             sheet_id,
@@ -1930,7 +1942,7 @@ fn render_bottom_banner(
     let text_reserve = if is_nl_result { 410.0 } else { 250.0 };
     let text_budget = (inner.width() - text_reserve).max(90.0);
     let lbl_resp = bar_ui
-        .add_sized([text_budget, inner.height()], egui::Label::new(RichText::new(&summary).small().color(text_color)).truncate())
+        .add_sized([text_budget, inner.height()], egui::Label::new(RichText::new(&summary).small().color(text_color)).truncate().selectable(true))
         .on_hover_text(&summary);
     let banner_cmd = (wid_prefix == "result.diagnostic_banner").then_some("ui.result.inspectDiagnostics");
     meta.record_response(&bar_ui, &lbl_resp, inspect_input(wid_prefix, "status", &summary, banner_cmd, None, enabled, ZLayer::FloatingOverlay));
@@ -2115,7 +2127,11 @@ fn render_bottom_banner(
                 |pop_ui| {
                     egui::Frame::popup(pop_ui.style()).fill(tokens.panel_bg).stroke(Stroke::new(1.0, border)).show(pop_ui, |inner_ui| {
                         inner_ui.set_max_width(pop_rect.width());
-                        inner_ui.label(RichText::new(detail).small().color(tokens.text_primary));
+                        inner_ui.add(egui::Label::new(RichText::new(&detail).small().color(tokens.text_primary)).wrap().selectable(true));
+                        inner_ui.add_space(4.0);
+                        if inner_ui.small_button("Copy").clicked() {
+                            inner_ui.ctx().copy_text(format!("{summary}\n{detail}"));
+                        }
                     });
                 },
             );

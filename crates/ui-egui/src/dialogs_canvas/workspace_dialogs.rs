@@ -506,9 +506,67 @@ impl AssumptionDiagnosticBanner {
             .filter(|c| matches!(c.status, ChecklistStatus::Violated | ChecklistStatus::Warn) || is_inconclusive_info_item(c))
             .collect();
 
+        let conv_item = flagged_items.iter().copied().find(|c| c.assumption == "Solver convergence");
         let ident_item = flagged_items.iter().copied().find(|c| c.assumption.starts_with("Parameter identifiability"));
-        let other_items: Vec<&curvebook_doc::ChecklistItem> =
-            flagged_items.iter().copied().filter(|c| !c.assumption.starts_with("Parameter identifiability")).collect();
+        let other_items: Vec<&curvebook_doc::ChecklistItem> = flagged_items
+            .iter()
+            .copied()
+            .filter(|c| c.assumption != "Solver convergence" && !c.assumption.starts_with("Parameter identifiability"))
+            .collect();
+
+        let has_unconverged_curves = rs.fitted_curves.iter().any(|c| !c.converged);
+        if conv_item.is_some() || has_unconverged_curves {
+            let conv_headline = format_nl_convergence_headline(rs, conv_item);
+            let mut summary = conv_headline;
+            let mut extra_names: Vec<&str> = Vec::new();
+            if let Some(id_item) = ident_item {
+                extra_names.push(id_item.assumption.as_str());
+            }
+            for item in &other_items {
+                extra_names.push(item.assumption.as_str());
+            }
+            if !extra_names.is_empty() {
+                let also_lbl = crate::i18n::tr_or_fallback(locale, "results.banner.also_warning", "Also");
+                summary = format!("{summary} {also_lbl}: {}.", extra_names.join("; "));
+            }
+            let severity = flagged_items
+                .iter()
+                .map(|c| c.status)
+                .max_by_key(|s| rank(*s))
+                .filter(|s| matches!(s, ChecklistStatus::Violated | ChecklistStatus::Warn))
+                .unwrap_or(ChecklistStatus::Violated);
+            let diagnostic_metric = conv_item
+                .and_then(|c| c.diagnostic_metric.clone())
+                .or_else(|| ident_item.and_then(|c| c.diagnostic_metric.clone()))
+                .or_else(|| other_items.first().and_then(|c| c.diagnostic_metric.clone()));
+            let mut notes = Vec::new();
+            if let Some(c_item) = conv_item {
+                let note = sanitize_diagnostics_only_text(c_item);
+                if !note.is_empty() {
+                    notes.push(note);
+                }
+            }
+            if let Some(id_item) = ident_item {
+                let note = sanitize_diagnostics_only_text(id_item);
+                if !note.is_empty() {
+                    notes.push(format!("{}: {note}", id_item.assumption));
+                }
+            }
+            for item in &other_items {
+                let note = sanitize_diagnostics_only_text(item);
+                if !note.is_empty() {
+                    notes.push(format!("{}: {note}", item.assumption));
+                }
+            }
+            return Some(Self {
+                source_result_id: rs.id.clone(),
+                severity,
+                summary,
+                diagnostic_metric,
+                limitation_note: notes.join(" "),
+                detail_tab_ids,
+            });
+        }
 
         let has_ambiguous_cells = result_sheet_has_ambiguous_nl_cells(rs);
         let ident_is_ambiguous = ident_item.is_some_and(|item| {
@@ -669,6 +727,41 @@ fn is_generic_metric_col_header(hdr: &str) -> bool {
         "ambiguous",
     ];
     METRIC_TERMS.iter().any(|term| lower.contains(term))
+}
+
+fn format_nl_convergence_headline(rs: &ResultSheet, conv_item: Option<&curvebook_doc::ChecklistItem>) -> String {
+    if let Some(item) = conv_item {
+        let trimmed = item.explanation.trim();
+        if let Some(rest) = trimmed.strip_prefix("Did not converge in ")
+            && let Some((prefix, _)) = rest.split_once(").")
+        {
+            return format!("Did not converge in {prefix}).");
+        }
+        if let Some(metric) = item.diagnostic_metric.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("Did not converge: {metric}.");
+        }
+    }
+    let total = rs.fitted_curves.len();
+    let failed_count = rs.fitted_curves.iter().filter(|c| !c.converged).count();
+    if failed_count > 0 && total > 1 {
+        let gof_headers = rs.tabs.iter().find(|t| t.id == "nonlinear_gof").map(|t| t.column_headers.as_slice());
+        let names: Vec<String> = rs
+            .fitted_curves
+            .iter()
+            .enumerate()
+            .filter(|(_, fc)| !fc.converged)
+            .map(|(i, fc)| {
+                gof_headers
+                    .filter(|h| h.len() == total)
+                    .and_then(|h| h.get(i))
+                    .cloned()
+                    .unwrap_or_else(|| format!("DS{}", fc.data_set_index.saturating_add(1)))
+            })
+            .collect();
+        let shown = if names.len() > 4 { format!("{}, …", names[..4].join(", ")) } else { names.join(", ") };
+        return format!("Did not converge in {failed_count} of {total} datasets ({shown}).");
+    }
+    String::from("Nonlinear fit did not converge.")
 }
 
 fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_doc::ChecklistItem>, locale: &str) -> String {

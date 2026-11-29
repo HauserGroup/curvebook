@@ -493,3 +493,134 @@ fn r0_36_all_tables_export_keeps_nfc_and_nfd_titles_apart() -> Result<(), Box<dy
     assert!(second.contains("1001"), "second table's data missing: {second:?}");
     Ok(())
 }
+
+#[test]
+fn failed_nonlinear_fit_unblocks_parameters_and_toast_stays_above_modal_and_copyable() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = build_xy_doc("xy-osc", "Oscillating", &[(1.0, 100.0), (2.0, 1.0), (3.0, 99.0), (4.0, 2.0), (5.0, 98.0), (6.0, 3.0)])?;
+    doc.active_sheet_id = Some(SheetId::new("xy-osc"));
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+    rt.window_mut(wid)?.execute_and_journal("analysis.run", json!({ "sheet_id": "res_1", "source_sheet_id": "xy-osc", "kind": "straight_line" }))?;
+    rt.window_mut(wid)?.execute_and_journal("sheet.select", json!({ "sheet_id": "res_1" }))?;
+    rt.window_mut(wid)?.app_mut().nav.welcome.open = false;
+    rt.window_mut(wid)?.app_mut().egui_views.launcher_open = false;
+
+    let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, wid, None));
+    h.settle(2);
+
+    // Open Parameters: Nonlinear Curve Fitting on `res_1` and switch draft to a non-converging fit.
+    {
+        let win = h.app.runtime_mut().window_mut(wid)?;
+        let doc_snap = win.app().document().clone();
+        assert!(win.app_mut().canvas_dialogs.open_edit_parameters(&doc_snap, &SheetId::new("res_1")));
+        if let Some(draft) = win.app_mut().canvas_dialogs.edit_params.draft.as_mut()
+            && let AnalysisKind::NonlinearRegression(nl) = &mut draft.kind
+        {
+            nl.equation_id = String::from("log_agonist_vs_response_4pl");
+            nl.max_iters = 1;
+        }
+    }
+    h.settle(2);
+    assert!(matches!(h.app.runtime().window(wid)?.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
+
+    // 1. Click "Update Fit" (Apply) while Parameters stays open: failure toast appears ABOVE modal scrim.
+    let apply_center = h.app.inspect_meta().find_by_widget_id("modal.apply").ok_or("missing modal.apply")?.clipped_rect.center();
+    let _ = h.click_pos(apply_center);
+    assert!(
+        matches!(h.app.runtime().window(wid)?.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }),
+        "Update Fit (Apply) should keep Parameters open"
+    );
+    let banner_msg = h.app.status_banner().ok_or("expected non-blocking failure toast after Update Fit")?.to_owned();
+    assert!(banner_msg.contains("analysis `res_1` failed (solver_failed):"), "unexpected toast: {banner_msg:?}");
+
+    // Verify `desktop.status_banner` is on `Order::Tooltip` strictly above the open modal layer (never shadowed).
+    let toast_layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("desktop.status_banner"));
+    let (top_modal, above_modal, toast_rect) =
+        h.ctx.memory(|mem| (mem.top_modal_layer(), mem.is_above_modal_layer(toast_layer), mem.area_rect(egui::Id::unique("desktop.status_banner"))));
+    assert!(top_modal.is_some(), "expected active modal layer while Parameters is open");
+    assert!(above_modal, "status banner toast must sit above the modal layer so the scrim cannot shadow or block it");
+    let toast_rect = toast_rect.ok_or("expected desktop.status_banner area rect")?;
+
+    // 2. Highlight text inside the toast while Parameters is still open, and invoke `edit.copy`:
+    //    it must NOT clear `status_banner` and must emit `OutputCommand::CopyText`.
+    let drag_start = egui::pos2(toast_rect.left() + 16.0, toast_rect.center().y);
+    let drag_end = egui::pos2((toast_rect.left() + 160.0).min(toast_rect.right() - 80.0), toast_rect.center().y);
+    let _ = h.step_events(vec![
+        egui::Event::PointerMoved(drag_start),
+        egui::Event::PointerButton { pos: drag_start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(drag_end),
+        egui::Event::PointerButton { pos: drag_end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+    ]);
+    assert!(
+        curvebook_ui_egui::egui_shell::has_label_text_selection(&h.ctx),
+        "dragging across desktop status banner text must select text even while Parameters modal is open"
+    );
+    let ctx_clone = h.ctx.clone();
+    h.app.trigger_menu_action(&ctx_clone, "edit.copy");
+    assert!(h.app.status_banner().is_some(), "edit.copy with selected toast text must not dismiss the status banner");
+    let copy_out = h.step_events(Vec::new());
+    let copied_via_shortcut: Vec<String> = copy_out
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        copied_via_shortcut.iter().any(|t| !t.is_empty() && banner_msg.contains(t.as_str())),
+        "edit.copy must copy highlighted substring from status banner; got {copied_via_shortcut:?}"
+    );
+
+    // 3. Click the toast's "Copy" button while Parameters is open and verify full message is copied.
+    let copy_btn_pos = egui::pos2(toast_rect.right() - 52.0, toast_rect.center().y);
+    let _ = h.click_pos(copy_btn_pos);
+    assert_eq!(h.app.runtime().clipboard_text(), Some(banner_msg.as_str()), "clicking Copy on toast must copy the full message");
+
+    // 4. Click "×" on the toast while Parameters is open and verify it dismisses cleanly.
+    let dismiss_btn_pos = egui::pos2(toast_rect.right() - 18.0, toast_rect.center().y);
+    let _ = h.click_pos(dismiss_btn_pos);
+    assert_eq!(h.app.status_banner(), None, "clicking × on toast must dismiss it even while Parameters is open");
+
+    // 5. Click OK on Parameters with the failing nonlinear fit: modal MUST close and surface the non-blocking toast.
+    let ok_center = h.app.inspect_meta().find_by_widget_id("modal.ok").ok_or("missing modal.ok")?.clipped_rect.center();
+    let _ = h.click_pos(ok_center);
+    assert_eq!(
+        h.app.runtime().window(wid)?.app().canvas_dialogs.active_dialog,
+        ActiveDialog::None,
+        "Parameters modal must close on OK even when nonlinear fit fails to converge"
+    );
+    assert!(
+        matches!(
+            h.app.runtime().window(wid)?.app().document().result_sheet(&SheetId::new("res_1")).map(|r| &r.status),
+            Some(ResultStatus::Failed { code: curvebook_doc::ErrorCode::SolverFailed, .. })
+        ),
+        "failed fit must be committed on res_1"
+    );
+    assert!(
+        h.app.status_banner().is_some_and(|s| s.contains("analysis `res_1` failed (solver_failed):")),
+        "status banner must surface non-blocking failure notice after OK, got {:?}",
+        h.app.status_banner()
+    );
+
+    // 6. Reopen Parameters, switch back to a converging model, click OK: stale failure toast clears.
+    {
+        let win = h.app.runtime_mut().window_mut(wid)?;
+        let doc_snap = win.app().document().clone();
+        assert!(win.app_mut().canvas_dialogs.open_edit_parameters(&doc_snap, &SheetId::new("res_1")));
+        if let Some(draft) = win.app_mut().canvas_dialogs.edit_params.draft.as_mut()
+            && let AnalysisKind::NonlinearRegression(nl) = &mut draft.kind
+        {
+            nl.equation_id = String::from("straight_line");
+            nl.max_iters = 500;
+        }
+    }
+    h.settle(2);
+    let ok_center_2 = h.app.inspect_meta().find_by_widget_id("modal.ok").ok_or("missing modal.ok (2)")?.clipped_rect.center();
+    let _ = h.click_pos(ok_center_2);
+    assert_eq!(h.app.runtime().window(wid)?.app().canvas_dialogs.active_dialog, ActiveDialog::None);
+    assert_eq!(h.app.runtime().window(wid)?.app().document().result_sheet(&SheetId::new("res_1")).map(|r| &r.status), Some(&ResultStatus::UpToDate));
+    assert_eq!(h.app.status_banner(), None, "fixing the fit must clear the stale failure toast for res_1");
+    Ok(())
+}

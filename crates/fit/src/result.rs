@@ -593,7 +593,11 @@ pub fn execute_nonlinear_analysis(
 
     let fit = fit_nonlinear(model.as_ref(), &datasets, hooks, &config)?;
     if config.method == curvebook_doc::FitMethod::PoissonDeviance
-        && fit.datasets.iter().any(|ds| ds.y_hat.iter().any(|&yh| !yh.is_finite() || yh <= 0.0))
+        && !fit.has_partial_independent_convergence()
+        && fit.datasets.iter().any(|ds| {
+            ds.y_hat.iter().any(|&yh| !yh.is_finite() || yh <= 0.0)
+                || ds.failure_reason.as_deref().is_some_and(|r| r.contains("strictly positive fitted means"))
+        })
     {
         return Err(FitError::ImpossibleWeights {
             reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
@@ -643,11 +647,16 @@ pub fn execute_nonlinear_analysis(
                 spec.p_value_format,
             );
         } else {
+            let reason = if fit.has_partial_independent_convergence() {
+                "Skipped model comparison because one or more datasets did not converge."
+            } else {
+                "Skipped model comparison because the primary nonlinear fit did not converge."
+            };
             result.checklist.push(ChecklistItem {
                 assumption: "Model comparison".to_owned(),
                 status: ChecklistStatus::Violated,
                 diagnostic_metric: None,
-                explanation: "Skipped model comparison because the primary nonlinear fit did not converge.".to_owned(),
+                explanation: reason.to_owned(),
                 remediation: None,
             });
         }
@@ -691,24 +700,32 @@ pub fn execute_nonlinear_analysis(
         result.observation_accounting = Some(acc);
     }
 
-    result.status = match fit.status {
-        FitStatus::Converged | FitStatus::Ambiguous => ResultStatus::UpToDate,
-        FitStatus::HitMaxIters => ResultStatus::Failed {
-            code: ErrorCode::SolverFailed,
-            message: format!("Nonlinear regression reached the maximum iteration limit ({}) without converging", fit.iterations),
-        },
-        FitStatus::Diverged => ResultStatus::Failed {
-            code: ErrorCode::SolverFailed,
-            message: "Nonlinear regression diverged or stalled before reaching convergence".to_owned(),
-        },
-        FitStatus::BadInitialValues => ResultStatus::Failed {
-            code: ErrorCode::SolverFailed,
-            message: "Nonlinear regression failed due to invalid initial parameter values".to_owned(),
-        },
-        FitStatus::ImpossibleWeights => ResultStatus::Failed {
-            code: ErrorCode::SolverFailed,
-            message: "Nonlinear regression failed due to invalid or non-finite observation weights".to_owned(),
-        },
+    result.status = if fit.status.is_converged_or_ambiguous() || fit.has_partial_independent_convergence() {
+        ResultStatus::UpToDate
+    } else {
+        match fit.status {
+            FitStatus::Converged | FitStatus::Ambiguous => ResultStatus::UpToDate,
+            FitStatus::HitMaxIters => ResultStatus::Failed {
+                code: ErrorCode::SolverFailed,
+                message: format!("Nonlinear regression reached the maximum iteration limit ({}) without converging", fit.iterations),
+            },
+            FitStatus::Diverged => ResultStatus::Failed {
+                code: ErrorCode::SolverFailed,
+                message: "Nonlinear regression diverged or stalled before reaching convergence".to_owned(),
+            },
+            FitStatus::BadInitialValues => ResultStatus::Failed {
+                code: ErrorCode::SolverFailed,
+                message: "Nonlinear regression failed due to invalid initial parameter values".to_owned(),
+            },
+            FitStatus::ImpossibleWeights => ResultStatus::Failed {
+                code: ErrorCode::SolverFailed,
+                message: "Nonlinear regression failed due to invalid or non-finite observation weights".to_owned(),
+            },
+            FitStatus::InsufficientData => ResultStatus::Failed {
+                code: ErrorCode::SolverFailed,
+                message: "Nonlinear regression failed due to insufficient observations".to_owned(),
+            },
+        }
     };
     Ok(result)
 }
@@ -815,12 +832,45 @@ fn fmt_fit_scalar(value: f64, sig_figs: Option<u8>) -> String {
 }
 
 fn dataset_ci_unavailable(fit: &NonlinearFitResult, dataset_index: Option<usize>) -> bool {
-    if fit.df == 0 || !matches!(fit.status, FitStatus::Converged | FitStatus::Ambiguous) {
-        return true;
+    if let Some(ds) = dataset_index.and_then(|idx| fit.datasets.iter().find(|d| d.data_set_index == idx)) {
+        return ds.df == 0 || !ds.is_converged_or_ambiguous();
     }
-    dataset_index
-        .and_then(|idx| fit.datasets.iter().find(|d| d.data_set_index == idx))
-        .is_some_and(|ds| ds.df == 0 || !matches!(ds.status, FitStatus::Converged | FitStatus::Ambiguous))
+    fit.df == 0 || !fit.status.is_converged_or_ambiguous()
+}
+
+fn dataset_failure_short_status(ds: &FittedDatasetResult) -> &'static str {
+    match ds.status {
+        FitStatus::Converged => "Converged",
+        FitStatus::Ambiguous => "Ambiguous",
+        FitStatus::HitMaxIters => "Not converged (max iterations)",
+        FitStatus::Diverged => "Not converged (diverged)",
+        FitStatus::BadInitialValues => "Failed (bad initial values)",
+        FitStatus::ImpossibleWeights => "Failed (impossible weights)",
+        FitStatus::InsufficientData => "Failed (insufficient data)",
+    }
+}
+
+fn dataset_failure_cell_text(ds: &FittedDatasetResult) -> &'static str {
+    match ds.status {
+        FitStatus::Converged | FitStatus::Ambiguous => "",
+        FitStatus::HitMaxIters | FitStatus::Diverged => "Not converged",
+        FitStatus::BadInitialValues => "Failed (bad initial values)",
+        FitStatus::ImpossibleWeights => "Failed (impossible weights)",
+        FitStatus::InsufficientData => "Failed (insufficient data)",
+    }
+}
+
+fn dataset_failure_detail(ds: &FittedDatasetResult, raw_iterate: Option<f64>, sig_figs: Option<u8>) -> String {
+    let mut parts = vec![format!("Fit status: {}", dataset_failure_short_status(ds))];
+    if let Some(reason) = ds.failure_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(reason.to_owned());
+    } else if ds.status == FitStatus::HitMaxIters && ds.iterations > 0 {
+        parts.push(format!("Reached maximum iteration limit ({})", ds.iterations));
+    }
+    if let Some(raw) = raw_iterate.filter(|v| v.is_finite()) {
+        parts.push(format!("last solver iterate = {}", fmt_fit_scalar(raw, sig_figs)));
+    }
+    parts.join("; ")
 }
 
 /// Relative span threshold (`(upper - lower) > VERY_WIDE_CI_SPAN_FACTOR * max(|estimate|, 1)`)
@@ -960,6 +1010,29 @@ fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &NonlinearFitRe
 
     for (row_idx, p) in fit.parameters.iter().enumerate() {
         let mut label = parameter_display_label(fit, &ds_names, &p.name, p.dataset_index);
+        let param_ds = p.dataset_index.and_then(|idx| fit.datasets.iter().find(|d| d.data_set_index == idx));
+        let failed_ds = param_ds.filter(|ds| !ds.is_converged_or_ambiguous());
+        if let Some(ds) = failed_ds {
+            if p.notes.contains(&ParameterNote::Unstable) {
+                label.push_str(" (Unstable)");
+            }
+            let status_cell = text_cell(dataset_failure_cell_text(ds));
+            let ci_unavail = ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable);
+            if show_se {
+                tab.push_row(label, [status_cell, ResultCell::Empty, ci_unavail, ResultCell::Empty, ResultCell::Empty]);
+            } else {
+                tab.push_row(label, [status_cell, ci_unavail, ResultCell::Empty, ResultCell::Empty]);
+            }
+            result.cell_details.push(ResultCellDetail {
+                tab_id: String::from("nonlinear_parameters"),
+                row: row_idx,
+                col: 0,
+                raw_value: p.estimate.is_finite().then_some(p.estimate),
+                detail: dataset_failure_detail(ds, p.estimate.is_finite().then_some(p.estimate), sig_figs),
+            });
+            emitted_scalars.insert((p.name.to_ascii_lowercase(), p.dataset_index));
+            continue;
+        }
         let flagged_unstable = should_mask_parameter_as_unstable(p, fit, ident_mode);
         if p.notes.contains(&ParameterNote::Unstable) || (flagged_unstable && unstable_as_text) {
             label.push_str(" (Unstable)");
@@ -1037,6 +1110,9 @@ fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &NonlinearFitRe
     // `AntagConc [DS1]`) with `data_set_index: Some(ds_res.data_set_index)` so TeX substitution
     // and scalar lookups resolve each dataset's constant cleanly.
     for ds_res in &fit.datasets {
+        if !ds_res.is_converged_or_ambiguous() {
+            continue;
+        }
         for (pname, &pval) in ds_res.param_names.iter().zip(ds_res.params.iter()) {
             if !pval.is_finite() {
                 continue;
@@ -1049,6 +1125,17 @@ fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &NonlinearFitRe
         }
     }
 
+    let param_footnote = build_nonlinear_parameter_footnote(fit, nl_spec, is_robust, show_se, sig_figs);
+    result.tabs.push(tab.footnote(param_footnote).build());
+}
+
+fn build_nonlinear_parameter_footnote(
+    fit: &NonlinearFitResult,
+    nl_spec: &NonlinearFitSpec,
+    is_robust: bool,
+    show_se: bool,
+    sig_figs: Option<u8>,
+) -> String {
     let sy_x_str = if is_robust {
         fit.rsdr.filter(|v| v.is_finite()).map_or_else(
             || "Not applicable (NotApplicableInRobustMode)".to_owned(),
@@ -1061,28 +1148,30 @@ fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &NonlinearFitRe
     };
 
     let status_part = if let Some(conv_summary) = dataset_convergence_summary(fit) {
-        format!("Status: {:?} ({conv_summary})", fit.status)
+        if fit.has_partial_independent_convergence() {
+            format!("Status: Partial convergence ({conv_summary})")
+        } else {
+            format!("Status: {:?} ({conv_summary})", fit.status)
+        }
     } else {
         format!("Status: {:?}", fit.status)
     };
-    let mut param_footnote = format!(
-        "{status_part}; Iterations = {}; DF = {}; R² = {}; Sy.x = {}; RSS = {}",
-        fit.iterations,
-        fit.df,
-        fmt_fit_scalar(fit.r_squared, sig_figs),
-        sy_x_str,
-        fmt_fit_scalar(fit.rss, sig_figs)
-    );
-    if nonlinear_uses_weighted_objective(fit, nl_spec) {
+    let r2_str = if fit.r_squared.is_finite() { fmt_fit_scalar(fit.r_squared, sig_figs) } else { String::from("N/A") };
+    let rss_str = if fit.rss.is_finite() { fmt_fit_scalar(fit.rss, sig_figs) } else { String::from("N/A") };
+    let mut param_footnote =
+        format!("{status_part}; Iterations = {}; DF = {}; R² = {}; Sy.x = {}; RSS = {}", fit.iterations, fit.df, r2_str, sy_x_str, rss_str);
+    if nonlinear_uses_weighted_objective(fit, nl_spec) && fit.weighted_ss.is_finite() {
         let obj_lbl = if fit.fit_method == curvebook_doc::FitMethod::PoissonDeviance { "Poisson Deviance" } else { "Weighted SS" };
         param_footnote.push_str(&format!("; {obj_lbl} = {}", fmt_fit_scalar(fit.weighted_ss, sig_figs)));
+    }
+    if fit.has_partial_independent_convergence() {
+        param_footnote.push_str(" (summary statistics pooled over converged datasets only)");
     }
     if !show_se && !is_robust {
         param_footnote
             .push_str("; asymptotic SEs omitted under profile-likelihood CIs (enable show_standard_errors or switch to Wald CIs to display)");
     }
-
-    result.tabs.push(tab.footnote(param_footnote).build());
+    param_footnote
 }
 
 /// Fill the nonlinear result tabs and checklist. Checklist thresholds are heuristics, not
@@ -1090,6 +1179,10 @@ fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &NonlinearFitRe
 /// measure is described by Motulsky & Christopoulos 2004), and `|g1| > 1` flags strong
 /// nonlinearity on the interpretation scale for Hougaard's skewness given by Ratkowsky (1990).
 fn evaluate_dataset_fit_flags(fit: &NonlinearFitResult, ds: &FittedDatasetResult, rules: &FitFlagRules) -> crate::solver::FitFlagOutcome {
+    if !ds.is_converged_or_ambiguous() {
+        let reason = ds.failure_reason.clone().unwrap_or_else(|| format!("Fit status: {}.", dataset_failure_short_status(ds)));
+        return crate::solver::FitFlagOutcome { flagged: true, reasons: vec![reason] };
+    }
     let mut reasons = Vec::new();
     if let Some(min_r2) = rules.min_r_squared
         && ds.r_squared.is_finite()
@@ -1157,31 +1250,102 @@ fn append_independent_nonlinear_gof_tab(
     let ds_names = dataset_display_names(fit);
     let headers: Vec<String> = fit.datasets.iter().map(|ds| ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| ds.label.clone())).collect();
     let mut gof = TabBuilder::new("nonlinear_gof", "Goodness of Fit", ResultTabKind::MainSummary).headers(headers);
-
-    gof.push_row("Degrees of Freedom", fit.datasets.iter().map(|ds| num_cell(ds.df as f64)));
-    gof.push_row("R squared", fit.datasets.iter().map(|ds| num_cell(ds.r_squared)));
-    gof.push_row("Sum of Squares (RSS)", fit.datasets.iter().map(|ds| num_cell(ds.ss_residual)));
-    gof.push_row("Sy.x", fit.datasets.iter().map(|ds| if is_robust { na_cell() } else { num_cell(ds.sy_x) }));
-    if is_robust && fit.datasets.iter().any(|ds| ds.rsdr.is_some_and(f64::is_finite)) {
-        gof.push_row("RSDR (Robust SD of residuals)", fit.datasets.iter().map(|ds| opt_num_cell(ds.rsdr.filter(|v| v.is_finite()))));
+    let has_failed_ds = fit.datasets.iter().any(|ds| !ds.is_converged_or_ambiguous());
+    if has_failed_ds {
+        gof.push_row("Fit status", fit.datasets.iter().map(|ds| text_cell(dataset_failure_short_status(ds))));
+        for (col_idx, ds) in fit.datasets.iter().enumerate() {
+            if !ds.is_converged_or_ambiguous() {
+                result.cell_details.push(ResultCellDetail {
+                    tab_id: String::from("nonlinear_gof"),
+                    row: 0,
+                    col: col_idx,
+                    raw_value: None,
+                    detail: dataset_failure_detail(ds, None, nl_spec.output_significant_digits),
+                });
+            }
+        }
     }
-    gof.push_row("AICc", fit.datasets.iter().map(|ds| if is_robust { na_cell() } else { opt_num_cell(ds.aic_c) }));
-    gof.push_row("BIC", fit.datasets.iter().map(|ds| if is_robust { na_cell() } else { opt_num_cell(ds.bic) }));
+
+    gof.push_row(
+        "Degrees of Freedom",
+        fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.df as f64) } else { ResultCell::Empty }),
+    );
+    gof.push_row(
+        "R squared",
+        fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.r_squared) } else { ResultCell::Empty }),
+    );
+    gof.push_row(
+        "Sum of Squares (RSS)",
+        fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.ss_residual) } else { ResultCell::Empty }),
+    );
+    gof.push_row(
+        "Sy.x",
+        fit.datasets.iter().map(|ds| {
+            if !ds.is_converged_or_ambiguous() {
+                ResultCell::Empty
+            } else if is_robust {
+                na_cell()
+            } else {
+                num_cell(ds.sy_x)
+            }
+        }),
+    );
+    if is_robust && fit.datasets.iter().any(|ds| ds.is_converged_or_ambiguous() && ds.rsdr.is_some_and(f64::is_finite)) {
+        gof.push_row(
+            "RSDR (Robust SD of residuals)",
+            fit.datasets
+                .iter()
+                .map(|ds| if ds.is_converged_or_ambiguous() { opt_num_cell(ds.rsdr.filter(|v| v.is_finite())) } else { ResultCell::Empty }),
+        );
+    }
+    gof.push_row(
+        "AICc",
+        fit.datasets.iter().map(|ds| {
+            if !ds.is_converged_or_ambiguous() {
+                ResultCell::Empty
+            } else if is_robust {
+                na_cell()
+            } else {
+                opt_num_cell(ds.aic_c)
+            }
+        }),
+    );
+    gof.push_row(
+        "BIC",
+        fit.datasets.iter().map(|ds| {
+            if !ds.is_converged_or_ambiguous() {
+                ResultCell::Empty
+            } else if is_robust {
+                na_cell()
+            } else {
+                opt_num_cell(ds.bic)
+            }
+        }),
+    );
     gof.push_row("Number of points analyzed", fit.datasets.iter().map(|ds| num_cell(ds.n_obs as f64)));
     if weighted_obj {
         let label = if is_poisson { "Poisson Deviance" } else { "Weighted Sum of Squares" };
-        gof.push_row(label, fit.datasets.iter().map(|ds| num_cell(ds.weighted_ss)));
+        gof.push_row(
+            label,
+            fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.weighted_ss) } else { ResultCell::Empty }),
+        );
         gof.push_footnote(weighted_footnote);
     }
-    if fit.datasets.iter().any(|ds| ds.runs_test.is_some()) {
+    if fit.datasets.iter().any(|ds| ds.is_converged_or_ambiguous() && ds.runs_test.is_some()) {
         gof.push_row(
             "Runs test P value",
-            fit.datasets.iter().map(|ds| ds.runs_test.as_ref().map_or(ResultCell::Empty, |r| p_cell(r.p_too_few_runs, p_fmt))),
+            fit.datasets.iter().map(|ds| {
+                if !ds.is_converged_or_ambiguous() {
+                    ResultCell::Empty
+                } else {
+                    ds.runs_test.as_ref().map_or(ResultCell::Empty, |r| p_cell(r.p_too_few_runs, p_fmt))
+                }
+            }),
         );
     }
 
     let mut norm_test_names: Vec<String> = Vec::new();
-    for ds in &fit.datasets {
+    for ds in fit.datasets.iter().filter(|ds| ds.is_converged_or_ambiguous()) {
         for norm in [&ds.normality, &ds.normality_anderson_darling, &ds.normality_lilliefors_ks].into_iter().flatten() {
             if !norm_test_names.contains(&norm.test_name) {
                 norm_test_names.push(norm.test_name.clone());
@@ -1192,6 +1356,9 @@ fn append_independent_nonlinear_gof_tab(
         gof.push_row(
             format!("Normality ({test_name}) P value"),
             fit.datasets.iter().map(|ds| {
+                if !ds.is_converged_or_ambiguous() {
+                    return ResultCell::Empty;
+                }
                 [&ds.normality, &ds.normality_anderson_darling, &ds.normality_lilliefors_ks]
                     .into_iter()
                     .flatten()
@@ -1201,14 +1368,26 @@ fn append_independent_nonlinear_gof_tab(
         );
     }
 
-    if fit.datasets.iter().any(|ds| ds.homoscedasticity.is_some()) {
+    if fit.datasets.iter().any(|ds| ds.is_converged_or_ambiguous() && ds.homoscedasticity.is_some()) {
         gof.push_row(
             "Homoscedasticity (Spearman rho)",
-            fit.datasets.iter().map(|ds| ds.homoscedasticity.as_ref().map_or(ResultCell::Empty, |h| num_cell(h.spearman_rho))),
+            fit.datasets.iter().map(|ds| {
+                if !ds.is_converged_or_ambiguous() {
+                    ResultCell::Empty
+                } else {
+                    ds.homoscedasticity.as_ref().map_or(ResultCell::Empty, |h| num_cell(h.spearman_rho))
+                }
+            }),
         );
         gof.push_row(
             "Homoscedasticity P value",
-            fit.datasets.iter().map(|ds| ds.homoscedasticity.as_ref().map_or(ResultCell::Empty, |h| p_cell(h.p_value, p_fmt))),
+            fit.datasets.iter().map(|ds| {
+                if !ds.is_converged_or_ambiguous() {
+                    ResultCell::Empty
+                } else {
+                    ds.homoscedasticity.as_ref().map_or(ResultCell::Empty, |h| p_cell(h.p_value, p_fmt))
+                }
+            }),
         );
     }
     if fit.n_outliers_excluded > 0 {
@@ -1338,7 +1517,9 @@ fn populate_nonlinear_result_sheet(
         if let Some(overlay) = &ds_res.curve_overlay {
             result.fitted_curves.push(overlay.clone());
         }
-        if let Some(derived) = fit.derived_scalars.get(idx) {
+        if ds_res.is_converged_or_ambiguous()
+            && let Some(derived) = fit.derived_scalars.get(idx)
+        {
             for d in derived {
                 if d.value.is_finite() {
                     result.scalars.push(ResultScalarEntry {
@@ -1731,14 +1912,15 @@ fn expand_row_outlier_subcolumns(sheet: &DataSheet, col: usize, row: usize) -> V
 /// parameter in the equation's own X scale. See Sebaugh (2011), Pharmaceutical Statistics
 /// 10:128–134, doi:10.1002/pst.426, for the importance of concentration coverage.
 fn append_midpoint_extrapolation_checks(result: &mut ResultSheet, fit: &NonlinearFitResult) {
-    if !matches!(fit.status, FitStatus::Converged | FitStatus::Ambiguous) {
+    if !fit.status.is_converged_or_ambiguous() && !fit.has_partial_independent_convergence() {
         return;
     }
     for param in &fit.parameters {
         if !matches!(param.name.as_str(), "EC50" | "IC50" | "LogEC50" | "LogIC50") || !param.estimate.is_finite() {
             continue;
         }
-        for ds in fit.datasets.iter().filter(|ds| param.dataset_index.is_none_or(|index| index == ds.data_set_index)) {
+        for ds in fit.datasets.iter().filter(|ds| ds.is_converged_or_ambiguous() && param.dataset_index.is_none_or(|index| index == ds.data_set_index))
+        {
             let Some((min, max)) = ds.observed_x_range else {
                 continue;
             };
@@ -1757,6 +1939,44 @@ fn append_midpoint_extrapolation_checks(result: &mut ResultSheet, fit: &Nonlinea
 }
 
 fn solver_convergence_item(fit: &NonlinearFitResult) -> Option<ChecklistItem> {
+    if fit.status.is_converged_or_ambiguous() {
+        return None;
+    }
+    if fit.datasets.len() > 1 {
+        let ds_names = dataset_display_names(fit);
+        let failed: Vec<(String, &FittedDatasetResult)> = fit
+            .datasets
+            .iter()
+            .filter(|ds| !ds.is_converged_or_ambiguous())
+            .map(|ds| (ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| ds.label.clone()), ds))
+            .collect();
+        if !failed.is_empty() {
+            let names: Vec<&str> = failed.iter().map(|(n, _)| n.as_str()).collect();
+            let details: Vec<String> = failed
+                .iter()
+                .map(|(name, ds)| {
+                    let short = dataset_failure_short_status(ds);
+                    match ds.failure_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(reason) => format!("{name}: {short} — {reason}"),
+                        None => format!("{name}: {short}"),
+                    }
+                })
+                .collect();
+            let total = fit.datasets.len();
+            let prefix = if failed.len() == total {
+                format!("Did not converge in all {total} datasets ({}).", names.join(", "))
+            } else {
+                format!("Did not converge in {} of {total} datasets ({}).", failed.len(), names.join(", "))
+            };
+            return Some(ChecklistItem {
+                assumption: "Solver convergence".to_owned(),
+                status: ChecklistStatus::Violated,
+                diagnostic_metric: Some(format!("{} of {total} datasets ({})", failed.len(), names.join(", "))),
+                explanation: format!("{prefix} {}", details.join("; ")),
+                remediation: None,
+            });
+        }
+    }
     let explanation = match fit.status {
         FitStatus::HitMaxIters => format!(
             "The nonlinear solver stopped after reaching the maximum iteration limit ({}) before satisfying convergence tolerances.",
@@ -1765,6 +1985,7 @@ fn solver_convergence_item(fit: &NonlinearFitResult) -> Option<ChecklistItem> {
         FitStatus::Diverged => "The nonlinear solver diverged or stalled before reaching a stationary minimum.".to_owned(),
         FitStatus::BadInitialValues => "Initial parameter values failed to evaluate inside the valid model domain.".to_owned(),
         FitStatus::ImpossibleWeights => "Observation weights were non-finite, zero, or incompatible with the data.".to_owned(),
+        FitStatus::InsufficientData => "Dataset contained fewer active observations than required to fit the model.".to_owned(),
         FitStatus::Converged | FitStatus::Ambiguous => return None,
     };
     Some(ChecklistItem {
@@ -1780,6 +2001,9 @@ fn ambiguous_multi_dataset_checklist_item(fit: &NonlinearFitResult, reasons: &[S
     let ds_names = dataset_display_names(fit);
     let mut failing_names: Vec<String> = Vec::new();
     for ds in &fit.datasets {
+        if !ds.is_converged_or_ambiguous() && !matches!(ds.identifiability, FitIdentifiability::Ambiguous { .. }) {
+            continue;
+        }
         let ds_has_unstable = fit.parameters.iter().any(|p| {
             p.dataset_index == Some(ds.data_set_index) && (p.notes.contains(&ParameterNote::Unstable) || p.notes.contains(&ParameterNote::Ambiguous))
         });
@@ -1834,6 +2058,7 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
             })
             .collect();
     }
+    let partial = fit.has_partial_independent_convergence();
     let item = if fit.status == FitStatus::Ambiguous || fit.covariance.ambiguous {
         if fit.datasets.len() > 1 {
             return vec![ambiguous_multi_dataset_checklist_item(fit, &[String::from("One or more parameters are redundant or unidentifiable.")])];
@@ -1845,7 +2070,7 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
             explanation: "Fit is ambiguous; one or more parameters are redundant or unidentifiable.".to_owned(),
             remediation: None,
         }
-    } else if !matches!(fit.status, FitStatus::Converged | FitStatus::Ambiguous) {
+    } else if !fit.status.is_converged_or_ambiguous() && !partial {
         ChecklistItem {
             assumption: "Parameter identifiability".to_owned(),
             status: ChecklistStatus::Warn,
@@ -1853,7 +2078,7 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
             explanation: "Parameter identifiability was not assessed because the nonlinear solver did not converge.".to_owned(),
             remediation: None,
         }
-    } else if fit.parameters.iter().any(|p| p.dependency > 0.99) {
+    } else if fit.parameters.iter().any(|p| p.dependency.is_finite() && p.dependency > 0.99) {
         ChecklistItem {
             assumption: "Multicollinearity (Dependency)".to_owned(),
             status: ChecklistStatus::Warn,
@@ -1861,12 +2086,24 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
             explanation: "Strong correlation among parameters may widen confidence intervals.".to_owned(),
             remediation: None,
         }
-    } else if fit.identifiability == FitIdentifiability::Identifiable && fit.status == FitStatus::Converged {
+    } else if (fit.identifiability == FitIdentifiability::Identifiable && fit.status == FitStatus::Converged)
+        || (partial
+            && fit
+                .datasets
+                .iter()
+                .filter(|ds| ds.is_converged_or_ambiguous() && ds.k_free > 0)
+                .all(|ds| ds.identifiability == FitIdentifiability::Identifiable)
+            && fit.datasets.iter().any(|ds| ds.is_converged_or_ambiguous() && ds.identifiability == FitIdentifiability::Identifiable))
+    {
         ChecklistItem {
             assumption: "Parameter identifiability".to_owned(),
             status: ChecklistStatus::Pass,
             diagnostic_metric: None,
-            explanation: "All free parameters are cleanly identifiable.".to_owned(),
+            explanation: if partial {
+                "All free parameters in converged datasets are cleanly identifiable.".to_owned()
+            } else {
+                "All free parameters are cleanly identifiable.".to_owned()
+            },
             remediation: None,
         }
     } else {
@@ -1892,7 +2129,17 @@ fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &NonlinearFitResult
     result.checklist.extend(parameter_identifiability_checklist_items(fit, is_robust));
 
     if !is_robust
-        && let Some(max_g1) = fit.parameters.iter().map(|p| p.hougaard_g1.abs()).filter(|v| v.is_finite()).reduce(f64::max)
+        && let Some(max_g1) = fit
+            .parameters
+            .iter()
+            .filter(|p| {
+                p.dataset_index
+                    .and_then(|idx| fit.datasets.iter().find(|d| d.data_set_index == idx))
+                    .map_or(fit.status.is_converged_or_ambiguous(), FittedDatasetResult::is_converged_or_ambiguous)
+            })
+            .map(|p| p.hougaard_g1.abs())
+            .filter(|v| v.is_finite())
+            .reduce(f64::max)
         && max_g1 > 1.0
     {
         result.checklist.push(ChecklistItem {
@@ -1906,6 +2153,9 @@ fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &NonlinearFitResult
 
     if fit.datasets.len() > 1 {
         for ds in &fit.datasets {
+            if !ds.is_converged_or_ambiguous() {
+                continue;
+            }
             if let Some(ds_runs) = &ds.runs_test {
                 result.checklist.push(ChecklistItem {
                     assumption: format!("Runs test for systematic deviation ({})", ds.label),
@@ -2114,18 +2364,16 @@ struct ParamSummaryRow {
     se: f64,
     ci_cell: ResultCell,
     is_unstable: bool,
+    not_converged_label: Option<&'static str>,
+    failure_detail: Option<String>,
 }
 
-/// Emit an analyzable parameter summary `ResultTab` and companion `analyzable_data` (`XyTable`
-/// when all dataset column titles parse to finite numeric values, `ColumnTable` otherwise; §2.5.3).
-fn append_parameter_summary_tab_and_data(
-    result: &mut ResultSheet,
+fn collect_parameter_summary_rows(
     fit: &NonlinearFitResult,
     datasets: &[DatasetSeries],
     target_param: &str,
-    show_se: bool,
     nl_spec: &NonlinearFitSpec,
-) {
+) -> Vec<ParamSummaryRow> {
     let ds_names = dataset_display_names(fit);
     let ident_mode = nl_spec.effective_identifiability_mode();
     let unstable_as_text = !matches!(ident_mode, Some(IdentifiabilityMode::IdentifyAmbiguousFits | IdentifiabilityMode::ReportAll));
@@ -2133,6 +2381,25 @@ fn append_parameter_summary_tab_and_data(
     for (idx, ds_res) in fit.datasets.iter().enumerate() {
         let label = ds_names.get(&ds_res.data_set_index).cloned().unwrap_or_else(|| ds_res.label.clone());
         let title_x = datasets.iter().find(|d| d.data_set_index == ds_res.data_set_index).and_then(|d| d.column_title_value);
+        if !ds_res.is_converged_or_ambiguous() {
+            let raw_est = fit
+                .parameters
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(target_param) && p.dataset_index == Some(ds_res.data_set_index))
+                .map_or(f64::NAN, |p| p.estimate);
+            rows_data.push(ParamSummaryRow {
+                label,
+                title_x,
+                est: raw_est,
+                prefix: None,
+                se: f64::NAN,
+                ci_cell: ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable),
+                is_unstable: false,
+                not_converged_label: Some(dataset_failure_cell_text(ds_res)),
+                failure_detail: Some(dataset_failure_detail(ds_res, raw_est.is_finite().then_some(raw_est), nl_spec.output_significant_digits)),
+            });
+            continue;
+        }
         if let Some(p) = fit
             .parameters
             .iter()
@@ -2145,7 +2412,17 @@ fn append_parameter_summary_tab_and_data(
             } else {
                 ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable)
             };
-            rows_data.push(ParamSummaryRow { label, title_x, est: p.estimate, prefix, se: p.se, ci_cell, is_unstable });
+            rows_data.push(ParamSummaryRow {
+                label,
+                title_x,
+                est: p.estimate,
+                prefix,
+                se: p.se,
+                ci_cell,
+                is_unstable,
+                not_converged_label: None,
+                failure_detail: None,
+            });
         } else if let Some(d) = fit.derived_scalars.get(idx).and_then(|list| list.iter().find(|d| d.name.eq_ignore_ascii_case(target_param))) {
             rows_data.push(ParamSummaryRow {
                 label,
@@ -2155,6 +2432,8 @@ fn append_parameter_summary_tab_and_data(
                 se: f64::NAN,
                 ci_cell: ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable),
                 is_unstable: false,
+                not_converged_label: None,
+                failure_detail: None,
             });
         } else if let Some(pos) = ds_res.param_names.iter().position(|n| n.eq_ignore_ascii_case(target_param))
             && let Some(&val) = ds_res.params.get(pos)
@@ -2167,9 +2446,25 @@ fn append_parameter_summary_tab_and_data(
                 se: f64::NAN,
                 ci_cell: ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable),
                 is_unstable: false,
+                not_converged_label: None,
+                failure_detail: None,
             });
         }
     }
+    rows_data
+}
+
+/// Emit an analyzable parameter summary `ResultTab` and companion `analyzable_data` (`XyTable`
+/// when all dataset column titles parse to finite numeric values, `ColumnTable` otherwise; §2.5.3).
+fn append_parameter_summary_tab_and_data(
+    result: &mut ResultSheet,
+    fit: &NonlinearFitResult,
+    datasets: &[DatasetSeries],
+    target_param: &str,
+    show_se: bool,
+    nl_spec: &NonlinearFitSpec,
+) {
+    let rows_data = collect_parameter_summary_rows(fit, datasets, target_param, nl_spec);
     if rows_data.is_empty() {
         return;
     }
@@ -2191,7 +2486,19 @@ fn append_parameter_summary_tab_and_data(
         };
 
     for (r_idx, row) in rows_data.iter().enumerate() {
-        let (val_cell, se_cell, ci_cell) = if row.is_unstable {
+        let (val_cell, se_cell, ci_cell) = if let Some(nc_lbl) = row.not_converged_label {
+            let val_col = usize::from(has_numeric_x);
+            if let Some(detail) = &row.failure_detail {
+                result.cell_details.push(ResultCellDetail {
+                    tab_id: String::from("nonlinear_parameter_summary"),
+                    row: r_idx,
+                    col: val_col,
+                    raw_value: row.est.is_finite().then_some(row.est),
+                    detail: detail.clone(),
+                });
+            }
+            (text_cell(nc_lbl), ResultCell::Empty, row.ci_cell.clone())
+        } else if row.is_unstable {
             let u = text_cell("Unstable");
             let val_col = usize::from(has_numeric_x);
             let raw_str = if row.est.is_finite() { format_significant_digits(row.est, 6) } else { String::from("non-finite") };
@@ -2242,6 +2549,7 @@ fn append_parameter_summary_tab_and_data(
                     let _ = xy.set_x_cell(r, Cell::number(x));
                 }
                 if !row.is_unstable
+                    && row.not_converged_label.is_none()
                     && row.est.is_finite()
                     && let Some(cell) = xy.data_sets.first_mut().and_then(|d| d.cells.get_mut(r)).and_then(|row_cells| row_cells.first_mut())
                 {
@@ -2257,6 +2565,7 @@ fn append_parameter_summary_tab_and_data(
             if let Some(ds) = col.data_sets.get_mut(c) {
                 ds.title = row.label.clone();
                 if !row.is_unstable
+                    && row.not_converged_label.is_none()
                     && row.est.is_finite()
                     && let Some(cell) = ds.cells.first_mut().and_then(|row_cells| row_cells.first_mut())
                 {
@@ -2273,13 +2582,16 @@ fn append_parameter_summary_tab_and_data(
 /// Residual tab including normal Q-Q theoretical quantiles at Blom (1958) plotting positions
 /// `(i - 3/8) / (n + 1/4)`.
 fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &NonlinearFitResult) {
-    let total_pts: usize = fit.datasets.iter().map(|d| d.y_hat.len()).sum();
+    let partial = fit.has_partial_independent_convergence();
+    let active_datasets: Vec<&FittedDatasetResult> =
+        fit.datasets.iter().filter(|ds| !partial || ds.is_converged_or_ambiguous()).collect();
+    let total_pts: usize = active_datasets.iter().map(|d| d.y_hat.len()).sum();
     if total_pts == 0 {
         return;
     }
 
     let mut raw_list = Vec::with_capacity(total_pts);
-    for ds in &fit.datasets {
+    for ds in &active_datasets {
         for &r in &ds.residuals {
             raw_list.push(r);
         }
@@ -2303,7 +2615,7 @@ fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &NonlinearFitRe
         "Data Set",
     ]);
     let mut flat_idx = 0_usize;
-    for ds in &fit.datasets {
+    for ds in &active_datasets {
         let ds_label = if ds.label.trim().is_empty() { format!("DS{}", ds.data_set_index + 1) } else { ds.label.clone() };
         for i in 0..ds.y_hat.len() {
             let lbl = if multi_ds { format!("{} #{}", ds.label, i + 1) } else { format!("Pt {}", i + 1) };
@@ -2320,6 +2632,18 @@ fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &NonlinearFitRe
             flat_idx += 1;
         }
     }
+    if partial {
+        let ds_names = dataset_display_names(fit);
+        let omitted: Vec<String> = fit
+            .datasets
+            .iter()
+            .filter(|ds| !ds.is_converged_or_ambiguous())
+            .map(|ds| ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| ds.label.clone()))
+            .collect();
+        if !omitted.is_empty() {
+            tab.push_footnote(format!("Unconverged dataset(s) omitted from residuals and Q-Q quantiles: {}.", omitted.join(", ")));
+        }
+    }
     result.tabs.push(tab.build());
 }
 
@@ -2328,12 +2652,36 @@ fn append_nonlinear_covariance_tab(result: &mut ResultSheet, fit: &NonlinearFitR
         return;
     }
     let ds_names = dataset_display_names(fit);
-    let labels: Vec<String> = fit.parameters.iter().map(|p| parameter_display_label(fit, &ds_names, &p.name, p.dataset_index)).collect();
+    let partial = fit.has_partial_independent_convergence();
+    let keep_indices: Vec<usize> = fit
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            !partial
+                || p.dataset_index
+                    .and_then(|idx| fit.datasets.iter().find(|d| d.data_set_index == idx))
+                    .is_none_or(FittedDatasetResult::is_converged_or_ambiguous)
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    if keep_indices.is_empty() {
+        return;
+    }
+    let labels: Vec<String> = keep_indices
+        .iter()
+        .map(|&idx| {
+            let p = &fit.parameters[idx];
+            parameter_display_label(fit, &ds_names, &p.name, p.dataset_index)
+        })
+        .collect();
     let mut tab = TabBuilder::new("nonlinear_covariance", "Covariance Matrix", ResultTabKind::CovarianceMatrix)
         .headers(labels.iter().map(String::as_str))
-        .footnote(format!("Numerical rank: {}/{}", fit.covariance.numerical_rank, fit.parameters.len()));
-    for (label, row) in labels.into_iter().zip(&fit.covariance.covariance_matrix) {
-        tab.push_row(label, row.iter().map(|&v| num_cell(v)));
+        .footnote(format!("Numerical rank: {}/{}", fit.covariance.numerical_rank, keep_indices.len()));
+    for (label, &row_idx) in labels.into_iter().zip(&keep_indices) {
+        if let Some(row) = fit.covariance.covariance_matrix.get(row_idx) {
+            tab.push_row(label, keep_indices.iter().map(|&col_idx| num_cell(row.get(col_idx).copied().unwrap_or(f64::NAN))));
+        }
     }
     result.tabs.push(tab.build());
 }
@@ -2537,11 +2885,17 @@ fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &NonlinearFi
     // using `SubcolumnMode::UpperLowerLimits` on X (`[estimate, ci_lower, ci_upper]`) so downstream
     // `Transform` (`10^X` / `e^X` antilog) converts estimates and CI endpoints cleanly (§2.5.5).
     if result.analyzable_data.is_none() {
+        let is_ds_converged = |ds_idx: usize| -> bool {
+            fit.datasets
+                .iter()
+                .find(|d| d.data_set_index == ds_idx)
+                .map_or(fit.status.is_converged_or_ambiguous(), FittedDatasetResult::is_converged_or_ambiguous)
+        };
         let dual_rows: Vec<&InterpolatedUnknown> = fit
             .interpolated_x
             .iter()
-            .filter(|item| item.replicate_mean_count.is_some())
-            .chain(fit.interpolated_x.iter().filter(|item| item.replicate_subcolumn.is_some()))
+            .filter(|item| item.replicate_mean_count.is_some() && is_ds_converged(item.data_set_index))
+            .chain(fit.interpolated_x.iter().filter(|item| item.replicate_subcolumn.is_some() && is_ds_converged(item.data_set_index)))
             .collect();
         if !dual_rows.is_empty()
             && let Ok(mut xy) = XyTable::new_with_x_mode(
@@ -2639,11 +2993,14 @@ fn append_interpolated_tab<'a>(
         } else {
             format!("{direction}={:.4}", item.input_value)
         };
+        let ds_entry = fit.datasets.iter().find(|d| d.data_set_index == item.data_set_index);
+        let ds_converged = ds_entry.map_or(fit.status.is_converged_or_ambiguous(), FittedDatasetResult::is_converged_or_ambiguous);
+        let ds_df = ds_entry.map_or(fit.df, |d| d.df);
         let suppress_ci = fit.is_robust_cauchy() || !item.inference_availability.is_available();
         if suppress_ci {
             has_robust_ci_suppression = true;
         }
-        let uncomputed_ci = !item.output_estimate.is_finite() || fit.df == 0 || !matches!(fit.status, FitStatus::Converged | FitStatus::Ambiguous);
+        let uncomputed_ci = !ds_converged || !item.output_estimate.is_finite() || ds_df == 0;
         let ci_rendered = if suppress_ci {
             text_cell("Not applicable")
         } else if uncomputed_ci {
@@ -2658,9 +3015,14 @@ fn append_interpolated_tab<'a>(
         } else {
             ci_bounds_cell(item.pred_lower, item.pred_upper)
         };
+        let interp_cell = if !ds_converged {
+            text_cell(ds_entry.map_or("Not converged", dataset_failure_cell_text))
+        } else {
+            num_cell(item.output_estimate)
+        };
         tab.push_row(
             format!("{lbl} ({source})"),
-            [num_cell(item.input_value), num_cell(item.output_estimate), ci_rendered, pred_rendered, text_cell(direction), text_cell(lbl.as_str())],
+            [num_cell(item.input_value), interp_cell, ci_rendered, pred_rendered, text_cell(direction), text_cell(lbl.as_str())],
         );
         if let Some(note) = &item.note {
             let source = if item.replicate_subcolumn.is_some() || item.replicate_mean_count.is_some() {
@@ -2916,10 +3278,11 @@ fn append_auc_scalars_and_tab(
             .filter(|fc| fc.data_set_index == ds.data_set_index)
             .or_else(|| result.fitted_curves.iter().find(|fc| fc.data_set_index == ds.data_set_index));
 
-        let fitted_auc = overlay.and_then(|ov| {
+        let overlay_unconverged = overlay.is_some_and(|ov| !ov.converged);
+        let fitted_auc = overlay.filter(|ov| ov.converged).and_then(|ov| {
             if let Some((model, fit, custom_bounds)) = nl_auc
                 && custom_bounds
-                && let Some(ds_res) = fit.datasets.iter().find(|fd| fd.data_set_index == ds.data_set_index)
+                && let Some(ds_res) = fit.datasets.iter().find(|fd| fd.data_set_index == ds.data_set_index && fd.is_converged_or_ambiguous())
             {
                 compute_model_grid_auc(model, &ds_res.params, ds.data_set_index, x_min, x_max, &mut curve_raw_scratch)
             } else {
@@ -2937,7 +3300,7 @@ fn append_auc_scalars_and_tab(
 
         col_headers.push(ds.label.clone());
         row_emp.push(num_cell(emp_auc));
-        row_fit.push(fitted_auc.map_or(ResultCell::Empty, num_cell));
+        row_fit.push(if overlay_unconverged { text_cell("Not converged") } else { fitted_auc.map_or(ResultCell::Empty, num_cell) });
         row_xmin.push(num_cell(x_min));
         row_xmax.push(num_cell(x_max));
     }
@@ -3640,5 +4003,215 @@ mod tests {
             assert_num_cell_approx(&tab.rows[2][hc], 4.25, 1e-12, "unstable negative g1 rendered as |g1|");
             assert_eq!(tab.rows[3][hc], ResultCell::Empty, "unstable NaN g1 rendered as Empty");
         }
+    }
+
+    fn build_partial_decay_fixture() -> (DataSheet, AnalysisSpec, curvebook_doc::ResultSheet) {
+        let xs = [0.0_f64, 1.0, 2.0, 4.0, 8.0, 12.0];
+        let mut xy = XyTable::new(SubcolumnMode::Single, 4, 7).unwrap();
+        xy.data_sets[0].title = "CleanA".to_owned();
+        xy.data_sets[1].title = "TooFew".to_owned();
+        xy.data_sets[2].title = "CleanB".to_owned();
+        xy.data_sets[3].title = "CleanC".to_owned();
+        let mut sheet = DataSheet::new("partial-decay", "PartialDecay", TableArchetype::Xy(xy)).unwrap();
+        for (r, &x) in xs.iter().enumerate() {
+            sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+            sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(10.0 + 90.0 * (-0.35 * x).exp())).unwrap();
+            if r < 2 {
+                sheet.set_cell(CellCoord::new(r, 1, 0), Cell::number(50.0 - 5.0 * x)).unwrap();
+            }
+            sheet.set_cell(CellCoord::new(r, 2, 0), Cell::number(5.0 + 80.0 * (-0.25 * x).exp())).unwrap();
+            sheet.set_cell(CellCoord::new(r, 3, 0), Cell::number(15.0 + 70.0 * (-0.45 * x).exp())).unwrap();
+        }
+        sheet.set_cell(CellCoord::new(6, 0, 0), Cell::number(50.0)).unwrap();
+        sheet.set_cell(CellCoord::new(6, 1, 0), Cell::number(40.0)).unwrap();
+
+        let nl = NonlinearFitSpec {
+            profile_likelihood_ci: false,
+            identify_unstable_parameters: true,
+            interpolate_unknowns: true,
+            emit_residuals_tab: true,
+            emit_covariance_tab: true,
+            summary_parameter: Some("K".to_owned()),
+            ..NonlinearFitSpec::new("one_phase_decay")
+        };
+        let spec = AnalysisSpec::new("fit-partial-1", "partial-decay", AnalysisKind::NonlinearRegression(nl)).unwrap();
+        let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+        (sheet, spec, res)
+    }
+
+    #[test]
+    fn partial_independent_convergence_quarantines_params_scalars_and_gof() {
+        let (_, _, res) = build_partial_decay_fixture();
+
+        assert_eq!(res.status, ResultStatus::UpToDate);
+        assert_eq!(res.fitted_curves.len(), 4);
+        assert!(res.fitted_curves[0].converged && !res.fitted_curves[0].points.is_empty());
+        assert!(!res.fitted_curves[1].converged && res.fitted_curves[1].points.is_empty());
+        assert!(res.fitted_curves[2].converged && res.fitted_curves[3].converged);
+
+        assert!((res.lookup_scalar("K", Some(0)).unwrap() - 0.35).abs() < 1e-4);
+        assert!((res.lookup_scalar("K", Some(2)).unwrap() - 0.25).abs() < 1e-4);
+        assert!((res.lookup_scalar("K", Some(3)).unwrap() - 0.45).abs() < 1e-4);
+        assert!(res.lookup_scalar("K", Some(1)).is_none());
+        assert!(res.lookup_scalar("HalfLife", Some(0)).is_some() && res.lookup_scalar("HalfLife", Some(1)).is_none());
+        assert!(res.lookup_scalar("AUC (fitted curve)", Some(0)).is_some() && res.lookup_scalar("AUC (fitted curve)", Some(1)).is_none());
+        assert!(res.lookup_scalar("AUC (trapezoidal)", Some(1)).is_some());
+
+        let param_tab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+        let clean_k_row = param_tab.row_labels.iter().position(|l| l == "K [CleanA]").unwrap();
+        assert!(matches!(param_tab.rows[clean_k_row][0], ResultCell::Number { value, .. } if (value - 0.35).abs() < 1e-4));
+        assert!(matches!(
+            param_tab.rows[clean_k_row][2],
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }
+        ));
+        let bad_k_row = param_tab.row_labels.iter().position(|l| l == "K [TooFew]").unwrap();
+        assert_eq!(param_tab.rows[bad_k_row][0], ResultCell::Text("Failed (insufficient data)".to_owned()));
+        assert_eq!(param_tab.rows[bad_k_row][2], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+        assert!(res.cell_details.iter().any(|d| d.tab_id == "nonlinear_parameters" && d.row == bad_k_row && d.detail.contains("insufficient")));
+
+        let gof_tab = res.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
+        assert_eq!(gof_tab.row_labels[0], "Fit status");
+        assert_eq!(gof_tab.rows[0][0], ResultCell::Text("Converged".to_owned()));
+        assert_eq!(gof_tab.rows[0][1], ResultCell::Text("Failed (insufficient data)".to_owned()));
+        let r2_idx = gof_tab.row_labels.iter().position(|l| l == "R squared").unwrap();
+        assert!(matches!(gof_tab.rows[r2_idx][0], ResultCell::Number { value, .. } if value > 0.999));
+        assert_eq!(gof_tab.rows[r2_idx][1], ResultCell::Empty);
+        let n_idx = gof_tab.row_labels.iter().position(|l| l == "Number of points analyzed").unwrap();
+        assert_num_cell_approx(&gof_tab.rows[n_idx][1], 2.0, 1e-12, "TooFew analyzed points");
+    }
+
+    #[test]
+    fn partial_independent_convergence_quarantines_summary_residuals_cov_unknowns_and_horizontal() {
+        use curvebook_doc::ChecklistStatus;
+
+        use crate::solver::HorizontalLineClassification;
+
+        let (sheet, spec, res) = build_partial_decay_fixture();
+
+        let summary_tab = res.tabs.iter().find(|t| t.id == "nonlinear_parameter_summary").unwrap();
+        assert_eq!(summary_tab.rows[1][0], ResultCell::Text("Failed (insufficient data)".to_owned()));
+        let TableArchetype::Column(col) = &res.analyzable_data.as_ref().expect("analyzable_data").archetype else {
+            panic!("expected Column analyzable_data");
+        };
+        assert!(matches!(col.data_sets[0].cells[0][0].value, curvebook_doc::CellValue::Number(_)));
+        assert!(col.data_sets[1].cells[0][0].is_empty());
+        assert!(matches!(col.data_sets[2].cells[0][0].value, curvebook_doc::CellValue::Number(_)));
+
+        let resid_tab = res.tabs.iter().find(|t| t.id == "nonlinear_residuals").unwrap();
+        assert_eq!(resid_tab.rows.len(), 18);
+        assert!(resid_tab.footnotes.iter().any(|f| f.contains("TooFew")));
+        let cov_tab = res.tabs.iter().find(|t| t.id == "nonlinear_covariance").unwrap();
+        assert_eq!(cov_tab.column_headers.len(), 9);
+        assert!(cov_tab.column_headers.iter().all(|h| !h.contains("TooFew")));
+
+        let interp_tab = res.tabs.iter().find(|t| t.id == "nonlinear_interpolated").unwrap();
+        assert_eq!(interp_tab.rows.len(), 6);
+        assert!(matches!(interp_tab.rows[0][1], ResultCell::Number { value, .. } if value.is_finite()));
+        assert!(matches!(
+            interp_tab.rows[0][2],
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }
+        ));
+        assert!(interp_tab.rows[1..].iter().all(|row| {
+            row[1] == ResultCell::Text("Failed (insufficient data)".to_owned())
+                && row[2] == ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable }
+        }));
+
+        let conv = res.checklist.iter().find(|c| c.assumption == "Solver convergence").expect("Solver convergence item");
+        assert_eq!(conv.status, ChecklistStatus::Violated);
+        assert!(conv.explanation.contains("1 of 4 datasets (TooFew)"));
+        assert!(res.checklist.iter().any(|c| c.assumption == "Parameter identifiability" && c.status == ChecklistStatus::Pass));
+
+        let h_cmp = super::compare_nonlinear_analysis_vs_horizontal_line(&spec, &sheet, &HookContext::default()).unwrap();
+        assert_eq!(h_cmp.per_dataset.len(), 4);
+        assert_eq!(h_cmp.per_dataset[1].classification, HorizontalLineClassification::PrimaryFitDidNotConverge);
+        assert_ne!(h_cmp.per_dataset[0].classification, HorizontalLineClassification::PrimaryFitDidNotConverge);
+    }
+
+    #[test]
+    fn partial_independent_convergence_handles_weights_diverged_rout_and_all_failed() {
+        use crate::error::FitError;
+
+        // 1. Hard ImpossibleWeights (Y = 0 under 1/Y^2) on 1 of 3 datasets leaves the other 2 converged.
+        let mut xy_w = XyTable::new(SubcolumnMode::Single, 3, 5).unwrap();
+        xy_w.data_sets[0].title = "PosA".to_owned();
+        xy_w.data_sets[1].title = "ZeroY".to_owned();
+        xy_w.data_sets[2].title = "PosB".to_owned();
+        let mut sheet_w = DataSheet::new("partial-w", "PartialW", TableArchetype::Xy(xy_w)).unwrap();
+        for r in 0..5 {
+            let x = (r + 1) as f64;
+            sheet_w.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+            sheet_w.set_cell(CellCoord::new(r, 0, 0), Cell::number(2.0 + 3.0 * x)).unwrap();
+            sheet_w.set_cell(CellCoord::new(r, 1, 0), Cell::number(if r == 2 { 0.0 } else { 2.0 + 3.0 * x })).unwrap();
+            sheet_w.set_cell(CellCoord::new(r, 2, 0), Cell::number(5.0 + 2.0 * x)).unwrap();
+        }
+        let nl_w = NonlinearFitSpec { weighting: WeightingScheme::RelativeSquare, profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") };
+        let spec_w = AnalysisSpec::new("fit-partial-w", "partial-w", AnalysisKind::NonlinearRegression(nl_w)).unwrap();
+        let res_w = execute_analysis(&spec_w, &sheet_w, &HookContext::default()).unwrap();
+        assert_eq!(res_w.status, ResultStatus::UpToDate);
+        assert!(res_w.fitted_curves[0].converged && !res_w.fitted_curves[1].converged && res_w.fitted_curves[2].converged);
+        assert!(res_w.lookup_scalar("Slope", Some(0)).is_some() && res_w.lookup_scalar("Slope", Some(1)).is_none());
+
+        // 2. Optimizer Diverged on 1 of 2 datasets using custom DSL -> ResultStatus::UpToDate with clean dataset intact.
+        let mut xy_d = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
+        xy_d.data_sets[0].title = "CleanLine".to_owned();
+        xy_d.data_sets[1].title = "DivergedLine".to_owned();
+        let mut sheet_d = DataSheet::new("partial-div", "PartialDiv", TableArchetype::Xy(xy_d)).unwrap();
+        for r in 0..5 {
+            let x = (r + 1) as f64;
+            sheet_d.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+            sheet_d.set_cell(CellCoord::new(r, 0, 0), Cell::number(0.5 * x)).unwrap();
+            sheet_d.set_cell(CellCoord::new(r, 1, 0), Cell::number(3.0 * x)).unwrap();
+        }
+        let mut nl_d = NonlinearFitSpec::new("custom_div");
+        nl_d.custom_dsl = Some("Y = A * X + 0.0 * sqrt(1.0 - A)".to_owned());
+        nl_d.profile_likelihood_ci = false;
+        nl_d.parameter_rules = vec![ParameterRule {
+            name: "A".to_owned(),
+            scope: ParameterScope::Local,
+            initial_override: Some(0.99),
+            lower_bound: None,
+            upper_bound: None,
+        }];
+        let spec_d = AnalysisSpec::new("fit-partial-d", "partial-div", AnalysisKind::NonlinearRegression(nl_d)).unwrap();
+        let res_d = execute_analysis(&spec_d, &sheet_d, &HookContext::default()).unwrap();
+        assert_eq!(res_d.status, ResultStatus::UpToDate);
+        assert!(res_d.fitted_curves[0].converged && !res_d.fitted_curves[1].converged && res_d.fitted_curves[1].points.is_empty());
+        assert!((res_d.lookup_scalar("A", Some(0)).unwrap() - 0.5).abs() < 1e-4 && res_d.lookup_scalar("A", Some(1)).is_none());
+
+        // 3. ROUT prefilter tolerates 1 dataset failing InsufficientData while cleaning & fitting the other dataset.
+        let mut xy_r = XyTable::new(SubcolumnMode::Single, 2, 7).unwrap();
+        xy_r.data_sets[0].title = "RoutGood".to_owned();
+        xy_r.data_sets[1].title = "RoutShort".to_owned();
+        let mut sheet_r = DataSheet::new("partial-rout", "PartialRout", TableArchetype::Xy(xy_r)).unwrap();
+        for r in 0..7 {
+            let x = (r + 1) as f64;
+            sheet_r.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+            sheet_r.set_cell(CellCoord::new(r, 0, 0), Cell::number(if r == 3 { 200.0 } else { 1.0 + 2.0 * x })).unwrap();
+            if r < 2 {
+                sheet_r.set_cell(CellCoord::new(r, 1, 0), Cell::number(1.0 + x)).unwrap();
+            }
+        }
+        let nl_r = NonlinearFitSpec {
+            method: curvebook_doc::FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
+            profile_likelihood_ci: false,
+            ..NonlinearFitSpec::new("straight_line")
+        };
+        let spec_r = AnalysisSpec::new("fit-partial-r", "partial-rout", AnalysisKind::NonlinearRegression(nl_r)).unwrap();
+        let res_r = execute_analysis(&spec_r, &sheet_r, &HookContext::default()).unwrap();
+        assert_eq!(res_r.status, ResultStatus::UpToDate);
+        assert!(res_r.fitted_curves[0].converged && !res_r.fitted_curves[1].converged);
+        assert!((res_r.lookup_scalar("Slope", Some(0)).unwrap() - 2.0).abs() < 1e-2 && res_r.lookup_scalar("Slope", Some(1)).is_none());
+
+        // 4. All-failed multi-dataset still returns Err(InsufficientData).
+        let xy_all_bad = XyTable::new(SubcolumnMode::Single, 2, 2).unwrap();
+        let mut sheet_all_bad = DataSheet::new("all-short", "AllShort", TableArchetype::Xy(xy_all_bad)).unwrap();
+        for r in 0..2 {
+            sheet_all_bad.set_x_or_time_cell(r, 0, Cell::number(r as f64)).unwrap();
+            sheet_all_bad.set_cell(CellCoord::new(r, 0, 0), Cell::number((r + 1) as f64)).unwrap();
+            sheet_all_bad.set_cell(CellCoord::new(r, 1, 0), Cell::number((r + 2) as f64)).unwrap();
+        }
+        let spec_all_bad =
+            AnalysisSpec::new("fit-all-short", "all-short", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("one_phase_decay"))).unwrap();
+        assert!(matches!(execute_analysis(&spec_all_bad, &sheet_all_bad, &HookContext::default()), Err(FitError::InsufficientData { .. })));
     }
 }

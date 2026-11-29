@@ -359,7 +359,13 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 ActiveDialog::FormatSelectedPoints { .. } => commit_format_points_action(app),
                 ActiveDialog::AnalyzeSheet { .. } => commit_analyze_sheet_action(app, params),
                 ActiveDialog::DuplicateAnalysisPrompt { existing_result_ids, .. } => commit_duplicate_prompt(app, &existing_result_ids, params),
-                ActiveDialog::ChangeDataAnalyzed { .. } => commit_single_intent(app, app.canvas_dialogs.change_data.commit_intent(), true),
+                ActiveDialog::ChangeDataAnalyzed { .. } => {
+                    let mut intent = app.canvas_dialogs.change_data.commit_intent();
+                    if let Some(ref mut i) = intent {
+                        enable_allow_failed(&mut i.params);
+                    }
+                    commit_single_intent(app, intent, true)
+                }
                 ActiveDialog::BubblePlotInspector { .. } => commit_single_intent(app, app.canvas_dialogs.bubble_plot.commit_intent(), true),
                 ActiveDialog::ApplyStyleFrom { .. } => commit_single_intent(app, app.canvas_dialogs.apply_style.commit_intent(), true),
                 ActiveDialog::PageLayoutComposer { .. } => {
@@ -677,6 +683,16 @@ fn spawn_auto_graph_if_missing(app: &mut UiApp, res_id: &SheetId, kind: GraphKin
     Ok(())
 }
 
+fn enable_allow_failed(params: &mut Value) {
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert(String::from("allow_failed"), Value::Bool(true));
+    }
+}
+
+fn outcome_analysis_failed(out: &curvebook_engine::CommandOutcome) -> bool {
+    out.payload.get("analysis_failed").and_then(Value::as_bool) == Some(true)
+}
+
 fn execute_analyze_intent_atomically(
     app: &mut UiApp,
     mut intent: curvebook_tools::ToolCommandIntent,
@@ -693,8 +709,13 @@ fn execute_analyze_intent_atomically(
             }
         }
         apply_ext01_default_nonlinear_equation(app.document(), &app.canvas_dialogs.analyze, &mut intent);
+        if matches!(intent.command_id.as_str(), "analysis.run" | "analysis.updateParams" | "fit.run" | "stats.run" | "transform.run" | "analysis.add")
+        {
+            enable_allow_failed(&mut intent.params);
+        }
         let out = app.execute_command(&intent.command_id, intent.params)?;
-        if let Some(res_id_str) = out.payload.get("sheet_id").and_then(Value::as_str)
+        if !outcome_analysis_failed(&out)
+            && let Some(res_id_str) = out.payload.get("sheet_id").and_then(Value::as_str)
             && let Ok(res_id) = SheetId::try_new(res_id_str)
         {
             let kind_opt = app.document().result_sheet(&res_id).map(|rs| rs.analysis.kind.clone());
@@ -880,9 +901,14 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
                 obj.insert(String::from("source_sheet_id"), Value::String(sid.as_str().to_owned()));
             }
         }
+        if matches!(primary.command_id.as_str(), "analysis.run" | "analysis.updateParams") {
+            enable_allow_failed(&mut primary.params);
+        }
         let out = app.execute_command(&primary.command_id, primary.params)?;
-        for extra in iter {
-            let _ = app.execute_command(&extra.command_id, extra.params)?;
+        if !outcome_analysis_failed(&out) {
+            for extra in iter {
+                let _ = app.execute_command(&extra.command_id, extra.params)?;
+            }
         }
         Ok::<curvebook_engine::CommandOutcome, EngineError>(out)
     })?;

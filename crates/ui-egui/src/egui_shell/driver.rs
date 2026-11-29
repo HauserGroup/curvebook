@@ -1489,6 +1489,7 @@ pub struct EguiHumanPathDriver<'a, State = ()> {
     last_accesskit: Option<AccessKitTreeUpdate>,
     last_shapes: Vec<ClippedShape>,
     last_ime_output: Option<IMEOutput>,
+    last_copied_text: Option<String>,
     last_immediate_repaint: bool,
     stamp: GeometryStamp,
     frame_seq: u64,
@@ -1532,6 +1533,7 @@ impl<'a, State> EguiHumanPathDriver<'a, State> {
             last_accesskit: None,
             last_shapes: Vec::new(),
             last_ime_output: None,
+            last_copied_text: None,
             last_immediate_repaint: false,
             stamp: GeometryStamp::default(),
             frame_seq: 0,
@@ -1619,6 +1621,17 @@ impl<'a, State> EguiHumanPathDriver<'a, State> {
     #[must_use]
     pub const fn last_ime_output(&self) -> Option<IMEOutput> {
         self.last_ime_output
+    }
+
+    /// Most recent text emitted via `egui::OutputCommand::CopyText`.
+    #[must_use]
+    pub fn last_copied_text(&self) -> Option<&str> {
+        self.last_copied_text.as_deref()
+    }
+
+    /// Clear any previously recorded [`Self::last_copied_text`].
+    pub fn clear_last_copied_text(&mut self) {
+        self.last_copied_text = None;
     }
 
     /// Last measured input-to-paint latency in milliseconds.
@@ -1748,6 +1761,11 @@ impl<'a, State> EguiHumanPathDriver<'a, State> {
         self.meta = pass_meta;
         self.last_accesskit = output.platform_output.accesskit_update.clone();
         self.last_ime_output = output.platform_output.ime;
+        for cmd in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = cmd {
+                self.last_copied_text = Some(text.clone());
+            }
+        }
         self.last_immediate_repaint = output.viewport_output.get(&ViewportId::ROOT).is_some_and(|v| v.repaint_delay == Duration::ZERO);
         self.last_shapes = output.shapes.clone();
 

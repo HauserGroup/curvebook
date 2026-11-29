@@ -363,6 +363,8 @@ struct RunAnalysisParams {
     create_graph: Option<bool>,
     #[serde(default)]
     graph_sheet_id: Option<String>,
+    #[serde(default)]
+    allow_failed: Option<bool>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -397,6 +399,12 @@ fn schema_analysis_base(summary: &str, include_fit_extras: bool, include_stats_e
             )),
         ),
         ("p_value_format", nullable_schema(any_json_schema("P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object)"))),
+        (
+            "allow_failed",
+            nullable_schema(bool_schema(
+                "When true, commit the ResultSheet in ResultStatus::Failed instead of rolling back on solver/compute failure and surface the failure notice as a non-blocking warning",
+            )),
+        ),
     ];
     if include_stats_extras {
         props.push(("multiplicity", nullable_schema(str_schema("Post-hoc multiplicity adjustment method"))));
@@ -691,6 +699,8 @@ struct AnalysisUpdateParams {
     p_value_format: Option<Value>,
     #[serde(default)]
     params: Option<Value>,
+    #[serde(default)]
+    allow_failed: Option<bool>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -708,6 +718,12 @@ fn schema_analysis_update_params() -> Value {
             ),
             ("p_value_format", nullable_schema(any_json_schema("P-value format override"))),
             ("params", nullable_schema(json!({ "type": "object", "description": "Optional field patch object merged into current analysis kind" }))),
+            (
+                "allow_failed",
+                nullable_schema(bool_schema(
+                    "When true, commit updated parameters even if recalculation ends in ResultStatus::Failed and surface the failure notice as a non-blocking warning",
+                )),
+            ),
         ],
         &["sheet_id"],
         true,
@@ -722,6 +738,8 @@ struct RetargetDataParams {
     selected_data_sets: Option<Vec<Value>>,
     #[serde(default)]
     clear_selected_data_sets: Option<bool>,
+    #[serde(default)]
+    allow_failed: Option<bool>,
 }
 
 fn schema_analysis_retarget_data() -> Value {
@@ -734,6 +752,12 @@ fn schema_analysis_retarget_data() -> Value {
                 nullable_schema(array_schema("Optional subset of dataset indices", int_schema("Dataset index", Some(0), None), None, None)),
             ),
             ("clear_selected_data_sets", nullable_schema(bool_schema("Clear dataset subset filter so all datasets are analyzed"))),
+            (
+                "allow_failed",
+                nullable_schema(bool_schema(
+                    "When true, keep the retargeted ResultSheet even if recalculation ends in ResultStatus::Failed and surface the failure notice as a non-blocking warning",
+                )),
+            ),
         ],
         &["sheet_id", "source_sheet_id"],
         false,
@@ -1232,12 +1256,13 @@ fn run_analysis_with_domain(
     let parsed: RunAnalysisParams = parse_params(schema, raw)?;
     let doc = &mut ctx.session.doc;
 
+    let allow_failed = parsed.allow_failed.unwrap_or(false);
     if command_id == "analysis.run" && !has_creation_fields(&parsed) {
         if let Some(pct) = parsed.confidence_percent {
             validate_confidence_percent(pct)?;
         }
         reject_extra_keys_without_creation(&parsed)?;
-        return run_existing_or_project_analysis(doc, command_id, parsed.sheet_id.as_deref(), ctx.cancelled);
+        return run_existing_or_project_analysis(doc, command_id, parsed.sheet_id.as_deref(), allow_failed, ctx.cancelled);
     }
 
     validate_transform_graph_params(command_id, &parsed)?;
@@ -1281,21 +1306,32 @@ fn run_analysis_with_domain(
 
     let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(&sheet_id), Some(ctx.cancelled))?.total_updated();
     let res = require_result_sheet(doc, &sheet_id)?;
-    ensure_result_succeeded(res)?;
+    let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
     let mut payload = result_summary_payload(res, recalculated);
-    let warnings = result_outcome_warnings(res);
+    let mut warnings = result_outcome_warnings(res);
+    attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
     let eff_title = res.analysis.effective_title().to_owned();
 
-    let summary_graph_param = match &res.analysis.kind {
-        AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph && has_param_summary_analyzable_data(res) => nl.summary_parameter.clone(),
-        _ => None,
+    let summary_graph_param = if failure_notice.is_none() {
+        match &res.analysis.kind {
+            AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph && has_param_summary_analyzable_data(res) => {
+                nl.summary_parameter.clone()
+            }
+            _ => None,
+        }
+    } else {
+        None
     };
-    let freq_hist_spec = match &res.analysis.kind {
-        AnalysisKind::FrequencyDistribution(fd) if fd.create_histogram_graph => Some(fd.clone()),
-        _ => None,
+    let freq_hist_spec = if failure_notice.is_none() {
+        match &res.analysis.kind {
+            AnalysisKind::FrequencyDistribution(fd) if fd.create_histogram_graph => Some(fd.clone()),
+            _ => None,
+        }
+    } else {
+        None
     };
 
-    if wants_create_graph {
+    if wants_create_graph && failure_notice.is_none() {
         let graph_id = match explicit_graph_id {
             Some(gid) => gid,
             None => next_unique_sheet_id(doc, "graph")?,
@@ -1334,6 +1370,7 @@ fn run_existing_or_project_analysis(
     doc: &mut ProjectDocument,
     command_id: &str,
     raw_id: Option<&str>,
+    allow_failed: bool,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<CommandOutcome, EngineError> {
     if let Some(id_str) = raw_id {
@@ -1348,9 +1385,11 @@ fn run_existing_or_project_analysis(
         }
         let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(&id), Some(cancelled))?.total_updated();
         let res = require_result_sheet(doc, &id)?;
-        ensure_result_succeeded(res)?;
-        let warnings = result_outcome_warnings(res);
-        let mut outcome = CommandOutcome::mutated(command_id, "recalculated result sheet", result_summary_payload(res, recalculated));
+        let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
+        let mut payload = result_summary_payload(res, recalculated);
+        let mut warnings = result_outcome_warnings(res);
+        attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
+        let mut outcome = CommandOutcome::mutated(command_id, "recalculated result sheet", payload);
         outcome.warnings = warnings;
         return Ok(outcome);
     }
@@ -1461,19 +1500,31 @@ fn run_analysis_update_params(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
     }
+    let allow_failed = parsed.allow_failed.unwrap_or(false);
     let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(&id), Some(ctx.cancelled))?.total_updated();
     let res = require_result_sheet(doc, &id)?;
-    ensure_result_succeeded(res)?;
+    let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
     let mut payload = result_summary_payload(res, recalculated);
-    let warnings = result_outcome_warnings(res);
+    let mut warnings = result_outcome_warnings(res);
+    attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
     let eff_title = res.analysis.effective_title().to_owned();
-    let summary_graph_param = match &res.analysis.kind {
-        AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph && has_param_summary_analyzable_data(res) => nl.summary_parameter.clone(),
-        _ => None,
+    let summary_graph_param = if failure_notice.is_none() {
+        match &res.analysis.kind {
+            AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph && has_param_summary_analyzable_data(res) => {
+                nl.summary_parameter.clone()
+            }
+            _ => None,
+        }
+    } else {
+        None
     };
-    let freq_hist_spec = match &res.analysis.kind {
-        AnalysisKind::FrequencyDistribution(fd) if fd.create_histogram_graph => Some(fd.clone()),
-        _ => None,
+    let freq_hist_spec = if failure_notice.is_none() {
+        match &res.analysis.kind {
+            AnalysisKind::FrequencyDistribution(fd) if fd.create_histogram_graph => Some(fd.clone()),
+            _ => None,
+        }
+    } else {
+        None
     };
     maybe_create_summary_graph_for_update(doc, &id, &eff_title, summary_graph_param, prev_create_summary_graph, &mut payload)?;
     maybe_create_histogram_graph_for_result(doc, &id, &eff_title, freq_hist_spec.as_ref(), &mut payload)?;
@@ -1542,15 +1593,14 @@ fn run_analysis_retarget_data(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
     }
+    let allow_failed = parsed.allow_failed.unwrap_or(false);
     let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(&id), Some(ctx.cancelled))?.total_updated();
     let res = require_result_sheet(doc, &id)?;
-    ensure_result_succeeded(res)?;
-    let warnings = result_outcome_warnings(res);
-    let mut outcome = CommandOutcome::mutated(
-        "analysis.retargetData",
-        format!("retargeted analysis `{id}` to `{new_source}`"),
-        result_summary_payload(res, recalculated),
-    );
+    let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
+    let mut payload = result_summary_payload(res, recalculated);
+    let mut warnings = result_outcome_warnings(res);
+    attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
+    let mut outcome = CommandOutcome::mutated("analysis.retargetData", format!("retargeted analysis `{id}` to `{new_source}`"), payload);
     outcome.warnings = warnings;
     Ok(outcome)
 }
@@ -1689,15 +1739,30 @@ fn reconcile_updated_nonlinear_equation_id(
     }
 }
 
-fn ensure_result_succeeded(res: &ResultSheet) -> Result<(), EngineError> {
+fn handle_result_status_for_outcome(res: &ResultSheet, allow_failed: bool) -> Result<Option<String>, EngineError> {
     match &res.status {
         ResultStatus::Failed { code, message } => {
             let mapped = if *code == ErrorCode::SolverFailed && message.contains("paired_selected_columns") { ErrorCode::BadInput } else { *code };
-            Err(EngineError::with_code(mapped, format!("analysis `{}` failed ({mapped}): {message}", res.id))
-                .with_details(json!({ "sheet_id": res.id.as_str(), "error_code": mapped })))
+            let notice = format!("analysis `{}` failed ({mapped}): {message}", res.id);
+            if allow_failed && mapped != ErrorCode::BadInput {
+                Ok(Some(notice))
+            } else {
+                Err(EngineError::with_code(mapped, notice).with_details(json!({ "sheet_id": res.id.as_str(), "error_code": mapped })))
+            }
         }
-        ResultStatus::Dirty | ResultStatus::UpToDate | ResultStatus::Imported | ResultStatus::ImportedStale => Ok(()),
+        ResultStatus::Dirty | ResultStatus::UpToDate | ResultStatus::Imported | ResultStatus::ImportedStale => Ok(None),
     }
+}
+
+fn attach_analysis_failure_metadata(payload: &mut Value, warnings: &mut Vec<String>, failure_notice: Option<&str>) {
+    let Some(notice) = failure_notice else {
+        return;
+    };
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(String::from("analysis_failed"), Value::Bool(true));
+        obj.insert(String::from("failure_notice"), Value::String(notice.to_owned()));
+    }
+    warnings.insert(0, notice.to_owned());
 }
 
 struct NonlinearDiagnosticsSummary {
@@ -1706,8 +1771,10 @@ struct NonlinearDiagnosticsSummary {
     identifiability_warnings: Vec<String>,
     scale_warnings: Vec<String>,
     failing_datasets: Vec<String>,
+    not_converged_datasets: Vec<String>,
     converged_datasets_count: usize,
     ambiguous_datasets_count: usize,
+    not_converged_datasets_count: usize,
     failing_datasets_summary: Option<String>,
 }
 
@@ -1739,6 +1806,7 @@ fn collect_nonlinear_diagnostics(res: &ResultSheet) -> NonlinearDiagnosticsSumma
             || assumption_lc.contains("multicollinearity")
             || assumption_lc.contains("ambiguous")
             || assumption_lc.contains("fit quality")
+            || assumption_lc.contains("solver convergence")
         {
             if item.status == ChecklistStatus::Violated && assumption_lc.contains("ambiguous") {
                 checklist_ambiguous = true;
@@ -1748,24 +1816,52 @@ fn collect_nonlinear_diagnostics(res: &ResultSheet) -> NonlinearDiagnosticsSumma
     }
     let labels = nonlinear_dataset_labels(res);
     let mut failing_datasets = Vec::new();
+    let mut ambiguous_datasets = Vec::new();
+    let mut not_converged_datasets = Vec::new();
     let mut converged_datasets_count = 0_usize;
     let mut ambiguous_datasets_count = 0_usize;
+    let mut not_converged_datasets_count = 0_usize;
     for (fc, (_, lbl)) in res.fitted_curves.iter().zip(labels.iter()) {
-        if fc.ambiguous || !fc.converged {
+        if !fc.converged {
+            not_converged_datasets_count += 1;
+            not_converged_datasets.push(lbl.clone());
+            failing_datasets.push(lbl.clone());
+        } else if fc.ambiguous {
             ambiguous_datasets_count += 1;
+            ambiguous_datasets.push(lbl.clone());
             failing_datasets.push(lbl.clone());
         } else {
             converged_datasets_count += 1;
         }
     }
     let total = res.fitted_curves.len();
-    let failing_datasets_summary = (!failing_datasets.is_empty())
-        .then(|| format!("Ambiguous / unbounded fits in {} of {total} datasets ({})", failing_datasets.len(), failing_datasets.join(", ")));
+    let failing_datasets_summary = match (not_converged_datasets.is_empty(), ambiguous_datasets.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!(
+            "Did not converge in {} of {total} datasets ({})",
+            not_converged_datasets.len(),
+            not_converged_datasets.join(", ")
+        )),
+        (true, false) => Some(format!(
+            "Ambiguous / unbounded fits in {} of {total} datasets ({})",
+            ambiguous_datasets.len(),
+            ambiguous_datasets.join(", ")
+        )),
+        (false, false) => Some(format!(
+            "Did not converge in {} of {total} datasets ({}); ambiguous / unbounded fits in {} ({})",
+            not_converged_datasets.len(),
+            not_converged_datasets.join(", "),
+            ambiguous_datasets.len(),
+            ambiguous_datasets.join(", ")
+        )),
+    };
     let ambiguous = checklist_ambiguous || res.fitted_curves.iter().any(|fc| fc.ambiguous);
-    let fit_status = if ambiguous {
-        "Ambiguous"
-    } else if res.fitted_curves.iter().any(|fc| !fc.converged) {
+    let fit_status = if matches!(res.status, ResultStatus::Failed { .. }) {
+        "Failed"
+    } else if not_converged_datasets_count > 0 {
         "NotConverged"
+    } else if ambiguous {
+        "Ambiguous"
     } else if !identifiability_warnings.is_empty() || !scale_warnings.is_empty() {
         "Flagged"
     } else {
@@ -1777,8 +1873,10 @@ fn collect_nonlinear_diagnostics(res: &ResultSheet) -> NonlinearDiagnosticsSumma
         identifiability_warnings,
         scale_warnings,
         failing_datasets,
+        not_converged_datasets,
         converged_datasets_count,
         ambiguous_datasets_count,
+        not_converged_datasets_count,
         failing_datasets_summary,
     }
 }
@@ -1819,6 +1917,10 @@ fn result_summary_payload(res: &ResultSheet, recalculated: usize) -> Value {
         obj.insert(String::from("scale_warnings"), Value::Array(diag.scale_warnings.into_iter().map(Value::String).collect()));
         obj.insert(String::from("converged_datasets_count"), json!(diag.converged_datasets_count));
         obj.insert(String::from("ambiguous_datasets_count"), json!(diag.ambiguous_datasets_count));
+        obj.insert(String::from("not_converged_datasets_count"), json!(diag.not_converged_datasets_count));
+        if !diag.not_converged_datasets.is_empty() {
+            obj.insert(String::from("not_converged_datasets"), json!(diag.not_converged_datasets));
+        }
         if !diag.failing_datasets.is_empty() {
             obj.insert(String::from("failing_datasets"), json!(diag.failing_datasets));
         }

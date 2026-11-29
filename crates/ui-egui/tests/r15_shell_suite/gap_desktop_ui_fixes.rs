@@ -553,3 +553,149 @@ fn r0_36_export_all_batch_error_and_log10_minor_ticks_off() -> BoxRes {
     assert!(driver.frame_meta().find_by_widget_id("status.banner_notice").is_none());
     Ok(())
 }
+
+#[test]
+fn failed_nonlinear_fit_closes_parameters_modal_and_supports_highlight_and_copy() -> BoxRes {
+    let mut doc = ProjectDocument::new("NonBlocking Failed Fit UI")?;
+    let ds = make_xy_sheet("xy-osc", "Oscillating", &[(1.0, 100.0), (2.0, 1.0), (3.0, 99.0), (4.0, 2.0), (5.0, 98.0), (6.0, 3.0)])?;
+    doc.add_data_sheet(ds)?;
+    doc.active_sheet_id = Some(SheetId::new("xy-osc"));
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.execute_command("analysis.run", json!({ "sheet_id": "res_1", "source_sheet_id": "xy-osc", "kind": "straight_line" }))?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "res_1" }))?;
+
+    // Open Parameters: Nonlinear Curve Fitting on `res_1` and switch to a non-converging fit (`max_iters = 1`).
+    let doc_snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_edit_parameters(&doc_snap, &SheetId::new("res_1")));
+    if let Some(draft) = app.canvas_dialogs.edit_params.draft.as_mut()
+        && let AnalysisKind::NonlinearRegression(nl) = &mut draft.kind
+    {
+        nl.equation_id = String::from("log_agonist_vs_response_4pl");
+        nl.max_iters = 1;
+    }
+
+    let tokens = default_tokens(&app);
+    let st = ShellTestState::new(app).with_commit_all().with_sync_raster();
+    let mut driver = make_shell_driver_with_state(st, ViewportMetrics::new(1440.0, 900.0, 1.0), tokens);
+    driver.run_settled();
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
+
+    // Clicking OK must NOT block closing the Parameters window even when the solver fails to converge.
+    driver.click_widget_id("modal.ok")?;
+    driver.run_settled();
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "Parameters modal must close on failed nonlinear fit");
+    let res_sheet = driver.state().app.document().result_sheet(&SheetId::new("res_1")).ok_or("missing res_1")?;
+    assert!(
+        matches!(res_sheet.status, ResultStatus::Failed { code: curvebook_doc::ErrorCode::SolverFailed, .. }),
+        "expected ResultStatus::Failed(SolverFailed), got {:?}",
+        res_sheet.status
+    );
+    assert!(
+        driver.state().app.canvas_dialogs.status_banner.as_deref().is_some_and(|s| s.contains("analysis `res_1` failed (solver_failed):")),
+        "expected non-blocking failure notice in status_banner, got {:?}",
+        driver.state().app.canvas_dialogs.status_banner
+    );
+
+    // The failed ResultSheet must expose a selectable failure notice and a one-click Copy button.
+    let copy_wid = "result.failed.copy";
+    assert!(driver.frame_meta().find_by_widget_id(copy_wid).is_some(), "expected Copy button on failed result sheet");
+    let notice_meta = driver
+        .frame_meta()
+        .find_by_widget_id("result.failed_banner")
+        .or_else(|| driver.frame_meta().find_by_widget_id("result.failed.message"))
+        .ok_or("expected failed analysis notice label on result sheet")?
+        .clone();
+
+    // Drag-highlight text inside the failed notice label and press Cmd+C (`Event::Copy`):
+    // `inspect_bridge` must NOT steal `Event::Copy` when label text is selected.
+    let start = pos2(notice_meta.clipped_rect.left() + 4.0, notice_meta.clipped_rect.center().y);
+    let end = pos2((notice_meta.clipped_rect.left() + 140.0).min(notice_meta.clipped_rect.right() - 2.0), notice_meta.clipped_rect.center().y);
+    driver.clear_last_copied_text();
+    driver.drag(start, end)?;
+    assert!(curvebook_ui_egui::egui_shell::has_label_text_selection(driver.ctx()), "dragging over failed notice must select label text");
+    driver.dispatch_events(vec![Event::Copy]);
+    assert!(
+        driver.last_copied_text().is_some_and(|t| !t.is_empty() && t.contains("Analysis")),
+        "Event::Copy must copy highlighted error label text rather than being intercepted; got {:?}",
+        driver.last_copied_text()
+    );
+
+    // Clicking the explicit Copy button copies the full failure message.
+    driver.clear_last_copied_text();
+    driver.click_widget_id(copy_wid)?;
+    assert!(
+        driver.last_copied_text().is_some_and(|t| t.contains("Analysis failed (solver_failed):")),
+        "Copy button must emit full error message, got {:?}",
+        driver.last_copied_text()
+    );
+    Ok(())
+}
+
+#[test]
+fn partial_failed_multi_curve_fit_shows_diagnostic_banner_and_graph_notice() -> BoxRes {
+    use curvebook_doc::{Cell, SubcolumnMode, TableArchetype, XyTable};
+
+    let xs = [0.0_f64, 1.0, 2.0, 4.0, 8.0, 12.0];
+    let mut xy = XyTable::new(SubcolumnMode::Single, 3, xs.len())?;
+    xy.data_sets[0].title = String::from("GoodA");
+    xy.data_sets[1].title = String::from("TooFew");
+    xy.data_sets[2].title = String::from("GoodB");
+    for (r, &x) in xs.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x))?;
+        xy.data_sets[0].cells[r][0] = Cell::number(10.0 + 90.0 * (-0.35 * x).exp());
+        if r < 2 {
+            xy.data_sets[1].cells[r][0] = Cell::number(40.0 - 5.0 * x);
+        }
+        xy.data_sets[2].cells[r][0] = Cell::number(15.0 + 80.0 * (-0.25 * x).exp());
+    }
+    let ds = DataSheet::new(SheetId::new("xy-3"), "ThreeCurves", TableArchetype::Xy(xy))?;
+
+    let mut doc = ProjectDocument::new("Partial Convergence UI")?;
+    doc.add_data_sheet(ds)?;
+    doc.active_sheet_id = Some(SheetId::new("xy-3"));
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.execute_command(
+        "analysis.run",
+        json!({ "sheet_id": "res_3", "source_sheet_id": "xy-3", "kind": "one_phase_decay", "profile_likelihood_ci": false }),
+    )?;
+    app.execute_command("graph.create", json!({ "sheet_id": "g_3", "data_sheet_id": "xy-3" }))?;
+    app.execute_command("graph.setRegressionOverlay", json!({ "sheet_id": "g_3", "result_sheet_id": "res_3", "all_series": true }))?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "res_3" }))?;
+
+    let res_sheet = app.document().result_sheet(&SheetId::new("res_3")).ok_or("missing res_3")?;
+    assert_eq!(res_sheet.status, ResultStatus::UpToDate, "partial convergence must remain UpToDate");
+    let banner = curvebook_ui_egui::AssumptionDiagnosticBanner::from_result_localized(res_sheet, "en")
+        .ok_or("expected AssumptionDiagnosticBanner for partial non-convergence")?;
+    assert!(banner.summary.contains("Did not converge in 1 of 3 datasets (TooFew)"), "unexpected summary: {}", banner.summary);
+
+    let tokens = default_tokens(&app);
+    let st = ShellTestState::new(app).with_commit_all().with_sync_raster();
+    let mut driver = make_shell_driver_with_state(st, ViewportMetrics::new(1440.0, 900.0, 1.0), tokens);
+    driver.run_settled();
+
+    // Result sheet shows the dataset-naming diagnostic banner (NOT a whole-sheet failure banner).
+    assert!(driver.frame_meta().find_by_widget_id("result.failed_banner").is_none());
+    let diag_banner = driver
+        .frame_meta()
+        .find_by_widget_id("result.diagnostic_banner")
+        .ok_or("expected result.diagnostic_banner on partial convergence result sheet")?;
+    let diag_text = diag_banner.full_label.as_deref().unwrap_or(diag_banner.label.as_str());
+    assert!(diag_text.contains("Did not converge in 1 of 3 datasets (TooFew)"), "rendered diagnostic banner: {diag_text:?}");
+
+    // Graph sheet shows the fit-specific unconverged curve banner notice instead of mislabeling it as clipping.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "g_3" }))?;
+    driver.run_settled();
+    let graph_banner = driver
+        .frame_meta()
+        .find_by_widget_id("canvas.clipping_banner")
+        .ok_or("expected graph notice banner when a curve did not converge")?;
+    let graph_text = graph_banner.full_label.as_deref().unwrap_or(graph_banner.label.as_str());
+    assert!(graph_text.contains("1 fitted curve did not converge"), "rendered graph banner: {graph_text:?}");
+    Ok(())
+}

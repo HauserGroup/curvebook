@@ -20,6 +20,16 @@ pub enum FitStatus {
     ImpossibleWeights,
     /// Objective diverged, stalled away from a stationary point, or could not evaluate finite residuals.
     Diverged,
+    /// Dataset contained fewer active observations than required to fit the model.
+    InsufficientData,
+}
+
+impl FitStatus {
+    /// Return `true` when the solver reached a usable fitted curve (`Converged` or `Ambiguous`).
+    #[must_use]
+    pub const fn is_converged_or_ambiguous(self) -> bool {
+        matches!(self, Self::Converged | Self::Ambiguous)
+    }
 }
 
 /// Identifiability assessment for a nonlinear fit.

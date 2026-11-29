@@ -109,6 +109,9 @@ pub(super) fn render_fitted_curve_overlay(
     palette: curvebook_palette::PaletteId,
     target: OverlayDrawTarget<'_>,
 ) {
+    if !overlay.curve.converged {
+        return;
+    }
     if let Some(dist_meta) = &overlay.distribution {
         render_distribution_overlay(primitives, warnings, &overlay.curve.points, dist_meta, series_spec, palette, target);
         return;

@@ -3637,6 +3637,7 @@ fn handle_shell_global_shortcuts(
         None
     };
 
+    let label_has_selection = super::has_label_text_selection(ctx);
     let has_renderable_figure = !views.launcher_open
         && !app.nav.welcome.open
         && !app.nav.gallery.open
@@ -3646,6 +3647,9 @@ fn handle_shell_global_shortcuts(
     let mut paste_handled = false;
 
     while let Some(m) = consume_matching_shortcut(ctx, app, on_result_sheet, |cmd| {
+        if cmd == "edit.copy" && label_has_selection {
+            return false;
+        }
         if matches!(
             cmd,
             "project.save"
@@ -3763,33 +3767,38 @@ fn handle_shell_global_shortcuts(
         intents.push_engine("edit.redo", json!({}));
     }
 
-    let copy_key_unbound = !slide_copy_triggered
+    let copy_key_unbound = !label_has_selection
+        && !slide_copy_triggered
         && !copy_handled
         && app.shortcuts.active_combo("edit.copy").is_none_or(|c| c == "Cmd+C")
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::CTRL);
     let copy_default_bound = copy_key_unbound;
-    let copy_triggered = ctx.input_mut(|i| {
-        let mut hit = false;
-        i.events.retain(|ev| {
-            if matches!(ev, egui::Event::Copy) {
-                if copy_default_bound {
-                    hit = true;
-                    false
+    let copy_triggered = if label_has_selection {
+        false
+    } else {
+        ctx.input_mut(|i| {
+            let mut hit = false;
+            i.events.retain(|ev| {
+                if matches!(ev, egui::Event::Copy) {
+                    if copy_default_bound {
+                        hit = true;
+                        false
+                    } else {
+                        !(copy_handled || slide_copy_triggered)
+                    }
                 } else {
-                    !(copy_handled || slide_copy_triggered)
+                    true
                 }
-            } else {
-                true
+            });
+            if copy_key_unbound
+                && (i.consume_key(Modifiers::COMMAND, Key::C) || i.consume_key(Modifiers::CTRL, Key::C) || i.consume_key(Modifiers::MAC_CMD, Key::C))
+            {
+                hit = true;
             }
-        });
-        if copy_key_unbound
-            && (i.consume_key(Modifiers::COMMAND, Key::C) || i.consume_key(Modifiers::CTRL, Key::C) || i.consume_key(Modifiers::MAC_CMD, Key::C))
-        {
-            hit = true;
-        }
-        hit
-    });
+            hit
+        })
+    };
     if copy_triggered {
         let dpi = ViewportMetrics::new(1.0, 1.0, f64::from(ctx.pixels_per_point())).dpi_for_base(144);
         intents.push(UiIntent::WorkspaceCopy { dpi });

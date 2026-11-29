@@ -642,7 +642,7 @@ fn render_analyze_log_x_scale_warning(
             } else {
                 format!("X-scale mismatch: {} Transform X to log10(X) before fitting this log-X model.", warn.reason)
             };
-            render_clipped_text(
+            crate::egui_shell::stat_anova_modal::render_selectable_status_text(
                 ui,
                 meta,
                 ClippedTextSpec {

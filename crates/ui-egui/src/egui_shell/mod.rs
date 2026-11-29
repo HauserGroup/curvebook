@@ -92,6 +92,12 @@ pub struct EguiShellViewState {
     pub last_shell_layout: Option<ResponsiveShellLayout>,
 }
 
+/// Return `true` when any selectable `egui::Label` currently has an active text selection.
+#[must_use]
+pub fn has_label_text_selection(ctx: &egui::Context) -> bool {
+    ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection()
+}
+
 /// Resolve any sheet's display title by [`SheetId`] across all five folders.
 #[must_use]
 pub fn doc_sheet_title<'a>(doc: &'a curvebook_doc::ProjectDocument, id: &SheetId) -> Option<&'a str> {

@@ -308,10 +308,15 @@ fn r13_1_sparse_4pl_identifiability_recovery_r_oracle() {
     }
     let sheet = DataSheet::new("sparse-4pl", "Sparse-Dose 4PL", TableArchetype::Xy(xy)).unwrap();
 
-    // 1) Independent local 4PL fails on Dataset B (< 4 observations for 4 free params).
+    // 1) Independent local 4PL keeps Dataset A converged while quarantining Dataset B (< 4 observations for 4 free params).
     let mut nl_4pl = nl_fast("log_agonist_vs_response_4pl");
     nl_4pl.identify_unstable_parameters = true;
-    assert_eq!(exec_nl_res(&sheet, nl_4pl.clone()).unwrap_err(), curvebook_fit::FitError::InsufficientData { required: 4, actual: 3 });
+    let partial_res = exec_nl_res(&sheet, nl_4pl.clone()).unwrap();
+    assert_eq!(partial_res.status, curvebook_doc::ResultStatus::UpToDate);
+    assert!(partial_res.fitted_curves[0].converged && !partial_res.fitted_curves[1].converged && partial_res.fitted_curves[1].points.is_empty());
+    assert!(partial_res.lookup_scalar("LogEC50", Some(0)).is_some());
+    assert!(partial_res.lookup_scalar("LogEC50", Some(1)).is_none());
+    assert!(partial_res.checklist.iter().any(|i| i.assumption == "Solver convergence" && i.status == ChecklistStatus::Violated && i.explanation.contains("(B)")));
 
     // 2) Fixing only Bottom = 0 leaves 3 local params for 3 Dataset B points (df = 0) -> Ambiguous + Unstable.
     let mut nl_indep = nl_4pl.clone();

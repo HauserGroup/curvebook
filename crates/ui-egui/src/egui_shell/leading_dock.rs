@@ -3156,7 +3156,7 @@ fn render_navigator_context_menu(
             NavCtxAction::NewGraph => intents.push_engine("graph.create", json!({ "data_sheet_id": sid })),
             NavCtxAction::ConvertArchetype => intents.push_ui("ui.table.convertArchetype.open", json!({ "sheet_id": sid })),
             NavCtxAction::EditParams => intents.push_ui("ui.editParams.open", json!({ "sheet_id": sid })),
-            NavCtxAction::Rerun => intents.push_engine("analysis.run", json!({ "sheet_id": sid })),
+            NavCtxAction::Rerun => intents.push_engine("analysis.run", json!({ "sheet_id": sid, "allow_failed": true })),
             NavCtxAction::Retarget => {
                 intents.push(UiIntent::OpenRetargetDialog { result_sheet_id: menu.sheet_id.clone(), target_data_sheet_id: None });
             }

@@ -785,11 +785,14 @@ where
         ActiveDialog::None => Ok(UiEventOutcome { handled: false, action: String::from("dialog.none"), ..Default::default() }),
         ActiveDialog::AnalyzeSheet { .. } => commit_analyze_dialog(app),
         ActiveDialog::DuplicateAnalysisPrompt { .. } => {
-            let intent = app
+            let mut intent = app
                 .canvas_dialogs
                 .analyze
                 .build_create_new_intent()
                 .ok_or_else(|| String::from("no selected analysis for duplicate confirmation"))?;
+            if let Some(obj) = intent.params.as_object_mut() {
+                obj.insert(String::from("allow_failed"), Value::Bool(true));
+            }
             commit_modal_intent(app, &intent.command_id, intent.params, "dialog.duplicate_created_new")
         }
         ActiveDialog::EditAnalysisParameters { .. } => commit_edit_params_dialog(app),
@@ -920,8 +923,11 @@ where
             commit_modal_intent(app, &intent.command_id, intent.params, "dialog.apply_style_committed")
         }
         ActiveDialog::ChangeDataAnalyzed { .. } => {
-            let intent =
+            let mut intent =
                 app.canvas_dialogs.change_data.commit_intent().ok_or_else(|| String::from("no compatible replacement data sheet selected"))?;
+            if let Some(obj) = intent.params.as_object_mut() {
+                obj.insert(String::from("allow_failed"), Value::Bool(true));
+            }
             commit_modal_intent(app, &intent.command_id, intent.params, "dialog.change_data_committed")
         }
         ActiveDialog::FormatSelectedPoints { .. } => commit_format_points_dialog(app),
@@ -952,7 +958,7 @@ where
 }
 
 fn commit_analyze_dialog(app: &mut UiApp) -> Result<UiEventOutcome, String> {
-    let intent = match app.canvas_dialogs.analyze.try_build_run_intent(app.document()) {
+    let mut intent = match app.canvas_dialogs.analyze.try_build_run_intent(app.document()) {
         Ok(intent) => intent,
         Err(existing_ids) => {
             let entry_id = app.canvas_dialogs.analyze.selected_entry_id.clone().unwrap_or_default();
@@ -965,6 +971,9 @@ fn commit_analyze_dialog(app: &mut UiApp) -> Result<UiEventOutcome, String> {
             return Ok(UiEventOutcome { handled: true, action: String::from("dialog.duplicate_prompt"), ..Default::default() });
         }
     };
+    if let Some(obj) = intent.params.as_object_mut() {
+        obj.insert(String::from("allow_failed"), Value::Bool(true));
+    }
     commit_modal_intent(app, &intent.command_id, intent.params, "dialog.analyze_committed")
 }
 
@@ -1001,9 +1010,16 @@ fn commit_edit_params_dialog(app: &mut UiApp) -> Result<UiEventOutcome, String> 
                 obj.insert(String::from("source_sheet_id"), Value::String(sid.as_str().to_owned()));
             }
         }
+        if matches!(primary.command_id.as_str(), "analysis.run" | "analysis.updateParams")
+            && let Some(obj) = primary.params.as_object_mut()
+        {
+            obj.insert(String::from("allow_failed"), Value::Bool(true));
+        }
         let out = a.execute_command(&primary.command_id, primary.params).map_err(|e| e.to_string())?;
-        for extra in iter {
-            let _ = a.execute_command(&extra.command_id, extra.params).map_err(|e| e.to_string())?;
+        if out.payload.get("analysis_failed").and_then(Value::as_bool) != Some(true) {
+            for extra in iter {
+                let _ = a.execute_command(&extra.command_id, extra.params).map_err(|e| e.to_string())?;
+            }
         }
         Ok::<_, String>(out.payload)
     })?;

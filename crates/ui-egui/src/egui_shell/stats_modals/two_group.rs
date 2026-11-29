@@ -313,7 +313,7 @@ fn render_two_group_hypothetical_row(
         state.numeric_field_errors.insert(String::from(TWO_GROUP_HYP_ERR_KEY), tr(locale, "two_group.hypothetical_positive_err").to_owned());
     }
     if let Some(err) = state.numeric_field_errors.get(TWO_GROUP_HYP_ERR_KEY) {
-        let err_resp = ui.label(egui::RichText::new(err).small().color(tokens.error));
+        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err).small().color(tokens.error)).wrap().selectable(true));
         record_widget(
             ui,
             meta,

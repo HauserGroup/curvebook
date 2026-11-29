@@ -208,6 +208,7 @@ pub struct CurveBookNativeApp {
     window_switcher_rects: std::collections::BTreeMap<DesktopWindowId, (egui::Rect, egui::Rect)>,
     close_confirmed: bool,
     status_banner: Option<String>,
+    status_banner_copied_text: Option<String>,
     on_exit_cleanup: Option<CleanupHook>,
     live_control: Option<LiveControlChannel>,
     frame_seq: u64,
@@ -274,6 +275,7 @@ impl CurveBookNativeApp {
             window_switcher_rects: std::collections::BTreeMap::new(),
             close_confirmed: false,
             status_banner: None,
+            status_banner_copied_text: None,
             on_exit_cleanup,
             live_control: None,
             frame_seq: 0,
@@ -1592,23 +1594,7 @@ impl CurveBookNativeApp {
             if let Some(err) = batch_err {
                 self.status_banner = Some(err);
             } else {
-                let mut export_warnings: Vec<String> = Vec::new();
-                let mut pzfx_summary: Option<String> = None;
-                for out in batch.outcomes() {
-                    if let curvebook_ui_egui::egui_shell::UiIntentOutcome::Engine { command_id, outcome } = out {
-                        if command_id == "project.exportPzfx" {
-                            let path_opt = outcome.payload.get("path").and_then(serde_json::Value::as_str).map(std::path::Path::new);
-                            pzfx_summary = Some(curvebook_ui_egui::format_pzfx_export_status_summary(path_opt, &outcome.payload, &outcome.warnings));
-                        } else if curvebook_ui_egui::is_figure_export_command(&command_id) && !outcome.warnings.is_empty() {
-                            export_warnings.extend(outcome.warnings);
-                        }
-                    }
-                }
-                if let Some(summary) = pzfx_summary {
-                    self.status_banner = Some(summary);
-                } else if let Some(warn_banner) = curvebook_ui_egui::format_figure_export_warnings_banner(&export_warnings) {
-                    self.status_banner = Some(warn_banner);
-                }
+                Self::update_status_banner_from_batch(&mut self.status_banner, batch.outcomes());
             }
             unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
             unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
@@ -1640,6 +1626,63 @@ impl CurveBookNativeApp {
             let _ = close_intents.commit_all_if_settled(win.app_mut(), false);
         }
         true
+    }
+
+    fn update_status_banner_from_batch(status_banner: &mut Option<String>, outcomes: Vec<UiIntentOutcome>) {
+        let mut export_warnings: Vec<String> = Vec::new();
+        let mut pzfx_summary: Option<String> = None;
+        let mut analysis_failure_notice: Option<String> = None;
+        let mut succeeded_analysis_sheets: Vec<String> = Vec::new();
+        for out in outcomes {
+            match out {
+                UiIntentOutcome::Engine { command_id, outcome } => {
+                    if command_id == "project.exportPzfx" {
+                        let path_opt = outcome.payload.get("path").and_then(serde_json::Value::as_str).map(std::path::Path::new);
+                        pzfx_summary = Some(curvebook_ui_egui::format_pzfx_export_status_summary(path_opt, &outcome.payload, &outcome.warnings));
+                    } else if curvebook_ui_egui::is_figure_export_command(&command_id) && !outcome.warnings.is_empty() {
+                        export_warnings.extend(outcome.warnings);
+                    } else if outcome.payload.get("analysis_failed").and_then(serde_json::Value::as_bool) == Some(true)
+                        && let Some(notice) = outcome.payload.get("failure_notice").and_then(serde_json::Value::as_str)
+                    {
+                        analysis_failure_notice = Some(notice.to_owned());
+                    } else if matches!(
+                        command_id.as_str(),
+                        "analysis.run"
+                            | "analysis.add"
+                            | "fit.run"
+                            | "stats.run"
+                            | "transform.run"
+                            | "analysis.updateParams"
+                            | "analysis.retargetData"
+                    ) && let Some(sid) = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str)
+                    {
+                        succeeded_analysis_sheets.push(sid.to_owned());
+                    }
+                }
+                UiIntentOutcome::Ui { result: Some(payload), .. } => {
+                    let nested = payload.get("payload").unwrap_or(&payload);
+                    if nested.get("analysis_failed").and_then(serde_json::Value::as_bool) == Some(true)
+                        && let Some(notice) = nested.get("failure_notice").and_then(serde_json::Value::as_str)
+                    {
+                        analysis_failure_notice = Some(notice.to_owned());
+                    } else if let Some(sid) = nested.get("sheet_id").and_then(serde_json::Value::as_str) {
+                        succeeded_analysis_sheets.push(sid.to_owned());
+                    }
+                }
+                UiIntentOutcome::Ui { result: None, .. } | UiIntentOutcome::ShellUpdated => {}
+            }
+        }
+        if let Some(summary) = pzfx_summary {
+            *status_banner = Some(summary);
+        } else if let Some(warn_banner) = curvebook_ui_egui::format_figure_export_warnings_banner(&export_warnings) {
+            *status_banner = Some(warn_banner);
+        } else if let Some(notice) = analysis_failure_notice {
+            *status_banner = Some(notice);
+        } else if let Some(current) = status_banner.as_deref()
+            && succeeded_analysis_sheets.iter().any(|sid| current.starts_with(&format!("analysis `{sid}` failed ")))
+        {
+            *status_banner = None;
+        }
     }
 
     fn flush_changed_window_preferences(
@@ -1829,7 +1872,7 @@ impl CurveBookNativeApp {
             ctx.request_repaint();
         }
         self.render_dnd_hover_overlay(ui);
-        self.render_status_banner_toast(&ctx);
+        self.render_status_banner_toast(&ctx, input_window_id);
 
         let post_window_id = self.active_window_id();
         let will_discard = ctx.will_discard();
@@ -2078,6 +2121,14 @@ impl CurveBookNativeApp {
         command_id: &str,
         params: &serde_json::Value,
     ) -> bool {
+        if command_id == "edit.copy"
+            && let Some(ctx_ref) = ctx
+            && (ctx_ref.text_edit_focused() || curvebook_ui_egui::egui_shell::has_label_text_selection(ctx_ref))
+        {
+            self.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
+            ctx_ref.request_repaint();
+            return true;
+        }
         self.status_banner = None;
         if command_id == "app.preferences" {
             if let Ok(win) = self.runtime.window_mut(window_id) {
@@ -2315,38 +2366,71 @@ impl CurveBookNativeApp {
         }
     }
 
-    fn render_status_banner_toast(&mut self, ctx: &egui::Context) {
+    fn render_status_banner_toast(&mut self, ctx: &egui::Context, window_id: DesktopWindowId) {
         let Some(msg) = self.status_banner.clone() else {
+            self.status_banner_copied_text = None;
             return;
         };
+        if self.status_banner_copied_text.as_deref() != Some(msg.as_str()) {
+            self.status_banner_copied_text = None;
+        }
         let rect = ctx.content_rect();
         let mut dismiss = false;
+        let mut copy_clicked = false;
+        let copied_now = self.status_banner_copied_text.as_deref() == Some(msg.as_str());
         let is_warning = msg.starts_with(curvebook_ui_egui::FIGURE_EXPORT_WARNING_PREFIX);
         let (fill_color, stroke_color) = if is_warning {
             (egui::Color32::from_rgb(146, 64, 14), egui::Color32::from_rgb(251, 191, 36))
         } else {
             (egui::Color32::from_rgb(127, 29, 29), egui::Color32::from_rgb(248, 113, 113))
         };
+        // Render above `Order::Foreground` (where `egui::Modal` and its scrim live) so notices are
+        // never shadowed behind open dialogs and remain selectable, copyable, and dismissible.
         egui::Area::new(egui::Id::unique("desktop.status_banner"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Tooltip)
             .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -14.0))
             .show(ctx, |ui| {
+                ui.style_mut().interaction.selectable_labels = true;
+                ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(37, 99, 235);
+                ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
                 egui::Frame::window(ui.style())
                     .fill(fill_color)
                     .stroke(egui::Stroke::new(1.0, stroke_color))
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |row| {
-                        row.set_max_width((rect.width() - 48.0).max(220.0));
+                        let max_toast_w = (rect.width() - 48.0).max(220.0);
+                        row.set_max_width(max_toast_w);
                         row.horizontal(|h| {
-                            h.label(egui::RichText::new(&msg).color(egui::Color32::WHITE).small());
-                            if h.small_button("×").clicked() {
+                            let text_max_w = (max_toast_w - 108.0).max(120.0);
+                            h.scope(|text_ui| {
+                                text_ui.set_max_width(text_max_w);
+                                text_ui.add(egui::Label::new(egui::RichText::new(&msg).color(egui::Color32::WHITE).small()).wrap().selectable(true));
+                            });
+                            let copy_lbl = if copied_now { "Copied" } else { "Copy" };
+                            if h.small_button(copy_lbl).on_hover_text("Copy message to clipboard").clicked() {
+                                copy_clicked = true;
+                            }
+                            if h.small_button("×").on_hover_text("Dismiss").clicked() {
                                 dismiss = true;
                             }
                         });
                     });
             });
+        if copy_clicked {
+            match self.runtime.copy_plain_text(window_id, &msg) {
+                Ok(outcome) => {
+                    self.maybe_sync_plain_text_fallback(ctx, &outcome);
+                    self.status_banner_copied_text = Some(msg);
+                }
+                Err(_) => {
+                    ctx.copy_text(msg.clone());
+                    self.status_banner_copied_text = Some(msg);
+                }
+            }
+        }
         if dismiss {
             self.status_banner = None;
+            self.status_banner_copied_text = None;
         }
     }
 
@@ -2492,6 +2576,9 @@ impl CurveBookNativeApp {
 
         // 1. Consult customizable `app.shortcuts` BEFORE hardcoded fallbacks (supporting F-keys and Alt bindings too).
         if let Some(cmd) = shortcut_cmd {
+            if cmd == "edit.copy" && curvebook_ui_egui::egui_shell::has_label_text_selection(ctx) {
+                return false;
+            }
             if cmd == "ui.zoom.fitSheet" && is_cmd_zero_reset && !should_fit_sheet_on_cmd_zero {
                 self.apply_ui_scale_adjustment(ctx, window_id, UiScaleAdjust::Reset);
                 return true;

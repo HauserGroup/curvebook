@@ -50,18 +50,34 @@ fn r1_s03_05_hypergeometric_functions_converge_or_return_none_strictly() {
 
 #[test]
 fn r1_s03_07_batch_underdetermined_curves_rejected_and_zero_df_emits_nan_se() {
+    use curvebook_fit::FitStatus;
     let model = get_builtin_model("log_agonist_vs_response_4pl").unwrap();
     let xs0: Vec<f64> = (0..12).map(|i| -9.0 + (i as f64) * 0.5).collect();
     let ds0 = series_eval(model.as_ref(), 0, "Good", &xs0, &[10.0, 100.0, -6.0, 1.0]);
     let ds1_short = series_xy(1, "Underdetermined", &[-7.0, -6.0, -5.0], &[20.0, 55.0, 90.0]);
 
     let hooks = HookContext::default();
-    assert!(fit_nonlinear(model.as_ref(), std::slice::from_ref(&ds1_short), &hooks, &SolverConfig::default()).is_err());
-    let batch_err = fit_nonlinear(model.as_ref(), &[ds0.clone(), ds1_short.clone()], &hooks, &SolverConfig::default()).unwrap_err();
-    assert!(matches!(batch_err, FitError::InsufficientData { required: 4, actual: 3 }), "err={batch_err:?}");
+    let single_err = fit_nonlinear(model.as_ref(), std::slice::from_ref(&ds1_short), &hooks, &SolverConfig::default()).unwrap_err();
+    assert!(matches!(single_err, FitError::InsufficientData { required: 4, actual: 3 }), "err={single_err:?}");
+
+    // Independent multi-dataset fit isolates the underdetermined curve while keeping `ds0` converged.
+    let batch_fit = fit_nonlinear(model.as_ref(), &[ds0.clone(), ds1_short.clone()], &hooks, &SolverConfig::default()).unwrap();
+    assert_eq!(batch_fit.status, FitStatus::InsufficientData);
+    assert_eq!(batch_fit.datasets[0].status, FitStatus::Converged);
+    assert_eq!(batch_fit.datasets[1].status, FitStatus::InsufficientData);
+    assert!(batch_fit.datasets[1].failure_reason.as_deref().is_some_and(|r| r.contains("need at least 4, got 3")));
+    assert!(batch_fit.datasets[1].curve_overlay.as_ref().is_some_and(|ov| !ov.converged && ov.points.is_empty()));
+    for p in batch_fit.parameters.iter().filter(|p| p.dataset_index == Some(1)) {
+        assert!(!p.estimate.is_finite() && !p.se.is_finite());
+        assert_eq!((p.ci_lower, p.ci_upper), (CiBound::Unavailable, CiBound::Unavailable));
+    }
 
     let rout_cfg = SolverConfig { method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }, ..SolverConfig::default() };
-    assert!(matches!(fit_nonlinear(model.as_ref(), &[ds0.clone(), ds1_short], &hooks, &rout_cfg), Err(FitError::InsufficientData { .. })));
+    let rout_batch = fit_nonlinear(model.as_ref(), &[ds0.clone(), ds1_short.clone()], &hooks, &rout_cfg).unwrap();
+    assert_eq!(rout_batch.status, FitStatus::InsufficientData);
+    assert_eq!(rout_batch.datasets[0].status, FitStatus::Converged);
+    assert_eq!(rout_batch.datasets[1].status, FitStatus::InsufficientData);
+    assert!(matches!(fit_nonlinear(model.as_ref(), std::slice::from_ref(&ds1_short), &hooks, &rout_cfg), Err(FitError::InsufficientData { .. })));
 
     let ds1_exact = series_eval(model.as_ref(), 1, "Exact", &[-7.0, -6.5, -5.5, -5.0], &[10.0, 100.0, -6.0, 1.0]);
     let exact_fit = fit_default(model.as_ref(), &[ds0, ds1_exact]);

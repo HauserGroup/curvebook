@@ -311,7 +311,7 @@ pub fn render_transform_modal(
 
                 if let Some(err) = &modal_cx.state.validation_error {
                     body.add_space(4.0);
-                    body.label(RichText::new(err).color(modal_cx.tokens.link_red).size(11.5));
+                    body.add(egui::Label::new(RichText::new(err).color(modal_cx.tokens.link_red).size(11.5)).wrap().selectable(true));
                 }
             },
         );
@@ -748,7 +748,11 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
             }
         });
         if cur_pharm == Some(PharmacologyTransformPreset::LineweaverBurk) {
-            ui.label(RichText::new(tr(tokens.locale, "transform.pharmacology.lineweaver_burk_warn")).small().color(tokens.warning));
+            ui.add(
+                egui::Label::new(RichText::new(tr(tokens.locale, "transform.pharmacology.lineweaver_burk_warn")).small().color(tokens.warning))
+                    .wrap()
+                    .selectable(true),
+            );
         }
     }
 

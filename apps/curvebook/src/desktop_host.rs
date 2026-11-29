@@ -4208,6 +4208,25 @@ impl DesktopHostRuntime {
         Ok(DesktopEventOutcome { handled: true, action, window_id: Some(window_id), command_result: Some(result_json), ..Default::default() })
     }
 
+    /// Copy plain text (for example an error or warning banner message) into both the internal
+    /// clipboard mirror and the configured OS clipboard adapter.
+    ///
+    /// # Errors
+    /// Returns an error if `window_id` is unknown or the clipboard adapter fails unexpectedly.
+    pub fn copy_plain_text(&mut self, window_id: DesktopWindowId, text: &str) -> Result<DesktopEventOutcome, String> {
+        let _ = self.window(window_id)?;
+        let isolated = self.is_os_clipboard_isolated(window_id);
+        let write_res = if isolated {
+            Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
+        } else {
+            self.clipboard_adapter.write_text(text)
+        };
+        self.clipboard_text = Some(text.to_owned());
+        self.clipboard_bundle = None;
+        let (action, result_json) = Self::format_os_clipboard_write("clipboard.copied_notice_text", write_res)?;
+        Ok(DesktopEventOutcome { handled: true, action, window_id: Some(window_id), command_result: Some(result_json), ..Default::default() })
+    }
+
     /// Copy the active (or first renderable) Graph/Layout sheet at `dpi` (default 300 DPI)
     /// using the slide/document pasteboard profile (no raw XML plain-text fallback).
     ///

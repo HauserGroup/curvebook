@@ -1769,6 +1769,16 @@ pub fn render_status_footer(
                     if warn_resp.clicked() {
                         intents.push(UiIntent::DismissFigureExportWarning);
                     }
+                    warn_resp.context_menu(|menu| {
+                        if menu.button("Copy message").clicked() {
+                            menu.ctx().copy_text(warning.to_owned());
+                            menu.close();
+                        }
+                        if menu.button("Dismiss").clicked() {
+                            intents.push(UiIntent::DismissFigureExportWarning);
+                            menu.close();
+                        }
+                    });
                 }
 
                 if !views.launcher_open
@@ -1799,6 +1809,16 @@ pub fn render_status_footer(
                     if banner_resp.clicked() {
                         intents.push(UiIntent::DismissStatusBanner);
                     }
+                    banner_resp.context_menu(|menu| {
+                        if menu.button("Copy message").clicked() {
+                            menu.ctx().copy_text(banner.to_owned());
+                            menu.close();
+                        }
+                        if menu.button("Dismiss").clicked() {
+                            intents.push(UiIntent::DismissStatusBanner);
+                            menu.close();
+                        }
+                    });
                 }
 
                 let center_budget = (ui.available_width() - right_budget).max(24.0);

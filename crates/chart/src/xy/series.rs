@@ -234,7 +234,9 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
             } else {
                 match &series_spec.gdo {
                     GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => Some(l.color),
-                    _ if data.fitted_overlay.is_some() || data.direct_distribution.is_some() => Some(curve_color),
+                    _ if data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some() => {
+                        Some(curve_color)
+                    }
                     _ => None,
                 }
             },
@@ -321,10 +323,16 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
             None => (None, Vec::new()),
         };
         let base_label = series_spec.legend_label.clone().unwrap_or(fallback_label);
-        let label = match fitted_overlay.as_ref().and_then(|ov| ov.imported_label.as_deref()) {
-            Some(tag) => format!("{base_label} [{tag}]"),
-            None => base_label,
-        };
+        let mut label_tags: Vec<&str> = Vec::new();
+        if let Some(ov) = fitted_overlay.as_ref() {
+            if let Some(tag) = ov.imported_label.as_deref() {
+                label_tags.push(tag);
+            }
+            if !ov.curve.converged {
+                label_tags.push("Not converged");
+            }
+        }
+        let label = if label_tags.is_empty() { base_label } else { format!("{base_label} [{}]", label_tags.join(", ")) };
         let direct_distribution = if fitted_overlay.is_none()
             && let Some(res) = doc.result_sheet(&series_spec.source_sheet_id)
             && res.has_displayable_output()
