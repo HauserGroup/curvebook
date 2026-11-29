@@ -206,6 +206,12 @@ jobs:
           fi
           cp target/debug/xtask "$RUNNER_TEMP/curvebook-ci"
           "$RUNNER_TEMP/curvebook-ci" ci "$CI_STAGE"
+      - name: Enforce release performance budget gates
+        if: matrix.stage == 'performance'
+        run: |
+          cargo test --release --locked -p curvebook-fit --test perf_96_and_fit_parity
+          cargo test --release --locked -p curvebook-tools --test spike_s1_grid_perf
+          cargo test --release --locked -p curvebook-cli --test pdf17_and_perf_gate perf_gate_passes_100k_mv_and_96_curve_budgets -- --exact
 
   docs-policy:
     name: CI / docs-only policy

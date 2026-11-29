@@ -4,7 +4,7 @@
     "python_script": "crates/transform/tests/reference/r23_transform_oracles.py",
     "r_version": "4.5.2",
     "python_version": "3.15.2",
-    "r_python_hypergeometric_max_rel_diff": 8.228140391253191e-14
+    "r_python_hypergeometric_max_rel_diff": 3.718892254130647e-14
   },
   "row_statistics": {
     "row0": {
@@ -1789,8 +1789,8 @@
     },
     "confluent_u_nonint_b": {
       "U(0.5, 1.5, 2.5)": 0.6324555320336759,
-      "U(2.0, 1.25, 3.0)": 0.0530061623709154,
-      "U(1.25, 0.75, 0.5)": 0.6563552150904176,
+      "U(2.0, 1.25, 3.0)": 0.05300616237083312,
+      "U(1.25, 0.75, 0.5)": 0.6563552150904116,
       "U(-2.0, 1.5, 2.0)": -2.25
     },
     "scalar_r23_1_functions": {

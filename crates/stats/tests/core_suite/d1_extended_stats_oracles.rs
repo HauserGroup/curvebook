@@ -754,7 +754,7 @@ fn oracle_fisher_lsd_newman_keuls_tamhane_t2_and_multiple_row_t_tests() {
     let t2_exp: &[(f64, f64, f64, f64, f64, f64)] = &[
         (-5.244_734_605_970, 8.146_636_829_720, 7.344_572_343_353e-4, 4.398_659_913_940e-3, -5.502_491_142_508, -1.139_175_524_159),
         (-7.170_003_562_507, 4.138_739_889_497, 1.757_625_896_248e-3, 1.049_952_509_744e-2, -16.058_434_589_064, -3.328_232_077_602),
-        (-67.742_802_188_293, 9.429_979_187_019, 5.359_979_207_033e-14, 3.217_426_325_364e-13, -15.453_416_642_646, -14.013_250_024_021),
+        (-67.742_802_188_293, 9.429_979_187_019, 5.359_979_207_033e-14, 3.215_987_524_219e-13, -15.453_416_642_646, -14.013_250_024_021),
         (-4.329_528_572_906, 5.678_651_507_584, 5.602_342_781_658e-3, 3.314_676_500_696e-2, -12.171_309_913_937, -0.573_690_086_063),
         (-18.369_316_551_836, 7.609_346_396_973, 1.407_134_166_476e-7, 8.442_802_031_938e-7, -13.598_789_652_734, -9.226_210_347_266),
         (-3.743_318_072_488, 4.072_198_222_085, 1.942_853_597_925e-2, 1.110_537_480_615e-1, -11.450_450_669_534, 1.370_450_669_534),
@@ -763,7 +763,7 @@ fn oracle_fisher_lsd_newman_keuls_tamhane_t2_and_multiple_row_t_tests() {
         assert_approx_eq(t2[i].statistic, t, 1e-9, 1e-9, &format!("T2[{i}] t"));
         assert_approx_eq(t2[i].df, df, 1e-9, 1e-9, &format!("T2[{i}] df"));
         assert_approx_eq(t2[i].raw_p, rp, 1e-15, 1e-8, &format!("T2[{i}] raw_p"));
-        assert_approx_eq(t2[i].adjusted_p_or_q, ap, 1e-15, 1e-3, &format!("T2[{i}] adj_p"));
+        assert_approx_eq(t2[i].adjusted_p_or_q, ap, 1e-15, 1e-8, &format!("T2[{i}] adj_p"));
         let ci = t2[i].ci.expect("T2 CI");
         assert_approx_eq(ci.0, lo, 1e-8, 1e-8, &format!("T2[{i}] ci lo"));
         assert_approx_eq(ci.1, hi, 1e-8, 1e-8, &format!("T2[{i}] ci hi"));
@@ -1024,20 +1024,39 @@ fn oracle_baptista_pike_lloyd_kmeans_and_type6_quantiles() {
 
 #[test]
 fn oracle_column_rout_rsdr_p_and_norm_qq_blom_convention() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) Cauchy IRLS + Type-7 P_68.27 RSDR + `2*pt(-t, df=n-1)`
-    // and Blom (1958) `qnorm((1:n - 3/8)/(n + 1/4))`, 2026-11-27.
+    // D1 Provenance: Independent R 4.5.2 (2025-10-31) Lorentzian M-estimator score-equation
+    // root (`uniroot`) + exact `p68 = 2*pnorm(1)-1` RSDR + `2*pt(-t, df=n-1)` + BKY (2006)
+    // 2-stage FDR (`stats_extended_oracles.R`), and Blom (1958) `qnorm((1:n - 3/8)/(n + 1/4))`.
+    let x_rout1 = [10.2, 9.8, 10.5, 11.1, 9.4, 10.0, 10.7, 9.9, 10.3, 10.1, 9.6, 10.8, 35.0, 42.0];
+    let r1 = rout_outliers(&x_rout1, 1.0).unwrap();
+    assert_eq!(r1.outliers.len(), 2);
+    assert_approx_eq(r1.robust_center, 10.174_278_356_595_8, 1e-10, 1e-10, "ROUT1 center");
+    assert_approx_eq(r1.rsdr, 0.666_926_991_892_8, 1e-10, 1e-10, "ROUT1 RSDR");
+    assert_eq!((r1.outliers[0].index, r1.outliers[1].index), (12, 13));
+    assert_approx_eq(r1.outliers[0].score, 37.224_046_927_454, 1e-9, 1e-9, "ROUT1 idx12 t");
+    assert_approx_eq(r1.outliers[0].threshold_or_p, 1.355_018_597_756e-14, 1e-17, 1e-8, "ROUT1 idx12 p");
+
     let x_rout2 = [50.1, 49.4, 51.2, 50.8, 48.9, 50.5, 49.7, 51.0, 50.3, 49.6, 88.0, 12.5];
     let r2 = rout_outliers(&x_rout2, 1.0).unwrap();
     assert_eq!(r2.outliers.len(), 2);
-    assert_approx_eq(r2.robust_center, 50.172_977_088_291, 1e-10, 1e-10, "ROUT2 center");
-    assert_approx_eq(r2.rsdr, 1.013_388_866_301, 1e-10, 1e-10, "ROUT2 RSDR");
+    assert_approx_eq(r2.robust_center, 50.172_977_088_218_3, 1e-10, 1e-10, "ROUT2 center");
+    assert_approx_eq(r2.rsdr, 1.013_388_866_709_1, 1e-8, 1e-8, "ROUT2 RSDR");
     // Sorted ascending by |residual|: 12.5 (|r|=37.673) then 88.0 (|r|=37.827)
     assert_eq!(r2.outliers[0].index, 11);
-    assert_approx_eq(r2.outliers[0].score, 37.175_242_733_641, 1e-9, 1e-9, "ROUT2 outlier 12.5 t");
-    assert_approx_eq(r2.outliers[0].threshold_or_p, 6.438_337_415_381e-13, 1e-16, 1e-8, "ROUT2 outlier 12.5 raw p");
+    assert_approx_eq(r2.outliers[0].score, 37.175_242_718_582, 1e-9, 1e-9, "ROUT2 outlier 12.5 t");
+    assert_approx_eq(r2.outliers[0].threshold_or_p, 6.438_337_443_860e-13, 1e-16, 1e-8, "ROUT2 outlier 12.5 raw p");
     assert_eq!(r2.outliers[1].index, 10);
-    assert_approx_eq(r2.outliers[1].score, 37.327_253_307_805, 1e-9, 1e-9, "ROUT2 outlier 88.0 t");
-    assert_approx_eq(r2.outliers[1].threshold_or_p, 6.157_732_778_918e-13, 1e-16, 1e-8, "ROUT2 outlier 88.0 raw p");
+    assert_approx_eq(r2.outliers[1].score, 37.327_253_292_829, 1e-9, 1e-9, "ROUT2 outlier 88.0 t");
+    assert_approx_eq(r2.outliers[1].threshold_or_p, 6.157_732_805_897e-13, 1e-16, 1e-8, "ROUT2 outlier 88.0 raw p");
+
+    // Near-threshold BKY FDR Q sensitivity: borderline point 11.7 (p = 4.40865e-3) is rejected at Q=5% but NOT Q=1%.
+    let x_rout_fdr = [9.5, 9.7, 9.9, 10.0, 10.0, 10.1, 10.2, 10.4, 11.7, 25.0];
+    let rf_q1 = rout_outliers(&x_rout_fdr, 1.0).unwrap();
+    let rf_q5 = rout_outliers(&x_rout_fdr, 5.0).unwrap();
+    let idxs_q1: Vec<usize> = rf_q1.outliers.iter().map(|o| o.index).collect();
+    let idxs_q5: Vec<usize> = rf_q5.outliers.iter().map(|o| o.index).collect();
+    assert_eq!(idxs_q1, vec![9], "Q=1% must reject only idx 9 (25.0), not borderline 11.7");
+    assert_eq!(idxs_q5, vec![8, 9], "Q=5% must reject both borderline idx 8 (11.7) and idx 9 (25.0)");
 
     // Normal & lognormal Q-Q expected quantiles (n = 8 matches R `qqnorm` because R ppoints(n<=10) uses a = 3/8)
     let qq8 = [2.4, 3.1, 3.8, 4.2, 5.0, 6.5, 8.2, 11.4];

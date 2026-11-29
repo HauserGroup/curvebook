@@ -66,7 +66,8 @@ fn posttest_two_way_48_levels_by_2_slices_tukey_perf() {
     // Measure 5 scalar calls for apples-to-apples per-pair comparison.
     let t2 = Instant::now();
     for &q in &[1.5, 4.0, 6.0, 8.5, 11.0] {
-        let _ = curvebook_math::dist::max_studentized_range_sf(q, 2, 48, 192.0).unwrap();
+        let p = curvebook_math::dist::max_studentized_range_sf(q, 2, 48, 192.0).unwrap();
+        std::hint::black_box(p);
     }
     let scalar5_ms = t2.elapsed().as_secs_f64() * 1_000.0;
 

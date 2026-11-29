@@ -401,7 +401,7 @@ dunn_calc <- function(groups) {
   }
   p_bonf <- p.adjust(raw_p, method = "bonferroni")
   p_holm <- p.adjust(raw_p, method = "holm")
-  p_sidak <- 1 - (1 - raw_p)^length(raw_p)
+  p_sidak <- -expm1(length(raw_p) * log1p(-raw_p))
   list(tie_sum = tie_sum, rmean = rmean, rows = rows, bonf = p_bonf, holm = p_holm, sidak = p_sidak)
 }
 d_eq <- dunn_calc(list(
@@ -516,7 +516,7 @@ for (i in 1:(k - 1)) {
   for (j in (i + 1):k) {
     wt <- t.test(het[[i]], het[[j]], var.equal = FALSE)
     diff <- ms[i] - ms[j]; se <- abs(diff / unname(wt$statistic)); df <- unname(wt$parameter)
-    rp <- unname(wt$p.value); ap <- 1 - (1 - rp)^m
+    rp <- unname(wt$p.value); ap <- -expm1(m * log1p(-rp))
     tc <- qt(1 - alpha_sid / 2, df)
     cat(sprintf("  T2 (%d,%d) t=%.12f df=%.12f raw_p=%.12e adj_p=%.12e ci=[%.12f, %.12f]\n",
                 i - 1, j - 1, unname(wt$statistic), df, rp, ap, diff - tc * se, diff + tc * se))
@@ -663,45 +663,57 @@ for (bc in b_cases) {
               b2$conf.int[1], b2$conf.int[2], pw$conf.int[1], pw$conf.int[2], ac_lo, ac_hi))
 }
 
-cat("\n=== 16. Column ROUT RSDR, robust_center, t & raw p ===\n")
+cat("\n=== 16. Column ROUT RSDR, robust_center (score-equation root), t, raw p & BKY FDR boundary ===\n")
+# Independent Motulsky & Brown (2006, BMC Bioinformatics 7:123) Lorentzian score-equation
+# fixed point via `uniroot` on sum((x - mu) / (1 + ((x - mu) / RSDR(mu))^2)) = 0, exact
+# p68 = erf(1 / sqrt(2)) = 2 * pnorm(1) - 1, Type-7 quantile RSDR, and BKY (2006) 2-stage FDR.
+bky_rout_r <- function(p, Q = 0.01) {
+  m <- length(p); ord <- order(p); ps <- p[ord]; qp <- Q / (1 + Q)
+  bh1 <- pmin(1.0, rev(cummin(rev(ps * m / seq_len(m)))))
+  r1 <- sum(bh1 <= qp)
+  if (r1 == 0L) return(rep(FALSE, m))
+  if (r1 == m) return(rep(TRUE, m))
+  bh2 <- pmin(1.0, rev(cummin(rev(ps * (m - r1) / seq_len(m)))))
+  k2 <- suppressWarnings(max(which(bh2 <= qp)))
+  rej <- rep(FALSE, m)
+  if (is.finite(k2)) rej[ord[seq_len(k2)]] <- TRUE
+  rej
+}
 rout_r <- function(x, Q_pct = 1.0) {
   n <- length(x)
-  p68 <- 0.682689492
-  rsdr_fn <- function(c_val) {
-    ar <- sort(abs(x - c_val))
-    as.numeric(quantile(ar, probs = p68, type = 7, names = FALSE)) * (n / (n - 1))
+  p68 <- 2 * pnorm(1) - 1
+  rsdr_fn <- function(mu) {
+    as.numeric(quantile(sort(abs(x - mu)), probs = p68, type = 7, names = FALSE)) * (n / (n - 1))
   }
-  center <- as.numeric(quantile(x, probs = 0.5, type = 6, names = FALSE))
-  sc <- rsdr_fn(center)
-  if (sc > 0) {
-    for (iter in 1:25) {
-      r <- (x - center) / sc
-      w <- 1 / (1 + r^2)
-      nxt <- sum(w * x) / sum(w)
-      sh <- abs(nxt - center)
-      center <- nxt
-      nr <- rsdr_fn(center)
-      if (nr > 0) sc <- nr
-      if (sh <= 1e-12 * max(sc, 1.0)) break
-    }
+  score_fn <- function(mu) {
+    s <- rsdr_fn(mu)
+    if (s <= 0) return(sum(x - mu))
+    sum((x - mu) / (1 + ((x - mu) / s)^2))
   }
-  res <- abs(x - center)
+  med <- median(x)
+  center <- uniroot(score_fn, interval = c(med - 5 * mad(x), med + 5 * mad(x)), tol = 1e-14)$root
   rsdr <- rsdr_fn(center)
-  t_s <- res / rsdr
+  t_s <- abs(x - center) / rsdr
   p_s <- 2 * pt(-t_s, df = n - 1)
-  list(center = center, rsdr = rsdr, t = t_s, p = p_s)
+  list(center = center, rsdr = rsdr, t = t_s, p = p_s, rejected = bky_rout_r(p_s, Q = Q_pct / 100.0))
 }
 x_rout1 <- c(10.2, 9.8, 10.5, 11.1, 9.4, 10.0, 10.7, 9.9, 10.3, 10.1, 9.6, 10.8, 35.0, 42.0)
 rr1 <- rout_r(x_rout1, 1.0)
-cat(sprintf("ROUT x_rout1: center=%.12f rsdr=%.12f\n", rr1$center, rr1$rsdr))
+cat(sprintf("ROUT x_rout1: center=%.13f rsdr=%.13f\n", rr1$center, rr1$rsdr))
 for (idx in c(13, 14)) {
   cat(sprintf("  outlier idx=%d val=%.2f t=%.12f p=%.12e\n", idx - 1, x_rout1[idx], rr1$t[idx], rr1$p[idx]))
 }
 x_rout2 <- c(50.1, 49.4, 51.2, 50.8, 48.9, 50.5, 49.7, 51.0, 50.3, 49.6, 88.0, 12.5)
 rr2 <- rout_r(x_rout2, 1.0)
-cat(sprintf("ROUT x_rout2: center=%.12f rsdr=%.12f\n", rr2$center, rr2$rsdr))
+cat(sprintf("ROUT x_rout2: center=%.13f rsdr=%.13f\n", rr2$center, rr2$rsdr))
 for (idx in c(11, 12)) {
   cat(sprintf("  outlier idx=%d val=%.2f t=%.12f p=%.12e\n", idx - 1, x_rout2[idx], rr2$t[idx], rr2$p[idx]))
+}
+x_rout_fdr <- c(9.5, 9.7, 9.9, 10.0, 10.0, 10.1, 10.2, 10.4, 11.7, 25.0)
+for (qp in c(1.0, 5.0)) {
+  rf <- rout_r(x_rout_fdr, qp)
+  cat(sprintf("ROUT FDR Q=%.1f%%: center=%.12f rsdr=%.12f p8=%.12e rej=%s\n",
+              qp, rf$center, rf$rsdr, rf$p[9], paste(which(rf$rejected) - 1L, collapse = ",")))
 }
 
 cat("\n=== 17. norm.qq Blom (1958) convention check ===\n")
@@ -832,4 +844,30 @@ cat(sprintf("GEAR Levene(mean): W=%.12f df1=%d df2=%d p=%.12e\n",
             lev_mean_gear["F"], lev_mean_gear["df1"], lev_mean_gear["df2"], lev_mean_gear["p"]))
 cat(sprintf("GEAR One-way ANOVA: F=%.12f df1=%d df2=%d p=%.12e\n",
             aov_gear$`F value`[1], aov_gear$Df[1], aov_gear$Df[2], aov_gear$`Pr(>F)`[1]))
+
+cat("\n=== 22. Bron-Kerbosch Piepho 20-variety CLD benchmark (r1011_cld_piepho_oracles.rs) ===\n")
+sig_piepho <- list(c(0,10),c(0,11),c(0,12),c(0,14),c(0,15),c(0,16),c(0,17),c(0,18),c(0,19),
+                   c(1,15),c(1,16),c(1,17),c(1,18),c(1,19), c(2,19), c(4,19), c(5,19), c(6,19))
+adj_p <- matrix(TRUE, 20, 20); diag(adj_p) <- FALSE
+for (pr in sig_piepho) { adj_p[pr[1]+1L, pr[2]+1L] <- FALSE; adj_p[pr[2]+1L, pr[1]+1L] <- FALSE }
+bk_cliques <- list()
+bk_enum <- function(R, P, X) {
+  if (length(P) == 0L && length(X) == 0L) { bk_cliques[[length(bk_cliques)+1L]] <<- sort(R); return() }
+  u <- c(P, X)[1L]
+  for (v in P[!adj_p[u, P]]) {
+    nv <- which(adj_p[v, ])
+    bk_enum(c(R, v), intersect(P, nv), intersect(X, nv))
+    P <- setdiff(P, v); X <- c(X, v)
+  }
+}
+bk_enum(integer(0), 1:20, integer(0))
+cat(sprintf("Piepho BK maximal cliques=%d total_assignments=%d\n", length(bk_cliques), sum(lengths(bk_cliques))))
+
+cat("\n=== 23. Harmonic (1/x) & Quadratic (x^2) mean transformed t.test (1e-12 vs scale) ===\n")
+hm_a <- c(4.0, 5.0, 6.0, 8.0, 10.0)
+hm_b <- c(7.0, 8.0, 10.0, 12.0, 15.0)
+ht <- t.test(1 / hm_a, 1 / hm_b, var.equal = TRUE)
+qt_res <- t.test(hm_a^2, hm_b^2, var.equal = TRUE)
+cat(sprintf("Harmonic t=%.12f p=%.12e | Quadratic t=%.12f p=%.12e\n",
+            ht$statistic, ht$p.value, qt_res$statistic, qt_res$p.value))
 

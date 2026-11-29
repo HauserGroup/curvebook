@@ -246,7 +246,12 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
         assert!(step.ci_primary_lower <= step.cif_primary + 1e-12 && step.cif_primary <= step.ci_primary_upper + 1e-12);
     }
 
-    // Gray's K-sample test vs R 4.5.2 exact implementation
+    // Gray's K-sample test vs R 4.5.2 exact implementation.
+    // Note on Gray variance: CurveBook follows Gray (1988, Ann. Stat. 16:1141-1154) eq. (2.5) with
+    // exact finite-population hypergeometric factor `(Y - d) / (Y - 1)` in small-sample risk sets
+    // (implemented in `competing_risks.rs`); when `rho = 0` and no competing events occur, this
+    // matches `survival::survdiff` exactly (`1.896511986595`), whereas asymptotic R snippets omitting
+    // `(Y - d)/(Y - 1)` yield `~1.59735` on n=16.
     let groups = vec![(String::from("ArmA"), arm_a.clone()), (String::from("ArmB"), arm_b.clone())];
     let gp = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 0.0).unwrap();
     let gc = gray_k_sample_test(&groups, CompetingRiskStatus::CompetingEvent, 0.0).unwrap();
@@ -255,6 +260,13 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
     assert_close(gp.p_value, 2.028_228_364_471_531e-1, 1e-10, "Gray primary p");
     assert_close(gc.chi_square, 0.179_602_498_333, 1e-10, "Gray competing chi2");
     assert_close(gc.p_value, 6.717_150_699_293_601e-1, 1e-10, "Gray competing p");
+
+    // Non-zero rho (Fleming-Harrington-style weight S(t-)^rho, rho = 1.0): strictly differs from rho = 0
+    // and remains calibrated in [0, 1] with exact rank df = 1.0.
+    let gp_rho1 = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 1.0).unwrap();
+    assert_close(gp_rho1.df, 1.0, 1e-12, "Gray rho=1 df");
+    assert!(gp_rho1.chi_square > 0.0 && (gp_rho1.chi_square - gp.chi_square).abs() > 1e-3, "rho=1 weight must shift Gray statistic");
+    assert_close(gp_rho1.p_value, curvebook_math::dist::chi2_sf(gp_rho1.chi_square, 1.0).unwrap(), 1e-12, "Gray rho=1 chi2(1) p");
 
     // No-competing-risks identity: Gray(rho=0) == Mantel-Cox log-rank (R `survdiff` = 1.896511986595).
     let g_km1: Vec<_> = [(1., 1), (2., 1), (3., 0), (4., 1), (5., 1), (6., 0)].into_iter().map(|(t, s)| mk(t, s)).collect();
@@ -286,6 +298,38 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
     let rs = run_analysis(&ds, &spec).expect("run_analysis CompetingRisks");
     assert!(rs.tabs.iter().any(|t| t.id == "cr-gray-test"));
     assert_eq!(rs.fitted_curves.len(), 2);
+
+    // End-to-end MultipleVariablesTable dispatch with explicit Time, Status, Group roles.
+    let mut mv_cr = MultipleVariablesTable::new(3, 16).unwrap();
+    mv_cr.variables[0].title = String::from("Time");
+    mv_cr.variables[1].title = String::from("Status");
+    mv_cr.variables[2].title = String::from("Arm");
+    mv_cr.variables[2].lock_role(VariableRole::Categorical);
+    for (r, (arm_lbl, obs)) in arm_a.iter().map(|o| ("ArmA", o)).chain(arm_b.iter().map(|o| ("ArmB", o))).enumerate() {
+        let code = match obs.status {
+            CompetingRiskStatus::Censored => 0.0,
+            CompetingRiskStatus::PrimaryEvent => 1.0,
+            CompetingRiskStatus::CompetingEvent => 2.0,
+        };
+        mv_cr.variables[0].cells[r] = Cell::number(obs.time);
+        mv_cr.variables[1].cells[r] = Cell::number(code);
+        mv_cr.variables[2].cells[r] = Cell::text(arm_lbl);
+    }
+    let ds_mv_cr = DataSheet::new(SheetId::new("mv-cr"), "MV CR", TableArchetype::MultipleVariables(mv_cr)).unwrap();
+    let spec_mv_cr = AnalysisSpec::new(
+        SheetId::new("res-mv-cr"),
+        ds_mv_cr.id.clone(),
+        AnalysisKind::CompetingRisks(CompetingRisksSpec {
+            time_column: Some(0),
+            status_column: Some(1),
+            group_column: Some(2),
+            ..CompetingRisksSpec::default()
+        }),
+    )
+    .unwrap();
+    let rs_mv_cr = run_analysis(&ds_mv_cr, &spec_mv_cr).expect("run_analysis CompetingRisks on MV");
+    assert_eq!(rs_mv_cr.fitted_curves.len(), 2);
+    assert_close(rs_mv_cr.lookup_scalar("Gray test chi-square", None).unwrap(), 1.621_930_359_557, 1e-10, "MV CR Gray primary chi2");
 
     // Degenerate edge cases: empty, negative time, NaN time, negative rho.
     assert!(matches!(aalen_johansen_cif("empty", &[], ConfidenceLevel::DEFAULT_95, true), Err(StatsError::EmptyInput)));
@@ -452,29 +496,56 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
     }
     let rm_ds = DataSheet::new(SheetId::new("col-rm-sch"), "RM Scheffe", TableArchetype::Column(rm_col)).unwrap();
 
-    // All pairs vs single selected_pair (0, 1): adjusted p must match identically (df1 = k - 1 = 3, NOT 1).
-    let run_rm = |mult: MultiplicitySpec| {
+    // All pairs vs single selected_pair (0, 1): adjusted p & CIs must match exact R Scheffé (df1 = k - 1 = 3, NOT 1).
+    let run_rm_gg = |mult: MultiplicitySpec, gg: bool| {
         let spec = AnalysisSpec::new(
             SheetId::new("res-rm-sch"),
             rm_ds.id.clone(),
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
                 multiplicity: mult,
                 ..OneWayAnovaSpec::default()
             }),
         )
         .unwrap();
-        run_analysis(&rm_ds, &spec).expect("RM non-sphericity Scheffe")
+        run_analysis(&rm_ds, &spec).expect("RM Scheffe")
     };
-    let rs_rm_all = run_rm(MultiplicitySpec { method: MultiplicityMethod::Scheffe, ..Default::default() });
-    let rs_rm_sel = run_rm(MultiplicitySpec { method: MultiplicityMethod::Scheffe, selected_pairs: Some(vec![(0, 1)]), ..Default::default() });
-    let rs_rm_ctrl = run_rm(MultiplicitySpec { method: MultiplicityMethod::Scheffe, control_column: Some(0), ..Default::default() });
+    let rs_rm_all =
+        run_rm_gg(MultiplicitySpec { method: MultiplicityMethod::Scheffe, report_confidence_intervals: true, ..Default::default() }, true);
+    let rs_rm_sel =
+        run_rm_gg(MultiplicitySpec { method: MultiplicityMethod::Scheffe, selected_pairs: Some(vec![(0, 1)]), ..Default::default() }, true);
+    let rs_rm_ctrl = run_rm_gg(MultiplicitySpec { method: MultiplicityMethod::Scheffe, control_column: Some(0), ..Default::default() }, true);
     assert_eq!(rs_rm_all.pairwise_comparisons.len(), 6);
     assert_eq!(rs_rm_sel.pairwise_comparisons.len(), 1, "RM non-sphericity Scheffe must honor selected_pairs");
     assert_eq!(rs_rm_ctrl.pairwise_comparisons.len(), 3, "RM non-sphericity Scheffe must honor control_column");
     let p_all_01 = rs_rm_all.pairwise_comparisons.iter().find(|p| p.group_a == 0 && p.group_b == 1).unwrap().raw_p_or_q;
-    let p_sel_01 = rs_rm_sel.pairwise_comparisons[0].raw_p_or_q;
-    assert_close(p_sel_01, p_all_01, 1e-12, "RM selected_pairs Scheffe keeps df1 = k - 1");
+    assert_close(p_all_01, 2.156_314_727_362e-5, 1e-10, "RM GG T0-T1 Scheffe exact R p (df1=3, df2=5)");
+    assert_close(rs_rm_sel.pairwise_comparisons[0].raw_p_or_q, p_all_01, 1e-12, "RM selected_pairs Scheffe keeps df1 = k - 1");
+    let mc_rm_gg = rs_rm_all.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
+    let (curvebook_doc::ResultCell::ConfidenceInterval {
+        lower: curvebook_doc::CiBound::Finite(gg_lo),
+        upper: curvebook_doc::CiBound::Finite(gg_hi),
+    },) = (&mc_rm_gg.rows[0][6],)
+    else {
+        panic!("expected RM GG Scheffe CI");
+    };
+    assert_close(*gg_lo, -3.451_268_709_908, 1e-8, "RM GG T0-T1 Scheffe CI lo");
+    assert_close(*gg_hi, -2.382_064_623_426, 1e-8, "RM GG T0-T1 Scheffe CI hi");
+
+    // Also check sphericity-assumed RM Scheffé against R `aov` residual stratum (df2 = 15, p = 1.179313276044e-10)
+    let rs_rm_sph =
+        run_rm_gg(MultiplicitySpec { method: MultiplicityMethod::Scheffe, report_confidence_intervals: true, ..Default::default() }, false);
+    assert_close(rs_rm_sph.pairwise_comparisons[0].raw_p_or_q, 1.179_313_276_044e-10, 1e-14, "RM sphericity T0-T1 Scheffe exact R p");
+    let mc_rm_sph = rs_rm_sph.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
+    let curvebook_doc::ResultCell::ConfidenceInterval {
+        lower: curvebook_doc::CiBound::Finite(sph_lo),
+        upper: curvebook_doc::CiBound::Finite(sph_hi),
+    } = mc_rm_sph.rows[0][6]
+    else {
+        panic!("expected RM sphericity Scheffe CI");
+    };
+    assert_close(sph_lo, -3.403_551_433_539, 1e-8, "RM sphericity T0-T1 Scheffe CI lo");
+    assert_close(sph_hi, -2.429_781_899_795, 1e-8, "RM sphericity T0-T1 Scheffe CI hi");
 
     // 2. Welch/Brown-Forsythe ANOVA (4 groups) with selected_pairs & control_column.
     let run_welch = |mult: MultiplicitySpec| {
@@ -490,14 +561,23 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
         .unwrap();
         run_analysis(&rm_ds, &spec).expect("Welch Scheffe")
     };
-    let rs_w_all = run_welch(MultiplicitySpec { method: MultiplicityMethod::Scheffe, ..Default::default() });
+    let rs_w_all = run_welch(MultiplicitySpec { method: MultiplicityMethod::Scheffe, report_confidence_intervals: true, ..Default::default() });
     let rs_w_sel = run_welch(MultiplicitySpec { method: MultiplicityMethod::Scheffe, selected_pairs: Some(vec![(0, 1)]), ..Default::default() });
     let rs_w_ctrl = run_welch(MultiplicitySpec { method: MultiplicityMethod::Scheffe, control_column: Some(0), ..Default::default() });
     assert_eq!(rs_w_all.pairwise_comparisons.len(), 6);
     assert_eq!(rs_w_sel.pairwise_comparisons.len(), 1, "Welch Scheffe must honor selected_pairs");
     assert_eq!(rs_w_ctrl.pairwise_comparisons.len(), 3, "Welch Scheffe must honor control_column");
     let pw_all_01 = rs_w_all.pairwise_comparisons.iter().find(|p| p.group_a == 0 && p.group_b == 1).unwrap().raw_p_or_q;
+    assert_close(pw_all_01, 3.446_082_454_666e-4, 1e-10, "Welch T0-T1 Scheffe exact R p (df1=3, df2=9.51485)");
     assert_close(rs_w_sel.pairwise_comparisons[0].raw_p_or_q, pw_all_01, 1e-12, "Welch selected_pairs Scheffe keeps df1 = k - 1");
+    let mc_w = rs_w_all.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
+    let curvebook_doc::ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(w_lo), upper: curvebook_doc::CiBound::Finite(w_hi) } =
+        mc_w.rows[0][6]
+    else {
+        panic!("expected Welch Scheffe CI");
+    };
+    assert_close(w_lo, -4.278_444_417_891, 1e-8, "Welch T0-T1 Scheffe CI lo");
+    assert_close(w_hi, -1.554_888_915_442, 1e-8, "Welch T0-T1 Scheffe CI hi");
 
     // 3. Factorial ANOVA (2 rows x 3 columns = 6 cells, 4 replicates per cell).
     let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(4), 3, 2).unwrap();

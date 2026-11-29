@@ -91,16 +91,25 @@ emit("Rat42>4PL_Agonist", f,
 
 # 7. Rat43 -> log_agonist_vs_response_5pl (Bottom=0)
 m <- read_nls("Rat43"); b <- m$est; s <- m$se
-f <- run_nls(y ~ Top / (1 + 10^((LogXb - x) * HillSlope))^S, m$d,
-             start = as.list(1.05 * c(Top = b[1], LogXb = b[2] / b[3], HillSlope = b[3] / log(10), S = 1 / b[4])),
+f <- run_nls(y ~ Top / (1 + 10^((LogEC50 + log10(2^(1 / S) - 1) / HillSlope - x) * HillSlope))^S, m$d,
+             start = as.list(1.05 * c(Top = b[1], LogEC50 = b[2] / b[3] - log(2^b[4] - 1) / b[3], HillSlope = b[3] / log(10), S = 1 / b[4])),
              control = ctl)
 emit("Rat43>5PL", f,
-     c(Top = b[1], LogXb = b[2] / b[3], HillSlope = b[3] / log(10), S = 1 / b[4]),
-     c(Top = s[1], LogXb = NA, HillSlope = s[3] / log(10), S = s[4] / b[4]^2), m$rss)
+     c(Top = b[1], LogEC50 = b[2] / b[3] - log(2^b[4] - 1) / b[3], HillSlope = b[3] / log(10), S = 1 / b[4]),
+     c(Top = s[1], LogEC50 = NA, HillSlope = s[3] / log(10), S = s[4] / b[4]^2), m$rss)
 
-# 8. Lanczos3 -> three_phase_decay (Plateau=0)
-m <- read_nls("Lanczos3"); b <- m$est; s <- m$se
+# 8. Lanczos3 -> three_phase_decay (Plateau=0) with exact analytic-Jacobian delta-method SEs
+m <- read_nls("Lanczos3"); b <- m$est; s <- m$se; x <- m$d$x
+s2 <- m$rss / (length(x) - length(b))
+J3 <- cbind(exp(-b[2]*x), -b[1]*x*exp(-b[2]*x), exp(-b[4]*x), -b[3]*x*exp(-b[4]*x), exp(-b[6]*x), -b[5]*x*exp(-b[6]*x))
+V3 <- s2 * solve(crossprod(J3))
 y0 <- b[1] + b[3] + b[5]
+g_y0 <- c(1, 0, 1, 0, 1, 0)
+g_pf <- 100 * c(-b[5]/y0^2, 0, -b[5]/y0^2, 0, (y0 - b[5])/y0^2, 0)
+g_ps <- 100 * c(-b[3]/y0^2, 0, (y0 - b[3])/y0^2, 0, -b[3]/y0^2, 0)
+se_y0 <- sqrt(as.numeric(t(g_y0) %*% V3 %*% g_y0))
+se_pf <- sqrt(as.numeric(t(g_pf) %*% V3 %*% g_pf))
+se_ps <- sqrt(as.numeric(t(g_ps) %*% V3 %*% g_ps))
 f <- run_nls(y ~ Y0 * (PF / 100 * exp(-KF * x) + PS / 100 * exp(-KS * x) + (1 - (PF + PS) / 100) * exp(-KV * x)),
              m$d,
              start = as.list(1.02 * c(Y0 = y0, PF = 100 * b[5] / y0, PS = 100 * b[3] / y0,
@@ -108,7 +117,7 @@ f <- run_nls(y ~ Y0 * (PF / 100 * exp(-KF * x) + PS / 100 * exp(-KS * x) + (1 - 
              control = ctl)
 emit("Lanczos3>ThreePhaseDecay", f,
      c(Y0 = y0, PF = 100 * b[5] / y0, PS = 100 * b[3] / y0, KF = b[6], KS = b[4], KV = b[2]),
-     c(Y0 = NA, PF = NA, PS = NA, KF = s[6], KS = s[4], KV = s[2]), m$rss)
+     c(Y0 = se_y0, PF = se_pf, PS = se_ps, KF = s[6], KS = s[4], KV = s[2]), m$rss)
 
 # 9. Eckerle4 -> gaussian_area (Area = b1 * sqrt(2*pi), Mean = b3, SD = b2)
 m <- read_nls("Eckerle4"); b <- m$est; s <- m$se

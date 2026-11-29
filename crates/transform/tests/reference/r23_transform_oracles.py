@@ -16,6 +16,7 @@ Run from repository root:
 from __future__ import annotations
 
 import decimal
+from fractions import Fraction
 import json
 import math
 import pathlib
@@ -25,6 +26,38 @@ from decimal import Decimal
 decimal.getcontext().prec = 60
 
 D = Decimal
+
+
+def _d_pi() -> Decimal:
+    def atan_recip(n: int) -> Decimal:
+        x2 = D(1) / D(n * n)
+        term = D(1) / D(n)
+        total = term
+        k = 1
+        while abs(term) > D("1e-58"):
+            term = -term * x2
+            total += term / D(2 * k + 1)
+            k += 1
+        return total
+
+    return D(4) * (D(4) * atan_recip(5) - atan_recip(239))
+
+
+_PI_D = _d_pi()
+
+
+def _bernoulli_decimals(max_2k: int = 28) -> list[Decimal]:
+    a = [Fraction(0)] * (max_2k + 1)
+    b = [Fraction(0)] * (max_2k + 1)
+    for m in range(max_2k + 1):
+        a[m] = Fraction(1, m + 1)
+        for j in range(m, 0, -1):
+            a[j - 1] = j * (a[j - 1] - a[j])
+        b[m] = a[0]
+    return [D(x.numerator) / D(x.denominator) for x in b]
+
+
+_BERN = _bernoulli_decimals(28)
 
 
 def d_exp(x: Decimal) -> Decimal:
@@ -76,39 +109,43 @@ def d_hyp2f1(a: Decimal, b: Decimal, c: Decimal, z: Decimal) -> Decimal:
     return d_hyp2f1_series(a, b, c, z)
 
 
-def d_gamma_lanczos(x: Decimal) -> Decimal:
-    """Gamma(x) at ~15-digit accuracy via math.gamma, refined for rational half-integers."""
-    # Exact closed forms for positive integers and half-integers in 60-digit Decimal
+def d_gamma_lanczos(x: D) -> D:
+    """Arbitrary-precision (~55-digit Decimal) Gamma(x) via shift recurrence + Bernoulli-Stirling series."""
+    if x <= 0 and x == int(x):
+        raise ValueError(f"Gamma pole at {x}")
     two_x = x * 2
     if two_x == int(two_x) and x > 0:
         n2 = int(two_x)
         if n2 % 2 == 0:
             return D(math.factorial(n2 // 2 - 1))
-        # Gamma(k + 1/2) = sqrt(pi) * (2k)! / (4^k * k!)
         k = (n2 - 1) // 2
-        pi_dec = D("3.14159265358979323846264338327950288419716939937510582097494459")
-        return pi_dec.sqrt() * D(math.factorial(2 * k)) / (D(4) ** k * D(math.factorial(k)))
-    # Fall back to standard double-precision math.gamma when non-half-integer
-    return D(str(math.gamma(float(x))))
+        return _PI_D.sqrt() * D(math.factorial(2 * k)) / (D(4) ** k * D(math.factorial(k)))
+    # Shift argument to Re(z) >= 24 so truncated Bernoulli-Stirling error < 10^-55
+    shift_prod = D(1)
+    z = x
+    while z < D(24):
+        shift_prod *= z
+        z += D(1)
+    ln_g = (z - D("0.5")) * z.ln() - z + D("0.5") * (D(2) * _PI_D).ln()
+    z2 = z * z
+    z_pow = z
+    for k in range(1, 15):
+        ln_g += _BERN[2 * k] / (D(2 * k * (2 * k - 1)) * z_pow)
+        z_pow *= z2
+    return ln_g.exp() / shift_prod
 
 
 def d_confluent_u_nonint_b(a: Decimal, b: Decimal, z: Decimal) -> Decimal:
-    """Tricomi U(a, b, z) via DLMF 13.2.42 connection formula for non-integer b."""
-    # When a - b + 1 is a non-positive integer, 1 / Gamma(a - b + 1) = 0 so term1 vanishes
-    # (for example U(a, a + 1, z) = z^(-a), DLMF 13.6.2).
+    """Tricomi U(a, b, z) via DLMF 13.2.42 connection formula in 60-digit Decimal."""
     ab1 = a - b + D(1)
     if ab1 <= 0 and ab1 == int(ab1):
         term1 = D(0)
     else:
-        g1 = D(str(math.gamma(float(D(1) - b))))
-        g2 = D(str(math.gamma(float(ab1))))
-        term1 = (g1 / g2) * d_hyp1f1(a, b, z)
+        term1 = (d_gamma_lanczos(D(1) - b) / d_gamma_lanczos(ab1)) * d_hyp1f1(a, b, z)
     if a <= 0 and a == int(a):
         term2 = D(0)
     else:
-        g3 = D(str(math.gamma(float(b - D(1)))))
-        g4 = D(str(math.gamma(float(a))))
-        term2 = (g3 / g4) * (z ** (D(1) - b)) * d_hyp1f1(ab1, D(2) - b, z)
+        term2 = (d_gamma_lanczos(b - D(1)) / d_gamma_lanczos(a)) * (z ** (D(1) - b)) * d_hyp1f1(ab1, D(2) - b, z)
     return term1 + term2
 
 

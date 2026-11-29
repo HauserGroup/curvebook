@@ -237,8 +237,8 @@ fn piepho_2004_twenty_variety_structural_benchmark_56_maximal_assignments() {
     //   - Genuinely non-monotonic overlaps (varieties `V4` and `V14` bridge across otherwise separated groups)
     //
     // Provenance note: this is a clean-room structural invariant benchmark certified by independent
-    // Bron-Kerbosch clique enumeration in R 4.5.2 (not a verbatim transcription of the paywalled
-    // Piepho 2004 Table 4 pairwise matrix).
+    // Bron-Kerbosch clique enumeration in R 4.5.2 (`crates/stats/tests/reference/stats_extended_oracles.R` §22,
+    // not a verbatim transcription of the paywalled Piepho 2004 Table 4 pairwise matrix).
     let groups: Vec<CldGroupInput> =
         (0..20).map(|i| CldGroupInput { index: i, label: format!("V{}", i + 1), mean: 6.50 - 0.12 * (i as f64) }).collect();
     let sig_pairs: &[(usize, usize)] = &[

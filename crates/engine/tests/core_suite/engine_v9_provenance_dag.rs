@@ -188,15 +188,13 @@ fn v9_services_formats_propagates_dangling_selection_warnings_across_archive_unp
     assert_eq!(loaded_zip.doc.family_anchor_sheet_id, None);
     assert_eq!(loaded_zip.warnings.len(), 2);
 
-    // 3. Unpacked directory load via load_project_from_path.
-    let unique = format!("cb-v9-dangling-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().join("target").join("test-tmp-v9").join(unique);
-    let unpacked_dir = root.join("study.curvebook.d");
+    // 3. Unpacked directory load via load_project_from_path (inside common::TempDir, never target/).
+    let tmp_root = super::common::TempDir::new("v9-dangling-refs");
+    let unpacked_dir = tmp_root.path().join("study.curvebook.d");
     save_project_unpacked_dir(&doc, &unpacked_dir).unwrap();
     std::fs::write(unpacked_dir.join("document.json"), &raw_doc_bytes).unwrap();
     std::fs::write(unpacked_dir.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
     let (loaded_dir, _) = load_project_from_path(&unpacked_dir, false).unwrap();
-    let _ = std::fs::remove_dir_all(&root);
     assert_eq!(loaded_dir.doc.active_sheet_id, None);
     assert_eq!(loaded_dir.doc.family_anchor_sheet_id, None);
     assert_eq!(loaded_dir.warnings.len(), 2);
@@ -249,21 +247,7 @@ fn v9_merge_imported_document_remaps_floating_notes_info_notes_and_legend_hooks(
     let incoming_archive = curvebook_format::ZipArchive::from_bytes(&incoming_zip).unwrap();
     zw.add_file("document.json", incoming_archive.get("document.json").unwrap().to_vec()).unwrap();
     let container_bytes = zw.finish().unwrap();
-    let b64 = {
-        const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        for chunk in container_bytes.chunks(3) {
-            let b0 = u32::from(chunk[0]);
-            let b1 = chunk.get(1).copied().map(u32::from).unwrap_or(0);
-            let b2 = chunk.get(2).copied().map(u32::from).unwrap_or(0);
-            let n = (b0 << 16) | (b1 << 8) | b2;
-            out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
-            out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
-            out.push(if chunk.len() > 1 { ALPHABET[((n >> 6) & 63) as usize] as char } else { '=' });
-            out.push(if chunk.len() > 2 { ALPHABET[(n & 63) as usize] as char } else { '=' });
-        }
-        out
-    };
+    let b64 = super::common::encode_base64(&container_bytes);
 
     let mut session = Session::from_document(base);
     session.execute("table.importPrism", json!({ "bytes_base64": b64, "merge": true })).unwrap();

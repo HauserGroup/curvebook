@@ -394,3 +394,68 @@ fn integrate_xy_collapses_duplicate_x_deterministically_and_rejects_overflow() {
     let huge = [(0.0, 1e308), (10.0, 1e308)];
     assert!(matches!(integrate_xy(&huge, 0.0), Err(TransformError::InvalidInput { .. })));
 }
+
+#[test]
+fn d1_oracle_lineweaver_burk_exact_and_noisy_match_r_4_5_2() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, DataSheet, ErrorPropagationMode, PharmacologyTransformPreset, SheetId, TableArchetype,
+        TransformAnalysisSpec, XyTable,
+    };
+    use curvebook_transform::{TransformContext, execute_analysis_transform};
+
+    // 1. Exact Michaelis-Menten curve with S = 0 boundary row: v = 100 * S / (2 + S) -> blanked at S = 0.
+    let mut xy0 = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    xy0.x_title = String::from("[S]");
+    xy0.data_sets[0].title = String::from("Velocity");
+    for (r, &s) in [0.0, 1.0, 2.0, 4.0, 8.0].iter().enumerate() {
+        xy0.set_x_cell(r, Cell::number(s)).unwrap();
+        let v = if s == 0.0 { 0.0 } else { 100.0 * s / (2.0 + s) };
+        xy0.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    let sheet0 = DataSheet::new(SheetId::new("xy-lb-exact"), "MM Exact", TableArchetype::Xy(xy0)).unwrap();
+    let lb_kind = AnalysisKind::Transform(TransformAnalysisSpec::Math {
+        x_transform: None,
+        y_transform: None,
+        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+        pharmacology_preset: Some(PharmacologyTransformPreset::LineweaverBurk),
+        interchange_xy: false,
+        zero_x_substitute: None,
+        asymmetric_ci_policy: Default::default(),
+    });
+    let rs0 = execute_analysis_transform(
+        &sheet0,
+        &AnalysisSpec::new(SheetId::new("res-lb0"), sheet0.id.clone(), lb_kind.clone()).unwrap(),
+        &TransformContext::default(),
+    )
+    .unwrap();
+    let TableArchetype::Xy(out0) = &rs0.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected XY");
+    };
+    assert_eq!(out0.x_title, "1 / [S]");
+    assert!(out0.x_summary_at(0).unwrap().is_none() && out0.data_sets[0].cells[0][0].active_number().is_none());
+    assert_approx_eq(rs0.lookup_scalar("Apparent Vmax", Some(0)).unwrap(), 100.0, 1e-10, 1e-10, "exact Vmax");
+    assert_approx_eq(rs0.lookup_scalar("Apparent Km", Some(0)).unwrap(), 2.0, 1e-10, 1e-10, "exact Km");
+    assert_approx_eq(rs0.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap(), 1.0, 1e-12, 0.0, "exact R2");
+    assert!(rs0.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("distortion")));
+
+    // 2. Noisy kinetics verified against R 4.5.2 `stats::lm(I(1/v) ~ I(1/s))`.
+    let s_lb = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
+    let v_lb = [18.5, 31.2, 48.0, 64.5, 78.2, 86.4];
+    let xy_n = xy_single("xy-lb-noisy", &s_lb, &[&v_lb]);
+    let rs_n = execute_analysis_transform(
+        &xy_n,
+        &AnalysisSpec::new(SheetId::new("res-lbn"), xy_n.id.clone(), lb_kind).unwrap(),
+        &TransformContext::default(),
+    )
+    .unwrap();
+    let TableArchetype::Xy(out_n) = &rs_n.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected XY");
+    };
+    for (r, (&s, &v)) in s_lb.iter().zip(v_lb.iter()).enumerate() {
+        assert_approx_eq(out_n.x_summary_at(r).unwrap().unwrap(), 1.0 / s, 1e-14, 1e-14, "1/S cell");
+        assert_approx_eq(out_n.data_sets[0].cells[r][0].active_number().unwrap(), 1.0 / v, 1e-14, 1e-14, "1/v cell");
+    }
+    assert_approx_eq(rs_n.lookup_scalar("Apparent Vmax", Some(0)).unwrap(), 99.646_205_990_126, 1e-9, 1e-9, "noisy R Apparent Vmax");
+    assert_approx_eq(rs_n.lookup_scalar("Apparent Km", Some(0)).unwrap(), 2.191_364_020_170, 1e-9, 1e-9, "noisy R Apparent Km");
+    assert_approx_eq(rs_n.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap(), 0.999_948_207_955, 1e-10, 1e-10, "noisy R LB R2");
+}

@@ -259,6 +259,12 @@ jobs:
       - name: Run 1M-cell Column Go/No-Go release benchmark
         if: matrix.arch == 'x86_64'
         run: cargo test --release --locked -p curvebook-ui-egui --test r15_2_anova_and_1m_bench r15_2_gonogo_1m_column_matched_benchmark_release -- --ignored --exact --nocapture
+      - name: Run release throughput and CLI perf budget gates
+        if: matrix.arch == 'x86_64'
+        run: |
+          cargo test --release --locked -p curvebook-fit --test perf_96_and_fit_parity
+          cargo test --release --locked -p curvebook-tools --test spike_s1_grid_perf
+          cargo test --release --locked -p curvebook-cli --test pdf17_and_perf_gate perf_gate_passes_100k_mv_and_96_curve_budgets -- --exact
       - name: Build Linux AppImage
         env:
           INPUT_VERSION: ${{ inputs.version }}

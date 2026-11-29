@@ -229,7 +229,7 @@ holm_sidak_adj <- function(p) {
   running_max <- 0.0
   for (r in seq_len(m)) {
     k <- m - r + 1L
-    val <- 1 - (1 - p[ord[r]])^k
+    val <- -expm1(k * log1p(-p[ord[r]]))
     running_max <- max(running_max, val)
     adj[ord[r]] <- min(1.0, running_max)
   }
@@ -824,10 +824,10 @@ for (r in 1:3) {
     one_fac_pairs[[paste0(k1, "_vs_", k2)]] <- list(
       family_type = "within_row", family_id = sprintf("R%d", r),
       diff = unname(diff_v), se = se_cell_diff, t = unname(t_v), p_unadj = unname(p_u),
-      p_sidak_m18 = 1 - (1 - p_u)^18,
+      p_sidak_m18 = -expm1(18 * log1p(-p_u)),
       p_bonf_m18 = min(1.0, 18 * p_u),
-      p_sidak_m9 = 1 - (1 - p_u)^9,
-      p_sidak_m3 = 1 - (1 - p_u)^3,
+      p_sidak_m9 = -expm1(9 * log1p(-p_u)),
+      p_sidak_m3 = -expm1(3 * log1p(-p_u)),
       p_tukey_k3 = ptukey(t_v * sqrt(2), nmeans = 3, df = df_err_f2, lower.tail = FALSE)
     )
   }
@@ -841,10 +841,10 @@ for (c_i in 1:3) {
     one_fac_pairs[[paste0(k1, "_vs_", k2)]] <- list(
       family_type = "within_col", family_id = sprintf("C%d", c_i),
       diff = unname(diff_v), se = se_cell_diff, t = unname(t_v), p_unadj = unname(p_u),
-      p_sidak_m18 = 1 - (1 - p_u)^18,
+      p_sidak_m18 = -expm1(18 * log1p(-p_u)),
       p_bonf_m18 = min(1.0, 18 * p_u),
-      p_sidak_m9 = 1 - (1 - p_u)^9,
-      p_sidak_m3 = 1 - (1 - p_u)^3,
+      p_sidak_m9 = -expm1(9 * log1p(-p_u)),
+      p_sidak_m3 = -expm1(3 * log1p(-p_u)),
       p_tukey_k3 = ptukey(t_v * sqrt(2), nmeans = 3, df = df_err_f2, lower.tail = FALSE)
     )
   }
@@ -861,6 +861,8 @@ two_way_one_factor_diff <- list(
 )
 
 # 2D. Spearman Heteroscedasticity Test (predicted cell mean vs |residual|)
+# Note: CurveBook intentionally applies balanced 1e-12 residual rounding / mid-rank quantization so
+# symmetric cell residuals tie identically as in R `stats::cor.test(..., method="spearman", exact=FALSE)`.
 het_cells <- list(
   "R1:C1" = c(10.0, 10.2, 9.8, 10.1, 9.9),
   "R1:C2" = c(20.0, 21.1, 18.9, 20.6, 19.4),

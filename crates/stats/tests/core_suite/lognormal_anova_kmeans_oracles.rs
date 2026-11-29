@@ -1007,10 +1007,55 @@ fn oracle_rm_2way_and_3way_sphericity_and_all_8_topologies() {
         assert_approx_eq(sph_bc.huynh_feldt_eps, f64_at(r3.get("BC").get("sphericity"), "hf_eps_lecoutre"), 1e-8, 1e-8, "3w BC HF");
     }
 
-    // All 8 three-way RM factor combinations [bool; 3]
+    check_three_way_rm_topologies_and_posthoc(&subj_3w, &a1, &a2, f64_at(r3.get("C"), "p_gg"));
+}
+
+fn check_three_way_rm_topologies_and_posthoc(subj_3w: &[Vec<Vec<Vec<f64>>>], a1: &[Vec<f64>], a2: &[Vec<f64>], expected_p_gg_c: f64) {
+    // Independent base-R `stats::aov(... + Error(...))` D1 oracles for additional 3-way RM topologies:
+    //   - `[true, true, true]` (all 3 within)
+    //   - `[false, false, true]` (A, B between; C within)
+    //   - `[true, false, true]` (B between; A, C within)
+    // Plus check finite bounds & 7-term invariance across all 8 combinations [bool; 3].
+    let topo_ttt: [(&str, f64, f64); 7] = [
+        ("A", 223.860_450_495_422_97, 1.162_417_687_403_353e-4),
+        ("B", 165.502_883_239_282_7, 2.105_006_533_852_737e-4),
+        ("C", 96.093_622_405_118_71, 2.550_432_726_685_743e-6),
+        ("A × B", 116.877_129_753_487_46, 4.152_647_080_261_774e-4),
+        ("A × C", 189.113_249_706_927_14, 1.840_709_092_431_863e-7),
+        ("B × C", 207.004_878_048_780_48, 1.291_420_029_171_425e-7),
+        ("A × B × C", 95.611_294_576_160_6, 2.600_234_644_053_86e-6),
+    ];
+    let topo_fft: [(&str, f64, f64); 7] = [
+        ("A", 18.750_725_601_325_604, 5.170_834_185_867_321e-4),
+        ("B", 13.123_774_393_397_165, 2.286_993_257_806_975e-3),
+        ("C", 360.932_850_671_069_93, 1.132_933_274_323_555e-22),
+        ("A × B", 1.613_784_842_056_380_5, 2.221_233_707_100_033e-1),
+        ("A × C", 32.681_870_527_964_77, 1.853_681_522_254_925e-8),
+        ("B × C", 11.229_306_913_925_23, 2.019_884_716_252_645e-4),
+        ("A × B × C", 1.614_166_560_819_68, 2.148_454_447_740_449e-1),
+    ];
+    let topo_tft: [(&str, f64, f64); 7] = [
+        ("A", 384.360_971_409_811_26, 4.764_776_854_193_767e-8),
+        ("B", 6.725_947_021_172_544, 3.194_197_642_676_522e-2),
+        ("C", 189.451_088_042_089_65, 7.261_775_656_859_858e-12),
+        ("A × B", 33.080_101_682_081_24, 4.282_393_764_249_724e-4),
+        ("A × C", 344.565_559_203_660_24, 7.027_474_787_150_272e-14),
+        ("B × C", 5.894_180_931_268_785, 1.208_013_362_614_236e-2),
+        ("A × B × C", 17.018_194_396_567_33, 1.093_124_182_933_771e-4),
+    ];
+    for (label, rm_flags, expected) in
+        [("[T,T,T]", [true, true, true], &topo_ttt), ("[T,F,T]", [true, false, true], &topo_tft), ("[F,F,T]", [false, false, true], &topo_fft)]
+    {
+        let fit = fit_rm_three_way_anova(subj_3w, ["A", "B", "C"], rm_flags, RmSphericityCorrection::None).unwrap();
+        for (idx, (nm, exp_f, exp_p)) in expected.iter().enumerate() {
+            assert_eq!(fit.anova.terms[idx].name, *nm);
+            assert_approx_eq(fit.anova.terms[idx].f_statistic.unwrap(), *exp_f, 1e-6, 1e-6, &format!("{label} {nm} F"));
+            assert_approx_eq(fit.anova.terms[idx].p_value.unwrap(), *exp_p, 1e-12, 1e-4, &format!("{label} {nm} p"));
+        }
+    }
     for bits in 0..8_u8 {
         let rm_flags = [(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0];
-        let fit_all = fit_rm_three_way_anova(&subj_3w, ["A", "B", "C"], rm_flags, RmSphericityCorrection::GreenhouseGeisser).unwrap();
+        let fit_all = fit_rm_three_way_anova(subj_3w, ["A", "B", "C"], rm_flags, RmSphericityCorrection::GreenhouseGeisser).unwrap();
         assert_eq!(fit_all.anova.terms.len(), 7);
         for term in &fit_all.anova.terms {
             assert!(term.f_statistic.unwrap().is_finite());
@@ -1019,13 +1064,84 @@ fn oracle_rm_2way_and_3way_sphericity_and_all_8_topologies() {
         }
     }
 
+    // Also verify 3-way mixed-RM post-hoc marginal contrasts (between A vs Error(subj), within C vs Error(subj:C)) against R `aov` strata.
+    let mut mv3_c_subj = Vec::new();
+    let mut mv3_c_a = Vec::new();
+    let mut mv3_c_b = Vec::new();
+    let mut mv3_c_c = Vec::new();
+    let mut mv3_c_y = Vec::new();
+    for (a_idx, a_lbl) in ["A1", "A2"].iter().enumerate() {
+        for s in 0..5 {
+            let mat = if a_idx == 0 { a1 } else { a2 };
+            for (b_idx, b_lbl) in ["B1", "B2"].iter().enumerate() {
+                for (c_idx, c_lbl) in ["C1", "C2", "C3"].iter().enumerate() {
+                    mv3_c_subj.push(Cell::text(format!("{a_lbl}_S{}", s + 1)));
+                    mv3_c_a.push(Cell::text(*a_lbl));
+                    mv3_c_b.push(Cell::text(*b_lbl));
+                    mv3_c_c.push(Cell::text(*c_lbl));
+                    mv3_c_y.push(Cell::number(mat[s][b_idx * 3 + c_idx]));
+                }
+            }
+        }
+    }
+    let mv_3w_ph = mv_cells_sheet(
+        "rm3_mv_ph",
+        &[
+            ("Subject", Some(VariableRole::Label), &mv3_c_subj),
+            ("A", Some(VariableRole::Categorical), &mv3_c_a),
+            ("B", Some(VariableRole::Categorical), &mv3_c_b),
+            ("C", Some(VariableRole::Categorical), &mv3_c_c),
+            ("Y", Some(VariableRole::Continuous), &mv3_c_y),
+        ],
+    );
+    let ph_a = run_kind(
+        &mv_3w_ph,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            multifactor_columns: vec![1, 2, 3],
+            response_column: Some(4),
+            three_way_rm_factors: Some([false, true, true]),
+            sphericity_correction: RmSphericityCorrection::None,
+            control_factor: Some(0),
+            comparison_family_mode: FactorialComparisonFamilyMode::Standard,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let mc_a = tab_by_id(&ph_a, "multiple-comparisons-factor-a");
+    assert_approx_eq(cell_num(row_cell(mc_a, "A1 vs. A2", 0)), -6.283_333_333_333, 1e-9, 1e-9, "3w posthoc A1-A2 diff");
+    assert_approx_eq(cell_num(row_cell(mc_a, "A1 vs. A2", 1)), 2.028_065_580_794, 1e-9, 1e-9, "3w posthoc A1-A2 SE (Error: subj)");
+    assert_approx_eq(cell_p(row_cell(mc_a, "A1 vs. A2", 4)), 1.470_599_869_199e-2, 1e-9, 1e-7, "3w posthoc A1-A2 p (df=8)");
+
+    let ph_c = run_kind(
+        &mv_3w_ph,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            multifactor_columns: vec![1, 2, 3],
+            response_column: Some(4),
+            three_way_rm_factors: Some([false, true, true]),
+            sphericity_correction: RmSphericityCorrection::None,
+            control_factor: Some(2),
+            comparison_family_mode: FactorialComparisonFamilyMode::Standard,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Sidak, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let mc_c = tab_by_id(&ph_c, "multiple-comparisons-factor-3");
+    assert_approx_eq(cell_num(row_cell(mc_c, "C1 vs. C2", 0)), -5.68, 1e-9, 1e-9, "3w posthoc C1-C2 diff");
+    assert_approx_eq(cell_num(row_cell(mc_c, "C1 vs. C2", 1)), 0.879_374_777_896, 1e-9, 1e-9, "3w posthoc C1-C2 SE (Error: subj:C)");
+    assert_approx_eq(cell_p(row_cell(mc_c, "C1 vs. C2", 4)), 7.889_708_351_097e-6, 1e-11, 1e-7, "3w posthoc C1-C2 raw p (df=16)");
+    assert_approx_eq(cell_p(row_cell(mc_c, "C1 vs. C2", 5)), 2.366_893_831_129e-5, 1e-11, 1e-7, "3w posthoc C1-C2 Sidak p");
+
     // 3-way sheet with Consolidate Data tab via MultipleVariables (explicit Subject Label column per N2-1)
     let mut c_subj = Vec::new();
     let mut c_a = Vec::new();
     let mut c_b = Vec::new();
     let mut c_c = Vec::new();
     let mut c_y = Vec::new();
-    for s in 0..5 {
+    for (s, s_plane) in subj_3w.iter().enumerate() {
         for (a_idx, a_lbl) in ["A1", "A2"].iter().enumerate() {
             for (b_idx, b_lbl) in ["B1", "B2"].iter().enumerate() {
                 for (c_idx, c_lbl) in ["C1", "C2", "C3"].iter().enumerate() {
@@ -1033,7 +1149,7 @@ fn oracle_rm_2way_and_3way_sphericity_and_all_8_topologies() {
                     c_a.push(Cell::text(*a_lbl));
                     c_b.push(Cell::text(*b_lbl));
                     c_c.push(Cell::text(*c_lbl));
-                    c_y.push(Cell::number(subj_3w[s][a_idx][b_idx][c_idx]));
+                    c_y.push(Cell::number(s_plane[a_idx][b_idx][c_idx]));
                 }
             }
         }
@@ -1065,7 +1181,7 @@ fn oracle_rm_2way_and_3way_sphericity_and_all_8_topologies() {
     let cons_tab = tab_by_id(&r_3w_sheet, "consolidated-data");
     assert_eq!(cons_tab.rows.len(), 60);
     let aov3_tab = tab_by_id(&r_3w_sheet, "factorial-anova");
-    assert_approx_eq(cell_p(row_cell(aov3_tab, "C", 4)), f64_at(r3.get("C"), "p_gg"), 1e-8, 1e-6, "sheet 3w GG C p");
+    assert_approx_eq(cell_p(row_cell(aov3_tab, "C", 4)), expected_p_gg_c, 1e-8, 1e-6, "sheet 3w GG C p");
 }
 
 // ============================================================================
@@ -1538,7 +1654,11 @@ fn oracle_kmeans_17_indices_hartigan_wong_gap_hierarchical_and_pca() {
     assert!(mq.wcss.is_finite());
     let anova_rows = kmeans_feature_anova(&points, &[String::from("X"), String::from("Y")], &cons.best_fit.assignments, 3).unwrap();
     assert_eq!(anova_rows.len(), 2);
-    assert!(anova_rows[0].f_statistic > 100.0 && anova_rows[0].p_value < 1e-10);
+    // R 4.5.2 `summary(stats::aov(km_x[,j] ~ km_cl))`
+    assert_approx_eq(anova_rows[0].f_statistic, 1_891.588_073_310_287, 1e-8, 1e-8, "kmeans_feature_anova X F");
+    assert_approx_eq(anova_rows[0].p_value, 9.564_286_776_173_418e-30, 1e-34, 1e-7, "kmeans_feature_anova X p");
+    assert_approx_eq(anova_rows[1].f_statistic, 2_284.067_851_106_795, 1e-8, 1e-8, "kmeans_feature_anova Y F");
+    assert_approx_eq(anova_rows[1].p_value, 7.627_517_410_819_493e-31, 1e-35, 1e-7, "kmeans_feature_anova Y p");
 
     // Collinear degeneracy guard: det(W) == 0 -> SkipIndex on Rubin/Friedman/Marriot without NaN/Inf/panic
     let collinear: Vec<Vec<f64>> = (0..12).map(|i| vec![i as f64, 2.0 * (i as f64)]).collect();
@@ -2004,10 +2124,11 @@ fn regression_three_way_rm_unstructured_mv_guard_kmeans_anova_and_unbounded_lrt(
         RemlZeroVariancePolicy::Unbounded,
     )
     .unwrap();
-    assert!(ri_unb.sigma2_random < 0.0 && ri_unb.lrt_random_chi2 > 0.0);
-    let expected_lrt_p = curvebook_math::dist::chi2_sf(ri_unb.lrt_random_chi2, 1.0).unwrap();
-    assert_approx_eq(ri_unb.lrt_random_p, expected_lrt_p, 1e-12, 1e-12, "Unbounded REML negative-tau LRT p-value");
-    assert!(ri_unb.lrt_random_p < 1.0);
+    // Cross-validated directly against R 4.5.2 (`aov` MS_subj=0.195, MS_res=9.5, REML LRT = 10.801138970237).
+    assert_approx_eq(ri_unb.sigma2_random, -3.101_666_666_667, 1e-6, 1e-6, "Unbounded REML negative tau_hat");
+    assert_approx_eq(ri_unb.sigma2_error, 9.5, 1e-6, 1e-6, "Unbounded REML sigma2_error");
+    assert_approx_eq(ri_unb.lrt_random_chi2, 10.801_138_970_237, 1e-7, 1e-7, "Unbounded REML negative-tau LRT chi2");
+    assert_approx_eq(ri_unb.lrt_random_p, 1.014_376_658_726e-3, 1e-9, 1e-7, "Unbounded REML negative-tau LRT p-value");
 }
 
 #[test]

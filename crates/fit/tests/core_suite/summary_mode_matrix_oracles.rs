@@ -220,6 +220,37 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
                 &format!("Linear OLS eq {mode:?} {key}"),
             );
         }
+        // Verify SEs and CIs on linear_summary match raw replicate OLS (reconstructed from N, Mean, SD).
+        let raw_lin_tab = raw_lin.tabs.iter().find(|t| t.id == "linear_summary").unwrap();
+        let sum_lin_tab = sum_lin.tabs.iter().find(|t| t.id == "linear_summary").unwrap();
+        let lin_row_val = |tab: &curvebook_doc::ResultTab, lbl: &str| -> f64 {
+            let idx = tab.row_labels.iter().position(|r| r == lbl).unwrap();
+            match &tab.rows[idx][0] {
+                curvebook_doc::ResultCell::Number { value, .. } => *value,
+                other => panic!("expected Number in {lbl}, got {other:?}"),
+            }
+        };
+        let lin_row_ci = |tab: &curvebook_doc::ResultTab, lbl: &str| -> (f64, f64) {
+            let idx = tab.row_labels.iter().position(|r| r == lbl).unwrap();
+            match &tab.rows[idx][0] {
+                curvebook_doc::ResultCell::ConfidenceInterval {
+                    lower: curvebook_doc::CiBound::Finite(lo),
+                    upper: curvebook_doc::CiBound::Finite(hi),
+                } => (*lo, *hi),
+                other => panic!("expected finite CI in {lbl}, got {other:?}"),
+            }
+        };
+        assert_close(lin_row_val(sum_lin_tab, "SE of Slope"), lin_row_val(raw_lin_tab, "SE of Slope"), 1e-11, &format!("Lin SE Slope {mode:?}"));
+        assert_close(
+            lin_row_val(sum_lin_tab, "SE of Intercept"),
+            lin_row_val(raw_lin_tab, "SE of Intercept"),
+            1e-11,
+            &format!("Lin SE Int {mode:?}"),
+        );
+        let (raw_lo, raw_hi) = lin_row_ci(raw_lin_tab, "95% CI Slope");
+        let (sum_lo, sum_hi) = lin_row_ci(sum_lin_tab, "95% CI Slope");
+        assert_close(sum_lo, raw_lo, 1e-10, &format!("Lin CI lo {mode:?}"));
+        assert_close(sum_hi, raw_hi, 1e-10, &format!("Lin CI hi {mode:?}"));
 
         let sum_nl = execute_analysis(
             &AnalysisSpec::new(
@@ -239,6 +270,47 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
                 1e-7,
                 &format!("Nonlinear MM eq {mode:?} {key}"),
             );
+        }
+        let raw_gof = raw_nl.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
+        let sum_gof = sum_nl.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
+        let gof_num = |tab: &curvebook_doc::ResultTab, lbl: &str| -> f64 {
+            let idx = tab.row_labels.iter().position(|r| r == lbl).unwrap();
+            match &tab.rows[idx][0] {
+                curvebook_doc::ResultCell::Number { value, .. } => *value,
+                other => panic!("expected Number in {lbl}, got {other:?}"),
+            }
+        };
+        assert_close(gof_num(sum_gof, "Degrees of Freedom"), 16.0, 1e-12, &format!("NL DF eq {mode:?}"));
+        assert_close(gof_num(sum_gof, "Degrees of Freedom"), gof_num(raw_gof, "Degrees of Freedom"), 1e-12, &format!("NL DF raw vs sum {mode:?}"));
+        assert_close(gof_num(sum_gof, "Sum of Squares (RSS)"), gof_num(raw_gof, "Sum of Squares (RSS)"), 1e-6, &format!("NL RSS {mode:?}"));
+        assert_close(gof_num(sum_gof, "R squared"), gof_num(raw_gof, "R squared"), 1e-9, &format!("NL R2 {mode:?}"));
+
+        let raw_ptab = raw_nl.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+        let sum_ptab = sum_nl.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+        for pname in ["Vmax", "Km"] {
+            let r_i = raw_ptab.row_labels.iter().position(|r| r == pname).unwrap();
+            let s_i = sum_ptab.row_labels.iter().position(|r| r == pname).unwrap();
+            let (curvebook_doc::ResultCell::Number { value: r_se, .. }, curvebook_doc::ResultCell::Number { value: s_se, .. }) =
+                (&raw_ptab.rows[r_i][1], &sum_ptab.rows[s_i][1])
+            else {
+                panic!("missing SE cell for {pname}");
+            };
+            assert_close(*s_se, *r_se, 1e-7, &format!("NL SE {pname} {mode:?}"));
+            let (
+                curvebook_doc::ResultCell::ConfidenceInterval {
+                    lower: curvebook_doc::CiBound::Finite(r_lo),
+                    upper: curvebook_doc::CiBound::Finite(r_hi),
+                },
+                curvebook_doc::ResultCell::ConfidenceInterval {
+                    lower: curvebook_doc::CiBound::Finite(s_lo),
+                    upper: curvebook_doc::CiBound::Finite(s_hi),
+                },
+            ) = (&raw_ptab.rows[r_i][2], &sum_ptab.rows[s_i][2])
+            else {
+                panic!("missing CI cell for {pname}");
+            };
+            assert_close(*s_lo, *r_lo, 1e-6, &format!("NL CI lo {pname} {mode:?}"));
+            assert_close(*s_hi, *r_hi, 1e-6, &format!("NL CI hi {pname} {mode:?}"));
         }
     }
 
@@ -264,11 +336,30 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
     let det = s_w * s_wxx - s_wx * s_wx;
     let expected_intercept = (s_wxx * s_wy - s_wx * s_wxy) / det;
     let expected_slope = (s_w * s_wxy - s_wx * s_wy) / det;
+    let df_wls = (wxs.len() - 2) as f64;
+    let wrss_exp: f64 = (0..wxs.len())
+        .map(|i| {
+            let wi = 1.0 / (wsds[i] * wsds[i]);
+            let r = wys[i] - (expected_intercept + expected_slope * wxs[i]);
+            wi * r * r
+        })
+        .sum();
+    let ybar_w = s_wy / s_w;
+    let wtss_exp: f64 = (0..wxs.len()).map(|i| (1.0 / (wsds[i] * wsds[i])) * (wys[i] - ybar_w).powi(2)).sum();
+    let wr2_exp = 1.0 - wrss_exp / wtss_exp;
+    let syx_sq_w = wrss_exp / df_wls;
+    let se_slope_exp = (syx_sq_w * s_w / det).sqrt();
+    let se_int_exp = (syx_sq_w * s_wxx / det).sqrt();
+    let t_wls = curvebook_math::dist::student_t_two_sided_isf(0.05, df_wls).unwrap();
 
     for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
         let sheet = make_fit_sheet(TableKind::Xy, mode, &wxs, &wys, &wsds, &wns);
-        let nl_spec =
-            NonlinearFitSpec { weighting: WeightingScheme::ObservedSd, profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") };
+        let nl_spec = NonlinearFitSpec {
+            weighting: WeightingScheme::ObservedSd,
+            profile_likelihood_ci: false,
+            emit_extra_gof: true,
+            ..NonlinearFitSpec::new("straight_line")
+        };
         let res = execute_analysis(
             &AnalysisSpec::new("wls", sheet.id.as_str(), AnalysisKind::NonlinearRegression(nl_spec)).unwrap(),
             &sheet,
@@ -277,6 +368,33 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
         .unwrap();
         assert_close(res.lookup_scalar("Slope", Some(0)).unwrap(), expected_slope, 1e-9, &format!("ObservedSd WLS {mode:?} Slope"));
         assert_close(res.lookup_scalar("YIntercept", Some(0)).unwrap(), expected_intercept, 1e-9, &format!("ObservedSd WLS {mode:?} YIntercept"));
+        assert_close(res.lookup_scalar("WeightedR2", None).unwrap(), wr2_exp, 1e-9, &format!("ObservedSd WLS {mode:?} WeightedR2"));
+        let gof = res.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
+        let gof_val = |lbl: &str| -> f64 {
+            let idx = gof.row_labels.iter().position(|r| r == lbl).unwrap();
+            match &gof.rows[idx][0] {
+                curvebook_doc::ResultCell::Number { value, .. } => *value,
+                other => panic!("expected Number in {lbl}, got {other:?}"),
+            }
+        };
+        assert_close(gof_val("Degrees of Freedom"), df_wls, 1e-12, &format!("WLS DF {mode:?}"));
+        assert_close(gof_val("Weighted Sum of Squares"), wrss_exp, 1e-9, &format!("WLS WSS {mode:?}"));
+        assert_close(gof_val("Weighted R squared"), wr2_exp, 1e-9, &format!("WLS WR2 {mode:?}"));
+        let ptab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+        for (pname, est, se) in [("Slope", expected_slope, se_slope_exp), ("YIntercept", expected_intercept, se_int_exp)] {
+            let idx = ptab.row_labels.iter().position(|r| r == pname).unwrap();
+            let curvebook_doc::ResultCell::Number { value: got_se, .. } = ptab.rows[idx][1] else { panic!("missing SE") };
+            assert_close(got_se, se, 1e-8, &format!("WLS SE {pname} {mode:?}"));
+            let curvebook_doc::ResultCell::ConfidenceInterval {
+                lower: curvebook_doc::CiBound::Finite(lo),
+                upper: curvebook_doc::CiBound::Finite(hi),
+            } = ptab.rows[idx][2]
+            else {
+                panic!("missing CI");
+            };
+            assert_close(lo, est - t_wls * se, 1e-8, &format!("WLS CI lo {pname} {mode:?}"));
+            assert_close(hi, est + t_wls * se, 1e-8, &format!("WLS CI hi {pname} {mode:?}"));
+        }
     }
 
     // 3. MeanLowHigh, UpperLowerLimits, MedianIqr explicitly fit central location values (subcolumn 0 only).

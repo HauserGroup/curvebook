@@ -222,16 +222,32 @@ fn d1_row_statistics_matches_r_oracles_across_archetypes() {
             assert_approx_eq(tab_num(&row[2]), json_f64(&rs[key]["p90_type7"]), 1e-12, 1e-12, &format!("{label} {key} p90"));
         }
 
-        // GeometricMeanSd (row3_with_zero MUST blank geometric stats)
+        // GeometricMeanSd (row3_with_zero MUST blank geometric stats in both tab and analyzable_data)
         let res = run_row_stats(src, RowSummaryKind::GeometricMeanSd, None);
+        let ad = res.analyzable_data.as_ref().expect("GeometricMeanSd must emit analyzable_data");
         for (r, key) in row_keys.iter().enumerate() {
             let row = &res.tabs[0].rows[r];
+            let (ad_gm, ad_gsd) = match &ad.archetype {
+                TableArchetype::Grouped(gt) => (gt.data_sets[0].cells[r][0].active_number(), gt.data_sets[0].cells[r][1].active_number()),
+                TableArchetype::Xy(xy) => (xy.data_sets[0].cells[r][0].active_number(), xy.data_sets[0].cells[r][1].active_number()),
+                TableArchetype::MultipleVariables(mv) => {
+                    assert!(mv.variables.len() >= 3, "expected Geometric Mean, Geometric SD Factor, N");
+                    (mv.variables[0].cells[r].active_number(), mv.variables[1].cells[r].active_number())
+                }
+                other => panic!("unexpected analyzable_data archetype: {other:?}"),
+            };
             if rs[key]["geo_mean"].is_null() {
                 assert_eq!(row[0], ResultCell::Empty, "{label} {key} geo_mean must be blank");
                 assert_eq!(row[1], ResultCell::Empty, "{label} {key} geo_sd must be blank");
+                assert_eq!(ad_gm, None, "{label} {key} analyzable_data geo_mean blank");
+                assert_eq!(ad_gsd, None, "{label} {key} analyzable_data geo_sd blank");
             } else {
-                assert_approx_eq(tab_num(&row[0]), json_f64(&rs[key]["geo_mean"]), 1e-11, 1e-12, &format!("{label} {key} geo_mean"));
-                assert_approx_eq(tab_num(&row[1]), json_f64(&rs[key]["geo_sd_factor"]), 1e-11, 1e-12, &format!("{label} {key} geo_sd"));
+                let gm = json_f64(&rs[key]["geo_mean"]);
+                let gsd = json_f64(&rs[key]["geo_sd_factor"]);
+                assert_approx_eq(tab_num(&row[0]), gm, 1e-11, 1e-12, &format!("{label} {key} geo_mean"));
+                assert_approx_eq(tab_num(&row[1]), gsd, 1e-11, 1e-12, &format!("{label} {key} geo_sd"));
+                assert_approx_eq(ad_gm.unwrap(), gm, 1e-11, 1e-12, &format!("{label} {key} ad geo_mean"));
+                assert_approx_eq(ad_gsd.unwrap(), gsd, 1e-11, 1e-12, &format!("{label} {key} ad geo_sd"));
             }
         }
 
@@ -404,8 +420,23 @@ fn d1_curve_calculus_matches_r_oracles_and_dispatches_all_ops() {
     let lowess_res = execute_analysis_transform(&u_sheet, &lowess_an, &ctx).unwrap();
     let lowess_xy = as_xy(lowess_res.analyzable_data.as_ref().unwrap());
     assert_eq!(lowess_xy.row_count(), u_x.len());
-    for r in 0..u_x.len() {
-        assert!(lowess_xy.data_sets[0].cells[r][0].active_number().is_some());
+    // R 4.5.2 `stats::lowess(0:10, uy, f = 6/11, iter = 3, delta = 0)$y` (CurveBook uses `q = round(span * n) = 6` neighbors)
+    let expected_lowess = [
+        0.318_097_047_496_064,
+        2.946_651_148_810_559,
+        5.682_961_268_445_714,
+        9.183_585_743_373_955,
+        13.144_449_128_761_213,
+        16.600_679_263_655_902,
+        18.110_670_020_938_528,
+        17.574_731_969_664_523,
+        15.133_402_253_318_591,
+        10.572_973_096_763_993,
+        5.727_279_954_484_393,
+    ];
+    for (r, &exp_y) in expected_lowess.iter().enumerate() {
+        let got_y = lowess_xy.data_sets[0].cells[r][0].active_number().unwrap();
+        assert_approx_eq(got_y, exp_y, 1e-10, 1e-10, &format!("lowess r{r}"));
     }
 }
 

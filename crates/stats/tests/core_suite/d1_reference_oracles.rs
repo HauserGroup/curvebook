@@ -646,6 +646,25 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
     assert_approx_eq(mw60_2.p_value, 0.399_625_726_545_443_15, 1e-12, 1e-12, "N=60 discrete ordinal exact 2-tail");
     assert_approx_eq(mw60_1.p_value, 0.199_550_214_718_174_1, 1e-12, 1e-12, "N=60 discrete ordinal exact 1-tail");
 
+    // Near-budget untied exact MW N = 200 (95 vs 105) -> R 4.5.2 `stats::wilcox.test(..., exact = TRUE)`.
+    let a200: Vec<f64> = (0..95).map(|i| (2 * i + 1) as f64).collect();
+    let b200: Vec<f64> = (1..=40).map(|i| (2 * i) as f64).chain((95..=159).map(|i| (2 * i) as f64)).collect();
+    let mw200_2 = mann_whitney_u(&a200, &b200, true, conf_95()).unwrap();
+    let mw200_1 = mann_whitney_u(&a200, &b200, false, conf_95()).unwrap();
+    assert!(mw200_2.exact_p_used && mw200_1.exact_p_used, "N=200 untied must stay within exact DP budget");
+    assert_approx_eq(mw200_2.u_a, 2_980.0, 1e-12, 0.0, "N=200 untied U_a");
+    assert_approx_eq(mw200_2.p_value, 5.914_269_068_716_662e-7, 1e-14, 1e-11, "N=200 untied R exact 2-tail");
+    assert_approx_eq(mw200_1.p_value, 2.957_134_534_358_331e-7, 1e-14, 1e-11, "N=200 untied R exact 1-tail");
+
+    // Near-budget tied exact MW N = 120 (50 vs 70 discrete 8-level scores) -> exact Streitberg-Röhmel DP.
+    let a120: Vec<f64> = (0..50).map(|i| (i % 8) as f64).collect();
+    let b120: Vec<f64> = (0..70).map(|i| ((i % 8) + usize::from(i % 4 == 0)) as f64).collect();
+    let mw120_2 = mann_whitney_u(&a120, &b120, true, conf_95()).unwrap();
+    let mw120_1 = mann_whitney_u(&a120, &b120, false, conf_95()).unwrap();
+    assert!(mw120_2.exact_p_used && mw120_1.exact_p_used, "N=120 tied must stay within exact DP budget");
+    assert_approx_eq(mw120_2.p_value, 0.475_745_260_746_708_03, 1e-11, 1e-11, "N=120 tied exact 2-tail");
+    assert_approx_eq(mw120_1.p_value, 0.237_858_150_566_633_04, 1e-11, 1e-11, "N=120 tied exact 1-tail");
+
     // 3. Above budget (N = 260 > 250): automatically falls back to tie-/continuity-corrected normal
     //    matching R 4.5.2 `wilcox.test(..., exact = FALSE, correct = TRUE)`.
     let a260: Vec<f64> = (0..130).map(|i| i as f64).collect();
@@ -928,6 +947,15 @@ fn issue_72_kruskal_wallis_exact_permutation_and_dunn_oracles() {
     assert_approx_eq(kw4.p_value, 487.0 / 2_627_625.0, 1e-12, 1e-12, "k=4 (3,4,4,4) exact p");
     assert_approx_eq(kw4.p_value, kw4_perm.p_value, 1e-13, 1e-13, "k=4 group-order invariance");
 
+    // k = 4 tied exact permutation DP: (4,4,4,4) with ties across boundary groups -> exact Fraction 2 / 18375.
+    let kt1 = [1.0, 2.0, 2.0, 4.0];
+    let kt2 = [2.0, 3.0, 5.0, 6.0];
+    let kt3 = [5.0, 7.0, 8.0, 8.0];
+    let kt4 = [8.0, 9.0, 10.0, 11.0];
+    let kw4_tied = kruskal_wallis_test(&[&kt1, &kt2, &kt3, &kt4]).unwrap();
+    assert!(kw4_tied.exact_p_used, "k=4 (4,4,4,4) tied must use exact DP");
+    assert_approx_eq(kw4_tied.p_value, 2.0 / 18_375.0, 1e-12, 1e-12, "k=4 (4,4,4,4) tied exact p=2/18375");
+
     // 4. k = 5 symmetry-canonicalized branch-and-bound + MITM: (3,3,3,3,3) max-sep & non-trivial.
     let kw5_max = kruskal_wallis_test(&[&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0], &[7.0, 8.0, 9.0], &[10.0, 11.0, 12.0], &[13.0, 14.0, 15.0]]).unwrap();
     assert!(kw5_max.exact_p_used, "k=5 (3,3,3,3,3) must use exact permutation");
@@ -974,7 +1002,8 @@ fn issue_72_kruskal_wallis_exact_permutation_and_dunn_oracles() {
     let expected_z_02 = (7.0 / 3.0 - 83.0 / 8.0) / expected_se_02;
     assert_approx_eq(dunn[1].se_diff, expected_se_02, 1e-12, 1e-12, "Dunn unequal-n tied SE(A,C)");
     assert_approx_eq(dunn[1].statistic, expected_z_02, 1e-12, 1e-12, "Dunn unequal-n tied z(A,C)");
-    assert_approx_eq(dunn[1].adjusted_p_or_q, (3.0 * dunn[1].raw_p).min(1.0), 1e-12, 1e-12, "Dunn Bonferroni adj p(A,C)");
+    assert_approx_eq(dunn[1].raw_p, 3.218_198_705_606_881e-3, 1e-13, 1e-11, "Dunn unequal-n tied R 2*pnorm(-|z|)");
+    assert_approx_eq(dunn[1].adjusted_p_or_q, 9.654_596_116_820_643e-3, 1e-13, 1e-11, "Dunn Bonferroni adj p(A,C)");
 }
 
 // ============================================================================
@@ -2144,6 +2173,9 @@ fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_or
     }
 
     // 6. RM one-way (sphericity-assumed, GG paired contrasts, and REML) honors control_column (m = 3).
+    // Cross-validated against R 4.5.2 `aov(y ~ g + Error(s/g))` & `t.test` with step-down Holm-Šídák (`k = 3, 2, 1`; largest p at rank 3 uses k = 1).
+    let rm_hs_sph = [2.386_641_159_927e-15, 4.966_206_732_296e-11, 1.582_348_967_340e-4];
+    let rm_hs_gg = [2.239_935_407_743e-6, 1.711_154_229_734e-6, 1.016_662_617_289e-3];
     for (gg, reml) in [(false, false), (true, false), (false, true)] {
         let sp_rm = AnalysisSpec::new(
             "res-rm-78",
@@ -2165,7 +2197,16 @@ fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_or
         .unwrap();
         let res_rm = run_analysis(&sheet, &sp_rm).unwrap();
         assert_eq!(res_rm.pairwise_comparisons.len(), 3, "RM (gg={gg}, reml={reml}) vs-control count");
-        assert!(res_rm.pairwise_comparisons.iter().all(|p| p.group_b == ctrl && p.raw_p_or_q.is_finite()));
+        for (idx, p) in res_rm.pairwise_comparisons.iter().enumerate() {
+            assert_eq!(p.group_b, ctrl);
+            if !reml {
+                let exp = if gg { rm_hs_gg[idx] } else { rm_hs_sph[idx] };
+                assert_approx_eq(p.raw_p_or_q, exp, 1e-16, 1e-8, &format!("RM (gg={gg}) Holm-Sidak[{idx}]"));
+            } else {
+                // On balanced complete 4x5 block, REML reduces identically to sphericity-assumed RM ANOVA.
+                assert_approx_eq(p.raw_p_or_q, rm_hs_sph[idx], 1e-16, 1e-6, &format!("RM REML Holm-Sidak[{idx}]"));
+            }
+        }
     }
 }
 
@@ -2549,7 +2590,19 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     sp_rm.selected_data_sets = vec![1, 2, 3, 4];
     let res_rm = run_analysis(&sheet, &sp_rm).unwrap();
     assert_eq!(res_rm.pairwise_comparisons.len(), 6);
-    assert!(res_rm.pairwise_comparisons.iter().all(|p| p.raw_p_or_q.is_finite()));
+    // Exact R 4.5.2 `aov(y ~ row*col + Error(subj/col))`: Col x Subject(Row) MS_e = 1/60, df = 12, se = sqrt(2*MS_e/3)
+    let df_rm_2w = 12.0_f64;
+    let se_rm_2w = 0.105_409_255_338_946_3_f64;
+    let mut rm_row_i = 0_usize;
+    for r in 0..2 {
+        for tr in 1..4 {
+            let diff = cell_means[r][tr] - cell_means[r][0];
+            let t_stat = (diff / se_rm_2w).abs();
+            let want_p = dunnett_two_sided_p_loadings(t_stat, df_rm_2w, &loadings).unwrap();
+            assert_approx_eq(res_rm.pairwise_comparisons[rm_row_i].raw_p_or_q, want_p, 1e-13, 1e-9, "2-way RM per-slice Dunnett p");
+            rm_row_i += 1;
+        }
+    }
 
     // 6. Guard checks: invalid family modes, OOB control_factor, and skipped control column error.
     for bad_mode in [
@@ -2825,6 +2878,10 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
             let rp = student_t_two_sided_p(md / se, 3.0).unwrap();
             let want_sidak = 1.0 - (1.0 - rp).powi(2);
             assert_approx_eq(res_rm.pairwise_comparisons[0].raw_p_or_q, want_sidak, 1e-11, 1e-11, "RM GG Sidak m=2");
+        } else {
+            // Balanced complete 4x4 block: sphericity-assumed RM & REML use R `aov` MS_e = 0.248333333333, df = 9.
+            assert_approx_eq(res_rm.pairwise_comparisons[0].raw_p_or_q, 4.253_165_082_569e-6, 1e-12, 1e-6, "RM spher/REML Sidak2(0,1)");
+            assert_approx_eq(res_rm.pairwise_comparisons[1].raw_p_or_q, 5.222_520_191_426e-8, 1e-14, 1e-6, "RM spher/REML Sidak2(2,3)");
         }
     }
 
@@ -2873,6 +2930,9 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
     )
     .unwrap();
     assert_eq!(res_fried.pairwise_comparisons.len(), 2);
+    // Within-block ranks: [1, 3, 2, 4] in every block -> Zar (2010) Friedman Dunn SE = sqrt(4*5/(6*4)), m=2 Bonf p = 5.691947383262e-2.
+    assert_approx_eq(res_fried.pairwise_comparisons[0].raw_p_or_q, 5.691_947_383_262e-2, 1e-11, 1e-11, "Friedman Dunn m=2 (G1,G2)");
+    assert_approx_eq(res_fried.pairwise_comparisons[1].raw_p_or_q, 5.691_947_383_262e-2, 1e-11, 1e-11, "Friedman Dunn m=2 (G3,G4)");
 
     // 6. Brown-Forsythe / Welch with Tamhane T2 and Dunnett T3 over m = 2 pairs.
     let res_t2 = run_one(
@@ -2908,7 +2968,8 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
     )
     .unwrap();
     assert_eq!(res_t3.pairwise_comparisons.len(), 2);
-    assert!(res_t3.pairwise_comparisons[0].raw_p_or_q.is_finite());
+    // R 4.5.2 exact SMM M=2 integral (`nu = 5.068965517241, |t| = 9.819805060620`) -> P = 3.277069442151e-4.
+    assert_approx_eq(res_t3.pairwise_comparisons[0].raw_p_or_q, 3.277_069_442_151e-4, 1e-9, 1e-6, "Welch Dunnett T3 m=2 (G1,G2)");
 
     // 7. Validation guards: empty, self-pair, duplicate (including reversed), OOB/excluded, mutual exclusivity, incompatible methods.
     assert!(matches!(
@@ -3091,6 +3152,9 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
     .unwrap();
     assert!(res_row.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a"));
     assert!(!res_row.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b"));
+    assert_eq!(res_row.pairwise_comparisons.len(), 5, "1 marginal A pair + 4 simple-effect A pairs");
+    // Row 0 mean = 15.5, Row 1 mean = 19.5 (diff = -4.0, n_row = 12, se = sqrt(1/6)), df = 16 -> 2*pt(-4*sqrt(6), 16).
+    assert_approx_eq(res_row.pairwise_comparisons[0].raw_p_or_q, 3.646_242_140_251_772_4e-8, 1e-14, 1e-9, "2-way Row factor R0-R1 p");
 
     // 4. Guard checks: incompatible family modes, skipped column pair, OOB factor.
     for bad_mode in [

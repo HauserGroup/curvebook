@@ -73,12 +73,15 @@ emit_fit("bell_shaped_dose_response_conc",
          run_nls(y ~ Dip + (Plateau1 - Dip) / (1 + (xb / EC50_1)^nH1) + (Plateau2 - Dip) * (1 - 1 / (1 + (xb / EC50_2)^nH2)),
                  start = list(Plateau1 = 12, Plateau2 = 18, Dip = 88, EC50_1 = 0.08, EC50_2 = 18, nH1 = 1.1, nH2 = 1.0)))
 
-# 8. operational_model_agonist_conc (Emax fixed at 100, single partial agonist curve)
+# 8. operational_model_agonist_conc (<A> full agonist EC50 + <~A> partial agonist KA/Tau, Emax fixed at 100)
 xo <- 10^seq(-3, 2, length.out = 16)
-y <- 5 + (100 - 5) / (1 + ((2.0 + xo) / (1.5 * xo))^1.2) + eps_vec(length(xo), 0.25)
+yo_full <- 5 + (100 - 5) / (1 + (0.2 / xo)^1.2)
+yo_part <- 5 + (100 - 5) / (1 + ((2.0 + xo) / (1.5 * xo))^1.2) + eps_vec(length(xo), 0.25)
+df_op <- data.frame(x = c(xo, xo), y = c(yo_full, yo_part), is_full = c(rep(1, 16), rep(0, 16)))
 emit_fit("operational_model_agonist_conc",
-         run_nls(y ~ Basal + (100 - Basal) / (1 + ((KA + xo) / (Tau * xo))^n),
-                 start = list(Basal = 4, KA = 1.8, Tau = 1.4, n = 1.1)))
+         run_nls(y ~ ifelse(is_full > 0.5, Basal + (100 - Basal) / (1 + (EC50 / x)^n), Basal + (100 - Basal) / (1 + ((KA + x) / (Tau * x))^n)),
+                 data = df_op,
+                 start = list(Basal = 4.5, EC50 = 0.2, KA = 1.8, Tau = 1.4, n = 1.15)))
 
 # 9. ec50_shift_gaddum_schild_conc (3 datasets with AntagConc = 0, 1e-7, 1e-6)
 x_g <- 10^seq(-9, -4, length.out = 12)

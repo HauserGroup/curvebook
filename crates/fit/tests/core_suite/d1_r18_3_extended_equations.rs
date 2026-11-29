@@ -198,7 +198,7 @@ fn d1_r18_3_group2_linear_special_dose_response() {
         ],
     );
 
-    // 8. operational_model_agonist_conc (<A> full agonist + <~A> partial agonist global split)
+    // 8. operational_model_agonist_conc (<A> full agonist + <~A> partial agonist global split, R 4.5.2 `nls` oracle)
     let (xo, eo) = (logspace(-3.0, 2.0, 16), eps_vec(16, 0.25));
     let yo_full: Vec<f64> = xo.iter().map(|&x| 5.0 + 95.0 / (1.0 + (0.2 / x).powf(1.2))).collect();
     let yo_part: Vec<f64> = xo.iter().zip(&eo).map(|(&x, &e)| 5.0 + 95.0 / (1.0 + ((2.0 + x) / (1.5 * x)).powf(1.2)) + e).collect();
@@ -209,10 +209,18 @@ fn d1_r18_3_group2_linear_special_dose_response() {
     let m8 = get_builtin_model("operational_model_agonist_conc").unwrap();
     let res8 = fit_with(m8.as_ref(), &[series_xy(0, "Full", &xo, &yo_full), series_xy(1, "Partial", &xo, &yo_part)], &cfg_fast_rules(r8));
     assert_converged(&res8, "operational_model_agonist_conc");
-    assert_approx_eq(find_param_ds(&res8, 0, "EC50").estimate, 0.2, 1e-3, 5e-3, "operational_model_agonist_conc EC50");
-    assert_approx_eq(find_param_ds(&res8, 1, "KA").estimate, 2.0, 2e-2, 2e-2, "operational_model_agonist_conc KA");
-    assert_approx_eq(find_param_ds(&res8, 1, "Tau").estimate, 1.5, 1e-2, 1e-2, "operational_model_agonist_conc Tau");
-    assert_approx_eq(find_param_ds(&res8, 1, "n").estimate, 1.2, 1e-2, 1e-2, "operational_model_agonist_conc n");
+    assert_approx_eq(res8.rss, 4.672_766_868_464_475e-1, 1e-6, 1e-6, "operational_model_agonist_conc RSS");
+    for (ds_i, pname, est, se, atol) in [
+        (0_usize, "Basal", 4.995_393_298_331_234, 4.343_702_806_849_033e-2, 1e-6),
+        (0, "EC50", 1.999_758_056_310_245e-1, 5.884_938_633_503_321e-4, 1e-7),
+        (1, "KA", 1.997_017_913_101_838, 1.743_934_422_531_783e-2, 1e-6),
+        (1, "Tau", 1.498_923_369_049_220, 4.726_113_319_508_132e-3, 1e-6),
+        (1, "n", 1.199_914_262_488_136, 3.672_266_017_206_406e-3, 1e-6),
+    ] {
+        let p = find_param_ds(&res8, ds_i, pname);
+        assert_approx_eq(p.estimate, est, atol, 1e-5, &format!("operational_model_agonist_conc {pname} est"));
+        assert_approx_eq(p.se, se, 1e-6, 1e-4, &format!("operational_model_agonist_conc {pname} se"));
+    }
 
     // 9. ec50_shift_gaddum_schild_conc & 10. allosteric_ec50_shift_conc (3 datasets each)
     let (x_g, eg) = (logspace(-9.0, -4.0, 12), eps_vec(12, 0.35));
@@ -905,7 +913,7 @@ fn aud_03_27_default_parameter_rules_global_and_ecf() {
     let lx = linspace(-9.0, -3.5, 12);
     let cx: Vec<f64> = lx.iter().map(|&v| 10.0_f64.powf(v)).collect();
     let (true_log_kb, true_log_alpha) = (2e-6_f64.log10(), 0.1_f64.log10());
-    let allo_log_checks = [("LogKB", true_log_kb, 1e-4), ("Logalpha", true_log_alpha, 1e-4)];
+    let allo_log_checks = [("LogKB", true_log_kb, 1e-5, 1e-5), ("Logalpha", true_log_alpha, 1e-5, 1e-5)];
     for (id, xs, p_base, rule_name, concs, checks) in [
         (
             "ec50_shift_gaddum_schild",
@@ -913,9 +921,16 @@ fn aud_03_27_default_parameter_rules_global_and_ecf() {
             [5.0, 95.0, -7.0, 1.1, 7.5, 1.15],
             "AntagConc",
             &[0.0, 1e-7, 1e-6][..],
-            &[("pA2", 7.5, 1e-4)][..],
+            &[("pA2", 7.5, 1e-4, 1e-4)][..],
         ),
-        ("ec50_shift_gaddum_schild_conc", cx.as_slice(), [5.0, 95.0, 1e-7, 1.1, 7.5, 1.15], "AntagConc", &[0.0, 1e-7, 1e-6], &[("pA2", 7.5, 1e-4)]),
+        (
+            "ec50_shift_gaddum_schild_conc",
+            cx.as_slice(),
+            [5.0, 95.0, 1e-7, 1.1, 7.5, 1.15],
+            "AntagConc",
+            &[0.0, 1e-7, 1e-6],
+            &[("pA2", 7.5, 1e-4, 1e-4)],
+        ),
         (
             "allosteric_ec50_shift",
             lx.as_slice(),
@@ -930,7 +945,7 @@ fn aud_03_27_default_parameter_rules_global_and_ecf() {
             [4.0, 96.0, 1e-7, 1.1, 2e-6, 0.1],
             "ModConc",
             &[0.0, 1e-6, 1e-5, 1e-4],
-            &[("Kb", 2e-6, 1e-10), ("alpha", 0.1, 1e-4)],
+            &[("Kb", 2e-6, 1e-10, 1e-4), ("alpha", 0.1, 1e-4, 1e-4)],
         ),
     ] {
         let m = get_builtin_model(id).unwrap();
@@ -943,8 +958,8 @@ fn aud_03_27_default_parameter_rules_global_and_ecf() {
         let fit = fit_with(m.as_ref(), &ds, &cfg_fast_rules(vec![rule_per_ds(rule_name, &per_ds)]));
         assert_converged(&fit, id);
         assert_eq!(fit.k_free, 6, "{id} k_free");
-        for &(pname, exp, atol) in checks {
-            assert_approx_eq(param_ds_val(&fit, 0, pname), exp, atol, 1e-4, &format!("{id} {pname}"));
+        for &(pname, exp, atol, rtol) in checks {
+            assert_approx_eq(param_ds_val(&fit, 0, pname), exp, atol, rtol, &format!("{id} {pname}"));
         }
     }
 

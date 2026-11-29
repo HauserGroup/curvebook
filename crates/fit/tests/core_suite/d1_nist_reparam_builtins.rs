@@ -252,10 +252,13 @@ fn nist_reparam_gaussian_sigmoids_and_three_phase_decay() {
         ],
         "Rat43>5pl",
     );
-    assert_approx_eq(find_param(&res_5pl, "LogEC50").estimate, log_ec50_5pl, 1e-6, 1e-5, "Rat43>5pl LogEC50");
+    let p_logec50 = find_param(&res_5pl, "LogEC50");
+    assert_approx_eq(p_logec50.estimate, log_ec50_5pl, 1e-6, 1e-5, "Rat43>5pl LogEC50");
+    assert_approx_eq(p_logec50.se, 1.529_962_566_141_853e-1, 1e-6, 1e-5, "Rat43>5pl LogEC50 SE");
     assert_approx_eq(find_derived(&res_5pl, 0, "LogXb"), log_xb, 1e-6, 1e-5, "Rat43>5pl LogXb");
 
     // 7. Lanczos3 -> three_phase_decay (Plateau = 0)
+    // Exact analytic-Jacobian delta-method SEs for (Y0, PercentFast, PercentSlow) verified in `nist_reparam_oracles.R`.
     let lanczos3 = load_corpus_nonlinear(&dir, "Lanczos3").unwrap();
     let (b, s) = (&lanczos3.certified_betas, &lanczos3.certified_se_betas);
     let y0 = b[0] + b[2] + b[4];
@@ -274,12 +277,12 @@ fn nist_reparam_gaussian_sigmoids_and_three_phase_decay() {
         ],
         (lanczos3.certified_rss, 1e-16, 1e-8),
         &[
-            ("Y0", y0, 2.879_558_676_621_674e-5, 1e-6, 1e-4),
-            ("PercentFast", pf, 2.322_573_045_577_274, 1e-5, 1e-4),
-            ("PercentSlow", ps, 1.650_549_427_342_901, 1e-5, 1e-4),
-            ("KFast", b[5], s[5], 1e-5, 1e-4),
-            ("KSlow", b[3], s[3], 1e-5, 1e-4),
-            ("KVerySlow", b[1], s[1], 1e-5, 1e-4),
+            ("Y0", y0, 2.879_563_721_223_41e-5, 1e-6, 1e-5),
+            ("PercentFast", pf, 2.322_625_458_055_71, 1e-5, 1e-5),
+            ("PercentSlow", ps, 1.650_587_670_612_712, 1e-5, 1e-5),
+            ("KFast", b[5], s[5], 1e-5, 1e-5),
+            ("KSlow", b[3], s[3], 1e-5, 1e-5),
+            ("KVerySlow", b[1], s[1], 1e-5, 1e-5),
         ],
         "Lanczos3>three_phase_decay",
     );

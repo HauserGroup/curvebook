@@ -13,8 +13,8 @@ use curvebook_engine::{Caller, ExternalPathPolicy, Session};
 use serde_json::{Value, json};
 
 use super::common::{
-    TempDir, approx_eq, assert_err_code, cell_num, col_sheet, grouped_rep_sheet, mv_sheet, ok_cmd, rs, scalar, session_with, survival_sheet,
-    xy_rep_sheet, xy_sheet,
+    TempDir, approx_eq, assert_err_code, cell_num, col_sheet, decode_base64, grouped_rep_sheet, mv_sheet, ok_cmd, rs, scalar, session_with,
+    survival_sheet, xy_rep_sheet, xy_sheet,
 };
 
 #[test]
@@ -355,16 +355,55 @@ fn r23_wave1_wave2_extensions_dispatch_and_generate_clean_methods_reports() {
     for (cmd_id, params) in &cases {
         let sid = params["sheet_id"].as_str().unwrap();
         ok_cmd(&mut session, cmd_id, params.clone());
-        assert_eq!(rs(&session, sid).status, ResultStatus::UpToDate, "analysis `{sid}` failed");
+        let res = rs(&session, sid);
+        assert_eq!(res.status, ResultStatus::UpToDate, "analysis `{sid}` failed");
+        assert!(!res.tabs.is_empty(), "analysis `{sid}` produced no result tabs");
+        assert!(res.scalars.iter().all(|s| s.value.is_finite()), "analysis `{sid}` emitted non-finite scalar in {:?}", res.scalars);
     }
 
-    // Verify deterministic Methods Report across PlainText, Markdown, and LaTeX without debug `{:?}` leaks.
-    for sid in ["r-osrt", "r-lnwt", "r-ln1", "r-lnrm", "r-norm", "r-rm2", "r-kmeans", "r-glm", "r-pwr-surv", "r-fit-rel"] {
+    // Verify key numerical/relational outcomes on the 14 R23 analyses (not just UpToDate status).
+    assert!(rs(&session, "r-osrt").scalars.iter().any(|s| s.key.contains("Geometric mean") || s.key.contains("PValue")));
+    assert_eq!(rs(&session, "r-km").fitted_curves.len(), 2, "Kaplan-Meier must publish 2 cohort curves");
+    assert!(!rs(&session, "r-pca").scalars.is_empty(), "PCA must publish variance/component scalars");
+    assert!(
+        !rs(&session, "r-glm").tabs.is_empty()
+            && rs(&session, "r-glm").scalars.iter().any(|s| s.key == "Residual deviance" || s.key == "Pearson dispersion")
+    );
+    let fit_rel = rs(&session, "r-fit-rel");
+    let k_fast = scalar(&session, "r-fit-rel", "KFast");
+    let k_slow = scalar(&session, "r-fit-rel", "KSlow");
+    assert!(k_fast >= k_slow + 0.1 - 1e-9, "relational constraint KFast ({k_fast}) >= KSlow ({k_slow}) + 0.1 violated");
+    assert!(fit_rel.tabs.iter().any(|t| t.id == "nonlinear_gof" && !t.rows.is_empty()));
+
+    // Verify deterministic Methods Report across ALL 14 sheets and all 3 formats without debug `{:?}` leaks.
+    let all_sids = [
+        "r-osrt",
+        "r-lnwt",
+        "r-ln1",
+        "r-lnw",
+        "r-lnrm",
+        "r-norm",
+        "r-mrow-ln",
+        "r-rm2",
+        "r-km",
+        "r-kmeans",
+        "r-pca",
+        "r-glm",
+        "r-pwr-surv",
+        "r-fit-rel",
+    ];
+    assert_eq!(all_sids.len(), cases.len(), "report sweep must cover all 14 R23 cases");
+    for sid in all_sids {
         for fmt in ["plain", "markdown", "latex"] {
-            let out = ok_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": sid, "format": fmt }));
-            let text = out.payload["report"].as_str().unwrap_or("");
+            let out1 = ok_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": sid, "format": fmt }));
+            let out2 = ok_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": sid, "format": fmt }));
+            let text = out1.payload["report"].as_str().unwrap_or("");
+            assert_eq!(text, out2.payload["report"].as_str().unwrap_or(""), "non-deterministic report for `{sid}` ({fmt})");
             assert!(text.len() > 40, "report too short for `{sid}` ({fmt}): {text}");
-            assert!(!text.contains("MonteCarloSimulation(") && !text.contains("RowStatistics("), "debug leak in `{sid}` ({fmt})");
+            assert!(
+                !text.contains("MonteCarloSimulation(") && !text.contains("RowStatistics(") && !text.contains("FactorialAnova("),
+                "debug leak in `{sid}` ({fmt}): {text}"
+            );
         }
     }
 }
@@ -852,37 +891,6 @@ fn r23_monte_carlo_auto_tracks_downstream_scalars_and_rejects_mixed_independent_
     );
 }
 
-fn decode_base64_for_test(input: &str) -> Vec<u8> {
-    const fn val(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    let (chunks, remainder) = bytes.as_chunks::<4>();
-    assert!(remainder.is_empty(), "invalid base64 length {}", bytes.len());
-    let mut out = Vec::with_capacity(chunks.len() * 3);
-    for chunk in chunks {
-        let a = val(chunk[0]).expect("base64 char 0");
-        let b = val(chunk[1]).expect("base64 char 1");
-        out.push((a << 2) | (b >> 4));
-        if chunk[2] != b'=' {
-            let c = val(chunk[2]).expect("base64 char 2");
-            out.push((b << 4) | (c >> 2));
-            if chunk[3] != b'=' {
-                let d = val(chunk[3]).expect("base64 char 3");
-                out.push((c << 6) | d);
-            }
-        }
-    }
-    out
-}
-
 fn assert_deterministic_four_format_exports(session: &mut Session, graph_id: &str, label: &str) -> String {
     // 0. Preflight check must pass cleanly with zero issues.
     let preflight = ok_cmd(session, "graph.preflightCheck", json!({ "sheet_id": graph_id }));
@@ -902,7 +910,7 @@ fn assert_deterministic_four_format_exports(session: &mut Session, graph_id: &st
     let png2 = ok_cmd(session, "export.png", json!({ "sheet_id": graph_id, "width_px": 320, "height_px": 220, "dpi": 150 }));
     let png_b64 = png1.payload["base64"].as_str().expect("png base64");
     assert_eq!(png_b64, png2.payload["base64"].as_str().expect("png2 base64"), "{label}: PNG export not deterministic");
-    let png_bytes = decode_base64_for_test(png_b64);
+    let png_bytes = decode_base64(png_b64);
     assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{label}: invalid PNG magic header");
     assert!(png_bytes.len() > 500, "{label}: suspiciously small PNG ({} bytes)", png_bytes.len());
 
@@ -912,7 +920,7 @@ fn assert_deterministic_four_format_exports(session: &mut Session, graph_id: &st
     let pdf_b64 = pdf1.payload["base64"].as_str().expect("pdf base64");
     assert_eq!(pdf_b64, pdf2.payload["base64"].as_str().expect("pdf2 base64"), "{label}: PDF export not deterministic");
     assert_eq!(pdf1.payload["page_count"], json!(1), "{label}: expected 1 PDF page");
-    let pdf_bytes = decode_base64_for_test(pdf_b64);
+    let pdf_bytes = decode_base64(pdf_b64);
     assert!(pdf_bytes.starts_with(b"%PDF-1.7"), "{label}: expected %PDF-1.7 header");
     assert!(pdf_bytes.windows(5).any(|w| w == b"%%EOF"), "{label}: missing PDF %%EOF trailer");
     assert!(pdf_bytes.len() > 500, "{label}: suspiciously small PDF ({} bytes)", pdf_bytes.len());
@@ -923,7 +931,7 @@ fn assert_deterministic_four_format_exports(session: &mut Session, graph_id: &st
     assert_eq!(emf1.payload["header_magic"], json!("0x464D4520"), "{label}: unexpected EMF header_magic");
     let emf_b64 = emf1.payload["base64"].as_str().expect("emf base64");
     assert_eq!(emf_b64, emf2.payload["base64"].as_str().expect("emf2 base64"), "{label}: EMF export not deterministic");
-    let emf_bytes = decode_base64_for_test(emf_b64);
+    let emf_bytes = decode_base64(emf_b64);
     assert!(emf_bytes.len() >= 108, "{label}: EMF shorter than EMR_HEADER");
     assert_eq!(&emf_bytes[0..4], &1_u32.to_le_bytes(), "{label}: EMF must begin with EMR_HEADER (type 1)");
     assert_eq!(&emf_bytes[40..44], b" EMF", "{label}: EMF missing signature at offset 40");

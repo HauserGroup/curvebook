@@ -18,12 +18,12 @@ use curvebook_stats::power::{
 
 #[test]
 fn oracle_unpaired_t_equal_and_unequal_allocation() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::power.t.test(delta=0.5, sd=1, sig.level=0.05, power=0.80, type="two.sample", strict=TRUE)`
-    // -> n = 63.765610170785; at n = 64 -> power = 0.801459557922.
+    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::power.t.test(delta=0.5, sd=1, sig.level=0.05, power=0.80, type="two.sample", strict=TRUE, tol=1e-12)`
+    // -> n = 63.765610190941; at n = 64 -> power = 0.801459557922.
     let req = PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80);
     let res = solve_power(&req).unwrap();
 
-    assert!((res.continuous_n - 63.765_610_170_785).abs() < 1e-6, "continuous_n = {}", res.continuous_n);
+    assert!((res.continuous_n - 63.765_610_190_941).abs() < 1e-8, "continuous_n = {}", res.continuous_n);
     assert_eq!(res.n_per_group, 64);
     assert_eq!(res.n_group2, Some(64));
     assert_eq!(res.total_n, 128);
@@ -73,9 +73,9 @@ fn oracle_unpaired_t_equal_and_unequal_allocation() {
 
 #[test]
 fn oracle_paired_t_correlation_reduction_and_identity() {
-    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::power.t.test(delta=0.5, sd=1, sig.level=0.05, power=0.80, type="paired", strict=TRUE)` -> n = 33.367129103907.
+    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::power.t.test(delta=0.5, sd=1, sig.level=0.05, power=0.80, type="paired", strict=TRUE, tol=1e-12)` -> n = 33.367128953319.
     let dz_res = solve_power(&PowerAnalysisRequest::paired_t(0.5, 0.05, 0.80)).unwrap();
-    assert!((dz_res.continuous_n - 33.367_129_103_907).abs() < 1e-6, "n = {}", dz_res.continuous_n);
+    assert!((dz_res.continuous_n - 33.367_128_953_319).abs() < 1e-8, "n = {}", dz_res.continuous_n);
     assert_eq!(dz_res.n_per_group, 34);
     assert_eq!(dz_res.n_group2, None);
     assert_eq!(dz_res.total_n, 34);

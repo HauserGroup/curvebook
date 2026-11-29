@@ -601,6 +601,25 @@ fit_leg_eg <- run_nls(y_eg ~ Start * exp(K * x_eg), start = list(Start = 3.0, K 
 x_1b <- c(0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64)
 y_1b <- 120.0 * x_1b / (3.5 + x_1b) + eps_vec(length(x_1b), 0.5)
 fit_leg_1b <- run_nls(y_1b ~ Bmax * x_1b / (Kd + x_1b), start = list(Bmax = 115, Kd = 3.0))
+# Remaining 5 classic equations with deterministic noisy data
+xc_sig <- c(-9, -8, -7.5, -7, -6.5, -6, -5, -4)
+yc_s3 <- 5 + 95 / (1 + 10^(-6.5 - xc_sig)) + eps_vec(length(xc_sig), 0.5)
+fit_leg_s3 <- run_nls(yc_s3 ~ Bottom + (Top - Bottom) / (1 + 10^(LogEC50 - xc_sig)),
+                      start = list(Bottom = 4, Top = 96, LogEC50 = -6.4))
+yc_s4 <- 5 + 95 / (1 + 10^((-6.5 - xc_sig) * 1.4)) + eps_vec(length(xc_sig), 0.5)
+fit_leg_s4 <- run_nls(yc_s4 ~ Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - xc_sig) * HillSlope)),
+                      start = list(Bottom = 4, Top = 96, LogEC50 = -6.4, HillSlope = 1.2))
+yc_1c <- 10 + 90 / (1 + 10^(xc_sig - (-6.8))) + eps_vec(length(xc_sig), 0.5)
+fit_leg_1c <- run_nls(yc_1c ~ Bottom + (Top - Bottom) / (1 + 10^(xc_sig - LogIC50)),
+                      start = list(Bottom = 8, Top = 98, LogIC50 = -6.7))
+xc_2c <- c(-11, -10, -9.5, -9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4, -3)
+yc_2c <- 5 + 100 * (0.4 / (1 + 10^(xc_2c - (-8.8))) + 0.6 / (1 + 10^(xc_2c - (-5.8)))) + eps_vec(length(xc_2c), 0.4)
+fit_leg_2c <- run_nls(yc_2c ~ Bottom + (Top - Bottom) * (Fraction_1 / (1 + 10^(xc_2c - LogIC50_1)) + (1 - Fraction_1) / (1 + 10^(xc_2c - LogIC50_2))),
+                      start = list(Bottom = 4, Top = 102, Fraction_1 = 0.35, LogIC50_1 = -8.6, LogIC50_2 = -5.9))
+xc_sin <- 0.5 * (0:24)
+yc_sin <- 4.0 * sin(2 * pi * 0.2 * xc_sin + 0.5) + 10.0 + eps_vec(length(xc_sin), 0.2)
+fit_leg_sin <- run_nls(yc_sin ~ Amplitude * sin(2 * pi * Frequency * xc_sin + PhaseShift) + Baseline,
+                       start = list(Amplitude = 3.8, Frequency = 0.19, PhaseShift = 0.45, Baseline = 9.8))
 
 legacy_reparams_out <- list(
   classic_one_phase_decay = summarize_nls(fit_leg_1p_dec, t_1p, y_1p),
@@ -609,7 +628,12 @@ legacy_reparams_out <- list(
   classic_two_phase_association = summarize_nls(fit_leg_2p_assoc, t_dec, y_2pa),
   classic_exponential_growth = summarize_nls(fit_leg_eg, x_eg, y_eg),
   classic_one_site_binding = summarize_nls(fit_leg_1b, x_1b, y_1b),
-  classic_two_site_binding = summarize_nls(fit_bind_direct, x_bind, y_bind)
+  classic_two_site_binding = summarize_nls(fit_bind_direct, x_bind, y_bind),
+  classic_sigmoidal_dose_response = summarize_nls(fit_leg_s3, xc_sig, yc_s3),
+  classic_sigmoidal_dose_response_variable_slope = summarize_nls(fit_leg_s4, xc_sig, yc_s4),
+  classic_one_site_competition = summarize_nls(fit_leg_1c, xc_sig, yc_1c),
+  classic_two_site_competition = summarize_nls(fit_leg_2c, xc_2c, yc_2c),
+  classic_sine_wave = summarize_nls(fit_leg_sin, xc_sin, yc_sin)
 )
 
 # ============================================================================
@@ -686,6 +710,38 @@ fisher_cov <- solve(t(J_p) %*% diag(1 / mu_hat) %*% J_p)
 se_fisher <- sqrt(diag(fisher_cov))
 se_hess <- sqrt(diag(solve(opt_pois$hessian)))
 
+# Second Poisson nonlinear MM fixture containing y = 0 counts (exercises 0*log(0)=0 saturated NLL guard)
+x_pois_nl0 <- c(0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 20.0)
+y_pois_nl0 <- c(0L, 0L, 2L, 5L, 11L, 22L, 34L, 49L, 58L, 69L)
+pois_nll0 <- function(par) {
+  vmax <- par[1]; km <- par[2]
+  if (vmax <= 0 || km <= 0) return(1e30)
+  mu <- vmax * x_pois_nl0 / (km + x_pois_nl0)
+  -sum(stats::dpois(y_pois_nl0, lambda = mu, log = TRUE))
+}
+opt_pois0 <- stats::optim(c(Vmax = 80.0, Km = 4.0), pois_nll0, method = "BFGS",
+                          hessian = TRUE, control = list(reltol = 1e-15, abstol = 1e-15, maxit = 1000))
+par_p0 <- opt_pois0$par
+mu_hat0 <- par_p0["Vmax"] * x_pois_nl0 / (par_p0["Km"] + x_pois_nl0)
+mu_null0 <- rep(mean(y_pois_nl0), length(y_pois_nl0))
+nll_mod0 <- -sum(stats::dpois(y_pois_nl0, lambda = mu_hat0, log = TRUE))
+nll_sat0 <- -sum(ifelse(y_pois_nl0 > 0L, stats::dpois(y_pois_nl0, lambda = pmax(y_pois_nl0, 1L), log = TRUE), 0.0))
+nll_null0 <- -sum(stats::dpois(y_pois_nl0, lambda = mu_null0, log = TRUE))
+dev_mod0 <- 2 * (nll_mod0 - nll_sat0)
+dev_null0 <- 2 * (nll_null0 - nll_sat0)
+pseudo_r2_dev0 <- 1 - dev_mod0 / dev_null0
+pearson_chi2_nl0 <- sum((y_pois_nl0 - mu_hat0)^2 / mu_hat0)
+df_pois_nl0 <- length(y_pois_nl0) - 2L
+disp_pois_nl0 <- pearson_chi2_nl0 / df_pois_nl0
+J_p0 <- cbind(
+  x_pois_nl0 / (par_p0["Km"] + x_pois_nl0),
+  -par_p0["Vmax"] * x_pois_nl0 / (par_p0["Km"] + x_pois_nl0)^2
+)
+fisher_cov0 <- solve(t(J_p0) %*% diag(1 / mu_hat0) %*% J_p0)
+se_fisher0 <- sqrt(diag(fisher_cov0))
+se_hess0 <- sqrt(diag(solve(opt_pois0$hessian)))
+z975_p <- qnorm(0.975)
+
 gof_and_poisson_out <- list(
   weighted_1_over_y2 = weighted_gof(fit_w_y2, y_1b, w_y2),
   weighted_1_over_abs_y = weighted_gof(fit_w_y1, y_1b, w_y1),
@@ -705,6 +761,25 @@ gof_and_poisson_out <- list(
     pearson_chi2 = pearson_chi2_nl,
     df = as.integer(df_pois_nl),
     dispersion = disp_pois_nl
+  ),
+  poisson_nonlinear_mm_zeros = list(
+    x = as_arr(x_pois_nl0),
+    y = as_arr(y_pois_nl0),
+    vmax = unname(par_p0["Vmax"]),
+    km = unname(par_p0["Km"]),
+    se_fisher = as_arr(unname(se_fisher0)),
+    se_observed_hessian = as_arr(unname(se_hess0)),
+    wald_ci95_vmax = as_arr(c(unname(par_p0["Vmax"]) - z975_p * se_fisher0[1L], unname(par_p0["Vmax"]) + z975_p * se_fisher0[1L])),
+    wald_ci95_km = as_arr(c(unname(par_p0["Km"]) - z975_p * se_fisher0[2L], unname(par_p0["Km"]) + z975_p * se_fisher0[2L])),
+    nll = nll_mod0,
+    nll_saturated = nll_sat0,
+    nll_null = nll_null0,
+    deviance = dev_mod0,
+    null_deviance = dev_null0,
+    pseudo_r2_deviance = pseudo_r2_dev0,
+    pearson_chi2 = pearson_chi2_nl0,
+    df = as.integer(df_pois_nl0),
+    dispersion = disp_pois_nl0
   )
 )
 

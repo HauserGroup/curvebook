@@ -253,14 +253,28 @@ fn perf_gate_passes_100k_mv_and_96_curve_budgets() -> TestResult {
     let fit_ok = curves["within_budget"].as_bool().ok_or_else(|| String::from("missing curves within_budget"))?;
     let total_ok = curves["total_within_budget"].as_bool().ok_or_else(|| String::from("missing curves total_within_budget"))?;
     let all_within = mv_ok && fit_ok && total_ok;
+    assert_eq!(mv_ok, eval_ms < 250.0);
+    assert_eq!(fit_ok, fit_ms <= 50.0);
+    assert_eq!(total_ok, total_ms <= 50.0);
     assert_eq!(report["ok"], json!(all_within));
     assert_eq!(out.status.success(), all_within);
 
-    if !cfg!(debug_assertions) {
+    if cfg!(debug_assertions) {
+        // Unoptimized debug builds may exceed wall-clock release budgets, but must still finish
+        // well below catastrophic slowdown bounds and reject `--require-release`.
+        assert!(eval_ms < 10_000.0, "debug 100k MV eval_ms {eval_ms} exceeded 10 s sanity cap");
+        assert!(fit_ms < 5_000.0, "debug 96-curve fit_ms {fit_ms} exceeded 5 s sanity cap");
+        assert!(total_ms < 5_000.0, "debug 96-curve total_ms {total_ms} exceeded 5 s sanity cap");
+        let req_out = run_cli(&["perf", "--json", "--require-release"])?;
+        assert!(!req_out.status.success(), "debug binary must reject `--require-release`");
+    } else {
         assert!(out.status.success(), "release `perf --json` exceeded budget:\n{stdout}");
         assert_eq!(report["ok"], json!(true));
         assert!(eval_ms < 250.0, "100k MV eval_ms {eval_ms} exceeded 250 ms release budget");
         assert!(fit_ms <= 50.0, "96-curve 4PL fit_ms {fit_ms} exceeded 50 ms release budget");
+        assert!(total_ms <= 50.0, "96-curve 4PL total_ms {total_ms} exceeded 50 ms release budget");
+        let req_out = run_cli(&["perf", "--json", "--require-release"])?;
+        assert!(req_out.status.success(), "release `perf --json --require-release` failed:\n{}", String::from_utf8_lossy(&req_out.stdout));
     }
 
     Ok(())

@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use curvebook_doc::{Cell, ColumnDesignHint, InfoSheet, ProjectDocument, TableKind, VariableRole};
+use curvebook_doc::{Cell, ColumnDesignHint, ErrorCode, InfoSheet, ProjectDocument, TableKind, VariableRole};
 use curvebook_engine::cmd;
 use curvebook_engine::{CommandOutcome, EngineError, ExternalPathPolicy, Session};
 use proptest::collection::vec;
@@ -600,6 +600,11 @@ fn verify_cyclic_and_frozen_protections() -> Result<(), String> {
         assert!(execute_checked(&mut s, "table.pasteLink", link_params("link-a", src, 0)).is_err(), "closing cycle link-a <- {src} must fail");
     }
 
+    // Create floating note BEFORE freezing so update/delete reach the FrozenSheet guard instead of NotFound.
+    let note_out = execute_checked(&mut s, "sheet.addFloatingNote", json!({ "sheet_id": "link-b", "body_markdown": "pre-freeze" }))
+        .map_err(|e| e.to_string())?;
+    let note_id = note_out.payload["note_id"].as_str().unwrap_or("note-1").to_owned();
+
     execute_checked(&mut s, "sheet.freeze", json!({ "sheet_id": "link-b" })).map_err(|e| e.to_string())?;
     for (cmd_id, params) in [
         ("sheet.rename", json!({ "sheet_id": "link-b", "title": "Hacked" })),
@@ -607,17 +612,20 @@ fn verify_cyclic_and_frozen_protections() -> Result<(), String> {
         ("sheet.delete", json!({ "sheet_id": "link-a", "cascade": false })),
         ("table.setCell", json!({ "sheet_id": "link-b", "row": 0, "col": 0, "value": 9.0 })),
         ("table.excludeCells", json!({ "sheet_id": "link-b", "cells": [{ "row": 0, "col": 0 }], "excluded": true })),
-        ("table.pasteTranspose", json!({ "sheet_id": "link-b", "rows": [[1.0, 2.0]] })),
-        ("table.sortRows", json!({ "sheet_id": "link-b" })),
+        ("table.pasteTranspose", json!({ "sheet_id": "link-b", "rows": [["1.0", "2.0"]], "start_row": 2, "start_col": 0 })),
+        ("table.sortRows", json!({ "sheet_id": "link-b", "by": "column", "col": 0, "direction": "asc" })),
         ("sheet.addFloatingNote", json!({ "sheet_id": "link-b", "body_markdown": "blocked" })),
-        ("sheet.updateFloatingNote", json!({ "sheet_id": "link-b", "note_id": "note-1", "minimized": true })),
-        ("sheet.deleteFloatingNote", json!({ "sheet_id": "link-b", "note_id": "note-1" })),
+        ("sheet.updateFloatingNote", json!({ "sheet_id": "link-b", "note_id": note_id, "minimized": true })),
+        ("sheet.deleteFloatingNote", json!({ "sheet_id": "link-b", "note_id": note_id })),
         (
             "table.pasteLink",
-            json!({ "target_sheet_id": "link-b", "source_sheet_id": "link-a", "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 0, "col": 0 } }, "start_row": 1, "start_col": 0 }),
+            json!({ "target_sheet_id": "link-b", "source_sheet_id": "link-a", "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 0, "col": 0 } }, "start_row": 2, "start_col": 0 }),
         ),
     ] {
-        assert!(execute_checked(&mut s, cmd_id, params).is_err(), "{cmd_id} should fail on frozen state");
+        let Err(err) = execute_checked(&mut s, cmd_id, params) else {
+            return Err(format!("{cmd_id} should fail on frozen state"));
+        };
+        assert_eq!(err.code, ErrorCode::FrozenSheet, "{cmd_id} failed with unexpected error code: {err}");
     }
 
     execute_checked(&mut s, "table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 2, "title": "Scaled", "formula": "= [Score] * 2" }))
