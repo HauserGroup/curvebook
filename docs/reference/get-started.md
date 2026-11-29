@@ -1,4 +1,4 @@
-# Getting started and installation
+# Install CurveBook
 
 <!-- Audience: Tier 1 Scientist Guide — keep sentences short and plain; put exhaustive format or troubleshooting details in files.md or troubleshooting.md. -->
 
@@ -9,7 +9,7 @@ CurveBook runs offline on your computer. It sends no telemetry and makes no back
 
 ---
 
-## Install CurveBook {#installing-packages}
+## Download and install {#installing-packages}
 
 Download the installer for your computer from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases). Skip GitHub's automatic **Source code** archive unless you plan to build from source.
 

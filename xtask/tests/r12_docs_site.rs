@@ -423,7 +423,7 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
     }
     run_xtask_fail(sim, &["docs-site", "--check", "--manual-dir", m_str, "--output", &p_str], "<script>")?;
     fs::write(manual_out.join("v0.1/index.html"), &orig).map_err(|e| e.to_string())?;
-    fs::write(manual_out.join("latest/index.html"), orig.replace("CurveBook Reference Manual", "Stale")).map_err(|e| e.to_string())?;
+    fs::write(manual_out.join("latest/index.html"), orig.replace("CurveBook reference manual", "Stale")).map_err(|e| e.to_string())?;
     run_xtask_fail(sim, &["docs-site", "--check", "--manual-dir", m_str, "--output", &p_str], "does not match")?;
     fs::write(manual_out.join("latest/index.html"), &orig).map_err(|e| e.to_string())?;
 

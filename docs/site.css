@@ -168,6 +168,7 @@ h4 code {
   border-bottom-color: var(--border-strong);
   text-decoration: none;
 }
+/* Same weight as the other links: a bolder current link is wider and shifts its right-aligned neighbours. */
 .site-nav a[aria-current="page"] {
   color: var(--title);
   border-bottom-color: var(--title);
@@ -327,20 +328,23 @@ main {
 }
 
 /* Landing components */
+/* Each pill draws its divider on the left. The row is shifted left by one divider slot and that strip is
+   clipped, so the first pill on every wrapped line has no leading divider. */
 .pill-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: .35rem .55rem;
+  gap: .35rem 0;
   list-style: none;
   padding: 0;
-  margin: 1.15rem 0 0;
+  margin: 1.15rem 0 0 calc(-.55rem - 1px);
+  clip-path: inset(0 0 0 calc(.55rem + 1px));
   max-width: none;
 }
 .pill {
   display: inline-flex;
   align-items: center;
-  padding: .05rem .5rem;
+  padding: .05rem .55rem;
   font-size: .84rem;
   font-weight: 600;
   color: var(--muted);
@@ -348,7 +352,6 @@ main {
   border: 0;
   border-left: 1px solid var(--border-strong);
 }
-.pill:first-child { border-left: 0; padding-left: 0; }
 
 .action-row {
   display: flex;
@@ -874,7 +877,7 @@ main {
   margin-top: .4rem;
   margin-bottom: 0;
 }
-.doc-body ul.pill-row { list-style: none; padding: 0; margin: 1.15rem 0 0; max-width: none; }
+.doc-body ul.pill-row { list-style: none; padding: 0; margin: 1.15rem 0 0 calc(-.55rem - 1px); max-width: none; }
 .doc-body ul.pill-row > li { margin-bottom: 0; }
 .doc-body ul.az-letters { list-style: none; padding: 0; margin: 0 0 1.4rem; max-width: none; }
 .doc-body ul.az-letters > li { margin-bottom: 0; }
@@ -1261,6 +1264,8 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
     gap: .2rem .4rem;
   }
   .sidebar-list > li:has(> .sidebar-pages) { flex: 1 0 100%; }
+  /* The header already links every section, so on narrow screens the article comes before the full section list. */
+  .manual-layout > .manual-sidebar { order: 2; }
   .sidebar-pages {
     display: flex;
     flex-wrap: wrap;
@@ -1283,6 +1288,14 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
 @media (max-width: 760px) {
   .site-nav {
     margin-left: 0;
+  }
+  /* Manual header: navigation links scroll sideways on one row below the wordmark. */
+  .site-shell.is-manual .site-nav {
+    order: 2;
+    flex: 1 0 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 }
 
