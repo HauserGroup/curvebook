@@ -137,7 +137,7 @@ fn makeappx() -> Result<PathBuf, String> {
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let options = Options::parse(args)?;
     if !cfg!(windows) {
-        return Err(String::from("MSIX packaging requires Windows SDK tools on Windows"));
+        return Err(String::from("MSIX packaging requires Windows SDK tools; use the Windows Store package GitHub workflow"));
     }
     let tool = makeappx()?;
     let version = crate::version::read_workspace_version(&std::fs::read_to_string(root.join("Cargo.toml")).map_err(|e| format!("Cargo.toml: {e}"))?)?;
