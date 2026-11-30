@@ -82,7 +82,7 @@ To control CurveBook from an AI assistant, read the [Beginner's MCP Guide](docs/
 If you use CurveBook in published research, cite it as shown below and include the exact version you ran. You can find the version in **Help › Cite CurveBook**, **About CurveBook**, or with `curvebook-cli --version`.
 
 ```text
-CurveBook Contributors (2026). CurveBook [Computer software]. https://github.com/HauserGroup/curvebook
+Jakob Madsen, CurveBook Contributors (2026). CurveBook [Computer software]. https://github.com/HauserGroup/curvebook
 ```
 
 <details>
@@ -90,7 +90,7 @@ CurveBook Contributors (2026). CurveBook [Computer software]. https://github.com
 
 ```bibtex
 @software{curvebook,
-  author  = {{CurveBook Contributors}},
+  author  = {Madsen, Jakob and {CurveBook Contributors}},
   title   = {{CurveBook}},
   year    = {2026},
   license = {MIT OR Apache-2.0},

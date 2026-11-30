@@ -195,14 +195,14 @@ When you report analyses or figures made with CurveBook, include the exact versi
 Plain-text reference (add the version number you used):
 
 ```text
-CurveBook Contributors (2026). CurveBook [Computer software]. https://github.com/HauserGroup/curvebook
+Jakob Madsen, CurveBook Contributors (2026). CurveBook [Computer software]. https://github.com/HauserGroup/curvebook
 ```
 
 BibTeX:
 
 ```bibtex
 @software{curvebook,
-  author  = {{CurveBook Contributors}},
+  author  = {Madsen, Jakob and {CurveBook Contributors}},
   title   = {{CurveBook}},
   year    = {2026},
   license = {MIT OR Apache-2.0},
