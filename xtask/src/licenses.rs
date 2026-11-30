@@ -85,9 +85,14 @@ fn run_cargo_about_html(root: &Path, out_path: &Path) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
     }
     let out_str = abs_out.to_str().ok_or_else(|| format!("non-UTF-8 license output path {}", abs_out.display()))?;
+    let mut args = vec!["about", "generate", "--locked"];
+    if std::env::var("CARGO_NET_OFFLINE").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true")) {
+        args.push("--offline");
+    }
+    args.extend(["about.hbs", "-o", out_str]);
     let res = crate::dev_tool_command("cargo")
         .current_dir(root)
-        .args(["about", "generate", "about.hbs", "-o", out_str])
+        .args(&args)
         .wall_timeout(CARGO_LICENSE_TIMEOUT)
         .idle_timeout(CARGO_LICENSE_TIMEOUT)
         .run()

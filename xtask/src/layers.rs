@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::rust_lex::{
-    blank_comments_and_literals, find_matching_delim, is_cfg_test_only_submodule, is_ident_byte, strip_cfg_test_items, strip_non_prod_rust,
+    CfgTestSubmoduleCache, blank_comments_and_literals, find_matching_delim, is_ident_byte, strip_cfg_test_items, strip_non_prod_rust,
 };
 use crate::scan_util::{
     TomlEntry, has_ext_ci, is_real_dir, next_ident_pattern_match, parse_toml_entries, read_dir_paths_sorted, rel_slash, walk_file_paths,
@@ -414,13 +414,19 @@ fn sort_dedup_hygiene(violations: &mut Vec<HygieneViolation>) {
 #[must_use]
 pub fn check_source_hygiene(root: &Path) -> Vec<HygieneViolation> {
     let mut violations = Vec::new();
+    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     for rel in collect_rs_files_checked(root, &mut violations) {
-        let exempt_process = rel.starts_with("crates/platform/src/")
+        let in_ui_path = rel.starts_with("crates/ui-egui/src/");
+        let exempt_by_path = rel.starts_with("crates/platform/src/")
             || rel.starts_with("xtask/")
             || rel.starts_with("tests/")
-            || matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["crates" | "apps", _, "tests", ..])
-            || is_cfg_test_only_submodule(root, &rel);
-        let in_ui_src = rel.starts_with("crates/ui-egui/src/") && !is_cfg_test_only_submodule(root, &rel);
+            || matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["crates" | "apps", _, "tests", ..]);
+        if exempt_by_path && !in_ui_path {
+            continue;
+        }
+        let is_test_submod = cfg_test_cache.is_cfg_test_only_submodule(root, &rel);
+        let exempt_process = exempt_by_path || is_test_submod;
+        let in_ui_src = in_ui_path && !is_test_submod;
         if exempt_process && !in_ui_src {
             continue;
         }
@@ -972,8 +978,15 @@ pub(crate) fn collapse_colon_whitespace(src: &str) -> (String, Vec<usize>) {
             }
             if bytes[j..].starts_with(b"::") || out.ends_with("::") {
                 (line, i) = (line + nl, j);
-                continue;
+            } else {
+                for &b in bytes.get(i..j).unwrap_or(&[]) {
+                    out.push(char::from(b));
+                    lines.push(line);
+                    line += usize::from(b == b'\n');
+                }
+                i = j;
             }
+            continue;
         }
         let ch = src.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
         out.push(ch);
@@ -1176,5 +1189,12 @@ mod tests {
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/r99_new.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/audit_new.rs"));
         assert!(!bin_viol.iter().any(|v| v.path.ends_with("r17_2_export_interop.rs") || v.path.ends_with("behavior_domain.rs")));
+
+        // Verify linear-time whitespace preservation and accurate line mapping across large blanked spans.
+        let padded = format!("let x = 1;\n{}\nstd\n  ::  net::TcpStream\n{}", " ".repeat(64_000), " \n".repeat(4_000));
+        let (collapsed, line_map) = collapse_colon_whitespace(&padded);
+        let hit = collapsed.find("std::net::TcpStream").expect("collapsed path");
+        assert_eq!(line_map.get(hit).copied(), Some(3));
+        assert_eq!(collapsed.len(), line_map.len());
     }
 }

@@ -30,14 +30,12 @@ fn r2_s13_01_release_workflow_pins_license_tools_and_html_includes_full_texts() 
     assert!(release.contains("CI: \"true\""));
     assert!(!release.contains("out=\"$(cargo xtask licenses --html)\""));
 
-    let out_dir = TempDirGuard::new("lic-html").unwrap();
-    let html_path = out_dir.path.join("THIRD-PARTY-LICENSES.html");
-    let out = run_xtask(&["licenses", "--html", html_path.to_str().unwrap()], &[("CI", Some("false")), ("CARGO_NET_OFFLINE", Some("true"))]).unwrap();
-    assert!(out.status.success(), "stdout={}\nstderr={}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let html = fs::read_to_string(&html_path).unwrap();
-    assert!(html.contains("CurveBook — Third-Party Software Licenses"));
-    assert!(html.contains("License overview"));
-    assert!(html.contains("Permission is hereby granted, free of charge"));
+    // Template contract check; live offline `cargo about generate` full-text rendering is covered
+    // once in `audit_p9_sec22::fa_sec22_14_licenses_html_atomic_output_succeeds_offline`.
+    let template = fs::read_to_string(root.join("about.hbs")).unwrap();
+    assert!(template.contains("CurveBook — Third-Party Software Licenses"));
+    assert!(template.contains("License overview"));
+    assert!(template.contains("<pre class=\"license-text\">{{text}}</pre>"));
 }
 
 #[test]
@@ -233,7 +231,12 @@ fn r2_s11_10_macos_verify_sh_checks_dmg_app_and_require_notarized_cli() {
     let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
     let run_verify = |extra_args: &[&str], envs: &[(&str, &str)]| {
         let mut cmd = Command::new("bash");
-        cmd.arg(&verify_sh).args(["--arch", "universal"]).args(extra_args).arg(dmg.to_str().unwrap()).env("PATH", &path_env);
+        cmd.arg(&verify_sh)
+            .args(["--arch", "universal"])
+            .args(extra_args)
+            .arg(dmg.to_str().unwrap())
+            .env("PATH", &path_env)
+            .env("CURVEBOOK_VERIFY_RETRY_DELAY_SECS", "0");
         for &(k, v) in envs {
             cmd.env(k, v);
         }

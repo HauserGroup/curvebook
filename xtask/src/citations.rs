@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::rust_lex::{
-    count_newlines, find_char_literal_span, find_raw_string_span, is_cfg_test_only, is_cfg_test_only_submodule, is_ident_byte,
-    skip_block_comment_end, skip_line_comment_end, skip_quoted_string_end,
+    CfgTestSubmoduleCache, count_newlines, find_char_literal_span, find_raw_string_span, is_cfg_test_only, is_ident_byte, skip_block_comment_end,
+    skip_line_comment_end, skip_quoted_string_end,
 };
 use crate::scan_util::{format_error_list, is_real_dir, is_regular_file, read_dir_paths_sorted, rel_slash};
 
@@ -135,7 +135,8 @@ pub fn check_workspace_with_allowlist(
             push_cit(&mut violations, src_rel, 1, "numerical crate source directory contains zero `.rs` files");
             continue;
         }
-        for rel in rs_files.into_iter().filter(|r| !is_cfg_test_only_submodule(root, r)) {
+        let mut cfg_test_cache = CfgTestSubmoduleCache::default();
+        for rel in rs_files.into_iter().filter(|r| !cfg_test_cache.is_cfg_test_only_submodule(root, r)) {
             stats.total_modules += 1;
             if allow_map.contains_key(rel.as_str()) {
                 stats.allowlisted_modules += 1;

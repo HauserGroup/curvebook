@@ -107,11 +107,20 @@ jobs:
           cargo build --locked -p curvebook-engine --example gen_commands
           cargo build --locked -p curvebook-format --example gen_schemas
           cargo nextest archive --locked --workspace --all-targets --archive-file target/ci-tests.tar.zst
+          cargo nextest archive --locked -p xtask --features docs-site --all-targets --archive-file target/ci-xtask-docs-site-tests.tar.zst
       - name: Share the exact compiled test binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-tests
           path: target/ci-tests.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+      - name: Share compiled xtask docs-site test binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xtask-docs-site-tests
+          path: target/ci-xtask-docs-site-tests.tar.zst
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
@@ -155,6 +164,12 @@ jobs:
         with:
           name: native-tests
           path: target
+      - name: Restore compiled xtask docs-site test binaries
+        if: matrix.stage == 'tests'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xtask-docs-site-tests
+          path: target
       - name: Restore prebuilt xtask generator examples
         if: matrix.stage == 'policy' || matrix.stage == 'tests'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -192,6 +207,7 @@ jobs:
         env:
           CI_STAGE: ${{ matrix.stage }}
           CURVEBOOK_CI_TEST_ARCHIVE: target/ci-tests.tar.zst
+          CURVEBOOK_CI_DOCS_SITE_TEST_ARCHIVE: ${{ matrix.stage == 'tests' && 'target/ci-xtask-docs-site-tests.tar.zst' || '' }}
           CURVEBOOK_PREBUILT_EXAMPLES_DIR: ${{ (matrix.stage == 'policy' || matrix.stage == 'tests') && format('{0}/target/ci-examples', github.workspace) || '' }}
           CURVEBOOK_CORPUS_DIR: ${{ github.workspace }}/corpus/nist-strd
           CURVEBOOK_REQUIRE_CORPUS: ${{ matrix.stage == 'tests' && '1' || '0' }}

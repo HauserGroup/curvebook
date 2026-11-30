@@ -98,7 +98,20 @@ fn require_nextest() -> Result<(), String> {
 fn build_archive(root: &Path) -> Result<(), String> {
     require_nextest()?;
     let args = ["nextest", "archive", "--locked", "--workspace", "--all-targets", "--archive-file", "target/ci-tests.tar.zst"];
-    run_cargo_strs(root, &args)
+    run_cargo_strs(root, &args)?;
+    let docs_args = [
+        "nextest",
+        "archive",
+        "--locked",
+        "-p",
+        "xtask",
+        "--features",
+        "docs-site",
+        "--all-targets",
+        "--archive-file",
+        "target/ci-xtask-docs-site-tests.tar.zst",
+    ];
+    run_cargo_strs(root, &docs_args)
 }
 
 pub(crate) fn test_args(root: &Path, performance: bool, archive: Option<&str>) -> Vec<String> {
@@ -121,26 +134,46 @@ pub(crate) fn test_args(root: &Path, performance: bool, archive: Option<&str>) -
 pub(crate) const DOCS_SITE_CLIPPY_ARGS: &[&str] =
     &["clippy", "--locked", "-p", "xtask", "--features", "docs-site", "--all-targets", "--", "-D", "warnings"];
 
+// Default-feature `xtask` tests always run immediately before the `--features docs-site` pass in
+// `ci tests`, `ci quick`, and `xtask test`. Skip the single `docs-site`-independent `cargo about`
+// HTML generation test on the second pass so CI does not run `cargo-about` twice.
+const DOCS_SITE_NEXTEST_FILTER: &str = "not test(=audit_p9_sec22::fa_sec22_14_licenses_html_atomic_output_succeeds_offline)";
+
 pub(crate) fn docs_site_test_args(use_nextest: bool) -> Vec<String> {
-    if use_nextest {
-        ["nextest", "run", "--profile", "ci", "--no-fail-fast", "--locked", "-p", "xtask", "--features", "docs-site", "--all-targets"]
-            .into_iter()
-            .map(String::from)
-            .collect()
+    docs_site_test_args_for(Path::new("."), use_nextest, None)
+}
+
+pub(crate) fn docs_site_test_args_for(root: &Path, use_nextest: bool, archive: Option<&str>) -> Vec<String> {
+    if !use_nextest {
+        return ["test", "--locked", "-p", "xtask", "--features", "docs-site", "--all-targets"].into_iter().map(String::from).collect();
+    }
+    let mut args: Vec<String> = ["nextest", "run", "--profile", "ci", "--no-fail-fast"].into_iter().map(String::from).collect();
+    if let Some(path) = archive {
+        args.extend([String::from("--archive-file"), path.to_owned(), String::from("--workspace-remap"), root.to_string_lossy().into_owned()]);
+        args.extend([String::from("--extract-to"), root.to_string_lossy().into_owned(), String::from("--extract-overwrite")]);
     } else {
-        ["test", "--locked", "-p", "xtask", "--features", "docs-site", "--all-targets"].into_iter().map(String::from).collect()
+        args.extend(["--locked", "-p", "xtask", "--features", "docs-site", "--all-targets"].into_iter().map(String::from));
+    }
+    args.extend([String::from("-E"), String::from(DOCS_SITE_NEXTEST_FILTER)]);
+    args
+}
+
+fn optional_env_path(key: &str) -> Result<Option<String>, String> {
+    match std::env::var(key) {
+        Ok(v) if v.is_empty() => Ok(None),
+        Ok(v) => Ok(Some(v)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{key} must be UTF-8")),
     }
 }
 
 fn native_tests(root: &Path, performance: bool) -> Result<(), String> {
     require_nextest()?;
-    let archive = std::env::var("CURVEBOOK_CI_TEST_ARCHIVE").map(Some).or_else(|err| match err {
-        std::env::VarError::NotPresent => Ok(None),
-        std::env::VarError::NotUnicode(_) => Err(String::from("CURVEBOOK_CI_TEST_ARCHIVE must be UTF-8")),
-    })?;
+    let archive = optional_env_path("CURVEBOOK_CI_TEST_ARCHIVE")?;
     run_cargo(root, &test_args(root, performance, archive.as_deref()))?;
     if !performance {
-        run_cargo(root, &docs_site_test_args(true))?;
+        let docs_site_archive = optional_env_path("CURVEBOOK_CI_DOCS_SITE_TEST_ARCHIVE")?;
+        run_cargo(root, &docs_site_test_args_for(root, true, docs_site_archive.as_deref()))?;
     }
     Ok(())
 }
@@ -293,5 +326,9 @@ mod tests {
             assert!(args.contains(&String::from("--all-targets")));
             assert!(args.contains(&String::from("--locked")));
         }
+        let archived = super::docs_site_test_args_for(Path::new("."), true, Some("target/ci-xtask-docs-site-tests.tar.zst"));
+        assert!(archived.windows(2).any(|w| w == ["--archive-file", "target/ci-xtask-docs-site-tests.tar.zst"]));
+        assert!(archived.windows(2).any(|w| w == ["-E", super::DOCS_SITE_NEXTEST_FILTER]));
+        assert!(!archived.iter().any(|arg| ["--locked", "--features", "--all-targets"].contains(&arg.as_str())));
     }
 }

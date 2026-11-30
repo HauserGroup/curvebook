@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::rust_lex::{
-    RustLexer, StrippedRust, find_fn_body_braces, is_cfg_test_only_submodule, is_ident_byte, strip_non_prod_rust_both as strip_non_prod_rust,
+    CfgTestSubmoduleCache, RustLexer, StrippedRust, find_fn_body_braces, is_ident_byte, strip_non_prod_rust_both as strip_non_prod_rust,
 };
 use crate::scan_util::{
     TomlEntry, TomlVal, format_error_list, has_ext_ci, is_real_dir, lower_ext, next_ident_pattern_match, parse_toml_entries, rel_slash_lossy,
@@ -259,6 +259,7 @@ pub fn is_banned_crate_name(raw: &str) -> bool {
 
 fn check_rust_network_primitives(root: &Path, violations: &mut Vec<TelemetryViolation>) -> Result<usize, String> {
     let mut files = Vec::new();
+    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     for top in ["crates", "apps"] {
         let base = root.join(top);
         if base.is_dir() {
@@ -266,7 +267,10 @@ fn check_rust_network_primitives(root: &Path, violations: &mut Vec<TelemetryViol
             walk_file_paths(&base, &skip_workspace_dir, &|p| has_ext_ci(p, &["rs"]), &mut paths)?;
             for path in paths {
                 let rel = rel_slash_lossy(root, &path);
-                if (rel.contains("/src/") && !is_cfg_test_only_submodule(root, &rel)) || rel == "build.rs" || rel.ends_with("/build.rs") {
+                if (rel.contains("/src/") && !cfg_test_cache.is_cfg_test_only_submodule(root, &rel))
+                    || rel == "build.rs"
+                    || rel.ends_with("/build.rs")
+                {
                     files.push(rel);
                 }
             }
@@ -560,10 +564,22 @@ fn check_web_and_workflow_telemetry(root: &Path, violations: &mut Vec<TelemetryV
 }
 
 fn is_binary_web_asset_blob(rel: &str, bytes: &[u8]) -> bool {
-    const EXTS: &str = "png jpg jpeg gif webp ico icns ttf otf woff woff2 wasm zip pdf";
+    const EXTS: &str = "png jpg jpeg gif webp ico icns ttf otf woff woff2 wasm zip pdf tiff tif";
     words_has(EXTS, &lower_ext(rel))
         || (!is_web_asset_file(rel)
-            && [&b"\x89PNG\r\n\x1a\n"[..], b"PK\x03\x04", b"\x00asm", b"wOF2", b"OTTO", b"\x00\x01\x00\x00"].iter().any(|s| bytes.starts_with(s)))
+            && [
+                &b"\x89PNG\r\n\x1a\n"[..],
+                b"PK\x03\x04",
+                b"\x00asm",
+                b"wOF2",
+                b"OTTO",
+                b"\x00\x01\x00\x00",
+                b"II*\x00",
+                b"MM\x00*",
+                b"\x00\x00\x00\x01Bud1",
+            ]
+            .iter()
+            .any(|s| bytes.starts_with(s)))
 }
 
 fn is_web_asset_file(rel: &str) -> bool {
@@ -1231,7 +1247,6 @@ mod tests {
         let (stats, violations) = run_checks(root).unwrap();
         assert!(violations.is_empty(), "{violations:?}");
         assert!(stats.manifests >= 20 && stats.lock_packages >= 20 && stats.workflows >= 4 && stats.header_configs == 2);
-        run(root, &[]).unwrap();
         assert!(run(root, &[String::from("--bad")]).is_err());
         assert!(is_banned_crate_name("reqwest") && is_banned_crate_name("sentry-core") && !is_banned_crate_name("hyperbolic"));
 
@@ -1292,5 +1307,6 @@ mod tests {
         ok_dir.write(".github/workflows/release.yml", "name: R\npermissions:\n  contents: read\njobs:\n  publish:\n    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n    steps:\n      - run: echo ok\n");
         ok_dir.write(".github/workflows/pages.yml", "name: P\npermissions:\n  contents: read\njobs:\n  deploy:\n    permissions: { pages: write, id-token: write }\n    steps:\n      - run: echo ok\n");
         assert!(run_checks(ok_dir.path()).unwrap().1.is_empty());
+        run(ok_dir.path(), &[]).unwrap();
     }
 }
