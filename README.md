@@ -14,7 +14,7 @@
 
   <p>
     <a href="#download">Download</a> &middot;
-    <a href="https://curvebook.org/manual/">User Manual</a> &middot;
+    <a href="https://curvebook.org/manual/latest/index.html">User Manual</a> &middot;
     <a href="https://curvebook.org/manual/latest/get-started.html">Get Started</a> &middot;
     <a href="https://curvebook.org/faq.html">FAQ</a> &middot;
     <a href="CONTRIBUTING.md">Contributing</a>
@@ -107,7 +107,7 @@ Machine-readable citation metadata is in [`CITATION.cff`](CITATION.cff). For mor
 ## Privacy, Docs, and Contributing
 
 - **Private and offline** — No telemetry, no crash reporting, and no network calls ([Privacy Policy](https://curvebook.org/privacy.html)). CurveBook is built from scratch in safe Rust.
-- **Help and docs** — [User Manual](https://curvebook.org/manual/) · [FAQ](https://curvebook.org/faq.html) · [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues) · [Report an Issue](https://github.com/HauserGroup/curvebook/issues)
+- **Help and docs** — [User Manual](https://curvebook.org/manual/latest/index.html) · [FAQ](https://curvebook.org/faq.html) · [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues) · [Report an Issue](https://github.com/HauserGroup/curvebook/issues)
 - **Contributors** — [Contributing Guide](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Development Guide](docs/development.md)
 - **License** — Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) (see [NOTICE](NOTICE) and [ATTRIBUTION.md](ATTRIBUTION.md)).
 

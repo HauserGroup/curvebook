@@ -283,26 +283,6 @@ pub(crate) fn parse_html_tag_attributes(trimmed_tag: &str) -> Vec<(String, Strin
     parse_html_tag_attr_spans(trimmed_tag).into_iter().map(|a| (a.key.to_owned(), a.value)).collect()
 }
 
-#[must_use]
-pub(crate) fn parse_meta_refresh_url(content: &str) -> Option<&str> {
-    let rest = content.trim_ascii_start();
-    let digits = rest.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
-    let after_num = (digits > 0).then(|| rest.get(digits..))??;
-    let trimmed = after_num.trim_ascii_start();
-    let after_sep = trimmed.strip_prefix([';', ',']).map(str::trim_ascii_start).or_else(|| (trimmed.len() < after_num.len()).then_some(trimmed))?;
-    let url = after_sep
-        .get(..3)
-        .filter(|s| s.eq_ignore_ascii_case("url"))
-        .and_then(|_| after_sep.get(3..)?.trim_ascii_start().strip_prefix('='))
-        .map_or(after_sep, str::trim_ascii_start);
-    let target = url
-        .strip_prefix('"')
-        .map(|s| s.split('"').next().unwrap_or(s))
-        .or_else(|| url.strip_prefix('\'').map(|s| s.split('\'').next().unwrap_or(s)))
-        .unwrap_or_else(|| url.trim_ascii_end());
-    (!target.is_empty()).then_some(target)
-}
-
 pub(crate) fn walk_html_open_tags(html: &str, mut on_tag: impl FnMut(&str, &str) -> Result<(), String>) -> Result<(), String> {
     let mut rest = html;
     while let Some((_, after_lt)) = rest.split_once('<') {

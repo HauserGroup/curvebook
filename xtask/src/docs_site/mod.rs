@@ -16,7 +16,7 @@ use curvebook_platform::{read_regular_file_bytes, write_atomic};
 use crate::pages_site::resolve_path_for_containment;
 use crate::scan_util::{collect_files_no_symlinks, is_real_dir, is_regular_file, read_dir_paths_sorted};
 use sitemap::{GeneratedSite, assemble_site};
-use template::{SiteMeta, render_release_redirect_index, render_root_redirect_shim};
+use template::{SiteMeta, render_manual_versions_index};
 use verify::{parse_minor_dir_version, verify_manual_snapshot_build, verify_site};
 
 const MAX_STATIC_ASSET_BYTES: usize = 32 * 1024 * 1024;
@@ -235,24 +235,6 @@ fn run_release_snapshot(root: &Path, version_raw: &str, manual_dir: &Path, check
     let clean_ver = version_raw.trim().trim_start_matches('v');
     let built = build_manual_into(root, clean_ver, manual_dir, "release", true, check_after)?;
     if built.is_newest {
-        let ver_label = format!("v{clean_ver}");
-        for (rel, title, desc, target) in [
-            (
-                "docs/get-started.html",
-                "Install CurveBook",
-                "Redirecting to Install CurveBook in the reference manual.",
-                "manual/latest/get-started.html",
-            ),
-            (
-                "docs/troubleshooting.html",
-                "Troubleshooting and known issues",
-                "Redirecting to Troubleshooting and known issues in the reference manual.",
-                "manual/latest/troubleshooting.html#known-issues",
-            ),
-        ] {
-            write_atomic(&root.join(rel), render_root_redirect_shim(title, desc, target, &ver_label).as_bytes())
-                .map_err(|e| format!("write {rel}: {e}"))?;
-        }
         seo::write_not_found_page(root)?;
     }
     if check_after {
@@ -262,7 +244,7 @@ fn run_release_snapshot(root: &Path, version_raw: &str, manual_dir: &Path, check
         "docs-site: wrote release manual v{clean_ver} ({} pages) and _root/{{sitemap.xml,llms.txt,llms-full.txt}} into {}{}",
         built.site.html_pages.len(),
         manual_dir.display(),
-        if built.is_newest { " and refreshed committed root shims" } else { " (older minor; preserved latest/ and root shims)" }
+        if built.is_newest { " and refreshed docs/404.html" } else { " (older minor; preserved latest/ and docs/404.html)" }
     );
     Ok(())
 }
@@ -337,15 +319,15 @@ fn build_manual_into(
     } else {
         format!("v{clean_ver}")
     };
-    let redirect_target = if is_real_dir(&latest_dir) && is_regular_file(&latest_dir.join("manifest.json")) {
+    let latest_target = if is_real_dir(&latest_dir) && is_regular_file(&latest_dir.join("manifest.json")) {
         String::from("latest")
     } else {
         versions.first().cloned().unwrap_or_else(|| minor_dir.clone())
     };
-    let redirect_path = manual_dir.join("index.html");
-    reject_symlink_path(&redirect_path)?;
-    write_atomic(&redirect_path, render_release_redirect_index(&redirect_target, &latest_label, &versions).as_bytes())
-        .map_err(|e| format!("write {}: {e}", redirect_path.display()))?;
+    let index_path = manual_dir.join("index.html");
+    reject_symlink_path(&index_path)?;
+    write_atomic(&index_path, render_manual_versions_index(&latest_target, &latest_label, &versions).as_bytes())
+        .map_err(|e| format!("write {}: {e}", index_path.display()))?;
 
     let generated_root = manual_dir.join(crate::pages_site::MANUAL_ROOT_SUBDIR);
     reject_symlink_path(&generated_root)?;

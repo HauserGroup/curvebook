@@ -6,15 +6,13 @@ use std::path::{Component, Path, PathBuf};
 use curvebook_platform::write_atomic;
 
 use crate::scan_util::{
-    collect_files_no_symlinks, is_real_dir, is_regular_file, parse_html_tag_attributes, parse_meta_refresh_url, read_dir_paths_sorted,
-    walk_html_open_tags,
+    collect_files_no_symlinks, is_real_dir, is_regular_file, parse_html_tag_attributes, read_dir_paths_sorted, walk_html_open_tags,
 };
 
 pub const SITE_BASE_URL: &str = "https://curvebook.org/";
 pub const CUSTOM_DOMAIN: Option<&str> = Some("curvebook.org");
 pub const LANDING_PAGES: &[&str] =
     &["index.html", "open-pzfx-files.html", "pzfx-format-specification.html", "linux.html", "faq.html", "privacy.html"];
-pub const REDIRECT_PAGES: &[&str] = &["get-started.html", "troubleshooting.html", "manual/index.html"];
 pub const COMMITTED_SITE_FILES: &[&str] = &["404.html", "site.css"];
 pub const GENERATED_SITE_FILES: &[&str] = &["sitemap.xml", "llms.txt", "llms-full.txt"];
 pub const MANUAL_ROOT_SUBDIR: &str = "_root";
@@ -136,7 +134,7 @@ fn check_snapshot_dir_has_manifest(dir: &Path) -> Result<bool, String> {
 
 fn publish_entries(root: &Path, manual_dir: Option<&Path>) -> Result<Vec<StagedEntry>, String> {
     let (docs, mut entries) = (root.join("docs"), BTreeMap::new());
-    for &rel in LANDING_PAGES.iter().chain(REDIRECT_PAGES).chain(COMMITTED_SITE_FILES).filter(|&&r| r != "manual/index.html") {
+    for &rel in LANDING_PAGES.iter().chain(COMMITTED_SITE_FILES) {
         let path = docs.join(rel);
         if !is_regular_file(&path) {
             return Err(format!("docs/{rel} is on the Pages publish list but missing (or not a regular file)"));
@@ -356,19 +354,16 @@ fn local_references(html: &str) -> Result<Vec<String>, String> {
         if let Some((bad_key, _)) = attrs.iter().find(|(k, _)| k.contains(['"', '\'', '<'])) {
             return Err(format!("malformed HTML attribute name `{bad_key}` on `<{tag_lower}>` (unclosed quote or parse error)"));
         }
-        let (mut is_refresh, mut saw_equiv, mut contents) = (false, false, Vec::new());
         for (k, v) in &attrs {
             match k.to_ascii_lowercase().as_str() {
                 "href" | "src" | "poster" | "action" | "formaction" | "xlink:href" => push_local(v, &mut out),
                 "srcset" | "imagesrcset" => v.split(',').filter_map(|c| c.split_whitespace().next()).for_each(|u| push_local(u, &mut out)),
                 "ping" => v.split_whitespace().for_each(|u| push_local(u, &mut out)),
-                "http-equiv" if tag_lower == "meta" && !saw_equiv => (saw_equiv, is_refresh) = (true, v.trim().eq_ignore_ascii_case("refresh")),
-                "content" if tag_lower == "meta" => contents.push(v.as_str()),
+                "http-equiv" if tag_lower == "meta" && v.trim().eq_ignore_ascii_case("refresh") => {
+                    return Err(String::from("forbidden `<meta http-equiv=\"refresh\">` redirect"));
+                }
                 _ => {}
             }
-        }
-        if is_refresh {
-            contents.into_iter().filter_map(parse_meta_refresh_url).for_each(|t| push_local(t, &mut out));
         }
         Ok(())
     })?;
@@ -432,9 +427,7 @@ mod tests {
             ("docs/linux.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/get-started.html\">gs</a>"),
             ("docs/faq.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
             ("docs/privacy.html", "<a href=\"index.html\">h</a>"),
-            ("docs/get-started.html", "<meta http-equiv=\"refresh\" content=\"0; url=manual/latest/get-started.html\">"),
-            ("docs/troubleshooting.html", "<meta http-equiv=\"refresh\" content=\"0; url=manual/latest/troubleshooting.html#k\">"),
-            ("target/docs-manual/index.html", "<meta http-equiv=\"refresh\" content=\"0; url=latest/index.html\">"),
+            ("target/docs-manual/index.html", "<a href=\"latest/index.html\">latest</a><a href=\"v0.1/index.html\">v0.1</a>"),
             ("target/docs-manual/scratch/notes.html", "ignored"),
             ("docs/site.css", "body{}"),
             ("docs/404.html", "<link rel=\"stylesheet\" href=\"/site.css\"><a href=\"/\">h</a><a href=\"/manual/latest/index.html\">m</a>"),
@@ -468,9 +461,9 @@ mod tests {
     fn publish_stage_manual_dir_and_html_guards() {
         let root = seed("stage");
         let files = check_publish_set(root.path()).unwrap();
-        assert!(files.len() == 25 && !files.iter().any(|f| f.ends_with("manifest.json") || f.ends_with(".md")));
+        assert!(files.len() == 23 && !files.iter().any(|f| f.ends_with("manifest.json") || f.ends_with(".md")));
         let out = root.join("_site");
-        assert_eq!(stage(root.path(), &out).unwrap(), 27);
+        assert_eq!(stage(root.path(), &out).unwrap(), 25);
         assert_eq!(std::fs::read_to_string(out.join("CNAME")).unwrap(), "curvebook.org\n");
         assert!(std::fs::read_to_string(out.join("robots.txt")).unwrap().contains("Sitemap: https://curvebook.org/sitemap.xml"));
         assert!(!out.join("ROADMAP.md").exists() && !out.join("manual/latest/manifest.json").exists());
@@ -482,7 +475,7 @@ mod tests {
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::rename(root.join("target/docs-manual"), &moved).unwrap();
         assert!(check_publish_set(root.path()).unwrap_err().contains("--build-manual"));
-        assert_eq!(check_publish_set_with_manual(root.path(), Some(&moved)).unwrap().len(), 25);
+        assert_eq!(check_publish_set_with_manual(root.path(), Some(&moved)).unwrap().len(), 23);
         assert_eq!(
             parse_args(&["--manual-dir=x", "--check"].map(String::from)).unwrap(),
             StageCli { manual_dir: Some(PathBuf::from("x")), action: StageAction::Check }
@@ -502,8 +495,9 @@ mod tests {
             "<a href=\"ROADMAP.md\">x</a>",
             "<a href=ROADMAP.md>x</a>",
             "<a/href=\"ROADMAP.md\">x</a>",
-            "<meta content=\"0; url=ROADMAP.md\" http-equiv=\"refresh\">",
-            "<meta http-equiv=\"refresh\" content=\"0, ROADMAP.md\">",
+            "<meta content=\"0; url=index.html\" http-equiv=\"refresh\">",
+            "<meta http-equiv=\"refresh\" content=\"0; url=ROADMAP.md\">",
+            "<meta http-equiv=\"REFRESH\" content=\"0\">",
             "<p title=x\"><a href=\"ROADMAP.md\">x</a><b z=1\">",
             "<!--><a href=\"ROADMAP.md\">x</a><!-- -->",
             "<!-- unclosed",

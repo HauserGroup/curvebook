@@ -1,5 +1,5 @@
 //! Flat two-surface static HTML5 page template shared by every generated manual page
-//! and root redirect/404 page.
+//! and the manual versions index / 404 pages.
 
 use std::fmt::Write as _;
 
@@ -81,7 +81,6 @@ struct DocHead<'a> {
     title_suffix: &'a str,
     assets: &'a str,
     robots: Option<&'a str>,
-    refresh: Option<&'a str>,
     canonical_url: Option<&'a str>,
     emit_social_meta: bool,
     shell_class: &'a str,
@@ -98,9 +97,6 @@ fn write_doc_open(out: &mut String, h: &DocHead<'_>) {
     }
     let _ =
         writeln!(out, "  <meta name=\"referrer\" content=\"no-referrer\">\n  <meta http-equiv=\"Content-Security-Policy\" content=\"{STRICT_CSP}\">");
-    if let Some(target) = h.refresh {
-        let _ = writeln!(out, "  <meta http-equiv=\"refresh\" content=\"0; url={}\">", eh(target));
-    }
     let _ = writeln!(out, "  <meta name=\"color-scheme\" content=\"light\">\n  <title>{title}{}</title>", h.title_suffix);
     if let Some(url) = h.canonical_url {
         let u = eh(url);
@@ -163,7 +159,6 @@ pub fn render_page(spec: &PageSpec<'_>) -> String {
             title_suffix: " — CurveBook Documentation",
             assets: &assets,
             robots: None,
-            refresh: None,
             canonical_url: Some(&canonical),
             emit_social_meta: true,
             shell_class: "site-shell is-manual",
@@ -427,18 +422,16 @@ fn render_pager(spec: &PageSpec<'_>, out: &mut String) {
 }
 
 #[must_use]
-pub fn render_release_redirect_index(version_dir: &str, version_label: &str, available_versions: &[String]) -> String {
-    let (target, canonical, mut out) =
-        (format!("{version_dir}/index.html"), super::seo::manual_canonical_url("index.html"), String::with_capacity(2048));
+pub fn render_manual_versions_index(latest_dir: &str, version_label: &str, available_versions: &[String]) -> String {
+    let (target, canonical, mut out) = (format!("{latest_dir}/index.html"), super::seo::published_url("manual/"), String::with_capacity(2048));
     write_doc_open(
         &mut out,
         &DocHead {
-            description: "CurveBook reference manual entry redirecting to the latest manual build.",
-            title: "Documentation",
+            description: "Published versions of the CurveBook reference manual, linking to the latest manual and versioned release snapshots.",
+            title: "Manual versions",
             title_suffix: " — CurveBook",
             assets: "../",
             robots: None,
-            refresh: Some(&target),
             canonical_url: Some(&canonical),
             emit_social_meta: false,
             shell_class: "site-shell",
@@ -447,7 +440,7 @@ pub fn render_release_redirect_index(version_dir: &str, version_label: &str, ava
     write_main_site_header(&mut out, "../", "../index.html", &target, true);
     let _ = writeln!(
         out,
-        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <h1 id=\"page-title\" tabindex=\"-1\">CurveBook reference manual</h1>\n        <p>Redirecting to the latest manual snapshot: <a href=\"{}\">{}</a>.</p>",
+        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <h1 id=\"page-title\" tabindex=\"-1\">CurveBook reference manual</h1>\n        <p class=\"lead\">Choose the latest manual or an archived release snapshot.</p>\n        <p class=\"primary-action\"><a class=\"button primary\" href=\"{}\">Open latest manual ({}) <span aria-hidden=\"true\">→</span></a></p>",
         eh(&target),
         eh(version_label)
     );
@@ -465,34 +458,6 @@ pub fn render_release_redirect_index(version_dir: &str, version_label: &str, ava
 }
 
 #[must_use]
-pub fn render_root_redirect_shim(title: &str, description: &str, target_href: &str, _version_label: &str) -> String {
-    let canonical = super::seo::published_url(target_href.split(['#', '?']).next().unwrap_or(target_href).trim_start_matches('/'));
-    let mut out = String::with_capacity(2048);
-    write_doc_open(
-        &mut out,
-        &DocHead {
-            description,
-            title,
-            title_suffix: " — CurveBook",
-            assets: "",
-            robots: None,
-            refresh: Some(target_href),
-            canonical_url: Some(&canonical),
-            emit_social_meta: false,
-            shell_class: "site-shell",
-        },
-    );
-    write_main_site_header(&mut out, "", "index.html", "manual/latest/index.html", false);
-    let (t, h) = (eh(title), eh(target_href));
-    let _ = write!(
-        out,
-        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <h1 id=\"page-title\" tabindex=\"-1\">{t}</h1>\n        <p>This page now lives in the reference manual. Redirecting automatically to <a href=\"{h}\"><code>{h}</code></a>.</p>\n        <p class=\"primary-action\"><a class=\"button primary\" href=\"{h}\">Open manual page <span aria-hidden=\"true\">→</span></a></p>\n      </article>\n    </main>\n"
-    );
-    write_doc_close(&mut out, "privacy.html", "Privacy Policy", "", None);
-    out
-}
-
-#[must_use]
 pub fn render_not_found_page(base_path: &str) -> String {
     let (b, mut out) = (eh(base_path), String::with_capacity(2560));
     write_doc_open(
@@ -503,7 +468,6 @@ pub fn render_not_found_page(base_path: &str) -> String {
             title_suffix: " — CurveBook",
             assets: base_path,
             robots: Some("noindex"),
-            refresh: None,
             canonical_url: None,
             emit_social_meta: false,
             shell_class: "site-shell",
@@ -532,15 +496,15 @@ mod tests {
     use crate::docs_site::markdown::{IdentityResolver, TocHeading, render_markdown};
 
     #[test]
-    fn redirects_escaping_toc_placement_and_release_banners() {
-        // Redirect shims must not pair `noindex` with a canonical pointing elsewhere (`R0.36`).
-        let idx = render_release_redirect_index("latest", "v0.1.0", &[String::from("v0.1")]);
-        assert!(!idx.contains("name=\"robots\"") && idx.contains("https://curvebook.org/manual/latest/index.html") && !idx.contains("og:image"));
-        let shim = render_root_redirect_shim("Troubleshooting", "Desc", "manual/latest/troubleshooting.html#known-issues", "v0.1.0");
+    fn manual_versions_index_escaping_toc_placement_and_release_banners() {
+        let idx = render_manual_versions_index("latest", "v0.1.0", &[String::from("v0.1")]);
         assert!(
-            !shim.contains("name=\"robots\"")
-                && shim.contains("href=\"https://curvebook.org/manual/latest/troubleshooting.html\"")
-                && shim.contains("url=manual/latest/troubleshooting.html#known-issues")
+            !idx.contains("name=\"robots\"")
+                && !idx.contains("http-equiv=\"refresh\"")
+                && idx.contains("<link rel=\"canonical\" href=\"https://curvebook.org/manual/\">")
+                && idx.contains("href=\"latest/index.html\"")
+                && idx.contains("href=\"v0.1/index.html\"")
+                && !idx.contains("og:image")
         );
         assert!(render_not_found_page("/curvebook/\" onclick=\"x/").contains("&quot; onclick=&quot;x"));
 

@@ -12,8 +12,7 @@ use super::sitemap::GeneratedSite;
 use super::template::STRICT_CSP;
 use crate::scan_util::{
     collect_files_no_symlinks, extract_html_tag_name, find_html_comment_end, find_html_tag_close, has_ext_ci, is_html_tag_start, is_real_dir,
-    is_regular_file, parse_html_tag_attributes, parse_meta_refresh_url, read_dir_paths_sorted, rel_slash_lossy, skip_html_raw_or_rcdata_element,
-    walk_file_paths,
+    is_regular_file, parse_html_tag_attributes, read_dir_paths_sorted, rel_slash_lossy, skip_html_raw_or_rcdata_element, walk_file_paths,
 };
 use crate::text_decode::unescape_html_attr;
 
@@ -26,7 +25,6 @@ struct PageFacts {
     ids: BTreeSet<String>,
     hrefs: Vec<String>,
     asset_srcs: Vec<String>,
-    meta_refresh_targets: Vec<String>,
     meta_descriptions: Vec<String>,
     titles: Vec<String>,
     has_strict_csp: bool,
@@ -38,12 +36,7 @@ struct PageFacts {
 
 impl PageFacts {
     fn local_targets(&self) -> impl Iterator<Item = &str> {
-        self.hrefs
-            .iter()
-            .filter(|h| !is_external_url(h) && !norm_scheme(h).starts_with("mailto:"))
-            .chain(&self.asset_srcs)
-            .chain(&self.meta_refresh_targets)
-            .map(String::as_str)
+        self.hrefs.iter().filter(|h| !is_external_url(h) && !norm_scheme(h).starts_with("mailto:")).chain(&self.asset_srcs).map(String::as_str)
     }
 }
 
@@ -269,13 +262,8 @@ fn check_meta_tag_attrs(rel_path: &str, equiv: Option<&str>, name: Option<&str>,
                 return Err(format!("{rel_path}: non-strict Content-Security-Policy meta tag"));
             }
             facts.has_strict_csp = true;
-        } else if eq.eq_ignore_ascii_case("refresh")
-            && let Some(t) = content.and_then(parse_meta_refresh_url)
-        {
-            if is_forbidden_uri_scheme(t) || is_external_url(t) {
-                return Err(format!("{rel_path}: external or forbidden `<meta http-equiv=\"refresh\">` target `{t}`"));
-            }
-            facts.meta_refresh_targets.push(t.to_owned());
+        } else if eq.eq_ignore_ascii_case("refresh") {
+            return Err(format!("{rel_path}: forbidden `<meta http-equiv=\"refresh\">` redirect"));
         }
     }
     if let Some(mn) = name {
@@ -688,7 +676,7 @@ pub fn check_manual_snapshots(root: &Path, manual_dir: &Path) -> Result<(), Stri
         }
     }
     let latest_dir = manual_dir.join("latest");
-    let expected_refresh = if std::fs::symlink_metadata(&latest_dir).is_ok() {
+    let expected_latest_href = if std::fs::symlink_metadata(&latest_dir).is_ok() {
         if !is_real_dir(&latest_dir) {
             return Err(format!("{}: `latest/` must be a regular non-symlink directory", latest_dir.display()));
         }
@@ -708,8 +696,8 @@ pub fn check_manual_snapshots(root: &Path, manual_dir: &Path) -> Result<(), Stri
     }
     let idx_facts =
         audit_single_html("manual/index.html", &std::fs::read_to_string(&index_path).map_err(|e| format!("read {}: {e}", index_path.display()))?)?;
-    if !idx_facts.meta_refresh_targets.iter().any(|t| t == &expected_refresh) {
-        return Err(format!("{} must redirect via meta-refresh to `{expected_refresh}`", index_path.display()));
+    if !idx_facts.hrefs.iter().any(|h| h == &expected_latest_href) {
+        return Err(format!("{} must link to `{expected_latest_href}`", index_path.display()));
     }
     Ok(())
 }
@@ -722,7 +710,7 @@ pub fn check_root_pages(root: &Path, manual_dir: &Path) -> Result<(), String> {
             .iter()
             .copied()
             .filter(|p| !required.contains(p))
-            .chain(["404.html", "get-started.html", "troubleshooting.html"])
+            .chain(["404.html"])
             .filter(|s| is_regular_file(&docs_dir.join(s))),
     );
     let mut audited = BTreeMap::new();
@@ -1230,7 +1218,7 @@ fn compute_guide_readability_stats(raw: &str) -> (f64, f64, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::template::{PageSpec, SiteMeta, render_page, render_root_redirect_shim};
+    use super::super::template::{PageSpec, SiteMeta, render_page};
     use super::*;
     use crate::scan_util::test_support::TestDir;
 
@@ -1279,6 +1267,8 @@ mod tests {
             "<a href=\"&#x6a;avascript:alert(1)\">x</a>",
             "<a href=\" java\tscript:alert(1)\">x</a>",
             "<meta http-equiv=\"refresh\" content=\"0; url=https://evil.example/\">",
+            "<meta http-equiv=\"refresh\" content=\"0; url=index.html\">",
+            "<meta http-equiv=\"REFRESH\" content=\"0\">",
             "<a title=\"unclosed><script>x()</script>",
             "<!-- unclosed <script>x()</script>",
             "<p title=x\"><script>alert(1)</script><b z=1\">",
@@ -1320,7 +1310,7 @@ mod tests {
         let minimal_snap = format!(
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"description\" content=\"Snap desc\"><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"Content-Security-Policy\" content=\"{STRICT_CSP}\"><title>Snap</title><link rel=\"stylesheet\" href=\"../../site.css\"></head><body><a class=\"skip-link\" href=\"#main\">Skip</a><main id=\"main\"><h1>Snap</h1><a href=\"#\">Top</a></main></body></html>"
         );
-        let redirect_ok = super::super::template::render_release_redirect_index("latest", "v0.1.0", &[String::from("v0.1")]);
+        let index_ok = super::super::template::render_manual_versions_index("latest", "v0.1.0", &[String::from("v0.1")]);
         dir.write("docs/site.css", "body{}\n");
         dir.write_bytes("docs/images/curvebook.png", b"png");
         for (rel, body) in [
@@ -1328,19 +1318,22 @@ mod tests {
             ("target/docs-manual/v0.1/index.html", &minimal_snap),
             ("target/docs-manual/latest/manifest.json", manifest),
             ("target/docs-manual/latest/index.html", &minimal_snap),
-            ("target/docs-manual/index.html", &redirect_ok),
+            ("target/docs-manual/index.html", &index_ok),
         ] {
             dir.write(rel, body);
         }
         let manual = dir.join("target/docs-manual");
         assert!(check_no_committed_manual_html(dir.path()).is_ok() && check_manual_snapshots(dir.path(), &manual).is_ok());
+        dir.write(
+            "target/docs-manual/index.html",
+            &index_ok.replace("</head>", "<meta http-equiv=\"refresh\" content=\"0; url=latest/index.html\"></head>"),
+        );
+        assert!(check_manual_snapshots(dir.path(), &manual).unwrap_err().contains("refresh"));
+        dir.write("target/docs-manual/index.html", &index_ok);
         dir.write("target/docs-manual/latest/index.html", &minimal_snap.replace("<h1>Snap</h1>", "<h1>Stale</h1>"));
         assert!(check_manual_snapshots(dir.path(), &manual).unwrap_err().contains("byte-for-byte"));
         dir.write("docs/manual/latest/index.html", "<html></html>");
         assert!(check_no_committed_manual_html(dir.path()).is_err());
-        assert!(
-            audit_single_html("docs/get-started.html", &render_root_redirect_shim("GS", "GS desc", "manual/v0.1/get-started.html", "v0.1.0")).is_ok()
-        );
         assert_eq!(
             (find_forbidden_guide_id("Added in R12.11 and QOL-7."), find_forbidden_guide_id("Fitted $R^2$ with R 4.5.2.")),
             (Some("R12.11"), None)

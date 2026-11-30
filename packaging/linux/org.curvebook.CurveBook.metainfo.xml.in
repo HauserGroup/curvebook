@@ -23,7 +23,7 @@
   <icon type="stock">org.curvebook.CurveBook</icon>
   <url type="homepage">https://curvebook.org/</url>
   <url type="bugtracker">https://github.com/HauserGroup/curvebook/issues</url>
-  <url type="help">https://curvebook.org/manual/</url>
+  <url type="help">https://curvebook.org/manual/latest/index.html</url>
   <categories>
     <category>Science</category>
     <category>Math</category>

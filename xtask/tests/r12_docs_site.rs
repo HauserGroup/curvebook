@@ -379,27 +379,12 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
     run_xtask_fail(sim, &["docs-site", "--check", "--manual-dir", m_str, "--output", &p_str], "must not be committed under docs/")?;
     fs::remove_file(sim.join("docs/llms-full.txt")).map_err(|e| e.to_string())?;
 
-    for (path, refresh, href, canonical) in [
-        (manual_out.join("index.html"), "latest/index.html", "v0.1/index.html", "https://curvebook.org/manual/latest/index.html"),
-        (
-            sim.join("docs/get-started.html"),
-            "manual/latest/get-started.html",
-            "manual/latest/get-started.html",
-            "https://curvebook.org/manual/latest/get-started.html",
-        ),
-        (
-            sim.join("docs/troubleshooting.html"),
-            "manual/latest/troubleshooting.html#known-issues",
-            "manual/latest/troubleshooting.html#known-issues",
-            "https://curvebook.org/manual/latest/troubleshooting.html",
-        ),
-    ] {
-        let html = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        assert!(!html.contains("name=\"robots\""), "redirect shims must not pair noindex with a cross-URL canonical");
-        assert!(html.contains(&format!("<link rel=\"canonical\" href=\"{canonical}\">")));
-        assert!(html.contains(&format!("<meta http-equiv=\"refresh\" content=\"0; url={refresh}\">")));
-        assert!(html.contains(&format!("href=\"{href}\"")));
-    }
+    assert!(!sim.join("docs/get-started.html").exists() && !sim.join("docs/troubleshooting.html").exists());
+    let manual_index = fs::read_to_string(manual_out.join("index.html")).map_err(|e| e.to_string())?;
+    assert!(!manual_index.contains("name=\"robots\""));
+    assert!(!manual_index.to_ascii_lowercase().contains("refresh"), "manual/index.html must not redirect");
+    assert!(manual_index.contains("<link rel=\"canonical\" href=\"https://curvebook.org/manual/\">"));
+    assert!(manual_index.contains("href=\"latest/index.html\"") && manual_index.contains("href=\"v0.1/index.html\""));
 
     let ci_manual = sim.join("target/ci-manual");
     let ci_str = ci_manual.to_str().ok_or("utf8")?;
@@ -414,7 +399,15 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
     for f in ["CNAME", "robots.txt", "index.html", "manual/index.html", "manual/latest/index.html", "sitemap.xml", "llms.txt", "llms-full.txt"] {
         assert!(staged.join(f).is_file(), "missing staged `{f}`");
     }
-    assert!(!staged.join("manual/latest/manifest.json").exists() && !staged.join("ROADMAP.md").exists());
+    assert!(
+        !staged.join("get-started.html").exists()
+            && !staged.join("troubleshooting.html").exists()
+            && !staged.join("manual/latest/manifest.json").exists()
+            && !staged.join("ROADMAP.md").exists()
+    );
+    for (rel, html) in collect_html_map(&staged)? {
+        assert!(!html.to_ascii_lowercase().contains("http-equiv=\"refresh\""), "staged `{rel}` must not emit meta-refresh");
+    }
 
     run_xtask_fail(sim, &["docs-site", "--output", "target/../docs/preview"], "strictly outside `docs/`")?;
     let orig = fs::read_to_string(manual_out.join("v0.1/index.html")).map_err(|e| e.to_string())?;
@@ -486,12 +479,17 @@ fn docs_site_math_callouts_figures_leaks_and_broken_root_pages() -> Result<(), S
     run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "does-not-exist.html")?;
     fs::write(&idx, orig_idx.replace("No tracking", "Easy to cite")).map_err(|e| e.to_string())?;
     run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "easy to cite")?;
+    fs::write(&idx, orig_idx.replace("</head>", "<meta http-equiv=\"refresh\" content=\"0; url=manual/latest/index.html\"></head>"))
+        .map_err(|e| e.to_string())?;
+    run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "refresh")?;
     fs::write(&idx, &orig_idx).map_err(|e| e.to_string())?;
     let cff = sim.join("CITATION.cff");
     let orig_cff = fs::read_to_string(&cff).map_err(|e| e.to_string())?;
     fs::write(&cff, orig_cff.replace("version: ", "version: 9.9.9-")).map_err(|e| e.to_string())?;
     run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "CITATION.cff drifted")?;
     fs::write(&cff, orig_cff).map_err(|e| e.to_string())?;
-    fs::write(sim.join("docs/get-started.html"), "<script>alert(1)</script>").map_err(|e| e.to_string())?;
-    run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "")
+    let priv_path = sim.join("docs/privacy.html");
+    let orig_priv = fs::read_to_string(&priv_path).map_err(|e| e.to_string())?;
+    fs::write(&priv_path, orig_priv.replace("</body>", "<script>alert(1)</script></body>")).map_err(|e| e.to_string())?;
+    run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "<script>")
 }
