@@ -17,3 +17,15 @@ Browser review covered 1280px desktop and 390px/320px narrow layouts, with no ho
 ## Privacy policy page (`R8.9`)
 
 Verified on 2026-11-18 on `docs/R8.9-privacy-policy` (`1bccc83` base): [`privacy.html`](../../privacy.html) reuses [`site.css`](../../site.css) and the attributed [`images/curvebook.png`](../../images/curvebook.png) without adding scripts, forms, inline styles, font binaries, or external requests, and [`index.html`](../../index.html) links to `privacy.html` from its navigation and privacy footer. Static HTML/Markdown audits verified strict `Content-Security-Policy` and `Referrer-Policy` metadata, semantic heading order, unique IDs, cross-page relative paths, `#fragment` targets (`tabindex="-1"`), AA color-pair contrast (minimum `4.54:1`), narrow `390px`/`320px` word-wrap bounds (`overflow-wrap: anywhere` on `<code>`), `git diff --check`, and `cargo xtask` (`assets`, `brands`, `cleanroom`, `secrets`, `telemetry`, `status`).
+
+## Live HTTP smoke check (`R12.1`, 2026-11-30)
+
+Run on 2026-11-30 against <https://curvebook.org/> after the [`pages.yml` deploy run `46373999388`](https://github.com/HauserGroup/curvebook/actions/runs/46373999388) for `main` at `e313924` succeeded. Every request was a plain `curl` without following redirects.
+
+- `/sitemap.xml` returned `200` and listed `48` URLs, all on `https://curvebook.org/`. All `48` returned `200`, including `/`.
+- `/manual/latest/` returned `200` (`text/html`).
+- The publish-list URLs from [Publish alongside Beta](../../release/github-pages.md#publish-alongside-beta) returned `200`: `/robots.txt`, `/faq.html`, `/open-pzfx-files.html`, `/privacy.html`, `/404.html`, `/llms.txt`, `/llms-full.txt`, `/manual/`, `/manual/latest/get-started.html`, and `/manual/latest/troubleshooting.html` (with the `#known-issues` target present).
+- `https://www.curvebook.org/` and `http://curvebook.org/` returned `301` to `https://curvebook.org/`. `/`, `/faq.html`, `/manual/latest/`, and `/manual/latest/get-started.html` contain no meta-refresh.
+- Internal docs returned `404`: `/ROADMAP.md`, `/docs/ROADMAP.md`, `/STATUS.md`, `/docs/STATUS.md`, `/AGENTS.md`, `/CLAUDE.md`, `/docs/pitfalls.md`, `/Cargo.toml`, `/.github/workflows/ci.yml`, and an unknown path.
+
+This was an HTTP-level check only. It did not repeat the responsive, keyboard, or contrast browser review.
