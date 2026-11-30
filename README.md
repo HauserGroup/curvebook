@@ -1,85 +1,165 @@
 <!-- Audience: Tier 1 Scientist Guide — keep this overview concise and scientist-friendly; put technical reference details in docs/reference/ and contributor internals in docs/architecture.md. -->
-<div align="center">
-  <img src="assets/app-icon/curvebook-win95-2508.png" alt="CurveBook logo" width="120" />
-  <h1>CurveBook</h1>
-  <p><strong>Free, open-source scientific graphing, biostatistics, and curve fitting.</strong></p>
-  <p>Analyze your data, fit curves, and build publication-ready figures, entirely offline and with zero telemetry.<br />Opens <code>.pzfx</code>, <code>.prism</code>, and <code>.csv</code> files on macOS, Windows, and Linux.</p>
+<p align="center">
+  <img src="assets/app-icon/curvebook-win95-2508.png" alt="CurveBook logo" width="128" />
+</p>
 
-  <p>
-    <a href="https://github.com/HauserGroup/curvebook/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/HauserGroup/curvebook/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
-    <img src="https://img.shields.io/badge/Status-Beta-D96240?style=flat-square" alt="Status: Beta" />
-    <a href="https://curvebook.org/privacy.html"><img src="https://img.shields.io/badge/Telemetry-Zero-059669?style=flat-square" alt="Zero Telemetry" /></a>
-    <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-2563EB?style=flat-square" alt="MIT OR Apache-2.0" /></a>
-  </p>
+<h1 align="center">CurveBook</h1>
 
-  <p>
-    <a href="#download">Download</a> &middot;
-    <a href="https://curvebook.org/manual/latest/index.html">User Manual</a> &middot;
-    <a href="https://curvebook.org/manual/latest/get-started.html">Get Started</a> &middot;
-    <a href="https://curvebook.org/faq.html">FAQ</a> &middot;
-    <a href="CONTRIBUTING.md">Contributing</a>
-  </p>
-</div>
+<p align="center"><strong>Free, open-source statistics, curve fitting, and publication graphs for the lab.</strong></p>
 
 <p align="center">
-  <img src="docs/images/workspace-split-fit.png" alt="CurveBook split view with an XY data table next to a live nonlinear curve fit and confidence bands" width="900" />
-  <br />
-  <sub><em>Edit dose-response data side by side with live curve fits and confidence bands.</em></sub>
+  Enter your data, run the right test, fit a curve, and export a figure ready for your paper.<br />
+  CurveBook runs on your own computer, works offline, and opens your existing <code>.pzfx</code> and <code>.prism</code> files.
 </p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Status-Beta-D96240?style=flat-square" alt="Status: Beta" />
+  <img src="https://img.shields.io/badge/Runs%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-4B5563?style=flat-square" alt="Runs on macOS, Windows, and Linux" />
+  <a href="https://curvebook.org/privacy.html"><img src="https://img.shields.io/badge/Telemetry-Zero-059669?style=flat-square" alt="Zero telemetry" /></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-2563EB?style=flat-square" alt="License: MIT or Apache-2.0" /></a>
+  <a href="https://github.com/HauserGroup/curvebook/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/HauserGroup/curvebook/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/HauserGroup/curvebook/releases"><img src="https://img.shields.io/badge/Download%20the%20Beta-D96240?style=for-the-badge" alt="Download the Beta" height="36" /></a>
+</p>
+
+<p align="center">
+  <a href="https://curvebook.org">Website</a> &middot;
+  <a href="https://curvebook.org/manual/latest/index.html">User Manual</a> &middot;
+  <a href="https://curvebook.org/faq.html">FAQ</a> &middot;
+  <a href="https://github.com/HauserGroup/curvebook/issues">Report a problem</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/workspace-split-fit.png" alt="CurveBook split view with a dose-response data table next to a live nonlinear curve fit with confidence bands" width="100%" />
+  <br />
+  <sub><strong>Dose-response fit:</strong> edit the data on the left and watch the curve, parameters, and confidence bands update on the right.</sub>
+</p>
+
+> [!NOTE]
+> **CurveBook is in Beta.** It is ready for real analyses, and we want to hear how it works for you. If a result looks wrong, a file will not open, or something is confusing, please [open an issue](https://github.com/HauserGroup/curvebook/issues). Screenshots and small example files help a lot.
+
+<p align="center">
+  <a href="#a-look-around">A look around</a> &middot;
+  <a href="#why-curvebook">Why CurveBook</a> &middot;
+  <a href="#what-you-can-do">What you can do</a> &middot;
+  <a href="#download">Download</a> &middot;
+  <a href="#your-first-analysis">First analysis</a> &middot;
+  <a href="#bringing-your-existing-lab-files">.pzfx &amp; .prism files</a> &middot;
+  <a href="#citing-curvebook">Cite</a> &middot;
+  <a href="#help-and-feedback">Help</a>
+</p>
+
+---
+
+## A look around
 
 <table>
   <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/workspace-layout-dark.png" alt="CurveBook dark mode multi-panel figure layout with significance brackets and an embedded summary table" width="100%" />
-      <br />
-      <sub><em>Arrange linked figures and summary tables into publication-ready multi-panel layouts (dark theme).</em></sub>
+    <td width="50%" valign="top">
+      <img src="docs/images/workspace-anova-results.png" alt="One-way ANOVA results with assumption checks next to a column graph with significance brackets" width="100%" />
+      <p align="center"><sub><strong>Statistics with context:</strong> a one-way ANOVA with assumption checks, multiple comparisons, and significance brackets drawn on the linked graph.</sub></p>
     </td>
-    <td align="center" width="50%">
-      <img src="docs/images/workspace-anova-results.png" alt="CurveBook One-Way ANOVA results with assumption checks and a linked column graph showing significance brackets" width="100%" />
-      <br />
-      <sub><em>One-Way ANOVA with automatic assumption checks, multiple comparisons, and significance brackets.</em></sub>
+    <td width="50%" valign="top">
+      <img src="docs/images/workspace-layout-dark.png" alt="Dark-theme page layout with two linked graphs, significance brackets, and an embedded summary table" width="100%" />
+      <p align="center"><sub><strong>Figure layouts:</strong> arrange graphs and result tables into a multi-panel figure at journal size (shown in the dark theme).</sub></p>
     </td>
   </tr>
 </table>
 
 ---
 
-## What You Can Do
+## Why CurveBook
 
-- **Organize experimental data** — Use structured tables for XY, Column, Grouped, Survival, Contingency, and Nested data. Track replicates, exclude outliers with one click, and transform data without changing the raw values.
-- **Run statistics and curve fits** — Run *t*-tests, ANOVA, nonparametric tests, survival analysis (Kaplan–Meier and Cox), PCA, clustering, and nonlinear regression. Compare models, and read plain-English assumption checks next to your results.
-- **Create publication figures** — Build scatter, bar, box, violin, survival, heatmap, and forest plots, with error bars, significance brackets, and colorblind-safe palettes. Combine panels into page layouts and export them as SVG, PDF, PNG, or TIFF.
-- **Keep everything in sync** — Data tables, analyses, graphs, and layouts stay linked. When you edit a value, every result and plot that depends on it updates automatically.
-- **Automate or work with AI** — Run repeat analyses from the command line with `curvebook-cli`. Or connect an AI assistant through MCP, then refine the saved project in the desktop app.
+- **Free.** No licence keys, no subscriptions, and no seats that expire when a grant ends. Install it on every lab computer and on your own laptop.
+- **Private.** Your data never leaves your computer. CurveBook has no telemetry, no crash reporter, and no auto-updater, and it makes no network connections ([privacy policy](https://curvebook.org/privacy.html)).
+- **Checked.** Every statistical and fitting method cites its published source and is tested against reference datasets (such as the NIST Statistical Reference Datasets) and independent results from established tools such as R and SciPy.
+- **Live.** Tables, analyses, graphs, and layouts stay linked. Fix a typo in your data, and every result and figure that depends on it updates.
+- **Compatible.** Open the `.pzfx` and `.prism` files you already have, plus `.csv`, `.tsv`, and `.xlsx`. Export figures as SVG, PDF, PNG, TIFF, or EMF.
+- **Everywhere.** The same app on macOS, Windows, and Linux, with the interface available in several languages.
+
+---
+
+## What you can do
+
+| You want to… | CurveBook gives you |
+|---|---|
+| **Enter and organize data** | Tables built for XY, column, grouped, survival, contingency, nested, and other common lab layouts. Enter replicates or mean ± SD/SEM, exclude outliers with one click, and transform data without touching your raw values. |
+| **Compare groups** | *t*-tests, one-, two-, and three-way ANOVA, ANCOVA, repeated measures and mixed models, nonparametric tests, and multiple-comparison corrections, each with plain-language assumption checks. |
+| **Fit curves** | Nonlinear regression with a large library of built-in models (dose-response, binding, enzyme kinetics, exponential decay, and more), or type in your own equation. Compare models, share parameters across data sets, and read unknowns off a standard curve. |
+| **Analyze survival and diagnostics** | Kaplan–Meier curves, Cox regression, ROC curves, Bland–Altman plots, and contingency tests. |
+| **Explore larger data sets** | Correlation, linear and logistic regression, PCA, and clustering. |
+| **Plan an experiment** | Power and sample-size calculations. |
+| **Make publication figures** | Scatter, bar, box, violin, survival, heatmap, forest, and histogram plots with error bars, significance brackets, and colorblind-safe palettes. Lay out multi-panel figures and copy them straight into your slides. |
+| **Repeat the same work** | Save a project as a template, rerun it on new data, or run it from the command line. |
+| **Work with an AI assistant** *(optional)* | Connect an AI assistant such as Claude or ChatGPT through MCP, and ask it to build tables, run analyses, and draw graphs. Then open the saved project and check every step yourself. See the [beginner's guide](docs/mcp-for-beginners.md). |
+
+The [User Manual](https://curvebook.org/manual/latest/index.html) lists every analysis, model, and graph type.
 
 ---
 
 ## Download
 
-Get the latest Beta from **[GitHub Releases](https://github.com/HauserGroup/curvebook/releases)**:
+**The easiest way:** go to **[curvebook.org](https://curvebook.org/#downloads)** and click **Download**.
 
-- **macOS** — Universal `.dmg` for Apple Silicon and Intel (signed and notarized)
-- **Windows** — `.msi` installer for x64 and ARM64 (*unsigned in Beta; see the [SmartScreen note](https://curvebook.org/manual/latest/troubleshooting.html#known-issues)*)
-- **Linux** — Portable `.AppImage` for x86_64 and ARM64
-- **FreeBSD** — Command-line-only `.tar.gz` archive for x86_64
+**Want a specific file?** Every release is on the **[GitHub Releases](https://github.com/HauserGroup/curvebook/releases)** page. Look under **Assets** and pick the file for your computer. You can ignore the *Source code* archives.
 
-For help with installing, setting up the command-line tool, or verifying downloads, see the [Get Started Guide](https://curvebook.org/manual/latest/get-started.html).
+| Your computer | File to download | First launch |
+|---|---|---|
+| **Mac** (macOS 11 or later, Apple Silicon or Intel) | `curvebook-<version>-macos-universal.dmg` | Open the disk image and drag **CurveBook** into **Applications**. The app is signed and notarized by Apple. |
+| **Windows 10 or 11** (most PCs) | `curvebook-<version>-windows-x64.msi` | Double-click the installer. Beta installers are not yet code-signed, so Windows may say *"Windows protected your PC"*. Click **More info**, then **Run anyway**. |
+| **Windows on ARM** (for example, Snapdragon laptops) | `curvebook-<version>-windows-arm64.msi` | Same as above. |
+| **Linux** (x86_64 or ARM64) | `curvebook-<version>-linux-x86_64.AppImage` or `…-linux-aarch64.AppImage` | Mark the file as executable (right-click › Properties, or `chmod +x`), then double-click it. |
+
+`<version>` is the release number shown at the top of the release page. Each installer includes both the desktop app and the `curvebook-cli` command-line tool.
+
+<details>
+<summary>Checking your download, FreeBSD, and other details</summary>
+
+- **Verify the download:** every release includes `SHA256SUMS.txt` and GitHub build attestations, so you can confirm that the file is genuine and complete. The [install guide](https://curvebook.org/manual/latest/get-started.html#verifying-downloads) walks you through it. We especially recommend this on Windows while the installers are unsigned.
+- **Windows 11 Smart App Control** may block unsigned installers completely. A signed installer is planned.
+- **Linux FUSE:** if the AppImage does not start, see [Troubleshooting: Linux FUSE](https://curvebook.org/manual/latest/troubleshooting.html#linux-fuse).
+- **FreeBSD:** a command-line-only preview (`…-freebsd-x86_64.tar.gz`) is available for scripting and AI-assistant use. It has no desktop app.
+- **Licences and software inventory:** each release includes third-party licence notices and a software bill of materials (SBOM).
+
+</details>
 
 ---
 
-## Quick Start
+## Your first analysis
 
-1. **Add data** — Open CurveBook and pick a table type, or load a built-in sample. Then paste, type, or import your data.
-2. **Analyze** — Click **Analyze…** to run a statistical test or fit a curve. CurveBook automatically creates linked results, assumption checks, and a graph.
-3. **Export** — Style your graph or arrange panels on a page layout, then export SVG, PDF, or PNG.
+1. **Add data.** Open CurveBook and pick the table type that matches your experiment, or start from a built-in sample. Type your values, paste them from a spreadsheet, or drag in a file.
+2. **Analyze.** Click **Analyze…** and choose a test or a curve fit. CurveBook creates a linked results sheet, warns you about assumptions your data may not meet, and draws a matching graph.
+3. **Polish and export.** Style the graph, arrange panels on a page layout if you need a multi-panel figure, then export SVG, PDF, PNG, or TIFF, or copy it into your slides.
 
-To control CurveBook from an AI assistant, read the [Beginner's MCP Guide](docs/mcp-for-beginners.md).
+The [Get Started guide](https://curvebook.org/manual/latest/get-started.html) covers installation, a guided first project, and how to cite CurveBook.
+
+---
+
+## Bringing your existing lab files
+
+CurveBook opens `.pzfx` and `.prism` files directly: use **File › Open** or drag them onto the window. Data tables, replicates, and excluded values come across intact. For many common analysis designs, CurveBook recalculates the saved results live and tells you if anything disagrees. Other saved results open as read-only snapshots, so nothing is silently changed.
+
+You can export tables as CSV, or as data-only `.pzfx` and `.prism` files. Read more in [Open .pzfx files](https://curvebook.org/open-pzfx-files.html) and the [file guide](https://curvebook.org/manual/latest/files.html).
+
+---
+
+## What "Beta" means
+
+The core of CurveBook is complete. Data entry, statistics, curve fitting, graphs, layouts, import, and export all work end to end, and every reference workflow is tested automatically through the real desktop interface. Before version 1.0, we still plan to:
+
+- sign the Windows installers and offer a Microsoft Store version;
+- finish hands-on testing on Windows and Linux;
+- have native speakers review the translations (non-English languages are marked **[Draft]** in **View › Language**).
+
+A browser version is not currently scheduled. The full list of known issues is in the [troubleshooting guide](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 
 ---
 
 ## Citing CurveBook
 
-If you use CurveBook in published research, cite it as shown below and include the exact version you ran. You can find the version in **Help › Cite CurveBook**, **About CurveBook**, or with `curvebook-cli --version`.
+If you use CurveBook in published research, please cite it and include the exact version you used. You can find the version under **Help › Cite CurveBook** or **About CurveBook**. CurveBook can also write a methods paragraph for each analysis.
 
 ```text
 Jakob Madsen, CurveBook Contributors (2026). CurveBook [Computer software]. https://github.com/HauserGroup/curvebook
@@ -100,17 +180,35 @@ Jakob Madsen, CurveBook Contributors (2026). CurveBook [Computer software]. http
 
 </details>
 
-Machine-readable citation metadata is in [`CITATION.cff`](CITATION.cff). For more on citing CurveBook, including the methods paragraphs it generates, see [How to cite CurveBook](https://curvebook.org/manual/latest/get-started.html#how-to-cite).
+Citation managers can read [`CITATION.cff`](CITATION.cff) directly. See [How to cite CurveBook](https://curvebook.org/manual/latest/get-started.html#how-to-cite) for more.
 
 ---
 
-## Privacy, Docs, and Contributing
+## Help and feedback
 
-- **Private and offline** — No telemetry, no crash reporting, and no network calls ([Privacy Policy](https://curvebook.org/privacy.html)). CurveBook is built from scratch in safe Rust.
-- **Help and docs** — [User Manual](https://curvebook.org/manual/latest/index.html) · [FAQ](https://curvebook.org/faq.html) · [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues) · [Report an Issue](https://github.com/HauserGroup/curvebook/issues)
-- **Contributors** — [Contributing Guide](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Development Guide](docs/development.md)
-- **License** — Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) (see [NOTICE](NOTICE) and [ATTRIBUTION.md](ATTRIBUTION.md)).
+- **Learn:** [User Manual](https://curvebook.org/manual/latest/index.html) · [FAQ](https://curvebook.org/faq.html) · [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html)
+- **Report a bug or request a feature:** [GitHub Issues](https://github.com/HauserGroup/curvebook/issues). Please include your CurveBook version and operating system, and attach a small example file if you can.
+- **Security problems:** please report them privately, as described in [SECURITY.md](SECURITY.md).
 
 ---
+
+## For developers
+
+CurveBook is written in Rust. To build it from source:
+
+```sh
+git clone https://github.com/HauserGroup/curvebook.git
+cd curvebook
+cargo run --release -p curvebook        # desktop app
+cargo build --release -p curvebook-cli  # command-line tool and MCP server
+```
+
+Start with the [Contributing Guide](CONTRIBUTING.md), then see the [Development Guide](docs/development.md), [Architecture](docs/architecture.md), [Roadmap](docs/ROADMAP.md), and [current status](docs/STATUS.md). Automation is covered in the [CLI](docs/reference/automation/cli.md) and [MCP](docs/mcp.md) references.
+
+---
+
+## License and credits
+
+CurveBook is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. See [NOTICE](NOTICE), [ATTRIBUTION.md](ATTRIBUTION.md), and [`contributors/`](contributors/) for credits and third-party components.
 
 <sub>CurveBook is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Dotmatics, GraphPad Software, or any other provider of scientific or statistical software. All trademarks and product names are the property of their respective owners.</sub> <!-- brand-ok -->
