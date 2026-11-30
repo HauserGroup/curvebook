@@ -73,10 +73,10 @@ The [MCP Tools & Surface Registry](../registry/mcp-tools.html) lists the exact s
 ## Files: open, save, and export
 
 - `open_file` opens or imports `.curvebook`, `.curvebook.d`, `.cbtemplate`, `.pzfx files`, `.prism files`, `.xlsx`, `.csv`, and `.tsv`. By default it replaces the open project. Pass `append: true` to merge the incoming sheets into the open project instead; this is the same merge as **File › Merge Project…**.
-- `save_file` writes `.curvebook`, `.curvebook.d`, or `.cbtemplate`. It can also write a data-only `.pzfx` file (`format: "pzfx"`, which requires `path`), or an experimental data-only `.prism` file (which requires both `path` and `experimental: true`). Writing a `.pzfx` or `.prism` file does not change the project's own file path or its unsaved-changes state.
-- `export` writes a sheet or the whole project as `svg`, `pdf`, `emf`, `png`, `tiff`, `csv`, `tsv`, or `json`, either to disk or inline in the response. It offers the same data-only `.pzfx` and experimental data-only `.prism` (`experimental: true`) options as `save_file`.
+- `save_file` writes `.curvebook`, `.curvebook.d`, or `.cbtemplate`. It can also write a data-only `.pzfx` file (`format: "pzfx"`, which requires `path`), or a data-only `.prism` file (which requires `path`). Writing a `.pzfx` or `.prism` file does not change the project's own file path or its unsaved-changes state.
+- `export` writes a sheet or the whole project as `svg`, `pdf`, `emf`, `png`, `tiff`, `csv`, `tsv`, or `json`, either to disk or inline in the response. It offers the same data-only `.pzfx` and `.prism` options as `save_file`.
 
-A `.pzfx` or experimental `.prism` export contains only data tables and info sheets; analyses, graphs, and layouts stay in the `.curvebook` project. `.pzfx` export follows the structure of real `.pzfx files`, but it has not been tested in other applications. A request to write a `.prism` file without `experimental: true` fails with `unsupported_format`.
+A `.pzfx` or `.prism` export contains only data tables and info sheets (plus data-sheet floating notes for `.prism`); analyses, graphs, and layouts stay in the `.curvebook` project. `.pzfx` export follows the structure of real `.pzfx files`, but it has not been tested in other applications.
 
 ## Resources and prompts
 

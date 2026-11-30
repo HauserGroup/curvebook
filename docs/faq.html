@@ -110,7 +110,7 @@
                 </tr>
                 <tr>
                   <th scope="row">Formats written</th>
-                  <td><code>.curvebook</code>, <code>.curvebook.d/</code>, <code>.cbtemplate</code>, <code>.pzfx</code> (data tables and info sheets only), <code>.csv</code>/<code>.tsv</code>, SVG, PDF, PNG, TIFF, EMF</td>
+                  <td><code>.curvebook</code>, <code>.curvebook.d/</code>, <code>.cbtemplate</code>, <code>.pzfx</code> and <code>.prism</code> (data tables and info sheets only), <code>.csv</code>/<code>.tsv</code>, SVG, PDF, PNG, TIFF, EMF</td>
                 </tr>
                 <tr>
                   <th scope="row">Interfaces</th>
@@ -141,7 +141,10 @@
           <article id="faq-open-pzfx" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
             <h3 itemprop="name">Can I open or export <code>.pzfx</code> and <code>.prism</code> files on Linux, macOS, or Windows?</h3>
             <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">Yes. On macOS, Windows, Linux, and FreeBSD, CurveBook opens the data tables, exclusions, rich text, and info sheets in XML <code>.pzfx</code> and <code>.prism</code> files, offline. It cannot open legacy binary <code>.pzf</code> files, including binary <code>PCFF</code> files named <code>.pzfx</code>. Re-save those as XML <code>.pzfx</code> or <code>.prism</code> first. Verified <code>.prism</code> analyses recompute live when you open the file; other analyses stay read-only snapshots, with graph previews when available. If a recomputed value differs from the stored value in the file, CurveBook shows a warning and keeps CurveBook's live result. <code>.pzfx</code> export saves your data tables and info sheets only. Analyses, graphs and layouts stay in your <code>.curvebook</code> project. Written to match the <code>.pzfx</code> structure of real files; not tested in other applications. Beta does not ship desktop <code>.prism</code> export yet; editable graphs and layouts still depend on proprietary binary blobs, and full table-type verification is in progress. See the <a href="open-pzfx-files.html">.pzfx and .prism guide</a>, the <a href="pzfx-format-specification.html">format specification</a>, and the <a href="manual/latest/files.html">files reference</a>.</p>
+              <div itemprop="text">
+                <p><strong>Opening files:</strong> Yes. On macOS, Windows, Linux, and FreeBSD, CurveBook opens data tables, exclusions, rich text, and info sheets from XML <code>.pzfx</code> and <code>.prism</code> files offline. Verified <code>.prism</code> analyses recompute live on open (showing a warning and keeping CurveBook's live result if a value differs from the stored cache), while other analyses open as read-only snapshots alongside graph previews when available. Legacy binary <code>.pzf</code> files—including binary <code>PCFF</code> files named <code>.pzfx</code>—are refused; re-save them as XML <code>.pzfx</code> or <code>.prism</code> first.</p>
+                <p><strong>Exporting files:</strong> <code>.pzfx</code> export saves your data tables and info sheets only. Analyses, graphs and layouts stay in your <code>.curvebook</code> project. Written to match the <code>.pzfx</code> structure of real files; not tested in other applications. <code>.prism</code> export likewise saves all 8 data-table types, info sheets, and data-sheet floating notes (analyses, graphs, and layouts stay in <code>.curvebook</code> because graphs and layouts require proprietary binary blobs). See the <a href="open-pzfx-files.html">.pzfx and .prism guide</a>, the <a href="pzfx-format-specification.html">format specification</a>, and the <a href="manual/latest/files.html">files reference</a>.</p>
+              </div>
             </div>
           </article>
 

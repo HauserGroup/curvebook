@@ -290,6 +290,22 @@ impl ArchiveIdIndex {
         self.resolve_from_indices(indices, |p| has_ext_ci(p, ".json") && has_segment_ci(p, "graphs") && has_segment_ci(p, graph_uid))
     }
 
+    /// Resolve a floating-note JSON in the same data-sheet directory as `sheet_path`.
+    pub(crate) fn find_data_floating_note_json(&self, sheet_path: &str, note_uid: &str) -> IdLookup {
+        let Some((sheet_dir, _)) = sheet_path.rsplit_once('/') else {
+            return IdLookup::Missing;
+        };
+        let Some(indices) = self.by_stem.get(note_uid) else {
+            return IdLookup::Missing;
+        };
+        self.resolve_from_indices(indices, |path| {
+            path.strip_prefix(sheet_dir)
+                .and_then(|suffix| suffix.strip_prefix('/'))
+                .and_then(|suffix| suffix.split_once('/'))
+                .is_some_and(|(folder, file)| folder.eq_ignore_ascii_case("floating_notes") && !file.contains('/') && has_ext_ci(file, ".json"))
+        })
+    }
+
     /// Resolve an entry (`sheet.json`, `preview.png`, `data.bin`) under `layouts/<layout_uid>/`.
     #[must_use]
     pub fn find_layout_entry(&self, layout_uid: &str, filename: &str) -> IdLookup {
@@ -558,14 +574,16 @@ pub struct ExternalReplicate {
     pub interval: Option<f64>,
     pub excluded_rows: RowIndexSet,
     pub censored_rows: RowIndexSet,
+    pub text_rows: RowIndexSet,
 }
 
-/// Parsed `data/sets/<uid>.json` (`@class="DataSet"`).
+/// Parsed `data/sets/<uid>.json` (`@class="DataSet"` or `"VariableDataSet"`).
 #[derive(Debug, Clone, Default)]
 pub struct ExternalDataSetJson {
     pub title_markup: Option<String>,
     pub title_plain: Option<String>,
     pub format: Option<String>,
+    pub current_type: Option<String>,
     pub date_time_units: Option<String>,
     pub replicates: Vec<Arc<ExternalReplicate>>,
 }
@@ -600,12 +618,14 @@ impl ExternalDataSetJson {
             None => (None, None),
         };
         let format = obj.get("format").and_then(serde_json::Value::as_str).map(str::to_owned);
+        let current_type = obj.get("currentType").and_then(serde_json::Value::as_str).map(str::to_owned);
         let date_time_units = obj.get("dateTimeConversion").and_then(|d| d.get("units")).and_then(serde_json::Value::as_str).map(str::to_owned);
 
+        let is_variable = obj.get("@class").and_then(serde_json::Value::as_str).is_some_and(|name| name.eq_ignore_ascii_case("VariableDataSet"));
         let mut rep_by_idx: BTreeMap<usize, Arc<ExternalReplicate>> = BTreeMap::new();
         if let Some(arr) = obj.get("replicates").and_then(serde_json::Value::as_array) {
             for (idx, item) in arr.iter().take(curvebook_doc::MAX_SUBCOLUMNS).enumerate() {
-                if let Some(rep) = parse_external_replicate(item, remaining_attr_ranges, strict_budget)? {
+                if let Some(rep) = parse_external_replicate(item, remaining_attr_ranges, strict_budget, is_variable)? {
                     rep_by_idx.insert(idx, Arc::new(rep));
                 }
             }
@@ -626,7 +646,7 @@ impl ExternalDataSetJson {
                 if subcol_spans.is_empty() {
                     continue;
                 }
-                let Some(rep) = parse_external_replicate(rep_val, remaining_attr_ranges, strict_budget)? else {
+                let Some(rep) = parse_external_replicate(rep_val, remaining_attr_ranges, strict_budget, is_variable)? else {
                     continue;
                 };
                 let shared_rep = Arc::new(rep);
@@ -646,14 +666,59 @@ impl ExternalDataSetJson {
             Vec::new()
         };
 
-        Ok(Some(Self { title_markup, title_plain, format, date_time_units, replicates }))
+        Ok(Some(Self { title_markup, title_plain, format, current_type, date_time_units, replicates }))
     }
+}
+
+/// Convert an elapsed-time unit label (`"Milliseconds"`, `"Seconds"`, `"Minutes"`, `"Hours"`,
+/// `"Days"`, `"Weeks"`, plus common abbreviations) into seconds per unit.
+#[must_use]
+pub(crate) fn elapsed_unit_seconds_factor(unit_label: &str) -> f64 {
+    match unit_label.trim().to_ascii_lowercase().as_str() {
+        "ms" | "msec" | "millisecond" | "milliseconds" => 0.001,
+        "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600.0,
+        "d" | "day" | "days" => 86_400.0,
+        "wk" | "wks" | "week" | "weeks" => 604_800.0,
+        _ => 3_600.0,
+    }
+}
+
+/// Parse an external `.prism` `timeSpan` `hh:mm:ss(.fff)` string into a finite elapsed quantity
+/// expressed in `unit_label`.
+#[must_use]
+pub(crate) fn parse_elapsed_hms_to_unit(raw: &str, unit_label: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    let (neg, body) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let mut parts = body.split(':');
+    let h_str = parts.next()?;
+    let m_str = parts.next()?;
+    let s_str = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let hours: u64 = h_str.parse().ok()?;
+    let mins: u64 = m_str.parse().ok()?;
+    let secs: f64 = s_str.parse().ok()?;
+    if mins >= 60 || !secs.is_finite() || !(0.0..60.0).contains(&secs) {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let total_secs = (hours as f64) * 3_600.0 + (mins as f64) * 60.0 + secs;
+    let signed = if neg { -total_secs } else { total_secs };
+    let val = signed / elapsed_unit_seconds_factor(unit_label);
+    val.is_finite().then_some(val)
 }
 
 fn parse_external_replicate(
     val: &serde_json::Value,
     remaining_attr_ranges: &mut usize,
     strict_budget: bool,
+    is_variable: bool,
 ) -> Result<Option<ExternalReplicate>, FormatError> {
     let Some(obj) = val.as_object() else {
         return Ok(None);
@@ -663,6 +728,9 @@ fn parse_external_replicate(
     let start_value = obj.get("startValue").and_then(serde_json::Value::as_f64).filter(|v| v.is_finite());
     let interval = obj.get("interval").and_then(serde_json::Value::as_f64).filter(|v| v.is_finite());
 
+    let numeric_by_default =
+        is_variable && obj.get("commonAttributes").and_then(serde_json::Value::as_array).is_some_and(|attrs| has_cell_attribute(attrs, "NUMERIC"));
+    let mut text_intervals = Vec::new();
     let mut excluded_intervals: Vec<(usize, usize)> = Vec::new();
     let mut censored_intervals: Vec<(usize, usize)> = Vec::new();
     if let Some(cell_attrs) = obj.get("cellAttributes").and_then(serde_json::Value::as_array) {
@@ -676,17 +744,19 @@ fn parse_external_replicate(
             let Some(attrs) = eobj.get("attributes").and_then(serde_json::Value::as_array) else {
                 continue;
             };
-            let is_excluded = attrs.iter().any(|a| a.as_str().is_some_and(|s| s.eq_ignore_ascii_case("EXCLUDED")));
-            let is_censored = attrs.iter().any(|a| a.as_str().is_some_and(|s| s.eq_ignore_ascii_case("CENSORED")));
-            if is_excluded || is_censored {
+            let is_excluded = has_cell_attribute(attrs, "EXCLUDED");
+            let is_censored = has_cell_attribute(attrs, "CENSORED");
+            let is_text = numeric_by_default && !has_cell_attribute(attrs, "NUMERIC");
+            if is_excluded || is_censored || is_text {
                 let parsed = parse_bounded_index_intervals(rows_str, MAX_ROWS, remaining_attr_ranges, strict_budget)?;
-                if is_excluded && is_censored {
+                if is_excluded {
                     excluded_intervals.extend_from_slice(&parsed);
-                    censored_intervals.extend(parsed);
-                } else if is_excluded {
-                    excluded_intervals.extend(parsed);
-                } else {
-                    censored_intervals.extend(parsed);
+                }
+                if is_censored {
+                    censored_intervals.extend_from_slice(&parsed);
+                }
+                if is_text {
+                    text_intervals.extend(parsed);
                 }
             }
         }
@@ -699,7 +769,12 @@ fn parse_external_replicate(
         interval,
         excluded_rows: RowIndexSet::from_ranges(excluded_intervals),
         censored_rows: RowIndexSet::from_ranges(censored_intervals),
+        text_rows: RowIndexSet::from_ranges(text_intervals),
     }))
+}
+
+fn has_cell_attribute(attrs: &[serde_json::Value], name: &str) -> bool {
+    attrs.iter().any(|attribute| attribute.as_str().is_some_and(|value| value.eq_ignore_ascii_case(name)))
 }
 
 fn parse_bounded_index_intervals(
@@ -1192,6 +1267,20 @@ pub fn parse_strict_iso8601_date(raw: &str) -> Option<String> {
         _ => return None,
     };
     (day <= max_day).then(|| date_part.to_owned())
+}
+
+pub(crate) const FLOATING_NOTE_COLORS: [(&str, Rgba8); 4] = [
+    ("yellow", Rgba8::rgb(255, 244, 179)),
+    ("blue", Rgba8::rgb(198, 226, 255)),
+    ("red", Rgba8::rgb(255, 205, 205)),
+    ("gray", Rgba8::rgb(224, 224, 224)),
+];
+
+pub(crate) fn parse_note_position(val: Option<&serde_json::Value>) -> Option<(f64, f64)> {
+    let (xs, ys) = val?.as_str()?.split_once(';')?;
+    let x: f64 = xs.trim().parse().ok()?;
+    let y: f64 = ys.trim().parse().ok()?;
+    (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
 /// Parse neutral hex, `rgb(...)`, `rgba(...)`, or W3C named color tags into [`Rgba8`].

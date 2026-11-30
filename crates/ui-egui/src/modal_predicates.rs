@@ -826,7 +826,8 @@ pub fn evaluate_dialog_button(dialogs: &CanvasDialogState, doc: &ProjectDocument
         | ActiveDialog::ImportProjectMode { .. }
         | ActiveDialog::CsvExportOptions(_)
         | ActiveDialog::ExportAllTablesExistingFiles { .. }
-        | ActiveDialog::PzfxExportConfirm { .. } => ControlEnablement::enabled(),
+        | ActiveDialog::PzfxExportConfirm { .. }
+        | ActiveDialog::ArchiveExportConfirm { .. } => ControlEnablement::enabled(),
         ActiveDialog::CreateGraph { .. } => {
             if matches!(norm.as_str(), "ok" | "apply") && dialogs.create_graph.commit_intent().is_none() {
                 ControlEnablement::disabled("Select a source data table first.")

@@ -134,6 +134,7 @@ fn r10_37_muda_and_egui_menubar_enforce_single_gallery_data_moves_and_unified_ex
             "ui.export.resultsCsv.open",
             "analysis.exportJson",
             "ui.export.pzfx.open",
+            "ui.export.archive.open",
             "result.generateReport",
             "project.saveTemplate",
         ] {

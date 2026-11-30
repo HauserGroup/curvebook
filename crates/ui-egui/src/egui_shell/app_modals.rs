@@ -341,7 +341,8 @@ pub fn render_app_modal(
         ActiveDialog::ExportAllTablesExistingFiles { dir, existing_files } => {
             render_export_all_tables_existing_files_modal(ctx, app, dir, existing_files, tokens, meta, intents)
         }
-        ActiveDialog::PzfxExportConfirm { preflight } => render_pzfx_export_confirm_modal(ctx, app, preflight, tokens, meta, intents),
+        ActiveDialog::PzfxExportConfirm { preflight } => render_data_only_export_confirm_modal(ctx, app, preflight, false, tokens, meta, intents),
+        ActiveDialog::ArchiveExportConfirm { preflight } => render_data_only_export_confirm_modal(ctx, app, preflight, true, tokens, meta, intents),
         _ => AppModalFrameReport::default(),
     }
 }
@@ -3501,16 +3502,40 @@ fn pzfx_dropped_kind_label(locale: &str, kind: curvebook_format::PzfxDroppedKind
     }
 }
 
-fn render_pzfx_export_confirm_modal(
+fn render_data_only_export_confirm_modal(
     ctx: &Context,
     app: &UiApp,
     preflight: &curvebook_format::PzfxExportPreflight,
+    is_archive: bool,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> AppModalFrameReport {
     let locale = normalize_locale(&app.locale);
-    let title = tr(locale, "export.pzfx.confirm_title");
+    let (title_key, dialog_id, scroll_id, prefix, data_only_key, structure_key, dropped_heading_key, confirm_cmd) = if is_archive {
+        (
+            "export.archive.confirm_title",
+            "dialog.archive_export_confirm",
+            "app_modal.archive_export_confirm.scroll",
+            "archive_export_confirm",
+            "export.archive.data_only_notice",
+            "export.archive.structure_notice",
+            "export.archive.dropped_heading",
+            "project.exportPrism",
+        )
+    } else {
+        (
+            "export.pzfx.confirm_title",
+            "dialog.pzfx_export_confirm",
+            "app_modal.pzfx_export_confirm.scroll",
+            "pzfx_export_confirm",
+            "export.pzfx.data_only_notice",
+            "export.pzfx.structure_notice",
+            "export.pzfx.dropped_heading",
+            "project.exportPzfx",
+        )
+    };
+    let title = tr(locale, title_key);
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 540.0);
 
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
@@ -3522,9 +3547,9 @@ fn render_pzfx_export_confirm_modal(
         meta,
         ScrolledModalCfg {
             tokens,
-            modal_id: egui::Id::unique(("egui_shell_app_modal", "dialog.pzfx_export_confirm")),
-            scroll_id: "app_modal.pzfx_export_confirm.scroll",
-            widget_id: "dialog.pzfx_export_confirm",
+            modal_id: egui::Id::unique(("egui_shell_app_modal", dialog_id)),
+            scroll_id,
+            widget_id: dialog_id,
             title,
             inner_w,
             max_h,
@@ -3535,31 +3560,31 @@ fn render_pzfx_export_confirm_modal(
         intents,
         |_, _, _| {},
         |ui, meta, _| {
-            let data_only = tr(locale, "export.pzfx.data_only_notice");
+            let data_only = tr(locale, data_only_key);
             let data_only_resp = ui.add(egui::Label::new(egui::RichText::new(data_only).color(tokens.text_primary)).wrap());
-            app_text(ui, &data_only_resp, meta, "pzfx_export_confirm.data_only_notice", data_only);
+            app_text(ui, &data_only_resp, meta, &format!("{prefix}.data_only_notice"), data_only);
             ui.add_space(6.0);
 
-            let structure = tr(locale, "export.pzfx.structure_notice");
+            let structure = tr(locale, structure_key);
             let structure_resp = ui.add(egui::Label::new(egui::RichText::new(structure).color(tokens.text_muted)).wrap());
-            app_text(ui, &structure_resp, meta, "pzfx_export_confirm.structure_notice", structure);
+            app_text(ui, &structure_resp, meta, &format!("{prefix}.structure_notice"), structure);
             ui.add_space(8.0);
 
-            let dropped_heading = tr(locale, "export.pzfx.dropped_heading");
+            let dropped_heading = tr(locale, dropped_heading_key);
             let head_text = format!("{dropped_heading} ({})", preflight.total_dropped_count());
             let head_resp = ui.add(egui::Label::new(egui::RichText::new(&head_text).strong().color(tokens.text_strong)).wrap());
-            app_text(ui, &head_resp, meta, "pzfx_export_confirm.dropped_heading", &head_text);
+            app_text(ui, &head_resp, meta, &format!("{prefix}.dropped_heading"), &head_text);
             ui.add_space(4.0);
 
             for (idx, group) in preflight.dropped.iter().enumerate() {
                 let kind_lbl = pzfx_dropped_kind_label(locale, group.kind);
                 let header = format!("{kind_lbl} ({})", group.count);
                 let hdr_resp = ui.add(egui::Label::new(egui::RichText::new(&header).strong().color(tokens.warning)).wrap());
-                app_text(ui, &hdr_resp, meta, &format!("pzfx_export_confirm.group.{idx}"), &header);
+                app_text(ui, &hdr_resp, meta, &format!("{prefix}.group.{idx}"), &header);
                 if !group.items.is_empty() {
                     let items_text = group.items.join(", ");
                     let items_resp = ui.add(egui::Label::new(egui::RichText::new(&items_text).color(tokens.text_primary)).wrap());
-                    app_text(ui, &items_resp, meta, &format!("pzfx_export_confirm.group.{idx}.items"), &items_text);
+                    app_text(ui, &items_resp, meta, &format!("{prefix}.group.{idx}.items"), &items_text);
                 }
                 ui.add_space(4.0);
             }
@@ -3584,13 +3609,14 @@ fn render_pzfx_export_confirm_modal(
                 {
                     intents.push(UiIntent::CloseAllModals);
                 }
+                let export_widget_id = if is_archive { "archive_export_confirm.export" } else { "pzfx_export_confirm.export" };
                 if app_button(
                     ui,
                     meta,
                     AppBtn {
-                        widget_id: "pzfx_export_confirm.export",
+                        widget_id: export_widget_id,
                         label: tr(locale, "export.pzfx.confirm_action"),
-                        command_id: Some("project.exportPzfx"),
+                        command_id: Some(confirm_cmd),
                         selected: true,
                         enabled: true,
                         disabled_reason: None,
@@ -3599,7 +3625,7 @@ fn render_pzfx_export_confirm_modal(
                 )
                 .clicked()
                 {
-                    intents.push(UiIntent::EngineCommand { command_id: String::from("project.exportPzfx"), params: json!({}) });
+                    intents.push(UiIntent::EngineCommand { command_id: String::from(confirm_cmd), params: json!({}) });
                     intents.push(UiIntent::CloseAllModals);
                 }
             });

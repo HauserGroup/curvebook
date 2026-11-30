@@ -165,6 +165,10 @@ pub enum ActiveDialog {
     PzfxExportConfirm {
         preflight: curvebook_format::PzfxExportPreflight,
     },
+    /// Pre-export confirmation modal listing non-tabular items dropped by `.prism` export (§6.3).
+    ArchiveExportConfirm {
+        preflight: curvebook_format::PzfxExportPreflight,
+    },
 }
 
 /// Editable draft state for the `Checkpoints` modal (`R15-GUI-31`).

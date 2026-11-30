@@ -161,6 +161,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.export.resultsCsv.open"
             | "ui.export.allTablesCsv.open"
             | "ui.export.pzfx.open"
+            | "ui.export.archive.open"
             | "ui.import.data.open"
             | "ui.import.warnings.open"
             | "ui.import.reshape.open"

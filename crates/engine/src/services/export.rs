@@ -46,6 +46,13 @@ pub const PZFX_EXPORT_DATA_ONLY_NOTICE: &str =
 /// Honest structural-conformance copy for `.pzfx` export dialogs, CLI, MCP, and docs (§6.3).
 pub const PZFX_EXPORT_STRUCTURE_NOTICE: &str = "Written to match the `.pzfx` structure of real files; not tested in other applications.";
 
+/// Honest data-only scope copy for `.prism` export dialogs, CLI, MCP, and docs (§6.3).
+pub const ARCHIVE_EXPORT_DATA_ONLY_NOTICE: &str = "`.prism` export saves your data tables, info sheets, and data-sheet floating notes only. Analyses, graphs and layouts stay in your `.curvebook` project.";
+
+/// Honest container scope copy for `.prism` export dialogs, CLI, MCP, and docs (§6.3).
+pub const ARCHIVE_EXPORT_STRUCTURE_NOTICE: &str =
+    "Written as open UTF-8 JSON and CSV without optional `.dt` digests or proprietary binary graph/layout blobs.";
+
 /// Format one [`PzfxExportWarning`] into a concise single-line diagnostic string shared by engine, CLI, and MCP.
 #[must_use]
 pub fn format_pzfx_export_warning(warning: &PzfxExportWarning) -> String {

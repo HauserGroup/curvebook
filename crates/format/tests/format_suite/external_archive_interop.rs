@@ -2312,15 +2312,12 @@ fn experimental_archive_writer_fail_closed_deterministic_and_round_trips_all_arc
     doc.add_info_sheet(info).unwrap();
     doc.select_in_navigator(&SheetId::new("col-1")).unwrap();
 
-    // 1. Fail-closed default!
-    assert!(!ArchiveExportOptions::default().experimental);
-    assert!(matches!(export_prism_bytes_with_options(&doc, ArchiveExportOptions::default()), Err(FormatError::UnsupportedFormat { .. })));
-
-    // 2. Experimental opt-in is deterministic and emits explicit experimental warning.
-    let exp1 = export_prism_bytes_with_options(&doc, ArchiveExportOptions { experimental: true }).unwrap();
+    // 1. Default export succeeds without requiring experimental opt-in and is byte-deterministic.
+    let exp1 = export_prism_bytes_with_options(&doc, ArchiveExportOptions::default()).unwrap();
     let exp2 = export_prism_bytes_experimental(&doc).unwrap();
-    assert_eq!(exp1.bytes, exp2.bytes, "experimental `.prism` output must be byte-deterministic");
-    assert!(exp1.warnings.iter().any(|w| w.message.contains("experimental")));
+    assert_eq!(exp1.bytes, exp2.bytes, "`.prism` output must be byte-deterministic");
+    assert_eq!(exp1.preflight.data_sheet_count, 8);
+    assert_eq!(exp1.preflight.info_sheet_count, 1);
 
     // Verify wire document.json schema shape and CSV for `xy-1` (`[rowTitle, Y, +Err, -Err]`, 0 X cols for `series` AND swapped offsets!).
     assert_experimental_archive_wire_schema(&exp1.bytes);
@@ -2388,7 +2385,17 @@ fn assert_experimental_archive_wire_schema(bytes: &[u8]) {
 }
 
 fn assert_row_title_flags(archive: &ZipArchive, populated_rt_sheet: &serde_json::Value, empty_rt_col_uid: &str) {
-    assert!(populated_rt_sheet.get("flags").is_none(), "sheet with populated row titles must not emit HIDE_ROW_TITLES");
+    assert_eq!(populated_rt_sheet["table"]["dataFormat"], "y_plus_minus");
+    assert_eq!(populated_rt_sheet["subColumnTitleType"], "default");
+    assert_eq!(
+        populated_rt_sheet["flags"],
+        json!(["DATASETS_USES_OWN_TITLES"]),
+        "populated row-title sheet with subcolumn titles must omit HIDE_ROW_TITLES and emit DATASETS_USES_OWN_TITLES"
+    );
+    let x_uid = populated_rt_sheet["table"]["xDataSet"].as_str().unwrap();
+    let x_json: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sets/{x_uid}.json")).unwrap()).unwrap();
+    assert_eq!(x_json["replicates"][0]["@class"], "SeriesReplicate");
+
     let second_sheet_json: serde_json::Value =
         serde_json::from_slice(archive.get(&format!("data/sheets/{empty_rt_col_uid}/sheet.json")).unwrap()).unwrap();
     assert_eq!(second_sheet_json["flags"], json!(["HIDE_ROW_TITLES"]), "optional-row-title sheet without row titles must emit HIDE_ROW_TITLES");
@@ -4293,4 +4300,229 @@ fn prism_auc_outliers_blocking_and_writer_fidelity_regression_checks() {
     zw.add_file("data/tables/t1/data.csv", b"10,20\n".to_vec()).unwrap();
     let e4_rep = import_prism_bytes(&zw.finish().unwrap()).unwrap();
     assert_eq!(e4_rep.document.result_sheets[0].tabs[0].column_headers, vec!["GroupA (1)", "GroupA (2)"]);
+}
+
+#[test]
+fn experimental_archive_writer_emits_verified_decimals_multivar_timespan_nested_richtext_and_notes() {
+    use curvebook_doc::{FloatingNote, NoteId, RectPt, VariableRole};
+
+    let mut doc = ProjectDocument::new("Verified Writer Fixes").unwrap();
+
+    // 1. Column MeanSdN with floats + pure integers + rich-text title + yellow floating note.
+    let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 2, 2).unwrap();
+    col.data_sets[0].title = String::from("<b>IC<sub>50</sub></b> (uM)");
+    col.data_sets[0].cells[0] = vec![Cell::number(100.0), Cell::number(2.5), Cell::number(12.0)];
+    col.data_sets[0].cells[1] = vec![Cell::number(110.0), Cell::number(3.25), Cell::number(12.0)];
+    col.data_sets[1].title = String::from("PureInt");
+    col.data_sets[1].cells[0] = vec![Cell::number(10.0), Cell::number(2.0), Cell::number(5.0)];
+    col.data_sets[1].cells[1] = vec![Cell::number(20.0), Cell::number(4.0), Cell::number(5.0)];
+    let mut col_sheet = DataSheet::new("s-col", "Summary", TableArchetype::Column(col)).unwrap();
+    col_sheet.floating_notes.push(FloatingNote {
+        id: NoteId::new("n1"),
+        fill_color: Rgba8::rgb(255, 244, 179),
+        bounds_pt: RectPt { x: -20.0, y: 80.0, width: 260.0, height: 140.0 },
+        minimized: true,
+        body_markdown: String::from("**PASS FLOATING NOTE**\nSample µ1"),
+    });
+    doc.add_data_sheet(col_sheet).unwrap();
+
+    // 2. MultipleVariables with categorical text + continuous float columns.
+    let mut mv = MultipleVariablesTable::new(2, 5).unwrap();
+    mv.variables[0].title = String::from("Genotype");
+    mv.variables[0].role = VariableRole::Categorical;
+    mv.variables[0].cells = vec![
+        Cell::text("001"),
+        Cell::text("1"),
+        Cell { value: CellValue::Text(String::from("NA")), excluded: true },
+        Cell { value: CellValue::Number(2.0), excluded: true },
+        Cell::empty(),
+    ];
+    mv.variables[1].title = String::from("Score");
+    mv.variables[1].role = VariableRole::Continuous;
+    mv.variables[1].cells = vec![Cell::number(88.5), Cell::number(72.0), Cell::number(91.2), Cell::empty(), Cell::empty()];
+    doc.add_data_sheet(DataSheet::new("s-mv", "MultiVar", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    // 3. XY timeSpan in Minutes -> hh:mm:ss CSV round-trip.
+    let mut xy_time =
+        XyTable::new_with_x_mode(XColumnMode::DateOrElapsedTime { unit_label: String::from("Minutes") }, SubcolumnMode::Single, 1, 3).unwrap();
+    xy_time.x_cells[0][0] = Cell::number(0.0);
+    xy_time.x_cells[1][0] = Cell::number(15.0);
+    xy_time.x_cells[2][0] = Cell::number(90.5);
+    xy_time.data_sets[0].cells[0][0] = Cell::number(5.0);
+    xy_time.data_sets[0].cells[1][0] = Cell::number(10.0);
+    xy_time.data_sets[0].cells[2][0] = Cell::number(15.0);
+    doc.add_data_sheet(DataSheet::new("s-time", "TimeSpan", TableArchetype::Xy(xy_time)).unwrap()).unwrap();
+
+    // 4. Nested with per-group subcolumn titles + float cells.
+    let mut nest = NestedTable::new(2, 2, 2).unwrap();
+    nest.groups[0].title = String::from("Control");
+    nest.groups[0].subcolumn_titles = vec![String::from("BIO_1"), String::from("BIO_2")];
+    nest.groups[0].cells[0] = vec![Cell::number(3.1), Cell::number(3.9)];
+    nest.groups[1].title = String::from("Treated");
+    nest.groups[1].subcolumn_titles = vec![String::from("BIO_3"), String::from("BIO_4")];
+    nest.groups[1].cells[0] = vec![Cell::number(6.2), Cell::number(6.8)];
+    doc.add_data_sheet(DataSheet::new("s-nest", "Nested", TableArchetype::Nested(nest)).unwrap()).unwrap();
+
+    let exp = export_prism_bytes_experimental(&doc).unwrap();
+    assert_verified_writer_wire_details(&exp.bytes);
+
+    // Round-trip checks through CurveBook's importer.
+    let re = import_prism_bytes(&exp.bytes).unwrap();
+    let TableArchetype::Column(re_col) = &re.document.data_sheets[0].archetype else { panic!() };
+    assert_eq!(re_col.data_sets[0].title, "<b>IC</b><b><sub>50</sub></b> (uM)");
+    let [note] = re.document.data_sheets[0].floating_notes.as_slice() else { panic!("missing imported floating note") };
+    let original = &doc.data_sheets[0].floating_notes[0];
+    assert_eq!(note.body_markdown, original.body_markdown);
+    assert_eq!(note.bounds_pt, original.bounds_pt);
+    assert_eq!(note.fill_color, original.fill_color);
+    assert!(note.minimized);
+
+    let TableArchetype::MultipleVariables(re_mv) = &re.document.data_sheets[1].archetype else { panic!() };
+    assert_eq!(re_mv.variables[0].role, VariableRole::Categorical);
+    let TableArchetype::MultipleVariables(original_mv) = &doc.data_sheets[1].archetype else { panic!() };
+    assert_eq!(re_mv.variables[0].cells, original_mv.variables[0].cells);
+    assert_eq!(re_mv.variables[1].display_decimals, Some(1));
+
+    let TableArchetype::Xy(re_time) = &re.document.data_sheets[2].archetype else { panic!() };
+    assert_eq!(re_time.x_value_at(0), Some(0.0));
+    assert_eq!(re_time.x_value_at(1), Some(15.0));
+    assert_eq!(re_time.x_value_at(2), Some(90.5));
+
+    let TableArchetype::Nested(re_nest) = &re.document.data_sheets[3].archetype else { panic!() };
+    assert_eq!(re_nest.groups[0].subcolumn_titles, vec!["BIO_1", "BIO_2"]);
+    assert_eq!(re_nest.groups[1].subcolumn_titles, vec!["BIO_3", "BIO_4"]);
+}
+
+fn assert_verified_writer_wire_details(bytes: &[u8]) {
+    let archive = ZipArchive::from_bytes(bytes).unwrap();
+    let doc_json: serde_json::Value = serde_json::from_slice(archive.get("document.json").unwrap()).unwrap();
+    let data_uids = doc_json["sheets"]["data"].as_array().unwrap();
+
+    // Sheet 0: MeanSdN decimals + integer N + non-overlapping rich-text + yellow FloatingNote.
+    let s0_uid = data_uids[0].as_str().unwrap();
+    let s0: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sheets/{s0_uid}/sheet.json")).unwrap()).unwrap();
+    let note_uid = s0["floatingNotes"][0].as_str().unwrap();
+    let note: serde_json::Value =
+        serde_json::from_slice(archive.get(&format!("data/sheets/{s0_uid}/floating_notes/{note_uid}.json")).unwrap()).unwrap();
+    assert_eq!(note["@class"], "FloatingNote");
+    assert_eq!(note["color"], "yellow");
+    assert_eq!(note["text"]["string"], "**PASS FLOATING NOTE**\nSample µ1");
+
+    let ds0_uid = s0["table"]["dataSets"][0].as_str().unwrap();
+    let ds0: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sets/{ds0_uid}.json")).unwrap()).unwrap();
+    assert!(ds0["replicates"][0].get("decimalsLength").is_none(), "pure integer Mean must omit decimalsLength");
+    assert_eq!(ds0["replicates"][1]["decimalsLength"], 2, "float SD (2.5, 3.25) must infer decimalsLength=2");
+    assert_eq!(ds0["replicates"][2]["valueType"], "int", "MeanSdN N subcolumn must use valueType=int");
+    assert_eq!(ds0["title"]["string"], "IC50 (uM)");
+    assert_eq!(ds0["title"]["formatting"][0]["range"], "0~1");
+    assert_eq!(ds0["title"]["formatting"][1]["range"], "2~3");
+    assert_eq!(ds0["title"]["formatting"][1]["attributes"]["baseline"], "subscript");
+    assert_eq!(ds0["title"]["formatting"][2]["range"], "4~8");
+
+    // Sheet 1: MultipleVariables uses VariableDataSet + categories + non-NUMERIC cellAttributes.
+    let s1_uid = data_uids[1].as_str().unwrap();
+    let s1: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sheets/{s1_uid}/sheet.json")).unwrap()).unwrap();
+    let mv0_uid = s1["table"]["dataSets"][0].as_str().unwrap();
+    let mv0: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sets/{mv0_uid}.json")).unwrap()).unwrap();
+    assert_eq!(mv0["@class"], "VariableDataSet");
+    assert_eq!(mv0["currentType"], "categorical");
+    assert_eq!(mv0["textsCount"], 3);
+    assert_eq!(mv0["categories"][0]["name"], "001");
+    assert_eq!(mv0["categories"][1]["name"], "1");
+    assert_eq!(mv0["replicates"][0]["cellAttributes"][0], json!({ "rows": "0~1", "attributes": [] }));
+    assert_eq!(mv0["replicates"][0]["cellAttributes"][1], json!({ "rows": "2", "attributes": ["EXCLUDED"] }));
+
+    // Sheet 2: timeSpan writes hh:mm:ss CSV tokens.
+    let s2_uid = data_uids[2].as_str().unwrap();
+    let s2: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sheets/{s2_uid}/sheet.json")).unwrap()).unwrap();
+    let t2_uid = s2["table"]["uid"].as_str().unwrap();
+    let t2_csv = archive.get_utf8(&format!("data/tables/{t2_uid}/data.csv")).unwrap().unwrap();
+    let t2_lines: Vec<&str> = t2_csv.lines().collect();
+    assert_eq!(t2_lines, vec!["0:00:00,5", "0:15:00,10", "1:30:30,15"]);
+
+    // Sheet 3: Nested emits DATASETS_USES_OWN_TITLES + subColumnTitleType=default + text_replicates + inferred float decimals.
+    let s3_uid = data_uids[3].as_str().unwrap();
+    let s3: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sheets/{s3_uid}/sheet.json")).unwrap()).unwrap();
+    assert_eq!(s3["subColumnTitleType"], "default");
+    assert_eq!(s3["flags"], json!(["HIDE_ROW_TITLES", "DATASETS_USES_OWN_TITLES"]));
+    let st_uid = s3["table"]["subcolumnTitlesDataSet"].as_str().unwrap();
+    let st: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sets/{st_uid}.json")).unwrap()).unwrap();
+    assert_eq!(st["format"], "text_replicates");
+    let n0_uid = s3["table"]["dataSets"][0].as_str().unwrap();
+    let n0: serde_json::Value = serde_json::from_slice(archive.get(&format!("data/sets/{n0_uid}.json")).unwrap()).unwrap();
+    assert_eq!(n0["replicates"][0]["decimalsLength"], 1);
+}
+
+#[test]
+fn archive_writer_preserves_elapsed_values_that_exceed_timespan_precision() {
+    let mut doc = ProjectDocument::new("Untitled Project").unwrap();
+    let mut xy =
+        XyTable::new_with_x_mode(XColumnMode::DateOrElapsedTime { unit_label: String::from("Milliseconds") }, SubcolumnMode::Single, 1, 4).unwrap();
+    xy.x_title = String::from("Elapsed");
+    xy.x_cells[0][0] = Cell::number(0.1);
+    xy.x_cells[1][0] = Cell::number(0.4);
+    xy.x_cells[2][0] = Cell { value: CellValue::Number(-0.5), excluded: true };
+    xy.x_cells[3][0] = Cell::number(2.0);
+    doc.add_data_sheet(DataSheet::new("trace", "Fast trace", TableArchetype::Xy(xy)).unwrap()).unwrap();
+
+    let preflight = curvebook_format::preflight_archive_export(&doc);
+    let exported = curvebook_format::export_prism_bytes(&doc).unwrap();
+    assert_eq!(exported.preflight, preflight);
+    assert_eq!(preflight.total_dropped_count(), 1);
+    assert!(preflight.dropped[0].items[0].contains("Fast trace"));
+    assert!(exported.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.message.contains("millisecond precision")));
+
+    let imported = import_prism_bytes(&exported.bytes).unwrap();
+    let TableArchetype::Xy(original) = &doc.data_sheets[0].archetype else { panic!() };
+    let TableArchetype::Xy(restored) = &imported.document.data_sheets[0].archetype else { panic!() };
+    assert_eq!(restored.x_cells, original.x_cells);
+    assert_eq!(restored.x_title, "Elapsed (Milliseconds)");
+}
+
+#[test]
+fn archive_writer_reports_each_omitted_info_sheet_link_in_preflight() {
+    let mut doc = ProjectDocument::new("Untitled Project").unwrap();
+    for (id, title) in [("a", "Assay A"), ("b", "Assay B"), ("c", "Assay C")] {
+        let table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap();
+        doc.add_data_sheet(DataSheet::new(id, title, TableArchetype::Column(table)).unwrap()).unwrap();
+    }
+    let mut info = InfoSheet::new_preseeded("protocol", "Protocol").unwrap();
+    info.linked_data_sheets = ["a", "b", "c"].into_iter().map(SheetId::new).collect();
+    doc.add_info_sheet(info).unwrap();
+
+    let preflight = curvebook_format::preflight_archive_export(&doc);
+    let exported = curvebook_format::export_prism_bytes(&doc).unwrap();
+    assert_eq!(exported.preflight, preflight);
+    assert_eq!(preflight.total_dropped_count(), 2);
+    let items = &preflight.dropped[0].items;
+    assert!(items[0].contains("Protocol") && items[0].contains("Assay B"));
+    assert!(items[1].contains("Protocol") && items[1].contains("Assay C"));
+
+    let imported = import_prism_bytes(&exported.bytes).unwrap();
+    assert_eq!(imported.document.info_sheets[0].linked_data_sheets, vec![imported.document.data_sheets[0].id.clone()]);
+}
+
+#[test]
+fn archive_reader_skips_unscoped_and_malformed_floating_notes() {
+    let archive = build_zip_owned(vec![
+        (String::from("document.json"), json_bytes(json!({ "sheets": { "data": ["sheet"] } }))),
+        (
+            String::from("data/sheets/sheet/sheet.json"),
+            json_bytes(json!({
+                "floatingNotes": ["good", "other", "invalid", "good"],
+                "table": { "uid": "t", "format": "column", "dataFormat": "y_single", "dataSets": ["y"] }
+            })),
+        ),
+        (String::from("data/sets/y.json"), json_bytes(json!({ "title": "Y", "replicates": [{"valueType": "real"}] }))),
+        (String::from("data/tables/t/data.csv"), b"10\n".to_vec()),
+        (String::from("data/sheets/sheet/floating_notes/good.json"), json_bytes(json!({ "text": "Included" }))),
+        (String::from("data/sheets/other_sheet/floating_notes/other.json"), json_bytes(json!({ "text": "Different sheet" }))),
+        (String::from("data/sheets/sheet/floating_notes/invalid.json"), b"{".to_vec()),
+    ]);
+
+    let imported = import_prism_bytes(&archive).unwrap();
+    let [note] = imported.document.data_sheets[0].floating_notes.as_slice() else { panic!("expected exactly one resolved note") };
+    assert_eq!(note.body_markdown, "Included");
+    assert!(imported.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.message.contains("`other`")));
+    assert!(imported.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source.ends_with("/invalid.json")));
 }

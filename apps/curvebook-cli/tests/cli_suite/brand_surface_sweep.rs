@@ -1186,7 +1186,7 @@ fn r021_mcp_packaging_and_command_artefacts_strictly_clean() -> Result<(), Strin
     let mime_xml = join(&["application/x-pr", "ism-xml"]);
     let cmd_id = import_cmd_id();
     let export_id = export_cmd_id();
-    let export_fn = join(&["export_pr", "ism_bytes_with_options"]);
+    let export_fn = join(&["export_pr", "ism_bytes"]);
     let desc_const = join(&["DESC_PR", "ISM"]);
 
     // 1. Verify packaging files carry zero brand waivers and zero product titles.
@@ -1226,7 +1226,7 @@ fn r021_mcp_packaging_and_command_artefacts_strictly_clean() -> Result<(), Strin
             let cleaned = txt
                 .replace(&cmd_id, "table.import_ext")
                 .replace(&export_id, "project.export_ext")
-                .replace(&export_fn, "export_ext_bytes_with_options")
+                .replace(&export_fn, "export_ext_bytes")
                 .replace(&desc_const, "DESC_EXT")
                 .replace(&dot_ext, ".ext")
                 .replace(&format!("\"{}\"", join(&["pr", "ism"])), "\"ext\"");

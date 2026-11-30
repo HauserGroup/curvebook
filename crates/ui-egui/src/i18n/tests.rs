@@ -57,8 +57,8 @@ fn untranslated_report() {
     let expected = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "ar", "he"];
     assert_eq!(LOCALES, &expected);
     assert_eq!(LOCALES.len(), 16);
-    assert_eq!(catalog_len(), 1211);
-    assert_eq!(LOCALES.len() * catalog_len(), 19_376);
+    assert_eq!(catalog_len(), 1216);
+    assert_eq!(LOCALES.len() * catalog_len(), 19_456);
     assert!(!CATALOG.is_empty());
 
     let mut seen_keys = HashSet::new();
@@ -96,7 +96,7 @@ fn untranslated_report() {
 fn verify_command_catalog_coverage() {
     let engine_specs: Vec<_> = curvebook_engine::cmd::registry().specs().collect();
     assert_eq!(engine_specs.len(), 121, "expected 121 engine CommandSpec entries");
-    assert_eq!(crate::menus::UI_COMMANDS.len(), 68, "expected 68 UiCommandSpec entries");
+    assert_eq!(crate::menus::UI_COMMANDS.len(), 69, "expected 69 UiCommandSpec entries");
 
     let mut missing_cmd = Vec::new();
     for spec in &engine_specs {

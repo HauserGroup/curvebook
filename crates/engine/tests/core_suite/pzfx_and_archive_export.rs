@@ -92,34 +92,31 @@ fn project_export_pzfx_atomic_write_preserves_session_state_reports_warnings_and
 }
 
 #[test]
-fn project_export_prism_requires_experimental_opt_in_and_preserves_session_state() {
+fn project_export_prism_writes_atomically_and_preserves_session_state() {
     let dir = TempDir::new("export-archive");
     let (mut session, cb_path) = seed_rich_project_session(&dir);
     let out_path = dir.child("study.prism");
 
-    // 1. Omitted or `experimental: false` fails closed with UnsupportedFormat pointing to `.pzfx`.
-    for params in [json!({ "path": out_path.to_string_lossy() }), json!({ "path": out_path.to_string_lossy(), "experimental": false })] {
-        let err = err_cmd(&mut session, "project.exportPrism", params);
-        assert_eq!(err.code, ErrorCode::UnsupportedFormat);
-        assert!(err.message().contains(".pzfx"), "refusal should guide users to .pzfx: {}", err.message());
-        assert!(!out_path.exists());
-        assert_eq!(session.file_path(), Some(cb_path.as_path()));
-        assert!(session.is_dirty());
-    }
-
-    // 2. Explicit `experimental: true` writes atomically, returns warnings, keeps session state intact, and re-imports.
-    let outcome =
-        ok_cmd(&mut session, "project.exportPrism", json!({ "path": out_path.to_string_lossy(), "experimental": true, "return_bytes": true }));
+    // 1. Default call (without `experimental`) writes atomically, returns preflight + warnings, preserves session state, and re-imports.
+    let outcome = ok_cmd(&mut session, "project.exportPrism", json!({ "path": out_path.to_string_lossy(), "return_bytes": true }));
     assert!(!outcome.mutated);
     assert_eq!(session.file_path(), Some(cb_path.as_path()));
     assert!(session.is_dirty());
     assert_eq!(outcome.payload["format"], json!(DESC_PRISM.id));
-    assert_eq!(outcome.payload["experimental"], json!(true));
+    assert_eq!(outcome.payload["data_sheet_count"], json!(1));
+    assert_eq!(outcome.payload["info_sheet_count"], json!(1));
+    assert!(outcome.payload["total_dropped_count"].as_u64().unwrap_or(0) >= 1);
     assert!(!outcome.warnings.is_empty());
 
     let disk_bytes = fs::read(&out_path).unwrap();
     let b64_bytes = decode_base64(outcome.payload["bytes_base64"].as_str().unwrap());
     assert_eq!(disk_bytes, b64_bytes);
+
+    // 2. Legacy `experimental: true` remains accepted as a backwards-compatible no-op.
+    let legacy_path = dir.child("study_legacy.prism");
+    let legacy = ok_cmd(&mut session, "project.exportPrism", json!({ "path": legacy_path.to_string_lossy(), "experimental": true }));
+    assert!(!legacy.mutated);
+    assert_eq!(fs::read(&legacy_path).unwrap(), disk_bytes);
 
     let mut target = Session::new();
     let imported = ok_cmd(&mut target, "table.importPrism", json!({ "bytes_base64": outcome.payload["bytes_base64"] }));

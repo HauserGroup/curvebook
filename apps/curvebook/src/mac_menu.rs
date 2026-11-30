@@ -897,6 +897,7 @@ mod tests {
             "ui.export.resultsCsv.open",
             "analysis.exportJson",
             "ui.export.pzfx.open",
+            "ui.export.archive.open",
             "result.generateReport",
             "project.saveTemplate",
         ] {

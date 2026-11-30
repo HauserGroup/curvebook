@@ -11,10 +11,10 @@ use curvebook_doc::{
 };
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{
-    ArchiveExportOptions, ArchiveKind, MAX_ARCHIVE_FILE_BYTES, export_prism_bytes_with_options, export_pzfx_bytes,
-    instantiate_template_bytes_with_warnings, migrate_document_json, open_archive_bytes_with_warnings, open_project_bytes_with_warnings,
-    open_project_file_with_warnings, open_project_unpacked_dir_with_warnings, sanitize_circular_hooks, save_project_bytes, save_project_unpacked_dir,
-    save_template_bytes, strip_project_data_for_template, validate_project_document,
+    ArchiveKind, MAX_ARCHIVE_FILE_BYTES, export_prism_bytes, export_pzfx_bytes, instantiate_template_bytes_with_warnings, migrate_document_json,
+    open_archive_bytes_with_warnings, open_project_bytes_with_warnings, open_project_file_with_warnings, open_project_unpacked_dir_with_warnings,
+    sanitize_circular_hooks, save_project_bytes, save_project_unpacked_dir, save_template_bytes, strip_project_data_for_template,
+    validate_project_document,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -26,7 +26,10 @@ use crate::cmd::helpers::{
 };
 use crate::cmd::params::{command_schema, empty_object_schema, parse_params};
 use crate::cmd::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
-use crate::services::{PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE, format_import_or_archive_warning, format_pzfx_export_warning};
+use crate::services::{
+    ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE,
+    format_import_or_archive_warning, format_pzfx_export_warning,
+};
 use crate::{CommandOutcome, EngineError, ExternalPathPolicy, dag};
 
 /// Summary returned by project link/recalculation helpers.
@@ -780,7 +783,8 @@ struct ExportPrismParams {
     path: Option<String>,
     /// Include base64-encoded `.prism` archive bytes in response (defaults to true when `path` is omitted).
     return_bytes: Option<bool>,
-    /// Explicit opt-in required to write experimental data-only `.prism` archives (defaults to false; use `project.exportPzfx` for standard data interchange).
+    /// Optional legacy boolean kept for backwards compatibility (no longer required; `.prism` data-only export is enabled by default).
+    #[allow(dead_code)]
     experimental: Option<bool>,
 }
 
@@ -791,8 +795,8 @@ fn run_project_export_prism(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandO
     {
         return Err(bad_input_ptr("/path", "project.exportPrism `path` must not be empty"));
     }
-    let experimental = parsed.experimental.unwrap_or(false);
-    let report = export_prism_bytes_with_options(&ctx.session.doc, ArchiveExportOptions { experimental })?;
+    let _ = parsed.experimental;
+    let report = export_prism_bytes(&ctx.session.doc)?;
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     if let Some(ref path) = parsed.path {
         ctx.session.path_policy.write_atomic_bytes(path, &report.bytes)?;
@@ -801,15 +805,20 @@ fn run_project_export_prism(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandO
     let warning_lines: Vec<String> = report.warnings.iter().map(format_import_or_archive_warning).collect();
     let mut outcome = CommandOutcome::read_only(
         "project.exportPrism",
-        "exported experimental .prism archive",
+        "exported .prism data archive",
         json!({
             "format": DESC_PRISM.id,
-            "experimental": true,
             "title": ctx.session.doc.title,
             "path": parsed.path,
             "bytes_len": report.bytes.len(),
             "bytes_base64": encoded,
+            "data_sheet_count": report.preflight.data_sheet_count,
+            "info_sheet_count": report.preflight.info_sheet_count,
+            "total_dropped_count": report.preflight.total_dropped_count(),
+            "preflight": report.preflight,
             "warnings": report.warnings,
+            "data_only_notice": ARCHIVE_EXPORT_DATA_ONLY_NOTICE,
+            "notice": ARCHIVE_EXPORT_STRUCTURE_NOTICE,
         }),
     );
     outcome.warnings = warning_lines;
@@ -1297,10 +1306,10 @@ static SPECS: &[CommandSpec] = &command_specs!(
     },
     {
         id: "project.exportPrism",
-        label: "Export .prism File (Experimental)",
-        menu_path: "File/Export/Export .prism File (Experimental)...",
-        summary: "Experimental data-only `.prism` archive export (requires `experimental: true`).",
-        beginner: "Writes data tables and info sheets without optional `.dt` digests or binary graph/layout blobs (Column, XY, exclusions, and linked info sheets verified; remaining table types experimental). Requires `experimental: true` and never changes the active file path or unsaved state.",
+        label: "Export .prism File",
+        menu_path: "File/Export/Export .prism File...",
+        summary: "Export data tables, info sheets, and data-sheet floating notes as a deterministic `.prism` archive.",
+        beginner: "Writes all eight data-table archetypes, linked info sheets, and data-sheet floating notes as an atomic `.prism` copy (analyses, graphs, and layouts stay in `.curvebook`). Never changes the active file path or unsaved state.",
         effects: Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT),
         input_schema: command_schema::<ExportPrismParams>,
         enabled: always_enabled,

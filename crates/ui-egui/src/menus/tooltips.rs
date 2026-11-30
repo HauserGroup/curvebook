@@ -241,6 +241,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.export.allTablesCsv.open" => ("menu.file", "File/Export/Export All Data Tables"),
         "ui.export.allTablesCsv" => ("menu.file", "File/Export/Export All Data Tables"),
         "ui.export.pzfx.open" => ("menu.file", "File/Export/.pzfx file"),
+        "ui.export.archive.open" => ("menu.file", "File/Export/.prism file"),
         "ui.import.data.open" => ("menu.file", "File/Import/Import Data"),
         "ui.import.warnings.open" => ("menu.file", "File/Import/Import Warnings"),
         "ui.import.reshape.open" => ("menu.file", "File/Import/Plate Map Editor"),
@@ -540,6 +541,7 @@ mod tests {
             "ui.export.resultsCsv.open",
             "analysis.exportJson",
             "ui.export.pzfx.open",
+            "ui.export.archive.open",
             "result.generateReport",
             "project.saveTemplate",
         ] {

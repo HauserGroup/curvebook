@@ -156,7 +156,7 @@ fn has_non_null_field(params: &serde_json::Value, key: &str) -> bool {
 fn should_bypass_native_file_picker(command_id: &str, params: &serde_json::Value) -> bool {
     match command_id {
         "project.merge" => has_non_null_field(params, "bytes_base64"),
-        "project.exportPzfx" => has_non_null_field(params, "path") || has_non_null_field(params, "return_bytes"),
+        "project.exportPzfx" | "project.exportPrism" => has_non_null_field(params, "path") || has_non_null_field(params, "return_bytes"),
         "project.instantiateTemplate" => {
             has_non_null_field(params, "bytes_base64") || (has_non_null_field(params, "path") && !has_non_null_field(params, "new_window"))
         }
@@ -1648,7 +1648,7 @@ impl CurveBookNativeApp {
         for out in outcomes {
             match out {
                 UiIntentOutcome::Engine { command_id, outcome } => {
-                    if command_id == "project.exportPzfx" {
+                    if matches!(command_id.as_str(), "project.exportPzfx" | "project.exportPrism") {
                         let path_opt = outcome.payload.get("path").and_then(serde_json::Value::as_str).map(std::path::Path::new);
                         pzfx_summary = Some(curvebook_ui_egui::format_pzfx_export_status_summary(path_opt, &outcome.payload, &outcome.warnings));
                     } else if curvebook_ui_egui::is_figure_export_command(&command_id) && !outcome.warnings.is_empty() {

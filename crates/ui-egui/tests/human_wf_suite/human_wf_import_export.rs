@@ -1246,12 +1246,12 @@ fn s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt() -> Test
         run.script_file_dialog_for("project.open", Some(rich_proj_path.clone()));
         run.open_menu_and_click("menu.file", &[], "menu.project.open")?;
 
-        // Verify File > Export contains .pzfx file… and NO .prism export entry (§6.3).
+        // Verify File > Export exposes both .pzfx file… and .prism file… (§4.2, §6.3).
         let menus = curvebook_ui_egui::menus::menu_bar_tooltips(run.app());
         let file_cmds: Vec<&str> =
             menus.iter().find(|m| m.menu_key == "menu.file").map(|m| m.items.iter().map(|i| i.command_id).collect()).unwrap_or_default();
         ensure(file_cmds.contains(&"ui.export.pzfx.open"), format!("File menu missing ui.export.pzfx.open: {file_cmds:?}"))?;
-        ensure(!file_cmds.contains(&"project.exportPrism"), format!("File menu must NOT expose experimental .prism export: {file_cmds:?}"))?;
+        ensure(file_cmds.contains(&"ui.export.archive.open"), format!("File menu missing ui.export.archive.open: {file_cmds:?}"))?;
 
         // Stage 2 & 3: Enter a live value and run One-way ANOVA through the GUI so the project has analyses, graphs, and dirty state.
         let data_id = run.document().data_sheets[0].id.clone();

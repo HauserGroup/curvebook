@@ -29,12 +29,12 @@ Registered commands: 121
 - **Beginner note:** Deletes a stored checkpoint by ID or name without altering active data sheets.
 - **Parameters:** `id` (string|null), `name` (string|null)
 
-### `project.exportPrism` — Export .prism File (Experimental)
+### `project.exportPrism` — Export .prism File
 
 - **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
-- **Menu:** `File/Export/Export .prism File (Experimental)...`
-- **Summary:** Experimental data-only `.prism` archive export (requires `experimental: true`).
-- **Beginner note:** Writes data tables and info sheets without optional `.dt` digests or binary graph/layout blobs (Column, XY, exclusions, and linked info sheets verified; remaining table types experimental). Requires `experimental: true` and never changes the active file path or unsaved state.
+- **Menu:** `File/Export/Export .prism File...`
+- **Summary:** Export data tables, info sheets, and data-sheet floating notes as a deterministic `.prism` archive.
+- **Beginner note:** Writes all eight data-table archetypes, linked info sheets, and data-sheet floating notes as an atomic `.prism` copy (analyses, graphs, and layouts stay in `.curvebook`). Never changes the active file path or unsaved state.
 - **Parameters:** `experimental` (boolean|null), `path` (string|null), `return_bytes` (boolean|null)
 
 ### `project.exportPzfx` — Export .pzfx File

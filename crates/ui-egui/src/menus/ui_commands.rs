@@ -634,6 +634,15 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         rank: ActionRank::Secondary,
     },
     UiCommandSpec {
+        id: "ui.export.archive.open",
+        label: ".prism file",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Preflight and export data tables, info sheets, and data-sheet floating notes as a .prism file.",
+        beginner: "Saves your data tables, info sheets, and data-sheet floating notes to .prism (confirming any dropped analyses, graphs, or layouts first) without changing your open .curvebook project.",
+        rank: ActionRank::Secondary,
+    },
+    UiCommandSpec {
         id: "ui.table.sortRowsAsc",
         label: "Sort Rows Ascending",
         shortcut: "",

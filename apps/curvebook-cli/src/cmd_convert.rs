@@ -13,7 +13,7 @@ use curvebook_engine::services::{
 pub use curvebook_engine::services::{LoadedProject, is_unpacked_project_path, pdf_version_str};
 pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
 use curvebook_format::registry::{DESC_PRISM, ExportOptions, ExportSource, FormatRegistry};
-use curvebook_format::{ArchiveExportOptions, XlsxImportOptions, export_prism_bytes_with_options, export_pzfx_bytes};
+use curvebook_format::{XlsxImportOptions, export_prism_bytes, export_pzfx_bytes};
 use curvebook_pdf::PdfVersion;
 use curvebook_platform::fs::write_atomic;
 use curvebook_render::TiffCompression;
@@ -326,7 +326,7 @@ pub fn parse_export_format(raw: &str) -> Result<ExportFormat, CliError> {
         return Ok(fmt);
     }
     Err(CliError::Usage(format!(
-        "unsupported export format `{raw}` (expected curvebook, curvebook.d, pzfx, svg, pdf, emf, png, tiff, csv, tsv, json)"
+        "unsupported export format `{raw}` (expected curvebook, curvebook.d, pzfx, .prism, svg, pdf, emf, png, tiff, csv, tsv, json)"
     )))
 }
 
@@ -424,7 +424,8 @@ pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSumm
                 let warns: Vec<String> = report.warnings.iter().map(format_pzfx_export_warning).collect();
                 (report.bytes, warns)
             } else {
-                let report = export_prism_bytes_with_options(req.doc, ArchiveExportOptions { experimental: req.experimental })?;
+                let _ = req.experimental;
+                let report = export_prism_bytes(req.doc)?;
                 let warns: Vec<String> = report.warnings.iter().map(format_import_or_archive_warning).collect();
                 (report.bytes, warns)
             };
