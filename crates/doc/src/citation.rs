@@ -80,8 +80,8 @@ pub const CURVEBOOK_CITATION: SoftwareCitation = SoftwareCitation {
     cff_license: "Apache-2.0",
     spdx_licenses: &["MIT", "Apache-2.0"],
     license_expression: "MIT OR Apache-2.0",
-    concept_doi: None,
-    release_date: "2026-11-29",
+    concept_doi: Some("10.5281/zenodo.24687273"),
+    release_date: "2026-11-30",
     release_year: 2026,
 };
 
@@ -251,9 +251,9 @@ mod tests {
 
     #[test]
     fn methods_tag_plain_text_bibtex_and_cff_support_optional_doi() {
-        assert_eq!(CURVEBOOK_CITATION.concept_doi, None);
-        assert_eq!(CURVEBOOK_CITATION.doi_url(), None);
-        assert_eq!(CURVEBOOK_CITATION.primary_citation_url(), "https://github.com/HauserGroup/curvebook");
+        assert_eq!(CURVEBOOK_CITATION.concept_doi, Some("10.5281/zenodo.24687273"));
+        assert_eq!(CURVEBOOK_CITATION.doi_url().as_deref(), Some("https://doi.org/10.5281/zenodo.24687273"));
+        assert_eq!(CURVEBOOK_CITATION.primary_citation_url(), "https://doi.org/10.5281/zenodo.24687273");
 
         assert_eq!(CURVEBOOK_CITATION.methods_software_tag_with_doi("1.4.0", None), "CurveBook 1.4.0");
         assert_eq!(

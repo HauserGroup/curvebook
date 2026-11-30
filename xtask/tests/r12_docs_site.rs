@@ -477,8 +477,17 @@ fn docs_site_math_callouts_figures_leaks_and_broken_root_pages() -> Result<(), S
     let orig_idx = fs::read_to_string(&idx).map_err(|e| e.to_string())?;
     fs::write(&idx, orig_idx.replace("privacy.html", "does-not-exist.html")).map_err(|e| e.to_string())?;
     run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "does-not-exist.html")?;
+    // Before a concept DOI is minted, "easy to cite" copy is rejected; once it is minted, that
+    // copy is allowed and the home page must instead carry the DOI-bearing citation.
     fs::write(&idx, orig_idx.replace("No tracking", "Easy to cite")).map_err(|e| e.to_string())?;
-    run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "easy to cite")?;
+    match curvebook_doc::CURVEBOOK_CITATION.concept_doi {
+        None => run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "easy to cite")?,
+        Some(doi) => {
+            run_xtask_ok(sim, &["docs-site", "--check", "--output", out_str])?;
+            fs::write(&idx, orig_idx.replace(doi, "10.5281/zenodo.0")).map_err(|e| e.to_string())?;
+            run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "docs/index.html: citation popover missing synced token")?;
+        }
+    }
     fs::write(&idx, orig_idx.replace("</head>", "<meta http-equiv=\"refresh\" content=\"0; url=manual/latest/index.html\"></head>"))
         .map_err(|e| e.to_string())?;
     run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], "refresh")?;

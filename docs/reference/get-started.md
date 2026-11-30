@@ -195,7 +195,7 @@ When you report analyses or figures made with CurveBook, include the exact versi
 Plain-text reference (add the version number you used):
 
 ```text
-Jakob Madsen, CurveBook Contributors (2026). CurveBook [Computer software]. https://github.com/HauserGroup/curvebook
+Jakob Madsen, CurveBook Contributors (2026). CurveBook [Computer software]. https://doi.org/10.5281/zenodo.24687273
 ```
 
 BibTeX:
@@ -206,10 +206,11 @@ BibTeX:
   title   = {{CurveBook}},
   year    = {2026},
   license = {MIT OR Apache-2.0},
+  doi     = {10.5281/zenodo.24687273},
   url     = {https://github.com/HauserGroup/curvebook}
 }
 ```
 
-Machine-readable citation metadata is in [`CITATION.cff`](https://github.com/HauserGroup/curvebook/blob/main/CITATION.cff). A permanent Zenodo concept DOI will be added once the first archived release receives its DOI.
+Machine-readable citation metadata is in [`CITATION.cff`](https://github.com/HauserGroup/curvebook/blob/main/CITATION.cff). CurveBook is archived on Zenodo. The DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273) always points to the newest version; each release also has its own DOI on [Zenodo](https://doi.org/10.5281/zenodo.24687273) if you need to cite one exact version.
 
 Next, explore the [desktop app overview](desktop-gui.md), connect an AI assistant with [MCP setup for beginners](../mcp-for-beginners.md), or read the [MCP automation reference](automation/mcp.md).

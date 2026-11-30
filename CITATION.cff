@@ -13,4 +13,8 @@ repository-code: https://github.com/HauserGroup/curvebook
 url: https://curvebook.org/
 license: Apache-2.0
 version: 0.1.0-beta.1
-date-released: 2026-11-29
+date-released: 2026-11-30
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24687273
+    description: Concept DOI representing all versions of CurveBook on Zenodo
