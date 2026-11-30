@@ -89,6 +89,43 @@ Bug reports arrive through the **Bug report** and **Wrong numerical result** iss
 5. **Link:** put `Fixes #<N>` in the PR body and as a commit-message trailer; leave the issue number out of the PR title. Merging to `main` closes the issue and links the fixing commit.
 6. **Tell the reporter:** when a release ships, the release checklist ([releasing.md](docs/release/releasing.md#4-closing-roadmap-items-after-release)) comments on each issue closed since the previous release.
 
+### Auditing a slice
+
+Trusted auditors review one slice of the codebase at a time and file an **Audit report** issue (title `Audit: Slice <N> (<name>)`, label `audit`). The report gives the commit reviewed and one checklist line per finding, each marked **verified** (confirmed with a concrete input or failing test) or **unverified** (suspected from reading). File a report even when you find nothing. Security problems go through [SECURITY.md](SECURITY.md), never into a report.
+
+**Trusted auditors:** repository maintainers and the people listed here. Reports from anyone else are triaged as ordinary bug reports.
+
+- `jsture` (maintainer)
+
+**Fixing findings:** follow [Fixing a reported bug](#fixing-a-reported-bug) steps 2–4 using the report's issue number, but write `Refs #<N>` instead of `Fixes #<N>` so the merge does not close the whole report. A maintainer ticks the finding once the fix lands and closes the report when every box is ticked or the remaining findings have their own issues.
+
+**Slices.** Each slice is a set of folders and includes the tests for that code. A new file belongs to the slice that owns its folder; "rest of" means everything in that crate not claimed by an earlier slice.
+
+| Slice | Name | Paths |
+|---|---|---|
+| 1 | Math & text | `crates/math`, `crates/text` |
+| 2 | Stats: ANOVA | `crates/stats/src/{anova, manova.rs, multiplicity.rs}` |
+| 3 | Stats: group tests & regression | `crates/stats/src/{two_group, column.rs, regression.rs, glm_ext.rs, simple_logistic.rs, frequency.rs, power.rs}` |
+| 4 | Stats: multivariate, categorical & survival | rest of `crates/stats` |
+| 5 | Fit: solver & results | `crates/fit/src/{solver, solver.rs, linear.rs, diagnostics.rs, result.rs}` |
+| 6 | Fit: model library & formulas | rest of `crates/fit` |
+| 7 | Transform | `crates/transform` |
+| 8 | Document model | `crates/doc` |
+| 9 | File formats (incl. .pzfx and .prism files) | `crates/format` |
+| 10 | Engine commands | `crates/engine/src/cmd` |
+| 11 | Engine core | rest of `crates/engine` |
+| 12 | Charts | `crates/chart` |
+| 13 | Rendering & platform | `crates/{render, svg, pdf, palette, platform}`, `apps/curvebook`, `apps/curvebook-web` |
+| 14 | MCP & CLI | `crates/{mcp, tools}`, `apps/curvebook-cli` |
+| 15 | GUI: analysis dialogs | `crates/ui-egui/src/egui_shell/{stats_modals, graph_modals, transform_modals.rs, fit_modal.rs, stat_anova_modal.rs, power_studio.rs, app_modals.rs, dialog_actions.rs}` |
+| 16 | GUI: data & results | `crates/ui-egui/src/egui_shell/{data_grid, results_view.rs, canvas_view.rs, inspect_bridge.rs, center_stage.rs, import_wizard.rs}` |
+| 17 | GUI: workspace layout | `crates/ui-egui/src/egui_shell/{trailing_studio, leading_dock.rs, welcome_hub.rs, top_chrome.rs, status_footer.rs, portfolio_gallery.rs}` |
+| 18 | GUI: shell plumbing | rest of `crates/ui-egui/src/egui_shell` |
+| 19 | GUI: outside the shell | rest of `crates/ui-egui` |
+| 20 | Tooling & CI | `xtask`, `crates/testkit`, `.github`, `packaging` |
+
+When folders are reorganized, update this table and the slice list in [`audit_report.yml`](.github/ISSUE_TEMPLATE/audit_report.yml) together.
+
 ---
 
 ## 5. AI Coding Agents

@@ -1,0 +1,64 @@
+name: Audit report
+description: For trusted auditors. Report what you found after reviewing one slice of the codebase.
+title: "Audit: Slice "
+labels: ["audit"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Audit reports are for the trusted auditors listed in [CONTRIBUTING.md](https://github.com/HauserGroup/curvebook/blob/main/CONTRIBUTING.md#auditing-a-slice), which also shows the folders in each slice. Anyone else, please use the **Bug report** template.
+
+        Put the slice number in the title, for example `Audit: Slice 7 (Transform)`. File a report even when you found nothing: it records that the slice was reviewed at that commit.
+
+        **Security problems:** leave them out of this report and follow `SECURITY.md`.
+        **Wrong numbers:** say what the correct value is and where it comes from (NIST, a textbook, a paper, or open-source statistical software). Output from the proprietary reference application cannot be used.
+  - type: dropdown
+    id: slice
+    attributes:
+      label: Slice
+      options:
+        - "1: Math & text"
+        - "2: Stats: ANOVA"
+        - "3: Stats: group tests & regression"
+        - "4: Stats: multivariate, categorical & survival"
+        - "5: Fit: solver & results"
+        - "6: Fit: model library & formulas"
+        - "7: Transform"
+        - "8: Document model"
+        - "9: File formats"
+        - "10: Engine commands"
+        - "11: Engine core"
+        - "12: Charts"
+        - "13: Rendering & platform"
+        - "14: MCP & CLI"
+        - "15: GUI: analysis dialogs"
+        - "16: GUI: data & results"
+        - "17: GUI: workspace layout"
+        - "18: GUI: shell plumbing"
+        - "19: GUI: outside the shell"
+        - "20: Tooling & CI"
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The commit you reviewed (`git rev-parse --short HEAD`).
+      placeholder: 9b69691
+    validations:
+      required: true
+  - type: textarea
+    id: findings
+    attributes:
+      label: Findings
+      description: |
+        One line per finding: location, what is wrong, and whether it is **verified** (you confirmed it with a concrete input or a failing test) or **unverified** (suspected from reading the code). Maintainers tick a box when that finding is fixed. Write "None" if you found nothing.
+      value: |
+        - [ ] `path/to/file.rs:123`: what is wrong (verified / unverified)
+    validations:
+      required: true
+  - type: textarea
+    id: not-reviewed
+    attributes:
+      label: Not reviewed
+      description: Optional. Parts of the slice you skipped or are unsure about.
