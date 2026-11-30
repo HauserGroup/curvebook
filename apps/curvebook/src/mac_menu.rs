@@ -384,7 +384,7 @@ pub fn install_egui_repaint_event_handler(ctx: eframe::egui::Context) {
     if !MAC_MENU_EVENT_HANDLER_INSTALLED.swap(true, std::sync::atomic::Ordering::AcqRel) {
         let _ =
             MAC_MENU_EVENT_QUEUE.get_or_init(|| curvebook_platform::sync::Mutex::named("mac_menu.event_queue", std::collections::VecDeque::new()));
-        muda::MenuEvent::set_event_handler(Some(move |evt: muda::MenuEvent| {
+        muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |evt: muda::MenuEvent| {
             if let Some(queue) = MAC_MENU_EVENT_QUEUE.get()
                 && let Ok(mut guard) = queue.lock()
             {
@@ -396,7 +396,7 @@ pub fn install_egui_repaint_event_handler(ctx: eframe::egui::Context) {
             {
                 egui_ctx.request_repaint();
             }
-        }));
+        })));
     }
 }
 
