@@ -54,6 +54,7 @@ use curvebook_doc::{
     ResultCell, ResultSheet, ResultTab, ResultTabKind, SubcolumnAggregation, SubcolumnMode, SummarizedPoint, SummaryPointError, TableArchetype,
     VariableRole,
 };
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{
     chi2_isf, chi2_ppf, lilliefors_d_from_sorted, lilliefors_p_value, norm_cdf, norm_ppf, norm_sf, student_t_cdf, student_t_sf, student_t_two_sided_p,
 };
@@ -64,7 +65,7 @@ use curvebook_math::{ConfidenceLevel, MathError};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, enforce_summary_mode_matrix, init_result_sheet,
+    TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet,
     is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, quantile_type6_sorted, quartiles_hinge,
     rank_with_ties, sanitize_result_sheet_floats, select_kth_upper_triangle_half_sum, sorted_finite, t_crit_two_sided, text_cell,
     try_resolve_selected_indices, unpaired_observation_accounting, validate_finite_slice,
@@ -98,7 +99,7 @@ fn binomial_half_cdf(k: usize, n: usize) -> Result<f64, StatsError> {
         return Ok(1.0);
     }
     let val = reg_beta(0.5, (n - k) as f64, (k + 1) as f64)?;
-    Ok(val.clamp(0.0, 1.0))
+    Ok(val.clamp_or_lo(0.0, 1.0))
 }
 
 /// Compute the exact nonparametric binomial confidence interval for the median from a finite slice.
@@ -113,10 +114,10 @@ pub fn exact_binomial_median_ci(values: &[f64], confidence: ConfidenceLevel) -> 
 
     let half_n = n / 2;
     let mut best_r = 0_usize;
-    let mut best_cov = (1.0 - 2.0 * binomial_half_cdf(0, n)?).clamp(0.0, 1.0);
+    let mut best_cov = (1.0 - 2.0 * binomial_half_cdf(0, n)?).clamp_or_lo(0.0, 1.0);
 
     for r in 1..half_n {
-        let cov = (1.0 - 2.0 * binomial_half_cdf(r, n)?).clamp(0.0, 1.0);
+        let cov = (1.0 - 2.0 * binomial_half_cdf(r, n)?).clamp_or_lo(0.0, 1.0);
         if cov >= target {
             best_r = r;
             best_cov = cov;
@@ -1697,9 +1698,9 @@ pub fn one_sample_wilcoxon(
             if cc <= 0.0 { 1.0 } else { (2.0 * norm_sf(cc / sd_w)).min(1.0) }
         } else {
             let cc = ((w_plus - mean_w).abs() - 0.5).max(0.0);
-            norm_sf(cc / sd_w).clamp(0.0, 1.0)
+            norm_sf(cc / sd_w).clamp_or_lo(0.0, 1.0)
         };
-        (p.clamp(0.0, 1.0), false)
+        (p.clamp_or_lo(0.0, 1.0), false)
     };
 
     let (pseudomedian_hl, pseudomedian_ci, ci_actual_confidence_percent) = hodges_lehmann_one_sample_with_coverage(values, confidence)?;
@@ -1733,7 +1734,7 @@ pub(crate) fn wilcoxon_exact_p(n: usize, w_plus: usize, max_sum: usize, two_tail
     let upper_tail: u64 = ways.iter().skip(w_plus).sum();
     let lower_tail: u64 = ways.iter().take(w_plus + 1).sum();
     let min_tail = (upper_tail as f64).min(lower_tail as f64);
-    if two_tailed { (2.0 * min_tail / total).clamp(0.0, 1.0) } else { (min_tail / total).clamp(0.0, 1.0) }
+    if two_tailed { (2.0 * min_tail / total).clamp_or_lo(0.0, 1.0) } else { (min_tail / total).clamp_or_lo(0.0, 1.0) }
 }
 
 /// Exact distribution-free two-sided Wilcoxon signed-rank order-statistic index `k` (1-based)
@@ -1752,13 +1753,13 @@ pub(crate) fn wilcoxon_exact_hl_ci_rank(n: usize, confidence: ConfidenceLevel) -
     let target = confidence.percent() / 100.0;
     let mut cum = ways[0];
     let mut best_k = 1_usize;
-    let mut best_cov = (1.0 - 2.0 * (cum as f64) / total).clamp(0.0, 1.0);
+    let mut best_cov = (1.0 - 2.0 * (cum as f64) / total).clamp_or_lo(0.0, 1.0);
     if best_cov + 1e-14 < target {
         return (1, best_cov);
     }
     for k in 2..=half_m {
         cum += ways[k - 1];
-        let cov = (1.0 - 2.0 * (cum as f64) / total).clamp(0.0, 1.0);
+        let cov = (1.0 - 2.0 * (cum as f64) / total).clamp_or_lo(0.0, 1.0);
         if cov + 1e-14 >= target {
             best_k = k;
             best_cov = cov;
@@ -1773,7 +1774,7 @@ pub(crate) fn wilcoxon_exact_hl_ci_rank(n: usize, confidence: ConfidenceLevel) -
 pub(crate) fn wilcoxon_max_achievable_coverage_percent(n: usize) -> Option<f64> {
     if (1..=30).contains(&n) {
         let total = (1_u64 << n) as f64;
-        Some(100.0 * (1.0 - 2.0 / total).clamp(0.0, 1.0))
+        Some(100.0 * (1.0 - 2.0 / total).clamp_or_lo(0.0, 1.0))
     } else {
         None
     }
@@ -1898,7 +1899,7 @@ pub(crate) fn ks_asymptotic_p(lambda: f64) -> f64 {
             break;
         }
     }
-    (2.0 * sum).clamp(0.0, 1.0)
+    (2.0 * sum).clamp_or_lo(0.0, 1.0)
 }
 
 // ============================================================================
@@ -2183,7 +2184,7 @@ fn append_row_descriptive_stats(
         let sd = if vals.len() >= 2 { moments.sample_sd().ok() } else { None };
         let min_v = vals.iter().copied().fold(f64::INFINITY, f64::min);
         let max_v = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        tab.push_row(label, [num_cell(vals.len() as f64), num_cell(moments.mean), opt_num_cell(sd), num_cell(min_v), num_cell(max_v)]);
+        tab.push_row(label, [count_cell(vals.len()), num_cell(moments.mean), opt_num_cell(sd), num_cell(min_v), num_cell(max_v)]);
         row_count += 1;
     }
 
@@ -2259,7 +2260,7 @@ fn build_normal_qq_tab(raw_series: &[IndexedRawSeries]) -> Result<Option<ResultT
             };
             tab.push_row(
                 format!("{label} #{}", idx + 1),
-                [text_cell(label.clone()), num_cell((idx + 1) as f64), num_cell(exp_n), num_cell(obs_n), opt_num_cell(exp_ln), opt_num_cell(obs_ln)],
+                [text_cell(label.clone()), count_cell(idx + 1), num_cell(exp_n), num_cell(obs_n), opt_num_cell(exp_ln), opt_num_cell(obs_ln)],
             );
             row_count += 1;
         }
@@ -2299,7 +2300,7 @@ fn build_lognormal_qq_tab(raw_series: &[IndexedRawSeries]) -> Result<Option<Resu
                 format!("{label} #{}", idx + 1),
                 [
                     text_cell(label.clone()),
-                    num_cell((idx + 1) as f64),
+                    count_cell(idx + 1),
                     num_cell(exp_ln),
                     num_cell(obs_ln),
                     if exp_orig.is_finite() { num_cell(exp_orig) } else { ResultCell::Empty },
@@ -2360,7 +2361,7 @@ fn populate_pooled_descriptive_sheet(
     }
     let mut tab = TabBuilder::new("desc-pooled", "Descriptive Statistics (Pooled)", ResultTabKind::DescriptiveSummary)
         .headers(pooled.iter().map(|p| p.label.as_str()))
-        .row("Entered summary rows", pooled.iter().map(|p| num_cell(p.point_count as f64)))
+        .row("Entered summary rows", pooled.iter().map(|p| count_cell(p.point_count)))
         .row("Total N", pooled.iter().map(|p| num_cell(p.total_n)));
     if visible.mean_sd_sem {
         tab.push_row("Pooled Mean", pooled.iter().map(|p| num_cell(p.mean))).push_row("Pooled SD", pooled.iter().map(|p| opt_num_cell(p.sd)));
@@ -2475,7 +2476,7 @@ fn populate_spread_only_descriptive_sheet(
 
     let mut tab = TabBuilder::new("desc-summary-no-n", "Descriptive Statistics (No N)", ResultTabKind::DescriptiveSummary)
         .headers(summaries.iter().map(|s| s.label.as_str()))
-        .row("Entered summary rows", summaries.iter().map(|s| num_cell(s.row_count as f64)));
+        .row("Entered summary rows", summaries.iter().map(|s| count_cell(s.row_count)));
     if visible.min_max_range {
         tab.push_row("Minimum (entered means)", summaries.iter().map(|s| num_cell(s.min_mean)));
     }
@@ -2631,7 +2632,7 @@ fn populate_interval_summary_descriptive_sheet(
         SubcolumnMode::MedianIqr => {
             let mut tab = TabBuilder::new("desc-summary-median-iqr", "Descriptive Statistics (Median & IQR)", ResultTabKind::DescriptiveSummary)
                 .headers(summaries.iter().map(|s| s.label.as_str()))
-                .row("Entered summary rows", summaries.iter().map(|s| num_cell(s.row_count as f64)));
+                .row("Entered summary rows", summaries.iter().map(|s| count_cell(s.row_count)));
             if visible.min_max_range {
                 tab.push_row("Minimum (entered medians)", summaries.iter().map(|s| num_cell(s.min_center)));
             }
@@ -2655,7 +2656,7 @@ fn populate_interval_summary_descriptive_sheet(
         SubcolumnMode::UpperLowerLimits => {
             let mut tab = TabBuilder::new("desc-summary-limits", "Descriptive Statistics (Upper / Lower Limits)", ResultTabKind::DescriptiveSummary)
                 .headers(summaries.iter().map(|s| s.label.as_str()))
-                .row("Entered summary rows", summaries.iter().map(|s| num_cell(s.row_count as f64)));
+                .row("Entered summary rows", summaries.iter().map(|s| count_cell(s.row_count)));
             if visible.min_max_range {
                 tab.push_row("Minimum (entered means)", summaries.iter().map(|s| num_cell(s.min_center)));
             }
@@ -2682,7 +2683,7 @@ fn populate_interval_summary_descriptive_sheet(
             let mut tab =
                 TabBuilder::new("desc-summary-interval", "Descriptive Statistics (Asymmetric Error Bounds)", ResultTabKind::DescriptiveSummary)
                     .headers(summaries.iter().map(|s| s.label.as_str()))
-                    .row("Entered summary rows", summaries.iter().map(|s| num_cell(s.row_count as f64)));
+                    .row("Entered summary rows", summaries.iter().map(|s| count_cell(s.row_count)));
             if visible.min_max_range {
                 tab.push_row("Minimum (entered means)", summaries.iter().map(|s| num_cell(s.min_center)));
             }
@@ -2727,8 +2728,8 @@ fn build_descriptive_tab(summaries: &[DescriptiveSummary], conf: ConfidenceLevel
     let pct = conf.percent();
     let mut tab = TabBuilder::new("desc-summary", "Descriptive Statistics", ResultTabKind::DescriptiveSummary)
         .headers(summaries.iter().map(|s| s.label.as_str()))
-        .row("Number of values", summaries.iter().map(|s| num_cell(s.n as f64)))
-        .row("Excluded values", summaries.iter().map(|s| num_cell(s.excluded_count as f64)));
+        .row("Number of values", summaries.iter().map(|s| count_cell(s.n)))
+        .row("Excluded values", summaries.iter().map(|s| count_cell(s.excluded_count)));
     if visible.min_max_range {
         tab.push_row("Minimum", summaries.iter().map(|s| num_cell(s.min)));
     }
@@ -2902,7 +2903,7 @@ fn build_normality_tab(summaries: &[DescriptiveSummary], batteries: &[NormalityB
     };
     TabBuilder::new("normality", "Normality & Lognormality Tests", ResultTabKind::Diagnostics)
         .headers(summaries.iter().map(|s| s.label.as_str()))
-        .row("Number of impossible (<=0)", batteries.iter().map(|b| num_cell(b.n_impossible_nonpositive as f64)))
+        .row("Number of impossible (<=0)", batteries.iter().map(|b| count_cell(b.n_impossible_nonpositive)))
         .row("D'Agostino-Pearson K2", stat_cells(|b| b.dagostino_pearson.as_ref()))
         .row("D'Agostino-Pearson P", p_cells(|b| b.dagostino_pearson.as_ref()))
         .row("Shapiro-Wilk W", stat_cells(|b| b.shapiro_wilk.as_ref()))
@@ -3026,7 +3027,7 @@ pub fn run_outlier_analysis(sheet: &DataSheet, spec: &AnalysisSpec, outlier_spec
             let stat_cell = if f.score.is_infinite() { text_cell("∞") } else { num_cell(f.score) };
             tab.push_row(
                 format!("Outlier {total_flagged}"),
-                [text_cell(series.label.clone()), num_cell(table_row_1based as f64), num_cell(f.value), stat_cell, num_cell(f.threshold_or_p)],
+                [text_cell(series.label.clone()), count_cell(table_row_1based), num_cell(f.value), stat_cell, num_cell(f.threshold_or_p)],
             );
         }
     }

@@ -8,6 +8,7 @@
 //! - Zar, J. H. (2010). *Biostatistical Analysis* (5th ed.). Pearson Prentice Hall.
 
 use curvebook_doc::SumOfSquaresType;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::f_sf;
 use curvebook_math::linalg::matrix::MAX_MATRIX_ELEMENTS;
 use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, sym_eigen};
@@ -46,7 +47,7 @@ pub(in crate::anova) fn plan_factorial_design_subsets(
     if n_factors == 0 {
         return Ok((Vec::new(), 1));
     }
-    let order_cap = max_interaction_order.clamp(1, n_factors);
+    let order_cap = max_interaction_order.clamp_or_lo(1, n_factors);
     // DP over elementary symmetric polynomials:
     // term_dp[k] = C(seen, k), col_dp[k] = sum_{|S|=k} prod_{f in S} (levels_f - 1).
     let mut term_dp = vec![0_usize; order_cap + 1];

@@ -1,5 +1,6 @@
 //! Native `egui` multi-tab reactive `ResultSheet` viewer (`docs/planning/gui-layout-spec.md` §8.10, `R15.3`).
 
+use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{AnalysisKind, CiBound, PValueFormat, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId};
@@ -9,6 +10,7 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{AssumptionDiagnosticBanner, ResultSheetViewState};
+use crate::egui_shell::sheet_find_bar::ResultFindMatchKind;
 use crate::egui_shell::ui_kit::{
     ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, ghost_action_button, paint_dashed_rect_stroke,
     show_tooltip, show_tooltip_for_control, underline_tab_button,
@@ -62,6 +64,10 @@ impl ResultTabCategory {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResultsFindHighlight {
     pub tab_idx: usize,
+    pub active_header: Option<usize>,
+    pub matching_headers: BTreeSet<usize>,
+    pub active_row_label: Option<usize>,
+    pub matching_row_labels: BTreeSet<usize>,
     pub active_match: Option<(usize, usize)>,
     pub matching_cells: BTreeSet<(usize, usize)>,
 }
@@ -113,7 +119,7 @@ pub struct ResultsViewEguiState {
     pub tab_strip_scroll_x: f32,
     pub tab_overflow_open: bool,
     pub active_find_matches: Option<ResultsFindHighlight>,
-    pub pending_scroll_to_match: Option<(SheetId, usize, usize, usize)>,
+    pub pending_scroll_to_match: Option<(SheetId, usize, ResultFindMatchKind, usize, usize)>,
     /// Per-sheet active tab index so split-pane secondary `ResultSheet` views switch tabs independently.
     pub per_sheet_active_tab: BTreeMap<SheetId, usize>,
     /// Last `(sheet_id, tab_index)` observed from `app.canvas_dialogs.result_view.active_tab_index` on the primary sheet.
@@ -138,7 +144,7 @@ pub struct ResultsViewEguiState {
     pub graph_picker_open_sheet: Option<SheetId>,
     /// Deferred horizontal match scroll target until column x-offsets are resolved.
     #[doc(hidden)]
-    pub pending_scroll_to_match_col: Option<(SheetId, usize, usize)>,
+    pub pending_scroll_to_match_col: Option<(SheetId, usize, ResultFindMatchKind, usize)>,
 }
 
 impl ResultsViewEguiState {
@@ -157,14 +163,16 @@ impl ResultsViewEguiState {
         self.natural_table_widths.get(&(sheet_id.clone(), tab_idx)).copied()
     }
 
-    /// Request scrolling the results table to `(tab_idx, row_idx, col_idx)` and selecting that cell.
-    pub fn scroll_to_match(&mut self, sheet_id: SheetId, tab_idx: usize, row_idx: usize, col_idx: usize) {
+    /// Request scrolling the results table to `(tab_idx, kind, row_idx, col_idx)` and selecting data cells.
+    pub fn scroll_to_match(&mut self, sheet_id: SheetId, tab_idx: usize, kind: ResultFindMatchKind, row_idx: usize, col_idx: usize) {
         self.per_sheet_active_tab.insert(sheet_id.clone(), tab_idx);
-        self.selection_anchor = Some((sheet_id.clone(), tab_idx, row_idx, col_idx));
-        self.selected_cell = Some((sheet_id.clone(), tab_idx, row_idx, col_idx));
-        self.selection_sync_needed = true;
-        self.pending_scroll_to_match = Some((sheet_id.clone(), tab_idx, row_idx, col_idx));
-        self.pending_scroll_to_match_col = Some((sheet_id, tab_idx, col_idx));
+        if kind == ResultFindMatchKind::DataCell {
+            self.selection_anchor = Some((sheet_id.clone(), tab_idx, row_idx, col_idx));
+            self.selected_cell = Some((sheet_id.clone(), tab_idx, row_idx, col_idx));
+            self.selection_sync_needed = true;
+        }
+        self.pending_scroll_to_match = Some((sheet_id.clone(), tab_idx, kind, row_idx, col_idx));
+        self.pending_scroll_to_match_col = Some((sheet_id, tab_idx, kind, col_idx));
     }
 
     /// Active rectangular selection `(min_row, max_row, min_col, max_col)` when bound to `(sheet_id, tab_idx)`.
@@ -209,7 +217,7 @@ fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &[u8]) -> bool 
 
 fn result_cell_is_ambiguous(cell: &ResultCell, is_survival_summary: bool) -> bool {
     match cell {
-        ResultCell::Empty | ResultCell::PValue { .. } | ResultCell::Boolean(_) => false,
+        ResultCell::Empty | ResultCell::Integer(_) | ResultCell::PValue { .. } | ResultCell::Boolean(_) => false,
         ResultCell::Number { value, prefix, .. } => value.is_finite() && prefix.as_deref() == Some("~"),
         ResultCell::ConfidenceInterval { lower, upper } => !is_survival_summary && (matches!(lower, CiBound::Open) || matches!(upper, CiBound::Open)),
         ResultCell::Text(s) => {
@@ -259,6 +267,7 @@ fn format_result_cell_semantic_localized(
             let is_amb = prefix.as_deref() == Some("~");
             FormattedCellDisplay { text: base, is_ambiguous: is_amb, is_significant: false, is_muted: false }
         }
+        ResultCell::Integer(n) => FormattedCellDisplay { text: n.to_string(), is_ambiguous: false, is_significant: false, is_muted: false },
         ResultCell::ConfidenceInterval { lower, upper } => {
             if matches!(lower, CiBound::Unavailable) && matches!(upper, CiBound::Unavailable) {
                 FormattedCellDisplay {
@@ -613,7 +622,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
             let f = if idx == active_idx { bold_tab_font.clone() } else { small_font.clone() };
             let g = ui.fonts_mut(|fonts| fonts.layout_no_wrap(tab.title.clone(), f, tokens.text_primary));
             let cap = if idx == active_idx { active_cap } else { inactive_cap };
-            let w = (g.size().x + tab_pad_x * 2.0 + 1.0).clamp(min_tab_w.min(avail_strip_w.max(min_tab_w)), cap);
+            let w = (g.size().x + tab_pad_x * 2.0 + 1.0).clamp_or_lo(min_tab_w.min(avail_strip_w.max(min_tab_w)), cap);
             natural_widths.push(w);
         }
 
@@ -772,23 +781,29 @@ pub(super) fn render_results_view_for_sheet_with_options(
             }
         }
 
-        let (scroll_to_y, scroll_to_x) = if state.pending_scroll_to_match.as_ref().is_some_and(|(sid, t, _, _)| sid == &rs.id && *t == active_idx) {
-            state.pending_scroll_to_match.take().map_or((None, None), |(_, _, target_row, target_col)| {
-                expand_section_containing_row(&rs.id, tab, target_row, &mut state.collapsed_sections);
-                let vis_row = visible_row_index_for_raw_row(&rs.id, tab, target_row, &state.collapsed_sections);
+        let (scroll_to_y, scroll_to_x) = if state.pending_scroll_to_match.as_ref().is_some_and(|(sid, t, _, _, _)| sid == &rs.id && *t == active_idx)
+        {
+            state.pending_scroll_to_match.take().map_or((None, None), |(_, _, target_kind, target_row, target_col)| {
                 let row_stride = 24.0_f32 + ui.spacing().item_spacing.y;
-                #[allow(clippy::cast_precision_loss)]
-                let y = ((vis_row as f32) * row_stride - row_stride * 2.0).max(0.0);
+                let y = if target_kind == ResultFindMatchKind::Header {
+                    0.0
+                } else {
+                    expand_section_containing_row(&rs.id, tab, target_row, &mut state.collapsed_sections);
+                    let vis_row = visible_row_index_for_raw_row(&rs.id, tab, target_row, &state.collapsed_sections);
+                    #[allow(clippy::cast_precision_loss)]
+                    ((vis_row as f32) * row_stride - row_stride * 2.0).max(0.0)
+                };
                 let cached_layout: Option<CachedResultTableLayout> =
                     ui.ctx().data(|d| d.get_temp(Id::unique(("cb_results_col_layout", rs.id.as_str(), active_idx))));
-                let cached_x = cached_layout.as_ref().filter(|c| c.sheet_id == rs.id && c.tab_idx == active_idx).and_then(|c| {
-                    if target_col == 0 {
-                        Some(0.0)
-                    } else {
-                        c.col_x_offsets.get(target_col - 1).map(|&x_left| (x_left - c.row_stub_w - 24.0).max(0.0))
-                    }
-                });
-                let x = cached_x.unwrap_or_else(|| if target_col == 0 { 0.0 } else { ((target_col - 1) as f32) * 128.0 });
+                let cached_x = if target_kind == ResultFindMatchKind::RowLabel {
+                    Some(0.0)
+                } else {
+                    cached_layout
+                        .as_ref()
+                        .filter(|c| c.sheet_id == rs.id && c.tab_idx == active_idx)
+                        .and_then(|c| c.col_x_offsets.get(target_col).map(|&x_left| (x_left - c.row_stub_w - 24.0).max(0.0)))
+                };
+                let x = cached_x.unwrap_or_else(|| if target_kind == ResultFindMatchKind::RowLabel { 0.0 } else { (target_col as f32) * 128.0 });
                 if cached_x.is_some() {
                     state.pending_scroll_to_match_col = None;
                 }
@@ -1485,7 +1500,7 @@ pub(super) fn render_horizontal_line_comparison_popup(
     let Some(readout) = state.compare_horizontal_cached.as_ref().filter(|c| &c.sheet_id == sheet_id).cloned() else {
         return;
     };
-    let pop_w = (anchor_rect.width() - 16.0).clamp(240.0, 560.0);
+    let pop_w = (anchor_rect.width() - 16.0).clamp_or_lo(240.0, 560.0);
     let pop_x = anchor_rect.left() + 8.0;
     let (pivot, pop_pos) = if above {
         (egui::Align2::LEFT_BOTTOM, pos2(pop_x, (anchor_rect.top() - 4.0).max(48.0)))
@@ -1732,7 +1747,7 @@ fn render_standalone_nl_diagnostic_banner(
     });
 
     if enabled && state.standalone_banner_why_open.as_ref() == Some(&rs.id) && !banner.limitation_note.is_empty() {
-        let pop_w = (banner_rect.width() - 16.0).clamp(200.0, 520.0);
+        let pop_w = (banner_rect.width() - 16.0).clamp_or_lo(200.0, 520.0);
         egui::Area::new(Id::unique(("results_standalone_why", rs.id.as_str())))
             .order(egui::Order::Middle)
             .fixed_pos(pos2(banner_rect.left() + 8.0, banner_rect.bottom() + 2.0))
@@ -1741,7 +1756,7 @@ fn render_standalone_nl_diagnostic_banner(
                     inner_ui.set_width(pop_w);
                     inner_ui.add(egui::Label::new(RichText::new(&banner.limitation_note).small().color(tokens.text_primary)).wrap().selectable(true));
                     inner_ui.add_space(4.0);
-                    if inner_ui.small_button("Copy").clicked() {
+                    if inner_ui.small_button(tr(tokens.locale, "results.methods_copy")).clicked() {
                         inner_ui.ctx().copy_text(format!("{}\n{}", banner.summary, banner.limitation_note));
                     }
                 });
@@ -2003,7 +2018,7 @@ fn classify_col_tier(header: &str, sampled_cells: &[&ResultCell]) -> (ColTier, f
         "t (",
     ];
     let is_primary_header = PRIMARY_TERMS.iter().any(|term| lower.contains(term));
-    let has_numeric_or_p = sampled_cells.iter().any(|c| matches!(c, ResultCell::PValue { .. } | ResultCell::Number { .. }));
+    let has_numeric_or_p = sampled_cells.iter().any(|c| matches!(c, ResultCell::PValue { .. } | ResultCell::Number { .. } | ResultCell::Integer(_)));
     if is_primary_header || has_numeric_or_p {
         return (ColTier::Primary, 92.0, 180.0);
     }
@@ -2124,7 +2139,7 @@ fn compute_or_reuse_table_layout(
     }
     let stub_min = 120.0_f32;
     let stub_max = 260.0_f32;
-    natural_stub_w = natural_stub_w.clamp(stub_min, stub_max);
+    natural_stub_w = natural_stub_w.clamp_or_lo(stub_min, stub_max);
 
     let mut tiers = Vec::with_capacity(num_cols + 1);
     let mut min_ws = Vec::with_capacity(num_cols + 1);
@@ -2155,7 +2170,7 @@ fn compute_or_reuse_table_layout(
         tiers.push(tier);
         min_ws.push(tier_min);
         max_ws.push(tier_max);
-        natural_ws.push(max_text_w.clamp(tier_min, tier_max));
+        natural_ws.push(max_text_w.clamp_or_lo(tier_min, tier_max));
     }
 
     let natural_table_width_pt: f32 = natural_ws.iter().sum();
@@ -2269,7 +2284,13 @@ fn diagnostic_metric_summary(locale: &str, label: &str) -> Option<&'static str> 
     }
 }
 
-fn render_result_table_header(ui: &mut egui::Ui, tab: &ResultTab, tokens: &Tokens, layout: ResultTableLayout<'_>) {
+fn render_result_table_header(
+    ui: &mut egui::Ui,
+    tab: &ResultTab,
+    tokens: &Tokens,
+    layout: ResultTableLayout<'_>,
+    find_hl: Option<&ResultsFindHighlight>,
+) {
     let hdr_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
     let hdr_vis = hdr_rect.intersect(layout.visible_clip);
     if hdr_vis.width() < 4.0 || hdr_vis.height() < 4.0 {
@@ -2306,6 +2327,9 @@ fn render_result_table_header(ui: &mut egui::Ui, tab: &ResultTab, tokens: &Token
         if cell_vis.width() < 4.0 || cell_vis.height() < 4.0 {
             continue;
         }
+        let hdr_active = find_hl.is_some_and(|h| h.active_header == Some(c_idx));
+        let hdr_match = hdr_active || find_hl.is_some_and(|h| h.matching_headers.contains(&c_idx));
+        paint_result_find_overlay(ui, tokens, cell_rect, cell_vis, hdr_match, hdr_active);
         hdr_painter.line_segment([cell_rect.left_top(), cell_rect.left_bottom()], Stroke::new(1.0, tokens.divider));
         let h_txt = tab.column_headers.get(c_idx).map_or("", String::as_str);
         let fallback_col = format!("Col {}", c_idx + 1);
@@ -2354,6 +2378,10 @@ fn render_result_section_row(
     }
     let sec_painter = ui.painter().with_clip_rect(sec_vis);
     sec_painter.rect_filled(sec_vis, CornerRadius::ZERO, tokens.panel_bg);
+    let stub_hl = state.active_find_matches.as_ref().filter(|h| h.tab_idx == state.active_tab_for_sheet(&rs.id, rs.tabs.len(), 0));
+    let sec_active = stub_hl.is_some_and(|h| h.active_row_label == Some(r_idx));
+    let sec_match = sec_active || stub_hl.is_some_and(|h| h.matching_row_labels.contains(&r_idx));
+    paint_result_find_overlay(ui, tokens, sec_rect, sec_vis, sec_match, sec_active);
     sec_painter.rect_stroke(sec_rect, CornerRadius::ZERO, Stroke::new(1.0, tokens.divider), StrokeKind::Inside);
 
     let chevron = if is_collapsed { "▸" } else { "▾" };
@@ -2488,6 +2516,10 @@ fn render_result_data_row(
     let stub_rect = Rect::from_min_size(row_rect.min, vec2(layout.row_stub_w, layout.row_h));
     let stub_vis = stub_rect.intersect(row_vis);
     if stub_vis.width() >= 4.0 {
+        let stub_hl = state.active_find_matches.as_ref().filter(|h| h.tab_idx == active_tab_idx);
+        let stub_active = stub_hl.is_some_and(|h| h.active_row_label == Some(r_idx));
+        let stub_match = stub_active || stub_hl.is_some_and(|h| h.matching_row_labels.contains(&r_idx));
+        paint_result_find_overlay(ui, tokens, stub_rect, stub_vis, stub_match, stub_active);
         let stub_elided = paint_table_cell_text(
             ui,
             stub_rect,
@@ -2567,6 +2599,18 @@ fn render_result_data_row(
     }
 }
 
+fn paint_result_find_overlay(ui: &egui::Ui, tokens: &Tokens, cell_rect: Rect, cell_vis: Rect, find_match: bool, find_active: bool) {
+    if !find_match {
+        return;
+    }
+    let cell_painter = ui.painter().with_clip_rect(cell_vis);
+    let tint = tokens.warning.linear_multiply(if find_active { 0.38 } else { 0.22 });
+    cell_painter.rect_filled(cell_vis, CornerRadius::ZERO, tint);
+    if find_active {
+        cell_painter.rect_stroke(cell_rect, CornerRadius::ZERO, Stroke::new(2.0, tokens.accent), StrokeKind::Inside);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_result_cell_selection_and_find(
     ui: &mut egui::Ui,
@@ -2588,13 +2632,8 @@ fn paint_result_cell_selection_and_find(
         let sel_fill = if pane_focused { tokens.active_bg } else { tokens.selection_unemphasized_bg };
         cell_painter.rect_filled(cell_vis, CornerRadius::ZERO, sel_fill);
     }
-    if find_match {
-        let tint = tokens.warning.linear_multiply(if find_active { 0.38 } else { 0.22 });
-        cell_painter.rect_filled(cell_vis, CornerRadius::ZERO, tint);
-    }
-    if find_active {
-        cell_painter.rect_stroke(cell_rect, CornerRadius::ZERO, Stroke::new(2.0, tokens.accent), StrokeKind::Inside);
-    } else if selected {
+    paint_result_find_overlay(ui, tokens, cell_rect, cell_vis, find_match, find_active);
+    if !find_active && selected {
         if pane_focused {
             let focus_w = if is_focused_cell { 1.5 } else { 1.0 };
             cell_painter.rect_stroke(cell_rect, CornerRadius::ZERO, Stroke::new(focus_w, tokens.accent), StrokeKind::Inside);
@@ -2861,14 +2900,16 @@ fn render_result_tab_table(
     state.last_natural_table_width_pt = natural_table_width_pt;
     state.natural_table_widths.insert((rs.id.clone(), active_tab_idx), natural_table_width_pt);
 
-    if let Some((ref m_sid, m_tab, target_col)) = state.pending_scroll_to_match_col
+    if let Some((ref m_sid, m_tab, m_kind, target_col)) = state.pending_scroll_to_match_col
         && m_sid == &rs.id
         && m_tab == active_tab_idx
     {
         state.pending_scroll_to_match_col = None;
-        if target_col > 0 && target_col - 1 < num_cols {
-            let x_left = col_x_offsets[target_col - 1];
-            let col_w = col_widths[target_col - 1];
+        if m_kind == ResultFindMatchKind::RowLabel {
+            ui.scroll_to_rect(Rect::from_min_size(pos2(table_origin_x, viewport.top()), vec2(row_stub_w, row_h)), None);
+        } else if target_col < num_cols {
+            let x_left = col_x_offsets[target_col];
+            let col_w = col_widths[target_col];
             ui.scroll_to_rect(Rect::from_min_size(pos2(table_origin_x + x_left, viewport.top()), vec2(col_w, row_h)), None);
         }
     }
@@ -2890,7 +2931,8 @@ fn render_result_tab_table(
         high_contrast,
     };
 
-    render_result_table_header(ui, tab, tokens, layout);
+    let hdr_find_hl = state.active_find_matches.as_ref().filter(|h| h.tab_idx == active_tab_idx);
+    render_result_table_header(ui, tab, tokens, layout, hdr_find_hl);
 
     let is_section_at = |r_idx: usize| -> bool {
         let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
@@ -3048,7 +3090,8 @@ fn render_failed_result_banner(
     let ResultStatus::Failed { code, message } = &rs.status else {
         return;
     };
-    let fail_msg = format!("Analysis failed ({}): {message}", code.as_str());
+    let failed_prefix = tr(tokens.locale, "results.analysis_failed");
+    let fail_msg = format!("{failed_prefix} ({}): {message}", code.as_str());
     let banner_h = 30.0_f32;
     let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), banner_h)).1;
     let fill = rgba8_to_color32(lerp_oklab(color32_to_rgba8(tokens.surface_bg), color32_to_rgba8(tokens.link_red), 0.12));
@@ -3083,14 +3126,15 @@ fn render_failed_result_banner(
     );
 
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
-        let edit_btn = btns.add_enabled(enabled, egui::Button::new(RichText::new("Edit Parameters").small()));
+        let edit_lbl = tr(tokens.locale, "results.edit_params");
+        let edit_btn = btns.add_enabled(enabled, egui::Button::new(RichText::new(edit_lbl).small()));
         meta.record_response(
             btns,
             &edit_btn,
             FrameInspectEntryInput {
                 widget_id: "result.failed.edit_params",
                 role: "button",
-                label: "Edit Parameters",
+                label: edit_lbl,
                 command_id: Some("ui.editParams.open"),
                 value: None,
                 enabled,
@@ -3103,14 +3147,15 @@ fn render_failed_result_banner(
         if edit_btn.clicked() && enabled {
             intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
         }
-        let copy_btn = btns.add_enabled(enabled, egui::Button::new(RichText::new("Copy").small()));
+        let copy_lbl = tr(tokens.locale, "results.methods_copy");
+        let copy_btn = btns.add_enabled(enabled, egui::Button::new(RichText::new(copy_lbl).small()));
         meta.record_response(
             btns,
             &copy_btn,
             FrameInspectEntryInput {
                 widget_id: "result.failed.copy",
                 role: "button",
-                label: "Copy",
+                label: copy_lbl,
                 command_id: None,
                 value: None,
                 enabled,
@@ -3139,7 +3184,8 @@ fn render_empty_or_failed_result_body(
         ui.add_space(12.0);
         match &rs.status {
             ResultStatus::Failed { code, message } => {
-                let fail_msg = format!("Analysis failed ({}): {message}", code.as_str());
+                let failed_prefix = tr(tokens.locale, "results.analysis_failed");
+                let fail_msg = format!("{failed_prefix} ({}): {message}", code.as_str());
                 let lbl = ui.add(egui::Label::new(RichText::new(&fail_msg).color(tokens.link_red)).wrap().selectable(true));
                 meta.record_response(
                     ui,
@@ -3157,14 +3203,15 @@ fn render_empty_or_failed_result_body(
                         full_label: None,
                     },
                 );
-                let copy_btn = ui.add_enabled(enabled, egui::Button::new("Copy"));
+                let copy_lbl = tr(tokens.locale, "results.methods_copy");
+                let copy_btn = ui.add_enabled(enabled, egui::Button::new(copy_lbl));
                 meta.record_response(
                     ui,
                     &copy_btn,
                     FrameInspectEntryInput {
                         widget_id: "result.failed.copy",
                         role: "button",
-                        label: "Copy",
+                        label: copy_lbl,
                         command_id: None,
                         value: None,
                         enabled,
@@ -3177,14 +3224,15 @@ fn render_empty_or_failed_result_body(
                 if copy_btn.clicked() && enabled {
                     ui.ctx().copy_text(fail_msg);
                 }
-                let btn = ui.add_enabled(enabled, egui::Button::new("Edit Parameters"));
+                let edit_lbl = tr(tokens.locale, "results.edit_params");
+                let btn = ui.add_enabled(enabled, egui::Button::new(edit_lbl));
                 meta.record_response(
                     ui,
                     &btn,
                     FrameInspectEntryInput {
                         widget_id: "result.failed.edit_params",
                         role: "button",
-                        label: "Edit Parameters",
+                        label: edit_lbl,
                         command_id: Some("ui.editParams.open"),
                         value: None,
                         enabled,
@@ -3202,7 +3250,7 @@ fn render_empty_or_failed_result_body(
                 ui.colored_label(tokens.text_muted, tr_or_fallback(tokens.locale, "w6.view.results.status_pending", "Status: Recalculation pending"));
             }
             ResultStatus::UpToDate => {
-                ui.colored_label(tokens.text_muted, "No tabular output generated for this result sheet.");
+                ui.colored_label(tokens.text_muted, tr(tokens.locale, "results.no_tabular_output"));
             }
             ResultStatus::Imported => {
                 ui.colored_label(
@@ -3252,7 +3300,7 @@ fn paint_table_cell_text(
     let max_x = (clipped.right() - pad_x - size.x).max(min_x);
     let x = match align {
         egui::Align::RIGHT => max_x,
-        egui::Align::Center => (clipped.center().x - size.x * 0.5).clamp(min_x, max_x),
+        egui::Align::Center => (clipped.center().x - size.x * 0.5).clamp_or_lo(min_x, max_x),
         egui::Align::LEFT => min_x,
     };
     let y = rect.center().y - size.y * 0.5;
@@ -3846,5 +3894,65 @@ mod tests {
         let _ = run_pass(Vec::new(), 5.50);
         let (exact_tips, _, _, _, _, _) = run_pass(Vec::new(), 5.55);
         assert!(!exact_tips.iter().any(|t| t.contains("Full precision")), "exact integer must not show Full precision: {exact_tips:?}");
+    }
+
+    #[test]
+    fn results_find_scroll_to_match_navigates_header_row_label_and_cell_accurately() {
+        let mut rv = ResultsViewEguiState::default();
+        let sid = SheetId::new("res-nav");
+
+        // Header match at col 2: sets scroll target without fabricating data-cell selection.
+        rv.scroll_to_match(sid.clone(), 0, ResultFindMatchKind::Header, 0, 2);
+        assert_eq!(rv.selected_cell, None);
+        assert_eq!(rv.pending_scroll_to_match, Some((sid.clone(), 0, ResultFindMatchKind::Header, 0, 2)));
+        assert_eq!(rv.pending_scroll_to_match_col, Some((sid.clone(), 0, ResultFindMatchKind::Header, 2)));
+
+        // RowLabel match at row 3: keeps data-cell selection cleared and targets row stub col=0.
+        rv.scroll_to_match(sid.clone(), 0, ResultFindMatchKind::RowLabel, 3, 0);
+        assert_eq!(rv.selected_cell, None);
+        assert_eq!(rv.pending_scroll_to_match, Some((sid.clone(), 0, ResultFindMatchKind::RowLabel, 3, 0)));
+        assert_eq!(rv.pending_scroll_to_match_col, Some((sid.clone(), 0, ResultFindMatchKind::RowLabel, 0)));
+
+        // DataCell match at (2, 1): selects (2, 1) and queues horizontal scroll to data column 1.
+        rv.scroll_to_match(sid.clone(), 0, ResultFindMatchKind::DataCell, 2, 1);
+        assert_eq!(rv.selected_cell, Some((sid.clone(), 0, 2, 1)));
+        assert_eq!(rv.pending_scroll_to_match_col, Some((sid, 0, ResultFindMatchKind::DataCell, 1)));
+    }
+
+    #[test]
+    fn exact_integer_cells_never_round_to_significant_digits_in_results_view() {
+        let dummy_tab = |id: &str| ResultTab {
+            id: String::from(id),
+            title: String::from(id),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Val")],
+            row_labels: Vec::new(),
+            rows: Vec::new(),
+            footnotes: Vec::new(),
+        };
+
+        let desc_spec = curvebook_doc::DescriptiveSpec { significant_digits: Some(2), ..curvebook_doc::DescriptiveSpec::default() };
+        let mut rs_desc = ResultSheet::new(AnalysisSpec::new("res-desc-sig2", "ds-1", AnalysisKind::DescriptiveStats(desc_spec)).unwrap()).unwrap();
+        rs_desc.status = ResultStatus::UpToDate;
+        let desc_tab = dummy_tab("desc-summary");
+        assert_eq!(format_result_cell_display_text(&ResultCell::Integer(123), &rs_desc, &desc_tab), "123");
+        assert_ne!(format_result_cell_display_text(&ResultCell::Integer(123), &rs_desc, &desc_tab), "120");
+        assert_eq!(format_result_cell_display_text(&ResultCell::Number { value: 12.0, prefix: None, units: None }, &rs_desc, &desc_tab), "12");
+
+        let mut nl_spec = NonlinearFitSpec::new("straight_line");
+        nl_spec.output_significant_digits = Some(3);
+        let mut rs_nl = ResultSheet::new(AnalysisSpec::new("res-nl-sig3", "ds-1", AnalysisKind::NonlinearRegression(nl_spec)).unwrap()).unwrap();
+        rs_nl.status = ResultStatus::UpToDate;
+        let nl_tab = dummy_tab("nonlinear_gof");
+        assert_eq!(format_result_cell_display_text(&ResultCell::Integer(1234), &rs_nl, &nl_tab), "1234");
+        assert_ne!(format_result_cell_display_text(&ResultCell::Integer(1234), &rs_nl, &nl_tab), "1230");
+        assert_eq!(format_result_cell_display_text(&ResultCell::Number { value: 12.0, prefix: None, units: None }, &rs_nl, &nl_tab), "12.0");
+
+        let fmt_4 =
+            format_result_cell_semantic(&ResultCell::Number { value: 12.0, prefix: None, units: None }, PValueFormat::FourDecimal, false, Some(4));
+        assert_eq!(fmt_4.text, "12.00");
+        let int_disp = format_result_cell_semantic(&ResultCell::Integer(1234), PValueFormat::FourDecimal, false, Some(3));
+        assert_eq!(int_disp.text, "1234");
+        assert!(!int_disp.is_ambiguous && !int_disp.is_muted);
     }
 }

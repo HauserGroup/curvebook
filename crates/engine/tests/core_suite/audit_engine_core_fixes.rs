@@ -21,10 +21,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 fn find_tab_metric(session: &Session, res_id: &str, metric_label: &str) -> Option<f64> {
     let tab = rs(session, res_id).tabs.first()?;
     let idx = tab.row_labels.iter().position(|lbl| lbl.eq_ignore_ascii_case(metric_label))?;
-    tab.rows.get(idx)?.iter().find_map(|c| match c {
-        ResultCell::Number { value, .. } => Some(*value),
-        _ => None,
-    })
+    tab.rows.get(idx)?.iter().find_map(ResultCell::as_f64)
 }
 
 #[test]

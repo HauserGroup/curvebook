@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::rust_lex::{
-    CfgTestSubmoduleCache, count_newlines, find_char_literal_span, find_raw_string_span, is_cfg_test_only, is_ident_byte, skip_block_comment_end,
-    skip_line_comment_end, skip_quoted_string_end,
+    CfgTestSubmoduleCache, blank_comments_and_literals, count_newlines, find_char_literal_span, find_matching_delim, find_raw_string_span,
+    is_cfg_test_only, is_ident_byte, skip_block_comment_end, skip_line_comment_end, skip_quoted_string_end,
 };
 use crate::scan_util::{format_error_list, is_real_dir, is_regular_file, read_dir_paths_sorted, rel_slash};
 
@@ -153,6 +153,7 @@ pub fn check_workspace_with_allowlist(
             }
         }
     }
+    check_d1_test_oracles(root, src_dirs, &mut violations)?;
     violations.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.line.cmp(&b.line)).then_with(|| a.detail.cmp(&b.detail)));
     Ok((stats, violations))
 }
@@ -552,6 +553,457 @@ fn lex_attribute(source: &str, start: usize, line: &mut usize, tokens: &mut Vec<
     i
 }
 
+// Bounded grandfathered pre-existing D1 test files containing hardcoded oracle assertions without
+// an inline `// oracle: <source>` comment (Structural Fix #2). Never grow counts; annotate new tests.
+const GRANDFATHERED_LEGACY_D1_ORACLE_TESTS: &[(&str, usize)] = &[
+    ("crates/fit/src/result.rs", 4),
+    ("crates/fit/tests/core_suite/audit_dsl_fixes.rs", 3),
+    ("crates/fit/tests/core_suite/audit_p3_sec08.rs", 1),
+    ("crates/fit/tests/core_suite/audit_solver_fixes.rs", 4),
+    ("crates/fit/tests/core_suite/d1_edge_matrix.rs", 7),
+    ("crates/fit/tests/core_suite/r46_linear_oracles.rs", 19),
+    ("crates/fit/tests/core_suite/r46_solver_oracles.rs", 8),
+    ("crates/math/src/dist/dunnett.rs", 2),
+    ("crates/math/src/dist/studentized_range.rs", 8),
+    ("crates/math/src/dist/survival_power.rs", 2),
+    ("crates/math/src/pvalue.rs", 3),
+    ("crates/math/src/roots.rs", 1),
+    ("crates/math/src/special/bessel.rs", 8),
+    ("crates/math/src/special/erf.rs", 6),
+    ("crates/math/src/special/hypergeom.rs", 1),
+    ("crates/math/tests/math_suite/audit_r1_s4b_math_spec.rs", 1),
+    ("crates/math/tests/math_suite/d1_distribution_tails.rs", 3),
+    ("crates/math/tests/math_suite/rv_ledger_math.rs", 7),
+    ("crates/stats/src/anova/ancova.rs", 37),
+    ("crates/stats/src/anova/posthoc.rs", 2),
+    ("crates/stats/src/categorical/ratios_nnt.rs", 9),
+    ("crates/stats/src/multivariate/correlation.rs", 6),
+    ("crates/stats/tests/core_suite/audit_anova_multiplicity_fixes.rs", 37),
+    ("crates/stats/tests/core_suite/audit_cat_roc_pow_fixes.rs", 23),
+    ("crates/stats/tests/core_suite/audit_reg_surv_mv_fixes.rs", 11),
+    ("crates/stats/tests/core_suite/d1_edge_matrix.rs", 90),
+    ("crates/stats/tests/core_suite/d1_poisson_cox_result_sheets.rs", 6),
+    ("crates/stats/tests/core_suite/frequency_distribution.rs", 4),
+    ("crates/stats/tests/core_suite/manova_cif_cmh_scheffe_oracles.rs", 63),
+    ("crates/stats/tests/core_suite/r34_unstructured_reml_oracles.rs", 38),
+    ("crates/stats/tests/core_suite/r35_power_multiplicity_oracles.rs", 3),
+    ("crates/stats/tests/core_suite/r35_survival_twogroup_oracles.rs", 38),
+    ("crates/stats/tests/core_suite/r36_rm_reml_oracles.rs", 67),
+    ("crates/stats/tests/core_suite/summary_mode_matrix_oracles.rs", 4),
+    ("crates/stats/tests/core_suite/wave21_r97_r912_clustering.rs", 5),
+    ("crates/transform/src/spline.rs", 1),
+    ("crates/transform/tests/transform_suite/d1_curve_transforms.rs", 3),
+    ("crates/transform/tests/transform_suite/d1_normalization.rs", 1),
+    ("crates/transform/tests/transform_suite/r17_7_auc.rs", 2),
+    ("crates/transform/tests/transform_suite/unit_transform.rs", 2),
+];
+
+fn check_d1_test_oracles(root: &Path, src_dirs: &[&str], violations: &mut Vec<CitationViolation>) -> Result<(), String> {
+    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
+    let mut test_files = Vec::new();
+    for &src_rel in src_dirs {
+        let src_dir = root.join(src_rel);
+        if is_real_dir(&src_dir) {
+            let mut src_rs = Vec::new();
+            collect_rs_files_fail_closed(root, &src_dir, violations, &mut src_rs)?;
+            for rel in src_rs {
+                let whole_file = cfg_test_cache.is_cfg_test_only_submodule(root, &rel);
+                test_files.push((rel, whole_file));
+            }
+        }
+        if let Some(crate_rel) = src_rel.strip_suffix("/src") {
+            let tests_dir = root.join(crate_rel).join("tests");
+            if is_real_dir(&tests_dir) {
+                let mut t_rs = Vec::new();
+                collect_rs_files_fail_closed(root, &tests_dir, violations, &mut t_rs)?;
+                test_files.extend(t_rs.into_iter().map(|r| (r, true)));
+            }
+        }
+    }
+    test_files.sort();
+    test_files.dedup();
+    for (rel, whole_file) in test_files {
+        let raw = std::fs::read_to_string(root.join(&rel)).map_err(|e| format!("{rel}: {e}"))?;
+        if file_loads_reference_oracles(&raw) {
+            continue;
+        }
+        let unannotated = find_unannotated_d1_oracle_assertions(&raw, whole_file);
+        if unannotated.is_empty() {
+            continue;
+        }
+        if let Some(&(_, cap)) = GRANDFATHERED_LEGACY_D1_ORACLE_TESTS.iter().find(|&&(p, _)| p == rel.as_str()) {
+            if unannotated.len() > cap {
+                for (ln, lit) in unannotated.into_iter().skip(cap) {
+                    push_cit(
+                        violations,
+                        &rel,
+                        ln,
+                        format!(
+                            "D1 test assertion compares against non-trivial numeric literal `{lit}` beyond legacy cap {cap}; cite `// oracle: <source>` within 3 lines or load from `tests/reference/`"
+                        ),
+                    );
+                }
+            }
+        } else {
+            for (ln, lit) in unannotated {
+                push_cit(
+                    violations,
+                    &rel,
+                    ln,
+                    format!(
+                        "D1 test assertion compares against non-trivial numeric literal `{lit}` without `tests/reference/` / `nist_strd` loader or `// oracle: <source>` within 3 lines"
+                    ),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn file_loads_reference_oracles(raw: &str) -> bool {
+    ["tests/reference", "nist_strd", "include_str!(", "load_reference", "read_to_string", "oracle_dataset", "reference_dir", "load_oracle"]
+        .iter()
+        .any(|m| raw.contains(m))
+}
+
+fn has_oracle_comment_near(raw_lines: &[&str], stmt_line: usize, lit_line: usize) -> bool {
+    let start = stmt_line.saturating_sub(4);
+    let end = lit_line.min(raw_lines.len());
+    raw_lines[start..end].iter().any(|line| {
+        line.find("//").is_some_and(|c| {
+            let comment = line.get(c + 2..).unwrap_or("").trim_start();
+            comment.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("oracle:"))
+                && comment.get(7..).is_some_and(|tail| tail.chars().any(|ch| ch.is_ascii_alphanumeric()))
+        })
+    })
+}
+
+fn test_code_ranges(blanked: &str, whole_file: bool) -> Vec<(usize, usize)> {
+    if whole_file {
+        return vec![(0, blanked.len())];
+    }
+    let bytes = blanked.as_bytes();
+    let (mut ranges, mut i) = (Vec::new(), 0usize);
+    while i < bytes.len() {
+        if bytes[i] == b'#'
+            && bytes.get(i + 1) == Some(&b'[')
+            && let Some(attr_end) = find_matching_delim(bytes, i + 1, b'[', b']')
+        {
+            let compact: String = blanked.get(i + 2..attr_end).unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+            if is_cfg_test_only(&compact)
+                && let Some((brace_open, brace_close)) = next_item_brace_span(blanked, attr_end + 1)
+            {
+                ranges.push((brace_open, brace_close + 1));
+                i = brace_close + 1;
+                continue;
+            }
+            i = attr_end + 1;
+            continue;
+        }
+        i += 1;
+    }
+    ranges
+}
+
+fn next_item_brace_span(blanked: &str, from: usize) -> Option<(usize, usize)> {
+    let bytes = blanked.as_bytes();
+    let mut i = from;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' if bytes.get(i + 1) == Some(&b'[') => {
+                i = find_matching_delim(bytes, i + 1, b'[', b']')? + 1;
+            }
+            b'{' => return Some((i, find_matching_delim(bytes, i, b'{', b'}')?)),
+            b';' => return None,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn find_unannotated_d1_oracle_assertions(raw: &str, whole_file: bool) -> Vec<(usize, String)> {
+    const ASSERT_FNS: &[&str] = &[
+        "assert_eq",
+        "assert_ne",
+        "assert_approx_eq",
+        "assert_rel_close",
+        "assert_close",
+        "assert_num_cell_approx",
+        "assert_approx",
+        "assert_same_f32",
+        "assert_same_f64",
+        "assert",
+    ];
+    let blanked = blank_comments_and_literals(raw);
+    let raw_lines: Vec<&str> = raw.lines().collect();
+    let bytes = blanked.as_bytes();
+    let mut out = Vec::new();
+    for (range_start, range_end) in test_code_ranges(&blanked, whole_file) {
+        let mut i = range_start;
+        while i < range_end {
+            let b = bytes[i];
+            if !(b.is_ascii_alphabetic() || b == b'_') {
+                i += 1;
+                continue;
+            }
+            let ident_start = i;
+            while i < range_end && is_ident_byte(bytes[i]) {
+                i += 1;
+            }
+            let ident = blanked.get(ident_start..i).unwrap_or("");
+            let prev_ok = ident_start == 0 || (!is_ident_byte(bytes[ident_start - 1]) && bytes[ident_start - 1] != b'.');
+            if !prev_ok || !ASSERT_FNS.contains(&ident) {
+                continue;
+            }
+            let mut p = i;
+            let is_macro = matches!(ident, "assert_eq" | "assert_ne" | "assert");
+            if is_macro {
+                while p < range_end && bytes[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                if bytes.get(p) != Some(&b'!') {
+                    continue;
+                }
+                p += 1;
+            }
+            while p < range_end && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            let Some((open_b, close_b)) = bytes.get(p).and_then(|&c| match c {
+                b'(' => Some((b'(', b')')),
+                b'[' if is_macro => Some((b'[', b']')),
+                b'{' if is_macro => Some((b'{', b'}')),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let Some(close_pos) = find_matching_delim(bytes, p, open_b, close_b) else {
+                continue;
+            };
+            let inner = blanked.get(p + 1..close_pos).unwrap_or("");
+            let stmt_line = count_newlines(&bytes[..ident_start]) + 1;
+            let args = split_top_level_comma_args(inner);
+            let mut candidates = Vec::new();
+            match ident {
+                "assert_eq" | "assert_ne" if args.len() >= 2 => {
+                    candidates.push(args[0]);
+                    candidates.push(args[1]);
+                }
+                "assert" if !args.is_empty() => collect_assert_cond_expected_slices(args[0], &mut candidates),
+                _ if args.len() >= 2 => candidates.push(args[1]),
+                _ => {}
+            }
+            let mut first_hit: Option<(usize, String)> = None;
+            for cand in candidates {
+                let stripped = strip_call_input_args(cand);
+                if let Some((rel_off, lit)) = find_first_nontrivial_float_literal(&stripped) {
+                    let lit_line =
+                        count_newlines(&bytes[..ident_start]) + count_newlines(cand.get(..rel_off.min(cand.len())).unwrap_or("").as_bytes()) + 1;
+                    let check_line = stmt_line.max(lit_line);
+                    if !has_oracle_comment_near(&raw_lines, stmt_line, check_line) {
+                        first_hit = Some((stmt_line, lit));
+                        break;
+                    }
+                }
+            }
+            if let Some(hit) = first_hit {
+                out.push(hit);
+                i = close_pos + 1;
+            } else {
+                i = p + 1;
+            }
+        }
+    }
+    out
+}
+
+fn split_top_level_comma_args(s: &str) -> Vec<&str> {
+    let (mut out, mut start, mut paren, mut bracket, mut brace) = (Vec::new(), 0usize, 0usize, 0usize, 0usize);
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b',' if paren == 0 && bracket == 0 && brace == 0 => {
+                out.push(s.get(start..i).unwrap_or("").trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s.get(start..).unwrap_or("").trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn find_matching_paren_backwards(bytes: &[u8], close_pos: usize) -> Option<usize> {
+    let (mut depth, mut i) = (0usize, close_pos + 1);
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b')' => depth += 1,
+            b'(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn collect_assert_cond_expected_slices<'a>(cond: &'a str, out: &mut Vec<&'a str>) {
+    let bytes = cond.as_bytes();
+    let mut scan_from = 0usize;
+    while let Some(rel) = cond.get(scan_from..).and_then(|s| s.find(".abs()")) {
+        let abs_pos = scan_from + rel;
+        let mut recv_end = abs_pos;
+        while recv_end > 0 && bytes[recv_end - 1].is_ascii_whitespace() {
+            recv_end -= 1;
+        }
+        if recv_end > 0
+            && bytes[recv_end - 1] == b')'
+            && let Some(open) = find_matching_paren_backwards(bytes, recv_end - 1)
+            && let Some(inner) = cond.get(open + 1..recv_end - 1)
+        {
+            out.push(inner);
+        }
+        scan_from = abs_pos + ".abs()".len();
+    }
+    let (mut i, mut seg_start, mut has_eq) = (0usize, 0usize, false);
+    while i < bytes.len() {
+        if bytes.get(i..i + 2) == Some(b"==") || (bytes.get(i..i + 2) == Some(b"!=") && bytes.get(i.saturating_sub(1)) != Some(&b'!')) {
+            out.push(cond.get(seg_start..i).unwrap_or(""));
+            has_eq = true;
+            i += 2;
+            seg_start = i;
+            continue;
+        }
+        if matches!(bytes[i], b'&' | b'|') && bytes.get(i + 1) == Some(&bytes[i]) {
+            if has_eq {
+                out.push(cond.get(seg_start..i).unwrap_or(""));
+                has_eq = false;
+            }
+            i += 2;
+            seg_start = i;
+            continue;
+        }
+        i += 1;
+    }
+    if has_eq {
+        out.push(cond.get(seg_start..).unwrap_or(""));
+    }
+}
+
+fn strip_call_input_args(expr: &str) -> String {
+    let bytes = expr.as_bytes();
+    let (mut out, mut i) = (String::with_capacity(expr.len()), 0usize);
+    while i < bytes.len() {
+        if bytes[i] == b'(' {
+            let mut k = i;
+            while k > 0 && bytes[k - 1].is_ascii_whitespace() {
+                k -= 1;
+            }
+            let mut j = k;
+            while j > 0 && (is_ident_byte(bytes[j - 1]) || bytes[j - 1] == b'!') {
+                j -= 1;
+            }
+            let fn_name = expr.get(j..k).unwrap_or("");
+            if !fn_name.is_empty()
+                && !matches!(fn_name, "Some" | "Ok" | "Err" | "Finite")
+                && let Some(close) = find_matching_delim(bytes, i, b'(', b')')
+            {
+                out.push_str("()");
+                for _ in 0..count_newlines(&bytes[i..=close]) {
+                    out.push('\n');
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        out.push(char::from(bytes[i]));
+        i += 1;
+    }
+    out
+}
+
+fn find_first_nontrivial_float_literal(expr: &str) -> Option<(usize, String)> {
+    let bytes = expr.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || (!is_ident_byte(bytes[i - 1]) && bytes[i - 1] != b'.')) {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if matches!(bytes.get(i), Some(b'e' | b'E')) {
+                    let mut ep = i + 1;
+                    if matches!(bytes.get(ep), Some(b'+' | b'-')) {
+                        ep += 1;
+                    }
+                    if bytes.get(ep).is_some_and(u8::is_ascii_digit) {
+                        i = ep;
+                        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                            i += 1;
+                        }
+                    }
+                }
+                let raw_lit = expr.get(start..i).unwrap_or("");
+                if !is_trivial_expected_float(raw_lit) {
+                    return Some((start, raw_lit.to_owned()));
+                }
+                continue;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_trivial_expected_float(raw: &str) -> bool {
+    let clean = raw.replace('_', "");
+    let low = clean.to_ascii_lowercase();
+    let Ok(val) = clean.parse::<f64>() else { return true };
+    let v = val.abs();
+    if let Some((mant_s, _)) = low.split_once('e') {
+        if v <= 1e-3 {
+            return true;
+        }
+        if let Ok(m) = mant_s.parse::<f64>() {
+            let ma = m.abs();
+            if ma == 1.0 || ma == 2.0 || ma == 5.0 || (ma * 4.0).fract() == 0.0 {
+                return true;
+            }
+        }
+    }
+    if [0.0, 1.0, 2.0, 0.5, 0.25, 0.75, 0.1, 0.2, 0.05, 0.01, 0.025, 0.02, 0.9, 0.95, 0.99, 10.0, 100.0].iter().any(|&t| (v - t).abs() == 0.0)
+        || v.fract() == 0.0
+        || (v <= 1000.0 && (v * 8.0).fract() == 0.0)
+    {
+        return true;
+    }
+    if !low.contains('e')
+        && let Some((_, frac)) = clean.split_once('.')
+        && frac.trim_end_matches('0').len() <= 1
+    {
+        return true;
+    }
+    clean.strip_prefix("0.").is_some_and(|rest| rest.strip_suffix('1').is_some_and(|zeros| zeros.bytes().all(|b| b == b'0')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ALLOWLIST, AllowlistedModule, NUMERICAL_SRC_DIRS, check_workspace_with_allowlist, cites_published_reference, scan_module_source};
@@ -616,5 +1068,79 @@ mod tests {
 
         let (stats, violations) = check_workspace_with_allowlist(&crate::workspace_root().unwrap(), NUMERICAL_SRC_DIRS, ALLOWLIST).unwrap();
         assert!(violations.is_empty() && stats.cited_modules >= 40, "{stats:?} {violations:?}");
+    }
+
+    #[test]
+    fn d1_test_oracle_guard_enforces_oracle_comments_and_allows_trivial_and_ref_loaders() {
+        let ws = TestDir::new("citations-d1-oracles");
+        for d in NUMERICAL_SRC_DIRS {
+            std::fs::create_dir_all(ws.join(d)).unwrap();
+        }
+        ws.write("crates/math/src/lib.rs", "//! Abramowitz & Stegun\npub fn f() {}\n");
+        ws.write("crates/stats/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n");
+        ws.write("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n");
+        ws.write("crates/transform/src/lib.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n");
+
+        // Near-misses that must PASS cleanly:
+        ws.write(
+            "crates/math/tests/near_miss.rs",
+            concat!(
+                "#[test]\nfn trivial_and_annotated() {\n",
+                "  let got = 1.0_f64;\n",
+                "  assert!((got - 1.0).abs() < 1e-12);\n",
+                "  assert!((got - 0.0).abs() < 1e-12);\n",
+                "  assert!((got - (-1.0)).abs() < 1e-12);\n",
+                "  assert_eq!(got, 2.0);\n",
+                "  assert_approx_eq(got, 0.5, 1e-9, 1e-9, \"half\");\n",
+                "  assert_eq!(count_rows(), 42);\n",
+                "  assert!(p > 0.0 && dep > 0.9999 && fit_ms < 50.0);\n",
+                "  assert_eq!(format_p(0.0369), \"*\");\n",
+                "  // oracle: R 4.5.2 stats::qt(0.975, df = 10)\n",
+                "  let _pad = 1;\n",
+                "  assert!((t_val - 2.228_138_851_964_938).abs() < 1e-12);\n",
+                "}\n",
+            ),
+        );
+        ws.write(
+            "crates/stats/tests/ref_loader.rs",
+            "const DATA: &str = include_str!(\"../reference/foo.json\");\n#[test] fn t() { assert!((x - 1.7272).abs() < 1e-6); }\n",
+        );
+        ws.write("crates/fit/tests/nist_loader.rs", "use curvebook_testkit::nist_strd;\n#[test] fn t() { assert_eq!(got, 13.0577); }\n");
+
+        let ok_hits = check_workspace_with_allowlist(ws.path(), NUMERICAL_SRC_DIRS, &[]).unwrap().1;
+        assert!(ok_hits.is_empty(), "expected clean near-misses/ref-loaders to pass, got: {ok_hits:?}");
+
+        // Negative cases: missing oracle comment, empty oracle comment, comment > 3 lines away, #[cfg(test)] in src/, and grandfathered cap overflow.
+        ws.write(
+            "crates/stats/tests/unannotated.rs",
+            concat!(
+                "#[test]\nfn bad_cases() {\n",
+                "  assert!((a - 1.7272).abs() < 5e-4);\n",
+                "  // oracle:   \n",
+                "  assert_approx_eq(b, 0.049_867, 1e-6, 1e-6, \"p\");\n",
+                "  // oracle: R 4.5.2 too far above\n",
+                "  let l1 = 1;\n",
+                "  let l2 = 2;\n",
+                "  let l3 = 3;\n",
+                "  let l4 = 4;\n",
+                "  assert_eq!(c, 13.0577);\n",
+                "}\n",
+            ),
+        );
+        ws.write(
+            "crates/math/src/lib.rs",
+            "//! Abramowitz & Stegun\npub fn f() {}\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn bad_src() { assert_close(got, 3.876_776_7, 1e-6, \"q\"); }\n}\n",
+        );
+        ws.write(
+            "crates/math/src/roots.rs",
+            "//! Brent (1973).\npub fn r() {}\n#[cfg(test)]\nmod tests {\n  #[test] fn a() { assert!((x - 0.739_085).abs() < 1e-6); }\n  #[test] fn b() { assert!((y - 1.234_567).abs() < 1e-6); }\n}\n",
+        );
+
+        let bad_hits = check_workspace_with_allowlist(ws.path(), NUMERICAL_SRC_DIRS, &[]).unwrap().1;
+        assert!(bad_hits.iter().any(|h| h.path == "crates/stats/tests/unannotated.rs" && h.detail.contains("1.7272")), "{bad_hits:?}");
+        assert!(bad_hits.iter().any(|h| h.path == "crates/stats/tests/unannotated.rs" && h.detail.contains("0.049_867")), "{bad_hits:?}");
+        assert!(bad_hits.iter().any(|h| h.path == "crates/stats/tests/unannotated.rs" && h.detail.contains("13.0577")), "{bad_hits:?}");
+        assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/lib.rs" && h.detail.contains("3.876_776_7")), "{bad_hits:?}");
+        assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/roots.rs" && h.detail.contains("legacy cap 1")), "{bad_hits:?}");
     }
 }

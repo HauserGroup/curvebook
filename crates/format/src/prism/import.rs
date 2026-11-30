@@ -10,13 +10,14 @@ use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, FloatingNote, GroupedTable,
     InfoConstant, InfoSheet, LinkSource, MAX_DATA_SETS, MAX_FLOATING_NOTES_PER_SHEET, MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS,
     MAX_SHEET_CELLS, MAX_SUBCOLUMNS, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, ProjectDocument, RectPt,
-    SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableColumn, VariableRole, XColumnMode, XyTable,
-    is_valid_asset_id, remap_document_sheet_references,
+    SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, ValidationMode, VariableColumn, VariableRole, XColumnMode,
+    XyTable, is_valid_asset_id, remap_document_sheet_references,
 };
 
 use crate::archive::{
     BoundedJsonOutcome, MAX_ARCHIVE_FILE_BYTES, StreamedDocumentOutcome, clamp_peek_schema_version, finalize_migrated_document,
-    migrate_document_json, parse_bounded_json_outcome, parse_streamed_document_outcome, validate_archive_save_limits, validate_project_document,
+    migrate_document_json, parse_bounded_json_outcome, parse_streamed_document_outcome, validate_archive_save_limits,
+    validate_project_document_with_mode,
 };
 use crate::csv::{CsvOptions, import_csv_to_datasheet_with_budget, parse_cell_token, parse_delimited_records};
 use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
@@ -212,7 +213,11 @@ fn route_document_json(zip_index: &mut ZipIndex<'_>, root_prefix: &str, warnings
     doc.data_sheets.iter().try_fold(0_usize, accumulate_project_cells)?;
     hydrate_embedded_image_assets(zip_index, root_prefix, &mut doc)?;
     sanitize_invalid_document_sheet_ids(&mut doc, warnings);
-    validate_project_document(&doc)?;
+    let mut doc_warnings = Vec::new();
+    validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut doc_warnings)?;
+    for msg in doc_warnings {
+        warnings.push(ImportWarning::new(ImportWarningKind::TruncatedMetadata, ".prism", msg));
+    }
 
     let all_names: Vec<String> = zip_index.entry_names().map(str::to_owned).collect();
     for path in all_names {
@@ -351,7 +356,11 @@ fn import_external_indexed_archive(
             }
         }
     }
-    validate_project_document(&doc)?;
+    let mut doc_warnings = Vec::new();
+    validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut doc_warnings)?;
+    for msg in doc_warnings {
+        warnings.push(ImportWarning::new(ImportWarningKind::TruncatedMetadata, ".prism", msg));
+    }
     Ok(ImportReport { document: doc, warnings, promoted_analyses })
 }
 
@@ -1503,7 +1512,11 @@ fn import_generic_archive(
         }
     }
 
-    validate_project_document(&doc)?;
+    let mut doc_warnings = Vec::new();
+    validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut doc_warnings)?;
+    for msg in doc_warnings {
+        warnings.push(ImportWarning::new(ImportWarningKind::TruncatedMetadata, ".prism", msg));
+    }
     Ok(ImportReport::new(doc, warnings))
 }
 

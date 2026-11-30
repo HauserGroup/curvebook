@@ -19,6 +19,7 @@ bundled-fonts = ["curvebook-engine/bundled-fonts"]
 curvebook-doc = { workspace = true }
 curvebook-engine = { workspace = true }
 curvebook-format = { workspace = true }
+curvebook-math = { workspace = true }
 curvebook-pdf = { workspace = true }
 curvebook-platform = { workspace = true }
 curvebook-render = { workspace = true }

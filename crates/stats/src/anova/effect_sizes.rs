@@ -16,6 +16,7 @@
 //!   of the American Statistical Association* 69(346):364–367. doi:10.1080/01621459.1974.10482955
 
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, f_sf, noncentral_f_ci};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
@@ -73,10 +74,10 @@ pub fn compute_anova_effect_sizes(
     }
 
     let ms_error = if df_error > 0.0 { ss_error / df_error } else { 0.0 };
-    let eta2 = if ss_total > 0.0 { (ss_effect / ss_total).clamp(0.0, 1.0) } else { 0.0 };
-    let partial_eta2 = if ss_effect + ss_error > 0.0 { (ss_effect / (ss_effect + ss_error)).clamp(0.0, 1.0) } else { 0.0 };
+    let eta2 = if ss_total > 0.0 { (ss_effect / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+    let partial_eta2 = if ss_effect + ss_error > 0.0 { (ss_effect / (ss_effect + ss_error)).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let omega2_denom = ss_total + ms_error;
-    let omega2 = if omega2_denom > 0.0 { ((ss_effect - df_effect * ms_error) / omega2_denom).clamp(0.0, 1.0) } else { 0.0 };
+    let omega2 = if omega2_denom > 0.0 { ((ss_effect - df_effect * ms_error) / omega2_denom).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let cohens_f = if partial_eta2 < 1.0 {
         (partial_eta2 / (1.0 - partial_eta2)).sqrt()
     } else if partial_eta2 > 0.0 {
@@ -116,10 +117,10 @@ pub fn compute_anova_effect_sizes_for_n(
     confidence: ConfidenceLevel,
 ) -> AnovaEffectSizes {
     let ms_error = if df_error > 0.0 { ss_error / df_error } else { 0.0 };
-    let eta2 = if ss_total > 0.0 { (ss_effect / ss_total).clamp(0.0, 1.0) } else { 0.0 };
-    let partial_eta2 = if ss_effect + ss_error > 0.0 { (ss_effect / (ss_effect + ss_error)).clamp(0.0, 1.0) } else { 0.0 };
+    let eta2 = if ss_total > 0.0 { (ss_effect / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+    let partial_eta2 = if ss_effect + ss_error > 0.0 { (ss_effect / (ss_effect + ss_error)).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let omega2_denom = ss_total + ms_error;
-    let omega2 = if omega2_denom > 0.0 { ((ss_effect - df_effect * ms_error) / omega2_denom).clamp(0.0, 1.0) } else { 0.0 };
+    let omega2 = if omega2_denom > 0.0 { ((ss_effect - df_effect * ms_error) / omega2_denom).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let cohens_f = if partial_eta2 < 1.0 {
         (partial_eta2 / (1.0 - partial_eta2)).sqrt()
     } else if partial_eta2 > 0.0 {
@@ -143,8 +144,8 @@ pub fn compute_anova_effect_sizes_for_n(
     };
 
     let partial_eta_ci = ncf_ci.map(|(lo, hi)| {
-        let p_lo = (lo / (lo + total_n_f)).clamp(0.0, 1.0);
-        let p_hi = (hi / (hi + total_n_f)).clamp(0.0, 1.0);
+        let p_lo = (lo / (lo + total_n_f)).clamp_or_lo(0.0, 1.0);
+        let p_hi = (hi / (hi + total_n_f)).clamp_or_lo(0.0, 1.0);
         (p_lo, p_hi)
     });
     let cohens_f_ci = partial_eta_ci.map(|(p_lo, p_hi)| {

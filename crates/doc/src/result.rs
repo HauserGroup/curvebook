@@ -3,6 +3,7 @@
 //! records, fitted curve overlays, and plain-language `ChecklistItem` diagnostics
 //! (`docs/architecture.md`, `docs/implementation/statistics-implementation.md` §6, `docs/implementation/curve-fitting-implementation.md` §2).
 
+use curvebook_math::SafeClamp;
 use std::fmt;
 
 use curvebook_palette::Rgba8;
@@ -291,7 +292,7 @@ pub enum ResultCell {
     /// Blank table cell (not applicable or suppressed entry).
     #[default]
     Empty,
-    /// Scalar estimate, test statistic, degrees of freedom, or count.
+    /// Scalar floating-point estimate, test statistic, ratio, or fractional degrees of freedom.
     Number {
         /// Numeric value in the row/column's reported scale (guaranteed finite after result sanitization; non-identifiable values use `Empty` or `Text` rather than `NaN`).
         value: f64,
@@ -300,6 +301,10 @@ pub enum ResultCell {
         /// Optional physical or percentage unit suffix (for example `"%"` or `"nM"`), or `None` when dimensionless.
         units: Option<String>,
     },
+    /// Exact integer count, sample size *N*, discrete rank, or integer degrees of freedom.
+    ///
+    /// Formatted verbatim in base 10 without significant-digit rounding or scientific notation.
+    Integer(i64),
     /// Two-sided confidence interval at the owning [`AnalysisSpec::confidence_level`].
     ConfidenceInterval {
         /// Lower confidence bound (`CiBound::Open` when unbounded on the left).
@@ -320,6 +325,27 @@ pub enum ResultCell {
     Text(String),
     /// Logical pass/fail or significance flag (`true` / `false`).
     Boolean(bool),
+}
+
+impl ResultCell {
+    /// Returns the numeric scalar value of a [`ResultCell::Number`] or [`ResultCell::Integer`] cell.
+    #[must_use]
+    pub const fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Number { value, .. } => Some(*value),
+            Self::Integer(n) => Some(*n as f64),
+            Self::Empty | Self::ConfidenceInterval { .. } | Self::PValue { .. } | Self::Text(_) | Self::Boolean(_) => None,
+        }
+    }
+
+    /// Returns the exact integer value when the cell is [`ResultCell::Integer`].
+    #[must_use]
+    pub const fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Integer(n) => Some(*n),
+            Self::Empty | Self::Number { .. } | Self::ConfidenceInterval { .. } | Self::PValue { .. } | Self::Text(_) | Self::Boolean(_) => None,
+        }
+    }
 }
 
 /// Semantic category of a sub-tab inside a [`ResultSheet`].
@@ -710,6 +736,10 @@ impl ResultSheet {
             }
         }
         for tab in &self.tabs {
+            let tab_cells: usize = tab.rows.iter().try_fold(0usize, |acc, row| acc.checked_add(row.len())).unwrap_or(usize::MAX);
+            if tab_cells > crate::error::MAX_RESULT_TAB_CELLS {
+                return Err(DocError::TooManyCells { count: tab_cells, max: crate::error::MAX_RESULT_TAB_CELLS });
+            }
             for row in &tab.rows {
                 for cell in row {
                     match cell {
@@ -801,10 +831,22 @@ impl ResultSheet {
             outlier.sheet_id.validate_non_empty_bounded()?;
         }
         crate::ids::validate_floating_notes(&self.floating_notes)?;
-        if let Some(origin) = &self.origin {
-            origin.validate()?;
-        }
         Ok(())
+    }
+
+    /// Validate or normalize result sheet metadata and floating notes under `mode`, then run [`Self::validate`].
+    pub fn validate_with_mode(&mut self, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<(), DocError> {
+        if mode == crate::error::ValidationMode::Normalize {
+            if let Some(ds) = &mut self.analyzable_data {
+                ds.validate_with_mode(mode, warnings)?;
+                ds.validate_finite_metadata_with_mode(mode, warnings)?;
+            }
+            crate::ids::validate_floating_notes_with_mode(&mut self.floating_notes, true, mode, warnings)?;
+            if let Some(origin) = &mut self.origin {
+                origin.validate_with_mode(mode, warnings)?;
+            }
+        }
+        self.validate()
     }
 
     /// Effective navigator title delegated from `self.analysis`.
@@ -1024,43 +1066,39 @@ impl PairedObservationAccounting {
     }
 }
 
-impl<'de> serde::Deserialize<'de> for ResultSheet {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(serde::Deserialize)]
-        struct RawResultSheet {
-            id: SheetId,
-            analysis: AnalysisSpec,
-            status: ResultStatus,
-            #[serde(default)]
-            provenance: ResultProvenance,
-            analyzable_data: Option<DataSheet>,
-            tabs: Vec<ResultTab>,
-            scalars: Vec<ResultScalarEntry>,
-            pairwise_comparisons: Vec<PairwiseComparisonRecord>,
-            fitted_curves: Vec<FittedCurveOverlay>,
-            #[serde(default)]
-            eliminated_outliers: Vec<crate::SourceCellId>,
-            checklist: Vec<ChecklistItem>,
-            #[serde(default)]
-            cell_details: Vec<ResultCellDetail>,
-            #[serde(default)]
-            observation_accounting: Option<ObservationAccounting>,
-            floating_notes: Vec<FloatingNote>,
-            color_tag: Option<Rgba8>,
-            #[serde(default)]
-            origin: Option<SheetOrigin>,
-        }
+#[derive(serde::Deserialize)]
+pub(crate) struct RawResultSheet {
+    id: SheetId,
+    analysis: AnalysisSpec,
+    status: ResultStatus,
+    #[serde(default)]
+    provenance: ResultProvenance,
+    analyzable_data: Option<crate::links::RawDataSheet>,
+    tabs: Vec<ResultTab>,
+    scalars: Vec<ResultScalarEntry>,
+    pairwise_comparisons: Vec<PairwiseComparisonRecord>,
+    fitted_curves: Vec<FittedCurveOverlay>,
+    #[serde(default)]
+    eliminated_outliers: Vec<crate::SourceCellId>,
+    checklist: Vec<ChecklistItem>,
+    #[serde(default)]
+    cell_details: Vec<ResultCellDetail>,
+    #[serde(default)]
+    observation_accounting: Option<ObservationAccounting>,
+    floating_notes: Vec<FloatingNote>,
+    color_tag: Option<Rgba8>,
+    #[serde(default)]
+    origin: Option<SheetOrigin>,
+}
 
-        let raw = RawResultSheet::deserialize(deserializer)?;
-        let sheet = Self {
+impl ResultSheet {
+    pub(crate) fn from_raw(raw: RawResultSheet) -> Self {
+        Self {
             id: raw.id,
             analysis: raw.analysis,
             status: raw.status,
             provenance: raw.provenance,
-            analyzable_data: raw.analyzable_data,
+            analyzable_data: raw.analyzable_data.map(crate::DataSheet::from_raw),
             tabs: raw.tabs,
             scalars: raw.scalars,
             pairwise_comparisons: raw.pairwise_comparisons,
@@ -1072,9 +1110,27 @@ impl<'de> serde::Deserialize<'de> for ResultSheet {
             floating_notes: raw.floating_notes,
             color_tag: raw.color_tag,
             origin: raw.origin,
-        };
-        sheet.validate().map_err(serde::de::Error::custom)?;
+        }
+    }
+
+    /// Deserialize a [`ResultSheet`] using `mode` to either strictly reject or normalize recoverable anomalies.
+    pub fn deserialize_with_mode<'de, D>(deserializer: D, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = <RawResultSheet as serde::Deserialize>::deserialize(deserializer)?;
+        let mut sheet = Self::from_raw(raw);
+        sheet.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
         Ok(sheet)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ResultSheet {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Self::deserialize_with_mode(deserializer, crate::error::ValidationMode::Strict, &mut Vec::new())
     }
 }
 
@@ -1088,7 +1144,7 @@ pub fn format_significant_digits(value: f64, sig_figs: u8) -> String {
     if !value.is_finite() {
         return String::new();
     }
-    let digits = usize::from(sig_figs.clamp(1, 15));
+    let digits = usize::from(sig_figs.clamp_or_lo(1, 15));
     if value == 0.0 {
         if digits <= 1 {
             return String::from("0");
@@ -1125,6 +1181,21 @@ mod tests {
 
         let open_cell: ResultCell = serde_json::from_str(r#"{"ConfidenceInterval":{"lower":"Open","upper":{"Finite":2.5}}}"#).unwrap();
         assert_eq!(open_cell, ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Finite(2.5) });
+    }
+
+    #[test]
+    fn integer_cell_serde_roundtrip_and_accessors() {
+        let cell = ResultCell::Integer(1234);
+        assert_eq!(cell.as_i64(), Some(1234));
+        assert_eq!(cell.as_f64(), Some(1234.0));
+
+        let encoded = serde_json::to_string(&cell).unwrap();
+        let decoded: ResultCell = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, cell);
+
+        let num = ResultCell::Number { value: 12.0, prefix: None, units: None };
+        assert_eq!(num.as_i64(), None);
+        assert_eq!(num.as_f64(), Some(12.0));
     }
 
     #[test]

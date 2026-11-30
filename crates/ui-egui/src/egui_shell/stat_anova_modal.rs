@@ -11,6 +11,7 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, MixedModelDfMethod, MultiplicityMethod, OneWayAnovaSpec, OneWayMethod, PValueFormat, ProjectDocument,
     ResidualCovariance, SheetId, TableArchetype,
 };
+use curvebook_math::SafeClamp;
 use egui::{Align2, Color32, Context, CornerRadius, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
@@ -81,6 +82,16 @@ impl AnovaModalTab {
     }
 }
 
+/// Cached result of filtering the selected-pairs picker so scrolling and toggling
+/// stay O(visible) without rescanning O(n^2) pairs every frame (`T1E-4`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SelectedPairsFilterCache {
+    pub filter_lower: String,
+    pub active_cols: Vec<usize>,
+    pub titles_fingerprint: u64,
+    pub pairs: Vec<(usize, usize)>,
+}
+
 /// Persistent transient UI state for [`render_one_way_anova_modal`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnovaModalEguiState {
@@ -92,6 +103,8 @@ pub struct AnovaModalEguiState {
     pub method_saved_as_default: bool,
     pub saved_default_spec: Option<AnalysisSpec>,
     pub open_session_sheet_id: Option<String>,
+    pub selected_pairs_filter: String,
+    pub selected_pairs_cache: Option<SelectedPairsFilterCache>,
 }
 
 impl Default for AnovaModalEguiState {
@@ -105,6 +118,8 @@ impl Default for AnovaModalEguiState {
             method_saved_as_default: false,
             saved_default_spec: None,
             open_session_sheet_id: None,
+            selected_pairs_filter: String::new(),
+            selected_pairs_cache: None,
         }
     }
 }
@@ -210,14 +225,20 @@ pub fn render_one_way_anova_modal(
 
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
         state.open_session_sheet_id = None;
+        state.selected_pairs_filter.clear();
+        state.selected_pairs_cache = None;
         return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
     };
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() else {
         state.open_session_sheet_id = None;
+        state.selected_pairs_filter.clear();
+        state.selected_pairs_cache = None;
         return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
     };
     let AnalysisKind::OneWayAnova(anova) = &spec.kind else {
         state.open_session_sheet_id = None;
+        state.selected_pairs_filter.clear();
+        state.selected_pairs_cache = None;
         return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
     };
 
@@ -408,6 +429,8 @@ fn sync_modal_state_from_app(
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
         state.confidence_percent_draft = conf_pct;
         state.show_method_reference = false;
+        state.selected_pairs_filter.clear();
+        state.selected_pairs_cache = None;
         if is_create_mode && let Some(saved) = &state.saved_default_spec {
             let mut applied = saved.clone();
             applied.id = spec.id.clone();
@@ -601,7 +624,7 @@ fn render_modal_tab_strip(
 ) {
     let count = AnovaModalTab::ALL.len() as f32;
     let gap = 4.0;
-    let total_w = ui.available_width().clamp(220.0, 736.0);
+    let total_w = ui.available_width().clamp_or_lo(220.0, 736.0);
     let each_w = ((total_w - gap * (count - 1.0)) / count).max(40.0);
     let tab_h = 26.0;
 
@@ -717,7 +740,7 @@ fn render_tab_contents(
     match state.active_tab {
         AnovaModalTab::ExperimentalDesign => render_tab_experimental_design(ui, rc, meta, intents),
         AnovaModalTab::AssumptionsAndTest => render_tab_repeated_measures(ui, rc, meta, intents),
-        AnovaModalTab::MultipleComparisons => render_tab_multiple_comparisons(ui, rc, meta, intents),
+        AnovaModalTab::MultipleComparisons => render_tab_multiple_comparisons(ui, rc, state, meta, intents),
         AnovaModalTab::Options => render_tab_options(ui, rc, state, meta, intents),
         AnovaModalTab::ResidualsAndPlots => render_tab_residuals(ui, rc, meta, intents),
     }
@@ -906,7 +929,7 @@ fn draw_experimental_design_schematic(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let w = (ui.available_width() - 6.0).clamp(140.0, 224.0);
+    let w = (ui.available_width() - 6.0).clamp_or_lo(140.0, 224.0);
     let h = 110.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let bg = rc.tokens.panel_bg;
@@ -1106,7 +1129,13 @@ fn render_tab_repeated_measures(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut Fr
     );
 }
 
-fn render_tab_multiple_comparisons(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_tab_multiple_comparisons(
+    ui: &mut Ui,
+    rc: TabRenderCtx<'_>,
+    state: &mut AnovaModalEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
     let mult = &rc.anova.multiplicity;
     let gate = |m: MultiplicityMethod| r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, m);
@@ -1255,26 +1284,97 @@ fn render_tab_multiple_comparisons(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut
         let total_pairs = active_cols.len().saturating_mul(active_cols.len().saturating_sub(1)) / 2;
         if total_pairs > 15 {
             ui.label(egui::RichText::new(format!("Selected {} of {total_pairs} column pairs:", chosen.len())).small().color(rc.tokens.text_muted));
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Filter pairs:").small().color(rc.tokens.text_muted));
+                let edit_w = (ui.available_width() - if state.selected_pairs_filter.is_empty() { 4.0 } else { 56.0 }).max(96.0);
+                let resp = ui.add_sized(
+                    [edit_w, 22.0],
+                    egui::TextEdit::singleline(&mut state.selected_pairs_filter)
+                        .id_salt("edit.selected_pairs.filter")
+                        .hint_text("Filter column names..."),
+                );
+                super::ui_kit::record_modal_input(ui, &resp, meta, "edit.selected_pairs.filter", "Filter pairs", &state.selected_pairs_filter, true);
+                if !state.selected_pairs_filter.is_empty()
+                    && render_modal_seg_btn(ui, rc.tokens, meta, "edit.selected_pairs.filter_clear", "Clear", false, &ControlEnablement::enabled())
+                {
+                    state.selected_pairs_filter.clear();
+                    state.selected_pairs_cache = None;
+                }
+            });
+        } else if !state.selected_pairs_filter.is_empty() {
+            state.selected_pairs_filter.clear();
+            state.selected_pairs_cache = None;
         }
-        egui::ScrollArea::vertical()
-            .id_salt(("edit_selected_pairs_scroll", active_cols.len()))
-            .max_height(if total_pairs > 15 { 132.0 } else { 200.0 })
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (pos_a, &col_a) in active_cols.iter().enumerate() {
-                        for &col_b in active_cols.iter().skip(pos_a + 1) {
-                            let is_chosen = chosen.iter().any(|&(x, y)| (x == col_a && y == col_b) || (x == col_b && y == col_a));
-                            let lbl_a = titles.get(col_a).map_or("Col", String::as_str);
-                            let lbl_b = titles.get(col_b).map_or("Col", String::as_str);
-                            let chip_lbl = format!("{lbl_a} vs. {lbl_b}");
-                            let wid = format!("edit.selected_pair.{col_a}.{col_b}");
-                            if render_modal_seg_btn(ui, rc.tokens, meta, &wid, &chip_lbl, is_chosen, &ControlEnablement::enabled()) {
-                                intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleSelectedPair { a: col_a, b: col_b }));
+
+        let needle = state.selected_pairs_filter.trim().to_lowercase();
+        let filtered_pairs_active = total_pairs > 15 && !needle.is_empty();
+        let pair_count = if filtered_pairs_active {
+            let fp = titles_fingerprint(&titles, &active_cols);
+            ensure_filtered_pairs_cache(state, &needle, &active_cols, &titles, fp).len()
+        } else {
+            total_pairs
+        };
+
+        const PAIRS_PER_ROW: usize = 2;
+        const ROW_H: f32 = 26.0;
+        let num_rows = pair_count.div_ceil(PAIRS_PER_ROW);
+        let chosen_lookup: Option<std::collections::HashSet<(usize, usize)>> =
+            (chosen.len() > 16).then(|| chosen.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect());
+        let is_pair_chosen = |col_a: usize, col_b: usize| -> bool {
+            let key = (col_a.min(col_b), col_a.max(col_b));
+            match &chosen_lookup {
+                Some(set) => set.contains(&key),
+                None => chosen.iter().any(|&(x, y)| (x == col_a && y == col_b) || (x == col_b && y == col_a)),
+            }
+        };
+
+        if pair_count == 0 {
+            ui.label(
+                egui::RichText::new(if total_pairs == 0 {
+                    "Need at least 2 selected data columns to form pairs."
+                } else {
+                    "No column pairs match the current filter."
+                })
+                .small()
+                .color(rc.tokens.text_muted),
+            );
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt(("edit_selected_pairs_scroll", active_cols.len()))
+                .max_height(if total_pairs > 15 { 132.0 } else { 200.0 })
+                .auto_shrink([false, true])
+                .show_rows(ui, ROW_H, num_rows, |ui, row_range| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for row_idx in row_range {
+                        let start = row_idx.saturating_mul(PAIRS_PER_ROW);
+                        let end = (start + PAIRS_PER_ROW).min(pair_count);
+                        ui.horizontal(|ui| {
+                            let slot_w = ((ui.available_width() - 6.0) / PAIRS_PER_ROW as f32).max(80.0);
+                            for idx in start..end {
+                                let pair = if filtered_pairs_active {
+                                    state.selected_pairs_cache.as_ref().and_then(|c| c.pairs.get(idx).copied())
+                                } else {
+                                    pair_positions_at(active_cols.len(), idx)
+                                        .and_then(|(pos_a, pos_b)| Some((*active_cols.get(pos_a)?, *active_cols.get(pos_b)?)))
+                                };
+                                let Some((col_a, col_b)) = pair else {
+                                    continue;
+                                };
+                                let is_chosen = is_pair_chosen(col_a, col_b);
+                                let lbl_a = titles.get(col_a).map_or("Col", String::as_str);
+                                let lbl_b = titles.get(col_b).map_or("Col", String::as_str);
+                                let chip_lbl = format!("{lbl_a} vs. {lbl_b}");
+                                let wid = format!("edit.selected_pair.{col_a}.{col_b}");
+                                ui.allocate_ui_with_layout(egui::vec2(slot_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    if render_modal_seg_btn(ui, rc.tokens, meta, &wid, &chip_lbl, is_chosen, &ControlEnablement::enabled()) {
+                                        intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleSelectedPair { a: col_a, b: col_b }));
+                                    }
+                                });
                             }
-                        }
+                        });
                     }
                 });
-            });
+        }
     }
 
     if render_modal_checkbox(
@@ -1450,7 +1550,7 @@ fn render_tab_residuals(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut FrameInspe
 }
 
 fn draw_residual_qq_schematic(ui: &mut Ui, rc: &TabRenderCtx<'_>, meta: &mut FrameInspectMeta) {
-    let w = ui.available_width().clamp(140.0, 340.0);
+    let w = ui.available_width().clamp_or_lo(140.0, 340.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 72.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(6), rc.tokens.panel_bg);
     ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, rc.tokens.border), StrokeKind::Inside);
@@ -1470,7 +1570,7 @@ fn draw_residual_qq_schematic(ui: &mut Ui, rc: &TabRenderCtx<'_>, meta: &mut Fra
         let px = plot.left() + plot.width() * *frac;
         let jitter = if idx % 2 == 0 { -2.5 } else { 2.5 };
         let py = plot.bottom() - plot.height() * *frac + jitter;
-        ui.painter().circle_filled(Pos2::new(px, py.clamp(plot.top() + 3.0, plot.bottom() - 3.0)), 2.8, rc.tokens.accent);
+        ui.painter().circle_filled(Pos2::new(px, py.clamp_or_lo(plot.top() + 3.0, plot.bottom() - 3.0)), 2.8, rc.tokens.accent);
     }
     let ak_title = title.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, ak_title.clone()));
@@ -1762,10 +1862,13 @@ fn render_multiplicity_dropdown(
         ("none", "None", MultiplicityMethod::None),
     ];
 
-    let cb = dropdown(salt, selected_text).width((ui.available_width() - 8.0).clamp(120.0, 260.0)).show_ui(ui, |ui| {
+    let cb = dropdown(salt, selected_text).width((ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).show_ui(ui, |ui| {
         for (slug, lbl, method) in options {
             let en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method);
             let resp = ui.add_enabled(en.enabled, egui::Button::selectable(rc.anova.multiplicity.method == method, lbl));
+            if !ui.clip_rect().intersects(resp.rect) {
+                ui.ctx().accesskit_node_builder(resp.id, |node| node.set_hidden());
+            }
             let resp = if let Some(reason) = en.disabled_reason.as_deref() { resp.on_disabled_hover_text(reason) } else { resp };
             if en.enabled && resp.clicked() {
                 intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
@@ -1814,7 +1917,7 @@ fn render_multiplicity_dropdown(
 }
 
 fn render_alpha_stepper(ui: &mut Ui, rc: &TabRenderCtx<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let alpha = (1.0 - rc.conf_pct / 100.0).clamp(0.001, 0.50);
+    let alpha = (1.0 - rc.conf_pct / 100.0).clamp_or_lo(0.001, 0.50);
     let alpha_label = tr(rc.locale, "stat_params.label.alpha");
     let step = render_stepper_row(
         ui,
@@ -1823,14 +1926,14 @@ fn render_alpha_stepper(ui: &mut Ui, rc: &TabRenderCtx<'_>, meta: &mut FrameInsp
         StepperSpec { id_prefix: "edit.alpha", label: alpha_label, value_text: &format!("{alpha:.3}"), enablement: &ControlEnablement::enabled() },
     );
     if step < 0 {
-        let next_alpha = (alpha - 0.01).clamp(0.005, 0.50);
-        let next_conf = ((1.0 - next_alpha) * 100.0).clamp(50.0, 99.5);
+        let next_alpha = (alpha - 0.01).clamp_or_lo(0.005, 0.50);
+        let next_conf = ((1.0 - next_alpha) * 100.0).clamp_or_lo(50.0, 99.5);
         if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(next_conf) {
             intents.push(UiIntent::SetEditParamsConfidence { level });
         }
     } else if step > 0 {
-        let next_alpha = (alpha + 0.01).clamp(0.005, 0.50);
-        let next_conf = ((1.0 - next_alpha) * 100.0).clamp(50.0, 99.5);
+        let next_alpha = (alpha + 0.01).clamp_or_lo(0.005, 0.50);
+        let next_conf = ((1.0 - next_alpha) * 100.0).clamp_or_lo(50.0, 99.5);
         if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(next_conf) {
             intents.push(UiIntent::SetEditParamsConfidence { level });
         }
@@ -1852,7 +1955,7 @@ pub(super) fn render_stepper_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameI
         let text_col = if enabled { tokens.text_strong } else { tokens.text_disabled };
         let val_font = FontId::monospace(11.5);
         let natural_galley = ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font.clone(), text_col);
-        let val_w = (natural_galley.size().x + 12.0).clamp(42.0, 96.0);
+        let val_w = (natural_galley.size().x + 12.0).clamp_or_lo(42.0, 96.0);
         let controls_w = val_w + 72.0;
         let lbl_w = (ui.available_width() - controls_w).max(60.0);
         ui.allocate_ui(Vec2::new(lbl_w, 22.0), |ui| {
@@ -2188,10 +2291,106 @@ fn localized_modal_title(locale: &str) -> String {
     format!("{params}: {family}")
 }
 
+fn pair_positions_at(m: usize, pair_idx: usize) -> Option<(usize, usize)> {
+    let total = m.saturating_mul(m.saturating_sub(1)) / 2;
+    if m < 2 || pair_idx >= total {
+        return None;
+    }
+    let prefix = |pos_a: usize| -> usize { pos_a.saturating_mul(m.saturating_mul(2).saturating_sub(1 + pos_a)) / 2 };
+    let mut lo = 0usize;
+    let mut hi = m - 1;
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if prefix(mid) <= pair_idx {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let start = prefix(lo);
+    let pos_b = lo + 1 + (pair_idx - start);
+    Some((lo, pos_b))
+}
+
+fn titles_fingerprint(titles: &[String], active_cols: &[usize]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    active_cols.len().hash(&mut h);
+    for &c in active_cols {
+        titles.get(c).hash(&mut h);
+    }
+    h.finish()
+}
+
+fn ensure_filtered_pairs_cache<'a>(
+    state: &'a mut AnovaModalEguiState,
+    needle: &str,
+    active_cols: &[usize],
+    titles: &[String],
+    fingerprint: u64,
+) -> &'a [(usize, usize)] {
+    let cache_valid = state
+        .selected_pairs_cache
+        .as_ref()
+        .is_some_and(|c| c.filter_lower == needle && c.titles_fingerprint == fingerprint && c.active_cols.as_slice() == active_cols);
+    if !cache_valid {
+        let titles_lower: Vec<String> = active_cols.iter().map(|&col| titles.get(col).map_or("col", String::as_str).to_lowercase()).collect();
+        let col_matches: Vec<bool> = titles_lower.iter().map(|t| t.contains(needle)).collect();
+        let may_cross_sep = needle.chars().any(|c| matches!(c, ' ' | 'v' | 's' | '.'));
+        let mut pairs = Vec::new();
+        if !may_cross_sep {
+            let matching_positions: Vec<usize> = col_matches.iter().enumerate().filter_map(|(i, &m)| m.then_some(i)).collect();
+            for (pos_a, &col_a) in active_cols.iter().enumerate() {
+                if col_matches[pos_a] {
+                    pairs.extend(active_cols.iter().skip(pos_a + 1).map(|&col_b| (col_a, col_b)));
+                } else {
+                    let start_m = matching_positions.partition_point(|&pos_b| pos_b <= pos_a);
+                    pairs.extend(matching_positions[start_m..].iter().map(|&pos_b| (col_a, active_cols[pos_b])));
+                }
+            }
+        } else {
+            let mut scratch = String::with_capacity(64);
+            for (pos_a, &col_a) in active_cols.iter().enumerate() {
+                let la = &titles_lower[pos_a];
+                for (offset, &col_b) in active_cols.iter().skip(pos_a + 1).enumerate() {
+                    let pos_b = pos_a + 1 + offset;
+                    if col_matches[pos_a] || col_matches[pos_b] {
+                        pairs.push((col_a, col_b));
+                        continue;
+                    }
+                    scratch.clear();
+                    scratch.push_str(la);
+                    scratch.push_str(" vs. ");
+                    scratch.push_str(&titles_lower[pos_b]);
+                    if scratch.contains(needle) {
+                        pairs.push((col_a, col_b));
+                    }
+                }
+            }
+        }
+        state.selected_pairs_cache = Some(SelectedPairsFilterCache {
+            filter_lower: needle.to_owned(),
+            active_cols: active_cols.to_vec(),
+            titles_fingerprint: fingerprint,
+            pairs,
+        });
+    }
+    state.selected_pairs_cache.as_ref().map_or(&[], |c| c.pairs.as_slice())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AnovaModalEguiState, AnovaModalTab, resolve_one_way_anova_banner};
+    use super::{
+        AnovaModalEguiState, AnovaModalTab, FrameInspectMeta, PendingUiIntents, Tokens, pair_positions_at, render_one_way_anova_modal,
+        resolve_one_way_anova_banner,
+    };
     use crate::UiApp;
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, MultiplicityMethod, OneWayAnovaSpec, ProjectDocument, SheetId,
+        TableArchetype,
+    };
+    use curvebook_engine::Session;
 
     #[test]
     fn anova_modal_tabs_and_default_banner_resolve_cleanly() {
@@ -2202,5 +2401,71 @@ mod tests {
         assert_eq!(state.confidence_percent_draft, 95.0);
         let app = UiApp::new();
         assert!(resolve_one_way_anova_banner(&app).contains("ANOVA"));
+    }
+
+    #[test]
+    fn selected_pairs_picker_virtualizes_250_plus_columns_and_filters_in_o_visible_bounds() {
+        // Verify unranking bijection on small table first.
+        let expected_4: Vec<(usize, usize)> = (0..4).flat_map(|a| ((a + 1)..4).map(move |b| (a, b))).collect();
+        let actual_4: Vec<(usize, usize)> = (0..6).map(|k| pair_positions_at(4, k).expect("pair")).collect();
+        assert_eq!(actual_4, expected_4);
+        assert_eq!(pair_positions_at(1024, 523_775), Some((1022, 1023)));
+        assert_eq!(pair_positions_at(1024, 523_776), None);
+
+        for num_cols in [250usize, 1024usize] {
+            let mut doc = ProjectDocument::new("Wide ANOVA").expect("doc");
+            let sheet_id = SheetId::try_new("col-wide").expect("sheet id");
+            let mut tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, num_cols, 3).expect("column table");
+            for (i, col) in tbl.data_sets.iter_mut().enumerate() {
+                col.title = format!("Col{i}");
+            }
+            let ds = DataSheet::new(sheet_id.clone(), "Wide Table", TableArchetype::Column(tbl)).expect("datasheet");
+            doc.add_data_sheet(ds).expect("add data sheet");
+            let mut app = UiApp::from_session(Session::from_document(doc));
+            let res_id = SheetId::try_new("res-wide").expect("res id");
+            let mut spec = AnalysisSpec::new(res_id.clone(), sheet_id, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("spec");
+            if let AnalysisKind::OneWayAnova(anova) = &mut spec.kind {
+                anova.multiplicity.method = MultiplicityMethod::Sidak;
+                anova.multiplicity.selected_pairs = Some(vec![(0, 1)]);
+            }
+            app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+            app.canvas_dialogs.edit_params =
+                EditAnalysisParametersState { draft: Some(spec), active_tab: String::from("multiple_comparisons"), ..Default::default() };
+
+            let ctx = egui::Context::default();
+            let tokens = Tokens::default();
+            let mut state = AnovaModalEguiState::default();
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let raw =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                render_one_way_anova_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
+            });
+            out.textures_delta.clear();
+
+            let pair_entries: Vec<&str> =
+                meta.entries.iter().map(|e| e.widget_id.as_str()).filter(|id| id.starts_with("edit.selected_pair.")).collect();
+            assert!(!pair_entries.is_empty(), "visible selected-pair chips must still render");
+            assert!(pair_entries.len() <= 30, "expected O(visible) bounded inspect entries for {num_cols} columns, got {}", pair_entries.len());
+            assert!(meta.entries.iter().any(|e| e.widget_id == "edit.selected_pairs.filter"));
+
+            // Filter narrows to matching pairs (Col240 vs. ...) in O(visible) bounds.
+            state.selected_pairs_filter = String::from("Col240");
+            let mut meta_filtered = FrameInspectMeta::default();
+            let mut intents_filtered = PendingUiIntents::default();
+            let raw_filtered =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out_filtered = ctx.run_ui(raw_filtered, |ui| {
+                render_one_way_anova_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta_filtered, &mut intents_filtered);
+            });
+            out_filtered.textures_delta.clear();
+            let cached = state.selected_pairs_cache.as_ref().expect("filter cache populated");
+            assert_eq!(cached.pairs.len(), num_cols - 1);
+            let filtered_entries: Vec<&str> =
+                meta_filtered.entries.iter().map(|e| e.widget_id.as_str()).filter(|id| id.starts_with("edit.selected_pair.")).collect();
+            assert!(filtered_entries.len() <= 30);
+            assert!(filtered_entries.iter().all(|id| id.contains(".240")));
+        }
     }
 }

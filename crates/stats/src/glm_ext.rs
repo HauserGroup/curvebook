@@ -33,6 +33,7 @@
 
 use curvebook_doc::{GlmDispersionMode, GlmWeightSpec, WeightingScheme};
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{f_isf, f_sf, norm_two_sided_isf, student_t_two_sided_isf, student_t_two_sided_p};
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares};
 use curvebook_math::sum::NeumaierSum;
@@ -170,7 +171,7 @@ pub fn cov_to_correlation_rows(cov_beta: &[Vec<f64>]) -> Vec<Vec<f64>> {
                 corr[j][k] = if inv_sds[j] > 0.0 { 1.0 } else { f64::NAN };
             } else if inv_sds[j] > 0.0 && inv_sds[k] > 0.0 {
                 let c = cov_beta[j].get(k).copied().unwrap_or(0.0);
-                corr[j][k] = (c * inv_sds[j] * inv_sds[k]).clamp(-1.0, 1.0);
+                corr[j][k] = (c * inv_sds[j] * inv_sds[k]).clamp_or_lo(-1.0, 1.0);
             }
         }
     }
@@ -373,7 +374,7 @@ fn compute_vifs_weighted(x: &DenseMatrix, weights: &[f64], has_intercept: bool, 
         }
         let Ok(xm) = DenseMatrix::from_row_major(n, xm_ncols, pred_cols) else { continue };
         if let Ok((sol, _)) = solve_linear_least_squares(&xm, &target_w) {
-            let r2 = (1.0 - sol.rss / css_w).clamp(0.0, 0.999_999_999);
+            let r2 = (1.0 - sol.rss / css_w).clamp_or_lo(0.0, 0.999_999_999);
             *slot = Some(1.0 / (1.0 - r2));
         }
     }
@@ -440,7 +441,7 @@ fn compute_linear_row_diagnostics(
             quad += x.get(r, j).unwrap_or(0.0) * cxj;
         }
         let h_raw = wr * quad;
-        let hc = h_raw.clamp(0.0, 0.999_999);
+        let hc = h_raw.clamp_or_lo(0.0, 0.999_999);
         let one_minus_h = (1.0 - hc).max(1e-12);
         leverage.push(hc);
 
@@ -675,7 +676,8 @@ pub fn multiple_linear_regression_weighted(
         }
     }
     let exact_fit_floor = (n as f64) * (64.0 * f64::EPSILON * max_term_scale).powi(2);
-    let durbin_watson = if dw_den_acc.total() > exact_fit_floor { (dw_num_acc.total().max(0.0) / dw_den_acc.total()).clamp(0.0, 4.0) } else { 2.0 };
+    let durbin_watson =
+        if dw_den_acc.total() > exact_fit_floor { (dw_num_acc.total().max(0.0) / dw_den_acc.total()).clamp_or_lo(0.0, 4.0) } else { 2.0 };
 
     let ss_total = if has_intercept {
         let mut wy_sum = NeumaierSum::new();
@@ -697,7 +699,7 @@ pub fn multiple_linear_regression_weighted(
     };
     let ss_reg = (ss_total - rss).max(0.0);
     let df_model_f = if has_intercept { rank.saturating_sub(1) as f64 } else { rank as f64 };
-    let r_squared = if ss_total > 0.0 { (1.0 - rss / ss_total).clamp(0.0, 1.0) } else { 0.0 };
+    let r_squared = if ss_total > 0.0 { (1.0 - rss / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let adj_r2 = if ss_total > 0.0 && n > rank {
         let denom_df = if has_intercept { (n - 1) as f64 } else { n as f64 };
         let ms_tot = if denom_df > 0.0 { ss_total / denom_df } else { 0.0 };
@@ -825,7 +827,7 @@ pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], c
     let mut dev_total = 0.0_f64;
 
     for (r, (&yi, &pi)) in y.iter().zip(probs.iter()).enumerate() {
-        let pc = pi.clamp(1e-12, 1.0 - 1e-12);
+        let pc = pi.clamp_or_lo(1e-12, 1.0 - 1e-12);
         let wi = (pc * (1.0 - pc)).max(1e-12);
         w_vec.push(wi);
         let mut cx = vec![0.0_f64; p];
@@ -837,7 +839,7 @@ pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], c
             cx[j] = acc;
         }
         let quad: f64 = (0..p).map(|j| x.get(r, j).unwrap_or(0.0) * cx[j]).sum();
-        let hi = (wi * quad).clamp(0.0, 0.999_999);
+        let hi = (wi * quad).clamp_or_lo(0.0, 0.999_999);
         let omh = (1.0 - hi).max(1e-12);
         leverage.push(hi);
         cx_rows.push(cx);
@@ -940,7 +942,7 @@ pub fn compute_poisson_diagnostics(
             cx[j] = acc;
         }
         let quad: f64 = (0..p).map(|j| x.get(r, j).unwrap_or(0.0) * cx[j]).sum();
-        let hi = (mu * quad).clamp(0.0, 0.999_999);
+        let hi = (mu * quad).clamp_or_lo(0.0, 0.999_999);
         let omh = (1.0 - hi).max(1e-12);
         leverage.push(hi);
         cx_rows.push(cx);
@@ -1141,7 +1143,7 @@ fn eval_logistic_offset_ll(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_re
         if !eta.is_finite() {
             return None;
         }
-        let eta_c = eta.clamp(-35.0, 35.0);
+        let eta_c = eta.clamp_or_lo(-35.0, 35.0);
         let p = 1.0 / (1.0 + (-eta_c).exp());
         let log1p_exp = if eta > 0.0 { eta + (-eta).exp().ln_1p() } else { eta.exp().ln_1p() };
         ll.add(yr * eta - log1p_exp);
@@ -1687,7 +1689,7 @@ pub fn predict_logistic_oos(
         return Err(StatsError::DimensionMismatch { expected: p, actual: cov_beta.ncols() });
     }
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
-    let logistic = |eta: f64| -> f64 { 1.0 / (1.0 + (-eta.clamp(-50.0, 50.0)).exp()) };
+    let logistic = |eta: f64| -> f64 { 1.0 / (1.0 + (-eta.clamp_or_lo(-50.0, 50.0)).exp()) };
     let mut out = Vec::with_capacity(x_new.nrows());
     for r in 0..x_new.nrows() {
         let mut eta = 0.0_f64;
@@ -1743,9 +1745,9 @@ pub fn predict_poisson_oos(
             }
         }
         let se_eta = var_eta.max(0.0).sqrt();
-        let rate = eta.clamp(-500.0, 500.0).exp();
-        let lo = (eta - crit_val * se_eta).clamp(-500.0, 500.0).exp();
-        let hi = (eta + crit_val * se_eta).clamp(-500.0, 500.0).exp();
+        let rate = eta.clamp_or_lo(-500.0, 500.0).exp();
+        let lo = (eta - crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp();
+        let hi = (eta + crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp();
         out.push(PoissonOosPrediction { eta, se_eta, rate, rate_ci: (lo, hi) });
     }
     Ok(out)

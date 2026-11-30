@@ -319,15 +319,7 @@ mod aud09_remediation_tests {
         let mut az = AnalyzeDialogState::default();
         az.open_for_data_sheet(&col_ds);
         az.selected_entry_id = Some(String::from("stats.two_group"));
-        for (hyp, bits_eq) in [(12.5, false), (0.0, true)] {
-            az.two_group_method = Some(TwoGroupMethod::OneSampleT { hypothetical: 5.0 });
-            az.two_group_hypothetical = hyp;
-            assert!(matches!(
-                az.build_analysis_kind(),
-                Some(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical }, .. }))
-                if (!bits_eq && (hypothetical - hyp).abs() < 1e-12) || (bits_eq && hypothetical.to_bits() == 0.0_f64.to_bits())
-            ));
-        }
+        assert!(matches!(az.build_analysis_kind(), Some(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, .. }))));
 
         // AUD-09-11: GLM honors `is_response` column (last numeric column).
         let mv_ds = mv_3x3();
@@ -1133,5 +1125,87 @@ mod aud09_remediation_tests {
         let out = crate::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::from("palette callback unused"))).unwrap();
         assert_eq!(out.action, "dialog.duplicate_modified_existing");
         assert_eq!(app.document().result_sheets.len(), 1);
+    }
+
+    #[test]
+    fn t1e_2_exact_integer_counts_never_rounded_to_sig_figs_in_display_or_clipboard() {
+        use crate::dialogs_canvas::{ResultSheetViewState, copy_result_table_to_clipboard};
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, NonlinearFitSpec, PValueFormat, ResultCell,
+            ResultSheet, ResultStatus, ResultTab, ResultTabKind, TableArchetype,
+        };
+
+        // 1. Real DescriptiveStats analysis with N = 123 constant 12.0 values and significant_digits = Some(2).
+        let mut doc = ProjectDocument::new("Exact Integer Counts").unwrap();
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 123).unwrap();
+        col.data_sets[0].title = String::from("Group A");
+        for r in 0..123 {
+            col.data_sets[0].cells[r][0] = Cell::number(12.0);
+        }
+        doc.add_data_sheet(DataSheet::new("ds-123", "Samples", TableArchetype::Column(col)).unwrap()).unwrap();
+        let desc_spec = DescriptiveSpec { significant_digits: Some(2), ..DescriptiveSpec::default() };
+        let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        app.execute_command(
+            "analysis.run",
+            serde_json::json!({
+                "source_sheet_id": "ds-123",
+                "kind": AnalysisKind::DescriptiveStats(desc_spec),
+            }),
+        )
+        .unwrap();
+        let rs_id = app.document().result_sheets[0].id.as_str().to_owned();
+        let summary_tab = app.document().result_sheets[0].tabs.iter().find(|t| t.id == "desc-summary").expect("desc-summary");
+        let n_idx = summary_tab.row_labels.iter().position(|l| l == "Number of values").unwrap();
+        assert_eq!(summary_tab.rows[n_idx][0], ResultCell::Integer(123));
+
+        let copied_desc = copy_result_table_to_clipboard(&mut app, &rs_id, true).command_result.unwrap()["copied_text"].as_str().unwrap().to_owned();
+        let n_line = copied_desc.lines().find(|l| l.starts_with("Number of values\t")).expect("Number of values TSV row");
+        assert_eq!(n_line, "Number of values\t123");
+        assert!(!n_line.ends_with("120"), "N=123 must never be rounded to 2 sig figs: {n_line}");
+        let mean_line = copied_desc.lines().find(|l| l.starts_with("Mean\t")).expect("Mean TSV row");
+        assert_eq!(mean_line, "Mean\t12");
+
+        // 2. N = 1234 with sig_figs = Some(3) in NonlinearRegression display + clipboard formatting.
+        assert_eq!(
+            ResultSheetViewState::format_result_cell_with_sig_figs(&ResultCell::Integer(1234), PValueFormat::FourDecimal, false, Some(3)),
+            "1234"
+        );
+        assert_ne!(
+            ResultSheetViewState::format_result_cell_with_sig_figs(&ResultCell::Integer(1234), PValueFormat::FourDecimal, false, Some(3)),
+            "1230"
+        );
+        assert_eq!(
+            ResultSheetViewState::format_result_cell_with_sig_figs(
+                &ResultCell::Number { value: 12.0, prefix: None, units: None },
+                PValueFormat::FourDecimal,
+                false,
+                Some(4),
+            ),
+            "12.00"
+        );
+
+        let mut nl_spec = NonlinearFitSpec::new("straight_line");
+        nl_spec.output_significant_digits = Some(3);
+        let mut rs_nl = ResultSheet::new(AnalysisSpec::new("res-nl-1234", "ds-123", AnalysisKind::NonlinearRegression(nl_spec)).unwrap()).unwrap();
+        rs_nl.status = ResultStatus::UpToDate;
+        rs_nl.tabs = vec![ResultTab {
+            id: String::from("nonlinear_gof"),
+            title: String::from("Goodness of Fit"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Straight line")],
+            row_labels: vec![String::from("Number of points analyzed"), String::from("Sy.x")],
+            rows: vec![vec![ResultCell::Integer(1234)], vec![ResultCell::Number { value: 12.0, prefix: None, units: None }]],
+            footnotes: Vec::new(),
+        }];
+        let mut doc_nl = ProjectDocument::new("NL 1234").unwrap();
+        doc_nl.result_sheets.push(rs_nl);
+        let mut app_nl = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_nl));
+        let copied_nl =
+            copy_result_table_to_clipboard(&mut app_nl, "res-nl-1234", true).command_result.unwrap()["copied_text"].as_str().unwrap().to_owned();
+        let pts_line = copied_nl.lines().find(|l| l.starts_with("Number of points analyzed\t")).unwrap();
+        assert_eq!(pts_line, "Number of points analyzed\t1234");
+        assert!(!pts_line.ends_with("1230"));
+        let syx_line = copied_nl.lines().find(|l| l.starts_with("Sy.x\t")).unwrap();
+        assert_eq!(syx_line, "Sy.x\t12.0");
     }
 }

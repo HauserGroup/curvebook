@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! `R10` Phase 7 UI Release Gates on native `egui` (`R10.1`, `R10.2`, `R10.9`, `R10.13`, `R10.16`, `R10.20`, `R10.22`).
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -36,7 +37,7 @@ fn desktop_metrics(scale_factor: f64) -> ViewportMetrics {
 
 fn target_spec_for_metrics(metrics: ViewportMetrics) -> RenderTargetSpec {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let dpi = (metrics.clamped_scale_factor() * 96.0).round().clamp(72.0, 384.0) as u16;
+    let dpi = (metrics.clamped_scale_factor() * 96.0).round().clamp_or_lo(72.0, 384.0) as u16;
     RenderTargetSpec { width_px: metrics.physical_width_px(), height_px: metrics.physical_height_px(), dpi }
 }
 

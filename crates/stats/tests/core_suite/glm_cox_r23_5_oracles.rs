@@ -1389,8 +1389,8 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     }
 
     // Multi-status (OS + PFS) x Multi-group (Arm x Stage) => 2 * 4 = 8 strata.
-    // B-1 / W5-8: Multi-status cohorts come from the same subjects, so independent curve
-    // comparisons / HRs / pairwise tests must be suppressed with an explicit warning.
+    // T1A-2: With both multiple status columns AND group columns, keep valid within-status
+    // between-group comparisons separately per endpoint and omit cross-endpoint pairs.
     let res_multi = run_kind(
         &sh_multi,
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
@@ -1416,11 +1416,83 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     assert_eq!(m_sum.rows.len(), 8);
     assert!(m_sum.row_labels.iter().any(|l| l == "OS: A / I"));
     assert!(m_sum.row_labels.iter().any(|l| l == "PFS: B / II"));
-    for suppressed in ["curve-comparison", "hazard-ratio", "km-median-ratio", "survival-pairwise"] {
-        assert!(!res_multi.tabs.iter().any(|t| t.id == suppressed), "multi-status KM must suppress independent {suppressed} tab");
-    }
+    assert!(res_multi.tabs.iter().any(|t| t.id == "curve-comparison"), "grouped multi-status KM must emit within-status curve comparisons");
+    assert!(res_multi.tabs.iter().any(|t| t.id == "survival-pairwise"), "grouped multi-status KM must emit within-status pairwise tests");
+    // oracle: R 4.5.2 survival::survdiff(Surv(t, status == 1) ~ grp) on sh_multi
+    assert_approx_eq(res_multi.lookup_scalar("OS: Log-rank chi-square", None).unwrap(), 2.471278368031, 1e-9, 1e-9, "OS 4-group logrank chi2");
+    assert_approx_eq(res_multi.lookup_scalar("OS: Log-rank P value", None).unwrap(), 0.480504094523, 1e-9, 1e-9, "OS 4-group logrank p");
+    assert_approx_eq(res_multi.lookup_scalar("PFS: Log-rank chi-square", None).unwrap(), 8.440490172887, 1e-9, 1e-9, "PFS 4-group logrank chi2");
+    assert_approx_eq(res_multi.lookup_scalar("PFS: Log-rank P value", None).unwrap(), 0.037733502515, 1e-9, 1e-9, "PFS 4-group logrank p");
+    let pw_tab = tab_by_id(&res_multi, "survival-pairwise");
+    assert_eq!(pw_tab.rows.len(), 12, "4 groups within OS (6 pairs) + 4 groups within PFS (6 pairs) = 12 pairs");
+    assert!(
+        pw_tab.row_labels.iter().all(|l| !(l.contains("OS:") && l.contains("PFS:"))),
+        "cross-endpoint OS vs PFS pairs must be omitted, got {:?}",
+        pw_tab.row_labels
+    );
     assert!(res_multi.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("Paired multi-status endpoints")));
-    assert!(m_sum.footnotes.iter().any(|f| f.contains("multiple status columns")));
+    assert!(m_sum.footnotes.iter().any(|f| f.contains("Multiple status columns")));
+
+    // 2-group multi-status (OS + PFS across Arm A vs B) emits per-endpoint logrank, HR, and median ratio matching R.
+    let res_multi_2grp = run_kind(
+        &sh_multi,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: Some(0),
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: Some(1.0),
+            censored_code: Some(0.0),
+            treat_other_as: SurvivalOtherValuePolicy::Censor,
+            ratio_median_ci: true,
+            mv_status_columns: vec![1, 2],
+            mv_group_columns: vec![3],
+        }),
+    )
+    .unwrap();
+    // oracle: R 4.5.2 survival::survdiff(Surv(t, status == 1) ~ arm) on sh_multi
+    assert_approx_eq(res_multi_2grp.lookup_scalar("OS: Log-rank chi-square", None).unwrap(), 0.058616647128, 1e-9, 1e-9, "OS Arm logrank chi2");
+    assert_approx_eq(res_multi_2grp.lookup_scalar("OS: Log-rank P value", None).unwrap(), 0.808695897869, 1e-9, 1e-9, "OS Arm logrank p");
+    assert_approx_eq(res_multi_2grp.lookup_scalar("PFS: Log-rank chi-square", None).unwrap(), 0.365063625847, 1e-9, 1e-9, "PFS Arm logrank chi2");
+    assert_approx_eq(res_multi_2grp.lookup_scalar("PFS: Log-rank P value", None).unwrap(), 0.545707388017, 1e-9, 1e-9, "PFS Arm logrank p");
+    assert_eq!(tab_by_id(&res_multi_2grp, "hazard-ratio").rows.len(), 6, "3 HR estimator rows per status column (OS + PFS)");
+    let mr_tab = tab_by_id(&res_multi_2grp, "km-median-ratio");
+    assert!(mr_tab.rows.len() >= 2, "expected median ratio row(s) for OS and PFS, got {}", mr_tab.rows.len());
+    assert!(
+        mr_tab.row_labels.iter().all(|l| !(l.contains("OS:") && l.contains("PFS:"))),
+        "cross-endpoint median ratios must not be paired, got {:?}",
+        mr_tab.row_labels
+    );
+
+    // Ungrouped multi-status (OS + PFS without group columns): all cohorts are pure correlated endpoints,
+    // so independent comparison / HR / pairwise tabs remain suppressed.
+    let res_multi_ungrouped = run_kind(
+        &sh_multi,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: true,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: Some(0),
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: Some(1.0),
+            censored_code: Some(0.0),
+            treat_other_as: SurvivalOtherValuePolicy::Censor,
+            ratio_median_ci: true,
+            mv_status_columns: vec![1, 2],
+            mv_group_columns: Vec::new(),
+        }),
+    )
+    .unwrap();
+    for suppressed in ["curve-comparison", "hazard-ratio", "km-median-ratio", "survival-pairwise"] {
+        assert!(!res_multi_ungrouped.tabs.iter().any(|t| t.id == suppressed), "ungrouped multi-status KM must suppress {suppressed}");
+    }
 
     // B-2 / SM-14: Omitted row counts across multi-status columns must be deduplicated per subject
     // row (NOT multiplied by status_cols.len()), and excluded group rows with negative time must be skipped.

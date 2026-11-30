@@ -9,6 +9,7 @@ use curvebook_doc::{
     CategoricalLevelSummary, DataSheet, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, SheetId, TableArchetype, VariableColumn,
     VariableRole, VariableSource,
 };
+use curvebook_math::SafeClamp;
 use egui::{Align, Context, Layout, Rect, RichText, Stroke, Ui, vec2};
 use serde_json::json;
 
@@ -219,8 +220,8 @@ pub fn render_manage_vars_modal(
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "mv.vars.title");
     let viewport = ctx.content_rect();
-    let max_w = (viewport.width() - 24.0).clamp(300.0, 780.0);
-    let max_h = (viewport.height() - 24.0).clamp(240.0, 560.0);
+    let max_w = (viewport.width() - 24.0).clamp_or_lo(300.0, 780.0);
+    let max_h = (viewport.height() - 24.0).clamp_or_lo(240.0, 560.0);
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let mv_ctx = active_mv_sheet(app, state);
@@ -299,7 +300,7 @@ pub fn render_manage_vars_modal(
                         render_detail_pane(scroll_ui, app, sheet, body_h, state, meta, intents);
                     });
             } else {
-                let left_w = (inner_w * 0.35).clamp(170.0, 240.0);
+                let left_w = (inner_w * 0.35).clamp_or_lo(170.0, 240.0);
                 let right_w = (inner_w - left_w - 20.0).max(220.0);
                 ui.allocate_ui_with_layout(vec2(inner_w, body_h), Layout::left_to_right(Align::Min), |split_ui| {
                     split_ui.allocate_ui_with_layout(vec2(left_w, body_h), Layout::top_down(Align::Min), |left_ui| {

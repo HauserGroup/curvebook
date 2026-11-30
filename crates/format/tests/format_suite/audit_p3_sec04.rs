@@ -3,15 +3,15 @@
 use std::fs::{self, OpenOptions};
 
 use crate::common::{
-    TempDirGuard, apply_clip, build_archive_zip, build_zip_entries, callout_item, col_sheet, make_array_bomb_json, make_nested_empty_array_json,
+    TempDirGuard, build_archive_zip, build_zip_entries, callout_item, col_sheet, make_array_bomb_json, make_nested_empty_array_json,
     make_result_sheet, open_dir_journal, param_rule, pzfx_doc, result_sheet_with_kind, rnum, xy_sheet,
 };
 use curvebook_doc::{
     AnalysisKind, CURRENT_SCHEMA_VERSION, Cell, CellCoord, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSheet, DocError,
     ErrorCode, FloatingNote, GraphAnnotation, GraphSheet, HookSource, InfoConstant, InfoSheet, LayoutItem, LayoutSheet, LayoutSpec,
-    LinearRegressionSpec, MAX_TITLE_BYTES, MultipleVariablesTable, NestedGroupColumn, NestedTable, NonlinearFitSpec, NormalizeAnchor,
-    OneWayAnovaSpec, ParameterScope, PartsOfWholeTable, PlacementMode, ProjectDocument, RectPt, ResultStatus, ResultTab, ResultTabKind,
-    SequenceProgression, SheetId, SourceCellId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, TransformAnalysisSpec, XColumnMode, XyTable,
+    LinearRegressionSpec, MultipleVariablesTable, NestedGroupColumn, NestedTable, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, ParameterScope,
+    PartsOfWholeTable, ProjectDocument, RectPt, ResultStatus, ResultTab, ResultTabKind, SequenceProgression, SheetId, SourceCellId, SubcolumnMode,
+    SurvivalTable, TableArchetype, TableKind, TransformAnalysisSpec, XColumnMode, XyTable,
 };
 use curvebook_format::recovery::JOURNAL_FILE_NAME;
 use curvebook_format::{
@@ -136,38 +136,21 @@ fn fa_sec04_05_large_v0_v6_and_container_projects_load_while_bombs_fail() {
 }
 
 #[test]
-fn fa_sec04_06_generated_sequence_x_cells_rectangular_and_budgeted() {
+fn fa_sec04_06_generated_sequence_x_cells_rectangular_and_roundtrips() {
     let x_mode = XColumnMode::GeneratedSequence { start: 0.0, step: 1.0, progression: SequenceProgression::Arithmetic };
     let mut sheet =
         DataSheet::new("d_gen", "GenSeq", TableArchetype::Xy(XyTable::new_with_x_mode(x_mode.clone(), SubcolumnMode::Single, 1, 2).unwrap()))
             .unwrap();
     sheet.set_x_or_time_excluded(0, 0, true).unwrap();
-
-    apply_clip(&mut sheet, "10\n20\n", PlacementMode::AppendRows, CellCoord::new(0, 0, 0), false).unwrap();
+    sheet.set_cell(CellCoord::new(0, 0, 0), Cell::number(10.0)).unwrap();
+    sheet.set_cell(CellCoord::new(1, 0, 0), Cell::number(20.0)).unwrap();
     sheet.validate().unwrap();
     let TableArchetype::Xy(ref t) = sheet.archetype else { panic!("expected XyTable") };
-    assert!(t.x_cells.len() == 4 && t.x_cells.iter().all(|r| r.len() == 1) && t.x_cells[0][0].excluded && !t.x_cells[2][0].excluded);
-
-    apply_clip(&mut sheet, "5\n", PlacementMode::InsertRows, CellCoord::new(1, 0, 0), false).unwrap();
-    sheet.validate().unwrap();
-    let TableArchetype::Xy(ref t2) = sheet.archetype else { panic!("expected XyTable") };
-    assert!(t2.x_cells.len() == 5 && t2.x_cells.iter().all(|r| r.len() == 1));
+    assert!(t.x_cells.len() == 2 && t.x_cells.iter().all(|r| r.len() == 1) && t.x_cells[0][0].excluded && !t.x_cells[1][0].excluded);
 
     let mut doc = ProjectDocument::new("GenSeq Save").unwrap();
     doc.add_data_sheet(sheet).unwrap();
     open_project_bytes(&save_project_bytes(&doc).unwrap()).unwrap().data_sheets[0].validate().unwrap();
-
-    // 9,990 * 1,001 <= 10M; growing by 2 rows -> 9,992 * 1,001 = 10,001,992 > MAX_IMPORT_CELLS.
-    let mut big =
-        DataSheet::new("d_big", "BigGen", TableArchetype::Xy(XyTable::new_with_x_mode(x_mode, SubcolumnMode::RawReplicates(50), 20, 9_990).unwrap()))
-            .unwrap();
-    big.set_x_or_time_excluded(0, 0, true).unwrap();
-    let before = big.clone();
-    assert!(matches!(
-        apply_clip(&mut big, "1\n2\n", PlacementMode::AppendRows, CellCoord::new(0, 0, 0), false),
-        Err(FormatError::InvalidPipeline { .. })
-    ));
-    assert_eq!(big, before);
 }
 
 #[test]
@@ -178,23 +161,11 @@ fn fa_sec04_07_nested_biological_units_and_subcolumn_bounds() {
         row_titles_expanded: false,
     };
     let mut sheet = DataSheet::new("n1", "Nested", TableArchetype::Nested(nested)).unwrap();
-
-    let range = apply_clip(&mut sheet, "1,2,3,4,5,6\n", PlacementMode::Overwrite, CellCoord::new(0, 0, 0), false).unwrap();
-    assert_eq!(range.end, CellCoord::new(0, 2, 0));
-    let TableArchetype::Nested(ref t) = sheet.archetype else { panic!("expected Nested") };
-    assert_eq!((t.groups.len(), t.groups[2].biological_unit_count()), (3, 1));
-    assert_eq!(t.groups[0].cells[0], vec![Cell::number(1.0), Cell::number(2.0)]);
-    assert_eq!(t.groups[1].cells[0], vec![Cell::number(3.0), Cell::number(4.0), Cell::number(5.0)]);
-    assert_eq!(t.groups[2].cells[0], vec![Cell::number(6.0)]);
-
-    apply_clip(&mut sheet, "10,20\n", PlacementMode::Overwrite, CellCoord::new(1, 0, 1), false).unwrap();
-    let TableArchetype::Nested(ref t) = sheet.archetype else { panic!("expected Nested") };
-    assert_eq!((&t.groups[0].cells[1][1], &t.groups[1].cells[1][0]), (&Cell::number(10.0), &Cell::number(20.0)));
-
-    assert!(matches!(
-        apply_clip(&mut sheet, "99\n", PlacementMode::Overwrite, CellCoord::new(0, 0, 2), false),
-        Err(FormatError::Doc(DocError::CellOutOfBounds { col: 0, subcol: 2, .. }))
-    ));
+    sheet.set_cell(CellCoord::new(0, 0, 0), Cell::number(1.0)).unwrap();
+    sheet.set_cell(CellCoord::new(0, 0, 1), Cell::number(2.0)).unwrap();
+    sheet.set_cell(CellCoord::new(1, 0, 1), Cell::number(10.0)).unwrap();
+    sheet.set_cell(CellCoord::new(1, 1, 2), Cell::number(20.0)).unwrap();
+    assert!(matches!(sheet.set_cell(CellCoord::new(0, 0, 2), Cell::number(99.0)), Err(DocError::CellOutOfBounds { col: 0, subcol: 2, .. })));
 
     let single_sheets = [
         xy_sheet("xy1", SubcolumnMode::Single, 2, 2),
@@ -206,38 +177,9 @@ fn fa_sec04_07_nested_biological_units_and_subcolumn_bounds() {
     ];
     for mut s in single_sheets {
         let before = s.clone();
-        assert!(
-            matches!(
-                apply_clip(&mut s, "99\n", PlacementMode::Overwrite, CellCoord::new(0, 0, 1), false),
-                Err(FormatError::Doc(DocError::CellOutOfBounds { subcol: 1, .. }))
-            ),
-            "{}",
-            s.id
-        );
+        assert!(matches!(s.set_cell(CellCoord::new(0, 0, 1), Cell::number(99.0)), Err(DocError::CellOutOfBounds { subcol: 1, .. })), "{}", s.id);
         assert_eq!(s, before);
     }
-}
-
-#[test]
-fn fa_sec04_08_apply_csv_import_link_is_atomic_on_error() {
-    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 2).unwrap();
-    xy.data_sets[0].title = String::from("OriginalA");
-    xy.data_sets[1].title = String::from("OriginalB");
-    xy.x_cells[0][0] = Cell::number(1.0);
-    xy.x_cells[1][0] = Cell::number(2.0);
-    xy.data_sets[0].cells[0][0] = Cell::number(10.0);
-    xy.data_sets[1].cells[1][0] = Cell::number(20.0);
-    let mut sheet = DataSheet::new("d_atomic", "Atomic", TableArchetype::Xy(xy)).unwrap();
-    let before = sheet.clone();
-
-    let csv_bad_hdr = format!("ValidNewA,{}\n100,200\n", "X".repeat(MAX_TITLE_BYTES + 10));
-    assert!(matches!(
-        apply_clip(&mut sheet, &csv_bad_hdr, PlacementMode::InsertRows, CellCoord::new(0, 0, 0), true),
-        Err(FormatError::Doc(DocError::TitleTooLong { .. }))
-    ));
-    assert_eq!(sheet, before);
-    assert!(apply_clip(&mut sheet, "100\n", PlacementMode::InsertRows, CellCoord::new(0, 0, 1), false).is_err());
-    assert_eq!(sheet, before);
 }
 
 #[test]

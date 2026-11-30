@@ -174,20 +174,34 @@ impl RandomizeGroupsDialogState {
         self.target_info_sheet_id = doc.info_sheets.first().map(|s| s.id.clone());
     }
 
+    /// Maximum single group allocation ratio accepted in `set_groups_from_str` (`T2C-1`).
+    pub const MAX_GROUP_WEIGHT: usize = 1_000;
+    /// Maximum summed group allocation weight accepted across all arms (`T2C-1`).
+    pub const MAX_TOTAL_GROUP_WEIGHT: usize = 10_000;
+
     /// Parse comma/semicolon-separated `"Arm, Arm2:2"` group entries.
     pub fn set_groups_from_str(&mut self, raw: &str) -> Result<(), String> {
         let mut parsed = Vec::new();
+        let mut total_weight = 0usize;
         for tok in raw.split([',', ';']).map(str::trim).filter(|t| !t.is_empty()) {
-            if let Some((name, w_str)) = tok.split_once(':') {
+            let (label, weight) = if let Some((name, w_str)) = tok.split_once(':') {
                 let label = name.trim();
                 let weight = w_str.trim().parse::<usize>().map_err(|_| format!("invalid group weight `{w_str}`"))?;
                 if label.is_empty() || weight == 0 {
                     return Err(format!("invalid weighted group specification `{tok}`"));
                 }
-                parsed.push((label.to_owned(), weight));
+                if weight > Self::MAX_GROUP_WEIGHT {
+                    return Err(format!("group weight `{weight}` exceeds maximum ({})", Self::MAX_GROUP_WEIGHT));
+                }
+                (label, weight)
             } else {
-                parsed.push((tok.to_owned(), 1));
-            }
+                (tok, 1)
+            };
+            total_weight = total_weight
+                .checked_add(weight)
+                .filter(|&sum| sum <= Self::MAX_TOTAL_GROUP_WEIGHT)
+                .ok_or_else(|| format!("total group weights exceed maximum ({})", Self::MAX_TOTAL_GROUP_WEIGHT))?;
+            parsed.push((label.to_owned(), weight));
         }
         if parsed.is_empty() {
             return Err(String::from("`groups` must contain at least one treatment arm"));
@@ -714,5 +728,17 @@ mod tests {
             footnotes: vec![],
         };
         assert_eq!(tab.kind, ResultTabKind::NormalQq);
+    }
+
+    #[test]
+    fn weighted_groups_accept_large_valid_ratios_and_reject_overflow() {
+        let mut rg = RandomizeGroupsDialogState::default();
+        rg.set_groups_from_str("Control:50, Treatment:50").expect("50:50 ratio is valid");
+        assert_eq!(rg.groups, vec![(String::from("Control"), 50), (String::from("Treatment"), 50)]);
+
+        assert!(rg.set_groups_from_str("Control:1001, Treatment:1").is_err(), "single weight above cap must fail cleanly");
+        let many_arms = (0..12).map(|i| format!("Arm{i}:900")).collect::<Vec<_>>().join(", ");
+        assert!(rg.set_groups_from_str(&many_arms).is_err(), "sum exceeding cap must fail cleanly without overflow");
+        assert!(rg.set_groups_from_str(&format!("Control:{}, Treatment:1", usize::MAX / 2)).is_err());
     }
 }

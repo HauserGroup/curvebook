@@ -1,6 +1,7 @@
 //! `Pairwise Comparisons` modal body (`gui-layout-spec.md` §8.11).
 
 use curvebook_doc::{BracketLabelMode, BracketStyle, CldOrdering, PairwiseDisplayMode};
+use curvebook_math::SafeClamp;
 use egui::Ui;
 
 use crate::egui_shell::UiIntent;
@@ -144,7 +145,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
         };
         let f_out = render_scrub_unit_field(ui, draft.cld_font_size_pt, &mut state.cld_font_spinner, font_cfg, gctx.tokens, gctx.meta);
         if cld_enabled && let Some(v) = f_out.committed_value {
-            draft.cld_font_size_pt = v.clamp(6.0, 24.0);
+            draft.cld_font_size_pt = v.clamp_or_lo(6.0, 24.0);
             dirty = true;
         }
 
@@ -158,7 +159,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
         };
         let o_out = render_scrub_unit_field(ui, draft.cld_offset_pt, &mut state.cld_offset_spinner, off_cfg, gctx.tokens, gctx.meta);
         if cld_enabled && let Some(v) = o_out.committed_value {
-            draft.cld_offset_pt = v.clamp(0.0, 48.0);
+            draft.cld_offset_pt = v.clamp_or_lo(0.0, 48.0);
             dirty = true;
         }
 

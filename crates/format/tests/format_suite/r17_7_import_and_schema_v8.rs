@@ -25,9 +25,9 @@ use curvebook_doc::{
 };
 use curvebook_format::{
     CURRENT_PLATE_MAP_VERSION, CsvOptions, DESC_PLATE_MAP, FormatDescriptor, FormatError, FormatKind, FormatRegistry, ImportWarningKind,
-    PLATE_MAP_EXTENSION, PlateMapFile, VersionStep, XlsxImportOptions, ZipWriter, filter_delimited_text, import_csv_sheets_with_filter,
-    import_xlsx_bytes_with_options, load_cbplate_file, migrate_document_json, open_project_bytes, open_template_bytes, parse_cbplate_json,
-    save_cbplate_file, save_project_bytes, save_template_bytes, serialize_cbplate_json, strip_project_data_for_template, upgrade,
+    PLATE_MAP_EXTENSION, PlateMapFile, VersionStep, XlsxImportOptions, ZipWriter, import_csv_sheets_with_filter, import_xlsx_bytes_with_options,
+    load_cbplate_file, migrate_document_json, open_project_bytes, open_template_bytes, parse_cbplate_json, save_cbplate_file, save_project_bytes,
+    save_template_bytes, serialize_cbplate_json, strip_project_data_for_template, upgrade,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -868,22 +868,6 @@ fn csv_preamble_european_decimal_windowing_row_match_and_split() -> TestResult {
     assert_eq!(xy_eu.x_value_at(1), Some(10.0));
     assert_eq!(xy_eu.data_sets.first().and_then(|d| d.cell(0, 0)), Some(&Cell::number(10.5)));
     assert_eq!(xy_eu.data_sets.get(1).and_then(|d| d.cell(0, 0)), Some(&Cell { value: CellValue::Number(20.5), excluded: true }));
-
-    // 3. `filter_delimited_text` honors `row_match` with `col_window` and `drop_column`.
-    let filtered = filter_delimited_text(
-        "Drop,Chan,Time,Val\nX,ChA,0,1.5\nX,ChB,0,2.5\nX,ChA,5,3.5\n",
-        ',',
-        '.',
-        true,
-        &ImportFilterSpec {
-            col_window: Some((1, 3)),
-            row_match: Some(ColumnEqualsFilter { column: 1, equals: String::from("ChA"), drop_column: true }),
-            ..ImportFilterSpec::default()
-        },
-    )?;
-    assert_eq!(filtered.headers, vec!["Time", "Val"]);
-    assert_eq!(filtered.cells.len(), 2);
-    assert_eq!(filtered.cells.get(1).and_then(|r| r.get(1)), Some(&Cell::number(3.5)));
     Ok(())
 }
 
@@ -953,35 +937,5 @@ fn csv_interleaved_decimate_every_k_runs_within_split_and_row_match() -> TestRes
     assert_eq!(xy_m.x_value_at(1), Some(10.0));
     assert_eq!(xy_m.data_sets.first().and_then(|d| d.cell(0, 0)), Some(&Cell::number(100.0)));
     assert_eq!(xy_m.data_sets.first().and_then(|d| d.cell(1, 0)), Some(&Cell::number(200.0)));
-
-    // 3. `filter_delimited_text` applies `row_match` BEFORE `decimate_every_k`, and normalizes `-0.0` to `"0"`.
-    let filtered = filter_delimited_text(
-        interleaved,
-        ',',
-        '.',
-        true,
-        &ImportFilterSpec {
-            decimate_every_k: Some(2),
-            row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("Ch2"), drop_column: true }),
-            ..ImportFilterSpec::default()
-        },
-    )?;
-    assert_eq!(filtered.headers, vec!["Time", "A01"]);
-    assert_eq!(filtered.cells.len(), 2);
-    assert_eq!(filtered.cells.first().and_then(|r| r.get(1)), Some(&Cell::number(100.0)));
-    assert_eq!(filtered.cells.get(1).and_then(|r| r.get(1)), Some(&Cell::number(200.0)));
-
-    let neg_zero = filter_delimited_text(
-        "Tag,Val\n-0.0,42\n1,99\n",
-        ',',
-        '.',
-        true,
-        &ImportFilterSpec {
-            row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("0"), drop_column: true }),
-            ..ImportFilterSpec::default()
-        },
-    )?;
-    assert_eq!(neg_zero.cells.len(), 1);
-    assert_eq!(neg_zero.cells.first().and_then(|r| r.first()), Some(&Cell::number(42.0)));
     Ok(())
 }

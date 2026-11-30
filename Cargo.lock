@@ -747,6 +747,7 @@ dependencies = [
  "curvebook-doc",
  "curvebook-engine",
  "curvebook-format",
+ "curvebook-math",
  "curvebook-platform",
  "curvebook-render",
  "curvebook-testkit",
@@ -851,6 +852,7 @@ version = "0.1.0-alpha.4"
 dependencies = [
  "crc32fast",
  "curvebook-doc",
+ "curvebook-math",
  "curvebook-palette",
  "curvebook-platform",
  "flate2",
@@ -876,6 +878,7 @@ dependencies = [
  "curvebook-doc",
  "curvebook-engine",
  "curvebook-format",
+ "curvebook-math",
  "curvebook-pdf",
  "curvebook-platform",
  "curvebook-render",
@@ -900,6 +903,7 @@ version = "0.1.0-alpha.4"
 dependencies = [
  "curvebook-chart",
  "curvebook-doc",
+ "curvebook-math",
  "curvebook-palette",
  "curvebook-testkit",
  "curvebook-text",
@@ -922,6 +926,7 @@ dependencies = [
  "crc32fast",
  "curvebook-chart",
  "curvebook-doc",
+ "curvebook-math",
  "curvebook-palette",
  "curvebook-testkit",
  "curvebook-text",
@@ -963,6 +968,7 @@ name = "curvebook-testkit"
 version = "0.1.0-alpha.4"
 dependencies = [
  "curvebook-doc",
+ "curvebook-math",
  "curvebook-platform",
 ]
 

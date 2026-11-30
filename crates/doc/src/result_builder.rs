@@ -6,6 +6,24 @@
 
 use crate::analysis::PValueFormat;
 use crate::result::{CiBound, ResultCell, ResultTab, ResultTabKind};
+use curvebook_math::SafeClamp;
+
+/// Build an exact integer [`ResultCell`] (`N`, counts, discrete ranks, integer DF).
+#[must_use]
+pub const fn int_cell(value: i64) -> ResultCell {
+    ResultCell::Integer(value)
+}
+
+/// Build an exact integer [`ResultCell`] from a `usize` count.
+///
+/// Counts exceeding `i64::MAX` fall back to [`num_cell`] rather than truncating.
+#[must_use]
+pub fn count_cell(value: usize) -> ResultCell {
+    match i64::try_from(value) {
+        Ok(n) => ResultCell::Integer(n),
+        Err(_) => num_cell(value as f64),
+    }
+}
 
 /// Build a numeric [`ResultCell`], yielding [`ResultCell::Empty`] when `value` is non-finite.
 #[must_use]
@@ -52,7 +70,7 @@ pub fn p_cell(raw_p: f64, format: PValueFormat) -> ResultCell {
     if !raw_p.is_finite() {
         return ResultCell::Empty;
     }
-    let clamped = raw_p.clamp(0.0, 1.0);
+    let clamped = raw_p.clamp_or_lo(0.0, 1.0);
     ResultCell::PValue { raw: clamped, formatted: format.format_p(clamped), stars: format.stars(clamped).to_owned() }
 }
 
@@ -63,7 +81,7 @@ pub fn p_cell_at_alpha(raw_p: f64, format: PValueFormat, alpha: f64) -> ResultCe
     if !raw_p.is_finite() {
         return ResultCell::Empty;
     }
-    let clamped = raw_p.clamp(0.0, 1.0);
+    let clamped = raw_p.clamp_or_lo(0.0, 1.0);
     let stars = if matches!(format, PValueFormat::FourDecimal | PValueFormat::Custom { .. }) {
         curvebook_math::pvalue::p_value_stars_at_alpha(clamped, alpha)
     } else {
@@ -220,6 +238,30 @@ impl KvTabBuilder {
         self
     }
 
+    /// Append a labeled exact integer cell via [`int_cell`].
+    #[must_use]
+    pub fn int(mut self, label: impl Into<String>, value: i64) -> Self {
+        self.push_int(label, value);
+        self
+    }
+
+    /// Append a labeled exact integer cell in place via [`int_cell`].
+    pub fn push_int(&mut self, label: impl Into<String>, value: i64) -> &mut Self {
+        self.push_cell(label, int_cell(value))
+    }
+
+    /// Append a labeled exact count cell via [`count_cell`].
+    #[must_use]
+    pub fn count(mut self, label: impl Into<String>, value: usize) -> Self {
+        self.push_count(label, value);
+        self
+    }
+
+    /// Append a labeled exact count cell in place via [`count_cell`].
+    pub fn push_count(&mut self, label: impl Into<String>, value: usize) -> &mut Self {
+        self.push_cell(label, count_cell(value))
+    }
+
     /// Append a labeled numeric cell via [`num_cell`].
     #[must_use]
     pub fn num(mut self, label: impl Into<String>, value: f64) -> Self {
@@ -339,12 +381,16 @@ impl KvTabBuilder {
 #[cfg(test)]
 mod tests {
     use super::{
-        KvTabBuilder, TabBuilder, bool_cell, ci_cell, finite_ci_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha, text_cell,
+        KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, finite_ci_cell, int_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell,
+        p_cell_at_alpha, text_cell,
     };
     use crate::{CiBound, PValueFormat, ResultCell, ResultTabKind};
 
     #[test]
     fn cell_constructors_handle_finite_nan_inf_and_pvalues() {
+        assert_eq!(int_cell(123), ResultCell::Integer(123));
+        assert_eq!(int_cell(-5), ResultCell::Integer(-5));
+        assert_eq!(count_cell(1234), ResultCell::Integer(1234));
         assert_eq!(num_cell(2.5), ResultCell::Number { value: 2.5, prefix: None, units: None });
         assert_eq!(num_cell(f64::NAN), ResultCell::Empty);
         assert_eq!(num_cell(f64::INFINITY), ResultCell::Empty);

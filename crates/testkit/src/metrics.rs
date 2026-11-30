@@ -4,6 +4,8 @@
 //! - McCullough, B. D. (1998). Assessing the reliability of statistical software: Part I.
 //!   *The American Statistician*, 52(4), 358-366.
 
+use curvebook_math::SafeClamp;
+
 /// Maximum decimal precision representable in IEEE-754 binary64 (`53 * log10(2) ~ 15.955`).
 pub const MAX_F64_LRE_DIGITS: f64 = 15.954_589_770_191_003;
 
@@ -51,10 +53,10 @@ pub fn log_relative_error(actual: f64, certified: f64) -> f64 {
         return MAX_F64_LRE_DIGITS;
     }
     if certified == 0.0 {
-        return (-err.log10()).clamp(0.0, MAX_F64_LRE_DIGITS);
+        return (-err.log10()).clamp_or_lo(0.0, MAX_F64_LRE_DIGITS);
     }
     let rel = err / certified.abs();
-    if rel >= 1.0 { 0.0 } else { (-rel.log10()).clamp(0.0, MAX_F64_LRE_DIGITS) }
+    if rel >= 1.0 { 0.0 } else { (-rel.log10()).clamp_or_lo(0.0, MAX_F64_LRE_DIGITS) }
 }
 
 /// Assert that `actual` and `expected` agree within `abs_tol` or `rel_tol`, reporting ULP & LRE on failure.

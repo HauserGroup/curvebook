@@ -7,6 +7,7 @@
 //! - Blair, J. M., Edwards, C. A., & Johnson, J. H. (1976). Rational Chebyshev approximations for
 //!   the inverse of the error function. *Mathematics of Computation*, 30(136), 827-830.
 
+use crate::SafeClamp;
 use crate::error::MathError;
 
 const TWO_OVER_SQRT_PI: f64 = std::f64::consts::FRAC_2_SQRT_PI;
@@ -230,7 +231,7 @@ pub(crate) fn invert_normal_upper_tail_ln(target_ln: f64) -> f64 {
         let newton = g / g1;
         // Since g'(z) = g1 = -phi(z)/S(z) and g''(z) = -g1 * (z + g1), g''(z)/g'(z) = -(z + g1),
         // so the Halley denominator 1 - 0.5 * newton * (g''/g') equals 1 + 0.5 * newton * (z + g1).
-        let denom = (1.0 + 0.5 * newton * (z + g1)).clamp(0.25, 4.0);
+        let denom = (1.0 + 0.5 * newton * (z + g1)).clamp_or_lo(0.25, 4.0);
         let step = newton / denom;
         z = (z - step).max(0.0);
         if step.abs() <= 0.5 * f64::EPSILON * z {
@@ -259,7 +260,7 @@ fn invert_normal_upper_tail(r: f64) -> f64 {
         let sf = 0.5 * erfc(z * std::f64::consts::FRAC_1_SQRT_2);
         let pdf = (-HALF_LN_2PI).exp() * exp_neg_sq(z * std::f64::consts::FRAC_1_SQRT_2);
         let delta = (sf - r) / pdf;
-        let step = delta / (1.0 - 0.5 * z * delta).clamp(0.25, 4.0);
+        let step = delta / (1.0 - 0.5 * z * delta).clamp_or_lo(0.25, 4.0);
         z = (z + step).max(0.0);
         if step.abs() <= 0.5 * f64::EPSILON * z {
             break;

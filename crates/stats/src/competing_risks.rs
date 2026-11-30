@@ -24,6 +24,7 @@
 //! - Marubini, E., & Valsecchi, M. G. (1995). *Analysing Survival Data from Clinical Trials and
 //!   Observational Studies*. Chichester: Wiley.
 
+use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
@@ -36,7 +37,7 @@ use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell, count_cell,
     init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
     sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
 };
@@ -155,7 +156,7 @@ fn normalize_time(t: f64) -> f64 {
 
 fn cif_pointwise_ci(cif: f64, se: f64, z: f64, log_log: bool) -> (f64, f64) {
     if !cif.is_finite() || !se.is_finite() || se <= 0.0 {
-        let clamped = cif.clamp(0.0, 1.0);
+        let clamped = cif.clamp_or_lo(0.0, 1.0);
         return (clamped, clamped);
     }
     if cif <= 0.0 {
@@ -165,7 +166,7 @@ fn cif_pointwise_ci(cif: f64, se: f64, z: f64, log_log: bool) -> (f64, f64) {
         return (1.0, 1.0);
     }
     if !log_log {
-        return ((cif - z * se).clamp(0.0, 1.0), (cif + z * se).clamp(0.0, 1.0));
+        return ((cif - z * se).clamp_or_lo(0.0, 1.0), (cif + z * se).clamp_or_lo(0.0, 1.0));
     }
     // Choudhury (2002) complementary log-log transform on `1 - I(t)` (equivalent to log(-log(1 - I(t)))):
     // guarantees bounds strictly within (0, 1) and matches R `survival::survfit(..., conf.type="log-log")` on 1 - I.
@@ -174,13 +175,13 @@ fn cif_pointwise_ci(cif: f64, se: f64, z: f64, log_log: bool) -> (f64, f64) {
     let one_minus = 1.0 - cif;
     let neg_ln = -one_minus.ln();
     if !neg_ln.is_finite() || neg_ln <= 0.0 {
-        return ((cif - z * se).clamp(0.0, 1.0), (cif + z * se).clamp(0.0, 1.0));
+        return ((cif - z * se).clamp_or_lo(0.0, 1.0), (cif + z * se).clamp_or_lo(0.0, 1.0));
     }
     let se_ll = se / (one_minus * neg_ln);
     let lo_s = one_minus.powf((z * se_ll).exp());
     let hi_s = one_minus.powf((-z * se_ll).exp());
-    let lo = (1.0 - hi_s).clamp(0.0, 1.0);
-    let hi = (1.0 - lo_s).clamp(0.0, 1.0);
+    let lo = (1.0 - hi_s).clamp_or_lo(0.0, 1.0);
+    let hi = (1.0 - lo_s).clamp_or_lo(0.0, 1.0);
     (lo.min(hi), lo.max(hi))
 }
 
@@ -267,9 +268,9 @@ pub fn aalen_johansen_cif(
         let d2j = d2_vec[j] as f64;
         let dj = d1j + d2j;
         if nj > 0.0 {
-            cif1 = (cif1 + surv * d1j / nj).clamp(0.0, 1.0);
-            cif2 = (cif2 + surv * d2j / nj).clamp(0.0, 1.0);
-            surv = (surv * (1.0 - dj / nj)).clamp(0.0, 1.0);
+            cif1 = (cif1 + surv * d1j / nj).clamp_or_lo(0.0, 1.0);
+            cif2 = (cif2 + surv * d2j / nj).clamp_or_lo(0.0, 1.0);
+            surv = (surv * (1.0 - dj / nj)).clamp_or_lo(0.0, 1.0);
         }
         s_cur[j] = surv;
         i1[j] = cif1;
@@ -444,9 +445,9 @@ fn build_gray_trajectory(
             f1_prev_mat[g][j] = f1_val;
             f2_prev_mat[g][j] = f2_val;
             if at_risk > 0.0 {
-                f1_val = (f1_val + s_val * d1 / at_risk).clamp(0.0, 1.0);
-                f2_val = (f2_val + s_val * d2 / at_risk).clamp(0.0, 1.0);
-                s_val = (s_val * (1.0 - (d1 + d2) / at_risk)).clamp(0.0, 1.0);
+                f1_val = (f1_val + s_val * d1 / at_risk).clamp_or_lo(0.0, 1.0);
+                f2_val = (f2_val + s_val * d2 / at_risk).clamp_or_lo(0.0, 1.0);
+                s_val = (s_val * (1.0 - (d1 + d2) / at_risk)).clamp_or_lo(0.0, 1.0);
             }
             f1_cur_mat[g][j] = f1_val;
         }
@@ -477,8 +478,8 @@ fn build_gray_trajectory(
         f1_pool_prev[j] = fp;
         r_pool[j] = rp;
         if yp > 0.0 {
-            fp = (fp + sp * d1p / yp).clamp(0.0, 1.0);
-            sp = (sp * (1.0 - (d1p + d2p) / yp)).clamp(0.0, 1.0);
+            fp = (fp + sp * d1p / yp).clamp_or_lo(0.0, 1.0);
+            sp = (sp * (1.0 - (d1p + d2p) / yp)).clamp_or_lo(0.0, 1.0);
         }
     }
 
@@ -689,10 +690,15 @@ struct CrExtraction {
     omitted_rows: usize,
     ignored_non_numeric: Vec<(String, usize)>,
     accounting: ObservationAccounting,
+    code_substitution_note: Option<String>,
 }
 
-fn resolve_survival_table_cr_spec(table: &curvebook_doc::SurvivalTable, cr_spec: &CompetingRisksSpec) -> Result<CompetingRisksSpec, StatsError> {
-    if (cr_spec.censored_code - 0.0).abs() <= 1e-9
+fn resolve_survival_table_cr_spec(
+    table: &curvebook_doc::SurvivalTable,
+    cr_spec: &CompetingRisksSpec,
+) -> Result<(CompetingRisksSpec, Option<String>), StatsError> {
+    if cr_spec.competing_event_code.is_none()
+        && (cr_spec.censored_code - 0.0).abs() <= 1e-9
         && (cr_spec.primary_event_code - 1.0).abs() <= 1e-9
         && (table.censored_code != 0 || table.event_code != 1)
     {
@@ -702,14 +708,13 @@ fn resolve_survival_table_cr_spec(table: &curvebook_doc::SurvivalTable, cr_spec:
         if (eff.censored_code - eff.primary_event_code).abs() <= 1e-9 {
             return Err(StatsError::InvalidParameter { name: "primary_event_code", value: eff.primary_event_code });
         }
-        if let Some(cc) = eff.competing_event_code
-            && ((cc - eff.censored_code).abs() <= 1e-9 || (cc - eff.primary_event_code).abs() <= 1e-9)
-        {
-            return Err(StatsError::InvalidParameter { name: "competing_event_code", value: cc });
-        }
-        return Ok(eff);
+        let note = format!(
+            "Competing-risks status codes defaulted to the SurvivalTable coding (censored = {}, primary event = {}, competing = all other finite codes) because the specification left codes at defaults (censored = 0, primary = 1, competing = unspecified).",
+            table.censored_code, table.event_code
+        );
+        return Ok((eff, Some(note)));
     }
-    Ok(cr_spec.clone())
+    Ok((cr_spec.clone(), None))
 }
 
 fn extract_cr_survival_groups(
@@ -717,7 +722,7 @@ fn extract_cr_survival_groups(
     selected_data_sets: &[usize],
     cr_spec: &CompetingRisksSpec,
 ) -> Result<CrExtraction, StatsError> {
-    let eff_spec = resolve_survival_table_cr_spec(table, cr_spec)?;
+    let (eff_spec, code_substitution_note) = resolve_survival_table_cr_spec(table, cr_spec)?;
     let selected = try_resolve_selected_indices(selected_data_sets, table.cohorts.len())?;
     let mut groups = Vec::new();
     let mut omitted_rows = 0_usize;
@@ -800,7 +805,7 @@ fn extract_cr_survival_groups(
         ignored_non_numeric.insert(0, (time_lbl, time_non_num));
     }
     accounting.ignored_non_numeric_cells = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
-    Ok(CrExtraction { groups, omitted_rows, ignored_non_numeric, accounting })
+    Ok(CrExtraction { groups, omitted_rows, ignored_non_numeric, accounting, code_substitution_note })
 }
 
 fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &CompetingRisksSpec) -> Result<CrExtraction, StatsError> {
@@ -939,7 +944,7 @@ fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &Co
         ignored_non_numeric.push((mv.variables[status_col].title.clone(), status_non_num));
     }
     accounting.ignored_non_numeric_cells = time_non_num + status_non_num;
-    Ok(CrExtraction { groups, omitted_rows, ignored_non_numeric, accounting })
+    Ok(CrExtraction { groups, omitted_rows, ignored_non_numeric, accounting, code_substitution_note: None })
 }
 
 fn append_gray_results(out: &mut ResultSheet, gp: &GrayTestResult, gc: &GrayTestResult, spec: &AnalysisSpec) {
@@ -1076,10 +1081,10 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
         summary_tab.push_row(
             c.label.clone(),
             [
-                num_cell(c.n_total as f64),
-                num_cell(c.n_primary as f64),
-                num_cell(c.n_competing as f64),
-                num_cell(c.n_censored as f64),
+                count_cell(c.n_total),
+                count_cell(c.n_primary),
+                count_cell(c.n_competing),
+                count_cell(c.n_censored),
                 num_cell(c.final_cif_primary),
                 ci_cell(c.final_ci_primary.0, c.final_ci_primary.1),
                 num_cell(c.final_cif_competing),
@@ -1093,6 +1098,14 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
         if cr_spec.log_log_ci { "complementary log-log" } else { "symmetric linear" },
         ci_pct
     ));
+    if let Some(ref note) = extraction.code_substitution_note {
+        summary_tab.footnotes.push(note.clone());
+        let adopted = match &sheet.archetype {
+            TableArchetype::Survival(t) => Some(format!("censored = {}, primary = {}", t.censored_code, t.event_code)),
+            _ => None,
+        };
+        out.checklist.push(checklist_item("Competing-risks status code fallback", ChecklistStatus::Warn, adopted, note.clone()));
+    }
     out.tabs.push(summary_tab);
 
     // Tab 2: Gray's K-sample test table (when >= 2 groups).
@@ -1123,10 +1136,10 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
                 format!("Step {}", s_idx + 1),
                 [
                     num_cell(s.time),
-                    num_cell(s.n_at_risk as f64),
-                    num_cell(s.n_primary as f64),
-                    num_cell(s.n_competing as f64),
-                    num_cell(s.n_censored as f64),
+                    count_cell(s.n_at_risk),
+                    count_cell(s.n_primary),
+                    count_cell(s.n_competing),
+                    count_cell(s.n_censored),
                     num_cell(s.overall_survival),
                     num_cell(s.cif_primary),
                     num_cell(s.se_primary),

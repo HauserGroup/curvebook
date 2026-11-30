@@ -15,7 +15,7 @@ use curvebook_doc::{
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
 
-use crate::dsl::ode_fit_budget_exceeded;
+use crate::dsl::{implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
 use crate::error::{FitError, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::results::SolverConfig;
@@ -1320,6 +1320,16 @@ pub(in crate::solver) fn ode_budget_error() -> Option<FitError> {
     ode_fit_budget_exceeded().map(|max_steps| FitError::OdeIntegrationFailed {
         reason: format!("ODE integration step budget exceeded ({max_steps} adaptive RK45 steps per fit)"),
     })
+}
+
+pub(in crate::solver) fn implicit_budget_error() -> Option<FitError> {
+    implicit_fit_budget_exceeded().map(|max_ops| FitError::ImplicitSolveFailed {
+        reason: format!("implicit root-finding VM step budget exceeded ({max_ops} VM steps per fit)"),
+    })
+}
+
+pub(in crate::solver) fn dsl_budget_error() -> Option<FitError> {
+    ode_budget_error().or_else(implicit_budget_error)
 }
 
 pub(in crate::solver) fn obs_is_sweep_ordered(obs: &[ObsRecord], slot_ds: Option<usize>) -> bool {

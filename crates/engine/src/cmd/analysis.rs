@@ -98,7 +98,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         menu_path: "Analyze/Fit Curve",
         summary: "Create and execute linear, Deming, built-in nonlinear, global shared-parameter, or custom DSL regression.",
         beginner: "Fits a linear or nonlinear dose-response/kinetic curve with confidence bands and model comparisons.",
-        effects: Effects::MUTATES_DOCUMENT,
+        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
         input_schema: schema_fit_run,
         enabled: has_analyzable_data_sheet,
         run: run_fit_run,
@@ -109,7 +109,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         menu_path: "Analyze/Add Analysis",
         summary: "Attach and compute a new analysis of any domain (transform, stats, or regression) for a data sheet.",
         beginner: "Adds a new live analysis sheet linked to an input table and computes its initial results.",
-        effects: Effects::MUTATES_DOCUMENT,
+        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
         input_schema: schema_analysis_run,
         enabled: has_analyzable_data_sheet,
         run: run_analysis_add,
@@ -120,7 +120,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         menu_path: "Analyze/Analyze Data",
         summary: "Create and run a new analysis sheet, recalculate an existing result sheet by ID, or recalculate the project when empty.",
         beginner: "Runs a new analysis when source and kind are provided, or refreshes an existing analysis sheet.",
-        effects: Effects::MUTATES_DOCUMENT,
+        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
         input_schema: schema_analysis_run,
         enabled: always_enabled,
         run: run_analysis_run,
@@ -131,7 +131,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         menu_path: "Change/Analysis Parameters",
         summary: "Update analysis kind, confidence level, dataset selection, P-value formatting, or parameter rules and recalculate.",
         beginner: "Modifies settings on an existing result sheet without recreating it and refreshes downstream sheets.",
-        effects: MUTATE_AND_IDEMPOTENT,
+        effects: MUTATE_AND_IDEMPOTENT.with(Effects::READS_FILESYSTEM),
         input_schema: schema_analysis_update_params,
         enabled: has_result_sheet,
         run: run_analysis_update_params,
@@ -1225,6 +1225,47 @@ fn maybe_create_histogram_graph_for_result(
     Ok(())
 }
 
+fn is_default_frequency_y_title(title: &str) -> bool {
+    matches!(
+        title.trim(),
+        "Number of values"
+            | "Relative frequency"
+            | "Percentage (%)"
+            | "Density"
+            | "Cumulative count"
+            | "Cumulative frequency"
+            | "Cumulative percentage (%)"
+    )
+}
+
+fn sync_histogram_graphs_for_result(
+    doc: &mut ProjectDocument,
+    result_id: &SheetId,
+    prev_fd: Option<&FrequencyDistributionSpec>,
+    new_fd: &FrequencyDistributionSpec,
+) {
+    let prev_default_title = prev_fd.map(|p| p.output_mode.label());
+    for graph in &mut doc.graph_sheets {
+        if graph.spec.kind != GraphKind::Histogram || graph.spec.primary_source_sheet_id != *result_id {
+            continue;
+        }
+        if prev_fd.is_none_or(|p| p.overlay_gaussian != new_fd.overlay_gaussian || graph.spec.histogram.show_gaussian_overlay == p.overlay_gaussian) {
+            graph.spec.histogram.show_gaussian_overlay = new_fd.overlay_gaussian;
+        }
+        if prev_fd.is_none_or(|p| p.output_mode != new_fd.output_mode || graph.spec.histogram.output_mode == p.output_mode) {
+            graph.spec.histogram.output_mode = new_fd.output_mode;
+            graph.spec.histogram.cumulative = new_fd.output_mode.is_cumulative();
+            let cur_y = graph.spec.y_axis.title.trim();
+            if cur_y.is_empty() || prev_default_title.is_some_and(|prev_lbl| cur_y == prev_lbl) || is_default_frequency_y_title(cur_y) {
+                graph.spec.y_axis.title = new_fd.output_mode.label().to_owned();
+            }
+        }
+        if prev_fd.is_none_or(|p| p.binning_rule != new_fd.binning_rule || graph.spec.histogram.binning_rule == p.binning_rule) {
+            graph.spec.histogram.binning_rule = new_fd.binning_rule;
+        }
+    }
+}
+
 fn maybe_create_summary_graph_for_update(
     doc: &mut ProjectDocument,
     result_id: &SheetId,
@@ -1289,6 +1330,15 @@ fn run_analysis_with_domain(
         None
     };
 
+    let prev_fd = if overwrite {
+        doc.result_sheet(&sheet_id).and_then(|rs| match &rs.analysis.kind {
+            AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
+            _ => None,
+        })
+    } else {
+        None
+    };
+
     if doc.sheet_section(&sheet_id).is_some() {
         if overwrite && let Some(existing) = doc.result_sheet_mut(&sheet_id) {
             existing.analysis = spec;
@@ -1322,14 +1372,15 @@ fn run_analysis_with_domain(
     } else {
         None
     };
-    let freq_hist_spec = if failure_notice.is_none() {
+    let new_fd = if failure_notice.is_none() {
         match &res.analysis.kind {
-            AnalysisKind::FrequencyDistribution(fd) if fd.create_histogram_graph => Some(fd.clone()),
+            AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
             _ => None,
         }
     } else {
         None
     };
+    let freq_hist_spec = new_fd.as_ref().filter(|fd| fd.create_histogram_graph).cloned();
 
     if wants_create_graph && failure_notice.is_none() {
         let graph_id = match explicit_graph_id {
@@ -1359,6 +1410,9 @@ fn run_analysis_with_domain(
         }
     }
 
+    if let Some(ref fd) = new_fd {
+        sync_histogram_graphs_for_result(doc, &sheet_id, prev_fd.as_ref(), fd);
+    }
     maybe_create_histogram_graph_for_result(doc, &sheet_id, &eff_title, freq_hist_spec.as_ref(), &mut payload)?;
 
     let mut outcome = CommandOutcome::mutated(command_id, format!("ran {eff_title}"), payload);
@@ -1411,6 +1465,10 @@ fn run_analysis_update_params(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
     }
     let mut updated = existing_rs.analysis.clone();
     let prev_create_summary_graph = matches!(&updated.kind, AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph);
+    let prev_fd = match &updated.kind {
+        AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
+        _ => None,
+    };
     let source_sheet_id = updated.source_sheet_id.clone().ok_or_else(|| bad_input(format!("result sheet `{id}` has no upstream source_sheet_id")))?;
     let source_ds_initial = require_analyzable_data_sheet(doc, &source_sheet_id)?;
     let source_kind = source_ds_initial.kind();
@@ -1518,14 +1576,18 @@ fn run_analysis_update_params(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
     } else {
         None
     };
-    let freq_hist_spec = if failure_notice.is_none() {
+    let new_fd = if failure_notice.is_none() {
         match &res.analysis.kind {
-            AnalysisKind::FrequencyDistribution(fd) if fd.create_histogram_graph => Some(fd.clone()),
+            AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
             _ => None,
         }
     } else {
         None
     };
+    if let Some(ref fd) = new_fd {
+        sync_histogram_graphs_for_result(doc, &id, prev_fd.as_ref(), fd);
+    }
+    let freq_hist_spec = new_fd.filter(|fd| fd.create_histogram_graph);
     maybe_create_summary_graph_for_update(doc, &id, &eff_title, summary_graph_param, prev_create_summary_graph, &mut payload)?;
     maybe_create_histogram_graph_for_result(doc, &id, &eff_title, freq_hist_spec.as_ref(), &mut payload)?;
 

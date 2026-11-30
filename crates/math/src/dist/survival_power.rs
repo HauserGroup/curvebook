@@ -17,6 +17,7 @@
 //! - Collett, D. (2015). *Modelling Survival Data in Medical Research* (3rd ed., Ch. 10).
 //!   Chapman & Hall/CRC.
 
+use crate::SafeClamp;
 use crate::dist::core::{norm_cdf, norm_isf, norm_ppf, norm_two_sided_isf};
 use crate::error::MathError;
 
@@ -64,9 +65,9 @@ fn normal_power_from_drift(drift: f64, alpha: f64, two_sided: bool) -> Result<f6
     let z_a = if two_sided { norm_two_sided_isf(alpha)? } else { norm_isf(alpha)? };
     if two_sided {
         // Two-sided normal rejection P(|Z| > z_{alpha/2}) for Z ~ N(drift, 1).
-        Ok((norm_cdf(drift - z_a) + norm_cdf(-drift - z_a)).clamp(0.0, 1.0))
+        Ok((norm_cdf(drift - z_a) + norm_cdf(-drift - z_a)).clamp_or_lo(0.0, 1.0))
     } else {
-        Ok(norm_cdf(drift - z_a).clamp(0.0, 1.0))
+        Ok(norm_cdf(drift - z_a).clamp_or_lo(0.0, 1.0))
     }
 }
 

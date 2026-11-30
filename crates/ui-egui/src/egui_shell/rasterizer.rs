@@ -4,6 +4,7 @@
 //! Powers `ui.screenshot` (`full_window`, `canvas`, `dialog` crops) on GPU-less CI runners and
 //! `egui` backend snapshots without platform GPU dependencies.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_render::{RasterImage, RenderError, RenderTargetSpec, encode_png};
@@ -60,7 +61,7 @@ impl TextureSurface {
 
     fn wrap_coord(coord: f32, mode: egui::TextureWrapMode) -> f32 {
         match mode {
-            egui::TextureWrapMode::ClampToEdge => coord.clamp(0.0, 1.0),
+            egui::TextureWrapMode::ClampToEdge => coord.clamp_or_lo(0.0, 1.0),
             egui::TextureWrapMode::Repeat => coord.rem_euclid(1.0),
             egui::TextureWrapMode::MirroredRepeat => {
                 let m = coord.rem_euclid(2.0);
@@ -75,13 +76,13 @@ impl TextureSurface {
         }
         let len_i = isize::try_from(len).unwrap_or(1);
         match mode {
-            egui::TextureWrapMode::ClampToEdge => usize::try_from(coord.clamp(0, len_i - 1)).unwrap_or(0),
+            egui::TextureWrapMode::ClampToEdge => usize::try_from(coord.clamp_or_lo(0, len_i - 1)).unwrap_or(0),
             egui::TextureWrapMode::Repeat => usize::try_from(coord.rem_euclid(len_i)).unwrap_or(0),
             egui::TextureWrapMode::MirroredRepeat => {
                 let period = len_i * 2;
                 let m = coord.rem_euclid(period);
                 let reflected = if m >= len_i { period - 1 - m } else { m };
-                usize::try_from(reflected.clamp(0, len_i - 1)).unwrap_or(0)
+                usize::try_from(reflected.clamp_or_lo(0, len_i - 1)).unwrap_or(0)
             }
         }
     }
@@ -112,9 +113,9 @@ impl TextureSurface {
         #[allow(clippy::cast_possible_truncation)]
         let y0_i = y_shifted.floor() as isize;
         #[allow(clippy::cast_precision_loss)]
-        let tx = (x_shifted - x0_i as f32).clamp(0.0, 1.0);
+        let tx = (x_shifted - x0_i as f32).clamp_or_lo(0.0, 1.0);
         #[allow(clippy::cast_precision_loss)]
-        let ty = (y_shifted - y0_i as f32).clamp(0.0, 1.0);
+        let ty = (y_shifted - y0_i as f32).clamp_or_lo(0.0, 1.0);
 
         let x0 = Self::wrap_index(x0_i, self.width, wrap);
         let x1 = Self::wrap_index(x0_i + 1, self.width, wrap);
@@ -153,7 +154,7 @@ pub fn pixels_per_point_for_dpi(dpi: u16) -> f32 {
     if dpi == 0 {
         return 1.0;
     }
-    (f32::from(dpi.max(48)) / BASE_SCREENSHOT_DPI).clamp(0.5, 8.0)
+    (f32::from(dpi.max(48)) / BASE_SCREENSHOT_DPI).clamp_or_lo(0.5, 8.0)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -277,21 +278,21 @@ fn rasterize_triangle(buf: &mut [[f32; 4]], ctx: EdgeRasterContext<'_>, tri: [Tr
             let vert_b = b0 * tv0.color_pm[2] + b1 * tv1.color_pm[2] + b2 * tv2.color_pm[2];
             let vert_a = b0 * tv0.color_pm[3] + b1 * tv1.color_pm[3] + b2 * tv2.color_pm[3];
             let src = [
-                (vert_r * tex_pm[0]).clamp(0.0, 1.0),
-                (vert_g * tex_pm[1]).clamp(0.0, 1.0),
-                (vert_b * tex_pm[2]).clamp(0.0, 1.0),
-                (vert_a * tex_pm[3]).clamp(0.0, 1.0),
+                (vert_r * tex_pm[0]).clamp_or_lo(0.0, 1.0),
+                (vert_g * tex_pm[1]).clamp_or_lo(0.0, 1.0),
+                (vert_b * tex_pm[2]).clamp_or_lo(0.0, 1.0),
+                (vert_a * tex_pm[3]).clamp_or_lo(0.0, 1.0),
             ];
-            let inv_src_a = (1.0 - src[3]).clamp(0.0, 1.0);
+            let inv_src_a = (1.0 - src[3]).clamp_or_lo(0.0, 1.0);
             let Ok(ux) = usize::try_from(px) else {
                 continue;
             };
             let idx = row_offset + ux;
             if let Some(dst) = buf.get_mut(idx) {
-                dst[0] = (src[0] + dst[0] * inv_src_a).clamp(0.0, 1.0);
-                dst[1] = (src[1] + dst[1] * inv_src_a).clamp(0.0, 1.0);
-                dst[2] = (src[2] + dst[2] * inv_src_a).clamp(0.0, 1.0);
-                dst[3] = (src[3] + dst[3] * inv_src_a).clamp(0.0, 1.0);
+                dst[0] = (src[0] + dst[0] * inv_src_a).clamp_or_lo(0.0, 1.0);
+                dst[1] = (src[1] + dst[1] * inv_src_a).clamp_or_lo(0.0, 1.0);
+                dst[2] = (src[2] + dst[2] * inv_src_a).clamp_or_lo(0.0, 1.0);
+                dst[3] = (src[3] + dst[3] * inv_src_a).clamp_or_lo(0.0, 1.0);
             }
         }
     }
@@ -300,16 +301,16 @@ fn rasterize_triangle(buf: &mut [[f32; 4]], ctx: EdgeRasterContext<'_>, tri: [Tr
 fn premultiplied_buf_to_straight_rgba(buf: &[[f32; 4]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(buf.len() * 4);
     for &[pr, pg, pb, pa] in buf {
-        let a_clamped = pa.clamp(0.0, 1.0);
+        let a_clamped = pa.clamp_or_lo(0.0, 1.0);
         if a_clamped <= 1e-6 {
             out.extend_from_slice(&[0, 0, 0, 0]);
         } else {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let r = ((pr / a_clamped).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let r = ((pr / a_clamped).clamp_or_lo(0.0, 1.0) * 255.0).round() as u8;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let g = ((pg / a_clamped).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let g = ((pg / a_clamped).clamp_or_lo(0.0, 1.0) * 255.0).round() as u8;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let b = ((pb / a_clamped).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let b = ((pb / a_clamped).clamp_or_lo(0.0, 1.0) * 255.0).round() as u8;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let a = (a_clamped * 255.0).round() as u8;
             out.extend_from_slice(&[r, g, b, a]);

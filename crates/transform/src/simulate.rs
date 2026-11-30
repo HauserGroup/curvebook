@@ -11,6 +11,7 @@ use curvebook_doc::{
     validate_subcolumns,
 };
 use curvebook_math::DeterministicRng;
+use curvebook_math::SafeClamp;
 
 use crate::error::TransformError;
 use crate::formula::{Expr, ScalarEnv, eval_scalar_expr, parse_formula};
@@ -304,7 +305,7 @@ pub fn simulate_contingency_2x2(sheet_id: &str, title: &str, seed: u64, spec: &C
             let mut rem_p = 1.0_f64;
             let mut drawn = [0_u64; 4];
             for i in 0..3 {
-                let cond_p = if rem_p > 0.0 { (probs[i] / rem_p).clamp(0.0, 1.0) } else { 0.0 };
+                let cond_p = if rem_p > 0.0 { (probs[i] / rem_p).clamp_or_lo(0.0, 1.0) } else { 0.0 };
                 let k = sample_binomial(&mut rng, rem, cond_p)?;
                 drawn[i] = k;
                 rem = rem.saturating_sub(k);
@@ -326,9 +327,9 @@ pub fn simulate_contingency_2x2(sheet_id: &str, title: &str, seed: u64, spec: &C
             }
             let n0 = spec.fixed_totals[0] as u64;
             let n1 = spec.fixed_totals[1] as u64;
-            let c00 = sample_binomial(&mut rng, n0, (p00 / s0).clamp(0.0, 1.0))?;
+            let c00 = sample_binomial(&mut rng, n0, (p00 / s0).clamp_or_lo(0.0, 1.0))?;
             let c01 = n0.saturating_sub(c00);
-            let c10 = sample_binomial(&mut rng, n1, (p10 / s1).clamp(0.0, 1.0))?;
+            let c10 = sample_binomial(&mut rng, n1, (p10 / s1).clamp_or_lo(0.0, 1.0))?;
             let c11 = n1.saturating_sub(c10);
             [c00 as f64, c01 as f64, c10 as f64, c11 as f64]
         }
@@ -347,9 +348,9 @@ pub fn simulate_contingency_2x2(sheet_id: &str, title: &str, seed: u64, spec: &C
             }
             let n0 = spec.fixed_totals[0] as u64;
             let n1 = spec.fixed_totals[1] as u64;
-            let c00 = sample_binomial(&mut rng, n0, (p00 / s0).clamp(0.0, 1.0))?;
+            let c00 = sample_binomial(&mut rng, n0, (p00 / s0).clamp_or_lo(0.0, 1.0))?;
             let c10 = n0.saturating_sub(c00);
-            let c01 = sample_binomial(&mut rng, n1, (p01 / s1).clamp(0.0, 1.0))?;
+            let c01 = sample_binomial(&mut rng, n1, (p01 / s1).clamp_or_lo(0.0, 1.0))?;
             let c11 = n1.saturating_sub(c01);
             [c00 as f64, c01 as f64, c10 as f64, c11 as f64]
         }

@@ -1,5 +1,6 @@
 //! Project and sheet inspection summaries, bounded CSV/result previews, and JSON projections.
 
+use curvebook_math::SafeClamp;
 use std::path::Path;
 
 use curvebook_doc::{
@@ -715,7 +716,7 @@ pub fn build_csv_preview(ds: &DataSheet) -> Result<(String, bool), EngineError> 
 /// # Errors
 /// Returns [`EngineError`] with [`ErrorCode::BadInput`] if table validation or CSV rendering fails.
 pub fn build_csv_preview_with_limit(ds: &DataSheet, max_rows: usize) -> Result<(String, bool), EngineError> {
-    let capped_rows = max_rows.clamp(1, MAX_CSV_PREVIEW_ROWS);
+    let capped_rows = max_rows.clamp_or_lo(1, MAX_CSV_PREVIEW_ROWS);
     ds.archetype.validate().map_err(map_preview_err)?;
     let row_count = ds.archetype.row_count();
     let row_truncated = row_count > capped_rows;
@@ -748,7 +749,7 @@ pub fn slice_result_tabs_preview(tabs: &[ResultTab]) -> (Vec<ResultTab>, bool) {
 /// and optional `tab_id` filter, returning `(tabs, was_truncated)`.
 #[must_use]
 pub fn slice_result_tabs_preview_with_opts(tabs: &[ResultTab], max_rows: usize, tab_id: Option<&str>) -> (Vec<ResultTab>, bool) {
-    let row_cap = max_rows.clamp(1, MAX_RESULT_PREVIEW_ROWS);
+    let row_cap = max_rows.clamp_or_lo(1, MAX_RESULT_PREVIEW_ROWS);
     let filtered: Vec<&ResultTab> = match tab_id {
         Some(target) => tabs.iter().filter(|t| t.id == target).collect(),
         None => tabs.iter().collect(),

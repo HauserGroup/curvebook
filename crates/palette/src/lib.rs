@@ -17,6 +17,7 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod categorical;
+mod clamp;
 pub mod colormap;
 pub mod cvd;
 pub mod space;

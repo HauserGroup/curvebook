@@ -2,6 +2,7 @@
 //! selection & range sync, collapsible folder sections (`NavigatorOrder` / `Type` vs flat
 //! `NameAsc` / `SeriesOrRows`), batch workflows, card context menu, and keyboard grid nav.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeSet;
 
 use curvebook_doc::{ProjectDocument, SheetFolderKind, SheetId, TableArchetype};
@@ -32,10 +33,10 @@ pub(super) const GALLERY_DEFAULT_CARD_W_PT: f32 = 148.0;
 pub(super) fn compute_gallery_fit_zoom_pt(stage_w_pt: f32, card_count: usize) -> f32 {
     let inner_w = (stage_w_pt - 32.0).max(140.0);
     let spacing = 10.0_f32;
-    let max_cols = ((inner_w + spacing) / (150.0 + spacing)).floor().clamp(1.0, 6.0) as usize;
+    let max_cols = ((inner_w + spacing) / (150.0 + spacing)).floor().clamp_or_lo(1.0, 6.0) as usize;
     let target_cols = if card_count == 0 { max_cols.min(3) } else { card_count.min(max_cols).max(1) };
     let fitted = (inner_w - spacing * (target_cols.saturating_sub(1) as f32)) / (target_cols as f32);
-    fitted.clamp(120.0, 260.0)
+    fitted.clamp_or_lo(120.0, 260.0)
 }
 
 /// Active right-click context menu anchored to a Portfolio Gallery card (`R10.35` / `R20.16`).
@@ -230,7 +231,7 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
     let clear_lbl = tr_or_fallback(locale, "gallery.clear_selection", "Clear");
     let clear_enabled = enabled && selected_count > 0;
     let search_hint = tr_or_fallback(locale, "w5.gallery.search", "Search sheets");
-    let search_desired_w = (inner_w * 0.16).clamp(88.0, 128.0);
+    let search_desired_w = (inner_w * 0.16).clamp_or_lo(88.0, 128.0);
 
     let filter_defs: [(Option<SheetFolderKind>, &str, &str, &str); 6] = [
         (None, "all", "gallery.filter.all", "gallery.filter.all_label"),
@@ -884,7 +885,7 @@ fn handle_gallery_keyboard(
             .or_else(|| doc.active_sheet_id.as_ref().and_then(|id| visible_ids.iter().position(|v| v == id)))
             .unwrap_or(0);
         let max_idx = visible_ids.len().saturating_sub(1) as isize;
-        let next_idx = (cur_idx as isize + step).clamp(0, max_idx) as usize;
+        let next_idx = (cur_idx as isize + step).clamp_or_lo(0, max_idx) as usize;
         let next_id = visible_ids[next_idx].clone();
         views.center_stage.gallery_focused_id = Some(next_id.clone());
         if shift {
@@ -1182,7 +1183,7 @@ pub(super) fn render_portfolio_gallery(
 
     let est_inner_w = (inner_rect.width() - 16.0).max(140.0);
     let spacing = 8.0_f32;
-    let est_desired_w = io.views.center_stage.gallery_zoom_pt.clamp(120.0, est_inner_w);
+    let est_desired_w = io.views.center_stage.gallery_zoom_pt.clamp_or_lo(120.0, est_inner_w);
     let est_cols = ((est_inner_w + spacing) / (est_desired_w + spacing)).floor().max(1.0) as usize;
 
     if enabled {
@@ -1204,10 +1205,10 @@ pub(super) fn render_portfolio_gallery(
     let scroll = egui::ScrollArea::vertical().id_salt("center_stage.gallery.scroll").auto_shrink([false, false]).show(&mut gal_ui, |grid_ui| {
         grid_ui.spacing_mut().item_spacing.y = 3.0;
         let inner_w = (inner_rect.width().min(grid_ui.available_width()) - 16.0).max(140.0);
-        let desired_card_w = io.views.center_stage.gallery_zoom_pt.clamp(120.0, inner_w);
+        let desired_card_w = io.views.center_stage.gallery_zoom_pt.clamp_or_lo(120.0, inner_w);
         let cols = ((inner_w + spacing) / (desired_card_w + spacing)).floor().max(1.0) as usize;
         let card_w = ((inner_w - spacing * (cols.saturating_sub(1) as f32)) / (cols as f32)).max(120.0);
-        let card_h = (desired_card_w * 0.54).clamp(80.0, 148.0);
+        let card_h = (desired_card_w * 0.54).clamp_or_lo(80.0, 148.0);
         let card_size = Vec2::new(card_w, card_h);
 
         if show_sections {
@@ -1445,7 +1446,7 @@ fn render_gallery_card_checkbox(
     );
     if card.selected || card_hovered || r.hovered() {
         let box_rect = Rect::from_center_size(chk_rect.center(), Vec2::splat(16.0));
-        let box_fill = if card.selected { tokens.accent } else { tokens.panel_bg };
+        let box_fill = if card.selected { tokens.accent_strong } else { tokens.panel_bg };
         let box_stroke = if card.selected { tokens.accent } else { tokens.border };
         ui.painter().rect(box_rect, CornerRadius::same(3), box_fill, Stroke::new(1.2, box_stroke), StrokeKind::Inside);
         if card.selected {
@@ -1719,7 +1720,7 @@ fn paint_gallery_thumbnail(
                 let rows = ds.archetype.row_count();
                 let cols = ds.archetype.column_count();
                 let headers = data_sheet_preview_headers(&ds.archetype);
-                let col_n = headers.len().clamp(1, 3);
+                let col_n = headers.len().clamp_or_lo(1, 3);
                 let header_h = 13.0_f32;
                 let hdr_rect = Rect::from_min_max(rect.min, pos2(rect.right(), (rect.top() + header_h).min(rect.bottom())));
                 painter.rect_filled(hdr_rect, CornerRadius::ZERO, tokens.header_bg);

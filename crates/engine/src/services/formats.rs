@@ -1,5 +1,6 @@
 //! Shared `FormatRegistry` import/export dispatch and project-loading services.
 
+use curvebook_math::SafeClamp;
 use std::collections::HashSet;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
@@ -7,8 +8,8 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
-    AnalysisKind, ErrorCode, GraphSheet, ImportedSnapshotSpec, MAX_TITLE_BYTES, ProjectDocument, ResultProvenance, ResultSheet, ResultStatus,
-    SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode, validate_project_cells, validate_sheet_cells,
+    AnalysisKind, ErrorCode, GraphSheet, ImportedSnapshotSpec, MAX_TITLE_BYTES, MultiplicityMethod, ProjectDocument, ResultProvenance, ResultSheet,
+    ResultStatus, SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode, validate_project_cells, validate_sheet_cells,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
@@ -226,6 +227,36 @@ pub fn load_project_from_path_with_xlsx_sheets(
     load_project_from_path_with_xlsx_options(path, allow_delimited, opts.as_ref())
 }
 
+/// Normalize deprecated or legacy-inconsistent analysis settings on loaded documents, returning
+/// user-facing warnings describing every normalized result sheet.
+pub fn normalize_loaded_document(doc: &mut ProjectDocument) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for rs in &mut doc.result_sheets {
+        if let AnalysisKind::MultipleRowTTests(ref mut mr) = rs.analysis.kind {
+            if matches!(mr.multiplicity.method, MultiplicityMethod::Dunnett { .. }) {
+                mr.multiplicity.method = MultiplicityMethod::HolmSidak;
+                mr.multiplicity.control_column = None;
+                let cleared_pairs = mr.multiplicity.selected_pairs.take().is_some();
+                warnings.push(format!(
+                    "normalized legacy `MultipleRowTTests` result sheet `{}`: replaced unsupported `Dunnett` multiplicity with `HolmSidak` and cleared `control_column`{}",
+                    rs.id,
+                    if cleared_pairs { " and `selected_pairs`" } else { "" }
+                ));
+            } else {
+                let cleared_ctrl = mr.multiplicity.control_column.take().is_some();
+                let cleared_pairs = mr.multiplicity.selected_pairs.take().is_some();
+                if cleared_ctrl || cleared_pairs {
+                    warnings.push(format!(
+                        "normalized legacy `MultipleRowTTests` result sheet `{}`: cleared unsupported `control_column`/`selected_pairs` fields",
+                        rs.id
+                    ));
+                }
+            }
+        }
+    }
+    warnings
+}
+
 /// Load a [`ProjectDocument`] from a regular file or unpacked `.curvebook.d` directory, optionally
 /// passing explicit [`XlsxImportOptions`] for `.xlsx` workbooks.
 ///
@@ -240,7 +271,8 @@ pub fn load_project_from_path_with_xlsx_options(
     #[cfg(not(target_arch = "wasm32"))]
     {
         if is_unpacked_project_path(path) {
-            let (doc, warnings) = open_project_unpacked_dir_with_warnings(path)?;
+            let (mut doc, mut warnings) = open_project_unpacked_dir_with_warnings(path)?;
+            warnings.extend(normalize_loaded_document(&mut doc));
             let total_bytes = dir_size_bytes(path)?;
             return Ok((LoadedProject { doc, format_tag: "curvebook.d", warnings }, total_bytes));
         }
@@ -320,17 +352,19 @@ fn import_with_registered_adapter(
 ) -> Result<LoadedProject, EngineError> {
     match kind {
         FormatKind::Template => {
-            let (kind, doc, warnings) = open_archive_bytes_with_warnings(bytes)?;
+            let (kind, mut doc, mut warnings) = open_archive_bytes_with_warnings(bytes)?;
             if kind != ArchiveKind::Template {
                 return Err(EngineError::from(curvebook_format::FormatError::InvalidArchiveKind {
                     expected: ArchiveKind::Template.as_str(),
                     found: kind.as_str(),
                 }));
             }
+            warnings.extend(normalize_loaded_document(&mut doc));
             Ok(LoadedProject { doc, format_tag, warnings })
         }
         FormatKind::Archive => {
-            let (_, doc, warnings) = open_archive_bytes_with_warnings(bytes)?;
+            let (_, mut doc, mut warnings) = open_archive_bytes_with_warnings(bytes)?;
+            warnings.extend(normalize_loaded_document(&mut doc));
             Ok(LoadedProject { doc, format_tag, warnings })
         }
         FormatKind::ForeignProject => {
@@ -363,7 +397,8 @@ fn import_with_registered_adapter(
 }
 
 fn load_native_archive(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
-    let (kind, doc, warnings) = open_archive_bytes_with_warnings(bytes)?;
+    let (kind, mut doc, mut warnings) = open_archive_bytes_with_warnings(bytes)?;
+    warnings.extend(normalize_loaded_document(&mut doc));
     let format_tag = match kind {
         ArchiveKind::Project => "curvebook",
         ArchiveKind::Template => "cbtemplate",
@@ -398,7 +433,7 @@ fn format_warning_number(value: f64, sig_figs: usize) -> String {
     if value == 0.0 {
         return String::from("0");
     }
-    let digits = sig_figs.clamp(1, 15);
+    let digits = sig_figs.clamp_or_lo(1, 15);
     let sci = format!("{value:.prec$e}", prec = digits - 1);
     let Some((mantissa_str, exp_str)) = sci.split_once('e') else {
         return sci;
@@ -581,7 +616,8 @@ fn load_project_json(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
     let migrated_value = curvebook_format::archive::migrate_document_json(raw_value, doc_version)?;
     let mut doc: ProjectDocument = serde_json::from_value(migrated_value)
         .map_err(|err| EngineError::with_code(ErrorCode::CorruptData, format!("invalid project JSON: {err}")))?;
-    let warnings = doc.clear_dangling_selection_ids();
+    let mut warnings = doc.clear_dangling_selection_ids();
+    warnings.extend(normalize_loaded_document(&mut doc));
     validate_loaded_project_document(&doc)?;
     Ok(LoadedProject { doc, format_tag: "json", warnings })
 }

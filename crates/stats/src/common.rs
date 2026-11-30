@@ -15,9 +15,20 @@ use curvebook_doc::{
     SummaryModeRefusalReason, SummaryModeSupport, TableArchetype, VariableRole, summary_mode_row_for_spec,
 };
 pub use curvebook_doc::{
-    KvTabBuilder, TabBuilder, bool_cell, ci_cell, finite_ci_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha, text_cell,
+    KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, finite_ci_cell, int_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha,
+    text_cell,
 };
+
+/// Build an exact integer [`ResultCell`] from an unsigned `u64` count, falling back to [`num_cell`] above `i64::MAX`.
+#[must_use]
+pub fn u64_count_cell(value: u64) -> ResultCell {
+    match i64::try_from(value) {
+        Ok(n) => int_cell(n),
+        Err(_) => num_cell(value as f64),
+    }
+}
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 
 use crate::error::StatsError;
 
@@ -80,7 +91,7 @@ pub fn quantile_type6_sorted(sorted: &[f64], p: f64) -> Option<f64> {
     if n == 1 {
         return Some(sorted[0]);
     }
-    let pos = p.clamp(0.0, 1.0) * ((n + 1) as f64);
+    let pos = p.clamp_or_lo(0.0, 1.0) * ((n + 1) as f64);
     if pos <= 1.0 {
         return Some(sorted[0]);
     }
@@ -632,14 +643,14 @@ impl MonotoneMatrixState {
             while j_lt > 0 && eval(i, j_lt - 1) >= pivot {
                 j_lt -= 1;
             }
-            let clt = j_lt.clamp(l, r);
+            let clt = j_lt.clamp_or_lo(l, r);
             self.cut_lt[i] = clt;
             count_lt += (clt - l) as u64;
 
             while j_le > 0 && eval(i, j_le - 1) > pivot {
                 j_le -= 1;
             }
-            let cle = j_le.clamp(l, r);
+            let cle = j_le.clamp_or_lo(l, r);
             self.cut_le[i] = cle;
             count_le += (cle - l) as u64;
         }

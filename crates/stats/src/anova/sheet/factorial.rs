@@ -6,6 +6,7 @@
 //!   Comparison Perspective* (2nd ed.). Lawrence Erlbaum.
 //! - Searle, S. R. (1987). *Linear Models for Unbalanced Data*. Wiley.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
@@ -29,7 +30,7 @@ use crate::anova::sheet::one_way::{
     RemlEffectDesign, build_reml_effect_design, emit_multi_vc_rm_reml_with_policy, emit_random_intercept_reml_with_policy, emit_unstructured_rm_reml,
 };
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell,
     enforce_summary_mode_matrix, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
     record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices, unpaired_observation_accounting,
 };
@@ -527,7 +528,7 @@ fn append_spearman_heteroscedasticity(
                         num_cell(sp.statistic),
                         opt_num_cell(sp.df),
                         p_cell_at_alpha(sp.p_value, p_fmt, alpha),
-                        num_cell(sp.n as f64),
+                        count_cell(sp.n),
                         text_cell(status_text),
                     ],
                 )
@@ -890,7 +891,7 @@ pub(in crate::anova) fn run_grouped_factorial(
             FactorialObservations { factor_names: vec![f1_name, f2_name, f3_name], factor_levels: vec![f1_levels, f2_levels, f3_levels], rows: obs };
         let explicit_subsets = fac_spec.formula.as_ref().map(|f| resolve_factorial_formula_subsets(f, data.factor_names.len(), &[])).transpose()?;
         let (res, model) =
-            fit_factorial_anova_with_model_and_subsets(&data, fac_spec.max_interaction_order.clamp(1, 3), explicit_subsets, fac_spec.ss_type)?;
+            fit_factorial_anova_with_model_and_subsets(&data, fac_spec.max_interaction_order.clamp_or_lo(1, 3), explicit_subsets, fac_spec.ss_type)?;
         let (excluded_cells, non_numeric_total, ignored_non_numeric) = scan_grouped_cells_audit(grouped, &selected_cols);
         let accounting = unpaired_observation_accounting(data.rows.len(), non_numeric_total, excluded_cells);
         return Ok(GroupedFactorialOutcome {
@@ -1114,7 +1115,7 @@ pub(in crate::anova) fn run_grouped_factorial(
     };
     let explicit_subsets = fac_spec.formula.as_ref().map(|f| resolve_factorial_formula_subsets(f, data.factor_names.len(), &[])).transpose()?;
     let (res, model) =
-        fit_factorial_anova_with_model_and_subsets(&data, fac_spec.max_interaction_order.clamp(1, 2), explicit_subsets, fac_spec.ss_type)?;
+        fit_factorial_anova_with_model_and_subsets(&data, fac_spec.max_interaction_order.clamp_or_lo(1, 2), explicit_subsets, fac_spec.ss_type)?;
     let (excluded_cells, non_numeric_total, ignored_non_numeric) = scan_grouped_cells_audit(grouped, &selected_cols);
     let accounting = unpaired_observation_accounting(data.rows.len(), non_numeric_total, excluded_cells);
     Ok(GroupedFactorialOutcome {
@@ -1352,7 +1353,7 @@ pub(in crate::anova) fn run_rm_grouped_reml(
         l1_remap = r1;
         l2_remap = r2;
         let f3_levels = grouped_row_levels_for(grouped, active_rows);
-        (vec![f1_name, f2_name, f3_name], vec![f1_levels, f2_levels, f3_levels], fac_spec.max_interaction_order.clamp(1, 3))
+        (vec![f1_name, f2_name, f3_name], vec![f1_levels, f2_levels, f3_levels], fac_spec.max_interaction_order.clamp_or_lo(1, 3))
     } else {
         l1_remap = [0, 1];
         l2_remap = [0, 1];
@@ -1361,7 +1362,7 @@ pub(in crate::anova) fn run_rm_grouped_reml(
         (
             vec![grouped.row_factor_title.clone(), grouped.column_factor_title.clone()],
             vec![row_levels, col_levels],
-            fac_spec.max_interaction_order.clamp(1, 2),
+            fac_spec.max_interaction_order.clamp_or_lo(1, 2),
         )
     };
 

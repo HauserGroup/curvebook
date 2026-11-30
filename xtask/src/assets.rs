@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use crate::brands::{
-    ADAPTED_UPSTREAM_BRAND, BRANDS, PRE_RENAME_ASSET_BRANDS, check_pdf_metadata_checked, check_svg_metadata, inflate_gzip_bounded,
-    is_attribution_or_notice_path, is_corpus_path, is_forbidden_bundled_dir, is_plan_prism_path, mask_attributed_upstream_url,
+    ADAPTED_UPSTREAM_BRAND, BRANDS, PRE_RENAME_ASSET_BRANDS, detect_binary_asset_magic, is_attribution_or_notice_path, is_corpus_path,
+    is_forbidden_bundled_dir, is_plan_prism_path, mask_attributed_upstream_url, scan_binary_or_svg_asset_metadata_checked,
 };
 use crate::scan_util::{ZIP_CONTAINER_EXTS, collect_dist_files, format_error_list, is_regular_file, looks_like_zip, lower_ext};
 use crate::zip_read::{ZipArchive, ZipLimits};
@@ -361,22 +361,7 @@ fn scan_repo_zip_for_fonts(display_path: &str, bytes: &[u8], depth: usize, error
 }
 
 fn check_asset_embedded_metadata(display_path: &str, bytes: &[u8], violations: &mut Vec<String>) {
-    let decode_svg = |b: &[u8], kind: &str| {
-        crate::text_decode::decode_utf8_or_utf16(b)
-            .ok()
-            .flatten()
-            .map(|svg| check_svg_metadata(display_path, &svg))
-            .ok_or_else(|| format!("{display_path}: invalid UTF-8/UTF-16 in {kind}"))
-    };
-    let res = match lower_ext(display_path).as_str() {
-        "pdf" => check_pdf_metadata_checked(display_path, bytes),
-        "svg" => decode_svg(bytes, "SVG"),
-        "svgz" => inflate_gzip_bounded(bytes)
-            .map_err(|()| format!("{display_path}: corrupt or oversized .svgz gzip payload"))
-            .and_then(|raw| decode_svg(&raw, ".svgz")),
-        _ => Ok(Vec::new()),
-    };
-    match res {
+    match scan_binary_or_svg_asset_metadata_checked(display_path, bytes) {
         Ok(hits) => hits.into_iter().for_each(|h| violations.push(format!("{}:{}: embedded metadata mentions `{}`", h.path, h.line, h.brand))),
         Err(e) => violations.push(e),
     }
@@ -441,11 +426,13 @@ pub fn verify_repo_provenance(root: &Path, files: &[String], assets_md: &str, at
             continue;
         }
         let ext = lower_ext(path);
-        let (is_arch, is_meta) = (is_zip_archive_ext(&ext), matches!(ext.as_str(), "svg" | "svgz" | "pdf"));
+        let is_meta_ext =
+            matches!(ext.as_str(), "svg" | "svgz" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "tif" | "tiff" | "ico" | "icns" | "avif");
+        let is_arch = is_zip_archive_ext(&ext);
         let Ok(bytes) = curvebook_platform::fs::read_regular_file_bytes(&full, MAX_DIST_ASSET_BYTES) else {
             errors.push(format!(
                 "{path}: {}",
-                if is_arch || is_meta || is_asset(path) {
+                if is_arch || is_meta_ext || is_asset(path) {
                     "unreadable or oversized asset file"
                 } else {
                     "unreadable or oversized tracked file (cannot verify zero-font/archive policy)"
@@ -460,7 +447,7 @@ pub fn verify_repo_provenance(root: &Path, files: &[String], assets_md: &str, at
         if is_arch || looks_like_zip(&bytes) {
             scan_repo_zip_for_fonts(path, &bytes, 0, &mut errors);
         }
-        if is_meta {
+        if is_meta_ext || detect_binary_asset_magic(&bytes).is_some() {
             check_asset_embedded_metadata(path, &bytes, &mut errors);
         }
     }
@@ -568,6 +555,8 @@ fn scan_dist_asset_bytes(
             violations
                 .push(format!("{display_path}: unattributed asset in release package (SHA-256 does not match any attributed entry in ASSETS.md)"));
         }
+    } else if detect_binary_asset_magic(bytes).is_some() {
+        check_asset_embedded_metadata(display_path, bytes, violations);
     }
     if is_zip_archive_ext(&lower_ext(display_path)) || looks_like_zip(bytes) {
         if depth >= 2 {
@@ -732,5 +721,49 @@ mod tests {
         git_root.git_add_all();
         git_root.write("corpus/third-party-prism/local.pzfx", "<PrismFile/>");
         assert!(super::run(git_root.path()).is_ok(), "untracked local corpus/ files must not fail assets gate");
+    }
+
+    #[test]
+    fn t2e1_assets_provenance_scans_raster_and_polyglot_metadata() {
+        let mut bad_png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let chunk = b"Software\x00OriginPro";
+        bad_png.extend_from_slice(&u32::try_from(chunk.len()).unwrap().to_be_bytes());
+        bad_png.extend_from_slice(b"tEXt");
+        bad_png.extend_from_slice(chunk);
+        bad_png.extend_from_slice(&[0u8; 4]);
+
+        let mut clean_png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let ok_chunk = b"Software\x00CurveBook";
+        clean_png.extend_from_slice(&u32::try_from(ok_chunk.len()).unwrap().to_be_bytes());
+        clean_png.extend_from_slice(b"tEXt");
+        clean_png.extend_from_slice(ok_chunk);
+        clean_png.extend_from_slice(&[0u8; 4]);
+
+        let root = TestDir::new("assets-raster-prov");
+        root.write_bytes("assets/ui/bad.png", &bad_png);
+        root.write_bytes("assets/ui/ok.png", &clean_png);
+        root.write("assets/ui/data.svg", "<svg><image href=\"data:image/svg+xml;base64,PHN2Zz48dGl0bGU+R3JhcGhQYWQ8L3RpdGxlPjwvc3ZnPg==\"/></svg>");
+        let md = "| Asset | Author | Source | Licence | Notes |\n|---|---|---|---|---|\n\
+            | `assets/ui/bad.png` | CurveBook | Original | MIT | b |\n\
+            | `assets/ui/ok.png` | CurveBook | Original | MIT | o |\n\
+            | `assets/ui/data.svg` | CurveBook | Original | MIT | s |\n";
+        let err = verify_repo_provenance(
+            root.path(),
+            &["assets/ui/bad.png", "assets/ui/ok.png", "assets/ui/data.svg"].map(String::from),
+            md,
+            "",
+            "CurveBook",
+        )
+        .unwrap_err();
+        assert!(err.contains("bad.png") && err.contains("originpro") && err.contains("data.svg") && err.contains("graphpad"), "{err}");
+        assert!(!err.contains("ok.png"), "clean PNG must pass: {err}");
+
+        let dist = TestDir::new("assets-raster-dist");
+        dist.write_bytes("app/ok.png", &clean_png);
+        dist.write_bytes("app/poly.bin", &bad_png);
+        let cat = RepoAssetCatalog { allowed_sha256: BTreeSet::from([crate::release_scan::sha256_bytes(&clean_png)]) };
+        let (_, dist_errs) = scan_dist_artefacts(&cat, dist.path()).unwrap();
+        assert!(dist_errs.iter().any(|e| e.contains("poly.bin") && e.contains("originpro")), "{dist_errs:?}");
+        assert!(!dist_errs.iter().any(|e| e.contains("ok.png")), "clean attributed PNG must pass dist scan: {dist_errs:?}");
     }
 }

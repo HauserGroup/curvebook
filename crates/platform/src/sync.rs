@@ -1207,7 +1207,7 @@ mod platform_impl {
             let now = Instant::now();
             if snapshot.holder_is_long_job {
                 non_long_job_since = None;
-                let step = core.limits.warn_limit.clamp(Duration::from_millis(5), Duration::from_millis(50));
+                let step = core.limits.warn_limit.max(Duration::from_millis(5)).min(Duration::from_millis(50));
                 core.wait_for_seq_change(observed_seq, step);
                 continue;
             }

@@ -8,12 +8,13 @@
 //! collapsible **More options** section for row filtering, plate/block reshaping, and source linking.
 
 use curvebook_doc::TableKind;
+use curvebook_math::SafeClamp;
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{Align, Context, CornerRadius, Key, Layout, Modifiers, RichText, Stroke, Ui};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
-use crate::i18n::{normalize_locale, tr};
+use crate::i18n::{normalize_locale, table_kind_label, tr};
 use crate::import_preview_state::{
     SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportPreviewState, SpreadsheetImportRequest, SpreadsheetImportTrigger,
     SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetRowFilterMode,
@@ -64,10 +65,10 @@ impl ImportPreviewEguiState {
         self.numeric_errors.clear();
     }
 
-    fn set_required_usize(&mut self, key: &'static str, label: &str, raw: &str, min_val: usize) -> Option<usize> {
+    fn set_required_usize(&mut self, locale: &str, key: &'static str, label: &str, raw: &str, min_val: usize) -> Option<usize> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            self.numeric_errors.insert(key, format!("{label}: enter an integer >= {min_val}"));
+            self.numeric_errors.insert(key, format!("{label}: {} {min_val}", tr(locale, "import_preview.err.enter_integer_ge")));
             return None;
         }
         match trimmed.parse::<usize>() {
@@ -76,13 +77,13 @@ impl ImportPreviewEguiState {
                 Some(v)
             }
             _ => {
-                self.numeric_errors.insert(key, format!("{label}: must be an integer >= {min_val}"));
+                self.numeric_errors.insert(key, format!("{label}: {} {min_val}", tr(locale, "import_preview.err.must_be_integer_ge")));
                 None
             }
         }
     }
 
-    fn set_optional_usize(&mut self, key: &'static str, label: &str, raw: &str, min_val: usize) -> Result<Option<usize>, ()> {
+    fn set_optional_usize(&mut self, locale: &str, key: &'static str, label: &str, raw: &str, min_val: usize) -> Result<Option<usize>, ()> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             self.numeric_errors.remove(key);
@@ -94,7 +95,7 @@ impl ImportPreviewEguiState {
                 Ok(Some(v))
             }
             _ => {
-                self.numeric_errors.insert(key, format!("{label}: must be an integer >= {min_val}"));
+                self.numeric_errors.insert(key, format!("{label}: {} {min_val}", tr(locale, "import_preview.err.must_be_integer_ge")));
                 Err(())
             }
         }
@@ -156,8 +157,8 @@ pub fn render_import_data_preview_modal(
 
     let vp = ctx.content_rect();
     let margin = tokens.metrics.space_xl;
-    let inner_w = (vp.width() - margin * 2.0).clamp(320.0, 860.0);
-    let max_h = (vp.height() - margin * 2.0).clamp(280.0, 740.0);
+    let inner_w = (vp.width() - margin * 2.0).clamp_or_lo(320.0, 860.0);
+    let max_h = (vp.height() - margin * 2.0).clamp_or_lo(280.0, 740.0);
     let body_w = (inner_w - tokens.metrics.space_xl).max(260.0);
     let body_max_h = (max_h - 116.0).max(120.0);
 
@@ -230,7 +231,7 @@ fn render_source_bar(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut PreviewM
                     selected: false,
                     primary: false,
                     enabled: external_allowed,
-                    disabled_reason: (!external_allowed).then_some("External host file paths are disabled."),
+                    disabled_reason: (!external_allowed).then_some(tr(locale, "import_preview.err.external_paths_disabled")),
                     ranked: false,
                 },
                 tokens,
@@ -245,7 +246,15 @@ fn render_source_bar(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut PreviewM
                 external_allowed,
                 egui::TextEdit::singleline(&mut sh.ui_state.path_draft).hint_text("/path/to/data.xlsx, .csv, or .tsv").desired_width(path_w),
             );
-            record_modal_input(row, &pr, meta, "import_preview.input.path", "File path", &sh.ui_state.path_draft, external_allowed);
+            record_modal_input(
+                row,
+                &pr,
+                meta,
+                "import_preview.input.path",
+                tr(locale, "import_preview.file_path"),
+                &sh.ui_state.path_draft,
+                external_allowed,
+            );
             let load_lbl = tr(locale, "import_preview.btn.load");
             let can_load = external_allowed && !sh.ui_state.path_draft.trim().is_empty();
             if modal_button(
@@ -258,7 +267,7 @@ fn render_source_bar(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut PreviewM
                     selected: false,
                     primary: false,
                     enabled: can_load,
-                    disabled_reason: (!can_load).then_some("Enter a spreadsheet file path first."),
+                    disabled_reason: (!can_load).then_some(tr(locale, "import_preview.err.enter_path_first")),
                     ranked: false,
                 },
                 tokens,
@@ -381,7 +390,7 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
         let multi_mode = sh.st.multi_select_sheets;
         for (idx, sheet) in sheets_snapshot.iter().enumerate() {
             let wid = format!("import_preview.sheet.{idx}");
-            let label = if sheet.hidden { format!("{} (hidden)", sheet.name) } else { sheet.name.clone() };
+            let label = if sheet.hidden { format!("{} ({})", sheet.name, tr(locale, "import_preview.sheet_hidden")) } else { sheet.name.clone() };
             let pill_active = if multi_mode { sheet.selected } else { sheet.selected && (!all_selected || sheet_count == 1) };
             let resp = choice_pill(row, tokens, &label, pill_active, true);
             let role = if multi_mode { "checkbox" } else { "radio" };
@@ -397,7 +406,7 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
         }
 
         if sheet_count > 1 {
-            let multi_lbl = "Multiple";
+            let multi_lbl = tr(locale, "import_preview.header_multiple");
             let m_resp = choice_pill(row, tokens, multi_lbl, multi_mode, true);
             meta.record_modal_response(
                 row,
@@ -437,7 +446,7 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
         let skip_resp = row.add(egui::TextEdit::singleline(&mut sh.ui_state.skip_rows_draft).hint_text("0").desired_width(56.0));
         record_modal_input(row, &skip_resp, meta, "import_preview.input.skip_rows", skip_lbl, &sh.ui_state.skip_rows_draft, true);
         if skip_resp.changed()
-            && let Some(parsed) = sh.ui_state.set_required_usize("skip_rows", "Skip rows", &sh.ui_state.skip_rows_draft.clone(), 0)
+            && let Some(parsed) = sh.ui_state.set_required_usize(locale, "skip_rows", skip_lbl, &sh.ui_state.skip_rows_draft.clone(), 0)
             && parsed != sh.st.skip_rows
         {
             sh.st.skip_rows = parsed;
@@ -458,9 +467,9 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
         } else {
             row.label(RichText::new(tr(locale, "import_preview.delimiter")).strong().color(tokens.text_primary));
             for (ch, wid, lbl) in [
-                (',', "import_preview.delim.comma", "Comma (,)"),
-                ('\t', "import_preview.delim.tab", "Tab"),
-                (';', "import_preview.delim.semicolon", "Semicolon (;)"),
+                (',', "import_preview.delim.comma", tr(locale, "import_preview.delim.comma")),
+                ('\t', "import_preview.delim.tab", tr(locale, "import_preview.delim.tab")),
+                (';', "import_preview.delim.semicolon", tr(locale, "import_preview.delim.semicolon")),
             ] {
                 let active = sh.st.delimiter == ch;
                 let resp = choice_pill(row, tokens, lbl, active, true);
@@ -472,7 +481,10 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             }
 
             row.label(RichText::new(tr(locale, "import_preview.decimal")).strong().color(tokens.text_primary));
-            for (ch, wid, lbl) in [('.', "import_preview.dec.dot", "Dot (.)"), (',', "import_preview.dec.comma", "Comma (,)")] {
+            for (ch, wid, lbl) in [
+                ('.', "import_preview.dec.dot", tr(locale, "import_preview.dec.dot")),
+                (',', "import_preview.dec.comma", tr(locale, "import_preview.dec.comma")),
+            ] {
                 let active = sh.st.decimal_separator == ch;
                 let resp = choice_pill(row, tokens, lbl, active, true);
                 meta.record_modal_response(row, &resp, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
@@ -493,10 +505,10 @@ fn render_headers_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Pre
         row.set_max_width(sh.body_w);
         row.label(RichText::new(tr(locale, "import_preview.headers")).strong().color(tokens.text_primary));
         for (n, wid, lbl) in [
-            (0usize, "import_preview.header_rows.0", "None"),
-            (1usize, "import_preview.header_rows.1", "1 row"),
-            (2usize, "import_preview.header_rows.2", "2 rows"),
-            (3usize, "import_preview.header_rows.3", "3 rows"),
+            (0usize, "import_preview.header_rows.0", tr(locale, "import_preview.header_none")),
+            (1usize, "import_preview.header_rows.1", tr(locale, "import_preview.header_1_row")),
+            (2usize, "import_preview.header_rows.2", tr(locale, "import_preview.header_2_rows")),
+            (3usize, "import_preview.header_rows.3", tr(locale, "import_preview.header_3_rows")),
         ] {
             let active = sh.st.header_rows == n;
             let resp = choice_pill(row, tokens, lbl, active, true);
@@ -521,8 +533,12 @@ fn render_headers_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Pre
         && !table.headers.is_empty()
     {
         let joined = table.headers.iter().take(8).cloned().collect::<Vec<_>>().join(" | ");
-        let suffix = if table.headers.len() > 8 { format!(" (+{} more)", table.headers.len() - 8) } else { String::new() };
-        let summary = format!("Detected headers: {joined}{suffix}");
+        let suffix = if table.headers.len() > 8 {
+            format!(" (+{} {})", table.headers.len() - 8, tr(locale, "import_preview.more_label"))
+        } else {
+            String::new()
+        };
+        let summary = format!("{} {joined}{suffix}", tr(locale, "import_preview.detected_headers"));
         let resp = ui.add(egui::Label::new(RichText::new(&summary).small().color(tokens.text_muted)).wrap());
         record_modal_text(ui, &resp, meta, "import_preview.detected_headers", &summary);
     }
@@ -538,7 +554,7 @@ fn render_table_type_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
 
         let auto_active = sh.st.target_kind.is_none();
         let auto_lbl = match sh.snapshot.table.as_ref().and_then(|t| t.resolved_kind) {
-            Some(kind) if auto_active => format!("{} ({})", tr(locale, "import_preview.table_type.auto"), kind.label()),
+            Some(kind) if auto_active => format!("{} ({})", tr(locale, "import_preview.table_type.auto"), table_kind_label(locale, kind)),
             _ => tr(locale, "import_preview.table_type.auto").to_owned(),
         };
         let auto_resp = choice_pill(row, tokens, &auto_lbl, auto_active, true);
@@ -562,7 +578,7 @@ fn render_table_type_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             (TableKind::PartsOfWhole, "import_preview.kind.parts_of_whole"),
             (TableKind::Nested, "import_preview.kind.nested"),
         ] {
-            let lbl = kind.label();
+            let lbl = table_kind_label(locale, kind);
             let active = sh.st.target_kind == Some(kind);
             let resp = choice_pill(row, tokens, lbl, active, true);
             meta.record_modal_response(row, &resp, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
@@ -619,7 +635,7 @@ fn render_inline_diagnostics(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &Prev
                 record_modal_text(box_ui, &r, meta, &wid, warn);
             }
             if sh.snapshot.warnings.len() > 6 {
-                let extra = format!("+{} additional warning(s)", sh.snapshot.warnings.len() - 6);
+                let extra = format!("+{} {}", sh.snapshot.warnings.len() - 6, tr(locale, "import_preview.additional_warnings"));
                 box_ui.label(RichText::new(extra).small().color(tokens.text_muted));
             }
         });
@@ -634,7 +650,7 @@ fn render_live_table_preview(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &Prev
         return;
     };
 
-    let summary_text = format_table_summary(table);
+    let summary_text = format_table_summary(table, locale);
     ui.horizontal_wrapped(|row| {
         row.set_max_width(sh.body_w);
         row.label(RichText::new(tr(locale, "import_preview.preview_heading")).strong().color(tokens.text_primary));
@@ -665,7 +681,11 @@ fn render_live_table_preview(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &Prev
                             // Header row
                             g.label(RichText::new("#").small().strong().color(tokens.text_muted));
                             for (c_idx, hdr) in table.headers.iter().enumerate() {
-                                let text = if hdr.trim().is_empty() { format!("Col {}", c_idx + 1) } else { hdr.clone() };
+                                let text = if hdr.trim().is_empty() {
+                                    format!("{} {}", tr(locale, "import_preview.col_fallback"), c_idx + 1)
+                                } else {
+                                    hdr.clone()
+                                };
                                 let resp = g.label(RichText::new(&text).small().strong().color(tokens.text_strong));
                                 if c_idx < 12 {
                                     let wid = format!("import_preview.header.{c_idx}");
@@ -691,8 +711,14 @@ fn render_live_table_preview(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &Prev
         });
 
     if table.truncated_rows || table.truncated_cols {
-        let trunc_msg =
-            format!("Showing {} of {} row(s) and {} of {} column(s).", table.rows.len(), table.total_rows, table.headers.len(), table.total_cols);
+        let trunc_msg = format!(
+            "{} {}/{} · {}/{}",
+            tr(locale, "import_preview.showing_rows_cols"),
+            table.rows.len(),
+            table.total_rows,
+            table.headers.len(),
+            table.total_cols
+        );
         ui.label(RichText::new(trunc_msg).small().color(tokens.text_muted));
     }
 }
@@ -761,9 +787,9 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
 
     ui.horizontal_wrapped(|row| {
         for (mode, wid, lbl) in [
-            (SpreadsheetRowFilterMode::None, "import_preview.filter.none", "Off"),
-            (SpreadsheetRowFilterMode::SplitByColumn, "import_preview.filter.split", "Split by column"),
-            (SpreadsheetRowFilterMode::MatchColumnValue, "import_preview.filter.match", "Match column value"),
+            (SpreadsheetRowFilterMode::None, "import_preview.filter.none", tr(locale, "import_preview.filter.none")),
+            (SpreadsheetRowFilterMode::SplitByColumn, "import_preview.filter.split", tr(locale, "import_preview.filter.split")),
+            (SpreadsheetRowFilterMode::MatchColumnValue, "import_preview.filter.match", tr(locale, "import_preview.filter.match")),
         ] {
             let active = sh.st.row_filter.mode == mode;
             let resp = choice_pill(row, tokens, lbl, active, true);
@@ -780,11 +806,12 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
     } else {
         ui.add_space(tokens.metrics.space_xs);
         ui.horizontal_wrapped(|row| {
-            row.label("Column index:");
+            let filter_col_lbl = tr(locale, "import_preview.filter.col_index");
+            row.label(format!("{filter_col_lbl}:"));
             let col_r = row.add(egui::TextEdit::singleline(&mut sh.ui_state.filter_col_draft).hint_text("0").desired_width(52.0));
-            record_modal_input(row, &col_r, meta, "import_preview.input.filter_col", "Filter column index", &sh.ui_state.filter_col_draft, true);
+            record_modal_input(row, &col_r, meta, "import_preview.input.filter_col", filter_col_lbl, &sh.ui_state.filter_col_draft, true);
             if col_r.changed()
-                && let Some(idx) = sh.ui_state.set_required_usize("filter_col", "Filter column index", &sh.ui_state.filter_col_draft.clone(), 0)
+                && let Some(idx) = sh.ui_state.set_required_usize(locale, "filter_col", filter_col_lbl, &sh.ui_state.filter_col_draft.clone(), 0)
                 && idx != sh.st.row_filter.column_index
             {
                 sh.st.row_filter.column_index = idx;
@@ -792,17 +819,19 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             }
 
             if sh.st.row_filter.mode == SpreadsheetRowFilterMode::MatchColumnValue {
-                row.label("Equals:");
-                let eq_r = row.add(egui::TextEdit::singleline(&mut sh.ui_state.match_equals_draft).hint_text("value").desired_width(110.0));
-                record_modal_input(row, &eq_r, meta, "import_preview.input.match_equals", "Match value", &sh.ui_state.match_equals_draft, true);
+                let eq_lbl = tr(locale, "import_preview.equals");
+                row.label(eq_lbl);
+                let eq_r = row.add(egui::TextEdit::singleline(&mut sh.ui_state.match_equals_draft).hint_text("...").desired_width(110.0));
+                record_modal_input(row, &eq_r, meta, "import_preview.input.match_equals", eq_lbl, &sh.ui_state.match_equals_draft, true);
                 if eq_r.changed() {
                     sh.st.row_filter.match_equals = sh.ui_state.match_equals_draft.clone();
                     sh.dirty = true;
                 }
 
                 let mut drop_col = sh.st.row_filter.drop_match_column;
-                let dr = row.checkbox(&mut drop_col, "Drop matched column");
-                record_modal_checkbox(row, &dr, meta, "import_preview.opt.drop_match_col", "Drop matched column", drop_col);
+                let drop_lbl = tr(locale, "import_preview.drop_matched_col");
+                let dr = row.checkbox(&mut drop_col, drop_lbl);
+                record_modal_checkbox(row, &dr, meta, "import_preview.opt.drop_match_col", drop_lbl, drop_col);
                 if dr.changed() {
                     sh.st.row_filter.drop_match_column = drop_col;
                     sh.dirty = true;
@@ -818,40 +847,44 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
     } else {
         ui.add_space(tokens.metrics.space_xs);
         ui.horizontal_wrapped(|row| {
-            row.label("Last row:");
-            let re = row.add(egui::TextEdit::singleline(&mut sh.ui_state.row_end_draft).hint_text("end").desired_width(56.0));
-            record_modal_input(row, &re, meta, "import_preview.input.row_end", "Last row", &sh.ui_state.row_end_draft, true);
+            let row_end_lbl = tr(locale, "import_preview.row_end_label");
+            row.label(format!("{row_end_lbl}:"));
+            let re = row.add(egui::TextEdit::singleline(&mut sh.ui_state.row_end_draft).hint_text("-").desired_width(56.0));
+            record_modal_input(row, &re, meta, "import_preview.input.row_end", row_end_lbl, &sh.ui_state.row_end_draft, true);
             if re.changed()
-                && let Ok(val) = sh.ui_state.set_optional_usize("row_end", "Last row", &sh.ui_state.row_end_draft.clone(), 0)
+                && let Ok(val) = sh.ui_state.set_optional_usize(locale, "row_end", row_end_lbl, &sh.ui_state.row_end_draft.clone(), 0)
             {
                 sh.st.row_filter.row_end = val;
                 sh.dirty = true;
             }
 
-            row.label("Cols:");
+            let col_start_lbl = tr(locale, "import_preview.col_start_label");
+            row.label(tr(locale, "import_preview.cols_short"));
             let cs = row.add(egui::TextEdit::singleline(&mut sh.ui_state.col_start_draft).hint_text("0").desired_width(46.0));
-            record_modal_input(row, &cs, meta, "import_preview.input.col_start", "First column", &sh.ui_state.col_start_draft, true);
+            record_modal_input(row, &cs, meta, "import_preview.input.col_start", col_start_lbl, &sh.ui_state.col_start_draft, true);
             if cs.changed()
-                && let Ok(val) = sh.ui_state.set_optional_usize("col_start", "First column", &sh.ui_state.col_start_draft.clone(), 0)
+                && let Ok(val) = sh.ui_state.set_optional_usize(locale, "col_start", col_start_lbl, &sh.ui_state.col_start_draft.clone(), 0)
             {
                 sh.st.row_filter.col_start = val;
                 sh.dirty = true;
             }
-            row.label("to");
-            let ce = row.add(egui::TextEdit::singleline(&mut sh.ui_state.col_end_draft).hint_text("end").desired_width(46.0));
-            record_modal_input(row, &ce, meta, "import_preview.input.col_end", "Last column", &sh.ui_state.col_end_draft, true);
+            let col_end_lbl = tr(locale, "import_preview.col_end_label");
+            row.label(tr(locale, "import_preview.col_range_to"));
+            let ce = row.add(egui::TextEdit::singleline(&mut sh.ui_state.col_end_draft).hint_text("-").desired_width(46.0));
+            record_modal_input(row, &ce, meta, "import_preview.input.col_end", col_end_lbl, &sh.ui_state.col_end_draft, true);
             if ce.changed()
-                && let Ok(val) = sh.ui_state.set_optional_usize("col_end", "Last column", &sh.ui_state.col_end_draft.clone(), 0)
+                && let Ok(val) = sh.ui_state.set_optional_usize(locale, "col_end", col_end_lbl, &sh.ui_state.col_end_draft.clone(), 0)
             {
                 sh.st.row_filter.col_end = val;
                 sh.dirty = true;
             }
 
-            row.label("Every Kth row:");
+            let dec_lbl = tr(locale, "import_preview.decimate_k");
+            row.label(format!("{dec_lbl}:"));
             let dec = row.add(egui::TextEdit::singleline(&mut sh.ui_state.decimate_draft).hint_text("1").desired_width(46.0));
-            record_modal_input(row, &dec, meta, "import_preview.input.decimate", "Every Kth row", &sh.ui_state.decimate_draft, true);
+            record_modal_input(row, &dec, meta, "import_preview.input.decimate", dec_lbl, &sh.ui_state.decimate_draft, true);
             if dec.changed()
-                && let Ok(val) = sh.ui_state.set_optional_usize("decimate", "Every Kth row", &sh.ui_state.decimate_draft.clone(), 1)
+                && let Ok(val) = sh.ui_state.set_optional_usize(locale, "decimate", dec_lbl, &sh.ui_state.decimate_draft.clone(), 1)
             {
                 sh.st.row_filter.decimate_every_k = val;
                 sh.dirty = true;
@@ -888,9 +921,9 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
     } else {
         ui.horizontal_wrapped(|row| {
             for (kind, wid, lbl) in [
-                (SpreadsheetReshapeKind::StandardGrid, "import_preview.reshape.standard", "Standard grid"),
-                (SpreadsheetReshapeKind::Transpose, "import_preview.reshape.transpose", "Transpose"),
-                (SpreadsheetReshapeKind::RowWrapBlock, "import_preview.reshape.row_wrap", "Row-wrap block"),
+                (SpreadsheetReshapeKind::StandardGrid, "import_preview.reshape.standard", tr(locale, "import_preview.reshape.standard")),
+                (SpreadsheetReshapeKind::Transpose, "import_preview.reshape.transpose", tr(locale, "import_preview.reshape.transpose")),
+                (SpreadsheetReshapeKind::RowWrapBlock, "import_preview.reshape.row_wrap", tr(locale, "import_preview.reshape.row_wrap")),
             ] {
                 let active = sh.st.reshape.kind == kind;
                 let resp = choice_pill(row, tokens, lbl, active, true);
@@ -907,12 +940,12 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
         } else {
             ui.add_space(tokens.metrics.space_xs);
             ui.horizontal(|row| {
-                row.label("Values per row:");
+                let vpr_lbl = tr(locale, "import_preview.values_per_row");
+                row.label(format!("{vpr_lbl}:"));
                 let vr = row.add(egui::TextEdit::singleline(&mut sh.ui_state.values_per_row_draft).hint_text("12").desired_width(56.0));
-                record_modal_input(row, &vr, meta, "import_preview.input.values_per_row", "Values per row", &sh.ui_state.values_per_row_draft, true);
+                record_modal_input(row, &vr, meta, "import_preview.input.values_per_row", vpr_lbl, &sh.ui_state.values_per_row_draft, true);
                 if vr.changed()
-                    && let Some(val) =
-                        sh.ui_state.set_required_usize("values_per_row", "Values per row", &sh.ui_state.values_per_row_draft.clone(), 1)
+                    && let Some(val) = sh.ui_state.set_required_usize(locale, "values_per_row", vpr_lbl, &sh.ui_state.values_per_row_draft.clone(), 1)
                 {
                     sh.st.reshape.values_per_row = val;
                     sh.dirty = true;
@@ -960,12 +993,7 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
     ui.add_space(tokens.metrics.space_xs);
 
     if sh.st.file_kind.is_delimited() {
-        let link_supported = !sh.st.file_path.trim().is_empty()
-            && sh.st.row_filter.split_by_column().is_none()
-            && sh.st.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock
-            && sh.st.header_rows <= 1
-            && !sh.st.has_row_titles
-            && !sh.st.source_link.extract_preamble_info;
+        let link_supported = sh.st.supports_live_link();
         let mut link_on = sh.st.source_link.link_to_source_file && link_supported;
         let link_lbl = tr(locale, "import_preview.opt.link_source");
         let link_r = ui.add_enabled(link_supported, egui::Checkbox::new(&mut link_on, link_lbl));
@@ -977,9 +1005,7 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
             link_lbl,
             link_on,
             link_supported,
-            (!link_supported).then_some(
-                "Source linking requires a single-table .csv/.tsv file with 1 header row, no row titles, no preamble extraction, and no split/wrap reshaping.",
-            ),
+            (!link_supported).then_some(tr(locale, "import_preview.link_source_disabled")),
         );
         if link_r.changed() {
             sh.st.source_link.link_to_source_file = link_on;
@@ -987,9 +1013,14 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
         }
         if link_on {
             ui.horizontal(|row| {
-                row.label("Link ID:");
-                let lr = row.add(egui::TextEdit::singleline(&mut sh.ui_state.link_id_draft).hint_text("optional").desired_width(140.0));
-                record_modal_input(row, &lr, meta, "import_preview.input.link_id", "Link ID", &sh.ui_state.link_id_draft, true);
+                let link_id_lbl = tr(locale, "import_preview.link_id");
+                row.label(format!("{link_id_lbl}:"));
+                let lr = row.add(
+                    egui::TextEdit::singleline(&mut sh.ui_state.link_id_draft)
+                        .hint_text(tr(locale, "import_preview.hint.optional"))
+                        .desired_width(140.0),
+                );
+                record_modal_input(row, &lr, meta, "import_preview.input.link_id", link_id_lbl, &sh.ui_state.link_id_draft, true);
                 if lr.changed() {
                     sh.st.source_link.link_id = sh.ui_state.link_id_draft.clone();
                     sh.dirty = true;
@@ -1015,13 +1046,13 @@ fn render_preview_footer(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
     let import_lbl = tr(locale, "import_preview.btn.import");
     let can_import = sh.st.has_loaded_source() && sh.snapshot.error.is_none() && sh.snapshot.table.is_some() && sh.ui_state.numeric_errors.is_empty();
     let disabled_reason = if !sh.st.has_loaded_source() {
-        Some("Choose a spreadsheet file before importing.")
+        Some(tr(locale, "import_preview.err.choose_file"))
     } else if sh.snapshot.error.is_some() {
-        Some("Resolve the preview error above before importing.")
+        Some(tr(locale, "import_preview.err.resolve_preview"))
     } else if !sh.ui_state.numeric_errors.is_empty() {
-        Some("Fix invalid numeric fields above before importing.")
+        Some(tr(locale, "import_preview.err.fix_numeric"))
     } else if sh.snapshot.table.is_none() {
-        Some("No importable table data found.")
+        Some(tr(locale, "import_preview.err.no_table"))
     } else {
         None
     };
@@ -1086,14 +1117,24 @@ fn render_callout_box(ui: &mut Ui, meta: &mut FrameInspectMeta, tokens: &Tokens,
         });
 }
 
-fn format_table_summary(table: &SpreadsheetPreviewTable) -> String {
-    let kind_lbl = table.resolved_kind.map_or("Table", TableKind::label);
-    let mut parts = vec![table.sheet_title.clone(), kind_lbl.to_owned(), format!("{} rows x {} columns", table.total_rows, table.total_cols)];
+fn format_table_summary(table: &SpreadsheetPreviewTable, locale: &str) -> String {
+    let kind_lbl = table.resolved_kind.map_or_else(|| tr(locale, "import_preview.table_generic"), |k| table_kind_label(locale, k));
+    let mut parts = vec![
+        table.sheet_title.clone(),
+        kind_lbl.to_owned(),
+        format!(
+            "{} {} × {} {}",
+            table.total_rows,
+            tr(locale, "import_preview.unit.rows"),
+            table.total_cols,
+            tr(locale, "import_preview.unit.columns")
+        ),
+    ];
     if table.emitted_sheet_count > 1 {
-        parts.push(format!("{} sheets total", table.emitted_sheet_count));
+        parts.push(format!("{} {}", table.emitted_sheet_count, tr(locale, "import_preview.unit.sheets_total")));
     }
     if table.preamble_entry_count > 0 {
-        parts.push(format!("Info sheet: {} item(s)", table.preamble_entry_count));
+        parts.push(format!("{} {}", tr(locale, "import_preview.info_sheet_items"), table.preamble_entry_count));
     }
     parts.join(" · ")
 }

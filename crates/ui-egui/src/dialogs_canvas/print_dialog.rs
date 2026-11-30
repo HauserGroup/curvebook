@@ -1,6 +1,7 @@
 //! `Print...` setup and OS print-spool dialog state machine (`R5.4`).
 
 use curvebook_doc::{ProjectDocument, SheetId};
+use curvebook_math::SafeClamp;
 
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +54,7 @@ impl PrintDialogState {
             self.job.title = Some(doc.title.clone());
         }
 
-        self.copies = self.copies.clamp(1, 999);
+        self.copies = self.copies.clamp_or_lo(1, 999);
         self.submit_to_os = false;
         self.discovered_printers = discovered_printers;
         if let Some(sel) = &self.selected_printer
@@ -70,7 +71,7 @@ impl PrintDialogState {
 
     /// Update desired print copy count, clamping into `1..=999`.
     pub fn update_copies(&mut self, copies: u16) -> u16 {
-        self.copies = copies.clamp(1, 999);
+        self.copies = copies.clamp_or_lo(1, 999);
         self.copies
     }
 
@@ -82,7 +83,7 @@ impl PrintDialogState {
     /// Update print scale percentage, clamping finite values into `10.0..=400.0`.
     pub fn set_scale_percent(&mut self, scale_percent: f64) {
         if scale_percent.is_finite() {
-            self.job.scale_percent = scale_percent.clamp(10.0, 400.0);
+            self.job.scale_percent = scale_percent.clamp_or_lo(10.0, 400.0);
         }
     }
 }

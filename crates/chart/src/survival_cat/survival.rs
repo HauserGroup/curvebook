@@ -5,6 +5,7 @@ use curvebook_doc::{
     ResultTabKind, SheetId, SurvivalAnalysisSpec, SurvivalDisplayMetric, SurvivalObservation, SurvivalStatus, TableArchetype,
 };
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::survival::kaplan_meier_curve;
 use curvebook_text::{RichText, parse_markup};
@@ -543,12 +544,12 @@ fn build_km_from_cox_profile_tab(graph: &GraphSheet, tab: &ResultTab) -> Vec<KmC
             .rows
             .iter()
             .filter_map(|row| {
-                let t = match row.get(time_col) {
-                    Some(ResultCell::Number { value, .. }) if value.is_finite() => *value,
+                let t = match row.get(time_col).and_then(ResultCell::as_f64) {
+                    Some(value) if value.is_finite() => value,
                     _ => return None,
                 };
-                let s = match row.get(scol) {
-                    Some(ResultCell::Number { value, .. }) if value.is_finite() => *value,
+                let s = match row.get(scol).and_then(ResultCell::as_f64) {
+                    Some(value) if value.is_finite() => value,
                     _ => return None,
                 };
                 Some(KmPointStep { time: t, survival: s, greenwood_se: 0.0, ci_lower: s, ci_upper: s, n_at_risk_before: 0 })
@@ -649,13 +650,13 @@ type NarRow = (f64, usize, usize);
 
 fn parse_nar_row(row: &[ResultCell]) -> Option<(&str, NarRow)> {
     let Some(ResultCell::Text(lbl)) = row.first() else { return None };
-    let Some(ResultCell::Number { value: row_t, .. }) = row.get(1) else { return None };
-    let Some(ResultCell::Number { value: risk, .. }) = row.get(2) else { return None };
-    let Some(ResultCell::Number { value: events, .. }) = row.get(3) else { return None };
-    if !row_t.is_finite() || !risk.is_finite() || !events.is_finite() || *risk < 0.0 || *events < 0.0 {
+    let row_t = row.get(1).and_then(ResultCell::as_f64)?;
+    let risk = row.get(2).and_then(ResultCell::as_f64)?;
+    let events = row.get(3).and_then(ResultCell::as_f64)?;
+    if !row_t.is_finite() || !risk.is_finite() || !events.is_finite() || risk < 0.0 || events < 0.0 {
         return None;
     }
-    Some((lbl.as_str(), (*row_t, *risk as usize, *events as usize)))
+    Some((lbl.as_str(), (row_t, risk as usize, events as usize)))
 }
 
 fn same_schedule_time(a: f64, b: f64) -> bool {
@@ -812,8 +813,8 @@ fn draw_single_km_cohort(scene: &mut ChartScene, cohort: &KmCurveData, x_axis: &
             if st.time <= 0.0 || !st.greenwood_se.is_finite() || st.greenwood_se <= 0.0 {
                 continue;
             }
-            let lo_raw = (st.survival - st.greenwood_se).clamp(0.0, 1.0);
-            let hi_raw = (st.survival + st.greenwood_se).clamp(0.0, 1.0);
+            let lo_raw = (st.survival - st.greenwood_se).clamp_or_lo(0.0, 1.0);
+            let hi_raw = (st.survival + st.greenwood_se).clamp_or_lo(0.0, 1.0);
             let (lo_v, hi_v) = transform_km_ci(lo_raw, hi_raw, cohort.display_metric, scale_pct);
             if let (Some((_, xp)), Some((_, yp_lo)), Some((_, yp_hi))) = (x_axis.map_value(st.time), y_axis.map_value(lo_v), y_axis.map_value(hi_v)) {
                 scene.primitives.push(ScenePrimitive::Path {
@@ -970,7 +971,7 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
         let b = steps[idx];
         let span = b.time - a.time;
         if span.abs() > 1e-12 {
-            let w = ((t - a.time) / span).clamp(0.0, 1.0);
+            let w = ((t - a.time) / span).clamp_or_lo(0.0, 1.0);
             return a.survival + w * (b.survival - a.survival);
         }
         return b.survival;

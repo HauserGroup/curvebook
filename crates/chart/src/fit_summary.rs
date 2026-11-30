@@ -47,6 +47,7 @@
 //!    SVG, PDF, and PNG exports.
 
 use curvebook_doc::{GraphSheet, ProjectDocument, ResultSheet, ResultStatus, TableArchetype};
+use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::{RichSpan, RichText, SpanWeight, measure_text_pt};
 use serde::{Deserialize, Serialize};
@@ -115,12 +116,12 @@ impl FigureTypography {
     pub fn sanitized_fit_summary_sizes(self) -> (f64, f64) {
         let floor = if self.preflight_floor_pt.is_finite() { self.preflight_floor_pt.max(5.0) } else { 5.0 };
         let min_pt = if self.fit_summary_min_pt.is_finite() && self.fit_summary_min_pt > 0.0 {
-            self.fit_summary_min_pt.clamp(floor, 24.0)
+            self.fit_summary_min_pt.clamp_or_lo(floor, 24.0)
         } else {
             DEFAULT_FIGURE_TYPOGRAPHY.fit_summary_min_pt.max(floor)
         };
         let base_pt = if self.fit_summary_pt.is_finite() && self.fit_summary_pt > 0.0 {
-            self.fit_summary_pt.clamp(min_pt, 24.0)
+            self.fit_summary_pt.clamp_or_lo(min_pt, 24.0)
         } else {
             DEFAULT_FIGURE_TYPOGRAPHY.fit_summary_pt.max(min_pt)
         };
@@ -266,7 +267,7 @@ fn format_fit_scalar(value: f64) -> Option<String> {
         return Some(format!("{v:.3e}"));
     }
     let digits = (abs.log10().floor() as i32) + 1;
-    let decimals = (4 - digits).clamp(0, 4) as usize;
+    let decimals = (4 - digits).clamp_or_lo(0, 4) as usize;
     let raw = format!("{v:.decimals$}");
     if raw.contains('.') {
         let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
@@ -325,7 +326,7 @@ fn metric_priority(key: &str) -> Option<(u8, &'static str)> {
 }
 
 fn collect_ranked_metrics(doc: &ProjectDocument, res: &ResultSheet, data_set_index: usize, max_metrics: usize) -> Vec<FitSummaryMetric> {
-    let limit = max_metrics.clamp(1, 6);
+    let limit = max_metrics.clamp_or_lo(1, 6);
     let mut ranked: Vec<(u8, usize, &'static str, String)> = Vec::new();
     let mut seen_labels: Vec<&'static str> = Vec::new();
 
@@ -524,8 +525,8 @@ pub(crate) fn reserved_adjacent_fit_summary_width_pt(
 }
 
 fn rect_intersects_circle(rect: RectPt, center: PointPt, radius: f64) -> bool {
-    let closest_x = center.x.clamp(rect.x, rect.right());
-    let closest_y = center.y.clamp(rect.y, rect.bottom());
+    let closest_x = center.x.clamp_or_lo(rect.x, rect.right());
+    let closest_y = center.y.clamp_or_lo(rect.y, rect.bottom());
     let dx = center.x - closest_x;
     let dy = center.y - closest_y;
     dx * dx + dy * dy <= radius * radius
@@ -579,7 +580,7 @@ fn resolve_scaled_font_for_width(entries: &[FitSummaryEntry], base_pt: f64, min_
     if w0 <= max_w || max_w <= 0.0 {
         return (base_pt, w0, h0);
     }
-    let scale = (max_w / w0).clamp(min_pt / base_pt, 1.0);
+    let scale = (max_w / w0).clamp_or_lo(min_pt / base_pt, 1.0);
     let scaled_pt = (base_pt * scale).max(min_pt);
     let (w1, h1) = measure_fit_summary_card(entries, scaled_pt);
     (scaled_pt, w1, h1)

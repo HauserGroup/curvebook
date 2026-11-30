@@ -19,6 +19,7 @@
 //!   Covariance*. Chapman & Hall/CRC.
 //! - Zar, J. H. (2010). *Biostatistical Analysis* (5th ed., Ch. 18). Pearson Prentice Hall.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
@@ -194,7 +195,7 @@ pub struct AncovaResult {
 fn partial_omega_squared(ss_term: f64, df_term: f64, ms_error: f64, n: usize) -> f64 {
     let nf = n as f64;
     let denom = ss_term + (nf - df_term) * ms_error;
-    if denom > 0.0 && denom.is_finite() { ((ss_term - df_term * ms_error) / denom).clamp(0.0, 1.0) } else { 0.0 }
+    if denom > 0.0 && denom.is_finite() { ((ss_term - df_term * ms_error) / denom).clamp_or_lo(0.0, 1.0) } else { 0.0 }
 }
 
 fn build_term_row(name: String, ss: f64, df: f64, ss_error: f64, df_error: f64, ms_error: f64, n: usize) -> Result<AncovaTermRow, StatsError> {
@@ -208,7 +209,7 @@ fn build_term_row(name: String, ss: f64, df: f64, ss_error: f64, df_error: f64, 
     } else {
         (0.0, 1.0)
     };
-    let partial_eta_squared = if ss_clean + ss_error > 0.0 { (ss_clean / (ss_clean + ss_error)).clamp(0.0, 1.0) } else { 0.0 };
+    let partial_eta_squared = if ss_clean + ss_error > 0.0 { (ss_clean / (ss_clean + ss_error)).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let partial_omega_squared = partial_omega_squared(ss_clean, df, ms_error, n);
     Ok(AncovaTermRow { name, ss: ss_clean, df, ms, f_statistic: f_stat, p_value: p_val, partial_eta_squared, partial_omega_squared })
 }
@@ -390,7 +391,7 @@ pub fn fit_general_ancova(
     let df_error = (n - p_add) as f64;
     let ms_error = ss_error / df_error;
 
-    let r_squared = if ss_total > 0.0 { (1.0 - ss_error / ss_total).clamp(0.0, 1.0) } else { 0.0 };
+    let r_squared = if ss_total > 0.0 { (1.0 - ss_error / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let adjusted_r_squared = if ss_total > 0.0 && df_error > 0.0 { 1.0 - (1.0 - r_squared) * (df_total / df_error) } else { 0.0 };
 
     // Reduced model without Group (intercept + all standardized covariates) supplies Group SS for both Type III and Type I.

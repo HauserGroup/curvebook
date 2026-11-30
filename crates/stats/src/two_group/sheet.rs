@@ -348,7 +348,7 @@ pub fn run_bland_altman_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ba: &Bl
     res.tabs.push(
         KvTabBuilder::new("bland-altman-summary", "Bland-Altman method comparison", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
             .text("Difference mode", mode_text)
-            .num("N pairs", out.n as f64)
+            .count("N pairs", out.n)
             .num("Bias", out.bias)
             .num("SD of bias", out.sd_bias)
             .num("SE of bias", out.se_bias)
@@ -501,9 +501,9 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     let pair_desc = format!("{lbl_a} vs. {lbl_b}");
     res.tabs.push(
         KvTabBuilder::new("multiple-row-summary", "Multiple Row t-Tests Summary", ResultTabKind::MainSummary, pair_desc.clone())
-            .num("Rows tested", entries.len() as f64)
-            .num("Rows skipped (insufficient data)", skipped_rows as f64)
-            .num("Significant discoveries", discoveries as f64)
+            .count("Rows tested", entries.len())
+            .count("Rows skipped (insufficient data)", skipped_rows)
+            .count("Significant discoveries", discoveries)
             .text("Test family", variant_label)
             .text("Multiplicity method", format!("{:?}", mr.multiplicity.method))
             .num("Significance / FDR threshold", threshold)
@@ -1613,7 +1613,7 @@ fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: 
         .p("P value", out.p_value, p_fmt, alpha)
         .num("t statistic", out.t_statistic)
         .num("df", out.df)
-        .num("Number of pairs", out.n_pairs as f64)
+        .count("Number of pairs", out.n_pairs)
         .num("Mean of differences (A - B)", out.mean_of_differences)
         .num("SD of differences", out.sd_of_differences)
         .ci(format!("{pct}% CI of difference"), out.ci.0, out.ci.1)
@@ -1931,19 +1931,19 @@ fn populate_paired_sign_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, ou
             .num("Median difference (A - B)", out.median_difference)
             .opt_ci(format!("{}% CI of median difference", conf.percent()), out.ci)
             .opt_num("Median CI actual confidence (%)", out.ci_actual_confidence_percent)
-            .num("Positive differences (n+)", out.n_positive as f64)
-            .num("Negative differences (n-)", out.n_negative as f64)
-            .num("Zero ties (n0)", out.n_ties as f64)
-            .num("Effective pairs (n+ + n-)", out.n_nonzero as f64)
+            .count("Positive differences (n+)", out.n_positive)
+            .count("Negative differences (n-)", out.n_negative)
+            .count("Zero ties (n0)", out.n_ties)
+            .count("Effective pairs (n+ + n-)", out.n_nonzero)
             .build(),
     );
 
     let pos_prop = if out.n_nonzero > 0 { Some((out.n_positive as f64) / (out.n_nonzero as f64)) } else { None };
     res.tabs.push(
         KvTabBuilder::new("paired-sign-diagnostics", "Paired sign test diagnostics", ResultTabKind::Diagnostics, pair_hdr)
-            .num("Total matched pairs", out.n_total as f64)
-            .num("Effective non-tie pairs", out.n_nonzero as f64)
-            .num("Dropped exact zero ties", out.n_ties as f64)
+            .count("Total matched pairs", out.n_total)
+            .count("Effective non-tie pairs", out.n_nonzero)
+            .count("Dropped exact zero ties", out.n_ties)
             .opt_num("Positive sign proportion", pos_prop)
             .num("Null binomial probability (p0)", 0.5)
             .build(),

@@ -1,5 +1,6 @@
 //! Shared style, hook expansion, segmented frame, path geometry, legend, colorbar, and sheet-grid helpers.
 
+use curvebook_math::SafeClamp;
 use std::f64::consts::PI;
 
 use curvebook_doc::{
@@ -211,7 +212,7 @@ pub(crate) fn wedge_path(cx: f64, cy: f64, r_outer: f64, r_inner: f64, start_rad
     if sweep.abs() < 1e-6 || r_outer <= 0.0 {
         return Path2D::new();
     }
-    let segments = ((sweep.abs() / (PI * 0.5)).ceil() as usize).clamp(1, 8);
+    let segments = ((sweep.abs() / (PI * 0.5)).ceil() as usize).clamp_or_lo(1, 8);
     let mut path = Path2D::new();
     let x0 = cx + r_outer * start_rad.cos();
     let y0 = cy + r_outer * start_rad.sin();
@@ -380,6 +381,7 @@ pub(crate) fn format_result_cell_with_sig_figs(cell: &ResultCell, sig_figs: Opti
             }
             out
         }
+        ResultCell::Integer(n) => n.to_string(),
         ResultCell::ConfidenceInterval { lower, upper } => {
             if matches!(lower, curvebook_doc::CiBound::Unavailable) && matches!(upper, curvebook_doc::CiBound::Unavailable) {
                 return String::from("Unavailable");
@@ -547,5 +549,28 @@ fn extract_data_sheet_grid(ds: &DataSheet) -> SheetGrid {
             row_labels: vec![ds.title.clone()],
             rows: vec![vec![format!("{} rows", ds.archetype.row_count())]],
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::ResultCell;
+
+    use super::format_result_cell_with_sig_figs;
+
+    #[test]
+    fn exact_integer_cells_ignore_sig_fig_rounding_while_floats_honor_it() {
+        let n123 = ResultCell::Integer(123);
+        let disp_2 = format_result_cell_with_sig_figs(&n123, Some(2));
+        assert_eq!(disp_2, "123");
+        assert_ne!(disp_2, "120");
+
+        let n1234 = ResultCell::Integer(1234);
+        let disp_3 = format_result_cell_with_sig_figs(&n1234, Some(3));
+        assert_eq!(disp_3, "1234");
+        assert_ne!(disp_3, "1230");
+
+        let mean = ResultCell::Number { value: 12.0, prefix: None, units: None };
+        assert_eq!(format_result_cell_with_sig_figs(&mean, Some(4)), "12.00");
     }
 }

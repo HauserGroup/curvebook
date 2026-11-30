@@ -8,6 +8,7 @@ use curvebook_doc::SheetId;
 #[cfg(any(test, feature = "test-support"))]
 use curvebook_engine::Session;
 use curvebook_engine::{EngineError, ErrorCode};
+use curvebook_math::SafeClamp;
 #[cfg(any(test, feature = "test-support"))]
 use curvebook_stats::power::paired_sd_from_correlation;
 use curvebook_stats::power::{
@@ -253,17 +254,17 @@ impl Default for PowerWizardState {
 impl PowerWizardState {
     /// Synchronize survival log-rank proportions (`p1`, `p2`, and Cohen's `h`) from hazard ratio and event probability.
     pub fn sync_survival_proportions(&mut self) {
-        let p1 = self.survival_event_prob.clamp(0.05, 0.95);
-        let s1 = (1.0 - p1).clamp(0.01, 0.99);
-        let s2 = s1.powf(self.survival_hazard_ratio.clamp(0.10, 5.0)).clamp(0.01, 0.99);
-        let p2 = (1.0 - s2).clamp(0.01, 0.99);
+        let p1 = self.survival_event_prob.clamp_or_lo(0.05, 0.95);
+        let s1 = (1.0 - p1).clamp_or_lo(0.01, 0.99);
+        let s2 = s1.powf(self.survival_hazard_ratio.clamp_or_lo(0.10, 5.0)).clamp_or_lo(0.01, 0.99);
+        let p2 = (1.0 - s2).clamp_or_lo(0.01, 0.99);
         self.p1 = p1;
         self.p2 = p2;
         if self.family == PowerTestFamily::LogRankSurvival {
             self.effect_mode = PowerEffectInputMode::HazardRatio;
             self.survival_event_prob = p1;
             self.survival_event_prob_group2 = Some(p2);
-            self.standardized_effect = self.survival_hazard_ratio.clamp(0.10, 5.0);
+            self.standardized_effect = self.survival_hazard_ratio.clamp_or_lo(0.10, 5.0);
         } else {
             self.effect_mode = PowerEffectInputMode::Proportions;
             if let Ok(h) = curvebook_stats::power::cohens_h(p1, p2) {
@@ -775,7 +776,7 @@ impl PowerWizardState {
         if curve.is_empty() {
             return None;
         }
-        let f = fraction_x.clamp(0.0, 1.0);
+        let f = fraction_x.clamp_or_lo(0.0, 1.0);
         let n_min = curve.first().map_or(2.0, |p| p.n);
         let n_max = curve.last().map_or(n_min, |p| p.n);
         let target_n = n_min + f * (n_max - n_min);
@@ -789,7 +790,7 @@ impl PowerWizardState {
         if curve.is_empty() || !n.is_finite() {
             return None;
         }
-        let clamped_n = n.clamp(curve.first().map_or(n, |p| p.n), curve.last().map_or(n, |p| p.n));
+        let clamped_n = n.clamp_or_lo(curve.first().map_or(n, |p| p.n), curve.last().map_or(n, |p| p.n));
         let power = interpolate_curve_power(curve, clamped_n)?;
         self.hover_n = Some(clamped_n);
         self.hover_power = Some(power);
@@ -997,7 +998,7 @@ fn interpolate_curve_power(curve: &[PowerCurvePoint], target_n: f64) -> Option<f
                 return Some(a.power);
             }
             let t = (target_n - a.n) / (b.n - a.n);
-            return Some((a.power + t * (b.power - a.power)).clamp(0.0, 1.0));
+            return Some((a.power + t * (b.power - a.power)).clamp_or_lo(0.0, 1.0));
         }
     }
     curve.last().map(|p| p.power)

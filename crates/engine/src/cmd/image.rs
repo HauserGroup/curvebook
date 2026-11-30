@@ -4,6 +4,7 @@
 
 use curvebook_doc::{CropInsetsPt, ErrorCode, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, ProjectDocument, RectPt, TableKind};
 use curvebook_format::{FormatError, ingest_image_asset};
+use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -168,7 +169,7 @@ pub(super) fn default_image_bounds(pixel_size: (u32, u32), canvas_w: f64, canvas
     let pw = f64::from(pixel_size.0.max(1));
     let ph = f64::from(pixel_size.1.max(1));
     let aspect = ph / pw;
-    let mut w = (canvas_w * 0.45).clamp(40.0, 200.0);
+    let mut w = (canvas_w * 0.45).clamp_or_lo(40.0, 200.0);
     let mut h = w * aspect;
     let max_w = (canvas_w * 0.65).max(40.0);
     let max_h = (canvas_h * 0.65).max(40.0);

@@ -19,6 +19,7 @@ pub mod survival_cat;
 pub mod xy;
 
 use curvebook_doc::{GraphKind, GraphSheet, GraphSpec, LayoutSheet, ProjectDocument};
+use curvebook_math::SafeClamp;
 use curvebook_palette::{MarkerStyle, Rgba8};
 pub use fit_summary::{
     DEFAULT_FIGURE_TYPOGRAPHY, FigureTypography, FitSummaryEntry, FitSummaryMetric, FitSummaryPlacement, FitSummarySpec, InsetCorner,
@@ -159,7 +160,7 @@ pub(crate) fn clamp_f64_safe(value: f64, min: f64, max: f64) -> f64 {
         return if value.is_nan() { min } else { value.max(min) };
     }
     let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    if value.is_nan() { lo } else { value.clamp(lo, hi) }
+    if value.is_nan() { lo } else { value.clamp_or_lo(lo, hi) }
 }
 
 /// Resolve a [`curvebook_doc::DataSheet`] directly from `doc.data_sheets` or from an

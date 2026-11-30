@@ -1,6 +1,7 @@
 //! HiDPI viewport coordinate metrics, keyboard/shortcut/inline-edit dispatch,
 //! inertial pan/zoom state, and in-memory WASM-clean [`VirtualWorkspaceFolder`] (`G6`, `M7`, `QOL-4`, `QOL-5`, `QOL-10`).
 
+use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use curvebook_chart::PointPt;
@@ -95,14 +96,14 @@ impl ViewportMetrics {
     pub fn new(logical_width: f64, logical_height: f64, scale_factor: f64) -> Self {
         let w = if logical_width.is_finite() { logical_width.max(1.0) } else { 1024.0 };
         let h = if logical_height.is_finite() { logical_height.max(1.0) } else { 640.0 };
-        let scale = if scale_factor.is_finite() { scale_factor.clamp(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR) } else { 1.0 };
+        let scale = if scale_factor.is_finite() { scale_factor.clamp_or_lo(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR) } else { 1.0 };
         Self { logical_width: w, logical_height: h, scale_factor: scale }
     }
 
     /// Construct [`ViewportMetrics`] from physical framebuffer pixels and scale factor.
     #[must_use]
     pub fn from_physical(physical_width_px: u32, physical_height_px: u32, scale_factor: f64) -> Self {
-        let scale = if scale_factor.is_finite() { scale_factor.clamp(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR) } else { 1.0 };
+        let scale = if scale_factor.is_finite() { scale_factor.clamp_or_lo(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR) } else { 1.0 };
         Self {
             logical_width: (f64::from(physical_width_px.max(1)) / scale).max(1.0),
             logical_height: (f64::from(physical_height_px.max(1)) / scale).max(1.0),
@@ -113,14 +114,14 @@ impl ViewportMetrics {
     /// Sanitized scale factor clamped to `[0.5, 8.0]`.
     #[must_use]
     pub fn clamped_scale_factor(self) -> f64 {
-        if self.scale_factor.is_finite() { self.scale_factor.clamp(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR) } else { 1.0 }
+        if self.scale_factor.is_finite() { self.scale_factor.clamp_or_lo(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR) } else { 1.0 }
     }
 
     /// Physical pixel width of the framebuffer (`round(logical_width * scale_factor)`).
     #[must_use]
     pub fn physical_width_px(self) -> u32 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let w = (self.logical_width.max(1.0) * self.clamped_scale_factor()).round().clamp(1.0, 16_384.0) as u32;
+        let w = (self.logical_width.max(1.0) * self.clamped_scale_factor()).round().clamp_or_lo(1.0, 16_384.0) as u32;
         w
     }
 
@@ -128,7 +129,7 @@ impl ViewportMetrics {
     #[must_use]
     pub fn physical_height_px(self) -> u32 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let h = (self.logical_height.max(1.0) * self.clamped_scale_factor()).round().clamp(1.0, 16_384.0) as u32;
+        let h = (self.logical_height.max(1.0) * self.clamped_scale_factor()).round().clamp_or_lo(1.0, 16_384.0) as u32;
         h
     }
 
@@ -167,7 +168,7 @@ impl ViewportMetrics {
     pub fn dpi_for_base(self, base_dpi: u16) -> u16 {
         let base = f64::from(base_dpi.max(72));
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let dpi = (base * self.clamped_scale_factor()).round().clamp(72.0, 1200.0) as u16;
+        let dpi = (base * self.clamped_scale_factor()).round().clamp_or_lo(72.0, 1200.0) as u16;
         dpi
     }
 
@@ -1306,7 +1307,7 @@ fn handle_wheel_zoom(app: &mut UiApp, metrics: ViewportMetrics, logical_pos: [f6
     if !delta_y.is_finite() {
         return UiEventOutcome { handled: false, action: String::from("wheel_zoom_invalid"), ..Default::default() };
     }
-    let scale_delta = (-delta_y * 0.002).exp().clamp(0.5, 2.0);
+    let scale_delta = (-delta_y * 0.002).exp().clamp_or_lo(0.5, 2.0);
     handle_pinch_zoom(app, metrics, logical_pos, scale_delta)
 }
 
@@ -1462,12 +1463,12 @@ fn sync_power_pilot_text_field(app: &mut UiApp, fid: &str, text: &str) {
         "power.pilot.mean1.input" => app.canvas_dialogs.power_wizard.pilot_mean1 = val,
         "power.pilot.mean2.input" => app.canvas_dialogs.power_wizard.pilot_mean2 = val,
         "power.pilot.sd.input" if val > 0.0 => app.canvas_dialogs.power_wizard.sd = val,
-        "power.pilot.corr.input" => app.canvas_dialogs.power_wizard.within_pair_correlation = val.clamp(-0.99, 0.99),
-        "power.pilot.p1.input" => app.canvas_dialogs.power_wizard.p1 = val.clamp(0.01, 0.99),
-        "power.pilot.p2.input" => app.canvas_dialogs.power_wizard.p2 = val.clamp(0.01, 0.99),
+        "power.pilot.corr.input" => app.canvas_dialogs.power_wizard.within_pair_correlation = val.clamp_or_lo(-0.99, 0.99),
+        "power.pilot.p1.input" => app.canvas_dialogs.power_wizard.p1 = val.clamp_or_lo(0.01, 0.99),
+        "power.pilot.p2.input" => app.canvas_dialogs.power_wizard.p2 = val.clamp_or_lo(0.01, 0.99),
         "power.pilot.hr.input" => app.canvas_dialogs.power_wizard.survival_hazard_ratio = val.max(0.05),
-        "power.pilot.evprob.input" => app.canvas_dialogs.power_wizard.survival_event_prob = val.clamp(0.01, 0.99),
-        "power.pilot.r2.input" => app.canvas_dialogs.power_wizard.r_squared = val.clamp(0.001, 0.999),
+        "power.pilot.evprob.input" => app.canvas_dialogs.power_wizard.survival_event_prob = val.clamp_or_lo(0.01, 0.99),
+        "power.pilot.r2.input" => app.canvas_dialogs.power_wizard.r_squared = val.clamp_or_lo(0.001, 0.999),
         "power.pilot.std.input" => app.canvas_dialogs.power_wizard.standardized_effect = val,
         _ => {}
     }
@@ -1760,7 +1761,7 @@ fn sync_power_or_format_points_text_field(app: &mut UiApp, fid: &str, text: &str
             if trimmed.is_empty() {
                 app.canvas_dialogs.format_points.size_pt = None;
             } else if let Some(val) = parse_localized_number_input(trimmed, &app.locale_preset).filter(|v| v.is_finite() && *v > 0.0) {
-                app.canvas_dialogs.format_points.size_pt = Some(val.clamp(1.0, 36.0));
+                app.canvas_dialogs.format_points.size_pt = Some(val.clamp_or_lo(1.0, 36.0));
             }
             true
         }

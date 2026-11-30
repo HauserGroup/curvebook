@@ -1,5 +1,6 @@
 //! Shared UI recording helpers and length spinners for `graph_modals`.
 
+use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use egui::{Color32, FontId, Response, Ui};
 
@@ -119,7 +120,7 @@ pub(in crate::egui_shell) struct LengthSpinnerSpec<'a> {
 pub(super) fn convert_committed_length_to_pt(committed_in_pre_toggle_unit: f64, pre_toggle_unit: ScrubUnitKind, min_pt: f64, max_pt: f64) -> f64 {
     let lo = min_pt.min(max_pt);
     let hi = min_pt.max(max_pt);
-    pre_toggle_unit.to_points(committed_in_pre_toggle_unit).clamp(lo, hi)
+    pre_toggle_unit.to_points(committed_in_pre_toggle_unit).clamp_or_lo(lo, hi)
 }
 
 pub(in crate::egui_shell) fn render_length_spinner_pt(

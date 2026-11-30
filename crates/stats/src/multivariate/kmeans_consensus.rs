@@ -47,6 +47,7 @@
 //!   of a set of objects. *Journal of Marketing Research*, 12(4), 456–460.
 //! - Hartigan, J. A. (1975). *Clustering Algorithms*. Wiley.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{ClusterDistance, KMeansAlgorithm};
@@ -656,7 +657,7 @@ fn compute_ratkowsky_index(members: &[Vec<usize>], centroids: &[Vec<f64>], grand
             continue;
         }
         let bg_j: f64 = members.iter().enumerate().map(|(c, idxs)| (idxs.len() as f64) * (centroids[c][j] - grand_mean[j]).powi(2)).sum();
-        sum_ratio += (bg_j / tss_j[j]).clamp(0.0, 1.0);
+        sum_ratio += (bg_j / tss_j[j]).clamp_or_lo(0.0, 1.0);
         valid_dims += 1;
     }
     if valid_dims > 0 { finite_opt((sum_ratio / (valid_dims as f64)).sqrt() / (k as f64).sqrt()) } else { None }

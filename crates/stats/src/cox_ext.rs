@@ -29,6 +29,7 @@
 
 use curvebook_doc::{CoxTieMethod, SurvivalObservation, SurvivalOtherValuePolicy, SurvivalStatus};
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares};
 use curvebook_math::sum::SummaryMoments;
@@ -190,7 +191,7 @@ pub fn compute_cox_vifs(subjects: &[CoxSubject], p: usize) -> Vec<Option<f64>> {
         }
         let Ok(xm) = DenseMatrix::from_row_major(n, p, pred_data) else { continue };
         if let Ok((sol, _)) = solve_linear_least_squares(&xm, &target) {
-            let r2 = (1.0 - sol.rss / tm.css).clamp(0.0, 0.999_999_999);
+            let r2 = (1.0 - sol.rss / tm.css).clamp_or_lo(0.0, 0.999_999_999);
             *slot = Some(1.0 / (1.0 - r2));
         }
     }
@@ -217,11 +218,11 @@ pub fn predict_cox_profile_survival(
         }
         eta_shift += beta[j] * (profile_x[j] - x_means[j]);
     }
-    let mult = eta_shift.clamp(-500.0, 500.0).exp();
+    let mult = eta_shift.clamp_or_lo(-500.0, 500.0).exp();
     let mut out = Vec::with_capacity(baseline_centered.len());
     for pt in baseline_centered {
         let cum_h = pt.cum_hazard * mult;
-        let surv = if cum_h.is_finite() { (-cum_h).exp().clamp(0.0, 1.0) } else { 0.0 };
+        let surv = if cum_h.is_finite() { (-cum_h).exp().clamp_or_lo(0.0, 1.0) } else { 0.0 };
         out.push(CoxBaselinePoint { time: pt.time, cum_hazard: cum_h, survival: surv });
     }
     Ok(out)

@@ -20,6 +20,7 @@
 //!   1(1):69–82. doi:10.3102/10769986001001069
 
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, f_sf};
 use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
@@ -578,14 +579,14 @@ pub(in crate::anova) fn compute_sphericity_from_cov_contrast(
             huynh_feldt_eps: lower_bound,
         });
     }
-    let eps_gg = ((tr * tr) / (pf * tr_sq)).clamp(lower_bound, 1.0);
+    let eps_gg = ((tr * tr) / (pf * tr_sq)).clamp_or_lo(lower_bound, 1.0);
     let n_eff = n_subj - n_groups + 1.0;
     let hf_num = n_eff * pf * eps_gg - 2.0;
     let hf_denom = pf * (df_e - pf * eps_gg);
     let eps_hf = if df_e <= 1.0 {
         eps_gg
     } else if hf_denom > 0.0 {
-        (hf_num / hf_denom).clamp(eps_gg, 1.0)
+        (hf_num / hf_denom).clamp_or_lo(eps_gg, 1.0)
     } else if hf_num > 0.0 {
         1.0
     } else {
@@ -606,7 +607,7 @@ pub(in crate::anova) fn compute_sphericity_from_cov_contrast(
     // Normalize eigenvalues by mean_eig = tr / p before taking logs so Mauchly W is scale-invariant.
     let mean_eig = tr / pf;
     let ln_w: f64 = eigvals.iter().map(|&v| (v / mean_eig).max(1e-15).ln()).sum::<f64>().min(0.0);
-    let w = ln_w.exp().clamp(1e-15, 1.0);
+    let w = ln_w.exp().clamp_or_lo(1e-15, 1.0);
     let f_scale = (1.0 - (2.0 * pf * pf + pf + 2.0) / (6.0 * pf * df_e)).max(0.0);
     let chi2 = (-df_e * f_scale * ln_w).max(0.0);
     let mauchly_p = if m_df > 0.0 { chi2_sf(chi2, m_df)? } else { 1.0 };

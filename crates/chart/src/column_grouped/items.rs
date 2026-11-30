@@ -1,6 +1,7 @@
 //! Column and grouped per-slot graphical item builders: bars, replicate beeswarm/jitter dots,
 //! box-and-whisker, violin KDE profiles, floating bars, and paired before/after connectors.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
@@ -1335,7 +1336,7 @@ fn deterministic_beeswarm_offsets(ys: &[f64], max_half_w: f64, dot_r: f64) -> Ve
     let safe_r = if dot_r.is_finite() && dot_r > 0.0 { dot_r } else { 1.0 };
     let min_dist = (2.15 * safe_r).max(2.0);
     let step = min_dist * 0.85;
-    let max_steps = ((max_half_w / step).floor() as isize).clamp(1, 128);
+    let max_steps = ((max_half_w / step).floor() as isize).clamp_or_lo(1, 128);
     let mut state = BeeswarmState {
         lane_last_y: vec![f64::NEG_INFINITY; (max_steps * 2 + 1) as usize],
         fallback_last_y: [f64::NEG_INFINITY; 2],

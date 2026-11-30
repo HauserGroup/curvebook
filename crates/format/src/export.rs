@@ -281,6 +281,10 @@ fn append_cell_columns(rec: &mut Vec<String>, cell: &ResultCell, opts: &CsvOptio
                 String::new(),
             ]);
         }
+        ResultCell::Integer(n) => {
+            let s = n.to_string();
+            rec.extend([display, s, String::new(), String::new(), String::new(), String::new(), String::new(), String::new()]);
+        }
         ResultCell::ConfidenceInterval { lower, upper } => {
             rec.extend([
                 display,
@@ -491,6 +495,7 @@ fn format_result_cell_display(cell: &ResultCell, opts: &CsvOptions) -> String {
             }
             neutralize_csv_formula_text(&out)
         }
+        ResultCell::Integer(n) => n.to_string(),
         ResultCell::ConfidenceInterval { lower, upper } => {
             format!("[{}, {}]", format_ci_bound(*lower, opts), format_ci_bound(*upper, opts))
         }

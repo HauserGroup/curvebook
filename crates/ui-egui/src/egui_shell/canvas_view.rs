@@ -1,6 +1,7 @@
 //! Native `egui` async `ChartScene` / `LayoutScene` viewport (`docs/planning/gui-layout-spec.md`
 //! §8.11A & §8.12, `R15.3`).
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -624,13 +625,14 @@ pub fn render_canvas_view_for_sheet(
     // Reserve space below paper for KM Number-at-Risk alignment track when Survival graph enables it
     let km_reserve_h = if gs_opt.is_some_and(|g| should_show_km_track(g, doc)) { 64.0 } else { 0.0 };
     #[allow(clippy::cast_possible_truncation)]
-    let zoom = (app.canvas_dialogs.canvas.zoom as f32).clamp(MIN_ZOOM as f32, MAX_ZOOM as f32);
-    let fit_scale =
-        ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt).min((mat_rect.height() - 28.0 - km_reserve_h).max(40.0) / scene_h_pt).clamp(0.2, 4.0);
+    let zoom = (app.canvas_dialogs.canvas.zoom as f32).clamp_or_lo(MIN_ZOOM as f32, MAX_ZOOM as f32);
+    let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt)
+        .min((mat_rect.height() - 28.0 - km_reserve_h).max(40.0) / scene_h_pt)
+        .clamp_or_lo(0.2, 4.0);
     if state.fit_zoom_active {
         state.last_fit_scale = fit_scale;
     }
-    let eff_scale = if state.fit_zoom_active { fit_scale } else { (state.last_fit_scale.max(0.2) * zoom).clamp(0.1, 8.0) };
+    let eff_scale = if state.fit_zoom_active { fit_scale } else { (state.last_fit_scale.max(0.2) * zoom).clamp_or_lo(0.1, 8.0) };
     let paper_size = vec2(scene_w_pt * eff_scale, scene_h_pt * eff_scale);
     let pan_x = app.canvas_dialogs.canvas.pan_pt.x as f32 + state.pan_pt[0];
     let pan_y = app.canvas_dialogs.canvas.pan_pt.y as f32 + state.pan_pt[1];
@@ -726,7 +728,7 @@ pub fn render_canvas_view_for_sheet(
             let (scroll_delta, mods) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
             if scroll_delta != egui::Vec2::ZERO {
                 if mods.ctrl || mods.command || mods.mac_cmd {
-                    let scale_delta = (f64::from(-scroll_delta.y) * 0.002).exp().clamp(0.5, 2.0);
+                    let scale_delta = (f64::from(-scroll_delta.y) * 0.002).exp().clamp_or_lo(0.5, 2.0);
                     intents.push(UiIntent::CanvasPinchZoom { scale_delta, anchor_pt });
                 } else {
                     intents.push(UiIntent::CanvasPanDelta { delta_x: f64::from(scroll_delta.x), delta_y: f64::from(scroll_delta.y) });
@@ -862,18 +864,18 @@ struct CompositeSceneSpec<'a> {
 
 fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: CompositeSceneSpec<'_>, state: &mut CanvasViewEguiState) {
     let CompositeSceneSpec { scene, sheet_id, paper_rect, slot_tag, painter } = spec;
-    let ppp = ui.ctx().pixels_per_point().clamp(1.0, 4.0);
+    let ppp = ui.ctx().pixels_per_point().clamp_or_lo(1.0, 4.0);
     #[allow(clippy::cast_precision_loss)]
-    let max_side = ui.ctx().input(|i| i.max_texture_side).clamp(32, 4096) as f32;
+    let max_side = ui.ctx().input(|i| i.max_texture_side).clamp_or_lo(32, 4096) as f32;
     let raw_w = (paper_rect.width() * ppp).max(32.0);
     let raw_h = (paper_rect.height() * ppp).max(32.0);
     let downscale = (max_side / raw_w.max(raw_h)).min(1.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let width_px = (raw_w * downscale).round().clamp(32.0, max_side) as u32;
+    let width_px = (raw_w * downscale).round().clamp_or_lo(32.0, max_side) as u32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let height_px = (raw_h * downscale).round().clamp(32.0, max_side) as u32;
+    let height_px = (raw_h * downscale).round().clamp_or_lo(32.0, max_side) as u32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let dpi = (f64::from(ppp) * 96.0).round().clamp(72.0, 600.0) as u16;
+    let dpi = (f64::from(ppp) * 96.0).round().clamp_or_lo(72.0, 600.0) as u16;
     let filter_slug = app.preview_filter.as_str().to_owned();
     let req_key =
         RasterRequestKey { sheet_id: sheet_id.clone(), mutation_seq: app.mutation_seq(), width_px, height_px, dpi, filter_slug: filter_slug.clone() };
@@ -1037,8 +1039,8 @@ pub(super) fn render_gallery_scene_thumbnail(
     painter.rect_filled(paper_rect, CornerRadius::same(2), tokens.paper_white);
 
     let ppp = ui.ctx().pixels_per_point().max(1.0);
-    let width_px = (paper_rect.width() * ppp).round().clamp(96.0, 520.0) as u32;
-    let height_px = (paper_rect.height() * ppp).round().clamp(64.0, 360.0) as u32;
+    let width_px = (paper_rect.width() * ppp).round().clamp_or_lo(96.0, 520.0) as u32;
+    let height_px = (paper_rect.height() * ppp).round().clamp_or_lo(64.0, 360.0) as u32;
     let dpi = 96u16;
     let seq = app.mutation_seq();
     let filter_slug = app.preview_filter.as_str().to_owned();
@@ -1234,7 +1236,7 @@ fn render_graph_hud_overlays(
         let sc_pt = screen_to_scene(anchor);
         let max_x = (scene.width_pt - 40.0).max(4.0);
         let max_y = (scene.height_pt - 40.0).max(4.0);
-        state.graph_context_menu = Some((gs.id.clone(), None, anchor, [sc_pt.x.clamp(4.0, max_x), sc_pt.y.clamp(4.0, max_y)]));
+        state.graph_context_menu = Some((gs.id.clone(), None, anchor, [sc_pt.x.clamp_or_lo(4.0, max_x), sc_pt.y.clamp_or_lo(4.0, max_y)]));
     }
 
     // 1. Highlight any active brushed points (`UiApp::brushed_points`)
@@ -1242,7 +1244,7 @@ fn render_graph_hud_overlays(
         for pt in &scene.plotted_points {
             if &pt.source_cell == brushed {
                 let center = scene_to_screen(pt.center_pt);
-                let r = ((pt.radius_pt as f32) * sx + 4.0).clamp(6.0, 16.0);
+                let r = ((pt.radius_pt as f32) * sx + 4.0).clamp_or_lo(6.0, 16.0);
                 painter.circle_stroke(center, r, Stroke::new(2.0, tokens.focus_ring));
             }
         }
@@ -1359,7 +1361,7 @@ fn render_graph_hud_overlays(
         let pad = tokens.metrics.space_sm;
         let max_x = (screen.right() - pad).max(screen.left() + pad);
         let max_y = (screen.bottom() - pad).max(screen.top() + pad);
-        let clamped_pos = pos2(raw_pos.x.clamp(screen.left() + pad, max_x), raw_pos.y.clamp(screen.top() + pad, max_y));
+        let clamped_pos = pos2(raw_pos.x.clamp_or_lo(screen.left() + pad, max_x), raw_pos.y.clamp_or_lo(screen.top() + pad, max_y));
         show_floating_tooltip(
             ui.ctx(),
             ui.layer_id(),
@@ -1411,7 +1413,7 @@ fn update_canvas_hover_dwell(ui: &egui::Ui, state: &mut CanvasViewEguiState, key
         state.hover_dwell_card_open = false;
         return false;
     }
-    let delay_sec = f64::from(ui.style().interaction.tooltip_delay).clamp(0.05, 5.0);
+    let delay_sec = f64::from(ui.style().interaction.tooltip_delay).clamp_or_lo(0.05, 5.0);
     let now = ui.ctx().input(|i| i.time);
     match key {
         Some(k) => {
@@ -1472,7 +1474,7 @@ fn point_to_segment_dist_pt(p: PointPt, a: PointPt, b: PointPt) -> f64 {
     if len_sq <= 1e-12 {
         return (p.x - a.x).hypot(p.y - a.y);
     }
-    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len_sq).clamp(0.0, 1.0);
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len_sq).clamp_or_lo(0.0, 1.0);
     let proj_x = a.x + t * dx;
     let proj_y = a.y + t * dy;
     (p.x - proj_x).hypot(p.y - proj_y)
@@ -1721,7 +1723,7 @@ fn extract_axis_aligned_rect(path: &curvebook_chart::Path2D) -> Option<RectPt> {
 }
 
 fn sample_colorbar_readout(cb: &ColorbarRegion, scene_pt: PointPt) -> CanvasHoverReadout {
-    let t = (1.0 - (scene_pt.y - cb.rect_pt.y) / cb.rect_pt.height.max(1e-6)).clamp(0.0, 1.0);
+    let t = (1.0 - (scene_pt.y - cb.rect_pt.y) / cb.rect_pt.height.max(1e-6)).clamp_or_lo(0.0, 1.0);
     let val = cb.min_val + t * (cb.max_val - cb.min_val);
     let color =
         cb.steps.iter().find(|(r, _)| scene_pt.y >= r.y && scene_pt.y <= r.bottom()).or_else(|| cb.steps.first()).map_or(Rgba8::BLACK, |(_, c)| *c);
@@ -1746,7 +1748,7 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
         (false, false) => format!("Brackets ({})", gs.spec.comparisons.len()),
         (true, false) => String::from("Pairwise / CLD"),
     };
-    let hud_w = (paper_rect.width() - 12.0).clamp(160.0, 268.0);
+    let hud_w = (paper_rect.width() - 12.0).clamp_or_lo(160.0, 268.0);
     let hud_rect =
         Rect::from_min_size(pos2((paper_rect.right() - hud_w - 6.0).max(paper_rect.left() + 6.0), paper_rect.top() + 6.0), vec2(hud_w, 26.0));
     if hud_rect.width() < 80.0 {
@@ -2771,7 +2773,7 @@ fn paint_canvas_grid_overlay(
         return;
     }
     let gp = painter.with_clip_rect(grid_clip);
-    let spacing = spacing_pt.clamp(4.0, 200.0) as f32;
+    let spacing = spacing_pt.clamp_or_lo(4.0, 200.0) as f32;
     let step_x = (spacing * paper_rect.width() / scene_w_pt.max(1.0)).max(6.0);
     let step_y = (spacing * paper_rect.height() / scene_h_pt.max(1.0)).max(6.0);
     let col = crate::egui_shell::rgba8_to_color32(crate::egui_shell::color32_to_rgba8(tokens.accent).with_alpha(48));

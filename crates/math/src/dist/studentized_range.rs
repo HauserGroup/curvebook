@@ -17,6 +17,7 @@
 //! - Mason, J. C., & Handscomb, D. C. (2003). *Chebyshev Polynomials*. Chapman & Hall/CRC, §4.6.
 //! - Trefethen, L. N. (2013). *Approximation Theory and Approximation Practice*. SIAM, Ch. 4 & 8.
 
+use crate::SafeClamp;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::sync::OnceLock;
@@ -47,7 +48,7 @@ const CHEB_REL_TOL: f64 = 1e-13;
 
 fn active_z_upper_bound(km1_f: f64) -> f64 {
     let tail_floor = (1e-20_f64).powf(1.0 / km1_f.max(1.0)).min(0.999_999);
-    norm_isf(tail_floor).unwrap_or(NORMAL_Z_MAX).clamp(-2.0, NORMAL_Z_MAX)
+    norm_isf(tail_floor).unwrap_or(NORMAL_Z_MAX).clamp_or_lo(-2.0, NORMAL_Z_MAX)
 }
 
 #[inline]
@@ -145,10 +146,10 @@ fn gaussian_range_cdf(w: f64, k: usize) -> f64 {
         return 0.0;
     }
     if k == 2 {
-        return (1.0 - crate::special::erfc(0.5 * w)).clamp(0.0, 1.0);
+        return (1.0 - crate::special::erfc(0.5 * w)).clamp_or_lo(0.0, 1.0);
     }
     if w >= 20.0 {
-        return (1.0 - gaussian_range_sf(w, k)).clamp(0.0, 1.0);
+        return (1.0 - gaussian_range_sf(w, k)).clamp_or_lo(0.0, 1.0);
     }
     let half_w = 0.5 * w;
     let center_prob = normal_interval_prob(-half_w, half_w);
@@ -157,10 +158,10 @@ fn gaussian_range_cdf(w: f64, k: usize) -> f64 {
     let kf = k as f64;
     let km1 = k - 1;
     let km1_f = km1 as f64;
-    let v_mode = norm_isf(1.0 / kf).unwrap_or(0.0).clamp(0.0, 5.5);
+    let v_mode = norm_isf(1.0 / kf).unwrap_or(0.0).clamp_or_lo(0.0, 5.5);
     let v_max = active_z_upper_bound(km1_f).max(v_mode + 2.5).max(half_w + 4.0).min(11.0);
     if half_w >= v_max {
-        return center_term.clamp(0.0, 1.0);
+        return center_term.clamp_or_lo(0.0, 1.0);
     }
 
     let wing_integrand = |v: f64| -> f64 {
@@ -170,7 +171,7 @@ fn gaussian_range_cdf(w: f64, k: usize) -> f64 {
     let mid = 0.5 * half_w + 0.5 * v_max;
     let knots = [v_mode, v_mode + 2.0, mid];
     let wings = sum_gl32_panels(wing_integrand, half_w, v_max, &knots, 0.25);
-    (center_term + wings).clamp(0.0, 1.0)
+    (center_term + wings).clamp_or_lo(0.0, 1.0)
 }
 
 /// Cancellation-free inner Gaussian range survival `1 - H_k(w) = P(Z_{(k)} - Z_{(1)} > w)`:
@@ -211,12 +212,12 @@ fn gaussian_range_sf(w: f64, k: usize) -> f64 {
             } else {
                 (1.0 - (norm_cdf(z) + b)).max(0.0)
             };
-            let da = (d / a).clamp(0.0, 1.0);
+            let da = (d / a).clamp_or_lo(0.0, 1.0);
             1.0 - pow_usize(da, km1)
         };
         kf * norm_pdf(z) * pow_usize(a, km1) * bracket_gap.max(0.0)
     };
-    integrate_z_sf_panels(integrand, w, k).clamp(0.0, 1.0)
+    integrate_z_sf_panels(integrand, w, k).clamp_or_lo(0.0, 1.0)
 }
 
 /// Cancellation-free survival `1 - [H_c(w)]^r` of the maximum of `r` independent `c`-group Gaussian ranges.
@@ -230,7 +231,7 @@ fn max_gaussian_range_sf(w: f64, r: usize, c: usize) -> f64 {
     } else if s >= 1.0 {
         1.0
     } else {
-        (-((-s).ln_1p() * (r as f64)).exp_m1()).clamp(0.0, 1.0)
+        (-((-s).ln_1p() * (r as f64)).exp_m1()).clamp_or_lo(0.0, 1.0)
     }
 }
 
@@ -300,7 +301,7 @@ pub(crate) fn integrate_over_chi_scale_tail<F: FnMut(f64) -> f64>(df: f64, tail_
             let dens_dt = 2.0 * a.powf(a - 1.0) * t * (-x - lg_a).exp();
             dens_dt * inner(u)
         };
-        let min_gap = (0.05 * t_star).clamp(1e-300, 0.02);
+        let min_gap = (0.05 * t_star).clamp_or_lo(1e-300, 0.02);
         let knots = [0.2 * t_star, t_star, 2.0 * t_star, 5.0 * t_star, 20.0 * t_star, 0.2, 1.0, t_mid];
         return Ok(sum_gl32_panels(mapped, 0.0, t_max, &knots, min_gap));
     }
@@ -352,7 +353,7 @@ pub fn studentized_range_cdf(q: f64, k: usize, df: f64) -> Result<f64, MathError
     if df.is_infinite() || df >= HUGE_DF_CUTOFF {
         return Ok(gaussian_range_cdf(q, k));
     }
-    Ok(integrate_over_chi_scale(df, |u| gaussian_range_cdf(q * u, k))?.clamp(0.0, 1.0))
+    Ok(integrate_over_chi_scale(df, |u| gaussian_range_cdf(q * u, k))?.clamp_or_lo(0.0, 1.0))
 }
 
 /// Upper-tail *p*-value `P(Q_{k, df} > q)` of the Studentized range distribution evaluated directly
@@ -374,7 +375,7 @@ pub fn studentized_range_sf(q: f64, k: usize, df: f64) -> Result<f64, MathError>
     if df.is_infinite() || df >= HUGE_DF_CUTOFF {
         return Ok(gaussian_range_sf(q, k));
     }
-    Ok(integrate_over_chi_scale_tail(df, q * std::f64::consts::FRAC_1_SQRT_2, |u| gaussian_range_sf(q * u, k))?.clamp(0.0, 1.0))
+    Ok(integrate_over_chi_scale_tail(df, q * std::f64::consts::FRAC_1_SQRT_2, |u| gaussian_range_sf(q * u, k))?.clamp_or_lo(0.0, 1.0))
 }
 
 fn ln_one_minus_exp_neg(ln_val: f64) -> f64 {
@@ -426,7 +427,7 @@ fn gaussian_range_ln_sf(w: f64, k: usize) -> f64 {
     let z_mode = -norm_isf(1.0 / kf).unwrap_or(0.0).min(5.0);
     let z_lo = (z_star - 10.0).min(z_mode - 8.0).min(NORMAL_Z_MIN);
     let z_hi = (z_star + 10.0).max(active_z_upper_bound(km1_f).min(NORMAL_Z_MAX));
-    let probes = [z_star - 1.5, z_star, z_star + 1.5, z_mode.clamp(z_lo, z_hi)];
+    let probes = [z_star - 1.5, z_star, z_star + 1.5, z_mode.clamp_or_lo(z_lo, z_hi)];
     let mut ln_ref = f64::NEG_INFINITY;
     for &zp in &probes {
         ln_ref = ln_ref.max(gaussian_range_ln_integrand(zp, w, ln_k, km1_f));
@@ -487,7 +488,7 @@ fn integrate_over_chi_scale_ln_sf(q: f64, k: usize, df: f64) -> Result<f64, Math
         let probes_w = [0.25 * w_scale, w_scale, 0.5 * w_range, w_range, 0.4 * w_max];
         let mut ln_ref = f64::NEG_INFINITY;
         for &wp in &probes_w {
-            let tp = wp.clamp(1e-4, 0.95 * w_max).powf(a);
+            let tp = wp.clamp_or_lo(1e-4, 0.95 * w_max).powf(a);
             ln_ref = ln_ref.max(ln_t_integrand(tp));
         }
         let knots = [(0.25 * w_scale).powf(a), w_scale.powf(a), w_range.powf(a), (0.5 * w_max).powf(a)];
@@ -593,9 +594,9 @@ pub fn max_studentized_range_cdf(q: f64, r: usize, c: usize, df: f64) -> Result<
     }
     let r_i = i32::try_from(r).unwrap_or(i32::MAX);
     if df.is_infinite() || df >= HUGE_DF_CUTOFF {
-        return Ok(gaussian_range_cdf(q, c).powi(r_i).clamp(0.0, 1.0));
+        return Ok(gaussian_range_cdf(q, c).powi(r_i).clamp_or_lo(0.0, 1.0));
     }
-    Ok(integrate_over_chi_scale(df, |u| gaussian_range_cdf(q * u, c).powi(r_i))?.clamp(0.0, 1.0))
+    Ok(integrate_over_chi_scale(df, |u| gaussian_range_cdf(q * u, c).powi(r_i))?.clamp_or_lo(0.0, 1.0))
 }
 
 /// Upper-tail *p*-value `P(max_{1 <= i <= r} Q_i > q)` of the maximum of `r >= 1` Studentized ranges
@@ -617,7 +618,7 @@ pub fn max_studentized_range_sf(q: f64, r: usize, c: usize, df: f64) -> Result<f
     if df.is_infinite() || df >= HUGE_DF_CUTOFF {
         return Ok(max_gaussian_range_sf(q, r, c));
     }
-    Ok(integrate_over_chi_scale_tail(df, q * std::f64::consts::FRAC_1_SQRT_2, |u| max_gaussian_range_sf(q * u, r, c))?.clamp(0.0, 1.0))
+    Ok(integrate_over_chi_scale_tail(df, q * std::f64::consts::FRAC_1_SQRT_2, |u| max_gaussian_range_sf(q * u, r, c))?.clamp_or_lo(0.0, 1.0))
 }
 
 /// Upper-tail critical value `q(alpha; r, c, df)` solving `P(max_{1 <= i <= r} Q_i > q) = alpha`
@@ -760,14 +761,14 @@ fn max_sf_from_ln_g(ln_g: f64, r: usize) -> f64 {
         return 1.0;
     }
     if r == 1 {
-        return ln_g.exp().clamp(0.0, 1.0);
+        return ln_g.exp().clamp_or_lo(0.0, 1.0);
     }
     if ln_g < -std::f64::consts::LN_2 {
         let s = ln_g.exp();
-        if s <= 0.0 { 0.0 } else { (-((-s).ln_1p() * (r as f64)).exp_m1()).clamp(0.0, 1.0) }
+        if s <= 0.0 { 0.0 } else { (-((-s).ln_1p() * (r as f64)).exp_m1()).clamp_or_lo(0.0, 1.0) }
     } else {
-        let h = (-ln_g.exp_m1()).clamp(0.0, 1.0);
-        if h <= 0.0 { 1.0 } else { (1.0 - pow_usize(h, r)).clamp(0.0, 1.0) }
+        let h = (-ln_g.exp_m1()).clamp_or_lo(0.0, 1.0);
+        if h <= 0.0 { 1.0 } else { (1.0 - pow_usize(h, r)).clamp_or_lo(0.0, 1.0) }
     }
 }
 
@@ -789,7 +790,7 @@ impl RangePanel {
     fn eval_max_sf(&self, w: f64, r: usize, c: usize) -> f64 {
         match &self.kind {
             PanelKind::Chebyshev { center, inv_half, coeffs } => {
-                let x = ((w - *center) * *inv_half).clamp(-1.0, 1.0);
+                let x = ((w - *center) * *inv_half).clamp_or_lo(-1.0, 1.0);
                 let two_x = 2.0 * x;
                 let [c0, rest @ ..] = coeffs;
                 let mut b1 = 0.0_f64;
@@ -1096,7 +1097,7 @@ impl ChiScaleNodes {
         let hi_idx = self.u.partition_point(|&u| u < u_zero);
         let sat_mass = self.prefix_w.get(lo_idx).copied().unwrap_or(0.0);
         if lo_idx >= hi_idx {
-            return sat_mass.clamp(0.0, 1.0);
+            return sat_mass.clamp_or_lo(0.0, 1.0);
         }
         let mut acc = NeumaierSum::new();
         acc.add(sat_mass);
@@ -1106,7 +1107,7 @@ impl ChiScaleNodes {
                 acc.add(wi * table.eval_max_sf_with_hint(q * ui, r, &mut panel_hint));
             }
         }
-        acc.total().clamp(0.0, 1.0)
+        acc.total().clamp_or_lo(0.0, 1.0)
     }
 }
 
@@ -1198,7 +1199,7 @@ impl StudentizedRangeCache {
             }
         }
         if let Some(table) = self.tables.get(&c) {
-            return Ok(integrate_over_chi_scale_tail(df, q * std::f64::consts::FRAC_1_SQRT_2, |u| table.eval_max_sf(q * u, r))?.clamp(0.0, 1.0));
+            return Ok(integrate_over_chi_scale_tail(df, q * std::f64::consts::FRAC_1_SQRT_2, |u| table.eval_max_sf(q * u, r))?.clamp_or_lo(0.0, 1.0));
         }
         max_studentized_range_sf(q, r, c, df)
     }
@@ -1284,7 +1285,7 @@ impl StudentizedRangeCache {
                 {
                     nodes.eval_with_table(q, r, table)
                 } else {
-                    integrate_over_chi_scale_tail(df, q * std::f64::consts::FRAC_1_SQRT_2, |u| table.eval_max_sf(q * u, r))?.clamp(0.0, 1.0)
+                    integrate_over_chi_scale_tail(df, q * std::f64::consts::FRAC_1_SQRT_2, |u| table.eval_max_sf(q * u, r))?.clamp_or_lo(0.0, 1.0)
                 };
                 prev_bits = Some(bits);
                 prev_val = computed;

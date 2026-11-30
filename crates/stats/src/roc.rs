@@ -19,6 +19,7 @@ use curvebook_doc::{
     TableArchetype, VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, norm_two_sided_p};
 use serde::{Deserialize, Serialize};
 
@@ -174,7 +175,7 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
         let avg_y = 0.5 * (w[1].sensitivity + w[0].sensitivity);
         auc += dx * avg_y;
     }
-    auc = auc.clamp(0.0, 1.0);
+    auc = auc.clamp_or_lo(0.0, 1.0);
 
     // DeLong structural components V_10 (for each case) and V_01 (for each control).
     let mut v10 = vec![0.0_f64; n1];
@@ -215,7 +216,7 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
     let single_subject_group = n0 < 2 || n1 < 2;
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
     let ci = if se > 0.0 && !single_subject_group {
-        ((auc - z_crit * se).clamp(0.0, 1.0), (auc + z_crit * se).clamp(0.0, 1.0))
+        ((auc - z_crit * se).clamp_or_lo(0.0, 1.0), (auc + z_crit * se).clamp_or_lo(0.0, 1.0))
     } else {
         // Complete separation, degenerate zero-variance ROC curve, or n == 1 small-sample group:
         // avoid collapsing CI or invalid normal Wald on n == 1 by using a boundary-aware Wilson score interval.
@@ -224,7 +225,7 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
         let denom = 1.0 + z2 / n_eff;
         let center = (auc + z2 / (2.0 * n_eff)) / denom;
         let half = (z_crit / denom) * ((auc * (1.0 - auc) / n_eff) + z2 / (4.0 * n_eff * n_eff)).sqrt();
-        ((center - half).clamp(0.0, 1.0), (center + half).clamp(0.0, 1.0))
+        ((center - half).clamp_or_lo(0.0, 1.0), (center + half).clamp_or_lo(0.0, 1.0))
     };
     let p_value_vs_05 = if se > 0.0 && !single_subject_group {
         norm_two_sided_p((auc - 0.5) / se)
@@ -236,7 +237,7 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
             Ok(mw) => mw.p_value,
             Err(_) => {
                 let total = n0 + n1;
-                if single_subject_group { (2.0 / (total as f64)).clamp(0.0, 1.0) } else { 1.0 }
+                if single_subject_group { (2.0 / (total as f64)).clamp_or_lo(0.0, 1.0) } else { 1.0 }
             }
         }
     };

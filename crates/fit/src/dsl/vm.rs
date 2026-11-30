@@ -4,6 +4,7 @@
 //! - Abramowitz, M. & Stegun, I. A. (eds.) (1964). *Handbook of Mathematical Functions with Formulas, Graphs, and Mathematical Tables*. National Bureau of Standards.
 //! - Olver, F. W. J. et al. (eds.) (2010). *NIST Handbook of Mathematical Functions* (NIST Digital Library of Mathematical Functions, <https://dlmf.nist.gov/>). Cambridge University Press.
 
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{
     chi2_cdf, chi2_isf, chi2_sf, f_isf, f_pdf, f_sf, norm_cdf, norm_pdf, norm_ppf, student_t_pdf, student_t_sf, student_t_two_sided_isf,
 };
@@ -439,7 +440,7 @@ pub(in crate::dsl) fn eval_builtin_counted(bf: BuiltinFn, a: &[f64], max_work: u
         BuiltinFn::Clamp => {
             let lo = a[1].min(a[2]);
             let hi = a[1].max(a[2]);
-            if lo <= hi { a[0].clamp(lo, hi) } else { return (None, 1) }
+            if lo <= hi { a[0].clamp_or_lo(lo, hi) } else { return (None, 1) }
         }
         BuiltinFn::Hypot => a[0].hypot(a[1]),
         BuiltinFn::PowFn => a[0].powf(a[1]),

@@ -419,10 +419,11 @@ pub(crate) fn execute_math_transform_with_options_alpha(
         apply_zero_x_substitution(&mut out.archetype, sub, &mut transformed_cells)?;
     }
 
+    let mut active_ctx = std::borrow::Cow::Borrowed(ctx);
     if let Some(preset) = options.pharmacology_preset {
         let col_count = out.archetype.column_count();
-        let selected = ctx.active_columns(col_count)?;
-        apply_pharmacology_preset(
+        let selected = active_ctx.active_columns(col_count)?;
+        if apply_pharmacology_preset(
             &mut out,
             preset,
             &selected,
@@ -432,7 +433,11 @@ pub(crate) fn execute_math_transform_with_options_alpha(
             info,
             &mut transformed_cells,
             &mut warnings,
-        )?;
+        )? {
+            let mut remapped = ctx.clone();
+            remapped.selected_data_sets = vec![0];
+            active_ctx = std::borrow::Cow::Owned(remapped);
+        }
     }
 
     let x_values_before: Vec<Option<f64>> = match &out.archetype {
@@ -466,7 +471,7 @@ pub(crate) fn execute_math_transform_with_options_alpha(
 
     if let Some(ref cy) = compiled_y {
         let col_count = out.archetype.column_count();
-        let selected = ctx.active_columns(col_count)?;
+        let selected = active_ctx.active_columns(col_count)?;
         let swapped = transform_archetype_y(
             &mut out.archetype,
             &selected,
@@ -487,7 +492,7 @@ pub(crate) fn execute_math_transform_with_options_alpha(
 
     if options.interchange_xy {
         let col_count = out.archetype.column_count();
-        let selected = ctx.active_columns(col_count)?;
+        let selected = active_ctx.active_columns(col_count)?;
         apply_interchange_xy(&mut out, &selected)?;
     }
 
@@ -622,7 +627,7 @@ fn apply_pharmacology_preset(
     info: Option<&InfoSheet>,
     count: &mut usize,
     warnings: &mut Vec<String>,
-) -> Result<(), TransformError> {
+) -> Result<bool, TransformError> {
     let TableArchetype::Xy(xy) = &mut out.archetype else {
         return Err(TransformError::IncompatibleTable { operation: "pharmacology transform preset", kind: out.kind() });
     };
@@ -642,6 +647,7 @@ fn apply_pharmacology_preset(
             for &(row, col) in &swapped {
                 crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &[row], col);
             }
+            Ok(false)
         }
         PharmacologyTransformPreset::HanesWoolf => {
             let op = CompiledOp::HanesWoolfY;
@@ -650,6 +656,7 @@ fn apply_pharmacology_preset(
             for &(row, col) in &swapped {
                 crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &[row], col);
             }
+            Ok(false)
         }
         PharmacologyTransformPreset::Hill { y_max } => {
             let mut col_y_max = Vec::with_capacity(selected.len());
@@ -705,6 +712,7 @@ fn apply_pharmacology_preset(
                     crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &[row], col);
                 }
             }
+            Ok(false)
         }
         PharmacologyTransformPreset::EadieHofstee => {
             if selected.len() != 1 {
@@ -731,6 +739,7 @@ fn apply_pharmacology_preset(
                 })
                 .collect();
             retain_single_xy_dataset(out, c);
+            Ok(true)
         }
         PharmacologyTransformPreset::Scatchard => {
             if selected.len() != 1 {
@@ -759,9 +768,9 @@ fn apply_pharmacology_preset(
                 crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &[row], col);
             }
             retain_single_xy_dataset(out, c);
+            Ok(true)
         }
     }
-    Ok(())
 }
 
 fn apply_interchange_xy(out: &mut DataSheet, selected: &[usize]) -> Result<(), TransformError> {

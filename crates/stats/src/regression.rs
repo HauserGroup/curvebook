@@ -22,6 +22,7 @@ use curvebook_doc::{
     ResultCell, ResultSheet, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableColumn, VariableRole, WeightingScheme, XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, f_sf, norm_two_sided_isf, norm_two_sided_p, student_t_two_sided_isf, student_t_two_sided_p};
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, svd};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
@@ -29,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
-    enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha,
+    count_cell, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha,
     push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, validate_finite_slice,
 };
 use crate::error::StatsError;
@@ -278,7 +279,7 @@ fn compute_ols_residuals_and_dw(x: &DenseMatrix, y: &[f64], coefficients: &[f64]
     let dw_num = dw_num_acc.total().max(0.0);
     let dw_den = dw_den_acc.total().max(0.0);
     let exact_fit_floor = (n as f64) * (64.0 * f64::EPSILON * max_term_scale).powi(2);
-    let durbin_watson = if dw_den > exact_fit_floor { (dw_num / dw_den).clamp(0.0, 4.0) } else { 2.0 };
+    let durbin_watson = if dw_den > exact_fit_floor { (dw_num / dw_den).clamp_or_lo(0.0, 4.0) } else { 2.0 };
     (fitted, residuals, durbin_watson, exact_fit_floor)
 }
 
@@ -330,7 +331,7 @@ pub fn multiple_linear_regression(
     };
     let ss_reg = (ss_total - rss).max(0.0);
     let df_model_f = if has_intercept { rank.saturating_sub(1) as f64 } else { rank as f64 };
-    let r_squared = if ss_total > 0.0 { (1.0 - rss / ss_total).clamp(0.0, 1.0) } else { 0.0 };
+    let r_squared = if ss_total > 0.0 { (1.0 - rss / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let adj_r2 = if ss_total > 0.0 && n > rank {
         let denom_df = if has_intercept { (n - 1) as f64 } else { n as f64 };
         let ms_tot = if denom_df > 0.0 { ss_total / denom_df } else { 0.0 };
@@ -363,7 +364,7 @@ pub fn multiple_linear_regression(
                 h += xrj * cov_unscaled.get(j, k).unwrap_or(0.0) * x.get(r, k).unwrap_or(0.0);
             }
         }
-        let hc = h.clamp(0.0, 0.999_999);
+        let hc = h.clamp_or_lo(0.0, 0.999_999);
         leverage.push(hc);
         let denom = p_eff * mse * (1.0 - hc).powi(2);
         let cook = if denom > 0.0 { (res * res * hc) / denom } else { 0.0 };
@@ -545,7 +546,7 @@ fn compute_vifs_from_matrix(x: &DenseMatrix, has_intercept: bool, aliased: &[boo
             continue;
         }
         if let Ok((sol, _)) = solve_linear_least_squares(&xm, &target) {
-            let r2 = (1.0 - sol.rss / tm.css).clamp(0.0, 0.999_999_999);
+            let r2 = (1.0 - sol.rss / tm.css).clamp_or_lo(0.0, 0.999_999_999);
             *slot = Some(1.0 / (1.0 - r2));
         }
     }
@@ -566,9 +567,9 @@ fn eval_logistic_ll(x: &DenseMatrix, y_binary: &[f64], b: &[f64], ridge: f64) ->
         for (c, &bc) in b.iter().enumerate() {
             eta += x.get(r, c).unwrap_or(0.0) * bc;
         }
-        eta = eta.clamp(-30.0, 30.0);
+        eta = eta.clamp_or_lo(-30.0, 30.0);
         let mu = 1.0 / (1.0 + (-eta).exp());
-        let muc = mu.clamp(1e-12, 1.0 - 1e-12);
+        let muc = mu.clamp_or_lo(1e-12, 1.0 - 1e-12);
         ll += yr * muc.ln() + (1.0 - yr) * (1.0 - muc).ln();
         probs.push(mu);
         weights.push((muc * (1.0 - muc)).max(1e-12));
@@ -1016,14 +1017,14 @@ fn multiple_logistic_regression_with_options(
     let aicc = if nf - pf - 1.0 > 0.0 { aic + (2.0 * pf * (pf + 1.0)) / (nf - pf - 1.0) } else { f64::INFINITY };
     let bic = dev_resid + pf * nf.ln();
 
-    let mcfadden_r2 = if dev_null > 0.0 { (1.0 - dev_resid / dev_null).clamp(0.0, 1.0) } else { 0.0 };
-    let cox_snell = (1.0 - (2.0 * (ll_null - ll_unpen) / nf).exp()).clamp(0.0, 1.0);
+    let mcfadden_r2 = if dev_null > 0.0 { (1.0 - dev_resid / dev_null).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+    let cox_snell = (1.0 - (2.0 * (ll_null - ll_unpen) / nf).exp()).clamp_or_lo(0.0, 1.0);
     let max_r2 = 1.0 - (2.0 * ll_null / nf).exp();
-    let nagelkerke_r2 = if max_r2 > 0.0 { (cox_snell / max_r2).clamp(0.0, 1.0) } else { 0.0 };
+    let nagelkerke_r2 = if max_r2 > 0.0 { (cox_snell / max_r2).clamp_or_lo(0.0, 1.0) } else { 0.0 };
 
     let mean_p1: f64 = probs_final.iter().zip(y_binary.iter()).filter(|(_, y)| **y == 1.0).map(|(pr, _)| *pr).sum::<f64>() / (n_events as f64);
     let mean_p0: f64 = probs_final.iter().zip(y_binary.iter()).filter(|(_, y)| **y == 0.0).map(|(pr, _)| *pr).sum::<f64>() / ((n - n_events) as f64);
-    let tjur_r2 = (mean_p1 - mean_p0).clamp(0.0, 1.0);
+    let tjur_r2 = (mean_p1 - mean_p0).clamp_or_lo(0.0, 1.0);
 
     let (hl_chi2, hl_df, hl_p) = hosmer_lemeshow_test(y_binary, &probs_final, 10)?;
 
@@ -1127,7 +1128,7 @@ fn hosmer_lemeshow_test(y: &[f64], probs: &[f64], g_groups: usize) -> Result<(f6
         let nb = nb_usize as f64;
         let e1 = exp1.total();
         let o1 = obs1.total();
-        let pi_bar = (e1 / nb).clamp(1e-12, 1.0 - 1e-12);
+        let pi_bar = (e1 / nb).clamp_or_lo(1e-12, 1.0 - 1e-12);
         let denom = nb * pi_bar * (1.0 - pi_bar);
         if denom > 0.0 {
             chi2 += (o1 - e1).powi(2) / denom;
@@ -2386,7 +2387,7 @@ fn kolmogorov_cusum_p(lambda: f64) -> f64 {
             break;
         }
     }
-    (2.0 * sum).clamp(0.0, 1.0)
+    (2.0 * sum).clamp_or_lo(0.0, 1.0)
 }
 
 fn passing_bablok_cusum(x: &[f64], y: &[f64], slope: f64, intercept: f64, residuals: &[f64]) -> (f64, f64, f64) {
@@ -2827,9 +2828,9 @@ pub fn run_passing_bablok_analysis(sheet: &DataSheet, spec: &AnalysisSpec, pb_sp
 
     out.tabs.push(
         KvTabBuilder::new("pb-summary", "Passing-Bablok linearity & slope counts", ResultTabKind::MainSummary, "Value")
-            .num("Paired observations (n)", res.n as f64)
-            .num("Valid pairwise slopes (N)", res.valid_slopes as f64)
-            .num("Negative-slope offset (K)", res.k_offset as f64)
+            .count("Paired observations (n)", res.n)
+            .count("Valid pairwise slopes (N)", res.valid_slopes)
+            .count("Negative-slope offset (K)", res.k_offset)
             .num("CUSUM linearity H", res.cusum_h)
             .num("CUSUM standardized H / sqrt(L + l)", res.cusum_statistic)
             .p("CUSUM linearity P value", res.cusum_p_value, p_fmt, conf.alpha())
@@ -3613,7 +3614,7 @@ fn populate_logistic_glm_sheet(
         cal_tab.push_row(
             bin.label.clone(),
             [
-                num_cell(bin.count as f64),
+                count_cell(bin.count),
                 num_cell(bin.observed_events),
                 num_cell(bin.expected_events),
                 num_cell(bin.observed_rate),
@@ -3728,7 +3729,7 @@ fn populate_poisson_glm_sheet(
     )?;
     let res = &bundle.result;
     let mcfadden_r2 = if res.log_lik_null.abs() > 1e-12 && res.log_lik_null.is_finite() && res.log_lik_model.is_finite() {
-        (1.0 - res.log_lik_model / res.log_lik_null).clamp(0.0, 1.0)
+        (1.0 - res.log_lik_model / res.log_lik_null).clamp_or_lo(0.0, 1.0)
     } else {
         0.0
     };
@@ -4026,10 +4027,10 @@ fn build_logistic_classification_tab(y: &[f64], probs: &[f64], primary_cutoff: f
         let acc = ((tp + tn) as f64) / (y.len().max(1) as f64);
         [
             num_cell(cutoff),
-            num_cell(tp as f64),
-            num_cell(fp as f64),
-            num_cell(fn_cnt as f64),
-            num_cell(tn as f64),
+            count_cell(tp),
+            count_cell(fp),
+            count_cell(fn_cnt),
+            count_cell(tn),
             opt_num_cell(sens),
             opt_num_cell(spec),
             opt_num_cell(ppv),

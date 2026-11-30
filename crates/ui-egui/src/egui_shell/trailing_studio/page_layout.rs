@@ -1,6 +1,7 @@
 //! Page Layout Composer studio surface.
 
 use curvebook_doc::{LayoutItem, LayoutSheet, LayoutSpec, PageOrientation, PanelBadgeStyle, RectPt};
+use curvebook_math::SafeClamp;
 use egui::Vec2;
 use serde_json::json;
 
@@ -685,8 +686,8 @@ fn render_selected_panel_bounds_controls(
     // Preview live during drag/edit and commit a single `layout.setSpec` on drag release, Enter, or
     // focus loss so multi-frame drags produce 1 undo entry and 1 recovery checkpoint (`GAP-07-06`).
     let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    let w_clamped = w_pt.clamp(24.0, 2000.0);
-    let h_clamped = h_pt.clamp(24.0, 2000.0);
+    let w_clamped = w_pt.clamp_or_lo(24.0, 2000.0);
+    let h_clamped = h_pt.clamp_or_lo(24.0, 2000.0);
     let w_dragging = enabled && w_sized.as_ref().is_some_and(egui::Response::dragged);
     let h_dragging = enabled && h_sized.as_ref().is_some_and(egui::Response::dragged);
     let w_editing = enabled && w_sized.as_ref().is_some_and(egui::Response::has_focus);

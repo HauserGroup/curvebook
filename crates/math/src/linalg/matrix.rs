@@ -1,6 +1,7 @@
 //! Safe, bounds-checked dense matrix representation (`DenseMatrix`) in row-major layout with
 //! compensated inner-product operations.
 
+use crate::SafeClamp;
 use crate::error::MathError;
 use crate::sum::{NeumaierSum, dot};
 
@@ -328,7 +329,7 @@ pub(crate) fn pow2_exp_for_max_abs(max_abs: f64) -> i32 {
     if max_abs == 0.0 || !max_abs.is_finite() || (max_abs > 1e-100 && max_abs < 1e100) {
         return 0;
     }
-    (max_abs.log2().floor() as i32).clamp(-1020, 1020)
+    (max_abs.log2().floor() as i32).clamp_or_lo(-1020, 1020)
 }
 
 /// Multiply finite `v` by `2^{exp}` without intermediate `2^{exp}` overflow/underflow for `|exp| <= 2048`.

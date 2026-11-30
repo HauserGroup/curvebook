@@ -8,7 +8,7 @@
 use std::fmt;
 use std::path::Path;
 
-use curvebook_doc::{DocError, MAX_PLATE_WELLS, PlateGeometry, PlateWellRole, validate_title};
+use curvebook_doc::{DocError, MAX_PLATE_WELLS, PlateGeometry, PlateWellRole, ValidationMode, validate_title, validate_title_with_mode};
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
@@ -117,6 +117,20 @@ impl PlateMapFile {
         }
         Ok(())
     }
+
+    /// Validate or normalize `.cbplate` fields under `mode`, truncating oversized titles/group labels on load.
+    pub fn validate_with_mode(&mut self, mode: ValidationMode, warnings: &mut Vec<String>) -> Result<(), FormatError> {
+        if mode == ValidationMode::Normalize {
+            validate_title_with_mode(&mut self.name, "plate map name", mode, warnings)?;
+            validate_title_with_mode(&mut self.x_title, "plate map X title", mode, warnings)?;
+            for role in &mut self.wells {
+                if let PlateWellRole::Treatment { group_name, .. } = role {
+                    validate_title_with_mode(group_name, "plate treatment group_name", mode, warnings)?;
+                }
+            }
+        }
+        self.validate()
+    }
 }
 
 fn migrate_plate_map_v0_to_v1(value: &mut serde_json::Value) -> Result<(), FormatError> {
@@ -137,12 +151,8 @@ fn extract_plate_map_version(obj: &serde_json::Map<String, serde_json::Value>) -
     Ok(u32::try_from(ver_u64).unwrap_or(u32::MAX))
 }
 
-/// Parse, migrate (`v0 -> v1`), and validate a `.cbplate` UTF-8 JSON string.
-///
-/// Legacy unversioned plate JSON objects (`format_version` omitted) migrate cleanly to `v1`;
-/// payloads declaring `format_version > CURRENT_PLATE_MAP_VERSION` fail with
-/// [`FormatError::UnsupportedSchemaVersion`].
-pub fn parse_cbplate_json(raw: &str) -> Result<PlateMapFile, FormatError> {
+/// Parse, migrate (`v0 -> v1`), and normalize a `.cbplate` UTF-8 JSON string, returning warnings.
+pub fn parse_cbplate_json_with_warnings(raw: &str) -> Result<(PlateMapFile, Vec<String>), FormatError> {
     if raw.len() > MAX_PLATE_MAP_FILE_BYTES {
         return Err(FormatError::FileTooLarge {
             path: String::from(".cbplate"),
@@ -156,9 +166,19 @@ pub fn parse_cbplate_json(raw: &str) -> Result<PlateMapFile, FormatError> {
     };
     let from_version = extract_plate_map_version(obj)?;
     let upgraded = upgrade(value, from_version, 0, CURRENT_PLATE_MAP_VERSION, PLATE_MAP_MIGRATION_STEPS)?;
-    let parsed: PlateMapFile = serde_json::from_value(upgraded)?;
-    parsed.validate()?;
-    Ok(parsed)
+    let mut parsed: PlateMapFile = serde_json::from_value(upgraded)?;
+    let mut warnings = Vec::new();
+    parsed.validate_with_mode(ValidationMode::Normalize, &mut warnings)?;
+    Ok((parsed, warnings))
+}
+
+/// Parse, migrate (`v0 -> v1`), and validate a `.cbplate` UTF-8 JSON string.
+///
+/// Legacy unversioned plate JSON objects (`format_version` omitted) migrate cleanly to `v1`;
+/// payloads declaring `format_version > CURRENT_PLATE_MAP_VERSION` fail with
+/// [`FormatError::UnsupportedSchemaVersion`].
+pub fn parse_cbplate_json(raw: &str) -> Result<PlateMapFile, FormatError> {
+    parse_cbplate_json_with_warnings(raw).map(|(parsed, _)| parsed)
 }
 
 /// Serialize a validated [`PlateMapFile`] as versioned `.cbplate` UTF-8 JSON.

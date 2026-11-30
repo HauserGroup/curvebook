@@ -756,3 +756,81 @@ fn path_policy_extra_keys_gui_tab_screenshot_and_batch_cap_overflow() {
     let psc = pre.structured_content.unwrap();
     assert!(pre.is_error && psc["rolled_back"] == json!(true) && psc["filesystem_side_effects_persisted"] == json!(false));
 }
+
+#[test]
+fn filtered_result_resource_matches_unfiltered_export_fields_and_float_guards() {
+    let mut state = McpServerState::new();
+    for (cmd_id, params) in [
+        (
+            "sheet.createData",
+            json!({
+                "sheet_id": "xy-1",
+                "title": "Dose",
+                "kind": "Xy",
+                "cols": 1,
+                "rows": 5,
+                "x_mode": { "GeneratedSequence": { "start": 1.0, "step": 1.0, "progression": "Arithmetic" } }
+            }),
+        ),
+        (
+            "table.setCells",
+            json!({
+                "sheet_id": "xy-1",
+                "edits": [
+                    { "row": 0, "col": 0, "value": 2.1 },
+                    { "row": 1, "col": 0, "value": 3.9 },
+                    { "row": 2, "col": 0, "value": 6.2 },
+                    { "row": 3, "col": 0, "value": 7.8 },
+                    { "row": 4, "col": 0, "value": 99.0 }
+                ]
+            }),
+        ),
+        ("table.excludeCellsWithReason", json!({ "sheet_id": "xy-1", "row": 4, "col": 0, "reason_tag": "outlier_test" })),
+        ("analysis.run", json!({ "sheet_id": "res-lin", "source_sheet_id": "xy-1", "kind": "linear" })),
+    ] {
+        let out = call_tool(&mut state, "command_run", json!({ "command_id": cmd_id, "params": params })).unwrap();
+        assert!(!out.is_error, "{cmd_id} returned MCP error: {:?}", out.structured_content);
+    }
+
+    // Ensure non-empty cell_details is also exercised cleanly in parity comparison.
+    let mut doc = state.session().document().clone();
+    if let Some(rs) = doc.result_sheet_mut(&curvebook_doc::SheetId::new("res-lin"))
+        && rs.cell_details.is_empty()
+    {
+        rs.cell_details.push(curvebook_doc::ResultCellDetail {
+            tab_id: rs.tabs.first().map_or_else(String::new, |t| t.id.clone()),
+            row: 0,
+            col: 0,
+            raw_value: Some(2.0),
+            detail: String::from("slope"),
+        });
+    }
+    assert!(doc.result_sheet(&curvebook_doc::SheetId::new("res-lin")).unwrap().observation_accounting().is_some());
+
+    let full_raw = read_resource(&doc, "result://res-lin").expect("unfiltered result read");
+    let full_json: Value = serde_json::from_str(&full_raw[0].text).expect("parse unfiltered JSON");
+    assert!(full_json.get("provenance").is_some());
+    assert!(full_json.get("cell_details").is_some());
+    assert!(full_json.get("observation_accounting").is_some());
+
+    // Filtered read covering all rows & curves must match unfiltered export_result_sheet_json field-for-field.
+    let eq_raw = read_resource(&doc, "result://res-lin?max_rows=100&include_curves=true").expect("filtered parity read");
+    let eq_json: Value = serde_json::from_str(&eq_raw[0].text).expect("parse filtered parity JSON");
+    assert_eq!(eq_json, full_json, "filtered result JSON must equal unfiltered export_result_sheet_json");
+
+    // Summary / tab_id filtered view must still emit provenance, cell_details, and observation_accounting.
+    let first_tab = full_json["tabs"].as_array().and_then(|arr| arr.first()).and_then(|t| t["id"].as_str()).expect("first tab id");
+    let filt_uri = format!("result://res-lin?tab_id={first_tab}&max_rows=2&include_curves=false");
+    let filt_raw = read_resource(&doc, &filt_uri).expect("filtered summary read");
+    let filt_json: Value = serde_json::from_str(&filt_raw[0].text).expect("parse filtered summary JSON");
+    assert_eq!(filt_json["provenance"], full_json["provenance"]);
+    assert_eq!(filt_json["cell_details"], full_json["cell_details"]);
+    assert_eq!(filt_json["observation_accounting"], full_json["observation_accounting"]);
+    assert_eq!(filt_json["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(filt_json["fitted_curves"].as_array().and_then(|arr| arr.first()).and_then(|c| c.get("points_omitted")), Some(&json!(true)));
+
+    // Non-finite floats must fail identically on filtered reads rather than serializing NaN as null.
+    doc.result_sheet_mut(&curvebook_doc::SheetId::new("res-lin")).unwrap().cell_details.first_mut().unwrap().raw_value = Some(f64::NAN);
+    assert!(matches!(read_resource(&doc, "result://res-lin"), Err(ResourceError::Internal(_))));
+    assert!(matches!(read_resource(&doc, &filt_uri), Err(ResourceError::Internal(_))));
+}

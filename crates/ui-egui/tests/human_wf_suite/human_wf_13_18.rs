@@ -32,10 +32,7 @@ fn scalar_val(rs: &ResultSheet, key: &str) -> Result<f64, String> {
                 .iter()
                 .position(|lbl| lbl.eq_ignore_ascii_case(key))
                 .or_else(|| tab.row_labels.iter().position(|lbl| lbl.to_ascii_lowercase().contains(&key_lower)))?;
-            tab.rows.get(r_idx)?.iter().find_map(|c| match c {
-                ResultCell::Number { value, .. } => Some(*value),
-                _ => None,
-            })
+            tab.rows.get(r_idx)?.iter().find_map(ResultCell::as_f64)
         })
         .ok_or_else(|| format!("missing scalar `{key}` in result sheet"))
 }

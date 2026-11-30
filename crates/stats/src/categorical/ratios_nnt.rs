@@ -15,6 +15,7 @@
 //!   *Journal of the American Statistical Association*, 22(158), 209-212.
 
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::special::{digamma, ln_factorial, ln_gamma};
@@ -138,7 +139,7 @@ fn noncentral_hypergeom_p_and_mean_log_or(ctx: NoncentralHypergeomCtx, span_usiz
     if !norm_total.is_finite() || norm_total <= 0.0 {
         return Err(StatsError::InvalidParameter { name: "noncentral_hypergeom_norm", value: norm_total });
     }
-    Ok(((tail_sum.total() / norm_total).clamp(0.0, 1.0), mean_num.total() / norm_total))
+    Ok(((tail_sum.total() / norm_total).clamp_or_lo(0.0, 1.0), mean_num.total() / norm_total))
 }
 
 #[inline]
@@ -384,7 +385,7 @@ fn noncentral_hypergeom_p_and_mean_windowed(ctx: NoncentralHypergeomCtx, log_or:
                 tail += lwv.exp();
             }
         }
-        return Ok(((tail / norm).clamp(0.0, 1.0), mean_val));
+        return Ok(((tail / norm).clamp_or_lo(0.0, 1.0), mean_val));
     }
 
     let (t_left, t_right) = if a_obs < xm {
@@ -446,7 +447,7 @@ fn noncentral_hypergeom_p_and_mean_windowed(ctx: NoncentralHypergeomCtx, log_or:
         };
         (tl, tr)
     };
-    Ok((((t_left + t_right) / norm).clamp(0.0, 1.0), mean_val))
+    Ok((((t_left + t_right) / norm).clamp_or_lo(0.0, 1.0), mean_val))
 }
 
 fn eval_noncentral_hypergeom(ctx: NoncentralHypergeomCtx, log_or: f64, need_mean: bool) -> Result<(f64, f64), StatsError> {
@@ -512,7 +513,7 @@ fn baptista_pike_solve_side(ctx: NoncentralHypergeomCtx, alpha: f64, u_center: f
     let d_obs = ctx.margins.r2 - c_obs;
     let sigma_u = (1.0 / (a_obs.max(1) as f64) + 1.0 / (b_obs.max(1) as f64) + 1.0 / (c_obs.max(1) as f64) + 1.0 / (d_obs.max(1) as f64)).sqrt();
     let mut u_in = u_center;
-    let mut step = (4.0 * sigma_u).clamp(1e-7, 1.0);
+    let mut step = (4.0 * sigma_u).clamp_or_lo(1e-7, 1.0);
     let mut bracket = None;
     for _ in 0..48 {
         let u_out = if lower_branch { (u_center - step).max(-700.0) } else { (u_center + step).min(700.0) };
@@ -647,7 +648,7 @@ fn koopman_cell_term(events: u64, non_events: u64, n: f64, x: f64, p_raw: f64) -
     } else if non_events == 0 {
         n * (1.0 - p_raw).max(0.0) / p_raw.max(1e-100)
     } else {
-        let p = p_raw.clamp(1e-100, 1.0 - 1e-15);
+        let p = p_raw.clamp_or_lo(1e-100, 1.0 - 1e-15);
         (x - n * p).powi(2) / (n * p * (1.0 - p))
     }
 }
@@ -804,8 +805,8 @@ pub fn analyze_2x2_ratios(a: u64, b: u64, c: u64, d: u64, confidence: Confidence
 
     let (l1, u1) = wilson_score_ci(a, r1, confidence);
     let (l2, u2) = wilson_score_ci(c, r2, confidence);
-    let rd_lo = (rd - ((p1 - l1).powi(2) + (u2 - p2).powi(2)).sqrt()).clamp(-1.0, 1.0);
-    let rd_hi = (rd + ((u1 - p1).powi(2) + (p2 - l2).powi(2)).sqrt()).clamp(-1.0, 1.0);
+    let rd_lo = (rd - ((p1 - l1).powi(2) + (u2 - p2).powi(2)).sqrt()).clamp_or_lo(-1.0, 1.0);
+    let rd_hi = (rd + ((u1 - p1).powi(2) + (p2 - l2).powi(2)).sqrt()).clamp_or_lo(-1.0, 1.0);
     let (nnt_kind, nnt_value, nnt_point_label, nnt_ci_label, nnt_ci_bounds) = altman_nnt_from_rd(rd, rd_lo, rd_hi);
 
     // Standard diagnostic 2x2 orientation: Rows = Test +/-, Cols = Disease +/- (TP=a, FP=b, FN=c, TN=d).

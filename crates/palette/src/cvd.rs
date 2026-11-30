@@ -5,6 +5,7 @@
 //! tables `0.0, 0.1, ..., 1.0` with piecewise linear interpolation between adjacent published
 //! severities for anomalous trichromacy, and ITU-R BT.709 luminance projection for achromatopsia).
 
+use crate::clamp::SafeClamp;
 use crate::space::{LinearRgba, Rgba8};
 
 type Matrix3 = [[f64; 3]; 3];
@@ -85,10 +86,10 @@ fn lerp_matrix(a: Matrix3, b: Matrix3, t: f64) -> Matrix3 {
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
 fn machado_matrix(table: &[Matrix3; 11], severity: f64) -> Matrix3 {
-    let scaled = severity.clamp(0.0, 1.0) * 10.0;
+    let scaled = severity.clamp_or_lo(0.0, 1.0) * 10.0;
     let lo = (scaled.floor() as usize).min(10);
     let hi = (lo + 1).min(10);
-    let frac = (scaled - (lo as f64)).clamp(0.0, 1.0);
+    let frac = (scaled - (lo as f64)).clamp_or_lo(0.0, 1.0);
     let m0 = table.get(lo).copied().unwrap_or(IDENTITY_MATRIX);
     let m1 = table.get(hi).copied().unwrap_or(m0);
     if lo == hi || frac == 0.0 { m0 } else { lerp_matrix(m0, m1, frac) }
@@ -109,7 +110,7 @@ fn simulation_matrix(kind: CvdKind, severity: f64) -> Matrix3 {
 /// dichromacy / monochromacy). Non-finite severities map safely to `0.0`.
 #[must_use]
 pub fn simulate_cvd(color: Rgba8, kind: CvdKind, severity: f64) -> Rgba8 {
-    let s = if severity.is_finite() { severity.clamp(0.0, 1.0) } else { 0.0 };
+    let s = if severity.is_finite() { severity.clamp_or_lo(0.0, 1.0) } else { 0.0 };
     if s <= 0.0 {
         return color;
     }
@@ -120,7 +121,7 @@ pub fn simulate_cvd(color: Rgba8, kind: CvdKind, severity: f64) -> Rgba8 {
     let sim_g = mat[1][0] * lin.r + mat[1][1] * lin.g + mat[1][2] * lin.b;
     let sim_b = mat[2][0] * lin.r + mat[2][1] * lin.g + mat[2][2] * lin.b;
 
-    LinearRgba { r: sim_r.clamp(0.0, 1.0), g: sim_g.clamp(0.0, 1.0), b: sim_b.clamp(0.0, 1.0), a: lin.a }.to_rgba8()
+    LinearRgba { r: sim_r.clamp_or_lo(0.0, 1.0), g: sim_g.clamp_or_lo(0.0, 1.0), b: sim_b.clamp_or_lo(0.0, 1.0), a: lin.a }.to_rgba8()
 }
 
 /// Live non-destructive canvas preview simulation filter (`QOL-9`).
@@ -204,6 +205,7 @@ pub fn simulate_preview_filter(color: Rgba8, filter: CanvasPreviewFilter) -> Rgb
 #[cfg(test)]
 mod tests {
     use super::CanvasPreviewFilter;
+    use crate::clamp::SafeClamp;
 
     #[test]
     fn serde_uses_canonical_lowercase_strings_and_accepts_legacy_pascal_case() {
@@ -267,7 +269,9 @@ mod tests {
             (CvdKind::Tritanopia, TRITAN_MATRICES[5], TRITAN_MATRICES[10]),
         ] {
             let got = simulate_cvd(pure_red, kind, 0.5);
-            let want = LinearRgba { r: m05[0][0].clamp(0.0, 1.0), g: m05[1][0].clamp(0.0, 1.0), b: m05[2][0].clamp(0.0, 1.0), a: 1.0 }.to_rgba8();
+            let want =
+                LinearRgba { r: m05[0][0].clamp_or_lo(0.0, 1.0), g: m05[1][0].clamp_or_lo(0.0, 1.0), b: m05[2][0].clamp_or_lo(0.0, 1.0), a: 1.0 }
+                    .to_rgba8();
             assert_eq!(got, want, "{kind:?} at severity 0.5 must match published Machado (2009) M(0.5)");
 
             let naive_r = 0.5 * (1.0 + m10[0][0]);

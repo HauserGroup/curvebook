@@ -2,6 +2,7 @@
 //! selectable scientific typography (WinAnsi + Adobe Symbol), optional glyph outlines,
 //! alpha transparency states, sRGB/CMYK/Grayscale colour spaces, and multi-page layouts.
 
+use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as FmtWrite;
@@ -362,14 +363,14 @@ fn convert_raster_chunk(pixels: &[[u8; 4]], color_space: PdfColorSpace, color_ou
             }
             PdfColorSpace::Grayscale => {
                 let luma = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
-                color_out.push(luma.round().clamp(0.0, 255.0) as u8);
+                color_out.push(luma.round().clamp_or_lo(0.0, 255.0) as u8);
             }
             PdfColorSpace::Cmyk => {
                 let cmyk = Rgba8::rgb(r, g, b).to_cmyk();
-                color_out.push((cmyk.c * 255.0).round().clamp(0.0, 255.0) as u8);
-                color_out.push((cmyk.m * 255.0).round().clamp(0.0, 255.0) as u8);
-                color_out.push((cmyk.y * 255.0).round().clamp(0.0, 255.0) as u8);
-                color_out.push((cmyk.k * 255.0).round().clamp(0.0, 255.0) as u8);
+                color_out.push((cmyk.c * 255.0).round().clamp_or_lo(0.0, 255.0) as u8);
+                color_out.push((cmyk.m * 255.0).round().clamp_or_lo(0.0, 255.0) as u8);
+                color_out.push((cmyk.y * 255.0).round().clamp_or_lo(0.0, 255.0) as u8);
+                color_out.push((cmyk.k * 255.0).round().clamp_or_lo(0.0, 255.0) as u8);
             }
         }
         if let Some(alpha) = alpha_out.as_deref_mut() {
@@ -2001,7 +2002,7 @@ fn format_fill_color(color: Rgba8, space: PdfColorSpace) -> String {
             let r = f64::from(color.r) / 255.0;
             let g = f64::from(color.g) / 255.0;
             let b = f64::from(color.b) / 255.0;
-            let luma = norm_zero((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0));
+            let luma = norm_zero((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp_or_lo(0.0, 1.0));
             format!("{luma:.3} g")
         }
         PdfColorSpace::Cmyk => {

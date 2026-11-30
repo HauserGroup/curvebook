@@ -14,6 +14,7 @@
 //! - Tarone, R. E. (1985). On heterogeneity tests based on efficient scores. *Biometrika*, 72(1),
 //!   91-95. `doi:10.1093/biomet/72.1.91`.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
@@ -28,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, init_result_sheet,
     is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
-    sanitize_result_sheet_floats, try_resolve_selected_indices,
+    sanitize_result_sheet_floats, try_resolve_selected_indices, u64_count_cell,
 };
 use crate::error::StatsError;
 
@@ -125,7 +126,7 @@ fn solve_fitted_a(r1: f64, c1: f64, n: f64, psi: f64) -> Option<f64> {
         return None;
     }
     if psi == 1.0 {
-        return Some((r1 * c1 / n).clamp(lo, hi));
+        return Some((r1 * c1 / n).clamp_or_lo(lo, hi));
     }
     let pr = r1 / n;
     let pc = c1 / n;
@@ -142,7 +143,7 @@ fn solve_fitted_a(r1: f64, c1: f64, n: f64, psi: f64) -> Option<f64> {
     let candidates = [(q != 0.0).then(|| (c_coef / q) * n), (a_coef != 0.0).then(|| (q / a_coef) * n)];
     for root in candidates.into_iter().flatten() {
         if root.is_finite() && root >= lo - eps && root <= hi + eps {
-            return Some(root.clamp(lo, hi));
+            return Some(root.clamp_or_lo(lo, hi));
         }
     }
     None
@@ -746,11 +747,11 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
         strata_tab.push_row(
             s.label.clone(),
             [
-                num_cell(s.a as f64),
-                num_cell(s.b as f64),
-                num_cell(s.c as f64),
-                num_cell(s.d as f64),
-                num_cell(s.total as f64),
+                u64_count_cell(s.a),
+                u64_count_cell(s.b),
+                u64_count_cell(s.c),
+                u64_count_cell(s.d),
+                u64_count_cell(s.total),
                 num_cell(s.expected_a),
                 num_cell(s.variance_a),
                 opt_num_cell(s.stratum_or),

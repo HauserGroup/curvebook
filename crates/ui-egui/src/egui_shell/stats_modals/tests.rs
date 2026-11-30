@@ -39,3 +39,176 @@ fn live_formula_generates_all_k_subsets_in_lexicographic_order() {
         "Y ~ A + B + C + D + A:B + A:C + A:D + B:C + B:D + C:D + A:B:C + A:B:D + A:C:D + B:C:D + A:B:C:D"
     );
 }
+
+#[test]
+fn auc_invalid_fixed_baseline_error_renders_once() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::{AreaUnderCurveSpec, AucBaseline, SubcolumnMode, XyTable};
+
+    let mut doc = ProjectDocument::new("AUC Err Test").unwrap();
+    let xy = DataSheet::new("xy-1", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4).unwrap())).unwrap();
+    doc.add_data_sheet(xy).unwrap();
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let mut spec = AnalysisSpec::new(
+        "res-auc",
+        "xy-1",
+        AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { baseline: AucBaseline::Fixed { value: 1.0 }, ..Default::default() }),
+    )
+    .unwrap();
+    spec.selected_data_sets = vec![0];
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-auc") };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut state = StatsModalsEguiState::default();
+    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
+    let mut meta0 = FrameInspectMeta::default();
+    let mut out0 = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta0, &mut PendingUiIntents::default());
+    });
+    out0.textures_delta.clear();
+
+    let field_entry = meta0
+        .entries
+        .iter()
+        .find(|e| e.widget_id == "edit.auc.baseline.value")
+        .expect("edit.auc.baseline.value must render on Fixed baseline")
+        .clone();
+    ctx.memory_mut(|m| m.request_focus(field_entry.egui_id));
+    ctx.data_mut(|d| d.insert_temp(field_entry.egui_id, String::from("abc")));
+    let mut out_err = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    });
+    out_err.textures_delta.clear();
+
+    let err_msg =
+        state.numeric_field_errors.get("edit.auc.baseline.value").expect("invalid baseline text must populate numeric_field_errors").clone();
+
+    // Render one settled frame and confirm the error text appears once, not twice.
+    let mut out = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    });
+    out.textures_delta.clear();
+
+    fn count_text(shapes: &[egui::Shape], needle: &str) -> usize {
+        shapes
+            .iter()
+            .map(|s| match s {
+                egui::Shape::Text(t) => usize::from(t.galley.text().contains(needle)),
+                egui::Shape::Vec(v) => count_text(v, needle),
+                _ => 0,
+            })
+            .sum()
+    }
+    let shape_list: Vec<egui::Shape> = out.shapes.into_iter().map(|cs| cs.shape).collect();
+    let err_count = count_text(&shape_list, &err_msg);
+    assert_eq!(err_count, 1, "AUC fixed baseline error must render once, got {err_count} (err={err_msg:?})");
+}
+
+#[test]
+fn randomize_groups_high_weights_with_permuted_block_never_panics_or_collapses() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use super::{StatsModalsEguiState, render_dialogs_r9_modal};
+    use crate::dialogs_canvas::ActiveDialog;
+    use crate::dialogs_r9::{RandomizationSchemeKind, RandomizeGroupsDialogState};
+
+    let mut rg = RandomizeGroupsDialogState::default();
+    rg.set_groups_from_str("Control:50, Treatment:50").unwrap();
+    rg.subject_count = 200;
+    rg.scheme = RandomizationSchemeKind::CompleteBalanced;
+    rg.block_sizes = vec![];
+
+    let mut app = crate::UiApp::new();
+    app.canvas_dialogs.active_dialog = ActiveDialog::RandomizeGroups;
+    app.canvas_dialogs.randomize_groups = rg;
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut state = StatsModalsEguiState::default();
+    let mut meta = FrameInspectMeta::default();
+    let mut intents = PendingUiIntents::default();
+    for step in 1..=2 {
+        meta = FrameInspectMeta::default();
+        let raw = egui::RawInput {
+            time: Some(step as f64),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+    }
+
+    // Click Permuted block radio to initialize block_sizes from w_sum = 100.
+    let block_rect = meta.entries.iter().find(|e| e.widget_id == "rand_groups.sch.block").expect("block radio").clipped_rect;
+    let pos = block_rect.center();
+    let click_raw = |down: bool, t: f64| egui::RawInput {
+        time: Some(t),
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+        events: vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE },
+        ],
+        ..Default::default()
+    };
+    let mut intents = PendingUiIntents::default();
+    let mut out_down = ctx.run_ui(click_raw(true, 3.0), |ui| {
+        let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+    });
+    out_down.textures_delta.clear();
+    let mut out_up = ctx.run_ui(click_raw(false, 3.1), |ui| {
+        let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+    });
+    out_up.textures_delta.clear();
+    let updated = intents
+        .intents()
+        .iter()
+        .find_map(|i| match i {
+            UiIntent::UpdateRandomizeGroupsState(st) => Some(st.as_ref()),
+            _ => None,
+        })
+        .expect("block toggle emits state update");
+    assert_eq!(updated.block_sizes, vec![100]);
+
+    // Stepping `+` from 100 must keep >= 100 and never collapse or panic.
+    app.canvas_dialogs.randomize_groups = updated.clone();
+    let mut meta2 = FrameInspectMeta::default();
+    for step in 4..=5 {
+        meta2 = FrameInspectMeta::default();
+        let raw = egui::RawInput {
+            time: Some(step as f64),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+            ..Default::default()
+        };
+        let mut out2 = ctx.run_ui(raw, |ui| {
+            let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta2, &mut PendingUiIntents::default());
+        });
+        out2.textures_delta.clear();
+    }
+    let plus_pos = meta2.entries.iter().find(|e| e.widget_id == "rand_groups.block.inc").expect("block inc").clipped_rect.center();
+    let mut step_intents = PendingUiIntents::default();
+    for (idx, down) in [true, false].into_iter().enumerate() {
+        let r = egui::RawInput {
+            time: Some(6.0 + (idx as f64) * 0.1),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+            events: vec![
+                egui::Event::PointerMoved(plus_pos),
+                egui::Event::PointerButton { pos: plus_pos, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE },
+            ],
+            ..Default::default()
+        };
+        let mut out_step = ctx.run_ui(r, |ui| {
+            let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut step_intents);
+        });
+        out_step.textures_delta.clear();
+    }
+    if let Some(UiIntent::UpdateRandomizeGroupsState(stepped)) =
+        step_intents.intents().iter().rfind(|i| matches!(i, UiIntent::UpdateRandomizeGroupsState(_)))
+    {
+        assert!(stepped.block_sizes[0] >= 100 && stepped.block_sizes[0].is_multiple_of(100));
+    }
+}

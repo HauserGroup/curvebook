@@ -3,8 +3,10 @@
 pub(in crate::dsl) const MAX_VM_STEPS: usize = 100_000;
 pub(in crate::dsl) const MAX_ODE_STEPS: usize = 50_000;
 pub(in crate::dsl) const MAX_ODE_VM_OPS_PER_EVAL: usize = 5_000_000;
+pub(in crate::dsl) const MAX_IMPLICIT_VM_OPS_PER_EVAL: usize = 5_000_000;
 pub(in crate::dsl) const ODE_VM_OPS_PER_NOMINAL_STEP: usize = 100;
 pub(crate) const DEFAULT_MAX_ODE_STEPS_PER_FIT: usize = 300_000;
+pub(crate) const DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT: usize = 30_000_000;
 pub(in crate::dsl) const MAX_CACHED_ODE_TRAJECTORIES: usize = 4;
 pub(in crate::dsl) const MAX_CACHED_ODE_KNOTS: usize = 4_096;
 pub(in crate::dsl) const MAX_PARSE_DEPTH: usize = 128;

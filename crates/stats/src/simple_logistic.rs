@@ -35,13 +35,14 @@ use curvebook_doc::{
     ObservationAccountingKind, ResultCell, ResultSheet, ResultTabKind, SimpleLogisticSpec, TableArchetype,
 };
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, norm_two_sided_isf, norm_two_sided_p};
 use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
-    enforce_summary_mode_matrix, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
+    count_cell, enforce_summary_mode_matrix, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
     record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
 };
 use crate::error::StatsError;
@@ -486,7 +487,7 @@ fn eval_affine_1d(y: &[f64], eval_eta_coeff: impl Fn(usize) -> (f64, f64)) -> (f
 /// Bracket the unique root of a strictly decreasing score `g(u) = d(ll)/du = 0` from `init`.
 fn bracket_concave_1d(eval: &impl Fn(f64) -> (f64, f64, f64), init: f64, g_init: f64, h_init: f64, step_base: f64) -> (f64, f64, f64, f64, f64) {
     let dir = if g_init > 0.0 { 1.0 } else { -1.0 };
-    let newton_mag = if h_init > 1e-18 { (g_init.abs() / h_init).clamp(step_base, 1e4 * step_base) } else { step_base };
+    let newton_mag = if h_init > 1e-18 { (g_init.abs() / h_init).clamp_or_lo(step_base, 1e4 * step_base) } else { step_base };
     let mut step = if newton_mag.is_finite() { newton_mag } else { step_base };
     let mut prev_u = init;
     let mut prev_g = g_init;
@@ -921,10 +922,10 @@ fn simple_logistic_regression_rows(
     let aicc = if nf - k - 1.0 > 0.0 { aic + (2.0 * k * (k + 1.0)) / (nf - k - 1.0) } else { f64::INFINITY };
     let bic = deviance_model + k * nf.ln();
 
-    let mcfadden_r2 = if deviance_null > 0.0 { (1.0 - deviance_model / deviance_null).clamp(0.0, 1.0) } else { 0.0 };
-    let cox_snell_r2 = (1.0 - (-lr_chi2 / nf).exp()).clamp(0.0, 1.0);
+    let mcfadden_r2 = if deviance_null > 0.0 { (1.0 - deviance_model / deviance_null).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+    let cox_snell_r2 = (1.0 - (-lr_chi2 / nf).exp()).clamp_or_lo(0.0, 1.0);
     let max_cs = 1.0 - (2.0 * ll_null / nf).exp();
-    let nagelkerke_r2 = if max_cs > 0.0 { (cox_snell_r2 / max_cs).clamp(0.0, 1.0) } else { 0.0 };
+    let nagelkerke_r2 = if max_cs > 0.0 { (cox_snell_r2 / max_cs).clamp_or_lo(0.0, 1.0) } else { 0.0 };
 
     let mut sum_p1 = 0.0_f64;
     let mut sum_p0 = 0.0_f64;
@@ -983,7 +984,7 @@ fn simple_logistic_regression_rows(
     }
     row_predictions.sort_by_key(|r| r.row_index);
 
-    let tjur_r2 = (sum_p1 / (n_events as f64) - sum_p0 / ((n - n_events) as f64)).clamp(0.0, 1.0);
+    let tjur_r2 = (sum_p1 / (n_events as f64) - sum_p0 / ((n - n_events) as f64)).clamp_or_lo(0.0, 1.0);
     let roc = roc_curve_analysis(&ctrl_probs, &case_probs, RocCiMethod::DeLong, confidence).ok();
     let accuracy = ((tp + tn) as f64) / nf;
     let sensitivity = (tp as f64) / (n_events as f64);
@@ -1299,9 +1300,9 @@ fn append_parameter_rows(tab: &mut TabBuilder, ds_label: Option<&str>, res: &Sim
 
 fn append_gof_rows(kv: &mut KvTabBuilder, ds_label: Option<&str>, res: &SimpleLogisticResult, p_fmt: curvebook_doc::PValueFormat, alpha: f64) {
     let pfx = |name: &str| ds_label.map_or_else(|| name.to_owned(), |l| format!("{l}: {name}"));
-    kv.push_cell(pfx("N"), num_cell(res.n as f64));
-    kv.push_cell(pfx("Events (Y = 1)"), num_cell(res.n_events as f64));
-    kv.push_cell(pfx("Non-events (Y = 0)"), num_cell(res.n_non_events as f64));
+    kv.push_cell(pfx("N"), count_cell(res.n));
+    kv.push_cell(pfx("Events (Y = 1)"), count_cell(res.n_events));
+    kv.push_cell(pfx("Non-events (Y = 0)"), count_cell(res.n_non_events));
     kv.push_cell(pfx("Separation status"), text_cell(res.separation.label()));
     kv.push_cell(pfx("Null deviance (D0)"), num_cell(res.deviance_null));
     kv.push_cell(pfx("Model deviance (D1)"), opt_num_cell(res.deviance_model.is_finite().then_some(res.deviance_model)));
@@ -1462,7 +1463,7 @@ pub fn run_simple_logistic_analysis(sheet: &DataSheet, spec: &AnalysisSpec, sl_s
                 class_tab.push_row(
                     row_label,
                     vec![
-                        num_cell((row.row_index + 1) as f64),
+                        count_cell(row.row_index + 1),
                         num_cell(row.x),
                         opt_num_cell(row.observed_y),
                         num_cell(row.predicted_prob),

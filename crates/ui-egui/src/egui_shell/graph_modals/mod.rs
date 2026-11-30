@@ -3,6 +3,7 @@
 //! `Apply Style From`, `Format Selected Points`, `Insert Model Equation`, `Page Layout Composer`,
 //! `Create New Graph`, `Equalize Scaling`, `Format Embedded Table`, and `Format Image`.
 
+use curvebook_math::SafeClamp;
 mod apply_style;
 mod bubble_plot;
 mod change_graph_type;
@@ -128,8 +129,8 @@ pub fn render_graph_modal(
     };
 
     let screen = ctx.content_rect();
-    let max_w = (screen.width() - 28.0).clamp(260.0, 920.0);
-    let max_h = (screen.height() - 28.0).clamp(220.0, 660.0);
+    let max_w = (screen.width() - 28.0).clamp_or_lo(260.0, 920.0);
+    let max_h = (screen.height() - 28.0).clamp_or_lo(220.0, 660.0);
     let inner_w = max_w.min(preferred_w).max(260.0);
     let body_w = (inner_w - 28.0).max(200.0);
 

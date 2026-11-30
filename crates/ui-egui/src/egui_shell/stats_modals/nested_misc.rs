@@ -4,6 +4,7 @@ use curvebook_doc::{
     AnalysisKind, ContingencyMethod, DemingErrorSpec, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, KappaWeighting,
     LeveneCenter, LognormalRowTestMode, OutlierSpec, PValueStackMethod, ProjectDocument, SheetId, SubcolumnAggregation,
 };
+use curvebook_math::SafeClamp;
 use egui::{Id, TextEdit, Ui, Vec2};
 
 use crate::UiApp;
@@ -836,7 +837,7 @@ fn render_pvalue_stack_design(
     if step != 0 {
         let mut next = spec.clone();
         if let AnalysisKind::PValueStack(p) = &mut next.kind {
-            p.threshold = (p.threshold + if step > 0 { 0.01 } else { -0.01 }).clamp(0.001, 0.50);
+            p.threshold = (p.threshold + if step > 0 { 0.01 } else { -0.01 }).clamp_or_lo(0.001, 0.50);
         }
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
     }
@@ -902,7 +903,7 @@ fn render_outlier_design(
             if step != 0 {
                 let mut next = spec.clone();
                 if let AnalysisKind::OutlierDetection(OutlierSpec::Rout { fdr_q_percent: q }) = &mut next.kind {
-                    *q = (*q + if step > 0 { 0.5 } else { -0.5 }).clamp(0.1, 10.0);
+                    *q = (*q + if step > 0 { 0.5 } else { -0.5 }).clamp_or_lo(0.1, 10.0);
                 }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
             }
@@ -922,7 +923,7 @@ fn render_outlier_design(
             if step != 0 {
                 let mut next = spec.clone();
                 if let AnalysisKind::OutlierDetection(OutlierSpec::Grubbs { alpha: a, .. }) = &mut next.kind {
-                    *a = (*a + if step > 0 { 0.01 } else { -0.01 }).clamp(0.001, 0.25);
+                    *a = (*a + if step > 0 { 0.01 } else { -0.01 }).clamp_or_lo(0.001, 0.25);
                 }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
             }
@@ -1564,7 +1565,8 @@ fn render_spline_lowess_design(
         let mut next = spec.clone();
         if let AnalysisKind::FitSplineLowess(s) = &mut next.kind {
             let delta = if seg_step > 0 { 50_isize } else { -50_isize };
-            let updated = (s.segment_count as isize + delta).clamp(SplineLowessSpec::MIN_SEGMENTS as isize, SplineLowessSpec::MAX_SEGMENTS as isize);
+            let updated =
+                (s.segment_count as isize + delta).clamp_or_lo(SplineLowessSpec::MIN_SEGMENTS as isize, SplineLowessSpec::MAX_SEGMENTS as isize);
             s.segment_count = updated as usize;
         }
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
@@ -1573,7 +1575,7 @@ fn render_spline_lowess_design(
     if sp.method == SplineLowessMethod::SmoothingSpline {
         ui.add_space(4.0);
         let using_df = sp.smoothing_df.is_some();
-        let knots_val = sp.smoothing_df.map(|df| df.round().clamp(2.0, 50.0) as usize).or(sp.smoothing_knots).unwrap_or(5);
+        let knots_val = sp.smoothing_df.map(|df| df.round().clamp_or_lo(2.0, 50.0) as usize).or(sp.smoothing_knots).unwrap_or(5);
         let value_text = if let Some(df) = sp.smoothing_df { format!("{df:.1}") } else { format!("{knots_val}") };
         let knot_step = render_stepper_row(
             ui,
@@ -1591,9 +1593,9 @@ fn render_spline_lowess_design(
             if let AnalysisKind::FitSplineLowess(s) = &mut next.kind {
                 if using_df {
                     let cur_df = s.smoothing_df.unwrap_or(5.0);
-                    s.smoothing_df = Some((cur_df + f64::from(knot_step)).clamp(2.0, 50.0));
+                    s.smoothing_df = Some((cur_df + f64::from(knot_step)).clamp_or_lo(2.0, 50.0));
                 } else {
-                    let updated = (knots_val as isize + isize::from(knot_step)).clamp(2, 50) as usize;
+                    let updated = (knots_val as isize + isize::from(knot_step)).clamp_or_lo(2, 50) as usize;
                     s.smoothing_knots = Some(updated);
                 }
             }
@@ -1643,8 +1645,8 @@ fn render_spline_lowess_design(
         if iter_step != 0 {
             let mut next = spec.clone();
             if let AnalysisKind::FitSplineLowess(s) = &mut next.kind {
-                let updated =
-                    (s.lowess_robustness_iters as isize + isize::from(iter_step)).clamp(0, SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS as isize);
+                let updated = (s.lowess_robustness_iters as isize + isize::from(iter_step))
+                    .clamp_or_lo(0, SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS as isize);
                 s.lowess_robustness_iters = updated as usize;
             }
             intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
@@ -1876,7 +1878,7 @@ fn render_area_under_curve_design(
             intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
         }
     });
-    render_numeric_field_errors(ui, state, tokens, &["edit.auc.baseline.value", "edit.auc.min_peak_height", "edit.auc.min_area_fraction"]);
+    render_numeric_field_errors(ui, state, tokens, &["edit.auc.min_peak_height", "edit.auc.min_area_fraction"]);
 
     ui.add_space(4.0);
     render_dataset_checklist(ui, doc, spec, tokens, meta, intents);

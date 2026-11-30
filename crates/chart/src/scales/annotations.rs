@@ -1,5 +1,6 @@
 //! Figure legends, canvas `GraphAnnotation` primitive emission, and warning summaries.
 
+use curvebook_math::SafeClamp;
 use std::fmt::Write as FmtWrite;
 
 use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype};
@@ -225,7 +226,7 @@ pub(crate) fn render_legend_with_placement(
         let chrome_w = LEGEND_PAD_PT * 2.0 + LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT;
         if box_w > max_outside_box_w && max_outside_box_w > chrome_w + 12.0 {
             let target_text_w = (max_outside_box_w - chrome_w - 0.5).max(12.0);
-            let scale = (target_text_w / max_text_w).clamp(0.65, 1.0);
+            let scale = (target_text_w / max_text_w).clamp_or_lo(0.65, 1.0);
             font_size = (LEGEND_FONT_SIZE_PT * scale).max(5.5);
             row_h = (LEGEND_ROW_H_PT * scale).max(9.5);
             max_text_w = parsed_labels.iter().map(|rich| measure_text_pt(rich, font_size).width_pt).fold(12.0_f64, f64::max);

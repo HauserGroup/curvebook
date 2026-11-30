@@ -14,6 +14,7 @@
 //!   and their inverse. *ACM TOMS*, 12(4), 377-393.
 //! - NIST DLMF §8.7, §8.9, §8.11.
 
+use crate::SafeClamp;
 use crate::error::MathError;
 use crate::roots::safeguarded_halley_step;
 use crate::special::erf::{erfc, erfcx, exp_neg_sq, norm_isf_raw};
@@ -220,8 +221,8 @@ pub(crate) fn temme_uniform_pq(a: f64, x: f64) -> (f64, f64) {
     if z >= 0.0 {
         if z <= 2.0 {
             let r_a = exp_neg_sq(z) * corr;
-            let q = (0.5 * erfc(z) + r_a).clamp(0.0, 1.0);
-            let p = (0.5 * erfc(-z) - r_a).clamp(0.0, 1.0);
+            let q = (0.5 * erfc(z) + r_a).clamp_or_lo(0.0, 1.0);
+            let p = (0.5 * erfc(-z) - r_a).clamp_or_lo(0.0, 1.0);
             (p, q)
         } else {
             let scaled_q = (0.5 * erfcx(z) + corr).max(0.0);
@@ -229,14 +230,14 @@ pub(crate) fn temme_uniform_pq(a: f64, x: f64) -> (f64, f64) {
                 return (1.0, 0.0);
             }
             let ln_q = (-z_sq + scaled_q.ln()).min(0.0);
-            ((-ln_q.exp_m1()).clamp(0.0, 1.0), ln_q.exp().clamp(0.0, 1.0))
+            ((-ln_q.exp_m1()).clamp_or_lo(0.0, 1.0), ln_q.exp().clamp_or_lo(0.0, 1.0))
         }
     } else {
         let w = -z;
         if w <= 2.0 {
             let r_a = exp_neg_sq(w) * corr;
-            let p = (0.5 * erfc(w) - r_a).clamp(0.0, 1.0);
-            let q = (0.5 * erfc(-w) + r_a).clamp(0.0, 1.0);
+            let p = (0.5 * erfc(w) - r_a).clamp_or_lo(0.0, 1.0);
+            let q = (0.5 * erfc(-w) + r_a).clamp_or_lo(0.0, 1.0);
             (p, q)
         } else {
             let scaled_p = (0.5 * erfcx(w) - corr).max(0.0);
@@ -244,7 +245,7 @@ pub(crate) fn temme_uniform_pq(a: f64, x: f64) -> (f64, f64) {
                 return (0.0, 1.0);
             }
             let ln_p = (-z_sq + scaled_p.ln()).min(0.0);
-            (ln_p.exp().clamp(0.0, 1.0), (-ln_p.exp_m1()).clamp(0.0, 1.0))
+            (ln_p.exp().clamp_or_lo(0.0, 1.0), (-ln_p.exp_m1()).clamp_or_lo(0.0, 1.0))
         }
     }
 }
@@ -310,10 +311,10 @@ pub fn reg_gamma_p(a: f64, x: f64) -> Result<f64, MathError> {
     }
     if x < a + 1.0 {
         let ln_p = ln_p_series(a, x)?;
-        Ok(ln_p.exp().clamp(0.0, 1.0))
+        Ok(ln_p.exp().clamp_or_lo(0.0, 1.0))
     } else {
         let ln_q = ln_gamma_kernel(a, x)? + ln_legendre_cf_reciprocal(a, x)?;
-        Ok((-ln_q.min(0.0).exp_m1()).clamp(0.0, 1.0))
+        Ok((-ln_q.min(0.0).exp_m1()).clamp_or_lo(0.0, 1.0))
     }
 }
 
@@ -336,10 +337,10 @@ pub fn reg_gamma_q(a: f64, x: f64) -> Result<f64, MathError> {
     }
     if x >= a + 1.0 {
         let ln_q = ln_gamma_kernel(a, x)? + ln_legendre_cf_reciprocal(a, x)?;
-        Ok(ln_q.exp().clamp(0.0, 1.0))
+        Ok(ln_q.exp().clamp_or_lo(0.0, 1.0))
     } else {
         let ln_p = ln_p_series(a, x)?;
-        Ok((-ln_p.min(0.0).exp_m1()).clamp(0.0, 1.0))
+        Ok((-ln_p.min(0.0).exp_m1()).clamp_or_lo(0.0, 1.0))
     }
 }
 
@@ -549,7 +550,7 @@ fn polish_gamma_log_root(a: f64, x_init: f64, mut x_lo: f64, mut x_hi: f64, targ
     if !x_init.is_finite() || x_init < f64::MIN_POSITIVE || !x_lo.is_finite() || !x_hi.is_finite() || x_lo >= x_hi {
         return Ok(x_init);
     }
-    let mut x = x_init.clamp(x_lo, x_hi);
+    let mut x = x_init.clamp_or_lo(x_lo, x_hi);
     for _ in 0..4 {
         let (fx, df_du, d2_du) = eval_gamma_objective(a, x, target)?;
         if fx == 0.0 {
@@ -564,7 +565,7 @@ fn polish_gamma_log_root(a: f64, x_init: f64, mut x_lo: f64, mut x_hi: f64, targ
             break;
         }
         let rel_newton = fx / df_du;
-        let denom = (1.0 - 0.5 * rel_newton * (d2_du - 1.0)).clamp(0.2, 5.0);
+        let denom = (1.0 - 0.5 * rel_newton * (d2_du - 1.0)).clamp_or_lo(0.2, 5.0);
         let step = x * (rel_newton / denom);
         let cand = x - step;
         if !cand.is_finite() || cand <= x_lo || cand >= x_hi {
@@ -629,7 +630,7 @@ fn solve_gamma_log_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f6
 fn solve_gamma_lin_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f64, MathError> {
     let x_guess = if u_guess.is_finite() && u_guess > 0.0 && u_guess < MAX_LN_X { u_guess.exp() } else { 2.0 };
     let mut lo = 1.0_f64;
-    let mut hi = (x_guess * 2.0).clamp(2.0, f64::MAX);
+    let mut hi = (x_guess * 2.0).clamp_or_lo(2.0, f64::MAX);
     let mut bracketed = false;
 
     for _ in 0..MAX_GAMMA_INV_ITERS {

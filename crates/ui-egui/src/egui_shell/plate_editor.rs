@@ -2,6 +2,7 @@
 //! dilution-series filler, pasted/sheet grid loader, and `.cbplate` persistence controls (`R17.7`).
 
 use curvebook_doc::{PlateGeometry, PlateWellRole, TableArchetype, TableKind};
+use curvebook_math::SafeClamp;
 use egui::{Color32, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -120,7 +121,7 @@ fn group_color_index(name: &str) -> usize {
 }
 
 fn blend_tint(base: Color32, tint: Color32, alpha: f32) -> Color32 {
-    base.lerp_to_gamma(tint, alpha.clamp(0.0, 1.0))
+    base.lerp_to_gamma(tint, alpha.clamp_or_lo(0.0, 1.0))
 }
 
 fn compact_well_tag(role: &PlateWellRole, well_label: &str) -> String {
@@ -244,7 +245,7 @@ fn render_plate_values_subtab(
             egui::TextEdit::multiline(&mut state.plate_values_draft)
                 .hint_text("Paste well numbers")
                 .desired_rows(4)
-                .desired_width((avail_w - 28.0).clamp(180.0, 620.0)),
+                .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 620.0)),
         );
         meta.record_modal_response(
             ui,
@@ -845,7 +846,7 @@ fn render_plate_grids_io_subtab(
         let path_ed = row.add(
             egui::TextEdit::singleline(&mut state.plate_cbplate_path_draft)
                 .hint_text("layout.cbplate")
-                .desired_width((avail_w - 280.0).clamp(140.0, 340.0)),
+                .desired_width((avail_w - 280.0).clamp_or_lo(140.0, 340.0)),
         );
         meta.record_modal_response(
             row,
@@ -1015,7 +1016,7 @@ fn render_plate_grids_io_subtab(
 
     // Section D: Paste 8x12 / 16x24 Label Grid & optional X Grid
     ui.label(RichText::new(tr(locale, "plate.paste_grids.section")).strong().color(tokens.text_primary));
-    let half_w = ((avail_w - 40.0) * 0.5).clamp(140.0, 340.0);
+    let half_w = ((avail_w - 40.0) * 0.5).clamp_or_lo(140.0, 340.0);
     ui.horizontal_top(|cols_ui| {
         cols_ui.vertical(|v| {
             v.label(tr(locale, "plate.label_grid.label"));

@@ -4,6 +4,7 @@ use curvebook_doc::{
     AnalysisKind, GlmFamily, MultiplicityMethod, MultivariateSpec, OutlierSpec, PValueFormat, RepeatedMeasuresDesign, SumOfSquaresType,
     SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod,
 };
+use curvebook_math::SafeClamp;
 use egui::{Context, CornerRadius, Key, Modifiers, Stroke, Ui, Vec2};
 
 use crate::UiApp;
@@ -1215,7 +1216,7 @@ fn render_stat_options_tab(
                 let mut next = spec.clone();
                 if let AnalysisKind::DescriptiveStats(ds) = &mut next.kind {
                     let cur = i16::from(ds.significant_digits.unwrap_or(4));
-                    let updated = (cur + i16::from(sig_step)).clamp(1, 15) as u8;
+                    let updated = (cur + i16::from(sig_step)).clamp_or_lo(1, 15) as u8;
                     ds.significant_digits = Some(updated);
                 }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });

@@ -1,22 +1,22 @@
 use std::time::Instant;
 
 use crate::common::{
-    RawZipEntry, build_archive_zip_from_value, build_raw_zip, build_zip_entries, col_sheet, make_import_link_spec, make_result_sheet, raw_datasheet,
-    result_sheet_with_kind, sample_column_project, sample_dose_project, xlsx_single_sheet_zip, xy_sheet,
+    RawZipEntry, build_archive_zip_from_value, build_raw_zip, build_zip_entries, col_sheet, make_result_sheet, raw_datasheet, result_sheet_with_kind,
+    sample_column_project, sample_dose_project, xlsx_single_sheet_zip, xy_sheet,
 };
 use curvebook_doc::{
-    AnalysisKind, BaselineOperation, CURRENT_SCHEMA_VERSION, Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DemingErrorSpec,
-    DocError, FactorialAnovaSpec, FloatingNote, GroupedTable, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoConstant, InfoSheet,
-    InternalLinkKind, LinearRegressionSpec, LinkBorderColor, LinkSource, LinkedDataRegion, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, MixedModelDfMethod,
-    MultipleVariablesTable, NestedAnalysisSpec, NestedTable, NonlinearFitSpec, NoteId, OneWayAnovaSpec, PartsOfWholeTable, PlacementMode,
-    PowerAnalysisSpec, ProjectDocument, RectPt, RepeatedMeasuresDesign, ResidualCovariance, ResultStatus, SequenceProgression, SheetCellRange,
-    SheetId, SourceCellId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable,
+    AnalysisKind, CURRENT_SCHEMA_VERSION, Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DemingErrorSpec, DocError,
+    FactorialAnovaSpec, FloatingNote, GroupedTable, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoConstant, InfoSheet, InternalLinkKind,
+    LinearRegressionSpec, LinkSource, LinkedDataRegion, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, MixedModelDfMethod, MultipleVariablesTable,
+    NestedAnalysisSpec, NestedTable, NonlinearFitSpec, NoteId, OneWayAnovaSpec, PartsOfWholeTable, PowerAnalysisSpec, ProjectDocument, RectPt,
+    RepeatedMeasuresDesign, ResidualCovariance, ResultStatus, SequenceProgression, SheetCellRange, SheetId, SourceCellId, SubcolumnMode,
+    SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable,
 };
 use curvebook_format::{
-    ArchiveKind, CsvOptions, FormatError, ImportBaselineAdjustment, XlsxImportOptions, ZipArchive, ZipLimits, ZipWriter, apply_csv_import_link,
-    export_datasheet_to_csv, filter_delimited_text, import_csv_to_datasheet, import_csv_to_datasheet_with_x_mode, import_xlsx_bytes_with_options,
-    instantiate_template_bytes, migrate_document_json, open_archive_bytes, open_archive_bytes_with_limits, open_project_bytes, open_template_bytes,
-    parse_cell_token, parse_delimited_records, rearrange_and_baseline_grid, save_project_bytes, save_template_bytes, validate_project_document,
+    ArchiveKind, CsvOptions, FormatError, XlsxImportOptions, ZipArchive, ZipLimits, ZipWriter, export_datasheet_to_csv, import_csv_to_datasheet,
+    import_csv_to_datasheet_with_x_mode, import_xlsx_bytes_with_options, instantiate_template_bytes, migrate_document_json, open_archive_bytes,
+    open_archive_bytes_with_limits, open_project_bytes, open_template_bytes, parse_cell_token, parse_delimited_records, save_project_bytes,
+    save_template_bytes, validate_project_document,
 };
 use serde_json::{Value, json};
 
@@ -236,72 +236,6 @@ fn csv_rfc4180_regional_sentinels_and_exclusions() {
 }
 
 #[test]
-fn multi_stage_import_link_pipeline_filter_transpose_baseline_and_freeze() {
-    let filter = ImportFilterSpec {
-        row_window: Some((0, 3)),
-        col_window: Some((1, 2)),
-        decimate_every_k: Some(2),
-        parse_asterisk_exclusions: true,
-        ..Default::default()
-    };
-    let filtered = filter_delimited_text("Dose,RespA,RespB\n0,10,20\n1,15,25*\n2,20,30\n3,25,35\n", ',', '.', true, &filter).unwrap();
-    assert_eq!(
-        (&filtered.headers, filtered.cells.len(), filtered.cells[0][0].active_number(), filtered.cells[1][1].active_number()),
-        (&vec![String::from("RespA"), String::from("RespB")], 2, Some(10.0), Some(30.0))
-    );
-
-    let placement = ImportPlacementSpec {
-        mode: PlacementMode::Overwrite,
-        anchor: CellCoord::new(0, 0, 0),
-        propagate_title_header: true,
-        skip_contiguous_blanks: true,
-        transpose: true,
-    };
-    let adjusted = rearrange_and_baseline_grid(&filtered.cells, &placement, ImportBaselineAdjustment::SubtractFirstRow);
-    assert_eq!((adjusted[0][0].active_number(), adjusted[1][1].active_number()), (Some(0.0), Some(10.0)));
-
-    let mut target = col_sheet("tgt-1", 2, 2);
-    let spec = make_import_link_spec(PlacementMode::Overwrite, CellCoord::new(0, 0, 0), true);
-    let range = apply_csv_import_link(
-        &mut target,
-        "ColA,ColB\n10,20\n15,25*\n",
-        &spec,
-        true,
-        ImportBaselineAdjustment::SubtractFirstRow,
-        "lnk-csv",
-        "From assay.csv",
-    )
-    .unwrap();
-    assert_eq!(
-        (range.start, range.end, target.linked_regions[0].border_color()),
-        (CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0), Some(LinkBorderColor::Charcoal))
-    );
-    assert_eq!(
-        (target.cell(CellCoord::new(1, 0, 0)).unwrap().active_number(), target.cell(CellCoord::new(1, 1, 0)).unwrap().excluded),
-        (Some(5.0), true)
-    );
-
-    let unstacked = filter_delimited_text(
-        "Group,Value\nCtrl,10\nTreat,20\nCtrl,12\nTreat,24*\n",
-        ',',
-        '.',
-        true,
-        &ImportFilterSpec { unstack_group_column: Some(0), ..Default::default() },
-    )
-    .unwrap();
-    assert_eq!(
-        (&unstacked.headers, unstacked.cells[0][0].active_number(), unstacked.cells[1][0].active_number(), unstacked.cells[1][1].excluded),
-        (&vec![String::from("Ctrl"), String::from("Treat")], Some(10.0), Some(12.0), true)
-    );
-
-    target.frozen = true;
-    assert!(matches!(
-        apply_csv_import_link(&mut target, "A\n1\n", &spec, true, ImportBaselineAdjustment::None, "lnk-2", "Blocked"),
-        Err(FormatError::Doc(DocError::SheetFrozen { .. }))
-    ));
-}
-
-#[test]
 fn forged_zip_header_inflating_past_budget_is_blocked_as_zip_bomb() {
     let payload = vec![b'A'; 4096];
     let mut entry = RawZipEntry::deflated(b"bomb.txt", &payload);
@@ -407,19 +341,14 @@ fn r1_s05_01_archive_validation_and_open_reject_ragged_and_disallowed_tables() {
 
 #[test]
 fn r1_s05_03_x_column_mode_rejected_by_archive_csv_export_and_placement() {
-    let spec = make_import_link_spec(PlacementMode::Overwrite, CellCoord::new(0, 0, 0), false);
     for bad_sub in [0_usize, MAX_SUBCOLUMNS + 1, usize::MAX] {
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
         xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(bad_sub) };
-        let mut sheet = raw_datasheet("xy-bad-x", TableArchetype::Xy(xy));
+        let sheet = raw_datasheet("xy-bad-x", TableArchetype::Xy(xy));
         let mut doc = ProjectDocument::new("BadXMode").unwrap();
         doc.data_sheets.push(sheet.clone());
         assert!(matches!(validate_project_document(&doc), Err(FormatError::Doc(_))));
         assert!(matches!(export_datasheet_to_csv(&sheet, &CsvOptions::csv()), Err(FormatError::Doc(_))));
-        assert!(matches!(
-            apply_csv_import_link(&mut sheet, "X,Y\n1,2\n3,4\n", &spec, true, ImportBaselineAdjustment::None, "lnk", "test"),
-            Err(FormatError::Doc(_))
-        ));
     }
 
     let forged_xmode = json!({
@@ -624,70 +553,7 @@ fn save_validation_parity_and_false_eocd_comment_skip() {
 }
 
 #[test]
-fn csv_baseline_edge_cases_predicate_rejection_quoted_asterisks_and_detect_bounds() {
-    // Baseline adjustments clear zero, missing, excluded, and overflow to Empty.
-    let pct = rearrange_and_baseline_grid(
-        &[vec![Cell::number(0.0), Cell::number(10.0)], vec![Cell::number(5.0), Cell::number(20.0)]],
-        &ImportPlacementSpec::default(),
-        ImportBaselineAdjustment::PercentOfFirstRow,
-    );
-    assert_eq!(pct, vec![vec![Cell::empty(), Cell::number(100.0)], vec![Cell::empty(), Cell::number(200.0)]]);
-    assert_eq!(
-        rearrange_and_baseline_grid(
-            &[vec![Cell::number(1e-308)], vec![Cell::number(1e5)]],
-            &ImportPlacementSpec::default(),
-            ImportBaselineAdjustment::PercentOfFirstRow
-        )[1][0],
-        Cell::empty()
-    );
-    let sub_row = rearrange_and_baseline_grid(
-        &[vec![Cell::excluded_number(10.0), Cell::number(-f64::MAX)], vec![Cell::number(42.0), Cell::number(f64::MAX)]],
-        &ImportPlacementSpec::default(),
-        ImportBaselineAdjustment::SubtractFirstRow,
-    );
-    assert_eq!(sub_row[1], vec![Cell::empty(), Cell::empty()]);
-    let sub_col = rearrange_and_baseline_grid(
-        &[vec![Cell::empty(), Cell::number(99.0)], vec![Cell::number(10.0), Cell::number(25.0)]],
-        &ImportPlacementSpec::default(),
-        ImportBaselineAdjustment::SubtractColumn(0),
-    );
-    assert_eq!((&sub_col[0][1], &sub_col[1][0], &sub_col[1][1]), (&Cell::empty(), &Cell::number(0.0), &Cell::number(15.0)));
-
-    // filter_delimited_text baseline Difference/Ratio, thousands grouping, and exclude_row_predicate rejection.
-    let diff = filter_delimited_text(
-        "Base,Resp\n10,25\n20,50\n",
-        ',',
-        '.',
-        true,
-        &ImportFilterSpec { baseline: Some((0, BaselineOperation::Difference)), ..Default::default() },
-    )
-    .unwrap();
-    assert_eq!(diff.cells, vec![vec![Cell::number(0.0), Cell::number(15.0)], vec![Cell::number(0.0), Cell::number(30.0)]]);
-    let ratio = filter_delimited_text(
-        "Base,Resp\n0,25\n5,20\n",
-        ',',
-        '.',
-        true,
-        &ImportFilterSpec { baseline: Some((0, BaselineOperation::Ratio)), ..Default::default() },
-    )
-    .unwrap();
-    assert_eq!(ratio.cells, vec![vec![Cell::empty(), Cell::empty()], vec![Cell::number(1.0), Cell::number(4.0)]]);
-    let tsv = filter_delimited_text("Dose\tSignal\n1,234.56\t2,500.00\n", '\t', '.', true, &ImportFilterSpec::default()).unwrap();
-    assert_eq!(tsv.cells, vec![vec![Cell::number(1234.56), Cell::number(2500.0)]]);
-    let pred = ImportFilterSpec { exclude_row_predicate: Some(String::from("B > 10")), ..Default::default() };
-    assert!(matches!(filter_delimited_text("A,B\n1,20\n", ',', '.', true, &pred), Err(FormatError::InvalidPipeline { .. })));
-    let mut target = col_sheet("c1", 2, 2);
-    let link = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("in.csv"), delimiter: ',', decimal_separator: '.' },
-        filter: pred,
-        placement: ImportPlacementSpec::default(),
-    };
-    assert!(matches!(
-        apply_csv_import_link(&mut target, "A,B\n1,20\n", &link, true, ImportBaselineAdjustment::None, "lnk-1", "test"),
-        Err(FormatError::InvalidPipeline { .. })
-    ));
-    assert!(target.linked_regions.is_empty());
-
+fn csv_quoted_asterisks_and_detect_bounds() {
     // Quoted asterisk & [excluded] escape round-trip + external CSV active quoted text.
     let cells = vec![
         Cell::text("\"hello\"*"),

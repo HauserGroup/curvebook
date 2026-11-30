@@ -340,3 +340,94 @@ fn histogram_can_disable_gaussian_guards_inf_bin_width_and_maps_result_subset_se
     assert!(bar_strokes.contains(&color_gamma), "Gamma series color must map to positional index 1 (not dropped): {bar_strokes:?}");
     assert!(scene.plotted_points.iter().all(|p| p.series_label == "Beta Custom" || p.series_label == "Gamma Custom"));
 }
+
+#[test]
+fn histogram_can_turn_off_cumulative_for_result_and_raw_sources() {
+    // Regression for T1F-2: `graph.spec.histogram.cumulative = false` must override a cumulative
+    // output mode on both result-sourced and raw-sourced histograms instead of leaving cumulative values.
+    use curvebook_doc::FrequencyOutputMode;
+
+    // Exact mapping invariants across all output modes.
+    assert_eq!(FrequencyOutputMode::CumulativeCounts.with_cumulative(false), FrequencyOutputMode::Counts);
+    assert_eq!(FrequencyOutputMode::CumulativeFrequency.with_cumulative(false), FrequencyOutputMode::RelativeFrequency);
+    assert_eq!(FrequencyOutputMode::CumulativePercentages.with_cumulative(false), FrequencyOutputMode::Percentages);
+    assert_eq!(FrequencyOutputMode::Density.with_cumulative(false), FrequencyOutputMode::Density);
+    assert_eq!(FrequencyOutputMode::Counts.with_cumulative(true), FrequencyOutputMode::CumulativeCounts);
+    assert_eq!(FrequencyOutputMode::RelativeFrequency.with_cumulative(true), FrequencyOutputMode::CumulativeFrequency);
+    assert_eq!(FrequencyOutputMode::Density.with_cumulative(true), FrequencyOutputMode::CumulativeFrequency);
+    assert_eq!(FrequencyOutputMode::Percentages.with_cumulative(true), FrequencyOutputMode::CumulativePercentages);
+
+    // 6 values falling in 3 explicit width-2 bins: [0,2) -> 2, [2,4) -> 3, [4,6) -> 1.
+    // Cumulative counts would be [2, 5, 6] (max 6); non-cumulative counts are [2, 3, 1] (max 3).
+    let vals = [0.5, 1.0, 2.2, 2.5, 3.5, 4.5];
+    let mut col = ColumnTable::new(ColumnDesignHint::default(), 1, vals.len()).unwrap();
+    col.data_sets[0].title = String::from("Sample");
+    let mut ds = DataSheet::new("col-t1f2", "Freq Assay", TableArchetype::Column(col)).unwrap();
+    for (r, &v) in vals.iter().enumerate() {
+        ds.set_cell(CellCoord::new(r, 0, 0), Cell::number(v)).unwrap();
+    }
+
+    let fd = FrequencyDistributionSpec {
+        output_mode: FrequencyOutputMode::CumulativeCounts,
+        binning_rule: FrequencyBinningRule::ExplicitWidth { width: 2.0 },
+        overlay_gaussian: true,
+        ..FrequencyDistributionSpec::default()
+    };
+    let spec = AnalysisSpec::new("res-t1f2", "col-t1f2", AnalysisKind::FrequencyDistribution(fd)).unwrap();
+    let res = run_analysis(&ds, &spec).expect("run cumulative freq analysis");
+    let analyzable = res.analyzable_data.clone().expect("analyzable_data");
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_result_sheet(res).unwrap();
+
+    // 1. Result-sourced histogram with cumulative turned OFF on the graph.
+    let mut g_res = GraphSheet::new_uninitialized_for_data(SheetId::new("g-t1f2-res"), &analyzable).unwrap();
+    g_res.initialized = true;
+    g_res.spec.kind = GraphKind::Histogram;
+    g_res.spec.primary_source_sheet_id = SheetId::new("res-t1f2");
+    g_res.spec.histogram.cumulative = false;
+    g_res.spec.histogram.output_mode = FrequencyOutputMode::Counts;
+    g_res.spec.histogram.show_gaussian_overlay = true;
+    g_res.spec.series[0].source_sheet_id = SheetId::new("res-t1f2");
+    g_res.spec.series[0].data_set_index = 0;
+
+    let parse_bin_vals = |sc: &curvebook_chart::ChartScene| -> Vec<f64> {
+        sc.plotted_points
+            .iter()
+            .map(|p| {
+                let raw = p.value_summary.split(" = ").nth(1).expect("bin value summary").replace('\u{2212}', "-");
+                raw.parse::<f64>().expect("finite bin value")
+            })
+            .collect()
+    };
+
+    let sc_res = compile_graph(&g_res, &doc).expect("compile non-cumulative result histogram");
+    let ys_res = parse_bin_vals(&sc_res);
+    // oracle: exact bin counts for [0.5, 1.0, 2.2, 2.5, 3.5, 4.5] in width-2 bins are [2, 3, 1], not cumulative [2, 5, 6]
+    assert_eq!(ys_res.len(), 3, "expected 3 histogram bins, got {ys_res:?}");
+    assert!((ys_res[0] - 2.0).abs() < 1e-9 && (ys_res[1] - 3.0).abs() < 1e-9 && (ys_res[2] - 1.0).abs() < 1e-9, "got {ys_res:?}");
+    assert!(ys_res[2] < ys_res[1], "final bin must drop below middle bin rather than remaining monotonically cumulative: {ys_res:?}");
+    assert!(
+        sc_res.plotted_points[2].center_pt.y > sc_res.plotted_points[1].center_pt.y,
+        "plotted final bar top must sit lower on screen than middle peak"
+    );
+
+    // 2. Raw-sourced histogram with `output_mode = CumulativePercentages` and `cumulative = false`.
+    let mut g_raw = GraphSheet::new_uninitialized_for_data(SheetId::new("g-t1f2-raw"), &analyzable).unwrap();
+    g_raw.initialized = true;
+    g_raw.spec.kind = GraphKind::Histogram;
+    g_raw.spec.primary_source_sheet_id = SheetId::new("col-t1f2");
+    g_raw.spec.histogram.cumulative = false;
+    g_raw.spec.histogram.output_mode = FrequencyOutputMode::CumulativePercentages;
+    g_raw.spec.histogram.binning_rule = FrequencyBinningRule::ExplicitWidth { width: 2.0 };
+    g_raw.spec.series[0].source_sheet_id = SheetId::new("col-t1f2");
+    g_raw.spec.series[0].data_set_index = 0;
+
+    let sc_raw = compile_graph(&g_raw, &doc).expect("compile non-cumulative raw histogram");
+    let ys_raw = parse_bin_vals(&sc_raw);
+    // oracle: percentages [2/6, 3/6, 1/6]*100 = [33.333..., 50.0, 16.666...], not cumulative [33.333..., 83.333..., 100.0]
+    let sum_pct: f64 = ys_raw.iter().sum();
+    assert!((sum_pct - 100.0).abs() < 1e-3, "non-cumulative percentages must sum to 100%, got {ys_raw:?}");
+    assert!(ys_raw.last().copied().unwrap_or(100.0) < 50.0, "last bin must not be 100% cumulative total: {ys_raw:?}");
+}

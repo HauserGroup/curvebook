@@ -7,6 +7,7 @@
 //! - Hörmann, W. (1993). The generation of binomial random variates. *Journal of Statistical
 //!   Computation and Simulation*, 46(1-2), 101-110. `doi:10.1080/00949659308811496`.
 
+use curvebook_math::SafeClamp;
 use std::collections::{BTreeSet, HashMap};
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
@@ -452,7 +453,7 @@ fn validate_randomization_config(config: &SubjectRandomizationConfig) -> Result<
             return Err(TransformError::InvalidSpec { message: String::from("PermutedBlock block_sizes must not be empty") });
         }
         let n_subjects = config.subject_ids.len();
-        let max_block_size = n_subjects.saturating_mul(16).clamp(65_536, curvebook_doc::MAX_ROWS);
+        let max_block_size = n_subjects.saturating_mul(16).clamp_or_lo(65_536, curvebook_doc::MAX_ROWS);
         for &b in block_sizes {
             if b == 0 {
                 return Err(TransformError::InvalidSpec {

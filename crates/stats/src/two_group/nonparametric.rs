@@ -37,6 +37,7 @@
 //!   *Arkiv för Matematik* 3(5):469–486. doi:10.1007/BF02589501
 
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_sf, norm_two_sided_isf};
 use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::NeumaierSum;
@@ -182,7 +183,7 @@ fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_obs: usize, two_tailed: b
     }
     let lower_tail = tail_sum.total();
     let p = if two_tailed { 2.0 * lower_tail / total_ways } else { lower_tail / total_ways };
-    Some(p.clamp(0.0, 1.0))
+    Some(p.clamp_or_lo(0.0, 1.0))
 }
 
 /// Count subsets of size `k` from non-negative integer `weights` whose sum is at most `cap`,
@@ -337,26 +338,26 @@ fn mann_whitney_exact_ties_p(ranks: &[f64], na: usize, two_tailed: bool) -> Opti
         } else {
             0.0
         };
-        Some(((lo_cnt + hi_cnt) / total_ways).clamp(0.0, 1.0))
+        Some(((lo_cnt + hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
     } else if obs_sum <= exp_sum {
         let w_lo: Vec<usize> = two_ranks.iter().map(|&r| r - min_r).collect();
         let lo_cnt = count_subsets_sum_le(&w_lo, k, obs_sum.saturating_sub(k_min_r))?;
         if 2.0 * lo_cnt <= total_ways {
-            Some((lo_cnt / total_ways).clamp(0.0, 1.0))
+            Some((lo_cnt / total_ways).clamp_or_lo(0.0, 1.0))
         } else {
             let w_hi: Vec<usize> = two_ranks.iter().map(|&r| max_r - r).collect();
             let hi_cnt = count_subsets_sum_le(&w_hi, k, k_max_r.saturating_sub(obs_sum))?;
-            Some((lo_cnt.min(hi_cnt) / total_ways).clamp(0.0, 1.0))
+            Some((lo_cnt.min(hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
         }
     } else {
         let w_hi: Vec<usize> = two_ranks.iter().map(|&r| max_r - r).collect();
         let hi_cnt = count_subsets_sum_le(&w_hi, k, k_max_r.saturating_sub(obs_sum))?;
         if 2.0 * hi_cnt <= total_ways {
-            Some((hi_cnt / total_ways).clamp(0.0, 1.0))
+            Some((hi_cnt / total_ways).clamp_or_lo(0.0, 1.0))
         } else {
             let w_lo: Vec<usize> = two_ranks.iter().map(|&r| r - min_r).collect();
             let lo_cnt = count_subsets_sum_le(&w_lo, k, obs_sum.saturating_sub(k_min_r))?;
-            Some((lo_cnt.min(hi_cnt) / total_ways).clamp(0.0, 1.0))
+            Some((lo_cnt.min(hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
         }
     }
 }
@@ -378,9 +379,9 @@ fn mann_whitney_asymptotic_p(na: usize, nb: usize, u_a: f64, tie_counts: &[usize
         if cc <= 0.0 { 1.0 } else { (2.0 * norm_sf(cc / sd_u)).min(1.0) }
     } else {
         let cc = ((u_a - mean_u).abs() - 0.5).max(0.0);
-        norm_sf(cc / sd_u).clamp(0.0, 1.0)
+        norm_sf(cc / sd_u).clamp_or_lo(0.0, 1.0)
     };
-    p.clamp(0.0, 1.0)
+    p.clamp_or_lo(0.0, 1.0)
 }
 
 /// Mann–Whitney *U* test comparing `a` and `b`, with exact permutation DP *p*-values (Mann &
@@ -495,13 +496,13 @@ fn mann_whitney_exact_hl_ci_rank(na: usize, nb: usize, confidence: ConfidenceLev
     let target = confidence.percent() / 100.0;
     let mut cum = dp[n1][0];
     let mut best_k = 1_usize;
-    let mut best_cov = (1.0 - 2.0 * (cum as f64) / total_f).clamp(0.0, 1.0);
+    let mut best_cov = (1.0 - 2.0 * (cum as f64) / total_f).clamp_or_lo(0.0, 1.0);
     if best_cov + 1e-14 < target {
         return (1, best_cov);
     }
     for k in 2..=half_m {
         cum += dp[n1][k - 1];
-        let cov = (1.0 - 2.0 * (cum as f64) / total_f).clamp(0.0, 1.0);
+        let cov = (1.0 - 2.0 * (cum as f64) / total_f).clamp_or_lo(0.0, 1.0);
         if cov + 1e-14 >= target {
             best_k = k;
             best_cov = cov;
@@ -520,7 +521,7 @@ pub(super) fn mann_whitney_max_achievable_coverage_percent(na: usize, nb: usize)
         for k in 1..=n1 {
             total_ways = total_ways * ((n2 + k) as u128) / (k as u128);
         }
-        Some(100.0 * (1.0 - 2.0 / (total_ways as f64)).clamp(0.0, 1.0))
+        Some(100.0 * (1.0 - 2.0 / (total_ways as f64)).clamp_or_lo(0.0, 1.0))
     } else {
         None
     }
@@ -723,9 +724,9 @@ pub fn wilcoxon_matched_pairs(
                 if cc <= 0.0 { 1.0 } else { (2.0 * norm_sf(cc / sd_w)).min(1.0) }
             } else {
                 let cc = ((w_plus - mean_w).abs() - 0.5).max(0.0);
-                norm_sf(cc / sd_w).clamp(0.0, 1.0)
+                norm_sf(cc / sd_w).clamp_or_lo(0.0, 1.0)
             };
-            (p.clamp(0.0, 1.0), false)
+            (p.clamp_or_lo(0.0, 1.0), false)
         }
     };
 
@@ -800,8 +801,8 @@ pub fn paired_sign_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Conf
         1.0
     } else {
         let k_min = n_positive.min(n_negative);
-        let tail = reg_beta(0.5, (n_nonzero - k_min) as f64, (k_min + 1) as f64)?.clamp(0.0, 1.0);
-        if two_tailed { if k_min * 2 == n_nonzero { 1.0 } else { (2.0 * tail).clamp(0.0, 1.0) } } else { tail }
+        let tail = reg_beta(0.5, (n_nonzero - k_min) as f64, (k_min + 1) as f64)?.clamp_or_lo(0.0, 1.0);
+        if two_tailed { if k_min * 2 == n_nonzero { 1.0 } else { (2.0 * tail).clamp_or_lo(0.0, 1.0) } } else { tail }
     };
 
     let sorted = sorted_finite(&diffs);
@@ -928,5 +929,5 @@ fn ks_exact_smirnov_p(na: usize, nb: usize, d_obs: f64) -> f64 {
     }
     let total = (1..=na).fold(1.0_f64, |acc, k| acc * ((nb + k) as f64) / (k as f64));
     let paths_strictly_below = dp[na][nb];
-    (1.0 - paths_strictly_below / total).clamp(0.0, 1.0)
+    (1.0 - paths_strictly_below / total).clamp_or_lo(0.0, 1.0)
 }

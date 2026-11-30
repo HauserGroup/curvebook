@@ -7,6 +7,7 @@ use curvebook_doc::{
     AdditionalTick, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CategoricalTickSource, FramePreset, GraphAxisScale, GraphSheet, LogitDomain,
     TickDirection, TickLabelFormat,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use egui::{CornerRadius, Id, Key, Stroke, Vec2};
 use serde_json::{Value, json};
@@ -408,7 +409,7 @@ pub(super) fn render_axes_tab(
     // 4. Major Tick Interval
     ui.add_space(gap);
     widgets::dim_label(ui, "Major Tick Interval");
-    let major_w = ui.available_width().clamp(72.0, 120.0);
+    let major_w = ui.available_width().clamp_or_lo(72.0, 120.0);
     let major_resp = studio_text_input(
         ui,
         tokens,

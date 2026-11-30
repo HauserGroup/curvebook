@@ -13,6 +13,7 @@ use curvebook_doc::{
     VariableRole, XyTable,
 };
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_poisson_regression};
 use curvebook_stats::survival::{CoxSubject, cox_ph_regression};
@@ -133,15 +134,15 @@ fn wf39_cox_categorical_reference_levels_aic_covariance_and_breslow_overlays() {
     assert_approx(base_curve.points[0].y, 1.0, 1e-12, "baseline curve S0(0)=1");
     for (idx, bpt) in oracle.baseline_survival.iter().enumerate() {
         assert_approx(base_curve.points[idx + 1].x, bpt.time, 1e-12, "baseline curve time");
-        assert_approx(base_curve.points[idx + 1].y, (-bpt.cum_hazard).exp().clamp(0.0, 1.0), 1e-12, "baseline curve S0(t)");
+        assert_approx(base_curve.points[idx + 1].y, (-bpt.cum_hazard).exp().clamp_or_lo(0.0, 1.0), 1e-12, "baseline curve S0(t)");
     }
     for (j, cov) in oracle.covariates.iter().enumerate() {
         let cov_curve = res_low.fitted_curves.iter().find(|c| c.equation_id == "cox_covariate" && c.data_set_index == j + 1).unwrap();
         assert_eq!(cov_curve.points.len(), base_curve.points.len());
-        let exp_b = cov.beta.clamp(-50.0, 50.0).exp();
+        let exp_b = cov.beta.clamp_or_lo(-50.0, 50.0).exp();
         for (k, pt) in cov_curve.points.iter().enumerate() {
             assert_approx(pt.x, base_curve.points[k].x, 1e-12, "covariate curve x");
-            assert_approx(pt.y, base_curve.points[k].y.powf(exp_b).clamp(0.0, 1.0), 1e-12, "covariate shifted survival S0^exp(beta)");
+            assert_approx(pt.y, base_curve.points[k].y.powf(exp_b).clamp_or_lo(0.0, 1.0), 1e-12, "covariate shifted survival S0^exp(beta)");
         }
     }
 }
@@ -285,7 +286,7 @@ fn wf42_poisson_glm_vif_aic_mcfadden_and_residuals() {
     let terms = vec![String::from("Intercept"), String::from("X1"), String::from("X2")];
     let oracle = multiple_poisson_regression(&design_matrix(&[&x1, &x2]), &y, &terms, true, ConfidenceLevel::default()).unwrap();
     assert_approx(scalar_value(&res, "AIC", None), oracle.aic, 1e-12, "Poisson AIC");
-    let expected_mcfadden = (1.0 - oracle.log_lik_model / oracle.log_lik_null).clamp(0.0, 1.0);
+    let expected_mcfadden = (1.0 - oracle.log_lik_model / oracle.log_lik_null).clamp_or_lo(0.0, 1.0);
     assert!(expected_mcfadden > 0.0 && expected_mcfadden < 1.0);
     assert_approx(scalar_value(&res, "McFadden R squared", None), expected_mcfadden, 1e-12, "Poisson McFadden R^2");
 

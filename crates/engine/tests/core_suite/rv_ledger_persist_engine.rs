@@ -3,11 +3,93 @@ use std::path::PathBuf;
 
 use curvebook_doc::{CellCoord, ErrorCode, InfoSheet, ProjectDocument, SheetId};
 use curvebook_engine::Session;
-use curvebook_format::recovery::JournalLimits;
+use curvebook_format::error::FormatError;
+use curvebook_format::recovery::{JournalBackend, JournalLimits, JournalLockLease, JournalRecoveryWarning};
 use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, LOCKFILE_NAME, MemoryJournalBackend, SNAPSHOT_FILE_NAME};
 use serde_json::{Value, json};
 
 use super::common::TempDir;
+
+#[derive(Default)]
+struct SnapshotFailBackend {
+    inner: MemoryJournalBackend,
+    fail_snapshot: bool,
+    snapshot_fail_triggered: bool,
+}
+
+impl JournalBackend for SnapshotFailBackend {
+    fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
+        self.inner.acquire_lease(lease, now_epoch_ms)
+    }
+
+    fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
+        self.inner.renew_lease(lease, now_epoch_ms)
+    }
+
+    fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
+        self.inner.release_lease(owner_id)
+    }
+
+    fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+        self.inner.read_lease()
+    }
+
+    fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        if self.fail_snapshot {
+            self.snapshot_fail_triggered = true;
+            return Err(FormatError::Io(String::from("injected snapshot write failure")));
+        }
+        self.inner.write_snapshot_atomic(bytes)
+    }
+
+    fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
+        if self.fail_snapshot {
+            self.snapshot_fail_triggered = true;
+            return Err(FormatError::Io(String::from("injected snapshot write failure")));
+        }
+        self.inner.write_snapshot_with_seq(bytes, covered_seq)
+    }
+
+    fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+        self.inner.read_snapshot()
+    }
+
+    fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+        self.inner.read_snapshot_covered_seq()
+    }
+
+    fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
+        self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
+    }
+
+    fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+        self.inner.clear_snapshot_covered_seq()
+    }
+
+    fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
+        self.inner.append_journal_line(ndjson_line)
+    }
+
+    fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+        self.inner.read_journal_bytes()
+    }
+
+    fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
+        self.inner.open_journal_stream(max_bytes)
+    }
+
+    fn take_recovery_warnings(&mut self) -> Vec<JournalRecoveryWarning> {
+        self.inner.take_recovery_warnings()
+    }
+
+    fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        self.inner.replace_journal_bytes_atomic(bytes)
+    }
+
+    fn clear_journal(&mut self) -> Result<(), FormatError> {
+        self.inner.clear_journal()
+    }
+}
 
 fn pointer_of(err: &curvebook_engine::EngineError) -> Option<&str> {
     err.details.as_ref()?.get("pointer")?.as_str()
@@ -17,10 +99,10 @@ fn pointer_of(err: &curvebook_engine::EngineError) -> Option<&str> {
 fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_lost_lease() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Simulate `max_records` journal limit: raw `record_command` still enforces `max_records`,
     // `execute_and_record` auto-checkpoints when healthy (`R1-3`), and if that fallback checkpoint
-    // cannot persist (e.g., lost lease), doc, undo, redo, and dirty stay rolled back.
+    // cannot persist (while the lease remains valid), doc, undo, redo, and dirty stay rolled back.
     let rec_limits = JournalLimits { max_records: 1, ..JournalLimits::default() };
     let (mut journal_rec, _) =
-        CrashRecoveryJournal::open_or_recover_with_limits(MemoryJournalBackend::new(), "rv04-max-rec", 30_000, 1_000, rec_limits)?;
+        CrashRecoveryJournal::open_or_recover_with_limits(SnapshotFailBackend::default(), "rv04-max-rec", 30_000, 1_000, rec_limits)?;
     let mut session_rec = Session::new();
     session_rec.execute_and_record(
         &mut journal_rec,
@@ -40,10 +122,17 @@ fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_l
     let before_redo = session_rec.redo_depth();
     let before_dirty = session_rec.is_dirty();
 
-    journal_rec.backend_mut().set_lock_lease(None);
-    let _err_max_rec = session_rec
+    // Keep the lease active so `record_command` hits `JournalLimitExceeded` (`max_records`) and
+    // invokes `checkpoint_journal`, which then fails on snapshot persistence.
+    journal_rec.backend_mut().fail_snapshot = true;
+    let err_max_rec = session_rec
         .execute_and_record(&mut journal_rec, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 99.5 }))
         .expect_err("exceeding max_records when checkpoint fallback fails must fail execute_and_record");
+    assert!(journal_rec.backend().snapshot_fail_triggered, "JournalLimitExceeded must trigger auto-checkpoint fallback");
+    assert!(
+        err_max_rec.message().contains("injected snapshot write failure"),
+        "expected snapshot write failure after max_records JournalLimitExceeded, got: {err_max_rec}"
+    );
     assert_eq!(session_rec.document(), &before_doc, "document must roll back on max_records fallback failure");
     assert_eq!(session_rec.undo_depth(), before_undo, "undo_stack must roll back on max_records fallback failure");
     assert_eq!(session_rec.redo_depth(), before_redo, "redo_stack must remain unchanged on max_records fallback failure");
@@ -53,7 +142,7 @@ fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_l
     // healthy `execute_and_record` auto-checkpoints, and checkpoint failure rolls back atomically.
     let byte_limits = JournalLimits { max_bytes: 240, ..JournalLimits::default() };
     let (mut journal_bytes, _) =
-        CrashRecoveryJournal::open_or_recover_with_limits(MemoryJournalBackend::new(), "rv04-max-bytes", 30_000, 1_000, byte_limits)?;
+        CrashRecoveryJournal::open_or_recover_with_limits(SnapshotFailBackend::default(), "rv04-max-bytes", 30_000, 1_000, byte_limits)?;
     let mut session_bytes = Session::new();
     session_bytes.execute_and_record(&mut journal_bytes, "project.new", json!({ "title": "A" }))?;
     let raw_bytes_err = journal_bytes
@@ -69,14 +158,21 @@ fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_l
     let snap_doc = session_bytes.document().clone();
     let snap_undo = session_bytes.undo_depth();
 
-    journal_bytes.backend_mut().set_lock_lease(None);
-    let _err_max_bytes = session_bytes
+    // Keep the lease active so `record_command` hits `JournalLimitExceeded` (`max_bytes`) and
+    // invokes `checkpoint_journal`, which then fails on snapshot persistence.
+    journal_bytes.backend_mut().fail_snapshot = true;
+    let err_max_bytes = session_bytes
         .execute_and_record(
             &mut journal_bytes,
             "sheet.createData",
             json!({ "sheet_id": "d-overflow", "title": "Overflowing Journal Budget", "archetype": "xy", "cols": 2, "rows": 4 }),
         )
         .expect_err("exceeding max_bytes when checkpoint fallback fails must fail execute_and_record");
+    assert!(journal_bytes.backend().snapshot_fail_triggered, "max_bytes JournalLimitExceeded must trigger auto-checkpoint fallback");
+    assert!(
+        err_max_bytes.message().contains("injected snapshot write failure"),
+        "expected snapshot write failure after max_bytes JournalLimitExceeded, got: {err_max_bytes}"
+    );
     assert_eq!(session_bytes.document(), &snap_doc, "document must roll back on max_bytes fallback failure");
     assert_eq!(session_bytes.undo_depth(), snap_undo, "undo_stack must roll back on max_bytes fallback failure");
     assert!(!session_bytes.is_dirty(), "clean session must stay clean when journal append fails");

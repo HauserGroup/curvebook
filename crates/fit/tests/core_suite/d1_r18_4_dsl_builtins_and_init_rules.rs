@@ -399,3 +399,86 @@ fn d1_r18_4_end_to_end_custom_fit_with_new_builtins_and_init_rules() {
         assert_approx_eq(val, truth, 1e-6, 1e-6, name);
     }
 }
+
+#[test]
+fn t2a2_special_fn_precision_cancellation_and_domain_oracles() {
+    // T2A2-1: hyp1f1/hyp2f1 series must reject >1e4 cancellation noise (e.g. 7.3e-5 error cases),
+    // instead of admitting 4-6 digit corrupted outputs under the old 1e12 limit.
+    assert_eval_none(&[
+        "Y = hyp1f1(-25.5, 3, 45)",
+        "Y = hyp1f1(-25.5, 3, 25)",
+        "Y = hyp1f1(-22.5, 3, 25)",
+        "Y = hyp2f1(-20.5, 20, 3, 0.5)",
+        "Y = hyp2f1(-20.5, 10, 3, 0.5)",
+    ]);
+    // Well-conditioned negative-a inputs stay accurate (<= 1e-12 relative) within the 1e4 bound.
+    assert_rel_oracles(&[
+        // oracle: 80-digit Python Decimal series (DLMF §13.2.2 / §15.2.1)
+        ("Y = hyp1f1(-3.5, 3, 5)", 0.239_231_747_541_547_25, 1e-12),
+        ("Y = hyp1f1(-8.5, 3, 25)", 181.091_908_879_493_73, 1e-12),
+        ("Y = hyp2f1(-3.5, 4, 3, 0.5)", -0.014_731_391_274_719_74, 1e-12),
+        ("Y = hyp2f1(-5.5, 4, 3, 0.5)", -0.018_414_239_093_399_676, 1e-12),
+    ]);
+
+    // T2A2-2: 2F1(a, b; c; z) covers full documented z < 1 via 1/z (DLMF §15.8.2), Pfaff, and 1 - z (DLMF §15.8.4/§15.8.10).
+    assert_rel_oracles(&[
+        // oracle: 100-digit Python AGM/series & analytical DLMF §15.4.17/15.4.6 identities
+        ("Y = hyp2f1(1, 1, 2, -2000)", 3.800_701_167_291_866_6e-3, 1e-12),
+        ("Y = hyp2f1(1, 1, 2, -10000)", 9.210_440_366_976_516_3e-4, 1e-12),
+        ("Y = hyp2f1(1, 1, 2, -1e6)", 1.381_551_155_796_377_4e-5, 1e-12),
+        ("Y = hyp2f1(0.5, 1, 1.5, -100000)", 4.957_294_166_231_184_3e-3, 1e-12),
+        ("Y = hyp2f1(0.5, 1, 1.5, -1e8)", 1.570_696_326_795_230_0e-4, 1e-12),
+        ("Y = hyp2f1(0.5, 0.5, 1, -2000)", 7.382_717_676_607_522_5e-2, 1e-12),
+        ("Y = hyp2f1(0.5, 0.5, 1, -10000)", 3.814_205_358_821_811_5e-2, 1e-12),
+        ("Y = hyp2f1(1, 1, 2, 0.9999)", 9.211_261_498_125_995_9, 1e-12),
+        // Condition number of -ln(1-z) at z=0.999999 is ~7.2e4 -> f64 rounding of 1-0.999999 shifts value by ~2.1e-12;
+        // binary dyadic 1 - 2^-20 isolates algorithmic accuracy with 0 input rounding error.
+        ("Y = hyp2f1(1, 1, 2, 0.999999)", 1.381_552_437_348_864_8e1, 1e-11),
+        ("Y = hyp2f1(0.5, 0.5, 1, 0.9999)", 3.814_364_242_073_590_8, 1e-12),
+        ("Y = hyp2f1(0.5, 1, 1.5, 0.9999)", 5.298_557_300_099_017_4, 1e-12),
+    ]);
+    // Exact binary dyadic z = 1 - 2^-20 avoids decimal input conditioning loss in (1 - z).
+    let z_dyadic = 1.0 - 1.0 / 1_048_576.0_f64;
+    // oracle: analytical 2F1(1, 1; 2; z) = -ln(1 - z) / z
+    let exp_dyadic = -(1.0 - z_dyadic).ln() / z_dyadic;
+    let got_dyadic = eval_dsl("Y = hyp2f1(1, 1, 2, X)", &[z_dyadic]).unwrap();
+    assert_approx_eq(got_dyadic, exp_dyadic, 0.0, 1e-13, "hyp2f1(1,1,2,1-2^-20)");
+    // Domain boundary z >= 1 remains strictly rejected.
+    assert_eval_none(&["Y = hyp2f1(1, 1, 2, 1.0)", "Y = hyp2f1(0.5, 0.5, 1, 1.0001)"]);
+
+    // T2A2-3: besselk at n > 20 and x >= 700 matches full IEEE precision (no 2e-8 A&S 9.8.5 cliff).
+    assert_rel_oracles(&[
+        // oracle: R besselK(x, nu)
+        ("Y = besselk(21, 1.5)", 4.972_818_165_746_491_7e20, 1e-13),
+        ("Y = besselk(21, 30)", 2.313_367_100_441_277_1e-11, 1e-13),
+        ("Y = besselk(60, 30)", 4.671_309_623_599_468_2e7, 1e-13),
+        ("Y = besselk(25, 10)", 3.755_663_662_546_820_7e5, 1e-13),
+        ("Y = besselk(50, 700)", 2.779_335_877_012_058_7e-305, 1e-12),
+        ("Y = besselk0(700)", 4.669_776_431_685_376_5e-306, 1e-13),
+        ("Y = besselk1(700)", 4.673_110_796_707_965_8e-306, 1e-13),
+        ("Y = besselk(0, 705)", 3.135_297_023_712_879_0e-308, 1e-11),
+        ("Y = besselk(1, 705)", 3.137_519_851_223_378_6e-308, 1e-11),
+    ]);
+
+    // T2A2-4 [HIGH]: confluent_u at integer b with a >= 20 must reject cancelled integer-b series
+    // (dropping 1e-15 floor & including ln z terms) and fall through to Laplace quadrature.
+    let u_40_2_3 = eval_dsl("Y = confluent_u(40, 2, 3)", &[0.0]).expect("U(40,2,3)");
+    assert!(u_40_2_3 > 0.0, "U(40,2,3) previously flipped sign to -1.70e-52, got {u_40_2_3:e}");
+    let u_40_0_3 = eval_dsl("Y = confluent_u(40, 0, 3)", &[0.0]).expect("U(40,0,3)");
+    assert!(u_40_0_3 > 0.0, "U(40,0,3) previously flipped sign to -5.41e-54, got {u_40_0_3:e}");
+    assert_rel_oracles(&[
+        // oracle: R integrate() of DLMF §13.4.4 Laplace integral
+        ("Y = confluent_u(40, 1, 3)", 3.822_125_271_487_690_4e-56, 1e-11),
+        ("Y = confluent_u(40, 2, 3)", 1.623_214_417_316_205_3e-55, 1e-11),
+        ("Y = confluent_u(40, 0, 3)", 9.307_514_176_255_678_9e-57, 1e-11),
+        ("Y = confluent_u(30, 1, 4)", 1.438_970_828_395_679_0e-40, 1e-11),
+        ("Y = confluent_u(30, 1, 3)", 1.800_218_636_808_555_2e-39, 1e-11),
+        ("Y = confluent_u(50, 5, 2)", 6.999_563_576_097_654_9e-69, 1e-11),
+        ("Y = confluent_u(25, 1, 3)", 1.411_644_259_339_507_4e-31, 1e-11),
+        ("Y = confluent_u(30, 2, 2)", 1.781_144_254_449_316_6e-37, 1e-11),
+        ("Y = confluent_u(40, 1, 1)", 1.937_858_896_037_129_6e-52, 1e-11),
+        ("Y = confluent_u(20, 1, 2)", 5.563_688_729_557_624_7e-23, 1e-11),
+        ("Y = confluent_u(20, 3, 1.5)", 5.018_262_224_662_499_9e-21, 1e-11),
+        ("Y = confluent_u(25, -1, 2)", 1.541_982_651_941_563_3e-31, 1e-11),
+    ]);
+}

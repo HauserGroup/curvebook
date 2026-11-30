@@ -4119,6 +4119,33 @@ fn prism_multiplicity_fixes_no_correction_two_way_means_design_dunn_and_threshol
     )
     .unwrap();
     assert!(!bad_alpha.blocking_options.is_empty());
+
+    // 3. T1C-2: `.prism` corpus writes `fdr.options.discoveryLevel` as percent in (0, 100); divide by 100.
+    for pct in [1.0_f64, 5.0, 10.0] {
+        let tr = translate_analysis_parameters(
+            "ONE_WAY_ANOVA",
+            &json!({"content": {"experimentalDesign": "ORDINARY_ANOVA", "postTests": {"type": "PAIRWISE_TESTS", "pairwiseTests": {
+                "pairwiseDesign": {"type": "ALL_VS_ALL"},
+                "multipleComparisons": {"type": "FDR", "fdr": {"test": "TWO_STAGE_BKY", "options": {"discoveryLevel": pct}}}
+            }}}}),
+        )
+        .unwrap();
+        assert!(tr.blocking_options.is_empty(), "pct={pct} should not block: {:?}", tr.blocking_options);
+        let AnalysisKind::OneWayAnova(OneWayAnovaSpec { multiplicity: mult, .. }) = tr.kind else { panic!() };
+        assert!((mult.threshold - pct / 100.0).abs() < 1e-12, "expected Q={}, got {}", pct / 100.0, mult.threshold);
+    }
+
+    for bad_pct in [0.0_f64, 100.0, -5.0] {
+        let tr = translate_analysis_parameters(
+            "ONE_WAY_ANOVA",
+            &json!({"content": {"experimentalDesign": "ORDINARY_ANOVA", "postTests": {"type": "PAIRWISE_TESTS", "pairwiseTests": {
+                "pairwiseDesign": {"type": "ALL_VS_ALL"},
+                "multipleComparisons": {"type": "FDR", "fdr": {"test": "TWO_STAGE_BKY", "options": {"discoveryLevel": bad_pct}}}
+            }}}}),
+        )
+        .unwrap();
+        assert!(!tr.blocking_options.is_empty(), "expected blocking for invalid discoveryLevel={bad_pct}");
+    }
 }
 
 #[test]

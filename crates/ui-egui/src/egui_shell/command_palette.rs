@@ -1,5 +1,6 @@
 //! Native `egui` `Cmd/Ctrl+K` Command Palette modal overlay (`docs/planning/gui-layout-spec.md` §3, `R15.3`).
 
+use curvebook_math::SafeClamp;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -160,9 +161,9 @@ pub fn render_command_palette(
         clamp_palette_selection(state, items.len());
     }
 
-    let top_offset = (screen_rect.height() * 0.10).clamp(16.0, 56.0);
-    let card_w = (screen_rect.width() - 32.0).clamp(280.0, 600.0);
-    let card_h = (screen_rect.height() - top_offset - 16.0).clamp(180.0, 420.0);
+    let top_offset = (screen_rect.height() * 0.10).clamp_or_lo(16.0, 56.0);
+    let card_w = (screen_rect.width() - 32.0).clamp_or_lo(280.0, 600.0);
+    let card_h = (screen_rect.height() - top_offset - 16.0).clamp_or_lo(180.0, 420.0);
 
     let win_resp = egui::Window::new(tr(&app.locale, "inspector.command_palette"))
         .id(Id::unique("egui_shell.command_palette.window"))
@@ -375,7 +376,7 @@ fn render_palette_scope_pills(ui: &mut egui::Ui, query: &mut String, tokens: &To
         ui.spacing_mut().item_spacing.x = 4.0;
         for (scope, label, wid) in SCOPE_PILLS {
             let selected = active_scope == scope;
-            let fill = if selected { tokens.accent } else { tokens.surface_bg };
+            let fill = if selected { tokens.accent_strong } else { tokens.surface_bg };
             let fg = if selected { tokens.on_accent } else { tokens.text_muted };
             let stroke = if selected { Stroke::new(1.0, tokens.accent) } else { Stroke::new(1.0, tokens.border) };
             let resp = ui.add(
@@ -501,7 +502,7 @@ pub(crate) fn paint_unified_search_row_content(ui: &egui::Ui, rect: Rect, item: 
     // 1. Category badge on the left
     let (badge_bg, badge_fg) = category_badge_colors(item.kind, tokens);
     let (badge_galley, _) = layout_palette_line(ui.painter(), &item.category_badge, 66.0, badge_fg, 10.5);
-    let badge_w = (badge_galley.size().x + 10.0).clamp(42.0, 72.0);
+    let badge_w = (badge_galley.size().x + 10.0).clamp_or_lo(42.0, 72.0);
     let badge_h = 18.0;
     let badge_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.center().y - badge_h * 0.5), Vec2::new(badge_w, badge_h));
     painter.rect_filled(badge_rect, CornerRadius::same(4), badge_bg);

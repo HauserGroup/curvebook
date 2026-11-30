@@ -32,6 +32,7 @@
 //!   two means. *BMJ* 312(7039):1153. doi:10.1136/bmj.312.7039.1153
 
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{student_t_cdf, student_t_sf, student_t_two_sided_p};
 use curvebook_math::noncentral_t_ci;
 use curvebook_math::sum::{SummaryMoments, pearson_r};
@@ -574,7 +575,7 @@ pub fn paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confide
 
     let (pairing_r, pairing_p) = if n >= 3 {
         if let Ok(r) = pearson_r(a, b) {
-            let r_clamped = r.clamp(-1.0, 1.0);
+            let r_clamped = r.clamp_or_lo(-1.0, 1.0);
             let one_minus_r2 = 1.0 - r_clamped * r_clamped;
             let p_r = if one_minus_r2 > 0.0 {
                 let tr = r_clamped * (((n - 2) as f64) / one_minus_r2).sqrt();

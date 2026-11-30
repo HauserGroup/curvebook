@@ -20,6 +20,7 @@ use curvebook_doc::{
     AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, ResultCell, ResultScalarEntry, ResultSheet,
     ResultStatus, ResultTab, ResultTabKind, SplineLowessMethod, SplineLowessSpec, TableArchetype, XColumnMode, XyTable,
 };
+use curvebook_math::SafeClamp;
 use curvebook_math::sum;
 
 use crate::error::TransformError;
@@ -217,7 +218,7 @@ impl FittedCurveModel {
                         roots.push(x_lo);
                     }
                 } else {
-                    let n_steps = (4 * xs.len()).clamp(200, 2_000);
+                    let n_steps = (4 * xs.len()).clamp_or_lo(200, 2_000);
                     let step = (x_hi - x_lo) / (n_steps as f64);
                     let mut prev_x = x_lo;
                     let mut prev_f = self.eval(prev_x) - y_target;
@@ -249,7 +250,7 @@ impl FittedCurveModel {
         let mut deduped: Vec<f64> = Vec::with_capacity(roots.len());
         for r in roots {
             if deduped.last().is_none_or(|&prev| (r - prev).abs() > dedup_tol) {
-                deduped.push(r.clamp(x_lo, x_hi));
+                deduped.push(r.clamp_or_lo(x_lo, x_hi));
             }
         }
         deduped
@@ -370,7 +371,7 @@ pub fn fit_smoothing_spline(points: &[(f64, f64)], weights: Option<&[f64]>, targ
             }
             df.min(m_f)
         }
-        None => (0.5 * m_f).clamp(2.0, m_f.min(10.0)),
+        None => (0.5 * m_f).clamp_or_lo(2.0, m_f.min(10.0)),
     };
 
     if df_goal >= m_f - 1e-9 {
@@ -426,7 +427,7 @@ pub fn fit_lowess_curve(points: &[(f64, f64)], fraction: f64, robustness_iters: 
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let q = ((fraction * (n as f64)).round() as usize).clamp(2, n);
+    let q = ((fraction * (n as f64)).round() as usize).clamp_or_lo(2, n);
     let (fitted_y, rob_weights) = fit_lowess_sorted_values(&xs, &ys, q, robustness_iters);
 
     Ok(FittedCurveModel::Lowess { xs, ys, rob_weights, q, fitted_y })
@@ -528,9 +529,9 @@ pub fn execute_spline_lowess(source: &DataSheet, analysis: &AnalysisSpec, spec: 
                     remediation: None,
                 });
             }
-            spec.segment_count.max(min_lowess).clamp(SplineLowessSpec::MIN_SEGMENTS, SplineLowessSpec::MAX_SEGMENTS)
+            spec.segment_count.max(min_lowess).clamp_or_lo(SplineLowessSpec::MIN_SEGMENTS, SplineLowessSpec::MAX_SEGMENTS)
         } else {
-            spec.segment_count.clamp(SplineLowessSpec::MIN_SEGMENTS, SplineLowessSpec::MAX_SEGMENTS)
+            spec.segment_count.clamp_or_lo(SplineLowessSpec::MIN_SEGMENTS, SplineLowessSpec::MAX_SEGMENTS)
         };
 
         if spec.method == SplineLowessMethod::Lowess && n_obs < SplineLowessSpec::LOWESS_MIN_RECOMMENDED_N {
@@ -1407,7 +1408,7 @@ impl ReinschSystem {
             }
         }
         let df = (self.m as f64) - lambda * tr.total();
-        Ok(df.clamp(2.0, self.m as f64))
+        Ok(df.clamp_or_lo(2.0, self.m as f64))
     }
 
     fn solve_lambda_for_df(&self, target_df: f64) -> Result<(f64, f64), TransformError> {
@@ -1415,14 +1416,14 @@ impl ReinschSystem {
         let tr_b: f64 = self.b_diag.iter().sum();
         let max_b = self.b_diag.iter().chain(self.b_sup1.iter()).chain(self.b_sup2.iter()).fold(0.0_f64, |m, &v| m.max(v.abs()));
         let max_log_lambda = if max_b > 0.0 && max_b.is_finite() {
-            (1e290_f64 / max_b).ln().clamp(-MAX_SMOOTHING_LOG_LAMBDA, MAX_SMOOTHING_LOG_LAMBDA)
+            (1e290_f64 / max_b).ln().clamp_or_lo(-MAX_SMOOTHING_LOG_LAMBDA, MAX_SMOOTHING_LOG_LAMBDA)
         } else {
             MAX_SMOOTHING_LOG_LAMBDA
         };
         let min_log_lambda = -MAX_SMOOTHING_LOG_LAMBDA;
 
         let scale = if tr_b > 0.0 && tr_r > 0.0 && tr_r.is_finite() && tr_b.is_finite() { tr_r / tr_b } else { 1.0 };
-        let log_mid = if scale.is_finite() && scale > 0.0 { scale.ln().clamp(min_log_lambda, max_log_lambda) } else { 0.0 };
+        let log_mid = if scale.is_finite() && scale > 0.0 { scale.ln().clamp_or_lo(min_log_lambda, max_log_lambda) } else { 0.0 };
 
         let mut lo = log_mid;
         let mut hi = log_mid;
@@ -1628,7 +1629,7 @@ fn lowess_pass_sorted(xs: &[f64], ys: &[f64], rob_weights: &[f64], q: usize, fit
         let dx = x1 - x0;
         for k in (last + 1)..next {
             fitted_y[k] = if dx > 0.0 && dx.is_finite() {
-                let t = ((xs[k] - x0) / dx).clamp(0.0, 1.0);
+                let t = ((xs[k] - x0) / dx).clamp_or_lo(0.0, 1.0);
                 y0 + t * (y1 - y0)
             } else {
                 y0
@@ -1749,7 +1750,7 @@ pub(crate) fn eval_lowess_sorted_at(xs: &[f64], ys: &[f64], rob_weights: &[f64],
     if n == 0 || !x_target.is_finite() {
         return f64::NAN;
     }
-    let q_eff = q.clamp(1, n);
+    let q_eff = q.clamp_or_lo(1, n);
     let (lo, hi) = lowess_window_bounds(xs, x_target, q_eff);
     let max_d = (x_target - xs[lo]).abs().max((xs[hi - 1] - x_target).abs());
     if !max_d.is_finite() {
@@ -1786,7 +1787,7 @@ fn eval_sorted_linear_interp(xs: &[f64], ys: &[f64], x: f64) -> f64 {
     let lo = hi - 1;
     let dx = xs[hi] - xs[lo];
     if dx > 0.0 && dx.is_finite() {
-        let t = ((x - xs[lo]) / dx).clamp(0.0, 1.0);
+        let t = ((x - xs[lo]) / dx).clamp_or_lo(0.0, 1.0);
         ys[lo] + t * (ys[hi] - ys[lo])
     } else {
         ys[lo]
@@ -1872,7 +1873,7 @@ fn solve_linear_tail_root(x_anchor: f64, y_anchor: f64, slope: f64, y_target: f6
     let xr = x_anchor + (y_target - y_anchor) / slope;
     let tail_tol = (1e-12 * (seg_hi - seg_lo).abs()).max(16.0 * f64::EPSILON * x_scale);
     if xr.is_finite() && xr >= seg_lo - tail_tol && xr <= seg_hi + tail_tol {
-        out.push(xr.clamp(seg_lo, seg_hi));
+        out.push(xr.clamp_or_lo(seg_lo, seg_hi));
     }
 }
 
@@ -1908,7 +1909,7 @@ fn solve_piecewise_linear_roots(xs: &[f64], ys: &[f64], y_target: f64, x_lo: f64
             let m = ya.abs().max(yb.abs());
             let sa = ya / m;
             let sb = yb / m;
-            let frac = (-sa / (sb - sa)).clamp(0.0, 1.0);
+            let frac = (-sa / (sb - sa)).clamp_or_lo(0.0, 1.0);
             let xr = seg_lo + frac * (seg_hi - seg_lo);
             if xr.is_finite() {
                 out.push(xr);

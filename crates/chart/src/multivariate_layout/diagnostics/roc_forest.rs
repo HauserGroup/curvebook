@@ -661,8 +661,8 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     })
                 });
             if let Some((lo, hi)) = ci_pair {
-                let est = match est_col_opt.and_then(|ec| row.get(ec)) {
-                    Some(ResultCell::Number { value, .. }) if value.is_finite() => *value,
+                let est = match est_col_opt.and_then(|ec| row.get(ec)).and_then(ResultCell::as_f64) {
+                    Some(value) if value.is_finite() => value,
                     _ if (is_log_x || is_ratio_scale) && lo > 0.0 && hi > 0.0 => (lo * hi).sqrt(),
                     _ => 0.5 * (lo + hi),
                 };

@@ -12,8 +12,10 @@ use curvebook_math::roots::{RootOptions, brent_root};
 
 use crate::dsl::ast::{CompiledInitRule, CompiledOdeInit, CompiledProgram, DatasetFilter, DslCompileWarning, DslEquationKind, Expr, OpCode};
 use crate::dsl::compile::compile_program_from_indices;
-use crate::dsl::implicit::{implicit_newton_fallback, implicit_probes_and_scale};
-use crate::dsl::limits::{MAX_DSL_SOURCE_BYTES, MAX_ODE_VM_OPS_PER_EVAL, MAX_TOTAL_DATASET_INDICES, MAX_TOTAL_OPCODES, MAX_VM_STEPS};
+use crate::dsl::implicit::{consume_implicit_fit_vm_ops, implicit_fit_budget_exceeded, implicit_newton_fallback, implicit_probes_and_scale};
+use crate::dsl::limits::{
+    MAX_DSL_SOURCE_BYTES, MAX_IMPLICIT_VM_OPS_PER_EVAL, MAX_ODE_VM_OPS_PER_EVAL, MAX_TOTAL_DATASET_INDICES, MAX_TOTAL_OPCODES, MAX_VM_STEPS,
+};
 use crate::dsl::ode::{
     NEXT_ODE_MODEL_ID, OdeRhsSource, consume_ode_fit_rk_step, consume_ode_fit_vm_ops, eval_ode_on_side, ode_fit_budget_exceeded,
     store_cached_ode_trajectory, take_cached_ode_trajectory,
@@ -467,14 +469,52 @@ impl CompiledDslModel {
     /// ref_f` on exit). Only one verified root is returned (the first found), so equations with
     /// several real roots in `y` may select a branch that depends on the probe order.
     pub(in crate::dsl) fn eval_implicit(&self, x: &[f64], params: &[f64], ds_idx: usize) -> Option<f64> {
-        let prog = self.select_program(ds_idx)?;
-        let f = |y: f64| -> f64 { eval_bytecode(prog, x, y, params, ds_idx).unwrap_or(f64::NAN) };
+        self.eval_implicit_budgeted(x, params, ds_idx, MAX_IMPLICIT_VM_OPS_PER_EVAL).0
+    }
+
+    pub(in crate::dsl) fn eval_implicit_budgeted(&self, x: &[f64], params: &[f64], ds_idx: usize, max_steps: usize) -> (Option<f64>, usize) {
+        if max_steps == 0 || implicit_fit_budget_exceeded().is_some() {
+            return (None, 1);
+        }
+        let Some(prog) = self.select_program(ds_idx) else {
+            return (None, 1);
+        };
+        let effective_max = max_steps.min(MAX_IMPLICIT_VM_OPS_PER_EVAL);
+        let used = std::cell::Cell::new(0_usize);
+        let exhausted = std::cell::Cell::new(false);
+        let buffers = std::cell::RefCell::new((vec![None; prog.local_count], Vec::<f64>::with_capacity(32)));
+        let f = |y: f64| -> f64 {
+            if exhausted.get() {
+                return f64::NAN;
+            }
+            let cur_used = used.get();
+            if cur_used >= effective_max {
+                exhausted.set(true);
+                return f64::NAN;
+            }
+            let rem = effective_max.saturating_sub(cur_used);
+            let (val_opt, ops) = {
+                let mut bufs = buffers.borrow_mut();
+                let (locals, stack) = &mut *bufs;
+                locals.fill(None);
+                stack.clear();
+                eval_bytecode_with_budget(prog, &VmInput { x, y, params, ds_idx }, locals, stack, rem)
+            };
+            let step_cost = ops.max(1);
+            let next_used = cur_used.saturating_add(step_cost);
+            used.set(next_used);
+            if !consume_implicit_fit_vm_ops(step_cost) || next_used > effective_max {
+                exhausted.set(true);
+                return f64::NAN;
+            }
+            val_opt.unwrap_or(f64::NAN)
+        };
         let verify_implicit_root = |root: f64, lo: f64, hi: f64, abs_tol: f64| -> bool {
-            if !root.is_finite() {
+            if !root.is_finite() || exhausted.get() {
                 return false;
             }
             let f_root = f(root);
-            if !f_root.is_finite() {
+            if exhausted.get() || !f_root.is_finite() {
                 return false;
             }
             if f_root == 0.0 {
@@ -482,7 +522,7 @@ impl CompiledDslModel {
             }
             let f_lo = f(lo);
             let f_hi = f(hi);
-            if !f_lo.is_finite() || !f_hi.is_finite() {
+            if exhausted.get() || !f_lo.is_finite() || !f_hi.is_finite() {
                 return false;
             }
             let end_min = f_lo.abs().min(f_hi.abs());
@@ -493,6 +533,9 @@ impl CompiledDslModel {
             let delta = (root.abs() * 1e-7).max(abs_tol * 16.0).max(f64::MIN_POSITIVE * 1e8);
             let f_p = f(root + delta);
             let f_m = f(root - delta);
+            if exhausted.get() {
+                return false;
+            }
             let local_var = match (f_p.is_finite(), f_m.is_finite()) {
                 (true, true) => {
                     if f_root.abs() > 2.0 * f_p.abs().max(f_m.abs()) {
@@ -518,16 +561,22 @@ impl CompiledDslModel {
             f_root.abs() <= allowed
         };
         let brent_scaled = |lo: f64, hi: f64| -> Option<f64> {
+            if exhausted.get() {
+                return None;
+            }
             let bracket_scale = lo.abs().max(hi.abs());
             let abs_tol = if bracket_scale > 0.0 { (bracket_scale * 1e-14).max(f64::MIN_POSITIVE * 1e6) } else { 1e-300 };
             let root = brent_root(&f, lo, hi, RootOptions { abs_tol, rel_tol: 1e-13, max_iters: 120 }).ok()?;
-            if !root.is_finite() {
+            if exhausted.get() || !root.is_finite() {
                 return None;
             }
             if root != 0.0 && lo <= 0.0 && hi >= 0.0 && root.abs() < 1e-3 * bracket_scale {
                 let (tight_lo, tight_hi) = if root > 0.0 { (0.0, (2.0 * root).min(hi)) } else { ((2.0 * root).max(lo), 0.0) };
                 let f_tlo = f(tight_lo);
                 let f_thi = f(tight_hi);
+                if exhausted.get() {
+                    return None;
+                }
                 if f_tlo.is_finite() && f_thi.is_finite() && (f_tlo == 0.0 || f_thi == 0.0 || (f_tlo > 0.0) != (f_thi > 0.0)) {
                     let tight_tol = (root.abs() * 1e-14).max(f64::MIN_POSITIVE * 1e6);
                     if let Ok(refined) = brent_root(&f, tight_lo, tight_hi, RootOptions { abs_tol: tight_tol, rel_tol: 1e-13, max_iters: 120 })
@@ -535,14 +584,22 @@ impl CompiledDslModel {
                     {
                         return Some(refined);
                     }
+                    if exhausted.get() {
+                        return None;
+                    }
                 }
             }
             verify_implicit_root(root, lo, hi, abs_tol).then_some(root)
         };
 
+        let exhausted_cost = || used.get().max(max_steps.saturating_add(1));
+
         let f0 = f(0.0);
+        if exhausted.get() {
+            return (None, exhausted_cost());
+        }
         if f0 == 0.0 {
-            return Some(0.0);
+            return (Some(0.0), used.get().max(1));
         }
 
         let (pos_probes, anchor_scale) = implicit_probes_and_scale(x, params);
@@ -566,18 +623,28 @@ impl CompiledDslModel {
             let mut prev_y: Option<f64> = if f0.is_finite() { Some(0.0) } else { None };
             let mut prev_val = f0;
             for &m in &pos_probes {
+                if exhausted.get() {
+                    return (None, exhausted_cost());
+                }
                 let g = sign * m;
                 let val = f(g);
+                if exhausted.get() {
+                    return (None, exhausted_cost());
+                }
                 if val.is_finite() {
                     if val == 0.0 {
-                        return Some(g);
+                        return (Some(g), used.get().max(1));
                     }
                     push_finite(g, val);
                     if let Some(py) = prev_y
                         && (prev_val > 0.0) != (val > 0.0)
-                        && let Some(root) = brent_scaled(py.min(g), py.max(g))
                     {
-                        return Some(root);
+                        if let Some(root) = brent_scaled(py.min(g), py.max(g)) {
+                            return (Some(root), used.get().max(1));
+                        }
+                        if exhausted.get() {
+                            return (None, exhausted_cost());
+                        }
                     }
                     prev_y = Some(g);
                     prev_val = val;
@@ -585,8 +652,15 @@ impl CompiledDslModel {
             }
         }
 
+        if exhausted.get() {
+            return (None, exhausted_cost());
+        }
         best_starts.sort_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
-        implicit_newton_fallback(&f, &brent_scaled, &best_starts, anchor_scale)
+        let root = implicit_newton_fallback(&f, &brent_scaled, &best_starts, anchor_scale);
+        if exhausted.get() {
+            return (None, exhausted_cost());
+        }
+        (root, used.get().max(1))
     }
 
     /// Integrate ODE `dy/dt = f(t, y; theta)` from `t0` to target `t_end` using adaptive Dormand–Prince RK45
@@ -657,9 +731,9 @@ impl CompiledDslModel {
                 (val, ops.max(1))
             }
             DslEquationKind::Implicit => {
-                let val = self.eval_implicit(x, params, ds_idx);
-                // Charge a bounded representative cost for implicit root solving against the caller budget.
-                (val, 64)
+                let (val, ops) = self.eval_implicit_budgeted(x, params, ds_idx, max_steps);
+                let charge = if implicit_fit_budget_exceeded().is_some() { max_steps.saturating_add(1) } else { ops.max(1) };
+                (val, charge)
             }
             DslEquationKind::OdeFirstOrder => {
                 let Some(t) = x.first().copied() else {
@@ -683,7 +757,8 @@ impl CompiledDslModel {
         let used = std::cell::Cell::new(0_usize);
         let exhausted = std::cell::Cell::new(false);
         let g = |x: f64| -> f64 {
-            if exhausted.get() {
+            if exhausted.get() || ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+                exhausted.set(true);
                 return f64::NAN;
             }
             let cur_used = used.get();
@@ -794,10 +869,16 @@ struct DslCurveHost<'a> {
 
 impl CurveTransformHost for DslCurveHost<'_> {
     fn eval_curve_y(&mut self, x: f64, max_steps: usize) -> (Option<f64>, usize) {
+        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+            return (None, max_steps.saturating_add(1));
+        }
         self.model.eval_with_step_budget(&[x], self.params, self.ds_idx, max_steps)
     }
 
     fn solve_curve_x(&mut self, y_target: f64, max_steps: usize) -> (Option<f64>, usize) {
+        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
+            return (None, max_steps.saturating_add(1));
+        }
         self.inversions_used = self.inversions_used.saturating_add(1);
         if self.inversions_used > MAX_CURVE_INVERSIONS_PER_EVAL {
             return (None, max_steps.saturating_add(1));

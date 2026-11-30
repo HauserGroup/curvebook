@@ -1583,11 +1583,12 @@ pub fn build_duplicate_column_intent_for_col(ds: &DataSheet, src_col: usize) -> 
         && let Some(var) = mv.variables.get(src_col)
         && let VariableSource::Calculated { formula } = &var.source
     {
+        let unique_title = crate::egui_shell::trailing_studio::mv_formula::unique_new_calc_title(mv, &new_title);
         return Some(UiIntent::EngineCommand {
             command_id: String::from("table.setCalculatedVariable"),
             params: json!({
                 "sheet_id": ds.id.as_str(),
-                "title": new_title,
+                "title": unique_title,
                 "formula": formula,
             }),
         });

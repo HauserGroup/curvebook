@@ -656,3 +656,59 @@ fn w3a_doc_remapping_validation_and_legacy_waffle_compat() {
         serde_json::from_str(r#"{"PartsOfWhole":{"layout":"Waffle10x10","show_center_total":true}}"#).expect("legacy waffle alias");
     assert_eq!(gdo, GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Donut, show_center_total: true });
 }
+
+#[test]
+fn validation_modes_and_per_result_tab_cell_limit() {
+    use curvebook_doc::{MAX_FLOATING_NOTE_BODY_BYTES, MAX_RESULT_TAB_CELLS, ValidationMode};
+
+    // 1. Strict serde rejects untrimmed floating note IDs and negative note geometry, while
+    //    deserialize_with_mode(ValidationMode::Normalize) normalizes with warnings.
+    let mut bad_doc = ProjectDocument::new("Validation Modes").unwrap();
+    let ds = DataSheet::new("d1", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap();
+    bad_doc.add_data_sheet(ds).unwrap();
+    let json = serde_json::to_string(&bad_doc).unwrap();
+    let mut val: serde_json::Value = serde_json::from_str(&json).unwrap();
+    val["data_sheets"][0]["floating_notes"] = serde_json::json!([
+        {
+            "id": " padded-id ",
+            "fill_color": {"r": 255, "g": 247, "b": 204, "a": 255},
+            "bounds_pt": {"x": 5.0, "y": 5.0, "width": -12.0, "height": 40.0},
+            "minimized": false,
+            "body_markdown": "b".repeat(MAX_FLOATING_NOTE_BODY_BYTES + 10)
+        },
+        {
+            "id": "padded-id",
+            "fill_color": {"r": 255, "g": 247, "b": 204, "a": 255},
+            "bounds_pt": {"x": 5.0, "y": 5.0, "width": 80.0, "height": 40.0},
+            "minimized": false,
+            "body_markdown": "duplicate after trim"
+        }
+    ]);
+    let mutated_bytes = serde_json::to_vec(&val).unwrap();
+    assert!(serde_json::from_slice::<ProjectDocument>(&mutated_bytes).is_err(), "Strict deserialize must reject anomalies");
+
+    let mut de = serde_json::Deserializer::from_slice(&mutated_bytes);
+    let mut warnings = Vec::new();
+    let norm = ProjectDocument::deserialize_with_mode(&mut de, ValidationMode::Normalize, &mut warnings).unwrap();
+    assert!(warnings.len() >= 4, "expected trim, body truncation, geometry, and dedup warnings: {warnings:?}");
+    let notes = &norm.data_sheets[0].floating_notes;
+    assert_eq!(notes[0].id.as_str(), "padded-id");
+    assert_eq!(notes[0].bounds_pt.width, 0.0);
+    assert_eq!(notes[0].body_markdown.len(), MAX_FLOATING_NOTE_BODY_BYTES);
+    assert_eq!(notes[1].id.as_str(), "padded-id-2");
+    assert!(norm.validate().is_ok());
+
+    // 2. T1C-6: ResultSheet::validate rejects single tab > MAX_RESULT_TAB_CELLS.
+    let mut rs = ResultSheet::new(AnalysisSpec::new("r1", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    rs.status = ResultStatus::UpToDate;
+    rs.tabs.push(ResultTab {
+        id: String::from("huge"),
+        title: String::from("Huge"),
+        kind: ResultTabKind::ParametersAndConfidenceIntervals,
+        column_headers: Vec::new(),
+        row_labels: Vec::new(),
+        rows: vec![vec![ResultCell::Empty; MAX_RESULT_TAB_CELLS + 1]],
+        footnotes: Vec::new(),
+    });
+    assert!(matches!(rs.validate(), Err(DocError::TooManyCells { count, max }) if count == MAX_RESULT_TAB_CELLS + 1 && max == MAX_RESULT_TAB_CELLS));
+}

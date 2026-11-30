@@ -6,6 +6,7 @@
 //! - Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
 
 use curvebook_doc::{CiBound, FitMethod, IdentifiabilityMode, OutlierHandling, ReplicateFitMode, WeightingScheme};
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, student_t_two_sided_isf};
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
@@ -14,7 +15,7 @@ use crate::diagnostics::{
     CovarianceDiagnostics, RoutDetectionResult, compute_covariance_diagnostics, compute_deviance_profile_likelihood_cis_checked,
     compute_hougaard_skewness_into, compute_poisson_covariance_diagnostics, compute_profile_likelihood_cis_checked,
 };
-use crate::dsl::{DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_ode_fit_budget};
+use crate::dsl::{DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_implicit_fit_budget, enter_ode_fit_budget};
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::curves::{CurveOverlayContext, build_curve_overlay};
@@ -27,7 +28,7 @@ use crate::solver::inference::{
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, obs_replicate_count, ode_budget_error, uses_replicate_summary_moments,
+    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, dsl_budget_error, obs_replicate_count, uses_replicate_summary_moments,
     uses_shared_global,
 };
 use crate::solver::lm::{LmRunOutput, eval_predictions_into, solve_with_warm_start};
@@ -52,7 +53,8 @@ pub fn fit_nonlinear(
     if datasets.is_empty() {
         return Err(FitError::EmptyInput);
     }
-    let _ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT.saturating_mul(datasets.len().clamp(1, 4)));
+    let _ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT.saturating_mul(datasets.len().clamp_or_lo(1, 4)));
+    let _implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT.saturating_mul(datasets.len().clamp_or_lo(1, 4)));
     if config.plot_function_only {
         return fit_plot_function_only(model, datasets, hooks, config);
     }
@@ -168,7 +170,7 @@ pub(in crate::solver) fn fit_plot_function_only(
         let ds_params = layout.expand_params(&theta, ds_local_idx);
         let eval_ds_idx = layout.model_ds_index(ds_local_idx);
         derived_scalars.push(model.derived_transforms_for_dataset(&ds_params, eval_ds_idx));
-        if let Some(err) = ode_budget_error() {
+        if let Some(err) = dsl_budget_error() {
             return Err(err);
         }
         let mut ds_yh = Vec::with_capacity(ds.points.len());
@@ -177,7 +179,7 @@ pub(in crate::solver) fn fit_plot_function_only(
         let mut ds_rss = NeumaierSum::new();
         for pt in &ds.points {
             let Some(yh) = model.eval(&pt.x, &ds_params, eval_ds_idx) else {
-                if let Some(err) = ode_budget_error() {
+                if let Some(err) = dsl_budget_error() {
                     return Err(err);
                 }
                 continue;

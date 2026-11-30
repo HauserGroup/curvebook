@@ -12,6 +12,7 @@ use curvebook_doc::{
     SurvivalDisplayMetric, TickLabelFormat, WhiskerMethod,
 };
 use curvebook_math::LogitDomain;
+use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1657,6 +1658,16 @@ fn run_graph_set_spec(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, E
         if let Some(hist_val) = patch.get("histogram").or_else(|| params.patch_fields.get("histogram")) {
             new_spec.histogram = parse_histogram_spec(hist_val, current_spec.histogram.clone())?;
         }
+        if new_spec.kind == GraphKind::Histogram
+            && (new_spec.histogram.cumulative != current_spec.histogram.cumulative
+                || new_spec.histogram.output_mode != current_spec.histogram.output_mode)
+            && patch.pointer("/y_axis/title").is_none()
+        {
+            let trimmed = new_spec.y_axis.title.trim();
+            if trimmed.is_empty() || trimmed == current_spec.histogram.output_mode.label() || is_default_frequency_y_title(trimmed) {
+                new_spec.y_axis.title = new_spec.histogram.output_mode.with_cumulative(new_spec.histogram.cumulative).label().to_owned();
+            }
+        }
         apply_opt!(params.survival_number_at_risk => new_spec.survival_number_at_risk);
         if let Some(ref title) = params.title
             && !spec_overrode_title
@@ -1981,7 +1992,7 @@ fn run_graph_set_regression_overlay(ctx: &mut Ctx<'_>, raw: Value) -> Result<Com
         })?;
         let res_id = parse_sheet_id(res_raw)?;
         let _ = require_result_sheet(ctx.session.document(), &res_id)?;
-        let sample_segments = params.sample_segments.unwrap_or(256).clamp(256, 1024);
+        let sample_segments = params.sample_segments.unwrap_or(256).clamp_or_lo(256, 1024);
         Some(RegressionOverlaySpec {
             result_sheet_id: res_id,
             sample_segments,
@@ -3584,7 +3595,7 @@ fn parse_heatmap_label_spec(val: &Value, mut out: HeatmapLabelSpec) -> Result<He
     let patch: HeatmapLabelPatch = deserialize_patch(val, "`heatmap_labels`")?;
     apply_opt!(patch.annotate_cells => out.annotate_cells);
     if let Some(gap) = patch.cell_gap_pt {
-        out.cell_gap_pt = gap.clamp(0.0, 12.0);
+        out.cell_gap_pt = gap.clamp_or_lo(0.0, 12.0);
     }
     if let Some(ref rv) = patch.row_labels {
         out.row_labels = parse_serde_enum(rv, "heatmap `row_labels`")?;
@@ -3650,7 +3661,33 @@ fn parse_histogram_spec(val: &Value, mut out: HistogramSpec) -> Result<Histogram
     if let Some(ref v) = patch.output_mode {
         out.output_mode = parse_serde_enum::<FrequencyOutputMode>(v, "histogram `output_mode`")?;
     }
+    match (patch.cumulative, patch.output_mode.is_some()) {
+        (Some(cum), false) => {
+            out.output_mode = out.output_mode.with_cumulative(cum);
+        }
+        (None, true) => {
+            out.cumulative = out.output_mode.is_cumulative();
+        }
+        (Some(cum), true) => {
+            out.output_mode = out.output_mode.with_cumulative(cum);
+            out.cumulative = cum;
+        }
+        (None, false) => {}
+    }
     Ok(out)
+}
+
+fn is_default_frequency_y_title(title: &str) -> bool {
+    matches!(
+        title.trim(),
+        "Number of values"
+            | "Relative frequency"
+            | "Percentage (%)"
+            | "Density"
+            | "Cumulative count"
+            | "Cumulative frequency"
+            | "Cumulative percentage (%)"
+    )
 }
 
 fn parse_alpha_byte(val: &Value) -> Result<u8, EngineError> {

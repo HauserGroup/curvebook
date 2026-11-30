@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use curvebook_doc::{Cell, CellValue, DataSheet, InfoSheet, MultipleVariablesTable, TableArchetype, VariableRole, default_column_label};
-use curvebook_math::{DeterministicRng, dist, special, sum};
+use curvebook_math::{DeterministicRng, SafeClamp, dist, special, sum};
 
 use crate::error::TransformError;
 use crate::formula::parser::{
@@ -1804,7 +1804,7 @@ impl MomentsAgg {
         }
         let new_scale = if ref_mag > 1e130 || ref_mag < 1e-140 {
             #[allow(clippy::cast_possible_truncation)]
-            let shift = (ref_mag.log2().floor() as i32).clamp(-1000, 1000);
+            let shift = (ref_mag.log2().floor() as i32).clamp_or_lo(-1000, 1000);
             2.0_f64.powi(shift)
         } else {
             a.scale.max(b.scale).max(1.0)
@@ -1959,7 +1959,7 @@ impl OrderStatWindow {
         if self.count == 1 {
             return self.kth(0).map_or(FormulaValue::Missing, FormulaValue::from_f64);
         }
-        let pc = (p_percent / 100.0).clamp(0.0, 1.0);
+        let pc = (p_percent / 100.0).clamp_or_lo(0.0, 1.0);
         #[allow(clippy::cast_precision_loss)]
         let idx = pc * ((self.count - 1) as f64);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -3061,10 +3061,10 @@ fn eval_binary_math(lower: &str, x: f64, y: f64) -> f64 {
 fn eval_ternary_math(lower: &str, x: f64, y: f64, z: f64) -> f64 {
     match lower {
         "clamp" => {
-            if y > z {
+            if y.is_nan() || z.is_nan() || y > z {
                 f64::NAN
             } else {
-                x.clamp(y, z)
+                x.clamp_or_lo(y, z)
             }
         }
         // Formula order is `ibeta(a, b, x)` = I_x(a, b); `curvebook_math::special::ibeta` takes `(x, a, b)`.
@@ -3209,6 +3209,19 @@ mod tests {
 
     fn eval_sc(expr: &str) -> Result<FormulaValue, TransformError> {
         eval_scalar_expr(&parse_formula(expr).unwrap(), &ScalarEnv::default())
+    }
+
+    #[test]
+    fn ternary_clamp_returns_nan_for_inverted_or_nan_bounds_without_panicking() {
+        use super::eval_ternary_math;
+        assert_eq!(eval_ternary_math("clamp", 15.0, 0.0, 10.0), 10.0);
+        assert_eq!(eval_ternary_math("clamp", -2.0, 0.0, 10.0), 0.0);
+        assert!(eval_ternary_math("clamp", f64::NAN, 0.0, 10.0).is_nan());
+        // `f64::clamp` panicked on each of these; the formula surface reports `NaN` instead.
+        assert!(eval_ternary_math("clamp", 5.0, 10.0, 0.0).is_nan());
+        assert!(eval_ternary_math("clamp", 5.0, f64::NAN, 10.0).is_nan());
+        assert!(eval_ternary_math("clamp", 5.0, 0.0, f64::NAN).is_nan());
+        assert!(eval_ternary_math("clamp", 5.0, f64::NAN, f64::NAN).is_nan());
     }
 
     #[test]

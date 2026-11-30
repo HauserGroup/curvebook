@@ -19,6 +19,7 @@
 
 use curvebook_doc::CorrelationMethod;
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, norm_two_sided_p, student_t_two_sided_p};
 use curvebook_math::sum::pearson_r;
 
@@ -124,7 +125,7 @@ pub fn kendall_tau_b(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, Stat
     if !(denom.is_finite() && denom > 0.0) {
         return Err(StatsError::ZeroVariance { context: "Kendall tau-b correlation" });
     }
-    let tau = ((conc - disc) / denom).clamp(-1.0, 1.0);
+    let tau = ((conc - disc) / denom).clamp_or_lo(-1.0, 1.0);
 
     // Tie-corrected variance for S = C - D (Kendall 1970).
     let rx = rank_with_ties(x)?;

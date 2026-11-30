@@ -20,6 +20,7 @@ use curvebook_fit::{
     is_log_x_equation_id, log_x_counterpart_equation_id, non_log_counterpart_equation_id, suggested_default_dose_response_equation,
 };
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::norm_ppf;
 use curvebook_testkit::metrics::assert_approx_eq;
 
@@ -239,7 +240,7 @@ fn audit_100_anderson_darling_monotone_for_large_a2_star() {
     };
     let mut lognorm = Vec::with_capacity(3000);
     for _ in 0..1500 {
-        let r = (-2.0 * next_u01().clamp(1e-12, 1.0 - 1e-12).ln()).sqrt();
+        let r = (-2.0 * next_u01().clamp_or_lo(1e-12, 1.0 - 1e-12).ln()).sqrt();
         let theta = core::f64::consts::TAU * next_u01();
         lognorm.push((2.0 * r * theta.cos()).exp());
         lognorm.push((2.0 * r * theta.sin()).exp());

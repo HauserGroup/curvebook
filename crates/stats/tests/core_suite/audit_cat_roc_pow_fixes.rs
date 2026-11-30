@@ -2,6 +2,7 @@
 //! categorical/contingency/parts-of-whole, kappa, ROC, and power analyses.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use curvebook_math::SafeClamp;
 use std::f64::consts::PI;
 use std::sync::mpsc;
 use std::thread;
@@ -462,8 +463,8 @@ fn audit_90_kappa_se_coverage_pe_one_and_erfc_tail() {
     let se0 = null_se(&fixed);
     assert_close(rf.z_statistic, rf.kappa / se0, 1e-12, "Fleiss z uses SE_0");
     assert!(rf.se > se0);
-    assert_close(rf.ci.0, (rf.kappa - z95 * rf.se).clamp(-1.0, 1.0), 1e-12, "Fleiss CI lo");
-    assert_close(rf.ci.1, (rf.kappa + z95 * rf.se).clamp(-1.0, 1.0), 1e-12, "Fleiss CI hi");
+    assert_close(rf.ci.0, (rf.kappa - z95 * rf.se).clamp_or_lo(-1.0, 1.0), 1e-12, "Fleiss CI lo");
+    assert_close(rf.ci.1, (rf.kappa + z95 * rf.se).clamp_or_lo(-1.0, 1.0), 1e-12, "Fleiss CI hi");
 
     let pop_k = (0.66 - 0.3562) / (1.0 - 0.3562);
     let mut rng = DeterministicRng::from_seed(0xF1E1_55CA_99A0_2026);

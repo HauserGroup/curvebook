@@ -1282,6 +1282,13 @@ fn compare_result_cell(wf_id: &str, tc: &ReferenceTabCell, gui_cell: &ResultCell
             g.is_finite() && r.is_finite() && approx_eq(*g, *r, tc.abs_tol, tc.rel_tol),
             format!("{wf_id}: tab ({},{},{}) number mismatch: gui={g:?}, ref={r:?}", tc.tab_index, tc.row, tc.col),
         ),
+        (ResultCell::Integer(g), ResultCell::Integer(r)) => {
+            ensure(g == r, format!("{wf_id}: tab ({},{},{}) integer mismatch: gui={g:?}, ref={r:?}", tc.tab_index, tc.row, tc.col))
+        }
+        (ResultCell::Integer(g), ResultCell::Number { value: r, .. }) | (ResultCell::Number { value: r, .. }, ResultCell::Integer(g)) => ensure(
+            r.is_finite() && approx_eq(*g as f64, *r, tc.abs_tol, tc.rel_tol),
+            format!("{wf_id}: tab ({},{},{}) integer/number mismatch: gui={g:?}, ref={r:?}", tc.tab_index, tc.row, tc.col),
+        ),
         (ResultCell::PValue { raw: g, .. }, ResultCell::PValue { raw: r, .. }) => ensure(
             g.is_finite() && r.is_finite() && approx_eq(*g, *r, tc.abs_tol, tc.rel_tol),
             format!("{wf_id}: tab ({},{},{}) p-value mismatch: gui={g:?}, ref={r:?}", tc.tab_index, tc.row, tc.col),

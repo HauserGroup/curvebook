@@ -2,9 +2,9 @@
 
 use curvebook_doc::{
     AnalysisKind, ClusterDistance, ClusterLinkage, ColorChannelMapping, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode,
-    HeatmapRowLabelMode, MultivariateSpec, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, TableArchetype,
-    VariableRole,
+    HeatmapRowLabelMode, MultivariateSpec, ProjectDocument, ResultSheet, ResultStatus, ResultTab, ResultTabKind, TableArchetype, VariableRole,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, Rgba8};
 use curvebook_stats::multivariate::{DendrogramMerge, hierarchical_clustering_pairwise_complete, hierarchical_clustering_with_metrics};
 use curvebook_text::{RichText, parse_markup};
@@ -32,9 +32,9 @@ pub(super) fn cap_heatmap_dimensions(orig_rows: usize, orig_cols: usize, warning
     let mut cols = orig_cols.min(MAX_HEATMAP_RENDER_COLS);
     if rows.saturating_mul(cols) > MAX_HEATMAP_RENDER_CELLS {
         if orig_cols <= MAX_HEATMAP_RENDER_COLS && MAX_HEATMAP_RENDER_CELLS / cols >= 1 {
-            rows = (MAX_HEATMAP_RENDER_CELLS / cols).clamp(1, MAX_HEATMAP_RENDER_ROWS);
+            rows = (MAX_HEATMAP_RENDER_CELLS / cols).clamp_or_lo(1, MAX_HEATMAP_RENDER_ROWS);
         } else if orig_rows <= MAX_HEATMAP_RENDER_ROWS && MAX_HEATMAP_RENDER_CELLS / rows >= 1 {
-            cols = (MAX_HEATMAP_RENDER_CELLS / rows).clamp(1, MAX_HEATMAP_RENDER_COLS);
+            cols = (MAX_HEATMAP_RENDER_CELLS / rows).clamp_or_lo(1, MAX_HEATMAP_RENDER_COLS);
         } else {
             let scale = ((MAX_HEATMAP_RENDER_CELLS as f64) / ((rows as f64) * (cols as f64))).sqrt();
             rows = ((rows as f64) * scale).floor().max(1.0) as usize;
@@ -233,7 +233,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
     let grid = RectPt::new(r.x + dendro_w, r.y, (r.width - dendro_w).max(20.0), r.height);
     let cell_w = grid.width / (n_cols as f64);
     let cell_h = grid.height / (n_rows as f64);
-    let gap = if lbl_spec.cell_gap_pt.is_finite() { lbl_spec.cell_gap_pt.clamp(0.0, (cell_w.min(cell_h) * 0.4).max(0.0)) } else { 0.0 };
+    let gap = if lbl_spec.cell_gap_pt.is_finite() { lbl_spec.cell_gap_pt.clamp_or_lo(0.0, (cell_w.min(cell_h) * 0.4).max(0.0)) } else { 0.0 };
     let half_gap = gap * 0.5;
     let cell_border = solid_stroke(Rgba8::rgba(255, 255, 255, 160), 0.5, LineDashStyle::Solid);
     let missing_border = solid_stroke(Rgba8::rgba(170, 176, 186, 180), 0.5, LineDashStyle::Solid);
@@ -370,14 +370,7 @@ fn correlation_heatmap_data(res: &ResultSheet, tab: &ResultTab, warnings: &mut V
     };
     let mut matrix = Vec::with_capacity(n_rows);
     for row in tab.rows.iter().take(n_rows) {
-        let vals: Vec<Option<f64>> = row
-            .iter()
-            .take(n_cols)
-            .map(|c| match c {
-                ResultCell::Number { value, .. } if value.is_finite() => Some(*value),
-                _ => None,
-            })
-            .collect();
+        let vals: Vec<Option<f64>> = row.iter().take(n_cols).map(|c| c.as_f64().filter(|v| v.is_finite())).collect();
         matrix.push(vals);
     }
     let has_missing = matrix.iter().flatten().any(Option::is_none);
@@ -786,7 +779,7 @@ pub(super) fn draw_left_dendrogram(scene: &mut ChartScene, box_rect: RectPt, mer
     for (step, m) in merges.iter().enumerate() {
         let (x_l, y_l) = lookup_pos(m.left, &merge_coords);
         let (x_r, y_r) = lookup_pos(m.right, &merge_coords);
-        let dist_frac = if m.distance.is_finite() { (m.distance / max_dist).clamp(0.0, 1.0) } else { 0.0 };
+        let dist_frac = if m.distance.is_finite() { (m.distance / max_dist).clamp_or_lo(0.0, 1.0) } else { 0.0 };
         let x_m = box_rect.right() - dist_frac * box_rect.width;
         let mut p = Path2D::new();
         path_move(&mut p, PointPt::new(x_l, y_l));

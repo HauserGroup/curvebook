@@ -112,6 +112,7 @@ fn extract_cell_number(cell: &Value) -> Result<f64, String> {
     cell.get("Number")
         .and_then(|n| n.get("value"))
         .and_then(Value::as_f64)
+        .or_else(|| cell.get("Integer").and_then(Value::as_f64))
         .or_else(|| cell.get("value").and_then(Value::as_f64))
         .ok_or_else(|| format!("expected numeric ResultCell, got {cell}"))
 }

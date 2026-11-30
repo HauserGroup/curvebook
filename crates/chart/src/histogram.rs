@@ -10,6 +10,7 @@ use curvebook_doc::{
     HistogramDisplayStyle, HistogramMultiSeriesMode, ProjectDocument, ResultCell, ResultSheet, ResultStatus, SeriesSpec, SheetId,
     SubcolumnAggregation,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::frequency::{GAUSSIAN_OVERLAY_POINTS, compute_sheet_frequency_distribution, evaluate_gaussian_overlay};
 
@@ -49,10 +50,7 @@ struct CompiledHistogramData {
 }
 
 fn cell_number(cell: Option<&ResultCell>) -> Option<f64> {
-    match cell {
-        Some(ResultCell::Number { value, .. }) if value.is_finite() => Some(*value),
-        _ => None,
-    }
+    cell.and_then(ResultCell::as_f64).filter(|v| v.is_finite())
 }
 
 fn mode_detail_offset(mode: FrequencyOutputMode) -> usize {
@@ -120,7 +118,7 @@ fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &Fre
         return None;
     }
 
-    let effective_mode = if graph.spec.histogram.cumulative { fd.output_mode.to_cumulative() } else { fd.output_mode };
+    let effective_mode = fd.output_mode.with_cumulative(graph.spec.histogram.cumulative);
     let val_offset = mode_detail_offset(effective_mode);
 
     let k = detail_tab.rows.len();
@@ -207,8 +205,7 @@ fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &Fre
 fn extract_from_raw_data_sheet(graph: &GraphSheet, sheet: &DataSheet, warnings: &mut Vec<ChartWarning>) -> Option<CompiledHistogramData> {
     let selected: Vec<usize> =
         graph.spec.series.iter().filter(|s| s.source_sheet_id == graph.spec.primary_source_sheet_id).map(|s| s.data_set_index).collect();
-    let effective_mode =
-        if graph.spec.histogram.cumulative { graph.spec.histogram.output_mode.to_cumulative() } else { graph.spec.histogram.output_mode };
+    let effective_mode = graph.spec.histogram.output_mode.with_cumulative(graph.spec.histogram.cumulative);
     let fd_spec = FrequencyDistributionSpec {
         binning_rule: graph.spec.histogram.binning_rule,
         first_bin_center: None,
@@ -364,9 +361,9 @@ fn build_histogram_legend_items(graph: &GraphSheet, data: &CompiledHistogramData
 }
 
 fn effective_bar_alpha_u8(bar_alpha: f32, series_count: usize, mode: HistogramMultiSeriesMode) -> u8 {
-    let clamped = bar_alpha.clamp(0.05, 1.0);
+    let clamped = bar_alpha.clamp_or_lo(0.05, 1.0);
     let eff = if series_count >= 2 && matches!(mode, HistogramMultiSeriesMode::Overlay) { clamped.min(0.55) } else { clamped };
-    (eff * 255.0).round().clamp(12.0, 255.0) as u8
+    (eff * 255.0).round().clamp_or_lo(12.0, 255.0) as u8
 }
 
 fn emit_clipped_polyline(scene: &mut ChartScene, points: &[PointPt], stroke: StrokePaint, clip: RectPt) {
@@ -414,7 +411,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
     };
     let span = e_last - e_first;
     let safe_bw = if data.bin_width.is_finite() && data.bin_width > 0.0 { data.bin_width } else { span * 0.02 };
-    let x_pad = 0.15 * safe_bw.clamp(span * 0.02, span.max(1e-12) * 2.0);
+    let x_pad = 0.15 * safe_bw.clamp_or_lo(span * 0.02, span.max(1e-12) * 2.0);
     let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, r.x, r.right(), (e_first - x_pad, e_last + x_pad));
 
     let mut y_samples = vec![0.0_f64];

@@ -2,6 +2,7 @@
 //! presets (`Light`, `Dark`, `HighContrast`), WCAG 2.2 AA/AAA contrast validation, and font
 //! registration hooks for the desktop and browser UI shell (`docs/design-language.md`).
 
+use curvebook_math::SafeClamp;
 use curvebook_palette::{Oklch, Rgba8, lerp_oklab, oklab_even_steps};
 use serde::{Deserialize, Serialize};
 
@@ -505,7 +506,7 @@ impl UiThemeSpec {
     #[must_use]
     pub fn scaled_pt(&self, base_pt: f32) -> f32 {
         let base = if base_pt.is_finite() && base_pt > 0.0 { base_pt } else { 12.0 };
-        let scale = if self.ui_scale.is_finite() { self.ui_scale.clamp(0.75, 3.0) } else { 1.0 };
+        let scale = if self.ui_scale.is_finite() { self.ui_scale.clamp_or_lo(0.75, 3.0) } else { 1.0 };
         base * scale
     }
 }

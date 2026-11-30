@@ -1,12 +1,8 @@
-use crate::common::{build_archive_zip, col_sheet, make_array_bomb_json, make_import_link_spec, make_nested_empty_array_json};
+use crate::common::{build_archive_zip, col_sheet, make_array_bomb_json, make_nested_empty_array_json};
 use curvebook_doc::{
-    CURRENT_SCHEMA_VERSION, Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, DocError, PlacementMode, ProjectDocument, SubcolumnMode,
-    TableArchetype, TableKind, XColumnMode, XyTable,
+    CURRENT_SCHEMA_VERSION, Cell, ColumnDesignHint, ColumnTable, DataSheet, DocError, ProjectDocument, SubcolumnMode, TableArchetype, TableKind,
 };
-use curvebook_format::{
-    CsvOptions, FormatError, ImportBaselineAdjustment, apply_csv_import_link, import_csv_to_datasheet, open_project_bytes, parse_delimited_records,
-    save_project_bytes,
-};
+use curvebook_format::{CsvOptions, FormatError, import_csv_to_datasheet, open_project_bytes, parse_delimited_records, save_project_bytes};
 
 #[test]
 fn r1_s05_05_column_raw_replicates_rejected_on_load_and_csv_import() {
@@ -46,37 +42,6 @@ fn r1_s06_05_document_json_amplification_bounded_and_legacy_v0_loads() {
     v0_doc.as_object_mut().unwrap().remove("schema_version");
     let migrated = open_project_bytes(&build_archive_zip(&serde_json::to_vec(&v0_doc).unwrap(), 0, "Project", "Audit Test")).unwrap();
     assert_eq!((migrated.schema_version, migrated.data_sheets.len()), (CURRENT_SCHEMA_VERSION, 1));
-}
-
-#[test]
-fn r1_s06_12_apply_csv_import_link_insert_rows_shifts_existing_rows_and_titles() {
-    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::Single, 2, 3).unwrap();
-    for r in 0..3 {
-        xy.set_x_cell(r, Cell::number((r as f64 + 1.0) * 10.0)).unwrap();
-        xy.data_sets[0].cells[r][0] = Cell::number(r as f64 + 1.0);
-        xy.data_sets[1].cells[r][0] = Cell::number(r as f64 + 4.0);
-    }
-    xy.row_titles = vec![String::from("R0"), String::from("R1"), String::from("R2")];
-    xy.row_titles_expanded = true;
-    let mut sheet = DataSheet::new("xy-ins", "XY Insert", TableArchetype::Xy(xy)).unwrap();
-
-    let spec = make_import_link_spec(PlacementMode::InsertRows, CellCoord::new(1, 0, 0), false);
-    apply_csv_import_link(&mut sheet, "100,200\n300,400\n", &spec, false, ImportBaselineAdjustment::None, "lnk-ins", "Insert two rows").unwrap();
-
-    let TableArchetype::Xy(after) = &sheet.archetype else { panic!("expected Xy") };
-    assert_eq!(
-        (after.row_count(), &after.row_titles),
-        (5, &vec![String::from("R0"), String::new(), String::new(), String::from("R1"), String::from("R2")])
-    );
-    assert_eq!(after.x_cells.iter().map(|r| r[0].active_number()).collect::<Vec<_>>(), vec![Some(10.0), None, None, Some(20.0), Some(30.0)]);
-    assert_eq!(
-        after.data_sets[0].cells.iter().map(|r| r[0].active_number()).collect::<Vec<_>>(),
-        vec![Some(1.0), Some(100.0), Some(300.0), Some(2.0), Some(3.0)]
-    );
-    assert_eq!(
-        after.data_sets[1].cells.iter().map(|r| r[0].active_number()).collect::<Vec<_>>(),
-        vec![Some(4.0), Some(200.0), Some(400.0), Some(5.0), Some(6.0)]
-    );
 }
 
 #[test]

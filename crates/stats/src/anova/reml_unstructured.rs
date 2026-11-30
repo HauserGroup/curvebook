@@ -14,6 +14,7 @@
 //!   restricted maximum likelihood. *Biometrics* 53(3):983–997. doi:10.2307/2533558
 
 use curvebook_doc::MixedModelDfMethod;
+use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, cholesky, qr_col_pivoted, svd, sym_eigen};
 use curvebook_math::sum::SummaryMoments;
 
@@ -77,7 +78,7 @@ pub(in crate::anova) fn sigma_from_log_chol(eta: &[f64], t: usize) -> Result<(De
             l_data[i * t + j] = eta[idx];
             idx += 1;
         }
-        l_data[i * t + i] = eta[idx].clamp(LOG_CHOL_DIAG_MIN, LOG_CHOL_DIAG_MAX).exp();
+        l_data[i * t + i] = eta[idx].clamp_or_lo(LOG_CHOL_DIAG_MIN, LOG_CHOL_DIAG_MAX).exp();
         idx += 1;
     }
     let l_mat = DenseMatrix::from_row_major(t, t, l_data)?;
@@ -95,7 +96,7 @@ pub(in crate::anova) fn log_chol_from_sigma(sigma: &DenseMatrix) -> Result<Vec<f
             eta.push(l_mat.get(i, j).unwrap_or(0.0));
         }
         let d = l_mat.get(i, i).unwrap_or(1.0).max(1e-12);
-        eta.push(d.ln().clamp(LOG_CHOL_DIAG_MIN, LOG_CHOL_DIAG_MAX));
+        eta.push(d.ln().clamp_or_lo(LOG_CHOL_DIAG_MIN, LOG_CHOL_DIAG_MAX));
     }
     Ok(eta)
 }
@@ -186,7 +187,7 @@ pub(in crate::anova) fn unstructured_shrink_spd(mat: &DenseMatrix, target_ratio:
         return symmetrize_dense(&DenseMatrix::from_row_major(t, t, psd)?);
     }
     let denom = (mean_diag - min_ev) + target_ratio * (max_ev - mean_diag);
-    let delta = if denom > 1e-30 { ((target_ratio * max_ev - min_ev) / denom).clamp(0.005, 0.25) } else { 0.05 };
+    let delta = if denom > 1e-30 { ((target_ratio * max_ev - min_ev) / denom).clamp_or_lo(0.005, 0.25) } else { 0.05 };
     for i in 0..t {
         for j in 0..t {
             psd[i * t + j] *= 1.0 - delta;
@@ -615,7 +616,7 @@ pub(in crate::anova) fn unstructured_ols_pairwise_init(
             if cnt > 0 {
                 let raw = sum_prod[i * t_obs + j] / (cnt as f64) * df_ratio;
                 let max_off = 0.92 * (cov0[i * t_obs + i] * cov0[j * t_obs + j]).sqrt();
-                let clamped = raw.clamp(-max_off, max_off);
+                let clamped = raw.clamp_or_lo(-max_off, max_off);
                 cov0[i * t_obs + j] = clamped;
                 cov0[j * t_obs + i] = clamped;
             }
@@ -694,7 +695,7 @@ fn unstructured_armijo_search(
         let mut eta_cand = vec![0.0_f64; k_dim];
         for i in 0..k_dim {
             let val = eta[i] + alpha * dir[i];
-            eta_cand[i] = if is_diag[i] { val.clamp(LOG_CHOL_DIAG_MIN, LOG_CHOL_DIAG_MAX) } else { val };
+            eta_cand[i] = if is_diag[i] { val.clamp_or_lo(LOG_CHOL_DIAG_MIN, LOG_CHOL_DIAG_MAX) } else { val };
         }
         if let Ok((lc, sig_c)) = sigma_from_log_chol(&eta_cand, t_obs)
             && let Ok(st_c) = unstructured_eval_state(&sig_c, blocks, p_eff)
@@ -1044,7 +1045,7 @@ pub(in crate::anova) fn unstructured_corr_from_cov(cov: &[Vec<f64>]) -> Vec<Vec<
         corr[i][i] = if cov[i][i] > 0.0 { 1.0 } else { 0.0 };
         for j in (i + 1)..t {
             let sd_j = cov[j][j].max(0.0).sqrt();
-            let val = if sd_i > 0.0 && sd_j > 0.0 { (cov[i][j] / (sd_i * sd_j)).clamp(-1.0, 1.0) } else { 0.0 };
+            let val = if sd_i > 0.0 && sd_j > 0.0 { (cov[i][j] / (sd_i * sd_j)).clamp_or_lo(-1.0, 1.0) } else { 0.0 };
             corr[i][j] = val;
             corr[j][i] = val;
         }

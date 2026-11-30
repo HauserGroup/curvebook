@@ -861,7 +861,7 @@ When subjects are exposed to mutually exclusive failure causes, treating competi
 - **Edge cases and limits:** Negative or non-finite follow-up times and negative `gray_rho` are rejected cleanly. Cohorts with zero primary events yield a flat zero CIF with zero SE.
 - **References and verification:**
   - References: Aalen & Johansen (1978); Gray (1988); Marubini & Valsecchi (1995); Fine & Gray (1999); Choudhury (2002).
-  - Verified against: `R 4.5.2` `survival::survfit` multi-state Aalen–Johansen CIF and standard-error oracles in `crates/stats/tests/reference/r23_stats_oracles.{R,json}` ([statistics evidence](../evidence/statistics.md)).
+  - Verified against: `R 4.5.2` `survival::survfit` multi-state Aalen–Johansen CIF and standard-error reference oracles ([statistics evidence](../evidence/statistics.md)).
 
 ---
 
@@ -883,4 +883,4 @@ The Cochran–Mantel–Haenszel (CMH) analysis evaluates conditional independenc
   - When only one informative stratum is available, Breslow–Day homogeneity is omitted because $\text{df} = 0$.
 - **References and verification:**
   - References: Mantel & Haenszel (1959); Breslow & Day (1980); Tarone (1985); Robins, Breslow & Greenland (1986).
-  - Verified against: `R 4.5.2` `mantelhaen.test(..., correct = TRUE/FALSE)` and `crates/stats/tests/reference/r23_stats_oracles.{R,json}` ([statistics evidence](../evidence/statistics.md)).
+  - Verified against: `R 4.5.2` `mantelhaen.test(..., correct = TRUE/FALSE)` reference oracles ([statistics evidence](../evidence/statistics.md)).

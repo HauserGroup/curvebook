@@ -677,6 +677,28 @@ impl SpreadsheetImportPreviewState {
     ///
     /// # Errors
     /// Returns an error if options are contradictory (e.g. invalid row/column window or reshape).
+    /// Whether the current delimited configuration matches [`ImportLinkSpec`] semantics cleanly
+    /// (preview == unlinked == live-linked without silent divergence).
+    #[must_use]
+    pub fn supports_live_link(&self) -> bool {
+        let transpose_with_post_filter = self.reshape.kind == SpreadsheetReshapeKind::Transpose
+            && (self.row_filter.col_start.is_some()
+                || self.row_filter.col_end.is_some()
+                || self.row_filter.row_match().is_some()
+                || self.row_filter.decimate_every_k.is_some_and(|k| k > 1));
+        let row_match_and_decimate = self.row_filter.row_match().is_some() && self.row_filter.decimate_every_k.is_some_and(|k| k > 1);
+        !self.file_path.trim().is_empty()
+            && matches!(self.file_kind, SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv)
+            && self.row_filter.split_by_column().is_none()
+            && self.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock
+            && !self.reshape.skip_blank_rows
+            && !transpose_with_post_filter
+            && !row_match_and_decimate
+            && self.header_rows <= 1
+            && !self.has_row_titles
+            && !self.source_link.extract_preamble_info
+    }
+
     pub fn prepare_delimited_for_import(&self) -> Result<PreparedDelimitedImport, String> {
         let delim = if self.delimiter == '\0' { '\t' } else { self.delimiter };
         let dec = if self.decimal_separator == ',' { ',' } else { '.' };
@@ -691,12 +713,28 @@ impl SpreadsheetImportPreviewState {
         csv_opts.has_row_titles = self.has_row_titles;
         csv_opts.parse_asterisk_exclusions = self.row_filter.parse_asterisk_exclusions;
 
+        let raw_row_window = match (self.skip_rows > 0, self.row_filter.row_end) {
+            (false, None) => None,
+            (true, None) => Some((self.skip_rows, usize::MAX / 2)),
+            (_, Some(end)) => {
+                if end < self.skip_rows {
+                    return Err(format!("Last row ({end}) must be greater than or equal to skipped rows ({}).", self.skip_rows));
+                }
+                Some((self.skip_rows, end))
+            }
+        };
+
         let mut skipped_notices = Vec::new();
         let needs_text_transform = self.reshape.skip_blank_rows || self.reshape.kind != SpreadsheetReshapeKind::StandardGrid;
 
-        let (effective_text, row_window_start) = if needs_text_transform {
+        let (effective_text, row_window) = if needs_text_transform {
             let mut records = parse_delimited_records(&self.raw_text_cache, &csv_opts).map_err(|err| err.to_string())?;
             let total_before = records.len();
+            // Slice the raw source row window [skip_rows..=row_end] BEFORE blank-row dropping,
+            // transpose, or wrapping so preview, unlinked commit, and notices share identical rows.
+            if let Some(end) = self.row_filter.row_end {
+                records.truncate(end.saturating_add(1));
+            }
             let skipped_leading = self.skip_rows.min(records.len());
             if skipped_leading > 0 {
                 records.drain(..skipped_leading);
@@ -723,31 +761,15 @@ impl SpreadsheetImportPreviewState {
                     skipped_notices.push(format!("Wrapped values into {per_row} column(s) per row (from {total_before} raw rows)."));
                 }
             }
-            (write_delimited_records(&records, &csv_opts), 0)
+            (write_delimited_records(&records, &csv_opts), None)
         } else {
             if self.skip_rows > 0 {
                 skipped_notices.push(format!("Skipping {} leading row(s) before headers.", self.skip_rows));
             }
-            (self.raw_text_cache.clone(), self.skip_rows)
+            (self.raw_text_cache.clone(), raw_row_window)
         };
 
-        type RowWindowSpan = (Option<(usize, usize)>, Option<usize>);
-        let row_window_fn = |start: usize| -> Result<RowWindowSpan, String> {
-            match (start > 0, self.row_filter.row_end) {
-                (false, None) => Ok((None, None)),
-                (true, None) => Ok((Some((start, usize::MAX / 2)), None)),
-                (_, Some(end)) => {
-                    if end < start {
-                        return Err(format!("Last row ({end}) must be greater than or equal to skipped rows ({start})."));
-                    }
-                    Ok((Some((start, end)), Some(end)))
-                }
-            }
-        };
-
-        let (_, raw_end_check) = row_window_fn(self.skip_rows)?;
-        let (row_window, _) = row_window_fn(row_window_start)?;
-        if let Some(end) = raw_end_check {
+        if let Some(end) = self.row_filter.row_end {
             skipped_notices.push(format!("Row range limited to rows {}..={}.", self.skip_rows + 1, end + 1));
         }
 
@@ -788,7 +810,6 @@ impl SpreadsheetImportPreviewState {
             row_match: self.row_filter.row_match(),
             ..ImportFilterSpec::default()
         };
-        let (raw_row_window, _) = row_window_fn(self.skip_rows)?;
         let raw_filter = ImportFilterSpec { row_window: raw_row_window, ..filter.clone() };
 
         let resolved_kind = match self.target_kind {
@@ -1016,13 +1037,7 @@ pub(crate) fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiInt
             let archetype_str = table_kind_param_name(prepared.resolved_kind);
             let delim_str = prepared.csv_opts.delimiter.to_string();
             let dec_str = prepared.csv_opts.decimal_separator.to_string();
-            let use_live_link = st.source_link.link_to_source_file
-                && !st.file_path.trim().is_empty()
-                && prepared.split_by_column.is_none()
-                && st.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock
-                && st.header_rows <= 1
-                && !st.has_row_titles
-                && !st.source_link.extract_preamble_info;
+            let use_live_link = st.source_link.link_to_source_file && st.supports_live_link();
 
             app.execute_atomic_group(|a| {
                 if !merge {
@@ -1518,5 +1533,182 @@ mod tests {
         let prep = st.prepare_delimited_for_import().expect("delimited prepare must succeed");
         assert_eq!(prep.raw_filter.row_window, Some((2, 5)));
         assert!(prep.skipped_notices.iter().any(|n| n.contains("3..=6")), "1-based row window notice expected, got {:?}", prep.skipped_notices);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn preview_and_unlinked_commit_slice_raw_window_before_blank_drop_and_gate_live_link() {
+        use curvebook_doc::CellCoord;
+
+        let dir = std::env::temp_dir().join(format!("cb_t1e3_blank_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let csv_path = dir.join("sample.csv");
+        // Raw rows (0-based): 0..1 preamble, 2 header, 3 blank, 4..5 kept data, 6..7 outside row_end=5.
+        let raw_csv = "Preamble1\nPreamble2\nA,B\n,\n10,20\n30,40\n50,60\n70,80\n";
+        std::fs::write(&csv_path, raw_csv).expect("write csv");
+
+        let mut st = SpreadsheetImportPreviewState {
+            file_path: csv_path.to_string_lossy().into_owned(),
+            file_name: String::from("sample.csv"),
+            file_kind: SpreadsheetFileKind::Csv,
+            raw_text_cache: raw_csv.to_owned(),
+            skip_rows: 2,
+            header_rows: 1,
+            has_row_titles: false,
+            target_kind: Some(TableKind::Column),
+            ..SpreadsheetImportPreviewState::default()
+        };
+        st.row_filter.row_end = Some(5);
+        st.reshape.skip_blank_rows = true;
+        st.source_link.link_to_source_file = true;
+
+        assert!(!st.supports_live_link(), "skip_blank_rows differs from ImportLinkSpec::skip_contiguous_blanks and must gate live-link");
+        let prep = st.prepare_delimited_for_import().expect("prepare delimited");
+        assert_eq!(prep.filter.row_window, None, "transformed text must not be windowed a second time");
+        assert_eq!(prep.raw_filter.row_window, Some((2, 5)));
+        assert!(prep.skipped_notices.iter().any(|n| n.contains("3..=6.")), "expected 1-based notice 3..=6, got {:?}", prep.skipped_notices);
+
+        let preview = st.compute_preview();
+        assert!(preview.error.is_none(), "preview error: {:?}", preview.error);
+        let ptable = preview.table.expect("preview table");
+        assert_eq!(ptable.headers, vec!["A", "B"]);
+        assert_eq!(ptable.rows, vec![vec!["10", "20"], vec!["30", "40"]]);
+
+        let mut app = UiApp::new();
+        app.grid.import_preview = st;
+        let outcome = commit_spreadsheet_import_preview(&mut app).expect("unlinked commit must succeed");
+        match outcome {
+            UiIntentOutcome::Engine { command_id, .. } => {
+                assert_eq!(command_id, "table.importCsv");
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        let ds = app.document().data_sheets.last().expect("imported sheet");
+        assert!(ds.linked_regions.is_empty(), "live link must be gated off");
+        assert_eq!(ds.archetype.row_count(), 2, "raw rows 6..=7 must be excluded by row_end=5 before blank drop");
+        assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.value.finite_f64()), Some(10.0));
+        assert_eq!(ds.cell(CellCoord::new(1, 1, 0)).and_then(|c| c.value.finite_f64()), Some(40.0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn transpose_with_row_window_matches_across_preview_unlinked_and_live_link() {
+        use curvebook_doc::CellCoord;
+
+        let dir = std::env::temp_dir().join(format!("cb_t1e3_transpose_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let csv_path = dir.join("transposed.csv");
+        // Raw rows: 0 preamble, 1..=3 three groups, 4 extra group outside row_end=3.
+        let raw_csv = "Instrument Export\nGroupA,10,20\nGroupB,30,40\nGroupC,50,60\nGroupD,70,80\n";
+        std::fs::write(&csv_path, raw_csv).expect("write csv");
+
+        let mut st = SpreadsheetImportPreviewState {
+            file_path: csv_path.to_string_lossy().into_owned(),
+            file_name: String::from("transposed.csv"),
+            file_kind: SpreadsheetFileKind::Csv,
+            raw_text_cache: raw_csv.to_owned(),
+            skip_rows: 1,
+            header_rows: 1,
+            has_row_titles: false,
+            target_kind: Some(TableKind::Column),
+            ..SpreadsheetImportPreviewState::default()
+        };
+        st.row_filter.row_end = Some(3);
+        st.reshape.kind = SpreadsheetReshapeKind::Transpose;
+
+        assert!(st.supports_live_link(), "pure Transpose + row_window should support live-link");
+        let prep = st.prepare_delimited_for_import().expect("prepare transpose");
+        assert_eq!(prep.filter.row_window, None);
+        assert_eq!(prep.raw_filter.row_window, Some((1, 3)));
+        assert!(prep.skipped_notices.iter().any(|n| n.contains("2..=4.")), "notices={:?}", prep.skipped_notices);
+
+        let preview = st.compute_preview();
+        let ptable = preview.table.expect("preview table");
+        assert_eq!(ptable.headers, vec!["GroupA", "GroupB", "GroupC"]);
+        assert_eq!(ptable.rows, vec![vec!["10", "30", "50"], vec!["20", "40", "60"]]);
+
+        // Unlinked commit
+        let mut unlinked_app = UiApp::new();
+        unlinked_app.grid.import_preview = st.clone();
+        commit_spreadsheet_import_preview(&mut unlinked_app).expect("unlinked transpose commit");
+        let unlinked_ds = unlinked_app.document().data_sheets.last().expect("unlinked sheet");
+
+        // Live-linked commit
+        st.source_link.link_to_source_file = true;
+        let mut linked_app = UiApp::new();
+        linked_app.grid.import_preview = st;
+        let linked_out = commit_spreadsheet_import_preview(&mut linked_app).expect("linked transpose commit");
+        match linked_out {
+            UiIntentOutcome::Engine { command_id, .. } => {
+                assert_eq!(command_id, "table.pasteLink");
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        let linked_ds = linked_app.document().data_sheets.last().expect("linked sheet");
+        assert_eq!(linked_ds.linked_regions.len(), 1);
+
+        let titles = |ds: &DataSheet| match &ds.archetype {
+            TableArchetype::Column(t) => t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
+            other => panic!("expected Column, got {other:?}"),
+        };
+        assert_eq!(titles(unlinked_ds), vec!["GroupA", "GroupB", "GroupC"]);
+        assert_eq!(titles(linked_ds), vec!["GroupA", "GroupB", "GroupC"]);
+        for r in 0..2 {
+            for c in 0..3 {
+                assert_eq!(
+                    unlinked_ds.cell(CellCoord::new(r, c, 0)).and_then(|x| x.value.finite_f64()),
+                    linked_ds.cell(CellCoord::new(r, c, 0)).and_then(|x| x.value.finite_f64()),
+                    "cell parity mismatch at ({r}, {c})"
+                );
+            }
+        }
+        assert_eq!(unlinked_ds.archetype.row_count(), 2);
+        for r in 2..linked_ds.archetype.row_count() {
+            for c in 0..3 {
+                assert!(
+                    linked_ds.cell(CellCoord::new(r, c, 0)).is_none_or(|x| x.value.is_empty()),
+                    "unexpected non-empty trailing cell at ({r}, {c}): excluded GroupD leaked into live link"
+                );
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transpose_with_col_window_row_match_or_decimate_gates_live_link_for_parity() {
+        let mut base = SpreadsheetImportPreviewState {
+            file_path: String::from("example.csv"),
+            file_kind: SpreadsheetFileKind::Csv,
+            raw_text_cache: String::from("Group,A,B\nG1,1,2\nG2,3,4\n"),
+            header_rows: 1,
+            ..SpreadsheetImportPreviewState::default()
+        };
+        base.reshape.kind = SpreadsheetReshapeKind::Transpose;
+        assert!(base.supports_live_link());
+
+        let mut with_col = base.clone();
+        with_col.row_filter.col_start = Some(1);
+        assert!(!with_col.supports_live_link());
+
+        let mut with_match = base.clone();
+        with_match.row_filter.mode = SpreadsheetRowFilterMode::MatchColumnValue;
+        with_match.row_filter.column_index = 0;
+        with_match.row_filter.match_equals = String::from("1");
+        assert!(!with_match.supports_live_link());
+
+        let mut with_decimate = base.clone();
+        with_decimate.row_filter.decimate_every_k = Some(2);
+        assert!(!with_decimate.supports_live_link());
+
+        let mut std_match_and_decimate = base;
+        std_match_and_decimate.reshape.kind = SpreadsheetReshapeKind::StandardGrid;
+        std_match_and_decimate.row_filter.mode = SpreadsheetRowFilterMode::MatchColumnValue;
+        std_match_and_decimate.row_filter.column_index = 0;
+        std_match_and_decimate.row_filter.match_equals = String::from("1");
+        std_match_and_decimate.row_filter.decimate_every_k = Some(2);
+        assert!(!std_match_and_decimate.supports_live_link());
     }
 }

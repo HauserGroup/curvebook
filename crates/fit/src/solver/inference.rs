@@ -10,6 +10,7 @@
 //! - Motulsky, H. J. & Brown, R. E. (2006). Detecting outliers when fitting data with nonlinear regression – a new method based on robust nonlinear regression and the false discovery rate. *BMC Bioinformatics* 7, 123.
 
 use curvebook_doc::{CiBound, FitMethod};
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::f_sf;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::special::{deviance_bd0, ln_gamma};
@@ -304,7 +305,7 @@ pub(in crate::solver) fn compute_studentized_residuals(
                     h += ja * mat_get(cov_u, a, b) * mat_get(j_mat, i, b);
                 }
             }
-            h.clamp(0.0, 1.0 - 1e-12)
+            h.clamp_or_lo(0.0, 1.0 - 1e-12)
         } else {
             0.0
         };

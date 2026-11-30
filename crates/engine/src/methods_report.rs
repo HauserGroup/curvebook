@@ -4,6 +4,7 @@
 //! [`ReportFormat::Latex`] narratives directly from stored [`AnalysisSpec`], [`DataSheet`],
 //! and [`ResultSheet`] records without mutating any stored numbers.
 
+use curvebook_math::SafeClamp;
 use std::fmt::Write as _;
 
 use curvebook_doc::{
@@ -1518,9 +1519,98 @@ fn describe_ancova(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&DataShe
         let has_ci = result_has_posthoc_ci(res);
         runs.push(plain(" Covariate-adjusted pairwise group comparisons: "));
         runs.extend(describe_multiplicity_runs(&s.multiplicity, has_ci));
-        append_control_clause(&mut runs, &s.multiplicity, source_ds);
+        append_ancova_control_clause(&mut runs, s, res, source_ds);
     }
     vec![ReportBlock::Paragraph(runs)]
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn ancova_cell_category_label(cell: &Cell) -> Option<String> {
+    if cell.excluded {
+        return None;
+    }
+    match &cell.value {
+        curvebook_doc::CellValue::Empty => None,
+        curvebook_doc::CellValue::Text(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+        }
+        curvebook_doc::CellValue::Number(v) if v.is_finite() => {
+            let vn = if *v == 0.0 { 0.0 } else { *v };
+            let rounded = vn.round();
+            if (vn - rounded).abs() <= 1e-12 && rounded.abs() < 1e15 { Some(format!("{}", rounded as i64)) } else { Some(format!("{vn}")) }
+        }
+        _ => None,
+    }
+}
+
+fn ancova_group_levels(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<String> {
+    if let Some(tab) = res.tabs.iter().find(|t| t.id == "ancova-adjusted-means")
+        && !tab.row_labels.is_empty()
+    {
+        return tab.row_labels.clone();
+    }
+    let Some(ds) = source_ds else {
+        return Vec::new();
+    };
+    match &ds.archetype {
+        TableArchetype::MultipleVariables(mv) => {
+            let Some(y_var) = mv.variables.get(s.response_column) else {
+                return Vec::new();
+            };
+            let Some(g_var) = mv.variables.get(s.group_column) else {
+                return Vec::new();
+            };
+            let mut levels = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for r in 0..mv.row_count() {
+                let Some(_) = y_var.cells.get(r).and_then(Cell::active_number).filter(|v| v.is_finite()) else {
+                    continue;
+                };
+                let Some(g_lbl) = g_var.cells.get(r).and_then(ancova_cell_category_label) else {
+                    continue;
+                };
+                let covs_ok = s
+                    .covariate_columns
+                    .iter()
+                    .all(|&c| mv.variables.get(c).and_then(|v| v.cells.get(r)).and_then(Cell::active_number).is_some_and(f64::is_finite));
+                if covs_ok && seen.insert(g_lbl.clone()) {
+                    levels.push(g_lbl);
+                }
+            }
+            if levels.len() >= 2 { levels } else { g_var.ordered_levels_with(&g_var.level_order).into_iter().map(|lv| lv.level).collect() }
+        }
+        TableArchetype::Xy(xy) => {
+            let selected: Vec<usize> = if res.analysis.selected_data_sets.is_empty() {
+                (0..xy.data_sets.len()).collect()
+            } else {
+                res.analysis.selected_data_sets.iter().copied().filter(|&c| c < xy.data_sets.len()).collect()
+            };
+            selected.into_iter().map(|c| column_title_at(Some(ds), c)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn append_ancova_control_clause(runs: &mut Vec<TextRun>, s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) {
+    let levels = ancova_group_levels(s, res, source_ds);
+    let level_at = |idx: usize| levels.get(idx).cloned().unwrap_or_else(|| format!("Group {}", idx + 1));
+    if let Some(control_idx) = s.multiplicity.effective_control_column() {
+        runs.push(plain(" Control group level for post-hoc comparisons: "));
+        runs.push(code(level_at(control_idx)));
+        runs.push(plain("."));
+    } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
+        runs.push(plain(format!(" Planned pairwise comparisons evaluated {} selected group pair(s): ", pairs.len())));
+        for (idx, &(a, b)) in pairs.iter().enumerate() {
+            if idx > 0 {
+                runs.push(plain(", "));
+            }
+            runs.push(code(level_at(a)));
+            runs.push(plain(" vs. "));
+            runs.push(code(level_at(b)));
+        }
+        runs.push(plain("."));
+    }
 }
 
 fn append_welch_posthoc_runs(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, res: &ResultSheet, source_ds: Option<&DataSheet>, has_ci: bool) {
@@ -1762,7 +1852,11 @@ fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds
         runs.push(plain("Post-hoc pairwise comparisons were not requested (none computed)."));
     } else {
         runs.extend(describe_multiplicity_runs(&s.multiplicity, result_has_posthoc_ci(res)));
-        if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
+        if !s.multifactor_columns.is_empty()
+            && let Some(TableArchetype::MultipleVariables(mv)) = source_ds.map(|ds| &ds.archetype)
+        {
+            append_mv_factorial_control_clause(&mut runs, s, mv);
+        } else if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
             match s.control_factor {
                 Some(0) => {
                     let ctrl_lbl = match source_ds.map(|ds| &ds.archetype) {
@@ -1796,6 +1890,60 @@ fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds
         }
     }
     vec![ReportBlock::Paragraph(runs)]
+}
+
+fn append_mv_factorial_control_clause(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, mv: &curvebook_doc::MultipleVariablesTable) {
+    let factor_levels: Vec<Vec<String>> = s
+        .multifactor_columns
+        .iter()
+        .map(|&col_idx| {
+            mv.variables
+                .get(col_idx)
+                .map(|var| var.ordered_levels_with(&var.level_order).into_iter().map(|lv| lv.level).collect())
+                .unwrap_or_default()
+        })
+        .collect();
+
+    if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
+        let (target_f, ctrl_lbl) = if let Some(f) = s.control_factor {
+            let lbl = factor_levels.get(f).and_then(|lv| lv.get(ctrl_idx)).cloned().unwrap_or_else(|| format!("Level {}", ctrl_idx + 1));
+            (f, lbl)
+        } else if let Some((f, lbl)) =
+            factor_levels.iter().enumerate().find_map(|(f, lv)| (lv.len() >= 2).then(|| lv.get(ctrl_idx).cloned().map(|lbl| (f, lbl))).flatten())
+        {
+            (f, lbl)
+        } else {
+            (0, format!("Level {}", ctrl_idx + 1))
+        };
+        runs.push(plain(format!(" Control factor-{} level for post-hoc comparisons: ", target_f + 1)));
+        runs.push(code(ctrl_lbl));
+        runs.push(plain("."));
+    } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
+        let (target_f, levels) = if let Some(f) = s.control_factor {
+            (Some(f), factor_levels.get(f))
+        } else if let Some((f, lv)) =
+            factor_levels.iter().enumerate().find(|(_, lv)| lv.len() >= 2 && pairs.iter().all(|&(a, b)| lv.get(a).is_some() && lv.get(b).is_some()))
+        {
+            (Some(f), Some(lv))
+        } else {
+            (None, None)
+        };
+        let factor_desc = match target_f {
+            Some(f) => format!("factor-{}", f + 1),
+            None => String::from("factor"),
+        };
+        let level_at = |idx: usize| levels.and_then(|lv| lv.get(idx)).cloned().unwrap_or_else(|| format!("Level {}", idx + 1));
+        runs.push(plain(format!(" Planned pairwise comparisons evaluated {} selected {factor_desc} pair(s): ", pairs.len())));
+        for (idx, &(a, b)) in pairs.iter().enumerate() {
+            if idx > 0 {
+                runs.push(plain(", "));
+            }
+            runs.push(code(level_at(a)));
+            runs.push(plain(" vs. "));
+            runs.push(code(level_at(b)));
+        }
+        runs.push(plain("."));
+    }
 }
 
 fn describe_nested(s: &NestedAnalysisSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
@@ -2447,7 +2595,7 @@ fn resolve_mi_effective_settings(res: &ResultSheet, requested_m: usize, requeste
     if matches!(res.status, ResultStatus::Failed { .. }) {
         return (requested_m, requested_iters);
     }
-    (requested_m.clamp(2, 50), requested_iters.clamp(1, 100))
+    (requested_m.clamp_or_lo(2, 50), requested_iters.clamp_or_lo(1, 100))
 }
 
 fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
@@ -4057,6 +4205,7 @@ fn format_result_cell(cell: &ResultCell, p_format: PValueFormat, alpha: f64) -> 
             let suf = units.as_deref().map_or_else(String::new, |u| format!(" {u}"));
             vec![plain(format!("{pre}{}{suf}", format_stat_value(*value)))]
         }
+        ResultCell::Integer(n) => vec![plain(n.to_string())],
         ResultCell::ConfidenceInterval { lower, upper } => {
             if matches!(lower, CiBound::Unavailable) && matches!(upper, CiBound::Unavailable) {
                 return vec![plain("Unavailable")];
@@ -4371,7 +4520,7 @@ fn p_format_label(fmt: PValueFormat) -> String {
         PValueFormat::Apa => String::from("APA style (3 decimals, no leading zero)"),
         PValueFormat::Nejm => String::from("NEJM style (3 decimals with leading zero)"),
         PValueFormat::Custom { decimals, scientific_below } => {
-            let clamped_decimals = decimals.clamp(1, 15);
+            let clamped_decimals = decimals.clamp_or_lo(1, 15);
             match scientific_below.filter(|v| v.is_finite() && *v > 0.0) {
                 Some(thresh) => format!("custom ({clamped_decimals} decimals, scientific below {})", format_exact_float(thresh)),
                 None => format!("custom ({clamped_decimals} decimals)"),
@@ -5079,10 +5228,7 @@ fn render_block_latex(block: &ReportBlock, out: &mut String) {
 fn power_summary_tab_number(res: &ResultSheet, row_label: &str) -> Option<f64> {
     let tab = res.tabs.iter().find(|t| t.id == "power-summary")?;
     let idx = tab.row_labels.iter().position(|lbl| lbl == row_label)?;
-    match tab.rows.get(idx)?.first()? {
-        ResultCell::Number { value, .. } if value.is_finite() => Some(*value),
-        _ => None,
-    }
+    tab.rows.get(idx)?.first()?.as_f64().filter(|v| v.is_finite())
 }
 
 fn resolve_effective_power_spec(doc: &ProjectDocument, res: &ResultSheet, base: &PowerAnalysisSpec) -> PowerAnalysisSpec {

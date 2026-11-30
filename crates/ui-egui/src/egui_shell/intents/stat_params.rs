@@ -5,6 +5,7 @@ use curvebook_doc::{
     TwoGroupMethod,
 };
 use curvebook_engine::EngineError;
+use curvebook_math::SafeClamp;
 
 use super::{AnalyzePickerIntent, ContingencyCiTarget, DiagToggleFlag, StatParamsIntent, UiIntentOutcome};
 use crate::UiApp;
@@ -57,9 +58,9 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
         AnalyzePickerIntent::StepOutlierParam { delta } => {
             let an = &mut app.canvas_dialogs.analyze;
             if an.outlier_method == "grubbs" {
-                an.outlier_alpha = (an.outlier_alpha + delta).clamp(0.001, 0.25);
+                an.outlier_alpha = (an.outlier_alpha + delta).clamp_or_lo(0.001, 0.25);
             } else {
-                an.outlier_fdr_q_percent = (an.outlier_fdr_q_percent + delta).clamp(0.1, 20.0);
+                an.outlier_fdr_q_percent = (an.outlier_fdr_q_percent + delta).clamp_or_lo(0.1, 20.0);
             }
         }
         AnalyzePickerIntent::ToggleOutlierIterative => {
@@ -72,7 +73,7 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
             app.canvas_dialogs.analyze.pvalue_stack_method = method;
         }
         AnalyzePickerIntent::SetPValueStackThreshold { threshold } => {
-            app.canvas_dialogs.analyze.pvalue_stack_threshold = threshold.clamp(0.001, 0.50);
+            app.canvas_dialogs.analyze.pvalue_stack_threshold = threshold.clamp_or_lo(0.001, 0.50);
         }
         AnalyzePickerIntent::SetPValueStackColumn { column } => {
             app.canvas_dialogs.analyze.pvalue_stack_column = column;
@@ -353,31 +354,31 @@ fn step_multiplicity_threshold(app: &mut UiApp, delta: f64) {
     let mut changed = false;
     match &mut updated {
         AnalysisKind::OneWayAnova(a) => {
-            a.multiplicity.threshold = (a.multiplicity.threshold + delta).clamp(0.001, 0.50);
+            a.multiplicity.threshold = (a.multiplicity.threshold + delta).clamp_or_lo(0.001, 0.50);
             changed = true;
         }
         AnalysisKind::Ancova(a) => {
-            a.multiplicity.threshold = (a.multiplicity.threshold + delta).clamp(0.001, 0.50);
+            a.multiplicity.threshold = (a.multiplicity.threshold + delta).clamp_or_lo(0.001, 0.50);
             changed = true;
         }
         AnalysisKind::FactorialAnova(f) => {
-            f.multiplicity.threshold = (f.multiplicity.threshold + delta).clamp(0.001, 0.50);
+            f.multiplicity.threshold = (f.multiplicity.threshold + delta).clamp_or_lo(0.001, 0.50);
             changed = true;
         }
         AnalysisKind::NestedComparison(n) => {
-            n.multiplicity.threshold = (n.multiplicity.threshold + delta).clamp(0.001, 0.50);
+            n.multiplicity.threshold = (n.multiplicity.threshold + delta).clamp_or_lo(0.001, 0.50);
             changed = true;
         }
         AnalysisKind::MultipleRowTTests(m) => {
-            m.multiplicity.threshold = (m.multiplicity.threshold + delta).clamp(0.001, 0.50);
+            m.multiplicity.threshold = (m.multiplicity.threshold + delta).clamp_or_lo(0.001, 0.50);
             changed = true;
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
-            multiplicity.threshold = (multiplicity.threshold + delta).clamp(0.001, 0.50);
+            multiplicity.threshold = (multiplicity.threshold + delta).clamp_or_lo(0.001, 0.50);
             changed = true;
         }
         AnalysisKind::PValueStack(ps) => {
-            ps.threshold = (ps.threshold + delta).clamp(0.001, 0.50);
+            ps.threshold = (ps.threshold + delta).clamp_or_lo(0.001, 0.50);
             changed = true;
         }
         _ => {}
@@ -477,7 +478,7 @@ fn step_pvalue_digits(app: &mut UiApp, delta: i32) -> Result<(), EngineError> {
         PValueFormat::Custom { decimals, .. } => i32::from(decimals),
         _ => 4,
     };
-    let next = u8::try_from((cur + delta).clamp(1, 9)).unwrap_or(4);
+    let next = u8::try_from((cur + delta).clamp_or_lo(1, 9)).unwrap_or(4);
     app.canvas_dialogs.edit_params.set_p_value_decimals(next).map_err(conflict)
 }
 

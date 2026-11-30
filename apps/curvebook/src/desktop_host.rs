@@ -4,6 +4,7 @@
 //! OS chrome/menu dispatch, IME text composition, trackpad gesture inertia, file drop routing,
 //! clipboard pasteboard integration, isolated crash-recovery journals, and JSONL playback.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
@@ -454,27 +455,29 @@ fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, String> {
         FormatKind::ProjectDir | FormatKind::Archive => {
             let payload =
                 importer.import_path(path, &ImportOptions::default()).map_err(|err| format!("failed to open `{}`: {err}", path.display()))?;
-            let doc = payload.into_document().ok_or_else(|| format!("archive `{}` did not decode a project document", path.display()))?;
+            let mut doc = payload.into_document().ok_or_else(|| format!("archive `{}` did not decode a project document", path.display()))?;
+            let import_warnings = curvebook_engine::normalize_loaded_document(&mut doc)
+                .into_iter()
+                .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg))
+                .collect();
             Ok(LoadedPathPayload::Project {
                 doc: Box::new(doc),
                 archive_path: Some(path.to_path_buf()),
                 clean_archive: true,
-                import_warnings: Vec::new(),
+                import_warnings,
                 import_command_id: None,
             })
         }
         FormatKind::Template => {
             let bytes = curvebook_platform::fs::read_regular_file_bytes(path, MAX_ARCHIVE_FILE_BYTES)
                 .map_err(|err| format!("failed to read `{}`: {err}", path.display()))?;
-            let doc =
+            let mut doc =
                 instantiate_template_bytes(&bytes, None).map_err(|err| format!("failed to instantiate template `{}`: {err}", path.display()))?;
-            Ok(LoadedPathPayload::Project {
-                doc: Box::new(doc),
-                archive_path: None,
-                clean_archive: false,
-                import_warnings: Vec::new(),
-                import_command_id: None,
-            })
+            let import_warnings = curvebook_engine::normalize_loaded_document(&mut doc)
+                .into_iter()
+                .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg))
+                .collect();
+            Ok(LoadedPathPayload::Project { doc: Box::new(doc), archive_path: None, clean_archive: false, import_warnings, import_command_id: None })
         }
         FormatKind::ForeignProject => {
             let payload =
@@ -688,7 +691,7 @@ fn maybe_renew_journal_lease_periodically(journal: &mut CrashRecoveryJournal<Dir
         return;
     }
     let now_ms = current_epoch_ms();
-    let interval_ms = (journal.lease().ttl_ms / 4).clamp(1, RECOVERY_LEASE_MAX_RENEW_INTERVAL_MS);
+    let interval_ms = (journal.lease().ttl_ms / 4).clamp_or_lo(1, RECOVERY_LEASE_MAX_RENEW_INTERVAL_MS);
     if now_ms.saturating_sub(journal.lease().acquired_epoch_ms) >= interval_ms
         && let Err(err) = journal.renew_lease(now_ms)
     {

@@ -10,6 +10,7 @@
 //!   377-393.
 
 use curvebook_doc::PcaRetentionRule;
+use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, svd};
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::SummaryMoments;
@@ -121,7 +122,7 @@ pub fn compute_pca_extra_matrices(data: &DenseMatrix, pca: &PcaResult) -> Result
         for j in 0..k_comp {
             let load = pca.loadings[i][j];
             let ev = pca.eigenvalues[j];
-            variable_cos2[i][j] = if var_i > 0.0 { (load * load * ev / var_i).clamp(0.0, 1.0) } else { 0.0 };
+            variable_cos2[i][j] = if var_i > 0.0 { (load * load * ev / var_i).clamp_or_lo(0.0, 1.0) } else { 0.0 };
         }
     }
     Ok(PcaExtraMatrices { scaled_data, cov_or_corr, variable_cos2 })

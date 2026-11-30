@@ -13,6 +13,7 @@
 //! - Kenward, M. G., & Roger, J. H. (1997). Small sample inference for fixed effects from
 //!   restricted maximum likelihood. *Biometrics* 53(3):983–997. doi:10.2307/2533558
 
+use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
@@ -975,7 +976,7 @@ impl RemlContrastModel {
         let grad: Vec<f64> = self.phi_m_phi.iter().map(|pmp| quad_form(&l, pmp)).collect();
         let wg = self.w_info_inv.matvec(&grad)?;
         let denom = dot_slice(&grad, &wg);
-        let df = if v > 0.0 && denom > 1e-30 * v * v { (2.0 * v * v / denom).clamp(1.0, self.n_minus_p) } else { self.n_minus_p };
+        let df = if v > 0.0 && denom > 1e-30 * v * v { (2.0 * v * v / denom).clamp_or_lo(1.0, self.n_minus_p) } else { self.n_minus_p };
 
         let y2 = self.y_scale * self.y_scale;
         let cov_l_raw = cov_mat.matvec(&l)?;
@@ -1203,7 +1204,7 @@ pub(in crate::anova) fn compare_independent_newman_keuls(
         } else {
             raw_p[orig_idx]
         };
-        running_max = running_max.max(cand).max(raw_p[orig_idx]).clamp(0.0, 1.0);
+        running_max = running_max.max(cand).max(raw_p[orig_idx]).clamp_or_lo(0.0, 1.0);
         adj_vec[orig_idx] = running_max;
     }
 
@@ -1293,7 +1294,7 @@ pub(in crate::anova) fn compare_independent_contrast_family_with_memo(
         let mut out = Vec::with_capacity(m);
         for (idx, e) in entries.iter().enumerate() {
             let ci = if report_ci && !matches!(proc_req, MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan) {
-                let tc = student_t_two_sided_isf(ci_alpha.clamp(1e-12, 0.9999), e.df)?;
+                let tc = student_t_two_sided_isf(ci_alpha.clamp_or_lo(1e-12, 0.9999), e.df)?;
                 Some((e.diff - tc * e.se, e.diff + tc * e.se))
             } else {
                 None
@@ -1383,7 +1384,7 @@ pub(in crate::anova) fn compare_independent_contrast_family_with_memo(
             for (idx, e) in entries.iter().enumerate() {
                 let ci = match (report_ci, per_alpha) {
                     (true, Some(a)) => {
-                        let tc = student_t_two_sided_isf(a.clamp(1e-12, 0.9999), e.df)?;
+                        let tc = student_t_two_sided_isf(a.clamp_or_lo(1e-12, 0.9999), e.df)?;
                         Some((e.diff - tc * e.se, e.diff + tc * e.se))
                     }
                     _ => None,
@@ -1585,7 +1586,7 @@ pub(in crate::anova) fn compare_contrast_family_with_memo(
         MultiplicityProcedure::Duncan => Ok((compare_contrast_newman_keuls(&eval, threshold, crit_memo, true)?, None)),
         MultiplicityProcedure::Scheffe => {
             let df1 = k.saturating_sub(1).max(1) as f64;
-            let slice_ci_alpha = if n_slices > 1 { -((-ci_alpha.clamp(1e-12, 0.9999)).ln_1p() / (n_slices as f64)).exp_m1() } else { ci_alpha };
+            let slice_ci_alpha = if n_slices > 1 { -((-ci_alpha.clamp_or_lo(1e-12, 0.9999)).ln_1p() / (n_slices as f64)).exp_m1() } else { ci_alpha };
             let mut out = Vec::with_capacity(eval.pairs.len());
             for &(i, j, ref est) in &eval.pairs {
                 let (t_stat, raw_p, adj_p) = if est.se > 0.0 {
@@ -1593,8 +1594,8 @@ pub(in crate::anova) fn compare_contrast_family_with_memo(
                     let rp = student_t_two_sided_p(t, est.df)?;
                     let ap_slice = f_sf((t * t) / df1, df1, est.df)?;
                     let ap = if n_slices > 1 {
-                        let pc = ap_slice.clamp(0.0, 1.0);
-                        if pc >= 1.0 { 1.0 } else { (-((n_slices as f64) * (-pc).ln_1p()).exp_m1()).clamp(pc, 1.0) }
+                        let pc = ap_slice.clamp_or_lo(0.0, 1.0);
+                        if pc >= 1.0 { 1.0 } else { (-((n_slices as f64) * (-pc).ln_1p()).exp_m1()).clamp_or_lo(pc, 1.0) }
                     } else {
                         ap_slice
                     };
@@ -1604,7 +1605,7 @@ pub(in crate::anova) fn compare_contrast_family_with_memo(
                     (st, rp, rp)
                 };
                 let ci = if report_ci {
-                    let s_crit = (df1 * f_isf(slice_ci_alpha.clamp(1e-12, 0.9999), df1, est.df)?).max(0.0).sqrt();
+                    let s_crit = (df1 * f_isf(slice_ci_alpha.clamp_or_lo(1e-12, 0.9999), df1, est.df)?).max(0.0).sqrt();
                     Some((est.diff - s_crit * est.se, est.diff + s_crit * est.se))
                 } else {
                     None
@@ -1706,7 +1707,7 @@ pub(in crate::anova) fn factor_loadings_from_cov_vectors(pairs: &[(usize, usize,
     let sum_s: f64 = log_row_sums.iter().sum();
     let offset = sum_s / (2.0 * ((m - 1) as f64));
     let denom_m = (m - 2) as f64;
-    let loadings: Vec<f64> = log_row_sums.iter().map(|&sa| ((sa - offset) / denom_m).exp().clamp(0.0, 0.999_999)).collect();
+    let loadings: Vec<f64> = log_row_sums.iter().map(|&sa| ((sa - offset) / denom_m).exp().clamp_or_lo(0.0, 0.999_999)).collect();
     for a in 0..m {
         for b in (a + 1)..m {
             if (rhos[a][b] - loadings[a] * loadings[b]).abs() > 1e-4 {
@@ -1730,7 +1731,7 @@ pub(in crate::anova) fn resolve_dunnett_loadings(pairs: &[(usize, usize, Contras
             pairs
                 .iter()
                 .map(|(_, _, e)| match e.ctrl_var_pair {
-                    Some((v_tr, v_ctrl)) if v_tr + v_ctrl > 0.0 => (v_ctrl / (v_tr + v_ctrl)).sqrt().clamp(0.0, 0.999_999),
+                    Some((v_tr, v_ctrl)) if v_tr + v_ctrl > 0.0 => (v_ctrl / (v_tr + v_ctrl)).sqrt().clamp_or_lo(0.0, 0.999_999),
                     _ => 0.0,
                 })
                 .collect(),
@@ -1804,12 +1805,12 @@ pub(in crate::anova) fn compare_contrast_dunnett(
     };
 
     let df_joint = eval.pairs.iter().map(|(_, _, e)| e.df).fold(f64::INFINITY, f64::min).max(1.0);
-    let slice_ci_alpha = if n_slices > 1 { -((-ci_alpha.clamp(1e-12, 0.9999)).ln_1p() / (n_slices as f64)).exp_m1() } else { ci_alpha };
+    let slice_ci_alpha = if n_slices > 1 { -((-ci_alpha.clamp_or_lo(1e-12, 0.9999)).ln_1p() / (n_slices as f64)).exp_m1() } else { ci_alpha };
     let d_crit = if report_ci {
         Some(if m == 1 {
-            student_t_two_sided_isf(slice_ci_alpha.clamp(1e-12, 0.9999), df_joint)?
+            student_t_two_sided_isf(slice_ci_alpha.clamp_or_lo(1e-12, 0.9999), df_joint)?
         } else {
-            dunnett_two_sided_crit_loadings(slice_ci_alpha.clamp(1e-12, 0.9999), df_joint, &loadings)?
+            dunnett_two_sided_crit_loadings(slice_ci_alpha.clamp_or_lo(1e-12, 0.9999), df_joint, &loadings)?
         })
     } else {
         None
@@ -1822,8 +1823,8 @@ pub(in crate::anova) fn compare_contrast_dunnett(
             let rp = student_t_two_sided_p(t, est.df)?;
             let ap_slice = if m == 1 { rp } else { dunnett_two_sided_p_loadings(t.abs(), df_joint, &loadings)? };
             let ap = if n_slices > 1 {
-                let pc = ap_slice.clamp(0.0, 1.0);
-                if pc >= 1.0 { 1.0 } else { (-((n_slices as f64) * (-pc).ln_1p()).exp_m1()).clamp(pc, 1.0) }
+                let pc = ap_slice.clamp_or_lo(0.0, 1.0);
+                if pc >= 1.0 { 1.0 } else { (-((n_slices as f64) * (-pc).ln_1p()).exp_m1()).clamp_or_lo(pc, 1.0) }
             } else {
                 ap_slice
             };
@@ -1943,7 +1944,7 @@ pub(in crate::anova) fn compare_contrast_newman_keuls(
             if hi + 1 < k {
                 adj = adj.max(p_mat[lo][hi + 1]);
             }
-            p_mat[lo][hi] = adj.clamp(0.0, 1.0);
+            p_mat[lo][hi] = adj.clamp_or_lo(0.0, 1.0);
         }
     }
 
@@ -2487,7 +2488,7 @@ fn evaluate_cell_pair_family(
         });
         let n_slices = n_slices.max(1);
         let df1 = k_means.saturating_sub(1).max(1) as f64;
-        let slice_ci_alpha = if n_slices > 1 { -((-ci_alpha.clamp(1e-12, 0.9999)).ln_1p() / (n_slices as f64)).exp_m1() } else { ci_alpha };
+        let slice_ci_alpha = if n_slices > 1 { -((-ci_alpha.clamp_or_lo(1e-12, 0.9999)).ln_1p() / (n_slices as f64)).exp_m1() } else { ci_alpha };
         let mut out_det = Vec::with_capacity(labels_owned.len());
         for (id_a, id_b, label_a, label_b, est) in labels_owned {
             let (t_stat, raw_p, adj_p) = if est.se > 0.0 {
@@ -2495,8 +2496,8 @@ fn evaluate_cell_pair_family(
                 let rp = student_t_two_sided_p(t, est.df)?;
                 let ap_slice = f_sf((t * t) / df1, df1, est.df)?;
                 let ap = if n_slices > 1 {
-                    let pc = ap_slice.clamp(0.0, 1.0);
-                    if pc >= 1.0 { 1.0 } else { (-((n_slices as f64) * (-pc).ln_1p()).exp_m1()).clamp(pc, 1.0) }
+                    let pc = ap_slice.clamp_or_lo(0.0, 1.0);
+                    if pc >= 1.0 { 1.0 } else { (-((n_slices as f64) * (-pc).ln_1p()).exp_m1()).clamp_or_lo(pc, 1.0) }
                 } else {
                     ap_slice
                 };
@@ -2506,7 +2507,7 @@ fn evaluate_cell_pair_family(
                 (st, p, p)
             };
             let ci = if mult_spec.report_confidence_intervals {
-                let s_crit = (df1 * f_isf(slice_ci_alpha.clamp(1e-12, 0.9999), df1, est.df)?).max(0.0).sqrt();
+                let s_crit = (df1 * f_isf(slice_ci_alpha.clamp_or_lo(1e-12, 0.9999), df1, est.df)?).max(0.0).sqrt();
                 Some((est.diff - s_crit * est.se, est.diff + s_crit * est.se))
             } else {
                 None

@@ -11,6 +11,7 @@
 //! PruneRows -> chained PCA + Clustering (`WF-05`),
 //! PruneRows -> chained Descriptive + Kaplan-Meier + Multiple Imputation quantitative delta (`WF-06`).
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -488,7 +489,7 @@ fn wf03_human_column_brushing_format_and_undo_redo() -> TestRes {
     let canvas_rect = run.frame_meta().find_by_widget_id("canvas.viewport").ok_or_else(|| String::from("missing canvas.viewport"))?.clipped_rect;
     let fit_scale = ((canvas_rect.width() - 28.0).max(40.0) / (scene.width_pt.max(60.0) as f32))
         .min((canvas_rect.height() - 28.0).max(40.0) / (scene.height_pt.max(60.0) as f32))
-        .clamp(0.2, 4.0);
+        .clamp_or_lo(0.2, 4.0);
     let paper_min = egui::pos2(
         canvas_rect.center().x - (scene.width_pt as f32) * fit_scale * 0.5,
         canvas_rect.center().y - (scene.height_pt as f32) * fit_scale * 0.5,

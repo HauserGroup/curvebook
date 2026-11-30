@@ -4,6 +4,7 @@
 //! Shared as the single canonical definition across `curvebook-math` (`L0`), `curvebook-doc`
 //! (`L1`), and downstream statistical/fitting/chart crates (`L2`).
 
+use crate::SafeClamp;
 use crate::error::MathError;
 
 /// Validated statistical confidence level in `[0.01, 99.99]` percent (`alpha in [0.0001, 0.9999]`).
@@ -111,7 +112,7 @@ impl PValueFormat {
     /// Construct a [`Self::Custom`] preset with `decimals` clamped to `1..=15` and finite positive `scientific_below`.
     #[must_use]
     pub fn new_custom(decimals: u8, scientific_below: Option<f64>) -> Self {
-        let clamped_decimals = decimals.clamp(1, 15);
+        let clamped_decimals = decimals.clamp_or_lo(1, 15);
         let cutoff = scientific_below.filter(|&v| v.is_finite() && v > 0.0);
         Self::Custom { decimals: clamped_decimals, scientific_below: cutoff }
     }
@@ -209,13 +210,13 @@ impl PValueFormat {
                 }
             }
             Self::Custom { decimals, scientific_below } => {
-                let d = usize::from(decimals.clamp(1, 15));
+                let d = usize::from(decimals.clamp_or_lo(1, 15));
                 if let Some(thresh) = scientific_below
                     && thresh.is_finite()
                     && p > 0.0
                     && p < thresh
                 {
-                    let sig = d.clamp(2, 6);
+                    let sig = d.clamp_or_lo(2, 6);
                     return format!("{p:.sig$e}");
                 }
                 let floor = 10.0_f64.powi(-(d as i32));

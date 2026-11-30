@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use curvebook_doc::{NonlinearFitSpec, ResultStatus};
-use curvebook_fit::{DslEquationKind, FitError, FitStatus, HookContext, ParameterNote, ParametricModel, SolverConfig, fit_nonlinear};
+use curvebook_fit::{
+    CompiledDslModel, DslEquationKind, FitError, FitStatus, HookContext, ParameterNote, ParametricModel, SolverConfig, fit_nonlinear,
+};
 use curvebook_testkit::assert_approx_eq;
 
 use crate::common::{
@@ -415,4 +417,67 @@ fn dsl_constraints_strict_bounds_prose_step_budgets_and_allosteric_extreme() {
     let m_allo = get_builtin_model("allosteric_modulator_competition").unwrap();
     let y_ext = m_allo.eval(&[10.0], &[100.0, -300.0, -310.0, 1.0, 1.0], 0);
     assert_eq!(y_ext, Some(0.0), "FT-22: extreme log_u > 300 must smoothly approach 0.0, got {y_ext:?}");
+}
+
+#[test]
+fn t1b1_implicit_dsl_transforms_and_fit_enforce_actual_vm_step_budgets() {
+    // Regression for T1B-1: implicit `Y[...]`/`X[...]` transforms must be metered by actual VM steps
+    // across every f(y) evaluation, and whole fits must abort with `FitError::ImplicitSolveFailed`.
+    let mut padding = String::new();
+    for _ in 0..800 {
+        padding.push_str(" + Y - Y");
+    }
+    let mut big_src = format!("Y - A * X{padding} = 0\n[Transforms]\n");
+    for i in 0..20 {
+        big_src.push_str(&format!("TY{i} = Y[{}.0]\n", i + 1));
+    }
+    let m_big = CompiledDslModel::compile("t1b1_big_implicit_transforms", &big_src).expect("compile big implicit");
+    // Exact implicit root of `y - A*x = 0` at A=2, x=1..20 is y=2*x, yet each f(y) runs ~3,200+ VM steps,
+    // so 100k transform steps cannot possibly complete all 20 (each takes >30 evals * 3200 > 100k steps -> dropped).
+    let t0 = Instant::now();
+    let derived = m_big.derived_transforms_for_dataset(&[2.0], 0);
+    assert!(t0.elapsed().as_secs_f64() < 1.0, "metered implicit transform took {:?}", t0.elapsed());
+    assert!(
+        derived.len() < 20,
+        "T1B-1: flat 64-step lie previously let dozens of heavy implicit transforms run; metered budget must reject, got {} entries",
+        derived.len()
+    );
+
+    // Legitimate small implicit equation with `Y[...]` and `X[...]` transforms still succeeds accurately.
+    let m_ok = CompiledDslModel::compile("t1b1_ok_implicit", "Y + 0.1 * Y^3 - A * X = 0\n[Transforms]\nYAt1 = Y[1.0]\nXAtY1_1 = X[1.1]\n")
+        .expect("compile ok implicit");
+    let ok_derived = m_ok.derived_transforms_for_dataset(&[1.1], 0);
+    assert_eq!(ok_derived.len(), 2, "normal implicit transforms must fit within budget: {ok_derived:?}");
+    let y_at_1 = ok_derived.iter().find(|d| d.name == "YAt1").unwrap().value;
+    // oracle: y + 0.1*y^3 = 1.1*1.0 -> exact y = 1.0
+    assert!((y_at_1 - 1.0).abs() < 1e-10, "YAt1={y_at_1}");
+    let x_at_y = ok_derived.iter().find(|d| d.name == "XAtY1_1").unwrap().value;
+    // oracle: for y = 1.1, x = (1.1 + 0.1*1.1^3) / 1.1 = 1.121
+    assert!((x_at_y - 1.121).abs() < 1e-9, "XAtY1_1={x_at_y}");
+
+    // Whole-run fit budget aborts an expensive non-convergent large implicit DSL fit with typed `ImplicitSolveFailed`.
+    let mut big_pad = String::new();
+    for _ in 0..200 {
+        big_pad.push_str(" + X - X");
+    }
+    let mut no_root_big = String::from("L0 = X");
+    for idx in 1..=20 {
+        no_root_big.push_str(&format!("\nL{idx} = L{}{big_pad}", idx - 1));
+    }
+    no_root_big.push_str("\nY^2 + 1 + A * (X - L20) = 0\n[InitialValues]\nA = 1.0\n");
+    let m_heavy_fit = CompiledDslModel::compile("t1b1_heavy_implicit_fit", &no_root_big).expect("compile heavy implicit");
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let ys = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let t_fit = Instant::now();
+    let res = fit_nonlinear(
+        &m_heavy_fit,
+        &[series_xy(0, "Heavy", &xs, &ys)],
+        &HookContext::default(),
+        &SolverConfig { compute_profile_ci: false, compute_bands: false, ..SolverConfig::default() },
+    );
+    assert!(t_fit.elapsed().as_secs_f64() < 5.0, "whole-run budget took {:?}", t_fit.elapsed());
+    assert!(
+        matches!(res, Err(FitError::ImplicitSolveFailed { .. })),
+        "T1B-1: heavy implicit fit exhausting whole-run VM budget must return FitError::ImplicitSolveFailed, got {res:?}"
+    );
 }

@@ -43,7 +43,11 @@ fn r1_s03_05_hypergeometric_functions_converge_or_return_none_strictly() {
     let exp2_p = 3.0_f64.ln() / 2.0;
     assert!((m2.eval(&[-2.0], &[], 0).unwrap() - exp2_p).abs() / exp2_p < 1e-12);
 
-    assert!(m2.eval(&[0.999_999_9], &[], 0).is_none());
+    // T2A2-2: DLMF §15.8.10 `1 - z` connection evaluates `z < 1` arbitrarily close to 1 while `z >= 1` stays undefined.
+    // oracle: analytical 2F1(1, 1; 2; z) = -ln(1 - z) / z
+    let exp2_close = -(1.0 - 0.999_999_9_f64).ln() / 0.999_999_9;
+    let got2_close = m2.eval(&[0.999_999_9], &[], 0).expect("z = 0.9999999 < 1 must evaluate");
+    assert!((got2_close - exp2_close).abs() / exp2_close < 1e-12, "got {got2_close}, exp {exp2_close}");
     assert!(m2.eval(&[1.0], &[], 0).is_none());
     assert!(m1.eval(&[1_000.0], &[], 0).is_none());
 }

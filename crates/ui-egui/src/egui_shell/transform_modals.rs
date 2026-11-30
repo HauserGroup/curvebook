@@ -6,6 +6,7 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BaselineOperation, DataSheet, DerivedColumnFormula, ErrorPropagationMode, MAX_ROWS, MAX_SUBCOLUMNS,
     MathTransformPreset, NormalizeAnchor, PharmacologyTransformPreset, SheetId, SimulationNoise, TableArchetype, TableKind, TransformAnalysisSpec,
 };
+use curvebook_math::SafeClamp;
 use curvebook_transform::formula::parser::parse_formula;
 use egui::{Align, Context, Key, Layout, Modifiers, Rect, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
@@ -269,8 +270,8 @@ pub fn render_transform_modal(
     let title = modal_title_for(effective_kind, tokens.locale);
 
     let vp = ctx.content_rect();
-    let dlg_w = (vp.width() - 24.0).clamp(320.0, 620.0);
-    let dlg_h = (vp.height() - 24.0).clamp(240.0, 500.0);
+    let dlg_w = (vp.width() - 24.0).clamp_or_lo(320.0, 620.0);
+    let dlg_h = (vp.height() - 24.0).clamp_or_lo(240.0, 500.0);
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let source_sheet = resolve_source_sheet(app, state, from_edit);
@@ -1350,7 +1351,7 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
         }
         1 => {
             ui.label(RichText::new("Conjunctive Row Filter Formula:").strong().color(tokens.text_primary));
-            let fw = (ui.available_width() - 16.0).clamp(180.0, 420.0);
+            let fw = (ui.available_width() - 16.0).clamp_or_lo(180.0, 420.0);
             let fr = ui.add(egui::TextEdit::singleline(&mut filter_formula).hint_text("[Dose] > 0 && [Arm] == \"Drug\"").desired_width(fw));
             meta.record_modal_response(
                 ui,
@@ -2687,7 +2688,7 @@ pub fn render_exclude_with_reason_modal(
 
     let title = tr(tokens.locale, "w6.view.modal.exclude_with_reason");
     let vp = ctx.content_rect();
-    let dlg_w = (vp.width() - 24.0).clamp(280.0, 460.0);
+    let dlg_w = (vp.width() - 24.0).clamp_or_lo(280.0, 460.0);
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let modal_resp = egui::Modal::new(egui::Id::unique("egui_shell_exclude_reason_modal")).backdrop_color(tokens.scrim).show(ctx, |ui| {
@@ -2920,7 +2921,7 @@ mod tests {
         let sim_id = app.document().result_sheets[1].id.clone();
 
         let mut state = TransformModalsEguiState::default();
-        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: sel_id };
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: sel_id.clone() };
         sync_transform_edit_state(&app, &mut state);
         assert_eq!(state.filter_formula_draft, "Y1 > 0");
         assert_eq!(state.extract_target_kind, Some(TableKind::Grouped));
@@ -2934,5 +2935,155 @@ mod tests {
         assert_eq!(state.sim_equation_id_draft, "log_agonist_vs_response_4pl");
         assert_eq!(state.sim_noise_kind, 2);
         assert_eq!(state.sim_noise_param_draft, "7.5");
+
+        // Edit Target Table Format -> Column via real modal click and commit -> `complete_rows_only` must survive.
+        let sel_rs = app.document().result_sheet(&sel_id).expect("sel rs").analysis.clone();
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: sel_id.clone() };
+        app.canvas_dialogs.edit_params.result_sheet_id = Some(sel_id.clone());
+        app.canvas_dialogs.edit_params.pending_create = false;
+        app.canvas_dialogs.edit_params.draft = Some(sel_rs);
+        sync_transform_edit_state(&app, &mut state);
+        state.active_tab = 3;
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut t = 1.0_f64;
+        let mut click_widget = |app: &UiApp, state: &mut TransformModalsEguiState, wid: &str| {
+            let mut meta = FrameInspectMeta::default();
+            for _ in 0..2 {
+                t += 1.0;
+                meta = FrameInspectMeta::default();
+                let raw = egui::RawInput {
+                    time: Some(t),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let _ = render_transform_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut PendingUiIntents::default());
+                });
+                out.textures_delta.clear();
+            }
+            let pos = meta.entries.iter().find(|e| e.widget_id == wid).unwrap_or_else(|| panic!("missing widget {wid}")).clipped_rect.center();
+            let mut intents = PendingUiIntents::default();
+            for down in [true, false] {
+                t += 0.1;
+                let r = egui::RawInput {
+                    time: Some(t),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE },
+                    ],
+                    ..Default::default()
+                };
+                let mut click_out = ctx.run_ui(r, |ui| {
+                    let _ = render_transform_modal(ui.ctx(), app, state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+                });
+                click_out.textures_delta.clear();
+            }
+            intents
+        };
+        let mut sel_intents = click_widget(&app, &mut state, "edit.transform.target_archetype.column");
+        let saw_draft = sel_intents.intents().iter().any(|i| matches!(i, UiIntent::SetEditParamsDraft { .. }));
+        assert!(saw_draft, "expected SetEditParamsDraft from clicking edit.transform.target_archetype.column, got {:?}", sel_intents.intents());
+        sel_intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+        let res_sel = sel_intents.commit_all_if_settled(&mut app, false);
+        assert!(res_sel.first_error().is_none(), "commit failed: {res_sel:?}");
+        let updated_sel = &app.document().result_sheet(&sel_id).expect("updated sel").analysis.kind;
+        assert!(
+            matches!(
+                updated_sel,
+                AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+                    target_archetype: TableKind::Column,
+                    complete_rows_only: true,
+                    ..
+                })
+            ),
+            "edited target_archetype and complete_rows_only=true must both persist, got {updated_sel:?}"
+        );
+
+        // Simulate with non-default `simulation_mode = Some(Column(...))`: edit seed and commit -> mode survives.
+        let sim_mode = Some(curvebook_doc::SimulationMode::Column(curvebook_doc::ColumnSimulationSpec {
+            column_means: vec![1.0, 2.0],
+            within_sd: 0.5,
+            ..Default::default()
+        }));
+        let kind_sim_col = AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
+            seed: 99,
+            row_count: 25,
+            replicates: 4,
+            x_min: -8.0,
+            x_max: -2.0,
+            equation_id: String::from("log_agonist_vs_response_4pl"),
+            parameters: vec![(String::from("Top"), 100.0)],
+            noise: SimulationNoise::RelativePercent { cv_percent: 7.5 },
+            simulation_mode: sim_mode.clone(),
+        });
+        app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-1", "kind": kind_sim_col })).unwrap();
+        let sim_col_id = app.document().result_sheets.last().expect("sim_col").id.clone();
+        let sim_rs = app.document().result_sheet(&sim_col_id).expect("sim_col rs").analysis.clone();
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: sim_col_id.clone() };
+        app.canvas_dialogs.edit_params.result_sheet_id = Some(sim_col_id.clone());
+        app.canvas_dialogs.edit_params.pending_create = false;
+        app.canvas_dialogs.edit_params.draft = Some(sim_rs);
+        sync_transform_edit_state(&app, &mut state);
+        assert_eq!(state.sim_seed_draft, "99");
+        assert_eq!(state.sim_row_count_draft, "25");
+        assert_eq!(state.sim_replicates_draft, "4");
+        assert_eq!(state.sim_equation_id_draft, "log_agonist_vs_response_4pl");
+        assert_eq!(state.sim_noise_kind, 2);
+        assert_eq!(state.sim_noise_param_draft, "7.5");
+
+        state.sim_seed_draft = String::from("123");
+        let mut sim_intents = PendingUiIntents::default();
+        assert!(commit_edit_transform_draft_if_needed(
+            &app,
+            app.document().data_sheet(&SheetId::new("ds-1")),
+            TransformModalKind::Simulate,
+            &mut state,
+            &mut sim_intents,
+        ));
+        sim_intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+        let res_sim = sim_intents.commit_all_if_settled(&mut app, false);
+        assert!(res_sim.first_error().is_none(), "sim commit failed: {res_sim:?}");
+        let updated_sim = &app.document().result_sheet(&sim_col_id).expect("updated sim").analysis.kind;
+        assert!(
+            matches!(
+                updated_sim,
+                AnalysisKind::Transform(TransformAnalysisSpec::Simulate { seed: 123, simulation_mode: m, .. }) if m == &sim_mode
+            ),
+            "edited seed=123 and non-default simulation_mode must both persist, got {updated_sim:?}"
+        );
+
+        // RemoveBaseline with `retain_unselected_columns = true`: edit operation and commit -> retain survives.
+        let kind_rb = AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0],
+            operation: BaselineOperation::Difference,
+            baseline_kind: None,
+            retain_unselected_columns: true,
+        });
+        app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-1", "kind": kind_rb })).unwrap();
+        let rb_id = app.document().result_sheets.last().expect("rb").id.clone();
+        let rb_rs = app.document().result_sheet(&rb_id).expect("rb rs").analysis.clone();
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: rb_id.clone() };
+        app.canvas_dialogs.edit_params.result_sheet_id = Some(rb_id.clone());
+        app.canvas_dialogs.edit_params.pending_create = false;
+        app.canvas_dialogs.edit_params.draft = Some(rb_rs);
+        sync_transform_edit_state(&app, &mut state);
+        let mut rb_intents = click_widget(&app, &mut state, "edit.transform.baseline_operation.ratio");
+        rb_intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+        let res_rb = rb_intents.commit_all_if_settled(&mut app, false);
+        assert!(res_rb.first_error().is_none(), "rb commit failed: {res_rb:?}");
+        let updated_rb = &app.document().result_sheet(&rb_id).expect("updated rb").analysis.kind;
+        assert!(
+            matches!(
+                updated_rb,
+                AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+                    operation: BaselineOperation::Ratio,
+                    retain_unselected_columns: true,
+                    ..
+                })
+            ),
+            "edited operation=Ratio and retain_unselected_columns=true must both persist, got {updated_rb:?}"
+        );
     }
 }

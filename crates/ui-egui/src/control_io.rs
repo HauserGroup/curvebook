@@ -1,6 +1,7 @@
 //! Local JSON-lines control channel and publication clipboard/print payload builders
 //! (`docs/control-protocol.md`, `docs/evidence/platforms.md`).
 
+use curvebook_math::SafeClamp;
 pub mod host_routing;
 
 use std::io::{self, BufRead, Write};
@@ -3022,6 +3023,7 @@ fn resolve_cluster_assignment_column_labels(rs: &ResultSheet, mv: &MultipleVaria
 
 fn format_cluster_assignment_cell(cell: Option<&ResultCell>) -> Option<String> {
     match cell? {
+        ResultCell::Integer(cluster_num) => (*cluster_num >= 1).then(|| format!("Cluster {cluster_num}")),
         ResultCell::Number { value, .. } if value.is_finite() => {
             let cluster_num = (*value).round() as i64;
             (cluster_num >= 1).then(|| format!("Cluster {cluster_num}"))
@@ -3266,7 +3268,7 @@ fn dispatch_ui_print_open(app: &mut UiApp, params: &Value) -> Result<Value, Stri
     app.canvas_dialogs.print.submit_to_os = submit;
 
     if let Some(copies) = copies_opt {
-        let clamped = u16::try_from(copies.clamp(1, 999)).unwrap_or(999);
+        let clamped = u16::try_from(copies.clamp_or_lo(1, 999)).unwrap_or(999);
         app.update_print_dialog_copies(clamped);
     }
     if printer_present {
@@ -3531,7 +3533,7 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     ("ui.inspector.open", handle_ui_inspector_open),
     ("ui.family.toggle", |a, _| Ok(json!({ "family_open": a.toggle_family_pane() }))),
     ("ui.zoom.in", |a, _| {
-        let next = (a.canvas_dialogs.canvas.zoom * 1.25).clamp(0.1, 8.0);
+        let next = (a.canvas_dialogs.canvas.zoom * 1.25).clamp_or_lo(0.1, 8.0);
         a.canvas_dialogs.canvas.zoom = next;
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -3541,7 +3543,7 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
         Ok(json!({ "zoom": a.canvas_dialogs.canvas.zoom, "fit": false }))
     }),
     ("ui.zoom.out", |a, _| {
-        let next = (a.canvas_dialogs.canvas.zoom / 1.25).clamp(0.1, 8.0);
+        let next = (a.canvas_dialogs.canvas.zoom / 1.25).clamp_or_lo(0.1, 8.0);
         a.canvas_dialogs.canvas.zoom = next;
         #[cfg(not(target_arch = "wasm32"))]
         {

@@ -12,6 +12,7 @@
 //!   *Journal of the American Statistical Association*, 74(368), 829-836.
 //!   `doi:10.1080/01621459.1979.10481038`.
 
+use curvebook_math::SafeClamp;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
@@ -587,8 +588,8 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
             continue;
         }
         let seg_len = b - a;
-        let t_a = if a == p0.x { 0.0 } else { ((a - p0.x) / dx).clamp(0.0, 1.0) };
-        let t_b = if b == p1.x { 1.0 } else { ((b - p0.x) / dx).clamp(0.0, 1.0) };
+        let t_a = if a == p0.x { 0.0 } else { ((a - p0.x) / dx).clamp_or_lo(0.0, 1.0) };
+        let t_b = if b == p1.x { 1.0 } else { ((b - p0.x) / dx).clamp_or_lo(0.0, 1.0) };
         let y_a = if a == p0.x { p0.y } else { (1.0 - t_a) * p0.y + t_a * p1.y };
         let y_b = if b == p1.x { p1.y } else { (1.0 - t_b) * p0.y + t_b * p1.y };
         let mid = 0.5 * (t_a + t_b);
@@ -784,11 +785,11 @@ fn integrate_segments_and_peaks(pts: &[CurvePoint], baseline: f64) -> (f64, f64,
             let frac = if scale > 0.0 && scale.is_finite() {
                 let s0 = d0 / scale;
                 let s1 = d1 / scale;
-                (s0.abs() / (s0 - s1).abs()).clamp(0.0, 1.0)
+                (s0.abs() / (s0 - s1).abs()).clamp_or_lo(0.0, 1.0)
             } else {
                 0.5
             };
-            let x_cross = (p0.x + frac * dx).clamp(p0.x, p1.x);
+            let x_cross = (p0.x + frac * dx).clamp_or_lo(p0.x, p1.x);
             if d0 > 0.0 {
                 let area = 0.5 * d0 * (x_cross - p0.x);
                 pos_acc.add(area);
@@ -2032,7 +2033,7 @@ fn lowess(xs: &[f64], ys: &[f64], span: f64, robustness_iters: usize, cancelled:
         return Ok(ys.to_vec());
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let q = ((span * (n as f64)).round() as usize).clamp(2, n);
+    let q = ((span * (n as f64)).round() as usize).clamp_or_lo(2, n);
     let (fitted, _) = fit_lowess_sorted_values(xs, ys, q, robustness_iters);
     check_cancelled(cancelled)?;
     Ok(fitted)

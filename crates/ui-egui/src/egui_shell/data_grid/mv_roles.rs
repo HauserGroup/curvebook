@@ -1,6 +1,7 @@
 //! Multiple-Variables role chips, role-override popup menu, and calculated-column operand
 //! highlighting (`R15.4` / `R16.7`).
 
+use curvebook_math::SafeClamp;
 use std::collections::HashSet;
 
 use curvebook_doc::{DataSheet, TableArchetype, VariableColumn, VariableRole, VariableSource};
@@ -142,7 +143,7 @@ pub(super) fn render_mv_role_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fs
     let (flat, _) = geom.col_span_flat(col);
     #[allow(clippy::cast_precision_loss)]
     let fallback_x0 = (geom.col_header_rect.min.x + (flat as f32) * geom.subcol_w - scroll_x)
-        .clamp(geom.grid_outer_rect.min.x, (geom.grid_outer_rect.max.x - geom.subcol_w).max(geom.grid_outer_rect.min.x));
+        .clamp_or_lo(geom.grid_outer_rect.min.x, (geom.grid_outer_rect.max.x - geom.subcol_w).max(geom.grid_outer_rect.min.x));
     let fallback_anchor = Rect::from_min_max(
         pos2(fallback_x0, (geom.col_header_rect.max.y - tokens.metrics.min_hit_target_pt).max(geom.col_header_rect.min.y)),
         pos2(fallback_x0 + geom.subcol_w, geom.col_header_rect.max.y),

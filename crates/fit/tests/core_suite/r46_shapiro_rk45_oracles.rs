@@ -7,6 +7,7 @@
 use curvebook_fit::diagnostics::{replicates_lack_of_fit, rout_detect_outliers, shapiro_wilk_test};
 use curvebook_fit::dsl::integrate_rk45;
 use curvebook_fit::{DataPoint, FitError, ParametricModel, SimpleLinearOptions, SolverConfig, simple_linear_regression};
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_testkit::assert_approx_eq as assert_close;
 
@@ -79,7 +80,7 @@ fn r46_8_rk45_rejected_step_shrink_exponent_and_ode_accuracy_oracles() {
         let y_next = 1.0 + h0 * (B[0] * k1 + B[1] * k3 + B[2] * k4 + B[3] * k5 + B[4] * k6);
         let err = (h0 * (E[0] * k1 + E[1] * k3 + E[2] * k4 + E[3] * k5 + E[4] * k6 + E[5] * k7)).abs();
         let ratio = err / (1e-10 + 1e-8 * 1.0_f64.max(y_next.abs()));
-        let exp_factor = (0.9 * ratio.powf(-0.2)).clamp(0.1, 0.5);
+        let exp_factor = (0.9 * ratio.powf(-0.2)).clamp_or_lo(0.1, 0.5);
         assert!(ratio > 10.0 && exp_factor > 0.105 && exp_factor < 0.495);
         assert_close((5.0 * stage_ts[8]) / h0, exp_factor, 1e-12, 1e-12, &format!("shrink factor lam={lam}"));
     }

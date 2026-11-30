@@ -1,6 +1,7 @@
 //! Auto nice-tick generation, additional ticks, scientific rich-text formatting, and template hooks.
 
 use curvebook_doc::{AdditionalTick, ProjectDocument, SheetId, TickDirection, TickLabelFormat};
+use curvebook_math::SafeClamp;
 use curvebook_math::{AxisScale, LogitDomain};
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::{LocaleNumberPolicy, RichText, expand_template_hooks, parse_markup};
@@ -97,7 +98,7 @@ pub(crate) fn compute_segment_tick_values(
     warnings: &mut Vec<ChartWarning>,
 ) -> (Vec<f64>, Vec<f64>) {
     let span_pt = (seg.span_end_pt - seg.span_start_pt).abs().max(1.0);
-    let target_major = target_major_override.unwrap_or_else(|| ((span_pt / 54.0).round() as usize).clamp(3, 9));
+    let target_major = target_major_override.unwrap_or_else(|| ((span_pt / 54.0).round() as usize).clamp_or_lo(3, 9));
     match seg.scale {
         AxisScale::Linear => linear_major_minor(seg, target_major, warnings),
         AxisScale::Log10 => log10_major_minor(seg, target_major, auto_log_minor_ticks, warnings),

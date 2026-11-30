@@ -6,12 +6,23 @@ use serde::Deserialize;
 use serde::de::value::Error as DeValueError;
 use serde::de::{Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 
+/// Independent oracle clamp for finite `v` (`f64::clamp` is banned by `clippy.toml`).
+fn clamp_finite(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
 fn reference_linear_sample(stops: &[ColorStop], t: f64) -> Rgba8 {
     let mut valid: Vec<ColorStop> = stops
         .iter()
         .copied()
         .filter(|s| s.position.is_finite())
-        .map(|s| ColorStop { position: s.position.clamp(0.0, 1.0), color: s.color })
+        .map(|s| ColorStop { position: clamp_finite(s.position, 0.0, 1.0), color: s.color })
         .collect();
     valid.sort_by(|a, b| a.position.total_cmp(&b.position));
     let Some(&first) = valid.first() else {

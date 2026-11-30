@@ -331,6 +331,31 @@ fn oracle_descriptive_type6_percentiles_visibility_and_precision_validation() {
     }
 }
 
+#[test]
+fn descriptive_integer_counts_emit_exact_result_cell_integer() {
+    let mut col_123 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 125).unwrap();
+    for r in 0..123 {
+        col_123.data_sets[0].cells[r][0] = Cell::number(12.0);
+    }
+    col_123.data_sets[0].cells[123][0] = Cell::excluded_number(99.0);
+    col_123.data_sets[0].cells[124][0] = Cell::excluded_number(100.0);
+    let ds_123 = DataSheet::new("d-123", "Samples123", TableArchetype::Column(col_123)).unwrap();
+    let spec_123 = AnalysisSpec::new(
+        "r-123",
+        "d-123",
+        AnalysisKind::DescriptiveStats(DescriptiveSpec { significant_digits: Some(2), ..DescriptiveSpec::default() }),
+    )
+    .unwrap();
+    let res_123 = run_analysis(&ds_123, &spec_123).unwrap();
+    let tab_123 = res_123.tabs.iter().find(|t| t.id == "desc-summary").expect("desc-summary tab");
+    let n_idx = tab_123.row_labels.iter().position(|l| l == "Number of values").unwrap();
+    let ex_idx = tab_123.row_labels.iter().position(|l| l == "Excluded values").unwrap();
+    let mean_idx = tab_123.row_labels.iter().position(|l| l == "Mean").unwrap();
+    assert_eq!(tab_123.rows[n_idx][0], ResultCell::Integer(123));
+    assert_eq!(tab_123.rows[ex_idx][0], ResultCell::Integer(2));
+    assert!(matches!(tab_123.rows[mean_idx][0], ResultCell::Number { value, .. } if (value - 12.0).abs() < 1e-12));
+}
+
 // ============================================================================
 // 2. Normality Battery (Royston 1995 & R 4.5.2) + Outliers (Grubbs & ROUT)
 // ============================================================================

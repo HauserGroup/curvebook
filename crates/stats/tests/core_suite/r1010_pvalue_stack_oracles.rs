@@ -30,6 +30,8 @@ fn col_sheet_with_values(cells: Vec<Cell>) -> DataSheet {
 /// Independent textbook reference implementations (no calls into `curvebook_stats::multiplicity`)
 /// derived directly from the 7 primary papers for differential oracle checking.
 mod independent_oracle {
+    use curvebook_math::SafeClamp;
+
     pub fn bonferroni(raw: &[f64]) -> Vec<f64> {
         let m = raw.len() as f64;
         raw.iter().map(|&p| (p * m).min(1.0)).collect()
@@ -37,7 +39,7 @@ mod independent_oracle {
 
     pub fn sidak(raw: &[f64]) -> Vec<f64> {
         let m = raw.len() as f64;
-        raw.iter().map(|&p| (1.0 - (1.0 - p).powf(m)).clamp(0.0, 1.0)).collect()
+        raw.iter().map(|&p| (1.0 - (1.0 - p).powf(m)).clamp_or_lo(0.0, 1.0)).collect()
     }
 
     pub fn holm(raw: &[f64]) -> Vec<f64> {
@@ -62,7 +64,7 @@ mod independent_oracle {
         let mut run_max = 0.0_f64;
         for (pos, &orig) in idx.iter().enumerate() {
             let mult = (m - pos) as f64;
-            let cand = (1.0 - (1.0 - raw[orig]).powf(mult)).clamp(0.0, 1.0);
+            let cand = (1.0 - (1.0 - raw[orig]).powf(mult)).clamp_or_lo(0.0, 1.0);
             run_max = run_max.max(cand);
             out[orig] = run_max;
         }
@@ -79,7 +81,7 @@ mod independent_oracle {
             let rank = (pos + 1) as f64;
             let cand = ((raw[orig] * (m as f64) * factor) / rank).min(1.0);
             run_min = run_min.min(cand);
-            out[orig] = run_min.clamp(0.0, 1.0);
+            out[orig] = run_min.clamp_or_lo(0.0, 1.0);
         }
         out
     }
@@ -337,7 +339,7 @@ fn empty_and_all_excluded_columns_and_row_alignment_in_datasheet() {
             .rows
             .iter()
             .map(|r| match r[1] {
-                ResultCell::Number { value: v, .. } => v as usize,
+                ResultCell::Integer(v) => v as usize,
                 _ => 0,
             })
             .collect::<Vec<_>>(),
@@ -349,7 +351,7 @@ fn empty_and_all_excluded_columns_and_row_alignment_in_datasheet() {
             .rows
             .iter()
             .map(|r| match r[2] {
-                ResultCell::Number { value: v, .. } => v as usize,
+                ResultCell::Integer(v) => v as usize,
                 _ => 0,
             })
             .collect::<Vec<_>>(),

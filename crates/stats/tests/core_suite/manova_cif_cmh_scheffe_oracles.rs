@@ -954,3 +954,103 @@ fn w1b_manova_ancova_cmh_scaling_accounting_and_edge_regressions() {
         AnalysisSpec::new(SheetId::new("res-cmh-2cat"), ds_2cat.id.clone(), AnalysisKind::CochranMantelHaenszel(CmhSpec::default())).unwrap();
     assert!(matches!(run_analysis(&ds_2cat, &spec_2cat), Err(StatsError::IncompatibleAnalysisSpec { .. })));
 }
+
+#[test]
+fn regression_competing_risks_preserves_explicit_spec_and_discloses_fallback() {
+    // T1A-1 Scenario A: SurvivalTable has censored=0, event=2, while the user explicitly
+    // specifies {censored=0, primary=1, competing=Some(2)}. Must NOT override user primary=1
+    // with table event=2 (which previously caused InvalidParameter primary == competing).
+    let mut st_explicit = SurvivalTable::new(2, 6).unwrap();
+    st_explicit.censored_code = 0;
+    st_explicit.event_code = 2;
+    let c0_t = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let c0_s = [1.0, 2.0, 0.0, 1.0, 2.0, 0.0];
+    let c1_t = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let c1_s = [2.0, 1.0, 0.0, 2.0, 0.0, 1.0];
+    for r in 0..6 {
+        st_explicit.times[r] = Cell::number(c0_t[r]);
+        st_explicit.cohorts[0].cells[r][0] = Cell::number(c0_s[r]);
+        st_explicit.cohorts[1].cells[r][0] = Cell::number(c1_s[r]);
+    }
+    let _ = c1_t; // shared time column on SurvivalTable
+    let ds_explicit = DataSheet::new(SheetId::new("cr-t1a1-exp"), "CR Explicit", TableArchetype::Survival(st_explicit.clone())).unwrap();
+    let mut st_ref = st_explicit;
+    st_ref.censored_code = 0;
+    st_ref.event_code = 1;
+    let ds_ref = DataSheet::new(SheetId::new("cr-t1a1-ref"), "CR Ref", TableArchetype::Survival(st_ref)).unwrap();
+
+    let sp_explicit = AnalysisSpec::new(
+        SheetId::new("r-cr-exp"),
+        ds_explicit.id.clone(),
+        AnalysisKind::CompetingRisks(CompetingRisksSpec {
+            censored_code: 0.0,
+            primary_event_code: 1.0,
+            competing_event_code: Some(2.0),
+            ..CompetingRisksSpec::default()
+        }),
+    )
+    .unwrap();
+    let sp_ref = AnalysisSpec::new(
+        SheetId::new("r-cr-ref"),
+        ds_ref.id.clone(),
+        AnalysisKind::CompetingRisks(CompetingRisksSpec {
+            censored_code: 0.0,
+            primary_event_code: 1.0,
+            competing_event_code: Some(2.0),
+            ..CompetingRisksSpec::default()
+        }),
+    )
+    .unwrap();
+
+    let rs_explicit = run_analysis(&ds_explicit, &sp_explicit).expect("T1A-1 explicit CR spec must not be overridden into InvalidParameter");
+    let rs_ref = run_analysis(&ds_ref, &sp_ref).unwrap();
+    // Exact Aalen-Johansen hand/reference check on c0 [1(p),2(c),3(0),4(p),5(c),6(0)]:
+    // S=[1, 5/6, 2/3, 2/3, 4/9, 4/9]; dCIF_p(1)=1/6, dCIF_p(4)=(2/3)*(1/3)=2/9 => 7/18.
+    assert_close(rs_explicit.lookup_scalar("Final CIF (primary)", Some(0)).unwrap(), 7.0 / 18.0, 1e-12, "explicit primary=1 CIF");
+    assert_close(
+        rs_explicit.lookup_scalar("Final CIF (primary)", Some(0)).unwrap(),
+        rs_ref.lookup_scalar("Final CIF (primary)", Some(0)).unwrap(),
+        1e-12,
+        "explicit CR matches SurvivalTable(event=1)",
+    );
+    assert!(!rs_explicit.checklist.iter().any(|c| c.assumption.contains("fallback")), "explicit CR spec must not emit fallback checklist warning");
+
+    // T1A-1 Scenario B: Table uses censored=1, event=2, and user leaves CompetingRisksSpec at
+    // defaults (0, 1, None). Fallback must adopt table's codes AND disclose them explicitly.
+    let mut st_fb = SurvivalTable::new(2, 5).unwrap();
+    st_fb.censored_code = 1;
+    st_fb.event_code = 2;
+    let fb_s0 = [2.0, 3.0, 1.0, 2.0, 1.0]; // 2 primary (code 2), 1 competing (code 3), 2 censored (code 1)
+    let fb_s1 = [3.0, 2.0, 1.0, 3.0, 2.0]; // 2 primary (code 2), 2 competing (code 3), 1 censored (code 1)
+    for r in 0..5 {
+        st_fb.times[r] = Cell::number((r + 1) as f64);
+        st_fb.cohorts[0].cells[r][0] = Cell::number(fb_s0[r]);
+        st_fb.cohorts[1].cells[r][0] = Cell::number(fb_s1[r]);
+    }
+    let ds_fb = DataSheet::new(SheetId::new("cr-t1a1-fb"), "CR Fallback", TableArchetype::Survival(st_fb)).unwrap();
+    let sp_fb = AnalysisSpec::new(SheetId::new("r-cr-fb"), ds_fb.id.clone(), AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).unwrap();
+    let rs_fb = run_analysis(&ds_fb, &sp_fb).unwrap();
+    let sum_tab = rs_fb.tabs.iter().find(|t| t.id == "cr-summary").unwrap();
+    let num_at =
+        |col: usize| sum_tab.rows[0][col].as_f64().unwrap_or_else(|| panic!("expected numeric cell at col {col}, got {:?}", sum_tab.rows[0][col]));
+    // Cohort 0 must count primary=2 (code 2.0), NOT primary=2 from censored=1.0!
+    assert_close(num_at(1), 2.0, 1e-12, "cohort 0 adopted primary=2 count");
+    assert_close(num_at(2), 1.0, 1e-12, "cohort 0 adopted competing=3 count");
+    assert_close(num_at(3), 2.0, 1e-12, "cohort 0 adopted censored=1 count");
+    assert!(
+        sum_tab.footnotes.iter().any(|f| f.contains("censored = 1") && f.contains("primary event = 2")),
+        "fallback footnote must disclose adopted codes, got {:?}",
+        sum_tab.footnotes
+    );
+    assert!(
+        rs_fb.checklist.iter().any(|c| {
+            c.status == curvebook_doc::ChecklistStatus::Warn
+                && c.assumption == "Competing-risks status code fallback"
+                && c.explanation.contains("censored = 1")
+                && c.explanation.contains("primary event = 2")
+                && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("censored = 1") && m.contains("primary = 2"))
+        }),
+        "fallback checklist must warn with adopted codes, got {:?}",
+        rs_fb.checklist
+    );
+}

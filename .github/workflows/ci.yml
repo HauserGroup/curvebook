@@ -25,6 +25,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
+      needs_freebsd: ${{ steps.diff.outputs.needs_freebsd }}
+      needs_windows_arm64: ${{ steps.diff.outputs.needs_windows_arm64 }}
     steps:
       - name: Checkout PR commits
         if: github.event_name == 'pull_request'
@@ -32,7 +34,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Determine whether PR is docs-only
+      - name: Classify changed PR paths
         id: diff
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -41,12 +43,15 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "docs_only=false"
+              echo "needs_freebsd=false"
+              echo "needs_windows_arm64=false"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git -c core.quotepath=false diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
-          docs_only="$(
-            CHANGED_FILE_LIST="$RUNNER_TEMP/changed-files.txt" python3 - <<'PY'
+          CHANGED_FILE_LIST="$RUNNER_TEMP/changed-files.txt" python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import os
           from pathlib import Path
 
@@ -58,6 +63,8 @@ jobs:
               "ROADMAP.md",
               "SECURITY.md",
           }
+          FREEBSD_EXACT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "packaging/env.sh"}
+          WIN_ARM64_EXACT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}
 
           def is_docs_only_path(path: str) -> bool:
               if path in ROOT_DOCS:
@@ -72,10 +79,13 @@ jobs:
 
           raw = Path(os.environ["CHANGED_FILE_LIST"]).read_text(encoding="utf-8")
           files = [line.strip() for line in raw.splitlines() if line.strip()]
-          print("true" if files and all(is_docs_only_path(p) for p in files) else "false")
+          docs_only = bool(files) and all(is_docs_only_path(p) for p in files)
+          needs_freebsd = any(p in FREEBSD_EXACT or p.startswith("packaging/freebsd/") for p in files)
+          needs_win_arm64 = any(p in WIN_ARM64_EXACT or p.startswith("packaging/windows/") for p in files)
+          print(f"docs_only={'true' if docs_only else 'false'}")
+          print(f"needs_freebsd={'true' if needs_freebsd else 'false'}")
+          print(f"needs_windows_arm64={'true' if needs_win_arm64 else 'false'}")
           PY
-          )"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build native test archive
@@ -152,7 +162,7 @@ jobs:
           install-gui-libs: 'true'
           install-linters: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
           install-nextest: ${{ (matrix.stage == 'tests' || matrix.stage == 'performance') && 'true' || 'false' }}
-          # The release-scan tests unpack a synthetic `.rpm` that only libarchive can read.
+          # The release-scan tests inspect release archives via libarchive (`bsdtar`).
           install-libarchive: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
           install-pdf-qa: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
           install-deny: ${{ matrix.stage == 'policy' && 'true' || 'false' }}
@@ -228,6 +238,8 @@ jobs:
           cargo test --release --locked -p curvebook-fit --test perf_96_and_fit_parity
           cargo test --release --locked -p curvebook-tools --test spike_s1_grid_perf
           cargo test --release --locked -p curvebook-cli --test pdf17_and_perf_gate perf_gate_passes_100k_mv_and_96_curve_budgets -- --exact
+          cargo test --release --locked -p curvebook-ui-egui --lib -- one_million_row_
+          cargo test --release --locked -p curvebook-ui-egui --test r10_perf_suite -- --test-threads=1 grid_perf_s1::spike_s1 r10_phase7_gates::r10_22_b1 r10_phase7_gates::r10_22_b2_and_r10_1
 
   docs-policy:
     name: CI / docs-only policy
@@ -250,10 +262,65 @@ jobs:
       - name: Run policy stage
         run: cargo run --locked -p xtask --features docs-site -- ci policy
 
+  freebsd:
+    name: CI / FreeBSD x86_64 CLI
+    needs: [classify]
+    if: needs.classify.outputs.needs_freebsd == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and package inside FreeBSD VM
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        with:
+          usesh: true
+          prepare: pkg install -y bash curl git pkgconf rustup-init
+          run: |
+            set -eu
+            rustup-init -y --profile minimal --default-toolchain 1.99.1 --no-modify-path
+            . "$HOME/.cargo/env"
+            rustc --version
+            bash ./packaging/freebsd/package.sh
+
+  windows-arm64:
+    name: CI / Windows ARM64 MSI
+    needs: [classify]
+    if: needs.classify.outputs.needs_windows_arm64 == 'true'
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.99.1"
+          targets: aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: 'false'
+      - name: Install WiX v5
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'curvebook-wix-arm64'
+          dotnet tool install --tool-path $tools wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed.' }
+          $tools >> $env:GITHUB_PATH
+          & (Join-Path $tools 'wix.exe') extension add -g WixToolset.UI.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'WixToolset.UI.wixext installation failed.' }
+          & (Join-Path $tools 'wix.exe') extension add -g WixToolset.Util.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'WixToolset.Util.wixext installation failed.' }
+      - name: Build and verify Windows ARM64 package
+        shell: pwsh
+        run: ./packaging/windows/package.ps1 -Arch arm64
+
   gate:
     # Keep the existing required-check name while requiring every stage to succeed.
     name: Workspace CI gate
-    needs: [classify, build, checks, docs-policy]
+    needs: [classify, build, checks, freebsd, windows-arm64, docs-policy]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -262,8 +329,12 @@ jobs:
         env:
           CLASSIFY_RESULT: ${{ needs.classify.result }}
           DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}
+          NEEDS_FREEBSD: ${{ needs.classify.outputs.needs_freebsd }}
+          NEEDS_WINDOWS_ARM64: ${{ needs.classify.outputs.needs_windows_arm64 }}
           BUILD_RESULT: ${{ needs.build.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
+          FREEBSD_RESULT: ${{ needs.freebsd.result }}
+          WINDOWS_ARM64_RESULT: ${{ needs.windows-arm64.result }}
           DOCS_POLICY_RESULT: ${{ needs.docs-policy.result }}
         run: |
           set -euo pipefail
@@ -273,6 +344,12 @@ jobs:
           else
             test "$BUILD_RESULT" = success
             test "$CHECKS_RESULT" = success
+            if [ "$NEEDS_FREEBSD" = true ]; then
+              test "$FREEBSD_RESULT" = success
+            fi
+            if [ "$NEEDS_WINDOWS_ARM64" = true ]; then
+              test "$WINDOWS_ARM64_RESULT" = success
+            fi
           fi
 
   prune-caches:

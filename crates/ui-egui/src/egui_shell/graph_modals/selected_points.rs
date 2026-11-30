@@ -1,5 +1,6 @@
 //! `Format Selected Points` modal body (`gui-layout-spec.md` §8.11).
 
+use curvebook_math::SafeClamp;
 use curvebook_palette::MarkerShape;
 use egui::Ui;
 
@@ -87,7 +88,7 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
     let size_out = render_scrub_unit_field(ui, fp.size_pt.unwrap_or(5.0), &mut state.pts_size_spinner, size_cfg, gctx.tokens, gctx.meta);
     if let Some(val) = size_out.committed_value {
         let mut next = fp.clone();
-        next.size_pt = Some(val.clamp(2.0, 24.0));
+        next.size_pt = Some(val.clamp_or_lo(2.0, 24.0));
         gctx.intents.push(UiIntent::UpdateFormatSelectedPointsState(Box::new(next)));
     }
 
@@ -100,7 +101,7 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
     let bw_out = render_scrub_unit_field(ui, fp.border_width_pt.unwrap_or(1.0), &mut state.pts_border_spinner, bw_cfg, gctx.tokens, gctx.meta);
     if let Some(val) = bw_out.committed_value {
         let mut next = fp.clone();
-        next.border_width_pt = Some(val.clamp(0.5, 6.0));
+        next.border_width_pt = Some(val.clamp_or_lo(0.5, 6.0));
         gctx.intents.push(UiIntent::UpdateFormatSelectedPointsState(Box::new(next)));
     }
 

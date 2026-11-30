@@ -51,6 +51,7 @@
 use crate::library::{BuiltinEquationSpec, ModelMeta, ParametricModel, data_x_min_max, data_y_min_max, resolve_from_specs, safe_exp, spec_ids};
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::{ParameterRule, ParameterScope};
+use curvebook_math::SafeClamp;
 
 /// Ordered single-source-of-truth registrations for the general curve equation family.
 pub(crate) const CURVE_SPECS: &[BuiltinEquationSpec] = &[
@@ -247,14 +248,14 @@ fn estimate_exp_growth_seed(points: &[DataPoint]) -> Vec<f64> {
         let mean_x = pairs.iter().map(|&(x, _)| x).sum::<f64>() / n;
         let mean_lny = pairs.iter().map(|&(_, lny)| lny).sum::<f64>() / n;
         let (k_ols, _) = estimate_ols_from_pairs(&pairs);
-        let mut k = if k_ols.is_finite() { k_ols.clamp(-k_cap, k_cap) } else { 0.0 };
+        let mut k = if k_ols.is_finite() { k_ols.clamp_or_lo(-k_cap, k_cap) } else { 0.0 };
         let mut ln_y0 = mean_lny - k * mean_x;
         if !ln_y0.is_finite() || !(-650.0..=650.0).contains(&ln_y0) {
-            let target_ln_y0 = if ln_y0.is_finite() { ln_y0.clamp(-650.0, 650.0) } else { 0.0 };
+            let target_ln_y0 = if ln_y0.is_finite() { ln_y0.clamp_or_lo(-650.0, 650.0) } else { 0.0 };
             if mean_x.abs() > 1e-12 {
-                k = ((mean_lny - target_ln_y0) / mean_x).clamp(-k_cap, k_cap);
+                k = ((mean_lny - target_ln_y0) / mean_x).clamp_or_lo(-k_cap, k_cap);
             }
-            ln_y0 = (mean_lny - k * mean_x).clamp(-650.0, 650.0);
+            ln_y0 = (mean_lny - k * mean_x).clamp_or_lo(-650.0, 650.0);
         }
         let y0 = sign * ln_y0.exp();
         if y0.is_finite() && y0 != 0.0 && k.is_finite() {
@@ -264,8 +265,8 @@ fn estimate_exp_growth_seed(points: &[DataPoint]) -> Vec<f64> {
     let (ymin, ymax) = data_y_min_max(points);
     let dt = (xmax - xmin).max(1e-6);
     let ratio = (ymax.max(1e-6) / ymin.max(1e-6)).max(1.01);
-    let k = (ratio.ln() / dt).clamp(-k_cap, k_cap);
-    let y0 = if ymin > 0.0 && ymin.is_finite() { (ymin.ln() - k * xmin).clamp(-650.0, 650.0).exp() } else { 1e-3 };
+    let k = (ratio.ln() / dt).clamp_or_lo(-k_cap, k_cap);
+    let y0 = if ymin > 0.0 && ymin.is_finite() { (ymin.ln() - k * xmin).clamp_or_lo(-650.0, 650.0).exp() } else { 1e-3 };
     vec![y0, k]
 }
 
@@ -731,8 +732,8 @@ impl ParametricModel for BetaGrowthDecay {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         let te = if xmax.is_finite() && xmax > 1e-6 { xmax } else { 1.0 };
-        let x0 = if xmin.is_finite() { xmin.clamp(0.0, 0.8 * te) } else { 0.0 };
-        let tm = (0.5 * (x0 + te)).clamp(0.0, 0.9 * te);
+        let x0 = if xmin.is_finite() { xmin.clamp_or_lo(0.0, 0.8 * te) } else { 0.0 };
+        let tm = (0.5 * (x0 + te)).clamp_or_lo(0.0, 0.9 * te);
         vec![ymax, te, tm]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -1402,7 +1403,7 @@ struct CenteredPolynomial {
 
 impl CenteredPolynomial {
     fn new(degree: usize) -> Self {
-        let clamped = degree.clamp(1, 6);
+        let clamped = degree.clamp_or_lo(1, 6);
         let (id, name) = match clamped {
             1 => ("centered_poly_1", "Centered polynomial (order 1)"),
             2 => ("centered_poly_2", "Centered polynomial (order 2)"),
@@ -1603,7 +1604,7 @@ impl ParametricModel for ProbitLine {
             .iter()
             .filter(|p| p.x0().is_finite() && p.y.is_finite())
             .filter_map(|p| {
-                let prob = (p.y / 100.0).clamp(0.01, 0.99);
+                let prob = (p.y / 100.0).clamp_or_lo(0.01, 0.99);
                 curvebook_math::dist::norm_ppf(prob).ok().map(|z| (p.x0(), z))
             })
             .collect();

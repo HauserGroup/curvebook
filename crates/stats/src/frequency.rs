@@ -46,8 +46,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::column::extract_indexed_series_for_descriptive;
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_num_cell,
-    push_scalar, quantile_sorted, sanitize_result_sheet_floats, sorted_finite, unpaired_observation_accounting, validate_finite_slice,
+    TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet, num_cell,
+    opt_num_cell, push_scalar, quantile_sorted, sanitize_result_sheet_floats, sorted_finite, unpaired_observation_accounting, validate_finite_slice,
 };
 use crate::error::StatsError;
 
@@ -756,11 +756,11 @@ pub fn run_frequency_distribution_analysis(
         row.push(num_cell(b0.center));
         for s in &dist.series {
             let b = &s.bins[j];
-            row.push(num_cell(b.count as f64));
+            row.push(count_cell(b.count));
             row.push(num_cell(b.relative_frequency));
             row.push(num_cell(b.percentage));
             row.push(num_cell(b.density));
-            row.push(num_cell(b.cumulative_count as f64));
+            row.push(count_cell(b.cumulative_count));
             row.push(num_cell(b.cumulative_frequency));
             row.push(num_cell(b.cumulative_percentage));
         }
@@ -784,11 +784,11 @@ pub fn run_frequency_distribution_analysis(
         summary_tab.push_row(
             s.label.clone(),
             [
-                num_cell(s.n as f64),
-                num_cell(s.excluded_count as f64),
-                num_cell(s.underflow_count as f64),
-                num_cell(s.overflow_count as f64),
-                num_cell(k as f64),
+                count_cell(s.n),
+                count_cell(s.excluded_count),
+                count_cell(s.underflow_count),
+                count_cell(s.overflow_count),
+                count_cell(k),
                 num_cell(dist.bin_width),
                 num_cell(s.mean),
                 opt_num_cell(s.sd),

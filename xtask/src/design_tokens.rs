@@ -204,12 +204,16 @@ fn find_bound_area_var<'a>(code: &str, toks: &[Tok<'a>], i: usize) -> Option<&'a
 fn find_area_show_span<'a>(code: &'a str, toks: &[Tok<'a>], start_idx: usize, bound_var: Option<&str>) -> Option<(&'a str, usize)> {
     let mut j = start_idx;
     let (mut brace_depth, mut semicolons) = (0usize, 0usize);
+    let mut shadowed_at_depth: Option<usize> = None;
     while j < toks.len() {
         match toks[j].kind {
             TokKind::LBrace => brace_depth += 1,
             TokKind::Other if code.as_bytes().get(toks[j].start) == Some(&b'}') => {
                 if brace_depth == 0 {
                     return None;
+                }
+                if shadowed_at_depth == Some(brace_depth) {
+                    shadowed_at_depth = None;
                 }
                 brace_depth -= 1;
             }
@@ -219,10 +223,15 @@ fn find_area_show_span<'a>(code: &'a str, toks: &[Tok<'a>], start_idx: usize, bo
                     return None;
                 }
             }
-            TokKind::Ident("let") if brace_depth == 0 && bound_var.is_some() => {
+            TokKind::Ident("let") if bound_var.is_some() => {
                 let next_idx = if matches!(toks.get(j + 1).map(|t| t.kind), Some(TokKind::Ident("mut"))) { j + 2 } else { j + 1 };
                 if toks.get(next_idx).map(|t| t.kind) == bound_var.map(TokKind::Ident) {
-                    return None;
+                    if brace_depth == 0 {
+                        return None;
+                    }
+                    if shadowed_at_depth.is_none() {
+                        shadowed_at_depth = Some(brace_depth);
+                    }
                 }
             }
             TokKind::Dot
@@ -234,8 +243,8 @@ fn find_area_show_span<'a>(code: &'a str, toks: &[Tok<'a>], start_idx: usize, bo
                 return balanced_body(code, toks[j + 2].start, b'(', b')');
             }
             TokKind::Ident(ident)
-                if brace_depth == 0
-                    && bound_var == Some(ident)
+                if bound_var == Some(ident)
+                    && shadowed_at_depth.is_none()
                     && toks.get(j + 1).map(|t| t.kind) == Some(TokKind::Dot)
                     && matches!(toks.get(j + 2).map(|t| t.kind), Some(TokKind::Ident("show" | "show_open_close")))
                     && matches!(toks.get(j + 3).map(|t| t.kind), Some(TokKind::LParen)) =>
@@ -590,26 +599,20 @@ fn comma_segments(body: &str) -> Vec<&str> {
     out
 }
 
-// TODO(UIS-13 / W5-B): remove once `W5-B` replaces `tokens.link_blue` in these pre-existing files.
-const TEMP_UIS13_INDIRECT_BLUE_CAPS: &[(&str, usize)] =
-    &[("crates/ui-egui/src/egui_shell/import_wizard.rs", 1), ("crates/ui-egui/src/egui_shell/trailing_studio/results_interpret.rs", 1)];
-
-fn expr_has_blue_text_token_or_var(expr: &str, blue_vars: &BTreeSet<&str>) -> (bool, bool) {
+fn expr_has_blue_text_token_or_var(expr: &str, blue_vars: &BTreeSet<&str>) -> bool {
     if expr.trim_start().starts_with("non_blue_text_color(") {
-        return (false, false);
+        return false;
     }
     let toks = tokenize_blanked_code(expr);
-    let direct = toks.windows(2).any(|w| w[0].kind == TokKind::Dot && matches!(w[1].kind, TokKind::Ident("accent" | "link_blue" | "text_link")));
-    if direct {
-        return (true, false);
+    if toks.windows(2).any(|w| w[0].kind == TokKind::Dot && matches!(w[1].kind, TokKind::Ident("accent" | "link_blue" | "text_link"))) {
+        return true;
     }
-    let indirect = !blue_vars.is_empty()
+    !blue_vars.is_empty()
         && toks.iter().enumerate().any(|(idx, t)| {
             matches!(t.kind, TokKind::Ident(id) if blue_vars.contains(id))
                 && (idx == 0 || !matches!(toks[idx - 1].kind, TokKind::Dot | TokKind::ColonColon))
                 && !matches!(toks.get(idx + 1).map(|n| n.kind), Some(TokKind::ColonColon | TokKind::LParen))
-        });
-    (indirect, indirect)
+        })
 }
 
 fn collect_rhs_tuple_slot_blues(rhs: &str, arity: usize, cur_vars: &BTreeSet<&str>, slot_blues: &mut [bool]) -> bool {
@@ -628,7 +631,7 @@ fn collect_rhs_tuple_slot_blues(rhs: &str, arity: usize, cur_vars: &BTreeSet<&st
             if elems.len() == arity {
                 found_tuple = true;
                 for (slot, elem) in elems.iter().enumerate() {
-                    if expr_has_blue_text_token_or_var(elem, cur_vars).0 {
+                    if expr_has_blue_text_token_or_var(elem, cur_vars) {
                         slot_blues[slot] = true;
                     }
                 }
@@ -689,7 +692,7 @@ fn update_blue_var_from_let<'a>(code: &'a str, toks: &[Tok<'a>], i: usize, scope
             }
         }
     }
-    let (has_blue, _) = expr_has_blue_text_token_or_var(rhs, &cur_vars);
+    let has_blue = expr_has_blue_text_token_or_var(rhs, &cur_vars);
     let Some(scope) = scopes.last_mut() else { return };
     for lhs_tok in &toks[i + 1..eq] {
         if let TokKind::Ident(name) = lhs_tok.kind
@@ -704,7 +707,7 @@ fn update_blue_var_from_let<'a>(code: &'a str, toks: &[Tok<'a>], i: usize, scope
     }
 }
 
-fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str, cur_vars: &BTreeSet<&str>) -> Option<(usize, usize, bool, String)> {
+fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str, cur_vars: &BTreeSet<&str>) -> Option<(usize, usize, String)> {
     let not_method = !(i > 0 && toks[i - 1].kind == TokKind::Dot);
     if matches!(toks.get(i + 1).map(|t| t.kind), Some(TokKind::ColonColon))
         && let Some(Tok { kind: TokKind::Ident(member), .. }) = toks.get(i + 2).copied()
@@ -719,16 +722,15 @@ fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str
         };
         if let Some(idx) = bad_arg_idx
             && let Some(expr) = args.get(idx)
-            && let (true, is_ind) = expr_has_blue_text_token_or_var(expr, cur_vars)
+            && expr_has_blue_text_token_or_var(expr, cur_vars)
         {
             return Some((
                 4,
                 close_off,
-                is_ind,
                 format!("blue text color passed to `{head}::{member}(...)` outside `ui_kit::link_button` (or `// {BLUE_EXEMPT_MARKER} <reason>`)"),
             ));
         }
-        return Some((4, close_off, false, String::new()));
+        return Some((4, close_off, String::new()));
     }
 
     if not_method
@@ -736,23 +738,20 @@ fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str
         && let Some((body, close_off)) = balanced_body(code, open_pos, b'(', b')')
     {
         let args = comma_segments(body);
-        let check_arg = |idx: usize| args.get(idx).map_or((false, false), |e| expr_has_blue_text_token_or_var(e, cur_vars));
+        let check_arg = |idx: usize| args.get(idx).is_some_and(|e| expr_has_blue_text_token_or_var(e, cur_vars));
         let flagged = match head {
             "multi_text_style" => check_arg(2),
             "elided_galley" | "paint_ellipsized_cell_text" | "paint_outline_badge" | "layout_palette_line" => check_arg(3),
             "paint_pill_badge" => check_arg(4),
-            "layout_highlighted_search_title" => {
-                let (a, b) = (check_arg(4), check_arg(5));
-                (a.0 || b.0, !a.0 && b.1 || (a.0 && a.1 && (!b.0 || b.1)))
-            }
-            _ => (false, false),
+            "layout_highlighted_search_title" => check_arg(4) || check_arg(5),
+            _ => false,
         };
-        let msg = if flagged.0 {
+        let msg = if flagged {
             format!("blue text color passed to `{head}(...)` outside `ui_kit::link_button` (or `// {BLUE_EXEMPT_MARKER} <reason>`)")
         } else {
             String::new()
         };
-        return Some((2, close_off, flagged.1, msg));
+        return Some((2, close_off, msg));
     }
 
     if matches!(head, "TextFormat" | "CellTextStyle" | "ClippedTextSpec" | "ClippedLabelSpec" | "FooterChipSpec")
@@ -760,20 +759,15 @@ fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str
         && let Some((body, close_off)) = balanced_body(code, open_pos, b'{', b'}')
     {
         let target_field = if head == "FooterChipSpec" { "accent_override" } else { "color" };
-        let field_hit = comma_segments(body).into_iter().find_map(|seg| {
-            seg.split_once(':')
-                .and_then(|(lhs, rhs)| (lhs.trim() == target_field).then(|| expr_has_blue_text_token_or_var(rhs, cur_vars)).filter(|r| r.0))
-        });
-        let (is_ind, msg) = match field_hit {
-            Some((_, ind)) => (
-                ind,
-                format!(
-                    "blue text color in `{head} {{ {target_field}: ... }}` outside `ui_kit::link_button` (or `// {BLUE_EXEMPT_MARKER} <reason>`)"
-                ),
-            ),
-            None => (false, String::new()),
+        let flagged = comma_segments(body)
+            .into_iter()
+            .any(|seg| seg.split_once(':').is_some_and(|(lhs, rhs)| lhs.trim() == target_field && expr_has_blue_text_token_or_var(rhs, cur_vars)));
+        let msg = if flagged {
+            format!("blue text color in `{head} {{ {target_field}: ... }}` outside `ui_kit::link_button` (or `// {BLUE_EXEMPT_MARKER} <reason>`)")
+        } else {
+            String::new()
         };
-        return Some((2, close_off, is_ind, msg));
+        return Some((2, close_off, msg));
     }
     None
 }
@@ -788,16 +782,9 @@ fn find_unauthorized_blue_text(
     violations: &mut Vec<String>,
 ) {
     let in_link_button = |off: usize| link_button_span.is_some_and(|(s, e)| off >= s && off <= e);
-    let indirect_cap = TEMP_UIS13_INDIRECT_BLUE_CAPS.iter().find(|&&(p, _)| p == rel).map_or(0, |&(_, cap)| cap);
-    let mut indirect_hits = Vec::new();
-    let mut push_if_flagged = |start_off: usize, end_off: usize, is_indirect: bool, msg: &str| {
+    let mut push_if_flagged = |start_off: usize, end_off: usize, msg: &str| {
         if !in_link_button(start_off) && !is_call_exempt(line_starts, exempt_lines, start_off, end_off) {
-            let entry = format!("{rel}:{}: {msg}", line_of_offset(line_starts, start_off));
-            if is_indirect {
-                indirect_hits.push(entry);
-            } else {
-                violations.push(entry);
-            }
+            violations.push(format!("{rel}:{}: {msg}", line_of_offset(line_starts, start_off)));
         }
     };
 
@@ -816,7 +803,7 @@ fn find_unauthorized_blue_text(
             && toks[i].kind == TokKind::Dot
             && let Some(Tok { kind: TokKind::Ident("text_link"), end, .. }) = toks.get(i + 1).copied()
         {
-            push_if_flagged(toks[i].start, end, false, "`text_link` token is reserved strictly for `ui_kit::link_button`");
+            push_if_flagged(toks[i].start, end, "`text_link` token is reserved strictly for `ui_kit::link_button`");
             i += 2;
             continue;
         } else if toks[i].kind == TokKind::Dot
@@ -834,12 +821,11 @@ fn find_unauthorized_blue_text(
             let cur_vars: BTreeSet<&str> = scopes.iter().flat_map(|s| s.iter().copied()).collect();
             if let Some(idx) = bad_arg_idx
                 && let Some(expr) = args.get(idx)
-                && let (true, is_ind) = expr_has_blue_text_token_or_var(expr, &cur_vars)
+                && expr_has_blue_text_token_or_var(expr, &cur_vars)
             {
                 push_if_flagged(
                     toks[i].start,
                     close_off,
-                    is_ind,
                     &format!("blue text color passed to `.{method}(...)` outside `ui_kit::link_button` (or `// {BLUE_EXEMPT_MARKER} <reason>`)"),
                 );
             }
@@ -847,19 +833,15 @@ fn find_unauthorized_blue_text(
             continue;
         } else if let TokKind::Ident(head) = toks[i].kind {
             let cur_vars: BTreeSet<&str> = scopes.iter().flat_map(|s| s.iter().copied()).collect();
-            if let Some((advance, close_off, is_ind, msg)) = check_ident_blue_usage(code, toks, i, head, &cur_vars) {
+            if let Some((advance, close_off, msg)) = check_ident_blue_usage(code, toks, i, head, &cur_vars) {
                 if !msg.is_empty() {
-                    push_if_flagged(toks[i].start, close_off, is_ind, &msg);
+                    push_if_flagged(toks[i].start, close_off, &msg);
                 }
                 i += advance;
                 continue;
             }
         }
         i += 1;
-    }
-
-    if indirect_hits.len() > indirect_cap {
-        violations.extend(indirect_hits);
     }
 }
 
@@ -923,18 +905,25 @@ mod tests {
             concat!("popup-size-", "exempt")
         );
 
+        let bad_nested = "pub fn f(ctx: &egui::Context, open: bool) { let a = egui::Area::new(Id::unique(\"n1\")); if open { a.show(ctx, |ui| { ui.set_min_width(210.0); }); } }\n";
+        let ok_shadowed = "pub fn f(ctx: &egui::Context, open: bool) { let a = egui::Area::new(Id::unique(\"n2\")); if open { let a = MyWidget::new(); a.show(ctx, |ui| { ui.set_min_width(210.0); }); } }\n";
+
         let report = scan_sources(&[
             (String::from("crates/ui-egui/src/egui_shell/bad_one.rs"), bad_min_width.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/bad_two.rs"), bad_split.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/bad_multi.rs"), bad_multi.to_owned()),
+            (String::from("crates/ui-egui/src/egui_shell/bad_nested.rs"), bad_nested.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/bad_three.rs"), bad_z.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/ok_bounded.rs"), ok_b.to_owned()),
+            (String::from("crates/ui-egui/src/egui_shell/ok_shadowed.rs"), ok_shadowed.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/ok_exempt.rs"), ok_ex),
             (String::from("crates/ui-egui/src/egui_shell/bad_exempt.rs"), bad_ex),
             (String::from("crates/ui-egui/src/egui_shell/ui_kit.rs"), bad_min_width.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/widgets.rs"), bad_min_width.to_owned()),
         ]);
-        assert_eq!((report.unconstrained_area_popups.len(), report.invalid_popup_exemptions.len()), (4, 1));
+        assert_eq!((report.unconstrained_area_popups.len(), report.invalid_popup_exemptions.len()), (5, 1));
+        assert!(report.unconstrained_area_popups.iter().any(|h| h.contains("bad_nested.rs")), "{report:?}");
+        assert!(!report.unconstrained_area_popups.iter().any(|h| h.contains("ok_shadowed.rs")), "{report:?}");
         let err = enforce_ceilings(&report, 100, 100).unwrap_err();
         assert!(err.contains("unconstrained `egui::Area::new` popup anti-pattern"), "{err}");
         assert!(err.contains("malformed popup-size exemption"), "{err}");
@@ -952,6 +941,12 @@ mod tests {
             "  let _ = ClippedTextSpec { color: tokens.accent };\n",
             "  let _ = tokens.text_link;\n",
             "  let (_, sc) = match 1 { 0 => (\"a\", tokens.link_blue), _ => (\"b\", tokens.warning) };\n",
+            "  let _ = ui.label(egui::RichText::new(\"ind\").color(sc));\n",
+            "}\n",
+        );
+        let bad_indirect = concat!(
+            "pub fn b(ui: &mut egui::Ui, tokens: &Tokens) {\n",
+            "  let (_, sc) = (\"a\", tokens.link_blue);\n",
             "  let _ = ui.label(egui::RichText::new(\"ind\").color(sc));\n",
             "}\n",
         );
@@ -975,12 +970,14 @@ mod tests {
 
         let report = scan_sources(&[
             (String::from("crates/ui-egui/src/egui_shell/bad_blue.rs"), bad.to_owned()),
+            (String::from("crates/ui-egui/src/egui_shell/trailing_studio/results_interpret.rs"), bad_indirect.to_owned()),
+            (String::from("crates/ui-egui/src/egui_shell/import_wizard.rs"), bad_indirect.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/ok_blue.rs"), ok.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/ui_kit.rs"), ok_link_kit.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/ok_ex.rs"), ok_ex),
             (String::from("crates/ui-egui/src/egui_shell/bad_ex.rs"), bad_ex),
         ]);
-        assert_eq!((report.unauthorized_blue_text.len(), report.invalid_blue_exemptions.len()), (8, 1), "{report:?}");
+        assert_eq!((report.unauthorized_blue_text.len(), report.invalid_blue_exemptions.len()), (10, 1), "{report:?}");
         let err = enforce_ceilings(&report, 100, 100).unwrap_err();
         assert!(err.contains("unauthorized blue foreground text outside `ui_kit::link_button`"), "{err}");
         assert!(err.contains("malformed blue-text exemption"), "{err}");

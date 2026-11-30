@@ -4,6 +4,8 @@
 //! - Hyndman, R. J., & Fan, Y. (1996). Sample quantiles in statistical packages. *The American
 //!   Statistician*, 50(4), 361-365. `doi:10.1080/00031305.1996.10473566`.
 
+use crate::SafeClamp;
+
 /// Linearly interpolated sample quantile (`R` type 7 / Hyndman & Fan 1996, Definition 7) on a
 /// non-empty, ascending-sorted slice `sorted` for probability `p` in `[0.0, 1.0]`.
 ///
@@ -29,7 +31,7 @@ pub fn quantile_type7_sorted(sorted: &[f64], p: f64) -> Option<f64> {
     if n == 1 {
         return sorted.first().copied();
     }
-    let pc = p.clamp(0.0, 1.0);
+    let pc = p.clamp_or_lo(0.0, 1.0);
     let idx = pc * ((n - 1) as f64);
     let lo = (idx.floor() as usize).min(n - 1);
     let hi = (idx.ceil() as usize).min(n - 1);

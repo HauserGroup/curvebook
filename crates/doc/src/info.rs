@@ -165,6 +165,18 @@ impl InfoSheet {
         Ok(())
     }
 
+    /// Validate or normalize structural invariants under `mode`, recording warnings on normalization.
+    pub fn validate_with_mode(&mut self, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<(), DocError> {
+        if mode == crate::error::ValidationMode::Normalize {
+            crate::error::validate_title_with_mode(&mut self.title, "info sheet title", mode, warnings)?;
+            crate::ids::validate_floating_notes_with_mode(&mut self.floating_notes, true, mode, warnings)?;
+            if let Some(origin) = &mut self.origin {
+                origin.validate_with_mode(mode, warnings)?;
+            }
+        }
+        self.validate()
+    }
+
     /// Look up a constant by case-insensitive trimmed name.
     #[must_use]
     pub fn get_constant(&self, name: &str) -> Option<&InfoConstant> {
@@ -207,26 +219,22 @@ impl InfoSheet {
     }
 }
 
-impl<'de> serde::Deserialize<'de> for InfoSheet {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(serde::Deserialize)]
-        struct RawInfoSheet {
-            id: SheetId,
-            title: String,
-            linked_data_sheets: Vec<SheetId>,
-            constants: Vec<InfoConstant>,
-            notes_markdown: String,
-            floating_notes: Vec<FloatingNote>,
-            color_tag: Option<Rgba8>,
-            #[serde(default)]
-            origin: Option<crate::ids::SheetOrigin>,
-        }
+#[derive(serde::Deserialize)]
+pub(crate) struct RawInfoSheet {
+    id: SheetId,
+    title: String,
+    linked_data_sheets: Vec<SheetId>,
+    constants: Vec<InfoConstant>,
+    notes_markdown: String,
+    floating_notes: Vec<FloatingNote>,
+    color_tag: Option<Rgba8>,
+    #[serde(default)]
+    origin: Option<crate::ids::SheetOrigin>,
+}
 
-        let raw = RawInfoSheet::deserialize(deserializer)?;
-        let sheet = Self {
+impl InfoSheet {
+    pub(crate) fn from_raw(raw: RawInfoSheet) -> Self {
+        Self {
             id: raw.id,
             title: raw.title,
             linked_data_sheets: raw.linked_data_sheets,
@@ -235,8 +243,26 @@ impl<'de> serde::Deserialize<'de> for InfoSheet {
             floating_notes: raw.floating_notes,
             color_tag: raw.color_tag,
             origin: raw.origin,
-        };
-        sheet.validate().map_err(serde::de::Error::custom)?;
+        }
+    }
+
+    /// Deserialize an [`InfoSheet`] using `mode` to either strictly reject or normalize recoverable anomalies.
+    pub fn deserialize_with_mode<'de, D>(deserializer: D, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = <RawInfoSheet as serde::Deserialize>::deserialize(deserializer)?;
+        let mut sheet = Self::from_raw(raw);
+        sheet.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
         Ok(sheet)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for InfoSheet {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Self::deserialize_with_mode(deserializer, crate::error::ValidationMode::Strict, &mut Vec::new())
     }
 }

@@ -13,6 +13,7 @@
 //! - Bjorck, A. (1967). Iterative refinement of linear least squares solutions I. *BIT*, 7(4),
 //!   257-278. `doi:10.1007/bf01939321`.
 
+use crate::SafeClamp;
 use crate::error::MathError;
 use crate::linalg::matrix::{DenseMatrix, scale_pow2};
 use crate::linalg::svd::svd;
@@ -537,7 +538,7 @@ fn equilibrate_columns(x: &DenseMatrix) -> Result<(Vec<ColScale>, DenseMatrix, D
             col_max = col_max.max(x.entry(i, j).abs());
         }
         if col_max > 0.0 && col_max.is_finite() {
-            let exp2 = (col_max.log2().floor() as i32).clamp(-1060, 1020);
+            let exp2 = (col_max.log2().floor() as i32).clamp_or_lo(-1060, 1020);
             for i in 0..n {
                 x_pow2.set_in_bounds(i, j, scale_pow2(x.entry(i, j), -exp2));
             }
@@ -569,7 +570,7 @@ pub fn parameter_dependencies(a: &DenseMatrix) -> Result<Vec<f64>, MathError> {
         // Since each column of `a_scaled` has unit 2-norm, `(A_s^T A_s)_{kk} == 1`, so
         // `(A^T A)_{kk} * [(A^T A)^{-1}]_{kk} == [(A_s^T A_s)^{-1}]_{kk}` analytically without squaring!
         let prod = xtx_inv.entry(k, k);
-        let dep = if prod <= 1.0 { 0.0 } else { (1.0 - 1.0 / prod).clamp(0.0, 1.0) };
+        let dep = if prod <= 1.0 { 0.0 } else { (1.0 - 1.0 / prod).clamp_or_lo(0.0, 1.0) };
         deps.push(dep);
     }
     Ok(deps)
@@ -851,7 +852,7 @@ fn bjorck_refined_qr_solve(x_pow2: &DenseMatrix, y: &[f64], scales: &[ColScale],
     let n = x_pow2.nrows();
     let p = x_pow2.ncols();
     let y_max = y.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
-    let y_exp2 = if y_max == 0.0 || !y_max.is_finite() { 0 } else { (y_max.log2().floor() as i32).clamp(-1060, 1020) };
+    let y_exp2 = if y_max == 0.0 || !y_max.is_finite() { 0 } else { (y_max.log2().floor() as i32).clamp_or_lo(-1060, 1020) };
     let y_p2: Vec<f64> = y.iter().map(|&v| scale_pow2(v, -y_exp2)).collect();
 
     let qty = pqr.apply_qt(&y_p2)?;

@@ -5,6 +5,7 @@
 //! and surface size (avoiding `egui-wgpu`'s missing mipmap filtering), and caches one texture
 //! handle per `(phys_w, phys_h)` in the `egui::Context`.
 
+use curvebook_math::SafeClamp;
 use std::sync::OnceLock;
 
 use egui::{Color32, ColorImage, Context, Id, Rect, TextureHandle, TextureOptions, Ui, Vec2, pos2};
@@ -108,9 +109,9 @@ fn srgb_u8_to_linear(v: u8) -> f32 {
 #[inline]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn linear_to_srgb_u8(v: f32) -> u8 {
-    let clamped = v.clamp(0.0, 1.0);
+    let clamped = v.clamp_or_lo(0.0, 1.0);
     let srgb = if clamped <= 0.003_130_8 { clamped * 12.92 } else { 1.055 * clamped.powf(1.0 / 2.4) - 0.055 };
-    (srgb * 255.0).round().clamp(0.0, 255.0) as u8
+    (srgb * 255.0).round().clamp_or_lo(0.0, 255.0) as u8
 }
 
 /// Resample unmultiplied RGBA image bytes to `(dst_w, dst_h)` using separable premultiplied-linear
@@ -165,7 +166,7 @@ pub fn resample_rgba_premultiplied(src_w: usize, src_h: usize, src_rgba_unmult: 
     } else {
         let scale_x = src_w as f32 / dst_w as f32;
         for ox in 0..dst_w {
-            let sx = ((ox as f32 + 0.5) * scale_x - 0.5).clamp(0.0, (src_w - 1) as f32);
+            let sx = ((ox as f32 + 0.5) * scale_x - 0.5).clamp_or_lo(0.0, (src_w - 1) as f32);
             let ix0 = sx.floor() as usize;
             let ix1 = (ix0 + 1).min(src_w - 1);
             let t = sx - ix0 as f32;
@@ -195,8 +196,8 @@ pub fn resample_rgba_premultiplied(src_w: usize, src_h: usize, src_rgba_unmult: 
     // Vertical pass: `dst_w × src_h` -> `dst_w × dst_h`, unpremultiplying cleanly to sRGBA bytes.
     let mut out_rgba = vec![0u8; dst_w * dst_h * 4];
     let write_pixel = |out: &mut [u8], idx: usize, p: [f32; 4]| {
-        let a = p[3].clamp(0.0, 1.0);
-        let a_u8 = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+        let a = p[3].clamp_or_lo(0.0, 1.0);
+        let a_u8 = (a * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
         let base = idx * 4;
         if a_u8 == 0 || a <= 1e-6 {
             out[base..base + 4].copy_from_slice(&[0, 0, 0, 0]);
@@ -239,7 +240,7 @@ pub fn resample_rgba_premultiplied(src_w: usize, src_h: usize, src_rgba_unmult: 
     } else {
         let scale_y = src_h as f32 / dst_h as f32;
         for oy in 0..dst_h {
-            let sy = ((oy as f32 + 0.5) * scale_y - 0.5).clamp(0.0, (src_h - 1) as f32);
+            let sy = ((oy as f32 + 0.5) * scale_y - 0.5).clamp_or_lo(0.0, (src_h - 1) as f32);
             let iy0 = sy.floor() as usize;
             let iy1 = (iy0 + 1).min(src_h - 1);
             let t = sy - iy0 as f32;
@@ -309,7 +310,7 @@ fn texture_for_size(ctx: &Context, phys_w: usize, phys_h: usize) -> TextureHandl
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn paint_mark(ui: &Ui, rect: Rect) {
     let ppp = ui.ctx().pixels_per_point();
-    let safe_ppp = if ppp.is_finite() { ppp.clamp(0.5, 8.0) } else { 1.0 };
+    let safe_ppp = if ppp.is_finite() { ppp.clamp_or_lo(0.5, 8.0) } else { 1.0 };
     let phys_w = (rect.width().max(1.0) * safe_ppp).round().max(1.0) as usize;
     let phys_h = (rect.height().max(1.0) * safe_ppp).round().max(1.0) as usize;
     let tex = texture_for_size(ui.ctx(), phys_w, phys_h);

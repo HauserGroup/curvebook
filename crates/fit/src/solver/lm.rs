@@ -11,14 +11,15 @@
 //! - Lagarias, J. C., Reeds, J. A., Wright, M. H. & Wright, P. E. (1998). Convergence properties of the Nelder–Mead simplex method in low dimensions. *SIAM Journal on Optimization* 9(1), 112–147.
 
 use curvebook_doc::{ConvergenceStrictness, FitMethod};
+use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, qr, qr_col_pivoted};
 use curvebook_math::sum::NeumaierSum;
 
-use crate::dsl::ode_fit_budget_exceeded;
+use crate::dsl::{implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
 use crate::error::{FitError, FitStatus};
 use crate::library::ParametricModel;
 use crate::solver::inference::obs_y_ss;
-use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, obs_is_sweep_ordered, ode_budget_error, project_theta};
+use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, dsl_budget_error, obs_is_sweep_ordered, project_theta};
 use crate::solver::results::SolverConfig;
 
 pub(in crate::solver) fn eval_predictions_ordered_orig(
@@ -441,7 +442,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
     layout.project_u_feasible(&mut theta);
 
     let Some((mut w_res, mut y_hat, mut ss_curr)) = eval_residuals_with_domain(model, layout, obs, &theta, require_positive_mean) else {
-        if let Some(err) = ode_budget_error() {
+        if let Some(err) = dsl_budget_error() {
             return Err(err);
         }
         if require_positive_mean && eval_residuals_with_domain(model, layout, obs, &theta, false).is_some() {
@@ -488,7 +489,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
         j_mat = match compute_jacobian(model, layout, obs, &theta, &y_hat, &bounds) {
             Some(jm) => jm,
             None => {
-                if let Some(err) = ode_budget_error() {
+                if let Some(err) = dsl_budget_error() {
                     return Err(err);
                 }
                 return Err(FitError::BadInitialValues { reason: "Jacobian evaluation returned non-finite values".to_owned() });
@@ -546,7 +547,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                     (act, Some((r_t, y_t, ss_t)))
                 }
                 None => {
-                    if let Some(err) = ode_budget_error() {
+                    if let Some(err) = dsl_budget_error() {
                         return Err(err);
                     }
                     (-1.0, None)
@@ -786,7 +787,7 @@ pub(in crate::solver) fn update_tr_radius_more(ctx: &LmStepContext<'_>, outcome:
             let dir_deriv = -r_dot_jp;
             let ratio_t = 0.5 * dir_deriv / (dir_deriv + 0.5 * (outcome.ss_curr - ss_t));
             if ratio_t.is_finite() {
-                temp = ratio_t.clamp(0.1, 0.5);
+                temp = ratio_t.clamp_or_lo(0.1, 0.5);
             }
         }
         let bound_scale = if *lambda == 0.0 { outcome.p_norm } else { outcome.p_norm * 10.0 };
@@ -894,14 +895,14 @@ pub(in crate::solver) fn solve_trust_region_subproblem(
         return Ok((vec![0.0_f64; k], 0.0));
     }
     let raw_paru = gnorm / delta.max(f64::MIN_POSITIVE);
-    let mut paru = if raw_paru.is_finite() { raw_paru.clamp(1e-12, 1e150) } else { 1e150 };
+    let mut paru = if raw_paru.is_finite() { raw_paru.clamp_or_lo(1e-12, 1e150) } else { 1e150 };
     // When rank-deficient (parl == 0), keep sqrt(lambda) safely above QR rounding noise in nullspace.
     let lam_floor = if pqr.rank() < k { (1e-10 * paru).max(1e-12).min(paru) } else { (1e-14 * paru).max(1e-24).min(paru) };
     let mut parl = parl.min(paru);
     let mut lam = lambda_hint.max(parl).min(paru);
     if lam < lam_floor {
         let fallback = if gn_norm_for_init > 0.0 { gnorm / gn_norm_for_init } else { 0.001 * paru };
-        lam = fallback.clamp(parl.max(lam_floor), paru);
+        lam = fallback.clamp_or_lo(parl.max(lam_floor), paru);
     }
 
     let mut best_p = vec![0.0_f64; k];
@@ -926,7 +927,7 @@ pub(in crate::solver) fn solve_trust_region_subproblem(
         } else if fp < 0.0 {
             paru = paru.min(lam);
         }
-        let next_lam = parl.max(lam + parc).clamp(lam_floor.min(paru), paru);
+        let next_lam = parl.max(lam + parc).clamp_or_lo(lam_floor.min(paru), paru);
         if (next_lam - lam).abs() <= 1e-12 * lam.max(1e-30) || (paru - parl) <= 1e-12 * paru.max(1e-30) {
             return Ok((best_p, next_lam));
         }
@@ -1116,7 +1117,7 @@ where
     let mut v0 = seed.to_vec();
     project_theta(&mut v0, &bounds);
     let f0 = eval_obj(&v0);
-    if ode_fit_budget_exceeded().is_some() {
+    if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
         return None;
     }
     simplex.push((v0.clone(), f0));
@@ -1137,7 +1138,7 @@ where
             vj[j] = 0.5 * (l + u);
         }
         let fj = eval_obj(&vj);
-        if ode_fit_budget_exceeded().is_some() {
+        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
             return None;
         }
         simplex.push((vj, fj));
@@ -1145,7 +1146,7 @@ where
 
     let mut evals = k + 1;
     while evals < max_evals {
-        if ode_fit_budget_exceeded().is_some() {
+        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
             return None;
         }
         simplex.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -1231,7 +1232,7 @@ pub(in crate::solver) fn nelder_mead_rescue_with_domain(
 ) -> Option<Vec<f64>> {
     let bounds = layout.u_bounds();
     nelder_mead_optimize(layout, seed, max_evals, 0.05, |th| {
-        if ode_fit_budget_exceeded().is_some() {
+        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
             return f64::INFINITY;
         }
         let mut clamped = th.to_vec();
@@ -1250,7 +1251,7 @@ pub(in crate::solver) fn nelder_mead_poisson_feasibility_rescue(
     let y_scale = obs.iter().map(|o| o.point.y.abs()).fold(0.0_f64, f64::max).max(1e-6);
     let eps_pos = 1e-4 * y_scale;
     let cand = nelder_mead_optimize(layout, seed, 400, 1.0, |th| {
-        if ode_fit_budget_exceeded().is_some() {
+        if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
             return f64::INFINITY;
         }
         let mut clamped = th.to_vec();
@@ -1297,14 +1298,14 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
 ) -> Result<LmRunOutput, FitError> {
     let mut start = theta_init.to_vec();
     if eval_residuals_with_domain(model, layout, obs, &start, require_positive_mean).is_none() {
-        if let Some(err) = ode_budget_error() {
+        if let Some(err) = dsl_budget_error() {
             return Err(err);
         }
         if config.use_simplex_warm_start
             && let Some(rescued) = nelder_mead_rescue_with_domain(model, layout, obs, &start, 240, require_positive_mean)
         {
             start = rescued;
-        } else if let Some(err) = ode_budget_error() {
+        } else if let Some(err) = dsl_budget_error() {
             return Err(err);
         } else if require_positive_mean && eval_residuals_with_domain(model, layout, obs, &start, false).is_some() {
             if !config.use_simplex_warm_start && layout.k_free() > 0 {
@@ -1337,7 +1338,7 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
             {
                 best = alt1;
             }
-            Err(err @ FitError::OdeIntegrationFailed { .. }) => return Err(err),
+            Err(err @ (FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. })) => return Err(err),
             _ => {}
         }
         if let Some(nm) = nelder_mead_rescue_with_domain(model, layout, obs, &best.theta, 400, require_positive_mean) {
@@ -1348,10 +1349,10 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
                 {
                     best = alt2;
                 }
-                Err(err @ FitError::OdeIntegrationFailed { .. }) => return Err(err),
+                Err(err @ (FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. })) => return Err(err),
                 _ => {}
             }
-        } else if let Some(err) = ode_budget_error() {
+        } else if let Some(err) = dsl_budget_error() {
             return Err(err);
         }
         if best.weighted_ss > 1e-2 * obs_y_ss(obs) || best.status != FitStatus::Converged {
@@ -1365,10 +1366,10 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
                     {
                         best = alt3;
                     }
-                    Err(err @ FitError::OdeIntegrationFailed { .. }) => return Err(err),
+                    Err(err @ (FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. })) => return Err(err),
                     _ => {}
                 }
-            } else if let Some(err) = ode_budget_error() {
+            } else if let Some(err) = dsl_budget_error() {
                 return Err(err);
             }
         }

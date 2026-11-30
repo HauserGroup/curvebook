@@ -1,6 +1,7 @@
 //! Native `.curvebook` and `.cbtemplate` ZIP archive serialization, deserialization,
 //! schema migration, dimension/float validation, and circular dependency guards.
 
+use curvebook_math::SafeClamp;
 use std::collections::{HashMap, HashSet};
 use std::fs::{OpenOptions, Permissions};
 use std::io::{BufWriter, Write};
@@ -11,10 +12,11 @@ use std::path::{Path, PathBuf};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, CURRENT_SCHEMA_VERSION, CellExclusionNote, ChecklistItem, CloneDataSheetOptions, DataSheet, DocError,
     FittedCurveOverlay, FloatingNote, GraphAnnotation, GraphSheet, HookSource, ImageMimeKind, InfoSheet, LayoutItem, LayoutSheet, LinkedDataRegion,
-    MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint, NormalizeAnchor,
-    ObservationAccounting, PairwiseComparisonRecord, ParameterScope, PlateCellOrigin, ProjectDocument, ProjectImageAsset, ResultCellDetail,
-    ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SheetSection, SourceCellId, TableArchetype,
-    TransformAnalysisSpec, extract_template_hooks, is_valid_asset_id, validate_project_cells, validate_title,
+    MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint,
+    NormalizeAnchor, ObservationAccounting, PairwiseComparisonRecord, ParameterScope, PlateCellOrigin, ProjectDocument, ProjectImageAsset,
+    ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SheetSection, SourceCellId,
+    TableArchetype, TransformAnalysisSpec, ValidationMode, error::MAX_SHEET_ID_BYTES, extract_template_hooks, is_valid_asset_id, sha256_bytes,
+    truncate_utf8_to_bytes, validate_project_cells, validate_title, validate_title_with_mode,
 };
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
@@ -245,10 +247,9 @@ pub fn open_archive_bytes_with_limits_and_warnings(
         hydrated_assets.insert(entry.asset_id.clone(), (entry.media_type, asset_bytes.to_vec()));
     }
 
-    let (mut doc, mut warnings) = parse_and_migrate_document_with_warnings(doc_bytes, manifest.schema_version)?;
+    let (mut doc, mut warnings) = parse_and_migrate_document_with_mode(doc_bytes, manifest.schema_version, ValidationMode::Normalize)?;
     hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
-    warnings.extend(doc.clear_dangling_selection_ids());
-    validate_project_document(&doc)?;
+    validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut warnings)?;
     Ok((manifest.kind, doc, warnings))
 }
 
@@ -717,9 +718,9 @@ const MIN_MIGRATION_JSON_BYTES: usize = 1_048_576;
 const MAX_MIGRATION_JSON_BYTES: usize = 64 * 1024 * 1024;
 /// Cumulative JSON sequence elements permitted across an entire streamed `ProjectDocument`.
 ///
-/// A valid 256 MiB schema-v9 `document.json` holds at most ~7.9M cells (~10–12M JSON array
-/// elements including row vectors), so 20M provides ample headroom while blocking multi-GiB
-/// empty-array amplification across sheets and result tabs.
+/// Paired with the per-tab cell ceiling ([`MAX_RESULT_TAB_CELLS`], 4M cells per `ResultTab`),
+/// 20M JSON sequence elements provides headroom for large multi-sheet workbooks up to the 256 MiB
+/// entry limit while capping empty-array and nested-table amplification during streaming parses.
 const MAX_PROJECT_STREAMED_SEQ_ELEMS: usize = 20_000_000;
 /// Maximum keys allowed inside any single JSON object during bounded typed deserialization.
 const MAX_SINGLE_MAP_KEYS: usize = 100_000;
@@ -846,7 +847,7 @@ impl<'de> serde::de::Visitor<'de> for BoundedValueVisitor<'_> {
 }
 
 pub(crate) fn parse_bounded_json_outcome(doc_bytes: &[u8]) -> BoundedJsonOutcome {
-    let max_bytes = doc_bytes.len().saturating_mul(6).clamp(MIN_MIGRATION_JSON_BYTES, MAX_MIGRATION_JSON_BYTES);
+    let max_bytes = doc_bytes.len().saturating_mul(6).clamp_or_lo(MIN_MIGRATION_JSON_BYTES, MAX_MIGRATION_JSON_BYTES);
     let mut budget = JsonDomBudget { remaining_nodes: MAX_MIGRATION_JSON_NODES, remaining_bytes: max_bytes, budget_exceeded: false };
     let mut de = serde_json::Deserializer::from_slice(doc_bytes);
     match serde::de::DeserializeSeed::deserialize(BoundedValueSeed(&mut budget), &mut de) {
@@ -897,6 +898,9 @@ struct StreamedDocContext {
     saw_data_sheets_key: bool,
     used_project_cells: usize,
     remaining_project_seq_elems: usize,
+    validation_mode: ValidationMode,
+    warnings: Vec<String>,
+    legacy_waffle_count: usize,
 }
 
 struct SeqBudget {
@@ -904,11 +908,20 @@ struct SeqBudget {
     remaining_total: usize,
     max_map_keys: usize,
     exceeded: bool,
+    watch_waffle_layout: bool,
+    waffle_layout_count: usize,
 }
 
 impl SeqBudget {
     fn new(max_single_seq: usize, remaining_total: usize) -> Self {
-        Self { max_single_seq, remaining_total, max_map_keys: MAX_SINGLE_MAP_KEYS, exceeded: false }
+        Self {
+            max_single_seq,
+            remaining_total,
+            max_map_keys: MAX_SINGLE_MAP_KEYS,
+            exceeded: false,
+            watch_waffle_layout: false,
+            waffle_layout_count: 0,
+        }
     }
 
     fn charge_item<E: serde::de::Error>(&mut self, seq_count: usize) -> Result<(), E> {
@@ -1121,11 +1134,134 @@ where
 struct BoundedEnumAccessRef<'a, E> {
     inner: E,
     budget: &'a mut SeqBudget,
+    inspect_waffle_layout: bool,
 }
 
 struct BoundedVariantAccessRef<'a, V> {
     inner: V,
     budget: &'a mut SeqBudget,
+}
+
+struct WaffleVariantSeed<'a, S> {
+    inner: S,
+    waffle_layout_count: &'a mut usize,
+}
+
+struct WaffleSpyDeserializer<'a, D> {
+    inner: D,
+    waffle_layout_count: &'a mut usize,
+}
+
+struct WaffleSpyVisitor<'a, V> {
+    inner: V,
+    waffle_layout_count: &'a mut usize,
+}
+
+impl<'de, V> serde::de::Visitor<'de> for WaffleSpyVisitor<'_, V>
+where
+    V: serde::de::Visitor<'de>,
+{
+    type Value = V::Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.inner.expecting(formatter)
+    }
+
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        if v == "Waffle10x10" {
+            *self.waffle_layout_count += 1;
+        }
+        self.inner.visit_str(v)
+    }
+
+    fn visit_borrowed_str<E: serde::de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+        if v == "Waffle10x10" {
+            *self.waffle_layout_count += 1;
+        }
+        self.inner.visit_borrowed_str(v)
+    }
+
+    fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+        if v == "Waffle10x10" {
+            *self.waffle_layout_count += 1;
+        }
+        self.inner.visit_string(v)
+    }
+
+    fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+        if v == b"Waffle10x10" {
+            *self.waffle_layout_count += 1;
+        }
+        self.inner.visit_bytes(v)
+    }
+
+    fn visit_borrowed_bytes<E: serde::de::Error>(self, v: &'de [u8]) -> Result<Self::Value, E> {
+        if v == b"Waffle10x10" {
+            *self.waffle_layout_count += 1;
+        }
+        self.inner.visit_borrowed_bytes(v)
+    }
+
+    fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+        if v == b"Waffle10x10" {
+            *self.waffle_layout_count += 1;
+        }
+        self.inner.visit_byte_buf(v)
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        self.inner.visit_u64(v)
+    }
+}
+
+impl<'de, D> serde::Deserializer<'de> for WaffleSpyDeserializer<'_, D>
+where
+    D: serde::Deserializer<'de>,
+{
+    type Error = D::Error;
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char
+        unit unit_struct newtype_struct seq tuple tuple_struct map struct enum ignored_any option
+    }
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_any(WaffleSpyVisitor { inner: visitor, waffle_layout_count: self.waffle_layout_count })
+    }
+
+    fn deserialize_str<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_str(WaffleSpyVisitor { inner: visitor, waffle_layout_count: self.waffle_layout_count })
+    }
+
+    fn deserialize_string<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_string(WaffleSpyVisitor { inner: visitor, waffle_layout_count: self.waffle_layout_count })
+    }
+
+    fn deserialize_bytes<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_bytes(WaffleSpyVisitor { inner: visitor, waffle_layout_count: self.waffle_layout_count })
+    }
+
+    fn deserialize_byte_buf<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_byte_buf(WaffleSpyVisitor { inner: visitor, waffle_layout_count: self.waffle_layout_count })
+    }
+
+    fn deserialize_identifier<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_identifier(WaffleSpyVisitor { inner: visitor, waffle_layout_count: self.waffle_layout_count })
+    }
+}
+
+impl<'de, S> serde::de::DeserializeSeed<'de> for WaffleVariantSeed<'_, S>
+where
+    S: serde::de::DeserializeSeed<'de>,
+{
+    type Value = S::Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        self.inner.deserialize(WaffleSpyDeserializer { inner: deserializer, waffle_layout_count: self.waffle_layout_count })
+    }
 }
 
 impl<'de, 'a, E> serde::de::EnumAccess<'de> for BoundedEnumAccessRef<'a, E>
@@ -1139,7 +1275,11 @@ where
     where
         V: serde::de::DeserializeSeed<'de>,
     {
-        let (val, var) = self.inner.variant_seed(seed)?;
+        let (val, var) = if self.inspect_waffle_layout {
+            self.inner.variant_seed(WaffleVariantSeed { inner: seed, waffle_layout_count: &mut self.budget.waffle_layout_count })?
+        } else {
+            self.inner.variant_seed(seed)?
+        };
         Ok((val, BoundedVariantAccessRef { inner: var, budget: self.budget }))
     }
 }
@@ -1239,6 +1379,7 @@ where
         struct EnumWrapperVisitor<'a, V> {
             inner: V,
             budget: &'a mut SeqBudget,
+            inspect_waffle_layout: bool,
         }
         impl<'de, 'a, V> serde::de::Visitor<'de> for EnumWrapperVisitor<'a, V>
         where
@@ -1251,10 +1392,11 @@ where
             }
 
             fn visit_enum<A: serde::de::EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
-                self.inner.visit_enum(BoundedEnumAccessRef { inner: data, budget: self.budget })
+                self.inner.visit_enum(BoundedEnumAccessRef { inner: data, budget: self.budget, inspect_waffle_layout: self.inspect_waffle_layout })
             }
         }
-        self.inner.deserialize_enum(name, variants, EnumWrapperVisitor { inner: visitor, budget: self.budget })
+        let inspect_waffle_layout = self.budget.watch_waffle_layout && name == "PartsOfWholeLayout";
+        self.inner.deserialize_enum(name, variants, EnumWrapperVisitor { inner: visitor, budget: self.budget, inspect_waffle_layout })
     }
 }
 
@@ -1359,7 +1501,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for LegacyDataSheetSeed<'_> {
                     }
                 }
 
-                let sheet = DataSheet {
+                let mut sheet = DataSheet {
                     id: id.ok_or_else(|| serde::de::Error::missing_field("id"))?,
                     title: title.ok_or_else(|| serde::de::Error::missing_field("title"))?,
                     archetype: archetype.ok_or_else(|| serde::de::Error::missing_field("archetype"))?,
@@ -1372,8 +1514,8 @@ impl<'de> serde::de::DeserializeSeed<'de> for LegacyDataSheetSeed<'_> {
                     plate_well_origins: plate_well_origins.unwrap_or_default(),
                     origin: origin.unwrap_or(None),
                 };
-                sheet.validate().map_err(serde::de::Error::custom)?;
-                sheet.validate_finite_metadata().map_err(serde::de::Error::custom)?;
+                sheet.validate_with_mode(self.0.validation_mode, &mut self.0.warnings).map_err(serde::de::Error::custom)?;
+                sheet.validate_finite_metadata_with_mode(self.0.validation_mode, &mut self.0.warnings).map_err(serde::de::Error::custom)?;
                 self.0.used_project_cells =
                     validate_project_cells(self.0.used_project_cells, sheet.archetype.allocated_cell_slots()).map_err(serde::de::Error::custom)?;
                 Ok(sheet)
@@ -1500,6 +1642,58 @@ macro_rules! forward_bounded_non_map {
     };
 }
 
+struct ResultTabsSeqSeed<'a> {
+    ctx: &'a mut StreamedDocContext,
+    max_tabs: usize,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for ResultTabsSeqSeed<'_> {
+    type Value = Vec<ResultTab>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SeqVisitor<'a> {
+            ctx: &'a mut StreamedDocContext,
+            max_tabs: usize,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for SeqVisitor<'_> {
+            type Value = Vec<ResultTab>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a bounded sequence of ResultTab objects")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let per_tab_seq_cap = MAX_RESULT_TAB_CELLS.saturating_add(MAX_ROWS).saturating_add(65_536);
+                let mut tabs = Vec::new();
+                loop {
+                    if tabs.len() >= self.max_tabs {
+                        if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                            self.ctx.seq_budget_exceeded = true;
+                            return Err(serde::de::Error::custom(format!("JSON array length exceeds limit {} (tabs)", self.max_tabs)));
+                        }
+                        break;
+                    }
+                    let Some(tab) = seq.next_element_seed(BoundedTypedSeed::<ResultTab>::new(self.ctx, MAX_ROWS, per_tab_seq_cap))? else {
+                        break;
+                    };
+                    let tab_cells: usize = tab.rows.iter().try_fold(0usize, |acc, row| acc.checked_add(row.len())).unwrap_or(usize::MAX);
+                    if tab_cells > MAX_RESULT_TAB_CELLS {
+                        return Err(serde::de::Error::custom(DocError::TooManyCells { count: tab_cells, max: MAX_RESULT_TAB_CELLS }));
+                    }
+                    tabs.push(tab);
+                }
+                Ok(tabs)
+            }
+        }
+
+        deserializer.deserialize_seq(SeqVisitor { ctx: self.ctx, max_tabs: self.max_tabs })
+    }
+}
+
 struct ResultSheetMigrationSeed<'a>(&'a mut StreamedDocContext);
 
 impl<'de> serde::de::DeserializeSeed<'de> for ResultSheetMigrationSeed<'_> {
@@ -1532,7 +1726,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for ResultSheetMigrationSeed<'_> {
                             meta_obj.insert(key, serde_json::Value::Null);
                         }
                         "tabs" => {
-                            heavy.tabs = map.next_value_seed(BoundedTypedSeed::<Vec<ResultTab>>::new(self.0, MAX_SHEET_CELLS, max_tab_total))?;
+                            heavy.tabs = map.next_value_seed(ResultTabsSeqSeed { ctx: self.0, max_tabs: MAX_SHEET_CELLS })?;
                             heavy.has_tabs = true;
                             meta_obj.insert(key, serde_json::Value::Array(Vec::new()));
                         }
@@ -1791,7 +1985,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                         "provenance" => provenance = Some(map.next_value()?),
                         "analyzable_data" => analyzable_data = Some(map.next_value_seed(OptionLegacyDataSheetSeed(self.0))?),
                         "tabs" => {
-                            tabs = Some(map.next_value_seed(BoundedTypedSeed::<Vec<ResultTab>>::new(self.0, MAX_ROWS, max_heavy_total))?);
+                            tabs = Some(map.next_value_seed(ResultTabsSeqSeed { ctx: self.0, max_tabs: MAX_ROWS })?);
                         }
                         "scalars" => {
                             scalars = Some(map.next_value_seed(BoundedTypedSeed::<Vec<ResultScalarEntry>>::new(self.0, 200_000, 500_000))?);
@@ -1830,7 +2024,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     }
                 }
 
-                let sheet = ResultSheet {
+                let mut sheet = ResultSheet {
                     id: id.ok_or_else(|| serde::de::Error::missing_field("id"))?,
                     analysis: analysis.ok_or_else(|| serde::de::Error::missing_field("analysis"))?,
                     status: status.ok_or_else(|| serde::de::Error::missing_field("status"))?,
@@ -1848,7 +2042,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     color_tag: color_tag.unwrap_or(None),
                     origin: origin.unwrap_or(None),
                 };
-                sheet.validate().map_err(serde::de::Error::custom)?;
+                sheet.validate_with_mode(self.0.validation_mode, &mut self.0.warnings).map_err(serde::de::Error::custom)?;
                 Ok(sheet)
             }
         }
@@ -1900,6 +2094,158 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetsSeqSeed<'_> {
     }
 }
 
+trait ModeDeserializable: Sized {
+    fn deserialize_with_mode<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+        mode: ValidationMode,
+        warnings: &mut Vec<String>,
+    ) -> Result<Self, D::Error>;
+}
+
+impl ModeDeserializable for InfoSheet {
+    fn deserialize_with_mode<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+        mode: ValidationMode,
+        warnings: &mut Vec<String>,
+    ) -> Result<Self, D::Error> {
+        InfoSheet::deserialize_with_mode(deserializer, mode, warnings)
+    }
+}
+
+impl ModeDeserializable for GraphSheet {
+    fn deserialize_with_mode<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+        mode: ValidationMode,
+        warnings: &mut Vec<String>,
+    ) -> Result<Self, D::Error> {
+        GraphSheet::deserialize_with_mode(deserializer, mode, warnings)
+    }
+}
+
+impl ModeDeserializable for LayoutSheet {
+    fn deserialize_with_mode<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+        mode: ValidationMode,
+        warnings: &mut Vec<String>,
+    ) -> Result<Self, D::Error> {
+        LayoutSheet::deserialize_with_mode(deserializer, mode, warnings)
+    }
+}
+
+struct ModeSheetItemSeed<'a, T> {
+    ctx: &'a mut StreamedDocContext,
+    max_single_seq: usize,
+    max_total_elems: usize,
+    watch_waffle_layout: bool,
+    _marker: std::marker::PhantomData<T>,
+}
+
+impl<'de, T> serde::de::DeserializeSeed<'de> for ModeSheetItemSeed<'_, T>
+where
+    T: ModeDeserializable,
+{
+    type Value = T;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let initial_total = self.max_total_elems.min(self.ctx.remaining_project_seq_elems);
+        let mut seq_budget = SeqBudget::new(self.max_single_seq, initial_total);
+        seq_budget.watch_waffle_layout = self.watch_waffle_layout;
+        let res = T::deserialize_with_mode(
+            BoundedSeqDeserializer { inner: deserializer, budget: &mut seq_budget },
+            self.ctx.validation_mode,
+            &mut self.ctx.warnings,
+        );
+        let consumed = initial_total.saturating_sub(seq_budget.remaining_total);
+        self.ctx.remaining_project_seq_elems = self.ctx.remaining_project_seq_elems.saturating_sub(consumed);
+        self.ctx.legacy_waffle_count = self.ctx.legacy_waffle_count.saturating_add(seq_budget.waffle_layout_count);
+        if seq_budget.exceeded {
+            self.ctx.seq_budget_exceeded = true;
+        }
+        res
+    }
+}
+
+struct NormalizedSheetVecSeed<'a, T> {
+    ctx: &'a mut StreamedDocContext,
+    limit_label: &'static str,
+    watch_waffle_layout: bool,
+    _marker: std::marker::PhantomData<T>,
+}
+
+impl<'a, T> NormalizedSheetVecSeed<'a, T> {
+    fn new(ctx: &'a mut StreamedDocContext, limit_label: &'static str, watch_waffle_layout: bool) -> Self {
+        Self { ctx, limit_label, watch_waffle_layout, _marker: std::marker::PhantomData }
+    }
+}
+
+impl<'de, T> serde::de::DeserializeSeed<'de> for NormalizedSheetVecSeed<'_, T>
+where
+    T: ModeDeserializable,
+{
+    type Value = Vec<T>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SeqVisitor<'a, T> {
+            ctx: &'a mut StreamedDocContext,
+            limit_label: &'static str,
+            watch_waffle_layout: bool,
+            _marker: std::marker::PhantomData<T>,
+        }
+
+        impl<'de, T> serde::de::Visitor<'de> for SeqVisitor<'_, T>
+        where
+            T: ModeDeserializable,
+        {
+            type Value = Vec<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a bounded JSON sheet array")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                loop {
+                    if items.len() >= MAX_SHEETS_PER_PROJECT {
+                        if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                            self.ctx.seq_budget_exceeded = true;
+                            return Err(serde::de::Error::custom(format!(
+                                "JSON array length exceeds limit {MAX_SHEETS_PER_PROJECT} ({})",
+                                self.limit_label
+                            )));
+                        }
+                        break;
+                    }
+                    let Some(item) = seq.next_element_seed(ModeSheetItemSeed::<T> {
+                        ctx: self.ctx,
+                        max_single_seq: 100_000,
+                        max_total_elems: 200_000,
+                        watch_waffle_layout: self.watch_waffle_layout,
+                        _marker: std::marker::PhantomData,
+                    })?
+                    else {
+                        break;
+                    };
+                    items.push(item);
+                }
+                Ok(items)
+            }
+        }
+
+        deserializer.deserialize_seq(SeqVisitor {
+            ctx: self.ctx,
+            limit_label: self.limit_label,
+            watch_waffle_layout: self.watch_waffle_layout,
+            _marker: std::marker::PhantomData,
+        })
+    }
+}
+
 struct CurrentDocumentSeed<'a>(&'a mut StreamedDocContext);
 
 impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
@@ -1940,32 +2286,14 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                             data_sheets = Some(map.next_value_seed(DataSheetsSeqSeed(self.0))?);
                         }
                         "info_sheets" => {
-                            info_sheets = Some(map.next_value_seed(BoundedTypedVecSeed::<InfoSheet>::new(
-                                self.0,
-                                MAX_SHEETS_PER_PROJECT,
-                                100_000,
-                                200_000,
-                                "info_sheets",
-                            ))?);
+                            info_sheets = Some(map.next_value_seed(NormalizedSheetVecSeed::<InfoSheet>::new(self.0, "info_sheets", false))?);
                         }
                         "result_sheets" => result_sheets = Some(map.next_value_seed(CurrentResultSheetsSeqSeed(self.0))?),
                         "graph_sheets" => {
-                            graph_sheets = Some(map.next_value_seed(BoundedTypedVecSeed::<GraphSheet>::new(
-                                self.0,
-                                MAX_SHEETS_PER_PROJECT,
-                                100_000,
-                                200_000,
-                                "graph_sheets",
-                            ))?);
+                            graph_sheets = Some(map.next_value_seed(NormalizedSheetVecSeed::<GraphSheet>::new(self.0, "graph_sheets", true))?);
                         }
                         "layout_sheets" => {
-                            layout_sheets = Some(map.next_value_seed(BoundedTypedVecSeed::<LayoutSheet>::new(
-                                self.0,
-                                MAX_SHEETS_PER_PROJECT,
-                                100_000,
-                                200_000,
-                                "layout_sheets",
-                            ))?);
+                            layout_sheets = Some(map.next_value_seed(NormalizedSheetVecSeed::<LayoutSheet>::new(self.0, "layout_sheets", false))?);
                         }
                         "active_sheet_id" => active_sheet_id = Some(map.next_value()?),
                         "family_anchor_sheet_id" => family_anchor_sheet_id = Some(map.next_value()?),
@@ -2011,6 +2339,10 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                     image_assets: image_assets.unwrap_or_default(),
                 };
                 doc.schema_version = CURRENT_SCHEMA_VERSION;
+                if self.0.validation_mode == ValidationMode::Normalize {
+                    validate_title_with_mode(&mut doc.title, "project title", self.0.validation_mode, &mut self.0.warnings)
+                        .map_err(serde::de::Error::custom)?;
+                }
                 doc.validate_structural_limits().map_err(serde::de::Error::custom)?;
                 Ok(doc)
             }
@@ -2020,29 +2352,39 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
     }
 }
 
-fn parse_current_document(doc_bytes: &[u8]) -> Result<ProjectDocument, FormatError> {
-    let max_bytes = doc_bytes.len().saturating_mul(6).clamp(MIN_MIGRATION_JSON_BYTES, MAX_MIGRATION_JSON_BYTES);
+fn parse_current_document(doc_bytes: &[u8], mode: ValidationMode, warnings: &mut Vec<String>) -> Result<ProjectDocument, FormatError> {
+    let max_bytes = doc_bytes.len().saturating_mul(6).clamp_or_lo(MIN_MIGRATION_JSON_BYTES, MAX_MIGRATION_JSON_BYTES);
     let mut ctx = StreamedDocContext {
         dom_budget: JsonDomBudget { remaining_nodes: MAX_MIGRATION_JSON_NODES, remaining_bytes: max_bytes, budget_exceeded: false },
         seq_budget_exceeded: false,
         saw_data_sheets_key: false,
         used_project_cells: 0,
         remaining_project_seq_elems: MAX_PROJECT_STREAMED_SEQ_ELEMS,
+        validation_mode: mode,
+        warnings: Vec::new(),
+        legacy_waffle_count: 0,
     };
     let mut de = serde_json::Deserializer::from_slice(doc_bytes);
     let doc = serde::de::DeserializeSeed::deserialize(CurrentDocumentSeed(&mut ctx), &mut de)?;
     de.end()?;
+    warnings.extend(ctx.warnings);
+    if ctx.legacy_waffle_count > 0 {
+        warnings.push(format!("normalized {} legacy `Waffle10x10` Parts-of-Whole series to `Donut` layout", ctx.legacy_waffle_count));
+    }
     Ok(doc)
 }
 
 pub(crate) fn parse_streamed_document_outcome(doc_bytes: &[u8]) -> StreamedDocumentOutcome {
-    let max_bytes = doc_bytes.len().saturating_mul(6).clamp(MIN_MIGRATION_JSON_BYTES, MAX_MIGRATION_JSON_BYTES);
+    let max_bytes = doc_bytes.len().saturating_mul(6).clamp_or_lo(MIN_MIGRATION_JSON_BYTES, MAX_MIGRATION_JSON_BYTES);
     let mut ctx = StreamedDocContext {
         dom_budget: JsonDomBudget { remaining_nodes: MAX_MIGRATION_JSON_NODES, remaining_bytes: max_bytes, budget_exceeded: false },
         seq_budget_exceeded: false,
         saw_data_sheets_key: false,
         used_project_cells: 0,
         remaining_project_seq_elems: MAX_PROJECT_STREAMED_SEQ_ELEMS,
+        validation_mode: ValidationMode::Normalize,
+        warnings: Vec::new(),
+        legacy_waffle_count: 0,
     };
     let mut de = serde_json::Deserializer::from_slice(doc_bytes);
     match serde::de::DeserializeSeed::deserialize(HybridDocumentSeed(&mut ctx), &mut de) {
@@ -2069,7 +2411,16 @@ pub(crate) fn parse_streamed_document_outcome(doc_bytes: &[u8]) -> StreamedDocum
 }
 
 pub(crate) fn finalize_migrated_document(migrated_meta: serde_json::Value, heavy: StreamedHeavyParts) -> Result<ProjectDocument, FormatError> {
-    let mut doc: ProjectDocument = serde_json::from_value(migrated_meta)?;
+    finalize_migrated_document_with_mode(migrated_meta, heavy, ValidationMode::Normalize, &mut Vec::new())
+}
+
+fn finalize_migrated_document_with_mode(
+    migrated_meta: serde_json::Value,
+    heavy: StreamedHeavyParts,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<ProjectDocument, FormatError> {
+    let mut doc = ProjectDocument::deserialize_with_mode(migrated_meta, mode, warnings)?;
     doc.data_sheets = heavy.data_sheets;
     for (rs, parts) in doc.result_sheets.iter_mut().zip(heavy.result_heavy_parts) {
         rs.analyzable_data = parts.analyzable_data;
@@ -2082,14 +2433,10 @@ pub(crate) fn finalize_migrated_document(migrated_meta: serde_json::Value, heavy
         if parts.has_eliminated_outliers {
             rs.eliminated_outliers = parts.eliminated_outliers;
         }
-        rs.validate()?;
+        rs.validate_with_mode(mode, warnings)?;
     }
     doc.validate_structural_limits()?;
     Ok(doc)
-}
-
-fn parse_and_migrate_document(doc_bytes: &[u8], manifest_schema_version: u32) -> Result<ProjectDocument, FormatError> {
-    parse_and_migrate_document_with_warnings(doc_bytes, manifest_schema_version).map(|(doc, _)| doc)
 }
 
 fn count_legacy_waffle_layouts_in_json(value: &serde_json::Value) -> usize {
@@ -2126,7 +2473,11 @@ fn normalize_legacy_waffle_in_graph(gs: &mut serde_json::Value) -> usize {
     normalized
 }
 
-fn parse_and_migrate_document_with_warnings(doc_bytes: &[u8], manifest_schema_version: u32) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+fn parse_and_migrate_document_with_mode(
+    doc_bytes: &[u8],
+    manifest_schema_version: u32,
+    mode: ValidationMode,
+) -> Result<(ProjectDocument, Vec<String>), FormatError> {
     let mut warnings = Vec::new();
     let peek: DocumentSchemaPeek = serde_json::from_slice(doc_bytes)?;
     let doc_version = peek.schema_version.map(clamp_peek_schema_version).unwrap_or(manifest_schema_version);
@@ -2134,15 +2485,7 @@ fn parse_and_migrate_document_with_warnings(doc_bytes: &[u8], manifest_schema_ve
         return Err(FormatError::UnsupportedSchemaVersion { version: doc_version, max_supported: CURRENT_SCHEMA_VERSION });
     }
     if doc_version == CURRENT_SCHEMA_VERSION && peek.schema_version.is_some() {
-        let doc = parse_current_document(doc_bytes)?;
-        if doc_bytes.windows(13).any(|w| w == b"\"Waffle10x10\"")
-            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(doc_bytes)
-        {
-            let waffle_count = count_legacy_waffle_layouts_in_json(&val);
-            if waffle_count > 0 {
-                warnings.push(format!("normalized {waffle_count} legacy `Waffle10x10` Parts-of-Whole series to `Donut` layout"));
-            }
-        }
+        let doc = parse_current_document(doc_bytes, mode, &mut warnings)?;
         Ok((doc, warnings))
     } else {
         let streamed = match parse_streamed_document_outcome(doc_bytes) {
@@ -2159,7 +2502,7 @@ fn parse_and_migrate_document_with_warnings(doc_bytes: &[u8], manifest_schema_ve
             warnings.push(format!("normalized {waffle_count} legacy `Waffle10x10` Parts-of-Whole series to `Donut` layout"));
         }
         let migrated_value = migrate_document_json(streamed.meta_doc, doc_version)?;
-        let mut doc = finalize_migrated_document(migrated_value, streamed.heavy)?;
+        let mut doc = finalize_migrated_document_with_mode(migrated_value, streamed.heavy, mode, &mut warnings)?;
         if doc_version <= 8 {
             migrate_v8_streamed_data_sheets(&mut doc.data_sheets);
         }
@@ -2211,11 +2554,16 @@ fn decode_and_validate_document_inner(
     doc_bytes: &[u8],
     manifest_schema_version: u32,
     validate_checkpoint_entries: bool,
-) -> Result<ProjectDocument, FormatError> {
-    let mut doc = parse_and_migrate_document(doc_bytes, manifest_schema_version)?;
-    let _ = doc.clear_dangling_selection_ids();
-    validate_project_document_inner(&doc, validate_checkpoint_entries)?;
-    Ok(doc)
+    mode: ValidationMode,
+) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    let (mut doc, mut warnings) = parse_and_migrate_document_with_mode(doc_bytes, manifest_schema_version, mode)?;
+    if mode == ValidationMode::Normalize {
+        validate_project_document_inner_with_mode(&mut doc, validate_checkpoint_entries, mode, &mut warnings)?;
+    } else {
+        warnings.extend(doc.clear_dangling_selection_ids());
+        validate_project_document_inner(&doc, validate_checkpoint_entries)?;
+    }
+    Ok((doc, warnings))
 }
 
 fn slice_is_empty<T>(slice: &[T]) -> bool {
@@ -3226,10 +3574,9 @@ fn verify_and_read_snapshot(canon_snap: &Path, limits: ZipLimits, collect_entrie
         hydrated_assets.insert(entry.asset_id.clone(), (entry.media_type, asset_bytes));
     }
 
-    let (mut doc, mut warnings) = parse_and_migrate_document_with_warnings(&doc_bytes, manifest.schema_version)?;
+    let (mut doc, mut warnings) = parse_and_migrate_document_with_mode(&doc_bytes, manifest.schema_version, ValidationMode::Normalize)?;
     hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
-    warnings.extend(doc.clear_dangling_selection_ids());
-    validate_project_document(&doc)?;
+    validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut warnings)?;
     Ok(VerifiedUnpackedSnapshot { manifest, entries, doc, warnings })
 }
 
@@ -4837,6 +5184,53 @@ pub fn validate_project_document_skip_checkpoints(doc: &ProjectDocument) -> Resu
     validate_project_document_inner(doc, false)
 }
 
+pub(crate) fn validate_project_document_with_mode(
+    doc: &mut ProjectDocument,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<(), FormatError> {
+    if mode == ValidationMode::Normalize {
+        validate_project_document_inner_with_mode(doc, true, mode, warnings)
+    } else {
+        validate_project_document_inner(doc, true)
+    }
+}
+
+fn validate_project_document_inner_with_mode(
+    doc: &mut ProjectDocument,
+    validate_checkpoint_entries: bool,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<(), FormatError> {
+    if mode == ValidationMode::Normalize {
+        if let Some(location) = doc.first_non_finite_float() {
+            return Err(FormatError::NonFiniteFloat { location });
+        }
+        validate_title_with_mode(&mut doc.title, "project title", mode, warnings)?;
+        warnings.extend(doc.clear_dangling_selection_ids());
+        for ds in &mut doc.data_sheets {
+            ds.validate_with_mode(mode, warnings)?;
+            ds.validate_finite_metadata_with_mode(mode, warnings)?;
+        }
+        for info in &mut doc.info_sheets {
+            info.validate_with_mode(mode, warnings)?;
+        }
+        for res in &mut doc.result_sheets {
+            res.validate_with_mode(mode, warnings)?;
+        }
+        for graph in &mut doc.graph_sheets {
+            graph.validate_with_mode(mode, warnings)?;
+        }
+        for layout in &mut doc.layout_sheets {
+            layout.validate_with_mode(mode, warnings)?;
+        }
+        if validate_checkpoint_entries {
+            validate_checkpoints_with_mode(doc, mode, warnings)?;
+        }
+    }
+    validate_project_document_inner(doc, validate_checkpoint_entries && mode != ValidationMode::Normalize)
+}
+
 fn validate_project_document_inner(doc: &ProjectDocument, validate_checkpoint_entries: bool) -> Result<(), FormatError> {
     doc.validate_structural_limits()?;
     doc.validate_selection_ids()?;
@@ -4888,34 +5282,93 @@ pub(crate) fn validate_data_sheet_floats(ds: &DataSheet) -> Result<(), FormatErr
     validate_exclusion_notes(ds)
 }
 
+fn shorten_checkpoint_id(id: &str) -> String {
+    let digest = sha256_bytes(id.as_bytes());
+    let tag = format!(
+        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]
+    );
+    let prefix_max = MAX_SHEET_ID_BYTES.saturating_sub(tag.len().saturating_add(1));
+    let prefix = truncate_utf8_to_bytes(id, prefix_max).trim_end();
+    if prefix.is_empty() { format!("cp-{tag}") } else { format!("{prefix}-{tag}") }
+}
+
 fn validate_checkpoints(doc: &ProjectDocument) -> Result<(), FormatError> {
+    let mut clone = ProjectDocument { checkpoints: doc.checkpoints.clone(), ..ProjectDocument::default() };
+    validate_checkpoints_with_mode(&mut clone, ValidationMode::Strict, &mut Vec::new())
+}
+
+fn validate_checkpoints_with_mode(doc: &mut ProjectDocument, mode: ValidationMode, warnings: &mut Vec<String>) -> Result<(), FormatError> {
     if doc.checkpoints.len() > MAX_CHECKPOINTS_PER_PROJECT {
         return Err(FormatError::Json(format!("checkpoint count {} exceeds maximum {MAX_CHECKPOINTS_PER_PROJECT}", doc.checkpoints.len())));
     }
     let max_total_bytes = MAX_ARCHIVE_FILE_BYTES;
     let mut total_snapshot_bytes = 0_usize;
     let mut seen_ids = HashSet::with_capacity(doc.checkpoints.len());
-    for cp in &doc.checkpoints {
+    for cp in &mut doc.checkpoints {
         if cp.id.trim().is_empty() {
             return Err(FormatError::Doc(curvebook_doc::DocError::EmptyIdentifier));
         }
         validate_title(&cp.id)?;
-        if cp.id.len() > curvebook_doc::error::MAX_SHEET_ID_BYTES {
-            return Err(FormatError::Doc(curvebook_doc::DocError::InvalidIdentifier { reason: "checkpoint id must be at most 256 UTF-8 bytes" }));
+        if mode == ValidationMode::Normalize {
+            let trimmed = cp.id.trim();
+            if trimmed != cp.id.as_str() {
+                warnings.push(format!("normalized checkpoint id `{trimmed}` by trimming surrounding whitespace"));
+                cp.id = trimmed.to_owned();
+            }
+            if cp.id.len() > MAX_SHEET_ID_BYTES {
+                let orig_len = cp.id.len();
+                let shortened = shorten_checkpoint_id(&cp.id);
+                warnings.push(format!("shortened oversized checkpoint id ({orig_len} bytes) to `{shortened}` (<= {MAX_SHEET_ID_BYTES} UTF-8 bytes)"));
+                cp.id = shortened;
+            }
+            validate_title_with_mode(&mut cp.name, "checkpoint name", mode, warnings)?;
+            validate_title_with_mode(&mut cp.note, "checkpoint note", mode, warnings)?;
+            validate_title_with_mode(&mut cp.created_utc, "checkpoint timestamp", mode, warnings)?;
+            if !seen_ids.insert(cp.id.clone()) {
+                let original = cp.id.clone();
+                let mut suffix = 2_usize;
+                let unique = loop {
+                    let suf = format!("-{suffix}");
+                    let max_base = MAX_SHEET_ID_BYTES.saturating_sub(suf.len());
+                    let base = truncate_utf8_to_bytes(&original, max_base).trim_end();
+                    let candidate = if base.is_empty() { format!("cp{suf}") } else { format!("{base}{suf}") };
+                    if seen_ids.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                    suffix += 1;
+                };
+                warnings.push(format!("deduplicated duplicate checkpoint id `{original}` to `{unique}`"));
+                cp.id = unique;
+            }
+        } else {
+            if cp.id.len() > MAX_SHEET_ID_BYTES {
+                return Err(FormatError::Doc(curvebook_doc::DocError::InvalidIdentifier { reason: "checkpoint id must be at most 256 UTF-8 bytes" }));
+            }
+            validate_title(&cp.name)?;
+            validate_title(&cp.note)?;
+            validate_title(&cp.created_utc)?;
+            if !seen_ids.insert(cp.id.clone()) {
+                return Err(FormatError::Json(format!("duplicate checkpoint id `{}`", cp.id)));
+            }
         }
-        validate_title(&cp.name)?;
-        validate_title(&cp.note)?;
-        validate_title(&cp.created_utc)?;
-        if !seen_ids.insert(cp.id.as_str()) {
-            return Err(FormatError::Json(format!("duplicate checkpoint id `{}`", cp.id)));
-        }
-        total_snapshot_bytes = total_snapshot_bytes.saturating_add(cp.snapshot_json.len());
+        let prev_len = cp.snapshot_json.len();
+        total_snapshot_bytes = total_snapshot_bytes.saturating_add(prev_len);
         if total_snapshot_bytes > max_total_bytes {
             return Err(FormatError::ZipBomb { reason: format!("checkpoint snapshot_json total size exceeds limit {max_total_bytes}") });
         }
-        let snapshot_doc = decode_and_validate_document_inner(cp.snapshot_json.as_bytes(), CURRENT_SCHEMA_VERSION, false)?;
+        let (snapshot_doc, snap_warnings) = decode_and_validate_document_inner(cp.snapshot_json.as_bytes(), CURRENT_SCHEMA_VERSION, false, mode)?;
         if !snapshot_doc.checkpoints.is_empty() {
             return Err(FormatError::Json(format!("checkpoint `{}` snapshot_json must not contain nested checkpoints", cp.id)));
+        }
+        if mode == ValidationMode::Normalize && !snap_warnings.is_empty() {
+            let reserialized = serde_json::to_string(&snapshot_doc)?;
+            total_snapshot_bytes = total_snapshot_bytes.saturating_sub(prev_len).saturating_add(reserialized.len());
+            if total_snapshot_bytes > max_total_bytes {
+                return Err(FormatError::ZipBomb { reason: format!("checkpoint snapshot_json total size exceeds limit {max_total_bytes}") });
+            }
+            cp.snapshot_json = reserialized;
+            warnings.extend(snap_warnings.into_iter().map(|w| format!("checkpoint `{}` snapshot: {w}", cp.id)));
         }
     }
     Ok(())

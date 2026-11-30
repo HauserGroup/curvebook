@@ -1,6 +1,7 @@
 //! 7-tab `Nonlinear Curve Fitting` modal (plus MV `[Data]` tab) and 3-branch `Hook Constant`
 //! browser in `egui 0.37` (`R15.4`, `gui-layout-spec.md` §8.9).
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -1784,7 +1785,7 @@ fn render_fit_range_tab(
     if step != 0 {
         let mut next = spec.clone();
         if let AnalysisKind::NonlinearRegression(fit) = &mut next.kind {
-            fit.max_iters = (fit.max_iters as isize + step as isize * 100).clamp(50, NonlinearFitSpec::HARD_MAX_ITERS as isize) as usize;
+            fit.max_iters = (fit.max_iters as isize + step as isize * 100).clamp_or_lo(50, NonlinearFitSpec::HARD_MAX_ITERS as isize) as usize;
         }
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
     }
@@ -2266,7 +2267,7 @@ fn render_fit_identifiability_and_flags_controls(
         let mut next = spec.clone();
         if let AnalysisKind::NonlinearRegression(fit) = &mut next.kind {
             let cur = fit.output_significant_digits.unwrap_or(4) as i16;
-            let updated = (cur + sig_step as i16).clamp(1, 15) as u8;
+            let updated = (cur + sig_step as i16).clamp_or_lo(1, 15) as u8;
             fit.output_significant_digits = Some(updated);
         }
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });

@@ -7,6 +7,7 @@
 //! `\min`, `\max`, `\cdot`, `\times`, `\text{}`, uppercase and lowercase Greek
 //! escapes, fractional powers, and braced `^{}`/`_{}`).
 
+use curvebook_math::SafeClamp;
 use std::collections::{HashMap, HashSet};
 
 use crate::dsl::{
@@ -32,7 +33,7 @@ pub fn format_number_sig_figs(value: f64, sig_figs: usize) -> String {
         return "0".to_string();
     }
 
-    let figs = sig_figs.clamp(1, 15);
+    let figs = sig_figs.clamp_or_lo(1, 15);
     let negative = value.is_sign_negative();
     let abs = value.abs();
     let sci = format!("{abs:.prec$e}", prec = figs - 1);

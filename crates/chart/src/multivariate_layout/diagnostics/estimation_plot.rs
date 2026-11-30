@@ -2,8 +2,8 @@
 //!
 //! Renders individual observations and group means/CIs on a primary left axis alongside
 //! an aligned floating difference axis on the right sharing the exact data-unit scale so
-//! `0` on the difference axis aligns horizontally with Group A's mean and `Δ = mean(B) - mean(A)`
-//! aligns horizontally with Group B's mean. Supports paired slope lines for matched designs.
+//! `0` on the difference axis aligns horizontally with Group B's mean and `Δ = mean(A) - mean(B)`
+//! aligns horizontally with Group A's mean. Supports paired slope lines for matched designs.
 //!
 //! # References
 //!
@@ -14,6 +14,7 @@
 //!   *P* values: data analysis with estimation graphics. *Nature Methods* 16(7):565–566.
 //!   doi:10.1038/s41592-019-0470-3
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
@@ -69,12 +70,11 @@ struct EstimationGroup {
 struct EstimationData {
     group_a: EstimationGroup,
     group_b: EstimationGroup,
-    /// Effect estimate comparing Group B vs Group A:
-    /// `mean(B) - mean(A)` (or HL median diff `B - A`) for additive/nonparametric modes,
-    /// or `geom_mean(B) / geom_mean(A)` for `GeometricMeanRatio`.
+    /// Effect estimate comparing Group A vs Group B (matching the linked result sheet):
+    /// `mean(A) - mean(B)` (or HL median diff `A - B`) for additive/nonparametric modes,
+    /// or `geom_mean(A) / geom_mean(B)` for `GeometricMeanRatio`.
     diff: f64,
-    diff_ci_lo: f64,
-    diff_ci_hi: f64,
+    diff_ci: Option<(f64, f64)>,
     confidence: ConfidenceLevel,
     paired: bool,
     draw_paired_lines: bool,
@@ -110,8 +110,9 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     let can_use_log = data.effect_mode == EffectMode::GeometricMeanRatio
         && is_log_like(requested_scale)
         && data.group_a.mean > 0.0
+        && data.group_b.mean > 0.0
         && data.diff > 0.0
-        && data.diff_ci_lo > 0.0
+        && data.diff_ci.is_none_or(|(lo, _)| lo > 0.0)
         && data.group_a.obs.iter().chain(data.group_b.obs.iter()).all(|o| o.value > 0.0);
     if !matches!(requested_scale, AxisScale::Linear) && !can_use_log {
         scene.warnings.push(ChartWarning::new(
@@ -124,8 +125,8 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     let use_log_y = is_log_like(active_y_scale);
 
     // Shared vertical data domain must cover all raw points, group CIs, and the shifted effect CI
-    // (`mean_a + diff_ci_lo ..= mean_a + diff_ci_hi` for additive/HL, or `mean_a * ratio` for geometric ratio)
-    // plus `mean_a` itself so the right floating axis sits cleanly inside the same vertical scale.
+    // (`mean_b + diff_ci_lo ..= mean_b + diff_ci_hi` for additive/HL, or `mean_b * ratio` for geometric ratio)
+    // plus `mean_b` itself so the right floating axis sits cleanly inside the same vertical scale.
     let mut y_min = f64::INFINITY;
     let mut y_max = f64::NEG_INFINITY;
     let mut include_y = |v: f64| {
@@ -137,24 +138,13 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     for o in data.group_a.obs.iter().chain(data.group_b.obs.iter()) {
         include_y(o.value);
     }
-    let (eff_anchor, eff_anchor_lo, eff_anchor_hi) = match data.effect_mode {
-        EffectMode::GeometricMeanRatio => (data.group_a.mean * data.diff, data.group_a.mean * data.diff_ci_lo, data.group_a.mean * data.diff_ci_hi),
-        EffectMode::ArithmeticMeanDiff | EffectMode::HodgesLehmannMedianDiff => {
-            (data.group_a.mean + data.diff, data.group_a.mean + data.diff_ci_lo, data.group_a.mean + data.diff_ci_hi)
-        }
-    };
-    for v in [
-        data.group_a.mean,
-        data.group_a.ci_lo,
-        data.group_a.ci_hi,
-        data.group_b.mean,
-        data.group_b.ci_lo,
-        data.group_b.ci_hi,
-        eff_anchor,
-        eff_anchor_lo,
-        eff_anchor_hi,
-    ] {
+    let eff_anchor = effect_anchor_value(&data, data.diff);
+    for v in [data.group_a.mean, data.group_a.ci_lo, data.group_a.ci_hi, data.group_b.mean, data.group_b.ci_lo, data.group_b.ci_hi, eff_anchor] {
         include_y(v);
+    }
+    if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci {
+        include_y(effect_anchor_value(&data, diff_ci_lo));
+        include_y(effect_anchor_value(&data, diff_ci_hi));
     }
     if !y_min.is_finite() || !y_max.is_finite() {
         y_min = if use_log_y { 0.1 } else { 0.0 };
@@ -203,7 +193,7 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     let Some((_, xb_pt)) = x_axis.map_value(1.0) else {
         return Ok(());
     };
-    let slot_half_w = ((xb_pt - xa_pt).abs() * 0.28).clamp(6.0, 22.0);
+    let slot_half_w = ((xb_pt - xa_pt).abs() * 0.28).clamp_or_lo(6.0, 22.0);
     let col_a = graph.spec.palette.color_at(0);
     let col_b = graph.spec.palette.color_at(1);
 
@@ -240,7 +230,7 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
 
     // 3. Per-group center + (1 - alpha) CI summary overlays.
     let bar_offset = if data.draw_paired_lines {
-        (slot_half_w * 0.72).clamp(7.0, 14.0)
+        (slot_half_w * 0.72).clamp_or_lo(7.0, 14.0)
     } else if slot_half_w >= 14.0 {
         slot_half_w + 5.0
     } else {
@@ -251,19 +241,19 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     emit_group_mean_ci(scene, &data.group_a, mean_a_x, &y_axis, left_r, col_a, data.draw_paired_lines);
     emit_group_mean_ci(scene, &data.group_b, mean_b_x, &y_axis, left_r, col_b, data.draw_paired_lines);
 
-    // 4. Right-hand floating effect axis sharing exact `y_axis` scale anchored at `group_a.mean`.
+    // 4. Right-hand floating effect axis sharing exact `y_axis` scale anchored at `group_b.mean`.
     let right_avail_x0 = left_r.right() + 10.0;
     let right_avail_x1 = (scene.width_pt - 8.0).max(right_avail_x0 + 24.0);
     let right_w = right_avail_x1 - right_avail_x0;
-    let effect_x = right_avail_x0 + (right_w * 0.22).clamp(10.0, 26.0);
-    let right_spine_x = (effect_x + (right_w * 0.22).clamp(12.0, 24.0)).min(right_avail_x1 - 22.0);
+    let effect_x = right_avail_x0 + (right_w * 0.22).clamp_or_lo(10.0, 26.0);
+    let right_spine_x = (effect_x + (right_w * 0.22).clamp_or_lo(12.0, 24.0)).min(right_avail_x1 - 22.0);
 
-    // Horizontal dashed alignment lines linking Group A baseline -> 0 (or 1) and Group B / effect -> Δ (or Ratio).
+    // Horizontal dashed alignment lines linking Group B baseline -> 0 (or 1) and Group A / effect -> Δ (or Ratio).
     let align_stroke = solid_stroke(Rgba8::rgb(90, 98, 108), 0.9, LineDashStyle::Dashed);
     let full_span_clip = RectPt::new(left_r.x, left_r.y, (right_spine_x - left_r.x).max(1.0) + 2.0, left_r.height);
-    if let Some((_, y_zero_pt)) = y_axis.map_value(data.group_a.mean) {
+    if let Some((_, y_zero_pt)) = y_axis.map_value(data.group_b.mean) {
         scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(mean_a_x, y_zero_pt), PointPt::new(right_spine_x, y_zero_pt)),
+            path: Path2D::line(PointPt::new(mean_b_x, y_zero_pt), PointPt::new(right_spine_x, y_zero_pt)),
             fill: None,
             stroke: Some(align_stroke),
             clip: Some(full_span_clip),
@@ -271,7 +261,7 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     }
     if let Some((_, y_diff_pt)) = y_axis.map_value(eff_anchor) {
         scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(mean_b_x, y_diff_pt), PointPt::new(right_spine_x, y_diff_pt)),
+            path: Path2D::line(PointPt::new(mean_a_x, y_diff_pt), PointPt::new(right_spine_x, y_diff_pt)),
             fill: None,
             stroke: Some(align_stroke),
             clip: Some(full_span_clip),
@@ -436,8 +426,8 @@ fn emit_group_mean_ci(scene: &mut ChartScene, group: &EstimationGroup, cx: f64, 
 
 fn effect_anchor_value(data: &EstimationData, v: f64) -> f64 {
     match data.effect_mode {
-        EffectMode::GeometricMeanRatio => data.group_a.mean * v,
-        EffectMode::ArithmeticMeanDiff | EffectMode::HodgesLehmannMedianDiff => data.group_a.mean + v,
+        EffectMode::GeometricMeanRatio => data.group_b.mean * v,
+        EffectMode::ArithmeticMeanDiff | EffectMode::HodgesLehmannMedianDiff => data.group_b.mean + v,
     }
 }
 
@@ -455,19 +445,23 @@ fn render_floating_difference_axis(
     let (dom_lo, dom_hi) = y_axis
         .segments
         .first()
-        .map_or((data.group_a.mean - 1.0, data.group_a.mean + 1.0), |s| (s.domain_min.min(s.domain_max), s.domain_min.max(s.domain_max)));
+        .map_or((data.group_b.mean - 1.0, data.group_b.mean + 1.0), |s| (s.domain_min.min(s.domain_max), s.domain_min.max(s.domain_max)));
     let (max_diff_lo, max_diff_hi) = if is_ratio {
-        let lo = (dom_lo / data.group_a.mean).max(1e-12);
-        let hi = (dom_hi / data.group_a.mean).max(lo * 1.01);
+        let lo = (dom_lo / data.group_b.mean).max(1e-12);
+        let hi = (dom_hi / data.group_b.mean).max(lo * 1.01);
         (lo, hi)
     } else {
-        (dom_lo - data.group_a.mean, dom_hi - data.group_a.mean)
+        (dom_lo - data.group_b.mean, dom_hi - data.group_b.mean)
     };
     let baseline = if is_ratio { 1.0_f64 } else { 0.0_f64 };
 
-    // Effect span covers baseline (0 or 1), effect, and the full CI, bounded within the left axis window.
-    let mut d_lo = baseline.min(data.diff).min(data.diff_ci_lo);
-    let mut d_hi = baseline.max(data.diff).max(data.diff_ci_hi);
+    // Effect span covers baseline (0 or 1), effect, and any finite CI, bounded within the left axis window.
+    let mut d_lo = baseline.min(data.diff);
+    let mut d_hi = baseline.max(data.diff);
+    if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci {
+        d_lo = d_lo.min(diff_ci_lo);
+        d_hi = d_hi.max(diff_ci_hi);
+    }
     if is_ratio && is_log {
         d_lo = (d_lo / 1.12).max(max_diff_lo);
         d_hi = (d_hi * 1.12).min(max_diff_hi);
@@ -543,16 +537,16 @@ fn render_floating_difference_axis(
     // Right floating axis title (vertical, rotated +90 deg).
     let right_title = graph.spec.y2_axis.as_ref().map(|a| a.title.trim()).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| {
         match (data.effect_mode, data.paired) {
-            (EffectMode::GeometricMeanRatio, true) => format!("Ratio of paired geometric means ({} / {})", data.group_b.label, data.group_a.label),
-            (EffectMode::GeometricMeanRatio, false) => format!("Ratio of geometric means ({} / {})", data.group_b.label, data.group_a.label),
+            (EffectMode::GeometricMeanRatio, true) => format!("Ratio of paired geometric means ({} / {})", data.group_a.label, data.group_b.label),
+            (EffectMode::GeometricMeanRatio, false) => format!("Ratio of geometric means ({} / {})", data.group_a.label, data.group_b.label),
             (EffectMode::HodgesLehmannMedianDiff, true) => {
-                format!("Paired median difference ({} \u{2212} {})", data.group_b.label, data.group_a.label)
+                format!("Paired median difference ({} \u{2212} {})", data.group_a.label, data.group_b.label)
             }
             (EffectMode::HodgesLehmannMedianDiff, false) => {
-                format!("Hodges\u{2013}Lehmann diff. ({} \u{2212} {})", data.group_b.label, data.group_a.label)
+                format!("Hodges\u{2013}Lehmann diff. ({} \u{2212} {})", data.group_a.label, data.group_b.label)
             }
-            (EffectMode::ArithmeticMeanDiff, true) => format!("Paired mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label),
-            (EffectMode::ArithmeticMeanDiff, false) => format!("Mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label),
+            (EffectMode::ArithmeticMeanDiff, true) => format!("Paired mean difference ({} \u{2212} {})", data.group_a.label, data.group_b.label),
+            (EffectMode::ArithmeticMeanDiff, false) => format!("Mean difference ({} \u{2212} {})", data.group_a.label, data.group_b.label),
         }
     });
     let title_x = (right_spine_x + 12.0 + max_lbl_w + 8.0).min(right_avail_x1 - 4.0);
@@ -566,10 +560,11 @@ fn render_floating_difference_axis(
         color: Rgba8::BLACK,
     }));
 
-    // Effect estimate marker and vertical CI whisker on the floating axis.
+    // Effect estimate marker and vertical CI whisker on the floating axis (omit whisker when CI is unavailable).
     let eff_clip = RectPt::new(effect_x - 14.0, left_r.y - 6.0, 28.0, left_r.height + 12.0);
-    if let (Some((_, y_ci_lo)), Some((_, y_ci_hi))) =
-        (y_axis.map_value(effect_anchor_value(data, data.diff_ci_lo)), y_axis.map_value(effect_anchor_value(data, data.diff_ci_hi)))
+    if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci
+        && let (Some((_, y_ci_lo)), Some((_, y_ci_hi))) =
+            (y_axis.map_value(effect_anchor_value(data, diff_ci_lo)), y_axis.map_value(effect_anchor_value(data, diff_ci_hi)))
     {
         let ci_stroke = StrokePaint::solid(Rgba8::BLACK, 2.0);
         scene.primitives.push(ScenePrimitive::Path {
@@ -602,15 +597,29 @@ fn render_floating_difference_axis(
 
     // Concise effect-size footer under the difference panel aligned with the X-axis ticks.
     let ci_pct = data.confidence.percent().round();
-    let delta_lbl = match data.effect_mode {
-        EffectMode::GeometricMeanRatio => {
-            format!("Ratio = {} ({} / {}, {ci_pct:.0}% CI)", format_point_value(data.diff), data.group_b.label, data.group_a.label)
+    let delta_lbl = if data.diff_ci.is_some() {
+        match data.effect_mode {
+            EffectMode::GeometricMeanRatio => {
+                format!("Ratio = {} ({} / {}, {ci_pct:.0}% CI)", format_point_value(data.diff), data.group_a.label, data.group_b.label)
+            }
+            EffectMode::HodgesLehmannMedianDiff => {
+                format!("\u{0394} med = {} ({} \u{2212} {}, {ci_pct:.0}% CI)", format_point_value(data.diff), data.group_a.label, data.group_b.label)
+            }
+            EffectMode::ArithmeticMeanDiff => {
+                format!("\u{0394} = {} ({} \u{2212} {}, {ci_pct:.0}% CI)", format_point_value(data.diff), data.group_a.label, data.group_b.label)
+            }
         }
-        EffectMode::HodgesLehmannMedianDiff => {
-            format!("\u{0394} med = {} ({} \u{2212} {}, {ci_pct:.0}% CI)", format_point_value(data.diff), data.group_b.label, data.group_a.label)
-        }
-        EffectMode::ArithmeticMeanDiff => {
-            format!("\u{0394} = {} ({} \u{2212} {}, {ci_pct:.0}% CI)", format_point_value(data.diff), data.group_b.label, data.group_a.label)
+    } else {
+        match data.effect_mode {
+            EffectMode::GeometricMeanRatio => {
+                format!("Ratio = {} ({} / {})", format_point_value(data.diff), data.group_a.label, data.group_b.label)
+            }
+            EffectMode::HodgesLehmannMedianDiff => {
+                format!("\u{0394} med = {} ({} \u{2212} {})", format_point_value(data.diff), data.group_a.label, data.group_b.label)
+            }
+            EffectMode::ArithmeticMeanDiff => {
+                format!("\u{0394} = {} ({} \u{2212} {})", format_point_value(data.diff), data.group_a.label, data.group_b.label)
+            }
         }
     };
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -667,7 +676,7 @@ fn retain_positive_lognormal_observations(
     }
 }
 
-type EstimationStatsTuple = (f64, f64, f64, f64, f64, f64, f64, f64, f64);
+type EstimationStatsTuple = (f64, f64, f64, f64, f64, f64, f64, Option<(f64, f64)>);
 
 fn summarize_paired_estimation(
     paired_links: &[(f64, f64)],
@@ -684,31 +693,28 @@ fn summarize_paired_estimation(
         EffectMode::GeometricMeanRatio => {
             let (ma, loa, hia) = group_geom_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_geom_mean_ci(&vals_b, confidence)?;
-            let res = ratio_paired_t_test(&vals_b, &vals_a, true, confidence).ok()?;
+            let res = ratio_paired_t_test(&vals_a, &vals_b, true, confidence).ok()?;
             let ratio = res.geometric_mean_ratio?;
-            let (r_lo, r_hi) = res.geometric_mean_ratio_ci?;
-            Some((ma, loa, hia, mb, lob, hib, ratio, r_lo, r_hi))
+            Some((ma, loa, hia, mb, lob, hib, ratio, res.geometric_mean_ratio_ci))
         }
         EffectMode::HodgesLehmannMedianDiff => {
             let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
-            let (est, ci_lo, ci_hi) = if matches!(linked_method, Some(TwoGroupMethod::PairedSignTest)) {
-                let res = paired_sign_test(&vals_b, &vals_a, true, confidence).ok()?;
-                let (lo, hi) = res.ci.unwrap_or((res.median_difference, res.median_difference));
-                (res.median_difference, lo, hi)
+            let (est, ci) = if matches!(linked_method, Some(TwoGroupMethod::PairedSignTest)) {
+                let res = paired_sign_test(&vals_a, &vals_b, true, confidence).ok()?;
+                (res.median_difference, res.ci)
             } else {
-                let res = wilcoxon_matched_pairs(&vals_b, &vals_a, true, confidence, false).ok()?;
-                let (lo, hi) = res.hodges_lehmann_ci.unwrap_or((res.hodges_lehmann_pseudomedian, res.hodges_lehmann_pseudomedian));
-                (res.hodges_lehmann_pseudomedian, lo, hi)
+                let res = wilcoxon_matched_pairs(&vals_a, &vals_b, true, confidence, false).ok()?;
+                (res.hodges_lehmann_pseudomedian, res.hodges_lehmann_ci)
             };
-            Some((ma, loa, hia, mb, lob, hib, est, ci_lo, ci_hi))
+            Some((ma, loa, hia, mb, lob, hib, est, ci))
         }
         EffectMode::ArithmeticMeanDiff => {
-            let diffs: Vec<f64> = paired_links.iter().map(|&(a, b)| b - a).collect();
+            let diffs: Vec<f64> = paired_links.iter().map(|&(a, b)| a - b).collect();
             let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
             let (d, dlo, dhi) = group_mean_ci(&diffs, confidence)?;
-            Some((ma, loa, hia, mb, lob, hib, d, dlo, dhi))
+            Some((ma, loa, hia, mb, lob, hib, d, Some((dlo, dhi))))
         }
     }
 }
@@ -730,26 +736,24 @@ fn summarize_unpaired_estimation(
             let (ma, loa, hia) = group_geom_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_geom_mean_ci(&vals_b, confidence)?;
             let res = if welch {
-                lognormal_welch_t_test(&vals_b, &vals_a, true, confidence).ok()?
+                lognormal_welch_t_test(&vals_a, &vals_b, true, confidence).ok()?
             } else {
-                lognormal_unpaired_t_test(&vals_b, &vals_a, true, confidence).ok()?
+                lognormal_unpaired_t_test(&vals_a, &vals_b, true, confidence).ok()?
             };
             let ratio = res.geometric_mean_ratio?;
-            let (r_lo, r_hi) = res.geometric_mean_ratio_ci?;
-            Some((ma, loa, hia, mb, lob, hib, ratio, r_lo, r_hi))
+            Some((ma, loa, hia, mb, lob, hib, ratio, res.geometric_mean_ratio_ci))
         }
         EffectMode::HodgesLehmannMedianDiff => {
             let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
-            let res = mann_whitney_u(&vals_b, &vals_a, true, confidence).ok()?;
-            let (lo, hi) = res.hodges_lehmann_ci.unwrap_or((res.hodges_lehmann_diff, res.hodges_lehmann_diff));
-            Some((ma, loa, hia, mb, lob, hib, res.hodges_lehmann_diff, lo, hi))
+            let res = mann_whitney_u(&vals_a, &vals_b, true, confidence).ok()?;
+            Some((ma, loa, hia, mb, lob, hib, res.hodges_lehmann_diff, res.hodges_lehmann_ci))
         }
         EffectMode::ArithmeticMeanDiff => {
             let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
             let (d, dlo, dhi) = unpaired_diff_ci(&vals_a, &vals_b, confidence, welch)?;
-            Some((ma, loa, hia, mb, lob, hib, d, dlo, dhi))
+            Some((ma, loa, hia, mb, lob, hib, d, Some((dlo, dhi))))
         }
     }
 }
@@ -817,18 +821,26 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         retain_positive_lognormal_observations(&mut obs_a, &mut obs_b, &mut paired_links, is_paired, warnings);
     }
 
-    let (center_a, ci_a_lo, ci_a_hi, center_b, ci_b_lo, ci_b_hi, diff, diff_ci_lo, diff_ci_hi) = if is_paired {
+    let (center_a, ci_a_lo, ci_a_hi, center_b, ci_b_lo, ci_b_hi, diff, diff_ci) = if is_paired {
         summarize_paired_estimation(&paired_links, confidence, effect_mode, linked_method)?
     } else {
         summarize_unpaired_estimation(&obs_a, &obs_b, confidence, effect_mode, welch)?
     };
+    if diff_ci.is_none() {
+        warnings.push(ChartWarning::new(
+            "estimation_plot_ci_unavailable",
+            format!(
+                "confidence interval could not be computed for the effect estimate at {:.0}% confidence; omitting CI whisker",
+                confidence.percent()
+            ),
+        ));
+    }
 
     Some(EstimationData {
         group_a: EstimationGroup { label: label_a, obs: obs_a, mean: center_a, ci_lo: ci_a_lo, ci_hi: ci_a_hi },
         group_b: EstimationGroup { label: label_b, obs: obs_b, mean: center_b, ci_lo: ci_b_lo, ci_hi: ci_b_hi },
         diff,
-        diff_ci_lo,
-        diff_ci_hi,
+        diff_ci,
         confidence,
         paired: is_paired,
         draw_paired_lines,
@@ -1107,7 +1119,7 @@ fn unpaired_diff_ci(a: &[f64], b: &[f64], confidence: ConfidenceLevel, welch: bo
     let nb = b.len() as f64;
     let va = ma.sample_variance().unwrap_or(0.0);
     let vb = mb.sample_variance().unwrap_or(0.0);
-    let diff = mb.mean - ma.mean;
+    let diff = ma.mean - mb.mean;
     let (se, df) = if welch {
         let se2 = va / na + vb / nb;
         if se2 <= 0.0 {

@@ -6,6 +6,7 @@ use curvebook_doc::{
     SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableSource, XColumnMode, XyTable,
 };
 use curvebook_format::save_template_bytes;
+use curvebook_math::SafeClamp;
 use egui::{Align, Color32, CornerRadius, FontId, Id, Key, Layout, Modifiers, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::{Value, json};
 
@@ -517,8 +518,8 @@ pub fn render_welcome_hub(
 
     let pad_x = if stage_rect.width() < 640.0 { 6.0 } else { 16.0 };
     let pad_y = if stage_rect.height() < 360.0 { 6.0 } else { 14.0 };
-    let card_w = (stage_rect.width() - pad_x * 2.0).clamp(240.0_f32.min(stage_rect.width()), 880.0);
-    let card_h = (stage_rect.height() - pad_y * 2.0).clamp(220.0_f32.min(stage_rect.height()), 540.0);
+    let card_w = (stage_rect.width() - pad_x * 2.0).clamp_or_lo(240.0_f32.min(stage_rect.width()), 880.0);
+    let card_h = (stage_rect.height() - pad_y * 2.0).clamp_or_lo(220.0_f32.min(stage_rect.height()), 540.0);
     let card_rect = Rect::from_center_size(stage_rect.center(), Vec2::new(card_w, card_h));
     report.card_rect_pt = Some(card_rect);
 
@@ -547,8 +548,8 @@ pub fn render_welcome_hub(
 
     let body_w = body_rect.width().max(200.0);
     let body_h = body_rect.height().max(80.0);
-    let left_w = (body_w * 0.27).clamp(124.0_f32.min(body_w * 0.34), 206.0);
-    let mid_w = (body_w * 0.38).clamp(148.0_f32.min(body_w * 0.42), 340.0);
+    let left_w = (body_w * 0.27).clamp_or_lo(124.0_f32.min(body_w * 0.34), 206.0);
+    let mid_w = (body_w * 0.38).clamp_or_lo(148.0_f32.min(body_w * 0.42), 340.0);
     let right_w = (body_w - left_w - mid_w - 16.0).max(90.0);
 
     let left_rect = Rect::from_min_size(body_rect.min, Vec2::new(left_w, body_h));
@@ -593,10 +594,10 @@ pub fn render_welcome_hub(
 
 fn source_sheet_replicate_count(ds: &DataSheet) -> Option<(usize, std::ops::RangeInclusive<usize>)> {
     match &ds.archetype {
-        TableArchetype::Xy(t) => Some((t.y_subcolumn_mode.subcolumn_count().clamp(1, 256), 1..=256)),
-        TableArchetype::Grouped(t) => Some((t.subcolumn_mode.subcolumn_count().clamp(1, 256), 1..=256)),
+        TableArchetype::Xy(t) => Some((t.y_subcolumn_mode.subcolumn_count().clamp_or_lo(1, 256), 1..=256)),
+        TableArchetype::Grouped(t) => Some((t.subcolumn_mode.subcolumn_count().clamp_or_lo(1, 256), 1..=256)),
         TableArchetype::Nested(t) => {
-            let units = t.groups.first().map_or(3, |g| g.biological_unit_count()).clamp(2, 64);
+            let units = t.groups.first().map_or(3, |g| g.biological_unit_count()).clamp_or_lo(2, 64);
             Some((units, 2..=64))
         }
         TableArchetype::Column(_)
@@ -647,7 +648,7 @@ fn format_clone_pipeline_summary(doc: &ProjectDocument, schema: &WelcomeSchemaDr
         .and_then(|ds| clone_override_replicates_capability(ds, schema.clone_clear_values).ok())
         .filter(|_| schema.clone_override_replicates)
         .map(|range| {
-            let reps = schema.clone_override_replicates_count.clamp(*range.start(), *range.end());
+            let reps = schema.clone_override_replicates_count.clamp_or_lo(*range.start(), *range.end());
             format!(" • {}: {}", tr_or_fallback(locale, "welcome.clone.replicates_count", "Replicates"), reps)
         })
         .unwrap_or_default();
@@ -675,7 +676,7 @@ fn ensure_clone_source_default(app: &UiApp, state: &mut WelcomeHubEguiState) {
     } else if let Some(ds) = state.schema.clone_source_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
         match clone_override_replicates_capability(ds, state.schema.clone_clear_values) {
             Ok(range) => {
-                state.schema.clone_override_replicates_count = state.schema.clone_override_replicates_count.clamp(*range.start(), *range.end());
+                state.schema.clone_override_replicates_count = state.schema.clone_override_replicates_count.clamp_or_lo(*range.start(), *range.end());
             }
             Err(_) => {
                 state.schema.clone_override_replicates = false;
@@ -750,7 +751,7 @@ fn render_left_rail(
     let max_w = inner.width().max(72.0);
     let has_data = !app.document().data_sheets.is_empty();
     egui::ScrollArea::vertical().id_salt("welcome_left_rail_scroll").auto_shrink([false, false]).show(&mut rail_ui, |ui| {
-        let row_w = (ui.available_width() - 12.0).clamp(64.0, max_w);
+        let row_w = (ui.available_width() - 12.0).clamp_or_lo(64.0, max_w);
         render_clipped_text_label(
             ui,
             "welcome.rail.start",
@@ -1596,12 +1597,12 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 z_layer,
                 cx.meta,
             );
-            let shown_vars = cx.state.schema.cols.clamp(1, 32);
+            let shown_vars = cx.state.schema.cols.clamp_or_lo(1, 32);
             if cx.state.schema.mv_role_kinds.len() < shown_vars {
                 cx.state.schema.mv_role_kinds.resize(shown_vars, 0);
             }
             let roles = [("Cont", "Continuous"), ("Cat", "Categorical"), ("Lbl", "Label")];
-            let chip_w = ((content_w - 58.0) / 3.0).clamp(32.0, 68.0);
+            let chip_w = ((content_w - 58.0) / 3.0).clamp_or_lo(32.0, 68.0);
             let row_h = tokens.metrics.min_hit_target_pt;
             for v_idx in 0..shown_vars {
                 if rect_visible_in_clip(ui, Vec2::new(content_w, row_h)) {
@@ -2164,8 +2165,11 @@ fn render_right_pane(
         ui.add_space(4.0);
 
         let arch = active_preview_archetype(app, state);
-        let box_h =
-            if show_auto_options { (ui.available_height() - 122.0).clamp(72.0, 148.0) } else { (ui.available_height() - 54.0).clamp(84.0, 176.0) };
+        let box_h = if show_auto_options {
+            (ui.available_height() - 122.0).clamp_or_lo(72.0, 148.0)
+        } else {
+            (ui.available_height() - 54.0).clamp_or_lo(84.0, 176.0)
+        };
         let (rect, _) = ui.allocate_exact_size(Vec2::new(preview_w, box_h), Sense::hover());
         schematic_rect = Some(rect);
 
@@ -2357,7 +2361,7 @@ fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_>) {
             }
         };
 
-        let btn_w = ui.available_width().clamp(72.0_f32.min(ui.available_width().max(48.0)), 196.0);
+        let btn_w = ui.available_width().clamp_or_lo(72.0_f32.min(ui.available_width().max(48.0)), 196.0);
         if ui.available_width() > btn_w {
             ui.add_space(ui.available_width() - btn_w);
         }
@@ -2490,7 +2494,7 @@ fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHubEguiState,
                     .data_sheet(src_id)
                     .and_then(|ds| clone_override_replicates_capability(ds, state.schema.clone_clear_values).ok())
                     .filter(|_| state.schema.clone_override_replicates)
-                    .map(|range| state.schema.clone_override_replicates_count.clamp(*range.start(), *range.end()));
+                    .map(|range| state.schema.clone_override_replicates_count.clamp_or_lo(*range.start(), *range.end()));
                 if override_replicates.is_none() {
                     state.schema.clone_override_replicates = false;
                 }
@@ -2532,8 +2536,8 @@ fn render_clone_options_submodal(
 ) -> Option<Rect> {
     let locale = &app.locale;
     let screen = ui.ctx().content_rect();
-    let modal_w = (screen.width() - 24.0).clamp(260.0, 420.0);
-    let modal_h = (screen.height() - 24.0).clamp(240.0, 420.0);
+    let modal_w = (screen.width() - 24.0).clamp_or_lo(260.0, 420.0);
+    let modal_h = (screen.height() - 24.0).clamp_or_lo(240.0, 420.0);
     let modal_rect = Rect::from_center_size(screen.center(), Vec2::new(modal_w, modal_h));
     let mut modal_rect_out = None;
 
@@ -2741,7 +2745,7 @@ fn render_clone_options_submodal(
                             StepperSpec {
                                 widget_id: "welcome.clone.override_replicates_count",
                                 label: tr_or_fallback(locale, "welcome.clone.replicates_count", "Replicates"),
-                                value: state.schema.clone_override_replicates_count.clamp(*override_range.start(), *override_range.end()),
+                                value: state.schema.clone_override_replicates_count.clamp_or_lo(*override_range.start(), *override_range.end()),
                                 range: override_range,
                                 enabled: stepper_enabled,
                                 z_layer: z,
@@ -2803,8 +2807,8 @@ fn build_empty_create_params(arch: WelcomeArchetypeChoice, schema: &WelcomeSchem
     let mut obj = json!({
         "kind": arch.as_command_kind(),
         "title": title,
-        "cols": schema.cols.clamp(1, 64),
-        "rows": schema.rows.clamp(1, 10_000),
+        "cols": schema.cols.clamp_or_lo(1, 64),
+        "rows": schema.rows.clamp_or_lo(1, 10_000),
         "auto_graph": schema.auto_graph,
         "auto_info": schema.auto_info,
     });
@@ -2836,7 +2840,7 @@ fn build_empty_create_params(arch: WelcomeArchetypeChoice, schema: &WelcomeSchem
             }
             WelcomeArchetypeChoice::Grouped => {
                 map.insert(String::from("subcolumn_mode"), json!(subcolumn_mode_from_index(schema.y_subcolumn_kind.max(1), schema.subcols)));
-                map.insert(String::from("replicates"), json!(schema.subcols.clamp(1, 256)));
+                map.insert(String::from("replicates"), json!(schema.subcols.clamp_or_lo(1, 256)));
                 map.insert(String::from("row_factor_title"), json!(schema.row_factor_title));
                 map.insert(String::from("column_factor_title"), json!(schema.column_factor_title));
             }
@@ -2851,10 +2855,10 @@ fn build_empty_create_params(arch: WelcomeArchetypeChoice, schema: &WelcomeSchem
                 map.insert(String::from("censored_code"), json!(schema.survival_censored_code));
             }
             WelcomeArchetypeChoice::PartsOfWhole => {
-                map.insert(String::from("cols"), json!(schema.cols.clamp(1, 16)));
+                map.insert(String::from("cols"), json!(schema.cols.clamp_or_lo(1, 16)));
             }
             WelcomeArchetypeChoice::MultipleVariables => {
-                let n = schema.cols.clamp(1, 32);
+                let n = schema.cols.clamp_or_lo(1, 32);
                 let mut vars = Vec::with_capacity(n);
                 for idx in 0..n {
                     let role = match schema.mv_role_kinds.get(idx).copied().unwrap_or(0) {
@@ -2867,7 +2871,7 @@ fn build_empty_create_params(arch: WelcomeArchetypeChoice, schema: &WelcomeSchem
                 map.insert(String::from("variables"), Value::Array(vars));
             }
             WelcomeArchetypeChoice::Nested => {
-                map.insert(String::from("replicates"), json!(schema.subcols.clamp(2, 64)));
+                map.insert(String::from("replicates"), json!(schema.subcols.clamp_or_lo(2, 64)));
             }
         }
     }
@@ -2876,7 +2880,7 @@ fn build_empty_create_params(arch: WelcomeArchetypeChoice, schema: &WelcomeSchem
 
 fn subcolumn_mode_from_index(idx: usize, replicates: usize) -> SubcolumnMode {
     match idx {
-        1 => SubcolumnMode::RawReplicates(replicates.clamp(1, 256)),
+        1 => SubcolumnMode::RawReplicates(replicates.clamp_or_lo(1, 256)),
         2 => SubcolumnMode::MeanSdN,
         3 => SubcolumnMode::MeanSemN,
         4 => SubcolumnMode::MeanCvN,
@@ -3242,7 +3246,7 @@ fn draw_vector_table_schematic(painter: &egui::Painter, rect: Rect, arch: Welcom
     let rows = 5usize;
     let data_cols = match arch {
         WelcomeArchetypeChoice::PartsOfWhole => 1,
-        _ => schema.cols.clamp(2, 3),
+        _ => schema.cols.clamp_or_lo(2, 3),
     };
     let total_cols = data_cols + usize::from(has_x) + 1;
     let col_w = rect.width() / (total_cols as f32);
@@ -3826,7 +3830,7 @@ fn render_check_toggle(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspe
 
 fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_, i64>) -> i64 {
     let StepperSpec { widget_id, label, value, range, enabled, z_layer } = spec;
-    let mut out = value.clamp(*range.start(), *range.end());
+    let mut out = value.clamp_or_lo(*range.start(), *range.end());
     let slot = Vec2::new(ui.available_width().max(40.0), 26.0);
     if !rect_visible_in_clip(ui, slot) {
         ui.allocate_space(slot);

@@ -944,3 +944,43 @@ fn r20_11_x_y_selection_mutual_exclusion_zero_stale_highlights() {
     assert!(!is_sel(&meta_imm, "grid.xcell.2.0"));
     assert_eq!(count_focus_rings(&out_imm), 1);
 }
+
+#[test]
+fn duplicating_calculated_mv_column_picks_unique_numbered_copy_title() {
+    use curvebook_doc::{MultipleVariablesTable, VariableRole, VariableSource};
+
+    let mut mv = MultipleVariablesTable::new(2, 3).unwrap();
+    mv.variables[0].title = String::from("Dose");
+    mv.variables[0].role = VariableRole::Continuous;
+    mv.variables[1].title = String::from("Score");
+    mv.variables[1].role = VariableRole::Calculated;
+    mv.variables[1].source = VariableSource::Calculated { formula: String::from("[Dose] * 2") };
+
+    let mut doc = curvebook_doc::ProjectDocument::new("MV Dup").unwrap();
+    let ds = DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).unwrap();
+    doc.add_data_sheet(ds).unwrap();
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+
+    // First duplicate creates "Score (Copy)".
+    let ds_ref = app.document().data_sheet(&SheetId::new("mv-1")).unwrap();
+    let Some(crate::egui_shell::UiIntent::EngineCommand { command_id, params }) = super::build_duplicate_column_intent_for_col(ds_ref, 1) else {
+        panic!("expected EngineCommand for calculated MV duplicate");
+    };
+    assert_eq!(command_id, "table.setCalculatedVariable");
+    assert_eq!(params["title"], "Score (Copy)");
+    app.execute_command(&command_id, params).unwrap();
+
+    // Second duplicate of "Score" must not overwrite "Score (Copy)"; must produce "Score (Copy) (2)".
+    let ds_ref = app.document().data_sheet(&SheetId::new("mv-1")).unwrap();
+    let Some(crate::egui_shell::UiIntent::EngineCommand { command_id, params }) = super::build_duplicate_column_intent_for_col(ds_ref, 1) else {
+        panic!("expected second EngineCommand");
+    };
+    assert_eq!(params["title"], "Score (Copy) (2)");
+    app.execute_command(&command_id, params).unwrap();
+
+    let TableArchetype::MultipleVariables(mv_after) = &app.document().data_sheet(&SheetId::new("mv-1")).unwrap().archetype else {
+        panic!("expected MultipleVariables");
+    };
+    let titles: Vec<&str> = mv_after.variables.iter().map(|v| v.title.as_str()).collect();
+    assert_eq!(titles, vec!["Dose", "Score", "Score (Copy)", "Score (Copy) (2)"]);
+}

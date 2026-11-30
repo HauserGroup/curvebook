@@ -4,6 +4,7 @@
 //! staged `Keyboard Shortcuts` editor and strict 14-locale Beta language selector).
 
 use curvebook_doc::{CURVEBOOK_CITATION, SheetId};
+use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 use curvebook_pdf::PdfColorSpace;
 use curvebook_render::TiffCompression;
@@ -681,7 +682,7 @@ fn render_prefs_appearance(
     });
 
     ui.add_space(8.0);
-    let scale_pct = (f64::from(app.theme.ui_scale) * 100.0).clamp(75.0, 300.0);
+    let scale_pct = (f64::from(app.theme.ui_scale) * 100.0).clamp_or_lo(75.0, 300.0);
     let cfg = ScrubUnitFieldConfig {
         step_per_pt: 2.0,
         decimals: 0,
@@ -690,7 +691,7 @@ fn render_prefs_appearance(
     };
     let out = render_scrub_unit_field(ui, scale_pct, &mut state.preferences.ui_scale_spinner, cfg, tokens, meta);
     if let Some(pct) = out.committed_value {
-        let clamped = (pct / 100.0).clamp(0.75, 3.0) as f32;
+        let clamped = (pct / 100.0).clamp_or_lo(0.75, 3.0) as f32;
         intents.push(UiIntent::SetUiScale(clamped));
     }
 
@@ -1614,7 +1615,7 @@ fn render_export_body(
     let dpi_out = render_scrub_unit_field(ui, f64::from(ef.dpi), &mut state.export_dpi_spinner, dpi_cfg, tokens, meta);
     if let Some(dpi) = dpi_out.committed_value {
         let mut next = ef.clone();
-        next.dpi = dpi.clamp(72.0, 2400.0).round() as u16;
+        next.dpi = dpi.clamp_or_lo(72.0, 2400.0).round() as u16;
         intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
     }
 
@@ -1667,7 +1668,7 @@ fn render_export_body(
             .clicked()
             {
                 let mut next = ef.clone();
-                next.width_px = ((mm / 25.4) * f64::from(ef.dpi.max(72))).round().clamp(16.0, 9600.0) as u32;
+                next.width_px = ((mm / 25.4) * f64::from(ef.dpi.max(72))).round().clamp_or_lo(16.0, 9600.0) as u32;
                 intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
             }
         }
@@ -1696,7 +1697,7 @@ fn render_export_body(
             "in" => val * dpi_f,
             _ => val,
         };
-        next.width_px = px.round().clamp(16.0, 9600.0) as u32;
+        next.width_px = px.round().clamp_or_lo(16.0, 9600.0) as u32;
         intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
     }
 
@@ -1716,7 +1717,7 @@ fn render_export_body(
             "in" => val * dpi_f,
             _ => val,
         };
-        next.height_px = px.round().clamp(16.0, 9600.0) as u32;
+        next.height_px = px.round().clamp_or_lo(16.0, 9600.0) as u32;
         intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
     }
 
@@ -1898,7 +1899,7 @@ fn render_print_modal(
             let c_out = render_scrub_unit_field(ui, f64::from(pd.copies), &mut state.print_copies_spinner, copies_cfg, tokens, meta);
             if let Some(val) = c_out.committed_value {
                 let mut next = pd.clone();
-                next.update_copies(val.round().clamp(1.0, 999.0) as u16);
+                next.update_copies(val.round().clamp_or_lo(1.0, 999.0) as u16);
                 intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
             }
 
@@ -1911,7 +1912,7 @@ fn render_print_modal(
             let s_out = render_scrub_unit_field(ui, pd.job.scale_percent, &mut state.print_scale_spinner, scale_cfg, tokens, meta);
             if let Some(val) = s_out.committed_value {
                 let mut next = pd.clone();
-                next.job.scale_percent = val.clamp(10.0, 400.0);
+                next.job.scale_percent = val.clamp_or_lo(10.0, 400.0);
                 intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
             }
 
@@ -2727,8 +2728,8 @@ fn render_checkpoints_modal(
 
 fn modal_bounds(ctx: &Context, preferred_w: f32) -> (f32, f32, f32) {
     let screen = ctx.content_rect();
-    let max_w = (screen.width() - 28.0).clamp(260.0, 920.0);
-    let max_h = (screen.height() - 28.0).clamp(220.0, 640.0);
+    let max_w = (screen.width() - 28.0).clamp_or_lo(260.0, 920.0);
+    let max_h = (screen.height() - 28.0).clamp_or_lo(220.0, 640.0);
     let inner_w = max_w.min(preferred_w).max(260.0);
     let body_w = (inner_w - 28.0).max(180.0);
     (inner_w, max_h, body_w)

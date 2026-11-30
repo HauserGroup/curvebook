@@ -31,8 +31,37 @@ pub const MAX_SHEETS_PER_PROJECT: usize = 500;
 /// Hard ceiling on total allocated [`crate::Cell`] slots within a single data table sheet.
 pub const MAX_SHEET_CELLS: usize = 30_000_000;
 
+/// Hard ceiling on total allocated [`crate::Cell`] slots within a single [`crate::ResultTab`].
+///
+/// Set well below the 20M streamed JSON sequence budget in `curvebook-format` so one pathological
+/// result tab cannot monopolize project memory.
+pub const MAX_RESULT_TAB_CELLS: usize = 4_000_000;
+
 /// Hard ceiling on cumulative allocated [`crate::Cell`] slots across all data sheets in one project.
 pub const MAX_PROJECT_CELLS: usize = 50_000_000;
+
+/// Controls whether document and importer validation rejects or normalizes persisted anomalies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ValidationMode {
+    /// Reject any invalid identifier, out-of-range value, or violated structural bound.
+    #[default]
+    Strict,
+    /// Trim, truncate, or default recoverable persisted anomalies and record human-readable warnings.
+    Normalize,
+}
+
+/// Truncate `raw` to the longest valid UTF-8 prefix of at most `max_bytes` bytes.
+#[must_use]
+pub fn truncate_utf8_to_bytes(raw: &str, max_bytes: usize) -> &str {
+    if raw.len() <= max_bytes {
+        return raw;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    raw.get(..end).unwrap_or("")
+}
 
 /// Maximum fixed decimal places supported for per-column grid display formatting (`0..=15`).
 pub const MAX_DISPLAY_DECIMALS: u8 = 15;
@@ -46,6 +75,16 @@ pub fn validate_title(title: &str) -> Result<(), DocError> {
         return Err(DocError::TitleTooLong { byte_len: title.len(), max: MAX_TITLE_BYTES });
     }
     Ok(())
+}
+
+/// Validate a title string according to `mode`, truncating oversized titles in [`ValidationMode::Normalize`].
+pub fn validate_title_with_mode(title: &mut String, label: &str, mode: ValidationMode, warnings: &mut Vec<String>) -> Result<(), DocError> {
+    if mode == ValidationMode::Normalize && title.len() > MAX_TITLE_BYTES {
+        let len = truncate_utf8_to_bytes(title, MAX_TITLE_BYTES).len();
+        title.truncate(len);
+        warnings.push(format!("truncated oversized {label} to {MAX_TITLE_BYTES} UTF-8 bytes"));
+    }
+    validate_title(title)
 }
 
 /// Validate a row count against [`MAX_ROWS`].
@@ -304,6 +343,8 @@ impl fmt::Display for DocError {
             Self::TooManyCells { count, max } => {
                 if *max == MAX_PROJECT_CELLS {
                     write!(f, "project cell count {count} exceeds maximum {max}")
+                } else if *max == MAX_RESULT_TAB_CELLS {
+                    write!(f, "result tab cell count {count} exceeds maximum {max}")
                 } else {
                     write!(f, "sheet cell count {count} exceeds maximum {max}")
                 }

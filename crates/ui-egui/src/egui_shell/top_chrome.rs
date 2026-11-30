@@ -1,6 +1,7 @@
 //! Unified Top Chrome (`28 pt` optional in-window menu bar when `host_draws_menu_bar == false` +
 //! `38 pt` unified contextual toolbar, `R20.9` + `R20.18`).
 
+use curvebook_math::SafeClamp;
 use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -418,13 +419,13 @@ fn render_tier1_menu_bar(
         let sections = collect_in_window_menu_sections(app);
         let title = if ctx_in.dirty { format!("{} •", ctx_in.project_title) } else { ctx_in.project_title.to_owned() };
         let (title_galley, _) = layout_single_line_job(ui.painter(), &title, 220.0, tokens.text_strong, 12.0);
-        let desired_title_w = (title_galley.size().x + 12.0).clamp(48.0, 220.0);
+        let desired_title_w = (title_galley.size().x + 12.0).clamp_or_lo(48.0, 220.0);
 
         let all_menus_w: f32 = sections
             .iter()
             .map(|sec| {
                 let (galley, _) = layout_single_line_job(ui.painter(), &sec.title, 96.0, tokens.text_primary, 12.0);
-                (galley.size().x + 14.0).clamp(32.0, 108.0) + 4.0
+                (galley.size().x + 14.0).clamp_or_lo(32.0, 108.0) + 4.0
             })
             .sum();
         let title_reserve = if total_w >= all_menus_w + 64.0 { (total_w - all_menus_w - 8.0).min(desired_title_w) } else { 0.0 };
@@ -464,7 +465,7 @@ fn render_inline_menu_bar(
     let mut measured_widths = Vec::with_capacity(sections.len());
     for sec in sections {
         let (galley, _) = layout_single_line_job(ui.painter(), &sec.title, 96.0, tokens.text_primary, 12.0);
-        measured_widths.push((galley.size().x + 14.0).clamp(32.0, 108.0));
+        measured_widths.push((galley.size().x + 14.0).clamp_or_lo(32.0, 108.0));
     }
     for (idx, w) in measured_widths.iter().enumerate() {
         let has_more_after = idx + 1 < sections.len();
@@ -477,7 +478,7 @@ fn render_inline_menu_bar(
         }
     }
 
-    let actual_w = (acc_w + if visible_count < sections.len() { overflow_btn_w } else { 0.0 }).clamp(34.0, budget_w);
+    let actual_w = (acc_w + if visible_count < sections.len() { overflow_btn_w } else { 0.0 }).clamp_or_lo(34.0, budget_w);
     ui.allocate_ui(Vec2::new(actual_w, tokens.metrics.min_hit_target_pt), |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -1006,7 +1007,7 @@ fn render_inline_search_capsule(
 
     let sc_font_pt = crate::egui_shell::fonts::SHORTCUT_PILL_FONT_PT;
     let (sc_galley, _) = layout_single_line_job(ui.painter(), plat_shortcut, 64.0, tokens.text_muted, sc_font_pt);
-    let kbd_btn_w = (sc_galley.size().x + 12.0).clamp(32.0, 68.0);
+    let kbd_btn_w = (sc_galley.size().x + 12.0).clamp_or_lo(32.0, 68.0);
     let capsule_w = 176.0;
     let capsule_h = tokens.metrics.min_toolbar_target_pt;
     let input_w = (capsule_w - kbd_btn_w - 10.0).max(72.0);
@@ -1220,7 +1221,8 @@ fn render_inline_search_dropdown(
             max_w = max_w.max(f.layout_no_wrap(empty_label.to_owned(), title_font.clone(), tokens.text_muted).size().x.ceil() + 24.0);
         } else {
             for item in &items {
-                let bw = (f.layout_no_wrap(item.category_badge.clone(), small_font.clone(), tokens.text_primary).size().x + 10.0).clamp(42.0, 72.0);
+                let bw =
+                    (f.layout_no_wrap(item.category_badge.clone(), small_font.clone(), tokens.text_primary).size().x + 10.0).clamp_or_lo(42.0, 72.0);
                 let tw = f.layout_no_wrap(item.title.clone(), title_font.clone(), tokens.text_strong).size().x.ceil();
                 let sw = if item.subtitle.is_empty() {
                     0.0
@@ -1238,15 +1240,15 @@ fn render_inline_search_dropdown(
         }
         max_w
     });
-    let max_popup_w = (screen.width() - 16.0).clamp(180.0, 420.0);
+    let max_popup_w = (screen.width() - 16.0).clamp_or_lo(180.0, 420.0);
     let min_popup_w = 180.0_f32.min(max_popup_w);
-    let popup_w = (measured_w + 14.0).ceil().clamp(min_popup_w, max_popup_w);
+    let popup_w = (measured_w + 14.0).ceil().clamp_or_lo(min_popup_w, max_popup_w);
     let inner_w = (popup_w - 14.0).max(120.0);
-    let desired_y = (anchor.bottom() + 4.0).clamp(screen.top() + 4.0, (screen.bottom() - 84.0).max(screen.top() + 4.0));
+    let desired_y = (anchor.bottom() + 4.0).clamp_or_lo(screen.top() + 4.0, (screen.bottom() - 84.0).max(screen.top() + 4.0));
     let avail_below = (screen.bottom() - desired_y - 4.0).max(80.0);
     let est_h = (if items.is_empty() { 64.0 } else { (items.len() as f32) * 32.0 + 44.0 }).min(avail_below);
     let max_list_h = (avail_below - 48.0).max(48.0);
-    let desired_x = (anchor.right() - popup_w).clamp(screen.left() + 4.0, (screen.right() - popup_w - 4.0).max(screen.left() + 4.0));
+    let desired_x = (anchor.right() - popup_w).clamp_or_lo(screen.left() + 4.0, (screen.right() - popup_w - 4.0).max(screen.left() + 4.0));
 
     // popup-size-exempt: bounded live-search results popover with custom badge/subtitle rows and explicit set_width
     let area_resp = egui::Area::new(Id::unique("egui_shell.toolbar.search_dropdown"))
@@ -1576,7 +1578,7 @@ fn render_unified_toolbar(
 
         let total_room_pt = ui.available_width().max(40.0);
         let (split_galley, _) = layout_single_line_job(ui.painter(), "Split", 68.0, tokens.text_strong, 12.0);
-        let split_w = (split_galley.size().x + 14.0).clamp(34.0, 68.0);
+        let split_w = (split_galley.size().x + 14.0).clamp_or_lo(34.0, 68.0);
         let field_w = 176.0_f32;
         let group_divider_w_pt = tokens.metrics.space_xs * 2.0 + tokens.metrics.stroke_thin_pt;
 
@@ -1586,7 +1588,7 @@ fn render_unified_toolbar(
                 icon_pt
             } else {
                 let (galley, _) = layout_single_line_job(ui.painter(), &act.label, 152.0, tokens.text_primary, tokens.metrics.font_ui_body_pt);
-                (galley.size().x + tokens.metrics.space_xl).clamp(icon_pt, 168.0)
+                (galley.size().x + tokens.metrics.space_xl).clamp_or_lo(icon_pt, 168.0)
             };
             slots.push(RankedToolbarSlot { rank: act.rank, desired_width_pt });
         }
@@ -2574,7 +2576,7 @@ fn chrome_button_fitted_with_rank(
     };
     let (galley, ellipsized) = layout_single_line_job(ui.painter(), label, text_max, fg, 12.0);
     let min_w = max_w.min(34.0);
-    let w = (galley.size().x + 14.0).clamp(min_w, max_w);
+    let w = (galley.size().x + 14.0).clamp_or_lo(min_w, max_w);
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(w, tokens.metrics.min_toolbar_target_pt), if enabled { Sense::click() } else { Sense::hover() });
     let radius = CornerRadius::same(tokens.metrics.radius_md);

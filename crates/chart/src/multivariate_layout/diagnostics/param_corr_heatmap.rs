@@ -5,6 +5,7 @@ use curvebook_doc::{
     AnalysisKind, ColorChannelMapping, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapRowLabelMode, MultivariateSpec,
     ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VariableRole,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, Rgba8};
 use curvebook_stats::multivariate::correlation_matrix;
 use curvebook_text::{RichText, parse_markup};
@@ -67,12 +68,12 @@ fn normalize_matrix_to_correlation(raw: Vec<Vec<Option<f64>>>, already_correlati
     }
     let is_square = raw.iter().all(|row| row.len() == n);
     if !is_square {
-        return raw.into_iter().map(|row| row.into_iter().map(|v| v.map(|x| x.clamp(-1.0, 1.0))).collect()).collect();
+        return raw.into_iter().map(|row| row.into_iter().map(|v| v.map(|x| x.clamp_or_lo(-1.0, 1.0))).collect()).collect();
     }
     let diag_looks_unit = (0..n).all(|i| raw[i][i].is_none_or(|d| (d - 1.0).abs() <= 1e-4));
     let all_in_unit = raw.iter().flatten().flatten().all(|&v| v.abs() <= 1.0 + 1e-4);
     if already_correlation || (diag_looks_unit && all_in_unit) {
-        return raw.into_iter().map(|row| row.into_iter().map(|v| v.map(|x| x.clamp(-1.0, 1.0))).collect()).collect();
+        return raw.into_iter().map(|row| row.into_iter().map(|v| v.map(|x| x.clamp_or_lo(-1.0, 1.0))).collect()).collect();
     }
 
     let mut out = vec![vec![None; n]; n];
@@ -92,7 +93,7 @@ fn normalize_matrix_to_correlation(raw: Vec<Vec<Option<f64>>>, already_correlati
             if let Some(cij) = raw[i][j].filter(|v| v.is_finite()) {
                 let r = cij / (si * vjj.sqrt());
                 if r.is_finite() {
-                    out[i][j] = Some(r.clamp(-1.0, 1.0));
+                    out[i][j] = Some(r.clamp_or_lo(-1.0, 1.0));
                 }
             }
         }
@@ -167,7 +168,7 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
     let grid = r;
     let cell_w = grid.width / (n_cols as f64);
     let cell_h = grid.height / (n_rows as f64);
-    let gap = if lbl_spec.cell_gap_pt.is_finite() { lbl_spec.cell_gap_pt.clamp(0.0, (cell_w.min(cell_h) * 0.35).max(0.0)) } else { 0.0 };
+    let gap = if lbl_spec.cell_gap_pt.is_finite() { lbl_spec.cell_gap_pt.clamp_or_lo(0.0, (cell_w.min(cell_h) * 0.35).max(0.0)) } else { 0.0 };
     let half_gap = gap * 0.5;
     let cell_border = solid_stroke(Rgba8::rgba(255, 255, 255, 180), 0.5, LineDashStyle::Solid);
     let missing_border = solid_stroke(Rgba8::rgba(170, 176, 186, 180), 0.5, LineDashStyle::Solid);
@@ -281,10 +282,7 @@ fn extract_tab_matrix(tab: &ResultTab, warnings: &mut Vec<ChartWarning>) -> Para
     for row in tab.rows.iter().take(n_rows) {
         let mut vals = Vec::with_capacity(n_cols);
         for c in 0..n_cols {
-            let v = row.get(c).and_then(|cell| match cell {
-                ResultCell::Number { value, .. } if value.is_finite() => Some(*value),
-                _ => None,
-            });
+            let v = row.get(c).and_then(ResultCell::as_f64).filter(|v| v.is_finite());
             vals.push(v);
         }
         raw.push(vals);
@@ -356,7 +354,8 @@ fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings
                 .collect();
             let refs: Vec<(&str, &[Option<f64>])> = num_cols.iter().zip(opt_cols.iter()).map(|((_, t), v)| (t.as_str(), v.as_slice())).collect();
             let corr = correlation_matrix(&refs, false).ok()?;
-            let values = corr.r_matrix.into_iter().map(|row| row.into_iter().map(|v| v.is_finite().then(|| v.clamp(-1.0, 1.0))).collect()).collect();
+            let values =
+                corr.r_matrix.into_iter().map(|row| row.into_iter().map(|v| v.is_finite().then(|| v.clamp_or_lo(-1.0, 1.0))).collect()).collect();
             Some(ParamCorrMatrix { row_labels: corr.labels.clone(), col_labels: corr.labels, values })
         }
         TableArchetype::Column(col) => {
@@ -376,7 +375,8 @@ fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings
                 .collect();
             let refs: Vec<(&str, &[Option<f64>])> = labels.iter().zip(opt_cols.iter()).map(|(l, v)| (l.as_str(), v.as_slice())).collect();
             let corr = correlation_matrix(&refs, false).ok()?;
-            let values = corr.r_matrix.into_iter().map(|row| row.into_iter().map(|v| v.is_finite().then(|| v.clamp(-1.0, 1.0))).collect()).collect();
+            let values =
+                corr.r_matrix.into_iter().map(|row| row.into_iter().map(|v| v.is_finite().then(|| v.clamp_or_lo(-1.0, 1.0))).collect()).collect();
             Some(ParamCorrMatrix { row_labels: corr.labels.clone(), col_labels: corr.labels, values })
         }
         _ => None,

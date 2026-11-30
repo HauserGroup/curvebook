@@ -1,5 +1,6 @@
 //! Execution engine for all eight [`TransformAnalysisSpec`] operations (`docs/implementation/data-tables-and-transforms.md` §5, `docs/planning/calculators-and-quick-stats.md` §4).
 
+use curvebook_math::SafeClamp;
 pub mod fraction_of_total;
 pub mod math;
 pub mod normalize_baseline;
@@ -538,7 +539,7 @@ fn append_lineweaver_burk_diagnostics(sheet: &mut ResultSheet, selected_data_set
             if sxx_v > 0.0 && sxx_v.is_finite() {
                 let b = sxy_v / sxx_v;
                 let a = my - b * mx;
-                let r2 = if syy_v > 0.0 { ((sxy_v * sxy_v) / (sxx_v * syy_v)).clamp(0.0, 1.0) } else { 1.0 };
+                let r2 = if syy_v > 0.0 { ((sxy_v * sxy_v) / (sxx_v * syy_v)).clamp_or_lo(0.0, 1.0) } else { 1.0 };
                 let vmax = if a.is_finite() && a.abs() > 1e-15 { Some(1.0 / a) } else { None };
                 let km = if a.is_finite() && a.abs() > 1e-15 && b.is_finite() { Some(b / a) } else { None };
                 (Some(b), Some(a), Some(r2), vmax, km)

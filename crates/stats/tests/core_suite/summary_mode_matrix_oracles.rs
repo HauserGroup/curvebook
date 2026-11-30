@@ -273,6 +273,7 @@ fn tab_num(res: &curvebook_doc::ResultSheet, key: &str) -> f64 {
             {
                 match val {
                     curvebook_doc::ResultCell::Number { value: v, .. } | curvebook_doc::ResultCell::PValue { raw: v, .. } => return *v,
+                    curvebook_doc::ResultCell::Integer(n) => return *n as f64,
                     _ => {}
                 }
             }

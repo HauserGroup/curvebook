@@ -2,6 +2,7 @@
 //! buffered for single-commit `Session::execute` (`Caller::Ui`) settlement (`R15.4`,
 //! `gui-layout-spec.md` §9.3).
 
+use curvebook_math::SafeClamp;
 use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui, Vec2};
 use serde_json::json;
 
@@ -244,7 +245,7 @@ fn render_scrub_text_editor(
                 _ => parsed_val,
             };
             if converted.is_finite() {
-                let finalized = converted.clamp(bounds.min_val, bounds.max_val);
+                let finalized = converted.clamp_or_lo(bounds.min_val, bounds.max_val);
                 state.drag_current_value = finalized;
                 state.last_committed_value = Some(finalized);
                 *committed_value = Some(finalized);
@@ -290,7 +291,7 @@ fn render_scrub_value_chip(
     ui.painter().rect_stroke(chip_rect, r_md, Stroke::new(stroke_w, chip_border), egui::StrokeKind::Inside);
 
     if cfg.enabled && state.dragging && bounds.max_val > bounds.min_val {
-        let frac = ((bounds.active_display - bounds.min_val) / (bounds.max_val - bounds.min_val)).clamp(0.0, 1.0) as f32;
+        let frac = ((bounds.active_display - bounds.min_val) / (bounds.max_val - bounds.min_val)).clamp_or_lo(0.0, 1.0) as f32;
         let fill_w = (chip_rect.width() * frac).max(m.space_xxs);
         let bar = Rect::from_min_max(
             Pos2::new(chip_rect.left() + m.stroke_thin_pt, chip_rect.bottom() - m.space_xxs - m.stroke_thin_pt),
@@ -342,7 +343,7 @@ fn handle_chip_keyboard(
     };
     if step_dir != 0.0 {
         let factor = if ui.input(|i| i.modifiers.shift) { 0.2 } else { 2.0 };
-        let next = (bounds.clamped_in + step_dir * cfg.step_per_pt.max(1e-6) * factor).clamp(bounds.min_val, bounds.max_val);
+        let next = (bounds.clamped_in + step_dir * cfg.step_per_pt.max(1e-6) * factor).clamp_or_lo(bounds.min_val, bounds.max_val);
         state.drag_current_value = next;
         state.last_committed_value = Some(next);
         *committed_value = Some(next);
@@ -433,7 +434,7 @@ pub fn render_scrub_unit_field(
     let gap = m.space_xs;
     let min_val = cfg.min.min(cfg.max);
     let max_val = cfg.max.max(cfg.min);
-    let clamped_in = if value_in_unit.is_finite() { value_in_unit.clamp(min_val, max_val) } else { min_val };
+    let clamped_in = if value_in_unit.is_finite() { value_in_unit.clamp_or_lo(min_val, max_val) } else { min_val };
     state.sync_external(clamped_in);
 
     let preset = LocalePreset::for_locale(tokens.locale);
@@ -468,11 +469,11 @@ pub fn render_scrub_unit_field(
     } else {
         let min_chip = 56.0_f32;
         let min_right = min_chip + unit_slot;
-        let ideal_right = (avail_w * 0.62).clamp(min_right, 160.0);
+        let ideal_right = (avail_w * 0.62).clamp_or_lo(min_right, 160.0);
         let ideal_label = (avail_w - ideal_right - m.space_sm).max(40.0);
         let natural_lbl_w = ui.painter().layout_no_wrap(cfg.label.to_owned(), FontId::proportional(m.font_ui_body_pt), tokens.text_muted).size().x;
         let max_label = (avail_w - min_right - m.space_sm).max(40.0);
-        let chosen_label = natural_lbl_w.ceil().clamp(ideal_label.min(max_label), max_label);
+        let chosen_label = natural_lbl_w.ceil().clamp_or_lo(ideal_label.min(max_label), max_label);
         let chosen_chip = (avail_w - chosen_label - m.space_sm - unit_slot).max(min_chip);
         (chosen_label, chosen_chip)
     };
@@ -585,7 +586,7 @@ pub fn render_scrub_length_pt_field(
 
     let mut out = render_scrub_unit_field(ui, unit.from_points(value_pt), state, cfg_in_pt, tokens, meta);
     if let Some(committed_in_unit) = out.committed_value {
-        let clamped_pt = out.display_unit.to_points(committed_in_unit).clamp(min_pt, max_pt);
+        let clamped_pt = out.display_unit.to_points(committed_in_unit).clamp_or_lo(min_pt, max_pt);
         out.committed_value = Some(clamped_pt);
     }
     out
@@ -632,11 +633,11 @@ fn apply_drag_interaction(
                 1.0
             }
         });
-        let next = (state.drag_anchor_value + f64::from(state.drag_accum_dx_pt) * cfg.step_per_pt * factor).clamp(min_val, max_val);
+        let next = (state.drag_anchor_value + f64::from(state.drag_accum_dx_pt) * cfg.step_per_pt * factor).clamp_or_lo(min_val, max_val);
         state.drag_current_value = next;
     }
     if state.dragging && resp.drag_stopped() {
-        let finalized = state.drag_current_value.clamp(min_val, max_val);
+        let finalized = state.drag_current_value.clamp_or_lo(min_val, max_val);
         state.dragging = false;
         state.last_committed_value = Some(finalized);
         *committed_value = Some(finalized);

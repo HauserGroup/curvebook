@@ -1,6 +1,7 @@
 //! `Analyze Data...`, `DuplicateAnalysisPrompt`, and `Change Data Analyzed...` modals (§8.7).
 
 use curvebook_doc::{PValueStackMethod, ProjectDocument, SheetId, TableArchetype, VariableRole};
+use curvebook_math::SafeClamp;
 use egui::{Context, Id, Key, Modifiers, TextEdit, Ui, Vec2};
 use serde_json::json;
 
@@ -851,7 +852,7 @@ fn render_analyze_entry_specific_options(
             },
         );
         if thresh_step != 0 {
-            let next_t = (az.pvalue_stack_threshold + if thresh_step > 0 { 0.01 } else { -0.01 }).clamp(0.001, 0.50);
+            let next_t = (az.pvalue_stack_threshold + if thresh_step > 0 { 0.01 } else { -0.01 }).clamp_or_lo(0.001, 0.50);
             intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetPValueStackThreshold { threshold: next_t }));
         }
 

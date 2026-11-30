@@ -4,6 +4,7 @@
 //! - Dormand, J. R. & Prince, P. J. (1980). A family of embedded Runge–Kutta formulae. *Journal of Computational and Applied Mathematics* 6(1), 19–26.
 //! - Hairer, E., Nørsett, S. P. & Wanner, G. (1993). *Solving Ordinary Differential Equations I: Nonstiff Problems*, 2nd rev. ed. Springer.
 
+use curvebook_math::SafeClamp;
 use std::cell::RefCell;
 use std::sync::atomic::AtomicU64;
 
@@ -368,12 +369,12 @@ fn rk45_step(t: f64, y: f64, h: f64, cfg: &Rk45Cfg, rhs_src: &mut dyn OdeRhsSour
             }
             return Rk45StepResult::Underflow;
         }
-        let factor = if ratio < 1e-12 { 5.0 } else { (0.9 * ratio.powf(-0.2)).clamp(0.2, 5.0) };
+        let factor = if ratio < 1e-12 { 5.0 } else { (0.9 * ratio.powf(-0.2)).clamp_or_lo(0.2, 5.0) };
         let h_next = if was_clipped { h } else { (h_used * factor).max(cfg.min_h) };
         return Rk45StepResult::Accepted { t_next, y_next, h_next };
     }
     // Hairer, Nørsett & Wanner (1993) §II.4 eq. (4.13): error-per-step exponent -1/(q+1) = -1/5.
-    let factor = (0.9 * ratio.powf(-0.2)).clamp(0.1, 0.5);
+    let factor = (0.9 * ratio.powf(-0.2)).clamp_or_lo(0.1, 0.5);
     Rk45StepResult::Rejected { h_next: h_used * factor }
 }
 
@@ -418,7 +419,7 @@ fn compute_ode_init_step_and_scale(t0: f64, y0: f64, dir: f64, rhs_src: &mut dyn
     let d0 = y0.abs() / sc;
     let d1 = f0.abs() / sc;
     let h0 = if d0 < 1e-5 || d1 < 1e-5 { 1e-6 * t_scale } else { 0.01 * (d0 / d1) };
-    let h0 = h0.clamp(1e-12 * t_scale, 1e4 * t_scale);
+    let h0 = h0.clamp_or_lo(1e-12 * t_scale, 1e4 * t_scale);
     let y1 = y0 + dir * h0 * f0;
     let mut f1_sample: Option<f64> = None;
     let h_init = if y1.is_finite() {
@@ -428,7 +429,7 @@ fn compute_ode_init_step_and_scale(t0: f64, y0: f64, dir: f64, rhs_src: &mut dyn
                 let d2 = (f1 - f0).abs() / (sc * h0);
                 let denom = d1.max(d2);
                 let h1 = if denom <= 1e-15 { (1e-6 * t_scale).max(h0 * 1e-3) } else { (0.01 / denom).powf(0.2) };
-                h1.min(100.0 * h0).clamp(1e-12 * t_scale, 1e4 * t_scale)
+                h1.min(100.0 * h0).clamp_or_lo(1e-12 * t_scale, 1e4 * t_scale)
             }
             _ if rhs_src.budget_exceeded() => return Err(Rk45Outcome::BudgetExceeded),
             _ => (h0 * 0.25).max(1e-12 * t_scale),

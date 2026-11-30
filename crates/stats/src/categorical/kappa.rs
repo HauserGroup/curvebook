@@ -21,6 +21,7 @@
 
 use curvebook_doc::KappaWeighting;
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_sf, norm_two_sided_isf};
 use curvebook_math::sum::NeumaierSum;
 
@@ -101,7 +102,7 @@ pub fn cohens_kappa(counts: &[Vec<u64>], weighting: KappaWeighting, confidence: 
     let se = ((var_sum - mean_term * mean_term).max(0.0) / (nf * denom_sq)).sqrt();
 
     let z_crit = norm_two_sided_isf(confidence.alpha()).unwrap_or(1.959_963_984_540_054);
-    let ci = ((kappa - z_crit * se).clamp(-1.0, 1.0), (kappa + z_crit * se).clamp(-1.0, 1.0));
+    let ci = ((kappa - z_crit * se).clamp_or_lo(-1.0, 1.0), (kappa + z_crit * se).clamp_or_lo(-1.0, 1.0));
 
     // SE under null kappa = 0 for H0: kappa = 0 test.
     let mut var0 = 0.0_f64;
@@ -113,7 +114,7 @@ pub fn cohens_kappa(counts: &[Vec<u64>], weighting: KappaWeighting, confidence: 
     }
     let se0 = ((var0 - pe * pe).max(0.0) / (nf * denom_sq)).sqrt();
     let z_stat = if se0 > 0.0 { kappa / se0 } else { 0.0 };
-    let p_val = (2.0 * norm_sf(z_stat.abs())).clamp(0.0, 1.0);
+    let p_val = (2.0 * norm_sf(z_stat.abs())).clamp_or_lo(0.0, 1.0);
 
     Ok(KappaResult { kappa, observed_agreement: po, expected_agreement: pe, se, ci, z_statistic: z_stat, p_value: p_val })
 }
@@ -182,7 +183,7 @@ pub fn fleiss_kappa(rater_counts: &[Vec<u64>], confidence: ConfidenceLevel) -> R
     let var_non_null = ss_v.total() / (nf * (nf - 1.0) * one_minus_pe_sq);
     let se = var_non_null.max(0.0).sqrt();
     let z_crit = norm_two_sided_isf(confidence.alpha()).unwrap_or(1.959_963_984_540_054);
-    let ci = ((kappa - z_crit * se).clamp(-1.0, 1.0), (kappa + z_crit * se).clamp(-1.0, 1.0));
+    let ci = ((kappa - z_crit * se).clamp_or_lo(-1.0, 1.0), (kappa + z_crit * se).clamp_or_lo(-1.0, 1.0));
 
     // Fleiss, Nee & Landis (1979, Psychol. Bull. 86:974-977) asymptotic variance under H0: kappa = 0
     // strictly for the z-test: Var_0(kappa) = 2 * (p_e + p_e^2 - 2 * sum_j p_j^3) / (N m (m - 1) (1 - p_e)^2).
@@ -193,5 +194,5 @@ pub fn fleiss_kappa(rater_counts: &[Vec<u64>], confidence: ConfidenceLevel) -> R
     let z_stat = if se0 > 0.0 { kappa / se0 } else { 0.0 };
     let p_val = 2.0 * norm_sf(z_stat.abs());
 
-    Ok(KappaResult { kappa, observed_agreement: p_bar, expected_agreement: pe, se, ci, z_statistic: z_stat, p_value: p_val.clamp(0.0, 1.0) })
+    Ok(KappaResult { kappa, observed_agreement: p_bar, expected_agreement: pe, se, ci, z_statistic: z_stat, p_value: p_val.clamp_or_lo(0.0, 1.0) })
 }

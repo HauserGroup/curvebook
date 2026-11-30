@@ -106,17 +106,18 @@ pub(super) fn render_results_interpret_studio(
 
     let small = tokens.metrics.font_ui_small_pt;
     let (status_lbl, status_clr) = match &rs.status {
-        ResultStatus::UpToDate => ("Up to date", tokens.link_green),
-        ResultStatus::Dirty => ("Recalculating", tokens.stale),
-        ResultStatus::Imported => ("Imported (not computed by CurveBook)", tokens.link_blue),
-        ResultStatus::ImportedStale => ("Imported (stale — upstream data changed)", tokens.stale),
+        ResultStatus::UpToDate => (tr(locale, "results.status.up_to_date"), tokens.link_green),
+        ResultStatus::Dirty => (tr(locale, "results.status.recalculating"), tokens.stale),
+        ResultStatus::Imported => (tr(locale, "results.status.imported"), tokens.text_muted),
+        ResultStatus::ImportedStale => (tr(locale, "results.status.imported_stale"), tokens.stale),
         ResultStatus::Failed { message, .. } => {
-            let fail_text = format!("Failed: {message}");
+            let failed_lbl = tr(locale, "results.status.failed");
+            let fail_text = format!("{failed_lbl}: {message}");
             ui.add(egui::Label::new(egui::RichText::new(&fail_text).size(small).color(tokens.link_red)).wrap().selectable(true));
-            if ui.add_enabled(ctx_in.enabled, egui::Button::new(egui::RichText::new("Copy").size(small))).clicked() {
+            if ui.add_enabled(ctx_in.enabled, egui::Button::new(egui::RichText::new(tr(locale, "results.methods_copy")).size(small))).clicked() {
                 ui.ctx().copy_text(fail_text);
             }
-            ("Failed", tokens.link_red)
+            (failed_lbl, tokens.link_red)
         }
     };
     let violated_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Violated).count();
@@ -127,7 +128,14 @@ pub(super) fn render_results_interpret_studio(
         ui.add(egui::Label::new(egui::RichText::new(status_lbl).size(small).strong().color(status_clr)).wrap());
         ui.add(
             egui::Label::new(
-                egui::RichText::new(format!("• {} pass / {} warn / {} viol", pass_n, warn_n, violated_n)).size(small).color(tokens.text_muted),
+                egui::RichText::new(format!(
+                    "• {pass_n} {} / {warn_n} {} / {violated_n} {}",
+                    tr(locale, "results.checklist.pass_short"),
+                    tr(locale, "results.checklist.warn_short"),
+                    tr(locale, "results.checklist.viol_short")
+                ))
+                .size(small)
+                .color(tokens.text_muted),
             )
             .wrap(),
         );

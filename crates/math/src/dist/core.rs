@@ -27,6 +27,7 @@
 //!   Government Printing Office.
 //! - NIST Digital Library of Mathematical Functions, §8.17 (Incomplete Beta Functions).
 
+use crate::SafeClamp;
 use crate::error::MathError;
 use crate::special::erf::exp_neg_sq;
 use crate::special::gamma::deviance_bd0;
@@ -589,7 +590,7 @@ pub fn f_cdf(f: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
         let x = mul_div3(a, f, 1.0);
         if x == 0.0 {
             let ln_p = (a * (a.ln() + f.ln()) - ln_gamma(a + 1.0)?).min(0.0);
-            return Ok(ln_p.exp().clamp(0.0, 1.0));
+            return Ok(ln_p.exp().clamp_or_lo(0.0, 1.0));
         }
         return reg_gamma_p(a, x);
     }
@@ -599,7 +600,7 @@ pub fn f_cdf(f: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
         if x == 0.0 {
             if b < 1e-3 {
                 let ln_p = (b * (b.ln() - f.ln()) - ln_gamma(b + 1.0)?).min(0.0);
-                return Ok((-ln_p.exp_m1()).clamp(0.0, 1.0));
+                return Ok((-ln_p.exp_m1()).clamp_or_lo(0.0, 1.0));
             }
             return Ok(1.0);
         }
@@ -610,7 +611,7 @@ pub fn f_cdf(f: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
         let a = 0.5 * df1;
         let ln_r = df1.ln() - df2.ln() + f.ln();
         let ln_c = (a * ln_r - a.ln() - ln_beta(a, 0.5 * df2)?).min(0.0);
-        return Ok(ln_c.exp().clamp(0.0, 1.0));
+        return Ok(ln_c.exp().clamp_or_lo(0.0, 1.0));
     }
     if ratio <= 1.0 {
         reg_beta_xy(ratio, 1.0, 0.5 * df1, 0.5 * df2)
@@ -649,7 +650,7 @@ pub fn f_sf(f: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
         if x == 0.0 {
             if a < 1e-3 {
                 let ln_p = (a * (a.ln() + f.ln()) - ln_gamma(a + 1.0)?).min(0.0);
-                return Ok((-ln_p.exp_m1()).clamp(0.0, 1.0));
+                return Ok((-ln_p.exp_m1()).clamp_or_lo(0.0, 1.0));
             }
             return Ok(1.0);
         }
@@ -660,7 +661,7 @@ pub fn f_sf(f: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
         let x = mul_div3(b, 1.0, f);
         if x == 0.0 {
             let ln_p = (b * (b.ln() - f.ln()) - ln_gamma(b + 1.0)?).min(0.0);
-            return Ok(ln_p.exp().clamp(0.0, 1.0));
+            return Ok(ln_p.exp().clamp_or_lo(0.0, 1.0));
         }
         return reg_gamma_p(b, x);
     }
@@ -673,7 +674,7 @@ pub fn f_sf(f: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
             let b = 0.5 * df2;
             let ln_inv = df2.ln() - df1.ln() - f.ln();
             let ln_s = (b * ln_inv - b.ln() - ln_beta(b, 0.5 * df1)?).min(0.0);
-            return Ok(ln_s.exp().clamp(0.0, 1.0));
+            return Ok(ln_s.exp().clamp_or_lo(0.0, 1.0));
         }
         reg_beta_xy(inv, 1.0, 0.5 * df2, 0.5 * df1)
     }

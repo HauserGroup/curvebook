@@ -22,6 +22,7 @@ use curvebook_doc::{
     Cell, CellCoord, CurveSamplePoint, DataSheet, DistributionTailShade, FittedCurveOverlay, ResultScalarEntry, ResultSheet, ResultStatus,
     ResultTabKind, SubcolumnMode, TableArchetype, TheoreticalDistributionFamily, TheoreticalDistributionSpec, XyTable,
 };
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{
     chi2_cdf, chi2_isf, chi2_pdf, chi2_sf, f_cdf, f_isf, f_pdf, f_sf, norm_cdf, norm_pdf, norm_sf, student_t_cdf, student_t_pdf, student_t_sf,
 };
@@ -262,7 +263,7 @@ fn eval_binomial_point(n: u64, p: f64, k: u64) -> (f64, f64, f64) {
     } else if p == 1.0 {
         0.0
     } else {
-        reg_beta(1.0 - p, (n - k) as f64, (k + 1) as f64).unwrap_or(0.0).clamp(0.0, 1.0)
+        reg_beta(1.0 - p, (n - k) as f64, (k + 1) as f64).unwrap_or(0.0).clamp_or_lo(0.0, 1.0)
     };
     let sf_ge = if k == 0 {
         1.0
@@ -271,7 +272,7 @@ fn eval_binomial_point(n: u64, p: f64, k: u64) -> (f64, f64, f64) {
     } else if p == 1.0 {
         1.0
     } else {
-        reg_beta(p, k as f64, (n - k + 1) as f64).unwrap_or(0.0).clamp(0.0, 1.0)
+        reg_beta(p, k as f64, (n - k + 1) as f64).unwrap_or(0.0).clamp_or_lo(0.0, 1.0)
     };
     (pmf, cdf_le, sf_ge)
 }
@@ -283,8 +284,8 @@ fn eval_poisson_point(lambda: f64, k: u64) -> (f64, f64, f64) {
     let kf = k as f64;
     let log_pmf = if k == 0 { -lambda } else { kf * lambda.ln() - lambda - ln_factorial(k) };
     let pmf = if !log_pmf.is_finite() || log_pmf < -745.133_219_101_941_2 { 0.0 } else { log_pmf.exp() };
-    let cdf_le = reg_gamma_q(kf + 1.0, lambda).unwrap_or(0.0).clamp(0.0, 1.0);
-    let sf_ge = if k == 0 { 1.0 } else { reg_gamma_p(kf, lambda).unwrap_or(0.0).clamp(0.0, 1.0) };
+    let cdf_le = reg_gamma_q(kf + 1.0, lambda).unwrap_or(0.0).clamp_or_lo(0.0, 1.0);
+    let sf_ge = if k == 0 { 1.0 } else { reg_gamma_p(kf, lambda).unwrap_or(0.0).clamp_or_lo(0.0, 1.0) };
     (pmf, cdf_le, sf_ge)
 }
 
@@ -312,7 +313,7 @@ fn eval_cdf_at(family: TheoreticalDistributionFamily, p: &[f64], x: f64) -> f64 
                     } else if xf < lambda - spread {
                         0.0
                     } else {
-                        reg_gamma_q(xf + 1.0, lambda).unwrap_or(1.0).clamp(0.0, 1.0)
+                        reg_gamma_q(xf + 1.0, lambda).unwrap_or(1.0).clamp_or_lo(0.0, 1.0)
                     }
                 } else {
                     eval_poisson_point(lambda, xf as u64).1
@@ -347,7 +348,7 @@ fn eval_sf_at(family: TheoreticalDistributionFamily, p: &[f64], x: f64) -> f64 {
                     } else if xc < lambda - spread {
                         1.0
                     } else {
-                        reg_gamma_p(xc, lambda).unwrap_or(0.0).clamp(0.0, 1.0)
+                        reg_gamma_p(xc, lambda).unwrap_or(0.0).clamp_or_lo(0.0, 1.0)
                     }
                 } else {
                     eval_poisson_point(lambda, xc as u64).2
@@ -369,19 +370,19 @@ fn build_shaded_regions(
         DistributionTailShade::None => Vec::new(),
         DistributionTailShade::LowerTail { cutoff } => {
             let masked = xs.iter().zip(ys).map(|(&x, &y)| if x <= cutoff { y } else { 0.0 }).collect();
-            let area = eval_cdf_at(family, params, cutoff).clamp(0.0, 1.0);
+            let area = eval_cdf_at(family, params, cutoff).clamp_or_lo(0.0, 1.0);
             vec![ShadedDistributionSeries { label: "Lower tail".to_owned(), data_set_index: 1, y: masked, area }]
         }
         DistributionTailShade::UpperTail { cutoff } => {
             let masked = xs.iter().zip(ys).map(|(&x, &y)| if x >= cutoff { y } else { 0.0 }).collect();
-            let area = eval_sf_at(family, params, cutoff).clamp(0.0, 1.0);
+            let area = eval_sf_at(family, params, cutoff).clamp_or_lo(0.0, 1.0);
             vec![ShadedDistributionSeries { label: "Upper tail".to_owned(), data_set_index: 1, y: masked, area }]
         }
         DistributionTailShade::TwoTailed { lower, upper } => {
             let left_y = xs.iter().zip(ys).map(|(&x, &y)| if x <= lower { y } else { 0.0 }).collect();
             let right_y = xs.iter().zip(ys).map(|(&x, &y)| if x >= upper { y } else { 0.0 }).collect();
-            let left_area = eval_cdf_at(family, params, lower).clamp(0.0, 1.0);
-            let right_area = eval_sf_at(family, params, upper).clamp(0.0, 1.0);
+            let left_area = eval_cdf_at(family, params, lower).clamp_or_lo(0.0, 1.0);
+            let right_area = eval_sf_at(family, params, upper).clamp_or_lo(0.0, 1.0);
             vec![
                 ShadedDistributionSeries { label: "Lower tail".to_owned(), data_set_index: 1, y: left_y, area: left_area },
                 ShadedDistributionSeries { label: "Upper tail".to_owned(), data_set_index: 2, y: right_y, area: right_area },
@@ -396,12 +397,12 @@ fn build_shaded_regions(
                     if k_hi < 0.0 || k_lo > k_hi {
                         0.0
                     } else if k_lo <= 0.0 {
-                        eval_cdf_at(family, params, k_hi).clamp(0.0, 1.0)
+                        eval_cdf_at(family, params, k_hi).clamp_or_lo(0.0, 1.0)
                     } else {
-                        (eval_cdf_at(family, params, k_hi) - eval_cdf_at(family, params, k_lo - 1.0)).clamp(0.0, 1.0)
+                        (eval_cdf_at(family, params, k_hi) - eval_cdf_at(family, params, k_lo - 1.0)).clamp_or_lo(0.0, 1.0)
                     }
                 }
-                _ => (eval_cdf_at(family, params, upper) - eval_cdf_at(family, params, lower)).clamp(0.0, 1.0),
+                _ => (eval_cdf_at(family, params, upper) - eval_cdf_at(family, params, lower)).clamp_or_lo(0.0, 1.0),
             };
             vec![ShadedDistributionSeries { label: "Between".to_owned(), data_set_index: 1, y: masked, area }]
         }
@@ -413,14 +414,14 @@ fn default_continuous_range(family: TheoreticalDistributionFamily, p: &[f64]) ->
         TheoreticalDistributionFamily::Normal => (p[0] - 4.0 * p[1], p[0] + 4.0 * p[1]),
         TheoreticalDistributionFamily::StudentT => (-4.0, 4.0),
         TheoreticalDistributionFamily::FisherF => {
-            let hi = f_isf(0.001, p[0], p[1]).unwrap_or(6.0).clamp(6.0, 50.0);
+            let hi = f_isf(0.001, p[0], p[1]).unwrap_or(6.0).clamp_or_lo(6.0, 50.0);
             (0.0, hi)
         }
         TheoreticalDistributionFamily::ChiSquare => {
             let df = p[0];
             let fallback = (df + 5.0 * (2.0 * df).sqrt()).max(10.0);
             let max_hi = fallback.max(200.0) * 2.0;
-            let hi = chi2_isf(0.001, df).ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(fallback).clamp(10.0, max_hi);
+            let hi = chi2_isf(0.001, df).ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(fallback).clamp_or_lo(10.0, max_hi);
             (0.0, hi)
         }
         TheoreticalDistributionFamily::Binomial | TheoreticalDistributionFamily::Poisson => (0.0, 10.0),
@@ -651,7 +652,7 @@ pub(crate) fn populate_distribution_plot_result(result: &mut ResultSheet, spec: 
         summary.push_num(pname, pval);
         result.scalars.push(ResultScalarEntry { key: pname.to_owned(), data_set_index: Some(0), value: pval, units: None });
     }
-    summary.push_num("Grid points", plot.x.len() as f64);
+    summary.push_count("Grid points", plot.x.len());
     for region in &plot.shaded_regions {
         summary.push_num(format!("{} area", region.label), region.area);
         result.scalars.push(ResultScalarEntry {

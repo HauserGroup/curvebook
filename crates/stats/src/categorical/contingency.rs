@@ -31,6 +31,7 @@
 //! - Agresti, A. (2013). *Categorical Data Analysis* (3rd ed.). Wiley.
 
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, noncentral_chi2_ci, norm_sf};
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::special::ln_factorial;
@@ -120,7 +121,7 @@ pub fn fisher_exact_2x2(a: u64, b: u64, c: u64, d: u64) -> Result<f64, StatsErro
     }
     let denom = total_sum.total();
     let p_val = if denom > 0.0 { tail_sum.total() / denom } else { tail_sum.total() };
-    Ok(p_val.clamp(0.0, 1.0))
+    Ok(p_val.clamp_or_lo(0.0, 1.0))
 }
 
 fn z_pooled_2x2(i: u64, n1: u64, j: u64, n2: u64) -> f64 {
@@ -186,7 +187,7 @@ fn eval_unconditional_prob(terms: &[(usize, f64, f64)], f0: f64, fn_end: f64, to
             sum += f_val * lp.exp();
         }
     }
-    sum.clamp(0.0, 1.0)
+    sum.clamp_or_lo(0.0, 1.0)
 }
 
 fn golden_maximize_pi<F: Fn(f64) -> f64>(eval: &F, mut a: f64, mut b: f64) -> (f64, f64) {
@@ -271,13 +272,13 @@ fn maximize_nuisance_pi(f_s: &[f64], ln_fact: &[f64], total: usize, pi_hint: f64
             }
         }
     }
-    let sym_pi = (1.0 - best_pi).clamp(0.0, 1.0);
+    let sym_pi = (1.0 - best_pi).clamp_or_lo(0.0, 1.0);
     let sym_val = eval(sym_pi);
     if (best_p - sym_val).abs() <= 1.0e-12 * best_p && (sym_pi - pi_hint).abs() < (best_pi - pi_hint).abs() {
         best_p = best_p.max(sym_val);
         best_pi = sym_pi;
     }
-    (best_p.clamp(0.0, 1.0), best_pi)
+    (best_p.clamp_or_lo(0.0, 1.0), best_pi)
 }
 
 fn fast_grid_max_pi(f_s: &[f64], ln_fact: &[f64], total: usize) -> f64 {
@@ -561,7 +562,7 @@ pub fn barnard_exact_2x2_with_ordering(a: u64, b: u64, c: u64, d: u64, ordering:
         || (ordering == BarnardOrdering::Boschloo && total > BARNARD_MAX_BOSCHLOO_TOTAL);
     if exceeds_exact_cap {
         let z_pool = z_pooled_2x2(a, n1, c, n2);
-        let p_asym = if z_pool.is_finite() { (2.0 * norm_sf(z_pool.abs())).clamp(0.0, 1.0) } else { 0.0 };
+        let p_asym = if z_pool.is_finite() { (2.0 * norm_sf(z_pool.abs())).clamp_or_lo(0.0, 1.0) } else { 0.0 };
         let pi_hat = ((a + c) as f64) / (total as f64);
         return Ok(BarnardExactResult { statistic: z_stat, p_value: p_asym, nuisance_pi: pi_hat, ordering, used_asymptotic_fallback: true });
     }
@@ -812,7 +813,7 @@ fn cochran_armitage_from_scored_pairs(oriented: &[(f64, [f64; 2])]) -> Result<(f
     }
     let z = num / denom;
     let p = 2.0 * norm_sf(z.abs());
-    Ok((z, p.clamp(0.0, 1.0)))
+    Ok((z, p.clamp_or_lo(0.0, 1.0)))
 }
 
 /// Cochran–Armitage chi-square test for linear trend across ordered levels (`R x 2` or `2 x C`).
@@ -877,7 +878,7 @@ pub fn mcnemar_test(b: u64, c: u64) -> Result<(f64, f64), StatsError> {
         let lp = ln_nf - ln_factorial(k) - ln_factorial(n - k) + ln_two_n;
         tail += lp.exp();
     }
-    Ok((chi2, (2.0 * tail).clamp(0.0, 1.0)))
+    Ok((chi2, (2.0 * tail).clamp_or_lo(0.0, 1.0)))
 }
 
 /// Detailed McNemar paired analysis including discordant-pair odds ratio `b / c` and its
@@ -1015,10 +1016,10 @@ pub(super) fn analyze_reduced_contingency(
     };
     let phi = if n_rows == 2 && n_cols == 2 { Some((chi2_uncorr / total_f).sqrt()) } else { None };
     let k_min = (n_rows.min(n_cols) - 1) as f64;
-    let cramers_v = (chi2_uncorr / (total_f * k_min)).sqrt().clamp(0.0, 1.0);
+    let cramers_v = (chi2_uncorr / (total_f * k_min)).sqrt().clamp_or_lo(0.0, 1.0);
     let cramers_v_ci = noncentral_chi2_ci(chi2_uncorr, df, confidence.percent()).ok().map(|(lo, hi)| {
-        let v_lo = (lo / (total_f * k_min)).sqrt().clamp(0.0, 1.0);
-        let v_hi = (hi / (total_f * k_min)).sqrt().clamp(0.0, 1.0);
+        let v_lo = (lo / (total_f * k_min)).sqrt().clamp_or_lo(0.0, 1.0);
+        let v_hi = (hi / (total_f * k_min)).sqrt().clamp_or_lo(0.0, 1.0);
         (v_lo, v_hi)
     });
 

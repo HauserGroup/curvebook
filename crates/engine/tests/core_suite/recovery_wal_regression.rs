@@ -400,3 +400,43 @@ fn r1_3_and_g1_wal_auto_checkpoint_on_capacity_and_disk_user_equation() -> Resul
     assert_eq!(rec_fit.scalars, live.document().result_sheet(&SheetId::new("res-fit")).ok_or("missing live")?.scalars);
     Ok(())
 }
+
+#[test]
+fn fit_and_analysis_commands_declare_reads_filesystem_and_checkpoint_wal() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_engine::cmd::{Effects, registry};
+    use curvebook_format::recovery::MemoryJournalBackend;
+
+    for cmd_id in ["fit.run", "analysis.add", "analysis.run", "analysis.updateParams"] {
+        let spec = registry().get(cmd_id).ok_or_else(|| format!("missing {cmd_id}"))?;
+        assert!(spec.effects.contains(Effects::READS_FILESYSTEM), "{cmd_id} must declare Effects::READS_FILESYSTEM");
+        assert!(Session::command_requires_wal_checkpoint(cmd_id), "{cmd_id} must force WAL checkpoint");
+    }
+
+    // Even a plain built-in analysis command executed via execute_and_record checkpoints the WAL
+    // cleanly rather than writing a replayable READS_FILESYSTEM op to ops.journal.
+    let (mut sess, mut journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "t1d5-owner", 5_000, 1_000)?;
+    sess.execute_and_record(
+        &mut journal,
+        "sheet.createData",
+        json!({
+            "sheet_id": "d1",
+            "title": "XY",
+            "kind": "Xy",
+            "cols": 1,
+            "rows": 3,
+            "x_mode": { "GeneratedSequence": { "start": 1.0, "step": 1.0, "progression": "Arithmetic" } }
+        }),
+    )?;
+    sess.execute_and_record(
+        &mut journal,
+        "table.setCells",
+        json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 2.0 }, { "row": 1, "col": 0, "value": 4.0 }, { "row": 2, "col": 0, "value": 6.0 }] }),
+    )?;
+    sess.execute_and_record(&mut journal, "analysis.add", json!({ "sheet_id": "res-lin", "source_sheet_id": "d1", "kind": "linear" }))?;
+    sess.execute_and_record(&mut journal, "analysis.updateParams", json!({ "sheet_id": "res-lin", "confidence_percent": 99.0 }))?;
+
+    let (recovered, _, rep) = Session::open_with_recovery(journal.abandon(), "t1d5-rec", 5_000, 7_000)?;
+    assert!(rep.recovered_commands.is_empty(), "checkpointed analysis commands should clear WAL queue");
+    assert_eq!(recovered.document().result_sheet(&SheetId::new("res-lin")).ok_or("res-lin")?.analysis.confidence_level.percent(), 99.0);
+    Ok(())
+}

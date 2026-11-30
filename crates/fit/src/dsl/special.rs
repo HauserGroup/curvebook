@@ -2,18 +2,19 @@
 //!
 //! J/Y: NIST DLMF §10 ascending series in 106-bit compensated double-double arithmetic, Hankel
 //! asymptotic expansions, upward Y_n recurrence, and Steed/Lentz CF1 with Wronskian normalisation;
-//! I/K: Abramowitz & Stegun (1964) 9.8.1–9.8.8; hypergeometric: DLMF §13 and §15.
+//! I/K: `curvebook_math` full-precision series/quadrature and DLMF §10.40.2 asymptotics with §10.29.1 recurrence; hypergeometric: DLMF §13 and §15.
 //!
 //! References:
 //! - Abramowitz, M. & Stegun, I. A. (eds.) (1964). *Handbook of Mathematical Functions with Formulas, Graphs, and Mathematical Tables*. National Bureau of Standards.
 //! - Olver, F. W. J. et al. (eds.) (2010). *NIST Handbook of Mathematical Functions* (NIST Digital Library of Mathematical Functions, <https://dlmf.nist.gov/>). Cambridge University Press.
 //! - Thompson, I. J. & Barnett, A. R. (1986). Coulomb and Bessel functions of complex arguments and order. *Journal of Computational Physics* 64(2), 490–509.
 
+use curvebook_math::SafeClamp;
 use std::cell::Cell;
 use std::sync::OnceLock;
 
 use curvebook_math::quad::{QuadOptions, integrate_adaptive};
-use curvebook_math::special::{bessel_k as math_bessel_k, digamma, gamma, ln_factorial, ln_gamma, reg_beta};
+use curvebook_math::special::{bessel_k as math_bessel_k, digamma, gamma, ln_beta, ln_factorial, ln_gamma, reg_beta};
 use curvebook_math::sum::NeumaierSum;
 
 use crate::dsl::limits::MAX_BESSEL_ORDER;
@@ -619,61 +620,54 @@ pub(in crate::dsl) fn bessel_i1_counted(x: f64, max_work: usize) -> (Option<f64>
     bessel_in_counted(1, x, max_work)
 }
 
-pub(in crate::dsl) fn bessel_i0(x: f64) -> Option<f64> {
-    bessel_i0_counted(x, usize::MAX).0
+/// Asymptotic expansion `e^x K_m(x)` for `x >= 40` (`m in {0, 1}`; DLMF §10.40.2).
+fn bessel_k_scaled_asymptotic(m: u32, x: f64) -> Option<f64> {
+    let mf = f64::from(m);
+    let mu = 4.0 * mf * mf;
+    let inv_8x = 1.0 / (8.0 * x);
+    let mut sum = 1.0_f64;
+    let mut term = 1.0_f64;
+    let mut prev_abs = f64::INFINITY;
+    for k in 1..=36_u32 {
+        let odd = f64::from(2 * k - 1);
+        let next = term * (mu - odd * odd) * inv_8x / f64::from(k);
+        let next_abs = next.abs();
+        if !next.is_finite() || (k > 2 && next_abs > prev_abs) {
+            break;
+        }
+        term = next;
+        prev_abs = next_abs;
+        sum += term;
+        if next_abs <= 0.25 * f64::EPSILON * sum.abs() {
+            break;
+        }
+    }
+    let val = (core::f64::consts::FRAC_PI_2 / x).sqrt() * sum;
+    (val.is_finite() && val > 0.0).then_some(val)
 }
 
-pub(in crate::dsl) fn bessel_i1(x: f64) -> Option<f64> {
-    bessel_i1_counted(x, usize::MAX).0
-}
-
-/// Exponentially scaled modified Bessel `e^x K_0(x)` for `x > 0` (Abramowitz & Stegun 1964
-/// §§9.8.5–9.8.6; error order `1e-7`), avoiding `exp(-x)` underflow and subnormal precision loss
-/// for `x >= 710`.
+/// Exponentially scaled modified Bessel `e^x K_0(x)` for `x > 0` (full-precision
+/// `curvebook_math::special::bessel_k` for `x < 40`, DLMF §10.40.2 asymptotic for `x >= 40`).
 pub(in crate::dsl) fn bessel_k0_scaled(x: f64) -> Option<f64> {
     if !x.is_finite() || x <= 0.0 {
         return None;
     }
-    let ans = if x <= 2.0 {
-        let y = x * x / 4.0;
-        let k0 = -(x / 2.0).ln() * bessel_i0(x)?
-            + (-core::f64::consts::EULER_GAMMA
-                + y * (0.422_784_20 + y * (0.230_697_56 + y * (0.034_885_90 + y * (0.002_626_98 + y * (0.000_107_50 + y * 0.000_007_40))))));
-        x.exp() * k0
-    } else {
-        let y = 2.0 / x;
-        (1.0 / x.sqrt())
-            * (1.253_314_14
-                + y * (-0.078_323_58 + y * (0.021_895_68 + y * (-0.010_624_46 + y * (0.005_878_72 + y * (-0.002_515_40 + y * 0.000_532_08))))))
-    };
+    let ans = if x < 40.0 { x.exp() * math_bessel_k(0, x).ok()? } else { bessel_k_scaled_asymptotic(0, x)? };
     (ans.is_finite() && ans > 0.0).then_some(ans)
 }
 
-/// Exponentially scaled modified Bessel `e^x K_1(x)` for `x > 0` (Abramowitz & Stegun 1964
-/// §§9.8.7–9.8.8; error order `1e-7`), avoiding `exp(-x)` underflow and subnormal precision loss
-/// for `x >= 710`.
+/// Exponentially scaled modified Bessel `e^x K_1(x)` for `x > 0` (full-precision
+/// `curvebook_math::special::bessel_k` for `x < 40`, DLMF §10.40.2 asymptotic for `x >= 40`).
 pub(in crate::dsl) fn bessel_k1_scaled(x: f64) -> Option<f64> {
     if !x.is_finite() || x <= 0.0 {
         return None;
     }
-    let ans = if x <= 2.0 {
-        let y = x * x / 4.0;
-        let k1 = (x / 2.0).ln() * bessel_i1(x)?
-            + (1.0 / x)
-                * (1.0
-                    + y * (0.154_431_44 + y * (-0.672_785_79 + y * (-0.181_568_97 + y * (-0.019_194_02 + y * (-0.001_104_04 - y * 0.000_046_86))))));
-        x.exp() * k1
-    } else {
-        let y = 2.0 / x;
-        (1.0 / x.sqrt())
-            * (1.253_314_14
-                + y * (0.234_986_19 + y * (-0.036_556_20 + y * (0.015_042_68 + y * (-0.007_803_53 + y * (0.003_256_14 - y * 0.000_682_45))))))
-    };
+    let ans = if x < 40.0 { x.exp() * math_bessel_k(1, x).ok()? } else { bessel_k_scaled_asymptotic(1, x)? };
     (ans.is_finite() && ans > 0.0).then_some(ans)
 }
 
 /// Modified Bessel `K0(x)`, `x > 0`: delegated to `curvebook_math::special::bessel_k(0, x)` for
-/// full IEEE-754 precision when `x < 700`, with log-scaled asymptotic underflow guard for `x >= 700`.
+/// full IEEE-754 precision when `x < 700`, with log-scaled DLMF §10.40.2 underflow guard for `x >= 700`.
 pub(in crate::dsl) fn bessel_k0(x: f64) -> Option<f64> {
     if !x.is_finite() || x <= 0.0 {
         return None;
@@ -688,7 +682,7 @@ pub(in crate::dsl) fn bessel_k0(x: f64) -> Option<f64> {
 }
 
 /// Modified Bessel `K1(x)`, `x > 0`: delegated to `curvebook_math::special::bessel_k(1, x)` for
-/// full IEEE-754 precision when `x < 700`, with log-scaled asymptotic underflow guard for `x >= 700`.
+/// full IEEE-754 precision when `x < 700`, with log-scaled DLMF §10.40.2 underflow guard for `x >= 700`.
 pub(in crate::dsl) fn bessel_k1(x: f64) -> Option<f64> {
     if !x.is_finite() || x <= 0.0 {
         return None;
@@ -857,9 +851,20 @@ pub(in crate::dsl) fn bessel_kn_counted(n: i32, x: f64, max_work: usize) -> (Opt
             return (Some(0.0), 1);
         }
     }
-    let (Some(mut k_prev), Some(mut k_curr)) = (bessel_k0_scaled(x), bessel_k1_scaled(x)) else {
-        return (None, 1);
+    let (mut k_prev, mut k_curr, x_shift) = if x < 40.0 {
+        let (Ok(k0), Ok(k1)) = (math_bessel_k(0, x), math_bessel_k(1, x)) else {
+            return (None, 1);
+        };
+        (k0, k1, 0.0)
+    } else {
+        let (Some(k0s), Some(k1s)) = (bessel_k_scaled_asymptotic(0, x), bessel_k_scaled_asymptotic(1, x)) else {
+            return (None, 1);
+        };
+        (k0s, k1s, x)
     };
+    if !k_prev.is_finite() || !k_curr.is_finite() || k_curr <= 0.0 {
+        return (None, 1);
+    }
     const RESCALE: f64 = 1e-100;
     const LN_RESCALE_UP: f64 = 230.258_509_299_404_6; // +100 * ln(10)
     let two_over_x = 2.0 / x;
@@ -881,16 +886,19 @@ pub(in crate::dsl) fn bessel_kn_counted(n: i32, x: f64, max_work: usize) -> (Opt
             k_prev *= RESCALE;
             log_scale += LN_RESCALE_UP;
             // K_k(x) is strictly increasing with k >= 1; once K_k already overflows f64, K_m must too.
-            if k_curr.ln() + log_scale - x > 710.0 {
+            if k_curr.ln() + log_scale - x_shift > 710.0 {
                 return (None, work);
             }
         }
     }
-    if log_scale == 0.0 && x < 700.0 {
-        let val = k_curr * (-x).exp();
+    if log_scale == 0.0 && x_shift == 0.0 {
+        return (k_curr.is_finite().then_some(k_curr), work.max(1));
+    }
+    if log_scale == 0.0 && x_shift < 700.0 {
+        let val = k_curr * (-x_shift).exp();
         return (val.is_finite().then_some(val), work.max(1));
     }
-    let ln_val = k_curr.ln() + log_scale - x;
+    let ln_val = k_curr.ln() + log_scale - x_shift;
     if !ln_val.is_finite() || ln_val > 710.0 {
         return (None, work.max(1));
     }
@@ -1009,13 +1017,13 @@ pub(in crate::dsl) fn hyp2f0_asymp_counted(a: f64, b: f64, inv_z: f64, max_work:
 /// - Uses exact identities `1F1(0; b; z) = 1`, `1F1(a; b; 0) = 1`, `1F1(b; b; z) = exp(z)`;
 /// - Uses Kummer's transformation `1F1(a; b; z) = exp(z) 1F1(b - a; b; -z)` for `z < -1`
 ///   (DLMF §13.2.39), falling back for large negative `z <= -30` when the transformed series
-///   overflows (`z < -709`) or suffers `> 1e12` cancellation to DLMF §13.7.2 asymptotic
+///   overflows (`z < -709`) or suffers `> 1e4` cancellation to DLMF §13.7.2 asymptotic
 ///   `(Gamma(b)/Gamma(b-a)) (-z)^(-a) 2F0(a, a-b+1; ; -1/z)` whenever the `exp(z)` branch is
 ///   `< 1e-16` relative to the algebraic branch and optimal truncation error is `<= 1e-13`;
 /// - Uses Neumaier-compensated Kummer power series (up to `4000` terms) elsewhere, verifying
 ///   that `k` is strictly past the analytical growth peak (`|factor(k+1)| < |factor(k)|` and
 ///   tail-ratio upper bound `< 0.9`) before terminating, returning `None` if `f64` overflows,
-///   cancellation exceeds `1e12`, or iteration work exceeds `max_work`.
+///   cancellation exceeds `1e4`, or iteration work exceeds `max_work`.
 pub(in crate::dsl) fn hyp1f1_counted(a: f64, b: f64, z: f64, max_work: usize) -> (Option<f64>, usize) {
     if !a.is_finite() || !b.is_finite() || !z.is_finite() || is_non_positive_integer(b) {
         return (None, 1);
@@ -1124,7 +1132,7 @@ pub(in crate::dsl) fn hyp1f1_series_counted(a: f64, b: f64, z: f64, max_work: us
                 return (None, work);
             }
             let total = sum.total();
-            let ok = if total == 0.0 { max_abs <= 1e4 } else { max_abs <= 1e12 * total.abs().max(f64::MIN_POSITIVE) };
+            let ok = if total == 0.0 { max_abs <= 1e4 } else { max_abs <= 1e4 * total.abs().max(f64::MIN_POSITIVE) };
             return (ok.then_some(total), work);
         }
         max_abs = max_abs.max(term.abs());
@@ -1141,7 +1149,7 @@ pub(in crate::dsl) fn hyp1f1_series_counted(a: f64, b: f64, z: f64, max_work: us
         let past_growth =
             denom > 0.0 && future_bound < 0.9 && term.abs() * future_bound <= 1e-14 * (1.0 - future_bound) * total.abs().max(f64::MIN_POSITIVE);
         if k >= 1 && is_small && prev_small && past_growth {
-            let res = if max_abs > 1e12 * total.abs().max(f64::MIN_POSITIVE) { None } else { Some(total) };
+            let res = if max_abs > 1e4 * total.abs().max(f64::MIN_POSITIVE) { None } else { Some(total) };
             return (res, work);
         }
         prev_small = is_small;
@@ -1149,47 +1157,564 @@ pub(in crate::dsl) fn hyp1f1_series_counted(a: f64, b: f64, z: f64, max_work: us
     (None, work.max(1))
 }
 
-/// Gauss hypergeometric function `2F1(a, b; c; z)` for `z < 1` via Pfaff continuation (`z < -0.5`,
-/// A&S 15.3.4 / DLMF §15.8.1) and the Gauss series (A&S 15.1.1 / DLMF §15.2.1), with cumulative
-/// iteration metering across all continuation branches.
+fn ln_gamma_sign(x: f64) -> Option<(f64, f64)> {
+    if !x.is_finite() || is_non_positive_integer(x) {
+        return None;
+    }
+    if x > 0.0 {
+        let lg = ln_gamma(x).ok()?;
+        return lg.is_finite().then_some((lg, 1.0));
+    }
+    let lg_refl = ln_gamma(1.0 - x).ok()?;
+    let n_floor = x.floor();
+    let frac = x - n_floor;
+    let sin_abs = (core::f64::consts::PI * frac.min(1.0 - frac)).sin().abs();
+    if sin_abs <= 0.0 || !sin_abs.is_finite() {
+        return None;
+    }
+    let lg = core::f64::consts::PI.ln() - sin_abs.ln() - lg_refl;
+    let sign = if n_floor.rem_euclid(2.0) == 0.0 { 1.0 } else { -1.0 };
+    lg.is_finite().then_some((lg, sign))
+}
+
+fn signed_exp_checked(ln_val: f64, sign: f64) -> Option<f64> {
+    if !ln_val.is_finite() || ln_val > 709.782_712_893_384 {
+        return None;
+    }
+    if ln_val < -745.133_219_101_941_2 {
+        return Some(0.0);
+    }
+    let v = sign * ln_val.exp();
+    v.is_finite().then_some(v)
+}
+
+fn scale_series_ln_pre(series_val: f64, ln_pre: f64, sg_pre: f64) -> Option<f64> {
+    if series_val == 0.0 {
+        return Some(0.0);
+    }
+    signed_exp_checked(ln_pre + series_val.abs().ln(), sg_pre * series_val.signum())
+}
+
+fn hyp2f1_inv_z_counted(a: f64, b: f64, c: f64, z: f64, max_work: usize) -> (Option<f64>, usize) {
+    let bma = b - a;
+    if ((bma - bma.round()).abs() <= 1e-4) || is_non_positive_integer(a) || is_non_positive_integer(b) {
+        return (None, 1);
+    }
+    let inv_z = 1.0 / z;
+    let ln_neg_z = (-z).ln();
+    let (Some((lg_c, sg_c)), Some((lg_a, sg_a)), Some((lg_b, sg_b))) = (ln_gamma_sign(c), ln_gamma_sign(a), ln_gamma_sign(b)) else {
+        return (None, 1);
+    };
+
+    let mut total_work = 0_usize;
+    let term1 = if is_non_positive_integer(c - a) {
+        0.0
+    } else {
+        let (Some((lg_bma, sg_bma)), Some((lg_ca, sg_ca))) = (ln_gamma_sign(bma), ln_gamma_sign(c - a)) else {
+            return (None, total_work.max(1));
+        };
+        let (s1_opt, w1) = hyp2f1_series_counted(a, a - c + 1.0, a - b + 1.0, inv_z, max_work);
+        total_work = total_work.saturating_add(w1);
+        if total_work > max_work {
+            return (None, total_work);
+        }
+        let Some(s1) = s1_opt else {
+            return (None, total_work.max(1));
+        };
+        let ln_pref1 = lg_c + lg_bma - lg_b - lg_ca - a * ln_neg_z;
+        let Some(v1) = scale_series_ln_pre(s1, ln_pref1, sg_c * sg_bma * sg_b * sg_ca) else {
+            return (None, total_work.max(1));
+        };
+        v1
+    };
+
+    let term2 = if is_non_positive_integer(c - b) {
+        0.0
+    } else {
+        let (Some((lg_amb, sg_amb)), Some((lg_cb, sg_cb))) = (ln_gamma_sign(a - b), ln_gamma_sign(c - b)) else {
+            return (None, total_work.max(1));
+        };
+        let (s2_opt, w2) = hyp2f1_series_counted(b, b - c + 1.0, b - a + 1.0, inv_z, max_work.saturating_sub(total_work));
+        total_work = total_work.saturating_add(w2);
+        if total_work > max_work {
+            return (None, total_work);
+        }
+        let Some(s2) = s2_opt else {
+            return (None, total_work.max(1));
+        };
+        let ln_pref2 = lg_c + lg_amb - lg_a - lg_cb - b * ln_neg_z;
+        let Some(v2) = scale_series_ln_pre(s2, ln_pref2, sg_c * sg_amb * sg_a * sg_cb) else {
+            return (None, total_work.max(1));
+        };
+        v2
+    };
+
+    let ans = term1 + term2;
+    let ok = ans.is_finite() && (term1.abs() + term2.abs()) <= 1e4 * ans.abs().max(f64::MIN_POSITIVE);
+    (ok.then_some(ans), total_work.max(1))
+}
+
+#[derive(Clone, Copy)]
+struct NearOneDomain {
+    x: f64,
+    one_minus_x: f64,
+    ln_pre: f64,
+}
+
+impl NearOneDomain {
+    #[inline]
+    fn shifted_ln_pre(self, delta_ln_pre: f64) -> Self {
+        Self { ln_pre: self.ln_pre + delta_ln_pre, ..self }
+    }
+}
+
+fn hyp2f1_near_one_int_d_counted(a: f64, b: f64, c: f64, dom: NearOneDomain, m: i64, max_work: usize) -> (Option<f64>, usize) {
+    let w = dom.one_minus_x;
+    if m < 0 {
+        let (a2, b2) = (c - a, c - b);
+        let dom2 = dom.shifted_ln_pre((m as f64) * w.ln());
+        if (is_non_positive_integer(a2) && -a2 <= 4096.0) || (is_non_positive_integer(b2) && -b2 <= 4096.0) {
+            let (s_opt, work) = hyp2f1_series_counted(a2, b2, c, dom.x, max_work);
+            return (s_opt.and_then(|s| scale_series_ln_pre(s, dom2.ln_pre, 1.0)), work);
+        }
+        return hyp2f1_near_one_int_d_counted(a2, b2, c, dom2, -m, max_work);
+    }
+
+    #[allow(clippy::cast_sign_loss)]
+    let mu = m as usize;
+    let mf = m as f64;
+    let (Some((lg_c, sg_c)), Ok(lg_m_plus_1)) = (ln_gamma_sign(c), ln_gamma(mf + 1.0)) else {
+        return (None, 1);
+    };
+    let ln_w = w.ln();
+    let mut total_work = 1_usize;
+
+    let part1 = if mu > 0 && !is_non_positive_integer(a + mf) && !is_non_positive_integer(b + mf) {
+        let (Some((lg_am, sg_am)), Some((lg_bm, sg_bm)), Ok(lg_m)) = (ln_gamma_sign(a + mf), ln_gamma_sign(b + mf), ln_gamma(mf)) else {
+            return (None, total_work);
+        };
+        let ln_p1 = dom.ln_pre + lg_c + lg_m - lg_am - lg_bm;
+        let sg_p1 = sg_c * sg_am * sg_bm;
+        let mut t = 1.0_f64;
+        let mut s = NeumaierSum::new();
+        s.add(1.0);
+        let mut max_p1_abs = 1.0_f64;
+        let mut ln_sc = 0.0_f64;
+        for k in 1..mu {
+            total_work += 1;
+            if total_work > max_work {
+                return (None, total_work);
+            }
+            let kf = k as f64;
+            t *= -((a + kf - 1.0) * (b + kf - 1.0) * w) / (kf * (mf - kf));
+            if !t.is_finite() {
+                return (None, total_work);
+            }
+            if t == 0.0 {
+                break;
+            }
+            max_p1_abs = max_p1_abs.max(t.abs());
+            s.add(t);
+            let sv = s.total();
+            max_p1_abs = max_p1_abs.max(sv.abs());
+            if t.abs().max(sv.abs()) > 1e100 {
+                t *= 1e-100;
+                s = NeumaierSum::new();
+                s.add(sv * 1e-100);
+                max_p1_abs *= 1e-100;
+                ln_sc += 230.258_509_299_404_6;
+            }
+        }
+        let s_tot = s.total();
+        if s_tot == 0.0 {
+            if max_p1_abs > 1e4 {
+                return (None, total_work);
+            }
+            0.0
+        } else if max_p1_abs > 1e4 * s_tot.abs().max(f64::MIN_POSITIVE) {
+            return (None, total_work);
+        } else {
+            let Some(v) = signed_exp_checked(ln_p1 + ln_sc + s_tot.abs().ln(), sg_p1 * s_tot.signum()) else {
+                return (None, total_work);
+            };
+            v
+        }
+    } else {
+        0.0
+    };
+
+    let part2 = if !is_non_positive_integer(a) && !is_non_positive_integer(b) {
+        let (Some((lg_a, sg_a)), Some((lg_b, sg_b)), Ok(d1), Ok(dmp1), Ok(dam), Ok(dbm)) =
+            (ln_gamma_sign(a), ln_gamma_sign(b), digamma(1.0), digamma(mf + 1.0), digamma(a + mf), digamma(b + mf))
+        else {
+            return (None, total_work);
+        };
+        let ln_p2 = dom.ln_pre + lg_c - lg_a - lg_b - lg_m_plus_1 + mf * ln_w;
+        let sg_m = if (mu & 1) == 0 { 1.0 } else { -1.0 };
+        let sg_p2 = sg_c * sg_a * sg_b * sg_m;
+
+        let mut h = d1 + dmp1 - dam - dbm - ln_w;
+        let mut coeff = 1.0_f64;
+        let mut s = NeumaierSum::new();
+        s.add(h);
+        let mut max_p2_abs = h.abs();
+        let mut ln_sc = 0.0_f64;
+        let min_j = (-(a + mf)).max(-(b + mf)).max(0.0);
+        let mut converged = false;
+        for j in 1..10_000_usize {
+            total_work += 1;
+            if total_work > max_work {
+                return (None, total_work);
+            }
+            let jf = j as f64;
+            let amj = a + mf + jf - 1.0;
+            let bmj = b + mf + jf - 1.0;
+            coeff *= (amj * bmj * w) / (jf * (mf + jf));
+            h += 1.0 / jf + 1.0 / (mf + jf) - 1.0 / amj - 1.0 / bmj;
+            let term = coeff * h;
+            if !term.is_finite() {
+                return (None, total_work);
+            }
+            max_p2_abs = max_p2_abs.max(term.abs());
+            s.add(term);
+            let sv = s.total();
+            max_p2_abs = max_p2_abs.max(sv.abs());
+            if jf > min_j && term.abs() <= 0.25 * f64::EPSILON * sv.abs().max(f64::MIN_POSITIVE) {
+                converged = true;
+                break;
+            }
+            if coeff.abs().max(sv.abs()) > 1e100 {
+                coeff *= 1e-100;
+                s = NeumaierSum::new();
+                s.add(sv * 1e-100);
+                max_p2_abs *= 1e-100;
+                ln_sc += 230.258_509_299_404_6;
+            }
+        }
+        if !converged {
+            return (None, total_work);
+        }
+        let s_tot = s.total();
+        if s_tot == 0.0 {
+            if max_p2_abs > 1e4 {
+                return (None, total_work);
+            }
+            0.0
+        } else if max_p2_abs > 1e4 * s_tot.abs().max(f64::MIN_POSITIVE) {
+            return (None, total_work);
+        } else {
+            let Some(v) = signed_exp_checked(ln_p2 + ln_sc + s_tot.abs().ln(), sg_p2 * s_tot.signum()) else {
+                return (None, total_work);
+            };
+            v
+        }
+    } else {
+        0.0
+    };
+
+    let ans = part1 + part2;
+    let ok = ans.is_finite() && (part1.abs() + part2.abs()) <= 1e4 * ans.abs().max(f64::MIN_POSITIVE);
+    (ok.then_some(ans), total_work.max(1))
+}
+
+fn hyp2f1_euler_integral_counted(a: f64, b: f64, c: f64, dom: NearOneDomain, max_work: usize) -> (Option<f64>, usize) {
+    let cb = c - b;
+    let Ok(lb) = ln_beta(b, cb) else {
+        return (None, 1);
+    };
+    let ln_b_inv = -lb;
+    let ln_pi_half = (0.5 * core::f64::consts::PI).ln();
+    let phi = |s: f64| -> f64 {
+        let abss = s.abs();
+        if abss > 700.0 {
+            return f64::NEG_INFINITY;
+        }
+        let ln_pi_ch = if abss > 35.0 { ln_pi_half + abss } else { (core::f64::consts::PI * s.cosh()).ln() };
+        let arg = core::f64::consts::PI * s.sinh();
+        let (ln_t, ln_omt, one_m_xt) = if arg >= 37.0 {
+            let omt = if arg > 745.0 { 0.0 } else { (-arg).exp() };
+            (0.0, -arg, dom.one_minus_x + dom.x * omt)
+        } else if arg <= -37.0 {
+            let t_val = if arg < -745.0 { 0.0 } else { arg.exp() };
+            (arg, 0.0, 1.0 - dom.x * t_val)
+        } else if arg >= 0.0 {
+            let e = (-arg).exp();
+            let omt = e / (1.0 + e);
+            let l1p = e.ln_1p();
+            (-l1p, -arg - l1p, dom.one_minus_x + dom.x * omt)
+        } else {
+            let e = arg.exp();
+            let t_val = e / (1.0 + e);
+            let l1p = e.ln_1p();
+            (arg - l1p, -l1p, 1.0 - dom.x * t_val)
+        };
+        if one_m_xt <= 0.0 || !one_m_xt.is_finite() {
+            return f64::NEG_INFINITY;
+        }
+        dom.ln_pre + ln_b_inv + ln_pi_ch + b * ln_t + cb * ln_omt - a * one_m_xt.ln()
+    };
+
+    let mut total_work = 0_usize;
+    let mut n_steps = 32_usize;
+    let eval_trap = |n: usize, work: &mut usize| -> Option<f64> {
+        let half_s = 6.0_f64;
+        let step = (2.0 * half_s) / (n as f64);
+        let mut max_p = f64::NEG_INFINITY;
+        let mut total = 0.0_f64;
+        for i in 0..=n {
+            *work += 1;
+            if *work > max_work {
+                return None;
+            }
+            let s = -half_s + (i as f64) * step;
+            let p = phi(s);
+            if !p.is_finite() {
+                continue;
+            }
+            let w_ln = if i == 0 || i == n { p - 2.0_f64.ln() } else { p };
+            if max_p == f64::NEG_INFINITY {
+                max_p = w_ln;
+                total = 1.0;
+            } else if w_ln > max_p {
+                total = total * (max_p - w_ln).exp() + 1.0;
+                max_p = w_ln;
+            } else if w_ln - max_p > -45.0 {
+                total += (w_ln - max_p).exp();
+            }
+        }
+        if !max_p.is_finite() || total <= 0.0 { Some(f64::NEG_INFINITY) } else { Some(max_p + (step * total).ln()) }
+    };
+
+    let Some(mut prev_ln) = eval_trap(n_steps, &mut total_work) else {
+        return (None, total_work);
+    };
+    for _ in 0..5 {
+        n_steps *= 2;
+        let Some(curr_ln) = eval_trap(n_steps, &mut total_work) else {
+            return (None, total_work);
+        };
+        if curr_ln.is_finite() && prev_ln.is_finite() && (curr_ln - prev_ln).abs() <= 1e-12 {
+            return (signed_exp_checked(curr_ln, 1.0), total_work.max(1));
+        }
+        prev_ln = curr_ln;
+    }
+    (signed_exp_checked(prev_ln, 1.0), total_work.max(1))
+}
+
+fn hyp2f1_near_one_euler_or_shift_counted(a: f64, b: f64, c: f64, dom: NearOneDomain, depth: usize, max_work: usize) -> (Option<f64>, usize) {
+    if b > 0.0 && c - b > 0.0 {
+        return hyp2f1_euler_integral_counted(a, b, c, dom, max_work);
+    }
+    if a > 0.0 && c - a > 0.0 {
+        return hyp2f1_euler_integral_counted(b, a, c, dom, max_work);
+    }
+    let d = c - a - b;
+    let (a2, b2) = (c - a, c - b);
+    let dom2 = dom.shifted_ln_pre(d * dom.one_minus_x.ln());
+    if b2 > 0.0 && c - b2 > 0.0 {
+        return hyp2f1_euler_integral_counted(a2, b2, c, dom2, max_work);
+    }
+    if a2 > 0.0 && c - a2 > 0.0 {
+        return hyp2f1_euler_integral_counted(b2, a2, c, dom2, max_work);
+    }
+    if depth >= 8 || max_work < 4 {
+        return (None, 1);
+    }
+    let mut total_work = 1_usize;
+    if c <= 0.0 || (b > 0.0 && c - b <= 0.0) || (a > 0.0 && c - a <= 0.0) {
+        let (t1_opt, w1) = hyp2f1_near_one_euler_or_shift_counted(a, b, c + 1.0, dom, depth + 1, max_work);
+        total_work = total_work.saturating_add(w1);
+        let Some(t1) = t1_opt else {
+            return (None, total_work);
+        };
+        let (t2_opt, w2) = hyp2f1_near_one_euler_or_shift_counted(a + 1.0, b + 1.0, c + 2.0, dom, depth + 1, max_work.saturating_sub(total_work));
+        total_work = total_work.saturating_add(w2);
+        let Some(t2) = t2_opt else {
+            return (None, total_work);
+        };
+        let s2 = (a * b / (c * (c + 1.0))) * dom.x * t2;
+        let ans = t1 + s2;
+        let ok = ans.is_finite() && (t1.abs() + s2.abs()) <= 1e4 * ans.abs().max(f64::MIN_POSITIVE);
+        return (ok.then_some(ans), total_work);
+    }
+    let (t1_opt, w1) = hyp2f1_near_one_euler_or_shift_counted(a, b + 1.0, c, dom, depth + 1, max_work);
+    total_work = total_work.saturating_add(w1);
+    let Some(t1) = t1_opt else {
+        return (None, total_work);
+    };
+    let (t2_opt, w2) = hyp2f1_near_one_euler_or_shift_counted(a, b + 1.0, c + 1.0, dom, depth + 1, max_work.saturating_sub(total_work));
+    total_work = total_work.saturating_add(w2);
+    let Some(t2) = t2_opt else {
+        return (None, total_work);
+    };
+    let s1 = dom.one_minus_x * t1;
+    let s2 = ((c - a) / c) * dom.x * t2;
+    let ans = s1 + s2;
+    let ok = ans.is_finite() && (s1.abs() + s2.abs()) <= 1e4 * ans.abs().max(f64::MIN_POSITIVE);
+    (ok.then_some(ans), total_work)
+}
+
+fn hyp2f1_near_one_counted(a: f64, b: f64, c: f64, dom: NearOneDomain, max_work: usize) -> (Option<f64>, usize) {
+    if !dom.one_minus_x.is_finite() || dom.one_minus_x <= 0.0 {
+        return (None, 1);
+    }
+    if (is_non_positive_integer(a) && -a <= 4096.0) || (is_non_positive_integer(b) && -b <= 4096.0) {
+        let (s_opt, work) = hyp2f1_series_counted(a, b, c, dom.x, max_work);
+        return (s_opt.and_then(|s| scale_series_ln_pre(s, dom.ln_pre, 1.0)), work);
+    }
+    if a == c {
+        return (signed_exp_checked(dom.ln_pre - b * dom.one_minus_x.ln(), 1.0), 1);
+    }
+    if b == c {
+        return (signed_exp_checked(dom.ln_pre - a * dom.one_minus_x.ln(), 1.0), 1);
+    }
+
+    let d = c - a - b;
+    let m_round = d.round();
+    let dist_to_int = (d - m_round).abs();
+
+    if dist_to_int > 1e-4 {
+        let Some((lg_c, sg_c)) = ln_gamma_sign(c) else {
+            return (None, 1);
+        };
+        let mut total_work = 1_usize;
+        let term1 = if is_non_positive_integer(c - a) || is_non_positive_integer(c - b) {
+            0.0
+        } else {
+            let (Some((lg_d, sg_d)), Some((lg_ca, sg_ca)), Some((lg_cb, sg_cb))) = (ln_gamma_sign(d), ln_gamma_sign(c - a), ln_gamma_sign(c - b))
+            else {
+                return (None, total_work);
+            };
+            let (s1_opt, w1) = hyp2f1_series_counted(a, b, 1.0 - d, dom.one_minus_x, max_work);
+            total_work = total_work.saturating_add(w1);
+            if total_work > max_work {
+                return (None, total_work);
+            }
+            let Some(s1) = s1_opt else {
+                return (None, total_work);
+            };
+            let ln_pref1 = dom.ln_pre + lg_c + lg_d - lg_ca - lg_cb;
+            let Some(v1) = scale_series_ln_pre(s1, ln_pref1, sg_c * sg_d * sg_ca * sg_cb) else {
+                return (None, total_work);
+            };
+            v1
+        };
+
+        let term2 = if is_non_positive_integer(a) || is_non_positive_integer(b) {
+            0.0
+        } else {
+            let (Some((lg_md, sg_md)), Some((lg_a, sg_a)), Some((lg_b, sg_b))) = (ln_gamma_sign(-d), ln_gamma_sign(a), ln_gamma_sign(b)) else {
+                return (None, total_work);
+            };
+            let (s2_opt, w2) = hyp2f1_series_counted(c - a, c - b, 1.0 + d, dom.one_minus_x, max_work.saturating_sub(total_work));
+            total_work = total_work.saturating_add(w2);
+            if total_work > max_work {
+                return (None, total_work);
+            }
+            let Some(s2) = s2_opt else {
+                return (None, total_work);
+            };
+            let ln_pref2 = dom.ln_pre + d * dom.one_minus_x.ln() + lg_c + lg_md - lg_a - lg_b;
+            let Some(v2) = scale_series_ln_pre(s2, ln_pref2, sg_c * sg_md * sg_a * sg_b) else {
+                return (None, total_work);
+            };
+            v2
+        };
+
+        let ans = term1 + term2;
+        let ok = ans.is_finite() && (term1.abs() + term2.abs()) <= 1e4 * ans.abs().max(f64::MIN_POSITIVE);
+        return (ok.then_some(ans), total_work.max(1));
+    }
+
+    if dist_to_int <= 1e-12 && m_round.abs() <= 2000.0 {
+        #[allow(clippy::cast_possible_truncation)]
+        let m = m_round as i64;
+        return hyp2f1_near_one_int_d_counted(a, b, c, dom, m, max_work);
+    }
+
+    hyp2f1_near_one_euler_or_shift_counted(a, b, c, dom, 0, max_work)
+}
+
+/// Gauss hypergeometric function `2F1(a, b; c; z)` for `z < 1` via `1/z` transformation
+/// (`z <= -2`, DLMF §15.8.2), Pfaff continuation (`z < -0.5`, DLMF §15.8.1), `1 - z` connections
+/// (`w > 0.5`, DLMF §15.8.4 / §15.8.10 / Euler integral), and Gauss series (`|z| <= 0.5`, DLMF
+/// §15.2.1), with cumulative iteration metering and `1e4` cancellation guards across all branches.
 pub(in crate::dsl) fn hyp2f1_counted(a: f64, b: f64, c: f64, z: f64, max_work: usize) -> (Option<f64>, usize) {
-    if !a.is_finite() || !b.is_finite() || !c.is_finite() || !z.is_finite() || z >= 1.0 || (c <= 0.0 && (c - c.round()).abs() < 1e-12) {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() || !z.is_finite() || z >= 1.0 || is_non_positive_integer(c) {
         return (None, 1);
     }
     if z == 0.0 || a == 0.0 || b == 0.0 {
         return (Some(1.0), 1);
     }
+    // Evaluate low-degree terminating polynomials on [-0.5, 1) directly so ill-conditioned
+    // alternating cancellations (such as `2F1(-20, 1, 1, 0.99)`) are caught honestly.
+    if z >= -0.5 && ((is_non_positive_integer(a) && -a <= 4096.0) || (is_non_positive_integer(b) && -b <= 4096.0)) {
+        return hyp2f1_series_counted(a, b, c, z, max_work);
+    }
     let mut total_work = 0_usize;
+    if z <= -2.0 {
+        let (inv_opt, w_inv) = hyp2f1_inv_z_counted(a, b, c, z, max_work);
+        total_work = total_work.saturating_add(w_inv);
+        if total_work > max_work {
+            return (None, total_work);
+        }
+        if let Some(val) = inv_opt {
+            return (Some(val), total_work.max(1));
+        }
+    }
     if z < -0.5 {
         let w = z / (z - 1.0);
         if w.is_finite() && w < 1.0 {
-            let one_minus_z = 1.0 - z;
-            let (s1, w1) = hyp2f1_series_counted(a, c - b, c, w, max_work);
+            let one_minus_w = if -z > 1e16 { -1.0 / z } else { 1.0 / (1.0 - z) };
+            let ln1mz = (-z).ln_1p();
+            let rem1 = max_work.saturating_sub(total_work);
+            let (v1_opt, w1) = if w > 0.5 {
+                hyp2f1_near_one_counted(a, c - b, c, NearOneDomain { x: w, one_minus_x: one_minus_w, ln_pre: -a * ln1mz }, rem1)
+            } else {
+                let (s1, ws) = hyp2f1_series_counted(a, c - b, c, w, rem1);
+                (s1.and_then(|sv| scale_series_ln_pre(sv, -a * ln1mz, 1.0)), ws)
+            };
             total_work = total_work.saturating_add(w1);
             if total_work > max_work {
                 return (None, total_work);
             }
-            if let Some(series_val) = s1 {
-                let res = one_minus_z.powf(-a) * series_val;
-                if res.is_finite() {
-                    return (Some(res), total_work.max(1));
-                }
+            if let Some(res) = v1_opt {
+                return (Some(res), total_work.max(1));
             }
-            let (s2, w2) = hyp2f1_series_counted(c - a, b, c, w, max_work.saturating_sub(total_work));
+            let rem2 = max_work.saturating_sub(total_work);
+            let (v2_opt, w2) = if w > 0.5 {
+                hyp2f1_near_one_counted(c - a, b, c, NearOneDomain { x: w, one_minus_x: one_minus_w, ln_pre: -b * ln1mz }, rem2)
+            } else {
+                let (s2, ws) = hyp2f1_series_counted(c - a, b, c, w, rem2);
+                (s2.and_then(|sv| scale_series_ln_pre(sv, -b * ln1mz, 1.0)), ws)
+            };
             total_work = total_work.saturating_add(w2);
             if total_work > max_work {
                 return (None, total_work);
             }
-            if let Some(series_val) = s2 {
-                let res = one_minus_z.powf(-b) * series_val;
-                if res.is_finite() {
-                    return (Some(res), total_work.max(1));
-                }
+            if let Some(res) = v2_opt {
+                return (Some(res), total_work.max(1));
             }
         }
         if z <= -1.0 {
             return (None, total_work.max(1));
         }
+    }
+    if z > 0.5 {
+        if a > 0.0 && b > 0.0 && c > 0.0 && z <= 0.85 {
+            let (pos_opt, wp) = hyp2f1_series_counted(a, b, c, z, max_work.saturating_sub(total_work));
+            total_work = total_work.saturating_add(wp);
+            if total_work > max_work {
+                return (None, total_work);
+            }
+            if let Some(val) = pos_opt {
+                return (Some(val), total_work.max(1));
+            }
+        }
+        let (res, wn) =
+            hyp2f1_near_one_counted(a, b, c, NearOneDomain { x: z, one_minus_x: 1.0 - z, ln_pre: 0.0 }, max_work.saturating_sub(total_work));
+        total_work = total_work.saturating_add(wn);
+        return if total_work > max_work { (None, total_work) } else { (res, total_work.max(1)) };
     }
     let (res, w3) = hyp2f1_series_counted(a, b, c, z, max_work.saturating_sub(total_work));
     total_work = total_work.saturating_add(w3);
@@ -1238,7 +1763,7 @@ pub(in crate::dsl) fn hyp2f1_series_counted(a: f64, b: f64, c: f64, z: f64, max_
                 return (None, work);
             }
             let total = sum.total();
-            let ok = if total == 0.0 { max_abs <= 1e4 } else { max_abs <= 1e12 * total.abs().max(f64::MIN_POSITIVE) };
+            let ok = if total == 0.0 { max_abs <= 1e4 } else { max_abs <= 1e4 * total.abs().max(f64::MIN_POSITIVE) };
             return (ok.then_some(total), work);
         }
         max_abs = max_abs.max(term.abs());
@@ -1255,7 +1780,7 @@ pub(in crate::dsl) fn hyp2f1_series_counted(a: f64, b: f64, c: f64, z: f64, max_
         let past_growth =
             denom > 0.0 && future_bound < 1.0 && term.abs() * future_bound <= 1e-14 * (1.0 - future_bound) * total.abs().max(f64::MIN_POSITIVE);
         if k >= 1 && is_small && prev_small && past_growth {
-            let res = if max_abs > 1e12 * total.abs().max(f64::MIN_POSITIVE) { None } else { Some(total) };
+            let res = if max_abs > 1e4 * total.abs().max(f64::MIN_POSITIVE) { None } else { Some(total) };
             return (res, work);
         }
         prev_small = is_small;
@@ -1308,17 +1833,21 @@ pub(in crate::dsl) fn confluent_u_integer_b_series_counted(a: f64, n: usize, z: 
     }
 
     // Infinite series: sum_{k>=0} ((a)_k / ((n+1)_k k!)) * (psi(a+k) - psi(1+k) - psi(1+n+k)) z^k
+    let ln_z = z.ln();
+    let ln_z_abs = ln_z.abs();
     let mut poch_term = 1.0_f64;
     let mut m_sum = NeumaierSum::new();
     let mut psi_sum = NeumaierSum::new();
     m_sum.add(1.0);
-    psi_sum.add(psi_a - psi_1 - psi_np1);
-    let mut max_psi_abs = (psi_a - psi_1 - psi_np1).abs();
+    let psi_0 = psi_a - psi_1 - psi_np1;
+    psi_sum.add(psi_0);
+    let mut max_log_term_abs = psi_0.abs().max(ln_z_abs).max((psi_0 + ln_z).abs());
     let mut work = n.max(1);
     if work > max_work {
         return (None, work);
     }
 
+    let mut converged = false;
     for k in 0..512_usize {
         work += 1;
         if work > max_work {
@@ -1337,34 +1866,50 @@ pub(in crate::dsl) fn confluent_u_integer_b_series_counted(a: f64, n: usize, z: 
         if !psi_term.is_finite() {
             return (None, work);
         }
-        max_psi_abs = max_psi_abs.max(psi_term.abs());
+        let ln_z_term = poch_term * ln_z;
+        max_log_term_abs = max_log_term_abs.max(psi_term.abs()).max(ln_z_term.abs()).max((psi_term + ln_z_term).abs());
         m_sum.add(poch_term);
         psi_sum.add(psi_term);
-        if poch_term.abs() <= 1e-15 * m_sum.total().abs().max(1.0) && psi_term.abs() <= 1e-15 * psi_sum.total().abs().max(1.0) {
+        if k >= 1
+            && poch_term.abs() <= 1e-15 * m_sum.total().abs().max(f64::MIN_POSITIVE)
+            && psi_term.abs() <= 1e-15 * psi_sum.total().abs().max(f64::MIN_POSITIVE)
+        {
+            converged = true;
             break;
         }
     }
+    if !converged {
+        return (None, work);
+    }
 
     let sign = if n.is_multiple_of(2) { -1.0 } else { 1.0 };
-    let log_part = (sign / (fact_n * g_an)) * (m_sum.total() * z.ln() + psi_sum.total());
+    let m_tot = m_sum.total();
+    let p_tot = psi_sum.total();
+    let log_scale_pre = 1.0 / (fact_n * g_an).abs();
+    let log_part = (sign / (fact_n * g_an)) * (m_tot * ln_z + p_tot);
+    let log_peak = log_scale_pre * max_log_term_abs.max((m_tot * ln_z).abs()).max(p_tot.abs());
 
-    let finite_part = if n == 0 {
-        0.0
+    let (finite_part, finite_peak) = if n == 0 {
+        (0.0, 0.0)
     } else {
         let fact_nm1 = fact_n / nf;
         let mut f_term = 1.0_f64;
         let mut f_sum = NeumaierSum::new();
         f_sum.add(1.0);
+        let mut max_f_abs = 1.0_f64;
         for k in 0..(n - 1) {
             let kf = k as f64;
             f_term *= ((a - nf + kf) / (1.0 - nf + kf)) * (z / (kf + 1.0));
+            max_f_abs = max_f_abs.max(f_term.abs());
             f_sum.add(f_term);
         }
-        (fact_nm1 / ga) * z.powi(-(n as i32)) * f_sum.total()
+        let f_pre = (fact_nm1 / ga) * z.powi(-(n as i32));
+        let f_tot = f_sum.total();
+        (f_pre * f_tot, f_pre.abs() * max_f_abs.max(f_tot.abs()))
     };
 
     let ans = log_part + finite_part;
-    if !ans.is_finite() || (max_psi_abs / (fact_n * g_an).abs() + finite_part.abs()) > 1e8 * ans.abs().max(1e-15) {
+    if !ans.is_finite() || !finite_part.is_finite() || (log_peak + finite_peak) > 1e4 * ans.abs().max(f64::MIN_POSITIVE) {
         return (None, work);
     }
     (Some(ans), work)
@@ -1452,7 +1997,7 @@ pub(in crate::dsl) fn confluent_u_laplace_pos_a_counted(a: f64, b: f64, z: f64, 
 
     let s_max = find_laplace_right_cutoff(&log_integrand, s_star, g_max);
 
-    let max_subdivisions = (max_work / 30).clamp(1, 256);
+    let max_subdivisions = (max_work / 30).clamp_or_lo(1, 256);
     let evals = Cell::new(0_usize);
     let opts = QuadOptions { abs_tol: 1e-14, rel_tol: 1e-12, max_subdivisions };
     let Ok(integral) = integrate_adaptive(

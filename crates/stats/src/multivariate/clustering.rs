@@ -22,6 +22,7 @@
 //! - Dixon, J. K. (1979). Pattern recognition with partly missing data. *IEEE Transactions on
 //!   Systems, Man, and Cybernetics*, 9(10), 617-621.
 
+use curvebook_math::SafeClamp;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -301,8 +302,8 @@ pub(super) fn pairwise_distance_unchecked(a: &[f64], b: &[f64], metric: ClusterD
             if denom <= 1e-15 {
                 if a == b { 0.0 } else { 1.0 }
             } else {
-                let r = (sxy / denom).clamp(-1.0, 1.0);
-                (1.0 - r).clamp(0.0, 2.0)
+                let r = (sxy / denom).clamp_or_lo(-1.0, 1.0);
+                (1.0 - r).clamp_or_lo(0.0, 2.0)
             }
         }
         ClusterDistance::Cosine => {
@@ -318,8 +319,8 @@ pub(super) fn pairwise_distance_unchecked(a: &[f64], b: &[f64], metric: ClusterD
             if denom <= 1e-15 {
                 if a == b || (na2 <= 1e-30 && nb2 <= 1e-30) { 0.0 } else { 1.0 }
             } else {
-                let cos = (dot / denom).clamp(-1.0, 1.0);
-                (1.0 - cos).clamp(0.0, 2.0)
+                let cos = (dot / denom).clamp_or_lo(-1.0, 1.0);
+                (1.0 - cos).clamp_or_lo(0.0, 2.0)
             }
         }
     }
@@ -870,8 +871,8 @@ fn pairwise_complete_row_distance(a: &[Option<f64>], b: &[Option<f64>], n_cols: 
             } else if norm_a <= 1e-30 || norm_b <= 1e-30 {
                 1.0
             } else {
-                let cos = (dot / (norm_a * norm_b).sqrt()).clamp(-1.0, 1.0);
-                (1.0 - cos).clamp(0.0, 2.0)
+                let cos = (dot / (norm_a * norm_b).sqrt()).clamp_or_lo(-1.0, 1.0);
+                (1.0 - cos).clamp_or_lo(0.0, 2.0)
             };
             dist.is_finite().then_some(dist)
         }
@@ -912,8 +913,8 @@ fn pairwise_complete_row_distance(a: &[Option<f64>], b: &[Option<f64>], n_cols: 
             let dist = if !denom.is_finite() || denom <= 1e-30 {
                 if max_diff < 1e-12 { 0.0 } else { 1.0 }
             } else {
-                let r = (num / denom).clamp(-1.0, 1.0);
-                (1.0 - r).clamp(0.0, 2.0)
+                let r = (num / denom).clamp_or_lo(-1.0, 1.0);
+                (1.0 - r).clamp_or_lo(0.0, 2.0)
             };
             dist.is_finite().then_some(dist)
         }

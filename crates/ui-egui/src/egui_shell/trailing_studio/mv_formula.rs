@@ -146,14 +146,21 @@ pub fn studio_formula_signature(name: &str) -> Option<&'static str> {
     STUDIO_FORMULA_FUNCS.iter().find(|entry| entry.name == name).map(|entry| entry.signature)
 }
 
-fn unique_new_calc_title(mv: &MultipleVariablesTable, draft: &str) -> String {
+pub(in crate::egui_shell) fn unique_new_calc_title(mv: &MultipleVariablesTable, draft: &str) -> String {
     let base = draft.trim();
-    let candidate = if base.is_empty() { format!("Calc {}", mv.variables.len() + 1) } else { base.to_owned() };
+    let candidate = if base.is_empty() {
+        format!("Calc {}", mv.variables.len() + 1)
+    } else {
+        curvebook_doc::truncate_utf8_to_bytes(base, curvebook_doc::MAX_TITLE_BYTES).to_owned()
+    };
     if mv.find_variable(&candidate).is_none() {
         return candidate;
     }
     for n in 2..10_000 {
-        let numbered = format!("{candidate} ({n})");
+        let suffix = format!(" ({n})");
+        let max_base = curvebook_doc::MAX_TITLE_BYTES.saturating_sub(suffix.len());
+        let prefix = curvebook_doc::truncate_utf8_to_bytes(&candidate, max_base);
+        let numbered = format!("{prefix}{suffix}");
         if mv.find_variable(&numbered).is_none() {
             return numbered;
         }

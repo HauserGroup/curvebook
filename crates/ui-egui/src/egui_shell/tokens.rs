@@ -1,6 +1,7 @@
 //! Canonical WCAG 2.2 AA/AAA seed-derived theme, semantic status, scientific palette,
 //! and typography tokens for `egui_shell` (`docs/design-language.md` §5).
 
+use curvebook_math::SafeClamp;
 use curvebook_palette::{
     CIVIDIS_STOPS, DIVERGING_BLUE_RED_STOPS, OKABE_ITO, OKABE_ITO_BLACK, OKABE_ITO_BLUE, OKABE_ITO_BLUISH_GREEN, OKABE_ITO_ORANGE,
     OKABE_ITO_REDDISH_PURPLE, OKABE_ITO_SKY_BLUE, OKABE_ITO_VERMILION, OKABE_ITO_YELLOW, Rgba8, VIRIDIS_STOPS,
@@ -159,7 +160,7 @@ impl Tokens {
     #[must_use]
     pub fn from_theme_spec(spec: &UiThemeSpec, locale: &str) -> Self {
         let dark = !matches!(spec.mode, UiThemeMode::Light);
-        let ui_scale = if spec.ui_scale.is_finite() { spec.ui_scale.clamp(0.75, 3.0) } else { 1.0 };
+        let ui_scale = if spec.ui_scale.is_finite() { spec.ui_scale.clamp_or_lo(0.75, 3.0) } else { 1.0 };
         let canonical_locale = i18n::normalize_locale(locale);
         let p = DerivedUiPalette::for_mode(spec.mode);
         let border = rgba8_to_color32(spec.border);
@@ -309,7 +310,7 @@ impl Tokens {
     /// and `ui_scale` once per frame on `ctx`.
     pub fn apply_to_ctx(&self, ctx: &egui::Context) {
         self.apply_theme_to_ctx(ctx);
-        ctx.set_zoom_factor(self.ui_scale.clamp(0.75, 3.0));
+        ctx.set_zoom_factor(self.ui_scale.clamp_or_lo(0.75, 3.0));
     }
 
     /// Foreground color for accent-emphasized text/glyphs painted on [`Self::active_bg`].

@@ -105,6 +105,16 @@ pub fn compare_models(
             reason: "Extra sum-of-squares F test is undefined for PoissonDeviance fits; use LikelihoodRatioTest or Aicc instead".to_owned(),
         });
     }
+    if (config.uses_predicted_y_weighting() || primary.predicted_y_neg_log_weight_sum.is_some())
+        && matches!(spec, ModelComparisonSpec::ExtraSumOfSquaresF { .. })
+    {
+        return Err(FitError::InvalidParameter {
+            name: "comparison",
+            reason: String::from(
+                "Extra-sum-of-squares F-test requires a common observation weight matrix across competing models and cannot compare raw weighted SS under PredictedY weighting; use LikelihoodRatioTest or Aicc instead",
+            ),
+        });
+    }
     let alt_config = filter_config_rules_for_alt_model(config, alt_model);
     let alt = fit_nonlinear(alt_model, datasets, hooks, &alt_config)?;
     if !matches!(alt.status, FitStatus::Converged | FitStatus::Ambiguous) {
@@ -505,6 +515,22 @@ pub fn compare_models_question(
     prefer_well_defined_fit: bool,
     flag_rules: Option<&FitFlagRules>,
 ) -> Result<ModelComparisonQuestionResult, FitError> {
+    if method == ModelComparisonMethod::ExtraSumOfSquaresF
+        && (config.uses_predicted_y_weighting() || primary_fit.predicted_y_neg_log_weight_sum.is_some())
+    {
+        return Err(FitError::InvalidParameter {
+            name: "comparison",
+            reason: String::from(
+                "Extra-sum-of-squares F-test requires a common observation weight matrix across competing models and cannot compare raw weighted SS under PredictedY weighting; use LikelihoodRatioTest or Aicc instead",
+            ),
+        });
+    }
+    if config.method == FitMethod::PoissonDeviance && method == ModelComparisonMethod::ExtraSumOfSquaresF {
+        return Err(FitError::InvalidParameter {
+            name: "comparison",
+            reason: "Extra sum-of-squares F test is undefined for PoissonDeviance fits; use LikelihoodRatioTest or Aicc instead".to_owned(),
+        });
+    }
     let mut alt_model_storage: Option<Box<dyn ParametricModel>> = None;
     let (model_a_label, mut model_a_fit, cfg_a, model_b_label, mut model_b_fit, cfg_b) = match question {
         ModelComparisonQuestion::AlternativeEquation { alternative_equation_id } => {

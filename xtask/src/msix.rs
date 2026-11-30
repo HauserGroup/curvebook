@@ -263,15 +263,34 @@ fn downscale_rgba_lanczos3(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h
             }
             if let Some(dst) = out.get_mut((y * dw + x) * 4..(y * dw + x) * 4 + 4) {
                 let norm = if wsum.abs() > 1e-12 { wsum } else { 1.0 };
-                let alpha = (acc[3] / norm).clamp(0.0, 1.0);
+                let alpha = clamp_f64_or_lo(acc[3] / norm, 0.0, 1.0);
                 for c in 0..3 {
-                    dst[c] = if alpha > 1e-6 { ((acc[c] / norm / alpha).clamp(0.0, 255.0)).round() as u8 } else { 0 };
+                    dst[c] = if alpha > 1e-6 { clamp_f64_or_lo(acc[c] / norm / alpha, 0.0, 255.0).round() as u8 } else { 0 };
                 }
-                dst[3] = (alpha * 255.0).clamp(0.0, 255.0).round() as u8;
+                dst[3] = clamp_f64_or_lo(alpha * 255.0, 0.0, 255.0).round() as u8;
             }
         }
     }
     Ok(out)
+}
+
+/// Non-panicking clamp mirroring `curvebook_math::SafeClamp::clamp_or_lo` for `f64` (returns `lo`
+/// for inverted or `NaN` bounds, propagates a `NaN` input). Kept local so the default `xtask`
+/// dependency graph stays free of `curvebook-math` and its `serde` derive stack (`R0.32`).
+fn clamp_f64_or_lo(v: f64, lo: f64, hi: f64) -> f64 {
+    if lo.is_nan() || hi.is_nan() || lo > hi {
+        return lo;
+    }
+    if v.is_nan() {
+        return v;
+    }
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
 }
 
 #[cfg(test)]

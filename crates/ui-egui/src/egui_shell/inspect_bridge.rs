@@ -4,6 +4,7 @@
 //! `ui.inspect` [`UiTreeSnapshot`] output, enforcing `100%` `ZLayer::ModalBackdrop` outside
 //! capture, and verifying AccessKit `Role::ScrollBar` non-overlap.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{ErrorCode, TableArchetype};
@@ -2209,8 +2210,8 @@ fn dispatch_gui_screenshot(app: &mut UiApp, params: &Value) -> Result<Value, Eng
         parse_bounded_u32(params.get("dpi"), 144, 72, 600, "dpi").map_err(bad_input_err)?
     } else if let Some(sf) = opt_finite_f64_param(params, &["scale_factor"]).map_err(bad_input_err)? {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let computed = (96.0 * sf.clamp(0.5, 6.0)).round() as u32;
-        computed.clamp(72, 600)
+        let computed = (96.0 * sf.clamp_or_lo(0.5, 6.0)).round() as u32;
+        computed.clamp_or_lo(72, 600)
     } else {
         144
     };
@@ -2514,7 +2515,7 @@ pub fn build_pointer_gesture_batches(parsed: &ParsedPointerGestureParams<'_>, st
         }
         "pinch" => {
             #[allow(clippy::cast_possible_truncation)]
-            let zoom_f32 = parsed.scale_delta.clamp(0.1, 10.0) as f32;
+            let zoom_f32 = parsed.scale_delta.clamp_or_lo(0.1, 10.0) as f32;
             vec![vec![egui::Event::PointerMoved(start_pos)], vec![egui::Event::Zoom(zoom_f32)]]
         }
         "drag" => {
@@ -2615,13 +2616,13 @@ pub fn resolve_power_curve_hover_target(app: &mut UiApp, meta: &FrameInspectMeta
     let explicit_frac = opt_finite_f64_param(params, &["hover_fraction_x", "fraction_x"]).map_err(bad_input_err)?;
     let hover_n_opt = opt_finite_f64_param(params, &["hover_n"]).map_err(bad_input_err)?;
     let frac = explicit_frac
-        .map(|f| f.clamp(0.0, 1.0))
+        .map(|f| f.clamp_or_lo(0.0, 1.0))
         .or_else(|| {
             hover_n_opt.and_then(|n| {
                 let pts = &app.canvas_dialogs.power_wizard.result.as_ref()?.power_curve;
                 let min_n = pts.first().map_or(2.0, |p| p.n);
                 let max_n = pts.last().map_or(min_n + 1.0, |p| p.n).max(min_n + 1.0);
-                Some(((n - min_n) / (max_n - min_n)).clamp(0.0, 1.0))
+                Some(((n - min_n) / (max_n - min_n)).clamp_or_lo(0.0, 1.0))
             })
         })
         .unwrap_or(0.5);

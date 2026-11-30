@@ -4,6 +4,7 @@
 //! checkbox/radio choice rows, modal inspection recorders, and modal shells
 //! while preserving exact [`FrameInspectMeta`] widget IDs and AccessKit roles.
 
+use curvebook_math::SafeClamp;
 use std::sync::Arc;
 
 use egui::scroll_area::ScrollBarVisibility;
@@ -217,7 +218,7 @@ pub(super) fn styled_button_with_tooltip(
             let max_w = max_w.max(12.0);
             let (probe, _) =
                 elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, (max_w - pad_x).max(12.0), spec.break_anywhere);
-            let computed = (probe.size().x + pad_x).clamp(min_w.min(max_w), max_w);
+            let computed = (probe.size().x + pad_x).clamp_or_lo(min_w.min(max_w), max_w);
             (computed, (computed - pad_x).max(12.0))
         }
     };
@@ -470,7 +471,7 @@ fn paint_tooltip_shortcut_pill(ui: &mut Ui, tokens: &Tokens, shortcut: &str) {
 
 fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>) {
     let m = tokens.metrics;
-    let max_w = (ui.style().spacing.tooltip_width).clamp(300.0, 320.0);
+    let max_w = (ui.style().spacing.tooltip_width).clamp_or_lo(300.0, 320.0);
     ui.set_max_width(max_w);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = m.space_xs;
@@ -1702,7 +1703,7 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
     let viewport_max_outer_w = (viewport.width() - m.space_xl).max(64.0);
     let max_outer_w = viewport_max_outer_w.min(spec.max_w).max(64.0);
     let min_outer_w = spec.min_w.min(max_outer_w);
-    let outer_w = (max_row_w + scroll_reserve + frame_pad).ceil().clamp(min_outer_w, max_outer_w);
+    let outer_w = (max_row_w + scroll_reserve + frame_pad).ceil().clamp_or_lo(min_outer_w, max_outer_w);
     let content_w = (outer_w - frame_pad).max(48.0);
     let row_w = if needs_scroll { (content_w - scroll_reserve).max(48.0) } else { content_w };
     let popup_h = (if needs_scroll { max_inner_h } else { natural_inner_h } + frame_pad).ceil();
@@ -1713,9 +1714,9 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
         ActionMenuAnchor::Trigger(anchor) | ActionMenuAnchor::TriggerAbove(anchor) => {
             let raw_x = if anchor.center().x > viewport.center().x { anchor.right() - outer_w } else { anchor.left() };
             let raw_y = if place_above { anchor.top() - gap_y - popup_h } else { anchor.bottom() + gap_y };
-            (raw_x.clamp(safe.left(), max_x), raw_y.clamp(safe.top(), max_y))
+            (raw_x.clamp_or_lo(safe.left(), max_x), raw_y.clamp_or_lo(safe.top(), max_y))
         }
-        ActionMenuAnchor::Pointer(pt) => (pt.x.clamp(safe.left(), max_x), pt.y.clamp(safe.top(), max_y)),
+        ActionMenuAnchor::Pointer(pt) => (pt.x.clamp_or_lo(safe.left(), max_x), pt.y.clamp_or_lo(safe.top(), max_y)),
     };
 
     ActionMenuLayout {

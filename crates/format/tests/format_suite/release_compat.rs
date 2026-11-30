@@ -1,0 +1,255 @@
+//! Release-compatibility, load-normalization (`T1C-4`), streaming Waffle counting (`T1C-1`),
+//! and per-result-tab streaming budget (`T1C-6`) tests for `.curvebook` archives.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use curvebook_doc::{
+    AnalysisKind, Cell, ColumnDesignHint, ColumnTable, DataSheet, DocError, GraphSheet, GraphSpec, MAX_RESULT_TAB_CELLS, NamedCheckpoint,
+    OneWayAnovaSpec, PartsOfWholeLayout, PartsOfWholeTable, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind,
+    SheetId, TableArchetype,
+};
+use curvebook_format::plate::parse_cbplate_json_with_warnings;
+use curvebook_format::versioned::parse_preferences_json_with_warnings;
+use curvebook_format::{
+    FormatError, ZipArchive, ZipWriter, open_project_bytes, open_project_bytes_with_warnings, save_project_bytes, serialize_cbplate_json,
+    validate_project_document,
+};
+use serde_json::{Value, json};
+
+const ALPHA1_COMPAT_BYTES: &[u8] = include_bytes!("../fixtures/compat/alpha.1/project.curvebook");
+const ALPHA2_COMPAT_BYTES: &[u8] = include_bytes!("../fixtures/compat/alpha.2/project.curvebook");
+const ALPHA3_COMPAT_BYTES: &[u8] = include_bytes!("../fixtures/compat/alpha.3/project.curvebook");
+const ALPHA3_UNTRIMMED_NOTE_BYTES: &[u8] = include_bytes!("../fixtures/compat/alpha.3/untrimmed-note-id.curvebook");
+const ALPHA3_LONG_CP_BYTES: &[u8] = include_bytes!("../fixtures/compat/alpha.3/long-checkpoint-id.curvebook");
+const ALPHA4_COMPAT_BYTES: &[u8] = include_bytes!("../fixtures/compat/alpha.4/project.curvebook");
+
+fn rewrite_archive_doc_json(bytes: &[u8], mutate: impl FnOnce(&str) -> String) -> Vec<u8> {
+    let zip = ZipArchive::from_bytes(bytes).unwrap();
+    let doc_text = std::str::from_utf8(zip.get("document.json").unwrap()).unwrap();
+    let updated_doc = mutate(doc_text);
+    let mut manifest: Value = serde_json::from_str(zip.get_utf8("manifest.json").unwrap().unwrap()).unwrap();
+    manifest["document_crc32"] = json!(crc32fast::hash(updated_doc.as_bytes()));
+    let mut zw = ZipWriter::new();
+    for (name, payload) in zip.iter() {
+        if name != "manifest.json" && name != "document.json" {
+            zw.add_file(name, payload.to_vec()).unwrap();
+        }
+    }
+    zw.add_file("manifest.json", serde_json::to_vec(&manifest).unwrap()).unwrap();
+    zw.add_file("document.json", updated_doc.into_bytes()).unwrap();
+    zw.finish().unwrap()
+}
+
+#[test]
+fn alpha_release_compat_fixtures_open_save_and_reopen_identically() {
+    let fixtures: [(&str, &[u8], bool); 6] = [
+        ("alpha.1/project.curvebook", ALPHA1_COMPAT_BYTES, false),
+        ("alpha.2/project.curvebook", ALPHA2_COMPAT_BYTES, false),
+        ("alpha.3/project.curvebook", ALPHA3_COMPAT_BYTES, false),
+        ("alpha.3/untrimmed-note-id.curvebook", ALPHA3_UNTRIMMED_NOTE_BYTES, true),
+        ("alpha.3/long-checkpoint-id.curvebook", ALPHA3_LONG_CP_BYTES, true),
+        ("alpha.4/project.curvebook", ALPHA4_COMPAT_BYTES, false),
+    ];
+
+    for (label, bytes, expect_warnings) in fixtures {
+        let (doc1, open_warnings) = open_project_bytes_with_warnings(bytes).unwrap_or_else(|e| panic!("{label}: open failed: {e}"));
+        if expect_warnings {
+            assert!(!open_warnings.is_empty(), "{label}: expected normalization warning(s)");
+        }
+        let saved1 = save_project_bytes(&doc1).unwrap_or_else(|e| panic!("{label}: save failed: {e}"));
+        let (doc2, reopened_warnings) = open_project_bytes_with_warnings(&saved1).unwrap_or_else(|e| panic!("{label}: reopen failed: {e}"));
+        assert!(reopened_warnings.is_empty(), "{label}: reopened after save must produce 0 warnings, got: {reopened_warnings:?}");
+        assert_eq!(doc2, doc1, "{label}: reopen equality failed");
+
+        let saved2 = save_project_bytes(&doc2).unwrap();
+        let doc3 = open_project_bytes(&saved2).unwrap();
+        assert_eq!(doc3, doc1, "{label}: second round-trip equality failed");
+    }
+}
+
+#[test]
+fn t1c4_alpha3_untrimmed_note_id_and_long_checkpoint_id_strictly_fail_raw_and_normalize_on_load() {
+    // Variant 1: untrimmed floating note ID (" note-1 ") produced by v0.1.0-alpha.3 CLI.
+    let note_zip = ZipArchive::from_bytes(ALPHA3_UNTRIMMED_NOTE_BYTES).unwrap();
+    let note_raw_doc = note_zip.get("document.json").unwrap();
+    assert!(
+        serde_json::from_slice::<ProjectDocument>(note_raw_doc).is_err(),
+        "raw alpha.3 untrimmed note ID must fail strict ProjectDocument deserialization before load normalization"
+    );
+
+    let (note_doc, note_warnings) = open_project_bytes_with_warnings(ALPHA3_UNTRIMMED_NOTE_BYTES).unwrap();
+    assert!(
+        note_warnings.iter().any(|w| w.contains("note-1") && w.contains("whitespace")),
+        "expected trimmed-whitespace warning for untrimmed note ID, got {note_warnings:?}"
+    );
+    assert_eq!(note_doc.data_sheets[0].floating_notes[0].id.as_str(), "note-1");
+
+    // Variant 2: 300-byte checkpoint ID produced by v0.1.0-alpha.3 CLI.
+    let cp_zip = ZipArchive::from_bytes(ALPHA3_LONG_CP_BYTES).unwrap();
+    let cp_raw_doc: ProjectDocument = serde_json::from_slice(cp_zip.get("document.json").unwrap()).unwrap();
+    assert_eq!(cp_raw_doc.checkpoints[0].id.len(), 300);
+    assert!(
+        matches!(validate_project_document(&cp_raw_doc), Err(FormatError::Doc(DocError::InvalidIdentifier { .. }))),
+        "raw 300-byte checkpoint ID must fail Strict validate_project_document"
+    );
+
+    let (cp_doc, cp_warnings) = open_project_bytes_with_warnings(ALPHA3_LONG_CP_BYTES).unwrap();
+    assert!(
+        cp_warnings.iter().any(|w| w.contains("checkpoint id") && w.contains("256")),
+        "expected shortened-checkpoint warning, got {cp_warnings:?}"
+    );
+    assert!(cp_doc.checkpoints[0].id.len() <= 256);
+
+    // Checkpoint snapshot containing an untrimmed note ID also normalizes and re-serializes cleanly.
+    let mut snap_source = ProjectDocument::new("Snapshot Source").unwrap();
+    snap_source
+        .add_data_sheet(
+            DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap(),
+        )
+        .unwrap();
+    let mut outer = snap_source.clone();
+    outer.checkpoints.push(NamedCheckpoint {
+        id: String::from("cp-snap"),
+        name: String::from("Snap"),
+        note: String::new(),
+        created_utc: String::from("2026-11-30T00:00:00Z"),
+        snapshot_json: serde_json::to_string(&snap_source).unwrap(),
+    });
+    let valid_outer = save_project_bytes(&outer).unwrap();
+    let dirty_outer = rewrite_archive_doc_json(&valid_outer, |raw| {
+        let mut v: Value = serde_json::from_str(raw).unwrap();
+        let mut snap: Value = serde_json::from_str(v["checkpoints"][0]["snapshot_json"].as_str().unwrap()).unwrap();
+        snap["data_sheets"][0]["floating_notes"] = json!([{
+            "id": " snap-note ",
+            "fill_color": {"r": 255, "g": 247, "b": 204, "a": 255},
+            "bounds_pt": {"x": 10.0, "y": 10.0, "width": 100.0, "height": 50.0},
+            "minimized": false,
+            "body_markdown": "inside snapshot"
+        }]);
+        v["checkpoints"][0]["snapshot_json"] = Value::String(serde_json::to_string(&snap).unwrap());
+        serde_json::to_string(&v).unwrap()
+    });
+    let (norm_outer, outer_warnings) = open_project_bytes_with_warnings(&dirty_outer).unwrap();
+    assert!(outer_warnings.iter().any(|w| w.contains("snap-note")));
+    let resaved = save_project_bytes(&norm_outer).unwrap();
+    let (_final_doc, final_warnings) = open_project_bytes_with_warnings(&resaved).unwrap();
+    assert!(final_warnings.is_empty());
+}
+
+#[test]
+fn t1c1_v9_waffle10x10_counts_only_graph_layouts_and_handles_large_decoy_cells() {
+    // 1. A large schema-v9 archive (>200k text cells containing literal `"Waffle10x10"`)
+    //    must NOT trigger a full Value DOM parse and must emit zero Waffle warnings when no
+    //    GraphSheet uses `PartsOfWholeLayout::Waffle10x10`.
+    let mut decoy_doc = ProjectDocument::new("Waffle Decoy").unwrap();
+    let rows = 50_000;
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, rows).unwrap();
+    for ds in &mut col.data_sets {
+        for r in 0..rows {
+            ds.cells[r][0] = Cell::text(if r == 0 { "Waffle10x10" } else { "ctrl" });
+        }
+    }
+    decoy_doc.add_data_sheet(DataSheet::new("d1", "Waffle10x10 Table", TableArchetype::Column(col)).unwrap()).unwrap();
+    let decoy_bytes = save_project_bytes(&decoy_doc).unwrap();
+    let (opened_decoy, decoy_warnings) = open_project_bytes_with_warnings(&decoy_bytes).unwrap();
+    assert!(decoy_warnings.is_empty(), "decoy `Waffle10x10` strings must emit 0 warnings, got {decoy_warnings:?}");
+    assert_eq!(opened_decoy, decoy_doc);
+
+    // 2. Real legacy `Waffle10x10` in GraphSheet + decoy string in cell reports exact count = 1.
+    let mut parts_doc = ProjectDocument::new("Real Waffle").unwrap();
+    let mut parts = PartsOfWholeTable::new(1, 2).unwrap();
+    parts.slice_labels[0] = String::from("Waffle10x10");
+    parts.data_sets[0].cells[0][0] = Cell::number(40.0);
+    parts.data_sets[0].cells[1][0] = Cell::number(60.0);
+    parts_doc.add_data_sheet(DataSheet::new("d-parts", "Waffle10x10 Data", TableArchetype::PartsOfWhole(parts)).unwrap()).unwrap();
+    let mut gspec = GraphSpec::default_for_data_sheet(&parts_doc.data_sheets[0]);
+    gspec.series[0].gdo = curvebook_doc::GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Donut, show_center_total: true };
+    parts_doc
+        .add_graph_sheet(GraphSheet {
+            id: SheetId::new("g-parts"),
+            title: String::from("Waffle10x10 Title"),
+            initialized: true,
+            spec: gspec,
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        })
+        .unwrap();
+    let saved_parts = save_project_bytes(&parts_doc).unwrap();
+    let legacy_parts = rewrite_archive_doc_json(&saved_parts, |raw| {
+        let mut v: Value = serde_json::from_str(raw).unwrap();
+        v["graph_sheets"][0]["spec"]["series"][0]["gdo"]["PartsOfWhole"]["layout"] = Value::String(String::from("Waffle10x10"));
+        serde_json::to_string(&v).unwrap()
+    });
+    let (opened_parts, parts_warnings) = open_project_bytes_with_warnings(&legacy_parts).unwrap();
+    assert!(
+        parts_warnings.iter().any(|w| w.contains("normalized 1 legacy")),
+        "expected exact count of 1 graph Waffle10x10 series (ignoring data/title strings), got {parts_warnings:?}"
+    );
+    assert_eq!(opened_parts, parts_doc);
+}
+
+#[test]
+fn t1c6_oversized_single_result_tab_is_rejected_below_global_20m_budget() {
+    let mut doc = ProjectDocument::new("Oversized Tab").unwrap();
+    doc.add_data_sheet(
+        DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap(),
+    )
+    .unwrap();
+    let mut rs =
+        ResultSheet::new(curvebook_doc::AnalysisSpec::new("r1", "d1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap()).unwrap();
+    rs.status = ResultStatus::UpToDate;
+    rs.tabs.push(ResultTab {
+        id: String::from("main"),
+        title: String::from("Main"),
+        kind: ResultTabKind::ParametersAndConfidenceIntervals,
+        column_headers: vec![String::from("C")],
+        row_labels: Vec::new(),
+        rows: vec![vec![ResultCell::Empty]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(rs).unwrap();
+    let base_bytes = save_project_bytes(&doc).unwrap();
+
+    // 16_001 rows x 250 cols = 4_000_250 cells (> MAX_RESULT_TAB_CELLS = 4_000_000), yet well below 20M global seq budget.
+    let single_row = format!("[{}]", vec!["\"Empty\""; 250].join(","));
+    let huge_rows = format!("[{}]", vec![single_row.as_str(); 16_001].join(","));
+    let mutated = rewrite_archive_doc_json(&base_bytes, |raw| {
+        let mut v: Value = serde_json::from_str(raw).unwrap();
+        v["result_sheets"][0]["tabs"][0]["rows"] = json!(["__T1C6_ROWS__"]);
+        serde_json::to_string(&v).unwrap().replacen("[\"__T1C6_ROWS__\"]", &huge_rows, 1)
+    });
+    let err = open_project_bytes(&mutated).unwrap_err();
+    let expected = format!("result tab cell count 4000250 exceeds maximum {MAX_RESULT_TAB_CELLS}");
+    assert!(
+        matches!(&err, FormatError::Json(msg) if msg.contains(&expected))
+            || matches!(err, FormatError::Doc(DocError::TooManyCells { count: 4_000_250, max }) if max == MAX_RESULT_TAB_CELLS),
+        "expected per-tab MAX_RESULT_TAB_CELLS rejection, got {err:?}"
+    );
+}
+
+#[test]
+fn plate_and_preferences_loads_normalize_recoverable_anomalies() {
+    use curvebook_doc::{MAX_TITLE_BYTES, PlateGeometry, PlateWellRole};
+    use curvebook_format::PlateMapFile;
+
+    let long_name = "P".repeat(MAX_TITLE_BYTES + 128);
+    let raw_plate = json!({
+        "format_version": 1,
+        "name": long_name,
+        "geometry": "Wells96",
+        "x_title": "Dose",
+        "wells": vec![PlateWellRole::Blank; PlateGeometry::Wells96.well_count()],
+    });
+    let (loaded_plate, plate_warnings) = parse_cbplate_json_with_warnings(&raw_plate.to_string()).unwrap();
+    assert!(!plate_warnings.is_empty());
+    assert_eq!(loaded_plate.name.len(), MAX_TITLE_BYTES);
+    assert!(serialize_cbplate_json(&loaded_plate, false).is_ok());
+
+    let strict_err = PlateMapFile::new("X".repeat(MAX_TITLE_BYTES + 1), PlateGeometry::Wells96, "Dose", vec![PlateWellRole::Blank; 96]).unwrap_err();
+    assert!(matches!(strict_err, FormatError::Doc(DocError::TitleTooLong { .. })));
+
+    let (prefs, pref_warnings) = parse_preferences_json_with_warnings(r#"{"version":1,"locale":"   ","theme":"","shortcuts":{}}"#).unwrap();
+    assert_eq!(prefs.locale, None);
+    assert_eq!(prefs.theme, None);
+    assert_eq!(pref_warnings.len(), 2);
+}

@@ -12,6 +12,7 @@
 //! - Cran, G. W., Martin, K. J., & Thomas, G. E. (1977). Algorithm AS 109: Inverse of the
 //!   incomplete beta function ratio. *Applied Statistics*, 26(1), 111-114.
 
+use crate::SafeClamp;
 use crate::error::MathError;
 use crate::roots::safeguarded_halley_step;
 use crate::special::erf::{erfc, erfcx, exp_neg_sq, norm_isf_raw};
@@ -206,13 +207,13 @@ fn temme_beta_lower(x: f64, y: f64, a: f64, b: f64) -> f64 {
         if z >= -2.0 {
             let p = 0.5 * erfc(-z * std::f64::consts::FRAC_1_SQRT_2)
                 + exp_neg_sq(z * std::f64::consts::FRAC_1_SQRT_2) * c0 / std::f64::consts::TAU.sqrt();
-            p.clamp(0.0, 1.0)
+            p.clamp_or_lo(0.0, 1.0)
         } else {
             let scaled = (0.5 * erfcx(-z * std::f64::consts::FRAC_1_SQRT_2) + c0 / std::f64::consts::TAU.sqrt()).max(0.0);
-            if scaled == 0.0 { 0.0 } else { (-d + scaled.ln()).exp().clamp(0.0, 1.0) }
+            if scaled == 0.0 { 0.0 } else { (-d + scaled.ln()).exp().clamp_or_lo(0.0, 1.0) }
         }
     } else {
-        (1.0 - temme_beta_lower(y, x, b, a)).clamp(0.0, 1.0)
+        (1.0 - temme_beta_lower(y, x, b, a)).clamp_or_lo(0.0, 1.0)
     }
 }
 
@@ -293,7 +294,7 @@ pub fn reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
     if xn * (b + 1.0) <= yn * (a + 1.0) {
         let kern = ln_beta_kernel(xn, yn, a, b)?;
         match ln_beta_continued_fraction(xn, yn, a, b) {
-            Ok(ln_cf) => Ok((kern - a.ln() + ln_cf).exp().clamp(0.0, 1.0)),
+            Ok(ln_cf) => Ok((kern - a.ln() + ln_cf).exp().clamp_or_lo(0.0, 1.0)),
             Err(MathError::NotConverged { .. }) if a >= 1e6 && b >= 1e6 => Ok(temme_beta_lower(xn, yn, a, b)),
             Err(MathError::NotConverged { .. }) if b >= 1e12 && a <= 1e-6 * b => {
                 let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
@@ -308,7 +309,7 @@ pub fn reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
     } else {
         let kern = ln_beta_kernel(yn, xn, b, a)?;
         match ln_beta_continued_fraction(yn, xn, b, a) {
-            Ok(ln_cf) => Ok((-(kern - b.ln() + ln_cf).min(0.0).exp_m1()).clamp(0.0, 1.0)),
+            Ok(ln_cf) => Ok((-(kern - b.ln() + ln_cf).min(0.0).exp_m1()).clamp_or_lo(0.0, 1.0)),
             Err(MathError::NotConverged { .. }) if a >= 1e6 && b >= 1e6 => Ok(temme_beta_lower(xn, yn, a, b)),
             Err(MathError::NotConverged { .. }) if b >= 1e12 && a <= 1e-6 * b => {
                 let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
@@ -549,7 +550,7 @@ fn polish_beta_log_root(a: f64, b: f64, t_init: f64, mut t_lo: f64, mut t_hi: f6
     if t_init < f64::MIN_POSITIVE || !t_lo.is_finite() || !t_hi.is_finite() || t_lo >= t_hi {
         return Ok(t_init);
     }
-    let mut t = t_init.clamp(t_lo, t_hi);
+    let mut t = t_init.clamp_or_lo(t_lo, t_hi);
     for _ in 0..4 {
         let (fx, df_dw, d2_dw) = eval_beta_w_objective(a, b, t, target)?;
         if fx == 0.0 {
@@ -564,7 +565,7 @@ fn polish_beta_log_root(a: f64, b: f64, t_init: f64, mut t_lo: f64, mut t_hi: f6
             break;
         }
         let rel_newton = fx / df_dw;
-        let denom = (1.0 - 0.5 * rel_newton * (d2_dw - 1.0)).clamp(0.2, 5.0);
+        let denom = (1.0 - 0.5 * rel_newton * (d2_dw - 1.0)).clamp_or_lo(0.2, 5.0);
         let step = t * (rel_newton / denom);
         let cand = t - step;
         if !cand.is_finite() || cand <= t_lo || cand >= t_hi {

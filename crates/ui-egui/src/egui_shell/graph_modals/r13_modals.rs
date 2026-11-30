@@ -1,6 +1,7 @@
 //! R13 canvas modals: `Create Graph`, `Equalize Scaling`, `Format Embedded Table`, and `Format Image`.
 
 use curvebook_doc::{CropInsetsPt, PhysicalUnit};
+use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use egui::Ui;
 
@@ -60,8 +61,8 @@ pub(super) fn clamp_image_crop_to_bounds(crop: &mut CropInsetsPt, width_pt: f64,
         crop.left_pt = (left_pos * scale).min(max_lr);
         crop.right_pt = (right_pos * scale).min((max_lr - crop.left_pt).max(0.0));
     } else {
-        crop.left_pt = left_pos.clamp(0.0, max_lr);
-        crop.right_pt = right_pos.clamp(0.0, (max_lr - crop.left_pt).max(0.0));
+        crop.left_pt = left_pos.clamp_or_lo(0.0, max_lr);
+        crop.right_pt = right_pos.clamp_or_lo(0.0, (max_lr - crop.left_pt).max(0.0));
     }
 
     let max_tb = (height_pt - 2.0).max(0.0);
@@ -73,8 +74,8 @@ pub(super) fn clamp_image_crop_to_bounds(crop: &mut CropInsetsPt, width_pt: f64,
         crop.top_pt = (top_pos * scale).min(max_tb);
         crop.bottom_pt = (bottom_pos * scale).min((max_tb - crop.top_pt).max(0.0));
     } else {
-        crop.top_pt = top_pos.clamp(0.0, max_tb);
-        crop.bottom_pt = bottom_pos.clamp(0.0, (max_tb - crop.top_pt).max(0.0));
+        crop.top_pt = top_pos.clamp_or_lo(0.0, max_tb);
+        crop.bottom_pt = bottom_pos.clamp_or_lo(0.0, (max_tb - crop.top_pt).max(0.0));
     }
 }
 
@@ -152,14 +153,14 @@ const fn format_image_crop_speed(unit: PhysicalUnit) -> f64 {
 /// Apply a signed X coordinate update (in points) to `draft`, clamping to finite bounds.
 pub(super) fn apply_format_image_x(draft: &mut FormatImageDialogState, new_x_pt: f64) {
     if new_x_pt.is_finite() {
-        draft.bounds_pt.x = new_x_pt.clamp(IMAGE_POS_MIN_PT, IMAGE_POS_MAX_PT);
+        draft.bounds_pt.x = new_x_pt.clamp_or_lo(IMAGE_POS_MIN_PT, IMAGE_POS_MAX_PT);
     }
 }
 
 /// Apply a signed Y coordinate update (in points) to `draft`, clamping to finite bounds.
 pub(super) fn apply_format_image_y(draft: &mut FormatImageDialogState, new_y_pt: f64) {
     if new_y_pt.is_finite() {
-        draft.bounds_pt.y = new_y_pt.clamp(IMAGE_POS_MIN_PT, IMAGE_POS_MAX_PT);
+        draft.bounds_pt.y = new_y_pt.clamp_or_lo(IMAGE_POS_MIN_PT, IMAGE_POS_MAX_PT);
     }
 }
 
@@ -169,9 +170,9 @@ pub(super) fn apply_format_image_width(draft: &mut FormatImageDialogState, new_w
         return;
     }
     let ratio = draft.aspect_h_over_w();
-    draft.bounds_pt.width = new_width_pt.clamp(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
+    draft.bounds_pt.width = new_width_pt.clamp_or_lo(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
     if draft.lock_aspect_ratio && ratio.is_finite() && ratio > 0.0 {
-        draft.bounds_pt.height = (draft.bounds_pt.width * ratio).clamp(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
+        draft.bounds_pt.height = (draft.bounds_pt.width * ratio).clamp_or_lo(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
     }
     clamp_image_crop_to_bounds(&mut draft.crop, draft.bounds_pt.width, draft.bounds_pt.height);
 }
@@ -182,9 +183,9 @@ pub(super) fn apply_format_image_height(draft: &mut FormatImageDialogState, new_
         return;
     }
     let ratio = draft.aspect_h_over_w();
-    draft.bounds_pt.height = new_height_pt.clamp(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
+    draft.bounds_pt.height = new_height_pt.clamp_or_lo(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
     if draft.lock_aspect_ratio && ratio.is_finite() && ratio > 0.0 {
-        draft.bounds_pt.width = (draft.bounds_pt.height / ratio.max(1e-9)).clamp(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
+        draft.bounds_pt.width = (draft.bounds_pt.height / ratio.max(1e-9)).clamp_or_lo(IMAGE_SIZE_MIN_PT, IMAGE_SIZE_MAX_PT);
     }
     clamp_image_crop_to_bounds(&mut draft.crop, draft.bounds_pt.width, draft.bounds_pt.height);
 }
@@ -270,7 +271,7 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
         dirty = true;
     }
 
-    let field_w = (gctx.body_w - 110.0).clamp(120.0, 320.0);
+    let field_w = (gctx.body_w - 110.0).clamp_or_lo(120.0, 320.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         ui.label(tr(gctx.locale, "r13.create_graph.y_title"));
@@ -361,7 +362,7 @@ pub(super) fn render_equalize_scaling_body(ui: &mut Ui, gctx: &mut GraphModalCtx
             let rec_val = localized_fixed1(cur_pct, &gctx.app.locale_preset);
             record_input(ui, &dv, gctx.meta, "equalize_scaling.percent", "Scale %", &rec_val, true);
             if dv.changed() {
-                draft.explicit_percent = cur_pct.clamp(5.0, 500.0);
+                draft.explicit_percent = cur_pct.clamp_or_lo(5.0, 500.0);
                 dirty = true;
             }
         });
@@ -459,7 +460,7 @@ pub(super) fn render_format_embedded_table_body(ui: &mut Ui, gctx: &mut GraphMod
         let rec_val = localized_fixed1(cur_sz, &gctx.app.locale_preset);
         record_input(ui, &dv, gctx.meta, "embedded_table.font_size", "Font pt", &rec_val, true);
         if dv.changed() {
-            draft.style.font_size_pt = cur_sz.clamp(4.0, 36.0);
+            draft.style.font_size_pt = cur_sz.clamp_or_lo(4.0, 36.0);
             dirty = true;
         }
     });
@@ -743,7 +744,7 @@ fn render_format_image_geometry(
         let rot_rec = localized_fixed1(rot, &gctx.app.locale_preset);
         record_input(ui, &rot_dv, gctx.meta, "format_image.rotation_deg", "Angle", &rot_rec, true);
         if rot_dv.changed() {
-            draft.rotation_deg = rot.clamp(-360.0, 360.0);
+            draft.rotation_deg = rot.clamp_or_lo(-360.0, 360.0);
             *dirty = true;
         }
     });

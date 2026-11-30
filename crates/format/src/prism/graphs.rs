@@ -17,6 +17,7 @@
 //!    rebuilt graphs are explicitly labelled `"rebuilt from data, original styling not imported"`,
 //!    while graphs whose `inputDataSets` are empty or unresolvable emit a clear fallback warning.
 
+use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, HashSet};
 
 use curvebook_doc::graph::MAX_GRAPH_ANNOTATIONS;
@@ -472,10 +473,10 @@ fn compute_note_annotation_bounds(note_val: &serde_json::Value, markdown: &str, 
     let max_line_chars = markdown.lines().map(|line| line.chars().count()).max().unwrap_or(1);
     let line_count = markdown.lines().count().max(1);
 
-    let max_w = (canvas_w - 20.0).clamp(60.0, 220.0);
-    let max_h = (canvas_h - 36.0).clamp(22.0, 96.0);
-    let width = ((max_line_chars as f64) * 4.5 + 14.0).clamp(60.0_f64.min(max_w), max_w);
-    let height = ((line_count as f64) * 11.5 + 10.0).clamp(22.0_f64.min(max_h), max_h);
+    let max_w = (canvas_w - 20.0).clamp_or_lo(60.0, 220.0);
+    let max_h = (canvas_h - 36.0).clamp_or_lo(22.0, 96.0);
+    let width = ((max_line_chars as f64) * 4.5 + 14.0).clamp_or_lo(60.0_f64.min(max_w), max_w);
+    let height = ((line_count as f64) * 11.5 + 10.0).clamp_or_lo(22.0_f64.min(max_h), max_h);
 
     let x_min = 10.0_f64.min((canvas_w - width).max(0.0));
     let x_max = (canvas_w - width - 10.0).max(x_min);
@@ -485,8 +486,8 @@ fn compute_note_annotation_bounds(note_val: &serde_json::Value, markdown: &str, 
     if let Some((px, py)) = parse_note_position(note_val.get("position")).filter(|&(x, y)| x >= 0.0 && y >= 0.0)
         && let Some((sw, sh)) = parse_screen_size(note_val.get("screenWidth"))
     {
-        let rx = (px / sw).clamp(0.0, 1.0);
-        let ry = (py / sh).clamp(0.0, 1.0);
+        let rx = (px / sw).clamp_or_lo(0.0, 1.0);
+        let ry = (py / sh).clamp_or_lo(0.0, 1.0);
         let x = x_min + rx * (x_max - x_min);
         let y = y_min + ry * (y_max - y_min);
         return RectPt::new(x, y, width, height);
@@ -495,7 +496,7 @@ fn compute_note_annotation_bounds(note_val: &serde_json::Value, markdown: &str, 
     let step = (height + 6.0).max(28.0);
     let y_span = (y_max - y_min).max(1.0);
     let y = y_min + (((note_idx as f64) * step) % y_span);
-    RectPt::new(x_min, y.clamp(y_min, y_max), width, height)
+    RectPt::new(x_min, y.clamp_or_lo(y_min, y_max), width, height)
 }
 
 fn parse_screen_size(val: Option<&serde_json::Value>) -> Option<(f64, f64)> {

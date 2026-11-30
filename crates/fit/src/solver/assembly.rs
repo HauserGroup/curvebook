@@ -13,7 +13,7 @@ use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::curves::{CurveOverlayContext, build_curve_overlay, interpolate_x_from_y, interpolate_y_from_x, inverse_targets};
 use crate::solver::inference::compute_r_squared;
-use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, ode_budget_error};
+use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, dsl_budget_error};
 use crate::solver::lm::{LmRunOutput, fd_step_size};
 use crate::solver::results::{FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, SolverConfig};
 use crate::types::{DatasetSeries, DerivedScalar};
@@ -402,7 +402,7 @@ pub(in crate::solver) fn assemble_dataset_results(
         let ds_params = layout.expand_params(&lm_out.theta, ds_local_idx);
         let model_ds_idx = layout.model_ds_index(ds_local_idx);
         derived_scalars.push(compute_derived_scalars_with_ci(model, layout, &lm_out.theta, &ds_params, ds_local_idx, model_ds_idx, cfg));
-        if let Some(err) = ode_budget_error() {
+        if let Some(err) = dsl_budget_error() {
             return Err(err);
         }
 
@@ -652,7 +652,7 @@ pub(in crate::solver) fn assemble_dataset_results(
             curve_overlay,
         });
     }
-    if let Some(err) = ode_budget_error() {
+    if let Some(err) = dsl_budget_error() {
         return Err(err);
     }
 

@@ -3,6 +3,7 @@
 use curvebook_doc::{
     EmbeddedTableStyle, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, PageOrientation, PanelBadgeStyle, PhysicalUnit, RectPt, SheetId,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_render::TiffCompression;
 
@@ -137,7 +138,7 @@ impl PageLayoutComposerState {
     /// Append a Markdown / hook-interpolated callout item.
     pub fn add_text_callout(&mut self, markdown: String, bounds_pt: RectPt, font_size_pt: f64) {
         let next = self.items.len() + 1;
-        let size = if font_size_pt.is_finite() { font_size_pt.clamp(4.0, 72.0) } else { 10.0 };
+        let size = if font_size_pt.is_finite() { font_size_pt.clamp_or_lo(4.0, 72.0) } else { 10.0 };
         self.items.push(LayoutItem::TextCallout { id: format!("callout-{next}"), markdown, bounds_pt, font_size_pt: size });
     }
 

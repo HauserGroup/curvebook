@@ -857,15 +857,24 @@ pub fn check_guide_readability(root: &Path) -> Result<(), String> {
             continue;
         }
         let raw = std::fs::read_to_string(&full).map_err(|e| format!("read {}: {e}", guide.repo_path))?;
+        let tier1_target = TIER1_MD_GUIDES.iter().find(|(p, _)| *p == guide.repo_path).map(|(_, t)| *t);
         if !READABILITY_LINT_EXEMPTIONS.contains(&guide.repo_path) {
             for (idx, line) in raw.lines().enumerate() {
                 if let Some(tok) = find_forbidden_guide_id(line) {
                     violations.push(format!("{}:{}: forbidden internal ID `{tok}` in user guide", guide.repo_path, idx + 1));
                 }
+                if tier1_target.is_none()
+                    && let Some(repo_pat) = find_repo_internal_path(line)
+                {
+                    violations.push(format!(
+                        "{}:{}: Tier 2 user reference contains repo-internal path `{repo_pat}` (keep crate/workspace paths in Tier 3 evidence docs)",
+                        guide.repo_path,
+                        idx + 1
+                    ));
+                }
             }
         }
         let (avg_w, code_100, rs_n) = compute_guide_readability_stats(&raw);
-        let tier1_target = TIER1_MD_GUIDES.iter().find(|(p, _)| *p == guide.repo_path).map(|(_, t)| *t);
         let tier_tag = if tier1_target.is_some() { "tier1" } else { "tier2" };
         println!(
             "docs-site readability ({tier_tag}): {}: avg_sentence={avg_w:.1} words, code_per_100w={code_100:.1}, rs_refs={rs_n}",
@@ -897,8 +906,15 @@ pub fn check_guide_readability(root: &Path) -> Result<(), String> {
         check_audience_banner(&repo_path, &raw, tier1_target.is_some(), &mut violations);
         if let Some(target) = tier1_target {
             enforce_tier1_ceilings(&repo_path, Some(words), avg_w, code_100, rs_n, target, &mut violations);
-        } else if rs_n > 0 {
-            violations.push(format!("{repo_path}: Tier 2 user reference contains {rs_n} `.rs` source reference(s)"));
+        } else {
+            if rs_n > 0 {
+                violations.push(format!("{repo_path}: Tier 2 user reference contains {rs_n} `.rs` source reference(s)"));
+            }
+            if let Some(repo_pat) = find_html_repo_internal_path(&raw) {
+                violations.push(format!(
+                    "{repo_path}: Tier 2 user reference contains repo-internal path `{repo_pat}` (keep crate/workspace paths in Tier 3 evidence docs)"
+                ));
+            }
         }
     }
     if let Some(first) = violations.first() {
@@ -1138,6 +1154,57 @@ fn is_word_boundary_byte(b: Option<u8>) -> bool {
     !matches!(b, Some(b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_'))
 }
 
+fn find_repo_internal_path(text: &str) -> Option<&'static str> {
+    let bytes = text.as_bytes();
+    for prefix in ["crates/", "apps/", "xtask/"] {
+        for (pos, _) in text.match_indices(prefix) {
+            let prev = pos.checked_sub(1).and_then(|p| bytes.get(p).copied());
+            let boundary = prev.is_none_or(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'-'));
+            if boundary {
+                return Some(prefix);
+            }
+        }
+    }
+    None
+}
+
+fn find_html_repo_internal_path(raw: &str) -> Option<&'static str> {
+    let (mut rest, mut raw_skip_depth) = (raw, 0usize);
+    while let Some((before_lt, after_lt)) = rest.split_once('<') {
+        if raw_skip_depth == 0
+            && let Some(hit) = find_repo_internal_path(before_lt)
+        {
+            return Some(hit);
+        }
+        if !is_html_tag_start(after_lt) {
+            rest = after_lt;
+            continue;
+        }
+        if let Some(after_c) = after_lt.strip_prefix("!--") {
+            rest = find_html_comment_end(after_c).and_then(|e| after_c.get(e..)).unwrap_or("");
+            continue;
+        }
+        let Some((tag_body, tail)) = find_html_tag_close(after_lt).and_then(|e| after_lt.split_at_checked(e)) else {
+            break;
+        };
+        rest = tail.strip_prefix('>').unwrap_or(tail);
+        let trimmed = tag_body.trim();
+        let is_close = trimmed.starts_with('/');
+        let tag = extract_html_tag_name(trimmed).to_ascii_lowercase();
+        if matches!(tag.as_str(), "script" | "style") {
+            if is_close {
+                raw_skip_depth = raw_skip_depth.saturating_sub(1);
+            } else if !trimmed.ends_with('/') {
+                raw_skip_depth += 1;
+            }
+        }
+    }
+    if raw_skip_depth == 0 {
+        return find_repo_internal_path(rest);
+    }
+    None
+}
+
 fn find_forbidden_guide_id(line: &str) -> Option<&str> {
     let b = line.as_bytes();
     for i in 0..b.len() {
@@ -1356,5 +1423,34 @@ mod tests {
                 && tier_v[0].contains("pzfx-format-specification.html")
                 && tier_v[1].contains("<!-- Audience: Tier 2")
         );
+
+        let t2 = TestDir::new("docs-tier2-repo-paths");
+        t2.write(
+            "docs/reference/analyses.md",
+            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSafe `subcrates/demo` and `web-apps/demo` prose describing statistical computation details cleanly for scientists.\n",
+        );
+        t2.write(
+            "docs/privacy.html",
+            "<!doctype html>\n<!-- Audience: Tier 2 Technical Reference -->\n<html lang=\"en\"><body><main><p>Safe desktop-apps/demo text describing privacy handling clearly.</p></main></body></html>\n",
+        );
+        assert!(super::check_guide_readability(t2.path()).is_ok());
+
+        t2.write(
+            "docs/reference/analyses.md",
+            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nOracles live in `crates/stats/tests/reference/r23_stats_oracles.json`.\n",
+        );
+        let err_md = super::check_guide_readability(t2.path()).unwrap_err();
+        assert!(err_md.contains("Tier 2 user reference contains repo-internal path `crates/`"), "{err_md}");
+
+        t2.write(
+            "docs/reference/analyses.md",
+            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nClean technical reference paragraph explaining curve fitting calculations clearly.\n",
+        );
+        t2.write(
+            "docs/privacy.html",
+            "<!doctype html>\n<!-- Audience: Tier 2 Technical Reference -->\n<html lang=\"en\"><body><main><p>See apps/curvebook/src/main.</p></main></body></html>\n",
+        );
+        let err_html = super::check_guide_readability(t2.path()).unwrap_err();
+        assert!(err_html.contains("Tier 2 user reference contains repo-internal path `apps/`"), "{err_html}");
     }
 }

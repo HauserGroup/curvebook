@@ -466,251 +466,280 @@ const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
     ("xtask", "r12_docs_site"),
 ];
 
-// Bounded grandfathered allowlist of legacy `rNN_*` / `audit_*` test files present at `c5f5f96`
-// (`TA-3`/`DE-15`/`OS-14`/`R19c-4`). Never append to this list; rename or remove entries over time.
-const GRANDFATHERED_LEGACY_TEST_FILES: &[&str] = &[
-    "apps/curvebook-cli/tests/cli_suite/audit_p8_cli.rs",
-    "apps/curvebook-cli/tests/cli_suite/audit_r1_s3b.rs",
-    "apps/curvebook-cli/tests/cli_suite/audit_r1_s4a_x1_03.rs",
-    "apps/curvebook-cli/tests/cli_suite/audit_r1_s4b_cli_info.rs",
-    "apps/curvebook-cli/tests/cli_suite/audit_r1_s4c_s12_10.rs",
-    "apps/curvebook-cli/tests/cli_suite/audit_r2_s12.rs",
-    "apps/curvebook-cli/tests/cli_suite/r12_8_pzfx_landing_page.rs",
-    "apps/curvebook-cli/tests/cli_suite/r16_5_cli_and_callers.rs",
-    "apps/curvebook-cli/tests/cli_suite/r17_1_cli_xlsx.rs",
-    "apps/curvebook-cli/tests/cli_suite/r17_4_stdio_workflows.rs",
-    "apps/curvebook-cli/tests/cli_suite/r17_5_cli_warnings.rs",
-    "apps/curvebook-cli/tests/cli_suite/r23_wave3a_cli.rs",
-    "apps/curvebook-cli/tests/cli_suite/r45_robust_cli.rs",
-    "apps/curvebook-cli/tests/cli_suite/r73_mcp_surface_and_headless.rs",
-    "apps/curvebook/tests/desktop_perf_suite/r10_29_desktop_import_export.rs",
-    "apps/curvebook/tests/desktop_perf_suite/r10_command_routing.rs",
-    "apps/curvebook/tests/desktop_perf_suite/r17_3_perf_scenarios.rs",
-    "apps/curvebook/tests/desktop_suite/audit_p8_sec19.rs",
-    "apps/curvebook/tests/desktop_suite/audit_r2_desktop_host.rs",
-    "apps/curvebook/tests/desktop_suite/audit_w1_sec19_s1.rs",
-    "apps/curvebook/tests/desktop_suite/r15_1_host_backend.rs",
-    "apps/curvebook/tests/desktop_suite/r15_2_live_control_grid.rs",
-    "apps/curvebook/tests/desktop_suite/r15_3_menus_chrome.rs",
-    "apps/curvebook/tests/desktop_suite/r17_1_dnd_and_paste.rs",
-    "apps/curvebook/tests/desktop_suite/r17_1_drop_import_prompt.rs",
-    "apps/curvebook/tests/desktop_suite/r17_3_idle_repaint.rs",
-    "apps/curvebook/tests/desktop_suite/r73_shared_window.rs",
-    "crates/chart/tests/chart_suite/audit_p4_sec09.rs",
-    "crates/chart/tests/chart_suite/audit_r1_s3b_xy.rs",
-    "crates/chart/tests/chart_suite/audit_r1_s4a_chart_col.rs",
-    "crates/chart/tests/chart_suite/audit_r1_s4a_chart_xy.rs",
-    "crates/chart/tests/chart_suite/audit_r1_s4b_chart_scales.rs",
-    "crates/chart/tests/chart_suite/audit_r2_s08_s09.rs",
-    "crates/chart/tests/chart_suite/r1019_format_determinism.rs",
-    "crates/chart/tests/chart_suite/r1019_typeset_equations.rs",
-    "crates/chart/tests/chart_suite/r13_phase_a_charts.rs",
-    "crates/chart/tests/chart_suite/r18_6_simple_logistic_overlay.rs",
-    "crates/chart/tests/chart_suite/r20_5_fit_summary_autoranging.rs",
-    "crates/chart/tests/chart_suite/r23_wave3b_diagnostics_and_distributions.rs",
-    "crates/doc/tests/doc_suite/audit_foundation_doc.rs",
-    "crates/doc/tests/doc_suite/audit_r1_s4a.rs",
-    "crates/doc/tests/doc_suite/audit_r1_s4b_doc.rs",
-    "crates/doc/tests/doc_suite/audit_r1_s4b_doc_fmt.rs",
-    "crates/doc/tests/doc_suite/audit_r2_s05_s07.rs",
-    "crates/doc/tests/doc_suite/audit_sec02.rs",
-    "crates/engine/tests/core_suite/audit_da02_engine_fixes.rs",
-    "crates/engine/tests/core_suite/audit_engine_analysis_fixes.rs",
-    "crates/engine/tests/core_suite/audit_engine_core_fixes.rs",
-    "crates/engine/tests/core_suite/audit_fa_x2_01_paste_link.rs",
-    "crates/engine/tests/core_suite/audit_methods_report_fixes.rs",
-    "crates/engine/tests/core_suite/audit_p5_sec11.rs",
-    "crates/engine/tests/core_suite/audit_p5_sec12.rs",
-    "crates/engine/tests/core_suite/audit_p5_x2.rs",
-    "crates/engine/tests/core_suite/audit_r1_s3b.rs",
-    "crates/engine/tests/core_suite/audit_r1_s3b_eng_links.rs",
-    "crates/engine/tests/core_suite/audit_r1_s4a_eng.rs",
-    "crates/engine/tests/core_suite/audit_r1_s4a_x1_03.rs",
-    "crates/engine/tests/core_suite/audit_r1_s4b_eng.rs",
-    "crates/engine/tests/core_suite/audit_r2_s05_s07.rs",
-    "crates/engine/tests/core_suite/r13_7_image_commands.rs",
-    "crates/engine/tests/core_suite/r13_phase_a_commands.rs",
-    "crates/engine/tests/core_suite/r14_6_alpha1_project_upgrade.rs",
-    "crates/engine/tests/core_suite/r16_5_deprecation_and_migration.rs",
-    "crates/engine/tests/core_suite/r17_1_import_xlsx_and_paste.rs",
-    "crates/engine/tests/core_suite/r17_2_export_interop.rs",
-    "crates/engine/tests/core_suite/r17_5_import_warning_propagation.rs",
-    "crates/engine/tests/core_suite/r17_7_end_to_end.rs",
-    "crates/engine/tests/core_suite/r18_1_solver_weighting_rout_e2e.rs",
-    "crates/engine/tests/core_suite/r18_2_identifiability_compare.rs",
-    "crates/engine/tests/core_suite/r18_6_simple_logistic_engine.rs",
-    "crates/engine/tests/core_suite/r18_7_spline_lowess_e2e.rs",
-    "crates/engine/tests/core_suite/r19_2_levene_engine.rs",
-    "crates/engine/tests/core_suite/r19_4_methods_report_observation_accounting.rs",
-    "crates/engine/tests/core_suite/r19_5_pending_fit_export.rs",
-    "crates/engine/tests/core_suite/r23_wave3a_engine.rs",
-    "crates/engine/tests/core_suite/r45_robust_e2e.rs",
-    "crates/engine/tests/core_suite/r63_select_and_transform.rs",
-    "crates/engine/tests/core_suite/wave22_integration.rs",
-    "crates/fit/tests/core_suite/audit_dsl_fixes.rs",
-    "crates/fit/tests/core_suite/audit_p3_sec07.rs",
-    "crates/fit/tests/core_suite/audit_p3_sec08.rs",
-    "crates/fit/tests/core_suite/audit_r1_s4a_fit.rs",
-    "crates/fit/tests/core_suite/audit_r1_s4b_fit.rs",
-    "crates/fit/tests/core_suite/audit_r2_s03.rs",
-    "crates/fit/tests/core_suite/audit_solver_fixes.rs",
-    "crates/fit/tests/core_suite/audit_wave2_regressions.rs",
-    "crates/fit/tests/core_suite/r017_cleanroom_oracles.rs",
-    "crates/fit/tests/core_suite/r13_1_d1_oracles.rs",
-    "crates/fit/tests/core_suite/r13_9_dataset_display_labels.rs",
-    "crates/fit/tests/core_suite/r45_robust_suppression.rs",
-    "crates/fit/tests/core_suite/r46_library_oracles.rs",
-    "crates/fit/tests/core_suite/r46_linear_oracles.rs",
-    "crates/fit/tests/core_suite/r46_shapiro_rk45_oracles.rs",
-    "crates/fit/tests/core_suite/r46_solver_oracles.rs",
-    "crates/format/tests/format_suite/audit_p3_sec04.rs",
-    "crates/format/tests/format_suite/audit_r1_s4a.rs",
-    "crates/format/tests/format_suite/audit_r1_s4a_x1_03.rs",
-    "crates/format/tests/format_suite/audit_r1_s4b_doc_fmt.rs",
-    "crates/format/tests/format_suite/audit_r1_s4b_format.rs",
-    "crates/format/tests/format_suite/audit_r1_s4b_recovery.rs",
-    "crates/format/tests/format_suite/audit_r2_s01_s06.rs",
-    "crates/format/tests/format_suite/audit_w1_sec04_s1.rs",
-    "crates/format/tests/format_suite/audit_wave1_format_io.rs",
-    "crates/format/tests/format_suite/r13_7_image_assets.rs",
-    "crates/format/tests/format_suite/r17_1_xlsx_and_csv.rs",
-    "crates/format/tests/format_suite/r17_5_legacy_import_hardening.rs",
-    "crates/format/tests/format_suite/r17_6_xlsx_uncached_formulas.rs",
-    "crates/format/tests/format_suite/r17_7_import_and_schema_v8.rs",
-    "crates/math/tests/math_suite/audit_foundation_math.rs",
-    "crates/math/tests/math_suite/audit_r1_s4a_math.rs",
-    "crates/math/tests/math_suite/audit_r1_s4b_math.rs",
-    "crates/math/tests/math_suite/audit_r1_s4b_math_spec.rs",
-    "crates/math/tests/math_suite/audit_r1_s4c_math.rs",
-    "crates/math/tests/math_suite/audit_sec01_math.rs",
-    "crates/mcp/tests/mcp_suite/audit_mcp_live_formats.rs",
-    "crates/mcp/tests/mcp_suite/audit_mcp_protocol.rs",
-    "crates/mcp/tests/mcp_suite/audit_p8_sec21.rs",
-    "crates/mcp/tests/mcp_suite/audit_r1_s3b.rs",
-    "crates/mcp/tests/mcp_suite/audit_r1_s4a_mcp_formats.rs",
-    "crates/mcp/tests/mcp_suite/audit_r1_s4a_x1_03.rs",
-    "crates/mcp/tests/mcp_suite/audit_r2_s12.rs",
-    "crates/mcp/tests/mcp_suite/audit_w1_x1_01.rs",
-    "crates/mcp/tests/mcp_suite/r17_1_mcp_xlsx.rs",
-    "crates/mcp/tests/mcp_suite/r17_4_mcp_usability.rs",
-    "crates/mcp/tests/mcp_suite/r19_5_mcp_export_warnings.rs",
-    "crates/mcp/tests/mcp_suite/r23_wave3a_mcp.rs",
-    "crates/mcp/tests/mcp_suite/r45_robust_mcp.rs",
-    "crates/palette/tests/palette_suite/audit_r1_s4b_palette.rs",
-    "crates/palette/tests/palette_suite/audit_sec01_palette.rs",
-    "crates/pdf/tests/pdf_suite/audit_p4_sec10.rs",
-    "crates/pdf/tests/pdf_suite/audit_r1_s4b_s09.rs",
-    "crates/pdf/tests/pdf_suite/r1019_format_determinism.rs",
-    "crates/platform/tests/audit_sec01_platform.rs",
-    "crates/render/tests/render_suite/audit_p4_sec10.rs",
-    "crates/render/tests/render_suite/audit_r1_s4b_s09.rs",
-    "crates/render/tests/render_suite/audit_r2_s08_s09.rs",
-    "crates/render/tests/render_suite/r1019_format_determinism.rs",
-    "crates/stats/tests/core_suite/audit_anova_multiplicity_fixes.rs",
-    "crates/stats/tests/core_suite/audit_cat_roc_pow_fixes.rs",
-    "crates/stats/tests/core_suite/audit_contracts_and_guards.rs",
-    "crates/stats/tests/core_suite/audit_reg_surv_mv_fixes.rs",
-    "crates/stats/tests/core_suite/audit_twogroup_col_fixes.rs",
-    "crates/stats/tests/core_suite/r017_lilliefors_oracles.rs",
-    "crates/stats/tests/core_suite/r1010_pvalue_stack_oracles.rs",
-    "crates/stats/tests/core_suite/r1011_cld_piepho_oracles.rs",
-    "crates/stats/tests/core_suite/r13_2_survival_group_exclusion.rs",
-    "crates/stats/tests/core_suite/r19_2_levene_edge_cases.rs",
-    "crates/stats/tests/core_suite/r34_unstructured_reml_oracles.rs",
-    "crates/stats/tests/core_suite/r35_anova_reml_oracles.rs",
-    "crates/stats/tests/core_suite/r35_power_multiplicity_oracles.rs",
-    "crates/stats/tests/core_suite/r35_survival_twogroup_oracles.rs",
-    "crates/stats/tests/core_suite/r36_rm_reml_oracles.rs",
-    "crates/stats/tests/core_suite/wave21_r97_r912_clustering.rs",
-    "crates/svg/tests/svg_suite/audit_p4_sec10.rs",
-    "crates/svg/tests/svg_suite/audit_r1_s4b_s09.rs",
-    "crates/svg/tests/svg_suite/r1019_format_determinism.rs",
-    "crates/text/tests/r10_ui_shaping.rs",
-    "crates/text/tests/text_suite/audit_p4_sec10.rs",
-    "crates/text/tests/text_suite/audit_r1_s4b_s09.rs",
-    "crates/text/tests/text_suite/audit_r1_s4c_text.rs",
-    "crates/text/tests/text_suite/audit_r2_s08_s09.rs",
-    "crates/tools/tests/tools_suite/audit_r1_s4b_tools.rs",
-    "crates/tools/tests/tools_suite/audit_r2_s08_s09.rs",
-    "crates/transform/tests/transform_suite/audit_r1_s4a.rs",
-    "crates/transform/tests/transform_suite/audit_r1_s4b_transform.rs",
-    "crates/transform/tests/transform_suite/audit_r1_s4b_transform_s3.rs",
-    "crates/transform/tests/transform_suite/audit_r2_s04.rs",
-    "crates/transform/tests/transform_suite/audit_w2_sec03_fixes.rs",
-    "crates/transform/tests/transform_suite/audit_w2_transform_ops.rs",
-    "crates/transform/tests/transform_suite/r17_7_auc.rs",
-    "crates/transform/tests/transform_suite/r17_7_plate_origins.rs",
-    "crates/transform/tests/transform_suite/r63_window_and_conditional.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_23_beta_desktop_gaps.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_23_shortcuts_and_copy.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_26_workflow_run_self_test.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_27_gap_sweep_controls.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_27_layout_theme_paths.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_28_graph_gaps.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_28_modal_gaps.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_core_and_spike.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_human_wf_scaffold_smoke.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_phase7_gates.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_w7_mv_ui.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r10_w7_r36_rm_reml.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r13_10_format_graph_controls.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r13_8_desktop_views_p1.rs",
-    "crates/ui-egui/tests/r10_perf_suite/r13_8_desktop_views_p2.rs",
-    "crates/ui-egui/tests/r15_2_anova_and_1m_bench.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_da_06_hosts.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_p6_atomic_undo.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_p6_sec13.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_p6_sec14.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_p6_sec15.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_p7_sec16.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_p7_sec17.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_p7_sec18.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_p8_web_vws.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_r1_s4b_ui.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_r1_s4c_s10_09.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_r2_s10.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_w1_sec13_01.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_w1_sec18_01_export.rs",
-    "crates/ui-egui/tests/r15_shell_suite/audit_w1_sec18_modals.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_1_driver_and_i18n.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_1_host_inspect_raster.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_2_anova_coexist.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_2_column_grid.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_3_stage_canvas.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_3_studio_footer.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_3_top_chrome.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_3_welcome_nav.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_4_graph_and_app_modals.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_4_grids_and_ingestion.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_4_r10_23_egui_gaps.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_4_stats_fit_power.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_6_phase1_pipeline.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_grid_vars.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_info_graph.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_sci_modals.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_shell_import_cleanup.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_7_gui_addendum.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_8_curated_menus.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r15_9_visual_design_tokens.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r16_19_growable_dropdown.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r17_1_xlsx_and_paste.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r17_3_kittest_idle.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r17_7_plate_auc_gui.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r18_5_linear_deming.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r18_7_spline_lowess.rs",
-    "crates/ui-egui/tests/r15_shell_suite/r19_2_levene_ui.rs",
-    "xtask/tests/r12_docs_site.rs",
-    "xtask/tests/xtask_suite/audit_p9_sec22.rs",
-    "xtask/tests/xtask_suite/audit_p9_sec23.rs",
-    "xtask/tests/xtask_suite/audit_r2_s13.rs",
-    "xtask/tests/xtask_suite/r014_release_channel.rs",
-    "xtask/tests/xtask_suite/r026_release_scan.rs",
-    "xtask/tests/xtask_suite/r028_beta_assets.rs",
-    "xtask/tests/xtask_suite/r032_decoupled_gates.rs",
+// Bounded grandfathered allowlist of legacy `rNN_*` / `audit_*` / `wave*` / `gap_*` test files
+// with capped `#[test]` counts (`T2E-4` / Structural Fix #4). Never append or grow counts;
+// rename or remove entries over time.
+const GRANDFATHERED_LEGACY_TEST_FILES: &[(&str, usize)] = &[
+    ("apps/curvebook-cli/tests/cli_suite/audit_p8_cli.rs", 5),
+    ("apps/curvebook-cli/tests/cli_suite/audit_r1_s3b.rs", 2),
+    ("apps/curvebook-cli/tests/cli_suite/audit_r1_s4a_x1_03.rs", 2),
+    ("apps/curvebook-cli/tests/cli_suite/audit_r1_s4b_cli_info.rs", 1),
+    ("apps/curvebook-cli/tests/cli_suite/audit_r1_s4c_s12_10.rs", 4),
+    ("apps/curvebook-cli/tests/cli_suite/audit_r2_s12.rs", 6),
+    ("apps/curvebook-cli/tests/cli_suite/r12_8_pzfx_landing_page.rs", 6),
+    ("apps/curvebook-cli/tests/cli_suite/r16_5_cli_and_callers.rs", 3),
+    ("apps/curvebook-cli/tests/cli_suite/r17_1_cli_xlsx.rs", 2),
+    ("apps/curvebook-cli/tests/cli_suite/r17_4_stdio_workflows.rs", 1),
+    ("apps/curvebook-cli/tests/cli_suite/r17_5_cli_warnings.rs", 2),
+    ("apps/curvebook-cli/tests/cli_suite/r23_wave3a_cli.rs", 3),
+    ("apps/curvebook-cli/tests/cli_suite/r45_robust_cli.rs", 1),
+    ("apps/curvebook-cli/tests/cli_suite/r73_mcp_surface_and_headless.rs", 5),
+    ("apps/curvebook/tests/desktop_perf_suite/r10_29_desktop_import_export.rs", 8),
+    ("apps/curvebook/tests/desktop_perf_suite/r10_command_routing.rs", 10),
+    ("apps/curvebook/tests/desktop_perf_suite/r17_3_perf_scenarios.rs", 1),
+    ("apps/curvebook/tests/desktop_suite/audit_p8_sec19.rs", 6),
+    ("apps/curvebook/tests/desktop_suite/audit_r2_desktop_host.rs", 9),
+    ("apps/curvebook/tests/desktop_suite/audit_w1_sec19_s1.rs", 5),
+    ("apps/curvebook/tests/desktop_suite/gap_desktop_fixes.rs", 7),
+    ("apps/curvebook/tests/desktop_suite/r15_1_host_backend.rs", 8),
+    ("apps/curvebook/tests/desktop_suite/r15_2_live_control_grid.rs", 1),
+    ("apps/curvebook/tests/desktop_suite/r15_3_menus_chrome.rs", 5),
+    ("apps/curvebook/tests/desktop_suite/r17_1_dnd_and_paste.rs", 4),
+    ("apps/curvebook/tests/desktop_suite/r17_1_drop_import_prompt.rs", 5),
+    ("apps/curvebook/tests/desktop_suite/r17_3_idle_repaint.rs", 6),
+    ("apps/curvebook/tests/desktop_suite/r73_shared_window.rs", 5),
+    ("crates/chart/tests/chart_suite/audit_p4_sec09.rs", 9),
+    ("crates/chart/tests/chart_suite/audit_r1_s3b_xy.rs", 5),
+    ("crates/chart/tests/chart_suite/audit_r1_s4a_chart_col.rs", 5),
+    ("crates/chart/tests/chart_suite/audit_r1_s4a_chart_xy.rs", 7),
+    ("crates/chart/tests/chart_suite/audit_r1_s4b_chart_scales.rs", 3),
+    ("crates/chart/tests/chart_suite/audit_r2_s08_s09.rs", 8),
+    ("crates/chart/tests/chart_suite/r1019_format_determinism.rs", 3),
+    ("crates/chart/tests/chart_suite/r1019_typeset_equations.rs", 8),
+    ("crates/chart/tests/chart_suite/r13_phase_a_charts.rs", 7),
+    ("crates/chart/tests/chart_suite/r18_6_simple_logistic_overlay.rs", 3),
+    ("crates/chart/tests/chart_suite/r20_5_fit_summary_autoranging.rs", 5),
+    ("crates/chart/tests/chart_suite/r23_wave3b_diagnostics_and_distributions.rs", 9),
+    ("crates/doc/tests/doc_suite/audit_foundation_doc.rs", 2),
+    ("crates/doc/tests/doc_suite/audit_r1_s4a.rs", 2),
+    ("crates/doc/tests/doc_suite/audit_r1_s4b_doc.rs", 1),
+    ("crates/doc/tests/doc_suite/audit_r1_s4b_doc_fmt.rs", 3),
+    ("crates/doc/tests/doc_suite/audit_r2_s05_s07.rs", 8),
+    ("crates/doc/tests/doc_suite/audit_sec02.rs", 14),
+    ("crates/engine/tests/core_suite/audit_da02_engine_fixes.rs", 8),
+    ("crates/engine/tests/core_suite/audit_engine_analysis_fixes.rs", 11),
+    ("crates/engine/tests/core_suite/audit_engine_core_fixes.rs", 16),
+    ("crates/engine/tests/core_suite/audit_fa_x2_01_paste_link.rs", 3),
+    ("crates/engine/tests/core_suite/audit_methods_report_fixes.rs", 12),
+    ("crates/engine/tests/core_suite/audit_p5_sec11.rs", 11),
+    ("crates/engine/tests/core_suite/audit_p5_sec12.rs", 12),
+    ("crates/engine/tests/core_suite/audit_p5_x2.rs", 7),
+    ("crates/engine/tests/core_suite/audit_r1_s3b.rs", 3),
+    ("crates/engine/tests/core_suite/audit_r1_s3b_eng_links.rs", 5),
+    ("crates/engine/tests/core_suite/audit_r1_s4a_eng.rs", 4),
+    ("crates/engine/tests/core_suite/audit_r1_s4a_x1_03.rs", 2),
+    ("crates/engine/tests/core_suite/audit_r1_s4b_eng.rs", 6),
+    ("crates/engine/tests/core_suite/audit_r2_s05_s07.rs", 19),
+    ("crates/engine/tests/core_suite/r13_7_image_commands.rs", 3),
+    ("crates/engine/tests/core_suite/r13_phase_a_commands.rs", 6),
+    ("crates/engine/tests/core_suite/r14_6_alpha1_project_upgrade.rs", 2),
+    ("crates/engine/tests/core_suite/r16_5_deprecation_and_migration.rs", 4),
+    ("crates/engine/tests/core_suite/r17_1_import_xlsx_and_paste.rs", 2),
+    ("crates/engine/tests/core_suite/r17_2_export_interop.rs", 1),
+    ("crates/engine/tests/core_suite/r17_5_import_warning_propagation.rs", 3),
+    ("crates/engine/tests/core_suite/r17_7_end_to_end.rs", 3),
+    ("crates/engine/tests/core_suite/r18_1_solver_weighting_rout_e2e.rs", 2),
+    ("crates/engine/tests/core_suite/r18_2_identifiability_compare.rs", 2),
+    ("crates/engine/tests/core_suite/r18_6_simple_logistic_engine.rs", 2),
+    ("crates/engine/tests/core_suite/r18_7_spline_lowess_e2e.rs", 1),
+    ("crates/engine/tests/core_suite/r19_2_levene_engine.rs", 4),
+    ("crates/engine/tests/core_suite/r19_4_methods_report_observation_accounting.rs", 11),
+    ("crates/engine/tests/core_suite/r19_5_pending_fit_export.rs", 3),
+    ("crates/engine/tests/core_suite/r45_robust_e2e.rs", 4),
+    ("crates/engine/tests/core_suite/r63_select_and_transform.rs", 1),
+    ("crates/engine/tests/core_suite/wave22_integration.rs", 6),
+    ("crates/fit/tests/core_suite/audit_dsl_fixes.rs", 11),
+    ("crates/fit/tests/core_suite/audit_p3_sec07.rs", 16),
+    ("crates/fit/tests/core_suite/audit_p3_sec08.rs", 12),
+    ("crates/fit/tests/core_suite/audit_r1_s4a_fit.rs", 7),
+    ("crates/fit/tests/core_suite/audit_r1_s4b_fit.rs", 6),
+    ("crates/fit/tests/core_suite/audit_r2_s03.rs", 10),
+    ("crates/fit/tests/core_suite/audit_solver_fixes.rs", 20),
+    ("crates/fit/tests/core_suite/audit_wave2_regressions.rs", 3),
+    ("crates/fit/tests/core_suite/r017_cleanroom_oracles.rs", 4),
+    ("crates/fit/tests/core_suite/r13_1_d1_oracles.rs", 4),
+    ("crates/fit/tests/core_suite/r13_9_dataset_display_labels.rs", 5),
+    ("crates/fit/tests/core_suite/r45_robust_suppression.rs", 5),
+    ("crates/fit/tests/core_suite/r46_library_oracles.rs", 10),
+    ("crates/fit/tests/core_suite/r46_linear_oracles.rs", 7),
+    ("crates/fit/tests/core_suite/r46_shapiro_rk45_oracles.rs", 4),
+    ("crates/fit/tests/core_suite/r46_solver_oracles.rs", 6),
+    ("crates/format/tests/format_suite/audit_p3_sec04.rs", 10),
+    ("crates/format/tests/format_suite/audit_r1_s4a.rs", 3),
+    ("crates/format/tests/format_suite/audit_r1_s4a_x1_03.rs", 2),
+    ("crates/format/tests/format_suite/audit_r1_s4b_doc_fmt.rs", 2),
+    ("crates/format/tests/format_suite/audit_r1_s4b_format.rs", 3),
+    ("crates/format/tests/format_suite/audit_r1_s4b_recovery.rs", 6),
+    ("crates/format/tests/format_suite/audit_r2_s01_s06.rs", 15),
+    ("crates/format/tests/format_suite/audit_w1_sec04_s1.rs", 6),
+    ("crates/format/tests/format_suite/audit_wave1_format_io.rs", 7),
+    ("crates/format/tests/format_suite/r13_7_image_assets.rs", 4),
+    ("crates/format/tests/format_suite/r17_1_xlsx_and_csv.rs", 4),
+    ("crates/format/tests/format_suite/r17_5_legacy_import_hardening.rs", 4),
+    ("crates/format/tests/format_suite/r17_6_xlsx_uncached_formulas.rs", 3),
+    ("crates/format/tests/format_suite/r17_7_import_and_schema_v8.rs", 8),
+    ("crates/math/tests/math_suite/audit_foundation_math.rs", 6),
+    ("crates/math/tests/math_suite/audit_r1_s4a_math.rs", 2),
+    ("crates/math/tests/math_suite/audit_r1_s4b_math.rs", 2),
+    ("crates/math/tests/math_suite/audit_r1_s4b_math_spec.rs", 4),
+    ("crates/math/tests/math_suite/audit_r1_s4c_math.rs", 1),
+    ("crates/math/tests/math_suite/audit_sec01_math.rs", 20),
+    ("crates/mcp/tests/mcp_suite/audit_mcp_live_formats.rs", 10),
+    ("crates/mcp/tests/mcp_suite/audit_mcp_protocol.rs", 5),
+    ("crates/mcp/tests/mcp_suite/audit_p8_sec21.rs", 5),
+    ("crates/mcp/tests/mcp_suite/audit_r1_s3b.rs", 1),
+    ("crates/mcp/tests/mcp_suite/audit_r1_s4a_mcp_formats.rs", 8),
+    ("crates/mcp/tests/mcp_suite/audit_r1_s4a_x1_03.rs", 2),
+    ("crates/mcp/tests/mcp_suite/audit_r2_s12.rs", 6),
+    ("crates/mcp/tests/mcp_suite/audit_w1_x1_01.rs", 1),
+    ("crates/mcp/tests/mcp_suite/r17_1_mcp_xlsx.rs", 3),
+    ("crates/mcp/tests/mcp_suite/r17_4_mcp_usability.rs", 4),
+    ("crates/mcp/tests/mcp_suite/r19_5_mcp_export_warnings.rs", 3),
+    ("crates/mcp/tests/mcp_suite/r45_robust_mcp.rs", 1),
+    ("crates/palette/tests/palette_suite/audit_r1_s4b_palette.rs", 5),
+    ("crates/palette/tests/palette_suite/audit_sec01_palette.rs", 3),
+    ("crates/pdf/tests/pdf_suite/audit_p4_sec10.rs", 4),
+    ("crates/pdf/tests/pdf_suite/audit_r1_s4b_s09.rs", 3),
+    ("crates/pdf/tests/pdf_suite/r1019_format_determinism.rs", 3),
+    ("crates/platform/tests/audit_sec01_platform.rs", 4),
+    ("crates/render/tests/render_suite/audit_p4_sec10.rs", 3),
+    ("crates/render/tests/render_suite/audit_r1_s4b_s09.rs", 2),
+    ("crates/render/tests/render_suite/audit_r2_s08_s09.rs", 2),
+    ("crates/render/tests/render_suite/r1019_format_determinism.rs", 3),
+    ("crates/stats/tests/core_suite/audit_anova_multiplicity_fixes.rs", 19),
+    ("crates/stats/tests/core_suite/audit_cat_roc_pow_fixes.rs", 12),
+    ("crates/stats/tests/core_suite/audit_contracts_and_guards.rs", 4),
+    ("crates/stats/tests/core_suite/audit_reg_surv_mv_fixes.rs", 11),
+    ("crates/stats/tests/core_suite/audit_twogroup_col_fixes.rs", 10),
+    ("crates/stats/tests/core_suite/r017_lilliefors_oracles.rs", 3),
+    ("crates/stats/tests/core_suite/r1010_pvalue_stack_oracles.rs", 7),
+    ("crates/stats/tests/core_suite/r1011_cld_piepho_oracles.rs", 12),
+    ("crates/stats/tests/core_suite/r13_2_survival_group_exclusion.rs", 7),
+    ("crates/stats/tests/core_suite/r19_2_levene_edge_cases.rs", 3),
+    ("crates/stats/tests/core_suite/r34_unstructured_reml_oracles.rs", 12),
+    ("crates/stats/tests/core_suite/r35_anova_reml_oracles.rs", 9),
+    ("crates/stats/tests/core_suite/r35_power_multiplicity_oracles.rs", 7),
+    ("crates/stats/tests/core_suite/r35_survival_twogroup_oracles.rs", 8),
+    ("crates/stats/tests/core_suite/r36_rm_reml_oracles.rs", 5),
+    ("crates/stats/tests/core_suite/wave21_r97_r912_clustering.rs", 9),
+    ("crates/svg/tests/svg_suite/audit_p4_sec10.rs", 1),
+    ("crates/svg/tests/svg_suite/audit_r1_s4b_s09.rs", 2),
+    ("crates/svg/tests/svg_suite/r1019_format_determinism.rs", 3),
+    ("crates/text/tests/r10_ui_shaping.rs", 10),
+    ("crates/text/tests/text_suite/audit_p4_sec10.rs", 4),
+    ("crates/text/tests/text_suite/audit_r1_s4b_s09.rs", 3),
+    ("crates/text/tests/text_suite/audit_r1_s4c_text.rs", 5),
+    ("crates/text/tests/text_suite/audit_r2_s08_s09.rs", 1),
+    ("crates/tools/tests/tools_suite/audit_r1_s4b_tools.rs", 4),
+    ("crates/tools/tests/tools_suite/audit_r2_s08_s09.rs", 1),
+    ("crates/transform/tests/transform_suite/audit_r1_s4a.rs", 7),
+    ("crates/transform/tests/transform_suite/audit_r1_s4b_transform.rs", 3),
+    ("crates/transform/tests/transform_suite/audit_r1_s4b_transform_s3.rs", 4),
+    ("crates/transform/tests/transform_suite/audit_r2_s04.rs", 15),
+    ("crates/transform/tests/transform_suite/audit_w2_sec03_fixes.rs", 15),
+    ("crates/transform/tests/transform_suite/audit_w2_transform_ops.rs", 10),
+    ("crates/transform/tests/transform_suite/r17_7_auc.rs", 10),
+    ("crates/transform/tests/transform_suite/r17_7_plate_origins.rs", 9),
+    ("crates/transform/tests/transform_suite/r63_window_and_conditional.rs", 8),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_23_beta_desktop_gaps.rs", 3),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_23_shortcuts_and_copy.rs", 6),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_26_workflow_run_self_test.rs", 6),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_27_gap_sweep_controls.rs", 4),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_27_layout_theme_paths.rs", 3),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_28_graph_gaps.rs", 6),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_28_modal_gaps.rs", 7),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_core_and_spike.rs", 6),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_human_wf_scaffold_smoke.rs", 2),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_phase7_gates.rs", 6),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_w7_mv_ui.rs", 5),
+    ("crates/ui-egui/tests/r10_perf_suite/r10_w7_r36_rm_reml.rs", 6),
+    ("crates/ui-egui/tests/r10_perf_suite/r13_10_format_graph_controls.rs", 4),
+    ("crates/ui-egui/tests/r10_perf_suite/r13_8_desktop_views_p1.rs", 4),
+    ("crates/ui-egui/tests/r10_perf_suite/r13_8_desktop_views_p2.rs", 3),
+    ("crates/ui-egui/tests/r15_2_anova_and_1m_bench.rs", 3),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_da_06_hosts.rs", 4),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_p6_atomic_undo.rs", 4),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_p6_sec13.rs", 14),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_p6_sec14.rs", 12),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_p6_sec15.rs", 10),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_p7_sec16.rs", 11),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_p7_sec17.rs", 11),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_p7_sec18.rs", 16),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_p8_web_vws.rs", 3),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_r1_s4b_ui.rs", 3),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_r1_s4c_s10_09.rs", 5),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_r2_s10.rs", 7),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_w1_sec13_01.rs", 2),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_w1_sec18_01_export.rs", 3),
+    ("crates/ui-egui/tests/r15_shell_suite/audit_w1_sec18_modals.rs", 5),
+    ("crates/ui-egui/tests/r15_shell_suite/gap_desktop_ui_fixes.rs", 10),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_1_driver_and_i18n.rs", 4),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_1_host_inspect_raster.rs", 10),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_2_anova_coexist.rs", 4),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_2_column_grid.rs", 13),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_3_stage_canvas.rs", 32),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_3_studio_footer.rs", 12),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_3_top_chrome.rs", 8),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_3_welcome_nav.rs", 13),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_4_graph_and_app_modals.rs", 9),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_4_grids_and_ingestion.rs", 10),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_4_r10_23_egui_gaps.rs", 6),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_4_stats_fit_power.rs", 21),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_6_phase1_pipeline.rs", 5),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_grid_vars.rs", 4),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_info_graph.rs", 6),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_sci_modals.rs", 4),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_shell_import_cleanup.rs", 5),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_7_gui_addendum.rs", 11),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_8_curated_menus.rs", 1),
+    ("crates/ui-egui/tests/r15_shell_suite/r15_9_visual_design_tokens.rs", 9),
+    ("crates/ui-egui/tests/r15_shell_suite/r16_19_growable_dropdown.rs", 5),
+    ("crates/ui-egui/tests/r15_shell_suite/r17_1_xlsx_and_paste.rs", 4),
+    ("crates/ui-egui/tests/r15_shell_suite/r17_3_kittest_idle.rs", 1),
+    ("crates/ui-egui/tests/r15_shell_suite/r17_7_plate_auc_gui.rs", 2),
+    ("crates/ui-egui/tests/r15_shell_suite/r18_5_linear_deming.rs", 3),
+    ("crates/ui-egui/tests/r15_shell_suite/r18_7_spline_lowess.rs", 1),
+    ("crates/ui-egui/tests/r15_shell_suite/r19_2_levene_ui.rs", 2),
+    ("xtask/tests/r12_docs_site.rs", 4),
+    ("xtask/tests/xtask_suite/audit_p9_sec22.rs", 4),
+    ("xtask/tests/xtask_suite/audit_p9_sec23.rs", 7),
+    ("xtask/tests/xtask_suite/audit_r2_s13.rs", 7),
+    ("xtask/tests/xtask_suite/r014_release_channel.rs", 3),
+    ("xtask/tests/xtask_suite/r026_release_scan.rs", 6),
+    ("xtask/tests/xtask_suite/r028_beta_assets.rs", 5),
+    ("xtask/tests/xtask_suite/r032_decoupled_gates.rs", 4),
+];
+
+const GRANDFATHERED_LEGACY_SRC_FILES: &[(&str, usize)] = &[
+    ("crates/testkit/src/r13_datasets.rs", 2),
+    ("crates/ui-egui/src/dialogs_canvas/r13_dialogs.rs", 0),
+    ("crates/ui-egui/src/egui_shell/graph_modals/r13_modals.rs", 0),
+    ("crates/ui-egui/src/egui_shell/stats_modals/r9_modals.rs", 0),
+];
+
+const GRANDFATHERED_LEGACY_SRC_MODS: &[(&str, &str, usize)] = &[
+    ("apps/curvebook/src/desktop_host.rs", "wave_b_host_tests", 11),
+    ("crates/doc/src/analysis.rs", "r18_5_linear_spec_tests", 1),
+    ("crates/testkit/src/lib.rs", "r13_datasets", 0),
+    ("crates/transform/src/archetype_convert.rs", "audit_w1_convert_tests", 9),
+    ("crates/transform/src/import.rs", "audit_w1_import_tests", 6),
+    ("crates/transform/src/plate_and_tidy.rs", "audit_w1_plate_tidy_tests", 3),
+    ("crates/ui-egui/src/dialogs_canvas/mod.rs", "r13_dialogs", 0),
+    ("crates/ui-egui/src/egui_shell/graph_modals/mod.rs", "r13_modals", 0),
+    ("crates/ui-egui/src/egui_shell/stats_modals/mod.rs", "r9_modals", 0),
 ];
 
 fn is_banned_test_stem(stem: &str) -> bool {
-    if matches!(stem, "audit" | "wave" | "rem") || stem.starts_with("audit_") || stem.starts_with("wave_") || stem.starts_with("rem_") {
+    // Tibshirani, Walther & Hastie (2001) Gap statistic is a domain statistical method name, not a gap-fix module.
+    if stem == "gap_statistic" {
+        return false;
+    }
+    if matches!(stem, "audit" | "wave" | "rem" | "gap")
+        || stem.starts_with("audit_")
+        || stem.starts_with("wave_")
+        || stem.starts_with("rem_")
+        || stem.starts_with("gap_")
+    {
         return true;
     }
     if let Some(after_r) = stem.strip_prefix('r')
@@ -728,6 +757,147 @@ fn is_banned_test_stem(stem: &str) -> bool {
         return true;
     }
     false
+}
+
+fn count_test_attrs(src: &str) -> usize {
+    count_test_attrs_blanked(&blank_comments_and_literals(src))
+}
+
+fn count_test_attrs_blanked(blanked: &str) -> usize {
+    let bytes = blanked.as_bytes();
+    let (mut count, mut i) = (0usize, 0usize);
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            let mut p = i + 1;
+            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if bytes.get(p) == Some(&b'[')
+                && let Some(close) = find_matching_delim(bytes, p, b'[', b']')
+            {
+                let inner: String = blanked.get(p + 1..close).unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+                let attr_path = inner.split_once('(').map_or(inner.as_str(), |(head, _)| head);
+                if attr_path == "test" || attr_path.ends_with("::test") {
+                    count += 1;
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    count
+}
+
+fn check_banned_src_modules(root: &Path, pkg_rel: &str, violations: &mut Vec<HygieneViolation>) {
+    let src_dir = root.join(pkg_rel).join("src");
+    if !is_real_dir(&src_dir) {
+        return;
+    }
+    let mut src_rs = Vec::new();
+    let _ = walk_file_paths(
+        &src_dir,
+        &|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')),
+        &|p| has_ext_ci(p, &["rs"]),
+        &mut src_rs,
+    );
+    for path in src_rs {
+        let Ok(rel) = rel_slash(root, &path) else { continue };
+        let Ok(src) = std::fs::read_to_string(&path) else { continue };
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            && is_banned_test_stem(stem)
+        {
+            match GRANDFATHERED_LEGACY_SRC_FILES.iter().find(|&&(p, _)| p == rel.as_str()) {
+                Some(&(_, cap)) => {
+                    if count_test_attrs(&src) > cap {
+                        push_hyg(
+                            violations,
+                            rel.clone(),
+                            1,
+                            "grandfathered-test-growth",
+                            "grandfathered legacy src file exceeded #[test] cap; move new tests to a domain-named test module",
+                        );
+                    }
+                }
+                None => {
+                    push_hyg(
+                        violations,
+                        rel.clone(),
+                        1,
+                        "banned-src-module",
+                        "source file uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name modules after domain behaviour",
+                    );
+                }
+            }
+        }
+
+        let blanked = blank_comments_and_literals(&src);
+        let bytes = blanked.as_bytes();
+        let (mut i, mut line) = (0usize, 1usize);
+        while i < bytes.len() {
+            if bytes[i] == b'\n' {
+                line += 1;
+                i += 1;
+                continue;
+            }
+            if bytes[i..].starts_with(b"mod")
+                && (i == 0 || (!is_ident_byte(bytes[i - 1]) && !matches!(bytes[i - 1], b'.' | b'#') && !(i >= 2 && &bytes[i - 2..i] == b"::")))
+                && bytes.get(i + 3).is_some_and(u8::is_ascii_whitespace)
+            {
+                let mut p = i + 3;
+                while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                    line += usize::from(bytes[p] == b'\n');
+                    p += 1;
+                }
+                let id_start = p;
+                while p < bytes.len() && is_ident_byte(bytes[p]) {
+                    p += 1;
+                }
+                let mod_name = blanked.get(id_start..p).unwrap_or("");
+                let mod_line = line;
+                while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                    line += usize::from(bytes[p] == b'\n');
+                    p += 1;
+                }
+                if !mod_name.is_empty() && matches!(bytes.get(p), Some(b';' | b'{')) && is_banned_test_stem(mod_name) {
+                    let inline_body = if bytes.get(p) == Some(&b'{')
+                        && let Some(close) = find_matching_delim(bytes, p, b'{', b'}')
+                    {
+                        blanked.get(p + 1..close)
+                    } else {
+                        None
+                    };
+                    match GRANDFATHERED_LEGACY_SRC_MODS.iter().find(|&&(f, m, _)| f == rel.as_str() && m == mod_name) {
+                        Some(&(_, _, cap)) => {
+                            if let Some(body) = inline_body
+                                && count_test_attrs_blanked(body) > cap
+                            {
+                                push_hyg(
+                                    violations,
+                                    rel.clone(),
+                                    mod_line,
+                                    "grandfathered-test-growth",
+                                    "grandfathered legacy module exceeded #[test] cap; move new tests to a domain-named test module",
+                                );
+                            }
+                        }
+                        None => {
+                            push_hyg(
+                                violations,
+                                rel.clone(),
+                                mod_line,
+                                "banned-src-module",
+                                "module uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name modules after domain behaviour",
+                            );
+                        }
+                    }
+                }
+                i = p;
+                continue;
+            }
+            i += 1;
+        }
+    }
 }
 
 #[must_use]
@@ -748,6 +918,7 @@ pub fn check_integration_test_binaries(root: &Path) -> Vec<HygieneViolation> {
     }
     let mut violations = Vec::new();
     for pkg_rel in pkg_dirs {
+        check_banned_src_modules(root, &pkg_rel, &mut violations);
         let tests_dir = root.join(&pkg_rel).join("tests");
         let Ok(entries) = (is_real_dir(&tests_dir)).then(|| read_dir_paths_sorted(&tests_dir)).transpose() else { continue };
         let Some(entries) = entries else { continue };
@@ -794,14 +965,31 @@ pub fn check_integration_test_binaries(root: &Path) -> Vec<HygieneViolation> {
         for path in all_test_rs {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
             let Ok(rel) = rel_slash(root, &path) else { continue };
-            if is_banned_test_stem(stem) && !GRANDFATHERED_LEGACY_TEST_FILES.contains(&rel.as_str()) {
-                push_hyg(
-                    &mut violations,
-                    rel,
-                    1,
-                    "banned-test-filename",
-                    "test file uses banned `rNN_`/`audit_`/`wave*`/`rem_` prefix; name test modules after domain behaviour",
-                );
+            if is_banned_test_stem(stem) {
+                match GRANDFATHERED_LEGACY_TEST_FILES.iter().find(|&&(p, _)| p == rel.as_str()) {
+                    Some(&(_, cap)) => {
+                        if let Ok(src) = std::fs::read_to_string(&path)
+                            && count_test_attrs(&src) > cap
+                        {
+                            push_hyg(
+                                &mut violations,
+                                rel,
+                                1,
+                                "grandfathered-test-growth",
+                                "grandfathered legacy test file exceeded #[test] cap; add new tests to a domain-named test module",
+                            );
+                        }
+                    }
+                    None => {
+                        push_hyg(
+                            &mut violations,
+                            rel,
+                            1,
+                            "banned-test-filename",
+                            "test file uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name test modules after domain behaviour",
+                        );
+                    }
+                }
             }
         }
     }
@@ -1173,8 +1361,17 @@ mod tests {
         dir.write("crates/engine/tests/suite/behavior_domain.rs", "#[test] fn ok() {}\n");
         dir.write("crates/engine/tests/suite/r99_new.rs", "#[test] fn bad_sub() {}\n");
         dir.write("crates/engine/tests/suite/audit_new.rs", "#[test] fn bad_audit() {}\n");
+        dir.write("crates/engine/tests/suite/gap_new.rs", "#[test] fn bad_gap() {}\n");
+        dir.write("crates/engine/tests/suite/gap.rs", "#[test] fn bad_gap_bare() {}\n");
         dir.write("crates/engine/tests/r22_extra.rs", "#[test] fn t() {}\n");
-        dir.write("crates/engine/tests/core_suite/r17_2_export_interop.rs", "#[test] fn grandfathered() {}\n");
+        // Within cap (1 #[test] + ignored comment #[test]) -> passes; second #[test] triggers cap growth failure.
+        dir.write("crates/engine/tests/core_suite/r17_2_export_interop.rs", "// #[test]\n#[test] fn grandfathered() {}\n");
+        // src/** near-misses & violations (Rule 3 + gap_statistic algorithm exemption).
+        dir.write("crates/chart/src/multivariate_layout/diagnostics/mod.rs", "mod gap_statistic;\n");
+        dir.write("crates/chart/src/multivariate_layout/diagnostics/gap_statistic.rs", "pub fn gap_stat() {}\n");
+        dir.write("crates/doc/src/analysis.rs", "#[cfg(test)] mod r18_5_linear_spec_tests { #[test] fn ok() {} }\n");
+        dir.write("crates/engine/src/audit_new_src.rs", "pub fn x() {}\n");
+        dir.write("crates/engine/src/lib.rs", "pub mod wave_helper { #[test] fn t() {} }\n");
         let hyg = check_source_hygiene(dir.path());
         assert!(
             hyg.iter().any(|h| h.path == "crates/engine/src/bad.rs")
@@ -1184,11 +1381,29 @@ mod tests {
         let lint = check_lint_policy(dir.path());
         assert!(lint.iter().any(|h| h.path == "Cargo.toml") && lint.iter().any(|h| h.path == "crates/format/src/lib.rs"));
         let bin_viol = check_integration_test_binaries(dir.path());
-        assert_eq!(bin_viol.len(), 4, "{bin_viol:?}");
+        assert_eq!(bin_viol.len(), 8, "{bin_viol:?}");
         assert!(bin_viol.iter().any(|v| v.rule == "test-binary-sprawl" && v.path == "crates/engine/tests/r22_extra.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/r99_new.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/audit_new.rs"));
-        assert!(!bin_viol.iter().any(|v| v.path.ends_with("r17_2_export_interop.rs") || v.path.ends_with("behavior_domain.rs")));
+        assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/gap_new.rs"));
+        assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/gap.rs"));
+        assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/engine/src/audit_new_src.rs"));
+        assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/engine/src/lib.rs"));
+        assert!(!bin_viol.iter().any(|v| v.path.ends_with("r17_2_export_interop.rs")
+            || v.path.ends_with("behavior_domain.rs")
+            || v.path.ends_with("gap_statistic.rs")
+            || v.path.ends_with("diagnostics/mod.rs")
+            || v.path.ends_with("doc/src/analysis.rs")));
+
+        // Exceeding grandfathered test caps in either tests/** or src/** inline mod must fail.
+        dir.write("crates/engine/tests/core_suite/r17_2_export_interop.rs", "#[test] fn a() {}\n#[test] fn b() {}\n");
+        dir.write("crates/doc/src/analysis.rs", "#[cfg(test)] mod r18_5_linear_spec_tests { #[test] fn a() {} #[test] fn b() {} }\n");
+        let growth_viol = check_integration_test_binaries(dir.path());
+        assert!(
+            growth_viol.iter().any(|v| v.rule == "grandfathered-test-growth" && v.path == "crates/engine/tests/core_suite/r17_2_export_interop.rs"),
+            "{growth_viol:?}"
+        );
+        assert!(growth_viol.iter().any(|v| v.rule == "grandfathered-test-growth" && v.path == "crates/doc/src/analysis.rs"), "{growth_viol:?}");
 
         // Verify linear-time whitespace preservation and accurate line mapping across large blanked spans.
         let padded = format!("let x = 1;\n{}\nstd\n  ::  net::TcpStream\n{}", " ".repeat(64_000), " \n".repeat(4_000));

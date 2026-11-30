@@ -1,6 +1,7 @@
 //! `Insert Model Equation` modal body (`gui-layout-spec.md` §8.11).
 
 use curvebook_doc::EquationDisplayMode;
+use curvebook_math::SafeClamp;
 use egui::Ui;
 
 use super::super::UiIntent;
@@ -81,7 +82,7 @@ pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEgu
     let out = render_scrub_unit_field(ui, eq.font_size_pt, &mut state.eq_font_spinner, font_cfg, gctx.tokens, gctx.meta);
     if let Some(val) = out.committed_value {
         let mut next = eq.clone();
-        next.font_size_pt = val.clamp(6.0, 36.0);
+        next.font_size_pt = val.clamp_or_lo(6.0, 36.0);
         gctx.intents.push(UiIntent::UpdateInsertModelEquationState(Box::new(next)));
     }
 

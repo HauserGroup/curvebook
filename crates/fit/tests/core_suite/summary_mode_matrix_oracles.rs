@@ -225,10 +225,7 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
         let sum_lin_tab = sum_lin.tabs.iter().find(|t| t.id == "linear_summary").unwrap();
         let lin_row_val = |tab: &curvebook_doc::ResultTab, lbl: &str| -> f64 {
             let idx = tab.row_labels.iter().position(|r| r == lbl).unwrap();
-            match &tab.rows[idx][0] {
-                curvebook_doc::ResultCell::Number { value, .. } => *value,
-                other => panic!("expected Number in {lbl}, got {other:?}"),
-            }
+            tab.rows[idx][0].as_f64().unwrap_or_else(|| panic!("expected numeric cell in {lbl}, got {:?}", tab.rows[idx][0]))
         };
         let lin_row_ci = |tab: &curvebook_doc::ResultTab, lbl: &str| -> (f64, f64) {
             let idx = tab.row_labels.iter().position(|r| r == lbl).unwrap();
@@ -275,10 +272,7 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
         let sum_gof = sum_nl.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
         let gof_num = |tab: &curvebook_doc::ResultTab, lbl: &str| -> f64 {
             let idx = tab.row_labels.iter().position(|r| r == lbl).unwrap();
-            match &tab.rows[idx][0] {
-                curvebook_doc::ResultCell::Number { value, .. } => *value,
-                other => panic!("expected Number in {lbl}, got {other:?}"),
-            }
+            tab.rows[idx][0].as_f64().unwrap_or_else(|| panic!("expected numeric cell in {lbl}, got {:?}", tab.rows[idx][0]))
         };
         assert_close(gof_num(sum_gof, "Degrees of Freedom"), 16.0, 1e-12, &format!("NL DF eq {mode:?}"));
         assert_close(gof_num(sum_gof, "Degrees of Freedom"), gof_num(raw_gof, "Degrees of Freedom"), 1e-12, &format!("NL DF raw vs sum {mode:?}"));
@@ -372,10 +366,7 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
         let gof = res.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
         let gof_val = |lbl: &str| -> f64 {
             let idx = gof.row_labels.iter().position(|r| r == lbl).unwrap();
-            match &gof.rows[idx][0] {
-                curvebook_doc::ResultCell::Number { value, .. } => *value,
-                other => panic!("expected Number in {lbl}, got {other:?}"),
-            }
+            gof.rows[idx][0].as_f64().unwrap_or_else(|| panic!("expected numeric cell in {lbl}, got {:?}", gof.rows[idx][0]))
         };
         assert_close(gof_val("Degrees of Freedom"), df_wls, 1e-12, &format!("WLS DF {mode:?}"));
         assert_close(gof_val("Weighted Sum of Squares"), wrss_exp, 1e-9, &format!("WLS WSS {mode:?}"));

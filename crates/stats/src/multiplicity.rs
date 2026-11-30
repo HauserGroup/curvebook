@@ -52,6 +52,7 @@
 //!   University (reprinted in *The Collected Works of John W. Tukey*, Vol. VIII, 1994).
 //! - Zar, J. H. (2010). *Biostatistical Analysis* (5th ed.). Pearson Prentice Hall.
 
+use curvebook_math::SafeClamp;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -275,7 +276,7 @@ pub fn linear_trend_test(groups: &[GroupComparisonInput], mse: f64, df_error: f6
         ss_between_acc.add(g.n * diff * diff);
     }
     let ss_total_implied = ss_between_acc.total() + mse * df_error;
-    let r_squared = if ss_total_implied > 0.0 { (ss_trend / ss_total_implied).clamp(0.0, 1.0) } else { 0.0 };
+    let r_squared = if ss_total_implied > 0.0 { (ss_trend / ss_total_implied).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let (f_stat, p_value) = if mse > 0.0 {
         let f = ss_trend / mse;
         (f, f_sf(f, 1.0, df_error)?)
@@ -325,7 +326,7 @@ fn with_finite_pvalues(raw_p: &[f64], f: impl FnOnce(&[f64]) -> Vec<f64>) -> Vec
 pub fn adjust_bonferroni(raw_p: &[f64]) -> Vec<f64> {
     with_finite_pvalues(raw_p, |vals| {
         let m = vals.len() as f64;
-        vals.iter().map(|&p| (p.clamp(0.0, 1.0) * m).min(1.0)).collect()
+        vals.iter().map(|&p| (p.clamp_or_lo(0.0, 1.0) * m).min(1.0)).collect()
     })
 }
 
@@ -344,14 +345,14 @@ fn sidak_single(p: f64, m: f64) -> f64 {
     if !p.is_finite() || !m.is_finite() || m <= 0.0 {
         return f64::NAN;
     }
-    let pc = p.clamp(0.0, 1.0);
+    let pc = p.clamp_or_lo(0.0, 1.0);
     if pc >= 1.0 {
         return 1.0;
     }
     if pc <= 0.0 {
         return 0.0;
     }
-    (-(m * (-pc).ln_1p()).exp_m1()).clamp(pc, 1.0)
+    (-(m * (-pc).ln_1p()).exp_m1()).clamp_or_lo(pc, 1.0)
 }
 
 /// Step-down Holm–Bonferroni adjusted *p*-values (monotone and `>= raw_p`); Holm (1979).
@@ -378,7 +379,7 @@ fn step_down_adjust_finite(raw_p: &[f64], sidak: bool) -> Vec<f64> {
     if m == 0 {
         return Vec::new();
     }
-    let mut order: Vec<(usize, f64)> = raw_p.iter().copied().enumerate().map(|(i, p)| (i, p.clamp(0.0, 1.0))).collect();
+    let mut order: Vec<(usize, f64)> = raw_p.iter().copied().enumerate().map(|(i, p)| (i, p.clamp_or_lo(0.0, 1.0))).collect();
     order.sort_by(|a, b| a.1.total_cmp(&b.1));
 
     let mut out = vec![0.0_f64; m];
@@ -419,7 +420,7 @@ fn step_up_fdr_finite(raw_p: &[f64], multiplier: f64) -> Vec<f64> {
         return Vec::new();
     }
     let mf = m as f64;
-    let mut order: Vec<(usize, f64)> = raw_p.iter().copied().enumerate().map(|(i, p)| (i, p.clamp(0.0, 1.0))).collect();
+    let mut order: Vec<(usize, f64)> = raw_p.iter().copied().enumerate().map(|(i, p)| (i, p.clamp_or_lo(0.0, 1.0))).collect();
     order.sort_by(|a, b| a.1.total_cmp(&b.1));
 
     let mut out = vec![1.0_f64; m];
@@ -458,10 +459,10 @@ pub fn adjust_two_stage_bky(raw_p: &[f64], fdr_q: f64) -> Vec<f64> {
         let bh1 = step_up_fdr_finite(vals, 1.0);
         let r1 = bh1.iter().filter(|&&qv| qv <= q_stage1).count();
         if r1 == 0 || r1 == m {
-            return bh1.into_iter().map(|qv| (qv * (1.0 + q)).clamp(0.0, 1.0)).collect();
+            return bh1.into_iter().map(|qv| (qv * (1.0 + q)).clamp_or_lo(0.0, 1.0)).collect();
         }
         let m0_hat = (m - r1) as f64;
-        let mut order: Vec<(usize, f64)> = vals.iter().copied().enumerate().map(|(i, p)| (i, p.clamp(0.0, 1.0))).collect();
+        let mut order: Vec<(usize, f64)> = vals.iter().copied().enumerate().map(|(i, p)| (i, p.clamp_or_lo(0.0, 1.0))).collect();
         order.sort_by(|a, b| a.1.total_cmp(&b.1));
 
         let mut out = vec![1.0_f64; m];
@@ -471,7 +472,7 @@ pub fn adjust_two_stage_bky(raw_p: &[f64], fdr_q: f64) -> Vec<f64> {
         for (rank, &(orig_idx, p)) in order.iter().enumerate().rev() {
             let cand = (p * m0_hat * (1.0 + q) / ((rank + 1) as f64)).min(1.0);
             running_min = running_min.min(cand);
-            out[orig_idx] = running_min.clamp(0.0, 1.0);
+            out[orig_idx] = running_min.clamp_or_lo(0.0, 1.0);
         }
         out
     })
@@ -488,7 +489,7 @@ pub fn adjust_two_stage_bky(raw_p: &[f64], fdr_q: f64) -> Vec<f64> {
 pub fn adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, threshold: f64) -> (Vec<f64>, bool) {
     match procedure {
         MultiplicityProcedure::None | MultiplicityProcedure::FisherLsd => {
-            (with_finite_pvalues(raw_p, |vals| vals.iter().map(|p| p.clamp(0.0, 1.0)).collect()), false)
+            (with_finite_pvalues(raw_p, |vals| vals.iter().map(|p| p.clamp_or_lo(0.0, 1.0)).collect()), false)
         }
         MultiplicityProcedure::Bonferroni
         | MultiplicityProcedure::TukeyKramer
@@ -860,7 +861,7 @@ fn compare_pooled_or_fdr(
         _ => None,
     };
     let t_crit_opt = match (report_ci, per_comp_alpha) {
-        (true, Some(a)) => Some(student_t_two_sided_isf(a.clamp(1e-12, 0.9999), df_error)?),
+        (true, Some(a)) => Some(student_t_two_sided_isf(a.clamp_or_lo(1e-12, 0.9999), df_error)?),
         _ => None,
     };
 
@@ -924,7 +925,7 @@ fn compare_scheffe(
         return Ok(Vec::new());
     }
     let df1 = (groups.len() - 1) as f64;
-    let s_crit = if report_ci { Some((df1 * f_isf(ci_alpha.clamp(1e-12, 0.9999), df1, df_error)?).max(0.0).sqrt()) } else { None };
+    let s_crit = if report_ci { Some((df1 * f_isf(ci_alpha.clamp_or_lo(1e-12, 0.9999), df1, df_error)?).max(0.0).sqrt()) } else { None };
     let mut out = Vec::with_capacity(pair_indices.len());
     for (i, j) in pair_indices {
         let ga = &groups[i];
@@ -1078,7 +1079,7 @@ fn compare_newman_keuls(
             if hi + 1 < k {
                 adj = adj.max(p_mat[lo][hi + 1]);
             }
-            p_mat[lo][hi] = adj.clamp(0.0, 1.0);
+            p_mat[lo][hi] = adj.clamp_or_lo(0.0, 1.0);
         }
     }
 
@@ -1134,12 +1135,12 @@ pub(crate) fn duncan_range_adjusted_p(p_range: f64, span: usize) -> f64 {
     if !p_range.is_finite() {
         return f64::NAN;
     }
-    let clamped = p_range.clamp(0.0, 1.0);
+    let clamped = p_range.clamp_or_lo(0.0, 1.0);
     if span <= 2 || clamped == 0.0 || clamped == 1.0 {
         return clamped;
     }
     let exp = 1.0 / ((span - 1) as f64);
-    (-((-clamped).ln_1p() * exp).exp_m1()).clamp(0.0, 1.0)
+    (-((-clamped).ln_1p() * exp).exp_m1()).clamp_or_lo(0.0, 1.0)
 }
 
 /// Duncan's (1955) new multiple range test with Kramer (1956) unequal-`n` standard errors.
@@ -1189,7 +1190,7 @@ fn compare_duncan(groups: &[GroupComparisonInput], mse: f64, df_error: f64, thre
             if hi + 1 < k {
                 adj = adj.max(p_mat[lo][hi + 1]);
             }
-            p_mat[lo][hi] = adj.clamp(0.0, 1.0);
+            p_mat[lo][hi] = adj.clamp_or_lo(0.0, 1.0);
         }
     }
 
@@ -1415,7 +1416,7 @@ fn compare_tamhane_t2(
         };
         let adj_p = sidak_single(raw_p, m);
         let ci = if report_ci {
-            let tc = student_t_two_sided_isf(alpha_sidak.clamp(1e-12, 0.9999), df)?;
+            let tc = student_t_two_sided_isf(alpha_sidak.clamp_or_lo(1e-12, 0.9999), df)?;
             Some((diff - tc * se, diff + tc * se))
         } else {
             None
@@ -1491,7 +1492,7 @@ fn compare_dunnett_t3(
         };
         let ci = if report_ci {
             let crit = if m == 1 {
-                student_t_two_sided_isf(ci_alpha.clamp(1e-12, 0.9999), df)?
+                student_t_two_sided_isf(ci_alpha.clamp_or_lo(1e-12, 0.9999), df)?
             } else {
                 match crit_by_df.entry(df.to_bits()) {
                     Entry::Occupied(e) => *e.get(),

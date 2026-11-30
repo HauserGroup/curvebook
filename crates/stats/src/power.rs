@@ -45,6 +45,7 @@ use curvebook_doc::{
     AnalysisSpec, Cell, ChecklistStatus, DataSheet, ResultCell, ResultSheet, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, XColumnMode,
     XyTable,
 };
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{
     chi2_isf, f_isf, freedman_logrank_detectable_hr, freedman_logrank_events, freedman_logrank_power, ncchi2_sf, ncf_sf, nct_cdf, nct_sf, norm_cdf,
     norm_isf, norm_ppf, norm_sf, norm_two_sided_isf, schoenfeld_logrank_detectable_hr, schoenfeld_logrank_events, schoenfeld_logrank_power,
@@ -56,7 +57,7 @@ use curvebook_math::special::ln_gamma;
 use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
-use crate::common::{build_tab, checklist_item, init_result_sheet, num_cell, opt_num_cell, push_scalar, sanitize_result_sheet_floats};
+use crate::common::{build_tab, checklist_item, count_cell, init_result_sheet, num_cell, opt_num_cell, push_scalar, sanitize_result_sheet_floats};
 use crate::error::StatsError;
 
 const MAX_CONTINUOUS_N: f64 = 1e12;
@@ -1193,11 +1194,11 @@ fn survival_arm_event_probs(hr: f64, p_e1: Option<f64>, p_e2: Option<f64>) -> (f
         (Some(e1), Some(e2)) => (e1, e2),
         (Some(e1), None) => {
             let e2 = if e1 >= 1.0 { 1.0 } else { -((hr * (-e1).ln_1p()).exp_m1()) };
-            (e1, e2.clamp(f64::MIN_POSITIVE, 1.0))
+            (e1, e2.clamp_or_lo(f64::MIN_POSITIVE, 1.0))
         }
         (None, Some(e2)) => {
             let e1 = if e2 >= 1.0 { 1.0 } else { -(((-e2).ln_1p() / hr).exp_m1()) };
-            (e1.clamp(f64::MIN_POSITIVE, 1.0), e2)
+            (e1.clamp_or_lo(f64::MIN_POSITIVE, 1.0), e2)
         }
         (None, None) => (1.0, 1.0),
     }
@@ -1339,17 +1340,17 @@ fn t_power(df: f64, delta: f64, alpha: f64, tail_mode: TailMode, numerator_df: O
     let (t_crit, power) = match tail_mode {
         TailMode::TwoSided => {
             let tc = student_t_two_sided_isf(alpha, df)?;
-            let p = (nct_sf(tc, df, delta)? + nct_cdf(-tc, df, delta)?).clamp(0.0, 1.0);
+            let p = (nct_sf(tc, df, delta)? + nct_cdf(-tc, df, delta)?).clamp_or_lo(0.0, 1.0);
             (tc, p)
         }
         TailMode::OneSided(OneSidedDirection::Greater) => {
             let tc = student_t_isf(alpha, df)?;
-            let p = nct_sf(tc, df, delta)?.clamp(0.0, 1.0);
+            let p = nct_sf(tc, df, delta)?.clamp_or_lo(0.0, 1.0);
             (tc, p)
         }
         TailMode::OneSided(OneSidedDirection::Less) => {
             let tc = student_t_isf(alpha, df)?;
-            let p = nct_cdf(-tc, df, delta)?.clamp(0.0, 1.0);
+            let p = nct_cdf(-tc, df, delta)?.clamp_or_lo(0.0, 1.0);
             (-tc, p)
         }
     };
@@ -1369,9 +1370,9 @@ fn two_proportions_h_power(n1: f64, n2: f64, h: f64, alpha: f64, tail_mode: Tail
     let delta = h * n_eff;
     let z_crit = z_critical_value(alpha, tail_mode)?;
     let (crit_out, power) = match tail_mode {
-        TailMode::TwoSided => (z_crit, (norm_sf(z_crit - delta) + norm_cdf(-z_crit - delta)).clamp(0.0, 1.0)),
-        TailMode::OneSided(OneSidedDirection::Greater) => (z_crit, norm_sf(z_crit - delta).clamp(0.0, 1.0)),
-        TailMode::OneSided(OneSidedDirection::Less) => (-z_crit, norm_cdf(-z_crit - delta).clamp(0.0, 1.0)),
+        TailMode::TwoSided => (z_crit, (norm_sf(z_crit - delta) + norm_cdf(-z_crit - delta)).clamp_or_lo(0.0, 1.0)),
+        TailMode::OneSided(OneSidedDirection::Greater) => (z_crit, norm_sf(z_crit - delta).clamp_or_lo(0.0, 1.0)),
+        TailMode::OneSided(OneSidedDirection::Less) => (-z_crit, norm_cdf(-z_crit - delta).clamp_or_lo(0.0, 1.0)),
     };
     Ok(PowerEval { power, actual_df: None, numerator_df: None, noncentrality_param: delta, critical_value: crit_out })
 }
@@ -1405,10 +1406,10 @@ fn two_proportions_p_power(ctx: &ResolvedContext, n1: f64, n2: f64, p1: f64, p2:
         TailMode::TwoSided => {
             let upper = norm_sf((z_crit * se0 + c - delta) / se1);
             let lower = norm_sf((z_crit * se0 + c + delta) / se1);
-            (z_crit, (upper + lower).clamp(0.0, 1.0))
+            (z_crit, (upper + lower).clamp_or_lo(0.0, 1.0))
         }
-        TailMode::OneSided(OneSidedDirection::Greater) => (z_crit, norm_sf((z_crit * se0 + c - delta) / se1).clamp(0.0, 1.0)),
-        TailMode::OneSided(OneSidedDirection::Less) => (-z_crit, norm_sf((z_crit * se0 + c + delta) / se1).clamp(0.0, 1.0)),
+        TailMode::OneSided(OneSidedDirection::Greater) => (z_crit, norm_sf((z_crit * se0 + c - delta) / se1).clamp_or_lo(0.0, 1.0)),
+        TailMode::OneSided(OneSidedDirection::Less) => (-z_crit, norm_sf((z_crit * se0 + c + delta) / se1).clamp_or_lo(0.0, 1.0)),
     };
     Ok(PowerEval { power, actual_df: None, numerator_df: None, noncentrality_param: delta / se0, critical_value: crit_out })
 }
@@ -1431,7 +1432,7 @@ fn hyp2f1_half_half(c: f64, w: f64) -> Result<f64, StatsError> {
     let log_norm = 4.0_f64.ln() - (ln_gamma(0.5)? + ln_gamma(c - 0.5)? - ln_gamma(c)?);
     let norm = log_norm.exp();
     let one_minus_w = (1.0 - w).max(1e-15);
-    let s_split = one_minus_w.powf(0.25).clamp(1e-5, 0.5);
+    let s_split = one_minus_w.powf(0.25).clamp_or_lo(1e-5, 0.5);
     let integrand = |s: f64| -> f64 {
         if s <= 0.0 {
             return 0.0;
@@ -1574,7 +1575,7 @@ fn hotelling_correlation_power(n: f64, r: f64, alpha: f64, tail_mode: TailMode) 
                 let p_right = integrate_hotelling_z(n, rho, z_crit.max(z_lo), z_hi, mu, sig)?;
                 p_left + p_right
             };
-            (t_crit, p.clamp(0.0, 1.0))
+            (t_crit, p.clamp_or_lo(0.0, 1.0))
         }
         TailMode::OneSided(dir) => {
             let (rho, crit) = match dir {
@@ -1588,7 +1589,7 @@ fn hotelling_correlation_power(n: f64, r: f64, alpha: f64, tail_mode: TailMode) 
             } else {
                 1.0 - integrate_hotelling_z(n, rho, z_lo, z_crit.min(z_hi), mu, sig)?
             };
-            (crit, p.clamp(0.0, 1.0))
+            (crit, p.clamp_or_lo(0.0, 1.0))
         }
     };
     let ncp_eff = (r / (1.0 - r * r).sqrt()) * (n - 1.0).sqrt();
@@ -1610,9 +1611,9 @@ fn correlation_power(method: CorrelationPowerMethod, n: f64, r: f64, alpha: f64,
             let delta_z = r.atanh() * sqrt_n3;
             let z_crit = z_critical_value(alpha, tail_mode)?;
             let (crit_out, power) = match tail_mode {
-                TailMode::TwoSided => (z_crit, (norm_sf(z_crit - delta_z) + norm_cdf(-z_crit - delta_z)).clamp(0.0, 1.0)),
-                TailMode::OneSided(OneSidedDirection::Greater) => (z_crit, norm_sf(z_crit - delta_z).clamp(0.0, 1.0)),
-                TailMode::OneSided(OneSidedDirection::Less) => (-z_crit, norm_cdf(-z_crit - delta_z).clamp(0.0, 1.0)),
+                TailMode::TwoSided => (z_crit, (norm_sf(z_crit - delta_z) + norm_cdf(-z_crit - delta_z)).clamp_or_lo(0.0, 1.0)),
+                TailMode::OneSided(OneSidedDirection::Greater) => (z_crit, norm_sf(z_crit - delta_z).clamp_or_lo(0.0, 1.0)),
+                TailMode::OneSided(OneSidedDirection::Less) => (-z_crit, norm_cdf(-z_crit - delta_z).clamp_or_lo(0.0, 1.0)),
             };
             Ok(PowerEval { power, actual_df: Some(df), numerator_df: None, noncentrality_param: delta_z, critical_value: crit_out })
         }
@@ -1630,10 +1631,10 @@ fn correlation_power(method: CorrelationPowerMethod, n: f64, r: f64, alpha: f64,
             let (crit_out, power) = match tail_mode {
                 TailMode::TwoSided => {
                     let p = norm_sf((zrc - zr) * sqrt_n3) + norm_cdf((-zrc - zr) * sqrt_n3);
-                    (t_crit, p.clamp(0.0, 1.0))
+                    (t_crit, p.clamp_or_lo(0.0, 1.0))
                 }
-                TailMode::OneSided(OneSidedDirection::Greater) => (t_crit, norm_sf((zrc - zr) * sqrt_n3).clamp(0.0, 1.0)),
-                TailMode::OneSided(OneSidedDirection::Less) => (-t_crit, norm_cdf((-zrc - zr) * sqrt_n3).clamp(0.0, 1.0)),
+                TailMode::OneSided(OneSidedDirection::Greater) => (t_crit, norm_sf((zrc - zr) * sqrt_n3).clamp_or_lo(0.0, 1.0)),
+                TailMode::OneSided(OneSidedDirection::Less) => (-t_crit, norm_cdf((-zrc - zr) * sqrt_n3).clamp_or_lo(0.0, 1.0)),
             };
             Ok(PowerEval { power, actual_df: Some(df), numerator_df: None, noncentrality_param: zr * sqrt_n3, critical_value: crit_out })
         }
@@ -1686,7 +1687,7 @@ fn eval_power_at(ctx: &ResolvedContext, n1: f64, n2_explicit: Option<f64>) -> Re
             }
             let f_crit = f_isf(ctx.alpha, df1, df2)?;
             let lambda = (*k as f64) * n1 * (*f) * (*f);
-            let power = ncf_sf(f_crit, df1, df2, lambda)?.clamp(0.0, 1.0);
+            let power = ncf_sf(f_crit, df1, df2, lambda)?.clamp_or_lo(0.0, 1.0);
             Ok(PowerEval { power, actual_df: Some(df2), numerator_df: Some(df1), noncentrality_param: lambda, critical_value: f_crit })
         }
         ResolvedEffect::TwoProportions { p1: Some(p1), p2: Some(p2), .. } => {
@@ -1710,7 +1711,7 @@ fn eval_power_at(ctx: &ResolvedContext, n1: f64, n2_explicit: Option<f64>) -> Re
             }
             let chi2_crit = chi2_isf(ctx.alpha, *df)?;
             let lambda = n1 * (*w) * (*w);
-            let power = ncchi2_sf(chi2_crit, *df, lambda)?.clamp(0.0, 1.0);
+            let power = ncchi2_sf(chi2_crit, *df, lambda)?.clamp_or_lo(0.0, 1.0);
             Ok(PowerEval { power, actual_df: Some(*df), numerator_df: None, noncentrality_param: lambda, critical_value: chi2_crit })
         }
         ResolvedEffect::LinearRegression { f2, sign, .. } => {
@@ -1772,7 +1773,7 @@ fn survival_power_from_events(
                     SurvivalPowerMethod::Freedman => freedman_logrank_power(total_events, hr, alpha, k, false)?,
                 }
             } else {
-                norm_cdf(signed_drift - z_crit).clamp(0.0, 1.0)
+                norm_cdf(signed_drift - z_crit).clamp_or_lo(0.0, 1.0)
             };
             (z_crit, p)
         }
@@ -1783,7 +1784,7 @@ fn survival_power_from_events(
                     SurvivalPowerMethod::Freedman => freedman_logrank_power(total_events, hr, alpha, k, false)?,
                 }
             } else {
-                norm_cdf(-signed_drift - z_crit).clamp(0.0, 1.0)
+                norm_cdf(-signed_drift - z_crit).clamp_or_lo(0.0, 1.0)
             };
             (-z_crit, p)
         }
@@ -2779,8 +2780,8 @@ fn resolved_effect_to_spec(res: &PowerAnalysisResult, effect: &ResolvedEffect) -
 
 fn derive_p1_from_p2_and_h(p2: f64, h: f64) -> f64 {
     let angle = p2.sqrt().asin() + 0.5 * h;
-    let s = angle.clamp(0.0, std::f64::consts::FRAC_PI_2).sin();
-    (s * s).clamp(0.0, 1.0)
+    let s = angle.clamp_or_lo(0.0, std::f64::consts::FRAC_PI_2).sin();
+    (s * s).clamp_or_lo(0.0, 1.0)
 }
 
 /// Evaluate the power-vs-sample-size curve across `[n_min, n_max]` using up to `num_points`
@@ -3063,9 +3064,9 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
         vec![opt_num_cell(solved.target_power)],
         vec![num_cell(solved.effect_size)],
         vec![opt_num_cell(solved.raw_effect_size)],
-        vec![num_cell(solved.n_per_group as f64)],
-        vec![opt_num_cell(solved.n_group2.map(|v| v as f64))],
-        vec![num_cell(solved.total_n as f64)],
+        vec![count_cell(solved.n_per_group)],
+        vec![solved.n_group2.map_or(ResultCell::Empty, count_cell)],
+        vec![count_cell(solved.total_n)],
         vec![num_cell(solved.achieved_power)],
         vec![num_cell(solved.power_at_continuous_n)],
         vec![num_cell(solved.continuous_n)],
@@ -3106,8 +3107,8 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
                 num_cell(cell.alpha),
                 num_cell(cell.target_power),
                 num_cell(cell.effect_size),
-                num_cell(cell.sample_size as f64),
-                num_cell(cell.total_n as f64),
+                count_cell(cell.sample_size),
+                count_cell(cell.total_n),
             ]);
         }
         res.tabs.push(build_tab("power-sensitivity", "Sensitivity Matrix", ResultTabKind::MultipleComparisons, sens_headers, sens_labels, sens_rows));

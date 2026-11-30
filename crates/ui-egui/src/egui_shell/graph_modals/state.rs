@@ -61,6 +61,19 @@ impl GraphTypeFamily {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct CachedPreviewPrimitive {
+    pub(super) local_fill_mesh: Option<egui::Mesh>,
+    pub(super) local_stroke: Option<(Vec<egui::Pos2>, bool, egui::Stroke)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct CachedPreviewScenePolys {
+    pub(super) paper_w_q: i32,
+    pub(super) paper_h_q: i32,
+    pub(super) primitives: Vec<CachedPreviewPrimitive>,
+}
+
 /// Memoized live preview `ChartScene` inside `Change Graph Type` (`AUD-10-54`).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct GraphTypePreviewCache {
@@ -76,6 +89,7 @@ pub(super) struct GraphTypePreviewCache {
     pub(super) redo_depth: usize,
     pub(super) sheet_counts: (usize, usize, usize),
     pub(super) compiled: Result<ChartScene, String>,
+    pub(super) mesh_cache: Option<CachedPreviewScenePolys>,
 }
 
 /// Persistent transient UI state for `graph_modals`.
@@ -85,6 +99,7 @@ pub struct GraphModalEguiState {
     pub graph_type_show_all: bool,
     pub(super) change_graph_type_last_sheet_id: Option<String>,
     pub(super) graph_type_preview_cache: Option<GraphTypePreviewCache>,
+    pub(super) mesh_rebuild_count: usize,
     pub mv_min_radius_spinner: ScrubUnitFieldState,
     pub mv_max_radius_spinner: ScrubUnitFieldState,
     pub cld_font_spinner: ScrubUnitFieldState,
@@ -103,6 +118,7 @@ impl Default for GraphModalEguiState {
             graph_type_show_all: false,
             change_graph_type_last_sheet_id: None,
             graph_type_preview_cache: None,
+            mesh_rebuild_count: 0,
             mv_min_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             mv_max_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             cld_font_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),

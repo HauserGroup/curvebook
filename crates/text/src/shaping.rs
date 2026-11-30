@@ -5,6 +5,7 @@
 //! `CURVEBOOK_FONTS_DIR` overrides, host SFNT/TTF/TTC discovery, and cleanroom Core-14 /
 //! vector-outline fallbacks (wasm-safe and `--no-default-features` safe).
 
+use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
@@ -992,7 +993,7 @@ fn compute_tabular_digit_em(ttf: &TrueTypeFont<'_>) -> f64 {
             any = true;
         }
     }
-    if any { max_w.clamp(0.42, 0.80) } else { 0.556 }
+    if any { max_w.clamp_or_lo(0.42, 0.80) } else { 0.556 }
 }
 
 fn compute_mono_cell_em(ttf: &TrueTypeFont<'_>) -> f64 {
@@ -1010,9 +1011,9 @@ fn build_loaded_face(
 ) -> Option<Arc<LoadedFontFace>> {
     let ttf = TrueTypeFont::from_font_ref(font_ref).ok()?;
     let upem = f64::from(ttf.units_per_em().max(1));
-    let ascent_em = (f64::from(ttf.ascent()) / upem).clamp(0.5, 1.25);
-    let descent_em = (-f64::from(ttf.descent()) / upem).clamp(0.1, 0.65);
-    let line_gap_em = (f64::from(ttf.line_gap()) / upem).clamp(0.0, 0.50);
+    let ascent_em = (f64::from(ttf.ascent()) / upem).clamp_or_lo(0.5, 1.25);
+    let descent_em = (-f64::from(ttf.descent()) / upem).clamp_or_lo(0.1, 0.65);
+    let line_gap_em = (f64::from(ttf.line_gap()) / upem).clamp_or_lo(0.0, 0.50);
     let meta = inspect_sfnt_face_meta(ttf.font_ref(), name);
     let family_kind = classify_face_family(name, &meta);
     let tabular_digit_em = compute_tabular_digit_em(&ttf);

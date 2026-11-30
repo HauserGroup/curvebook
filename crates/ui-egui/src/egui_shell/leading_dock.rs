@@ -2,6 +2,7 @@
 //! Scoped Family Lineage Tree (`~65% / ~35%` split, `Cmd/Ctrl+Shift+F`, `>= 450 ms` hover preview)
 //! (`docs/planning/gui-layout-spec.md` §4, `R15.3`).
 
+use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -334,13 +335,13 @@ pub fn render_leading_dock(
         let mut signals = NavFrameSignals::default();
         let full_rect = ui.available_rect_before_wrap();
         let inner_h = full_rect.height().max(120.0);
-        state.nav_split_fraction = state.nav_split_fraction.clamp(0.30, 0.85);
+        state.nav_split_fraction = state.nav_split_fraction.clamp_or_lo(0.30, 0.85);
 
         let show_family_body = ctx_in.layout.family_visible && app.family_open && inner_h >= 220.0;
         let family_bar_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
         let splitter_h = if show_family_body { 6.0 } else { 0.0 };
         let family_h =
-            if show_family_body { (inner_h * (1.0 - state.nav_split_fraction)).clamp(84.0, (inner_h - 116.0).max(84.0)) } else { family_bar_h };
+            if show_family_body { (inner_h * (1.0 - state.nav_split_fraction)).clamp_or_lo(84.0, (inner_h - 116.0).max(84.0)) } else { family_bar_h };
         let nav_h = (inner_h - family_h - splitter_h).max(60.0);
 
         let nav_rect = Rect::from_min_size(full_rect.min, Vec2::new(full_rect.width(), nav_h));
@@ -370,7 +371,7 @@ pub fn render_leading_dock(
                 && ctx_in.enabled
                 && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
             {
-                let frac = ((pos.y - full_rect.top()) / inner_h.max(1.0)).clamp(0.30, 0.85);
+                let frac = ((pos.y - full_rect.top()) / inner_h.max(1.0)).clamp_or_lo(0.30, 0.85);
                 state.nav_split_fraction = frac;
             }
             meta.record_response(
@@ -2046,7 +2047,7 @@ fn order_family_nodes(nodes: &[FamilyPaneNode]) -> Vec<(usize, &FamilyPaneNode)>
         out.push((0, n));
     }
     for n in downstream {
-        out.push((n.hop_distance.clamp(1, 3), n));
+        out.push((n.hop_distance.clamp_or_lo(1, 3), n));
     }
     out
 }
@@ -2216,7 +2217,7 @@ fn update_family_hover_preview_timer(
     {
         let screen = ui.ctx().content_rect();
         let x = if rtl_mirrored {
-            (dock_rect.left() - 212.0).clamp(screen.left() + 8.0, (screen.right() - 212.0).max(screen.left() + 8.0))
+            (dock_rect.left() - 212.0).clamp_or_lo(screen.left() + 8.0, (screen.right() - 212.0).max(screen.left() + 8.0))
         } else {
             (dock_rect.right() + 8.0).min(screen.right() - 228.0).max(screen.left() + 8.0)
         };
@@ -2544,7 +2545,7 @@ fn draw_rail_expand_vector_icon(painter: &egui::Painter, rect: Rect, rtl_mirrore
 }
 
 fn tokens_pad(rect: Rect) -> f32 {
-    (rect.width().min(rect.height()) * 0.12).clamp(1.0, 2.5)
+    (rect.width().min(rect.height()) * 0.12).clamp_or_lo(1.0, 2.5)
 }
 
 fn draw_all_sheets_vector_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
@@ -2619,7 +2620,7 @@ fn draw_sheet_vector_icon(painter: &egui::Painter, rect: Rect, section: SheetSec
             let bot = snap_px(r.bottom() - 0.5, ppp);
             let mid_y = snap_px((top + bot) * 0.5, ppp);
             let mid_x = snap_px(left + (right - left) * 0.46, ppp);
-            let serif = (r.height() * 0.16).clamp(1.2, 2.2);
+            let serif = (r.height() * 0.16).clamp_or_lo(1.2, 2.2);
             let sigma_stroke = Stroke::new(1.4, color);
             let pts = vec![
                 Pos2::new(right, snap_px(top + serif, ppp)),
@@ -2805,7 +2806,8 @@ fn render_leading_dock_splitter(
                         - ctx_in.layout.trailing_splitter_w_pt
                         - target_center_min)
                         .max(metrics.navigator_min_w);
-                    let new_w = (ctx_in.layout.leading_dock_w_pt + dx).clamp(metrics.navigator_min_w, metrics.navigator_max_w.min(max_for_center));
+                    let new_w =
+                        (ctx_in.layout.leading_dock_w_pt + dx).clamp_or_lo(metrics.navigator_min_w, metrics.navigator_max_w.min(max_for_center));
                     intents.push(UiIntent::SyncLeadingWidth { width_pt: new_w });
                 }
             }
@@ -3215,7 +3217,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     let cancel_lbl = tr(locale, "btn.cancel");
     let is_multi = confirm.titles.len() > 1;
     let heading = if is_multi { format!("{delete_lbl}: {}", confirm.title) } else { format!("{delete_lbl}: \"{}\"", confirm.title) };
-    let modal_w = (ctx.content_rect().width() - 48.0).clamp(240.0, 400.0);
+    let modal_w = (ctx.content_rect().width() - 48.0).clamp_or_lo(240.0, 400.0);
 
     let modal_resp = egui::Modal::new(Id::unique("nav_delete_confirm_modal")).backdrop_color(tokens.scrim).show(ctx, |ui| {
         ui.set_min_width(modal_w);

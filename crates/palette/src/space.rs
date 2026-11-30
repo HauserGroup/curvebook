@@ -1,6 +1,8 @@
 //! Perceptual colour spaces (sRGB, linear RGB, Oklab, OkLCH), print CMYK conversion, and WCAG 2.1
 //! contrast helpers.
 
+use crate::clamp::SafeClamp;
+
 /// RGBA colour in 8-bit sRGB channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Rgba8 {
@@ -100,7 +102,7 @@ impl Rgba8 {
     #[must_use]
     pub fn relative_luminance(self) -> f64 {
         let lin = self.to_linear();
-        (0.2126 * lin.r + 0.7152 * lin.g + 0.0722 * lin.b).clamp(0.0, 1.0)
+        (0.2126 * lin.r + 0.7152 * lin.g + 0.0722 * lin.b).clamp_or_lo(0.0, 1.0)
     }
 
     /// WCAG 2.1 contrast ratio in `[1.0, 21.0]` between two opaque colours.
@@ -352,9 +354,14 @@ impl Cmyk {
         if max_rgb <= 1e-12 {
             return Self { c: 0.0, m: 0.0, y: 0.0, k: 1.0 };
         }
-        let k = (1.0 - max_rgb).clamp(0.0, 1.0);
+        let k = (1.0 - max_rgb).clamp_or_lo(0.0, 1.0);
         let denom = 1.0 - k;
-        Self { c: ((1.0 - r - k) / denom).clamp(0.0, 1.0), m: ((1.0 - g - k) / denom).clamp(0.0, 1.0), y: ((1.0 - b - k) / denom).clamp(0.0, 1.0), k }
+        Self {
+            c: ((1.0 - r - k) / denom).clamp_or_lo(0.0, 1.0),
+            m: ((1.0 - g - k) / denom).clamp_or_lo(0.0, 1.0),
+            y: ((1.0 - b - k) / denom).clamp_or_lo(0.0, 1.0),
+            k,
+        }
     }
 
     /// Convert device CMYK to opaque 8-bit sRGB.
@@ -382,7 +389,7 @@ pub fn lerp_oklab(start: Rgba8, end: Rgba8, t: f64) -> Rgba8 {
 /// (Ottosson 2020), clamped to `[1, 256]`.
 #[must_use]
 pub fn oklab_even_steps(start: Rgba8, end: Rgba8, steps: usize) -> Vec<Rgba8> {
-    let n = steps.clamp(1, 256);
+    let n = steps.clamp_or_lo(1, 256);
     if n == 1 {
         return vec![start];
     }
@@ -409,11 +416,11 @@ fn sanitize_finite(v: f64) -> f64 {
 }
 
 fn sanitize_unit(v: f64) -> f64 {
-    if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
+    if v.is_finite() { v.clamp_or_lo(0.0, 1.0) } else { 0.0 }
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn unit_to_u8(unit: f64) -> u8 {
     let scaled = (sanitize_unit(unit) * 255.0).round();
-    scaled.clamp(0.0, 255.0) as u8
+    scaled.clamp_or_lo(0.0, 255.0) as u8
 }

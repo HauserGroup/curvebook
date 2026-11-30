@@ -198,3 +198,174 @@ fn lineweaver_burk_curve_calculus_kendall_dendrogram_and_biplot_e2e() -> Result<
     assert!(dendro_svg.payload["svg"].as_str().ok_or("dendro svg")?.contains("<svg"));
     Ok(())
 }
+
+#[test]
+fn ancova_and_mv_factorial_reports_render_factor_level_names_not_mv_column_titles() -> Result<(), Box<dyn std::error::Error>> {
+    // Give MV columns distinctive variable titles so any leak of MV column titles into
+    // control/selected-pairs clauses is caught immediately.
+    let g_labels =
+        ["Vehicle", "Vehicle", "Vehicle", "Vehicle", "DoseLow", "DoseLow", "DoseLow", "DoseLow", "DoseHigh", "DoseHigh", "DoseHigh", "DoseHigh"];
+    let x1 = [1.0, 2.0, 3.0, 4.0, 1.5, 2.5, 3.5, 4.5, 1.2, 2.2, 3.2, 4.2];
+    let y_vals = [10.0, 11.2, 12.1, 13.4, 15.0, 16.3, 17.2, 18.5, 20.1, 21.0, 22.4, 23.2];
+    let y_cells: Vec<Cell> = y_vals.iter().map(|&v| Cell::number(v)).collect();
+    let g_cells: Vec<Cell> = g_labels.iter().map(|g| Cell::text(*g)).collect();
+    let x_cells: Vec<Cell> = x1.iter().map(|&v| Cell::number(v)).collect();
+    let anc_ds = mv_sheet(
+        "anc-lvl",
+        "ANCOVA Levels",
+        &[],
+        &[
+            ("ResponseVarTitle", Some(VariableRole::Continuous), &y_cells),
+            ("ArmColumnTitle", Some(VariableRole::Categorical), &g_cells),
+            ("CovariateColumnTitle", Some(VariableRole::Continuous), &x_cells),
+        ],
+    );
+
+    // 2x2 factorial design in MV: Col 0 = FactorAColTitle (Alpha/Beta), Col 1 = FactorBColTitle (Placebo/Drug), Col 2 = OutcomeColTitle.
+    let fa_vals = ["Alpha", "Alpha", "Beta", "Beta", "Alpha", "Alpha", "Beta", "Beta"];
+    let fb_vals = ["Placebo", "Drug", "Placebo", "Drug", "Placebo", "Drug", "Placebo", "Drug"];
+    let fy_vals = [5.0, 9.0, 6.0, 14.0, 5.4, 9.2, 6.1, 14.3];
+    let fa_cells: Vec<Cell> = fa_vals.iter().map(|s| Cell::text(*s)).collect();
+    let fb_cells: Vec<Cell> = fb_vals.iter().map(|s| Cell::text(*s)).collect();
+    let fy_cells: Vec<Cell> = fy_vals.iter().map(|&v| Cell::number(v)).collect();
+    let fac_ds = mv_sheet(
+        "fac-lvl",
+        "MV Factorial Levels",
+        &[],
+        &[
+            ("FactorAColTitle", Some(VariableRole::Categorical), &fa_cells),
+            ("FactorBColTitle", Some(VariableRole::Categorical), &fb_cells),
+            ("OutcomeColTitle", Some(VariableRole::Continuous), &fy_cells),
+        ],
+    );
+
+    let mut sess = session_with("MV Report Levels", vec![anc_ds, fac_ds]);
+
+    // 1. ANCOVA with Dunnett control level (index 1 -> "DoseLow", must NOT emit "ArmColumnTitle").
+    sess.execute(
+        "analysis.run",
+        json!({
+            "sheet_id": "anc-ctrl",
+            "source_sheet_id": "anc-lvl",
+            "kind": "ancova",
+            "response_column": 0,
+            "group_column": 1,
+            "covariate_columns": [2],
+            "multiplicity": "dunnett",
+            "control_column": 1
+        }),
+    )?;
+    let anc_ctrl_rep = sess.execute("result.generateReport", json!({ "result_sheet_id": "anc-ctrl", "format": "plain" }))?;
+    let anc_ctrl_txt = anc_ctrl_rep.payload["report"].as_str().ok_or("anc-ctrl rep")?;
+    let anc_ctrl_methods = anc_ctrl_txt
+        .split("Statistical and Mathematical Methods")
+        .nth(1)
+        .unwrap_or(anc_ctrl_txt)
+        .split("Stored Results Summary")
+        .next()
+        .unwrap_or("");
+    assert!(
+        anc_ctrl_methods.contains("Control group level for post-hoc comparisons: DoseLow."),
+        "expected ANCOVA control level DoseLow: {anc_ctrl_methods}"
+    );
+    assert!(
+        !anc_ctrl_methods.contains("Control group level for post-hoc comparisons: ArmColumnTitle")
+            && !anc_ctrl_methods.contains("Control column for post-hoc comparisons"),
+        "ANCOVA control clause must not emit MV variable column title: {anc_ctrl_methods}"
+    );
+
+    // 2. ANCOVA with selected_pairs [[0, 2]] -> "Vehicle vs. DoseHigh", must NOT emit ResponseVarTitle / CovariateColumnTitle.
+    sess.execute(
+        "analysis.run",
+        json!({
+            "sheet_id": "anc-pairs",
+            "source_sheet_id": "anc-lvl",
+            "kind": "ancova",
+            "response_column": 0,
+            "group_column": 1,
+            "covariate_columns": [2],
+            "multiplicity": "bonferroni",
+            "selected_pairs": [[0, 2]]
+        }),
+    )?;
+    let anc_pairs_rep = sess.execute("result.generateReport", json!({ "result_sheet_id": "anc-pairs", "format": "plain" }))?;
+    let anc_pairs_txt = anc_pairs_rep.payload["report"].as_str().ok_or("anc-pairs rep")?;
+    let anc_pairs_methods = anc_pairs_txt
+        .split("Statistical and Mathematical Methods")
+        .nth(1)
+        .unwrap_or(anc_pairs_txt)
+        .split("Stored Results Summary")
+        .next()
+        .unwrap_or("");
+    assert!(anc_pairs_methods.contains("1 selected group pair(s): Vehicle vs. DoseHigh."), "expected ANCOVA pair level labels: {anc_pairs_methods}");
+    assert!(
+        !anc_pairs_methods.contains("ResponseVarTitle vs.") && !anc_pairs_methods.contains("vs. CovariateColumnTitle"),
+        "ANCOVA selected_pairs must not emit MV variable column titles: {anc_pairs_methods}"
+    );
+
+    // 3. MV-Factorial with control_factor=1 and control_column=1 -> "Drug", must NOT emit FactorBColTitle!
+    sess.execute(
+        "analysis.run",
+        json!({
+            "sheet_id": "fac-ctrl",
+            "source_sheet_id": "fac-lvl",
+            "kind": "two_way_anova",
+            "multifactor_columns": [0, 1],
+            "response_column": 2,
+            "control_factor": 1,
+            "multiplicity": "bonferroni",
+            "control_column": 1
+        }),
+    )?;
+    let fac_ctrl_rep = sess.execute("result.generateReport", json!({ "result_sheet_id": "fac-ctrl", "format": "plain" }))?;
+    let fac_ctrl_txt = fac_ctrl_rep.payload["report"].as_str().ok_or("fac-ctrl rep")?;
+    let fac_ctrl_methods = fac_ctrl_txt
+        .split("Statistical and Mathematical Methods")
+        .nth(1)
+        .unwrap_or(fac_ctrl_txt)
+        .split("Stored Results Summary")
+        .next()
+        .unwrap_or("");
+    assert!(
+        fac_ctrl_methods.contains("Control factor-2 level for post-hoc comparisons: Drug."),
+        "expected MV-Factorial control level Drug: {fac_ctrl_methods}"
+    );
+    assert!(
+        !fac_ctrl_methods.contains("FactorBColTitle") && !fac_ctrl_methods.contains("FactorAColTitle"),
+        "MV-Factorial control methods narrative must not emit MV variable column titles: {fac_ctrl_methods}"
+    );
+
+    // 4. MV-Factorial with control_factor=0 and selected_pairs [[0, 1]] -> "Alpha vs. Beta", must NOT emit FactorAColTitle!
+    sess.execute(
+        "analysis.run",
+        json!({
+            "sheet_id": "fac-pairs",
+            "source_sheet_id": "fac-lvl",
+            "kind": "two_way_anova",
+            "multifactor_columns": [0, 1],
+            "response_column": 2,
+            "control_factor": 0,
+            "multiplicity": "sidak",
+            "selected_pairs": [[0, 1]]
+        }),
+    )?;
+    let fac_pairs_rep = sess.execute("result.generateReport", json!({ "result_sheet_id": "fac-pairs", "format": "plain" }))?;
+    let fac_pairs_txt = fac_pairs_rep.payload["report"].as_str().ok_or("fac-pairs rep")?;
+    let fac_pairs_methods = fac_pairs_txt
+        .split("Statistical and Mathematical Methods")
+        .nth(1)
+        .unwrap_or(fac_pairs_txt)
+        .split("Stored Results Summary")
+        .next()
+        .unwrap_or("");
+    assert!(
+        fac_pairs_methods.contains("1 selected factor-1 pair(s): Alpha vs. Beta."),
+        "expected MV-Factorial pair labels Alpha vs. Beta: {fac_pairs_methods}"
+    );
+    assert!(
+        !fac_pairs_methods.contains("FactorAColTitle") && !fac_pairs_methods.contains("FactorBColTitle"),
+        "MV-Factorial selected_pairs methods narrative must not emit MV variable column titles: {fac_pairs_methods}"
+    );
+
+    Ok(())
+}

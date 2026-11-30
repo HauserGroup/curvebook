@@ -4291,6 +4291,16 @@ fn format_error_subclass(err: &curvebook_format::FormatError) -> String {
                 "invalid_char_or_encoding"
             } else if low.contains("attr") || low.contains("quote") {
                 "attribute_syntax"
+            } else if low.starts_with("malformed xml")
+                || low.contains("ill-formed")
+                || low.contains("does not match")
+                || low.contains("not closed")
+                || low.contains("not found before end")
+                || low.contains("unexpected end tag")
+                || low.contains("unexpected token")
+                || low.contains("syntax")
+            {
+                "xml_malformed"
             } else if low.contains("exceed")
                 || low.contains("limit")
                 || low.contains("maximum")
@@ -6942,11 +6952,24 @@ mod tests {
     fn hardens_xml_error_subclasses_csv_shape_checks_and_verified_design_gates() {
         use curvebook_format::{FormatError, VERIFIED_ANALYSIS_DESIGNS};
 
-        // I-7: XML tag names like `</XMax>` or `<Node>` must classify as syntax errors, not limit_exceeded.
+        // I-7 / T1G-4: XML tag names like `</XMax>`, `<Maximum>`, `<LimitLow>`, or `<ExceedanceRate>`
+        // inside malformed quick-xml syntax messages must classify as syntax errors, not limit_exceeded.
         let mismatch = FormatError::XmlParse { offset: 10, reason: String::from("mismatched closing tag </XMax>") };
         assert_eq!(super::format_error_subclass(&mismatch), "XmlParse:mismatched_tag");
-        let cap = FormatError::XmlParse { offset: 100, reason: String::from("XML byte length 200 exceeds limit 100") };
-        assert_eq!(super::format_error_subclass(&cap), "XmlParse:limit_exceeded");
+        for reason in [
+            "malformed XML: ill-formed document: expected </Maximum>, but </LimitLow> was found",
+            "malformed XML: close tag </ExceedanceRate> does not match any open tag",
+            "malformed XML: start tag not closed: </LimitLow> not found before end of input",
+        ] {
+            let err = FormatError::XmlParse { offset: 12, reason: reason.to_owned() };
+            assert_eq!(super::format_error_subclass(&err), "XmlParse:xml_malformed", "{reason}");
+            assert!(!super::is_documented_safety_cap_error(&err), "{reason}");
+        }
+        for cap_reason in ["XML byte length 200 exceeds limit 100", "XML node count exceeds node limit 1000"] {
+            let cap = FormatError::XmlParse { offset: 100, reason: cap_reason.to_owned() };
+            assert_eq!(super::format_error_subclass(&cap), "XmlParse:limit_exceeded", "{cap_reason}");
+            assert!(super::is_documented_safety_cap_error(&cap), "{cap_reason}");
+        }
 
         // R1-1: check_verified_design_gates must reject failed recomputes or uncompared cached analyses.
         let vd = &VERIFIED_ANALYSIS_DESIGNS[0];

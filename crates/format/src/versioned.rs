@@ -114,23 +114,51 @@ fn extract_preferences_version(obj: &serde_json::Map<String, serde_json::Value>)
     Ok(u32::try_from(ver_u64).unwrap_or(u32::MAX))
 }
 
-/// Parse and migrate a JSON string containing a [`PreferencesFile`].
-///
-/// Unversioned objects (`"version"` omitted) are treated as v0 and migrated forward to v1.
-/// Payloads declaring `version > CURRENT_PREFERENCES_VERSION` are rejected with
-/// [`FormatError::UnsupportedSchemaVersion`].
-pub fn parse_preferences_json(raw: &str) -> Result<PreferencesFile, FormatError> {
+impl PreferencesFile {
+    /// Validate or normalize preferences fields according to `mode`.
+    pub fn validate_with_mode(&mut self, mode: curvebook_doc::ValidationMode, warnings: &mut Vec<String>) -> Result<(), FormatError> {
+        if self.version > CURRENT_PREFERENCES_VERSION || self.version == 0 {
+            return Err(FormatError::UnsupportedSchemaVersion { version: self.version, max_supported: CURRENT_PREFERENCES_VERSION });
+        }
+        if mode == curvebook_doc::ValidationMode::Normalize {
+            if let Some(locale) = &self.locale
+                && locale.trim().is_empty()
+            {
+                self.locale = None;
+                warnings.push(String::from("cleared blank preferences `locale` override"));
+            }
+            if let Some(theme) = &self.theme
+                && theme.trim().is_empty()
+            {
+                self.theme = None;
+                warnings.push(String::from("cleared blank preferences `theme` override"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Parse, migrate, and normalize a JSON string containing a [`PreferencesFile`], returning warnings.
+pub fn parse_preferences_json_with_warnings(raw: &str) -> Result<(PreferencesFile, Vec<String>), FormatError> {
     let value: serde_json::Value = serde_json::from_str(raw)?;
     let Some(obj) = value.as_object() else {
         return Err(FormatError::Json(String::from("preferences root payload must be a JSON object")));
     };
     let from_version = extract_preferences_version(obj)?;
     let upgraded = upgrade(value, from_version, 0, CURRENT_PREFERENCES_VERSION, PREFERENCES_MIGRATION_STEPS)?;
-    let prefs: PreferencesFile = serde_json::from_value(upgraded)?;
-    if prefs.version > CURRENT_PREFERENCES_VERSION || prefs.version == 0 {
-        return Err(FormatError::UnsupportedSchemaVersion { version: prefs.version, max_supported: CURRENT_PREFERENCES_VERSION });
-    }
-    Ok(prefs)
+    let mut prefs: PreferencesFile = serde_json::from_value(upgraded)?;
+    let mut warnings = Vec::new();
+    prefs.validate_with_mode(curvebook_doc::ValidationMode::Normalize, &mut warnings)?;
+    Ok((prefs, warnings))
+}
+
+/// Parse and migrate a JSON string containing a [`PreferencesFile`].
+///
+/// Unversioned objects (`"version"` omitted) are treated as v0 and migrated forward to v1.
+/// Payloads declaring `version > CURRENT_PREFERENCES_VERSION` are rejected with
+/// [`FormatError::UnsupportedSchemaVersion`].
+pub fn parse_preferences_json(raw: &str) -> Result<PreferencesFile, FormatError> {
+    parse_preferences_json_with_warnings(raw).map(|(prefs, _)| prefs)
 }
 
 /// Load and migrate a [`PreferencesFile`] from disk.

@@ -1,6 +1,7 @@
 //! Shared widget primitives, localization titles, and collapsed-rail renderer for the Trailing Studio Dock.
 
 use curvebook_doc::SheetId;
+use curvebook_math::SafeClamp;
 use egui::{Color32, Pos2, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
@@ -211,7 +212,7 @@ fn render_passive_collapsed_rail_badge(ui: &mut egui::Ui, tokens: &Tokens, glyph
     job.wrap = egui::text::TextWrapping { max_rows: 1, break_anywhere: true, overflow_character: Some('…'), ..Default::default() };
     job.wrap.max_width = 12.0;
     let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let w = (galley.size().x + 14.0).clamp(24.0, 26.0);
+    let w = (galley.size().x + 14.0).clamp_or_lo(24.0, 26.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, SECTION_BTN_H), Sense::hover());
     if ui.is_rect_visible(rect) {
         ui.painter().rect(rect, 4.0, tokens.panel_bg, Stroke::new(1.0, tokens.divider), StrokeKind::Inside);
@@ -537,7 +538,7 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
     let dot_area_w = match spec.swatch {
         SeriesChipSwatch::Single(_) => dot_r * 2.0 + m.space_xs,
         SeriesChipSwatch::Multi(colors) => {
-            let n = colors.len().clamp(1, 3) as f32;
+            let n = colors.len().clamp_or_lo(1, 3) as f32;
             multi_r * 2.0 + (n - 1.0) * (multi_r * 1.45) + m.space_xs
         }
     };
@@ -551,7 +552,7 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
     let font = egui::FontId::proportional(m.font_ui_small_pt);
     let max_text_w = (spec.max_w - pad_l - dot_area_w - pad_r).max(m.min_hit_target_pt);
     let (galley, ellipsized) = crate::egui_shell::ui_kit::elided_galley(ui.painter(), spec.label, font, fg, max_text_w, false);
-    let w = (pad_l + dot_area_w + galley.size().x + pad_r).clamp(m.min_hit_target_pt, spec.max_w.max(m.min_hit_target_pt));
+    let w = (pad_l + dot_area_w + galley.size().x + pad_r).clamp_or_lo(m.min_hit_target_pt, spec.max_w.max(m.min_hit_target_pt));
 
     let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
     let row_top = ui.cursor().top();
@@ -784,7 +785,7 @@ pub(super) fn studio_menu_trigger(
     let (label_w, trigger_w) = if !has_label {
         (0.0, width)
     } else {
-        let right = (width * 0.62).clamp(m.min_hit_target_pt * 3.5, 160.0);
+        let right = (width * 0.62).clamp_or_lo(m.min_hit_target_pt * 3.5, 160.0);
         let left = (width - right - m.space_sm).max(m.min_hit_target_pt * 2.0);
         (left, (width - left - m.space_sm).max(m.min_hit_target_pt * 3.0))
     };
@@ -1013,7 +1014,7 @@ pub(super) fn studio_length_spinner_pt(
     let out = render_scrub_unit_field(ui, disp_in, state, cfg, tokens, meta);
     let lo = spec.min_pt.min(spec.max_pt);
     let hi = spec.min_pt.max(spec.max_pt);
-    out.committed_value.map(|v| unit.to_points(v).clamp(lo, hi))
+    out.committed_value.map(|v| unit.to_points(v).clamp_or_lo(lo, hi))
 }
 
 /// Workspace-layer dimensionless numeric spinner returning `Some(val)` once on commit.

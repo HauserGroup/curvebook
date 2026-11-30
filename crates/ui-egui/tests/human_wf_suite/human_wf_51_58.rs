@@ -1200,6 +1200,7 @@ fn wf58_human_result_slice_paste_table_transpose_borderless_reactive() -> TestRe
             .and_then(|r| r.first())
             .map(|c| match c {
                 ResultCell::Number { value, .. } => format!("{value}"),
+                ResultCell::Integer(n) => n.to_string(),
                 ResultCell::Text(s) => s.clone(),
                 _ => String::new(),
             })

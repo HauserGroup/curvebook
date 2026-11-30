@@ -605,13 +605,17 @@ fn emitted_intents_round_trip_through_ui_app_execute_command() {
     assert_eq!(paste_intent.command_id, "table.paste");
     exec_intent(&mut app, paste_intent);
     let pasted = app.document().data_sheet(&paste_id).expect("col-paste");
-    let c10 = pasted.cell(CellCoord::new(1, 0, 0)).expect("c10");
-    assert!(c10.excluded && c10.value.finite_f64() == Some(10.5));
-    assert_eq!(pasted.cell(CellCoord::new(0, 0, 0)).expect("c00").value, CellValue::Text("GroupA".into()));
+    let col_titles = match &pasted.archetype {
+        curvebook_doc::TableArchetype::Column(t) => t.data_sets.iter().map(|ds| ds.title.as_str()).collect::<Vec<_>>(),
+        other => panic!("expected Column archetype, got {other:?}"),
+    };
+    assert_eq!(col_titles, vec!["GroupA", "GroupB"]);
+    let c00 = pasted.cell(CellCoord::new(0, 0, 0)).expect("c00");
+    assert!(c00.excluded && c00.value.finite_f64() == Some(10.5));
     assert_eq!(
         (
-            pasted.cell(CellCoord::new(2, 0, 0)).expect("c20").value.finite_f64(),
-            pasted.cell(CellCoord::new(1, 1, 0)).expect("c11").value.finite_f64()
+            pasted.cell(CellCoord::new(1, 0, 0)).expect("c10").value.finite_f64(),
+            pasted.cell(CellCoord::new(0, 1, 0)).expect("c01").value.finite_f64()
         ),
         (Some(20.0), Some(30.5))
     );
@@ -620,7 +624,7 @@ fn emitted_intents_round_trip_through_ui_app_execute_command() {
     grid.import_wizard.is_live_link = true;
     grid.import_wizard.origin_kind = ImportOriginKind::InternalDataSheet;
     grid.import_wizard.source_sheet_id = Some(paste_id);
-    grid.import_wizard.source_range = SheetCellRange::new(CellCoord::new(1, 0, 0), CellCoord::new(2, 1, 0));
+    grid.import_wizard.source_range = SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0));
     grid.import_wizard.provenance_note = "Linked from Paired Cohort".into();
     let link_intent = grid.import_wizard.build_command_intent(&linked_id, Some(app.document()));
     assert_eq!(link_intent.command_id, "table.pasteLink");

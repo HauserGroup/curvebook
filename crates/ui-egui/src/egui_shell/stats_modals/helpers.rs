@@ -3,6 +3,7 @@
 use curvebook_doc::{
     AnalysisKind, ContingencyMethod, DataSheet, MixedModelDfMethod, MultiplicityMethod, ProjectDocument, ResidualCovariance, SheetId, VariableRole,
 };
+use curvebook_math::SafeClamp;
 use curvebook_text::{EquationSegment, SpanScript, SpanSlope, SpanWeight, parse_equation_segments};
 use egui::{Color32, Context, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, scroll_area::ScrollBarVisibility};
 use serde_json::json;
@@ -51,8 +52,8 @@ where
     F: FnOnce(&mut Ui, &mut S, &mut FrameInspectMeta, &mut PendingUiIntents),
 {
     let screen = ctx.content_rect();
-    let modal_w = (screen.width() - 24.0).clamp(280.0, cfg.max_width_pt);
-    let modal_h = (screen.height() - 24.0).clamp(240.0, cfg.max_height_pt);
+    let modal_w = (screen.width() - 24.0).clamp_or_lo(280.0, cfg.max_width_pt);
+    let modal_h = (screen.height() - 24.0).clamp_or_lo(240.0, cfg.max_height_pt);
     let inner_w = (modal_w - 24.0).max(240.0);
     let inner_h = (modal_h - 24.0).max(180.0);
     let footer_h = cfg.footer_reserve_pt.max(36.0);
@@ -270,7 +271,7 @@ pub(in crate::egui_shell) fn render_tex_equation_preview(
     let segments = parse_equation_segments(tex);
     let avail_w = ui.available_width().max(120.0);
     let (eq_w, eq_h) = measure_equation_segments(ui, &segments, font_size);
-    let card_h = (eq_h + 16.0).clamp(36.0, 92.0);
+    let card_h = (eq_h + 16.0).clamp_or_lo(36.0, 92.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, card_h), Sense::hover());
     let r_md = CornerRadius::same(tokens.metrics.radius_md);
     ui.painter().rect_filled(rect, r_md, tokens.panel_bg);

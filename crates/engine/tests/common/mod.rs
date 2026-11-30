@@ -382,9 +382,9 @@ pub fn tab_metric(session: &Session, res_id: &str, label: &str) -> Option<f64> {
     for tab in &rs(session, res_id).tabs {
         for (idx, row_label) in tab.row_labels.iter().enumerate() {
             if row_label == label
-                && let Some(curvebook_doc::ResultCell::Number { value, .. }) = tab.rows.get(idx).and_then(|r| r.first())
+                && let Some(value) = tab.rows.get(idx).and_then(|r| r.first()).and_then(curvebook_doc::ResultCell::as_f64)
             {
-                return Some(*value);
+                return Some(value);
             }
         }
     }

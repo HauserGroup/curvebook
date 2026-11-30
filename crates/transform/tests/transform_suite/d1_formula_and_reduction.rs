@@ -1597,3 +1597,119 @@ fn formula_rng_propagation_text_trichotomy_and_null_column_shadowing() {
     assert_eq!(order, vec![0, 1], "D-10: Out must topologically depend on Null column");
     assert_approx(mv.variables[1].cells[0].active_number().unwrap(), 15.0, 1e-12);
 }
+
+#[test]
+fn math_transform_pharmacology_selected_dataset_one_chains_y_transform_and_interchange_xy() {
+    // T1B-3: EadieHofstee / Scatchard retain a single selected XY dataset and must remap
+    // selected_data_sets to vec![0] so subsequent y_transform and interchange_xy do not fail OOB.
+    let sheet = xy_single("xy-pharm-sel", &[1.0, 2.0, 5.0], &[&[99.0, 99.0, 99.0], &[10.0, 100.0, 1000.0]]);
+    let ctx = TransformContext { selected_data_sets: vec![1], ..Default::default() };
+
+    let eh_spec = AnalysisSpec::new(
+        "an-eh-chain",
+        "xy-pharm-sel",
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform: Some(MathTransformPreset::Log10),
+            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+            pharmacology_preset: Some(PharmacologyTransformPreset::EadieHofstee),
+            interchange_xy: true,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        }),
+    )
+    .unwrap();
+    let eh_res =
+        execute_analysis_transform(&sheet, &eh_spec, &ctx).expect("T1B-3 EadieHofstee with selected_data_sets=[1] + y_transform + swap must succeed");
+    let eh_out = as_xy(eh_res.analyzable_data.as_ref().unwrap());
+    assert_eq!(eh_out.data_sets.len(), 1);
+    // oracle: Eadie-Hofstee (X'=V/S=[10,50,200], Y'=V=[10,100,1000]) -> Log10(Y')=[1,2,3] -> interchange XY
+    for (r, (exp_x, exp_y)) in [(1.0, 10.0), (2.0, 50.0), (3.0, 200.0)].into_iter().enumerate() {
+        assert_approx(eh_out.x_value_at(r).unwrap(), exp_x, 1e-12);
+        assert_approx(eh_out.data_sets[0].cells[r][0].active_number().unwrap(), exp_y, 1e-12);
+    }
+
+    let sc_sheet = xy_single("xy-sc-sel", &[1.0, 2.0, 4.0], &[&[99.0, 99.0, 99.0], &[10.0, 200.0, 4000.0]]);
+    let sc_spec = AnalysisSpec::new(
+        "an-sc-chain",
+        "xy-sc-sel",
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform: Some(MathTransformPreset::Log10),
+            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+            pharmacology_preset: Some(PharmacologyTransformPreset::Scatchard),
+            interchange_xy: true,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        }),
+    )
+    .unwrap();
+    let sc_res =
+        execute_analysis_transform(&sc_sheet, &sc_spec, &ctx).expect("T1B-3 Scatchard with selected_data_sets=[1] + y_transform + swap must succeed");
+    let sc_out = as_xy(sc_res.analyzable_data.as_ref().unwrap());
+    assert_eq!(sc_out.data_sets.len(), 1);
+    // oracle: Scatchard (X'=B=[10,200,4000], Y'=B/F=[10,100,1000]) -> Log10(Y')=[1,2,3] -> interchange XY
+    for (r, (exp_x, exp_y)) in [(1.0, 10.0), (2.0, 200.0), (3.0, 4000.0)].into_iter().enumerate() {
+        assert_approx(sc_out.x_value_at(r).unwrap(), exp_x, 1e-12);
+        assert_approx(sc_out.data_sets[0].cells[r][0].active_number().unwrap(), exp_y, 1e-12);
+    }
+}
+
+#[test]
+fn row_statistics_pre_summarized_error_or_ci_limits_do_not_fabricate_min_max_range() {
+    use curvebook_doc::{GroupedTable, ResultCell, RowStatisticsSpec, RowSummaryKind, SubcolumnMode, TableArchetype, XyTable};
+
+    let cell_num = |cell: &ResultCell| match cell {
+        ResultCell::Number { value, .. } => *value,
+        other => panic!("expected Number cell, got {other:?}"),
+    };
+
+    // T1B-5 (1): MeanLowHigh ([Mean=10, -Err=2, +Err=3]) under MeanMinMax must keep Mean=10
+    // and leave Min/Max/Range empty instead of fabricating 8, 13, 5.
+    let mut xy = XyTable::new(SubcolumnMode::MeanLowHigh, 1, 2).unwrap();
+    xy.data_sets[0].title = String::from("Drug");
+    xy.x_cells[0][0] = num(1.0);
+    xy.x_cells[1][0] = num(2.0);
+    xy.data_sets[0].cells[0] = vec![num(10.0), num(2.0), num(3.0)];
+    xy.data_sets[0].cells[1] = vec![num(20.0), num(4.0), num(5.0)];
+    let ds_mlh = DataSheet::new("xy-mlh", "MeanLowHigh", TableArchetype::Xy(xy)).unwrap();
+    let spec_mean = AnalysisSpec::new(
+        "an-rs-mlh",
+        "xy-mlh",
+        AnalysisKind::RowStatistics(RowStatisticsSpec { summary: RowSummaryKind::MeanMinMax, upper_percentile: None }),
+    )
+    .unwrap();
+    let res_mlh = execute_analysis_transform(&ds_mlh, &spec_mean, &TransformContext::default()).unwrap();
+    let tab_mlh = &res_mlh.tabs[0];
+    assert_approx(cell_num(&tab_mlh.rows[0][0]), 10.0, 1e-12);
+    assert_approx(cell_num(&tab_mlh.rows[1][0]), 20.0, 1e-12);
+    for col_idx in 1..=3 {
+        assert_eq!(tab_mlh.rows[0][col_idx], ResultCell::Empty, "MeanLowHigh must not emit Min/Max/Range at col {col_idx}");
+        assert_eq!(tab_mlh.rows[1][col_idx], ResultCell::Empty, "MeanLowHigh must not emit Min/Max/Range at col {col_idx}");
+    }
+    let out_xy = as_xy(res_mlh.analyzable_data.as_ref().unwrap());
+    assert_approx(out_xy.data_sets[0].cells[0][0].active_number().unwrap(), 10.0, 1e-12);
+    assert!(out_xy.data_sets[0].cells[0][1].is_empty() && out_xy.data_sets[0].cells[0][2].is_empty());
+    assert!(tab_mlh.footnotes.iter().any(|f| f.contains("not inferred from error-bar or confidence limits")));
+
+    // T1B-5 (2): UpperLowerLimits ([Center=10, Lower=8, Upper=13]) under MeanMinMax & MedianMinMax
+    // must blank Min/Max/Range instead of emitting CI/error limits 8, 13, 5.
+    let mut grp = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 1, 2).unwrap();
+    grp.data_sets[0].title = String::from("ArmA");
+    grp.data_sets[0].cells[0] = vec![num(10.0), num(8.0), num(13.0)];
+    grp.data_sets[0].cells[1] = vec![num(20.0), num(16.0), num(25.0)];
+    let ds_ull = DataSheet::new("grp-ull", "UpperLowerLimits", TableArchetype::Grouped(grp)).unwrap();
+
+    for summary in [RowSummaryKind::MeanMinMax, RowSummaryKind::MedianMinMax] {
+        let spec_ull =
+            AnalysisSpec::new("an-rs-ull", "grp-ull", AnalysisKind::RowStatistics(RowStatisticsSpec { summary, upper_percentile: None })).unwrap();
+        let res_ull = execute_analysis_transform(&ds_ull, &spec_ull, &TransformContext::default()).unwrap();
+        let tab_ull = &res_ull.tabs[0];
+        for col_idx in 1..=3 {
+            assert_eq!(tab_ull.rows[0][col_idx], ResultCell::Empty, "UpperLowerLimits {summary:?} must not emit Min/Max/Range at col {col_idx}");
+        }
+        let out_grp = as_grouped(res_ull.analyzable_data.as_ref().unwrap());
+        assert!(out_grp.data_sets[0].cells[0][1].is_empty() && out_grp.data_sets[0].cells[0][2].is_empty());
+        assert!(tab_ull.footnotes.iter().any(|f| f.contains("not inferred from error-bar or confidence limits")));
+    }
+}

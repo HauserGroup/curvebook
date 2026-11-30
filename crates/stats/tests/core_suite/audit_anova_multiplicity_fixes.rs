@@ -2,6 +2,7 @@
 //! Friedman, factorial, nested, REML), sphericity, and multiplicity adjustment procedures.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
@@ -660,8 +661,8 @@ fn audit_rv29_30_sphericity_and_nested_reml_guards() {
         sp_data.push(vec![base[s].to_vec(), g1, g2]);
     }
     let sph = fit_rm_two_way_anova(&sp_data, "Group", "Time", RepeatedMeasuresDesign::ColumnFactorMatched).unwrap().1.unwrap();
-    let exp_lec =
-        (((10.0 * 3.0 * sph.greenhouse_geisser_eps) - 2.0) / (3.0 * (9.0 - 3.0 * sph.greenhouse_geisser_eps))).clamp(sph.greenhouse_geisser_eps, 1.0);
+    let exp_lec = (((10.0 * 3.0 * sph.greenhouse_geisser_eps) - 2.0) / (3.0 * (9.0 - 3.0 * sph.greenhouse_geisser_eps)))
+        .clamp_or_lo(sph.greenhouse_geisser_eps, 1.0);
     assert_approx_eq(sph.huynh_feldt_eps, exp_lec, 1e-12, 1e-12, "Lecoutre 1991 HF");
 
     for subjs in [vec![vec![10.0, 12.0, 15.0, 22.0], vec![11.0, 15.0, 14.0, 30.0]], vec![vec![10.0, 12.0, 15.0, 22.0], vec![20.0, 22.0, 25.0, 32.0]]]

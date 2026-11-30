@@ -11,6 +11,7 @@
 //! - Dunnett, C. W. (1964). New tables for multiple comparisons with a control.
 //!   *Biometrics*, 20(3), 482-491.
 
+use crate::SafeClamp;
 use crate::dist::core::{norm_pdf, norm_sf, student_t_isf, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p};
 use crate::dist::studentized_range::integrate_over_chi_scale_tail;
 use crate::error::MathError;
@@ -73,7 +74,7 @@ fn integrate_z0_with_scales<F: FnMut(f64) -> f64>(mut integrand: F, w: f64, scal
         let i2 = gauss_legendre_32(&mut integrand, -2.5, 0.0);
         let i3 = gauss_legendre_32(&mut integrand, 0.0, 2.5);
         let i4 = gauss_legendre_32(&mut integrand, 2.5, Z0_LIMIT);
-        return (i1 + i2 + i3 + i4).clamp(0.0, 1.0);
+        return (i1 + i2 + i3 + i4).clamp_or_lo(0.0, 1.0);
     }
     let mut pts = Vec::with_capacity(5 + 6 * scales.len());
     pts.extend_from_slice(&[-Z0_LIMIT, -2.5, 0.0, 2.5, Z0_LIMIT]);
@@ -85,10 +86,10 @@ fn integrate_z0_with_scales<F: FnMut(f64) -> f64>(mut integrand: F, w: f64, scal
         let delta = if inv_compl.is_finite() { (10.0 / inv_compl).min(1.0) } else { 0.0 };
         let push_around = |pts: &mut Vec<f64>, center: f64| {
             if center.abs() < Z0_LIMIT + delta {
-                pts.push(center.clamp(-Z0_LIMIT, Z0_LIMIT));
+                pts.push(center.clamp_or_lo(-Z0_LIMIT, Z0_LIMIT));
                 if delta > 0.0 {
-                    pts.push((center - delta).clamp(-Z0_LIMIT, Z0_LIMIT));
-                    pts.push((center + delta).clamp(-Z0_LIMIT, Z0_LIMIT));
+                    pts.push((center - delta).clamp_or_lo(-Z0_LIMIT, Z0_LIMIT));
+                    pts.push((center + delta).clamp_or_lo(-Z0_LIMIT, Z0_LIMIT));
                 }
             }
         };
@@ -106,7 +107,7 @@ fn integrate_z0_with_scales<F: FnMut(f64) -> f64>(mut integrand: F, w: f64, scal
             prev = b;
         }
     }
-    total.clamp(0.0, 1.0)
+    total.clamp_or_lo(0.0, 1.0)
 }
 
 /// Cancellation-free conditional upper-tail probability `1 - prod_{i=1}^m P(|Z_i^*| <= w | Z_0 = z0)`
@@ -189,7 +190,7 @@ fn dunnett_two_sided_p_scales(d: f64, df: f64, scales: &[(f64, f64)]) -> Result<
     if df.is_infinite() || df >= HUGE_DF_CUTOFF {
         return Ok(dunnett_two_sided_gaussian_sf(ad, scales));
     }
-    Ok(integrate_over_chi_scale_tail(df, ad, |u| dunnett_two_sided_gaussian_sf(ad * u, scales))?.clamp(0.0, 1.0))
+    Ok(integrate_over_chi_scale_tail(df, ad, |u| dunnett_two_sided_gaussian_sf(ad * u, scales))?.clamp_or_lo(0.0, 1.0))
 }
 
 fn dunnett_one_sided_p_scales(d: f64, df: f64, scales: &[(f64, f64)]) -> Result<f64, MathError> {
@@ -205,7 +206,7 @@ fn dunnett_one_sided_p_scales(d: f64, df: f64, scales: &[(f64, f64)]) -> Result<
     if df.is_infinite() || df >= HUGE_DF_CUTOFF {
         return Ok(dunnett_one_sided_gaussian_sf(d, scales));
     }
-    Ok(integrate_over_chi_scale_tail(df, d.max(0.0), |u| dunnett_one_sided_gaussian_sf(d * u, scales))?.clamp(0.0, 1.0))
+    Ok(integrate_over_chi_scale_tail(df, d.max(0.0), |u| dunnett_one_sided_gaussian_sf(d * u, scales))?.clamp_or_lo(0.0, 1.0))
 }
 
 /// Exact two-sided Dunnett *p*-value `P(max_{1<=i<=m} |T_i| >= |d|)` from factor loadings

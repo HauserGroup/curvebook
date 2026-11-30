@@ -1,6 +1,7 @@
 //! Homoscedasticity diagnostic plot (`|residual|` vs predicted value / group spread)
 //! for ANOVA, Linear/Logistic/Poisson GLM diagnostics, nonlinear fits, and raw tables.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
@@ -212,9 +213,9 @@ fn emit_homoscedasticity_reference_line(
             continue;
         }
         let (cx0, sy0, cx1, sy1) = if raw_y0 < 0.0 && slope > 0.0 {
-            ((-intercept / slope).clamp(sx0, sx1), 0.0, sx1, raw_y1)
+            ((-intercept / slope).clamp_or_lo(sx0, sx1), 0.0, sx1, raw_y1)
         } else if raw_y1 < 0.0 && slope < 0.0 {
-            (sx0, raw_y0, (-intercept / slope).clamp(sx0, sx1), 0.0)
+            (sx0, raw_y0, (-intercept / slope).clamp_or_lo(sx0, sx1), 0.0)
         } else {
             (sx0, raw_y0.max(0.0), sx1, raw_y1.max(0.0))
         };
@@ -574,6 +575,7 @@ fn extract_factorial_group_spread(res: &ResultSheet, fac: &FactorialAnovaSpec, g
                 .map(|c| match c {
                     ResultCell::Text(s) => s.clone(),
                     ResultCell::Number { value, .. } => format!("{value}"),
+                    ResultCell::Integer(n) => n.to_string(),
                     _ => String::new(),
                 })
                 .collect();

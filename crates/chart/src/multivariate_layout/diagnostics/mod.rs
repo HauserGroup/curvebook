@@ -367,17 +367,13 @@ fn selected_dataset_prefix_in_row_labels(res: &ResultSheet, tab: &ResultTab, gra
 }
 
 fn result_cell_num(cell: &ResultCell) -> Option<f64> {
-    match cell {
-        ResultCell::Number { value, .. } if value.is_finite() => Some(*value),
-        _ => None,
-    }
+    cell.as_f64().filter(|v| v.is_finite())
 }
 
 fn result_cell_p_or_num(cell: &ResultCell) -> Option<f64> {
     match cell {
         ResultCell::PValue { raw, .. } if raw.is_finite() => Some(*raw),
-        ResultCell::Number { value, .. } if value.is_finite() => Some(*value),
-        _ => None,
+        _ => cell.as_f64().filter(|v| v.is_finite()),
     }
 }
 

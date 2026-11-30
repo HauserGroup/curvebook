@@ -25,6 +25,7 @@ use curvebook_doc::{
     SubcolumnMode, TableArchetype, VariableRole, XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::SummaryMoments;
@@ -40,9 +41,9 @@ use super::mice::mice_predictive_mean_matching;
 use super::pca::{compute_pca_extra_matrices, pca_analysis, select_pca_retained_components};
 use super::types::{KMeansResult, MultipleImputationConfig, MultipleImputationResult, PcaResult};
 use crate::common::{
-    append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet,
-    is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, resolve_selected_indices,
-    sanitize_result_sheet_floats, t_crit_two_sided, unpaired_observation_accounting,
+    append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, count_cell, enforce_summary_mode_matrix, finite_ci_cell,
+    init_result_sheet, int_cell, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
+    resolve_selected_indices, sanitize_result_sheet_floats, t_crit_two_sided, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
 use crate::regression::multiple_linear_regression;
@@ -227,7 +228,7 @@ fn append_consensus_clustering_tabs(out: &mut ResultSheet, cons: &ConsensusOptim
         .iter()
         .map(|m| {
             vec![
-                num_cell(m.k as f64),
+                count_cell(m.k),
                 opt_num_cell(m.ball_hall),
                 opt_num_cell(m.calinski_harabasz),
                 opt_num_cell(m.c_index),
@@ -253,7 +254,9 @@ fn append_consensus_clustering_tabs(out: &mut ResultSheet, cons: &ConsensusOptim
     let v_rows: Vec<Vec<ResultCell>> = cons
         .index_votes
         .iter()
-        .map(|v| vec![opt_num_cell(v.voted_k.map(|k| k as f64)), ResultCell::Text(v.skip_reason.clone().unwrap_or_else(|| String::from("Voted")))])
+        .map(|v| {
+            vec![v.voted_k.map_or(ResultCell::Empty, count_cell), ResultCell::Text(v.skip_reason.clone().unwrap_or_else(|| String::from("Voted")))]
+        })
         .collect();
     out.tabs.push(build_tab(
         "consensus-k-votes",
@@ -268,7 +271,7 @@ fn append_consensus_clustering_tabs(out: &mut ResultSheet, cons: &ConsensusOptim
     let g_rows: Vec<Vec<ResultCell>> = cons
         .gap_curve
         .iter()
-        .map(|g| vec![num_cell(g.k as f64), num_cell(g.log_w), num_cell(g.expected_log_w), num_cell(g.gap), num_cell(g.se_sim)])
+        .map(|g| vec![count_cell(g.k), num_cell(g.log_w), num_cell(g.expected_log_w), num_cell(g.gap), num_cell(g.se_sim)])
         .collect();
     out.tabs.push(build_tab(
         "gap-statistic",
@@ -322,10 +325,8 @@ fn append_column_hierarchical_tabs(
     }
     let cd_headers = vec![String::from("Left"), String::from("Right"), format!("{link_label} distance"), String::from("Cluster size")];
     let cd_labels: Vec<String> = (1..=col_merges.len()).map(|s| format!("Merge {s}")).collect();
-    let cd_rows: Vec<Vec<ResultCell>> = col_merges
-        .iter()
-        .map(|m| vec![num_cell(m.left as f64), num_cell(m.right as f64), num_cell(m.distance), num_cell(m.cluster_size as f64)])
-        .collect();
+    let cd_rows: Vec<Vec<ResultCell>> =
+        col_merges.iter().map(|m| vec![dendro_id_cell(m.left), dendro_id_cell(m.right), num_cell(m.distance), count_cell(m.cluster_size)]).collect();
     out.tabs.push(build_tab(
         "hierarchical-dendrogram-columns",
         format!("{link_label} column dendrogram linkage ({dist_label})"),
@@ -338,7 +339,7 @@ fn append_column_hierarchical_tabs(
         let cut_assigns = cut_dendrogram_at_height(p, &col_merges, h)?;
         let k_cut = cut_assigns.iter().copied().max().map_or(0, |m| m + 1);
         push_scalar(out, "Cut-height clusters (columns)", None, k_cut as f64);
-        let cut_rows: Vec<Vec<ResultCell>> = cut_assigns.iter().map(|&c| vec![num_cell((c + 1) as f64)]).collect();
+        let cut_rows: Vec<Vec<ResultCell>> = cut_assigns.iter().map(|&c| vec![count_cell(c + 1)]).collect();
         out.tabs.push(build_tab(
             "hierarchical-height-cut-columns",
             format!("Hierarchical column clusters at height <= {h:.4}"),
@@ -349,6 +350,13 @@ fn append_column_hierarchical_tabs(
         ));
     }
     Ok(r_col)
+}
+
+fn dendro_id_cell(id: isize) -> ResultCell {
+    match i64::try_from(id) {
+        Ok(n) => int_cell(n),
+        Err(_) => num_cell(id as f64),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -365,10 +373,8 @@ fn append_row_hierarchical_tabs(
 ) -> Result<(), StatsError> {
     let d_headers = vec![String::from("Left"), String::from("Right"), format!("{link_label} distance"), String::from("Cluster size")];
     let d_labels: Vec<String> = (1..=merges.len()).map(|s| format!("Merge {s}")).collect();
-    let d_rows: Vec<Vec<ResultCell>> = merges
-        .iter()
-        .map(|m| vec![num_cell(m.left as f64), num_cell(m.right as f64), num_cell(m.distance), num_cell(m.cluster_size as f64)])
-        .collect();
+    let d_rows: Vec<Vec<ResultCell>> =
+        merges.iter().map(|m| vec![dendro_id_cell(m.left), dendro_id_cell(m.right), num_cell(m.distance), count_cell(m.cluster_size)]).collect();
     out.tabs.push(build_tab(
         "hierarchical-dendrogram",
         format!("{link_label} dendrogram linkage ({dist_label})"),
@@ -382,7 +388,7 @@ fn append_row_hierarchical_tabs(
         let cut_assigns = cut_dendrogram_at_height(n, merges, h)?;
         let k_cut = cut_assigns.iter().copied().max().map_or(0, |m| m + 1);
         push_scalar(out, "Cut-height clusters (rows)", None, k_cut as f64);
-        let cut_rows: Vec<Vec<ResultCell>> = cut_assigns.iter().map(|&c| vec![num_cell((c + 1) as f64)]).collect();
+        let cut_rows: Vec<Vec<ResultCell>> = cut_assigns.iter().map(|&c| vec![count_cell(c + 1)]).collect();
         out.tabs.push(build_tab(
             "hierarchical-height-cut",
             format!("Hierarchical row clusters at height <= {h:.4}"),
@@ -408,7 +414,7 @@ fn append_row_hierarchical_tabs(
             let max_sz = counts.iter().copied().max().unwrap_or(0);
             let cut_h = merges.get(n - k_cut).map_or(0.0, |m| m.distance);
             h_labels.push(format!("k = {k_cut}"));
-            h_rows.push(vec![num_cell(k_cut as f64), num_cell(cut_h), num_cell(sil), num_cell(min_sz as f64), num_cell(max_sz as f64)]);
+            h_rows.push(vec![count_cell(k_cut), num_cell(cut_h), num_cell(sil), count_cell(min_sz), count_cell(max_sz)]);
         }
         out.tabs.push(build_tab(
             "hierarchical-cut-silhouettes",
@@ -558,7 +564,7 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
             {
                 best.clone()
             } else {
-                kmeans_with_algorithm(&rows, n_distinct.clamp(1, 2), dist_metric, km_algo, 0xC105_7E57)?
+                kmeans_with_algorithm(&rows, n_distinct.clamp_or_lo(1, 2), dist_metric, km_algo, 0xC105_7E57)?
             };
 
             push_scalar(&mut out, "Clusters (k)", None, km.k as f64);
@@ -589,7 +595,7 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
                 for (c_idx, cent) in km.centroids.iter().enumerate() {
                     c_labels.push(format!("Cluster {}", c_idx + 1));
                     let cnt = km.assignments.iter().filter(|&&a| a == c_idx).count();
-                    let mut r = vec![num_cell((c_idx + 1) as f64), num_cell(cnt as f64)];
+                    let mut r = vec![count_cell(c_idx + 1), count_cell(cnt)];
                     r.extend(cent.iter().map(|&v| num_cell(v)));
                     c_rows.push(r);
                 }
@@ -622,7 +628,7 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
                 for (i, row_vec) in rows.iter().enumerate() {
                     let c_idx = km.assignments[i];
                     let dist_c = pairwise_distance_unchecked(row_vec, &km.centroids[c_idx], dist_metric);
-                    assign_rows.push(vec![num_cell((c_idx + 1) as f64), num_cell(dist_c)]);
+                    assign_rows.push(vec![count_cell(c_idx + 1), num_cell(dist_c)]);
                 }
                 out.tabs.push(build_tab(
                     "kmeans-assignments",
@@ -682,7 +688,7 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
                 if !sweep_results.is_empty() {
                     let s_labels: Vec<String> = sweep_results.iter().map(|r| format!("k = {}", r.k)).collect();
                     let s_rows: Vec<Vec<ResultCell>> =
-                        sweep_results.iter().map(|r| vec![num_cell(r.k as f64), num_cell(r.wcss), num_cell(r.mean_silhouette)]).collect();
+                        sweep_results.iter().map(|r| vec![count_cell(r.k), num_cell(r.wcss), num_cell(r.mean_silhouette)]).collect();
                     out.tabs.push(build_tab(
                         "kmeans-sweep-curve",
                         "Candidate-k elbow (WCSS) & silhouette curve",
@@ -723,8 +729,8 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
                     vec![opt_num_cell(reported_coph_r)],
                     vec![ResultCell::Text(dist_label.to_owned())],
                     vec![ResultCell::Text(link_label.to_owned())],
-                    vec![num_cell(n as f64)],
-                    vec![num_cell(p as f64)],
+                    vec![count_cell(n)],
+                    vec![count_cell(p)],
                 ],
             ));
 
@@ -1096,7 +1102,7 @@ fn populate_mi_result_sheet(out: &mut ResultSheet, res: &MultipleImputationResul
             num_cell(pm.df),
             num_cell(pm.riv),
             num_cell(pm.fmi),
-            num_cell(mis_cnt as f64),
+            count_cell(mis_cnt),
         ]);
     }
     out.tabs.push(build_tab(
@@ -1190,7 +1196,7 @@ fn populate_mi_result_sheet(out: &mut ResultSheet, res: &MultipleImputationResul
         .map(|(&mis, pm)| {
             let obs = res.n_rows.saturating_sub(mis);
             let pct = if res.n_rows > 0 { 100.0 * (mis as f64) / (res.n_rows as f64) } else { 0.0 };
-            vec![num_cell(obs as f64), num_cell(mis as f64), num_cell(pct), num_cell(res.m as f64), num_cell(pm.fmi)]
+            vec![count_cell(obs), count_cell(mis), num_cell(pct), count_cell(res.m), num_cell(pm.fmi)]
         })
         .collect();
     out.tabs.push(build_tab(
@@ -1737,7 +1743,7 @@ fn run_pcr_branch(
             ],
             vec![
                 vec![ResultCell::Text(outcome_label.clone())],
-                vec![num_cell(k_ret as f64)],
+                vec![count_cell(k_ret)],
                 vec![num_cell(pc_reg.r_squared)],
                 vec![num_cell(pc_reg.adjusted_r_squared)],
                 vec![num_cell(pc_reg.f_statistic)],
@@ -1746,8 +1752,8 @@ fn run_pcr_branch(
                 vec![num_cell(rmse)],
                 vec![num_cell(pc_reg.aic)],
                 vec![num_cell(pc_reg.bic)],
-                vec![num_cell(n as f64)],
-                vec![num_cell(p as f64)],
+                vec![count_cell(n)],
+                vec![count_cell(p)],
             ],
         ),
     );

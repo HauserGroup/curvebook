@@ -3,6 +3,7 @@
 //! Reference:
 //! - Brent, R. P. (1973). *Algorithms for Minimization without Derivatives* (Ch. 4). Prentice-Hall.
 
+use crate::SafeClamp;
 use crate::error::MathError;
 
 /// Hard ceiling on Brent-Dekker root-finding iterations regardless of caller configuration.
@@ -55,7 +56,7 @@ where
         return Err(MathError::DomainError { name: "bracket_sign", value: f_a * f_b });
     }
 
-    let max_iters = options.max_iters.clamp(1, MAX_BRENT_ITERS);
+    let max_iters = options.max_iters.clamp_or_lo(1, MAX_BRENT_ITERS);
     let mut x_c = x_a;
     let mut f_c = f_a;
     let init_span = x_b - x_a;
@@ -155,12 +156,12 @@ fn interp_numerator_denominator(x_a: f64, x_b: f64, x_c: f64, f_a: f64, f_b: f64
 pub fn safeguarded_halley_step(x: f64, fx: f64, dfx: f64, d2_over_d1: f64, lo: f64, hi: f64) -> f64 {
     if dfx.is_finite() && dfx.abs() > f64::MIN_POSITIVE {
         let newton = fx / dfx;
-        let denom = (1.0 - 0.5 * newton * d2_over_d1).clamp(0.2, 5.0);
+        let denom = (1.0 - 0.5 * newton * d2_over_d1).clamp_or_lo(0.2, 5.0);
         let step = newton / denom;
         let candidate = x - step;
         if step.is_finite() && candidate.is_finite() {
             if step.abs() <= 2.0 * f64::EPSILON * x.abs().max(f64::MIN_POSITIVE) {
-                return candidate.clamp(lo, hi);
+                return candidate.clamp_or_lo(lo, hi);
             }
             if candidate > lo && candidate < hi {
                 return candidate;

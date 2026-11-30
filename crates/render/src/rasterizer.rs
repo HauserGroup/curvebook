@@ -1,5 +1,6 @@
 //! Deterministic software rasterizer converting [`curvebook_chart::ChartScene`] into RGBA pixels.
 
+use curvebook_math::SafeClamp;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 
@@ -92,9 +93,9 @@ fn cap_explicit_pixel_dims(w: u32, h: u32) -> (u32, u32) {
         return (w, h);
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let mut cw = (wf * scale).round().clamp(1.0, max_dim) as u32;
+    let mut cw = (wf * scale).round().clamp_or_lo(1.0, max_dim) as u32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let mut ch = (hf * scale).round().clamp(1.0, max_dim) as u32;
+    let mut ch = (hf * scale).round().clamp_or_lo(1.0, max_dim) as u32;
     while u64::from(cw).saturating_mul(u64::from(ch)) > MAX_RASTER_PIXELS {
         if cw >= ch && cw > 1 {
             cw -= 1;
@@ -181,7 +182,7 @@ impl RenderTargetSpec {
                 0
             } else {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let rounded = (scale * 72.0).round().clamp(1.0, f64::from(u16::MAX)) as u16;
+                let rounded = (scale * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
                 rounded
             }
         };
@@ -208,15 +209,15 @@ impl RenderTargetSpec {
                 let raw_scale = f64::from(w) / w_pt;
                 if raw_scale <= max_scale {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let height_px = (h_pt * raw_scale).round().clamp(1.0, max_dim) as u32;
+                    let height_px = (h_pt * raw_scale).round().clamp_or_lo(1.0, max_dim) as u32;
                     let (width_px, height_px) = cap_explicit_pixel_dims(w, height_px);
                     Self { width_px, height_px, dpi: to_eff_dpi(raw_scale) }
                 } else {
                     let eff_scale = max_scale;
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let width_px = (w_pt * eff_scale).round().clamp(1.0, max_dim) as u32;
+                    let width_px = (w_pt * eff_scale).round().clamp_or_lo(1.0, max_dim) as u32;
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let height_px = (h_pt * eff_scale).round().clamp(1.0, max_dim) as u32;
+                    let height_px = (h_pt * eff_scale).round().clamp_or_lo(1.0, max_dim) as u32;
                     let (width_px, height_px) = cap_explicit_pixel_dims(width_px, height_px);
                     Self { width_px, height_px, dpi: to_eff_dpi(eff_scale) }
                 }
@@ -228,15 +229,15 @@ impl RenderTargetSpec {
                 let raw_scale = f64::from(h) / h_pt;
                 if raw_scale <= max_scale {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let width_px = (w_pt * raw_scale).round().clamp(1.0, max_dim) as u32;
+                    let width_px = (w_pt * raw_scale).round().clamp_or_lo(1.0, max_dim) as u32;
                     let (width_px, height_px) = cap_explicit_pixel_dims(width_px, h);
                     Self { width_px, height_px, dpi: to_eff_dpi(raw_scale) }
                 } else {
                     let eff_scale = max_scale;
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let width_px = (w_pt * eff_scale).round().clamp(1.0, max_dim) as u32;
+                    let width_px = (w_pt * eff_scale).round().clamp_or_lo(1.0, max_dim) as u32;
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let height_px = (h_pt * eff_scale).round().clamp(1.0, max_dim) as u32;
+                    let height_px = (h_pt * eff_scale).round().clamp_or_lo(1.0, max_dim) as u32;
                     let (width_px, height_px) = cap_explicit_pixel_dims(width_px, height_px);
                     Self { width_px, height_px, dpi: to_eff_dpi(eff_scale) }
                 }
@@ -248,15 +249,15 @@ impl RenderTargetSpec {
                 let raw_scale = f64::from(dpi) / 72.0;
                 let min_scale = (min_dim / w_pt).max(min_dim / h_pt);
                 let eff_scale = if min_scale <= max_scale {
-                    raw_scale.clamp(min_scale, max_scale)
+                    raw_scale.clamp_or_lo(min_scale, max_scale)
                 } else {
                     let floor_scale = (min_dim / w_pt.max(h_pt)).max(1.0 / w_pt.min(h_pt));
                     raw_scale.min(max_scale).max(floor_scale.min(max_scale))
                 };
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let width_px = (w_pt * eff_scale).round().clamp(1.0, max_dim) as u32;
+                let width_px = (w_pt * eff_scale).round().clamp_or_lo(1.0, max_dim) as u32;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let height_px = (h_pt * eff_scale).round().clamp(1.0, max_dim) as u32;
+                let height_px = (h_pt * eff_scale).round().clamp_or_lo(1.0, max_dim) as u32;
                 let (width_px, height_px) = cap_explicit_pixel_dims(width_px, height_px);
                 let eff_dpi = if (eff_scale - raw_scale).abs() <= 1e-12 { dpi } else { to_eff_dpi(eff_scale) };
                 Self { width_px, height_px, dpi: eff_dpi }
@@ -323,7 +324,7 @@ impl RasterImage {
         let Some(px) = self.rgba.get_mut(idx..idx + 4) else {
             return;
         };
-        blend_pixel_slice(px, src, coverage.clamp(0.0, 1.0));
+        blend_pixel_slice(px, src, coverage.clamp_or_lo(0.0, 1.0));
     }
 }
 
@@ -553,10 +554,10 @@ pub(crate) fn render_raster_image(img: &mut RasterImage, prim: &SceneRasterImage
         }
     }
 
-    let x_lo = (min_px.max(clip.min_x).floor() as i64).clamp(0, i64::from(img.width_px)) as u32;
-    let x_hi = (max_px.min(clip.max_x).ceil() as i64).clamp(0, i64::from(img.width_px)) as u32;
-    let y_lo = (min_py.max(clip.min_y).floor() as i64).clamp(0, i64::from(img.height_px)) as u32;
-    let y_hi = (max_py.min(clip.max_y).ceil() as i64).clamp(0, i64::from(img.height_px)) as u32;
+    let x_lo = (min_px.max(clip.min_x).floor() as i64).clamp_or_lo(0, i64::from(img.width_px)) as u32;
+    let x_hi = (max_px.min(clip.max_x).ceil() as i64).clamp_or_lo(0, i64::from(img.width_px)) as u32;
+    let y_lo = (min_py.max(clip.min_y).floor() as i64).clamp_or_lo(0, i64::from(img.height_px)) as u32;
+    let y_hi = (max_py.min(clip.max_y).ceil() as i64).clamp_or_lo(0, i64::from(img.height_px)) as u32;
     if x_lo >= x_hi || y_lo >= y_hi {
         return;
     }
@@ -576,8 +577,8 @@ pub(crate) fn render_raster_image(img: &mut RasterImage, prim: &SceneRasterImage
             if ux < vis.x || ux > vis.right() || uy < vis.y || uy > vis.bottom() {
                 continue;
             }
-            let u = ((ux - bounds.x) * inv_w - 0.5).clamp(0.0, f64::from(src_w - 1));
-            let v = ((uy - bounds.y) * inv_h - 0.5).clamp(0.0, f64::from(src_h - 1));
+            let u = ((ux - bounds.x) * inv_w - 0.5).clamp_or_lo(0.0, f64::from(src_w - 1));
+            let v = ((uy - bounds.y) * inv_h - 0.5).clamp_or_lo(0.0, f64::from(src_h - 1));
             let sampled = sample_bilinear_rgba(&prim.rgba, src_w, src_h, u, v);
             let dst_idx = ((py as usize) * dst_w + (px as usize)) * 4;
             if let Some(dst_px) = img.rgba.get_mut(dst_idx..dst_idx + 4) {
@@ -594,8 +595,8 @@ fn sample_bilinear_rgba(rgba: &[u8], w: u32, h: u32, u: f64, v: f64) -> Rgba8 {
     let y0 = (v.floor() as u32).min(h - 1);
     let x1 = (x0 + 1).min(w - 1);
     let y1 = (y0 + 1).min(h - 1);
-    let fx = (u - f64::from(x0)).clamp(0.0, 1.0);
-    let fy = (v - f64::from(y0)).clamp(0.0, 1.0);
+    let fx = (u - f64::from(x0)).clamp_or_lo(0.0, 1.0);
+    let fy = (v - f64::from(y0)).clamp_or_lo(0.0, 1.0);
 
     let w00 = (1.0 - fx) * (1.0 - fy);
     let w10 = fx * (1.0 - fy);
@@ -654,7 +655,7 @@ fn clamp_u8(val: f64) -> u8 {
     if !val.is_finite() {
         return 0;
     }
-    val.round().clamp(0.0, 255.0) as u8
+    val.round().clamp_or_lo(0.0, 255.0) as u8
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1535,7 +1536,7 @@ fn blit_mask_or_baked(
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 #[inline]
 fn clamp_u8_f32(val: f32) -> u8 {
-    val.round().clamp(0.0, 255.0) as u8
+    val.round().clamp_or_lo(0.0, 255.0) as u8
 }
 
 #[inline]
@@ -1961,9 +1962,9 @@ fn fill_rect_fast(img: &mut RasterImage, rect: (f64, f64, f64, f64), color: Rgba
         return;
     }
     let x_start = (lo_x.floor() as u32).min(img.width_px);
-    let x_end = (hi_x.ceil() as u32).clamp(x_start, img.width_px);
+    let x_end = (hi_x.ceil() as u32).clamp_or_lo(x_start, img.width_px);
     let y_start = (lo_y.floor() as u32).min(img.height_px);
-    let y_end = (hi_y.ceil() as u32).clamp(y_start, img.height_px);
+    let y_end = (hi_y.ceil() as u32).clamp_or_lo(y_start, img.height_px);
     if x_end <= x_start || y_end <= y_start {
         return;
     }
@@ -2487,8 +2488,8 @@ fn clipped_pixel_bounds(
     }
     let xs = (x0.floor() as u32).min(width_px);
     let ys = (y0.floor() as u32).min(height_px);
-    let xe = (x1.ceil() as u32).clamp(xs, width_px);
-    let ye = (y1.ceil() as u32).clamp(ys, height_px);
+    let xe = (x1.ceil() as u32).clamp_or_lo(xs, width_px);
+    let ye = (y1.ceil() as u32).clamp_or_lo(ys, height_px);
     if xe <= xs || ye <= ys { None } else { Some((xs, xe, ys, ye)) }
 }
 
@@ -2786,7 +2787,7 @@ fn point_on_clip_edge(a: PointPx, b: PointPx, dx: f64, dy: f64, edge: ClipEdge, 
                 _ => rect.max_x,
             };
             let raw_y = if (x - a.x).abs() <= (x - b.x).abs() { a.y + (x - a.x) * (dy / dx) } else { b.y + (x - b.x) * (dy / dx) };
-            let y = if raw_y.is_finite() { raw_y.clamp(rect.min_y, rect.max_y) } else { a.y };
+            let y = if raw_y.is_finite() { raw_y.clamp_or_lo(rect.min_y, rect.max_y) } else { a.y };
             PointPx::new(x, y)
         }
         ClipEdge::Top | ClipEdge::Bottom => {
@@ -2795,7 +2796,7 @@ fn point_on_clip_edge(a: PointPx, b: PointPx, dx: f64, dy: f64, edge: ClipEdge, 
                 _ => rect.max_y,
             };
             let raw_x = if (y - a.y).abs() <= (y - b.y).abs() { a.x + (y - a.y) * (dx / dy) } else { b.x + (y - b.y) * (dx / dy) };
-            let x = if raw_x.is_finite() { raw_x.clamp(rect.min_x, rect.max_x) } else { a.x };
+            let x = if raw_x.is_finite() { raw_x.clamp_or_lo(rect.min_x, rect.max_x) } else { a.x };
             PointPx::new(x, y)
         }
     }

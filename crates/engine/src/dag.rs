@@ -1622,7 +1622,7 @@ fn result_cell_is_finite(cell: &ResultCell) -> bool {
         ResultCell::Number { value, .. } => value.is_finite(),
         ResultCell::PValue { raw, .. } => raw.is_finite(),
         ResultCell::ConfidenceInterval { lower, upper } => ci_bound_is_finite(*lower) && ci_bound_is_finite(*upper),
-        ResultCell::Empty | ResultCell::Text(_) | ResultCell::Boolean(_) => true,
+        ResultCell::Empty | ResultCell::Integer(_) | ResultCell::Text(_) | ResultCell::Boolean(_) => true,
     }
 }
 

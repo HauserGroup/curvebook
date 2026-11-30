@@ -1810,6 +1810,7 @@ fn compact_result_cell_value(cell: &ResultCell) -> Value {
         ResultCell::Boolean(b) => Value::Bool(*b),
         ResultCell::Text(s) => Value::String(s.clone()),
         ResultCell::Number { value, prefix: None, units: None } => json!(value),
+        ResultCell::Integer(n) => json!(n),
         ResultCell::Number { value, prefix, units } => {
             let mut m = Map::new();
             m.insert(String::from("value"), json!(value));

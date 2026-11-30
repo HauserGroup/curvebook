@@ -285,7 +285,7 @@ pub struct DataSheet {
 }
 
 #[derive(serde::Deserialize)]
-struct RawDataSheet {
+pub(crate) struct RawDataSheet {
     id: SheetId,
     title: String,
     archetype: TableArchetype,
@@ -302,13 +302,9 @@ struct RawDataSheet {
     origin: Option<crate::ids::SheetOrigin>,
 }
 
-impl<'de> serde::Deserialize<'de> for DataSheet {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawDataSheet::deserialize(deserializer)?;
-        let sheet = Self {
+impl DataSheet {
+    pub(crate) fn from_raw(raw: RawDataSheet) -> Self {
+        Self {
             id: raw.id,
             title: raw.title,
             archetype: raw.archetype,
@@ -320,10 +316,28 @@ impl<'de> serde::Deserialize<'de> for DataSheet {
             exclusion_notes: raw.exclusion_notes,
             plate_well_origins: raw.plate_well_origins,
             origin: raw.origin,
-        };
-        sheet.validate().map_err(serde::de::Error::custom)?;
-        sheet.validate_finite_metadata().map_err(serde::de::Error::custom)?;
+        }
+    }
+
+    /// Deserialize a [`DataSheet`] using `mode` to either strictly reject or normalize recoverable anomalies.
+    pub fn deserialize_with_mode<'de, D>(deserializer: D, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = <RawDataSheet as serde::Deserialize>::deserialize(deserializer)?;
+        let mut sheet = Self::from_raw(raw);
+        sheet.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
+        sheet.validate_finite_metadata_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
         Ok(sheet)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DataSheet {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Self::deserialize_with_mode(deserializer, crate::error::ValidationMode::Strict, &mut Vec::new())
     }
 }
 
@@ -377,18 +391,7 @@ impl DataSheet {
                 }
             }
         }
-        for note in &self.floating_notes {
-            let _ = note;
-        }
         crate::ids::validate_floating_notes_metadata(&self.floating_notes)?;
-        if let Some(info_id) = &self.info_sheet_id {
-            info_id.validate_non_empty_bounded()?;
-        }
-        for region in &self.linked_regions {
-            if let Some(up) = region.spec.source.upstream_sheet_id() {
-                up.validate_non_empty_bounded()?;
-            }
-        }
         if let Some(origin) = &self.origin {
             origin.validate()?;
         }
@@ -413,6 +416,36 @@ impl DataSheet {
         self.id.validate()?;
         self.validate()?;
         self.validate_finite_metadata()
+    }
+
+    /// Normalize recoverable metadata when `mode == ValidationMode::Normalize`, then run [`Self::validate`].
+    pub fn validate_with_mode(&mut self, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<(), DocError> {
+        if mode == crate::error::ValidationMode::Normalize {
+            crate::error::validate_title_with_mode(&mut self.title, "data sheet title", mode, warnings)?;
+            for origin in &mut self.plate_well_origins {
+                crate::error::validate_title_with_mode(&mut origin.well, "plate well label", mode, warnings)?;
+            }
+            crate::ids::validate_floating_notes_with_mode(&mut self.floating_notes, false, mode, warnings)?;
+            if let Some(sheet_origin) = &mut self.origin {
+                sheet_origin.validate_with_mode(mode, warnings)?;
+            }
+        }
+        self.validate()
+    }
+
+    /// Normalize floating-note geometry when `mode == ValidationMode::Normalize`, then run [`Self::validate_finite_metadata`].
+    pub fn validate_finite_metadata_with_mode(&mut self, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<(), DocError> {
+        if mode == crate::error::ValidationMode::Normalize {
+            crate::ids::validate_floating_notes_with_mode(&mut self.floating_notes, true, mode, warnings)?;
+        }
+        self.validate_finite_metadata()
+    }
+
+    /// Validate or normalize data-sheet hook-safe IDs, structural bounds, and finite metadata according to `mode`.
+    pub fn validate_strict_with_mode(&mut self, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<(), DocError> {
+        self.id.validate()?;
+        self.validate_with_mode(mode, warnings)?;
+        self.validate_finite_metadata_with_mode(mode, warnings)
     }
 
     /// Return the [`TableKind`] discriminator of `self.archetype`.

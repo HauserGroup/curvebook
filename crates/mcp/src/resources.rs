@@ -368,6 +368,7 @@ struct FilteredResultSheetJson<'a> {
     id: &'a SheetId,
     title: &'a str,
     status: &'a curvebook_doc::ResultStatus,
+    provenance: &'a curvebook_doc::ResultProvenance,
     analysis: &'a curvebook_doc::AnalysisSpec,
     scalars: &'a [curvebook_doc::ResultScalarEntry],
     tabs: Vec<FilteredResultTabJson<'a>>,
@@ -377,6 +378,71 @@ struct FilteredResultSheetJson<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     analyzable_data: Option<&'a DataSheet>,
     checklist: &'a [curvebook_doc::ChecklistItem],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    cell_details: &'a [curvebook_doc::ResultCellDetail],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observation_accounting: Option<&'a curvebook_doc::ObservationAccounting>,
+}
+
+fn validate_filtered_result_floats(sheet: &curvebook_doc::ResultSheet) -> Result<(), ResourceError> {
+    let non_finite = |loc: String| ResourceError::Internal(format!("result JSON export failed: non-finite floating-point value at `{loc}`"));
+    if let Some(field) = sheet.analysis.first_non_finite_float() {
+        return Err(non_finite(format!("{}.{field}", sheet.id)));
+    }
+    for (idx, s) in sheet.scalars.iter().enumerate() {
+        if !s.value.is_finite() {
+            return Err(non_finite(format!("{}.scalars[{idx}]", sheet.id)));
+        }
+    }
+    for tab in &sheet.tabs {
+        for (r, row) in tab.rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let bad = match cell {
+                    curvebook_doc::ResultCell::Number { value, .. } => !value.is_finite(),
+                    curvebook_doc::ResultCell::ConfidenceInterval { lower, upper } => {
+                        matches!(lower, curvebook_doc::CiBound::Finite(v) if !v.is_finite())
+                            || matches!(upper, curvebook_doc::CiBound::Finite(v) if !v.is_finite())
+                    }
+                    curvebook_doc::ResultCell::PValue { raw, .. } => !raw.is_finite(),
+                    _ => false,
+                };
+                if bad {
+                    return Err(non_finite(format!("tab[{}][{r}][{c}]", tab.id)));
+                }
+            }
+        }
+    }
+    for (idx, cmp) in sheet.pairwise_comparisons.iter().enumerate() {
+        if !cmp.raw_p_or_q.is_finite() || cmp.estimate_diff.is_some_and(|v| !v.is_finite()) {
+            return Err(non_finite(format!("{}.pairwise_comparisons[{idx}]", sheet.id)));
+        }
+    }
+    for (c_idx, curve) in sheet.fitted_curves.iter().enumerate() {
+        for (p_idx, pt) in curve.points.iter().enumerate() {
+            if !pt.x.is_finite()
+                || !pt.y.is_finite()
+                || pt.ci_lower.is_some_and(|v| !v.is_finite())
+                || pt.ci_upper.is_some_and(|v| !v.is_finite())
+                || pt.pred_lower.is_some_and(|v| !v.is_finite())
+                || pt.pred_upper.is_some_and(|v| !v.is_finite())
+            {
+                return Err(non_finite(format!("{}.fitted_curves[{c_idx}].points[{p_idx}]", sheet.id)));
+            }
+        }
+    }
+    for (idx, detail) in sheet.cell_details.iter().enumerate() {
+        if detail.raw_value.is_some_and(|v| !v.is_finite()) {
+            return Err(non_finite(format!("{}.cell_details[{idx}].raw_value", sheet.id)));
+        }
+    }
+    if let Some(ds) = sheet.analyzable_data.as_ref() {
+        ds.validate().map_err(|err| ResourceError::Internal(format!("result JSON export failed: {err}")))?;
+        ds.validate_finite_metadata().map_err(|err| ResourceError::Internal(format!("result JSON export failed: {err}")))?;
+        if let Some(location) = ProjectDocument::first_non_finite_data_sheet_float(ds) {
+            return Err(non_finite(location));
+        }
+    }
+    Ok(())
 }
 
 fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &ResourceQuery) -> Result<Vec<ResourceContent>, ResourceError> {
@@ -390,8 +456,9 @@ fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &
         return Ok(vec![ResourceContent { uri: uri.to_owned(), mime_type: String::from("application/json"), text }]);
     }
 
-    // Validate `tab_id` and serialize directly from borrowed slices without building a full
-    // JSON string + `serde_json::Value` DOM round-trip (`AUD-06-16`).
+    // Validate float finiteness and `tab_id`, then serialize directly from borrowed slices
+    // without building a full JSON string + `serde_json::Value` DOM round-trip (`AUD-06-16`).
+    validate_filtered_result_floats(rs)?;
     if let Some(target_tab) = query.tab_id.as_deref()
         && !rs.tabs.iter().any(|t| t.id == target_tab)
     {
@@ -450,6 +517,7 @@ fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &
         id: &rs.id,
         title: rs.title(),
         status: &rs.status,
+        provenance: &rs.provenance,
         analysis: &rs.analysis,
         scalars: &rs.scalars,
         tabs,
@@ -458,6 +526,8 @@ fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &
         eliminated_outliers: &rs.eliminated_outliers,
         analyzable_data: rs.analyzable_data.as_ref(),
         checklist: &rs.checklist,
+        cell_details: &rs.cell_details,
+        observation_accounting: rs.observation_accounting(),
     };
 
     let compact = serde_json::to_string(&view).map_err(|err| ResourceError::Internal(format!("JSON serialization failed: {err}")))?;

@@ -2,6 +2,7 @@
 
 use curvebook_chart::ChartScene;
 use curvebook_doc::{ChecklistStatus, DataSheet, ProjectDocument, ResultSheet, ResultTabKind, SheetId, TableArchetype, TableKind};
+use curvebook_math::SafeClamp;
 
 use curvebook_tools::{GridCellCoord, ToolCommandIntent};
 use serde::{Deserialize, Serialize};
@@ -249,7 +250,7 @@ impl SplitWorkspaceState {
     /// Clamp split divider fraction into `[0.15, 0.85]`.
     pub fn set_ratio(&mut self, ratio: f64) {
         if ratio.is_finite() {
-            self.ratio = ratio.clamp(0.15, 0.85);
+            self.ratio = ratio.clamp_or_lo(0.15, 0.85);
         }
     }
 

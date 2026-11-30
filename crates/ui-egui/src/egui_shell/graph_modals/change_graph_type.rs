@@ -4,6 +4,7 @@
 
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive, compile_graph};
 use curvebook_doc::{ColumnDesignHint, ErrorBarMetric, GraphKind, GraphSheet, SummaryMeasure, SurvivalDisplayMetric, TableKind};
+use curvebook_math::SafeClamp;
 use egui::{Align2, CornerRadius, FontId, Mesh, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
@@ -16,7 +17,9 @@ use crate::theme::UiThemeMode;
 
 use super::super::{FrameInspectEntryInput, Tokens};
 use super::helpers::{ButtonEntry, GraphModalCtx, layout_elided, record_button, record_checkbox, record_label, rgba_to_color32};
-use super::state::{GraphModalEguiState, GraphTypeFamily, GraphTypePreviewCache};
+use super::state::{CachedPreviewPrimitive, CachedPreviewScenePolys, GraphModalEguiState, GraphTypeFamily, GraphTypePreviewCache};
+
+pub(super) const MAX_EAR_CLIP_VERTICES: usize = 512;
 
 pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
     let mut draft = gctx.app.canvas_dialogs.change_graph_type.clone();
@@ -456,7 +459,7 @@ fn paint_thumbnail_glyph(painter: &egui::Painter, rect: Rect, kind: ThumbnailGly
             for r in 0..3 {
                 for c in 0..3 {
                     let idx = (r * 3 + c) as f32;
-                    let t = (idx / 8.0).clamp(0.0, 1.0);
+                    let t = (idx / 8.0).clamp_or_lo(0.0, 1.0);
                     let cell_col = tokens.panel_bg.lerp_to_gamma(tokens.accent_strong, t * 0.85 + 0.15);
                     let cell =
                         Rect::from_min_size(Pos2::new(inner.left() + (c as f32) * cw, inner.top() + (r as f32) * ch), Vec2::new(cw - 1.0, ch - 1.0));
@@ -581,9 +584,51 @@ pub(super) fn get_or_compile_preview<'a>(
             redo_depth,
             sheet_counts,
             compiled,
+            mesh_cache: None,
         });
     }
     (state.graph_type_preview_cache.as_ref().map(|c| &c.compiled), !hit)
+}
+
+pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut GraphModalEguiState, paper: Rect) {
+    let paper_w_q = (paper.width() * 2.0).round() as i32;
+    let paper_h_q = (paper.height() * 2.0).round() as i32;
+    let needs_build = state
+        .graph_type_preview_cache
+        .as_ref()
+        .is_some_and(|c| c.compiled.is_ok() && c.mesh_cache.as_ref().is_none_or(|m| m.paper_w_q != paper_w_q || m.paper_h_q != paper_h_q));
+    if needs_build
+        && let Some(cache) = state.graph_type_preview_cache.as_mut()
+        && let Ok(scene) = &cache.compiled
+    {
+        let built = build_cached_preview_polys(scene, paper.size(), paper_w_q, paper_h_q);
+        cache.mesh_cache = Some(built);
+        state.mesh_rebuild_count = state.mesh_rebuild_count.saturating_add(1);
+    }
+
+    let clipped = ui_painter.with_clip_rect(paper);
+    let offset = paper.min.to_vec2();
+    if let Some(cache) = state.graph_type_preview_cache.as_ref()
+        && let Some(polys) = cache.mesh_cache.as_ref()
+    {
+        for prim in &polys.primitives {
+            if let Some(mesh) = &prim.local_fill_mesh {
+                let mut translated = mesh.clone();
+                for v in &mut translated.vertices {
+                    v.pos += offset;
+                }
+                clipped.add(egui::Shape::mesh(translated));
+            }
+            if let Some((pts, closed, stroke)) = &prim.local_stroke {
+                let translated_pts: Vec<Pos2> = pts.iter().map(|&p| p + offset).collect();
+                if *closed {
+                    clipped.add(egui::Shape::closed_line(translated_pts, *stroke));
+                } else {
+                    clipped.add(egui::Shape::line(translated_pts, *stroke));
+                }
+            }
+        }
+    }
 }
 
 fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>, draft: &ChangeGraphTypeState) {
@@ -603,12 +648,20 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
     let paper_muted_ink = paper_tokens.text_muted;
     ui.painter().rect(rect, CornerRadius::same(6), paper_fill, Stroke::new(1.0, gctx.tokens.border), StrokeKind::Inside);
 
-    let (compiled, _) = get_or_compile_preview(state, gctx.app, draft);
-    match compiled {
-        Some(Ok(scene)) if !scene.primitives.is_empty() => {
-            paint_chart_scene_compact(ui.painter(), scene, rect.shrink(6.0));
+    let has_primitives = {
+        let (compiled, _) = get_or_compile_preview(state, gctx.app, draft);
+        match compiled {
+            Some(Ok(scene)) if !scene.primitives.is_empty() => Ok(true),
+            Some(Ok(_)) => Ok(false),
+            Some(Err(err)) => Err(err.clone()),
+            None => Ok(false),
         }
-        Some(Err(err)) => {
+    };
+    match has_primitives {
+        Ok(true) => {
+            paint_cached_preview_scene(ui.painter(), state, rect.shrink(6.0));
+        }
+        Err(err) => {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(gctx.tokens.metrics.font_ui_small_pt), paper_muted_ink);
         }
         _ => {
@@ -741,6 +794,21 @@ pub(super) fn triangulate_polygon_ear_clip(pts: &[Pos2]) -> (Vec<Pos2>, Vec<[u32
     while verts.len() >= 2 && verts.first().zip(verts.last()).is_some_and(|(&a, &b)| near_pos(a, b)) {
         verts.pop();
     }
+    if verts.len() > MAX_EAR_CLIP_VERTICES {
+        let total = verts.len();
+        let mut decimated = Vec::with_capacity(MAX_EAR_CLIP_VERTICES);
+        for i in 0..MAX_EAR_CLIP_VERTICES {
+            let idx = i.saturating_mul(total) / MAX_EAR_CLIP_VERTICES;
+            let p = verts[idx];
+            if decimated.last().is_none_or(|&prev| !near_pos(prev, p)) {
+                decimated.push(p);
+            }
+        }
+        while decimated.len() >= 2 && decimated.first().zip(decimated.last()).is_some_and(|(&a, &b)| near_pos(a, b)) {
+            decimated.pop();
+        }
+        verts = decimated;
+    }
     if verts.len() < 3 || u32::try_from(verts.len()).is_err() {
         return (verts, Vec::new());
     }
@@ -812,54 +880,44 @@ pub(super) fn triangulate_polygon_ear_clip(pts: &[Pos2]) -> (Vec<Pos2>, Vec<[u32
     (verts, tris)
 }
 
-fn paint_chart_scene_compact(painter: &egui::Painter, scene: &ChartScene, paper: Rect) {
-    let sx = paper.width() / (scene.width_pt.max(1.0) as f32);
-    let sy = paper.height() / (scene.height_pt.max(1.0) as f32);
-    let map_pt = |pt: PointPt| Pos2::new(paper.left() + (pt.x as f32) * sx, paper.top() + (pt.y as f32) * sy);
-    let clipped = painter.with_clip_rect(paper);
-
+fn build_cached_preview_polys(scene: &ChartScene, paper_size: Vec2, paper_w_q: i32, paper_h_q: i32) -> CachedPreviewScenePolys {
+    let sx = paper_size.x.max(1.0) / (scene.width_pt.max(1.0) as f32);
+    let sy = paper_size.y.max(1.0) / (scene.height_pt.max(1.0) as f32);
+    let map_pt = |pt: PointPt| Pos2::new((pt.x as f32) * sx, (pt.y as f32) * sy);
+    let mut primitives = Vec::new();
     for prim in &scene.primitives {
         if let ScenePrimitive::Path { path, fill, stroke, .. } = prim {
             for (pts, closed) in flatten_path_subpaths(path, map_pt) {
-                flush_preview_poly(&clipped, &pts, closed, fill.as_ref(), stroke.as_ref(), sx);
+                if pts.len() < 2 {
+                    continue;
+                }
+                let local_fill_mesh = if closed && let Some(f) = fill.as_ref() {
+                    let color = rgba_to_color32(f.color);
+                    let (verts, tris) = triangulate_polygon_ear_clip(&pts);
+                    if tris.is_empty() {
+                        None
+                    } else {
+                        let mut mesh = Mesh::default();
+                        mesh.vertices.reserve(verts.len());
+                        for pos in verts {
+                            mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color });
+                        }
+                        mesh.indices.reserve(tris.len().saturating_mul(3));
+                        for [i0, i1, i2] in tris {
+                            mesh.indices.extend_from_slice(&[i0, i1, i2]);
+                        }
+                        Some(mesh)
+                    }
+                } else {
+                    None
+                };
+                let local_stroke =
+                    stroke.as_ref().map(|s| (pts, closed, Stroke::new(((s.width_pt as f32) * sx).max(0.75), rgba_to_color32(s.color))));
+                if local_fill_mesh.is_some() || local_stroke.is_some() {
+                    primitives.push(CachedPreviewPrimitive { local_fill_mesh, local_stroke });
+                }
             }
         }
     }
-}
-
-fn flush_preview_poly(
-    painter: &egui::Painter,
-    pts: &[Pos2],
-    closed: bool,
-    fill: Option<&curvebook_chart::FillPaint>,
-    stroke: Option<&curvebook_chart::StrokePaint>,
-    scale: f32,
-) {
-    if pts.len() < 2 {
-        return;
-    }
-    if closed && let Some(f) = fill {
-        let color = rgba_to_color32(f.color);
-        let (verts, tris) = triangulate_polygon_ear_clip(pts);
-        if !tris.is_empty() {
-            let mut mesh = Mesh::default();
-            mesh.vertices.reserve(verts.len());
-            for pos in verts {
-                mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color });
-            }
-            mesh.indices.reserve(tris.len().saturating_mul(3));
-            for [i0, i1, i2] in tris {
-                mesh.indices.extend_from_slice(&[i0, i1, i2]);
-            }
-            painter.add(egui::Shape::mesh(mesh));
-        }
-    }
-    if let Some(s) = stroke {
-        let st = Stroke::new(((s.width_pt as f32) * scale).max(0.75), rgba_to_color32(s.color));
-        if closed {
-            painter.add(egui::Shape::closed_line(pts.to_vec(), st));
-        } else {
-            painter.add(egui::Shape::line(pts.to_vec(), st));
-        }
-    }
+    CachedPreviewScenePolys { paper_w_q, paper_h_q, primitives }
 }

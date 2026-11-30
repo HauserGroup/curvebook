@@ -546,24 +546,32 @@ fn apply_imported_payload(
         ("curvebook" | "curvebook.d" | "cbtemplate", ImportPayload::Document(_)) if append => {
             apply_project_merge_append_via_path(state, resolved_path, format_id)
         }
-        ("curvebook" | "curvebook.d", ImportPayload::Document(doc)) => {
+        ("curvebook" | "curvebook.d", ImportPayload::Document(mut doc)) => {
+            let norm_warnings = curvebook_engine::normalize_loaded_document(&mut doc);
             let sheets = doc.total_sheet_count();
             let title = doc.title.clone();
             state.install_session(Session::from_document(doc));
             state.session_mut().set_file_path(Some(resolved_path.to_path_buf()), true);
-            ToolCallResult::ok_json(&json!({
+            let mut out = json!({
                 "opened": true,
                 "format": format_id,
                 "path": resolved_path.display().to_string(),
                 "title": title,
                 "total_sheet_count": sheets,
-            }))
+            });
+            if !norm_warnings.is_empty()
+                && let Some(obj) = out.as_object_mut()
+            {
+                obj.insert(String::from("warnings"), json!(norm_warnings));
+            }
+            ToolCallResult::ok_json(&out)
         }
         ("cbtemplate", ImportPayload::Document(raw_doc)) => {
             let mut doc = match strip_project_data_for_template(&raw_doc) {
                 Ok(d) => d,
                 Err(err) => return Ok(errors::result_from_engine_error(&EngineError::from(err))),
             };
+            let norm_warnings = curvebook_engine::normalize_loaded_document(&mut doc);
             if let Some(new_title) = title_override {
                 if let Err(err) = ProjectDocument::new(new_title.to_owned()) {
                     return Ok(errors::result_from_engine_error(&EngineError::from(err)));
@@ -574,13 +582,19 @@ fn apply_imported_payload(
             let title = doc.title.clone();
             state.install_session(Session::from_document(doc));
             state.session_mut().set_file_path(None, true);
-            ToolCallResult::ok_json(&json!({
+            let mut out = json!({
                 "opened": true,
                 "format": "cbtemplate",
                 "path": resolved_path.display().to_string(),
                 "title": title,
                 "total_sheet_count": sheets,
-            }))
+            });
+            if !norm_warnings.is_empty()
+                && let Some(obj) = out.as_object_mut()
+            {
+                obj.insert(String::from("warnings"), json!(norm_warnings));
+            }
+            ToolCallResult::ok_json(&out)
         }
         ("prism" | "pzfx" | "xlsx", ImportPayload::Report(report)) => {
             let (doc, finalized_warnings) = match finalize_import_report(report) {
@@ -712,82 +726,6 @@ fn apply_imported_payload_live(
     append: bool,
 ) -> Result<ToolCallResult, ToolCallError> {
     match (format_id, payload) {
-        ("curvebook" | "curvebook.d" | "cbtemplate", ImportPayload::Document(_)) if append => {
-            let mut params = Map::new();
-            params.insert(String::from("path"), json!(resolved_path.display().to_string()));
-            if format_id == "curvebook.d" {
-                params.insert(String::from("unpacked"), json!(true));
-            }
-            let res = match state.send_live_control("engine.execute", json!({ "command_id": "project.merge", "params": Value::Object(params) })) {
-                Ok(v) => v,
-                Err(err) => return Ok(live_attach_import_error(err)),
-            };
-            let title = res.pointer("/payload/title").and_then(Value::as_str).unwrap_or("");
-            let sheet_count = res.pointer("/payload/sheet_count").and_then(Value::as_u64).unwrap_or(0);
-            let added_sheets = res.pointer("/payload/added_sheets").and_then(Value::as_u64).unwrap_or(0);
-            let merged_sheet_ids = res.pointer("/payload/merged_sheet_ids").cloned().unwrap_or_else(|| json!([]));
-            let source_label = res.pointer("/payload/source_label").and_then(Value::as_str).unwrap_or("");
-            let warnings = res.get("warnings").cloned().unwrap_or_else(|| json!([]));
-            ToolCallResult::ok_json(&json!({
-                "opened": true,
-                "merged": true,
-                "mode": "live_attach",
-                "control_port": port,
-                "format": format_id,
-                "path": resolved_path.display().to_string(),
-                "title": title,
-                "total_sheet_count": sheet_count,
-                "added_sheets": added_sheets,
-                "merged_sheet_ids": merged_sheet_ids,
-                "source_label": source_label,
-                "warnings": warnings,
-            }))
-        }
-        ("curvebook" | "curvebook.d", ImportPayload::Document(_)) => {
-            let params = json!({
-                "path": resolved_path.display().to_string(),
-                "unpacked": format_id == "curvebook.d",
-            });
-            let res = match state.send_live_control("engine.execute", json!({ "command_id": "project.open", "params": params })) {
-                Ok(v) => v,
-                Err(err) => return Ok(live_attach_import_error(err)),
-            };
-            let title = res.pointer("/payload/title").and_then(Value::as_str).unwrap_or("");
-            let sheet_count = res.pointer("/payload/sheet_count").and_then(Value::as_u64).unwrap_or(0);
-            ToolCallResult::ok_json(&json!({
-                "opened": true,
-                "mode": "live_attach",
-                "control_port": port,
-                "format": format_id,
-                "path": resolved_path.display().to_string(),
-                "title": title,
-                "total_sheet_count": sheet_count,
-            }))
-        }
-        ("cbtemplate", ImportPayload::Document(_)) => {
-            let mut params = Map::new();
-            params.insert(String::from("path"), json!(resolved_path.display().to_string()));
-            if let Some(title) = title_override {
-                params.insert(String::from("title"), json!(title));
-            }
-            let res = match state
-                .send_live_control("engine.execute", json!({ "command_id": "project.instantiateTemplate", "params": Value::Object(params) }))
-            {
-                Ok(v) => v,
-                Err(err) => return Ok(live_attach_import_error(err)),
-            };
-            let title = res.pointer("/payload/title").and_then(Value::as_str).unwrap_or("");
-            let sheet_count = res.pointer("/payload/sheet_count").and_then(Value::as_u64).unwrap_or(0);
-            ToolCallResult::ok_json(&json!({
-                "opened": true,
-                "mode": "live_attach",
-                "control_port": port,
-                "format": "cbtemplate",
-                "path": resolved_path.display().to_string(),
-                "title": title,
-                "total_sheet_count": sheet_count,
-            }))
-        }
         ("prism" | "pzfx" | "xlsx", ImportPayload::Report(report)) => {
             let cmd_id = report_import_command_id(format_id);
             let preserve_xlsx_title = !append && format_id == "xlsx" && title_override.is_some();

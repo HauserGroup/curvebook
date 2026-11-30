@@ -70,6 +70,7 @@ use crate::library::{
 };
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::{CiBound, ParameterRule, ParameterScope};
+use curvebook_math::SafeClamp;
 
 /// Ordered single-source-of-truth registrations for the pharmacology / biochemistry equation family.
 pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
@@ -2520,7 +2521,7 @@ fn tighten_competition_bracket(rt: f64, hot_nm: f64, kd: f64, i_tot: f64, ki: f6
     }
     let inv_hi = 1.0 + hot_nm / (kd + rt) + i_tot / (ki + rt);
     if inv_hi.is_finite() && inv_hi > 0.0 {
-        let cand_hi = (rt / inv_hi).clamp(lo, hi);
+        let cand_hi = (rt / inv_hi).clamp_or_lo(lo, hi);
         if cand_hi > lo && cand_hi < hi {
             let (g_hi, _) = eval_competition_mass_balance(cand_hi, rt, hot_nm, kd, i_tot, ki);
             if g_hi.is_finite() {
@@ -3723,7 +3724,7 @@ impl ParametricModel for Ec50ShiftRatio {
                 1.0
             } else {
                 let shifted = estimate_x_at_ymid(&ds1);
-                safe_pow10((shifted - ctrl).clamp(-6.0, 6.0)).unwrap_or(1.0)
+                safe_pow10((shifted - ctrl).clamp_or_lo(-6.0, 6.0)).unwrap_or(1.0)
             };
             vec![ymin, ymax, ctrl, 1.0, ratio]
         } else {
@@ -3732,7 +3733,7 @@ impl ParametricModel for Ec50ShiftRatio {
                 1.0
             } else {
                 let shifted = estimate_positive_x_midpoint(&ds1, 1e-30);
-                (shifted / ctrl).clamp(1e-6, 1e6)
+                (shifted / ctrl).clamp_or_lo(1e-6, 1e6)
             };
             vec![ymin, ymax, ctrl, 1.0, ratio]
         }
@@ -4284,7 +4285,7 @@ impl ParametricModel for OneSiteTotalLigandDepletion {
         let spec_act = 2000.0;
         let vol = 0.5;
         let kd_guess = (estimate_x_at_ymid(points).abs().max(1.0) / (vol * 1000.0 * spec_act)).max(1e-4);
-        let ns_guess = if xmax > 0.0 { (0.05 * ymax / xmax).clamp(0.0, 0.5) } else { 0.01 };
+        let ns_guess = if xmax > 0.0 { (0.05 * ymax / xmax).clamp_or_lo(0.0, 0.5) } else { 0.01 };
         vec![ymax.max(1.0), kd_guess, ns_guess, spec_act, vol]
     }
 

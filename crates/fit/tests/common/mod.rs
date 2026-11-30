@@ -299,10 +299,7 @@ pub fn tab_row<'a>(rs: &'a ResultSheet, tab_id: &str, label: &str) -> &'a [Resul
 }
 
 pub fn cell_num(cell: &ResultCell) -> f64 {
-    match *cell {
-        ResultCell::Number { value, .. } => value,
-        ref other => panic!("expected numeric cell, got {other:?}"),
-    }
+    cell.as_f64().unwrap_or_else(|| panic!("expected numeric cell, got {cell:?}"))
 }
 
 pub fn assert_num_cell(cell: &ResultCell, expected: f64, abs_tol: f64, rel_tol: f64, ctx: &str) {

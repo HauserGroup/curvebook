@@ -48,11 +48,11 @@ fn scalar_val(sheet: &ResultSheet, key: &str) -> Option<f64> {
 }
 
 fn cell_num(cell: &ResultCell, label: &str) -> f64 {
-    let ResultCell::Number { value, .. } = cell else {
-        assert!(matches!(cell, ResultCell::Number { .. }), "{label}: expected Number cell, got {cell:?}");
+    let Some(value) = cell.as_f64() else {
+        assert!(cell.as_f64().is_some(), "{label}: expected Number or Integer cell, got {cell:?}");
         return f64::NAN;
     };
-    *value
+    value
 }
 
 fn cell_p_val(cell: &ResultCell, label: &str) -> f64 {

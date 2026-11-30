@@ -2,6 +2,7 @@
 //! & Tidy Long Pivot), and `Convert Table Archetype...` modal in `egui 0.37` (`R15.4`,
 //! `gui-layout-spec.md` §8.5).
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
@@ -289,8 +290,8 @@ pub fn render_import_or_convert_modal(
     let vp = ctx.content_rect();
     let is_plate_reshape = is_reshape && app.grid.import_reshape.mode != ImportReshapeMode::TidyLongPivot;
     let (max_w, max_h) = if is_plate_reshape { (820.0, 620.0) } else { (680.0, 520.0) };
-    let dlg_w = (vp.width() - 24.0).clamp(320.0, max_w);
-    let dlg_h = (vp.height() - 24.0).clamp(240.0, max_h);
+    let dlg_w = (vp.width() - 24.0).clamp_or_lo(320.0, max_w);
+    let dlg_h = (vp.height() - 24.0).clamp_or_lo(240.0, max_h);
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let modal_resp = egui::Modal::new(egui::Id::unique(("egui_shell_import_modal", widget_id))).backdrop_color(tokens.scrim).show(ctx, |ui| {
@@ -551,7 +552,7 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             let badge_c = match col {
                 LinkBorderColor::Green => tokens.link_green,
                 LinkBorderColor::Red => tokens.link_red,
-                LinkBorderColor::Blue => tokens.link_blue,
+                LinkBorderColor::Blue => tokens.text_primary,
                 LinkBorderColor::Charcoal => tokens.text_muted,
             };
             row.label(RichText::new(format!("Link color: {col:?}")).color(badge_c).strong());
@@ -1569,7 +1570,7 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         egui::TextEdit::multiline(&mut wiz.provenance_note)
             .hint_text("Optional provenance note")
             .desired_rows(3)
-            .desired_width((ui.available_width() - 20.0).clamp(180.0, 480.0)),
+            .desired_width((ui.available_width() - 20.0).clamp_or_lo(180.0, 480.0)),
     );
     meta.record_modal_response(
         ui,
@@ -1835,7 +1836,7 @@ fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w:
                         .id(egui::Id::unique("import_paste.input.csv"))
                         .hint_text("Paste header + tidy-long rows (e.g. Group,Replicate,Value)")
                         .desired_rows(5)
-                        .desired_width((avail_w - 28.0).clamp(180.0, 560.0)),
+                        .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 560.0)),
                 );
                 meta.record_modal_response(
                     body,
@@ -2475,6 +2476,7 @@ fn read_internal_result_sheet_grid(app: &UiApp, wiz: &ImportPasteWizardState, mi
             .map(|rc| match rc {
                 ResultCell::Empty => Cell::empty(),
                 ResultCell::Number { value, .. } => Cell::number(*value),
+                ResultCell::Integer(n) => Cell::number(*n as f64),
                 ResultCell::PValue { raw, .. } => Cell::number(*raw),
                 ResultCell::ConfidenceInterval { lower, upper } => {
                     if matches!(lower, CiBound::Unavailable) && matches!(upper, CiBound::Unavailable) {
@@ -2624,8 +2626,8 @@ fn reshape_block_grid(grid: Vec<Vec<Cell>>, state: &ImportWizardEguiState) -> Ve
         WizardBlockReshape::Plate96 => (12usize, 8usize),
         WizardBlockReshape::Plate384 => (24usize, 16usize),
         WizardBlockReshape::RowWrapBlock => (
-            state.plate_values_per_row_draft.trim().parse::<usize>().unwrap_or(12).clamp(1, 64),
-            state.plate_rows_per_dataset_draft.trim().parse::<usize>().unwrap_or(8).clamp(1, 512),
+            state.plate_values_per_row_draft.trim().parse::<usize>().unwrap_or(12).clamp_or_lo(1, 64),
+            state.plate_rows_per_dataset_draft.trim().parse::<usize>().unwrap_or(8).clamp_or_lo(1, 512),
         ),
         WizardBlockReshape::None => return grid,
     };

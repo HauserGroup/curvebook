@@ -277,24 +277,39 @@ impl ResultSheetViewState {
     /// Format a typed [`ResultCell`] cleanly with explicit survival-median wording when `is_survival_summary` is true.
     #[must_use]
     pub fn format_result_cell_with_survival(cell: &ResultCell, p_format: PValueFormat, is_survival_summary: bool) -> String {
+        Self::format_result_cell_with_sig_figs(cell, p_format, is_survival_summary, None)
+    }
+
+    /// Format a typed [`ResultCell`] cleanly, honoring `sig_figs` on floating-point numbers and CIs
+    /// while rendering [`ResultCell::Integer`] verbatim in base 10 without sig-fig rounding.
+    #[must_use]
+    pub fn format_result_cell_with_sig_figs(cell: &ResultCell, p_format: PValueFormat, is_survival_summary: bool, sig_figs: Option<u8>) -> String {
         match cell {
             ResultCell::Empty => String::new(),
             ResultCell::Number { value, prefix, units } => {
-                let num = if value.is_finite() { format_compact_f64(*value) } else { String::from("—") };
+                let num = if value.is_finite() {
+                    match sig_figs {
+                        Some(d) => curvebook_doc::format_significant_digits(*value, d),
+                        None => format_compact_f64(*value),
+                    }
+                } else {
+                    String::from("—")
+                };
                 let pfx = prefix.as_deref().unwrap_or("");
                 match units.as_deref() {
                     Some(u) if !u.is_empty() => format!("{pfx}{num} {u}"),
                     _ => format!("{pfx}{num}"),
                 }
             }
+            ResultCell::Integer(n) => n.to_string(),
             ResultCell::ConfidenceInterval { lower, upper } => {
                 if matches!(lower, CiBound::Unavailable) && matches!(upper, CiBound::Unavailable) {
                     String::from("Unavailable")
                 } else if matches!(lower, CiBound::Open) && matches!(upper, CiBound::Open) {
                     String::from(if is_survival_summary { "Not reached" } else { "Not bounded" })
                 } else {
-                    let lo = format_ci_bound(*lower, is_survival_summary);
-                    let hi = format_ci_bound(*upper, is_survival_summary);
+                    let lo = format_ci_bound(*lower, is_survival_summary, sig_figs);
+                    let hi = format_ci_bound(*upper, is_survival_summary, sig_figs);
                     format!("[{lo}, {hi}]")
                 }
             }
@@ -314,9 +329,12 @@ impl ResultSheetViewState {
     }
 }
 
-fn format_ci_bound(bound: CiBound, is_survival_summary: bool) -> String {
+fn format_ci_bound(bound: CiBound, is_survival_summary: bool, sig_figs: Option<u8>) -> String {
     match bound {
-        CiBound::Finite(v) if v.is_finite() => format_compact_f64(v),
+        CiBound::Finite(v) if v.is_finite() => match sig_figs {
+            Some(d) => curvebook_doc::format_significant_digits(v, d),
+            None => format_compact_f64(v),
+        },
         CiBound::Finite(_) | CiBound::Open => String::from(if is_survival_summary { "Not reached" } else { "unbounded" }),
         CiBound::Unavailable => String::from("Unavailable"),
     }
@@ -620,7 +638,8 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
             if force_full || (bound_tab.is_some() && bound_tab != Some(resolved_idx)) { None } else { rv.selection_bounds(sheet_id, resolved_idx) };
         let is_survival_summary =
             matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Survival(_)) && matches!(tab.kind, curvebook_doc::ResultTabKind::MainSummary);
-        let tsv = format_tab_selection_tsv(tab, rs.analysis.p_value_format, is_survival_summary, sel);
+        let sig_figs = rs.analysis.kind.output_significant_digits();
+        let tsv = format_tab_selection_tsv(tab, rs.analysis.p_value_format, is_survival_summary, sig_figs, sel);
         (rs.id.clone(), tab.id.clone(), tsv, sel)
     };
     app.canvas_dialogs.result_view.last_copied_tsv = Some(tsv.clone());
@@ -647,6 +666,7 @@ fn format_tab_selection_tsv(
     tab: &ResultTab,
     p_fmt: curvebook_doc::PValueFormat,
     is_survival_summary: bool,
+    sig_figs: Option<u8>,
     sel: Option<(usize, usize, usize, usize)>,
 ) -> String {
     let num_cols = tab_column_count(tab);
@@ -659,7 +679,7 @@ fn format_tab_selection_tsv(
 
     if r0 == r1 && c0 == c1 {
         let cell = tab.rows.get(r0).and_then(|row| row.get(c0)).unwrap_or(&ResultCell::Empty);
-        return ResultSheetViewState::format_result_cell_with_survival(cell, p_fmt, is_survival_summary);
+        return ResultSheetViewState::format_result_cell_with_sig_figs(cell, p_fmt, is_survival_summary, sig_figs);
     }
 
     let include_headers = r0 == 0 && r1 == max_r && c1 > c0;
@@ -685,7 +705,7 @@ fn format_tab_selection_tsv(
         }
         for c in c0..=c1 {
             let cell = tab.rows.get(r).and_then(|row| row.get(c)).unwrap_or(&ResultCell::Empty);
-            parts.push(ResultSheetViewState::format_result_cell_with_survival(cell, p_fmt, is_survival_summary));
+            parts.push(ResultSheetViewState::format_result_cell_with_sig_figs(cell, p_fmt, is_survival_summary, sig_figs));
         }
         lines.push(parts.join("\t"));
     }

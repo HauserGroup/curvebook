@@ -492,8 +492,8 @@ fn restricted_linear_fit_uses_the_same_domain_for_analysis_and_overlay() {
         &summary.row_labels[10..],
         ["X-intercept", "95% CI X-intercept", "Observations analyzed", "Excluded by X range", "Residual degrees of freedom"]
     );
-    for (row, expected) in summary.rows[12..].iter().zip([4.0, 2.0, 2.0]) {
-        assert!(matches!(row.as_slice(), [ResultCell::Number { value, .. }] if *value == expected));
+    for (row, expected) in summary.rows[12..].iter().zip([4_i64, 2, 2]) {
+        assert!(matches!(row.as_slice(), [ResultCell::Integer(value)] if *value == expected));
     }
 
     run_cmds(

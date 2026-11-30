@@ -1,6 +1,7 @@
 //! Discontinuous multi-segment axis resolution, auto-range headroom policy, and segment-aware clipping.
 
 use curvebook_doc::{AxisSegment, AxisSpec, BreakOrnament};
+use curvebook_math::SafeClamp;
 use curvebook_math::{AxisScale, LogitDomain};
 
 use super::mapping::{AxisMapping, ScaleDiagnostics, scale_inverse, scale_transform, transformed_fraction};
@@ -105,7 +106,7 @@ impl ResolvedSegment {
         if g_u < lo || g_u > hi {
             return None;
         }
-        let s = transformed_fraction(g_u, g_min, g_max)?.clamp(0.0, 1.0);
+        let s = transformed_fraction(g_u, g_min, g_max)?.clamp_or_lo(0.0, 1.0);
         let pt = self.span_start_pt + s * (self.span_end_pt - self.span_start_pt);
         pt.is_finite().then_some(pt)
     }
@@ -129,7 +130,7 @@ impl ResolvedSegment {
                 return if value.is_finite() {
                     let safe = self.mapping().reciprocal_zero_clamp_bound(anchor);
                     let g_safe = scale_transform(self.scale, safe).unwrap_or(g_num_lo);
-                    let s = transformed_fraction(g_safe.clamp(lo, hi), g_min, g_max).unwrap_or(0.0).clamp(0.0, 1.0);
+                    let s = transformed_fraction(g_safe.clamp_or_lo(lo, hi), g_min, g_max).unwrap_or(0.0).clamp_or_lo(0.0, 1.0);
                     (self.span_start_pt + s * (self.span_end_pt - self.span_start_pt), true)
                 } else {
                     (self.span_start_pt, true)
@@ -143,12 +144,12 @@ impl ResolvedSegment {
             Some(v) if v.is_finite() => v,
             _ => {
                 let fallback = if effective_val.is_finite() && effective_val >= num_hi { g_num_hi } else { g_num_lo };
-                let s = transformed_fraction(fallback, g_min, g_max).unwrap_or(0.0).clamp(0.0, 1.0);
+                let s = transformed_fraction(fallback, g_min, g_max).unwrap_or(0.0).clamp_or_lo(0.0, 1.0);
                 return (self.span_start_pt + s * (self.span_end_pt - self.span_start_pt), true);
             }
         };
         let clipped = g_val < lo || g_val > hi;
-        let s = transformed_fraction(g_val.clamp(lo, hi), g_min, g_max).unwrap_or(0.0).clamp(0.0, 1.0);
+        let s = transformed_fraction(g_val.clamp_or_lo(lo, hi), g_min, g_max).unwrap_or(0.0).clamp_or_lo(0.0, 1.0);
         (self.span_start_pt + s * (self.span_end_pt - self.span_start_pt), clipped)
     }
 
@@ -587,7 +588,7 @@ fn resolve_all_segment_domains(
         let mut prev_hi = None;
         let mut out = Vec::with_capacity(n);
         for (i, seg) in raw_segments.iter().enumerate() {
-            let domain = resolve_segment_domain_with_explicit(seg, exp_mins[i], exp_maxs[i], None, prev_hi, axis_title, warnings);
+            let domain = resolve_segment_domain_with_explicit(seg, exp_mins[i], exp_maxs[i], None, prev_hi, axis_title, false, warnings);
             prev_hi = Some(domain.1);
             out.push(domain);
         }
@@ -680,33 +681,46 @@ fn compute_overall_multi_segment_bounds(
     }
 }
 
-fn interpolate_interior_split(left_v: f64, right_v: f64, frac: f64, common_scale: Option<AxisScale>, seg_count: usize, prev_bound: f64) -> f64 {
+fn interpolate_interior_split(left_v: f64, right_v: f64, frac: f64, common_scale: Option<AxisScale>, rem_count: usize, rem_after: usize) -> f64 {
     if let Some(scale) = common_scale
         && scale != AxisScale::Linear
         && let (Some(tl), Some(tr)) = (scale_transform(scale, left_v), scale_transform(scale, right_v))
+        && tr > tl
     {
         let t = tl + frac * (tr - tl);
         if let Some(val) = scale_inverse(scale, t)
             && val.is_finite()
-            && val > prev_bound
+            && val > left_v
             && val < right_v
+            && !is_degenerate_domain(left_v, val, scale)
+            && !is_degenerate_domain(val, right_v, scale)
         {
             return val;
         }
     }
     let span = right_v - left_v;
-    let raw = if span.is_finite() { left_v + frac * span } else { left_v * (1.0 - frac) + right_v * frac };
+    let raw = clean_zero(if span.is_finite() { left_v + frac * span } else { left_v * (1.0 - frac) + right_v * frac });
     if matches!(common_scale, Some(AxisScale::Linear)) && span.is_finite() && span > 0.0 {
-        let step = nice_linear_step(span / ((seg_count as f64) * 2.5));
+        let step = nice_linear_step(span / ((rem_count as f64) * 2.5));
         if step.is_finite() && step > 0.0 {
             let snapped = clean_zero((raw / step).round() * step);
-            let min_margin = span * 0.05;
-            if snapped.is_finite() && snapped > prev_bound + min_margin && snapped < right_v - min_margin {
+            let min_margin = span * 0.03;
+            let right_guard = right_v - (rem_after as f64) * min_margin;
+            if snapped.is_finite() && snapped > left_v + min_margin && snapped < right_guard {
                 return snapped;
             }
         }
     }
-    clean_zero(raw)
+    if raw.is_finite()
+        && raw > left_v
+        && raw < right_v
+        && !is_degenerate_domain(left_v, raw, AxisScale::Linear)
+        && !is_degenerate_domain(raw, right_v, AxisScale::Linear)
+    {
+        return raw;
+    }
+    let safe_frac = (1.0 / ((rem_after + 1) as f64)).clamp_or_lo(0.05, 0.95);
+    clean_zero(if span.is_finite() { left_v + safe_frac * span } else { left_v * (1.0 - safe_frac) + right_v * safe_frac })
 }
 
 fn partition_multi_segment_bounds(
@@ -751,13 +765,14 @@ fn partition_multi_segment_bounds(
             if lv.is_finite() && rv.is_finite() && lv < rv {
                 let first_s = raw_segments[start].scale;
                 let common_scale = raw_segments[start..=end].iter().all(|s| s.scale == first_s).then_some(first_s);
-                let total_share: f64 = shares[start..=end].iter().sum::<f64>().max(1e-12);
-                let mut cum_share = 0.0;
+                let min_step = 0.05_f64.min(0.45 / (run_len as f64));
                 let mut prev_bound = lv;
                 for k in start..end {
-                    cum_share += shares[k];
-                    let frac = (cum_share / total_share).clamp(0.05, 0.95);
-                    let split = interpolate_interior_split(lv, rv, frac, common_scale, run_len, prev_bound);
+                    let rem_after = end - k;
+                    let rem_share: f64 = shares[k..=end].iter().sum::<f64>().max(1e-12);
+                    let hi_frac = (1.0 - (rem_after as f64) * min_step).max(min_step);
+                    let local_frac = (shares[k] / rem_share).clamp_or_lo(min_step, hi_frac);
+                    let split = interpolate_interior_split(prev_bound, rv, local_frac, common_scale, rem_after + 1, rem_after);
                     hi_bounds[k] = Some(split);
                     lo_bounds[k + 1] = Some(split);
                     prev_bound = split;
@@ -783,13 +798,16 @@ fn partition_multi_segment_bounds(
         let mut lo = lo_bounds[i];
         let mut hi = hi_bounds[i];
         if let (Some(l), Some(h)) = (lo, hi)
-            && l >= h
+            && (l >= h || is_degenerate_domain(l, h, raw_segments[i].scale))
             && (exp_mins[i].is_none() || exp_maxs[i].is_none())
         {
             if exp_mins[i].is_some() || (i > 0 && exp_maxs[i - 1].is_some() && exp_maxs[i].is_none()) {
                 hi = Some(extend_upper_bound(l, raw_segments[i].scale));
             } else if exp_maxs[i].is_some() || (i + 1 < n && exp_mins[i + 1].is_some() && exp_mins[i].is_none()) {
                 lo = Some(extend_lower_bound(h, raw_segments[i].scale));
+            } else {
+                lo = None;
+                hi = None;
             }
         }
         out.push(lo.zip(hi));
@@ -808,10 +826,10 @@ fn resolve_partitioned_segment_domain(
 ) -> (f64, f64) {
     let (def_lo, def_hi) = default_domain_for_scale(seg.scale, prev_hi);
     let (auto_lo, auto_hi) = match partition_hint {
-        Some((p_lo, p_hi)) if p_lo.is_finite() && p_hi.is_finite() => (p_lo, p_hi),
+        Some((p_lo, p_hi)) if p_lo.is_finite() && p_hi.is_finite() && p_lo < p_hi && !is_degenerate_domain(p_lo, p_hi, seg.scale) => (p_lo, p_hi),
         _ => (def_lo, def_hi),
     };
-    finalize_segment_domain(seg, explicit_min, explicit_max, (auto_lo, auto_hi), (def_lo, def_hi), axis_title, warnings)
+    finalize_segment_domain(seg, explicit_min, explicit_max, (auto_lo, auto_hi), (def_lo, def_hi), axis_title, false, warnings)
 }
 
 fn normalize_segment_slice(segments: &[AxisSegment], title: &str, warnings: &mut Vec<ChartWarning>) -> Vec<AxisSegment> {
@@ -893,6 +911,10 @@ pub(crate) fn prob_auto_domain_max(raw_max: f64, upper: f64, scale: AxisScale) -
 
 fn linear_constant_pad(val: f64) -> f64 {
     if !val.is_finite() || val == 0.0 { 1.0 } else { (val.abs() * 0.1).max(MIN_FINITE_AXIS_SPAN) }
+}
+
+fn is_invalid_or_degenerate_domain(dmin: f64, dmax: f64, scale: AxisScale, allow_reversed: bool) -> bool {
+    (!allow_reversed && dmin >= dmax) || is_degenerate_domain(dmin, dmax, scale)
 }
 
 fn is_degenerate_domain(dmin: f64, dmax: f64, scale: AxisScale) -> bool {
@@ -1022,9 +1044,10 @@ fn resolve_segment_domain(
 ) -> (f64, f64) {
     let explicit_min = parse_explicit_bound(seg.min, seg.scale, "minimum", warnings);
     let explicit_max = parse_explicit_bound(seg.max, seg.scale, "maximum", warnings);
-    resolve_segment_domain_with_explicit(seg, explicit_min, explicit_max, data_bounds, prev_hi, axis_title, warnings)
+    resolve_segment_domain_with_explicit(seg, explicit_min, explicit_max, data_bounds, prev_hi, axis_title, true, warnings)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_segment_domain_with_explicit(
     seg: &AxisSegment,
     explicit_min: Option<f64>,
@@ -1032,6 +1055,7 @@ fn resolve_segment_domain_with_explicit(
     data_bounds: Option<(f64, f64)>,
     prev_hi: Option<f64>,
     axis_title: &str,
+    allow_reversed_explicit: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> (f64, f64) {
     let (def_lo, def_hi) = default_domain_for_scale(seg.scale, prev_hi);
@@ -1039,9 +1063,19 @@ fn resolve_segment_domain_with_explicit(
         Some((d_lo, d_hi)) if d_lo.is_finite() && d_hi.is_finite() => compute_nice_bounds_for_scale(d_lo.min(d_hi), d_lo.max(d_hi), seg.scale),
         _ => (def_lo, def_hi),
     };
-    finalize_segment_domain(seg, explicit_min, explicit_max, (auto_lo, auto_hi), (def_lo, def_hi), axis_title, warnings)
+    finalize_segment_domain(
+        seg,
+        explicit_min,
+        explicit_max,
+        (auto_lo, auto_hi),
+        (def_lo, def_hi),
+        axis_title,
+        allow_reversed_explicit && explicit_min.is_some() && explicit_max.is_some(),
+        warnings,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finalize_segment_domain(
     seg: &AxisSegment,
     explicit_min: Option<f64>,
@@ -1049,6 +1083,7 @@ fn finalize_segment_domain(
     (auto_lo, auto_hi): (f64, f64),
     (def_lo, def_hi): (f64, f64),
     axis_title: &str,
+    allow_reversed: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> (f64, f64) {
     let mut lo = explicit_min.unwrap_or(auto_lo);
@@ -1070,19 +1105,23 @@ fn finalize_segment_domain(
     if explicit_max.is_some() && explicit_min.is_none() && lo >= hi {
         lo = extend_lower_bound(hi, seg.scale);
     }
-    if is_degenerate_domain(lo, hi, seg.scale) {
+    if is_invalid_or_degenerate_domain(lo, hi, seg.scale, allow_reversed) {
         if explicit_min.is_some() && explicit_max.is_some() {
             warnings.push(ChartWarning::new(
                 "invalid_axis_domain",
                 format!("expanded degenerate explicit domain [{lo}, {hi}] for {:?} on axis '{axis_title}'", seg.scale),
             ));
         }
-        (lo, hi) = expand_degenerate_domain(lo, seg.scale);
+        if !allow_reversed && lo >= hi {
+            (lo, hi) = (def_lo, def_hi);
+        } else {
+            (lo, hi) = expand_degenerate_domain(lo, seg.scale);
+        }
     }
 
     let valid_lo = scale_transform(seg.scale, lo).is_some();
     let valid_hi = scale_transform(seg.scale, hi).is_some();
-    let valid_span = !is_degenerate_domain(lo, hi, seg.scale);
+    let valid_span = !is_invalid_or_degenerate_domain(lo, hi, seg.scale, allow_reversed);
     let valid_reciprocal = !matches!(seg.scale, AxisScale::Reciprocal) || (lo != 0.0 && hi != 0.0 && lo.signum() == hi.signum());
 
     if valid_lo && valid_hi && valid_span && valid_reciprocal {
@@ -1439,7 +1478,7 @@ pub const fn segment_is_auto_range(seg: &AxisSegment) -> bool {
 }
 
 fn sanitize_top_headroom_frac(top_headroom_frac: f64) -> f64 {
-    if top_headroom_frac.is_finite() { top_headroom_frac.clamp(0.0, DEFAULT_AUTORANGE_HEADROOM.max_extra_headroom_frac) } else { 0.0 }
+    if top_headroom_frac.is_finite() { top_headroom_frac.clamp_or_lo(0.0, DEFAULT_AUTORANGE_HEADROOM.max_extra_headroom_frac) } else { 0.0 }
 }
 
 fn log_auto_domain_max(raw_max: f64, scale: AxisScale, top_headroom_frac: f64) -> f64 {

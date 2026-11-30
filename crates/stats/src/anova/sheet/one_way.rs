@@ -6,6 +6,7 @@
 //! - Maxwell, S. E., & Delaney, H. D. (2004). *Designing Experiments and Analyzing Data: A Model
 //!   Comparison Perspective* (2nd ed.). Lawrence Erlbaum.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeSet;
 
 use curvebook_doc::{
@@ -37,7 +38,7 @@ use crate::anova::results::{FactorialAnovaTerm, OneWayAnovaResult, UnstructuredF
 use crate::anova::sheet::factorial::push_reml_df_scalars;
 use crate::column::shapiro_wilk;
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell, count_cell,
     enforce_summary_mode_matrix, extract_numeric_columns, init_result_sheet, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
     rank_with_ties, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
     unpaired_observation_accounting, validate_finite_slice,
@@ -1205,7 +1206,7 @@ pub(in crate::anova) fn run_rm_one_way_anova_sheet(
                             num_cell(fr.df),
                             p_cell_at_alpha(fr.p_value, p_fmt, confidence.alpha()),
                             num_cell(fr.kendalls_w),
-                            num_cell(fr.n_blocks as f64),
+                            count_cell(fr.n_blocks),
                         ],
                     )
                     .build(),
@@ -1512,7 +1513,7 @@ pub(in crate::anova) fn append_one_way_multiplicity(
     let _ = crate::multiplicity::validate_multiplicity_family_spec(mult)?;
     if mult.method == MultiplicityMethod::LinearTrend {
         let trend = linear_trend_test(inputs, ms_within, df_within)?;
-        let r_squared = if ss_total > 0.0 { (trend.ss_trend / ss_total).clamp(0.0, 1.0) } else { trend.r_squared };
+        let r_squared = if ss_total > 0.0 { (trend.ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { trend.r_squared };
         push_scalar(out, "Linear trend F", None, trend.f_statistic);
         push_scalar(out, "Linear trend P", None, trend.p_value);
         out.tabs.push(
@@ -1576,7 +1577,7 @@ fn append_welch_dunnett_vs_control(
         .map(|tr| {
             let vi = (tr.sd * tr.sd) / tr.n;
             let sum_v = v0 + vi;
-            if sum_v > 0.0 && v0 > 0.0 { (v0 / sum_v).sqrt().clamp(0.0, 0.999_999) } else { std::f64::consts::FRAC_1_SQRT_2 }
+            if sum_v > 0.0 && v0 > 0.0 { (v0 / sum_v).sqrt().clamp_or_lo(0.0, 0.999_999) } else { std::f64::consts::FRAC_1_SQRT_2 }
         })
         .collect();
     let ci_alpha = confidence.alpha();
@@ -1595,7 +1596,7 @@ fn append_welch_dunnett_vs_control(
         };
         let ci = if mult.report_confidence_intervals {
             let crit = if loadings.len() == 1 {
-                student_t_two_sided_isf(ci_alpha.clamp(1e-12, 0.9999), df)?
+                student_t_two_sided_isf(ci_alpha.clamp_or_lo(1e-12, 0.9999), df)?
             } else {
                 dunnett_two_sided_crit_loadings(ci_alpha, df, &loadings)?
             };
@@ -1856,7 +1857,7 @@ fn append_rm_subject_linear_trend(
         (0.0, 1.0)
     };
     let ss_trend = nf * moments.mean * moments.mean * sum_c2;
-    let r_squared = if ss_total > 0.0 { (ss_trend / ss_total).clamp(0.0, 1.0) } else { 0.0 };
+    let r_squared = if ss_total > 0.0 { (ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     push_scalar(out, "Linear trend F", None, f_stat);
     push_scalar(out, "Linear trend P", None, p_val);
     out.tabs.push(

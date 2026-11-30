@@ -15,11 +15,10 @@ use curvebook_doc::{
     SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable,
 };
 use curvebook_format::{
-    ArchiveKind, CsvOptions, FormatError, ImportBaselineAdjustment, ImportWarningKind, MAX_XML_DEPTH, MAX_ZIP_ENTRIES, XmlLimits, ZipArchive,
-    ZipLimits, ZipWriter, apply_csv_import_link, export_datasheet_to_csv, filter_delimited_text, import_csv_to_datasheet, import_prism_bytes,
-    import_prism_bytes_with_limits, import_pzfx_bytes, import_pzfx_str, instantiate_template_bytes, open_archive_bytes,
-    open_archive_bytes_with_limits, open_project_bytes, open_template_bytes, parse_cell_token, parse_delimited_records, parse_xml,
-    parse_xml_with_limits, rearrange_and_baseline_grid, sanitize_zip_path, save_project_bytes, save_template_bytes, validate_project_document,
+    ArchiveKind, CsvOptions, FormatError, ImportWarningKind, MAX_XML_DEPTH, MAX_ZIP_ENTRIES, XmlLimits, ZipArchive, ZipLimits, ZipWriter,
+    export_datasheet_to_csv, import_csv_to_datasheet, import_prism_bytes, import_prism_bytes_with_limits, import_pzfx_bytes, import_pzfx_str,
+    instantiate_template_bytes, open_archive_bytes, open_archive_bytes_with_limits, open_project_bytes, open_template_bytes, parse_cell_token,
+    parse_delimited_records, parse_xml, parse_xml_with_limits, sanitize_zip_path, save_project_bytes, save_template_bytes, validate_project_document,
 };
 use proptest::collection;
 use proptest::prelude::{Just, ProptestConfig, Strategy, TestCaseError, any, prop_assert, prop_assert_eq, prop_oneof, proptest};
@@ -624,34 +623,6 @@ fn adversarial_rfc4180_csv_tsv_edge_cases() {
 }
 
 #[test]
-fn adversarial_csv_import_link_pipeline_and_frozen_sheets() {
-    for (label, text, filter) in [
-        ("row_win", "A\n1\n2\n", ImportFilterSpec { row_window: Some((5, 2)), ..Default::default() }),
-        ("col_win", "A,B\n1,2\n", ImportFilterSpec { col_window: Some((3, 1)), ..Default::default() }),
-        ("zero_dec", "A\n1\n", ImportFilterSpec { decimate_every_k: Some(0), ..Default::default() }),
-        ("oob_unstack", "A,B\n1,2\n", ImportFilterSpec { unstack_group_column: Some(99), ..Default::default() }),
-    ] {
-        assert!(matches!(filter_delimited_text(text, ',', '.', true, &filter), Err(FormatError::InvalidPipeline { .. })), "{label}");
-    }
-
-    let grid = vec![vec![Cell::number(0.0), Cell::number(10.0)], vec![Cell::number(5.0), Cell::number(20.0)]];
-    for row in rearrange_and_baseline_grid(&grid, &ImportPlacementSpec::default(), ImportBaselineAdjustment::PercentOfFirstRow) {
-        assert!(row.iter().all(|c| match c.value {
-            CellValue::Number(v) => v.is_finite(),
-            _ => true,
-        }));
-    }
-
-    let mut frozen = col_sheet("frozen-1", 1, 1);
-    frozen.frozen = true;
-    let spec = make_import_link_spec(PlacementMode::Overwrite, CellCoord::new(0, 0, 0), false);
-    assert!(matches!(
-        apply_csv_import_link(&mut frozen, "A\n1\n", &spec, true, ImportBaselineAdjustment::None, "l1", "summary"),
-        Err(FormatError::Doc(DocError::SheetFrozen { .. }))
-    ));
-}
-
-#[test]
 fn hardened_import_cell_budget_and_anchor_overflow_regressions() {
     let opts = CsvOptions::csv();
     for (label, csv, kind, mode) in [
@@ -660,32 +631,6 @@ fn hardened_import_cell_budget_and_anchor_overflow_regressions() {
     ] {
         assert!(matches!(import_csv_to_datasheet(label, label, &csv, kind, mode, &opts), Err(FormatError::CsvParse { .. })), "{label}");
     }
-
-    let mut unstack_oom = String::from("Group,Val\n");
-    for g in 0..1_001 {
-        unstack_oom.push_str(&format!("G{g},1\n"));
-    }
-    unstack_oom.push_str(&"G0,2\n".repeat(10_005));
-    assert!(matches!(
-        filter_delimited_text(&unstack_oom, ',', '.', false, &ImportFilterSpec { unstack_group_column: Some(0), ..Default::default() }),
-        Err(FormatError::InvalidPipeline { .. })
-    ));
-
-    for bad_anchor in [CellCoord::new(usize::MAX, 0, 0), CellCoord::new(0, usize::MAX, 0), CellCoord::new(0, 0, usize::MAX)] {
-        let mut target = DataSheet::new("tgt", "Target", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(2), 1, 1).unwrap())).unwrap();
-        let spec = make_import_link_spec(PlacementMode::Overwrite, bad_anchor, false);
-        assert!(matches!(
-            apply_csv_import_link(&mut target, "1\n2\n", &spec, false, ImportBaselineAdjustment::None, "l1", "summary"),
-            Err(FormatError::InvalidPipeline { .. })
-        ));
-    }
-
-    let mut wide_target = col_sheet("wide", 25, 1);
-    let growth_spec = make_import_link_spec(PlacementMode::Overwrite, CellCoord::new(500_000, 0, 0), false);
-    assert!(matches!(
-        apply_csv_import_link(&mut wide_target, "1\n", &growth_spec, false, ImportBaselineAdjustment::None, "l1", "summary"),
-        Err(FormatError::InvalidPipeline { .. })
-    ));
 
     let row_ds = "<d/>".repeat(1_000);
     let table_6m = format!(
@@ -963,10 +908,6 @@ proptest! {
             let _ = (CsvOptions::detect(&text), parse_delimited_records(&text, &opts), parse_cell_token(&text, &opts));
             if let Ok(sheet) = import_csv_to_datasheet("fuzz-csv", "Fuzz", &text, kind, mode, &opts) {
                 let _ = export_datasheet_to_csv(&sheet, &opts);
-            }
-            let filter = ImportFilterSpec { row_window: Some((0, 10)), col_window: Some((0, 8)), decimate_every_k: Some(1), parse_asterisk_exclusions: true, ..Default::default() };
-            if let Ok(filtered) = filter_delimited_text(&text, delim, decimal, header_rows > 0, &filter) {
-                let _ = rearrange_and_baseline_grid(&filtered.cells, &ImportPlacementSpec { transpose: true, skip_contiguous_blanks: true, ..Default::default() }, ImportBaselineAdjustment::PercentOfFirstRow);
             }
         }));
         prop_assert!(outcome.is_ok(), "panic on adversarial CSV/TSV input");

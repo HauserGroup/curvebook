@@ -22,6 +22,7 @@
 //! - Wilks, S. S. (1932). Certain generalizations in the analysis of variance. *Biometrika*,
 //!   24(3/4), 471-494. `doi:10.1093/biomet/24.3-4.471`.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
@@ -34,9 +35,9 @@ use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, init_result_sheet,
-    is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats,
-    text_cell,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell,
+    init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
+    sanitize_result_sheet_floats, text_cell,
 };
 use crate::error::StatsError;
 
@@ -216,7 +217,7 @@ fn manova_generalized_eigenvalues(h_sscp: &[Vec<f64>], e_sscp: &[Vec<f64>], p: u
         inv_sqrt_diag[i] = 1.0 / diag.sqrt();
     }
     let e_scaled =
-        DenseMatrix::from_fn(p, p, |r, c| if r == c { 1.0 } else { (e_sscp[r][c] * inv_sqrt_diag[r] * inv_sqrt_diag[c]).clamp(-1.0, 1.0) })?;
+        DenseMatrix::from_fn(p, p, |r, c| if r == c { 1.0 } else { (e_sscp[r][c] * inv_sqrt_diag[r] * inv_sqrt_diag[c]).clamp_or_lo(-1.0, 1.0) })?;
     let chol = cholesky(&e_scaled).map_err(|_| StatsError::ZeroVariance { context: "MANOVA error SSCP matrix E" })?;
     let l_mat = chol.l();
     let diag_max = (0..p).map(|i| l_mat.get(i, i).unwrap_or(0.0)).fold(0.0_f64, f64::max);
@@ -272,7 +273,7 @@ fn compute_univariate_anovas(
             (0.0, 1.0)
         };
         let ss_tot = ss_b + ss_w;
-        let eta_squared = if ss_tot > 0.0 { (ss_b / ss_tot).clamp(0.0, 1.0) } else { 0.0 };
+        let eta_squared = if ss_tot > 0.0 { (ss_b / ss_tot).clamp_or_lo(0.0, 1.0) } else { 0.0 };
         univariate.push(UnivariateAnovaRow {
             variable_name: name.clone(),
             ss_between: ss_b,
@@ -764,7 +765,7 @@ pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: 
     let mut means_tab = TabBuilder::new("manova-group-means", "Group means", ResultTabKind::DescriptiveSummary).headers(mean_headers);
     for (gi, glbl) in res.group_labels.iter().enumerate() {
         let mut cells = Vec::with_capacity(res.n_responses + 1);
-        cells.push(num_cell(res.group_counts[gi] as f64));
+        cells.push(count_cell(res.group_counts[gi]));
         cells.extend(res.group_means[gi].iter().map(|&v| num_cell(v)));
         means_tab.push_row(glbl.clone(), cells);
     }

@@ -14,6 +14,7 @@
 //!   distributions: noncentral chisquare, noncentral `t` and the distribution of the square of the
 //!   sample multiple correlation coefficient. *CSDA*, 43(2), 249-267.
 
+use crate::SafeClamp;
 use std::sync::OnceLock;
 
 use crate::dist::core::{chi2_cdf, chi2_sf, f_cdf, f_sf, mul_div3, norm_cdf, norm_isf, norm_ln_sf, norm_sf, student_t_cdf, student_t_sf};
@@ -305,7 +306,7 @@ fn sum_poisson_mixture_log_space<F: FnMut(usize) -> Result<f64, MathError>>(
     eval_ln_tail: F,
 ) -> Result<f64, MathError> {
     let ln_total = sum_log_mixture_ln(k0, upper, |k| ln_poisson_pmf_at(k, lam_half), eval_ln_tail)?;
-    Ok(if ln_total.is_finite() { ln_total.exp().clamp(0.0, 1.0) } else { 0.0 })
+    Ok(if ln_total.is_finite() { ln_total.exp().clamp_or_lo(0.0, 1.0) } else { 0.0 })
 }
 
 fn poisson_gl_expectation<F: FnMut(f64) -> Result<f64, MathError>>(lam_half: f64, mut f: F) -> Result<f64, MathError> {
@@ -325,7 +326,7 @@ fn poisson_gl_expectation<F: FnMut(f64) -> Result<f64, MathError>>(lam_half: f64
             }
         }
     }
-    Ok(total.clamp(0.0, 1.0))
+    Ok(total.clamp_or_lo(0.0, 1.0))
 }
 
 fn alpha_from_confidence(confidence_percent: f64) -> Result<f64, MathError> {
@@ -520,7 +521,7 @@ fn nct_sf_pos_t_neg_delta_quad(t: f64, df: f64, delta: f64) -> Result<f64, MathE
     if scaled <= 0.0 {
         return Ok(0.0);
     }
-    Ok((ln_ref + scaled.ln()).exp().clamp(0.0, 1.0))
+    Ok((ln_ref + scaled.ln()).exp().clamp_or_lo(0.0, 1.0))
 }
 
 /// Evaluate `P(T <= t)` (`upper = false`) or `P(T > t)` (`upper = true`) for `t > 0`.
@@ -556,7 +557,7 @@ fn nct_positive_t_large_delta_quad(t: f64, df: f64, delta: f64, upper: bool) -> 
             if df < 1e-2 {
                 let a = 0.5 * df;
                 let ln_p = (a * (a.ln() + 2.0 * (delta.ln() - t.ln())) - ln_gamma(a + 1.0)?).min(0.0);
-                return Ok(if upper { ln_p.exp().clamp(0.0, 1.0) } else { (-ln_p.exp_m1()).clamp(0.0, 1.0) });
+                return Ok(if upper { ln_p.exp().clamp_or_lo(0.0, 1.0) } else { (-ln_p.exp_m1()).clamp_or_lo(0.0, 1.0) });
             }
             return Ok(if upper { 0.0 } else { 1.0 });
         }
@@ -640,7 +641,7 @@ fn nct_positive_t_large_delta_quad(t: f64, df: f64, delta: f64, upper: bool) -> 
         )?;
         total += sub;
     }
-    Ok(total.clamp(0.0, 1.0))
+    Ok(total.clamp_or_lo(0.0, 1.0))
 }
 
 #[derive(Clone, Copy)]
@@ -681,16 +682,16 @@ fn nct_positive_t_eval(t: f64, df: f64, delta: f64, upper: bool) -> Result<f64, 
     // When upper == true and delta >= 0, sum complement I_{1-y}(b, j + 0.5) & I_{1-y}(b, j + 1) directly
     // so every single term is positive with zero `1 - cdf` cancellation!
     if upper && delta >= 0.0 {
-        return Ok(nct_bidirectional_upper_sum(&ctx)?.clamp(0.0, 1.0));
+        return Ok(nct_bidirectional_upper_sum(&ctx)?.clamp_or_lo(0.0, 1.0));
     }
 
     if let Some(cdf_val) = nct_lower_pos_t_log_space_if_underflowing(delta, &ctx)? {
-        return Ok(if upper { (1.0 - cdf_val).clamp(0.0, 1.0) } else { cdf_val });
+        return Ok(if upper { (1.0 - cdf_val).clamp_or_lo(0.0, 1.0) } else { cdf_val });
     }
 
     let series_half = nct_bidirectional_lower_sum(&ctx)?;
-    let cdf_val = (norm_sf(delta) + 0.5 * series_half).clamp(0.0, 1.0);
-    Ok(if upper { (1.0 - cdf_val).clamp(0.0, 1.0) } else { cdf_val })
+    let cdf_val = (norm_sf(delta) + 0.5 * series_half).clamp_or_lo(0.0, 1.0);
+    Ok(if upper { (1.0 - cdf_val).clamp_or_lo(0.0, 1.0) } else { cdf_val })
 }
 
 /// Log-space Poisson-weighted incomplete-beta mixture for `P(T_{df, delta} <= t)` when `t > 0`,
@@ -726,7 +727,7 @@ fn nct_lower_pos_t_log_space_if_underflowing(delta: f64, ctx: &NctSeriesCtx) -> 
         |k| ln_reg_beta_eval_safe(ctx.y, ctx.one_minus_y, (k as f64) + 1.0, ctx.b),
     )? - std::f64::consts::LN_2;
     let ln_total = ln_sum_exp3(ln_base, ln_even, ln_odd);
-    Ok(Some(if ln_total.is_finite() { ln_total.exp().clamp(0.0, 1.0) } else { 0.0 }))
+    Ok(Some(if ln_total.is_finite() { ln_total.exp().clamp_or_lo(0.0, 1.0) } else { 0.0 }))
 }
 
 fn nct_bidirectional_lower_sum(ctx: &NctSeriesCtx) -> Result<f64, MathError> {
@@ -807,7 +808,7 @@ fn nct_bidirectional_upper_sum(ctx: &NctSeriesCtx) -> Result<f64, MathError> {
             |k| ln_reg_beta_eval_safe(ctx.one_minus_y, ctx.y, ctx.b, (k as f64) + 1.0),
         )?;
         let ln_total = ln_sum_exp2(ln_even, ln_odd) - std::f64::consts::LN_2;
-        return Ok(if ln_total.is_finite() { ln_total.exp().clamp(0.0, 1.0) } else { 0.0 });
+        return Ok(if ln_total.is_finite() { ln_total.exp().clamp_or_lo(0.0, 1.0) } else { 0.0 });
     }
 
     let mut total = ctx.p_k0 * iy_even0 + ctx.q_k0 * iy_odd0;
@@ -1028,7 +1029,7 @@ fn ncf_eval(f: f64, df1: f64, df2: f64, lambda: f64, upper: bool) -> Result<f64,
             break;
         }
     }
-    Ok(total.clamp(0.0, 1.0))
+    Ok(total.clamp_or_lo(0.0, 1.0))
 }
 
 /// Exact two-sided confidence interval `(lambda_lower, lambda_upper) >= 0` for the noncentrality
@@ -1164,7 +1165,7 @@ fn ncchi2_eval(x: f64, df: f64, lambda: f64, upper: bool) -> Result<f64, MathErr
             break;
         }
     }
-    Ok(total.clamp(0.0, 1.0))
+    Ok(total.clamp_or_lo(0.0, 1.0))
 }
 
 /// Exact two-sided confidence interval `(lambda_lower, lambda_upper) >= 0` for the noncentrality
@@ -1224,6 +1225,7 @@ fn solve_positive_noncentrality<F: FnMut(f64) -> f64>(mut f: F, scale_hint: f64)
 #[cfg(test)]
 mod tests {
     use super::{ncchi2_cdf, ncchi2_sf, ncf_cdf, ncf_sf, nct_cdf, nct_sf, noncentral_chi2_ci, noncentral_f_ci, noncentral_t_ci};
+    use crate::SafeClamp;
 
     #[test]
     fn noncentral_t_identities_and_ci_roundtrip() {
@@ -1320,7 +1322,7 @@ mod tests {
             )
             .unwrap();
         }
-        total.clamp(0.0, 1.0)
+        total.clamp_or_lo(0.0, 1.0)
     }
 
     #[test]

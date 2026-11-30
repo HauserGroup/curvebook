@@ -1,8 +1,77 @@
-//! Root-finding fallback for implicit equations: bracket scan with Brent, then damped Newton.
+//! Root-finding fallback and per-fit VM budget for implicit equations: bracket scan with Brent, then damped Newton.
 //!
 //! References:
 //! - Brent, R. P. (1973). *Algorithms for Minimization without Derivatives*. Prentice-Hall.
 //! - Nocedal, J. & Wright, S. J. (2006). *Numerical Optimization*, 2nd ed. Springer.
+
+use std::cell::RefCell;
+
+#[derive(Debug, Clone, Copy)]
+pub(in crate::dsl) struct ImplicitFitBudgetState {
+    pub(in crate::dsl) used_vm_ops: usize,
+    pub(in crate::dsl) max_vm_ops: usize,
+    pub(in crate::dsl) exceeded: bool,
+}
+
+std::thread_local! {
+    static ACTIVE_IMPLICIT_BUDGET: RefCell<Option<ImplicitFitBudgetState>> = const { RefCell::new(None) };
+}
+
+/// RAII scope bounding total implicit root-finding VM operations across a single nonlinear fit execution.
+pub(crate) struct ImplicitFitBudgetGuard {
+    prev: Option<ImplicitFitBudgetState>,
+}
+
+impl Drop for ImplicitFitBudgetGuard {
+    fn drop(&mut self) {
+        let _ = ACTIVE_IMPLICIT_BUDGET.try_with(|slot| {
+            if let Ok(mut cell) = slot.try_borrow_mut() {
+                *cell = self.prev;
+            }
+        });
+    }
+}
+
+pub(crate) fn enter_implicit_fit_budget(max_vm_ops: usize) -> ImplicitFitBudgetGuard {
+    let mut prev = None;
+    let _ = ACTIVE_IMPLICIT_BUDGET.try_with(|slot| {
+        if let Ok(mut cell) = slot.try_borrow_mut() {
+            prev = cell.replace(ImplicitFitBudgetState { used_vm_ops: 0, max_vm_ops, exceeded: false });
+        }
+    });
+    ImplicitFitBudgetGuard { prev }
+}
+
+pub(crate) fn implicit_fit_budget_exceeded() -> Option<usize> {
+    let mut out = None;
+    let _ = ACTIVE_IMPLICIT_BUDGET.try_with(|slot| {
+        if let Ok(cell) = slot.try_borrow()
+            && let Some(state) = *cell
+            && state.exceeded
+        {
+            out = Some(state.max_vm_ops);
+        }
+    });
+    out
+}
+
+pub(in crate::dsl) fn consume_implicit_fit_vm_ops(ops: usize) -> bool {
+    let mut allowed = true;
+    let _ = ACTIVE_IMPLICIT_BUDGET.try_with(|slot| {
+        if let Ok(mut cell) = slot.try_borrow_mut()
+            && let Some(state) = cell.as_mut()
+        {
+            let next_vm_ops = state.used_vm_ops.saturating_add(ops);
+            if state.exceeded || next_vm_ops > state.max_vm_ops {
+                state.exceeded = true;
+                allowed = false;
+            } else {
+                state.used_vm_ops = next_vm_ops;
+            }
+        }
+    });
+    allowed
+}
 
 pub(in crate::dsl) fn implicit_probes_and_scale(x: &[f64], params: &[f64]) -> (Vec<f64>, f64) {
     const MAGS: [f64; 34] = [

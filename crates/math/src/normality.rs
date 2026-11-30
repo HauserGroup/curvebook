@@ -32,6 +32,7 @@
 //!   Case 3). Marcel Dekker.
 //! - Zar, J. H. (2010). *Biostatistical Analysis* (5th ed.). Pearson.
 
+use crate::SafeClamp;
 use crate::dist::{chi2_sf, norm_cdf, norm_ppf, norm_sf};
 use crate::error::MathError;
 use crate::sum::{NeumaierSum, SummaryMoments};
@@ -127,8 +128,8 @@ fn shapiro_wilk_p_value(w: f64, n: usize) -> f64 {
     }
     if n == 3 {
         // Shapiro & Wilk (1965) / Royston (1995 AS R94): exact null CDF on [3/4, 1].
-        let p = (6.0 / std::f64::consts::PI) * (w.max(0.0).sqrt().clamp(0.0, 1.0).asin() - std::f64::consts::FRAC_PI_3);
-        return p.clamp(0.0, 1.0);
+        let p = (6.0 / std::f64::consts::PI) * (w.max(0.0).sqrt().clamp_or_lo(0.0, 1.0).asin() - std::f64::consts::FRAC_PI_3);
+        return p.clamp_or_lo(0.0, 1.0);
     }
     let one_minus_w = (1.0 - w).max(1e-16);
     if n <= 11 {
@@ -141,13 +142,13 @@ fn shapiro_wilk_p_value(w: f64, n: usize) -> f64 {
         let y = -(gamma_val - lw).ln();
         let mu = -0.000_671_4 * nf.powi(3) + 0.025_054 * nf.powi(2) - 0.399_78 * nf + 0.5440;
         let sigma = (-0.002_032_2 * nf.powi(3) + 0.062_767 * nf.powi(2) - 0.778_57 * nf + 1.3822).exp();
-        norm_sf((y - mu) / sigma).clamp(0.0, 1.0)
+        norm_sf((y - mu) / sigma).clamp_or_lo(0.0, 1.0)
     } else {
         let x = (n as f64).ln();
         let y = one_minus_w.ln();
         let mu = 0.003_891_5 * x.powi(3) - 0.083_751 * x.powi(2) - 0.310_82 * x - 1.5861;
         let sigma = (0.003_030_2 * x.powi(2) - 0.082_676 * x - 0.4803).exp();
-        norm_sf((y - mu) / sigma).clamp(0.0, 1.0)
+        norm_sf((y - mu) / sigma).clamp_or_lo(0.0, 1.0)
     }
 }
 
@@ -196,7 +197,7 @@ pub fn shapiro_wilk(values: &[f64]) -> Result<NormalityResult, MathError> {
     if !raw_w.is_finite() {
         return Err(MathError::DomainError { name: "w", value: raw_w });
     }
-    let w = raw_w.clamp(0.0, 1.0);
+    let w = raw_w.clamp_or_lo(0.0, 1.0);
     let p_value = shapiro_wilk_p_value(w, n);
     Ok(NormalityResult { statistic: w, p_value })
 }
@@ -278,7 +279,7 @@ pub fn dagostino_pearson(values: &[f64]) -> Result<NormalityResult, MathError> {
         return Err(MathError::DomainError { name: "k2", value: raw_k2 });
     }
     let k2 = raw_k2.max(0.0);
-    let p_value = chi2_sf(k2, 2.0)?.clamp(0.0, 1.0);
+    let p_value = chi2_sf(k2, 2.0)?.clamp_or_lo(0.0, 1.0);
     Ok(NormalityResult { statistic: k2, p_value })
 }
 
@@ -297,7 +298,7 @@ fn anderson_darling_p_value(a2_star: f64) -> f64 {
     } else {
         1.0 - (-13.436 + 101.14 * a2_star - 223.73 * a2_star * a2_star).exp()
     }
-    .clamp(0.0, 1.0)
+    .clamp_or_lo(0.0, 1.0)
 }
 
 /// Anderson–Darling normality test (`n >= 8`) with Stephens small-sample adjustment `A^{*2}`.
@@ -338,8 +339,8 @@ pub fn anderson_darling(values: &[f64]) -> Result<NormalityResult, MathError> {
     for (i, (&x_lo, &x_hi)) in sorted.iter().zip(sorted.iter().rev()).enumerate() {
         let z_lo = (x_lo - moments.mean) / sd;
         let z_hi = (x_hi - moments.mean) / sd;
-        let p_lo = norm_cdf(z_lo).clamp(1e-16, 1.0 - 1e-16);
-        let q_hi = norm_sf(z_hi).clamp(1e-16, 1.0 - 1e-16);
+        let p_lo = norm_cdf(z_lo).clamp_or_lo(1e-16, 1.0 - 1e-16);
+        let q_hi = norm_sf(z_hi).clamp_or_lo(1e-16, 1.0 - 1e-16);
         sum_acc.add(((2 * i + 1) as f64) * (p_lo.ln() + q_hi.ln()));
     }
     let a2 = (-nf - sum_acc.total() / nf).max(0.0);

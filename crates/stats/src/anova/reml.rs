@@ -22,6 +22,7 @@
 //!   *Journal of Statistical Computation and Simulation* 54(4):363–378. doi:10.1080/00949659608811740
 
 use curvebook_doc::{MixedModelDfMethod, RemlZeroVariancePolicy};
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, f_sf};
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, sym_eigen};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
@@ -422,7 +423,7 @@ pub(in crate::anova) fn kr_scale_and_df(qf: f64, a1: f64, a2: f64, nu_sat: f64, 
     if qf * rho - 1.0 <= 1e-12 {
         return (1.0 / e_star, n_minus_p);
     }
-    let nu_kr = (4.0 + (qf + 2.0) / (qf * rho - 1.0)).clamp(1.0, n_minus_p);
+    let nu_kr = (4.0 + (qf + 2.0) / (qf * rho - 1.0)).clamp_or_lo(1.0, n_minus_p);
     let lambda = if nu_kr > 2.0 { nu_kr / (e_star * (nu_kr - 2.0)) } else { 1.0 / e_star };
     (lambda.max(0.0), nu_kr)
 }
@@ -476,7 +477,7 @@ pub(in crate::anova) fn kr_single_term_df1(ctx: &KrTermContext<'_>, term_name: &
         }
         let wg = ctx.w_info_inv.matvec(&grad)?;
         let denom: f64 = grad.iter().zip(wg.iter()).map(|(&a, &c)| a * c).sum();
-        if denom > 1e-30 * v * v { (2.0 * v * v / denom).clamp(1.0, ctx.n_minus_p) } else { ctx.n_minus_p }
+        if denom > 1e-30 * v * v { (2.0 * v * v / denom).clamp_or_lo(1.0, ctx.n_minus_p) } else { ctx.n_minus_p }
     };
     let kr = build_wald_term(term_name, 1.0, f_kr, nu, ctx.sigma2_e)?;
     let sat = build_wald_term(term_name, 1.0, f_sat, nu, ctx.sigma2_e)?;
@@ -511,7 +512,7 @@ pub(in crate::anova) fn kr_single_contrast_df1(ctx: &KrTermContext<'_>, term_nam
         }
         let wg = ctx.w_info_inv.matvec(&grad)?;
         let denom: f64 = grad.iter().zip(wg.iter()).map(|(&a, &c)| a * c).sum();
-        if denom > 1e-30 * v * v { (2.0 * v * v / denom).clamp(1.0, ctx.n_minus_p) } else { ctx.n_minus_p }
+        if denom > 1e-30 * v * v { (2.0 * v * v / denom).clamp_or_lo(1.0, ctx.n_minus_p) } else { ctx.n_minus_p }
     };
     let kr = build_wald_term(term_name, 1.0, f_kr, nu, ctx.sigma2_e)?;
     let sat = build_wald_term(term_name, 1.0, f_sat, nu, ctx.sigma2_e)?;
@@ -573,9 +574,9 @@ fn kr_multi_from_projected(
     }
     let nu_sat = if nu_modes.iter().all(|&nm| nm > 2.0) {
         let e_fc: f64 = nu_modes.iter().map(|&nm| nm / (nm - 2.0)).sum();
-        if e_fc > qf + 1e-12 { (2.0 * e_fc / (e_fc - qf)).clamp(1.0, ctx.n_minus_p) } else { ctx.n_minus_p }
+        if e_fc > qf + 1e-12 { (2.0 * e_fc / (e_fc - qf)).clamp_or_lo(1.0, ctx.n_minus_p) } else { ctx.n_minus_p }
     } else {
-        nu_modes.iter().copied().fold(ctx.n_minus_p, f64::min).clamp(1.0, ctx.n_minus_p)
+        nu_modes.iter().copied().fold(ctx.n_minus_p, f64::min).clamp_or_lo(1.0, ctx.n_minus_p)
     };
 
     // Kenward & Roger (1997, Biometrics 53:985 Eq. (6)) scaled F* and denominator df.

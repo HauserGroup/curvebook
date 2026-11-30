@@ -2,6 +2,7 @@
 
 use curvebook_doc::{CurveSamplePoint, FittedCurveOverlay, LineConnectionKind, ProjectDocument, RegressionOverlaySpec, ResultStatus, SeriesSpec};
 use curvebook_math::AxisScale;
+use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::RichText;
 
@@ -132,12 +133,12 @@ pub(super) fn render_fitted_curve_overlay(
         return;
     }
     src.sort_by(|a, b| a.x.total_cmp(&b.x));
-    let total_samples = usize::from(overlay.spec.sample_segments.clamp(256, 1024));
+    let total_samples = usize::from(overlay.spec.sample_segments.clamp_or_lo(256, 1024));
     let total_x_span: f64 = target.x_axis.segments.iter().map(|s| (s.span_end_pt - s.span_start_pt).abs()).sum::<f64>().max(1.0);
 
     let mut last_curve_pt: Option<PointPt> = None;
     for seg_x in &target.x_axis.segments {
-        let seg_weight = ((seg_x.span_end_pt - seg_x.span_start_pt).abs() / total_x_span).clamp(0.1, 1.0);
+        let seg_weight = ((seg_x.span_end_pt - seg_x.span_start_pt).abs() / total_x_span).clamp_or_lo(0.1, 1.0);
         let seg_samples = ((total_samples as f64) * seg_weight).round().max(16.0) as usize;
         let resampled = resample_curve_for_x_segment(&src, seg_x, seg_samples);
         if resampled.len() < 2 {
@@ -162,8 +163,8 @@ pub(super) fn render_fitted_curve_overlay(
         emit_overlay_bands_and_curve(primitives, warnings, &resampled, seg_x, target.y_axis, ctx);
     }
     if let (Some(tag), Some(pt)) = (overlay.imported_label.as_deref(), last_curve_pt) {
-        let anchor_x = (pt.x - 4.0).clamp(target.clip.x + 4.0, (target.clip.right() - 4.0).max(target.clip.x + 4.0));
-        let anchor_y = (pt.y - 4.0).clamp(target.clip.y + 10.0, (target.clip.bottom() - 4.0).max(target.clip.y + 10.0));
+        let anchor_x = (pt.x - 4.0).clamp_or_lo(target.clip.x + 4.0, (target.clip.right() - 4.0).max(target.clip.x + 4.0));
+        let anchor_y = (pt.y - 4.0).clamp_or_lo(target.clip.y + 10.0, (target.clip.bottom() - 4.0).max(target.clip.y + 10.0));
         primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(format!("[{tag}]")),
             anchor_pt: PointPt::new(anchor_x, anchor_y),
@@ -262,10 +263,10 @@ pub(super) fn interpolate_curve_sample(src: &[CurveSamplePoint], x: f64, use_log
     let b = src[idx];
     let w = if use_log_x && a.x > 0.0 && b.x > 0.0 && x > 0.0 {
         let span = b.x.ln() - a.x.ln();
-        if span.abs() > 1e-15 { ((x.ln() - a.x.ln()) / span).clamp(0.0, 1.0) } else { 0.0 }
+        if span.abs() > 1e-15 { ((x.ln() - a.x.ln()) / span).clamp_or_lo(0.0, 1.0) } else { 0.0 }
     } else {
         let span = b.x - a.x;
-        if span.abs() > 1e-15 { ((x - a.x) / span).clamp(0.0, 1.0) } else { 0.0 }
+        if span.abs() > 1e-15 { ((x - a.x) / span).clamp_or_lo(0.0, 1.0) } else { 0.0 }
     };
     let lerp = |va: f64, vb: f64| va + w * (vb - va);
     let lerp_opt = |oa: Option<f64>, ob: Option<f64>| match (oa, ob) {

@@ -1,6 +1,7 @@
 //! GLM, Cox, Survival, Multiple-Imputation, and MV model-and-formula controls.
 
 use curvebook_doc::{AnalysisKind, CoxTieMethod, GlmFamily, MultivariateSpec, ProjectDocument, SurvivalAnalysisSpec, TableArchetype};
+use curvebook_math::SafeClamp;
 use egui::Ui;
 
 use crate::modal_predicates::{ControlEnablement, r_km_trend_test, survival_group_count};
@@ -50,7 +51,7 @@ pub(super) fn build_live_symbolic_formula(spec: &curvebook_doc::AnalysisSpec, do
         AnalysisKind::FactorialAnova(f) if !f.multifactor_columns.is_empty() => {
             let y = f.response_column.map_or_else(|| String::from("Y"), name);
             let terms: Vec<String> = f.multifactor_columns.iter().map(|&c| name(c)).collect();
-            let order_cap = f.max_interaction_order.clamp(1, terms.len());
+            let order_cap = f.max_interaction_order.clamp_or_lo(1, terms.len());
             let mut subsets: Vec<Vec<usize>> = Vec::new();
             let mut truncated = false;
             for ord in 1..=order_cap {

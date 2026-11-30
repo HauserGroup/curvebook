@@ -189,6 +189,8 @@ foreach ($varName in $signingSecretVars) {
 $HostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($Arch -ne 'arm64' -or $HostArch -eq 'arm64') {
   Invoke-Native 'curvebook-cli --version' { & (Join-Path $Stage 'curvebook-cli.exe') --version }
+} elseif ($env:CI -match '^(1|true|yes)$') {
+  throw "refusing to skip curvebook-cli --version smoke test in CI: $Arch binary cannot execute on $HostArch host"
 } else {
   Write-Output "skipping curvebook-cli --version: an $Arch build doesn't run on this $HostArch machine"
 }

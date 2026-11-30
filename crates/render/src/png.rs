@@ -1,5 +1,6 @@
 //! Baseline RGBA PNG encoder with physical DPI `pHYs` chunk metadata.
 
+use curvebook_math::SafeClamp;
 use std::io::Write;
 
 use png::{BitDepth, ColorType, Encoder, PixelDimensions, Unit};
@@ -38,5 +39,5 @@ pub fn encode_png(image: &RasterImage) -> Result<Vec<u8>, RenderError> {
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn encode_pixels_per_meter(dpi: u16) -> u32 {
-    (f64::from(dpi) / 0.0254).round().clamp(1.0, f64::from(u32::MAX)) as u32
+    (f64::from(dpi) / 0.0254).round().clamp_or_lo(1.0, f64::from(u32::MAX)) as u32
 }

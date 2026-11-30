@@ -12,6 +12,7 @@
 //!   of binomial proportions. *The American Statistician*, 52(2), 119-126.
 
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::special::{ln_choose, reg_beta_inv};
 
@@ -34,7 +35,7 @@ pub fn wilson_score_ci(k: u64, n: u64, confidence: ConfidenceLevel) -> (f64, f64
     let denom = 1.0 + z2 / nf;
     let center = (p + z2 / (2.0 * nf)) / denom;
     let half = (z / denom) * ((p * (1.0 - p) / nf) + z2 / (4.0 * nf * nf)).sqrt();
-    ((center - half).clamp(0.0, 1.0), (center + half).clamp(0.0, 1.0))
+    ((center - half).clamp_or_lo(0.0, 1.0), (center + half).clamp_or_lo(0.0, 1.0))
 }
 
 /// Clopper–Pearson (1934) exact binomial confidence interval via inverse Beta quantiles.
@@ -49,7 +50,7 @@ pub fn clopper_pearson_ci(k: u64, n: u64, confidence: ConfidenceLevel) -> Result
     let half = 0.5 * alpha;
     let lo = if k == 0 { 0.0 } else { reg_beta_inv(k as f64, (n - k + 1) as f64, half)? };
     let hi = if k >= n { 1.0 } else { reg_beta_inv((k + 1) as f64, (n - k) as f64, 1.0 - half)? };
-    Ok((lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0)))
+    Ok((lo.clamp_or_lo(0.0, 1.0), hi.clamp_or_lo(0.0, 1.0)))
 }
 
 /// Agresti–Coull (1998) confidence interval for binomial proportion `k / n`.
@@ -65,7 +66,7 @@ pub fn agresti_coull_ci(k: u64, n: u64, confidence: ConfidenceLevel) -> (f64, f6
     let n_tilde = nf + z2;
     let p_tilde = (kf + 0.5 * z2) / n_tilde;
     let half = z * (p_tilde * (1.0 - p_tilde) / n_tilde).sqrt();
-    ((p_tilde - half).clamp(0.0, 1.0), (p_tilde + half).clamp(0.0, 1.0))
+    ((p_tilde - half).clamp_or_lo(0.0, 1.0), (p_tilde + half).clamp_or_lo(0.0, 1.0))
 }
 
 /// Exact one-sample binomial test for `k` successes out of `n` trials against `null_proportion in (0, 1)`.
@@ -116,10 +117,10 @@ pub fn exact_binomial_test(k: u64, n: u64, null_proportion: f64, confidence: Con
         }
     }
 
-    let p_lower = p_lower.clamp(0.0, 1.0);
-    let p_upper = p_upper.clamp(0.0, 1.0);
-    let p_sterne = p_sterne.clamp(0.0, 1.0);
-    let p_doubled = (2.0 * p_lower.min(p_upper)).clamp(0.0, 1.0);
+    let p_lower = p_lower.clamp_or_lo(0.0, 1.0);
+    let p_upper = p_upper.clamp_or_lo(0.0, 1.0);
+    let p_sterne = p_sterne.clamp_or_lo(0.0, 1.0);
+    let p_doubled = (2.0 * p_lower.min(p_upper)).clamp_or_lo(0.0, 1.0);
 
     Ok(ExactBinomialResult {
         successes: k,

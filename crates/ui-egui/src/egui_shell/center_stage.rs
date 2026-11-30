@@ -3,6 +3,7 @@
 //! `QOL-7` bottom diagnostic/clipping/linked-region banners, and `chrono`-free Progress Modal;
 //! `docs/planning/gui-layout-spec.md` §5, `R15.3`).
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_chart::preflight_check_scene;
@@ -31,7 +32,7 @@ use crate::egui_shell::{
     EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, LayoutMetrics, PendingUiIntents, ResponsiveShellLayout, SplitOrientation, Tokens,
     UiIntent, color32_to_rgba8, doc_sheet_title, rgba8_to_color32,
 };
-use crate::i18n::tr_or_fallback;
+use crate::i18n::{tr, tr_or_fallback};
 use crate::inspect::ZLayer;
 use crate::workspace_nav::ActiveWorkspacePane;
 
@@ -381,7 +382,7 @@ pub fn render_center_stage(
     };
 
     let (work_rect, banner_rect) = if banner_kind.is_some() && stage_rect.height() >= 120.0 {
-        let banner_h = BOTTOM_BANNER_HEIGHT_PT.clamp(28.0, 36.0);
+        let banner_h = BOTTOM_BANNER_HEIGHT_PT.clamp_or_lo(28.0, 36.0);
         let top = Rect::from_min_max(stage_rect.min, pos2(stage_rect.right(), (stage_rect.bottom() - banner_h).max(stage_rect.top())));
         let bot = Rect::from_min_max(pos2(stage_rect.left(), top.bottom()), stage_rect.max);
         (top, Some(bot))
@@ -423,7 +424,14 @@ pub fn render_center_stage(
         render_single_pane_mode(
             &mut pane_ui,
             app,
-            SinglePaneTarget { mode, sheet_id: active_sheet_id.as_ref(), slot: SplitPaneSlot::Primary, enabled: stage_enabled, pane_focused },
+            SinglePaneTarget {
+                mode,
+                sheet_id: active_sheet_id.as_ref(),
+                slot: SplitPaneSlot::Primary,
+                allow_formula_bar: true,
+                enabled: stage_enabled,
+                pane_focused,
+            },
             &ctx_in,
             &mut io,
         );
@@ -559,7 +567,7 @@ fn sync_sheet_find_before_stage(
                     views.results_view.per_sheet_active_tab.insert(sheet_id.clone(), active.tab_idx);
                     intents.push(UiIntent::SelectResultTab { index: active.tab_idx, sheet_id: Some(sheet_id.clone()) });
                 }
-                views.results_view.scroll_to_match(sheet_id.clone(), active.tab_idx, active.row_idx, active.col_idx);
+                views.results_view.scroll_to_match(sheet_id.clone(), active.tab_idx, active.kind, active.row_idx, active.col_idx);
             }
             views.sheet_find.pending_scroll_to_active = false;
         }
@@ -740,9 +748,9 @@ fn resolve_effective_split_ratio(app: &UiApp, state: &mut CenterStageEguiState, 
             state.auto_ratio_pending_pair = None;
         }
         state.last_seen_app_split_ratio = Some(app.split.ratio);
-        state.split_ratio_override = Some((app.split.ratio as f32).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO));
+        state.split_ratio_override = Some((app.split.ratio as f32).clamp_or_lo(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO));
     }
-    state.split_ratio_override.unwrap_or(app.split.ratio as f32).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
+    state.split_ratio_override.unwrap_or(app.split.ratio as f32).clamp_or_lo(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
 }
 
 fn resolve_data_results_pair(doc: &ProjectDocument, primary_id: Option<&SheetId>, secondary_id: Option<&SheetId>) -> Option<(SheetId, bool)> {
@@ -769,7 +777,7 @@ fn compute_data_results_initial_split_ratio(
     let needed_results_w = f64::from((natural_table_width_pt + scrollbar_w_pt + padding_pt).max(0.0));
     let results_frac = needed_results_w / avail_w;
     let raw_primary = if results_is_primary { results_frac } else { 1.0 - results_frac };
-    raw_primary.clamp(DATA_RESULTS_MIN_SPLIT_RATIO, DATA_RESULTS_MAX_SPLIT_RATIO)
+    raw_primary.clamp_or_lo(DATA_RESULTS_MIN_SPLIT_RATIO, DATA_RESULTS_MAX_SPLIT_RATIO)
 }
 
 struct StageFrameIo<'a> {
@@ -806,6 +814,7 @@ struct SinglePaneTarget<'a> {
     mode: CenterStageMode,
     sheet_id: Option<&'a SheetId>,
     slot: SplitPaneSlot,
+    allow_formula_bar: bool,
     enabled: bool,
     pane_focused: bool,
 }
@@ -865,7 +874,14 @@ fn render_compact_split_stage(
     render_single_pane_mode(
         &mut body_ui,
         app,
-        SinglePaneTarget { mode: pane_mode, sheet_id: visible_sheet, slot: visible_slot, enabled, pane_focused: compact_pane_focused },
+        SinglePaneTarget {
+            mode: pane_mode,
+            sheet_id: visible_sheet,
+            slot: visible_slot,
+            allow_formula_bar: true,
+            enabled,
+            pane_focused: compact_pane_focused,
+        },
         ctx_in,
         io,
     );
@@ -1027,7 +1043,7 @@ fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContex
             views.center_stage.manual_ratio_pair = current_pair.clone();
             views.center_stage.auto_ratio_pending_pair = None;
             views.center_stage.split_ratio_override = Some(ratio);
-            views.center_stage.last_seen_app_split_ratio = Some(f64::from(ratio).clamp(0.15, 0.85));
+            views.center_stage.last_seen_app_split_ratio = Some(f64::from(ratio).clamp_or_lo(0.15, 0.85));
             intents.push(UiIntent::SetSplitRatio { ratio: f64::from(ratio) });
             (primary_rect, divider_visual_rect, _, secondary_rect) =
                 compute_split_geometries(work_rect, orientation, ratio, ctx_in.tokens.metrics.splitter_hit_slop_w);
@@ -1040,9 +1056,9 @@ fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContex
                     SplitOrientation::Horizontal => (pointer.x - work_rect.left()) / work_rect.width().max(1.0),
                     SplitOrientation::Vertical | SplitOrientation::CompactSinglePane => (pointer.y - work_rect.top()) / work_rect.height().max(1.0),
                 };
-                ratio = raw.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                ratio = raw.clamp_or_lo(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
                 views.center_stage.split_ratio_override = Some(ratio);
-                views.center_stage.last_seen_app_split_ratio = Some(f64::from(ratio).clamp(0.15, 0.85));
+                views.center_stage.last_seen_app_split_ratio = Some(f64::from(ratio).clamp_or_lo(0.15, 0.85));
                 intents.push(UiIntent::SetSplitRatio { ratio: f64::from(ratio) });
                 (primary_rect, divider_visual_rect, _, secondary_rect) =
                     compute_split_geometries(work_rect, orientation, ratio, ctx_in.tokens.metrics.splitter_hit_slop_w);
@@ -1250,7 +1266,14 @@ fn render_split_pane_container(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterSt
         ui.new_child(egui::UiBuilder::new().id_salt(("split_pane_body", slot)).max_rect(body_rect).layout(egui::Layout::top_down(egui::Align::Min)));
     body_ui.set_clip_rect(body_rect);
 
-    render_single_pane_mode(&mut body_ui, app, SinglePaneTarget { mode: pane_mode, sheet_id, slot, enabled, pane_focused: focused }, ctx_in, io);
+    let allow_formula_bar = !(slot == SplitPaneSlot::Secondary && other_sheet_id.is_some() && other_sheet_id == sheet_id);
+    render_single_pane_mode(
+        &mut body_ui,
+        app,
+        SinglePaneTarget { mode: pane_mode, sheet_id, slot, allow_formula_bar, enabled, pane_focused: focused },
+        ctx_in,
+        io,
+    );
 
     let meta = &mut *io.meta;
 
@@ -1363,7 +1386,7 @@ fn render_split_pane_header(
     let right_reserve = if slot == SplitPaneSlot::Secondary { 104.0 } else { 0.0 };
     let badge_reserve = if badge_needed_w > 0.0 { badge_needed_w + tokens.metrics.space_sm } else { 0.0 };
     let combo_cap_w = (hdr_ui.available_width() - right_reserve - badge_reserve - tokens.metrics.space_xs).max(88.0);
-    let combo_w = (header_rect.width() * 0.52).clamp(88.0, 240.0).min(combo_cap_w);
+    let combo_w = (header_rect.width() * 0.52).clamp_or_lo(88.0, 240.0).min(combo_cap_w);
     let title_color = if focused { tokens.text_strong } else { tokens.text_muted };
     let all_sheets = collect_all_sheet_ids(doc, &disambig);
     let combo = dropdown(("split_pane_sheet", slot), RichText::new(current_title).size(tokens.metrics.font_ui_body_pt).color(title_color))
@@ -1484,7 +1507,7 @@ fn compute_split_geometries(work_rect: Rect, orientation: SplitOrientation, rati
     let half_hit = hit_slop.max(SPLITTER_VISUAL_PT) * 0.5;
     match orientation {
         SplitOrientation::Horizontal => {
-            let split_x = (work_rect.left() + work_rect.width() * ratio).clamp(work_rect.left() + 48.0, work_rect.right() - 48.0);
+            let split_x = (work_rect.left() + work_rect.width() * ratio).clamp_or_lo(work_rect.left() + 48.0, work_rect.right() - 48.0);
             let left = Rect::from_min_max(work_rect.min, pos2(split_x - half_vis, work_rect.bottom()));
             let right = Rect::from_min_max(pos2(split_x + half_vis, work_rect.top()), work_rect.max);
             let vis = Rect::from_min_max(pos2(split_x - half_vis, work_rect.top()), pos2(split_x + half_vis, work_rect.bottom()));
@@ -1492,7 +1515,7 @@ fn compute_split_geometries(work_rect: Rect, orientation: SplitOrientation, rati
             (left, vis, hit, right)
         }
         SplitOrientation::Vertical | SplitOrientation::CompactSinglePane => {
-            let split_y = (work_rect.top() + work_rect.height() * ratio).clamp(work_rect.top() + 48.0, work_rect.bottom() - 48.0);
+            let split_y = (work_rect.top() + work_rect.height() * ratio).clamp_or_lo(work_rect.top() + 48.0, work_rect.bottom() - 48.0);
             let top = Rect::from_min_max(work_rect.min, pos2(work_rect.right(), split_y - half_vis));
             let bottom = Rect::from_min_max(pos2(work_rect.left(), split_y + half_vis), work_rect.max);
             let vis = Rect::from_min_max(pos2(work_rect.left(), split_y - half_vis), pos2(work_rect.right(), split_y + half_vis));
@@ -1503,7 +1526,7 @@ fn compute_split_geometries(work_rect: Rect, orientation: SplitOrientation, rati
 }
 
 fn render_single_pane_mode(ui: &mut egui::Ui, app: &UiApp, target: SinglePaneTarget<'_>, ctx_in: &CenterStageContext<'_>, io: &mut StageFrameIo<'_>) {
-    let SinglePaneTarget { mode, sheet_id, slot, enabled, pane_focused } = target;
+    let SinglePaneTarget { mode, sheet_id, slot, allow_formula_bar, enabled, pane_focused } = target;
     let StageFrameIo { views, meta, intents, report } = io;
     match mode {
         CenterStageMode::Welcome => {
@@ -1512,8 +1535,8 @@ fn render_single_pane_mode(ui: &mut egui::Ui, app: &UiApp, target: SinglePaneTar
         }
         CenterStageMode::ColumnGrid | CenterStageMode::DataGrid => {
             report.handled_natively = true;
-            if slot == SplitPaneSlot::Primary {
-                render_mv_formula_bar_if_active(ui, app, views, ctx_in.tokens, enabled, meta, intents);
+            if allow_formula_bar {
+                render_mv_formula_bar_if_active(ui, app, views, FormulaBarPane { sheet_id, tokens: ctx_in.tokens, enabled }, meta, intents);
             }
             let (grid_state, pane_salt) = match slot {
                 SplitPaneSlot::Primary => (&mut views.column_grid, "primary"),
@@ -1575,27 +1598,38 @@ fn render_single_pane_mode(ui: &mut egui::Ui, app: &UiApp, target: SinglePaneTar
     }
 }
 
+struct FormulaBarPane<'a> {
+    sheet_id: Option<&'a SheetId>,
+    tokens: &'a Tokens,
+    enabled: bool,
+}
+
 fn render_mv_formula_bar_if_active(
     ui: &mut egui::Ui,
     app: &UiApp,
     views: &mut EguiShellViewState,
-    tokens: &Tokens,
-    enabled: bool,
+    pane: FormulaBarPane<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let doc = app.document();
-    let ds_opt = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id));
-    let ds_frozen = ds_opt.is_some_and(|ds| ds.frozen);
+    let FormulaBarPane { sheet_id: pane_sheet_id, tokens, enabled } = pane;
     let fb = &app.grid.formula_bar;
-    let fb_matches_sheet = ds_opt.is_some_and(|ds| match fb.target_sheet_id.as_ref() {
-        Some(tid) => tid == &ds.id,
-        None => matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)),
-    });
-    if !fb_matches_sheet || !fb.active {
+    if !fb.active {
         views.center_stage.last_formula_bar_active = false;
         return;
     }
+    let doc = app.document();
+    let Some(ds) = pane_sheet_id.and_then(|id| doc.data_sheet(id)) else {
+        return;
+    };
+    let fb_matches_sheet = match fb.target_sheet_id.as_ref() {
+        Some(tid) => tid == &ds.id,
+        None => doc.active_sheet_id.as_ref() == Some(&ds.id) && matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)),
+    };
+    if !fb_matches_sheet {
+        return;
+    }
+    let ds_frozen = ds.frozen;
 
     let input_enabled = enabled && !ds_frozen;
     let has_target = fb.target_column.is_some() || !fb.target_title.trim().is_empty();
@@ -1914,22 +1948,22 @@ fn render_bottom_banner(
             let unconverged_count = details.iter().filter(|d| d.starts_with("unconverged_fitted_curve:")).count();
             let banner_summary = if unconverged_count > 0 && unconverged_count == details.len() {
                 if unconverged_count == 1 {
-                    String::from("1 fitted curve did not converge")
+                    tr(locale, "banner.fit_unconverged_one").to_owned()
                 } else {
-                    format!("{unconverged_count} fitted curves did not converge")
+                    format!("{unconverged_count} {}", tr(locale, "banner.fit_unconverged_many"))
                 }
             } else if unconverged_count > 0 {
-                format!("{count} chart / fit notice(s)")
+                format!("{count} {}", tr(locale, "banner.chart_fit_notices"))
             } else {
-                format!("{count} chart clipping / preflight notice(s)")
+                format!("{count} {}", tr(locale, "banner.chart_clipping_notices"))
             };
             (sheet_id, "canvas.clipping_banner", banner_summary, details.first().cloned())
         }
         BottomBannerKind::DataLinkedRegion { sheet_id, region_count, .. } => (
             sheet_id,
             "canvas.linked_banner",
-            format!("{region_count} live linked region(s) — read-only"),
-            Some(String::from("Cells in a linked region mirror an upstream sheet or external link. Unlink or navigate to source to edit.")),
+            format!("{region_count} {}", tr(locale, "banner.live_linked_readonly")),
+            Some(tr(locale, "banner.live_linked_hint").to_owned()),
         ),
     };
 
@@ -2051,14 +2085,15 @@ fn render_bottom_banner(
                 }
             }
             BottomBannerKind::GraphClipping { sheet_id, .. } => {
-                let fit_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new("Fit Range").small()).min_size(vec2(66.0, 22.0)));
+                let fit_lbl = tr(locale, "banner.fit_range");
+                let fit_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(fit_lbl).small()).min_size(vec2(66.0, 22.0)));
                 meta.record_response(
                     btns,
                     &fit_resp,
                     inspect_input(
                         "canvas.clipping_banner.fit_range",
                         "button",
-                        "Fit Range",
+                        fit_lbl,
                         Some("graph.setAxes"),
                         None,
                         enabled,
@@ -2077,14 +2112,15 @@ fn render_bottom_banner(
                 }
             }
             BottomBannerKind::DataLinkedRegion { sheet_id, upstream_id, .. } => {
-                let unlink_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new("Unlink to Edit").small()).min_size(vec2(86.0, 22.0)));
+                let unlink_lbl = tr(locale, "banner.unlink_to_edit");
+                let unlink_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(unlink_lbl).small()).min_size(vec2(86.0, 22.0)));
                 meta.record_response(
                     btns,
                     &unlink_resp,
                     inspect_input(
                         "canvas.linked_banner.unlink",
                         "button",
-                        "Unlink to Edit",
+                        unlink_lbl,
                         Some("table.clearCells"),
                         None,
                         enabled,
@@ -2096,14 +2132,15 @@ fn render_bottom_banner(
                 }
 
                 if let Some(up_id) = upstream_id {
-                    let goto_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new("Go to Source").small()).min_size(vec2(82.0, 22.0)));
+                    let goto_lbl = tr(locale, "banner.go_to_source");
+                    let goto_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(goto_lbl).small()).min_size(vec2(82.0, 22.0)));
                     meta.record_response(
                         btns,
                         &goto_resp,
                         inspect_input(
                             "canvas.linked_banner.goto_source",
                             "button",
-                            "Go to Source",
+                            goto_lbl,
                             Some("sheet.select"),
                             None,
                             enabled,
@@ -2133,7 +2170,7 @@ fn render_bottom_banner(
                         inner_ui.set_max_width(pop_rect.width());
                         inner_ui.add(egui::Label::new(RichText::new(&detail).small().color(tokens.text_primary)).wrap().selectable(true));
                         inner_ui.add_space(4.0);
-                        if inner_ui.small_button("Copy").clicked() {
+                        if inner_ui.small_button(tr(locale, "results.methods_copy")).clicked() {
                             inner_ui.ctx().copy_text(format!("{summary}\n{detail}"));
                         }
                     });
@@ -2472,8 +2509,8 @@ fn render_floating_note_drag_header(
     }
     if drag_resp.dragged() && cx.enabled {
         let delta = drag_resp.drag_delta();
-        let next_x = (cx.pos.x + delta.x).clamp(cx.min_x, cx.max_x) - cx.stage_bounds.left();
-        let next_y = (cx.pos.y + delta.y).clamp(cx.min_y, cx.max_y) - cx.stage_bounds.top();
+        let next_x = (cx.pos.x + delta.x).clamp_or_lo(cx.min_x, cx.max_x) - cx.stage_bounds.left();
+        let next_y = (cx.pos.y + delta.y).clamp_or_lo(cx.min_y, cx.max_y) - cx.stage_bounds.top();
         views.center_stage.note_positions_pt.insert(cx.key.clone(), [next_x, next_y]);
     }
     if drag_resp.drag_stopped() {
@@ -2834,8 +2871,8 @@ fn render_floating_note_body_and_resize(
         let d = resize_resp.drag_delta();
         let avail_max_w = (cx.stage_bounds.right() - cx.pos.x - FLOATING_NOTE_MARGIN_PT).max(FLOATING_NOTE_MIN_W_PT);
         let avail_max_h = (cx.stage_bounds.bottom() - cx.pos.y - FLOATING_NOTE_MARGIN_PT).max(cx.min_h);
-        let next_w = (cx.card_w + d.x).clamp(FLOATING_NOTE_MIN_W_PT.min(avail_max_w), avail_max_w);
-        let next_h = (cx.card_h + d.y).clamp(cx.min_h.min(avail_max_h), avail_max_h);
+        let next_w = (cx.card_w + d.x).clamp_or_lo(FLOATING_NOTE_MIN_W_PT.min(avail_max_w), avail_max_w);
+        let next_h = (cx.card_h + d.y).clamp_or_lo(cx.min_h.min(avail_max_h), avail_max_h);
         views.center_stage.note_sizes_pt.insert(cx.key.clone(), [next_w, next_h]);
         views.center_stage.active_floating_note_resize = Some((cx.sheet_id.clone(), cx.idx));
     }
@@ -2971,8 +3008,8 @@ fn render_floating_notes_overlay(
         let min_h = if is_editing { FLOATING_NOTE_EDIT_MIN_H_PT } else { FLOATING_NOTE_MIN_H_PT };
         let max_w = (stage_bounds.width() - FLOATING_NOTE_MARGIN_PT * 2.0).max(FLOATING_NOTE_MIN_W_PT);
         let max_h = (stage_bounds.height() - FLOATING_NOTE_MARGIN_PT * 2.0).max(min_h);
-        let card_w = raw_w.clamp(FLOATING_NOTE_MIN_W_PT.min(max_w), max_w);
-        let card_h = if collapsed { FLOATING_NOTE_HEADER_H_PT } else { raw_h.max(min_h).clamp(min_h.min(max_h), max_h) };
+        let card_w = raw_w.clamp_or_lo(FLOATING_NOTE_MIN_W_PT.min(max_w), max_w);
+        let card_h = if collapsed { FLOATING_NOTE_HEADER_H_PT } else { raw_h.max(min_h).clamp_or_lo(min_h.min(max_h), max_h) };
 
         let [rel_x, rel_y] = views.center_stage.note_positions_pt.get(&key).copied().unwrap_or([note.bounds_pt.x as f32, note.bounds_pt.y as f32]);
 
@@ -2981,7 +3018,7 @@ fn render_floating_notes_overlay(
         let min_y = stage_bounds.top() + FLOATING_NOTE_MARGIN_PT;
         let max_y = (stage_bounds.bottom() - card_h - FLOATING_NOTE_MARGIN_PT).max(min_y);
 
-        let pos = pos2((stage_bounds.left() + rel_x).clamp(min_x, max_x), (stage_bounds.top() + rel_y).clamp(min_y, max_y));
+        let pos = pos2((stage_bounds.left() + rel_x).clamp_or_lo(min_x, max_x), (stage_bounds.top() + rel_y).clamp_or_lo(min_y, max_y));
 
         let card_rect = Rect::from_min_size(pos, vec2(card_w, card_h));
         let fill = if note.fill_color.a == 0 { rgba8_to_color32(FloatingNote::DEFAULT_FILL) } else { rgba8_to_color32(note.fill_color) };
@@ -3116,7 +3153,7 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
         },
     );
 
-    let card_w = (screen.width() - 48.0).clamp(240.0, 400.0);
+    let card_w = (screen.width() - 48.0).clamp_or_lo(240.0, 400.0);
     let card_h = 136.0;
     let card_rect = Rect::from_center_size(screen.center(), vec2(card_w, card_h));
 
@@ -3145,7 +3182,7 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
                 body.painter().rect_filled(bar_rect, bar_r, tokens.surface_bg);
 
                 if let Some(frac) = snapshot.progress_0_to_1 {
-                    let clamped = frac.clamp(0.0, 1.0);
+                    let clamped = frac.clamp_or_lo(0.0, 1.0);
                     let fill_rect = Rect::from_min_max(bar_rect.min, pos2(bar_rect.left() + bar_rect.width() * clamped, bar_rect.bottom()));
                     body.painter().rect_filled(fill_rect, bar_r, tokens.accent);
                     body.add_space(4.0);
@@ -3155,8 +3192,8 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
                     let t = body.ctx().input(|i| i.time);
                     let phase = ((t * 0.75) % 1.0) as f32;
                     let span = 0.28_f32;
-                    let start = (phase * (1.0 + span) - span).clamp(0.0, 1.0 - 0.08);
-                    let end = (start + span).clamp(start + 0.08, 1.0);
+                    let start = (phase * (1.0 + span) - span).clamp_or_lo(0.0, 1.0 - 0.08);
+                    let end = (start + span).clamp_or_lo(start + 0.08, 1.0);
                     let pulse_rect = Rect::from_min_max(
                         pos2(bar_rect.left() + bar_rect.width() * start, bar_rect.top()),
                         pos2(bar_rect.left() + bar_rect.width() * end, bar_rect.bottom()),
@@ -3466,5 +3503,63 @@ mod floating_note_authoring_tests {
                 >= FLOATING_NOTE_MIN_H_PT,
             "unfrozen sheet note-1 must follow persisted minimized=false"
         );
+    }
+
+    #[test]
+    fn mv_formula_bar_renders_in_secondary_split_pane_for_target_sheet() {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype};
+        use curvebook_engine::Session;
+
+        let mut doc = ProjectDocument::new("MV Split Formula Bar").unwrap();
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+        doc.add_data_sheet(DataSheet::new("col-1", "Col", TableArchetype::Column(col)).unwrap()).unwrap();
+        let mv = MultipleVariablesTable::new(2, 3).unwrap();
+        doc.add_data_sheet(DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.execute_command("sheet.select", json!({ "sheet_id": "col-1" })).unwrap();
+        app.split.enabled = true;
+        app.split.primary_sheet_id = Some(SheetId::new("col-1"));
+        app.split.secondary_sheet_id = Some(SheetId::new("mv-1"));
+        app.grid.formula_bar.active = true;
+        app.grid.formula_bar.target_sheet_id = Some(SheetId::new("mv-1"));
+        app.grid.formula_bar.target_column = Some(1);
+        app.grid.formula_bar.target_title = String::from("Calc");
+        app.sync_views();
+
+        let ctx = egui::Context::default();
+        let mut views = EguiShellViewState::default();
+        let mut run_shell = |app_ref: &UiApp| -> FrameInspectMeta {
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::new();
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = crate::egui_shell::inspect_bridge::render_egui_shell_frame(ui, app_ref, &mut views, &mut meta, &mut intents);
+            });
+            out.textures_delta.clear();
+            meta
+        };
+
+        let meta1 = run_shell(&app);
+        let fb_rect = meta1.find_by_widget_id("formula_bar.input").expect("formula_bar.input missing in Secondary split pane").clipped_rect;
+        let sec_rect = meta1.find_by_widget_id("center.pane.secondary").expect("center.pane.secondary missing").clipped_rect;
+        let pri_rect = meta1.find_by_widget_id("center.pane.primary").expect("center.pane.primary missing").clipped_rect;
+        assert!(
+            sec_rect.intersects(fb_rect) && !pri_rect.intersects(fb_rect),
+            "formula bar must render in Secondary pane {sec_rect:?}, got {fb_rect:?}"
+        );
+
+        // Even when active_sheet_id == mv-1 and target_sheet_id == None, the bar must still render inside Secondary.
+        app.execute_command("sheet.select", json!({ "sheet_id": "mv-1" })).unwrap();
+        app.split.primary_sheet_id = Some(SheetId::new("col-1"));
+        app.split.secondary_sheet_id = Some(SheetId::new("mv-1"));
+        app.grid.formula_bar.target_sheet_id = None;
+        app.sync_views();
+
+        let meta2 = run_shell(&app);
+        let fb_rect2 = meta2.find_by_widget_id("formula_bar.input").expect("formula_bar.input missing with target_sheet_id=None").clipped_rect;
+        let sec_rect2 = meta2.find_by_widget_id("center.pane.secondary").expect("center.pane.secondary missing").clipped_rect;
+        let pri_rect2 = meta2.find_by_widget_id("center.pane.primary").expect("center.pane.primary missing").clipped_rect;
+        assert!(sec_rect2.intersects(fb_rect2) && !pri_rect2.intersects(fb_rect2), "formula bar must stay in Secondary pane, got {fb_rect2:?}");
     }
 }

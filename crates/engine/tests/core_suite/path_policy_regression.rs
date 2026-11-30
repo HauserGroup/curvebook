@@ -329,3 +329,67 @@ fn workdir_policy_blocks_symlinked_user_equation_library_reads_and_writes() {
     );
     assert!(!outside_dangling.exists(), "dangling symlink target outside workdir must never be created");
 }
+
+#[test]
+fn fit_and_analysis_params_do_not_collide_with_path_keys_under_workdir_or_reject_external() {
+    let ws = TempWorkspace::new("analysis-path-keys");
+    let workdir_policy = ExternalPathPolicy::workdir(&ws.workdir).expect("workdir policy");
+
+    for (label, policy) in [("workdir", workdir_policy), ("reject_external", ExternalPathPolicy::RejectExternal)] {
+        let mut s = Session::from_document(ProjectDocument::new("Analysis Path Policy").expect("doc")).with_path_policy(policy);
+        ok_cmd(
+            &mut s,
+            "sheet.createData",
+            json!({
+                "sheet_id": "xy-1",
+                "title": "XY",
+                "kind": "Xy",
+                "cols": 1,
+                "rows": 4,
+                "x_mode": { "GeneratedSequence": { "start": 1.0, "step": 1.0, "progression": "Arithmetic" } }
+            }),
+        );
+        ok_cmd(
+            &mut s,
+            "table.setCells",
+            json!({ "sheet_id": "xy-1", "edits": [
+                { "row": 0, "col": 0, "value": 2.0 },
+                { "row": 1, "col": 0, "value": 4.0 },
+                { "row": 2, "col": 0, "value": 6.0 },
+                { "row": 3, "col": 0, "value": 8.0 }
+            ] }),
+        );
+        ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "col-1", "title": "Col", "kind": "Column", "cols": 1, "rows": 5 }));
+        ok_cmd(
+            &mut s,
+            "table.setCells",
+            json!({ "sheet_id": "col-1", "edits": [
+                { "row": 0, "col": 0, "value": 1.0 },
+                { "row": 1, "col": 0, "value": 2.0 },
+                { "row": 2, "col": 0, "value": 3.0 },
+                { "row": 3, "col": 0, "value": 4.0 },
+                { "row": 4, "col": 0, "value": 5.0 }
+            ] }),
+        );
+
+        ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "res-fit", "source_sheet_id": "xy-1", "kind": "linear" }));
+        ok_cmd(&mut s, "analysis.add", json!({ "sheet_id": "res-desc", "source_sheet_id": "col-1", "kind": "descriptive" }));
+        ok_cmd(
+            &mut s,
+            "analysis.run",
+            json!({
+                "sheet_id": "res-freq",
+                "source_sheet_id": "col-1",
+                "kind": "frequency_distribution",
+                "output": "percentages"
+            }),
+        );
+        ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "res-freq", "output": "cumulative_counts" }));
+        ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "res-freq", "output_mode": "counts" }));
+
+        let path_err = s
+            .execute("analysis.run", json!({ "sheet_id": "res-bad", "source_sheet_id": "xy-1", "kind": "linear", "path": "../outside/evil.json" }))
+            .expect_err("path key still guarded by policy");
+        assert_eq!(path_err.code, ErrorCode::PathEscape, "{label}: unexpected error {path_err:?}");
+    }
+}

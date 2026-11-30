@@ -13,6 +13,7 @@
 //! `d <- viridisLite::viridis.map; d <- d[d$opt == opt, ]; i <- floor((0:16) * 255 / 16 + 0.5) + 1;`
 //! `rgb(d$R[i], d$G[i], d$B[i])`.
 
+use crate::clamp::SafeClamp;
 use crate::space::{Rgba8, lerp_oklab};
 
 /// 17 exact entries of the published 256-entry Viridis LUT at `t = 0/16 .. 16/16` (see module docs
@@ -282,7 +283,7 @@ impl ColorRamp {
     /// Sample at normalized position `t` in `[0.0, 1.0]`.
     #[must_use]
     pub fn sample(&self, t: f64) -> Rgba8 {
-        let clamped = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        let clamped = if t.is_finite() { t.clamp_or_lo(0.0, 1.0) } else { 0.0 };
         match self {
             Self::Named { id, reversed } => {
                 let u = if *reversed { 1.0 - clamped } else { clamped };
@@ -307,7 +308,7 @@ fn validate_custom_stops(stops: &[ColorStop]) -> Result<(), ColorRampError> {
 
 fn normalize_custom_stops(stops: &mut Vec<ColorStop>) {
     for stop in stops.iter_mut() {
-        let clamped = stop.position.clamp(0.0, 1.0);
+        let clamped = stop.position.clamp_or_lo(0.0, 1.0);
         stop.position = if clamped == 0.0 { 0.0 } else { clamped };
     }
     stops.sort_by(|a, b| a.position.total_cmp(&b.position));
@@ -349,7 +350,7 @@ fn sample_uniform_stops(stops: &[Rgba8], t: f64) -> Rgba8 {
     if stops.len() == 1 {
         return first;
     }
-    let u = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    let u = if t.is_finite() { t.clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let max_idx = stops.len() - 1;
     let scaled = u * (max_idx as f64);
     let idx = (scaled.floor() as usize).min(max_idx);
@@ -471,7 +472,7 @@ fn sample_large_custom_stops(stops: &[ColorStop], t: f64) -> Rgba8 {
             let mut valid = Vec::with_capacity(stops.len());
             for s in stops {
                 if s.position.is_finite() {
-                    let clamped = s.position.clamp(0.0, 1.0);
+                    let clamped = s.position.clamp_or_lo(0.0, 1.0);
                     let pos = if clamped == 0.0 { 0.0 } else { clamped };
                     valid.push(ColorStop { position: pos, color: s.color });
                 }
@@ -497,7 +498,7 @@ fn sample_custom_stops_unsorted(stops: &[ColorStop], t: f64) -> Rgba8 {
         if !raw.is_finite() {
             continue;
         }
-        let p = raw.clamp(0.0, 1.0);
+        let p = raw.clamp_or_lo(0.0, 1.0);
         if p < t {
             if p >= best_left_pos {
                 best_left_pos = p;

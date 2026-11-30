@@ -149,10 +149,19 @@ pub enum DataSheetFindMatch {
     RowTitle { row: usize },
 }
 
+/// Kind of cell matched inside a [`curvebook_doc::ResultTab`] (`T2C2-1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResultFindMatchKind {
+    Header,
+    RowLabel,
+    DataCell,
+}
+
 /// Single find match inside a [`ResultSheet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ResultSheetFindMatch {
     pub tab_idx: usize,
+    pub kind: ResultFindMatchKind,
     pub row_idx: usize,
     pub col_idx: usize,
 }
@@ -246,10 +255,41 @@ impl ResultSheetFindOverlay {
     /// Project this overlay onto `active_tab_idx` for `ResultsViewEguiState::active_find_matches`.
     #[must_use]
     pub fn to_results_highlight(&self, active_tab_idx: usize) -> ResultsFindHighlight {
-        let active_match = self.active.filter(|m| m.tab_idx == active_tab_idx).map(|m| (m.row_idx, m.col_idx));
-        let matching_cells: BTreeSet<(usize, usize)> =
-            self.matches.iter().filter(|m| m.tab_idx == active_tab_idx).map(|m| (m.row_idx, m.col_idx)).collect();
-        ResultsFindHighlight { tab_idx: active_tab_idx, active_match, matching_cells }
+        let mut active_header = None;
+        let mut active_row_label = None;
+        let mut active_match = None;
+        if let Some(m) = self.active.filter(|m| m.tab_idx == active_tab_idx) {
+            match m.kind {
+                ResultFindMatchKind::Header => active_header = Some(m.col_idx),
+                ResultFindMatchKind::RowLabel => active_row_label = Some(m.row_idx),
+                ResultFindMatchKind::DataCell => active_match = Some((m.row_idx, m.col_idx)),
+            }
+        }
+        let mut matching_headers = BTreeSet::new();
+        let mut matching_row_labels = BTreeSet::new();
+        let mut matching_cells = BTreeSet::new();
+        for m in self.matches.iter().filter(|m| m.tab_idx == active_tab_idx) {
+            match m.kind {
+                ResultFindMatchKind::Header => {
+                    matching_headers.insert(m.col_idx);
+                }
+                ResultFindMatchKind::RowLabel => {
+                    matching_row_labels.insert(m.row_idx);
+                }
+                ResultFindMatchKind::DataCell => {
+                    matching_cells.insert((m.row_idx, m.col_idx));
+                }
+            }
+        }
+        ResultsFindHighlight {
+            tab_idx: active_tab_idx,
+            active_header,
+            matching_headers,
+            active_row_label,
+            matching_row_labels,
+            active_match,
+            matching_cells,
+        }
     }
 }
 
@@ -501,20 +541,22 @@ pub fn find_matches_in_result_sheet(
         if tab.rows.is_empty() {
             continue;
         }
-        let mut seen: HashSet<(usize, usize)> = HashSet::new();
+        let mut seen: HashSet<(ResultFindMatchKind, usize, usize)> = HashSet::new();
 
         for (col_idx, header) in tab.column_headers.iter().enumerate() {
-            if text_matches_with_buf(header, query, needle_lower_ref, match_case, match_entire_cell, &mut lower_buf) && seen.insert((0, col_idx)) {
-                out.push(ResultSheetFindMatch { tab_idx, row_idx: 0, col_idx });
+            if text_matches_with_buf(header, query, needle_lower_ref, match_case, match_entire_cell, &mut lower_buf)
+                && seen.insert((ResultFindMatchKind::Header, 0, col_idx))
+            {
+                out.push(ResultSheetFindMatch { tab_idx, kind: ResultFindMatchKind::Header, row_idx: 0, col_idx });
             }
         }
 
         for (row_idx, row) in tab.rows.iter().enumerate() {
             if let Some(row_label) = tab.row_labels.get(row_idx)
                 && text_matches_with_buf(row_label, query, needle_lower_ref, match_case, match_entire_cell, &mut lower_buf)
-                && seen.insert((row_idx, 0))
+                && seen.insert((ResultFindMatchKind::RowLabel, row_idx, 0))
             {
-                out.push(ResultSheetFindMatch { tab_idx, row_idx, col_idx: 0 });
+                out.push(ResultSheetFindMatch { tab_idx, kind: ResultFindMatchKind::RowLabel, row_idx, col_idx: 0 });
             }
             for (col_idx, cell) in row.iter().enumerate() {
                 if matches!(cell, ResultCell::Empty) {
@@ -522,9 +564,9 @@ pub fn find_matches_in_result_sheet(
                 }
                 let formatted = format_result_cell_display_text(cell, sheet, tab);
                 if text_matches_with_buf(&formatted, query, needle_lower_ref, match_case, match_entire_cell, &mut lower_buf)
-                    && seen.insert((row_idx, col_idx))
+                    && seen.insert((ResultFindMatchKind::DataCell, row_idx, col_idx))
                 {
-                    out.push(ResultSheetFindMatch { tab_idx, row_idx, col_idx });
+                    out.push(ResultSheetFindMatch { tab_idx, kind: ResultFindMatchKind::DataCell, row_idx, col_idx });
                 }
             }
         }
@@ -916,22 +958,52 @@ mod tests {
         let rs = sample_result_sheet();
 
         let active_only = find_matches_in_result_sheet(&rs, 0, false, "significant", false, false);
-        assert_eq!(active_only, vec![ResultSheetFindMatch { tab_idx: 0, row_idx: 0, col_idx: 1 }]);
+        assert_eq!(active_only, vec![ResultSheetFindMatch { tab_idx: 0, kind: ResultFindMatchKind::DataCell, row_idx: 0, col_idx: 1 }]);
 
         let all_tabs = find_matches_in_result_sheet(&rs, 0, true, "significant", false, false);
         assert_eq!(
             all_tabs,
-            vec![ResultSheetFindMatch { tab_idx: 0, row_idx: 0, col_idx: 1 }, ResultSheetFindMatch { tab_idx: 1, row_idx: 0, col_idx: 0 },]
+            vec![
+                ResultSheetFindMatch { tab_idx: 0, kind: ResultFindMatchKind::DataCell, row_idx: 0, col_idx: 1 },
+                ResultSheetFindMatch { tab_idx: 1, kind: ResultFindMatchKind::DataCell, row_idx: 0, col_idx: 0 },
+            ]
         );
 
         let exact = find_matches_in_result_sheet(&rs, 0, true, "Significant", true, true);
-        assert_eq!(exact, vec![ResultSheetFindMatch { tab_idx: 0, row_idx: 0, col_idx: 1 }]);
+        assert_eq!(exact, vec![ResultSheetFindMatch { tab_idx: 0, kind: ResultFindMatchKind::DataCell, row_idx: 0, col_idx: 1 }]);
 
         let row_hdr = find_matches_in_result_sheet(&rs, 0, true, "slope", false, false);
         assert_eq!(
             row_hdr,
-            vec![ResultSheetFindMatch { tab_idx: 0, row_idx: 0, col_idx: 0 }, ResultSheetFindMatch { tab_idx: 1, row_idx: 0, col_idx: 0 },]
+            vec![
+                ResultSheetFindMatch { tab_idx: 0, kind: ResultFindMatchKind::RowLabel, row_idx: 0, col_idx: 0 },
+                ResultSheetFindMatch { tab_idx: 1, kind: ResultFindMatchKind::RowLabel, row_idx: 0, col_idx: 0 },
+            ]
         );
+    }
+
+    #[test]
+    fn result_sheet_find_keeps_colliding_header_row_label_and_cell_distinct() {
+        let mut rs = sample_result_sheet();
+        rs.tabs[0].column_headers[0] = String::from("Mean");
+        rs.tabs[0].row_labels[0] = String::from("Mean");
+        rs.tabs[0].rows[0][0] = ResultCell::Text(String::from("Mean"));
+
+        let matches = find_matches_in_result_sheet(&rs, 0, false, "Mean", true, true);
+        assert_eq!(
+            matches,
+            vec![
+                ResultSheetFindMatch { tab_idx: 0, kind: ResultFindMatchKind::Header, row_idx: 0, col_idx: 0 },
+                ResultSheetFindMatch { tab_idx: 0, kind: ResultFindMatchKind::RowLabel, row_idx: 0, col_idx: 0 },
+                ResultSheetFindMatch { tab_idx: 0, kind: ResultFindMatchKind::DataCell, row_idx: 0, col_idx: 0 },
+            ]
+        );
+
+        let overlay = ResultSheetFindOverlay::from_matches(&matches, 1);
+        let hl = overlay.to_results_highlight(0);
+        assert!(hl.matching_headers.contains(&0) && hl.active_header.is_none());
+        assert!(hl.matching_row_labels.contains(&0) && hl.active_row_label == Some(0));
+        assert!(hl.matching_cells.contains(&(0, 0)) && hl.active_match.is_none());
     }
 
     #[test]

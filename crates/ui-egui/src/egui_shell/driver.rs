@@ -2,6 +2,7 @@
 //! AccessKit/`Role::ScrollBar` parity verification, and 14-locale ellipsis verification (`R15.1`).
 #![cfg(any(test, feature = "test-support"))]
 
+use curvebook_math::SafeClamp;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -593,8 +594,8 @@ const POPUP_ANCHOR_VERTICAL_MAX_GAP_PT: f32 = 12.0;
 const POPUP_TWO_FRAME_STABILITY_TOL_PT: f32 = 0.5;
 
 fn point_to_rect_dist_sq(p: Pos2, r: Rect) -> f32 {
-    let cx = p.x.clamp(r.left(), r.right());
-    let cy = p.y.clamp(r.top(), r.bottom());
+    let cx = p.x.clamp_or_lo(r.left(), r.right());
+    let cy = p.y.clamp_or_lo(r.top(), r.bottom());
     let dx = p.x - cx;
     let dy = p.y - cy;
     dx * dx + dy * dy
@@ -1052,8 +1053,8 @@ fn is_scroll_edge_clipped_slice(entry: &FrameInspectNodeMeta, min_pt: f32) -> bo
 }
 
 fn circle_intersects_rect(center: Pos2, radius: f32, rect: Rect) -> bool {
-    let closest_x = center.x.clamp(rect.left(), rect.right());
-    let closest_y = center.y.clamp(rect.top(), rect.bottom());
+    let closest_x = center.x.clamp_or_lo(rect.left(), rect.right());
+    let closest_y = center.y.clamp_or_lo(rect.top(), rect.bottom());
     let dx = center.x - closest_x;
     let dy = center.y - closest_y;
     dx * dx + dy * dy < radius * radius

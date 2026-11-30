@@ -932,4 +932,72 @@ proptest! {
             prop_assert!((back - val).abs() <= 1e-7 * val.abs().max(1.0));
         }
     }
+
+    #[test]
+    fn prop_auto_three_segment_splits_stay_monotone_and_shares_sum_to_one(
+        s0 in 0.001_f64..1000.0,
+        s1 in 0.001_f64..1000.0,
+        s2 in 0.001_f64..1000.0,
+        lo in -500.0_f64..500.0,
+        span in 1.0_f64..5000.0,
+    ) {
+        // Regression for T2D-1: auto 3-segment partitions must remain strictly increasing,
+        // non-degenerate, and have normalized length fractions summing to 1.0 regardless of share skew.
+        let mut spec = AxisSpec::linear("Y");
+        spec.segments = [s0, s1, s2]
+            .into_iter()
+            .map(|share| AxisSegment { length_share: share, ..AxisSegment::default() })
+            .collect();
+        let mut warnings = Vec::new();
+        let ax = ResolvedAxis::resolve(&spec, AxisOrientation::Vertical, RectPt::new(40.0, 20.0, 200.0, 240.0), Some((lo, lo + span)), &mut warnings);
+        prop_assert_eq!(ax.segments.len(), 3);
+        let frac_sum: f64 = ax.segments.iter().map(|s| s.length_fraction).sum();
+        prop_assert!((frac_sum - 1.0).abs() < 1e-12, "length_fraction sum={frac_sum}");
+        for i in 0..3 {
+            prop_assert!(
+                ax.segments[i].domain_min.is_finite()
+                    && ax.segments[i].domain_max.is_finite()
+                    && ax.segments[i].domain_min < ax.segments[i].domain_max,
+                "segment {i} inverted or degenerate: {:?}",
+                ax.segments
+            );
+        }
+        prop_assert!(
+            ax.segments[0].domain_max <= ax.segments[1].domain_min && ax.segments[1].domain_max <= ax.segments[2].domain_min,
+            "3-segment auto domains must stay strictly non-decreasing: {:?}",
+            ax.segments
+        );
+    }
+}
+
+#[test]
+fn auto_three_segment_extreme_shares_and_negative_spans_are_monotone_and_repaired() {
+    // Regression for T2D-1: [0.02, 0.02, 0.96] previously collapsed both interior splits onto
+    // frac=0.05 (or inverted middle segment after linear nice-step snapping).
+    for shares in [[0.02, 0.02, 0.96], [0.96, 0.02, 0.02], [0.001, 0.001, 0.998]] {
+        let mut spec = AxisSpec::linear("Y");
+        spec.segments = shares.into_iter().map(|s| AxisSegment { length_share: s, ..AxisSegment::default() }).collect();
+        let mut warnings = Vec::new();
+        let ax = ResolvedAxis::resolve(&spec, AxisOrientation::Vertical, RectPt::new(40.0, 20.0, 200.0, 240.0), Some((0.0, 100.0)), &mut warnings);
+        assert_eq!(ax.segments.len(), 3);
+        let frac_sum: f64 = ax.segments.iter().map(|s| s.length_fraction).sum();
+        assert!((frac_sum - 1.0).abs() < 1e-12);
+        for i in 0..3 {
+            assert!(ax.segments[i].domain_min < ax.segments[i].domain_max, "seg {i} inverted for {shares:?}: {:?}", ax.segments);
+        }
+        assert!(ax.segments[0].domain_max < ax.segments[1].domain_max && ax.segments[1].domain_min < ax.segments[2].domain_min);
+        assert!(ax.segments[0].domain_max <= ax.segments[1].domain_min && ax.segments[1].domain_max <= ax.segments[2].domain_min);
+    }
+
+    // Inverted (negative-span) segment inside a partitioned multi-segment axis must be rejected and repaired.
+    let mut neg_spec = AxisSpec::linear("NegSpan");
+    neg_spec.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(20.0), ..AxisSegment::default() },
+        AxisSegment { min: Some(80.0), max: Some(30.0), ..AxisSegment::default() },
+        AxisSegment { ..AxisSegment::default() },
+    ];
+    let mut w_neg = Vec::new();
+    let ax_neg = ResolvedAxis::resolve(&neg_spec, AxisOrientation::Vertical, RectPt::new(40.0, 20.0, 200.0, 240.0), Some((0.0, 200.0)), &mut w_neg);
+    assert!(w_neg.iter().any(|w| w.code == "invalid_axis_domain"), "expected invalid_axis_domain warning, got {w_neg:?}");
+    assert!(ax_neg.segments[1].domain_min < ax_neg.segments[1].domain_max, "negative span must be repaired, got {:?}", ax_neg.segments[1]);
 }

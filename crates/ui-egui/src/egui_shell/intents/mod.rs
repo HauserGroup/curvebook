@@ -776,4 +776,36 @@ mod tests {
         assert_eq!(app.grid.row_titles_collapsed_override, Some(true));
         Ok(())
     }
+
+    #[test]
+    fn place_selected_onto_new_layout_over_64_warns_user_with_placed_and_skipped_counts() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{DataSheet, GraphSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+        use curvebook_engine::Session;
+
+        let mut doc = ProjectDocument::new("Batch Layout Cap").unwrap();
+        let ds = DataSheet::new("xy-1", "Data", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 2).unwrap())).unwrap();
+        let mut graph_ids = Vec::with_capacity(70);
+        let mut graphs = Vec::with_capacity(70);
+        for i in 0..70 {
+            let gid = SheetId::new(format!("g-{i}"));
+            let gs = GraphSheet::new_uninitialized_for_data(gid.clone(), &ds).unwrap();
+            graph_ids.push(gid);
+            graphs.push(gs);
+        }
+        doc.add_data_sheet(ds).unwrap();
+        for gs in graphs {
+            doc.add_graph_sheet(gs).unwrap();
+        }
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        let mut intents = PendingUiIntents::new();
+        intents.push(UiIntent::PlaceSelectedOntoNewLayout { graph_ids });
+        let outcomes = intents.commit_if_settled(&mut app, false)?;
+        assert_eq!(outcomes.len(), 1);
+
+        let banner = app.canvas_dialogs.status_banner.as_deref().expect("overflow placement must warn user");
+        assert!(banner.contains("64/70") && banner.contains("6 skipped"), "banner was: {banner}");
+        let layout = app.document().layout_sheets.last().expect("created layout");
+        assert_eq!(layout.spec.items.len(), 64);
+        Ok(())
+    }
 }

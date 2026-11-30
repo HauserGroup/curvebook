@@ -7,6 +7,7 @@ use curvebook_doc::{
     MultipleVariablesTable, MultiplicitySpec, OutlierSpec, ResultCell, ResultTabKind, SequenceProgression, SubcolumnAggregation, SubcolumnMode,
     SummarizedPoint, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableColumn, VariableRole, XColumnMode, XyTable,
 };
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::norm_sf;
 use curvebook_math::{ConfidenceLevel, MathError};
 use curvebook_stats::column::{
@@ -429,7 +430,7 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
             }
         }
     }
-    let exp_p = (2.0 * (le.min(ge) as f64) / (tot as f64)).clamp(0.0, 1.0);
+    let exp_p = (2.0 * (le.min(ge) as f64) / (tot as f64)).clamp_or_lo(0.0, 1.0);
     assert_close(mw_t.p_value, exp_p, 1e-12, "MW ties DP vs brute");
     assert_close(mann_whitney_u(&tb, &ta, true, conf).unwrap().p_value, mw_t.p_value, 1e-12, "MW ties swap");
     assert_close(2.0 * mann_whitney_u(&ta, &tb, false, conf).unwrap().p_value, mw_t.p_value, 1e-12, "MW ties 1-tail");

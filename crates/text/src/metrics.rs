@@ -5,6 +5,7 @@
 //! (`head`/`hhea`/`maxp`/`cmap`/`hmtx`/`loca`/`glyf`) metric and glyph-slice reader when bundled
 //! font faces are active.
 
+use curvebook_math::SafeClamp;
 use std::sync::OnceLock;
 
 use read_fonts::tables::cmap::{Cmap, Cmap0, Cmap4, Cmap12, CmapIterLimits, CmapSubtable, PlatformId};
@@ -322,8 +323,8 @@ fn font_vertical_em(bundled: Option<&TrueTypeFont<'_>>) -> (f64, f64) {
     if let Some(ttf) = bundled {
         let upem = f64::from(ttf.units_per_em());
         if upem > 0.0 {
-            let asc = (f64::from(ttf.ascent()) / upem).clamp(0.5, 1.2);
-            let desc = (-f64::from(ttf.descent()) / upem).clamp(0.1, 0.6);
+            let asc = (f64::from(ttf.ascent()) / upem).clamp_or_lo(0.5, 1.2);
+            let desc = (-f64::from(ttf.descent()) / upem).clamp_or_lo(0.1, 0.6);
             return (asc, desc);
         }
     }
@@ -806,7 +807,7 @@ impl<'a> TrueTypeFont<'a> {
         }
 
         let weight_class = os2_metrics.map_or(if self.mac_style.contains(MacStyle::BOLD) { 700 } else { 400 }, |m| m.weight_class);
-        let stem_v = (10 + (i32::from(weight_class) / 100) * 18).clamp(30, 300);
+        let stem_v = (10 + (i32::from(weight_class) / 100) * 18).clamp_or_lo(30, 300);
 
         let bbox_1000 = [
             scale_font_units_1000(i32::from(self.x_min), units_per_em),
@@ -1462,7 +1463,7 @@ fn collect_cmap_format0(sub0: &Cmap0<'_>, num_glyphs: u16, out: &mut std::collec
 fn build_win1252_widths(font: &TrueTypeFont<'_>, cmap: &[(u32, u16)]) -> Result<Vec<u16>, crate::TextError> {
     let units_per_em = font.units_per_em();
     let notdef_adv = font.glyph_advance_units(0).ok_or_else(|| invalid_sfnt("hmtx advance offset out of bounds"))?;
-    let notdef_1000 = u16::try_from(scale_font_units_1000(i32::from(notdef_adv), units_per_em).clamp(0, i32::from(u16::MAX))).unwrap_or(500);
+    let notdef_1000 = u16::try_from(scale_font_units_1000(i32::from(notdef_adv), units_per_em).clamp_or_lo(0, i32::from(u16::MAX))).unwrap_or(500);
     let mut widths = Vec::with_capacity(224);
 
     for code in 32u8..=255u8 {
@@ -1474,7 +1475,7 @@ fn build_win1252_widths(font: &TrueTypeFont<'_>, cmap: &[(u32, u16)]) -> Result<
             continue;
         }
         let adv = font.glyph_advance_units(gid).ok_or_else(|| invalid_sfnt("hmtx advance offset out of bounds"))?;
-        let scaled = scale_font_units_1000(i32::from(adv), units_per_em).clamp(0, i32::from(u16::MAX));
+        let scaled = scale_font_units_1000(i32::from(adv), units_per_em).clamp_or_lo(0, i32::from(u16::MAX));
         widths.push(u16::try_from(scaled).unwrap_or(notdef_1000));
     }
     Ok(widths)

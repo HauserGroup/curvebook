@@ -1,5 +1,6 @@
 //! Graph overlay & style inspectors: Pairwise Comparisons, Bubble Plot channels, and Apply Style From.
 
+use curvebook_math::SafeClamp;
 use std::collections::HashSet;
 
 use curvebook_doc::{
@@ -442,8 +443,8 @@ impl BubblePlotInspectorState {
 
     /// Assign variable bubble radius channel.
     pub fn set_size_variable(&mut self, column: usize, min_radius_pt: f64, max_radius_pt: f64) {
-        let min_r = if min_radius_pt.is_finite() { min_radius_pt.clamp(1.0, 24.0) } else { 2.5 };
-        let max_r = if max_radius_pt.is_finite() { max_radius_pt.clamp(min_r, 36.0) } else { 14.0 };
+        let min_r = if min_radius_pt.is_finite() { min_radius_pt.clamp_or_lo(1.0, 24.0) } else { 2.5 };
+        let max_r = if max_radius_pt.is_finite() { max_radius_pt.clamp_or_lo(min_r, 36.0) } else { 14.0 };
         self.size_channel = SizeChannelMapping::Variable { column, min_radius_pt: min_r, max_radius_pt: max_r };
     }
 

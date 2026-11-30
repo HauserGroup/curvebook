@@ -601,3 +601,87 @@ fn w3a_engine_commands_mc_sort_and_analysis_regressions() {
     );
     assert_eq!(s.document().result_sheet(&SheetId::new("mc-cont")).unwrap().status, curvebook_doc::ResultStatus::UpToDate);
 }
+
+#[test]
+fn monte_carlo_xy_generated_sequence_exclusion_carrier_preserves_xy_pairing() {
+    let mut s = Session::from_document(ProjectDocument::new("MC GeneratedSequence Exclusion Carrier").expect("doc"));
+    ok_cmd(
+        &mut s,
+        "sheet.createData",
+        json!({
+            "sheet_id": "xy-seq-excl",
+            "title": "SeqExcl",
+            "kind": "Xy",
+            "cols": 1,
+            "rows": 5,
+            "x_mode": { "GeneratedSequence": { "start": 10.0, "step": 5.0, "progression": "Arithmetic" } }
+        }),
+    );
+    // Exact linear relationship Y = 2*X + 1 for non-excluded rows X = 10, 15, 25, 30;
+    // row 2 (X = 20) is intentionally excluded with off-line Y = 9999.0.
+    // Excluding X produces the valid width-1 exclusion-carrier layout in `x_cells`.
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({
+            "sheet_id": "xy-seq-excl",
+            "edits": [
+                { "row": 0, "col": 0, "value": 21.0 },
+                { "row": 1, "col": 0, "value": 31.0 },
+                { "row": 2, "col": 0, "value": 9999.0 },
+                { "row": 3, "col": 0, "value": 51.0 },
+                { "row": 4, "col": 0, "value": 61.0 }
+            ]
+        }),
+    );
+    ok_cmd(
+        &mut s,
+        "table.excludeCells",
+        json!({
+            "sheet_id": "xy-seq-excl",
+            "target": "x",
+            "row": 2,
+            "excluded": true
+        }),
+    );
+    {
+        let curvebook_doc::TableArchetype::Xy(ref xy) = s.document().data_sheet(&SheetId::new("xy-seq-excl")).unwrap().archetype else {
+            panic!("expected Xy table");
+        };
+        assert_eq!(xy.x_cells.len(), 5, "expected width-1 exclusion-carrier x_cells");
+        assert!(xy.x_cells.iter().all(|r| r.len() == 1), "each row must remain width-1");
+        assert!(xy.x_cells.get(2).and_then(|r| r.first()).is_some_and(|c| c.excluded));
+    }
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "res-lin", "source_sheet_id": "xy-seq-excl", "kind": "linear" }));
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({
+            "sheet_id": "mc-seq-excl",
+            "source_sheet_id": "xy-seq-excl",
+            "kind": "monte_carlo",
+            "downstream_result_sheet_id": "res-lin",
+            "iterations": 25,
+            "seed": 42
+        }),
+    );
+    let mc_rs = s.document().result_sheet(&SheetId::new("mc-seq-excl")).unwrap();
+    let samples = mc_rs.analyzable_data.as_ref().expect("monte carlo samples sheet");
+    let curvebook_doc::TableArchetype::MultipleVariables(ref mv) = samples.archetype else {
+        panic!("expected MultipleVariables MC samples sheet");
+    };
+    let slope_var = mv.variables.iter().find(|v| v.title.to_ascii_lowercase().contains("slope")).expect("Slope sample variable");
+    assert!(!slope_var.cells.is_empty());
+    // Because every non-excluded pair lies strictly on Y = 2*X + 1 and row 2's X exclusion stays
+    // aligned with Y=9999 during bootstrap resampling, every iteration with >= 2 distinct points
+    // yields exact Slope == 2.0 (never scrambled pairs).
+    let mut finite_slopes = 0usize;
+    for cell in &slope_var.cells {
+        if let curvebook_doc::CellValue::Number(slope) = cell.value {
+            assert!((slope - 2.0).abs() < 1e-9, "expected Slope == 2.0 from aligned (X, Y) bootstrap pairs, got {slope} (scrambled X/Y pairs)");
+            finite_slopes += 1;
+        }
+    }
+    assert_eq!(finite_slopes, slope_var.cells.len());
+    assert!(finite_slopes >= 20, "expected >= 20 valid resampled fits out of 25 iterations, got {finite_slopes}");
+}

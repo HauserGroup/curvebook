@@ -28,7 +28,7 @@ use crate::cmd::params::{command_schema, empty_object_schema, parse_params};
 use crate::cmd::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
 use crate::services::{
     ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE,
-    format_import_or_archive_warning, format_pzfx_export_warning,
+    format_import_or_archive_warning, format_pzfx_export_warning, normalize_loaded_document,
 };
 use crate::{CommandOutcome, EngineError, ExternalPathPolicy, dag};
 
@@ -495,22 +495,25 @@ struct OpenProjectParams {
 fn run_project_open(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: OpenProjectParams = parse_params(&command_schema::<OpenProjectParams>(), params)?;
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
-    let ((loaded, open_warnings), used_unpacked, opened_path) = if let Some(ref path) = parsed.path {
+    let (mut loaded, mut open_warnings, used_unpacked, opened_path) = if let Some(ref path) = parsed.path {
         if path.trim().is_empty() {
             return Err(bad_input("project.open `path` must not be empty"));
         }
         let (resolved, use_unpacked) = ctx.session.path_policy.resolve_project_open_target(path, explicit_unpacked)?;
-        let opened = if use_unpacked { open_project_unpacked_dir_with_warnings(&resolved)? } else { open_project_file_with_warnings(&resolved)? };
-        (opened, use_unpacked, Some(resolved))
+        let (doc, warnings) =
+            if use_unpacked { open_project_unpacked_dir_with_warnings(&resolved)? } else { open_project_file_with_warnings(&resolved)? };
+        (doc, warnings, use_unpacked, Some(resolved))
     } else if explicit_unpacked {
         return Err(bad_input("project.open with `unpacked: true` requires `path`")
             .with_remediation("Provide a directory path in `path` when opening an unpacked project."));
     } else if let Some(ref b64) = parsed.bytes_base64 {
         let bytes = decode_base64_capped(b64, MAX_ARCHIVE_FILE_BYTES, "/bytes_base64")?;
-        (open_project_bytes_with_warnings(&bytes)?, false, None)
+        let (doc, warnings) = open_project_bytes_with_warnings(&bytes)?;
+        (doc, warnings, false, None)
     } else {
         return Err(bad_input("project.open requires `path` or `bytes_base64`").with_remediation("Pass either `path` or `bytes_base64`."));
     };
+    open_warnings.extend(normalize_loaded_document(&mut loaded));
 
     let opened_from_path = opened_path.is_some();
     ctx.session.doc = loaded;
@@ -560,7 +563,7 @@ fn run_project_merge(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome,
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
     let merged_at = resolve_optional_merged_at(parsed.merged_at.as_deref())?;
 
-    let (mut loaded, source_format, fallback_label, used_unpacked, load_warnings) = if let Some(ref path) = parsed.path {
+    let (mut loaded, source_format, fallback_label, used_unpacked, mut load_warnings) = if let Some(ref path) = parsed.path {
         if path.trim().is_empty() {
             return Err(bad_input_ptr("/path", "project.merge `path` must not be empty"));
         }
@@ -583,6 +586,7 @@ fn run_project_merge(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome,
     } else {
         return Err(bad_input("project.merge requires `path` or `bytes_base64`").with_remediation("Pass either `path` or `bytes_base64`."));
     };
+    load_warnings.extend(normalize_loaded_document(&mut loaded));
 
     let source_label = match parsed.source_label.as_deref() {
         Some(raw) => raw.trim().to_owned(),
@@ -847,7 +851,8 @@ fn run_project_instantiate_template(ctx: &mut Ctx<'_>, params: Value) -> Result<
             .with_remediation("Pass either `path` or `bytes_base64` pointing to a template archive."));
     };
 
-    let (instantiated, warnings) = instantiate_template_bytes_with_warnings(&bytes, parsed.title.as_deref())?;
+    let (mut instantiated, mut warnings) = instantiate_template_bytes_with_warnings(&bytes, parsed.title.as_deref())?;
+    warnings.extend(normalize_loaded_document(&mut instantiated));
     ctx.session.doc = instantiated;
     ctx.session.set_file_path(None, false);
     Ok(CommandOutcome::mutated(
@@ -1183,6 +1188,7 @@ fn run_project_restore_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<Co
     restored.checkpoints.clear();
     let sanitized_cycles = sanitize_circular_hooks(&mut restored);
     let mut warnings = restored.clear_dangling_selection_ids();
+    warnings.extend(normalize_loaded_document(&mut restored));
     if !sanitized_cycles.is_empty() {
         warnings.push(format!("cleared {} circular inline hook(s) while restoring checkpoint `{}`", sanitized_cycles.len(), cp.id));
     }

@@ -21,6 +21,7 @@ use curvebook_doc::{
     MAX_TITLE_BYTES, MultipleVariablesTable, PartsOfWholeTable, ProportionCiMethod, ReplicateStacking, ResultCell, ResultScalarEntry, ResultSheet,
     ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, VariableColumn, VariableRole, XyTable,
 };
+use curvebook_math::SafeClamp;
 use curvebook_math::{dist, special, sum};
 
 use crate::error::TransformError;
@@ -68,7 +69,7 @@ pub fn clopper_pearson_ci(k: f64, n: f64, alpha: f64) -> Option<(f64, f64)> {
     let half_alpha = 0.5 * alpha;
     let lo = if k == 0.0 { 0.0 } else { special::reg_beta_inv(k, n - k + 1.0, half_alpha).ok()? };
     let hi = if k == n { 1.0 } else { special::reg_beta_c_inv(k + 1.0, n - k, half_alpha).ok()? };
-    if lo.is_finite() && hi.is_finite() { Some((lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0))) } else { None }
+    if lo.is_finite() && hi.is_finite() { Some((lo.clamp_or_lo(0.0, 1.0), hi.clamp_or_lo(0.0, 1.0))) } else { None }
 }
 
 /// Compute two-sided Wilson (1927) score binomial proportion confidence interval (without continuity
@@ -84,8 +85,8 @@ pub fn wilson_score_ci(k: f64, n: f64, alpha: f64) -> Option<(f64, f64)> {
     let denom = 1.0 + z2 / n;
     let center = (p + z2 / (2.0 * n)) / denom;
     let half = (z / denom) * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).max(0.0).sqrt();
-    let lo = if k == 0.0 { 0.0 } else { (center - half).clamp(0.0, 1.0) };
-    let hi = if k == n { 1.0 } else { (center + half).clamp(0.0, 1.0) };
+    let lo = if k == 0.0 { 0.0 } else { (center - half).clamp_or_lo(0.0, 1.0) };
+    let hi = if k == n { 1.0 } else { (center + half).clamp_or_lo(0.0, 1.0) };
     if lo.is_finite() && hi.is_finite() { Some((lo, hi)) } else { None }
 }
 

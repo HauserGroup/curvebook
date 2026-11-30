@@ -1,5 +1,6 @@
 //! `dialogs_r9` data-generation modals (`RandomizeGroups`, `RandomSampleRows`, `SimulateDistributions`).
 
+use curvebook_math::SafeClamp;
 use egui::{Context, Key, Modifiers, Ui, Vec2};
 
 use crate::UiApp;
@@ -36,6 +37,18 @@ pub fn render_dialogs_r9_modal(
         ActiveDialog::SimulateDistributions => render_simulate_dist_modal(ctx, app, locale, tokens, meta, intents),
         _ => StatsModalFrameReport::default(),
     }
+}
+
+fn weighted_group_sum(groups: &[(String, usize)]) -> usize {
+    groups.iter().map(|(_, w)| *w).fold(0usize, usize::saturating_add).max(1)
+}
+
+fn default_permuted_block_size(w_sum: usize) -> usize {
+    (w_sum.saturating_mul(2)).clamp_or_lo(w_sum, w_sum.max(64))
+}
+
+fn max_permuted_block_size(w_sum: usize) -> usize {
+    (w_sum.max(64) / w_sum).max(1).saturating_mul(w_sum)
 }
 
 fn render_randomize_groups_modal(
@@ -77,8 +90,8 @@ fn render_randomize_groups_modal(
                     if render_modal_seg_btn(ui, tokens, meta, wid, lbl, false, &ControlEnablement::enabled()) {
                         let mut next = rg.clone();
                         let _ = next.set_groups_from_str(raw);
-                        let w_sum = next.groups.iter().map(|(_, w)| *w).sum::<usize>().max(1);
-                        next.block_sizes = vec![(w_sum.saturating_mul(2)).clamp(w_sum, 64)];
+                        let w_sum = weighted_group_sum(&next.groups);
+                        next.block_sizes = vec![default_permuted_block_size(w_sum)];
                         intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
                     }
                 }
@@ -125,16 +138,16 @@ fn render_randomize_groups_modal(
             ) {
                 let mut next = rg.clone();
                 next.scheme = RandomizationSchemeKind::PermutedBlock;
-                let w_sum = next.groups.iter().map(|(_, w)| *w).sum::<usize>().max(1);
+                let w_sum = weighted_group_sum(&next.groups);
                 if next.block_sizes.first().copied().is_none_or(|b| b == 0 || !b.is_multiple_of(w_sum)) {
-                    next.block_sizes = vec![(w_sum.saturating_mul(2)).clamp(w_sum, 64)];
+                    next.block_sizes = vec![default_permuted_block_size(w_sum)];
                 }
                 intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
             }
             if rg.scheme == RandomizationSchemeKind::PermutedBlock {
-                let w_sum = rg.groups.iter().map(|(_, w)| *w).sum::<usize>().max(1);
+                let w_sum = weighted_group_sum(&rg.groups);
                 let blk = rg.block_sizes.first().copied().unwrap_or(w_sum.saturating_mul(2));
-                let max_blk = (64_usize / w_sum).max(1).saturating_mul(w_sum);
+                let max_blk = max_permuted_block_size(w_sum);
                 let step_b = render_stepper_row(
                     ui,
                     tokens,
@@ -150,10 +163,10 @@ fn render_randomize_groups_modal(
                     let mut next = rg.clone();
                     let next_blk = if step_b > 0 {
                         let mult = (blk / w_sum).saturating_add(1).saturating_mul(w_sum);
-                        mult.clamp(w_sum, max_blk)
+                        mult.clamp_or_lo(w_sum, max_blk)
                     } else {
                         let base = if blk.is_multiple_of(w_sum) { blk.saturating_sub(w_sum) } else { (blk / w_sum).saturating_mul(w_sum) };
-                        base.clamp(w_sum, max_blk)
+                        base.clamp_or_lo(w_sum, max_blk)
                     };
                     next.block_sizes = vec![next_blk];
                     intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
@@ -207,7 +220,8 @@ fn render_random_sample_modal(
     let rs = &app.canvas_dialogs.random_sample_rows;
     let doc = app.document();
     let ok_en = crate::modal_predicates::evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
-    let max_sample_rows = rs.source_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)).map_or(5000, |ds| ds.archetype.row_count().clamp(1, 5000));
+    let max_sample_rows =
+        rs.source_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)).map_or(5000, |ds| ds.archetype.row_count().clamp_or_lo(1, 5000));
     let prop_en = if rs.stratify_column.is_none() {
         ControlEnablement::disabled("Proportional allocation requires selecting a stratification column.")
     } else {
@@ -243,8 +257,8 @@ fn render_random_sample_modal(
                         next.source_sheet_id = Some(ds.id.clone());
                         next.stratify_column = None;
                         next.proportional_allocation = false;
-                        let ds_rows = ds.archetype.row_count().clamp(1, 5000);
-                        next.sample_size = next.sample_size.clamp(1, ds_rows);
+                        let ds_rows = ds.archetype.row_count().clamp_or_lo(1, 5000);
+                        next.sample_size = next.sample_size.clamp_or_lo(1, ds_rows);
                         intents.push(UiIntent::UpdateRandomSampleRowsState(Box::new(next)));
                     }
                 }
@@ -512,10 +526,10 @@ fn render_simulate_dist_modal(
                             SimDistKind::LogNormal => c.mean_log += s * 0.25,
                             SimDistKind::Binomial => {
                                 let t = i64::try_from(c.trials).unwrap_or(10) + if s > 0.0 { 1 } else { -1 };
-                                c.trials = u64::try_from(t.clamp(1, 500)).unwrap_or(10);
+                                c.trials = u64::try_from(t.clamp_or_lo(1, 500)).unwrap_or(10);
                             }
-                            SimDistKind::Poisson => c.lambda = (c.lambda + s).clamp(0.5, 500.0),
-                            SimDistKind::Exponential => c.rate = (c.rate + s * 0.25).clamp(0.05, 100.0),
+                            SimDistKind::Poisson => c.lambda = (c.lambda + s).clamp_or_lo(0.5, 500.0),
+                            SimDistKind::Exponential => c.rate = (c.rate + s * 0.25).clamp_or_lo(0.05, 100.0),
                         }
                     }
                     intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
@@ -533,9 +547,9 @@ fn render_simulate_dist_modal(
                         if let Some(c) = next.columns.get_mut(col_idx) {
                             match c.distribution {
                                 SimDistKind::Uniform => c.max = (c.max + s).max(c.min + 0.5),
-                                SimDistKind::Gaussian => c.sd = (c.sd + s * 0.5).clamp(0.1, 1000.0),
-                                SimDistKind::LogNormal => c.sd_log = (c.sd_log + s * 0.1).clamp(0.05, 10.0),
-                                SimDistKind::Binomial => c.p = (c.p + s * 0.05).clamp(0.05, 0.95),
+                                SimDistKind::Gaussian => c.sd = (c.sd + s * 0.5).clamp_or_lo(0.1, 1000.0),
+                                SimDistKind::LogNormal => c.sd_log = (c.sd_log + s * 0.1).clamp_or_lo(0.05, 10.0),
+                                SimDistKind::Binomial => c.p = (c.p + s * 0.05).clamp_or_lo(0.05, 0.95),
                                 SimDistKind::Poisson | SimDistKind::Exponential => {}
                             }
                         }

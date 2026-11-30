@@ -9,10 +9,7 @@ use curvebook_stats::run_analysis;
 use curvebook_testkit::assert_approx_eq;
 
 fn cell_num(cell: &ResultCell) -> f64 {
-    match cell {
-        ResultCell::Number { value, .. } => *value,
-        other => panic!("expected Number cell, got {other:?}"),
-    }
+    cell.as_f64().unwrap_or_else(|| panic!("expected numeric cell, got {cell:?}"))
 }
 
 fn cell_p(cell: &ResultCell) -> f64 {

@@ -25,9 +25,9 @@ fn two_group_column_sheet(id: &str, hint: ColumnDesignHint, a: &[f64], b: &[f64]
 }
 
 #[test]
-fn estimation_plot_unpaired_aligns_zero_to_group_a_mean_and_delta_to_group_b_mean() {
+fn estimation_plot_unpaired_aligns_zero_to_group_b_mean_and_delta_to_group_a_mean() {
     let a = [10.0, 11.0, 12.0, 10.5, 11.5, 11.0]; // mean = 11.0
-    let b = [14.0, 15.0, 16.0, 14.5, 15.5, 15.0]; // mean = 15.0, delta = +4.0
+    let b = [14.0, 15.0, 16.0, 14.5, 15.5, 15.0]; // mean = 15.0, result-sheet A - B = -4.0
     let ds = two_group_column_sheet("col-est", ColumnDesignHint::UnpairedReplicates, &a, &b);
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-est"), &ds).expect("gs");
     gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
@@ -41,7 +41,7 @@ fn estimation_plot_unpaired_aligns_zero_to_group_a_mean_and_delta_to_group_b_mea
     assert!(scene.warnings.is_empty(), "unexpected warnings: {:?}", scene.warnings);
     assert_eq!(scene.plotted_points.len(), 12, "all 12 raw observations must emit PlottedPointMeta");
 
-    // Extract the two horizontal dashed alignment lines (Control mean -> 0, Treated mean -> Δ).
+    // Extract the two horizontal dashed alignment lines (Control/A mean -> Δ, Treated/B mean -> 0).
     let mut dashed_horiz_ys: Vec<(f64, f64, f64)> = Vec::new();
     for prim in &scene.primitives {
         if let ScenePrimitive::Path { path, stroke: Some(st), .. } = prim
@@ -55,13 +55,18 @@ fn estimation_plot_unpaired_aligns_zero_to_group_a_mean_and_delta_to_group_b_mea
     }
     assert_eq!(dashed_horiz_ys.len(), 2, "expected exactly 2 horizontal dashed alignment lines");
 
-    // Control mean (11.0) is lower in data space -> larger screen Y; Treated mean (15.0) is higher -> smaller screen Y.
-    let y_mean_a = dashed_horiz_ys[0].0.max(dashed_horiz_ys[1].0);
-    let y_mean_b = dashed_horiz_ys[0].0.min(dashed_horiz_ys[1].0);
-    let right_spine_x = dashed_horiz_ys[0].2;
-    assert!((dashed_horiz_ys[0].2 - dashed_horiz_ys[1].2).abs() < 1e-6, "both dashed alignment lines must end at the right floating axis spine");
+    // Sort by starting X: left strip is Group A (Control, mean=11.0), middle strip is Group B (Treated, mean=15.0).
+    dashed_horiz_ys.sort_by(|u, v| u.1.total_cmp(&v.1));
+    let (y_mean_a, start_x_a, right_spine_a) = dashed_horiz_ys[0];
+    let (y_mean_b, start_x_b, right_spine_b) = dashed_horiz_ys[1];
+    assert!(start_x_a < start_x_b, "Group A strip dashed line must start left of Group B strip");
+    assert!((right_spine_a - right_spine_b).abs() < 1e-6, "both dashed alignment lines must end at the right floating axis spine");
+    let right_spine_x = right_spine_b;
 
-    // Verify right axis tick '0' sits at exact vertical pixel y_mean_a.
+    // Control mean (11.0) is lower in data space -> larger screen Y; Treated mean (15.0) is higher -> smaller screen Y.
+    assert!(y_mean_a > y_mean_b, "higher Treated mean must lie above Control mean in screen Y");
+
+    // Verify right axis tick '0' sits at exact vertical pixel y_mean_b (Group B baseline), not y_mean_a.
     let zero_tick = scene
         .primitives
         .iter()
@@ -69,13 +74,23 @@ fn estimation_plot_unpaired_aligns_zero_to_group_a_mean_and_delta_to_group_b_mea
             ScenePrimitive::Text(t) if t.rich.plain_text() == "0" && t.anchor_pt.x > right_spine_x => Some(t.anchor_pt.y - 3.0),
             _ => None,
         })
-        .expect("floating difference axis must render a '0' tick aligned with Group A mean");
-    assert!((zero_tick - y_mean_a).abs() < 1e-6, "right axis '0' tick y={zero_tick} must equal Group A mean y={y_mean_a}");
+        .expect("floating difference axis must render a '0' tick aligned with Group B mean");
+    assert!((zero_tick - y_mean_b).abs() < 1e-6, "right axis '0' tick y={zero_tick} must equal Group B mean y={y_mean_b}");
+    assert!((zero_tick - y_mean_a).abs() > 5.0, "right axis '0' tick must no longer align with Group A");
 
-    // Verify the effect estimate marker (Δ = 4) sits at exact vertical pixel y_mean_b.
-    assert!(y_mean_a > y_mean_b, "higher Treated mean must lie above Control mean in screen Y");
-    let has_delta_footer = scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 4")));
-    assert!(has_delta_footer, "expected Δ = 4 footer under right difference panel");
+    // Verify A - B orientation in right title and footer (old B - A '+4' value must be gone).
+    // oracle: curvebook_stats::two_group::unpaired_t_test -> difference = mean(A) - mean(B) = -4.0
+    let oracle = curvebook_stats::two_group::unpaired_t_test(&a, &b, true, curvebook_math::ConfidenceLevel::DEFAULT_95).expect("oracle");
+    assert!((oracle.difference - (-4.0)).abs() < 1e-12);
+    assert!(scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control \u{2212} Treated)"))));
+    assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Treated \u{2212} Control)"))));
+    assert!(
+        scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = -4 (Control \u{2212} Treated, 95% CI)")))
+    );
+    assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 4 ("))));
 }
 
 #[test]
@@ -200,11 +215,99 @@ fn estimation_plot_grouped_paired_aligns_coordinates_and_skips_incomplete_pairs(
         })
         .count();
     assert_eq!(slope_count, 4, "expected exactly 4 aligned paired slope connectors");
-    // Every aligned pair has b - a == +3.0 (unaligned zipping would have paired 12->20, 14->15, etc. != 3.0).
+    // Every aligned pair has a - b == -3.0 (Baseline - FollowUp).
     assert!(
-        scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3"))),
-        "aligned paired difference must equal exactly Δ = 3"
+        scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = -3 (Baseline \u{2212} FollowUp"))),
+        "aligned paired difference must equal Δ = -3 (Baseline - FollowUp)"
     );
+    assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3 ("))));
+}
+
+fn run_estimation_with_method(
+    ds: &DataSheet,
+    method: TwoGroupMethod,
+    paired_lines: bool,
+    y_scale_opt: Option<Vec<curvebook_doc::AxisSegment>>,
+) -> curvebook_chart::ChartScene {
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).expect("add ds");
+    let spec = AnalysisSpec::new(
+        SheetId::new("res-r24"),
+        ds.id.clone(),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..TwoGroupSpec::default() }),
+    )
+    .expect("spec");
+    let rs = curvebook_stats::run_analysis(ds, &spec).expect("run two group");
+    doc.add_result_sheet(rs).expect("add rs");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-r24"), ds).expect("gs");
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs.spec.primary_source_sheet_id = SheetId::new("res-r24");
+    gs.spec.estimation_paired_lines = paired_lines;
+    if let Some(segs) = y_scale_opt {
+        gs.spec.y_axis.segments = segs;
+    }
+    doc.add_graph_sheet(gs.clone()).expect("add gs");
+    compile_graph(&gs, &doc).expect("compile estimation plot")
+}
+
+fn extract_effect_val_and_ci(
+    scene: &curvebook_chart::ChartScene,
+    vals_a: &[f64],
+    vals_b: &[f64],
+    group_b_center: f64,
+    is_ratio: bool,
+) -> (f64, Option<(f64, f64)>) {
+    // Reconstruct pixel->data scale directly from raw plotted observations (affine in data).
+    let raw_y = |p: &curvebook_chart::scene::PlottedPointMeta| -> f64 {
+        if p.source_cell.col == 0 { vals_a[p.source_cell.row] } else { vals_b[p.source_cell.row] }
+    };
+    let p_lo = scene.plotted_points.iter().min_by(|u, v| raw_y(u).total_cmp(&raw_y(v))).expect("min plotted point");
+    let p_hi = scene.plotted_points.iter().max_by(|u, v| raw_y(u).total_cmp(&raw_y(v))).expect("max plotted point");
+    let d_lo = raw_y(p_lo);
+    let d_hi = raw_y(p_hi);
+    let y_px_to_anchor = |y_px: f64| -> f64 { d_lo + (y_px - p_lo.center_pt.y) * (d_hi - d_lo) / (p_hi.center_pt.y - p_lo.center_pt.y) };
+    let to_effect = |anchor_val: f64| if is_ratio { anchor_val / group_b_center } else { anchor_val - group_b_center };
+
+    // Leftmost horizontal dashed alignment line tracks `eff_anchor` from `mean_a_x` -> `right_spine_x`.
+    let eff_line = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, stroke: Some(st), .. } if st.dash == LineDashStyle::Dashed => {
+                if let [PathCmd::MoveTo(p0), PathCmd::LineTo(p1)] = path.commands.as_slice()
+                    && (p0.y - p1.y).abs() < 1e-6
+                    && (p1.x - p0.x).abs() > 20.0
+                {
+                    Some((p0.x, p0.y))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .min_by(|u, v| u.0.total_cmp(&v.0))
+        .expect("dashed alignment line for Group A / effect");
+    let est = to_effect(y_px_to_anchor(eff_line.1));
+
+    // Effect CI stem uses solid stroke width 2.0 (group CI stems use 1.5).
+    let eff_ci_stem = scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Path { path, stroke: Some(st), clip: Some(_), .. } if st.dash == LineDashStyle::Solid && (st.width_pt - 2.0).abs() < 0.05 => {
+            if let [PathCmd::MoveTo(p0), PathCmd::LineTo(p1)] = path.commands.as_slice()
+                && (p0.x - p1.x).abs() < 1e-6
+            {
+                let val0 = to_effect(y_px_to_anchor(p0.y.max(p1.y))); // larger screen Y = smaller data value
+                let val1 = to_effect(y_px_to_anchor(p0.y.min(p1.y))); // smaller screen Y = larger data value
+                Some((val0, val1))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    });
+    (est, eff_ci_stem)
 }
 
 #[test]
@@ -215,25 +318,7 @@ fn estimation_plot_verifies_ci_geometry_pairing_precedence_method_estimators_and
     let ds = two_group_column_sheet("col-r24", ColumnDesignHint::PairedRepeatedMeasures, &a, &b);
 
     let run_with_method = |method: TwoGroupMethod, paired_lines: bool, y_scale_opt: Option<Vec<curvebook_doc::AxisSegment>>| {
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(ds.clone()).expect("add ds");
-        let spec = AnalysisSpec::new(
-            SheetId::new("res-r24"),
-            ds.id.clone(),
-            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..TwoGroupSpec::default() }),
-        )
-        .expect("spec");
-        let rs = curvebook_stats::run_analysis(&ds, &spec).expect("run two group");
-        doc.add_result_sheet(rs).expect("add rs");
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-r24"), &ds).expect("gs");
-        gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
-        gs.spec.primary_source_sheet_id = SheetId::new("res-r24");
-        gs.spec.estimation_paired_lines = paired_lines;
-        if let Some(segs) = y_scale_opt {
-            gs.spec.y_axis.segments = segs;
-        }
-        doc.add_graph_sheet(gs.clone()).expect("add gs");
-        compile_graph(&gs, &doc).expect("compile estimation plot")
+        run_estimation_with_method(&ds, method, paired_lines, y_scale_opt)
     };
 
     let extract_vertical_whisker_spans = |scene: &curvebook_chart::ChartScene| -> Vec<(f64, f64)> {
@@ -319,28 +404,6 @@ fn estimation_plot_verifies_ci_geometry_pairing_precedence_method_estimators_and
         "PairedRepeatedMeasures must not force paired mode when estimation_paired_lines == false"
     );
 
-    // CUC-4 #3: Ratio/Lognormal & Nonparametric method estimators.
-    for method in [TwoGroupMethod::LognormalUnpairedT, TwoGroupMethod::LognormalWelchT, TwoGroupMethod::RatioPairedT] {
-        let sc = run_with_method(method, matches!(method, TwoGroupMethod::RatioPairedT), None);
-        assert!(sc.warnings.is_empty(), "{method:?} warnings: {:?}", sc.warnings);
-        assert!(
-            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("Ratio = "))),
-            "{method:?} must display Ratio footer"
-        );
-        assert!(
-            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("geometric means"))),
-            "{method:?} must label geometric mean ratio axis"
-        );
-    }
-    for method in [TwoGroupMethod::MannWhitneyU, TwoGroupMethod::WilcoxonSignedRank, TwoGroupMethod::PairedSignTest] {
-        let sc = run_with_method(method, !matches!(method, TwoGroupMethod::MannWhitneyU), None);
-        assert!(sc.warnings.is_empty(), "{method:?} warnings: {:?}", sc.warnings);
-        assert!(
-            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} med = "))),
-            "{method:?} must display nonparametric median/HL difference footer"
-        );
-    }
-
     // CUC-4 #1: Segmented Y-axis & incompatible non-linear Y-axis emit warnings and fall back cleanly,
     // whereas RatioPairedT on Log10 Y-axis succeeds natively.
     let seg_broken = vec![
@@ -390,6 +453,97 @@ fn estimation_plot_verifies_ci_geometry_pairing_precedence_method_estimators_and
     let sc_mv = compile_graph(&gs_mv, &doc_mv).expect("compile mv unequal");
     assert!(sc_mv.warnings.iter().any(|w| w.code == "unmatched_mv_paired_observations_omitted"));
     assert_eq!(sc_mv.plotted_points.len(), 4, "unmatched S3 must be omitted from plotted points too");
-    // Paired difference (S1: 13-10=3, S2: 15-12=3) -> Δ = 3 (exact match by subject ID, not occurrence order).
-    assert!(sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3"))));
+    // Paired difference (S1: 10-13=-3, S2: 12-15=-3) -> Δ = -3 (Pre - Post, exact match by subject ID).
+    assert!(
+        sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = -3 (Pre \u{2212} Post")))
+    );
+    assert!(!sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3 ("))));
+}
+
+#[test]
+fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
+    let a = [10.0, 11.0, 12.0, 10.5, 11.5, 11.0];
+    let b = [14.0, 18.0, 12.0, 16.0, 20.0, 15.0];
+    let ds = two_group_column_sheet("col-t1f4", ColumnDesignHint::PairedRepeatedMeasures, &a, &b);
+    let conf = curvebook_math::ConfidenceLevel::DEFAULT_95;
+
+    let g_b = (b.iter().map(|v| v.ln()).sum::<f64>() / (b.len() as f64)).exp();
+    // oracle: curvebook_stats::two_group::lognormal_unpaired_t_test(A, B)
+    let r_ln_u = curvebook_stats::two_group::lognormal_unpaired_t_test(&a, &b, true, conf).expect("lognormal unpaired oracle");
+    // oracle: curvebook_stats::two_group::lognormal_welch_t_test(A, B)
+    let r_ln_w = curvebook_stats::two_group::lognormal_welch_t_test(&a, &b, true, conf).expect("lognormal welch oracle");
+    // oracle: curvebook_stats::two_group::ratio_paired_t_test(A, B)
+    let r_rp = curvebook_stats::two_group::ratio_paired_t_test(&a, &b, true, conf).expect("ratio paired oracle");
+    let ratio_cases = [
+        (TwoGroupMethod::LognormalUnpairedT, false, r_ln_u.geometric_mean_ratio.expect("ratio"), r_ln_u.geometric_mean_ratio_ci.expect("ci")),
+        (TwoGroupMethod::LognormalWelchT, false, r_ln_w.geometric_mean_ratio.expect("ratio"), r_ln_w.geometric_mean_ratio_ci.expect("ci")),
+        (TwoGroupMethod::RatioPairedT, true, r_rp.geometric_mean_ratio.expect("ratio"), r_rp.geometric_mean_ratio_ci.expect("ci")),
+    ];
+    for (method, paired, oracle_est, (oracle_lo, oracle_hi)) in ratio_cases {
+        let sc = run_estimation_with_method(&ds, method, paired, None);
+        assert!(sc.warnings.is_empty(), "{method:?} warnings: {:?}", sc.warnings);
+        let (est, ci_opt) = extract_effect_val_and_ci(&sc, &a, &b, g_b, true);
+        let (ci_lo, ci_hi) = ci_opt.expect("ratio CI whisker");
+        assert!((est - oracle_est).abs() < 1e-8, "{method:?}: plotted est={est} vs oracle={oracle_est}");
+        assert!(
+            (ci_lo - oracle_lo).abs() < 1e-7 && (ci_hi - oracle_hi).abs() < 1e-7,
+            "{method:?}: CI ({ci_lo},{ci_hi}) vs ({oracle_lo},{oracle_hi})"
+        );
+        assert!(
+            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control / Treated, 95% CI)"))),
+            "{method:?} must display Control / Treated Ratio footer"
+        );
+        assert!(
+            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("geometric means (Control / Treated)"))),
+            "{method:?} must label geometric mean ratio axis as Control / Treated"
+        );
+    }
+
+    let mut b_sorted = b.to_vec();
+    b_sorted.sort_by(f64::total_cmp);
+    let med_b = 0.5 * (b_sorted[b_sorted.len() / 2 - 1] + b_sorted[b_sorted.len() / 2]);
+    // oracle: curvebook_stats::two_group::mann_whitney_u(A, B)
+    let r_mw = curvebook_stats::two_group::mann_whitney_u(&a, &b, true, conf).expect("mw oracle");
+    // oracle: curvebook_stats::two_group::wilcoxon_matched_pairs(A, B)
+    let r_wx = curvebook_stats::two_group::wilcoxon_matched_pairs(&a, &b, true, conf, false).expect("wilcoxon oracle");
+    // oracle: curvebook_stats::two_group::paired_sign_test(A, B)
+    let r_ps = curvebook_stats::two_group::paired_sign_test(&a, &b, true, conf).expect("sign oracle");
+    let nonparam_cases = [
+        (TwoGroupMethod::MannWhitneyU, false, r_mw.hodges_lehmann_diff, r_mw.hodges_lehmann_ci.expect("mw ci")),
+        (TwoGroupMethod::WilcoxonSignedRank, true, r_wx.hodges_lehmann_pseudomedian, r_wx.hodges_lehmann_ci.expect("wilcoxon ci")),
+        (TwoGroupMethod::PairedSignTest, true, r_ps.median_difference, r_ps.ci.expect("sign ci")),
+    ];
+    for (method, paired, oracle_est, (oracle_lo, oracle_hi)) in nonparam_cases {
+        let sc = run_estimation_with_method(&ds, method, paired, None);
+        assert!(sc.warnings.is_empty(), "{method:?} warnings: {:?}", sc.warnings);
+        let (est, ci_opt) = extract_effect_val_and_ci(&sc, &a, &b, med_b, false);
+        let (ci_lo, ci_hi) = ci_opt.expect("nonparametric CI whisker");
+        assert!((est - oracle_est).abs() < 1e-8, "{method:?}: plotted est={est} vs oracle={oracle_est}");
+        assert!(
+            (ci_lo - oracle_lo).abs() < 1e-7 && (ci_hi - oracle_hi).abs() < 1e-7,
+            "{method:?}: CI ({ci_lo},{ci_hi}) vs ({oracle_lo},{oracle_hi})"
+        );
+        assert!(
+            sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control \u{2212} Treated, 95% CI)"))),
+            "{method:?} must display Control - Treated HL footer"
+        );
+    }
+
+    // T1F-3: Small sample sizes where `paired_sign_test` / `wilcoxon_matched_pairs` return `None` CI
+    // must NOT emit a zero-width whisker or claim "95% CI", and must emit a warning.
+    let a2 = [10.0, 12.0];
+    let b2 = [14.0, 18.0];
+    let ds2 = two_group_column_sheet("col-n2", ColumnDesignHint::PairedRepeatedMeasures, &a2, &b2);
+    for method in [TwoGroupMethod::PairedSignTest, TwoGroupMethod::WilcoxonSignedRank] {
+        let sc2 = run_estimation_with_method(&ds2, method, true, None);
+        assert!(
+            sc2.warnings.iter().any(|w| w.code == "estimation_plot_ci_unavailable"),
+            "{method:?} n=2 expected estimation_plot_ci_unavailable warning, got {:?}",
+            sc2.warnings
+        );
+        let (_, ci_missing) = extract_effect_val_and_ci(&sc2, &a2, &b2, 16.0, false);
+        assert!(ci_missing.is_none(), "{method:?} n=2 must NOT draw a zero-width effect CI whisker");
+        assert!(!sc2.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("95% CI"))));
+        assert!(sc2.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control \u{2212} Treated)"))));
+    }
 }

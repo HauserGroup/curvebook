@@ -10,10 +10,10 @@ use curvebook_doc::{
     DescriptiveSpec, FloatingNote, GraphSheet, HookSource, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, JournalWidthPreset,
     LayoutItem, LayoutSheet, LayoutSpec, LinkSource, NamedCheckpoint, NonlinearFitSpec, OneWayAnovaSpec, PairwiseBracketSpec, ParameterRule,
     ParameterScope, PlacementMode, ProjectDocument, RectPt, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind,
-    SheetCellRange, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    SheetId, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_format::recovery::{CrashRecoveryJournal, DirectoryJournalBackend, JournalLockLease, LOCKFILE_NAME, RecoveryReport};
-use curvebook_format::{FormatError, ImportBaselineAdjustment, ZipWriter, apply_csv_import_link};
+use curvebook_format::{FormatError, ZipWriter};
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
@@ -401,15 +401,6 @@ pub fn make_import_link_spec(mode: PlacementMode, anchor: CellCoord, propagate_t
         filter: ImportFilterSpec::default(),
         placement: ImportPlacementSpec { mode, anchor, propagate_title_header, skip_contiguous_blanks: false, transpose: false },
     }
-}
-
-pub fn apply_clip(sheet: &mut DataSheet, csv: &str, mode: PlacementMode, anchor: CellCoord, has_header: bool) -> Result<SheetCellRange, FormatError> {
-    let spec = ImportLinkSpec {
-        source: LinkSource::Clipboard,
-        filter: ImportFilterSpec::default(),
-        placement: ImportPlacementSpec { mode, anchor, propagate_title_header: has_header, ..ImportPlacementSpec::default() },
-    };
-    apply_csv_import_link(sheet, csv, &spec, has_header, ImportBaselineAdjustment::None, "l_clip", "clip")
 }
 
 pub fn sample_column_project(title: &str) -> ProjectDocument {

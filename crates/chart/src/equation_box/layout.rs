@@ -3,6 +3,7 @@
 //! pp. 441–447): eight cramped/uncramped math styles, fontdimens, Rule 11 radicals,
 //! Rules 15a–15e fractions/binomials, Rules 18a–18f scripts, and Rule 19 scaled delimiters.
 
+use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::{RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, measure_text_pt};
 
@@ -514,12 +515,12 @@ fn build_scaled_delimiter(kind: DelimKind, is_open: bool, y_axis: f64, half_span
     let y_top = y_axis - half_span;
     let y_bot = y_axis + half_span;
     let h_total = 2.0 * half_span;
-    let stroke_w = (0.052 * d.em + 0.008 * h_total).clamp(0.45, 1.35);
+    let stroke_w = (0.052 * d.em + 0.008 * h_total).clamp_or_lo(0.45, 1.35);
     let pad = 0.08 * d.em;
 
     let (w, path, cap, join) = match kind {
         DelimKind::Paren => {
-            let w = (0.28 * d.em + 0.06 * h_total).clamp(0.32 * d.em, 0.72 * d.em);
+            let w = (0.28 * d.em + 0.06 * h_total).clamp_or_lo(0.32 * d.em, 0.72 * d.em);
             let (x_tip, x_belly) = if is_open { (w - pad, pad) } else { (pad, w - pad) };
             let x_ctrl = x_belly + 0.06 * (x_tip - x_belly);
             let p = Path2D {
@@ -540,7 +541,7 @@ fn build_scaled_delimiter(kind: DelimKind, is_open: bool, y_axis: f64, half_span
             (w, p, LineCap::Round, LineJoin::Round)
         }
         DelimKind::Bracket => {
-            let w = (0.28 * d.em + 0.03 * h_total).clamp(0.30 * d.em, 0.55 * d.em);
+            let w = (0.28 * d.em + 0.03 * h_total).clamp_or_lo(0.30 * d.em, 0.55 * d.em);
             let (x_spine, x_arm) = if is_open { (pad, w - 0.5 * pad) } else { (w - pad, 0.5 * pad) };
             let p = Path2D {
                 commands: vec![
@@ -553,7 +554,7 @@ fn build_scaled_delimiter(kind: DelimKind, is_open: bool, y_axis: f64, half_span
             (w, p, LineCap::Butt, LineJoin::Miter)
         }
         DelimKind::Brace => {
-            let w = (0.34 * d.em + 0.05 * h_total).clamp(0.36 * d.em, 0.72 * d.em);
+            let w = (0.34 * d.em + 0.05 * h_total).clamp_or_lo(0.36 * d.em, 0.72 * d.em);
             let (x_end, x_stem, x_cusp) = if is_open { (w - pad, 0.52 * w, pad) } else { (pad, 0.48 * w, w - pad) };
             let p = Path2D {
                 commands: vec![

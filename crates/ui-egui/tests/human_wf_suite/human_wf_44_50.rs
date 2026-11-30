@@ -113,6 +113,7 @@ fn oracle_append_cluster_column(sess: &mut Session, ref_ds_id: &SheetId, ref_rs_
         .iter()
         .map(|r| {
             let label = match r.first() {
+                Some(ResultCell::Integer(n)) => format!("Cluster {n}"),
                 Some(ResultCell::Number { value, .. }) if value.is_finite() => format!("Cluster {}", (*value).round() as i64),
                 Some(ResultCell::Text(s)) => s.trim().to_owned(),
                 _ => String::new(),

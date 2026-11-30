@@ -13,6 +13,8 @@
 //! - NIST Statistical Reference Datasets, Nonlinear Regression:
 //!   <https://www.itl.nist.gov/div898/strd/nls/nls_main.shtml>.
 
+use curvebook_math::SafeClamp;
+
 /// Implement [`ParametricModel`] metadata methods (`id`, `name`, `category`, `param_names`)
 /// from compile-time literals using a lazily initialized static parameter slice.
 macro_rules! impl_static_meta {
@@ -282,7 +284,7 @@ pub(crate) fn estimate_x_at_ymid(points: &[DataPoint]) -> f64 {
         if (y0 <= y_mid && y1 >= y_mid) || (y0 >= y_mid && y1 <= y_mid) {
             let dy = y1 - y0;
             if dy.abs() > 1e-15 && dy.is_finite() {
-                let frac = ((y_mid - y0) / dy).clamp(0.0, 1.0);
+                let frac = ((y_mid - y0) / dy).clamp_or_lo(0.0, 1.0);
                 let est = x0 + frac * (x1 - x0);
                 return if est.is_finite() { est } else { 0.5 * x0 + 0.5 * x1 };
             }

@@ -4,6 +4,7 @@
 //! `docs/implementation/statistics-implementation.md` §1–§5, `docs/implementation/curve-fitting-implementation.md` §1–§4).
 
 pub use curvebook_math::PValueFormat;
+use curvebook_math::SafeClamp;
 
 use crate::TableKind;
 use crate::error::{ConfidenceLevel, DocError, validate_confidence_level, validate_title};
@@ -1520,6 +1521,23 @@ impl FrequencyOutputMode {
         }
     }
 
+    /// Map a cumulative mode to its non-cumulative counterpart (leaving non-cumulative modes unchanged).
+    #[must_use]
+    pub const fn to_non_cumulative(self) -> Self {
+        match self {
+            Self::Counts | Self::CumulativeCounts => Self::Counts,
+            Self::RelativeFrequency | Self::CumulativeFrequency => Self::RelativeFrequency,
+            Self::Density => Self::Density,
+            Self::Percentages | Self::CumulativePercentages => Self::Percentages,
+        }
+    }
+
+    /// Map this mode to cumulative when `cumulative` is `true`, or non-cumulative when `false`.
+    #[must_use]
+    pub const fn with_cumulative(self, cumulative: bool) -> Self {
+        if cumulative { self.to_cumulative() } else { self.to_non_cumulative() }
+    }
+
     /// Human-readable axis and column label for this output mode.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -2610,7 +2628,7 @@ pub struct LinearRegressionSpec {
     /// Measurement-error variance specification for Model II Deming regression (`EqualError` by default).
     #[serde(default, skip_serializing_if = "DemingErrorSpec::is_equal_error")]
     pub deming_error: DemingErrorSpec,
-    /// When `true`, samples two-sided Working–Hotelling / Student-*t* confidence bands around the fitted line at [`AnalysisSpec::confidence_level`].
+    /// When `true`, samples two-sided pointwise Student-*t* confidence bands (not simultaneous Working–Hotelling bands) around the fitted line at [`AnalysisSpec::confidence_level`].
     pub confidence_bands: bool,
     /// When `true`, samples two-sided single-observation prediction bands around the fitted line at [`AnalysisSpec::confidence_level`].
     pub prediction_bands: bool,
@@ -3362,7 +3380,7 @@ impl NonlinearFitSpec {
     /// Return `max_iters` clamped into `1..=Self::HARD_MAX_ITERS`.
     #[must_use]
     pub fn clamped_max_iters(&self) -> usize {
-        self.max_iters.clamp(1, Self::HARD_MAX_ITERS)
+        self.max_iters.clamp_or_lo(1, Self::HARD_MAX_ITERS)
     }
 
     /// Resolve effective `MultipleVariables` response columns, preferring `mv_y_columns` when

@@ -41,10 +41,7 @@ fn pw_rec(a: usize, b: usize, diff: f64, p: f64, sig: bool) -> PairwiseCompariso
 }
 
 fn cell_f64(cell: &ResultCell) -> f64 {
-    match *cell {
-        ResultCell::Number { value, .. } => value,
-        ref other => panic!("expected ResultCell::Number, got {other:?}"),
-    }
+    cell.as_f64().unwrap_or_else(|| panic!("expected numeric cell, got {cell:?}"))
 }
 
 #[test]

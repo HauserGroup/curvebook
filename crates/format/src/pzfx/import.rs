@@ -24,16 +24,17 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, DocError, FloatingNote, GroupedTable,
-    InfoConstant, InfoSheet, MAX_DISPLAY_DECIMALS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, MultipleVariablesTable, NestedGroupColumn, NestedTable,
-    PartsOfWholeTable, ProjectDocument, RectPt, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableRole,
-    XColumnMode, XyTable, default_column_label, validate_data_sets, validate_rows, validate_subcolumns,
+    InfoConstant, InfoSheet, MAX_DISPLAY_DECIMALS, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, MAX_SHEETS_PER_PROJECT,
+    MAX_TITLE_BYTES, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, ProjectDocument, RectPt, SequenceProgression,
+    SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, ValidationMode, VariableRole, XColumnMode, XyTable, default_column_label,
+    truncate_utf8_to_bytes, validate_data_sets, validate_rows, validate_subcolumns,
 };
 
 use super::export::PZFX_ROOT_ELEMENT;
 use super::richtext::{
     attr_ci, extract_pzfx_color_tag, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_to_markup, pzfx_element_to_plain_text,
 };
-use crate::archive::{validate_archive_save_limits, validate_project_document};
+use crate::archive::{validate_archive_save_limits, validate_project_document_with_mode};
 use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
 use crate::xml::{MAX_XML_OPAQUE_BYTES, ParsedXml, XmlElement, XmlLimits, XmlParseOptions, parse_xml_bytes_with_options, parse_xml_with_options};
 
@@ -144,7 +145,11 @@ fn import_parsed_pzfx(parsed: ParsedXml, used_cells: &mut usize) -> Result<Impor
     apply_selection_state(&mut doc, &info_summary, &table_summary);
     warn_ignored_sections(root, &mut warnings);
 
-    validate_project_document(&doc)?;
+    let mut doc_warnings = Vec::new();
+    validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut doc_warnings)?;
+    for msg in doc_warnings {
+        warnings.push(ImportWarning::new(ImportWarningKind::TruncatedMetadata, "pzfx", msg));
+    }
     validate_archive_save_limits(&doc)?;
     Ok(ImportReport::new(doc, warnings))
 }
@@ -218,7 +223,47 @@ fn collect_element_notes_text(el: &XmlElement) -> Option<String> {
     if parts.is_empty() { None } else { Some(parts.join("\n\n")) }
 }
 
-fn extract_floating_notes(el: &XmlElement, used_note_ids: &mut HashSet<String>) -> Vec<FloatingNote> {
+fn truncate_note_body(raw: &str, note_id: &str, source: &str, warnings: &mut Vec<ImportWarning>) -> String {
+    if raw.len() <= MAX_FLOATING_NOTE_BODY_BYTES {
+        return raw.to_owned();
+    }
+    warnings.push(ImportWarning::new(
+        ImportWarningKind::TruncatedMetadata,
+        source,
+        format!("floating note `{note_id}` body exceeded {MAX_FLOATING_NOTE_BODY_BYTES} UTF-8 bytes and was truncated"),
+    ));
+    truncate_utf8_to_bytes(raw, MAX_FLOATING_NOTE_BODY_BYTES).to_owned()
+}
+
+fn push_capped_floating_note(
+    notes: &mut Vec<FloatingNote>,
+    mut draft: FloatingNote,
+    source: &str,
+    used_note_ids: &mut HashSet<String>,
+    warnings: &mut Vec<ImportWarning>,
+) -> bool {
+    if notes.len() >= MAX_FLOATING_NOTES_PER_SHEET {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::TruncatedMetadata,
+            source,
+            format!("sheet `{source}` exceeded {MAX_FLOATING_NOTES_PER_SHEET} floating notes; excess notes were skipped"),
+        ));
+        return false;
+    }
+    let note_id = reserve_unique_note_id(draft.id.as_str(), source, warnings, used_note_ids);
+    let body = truncate_note_body(&draft.body_markdown, &note_id, source, warnings);
+    draft.id = curvebook_doc::NoteId::new(note_id);
+    draft.body_markdown = body;
+    notes.push(draft);
+    true
+}
+
+fn extract_floating_notes(
+    el: &XmlElement,
+    source: &str,
+    used_note_ids: &mut HashSet<String>,
+    warnings: &mut Vec<ImportWarning>,
+) -> Vec<FloatingNote> {
     let mut notes = Vec::new();
     for (idx, note_el) in el.children_named("FloatingNote").enumerate() {
         let body = pzfx_element_to_markup(note_el);
@@ -228,20 +273,28 @@ fn extract_floating_notes(el: &XmlElement, used_note_ids: &mut HashSet<String>) 
         }
         let raw_id = note_el.attr("ID").map(str::trim).filter(|s| !s.is_empty());
         let base_id = raw_id.map_or_else(|| format!("note-{}", idx + 1), str::to_owned);
-        let note_id = reserve_unique_note_id(&base_id, used_note_ids);
-        let bounds = parse_floating_note_bounds(note_el);
-        let mut note = FloatingNote::new(note_id, bounds, trimmed.to_owned());
+        let mut draft = FloatingNote::new(base_id, parse_floating_note_bounds(note_el), trimmed.to_owned());
         if let Some(fill) = extract_pzfx_color_tag(note_el) {
-            note.fill_color = fill;
+            draft.fill_color = fill;
         }
-        notes.push(note);
+        if !push_capped_floating_note(&mut notes, draft, source, used_note_ids, warnings) {
+            break;
+        }
     }
     notes
 }
 
-fn reserve_unique_note_id(base: &str, used: &mut HashSet<String>) -> String {
-    let bounded = truncate_utf8_to_bytes(base, MAX_SHEET_ID_BYTES);
-    let clean = if bounded.trim().is_empty() { "note" } else { bounded };
+fn reserve_unique_note_id(base: &str, source: &str, warnings: &mut Vec<ImportWarning>, used: &mut HashSet<String>) -> String {
+    let trimmed_base = base.trim();
+    if trimmed_base.len() > MAX_SHEET_ID_BYTES {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::TruncatedMetadata,
+            source,
+            format!("floating note ID on `{source}` exceeded {MAX_SHEET_ID_BYTES} UTF-8 bytes and was truncated"),
+        ));
+    }
+    let bounded = truncate_utf8_to_bytes(trimmed_base, MAX_SHEET_ID_BYTES).trim_end();
+    let clean = if bounded.is_empty() { "note" } else { bounded };
     if used.insert(clean.to_owned()) {
         return clean.to_owned();
     }
@@ -249,7 +302,8 @@ fn reserve_unique_note_id(base: &str, used: &mut HashSet<String>) -> String {
     loop {
         let tag = format!("-{suffix}");
         let budget = MAX_SHEET_ID_BYTES.saturating_sub(tag.len());
-        let candidate = format!("{}{tag}", truncate_utf8_to_bytes(clean, budget));
+        let stem = truncate_utf8_to_bytes(clean, budget).trim_end();
+        let candidate = if stem.is_empty() { format!("note{tag}") } else { format!("{stem}{tag}") };
         if used.insert(candidate.clone()) {
             return candidate;
         }
@@ -286,8 +340,9 @@ fn attach_root_notes(
         }
     } else if let Some(ds) = doc.data_sheets.first_mut() {
         let mut used_notes: HashSet<String> = ds.floating_notes.iter().map(|n| n.id.as_str().to_owned()).collect();
-        let note_id = reserve_unique_note_id("note-project", &mut used_notes);
-        ds.floating_notes.push(FloatingNote::new(note_id, RectPt::new(16.0, 16.0, 240.0, 72.0), root_notes));
+        let source = ds.id.as_str().to_owned();
+        let draft = FloatingNote::new("note-project", RectPt::new(16.0, 16.0, 240.0, 72.0), root_notes);
+        push_capped_floating_note(&mut ds.floating_notes, draft, &source, &mut used_notes, warnings);
     } else {
         let id = allocate_valid_unique_sheet_id(Some("info-notes"), "info", 1, used_ids, warnings);
         let mut sheet = InfoSheet::new_preseeded(id.as_str().to_owned(), "Project Notes")?;
@@ -561,7 +616,8 @@ fn parse_info_element(
         sheet.notes_markdown = notes_text;
     }
     let mut used_note_ids = HashSet::new();
-    sheet.floating_notes = extract_floating_notes(info_el, &mut used_note_ids);
+    let info_src = sheet.id.as_str().to_owned();
+    sheet.floating_notes = extract_floating_notes(info_el, &info_src, &mut used_note_ids, warnings);
     Ok(sheet)
 }
 
@@ -817,11 +873,12 @@ fn parse_table_element(
 
     let mut sheet = DataSheet::new(id, title, arch)?;
     sheet.color_tag = extract_pzfx_table_color_tag(table_el);
+    let sheet_src = sheet.id.as_str().to_owned();
     let mut used_note_ids = HashSet::new();
-    sheet.floating_notes = extract_floating_notes(table_el, &mut used_note_ids);
+    sheet.floating_notes = extract_floating_notes(table_el, &sheet_src, &mut used_note_ids, warnings);
     if let Some(table_notes) = collect_element_notes_text(table_el) {
-        let note_id = reserve_unique_note_id("note-1", &mut used_note_ids);
-        sheet.floating_notes.push(FloatingNote::new(note_id, RectPt::new(16.0, 16.0, 220.0, 64.0), table_notes));
+        let draft = FloatingNote::new("note-1", RectPt::new(16.0, 16.0, 220.0, 64.0), table_notes);
+        push_capped_floating_note(&mut sheet.floating_notes, draft, &sheet_src, &mut used_note_ids, warnings);
     }
     Ok(sheet)
 }
@@ -1874,8 +1931,8 @@ impl SubcolumnNumericStats {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum PzfxTokenClass {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum PzfxTokenClass {
     Empty,
     PlainText,
     NeutralNumber(f64),
@@ -1997,7 +2054,7 @@ fn classify_single_comma(sign: &str, mantissa: &str, exp_suffix: &str) -> PzfxTo
     parse_finite_assembled(sign, int_part, Some(frac_part), exp_suffix).map_or(PzfxTokenClass::MalformedNumeric, PzfxTokenClass::CommaNumber)
 }
 
-fn classify_pzfx_numeric_token(raw: &str) -> PzfxTokenClass {
+pub(super) fn classify_pzfx_numeric_token(raw: &str) -> PzfxTokenClass {
     let trimmed_raw = raw.trim();
     if trimmed_raw.is_empty() {
         return PzfxTokenClass::Empty;
@@ -2929,17 +2986,6 @@ fn reserve_unique_sheet_id(base: &str, used: &mut HashSet<String>) -> String {
         }
         suffix += 1;
     }
-}
-
-fn truncate_utf8_to_bytes(raw: &str, max_bytes: usize) -> &str {
-    if raw.len() <= max_bytes {
-        return raw;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !raw.is_char_boundary(end) {
-        end -= 1;
-    }
-    raw.get(..end).unwrap_or("")
 }
 
 pub(crate) fn clamp_title(raw: &str, source: &str, warnings: &mut Vec<ImportWarning>) -> String {

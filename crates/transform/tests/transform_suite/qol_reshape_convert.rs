@@ -509,3 +509,96 @@ fn transpose_xy_replicates_drops_oob_and_overflowing_plate_well_origins_without_
     assert_eq!(out.data_sheet.plate_well_origins[0].coord, CellCoord::new(1, 1, 0));
     assert_eq!(out.data_sheet.plate_well_origins[0].well, "A2");
 }
+
+#[test]
+fn select_and_transform_prefixed_titles_and_level_labels_cap_at_utf8_title_budget() {
+    use curvebook_doc::{MAX_TITLE_BYTES, TransformAnalysisSpec};
+    use curvebook_transform::{TransformContext, execute_transform};
+
+    // T1B-4: Multi-byte UTF-8 variable names and category levels exceeding MAX_TITLE_BYTES
+    // when concatenated must be capped cleanly on a char boundary and never fail TitleTooLong.
+    let long_var = "µ".repeat(120); // 240 UTF-8 bytes
+    let level_a = format!("{}alpha", "β".repeat(60)); // 125 UTF-8 bytes
+    let level_b = format!("{}beta", "β".repeat(60)); // 124 UTF-8 bytes
+    let long_val = "λ".repeat(125); // 250 UTF-8 bytes
+
+    let mv = mv_sheet_roles(
+        "mv-long-utf8",
+        &[
+            (long_var.as_str(), VariableRole::Categorical, &[txt(&level_a), txt(&level_a), txt(&level_b), txt(&level_b)]),
+            ("Arm", VariableRole::Categorical, &[txt("Ctrl"), txt("Drug"), txt("Ctrl"), txt("Drug")]),
+            (long_val.as_str(), VariableRole::Continuous, &[num(1.0), num(2.0), num(3.0), num(4.0)]),
+        ],
+    );
+
+    // 1. MV -> Column via `prefix_column_titles` (selected value column with variable prefix).
+    let ctx_col = TransformContext { selected_data_sets: vec![2], ..Default::default() };
+    let out_col = execute_transform(
+        &mv,
+        &TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Column,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: None,
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: true,
+        },
+        &ctx_col,
+    )
+    .expect("T1B-4 Column reshape with long UTF-8 variable prefix must succeed");
+    out_col.data_sheet.validate().expect("Column output sheet titles must satisfy MAX_TITLE_BYTES");
+    let c_title = &as_col(&out_col.data_sheet).data_sets[0].title;
+    assert!(c_title.len() <= MAX_TITLE_BYTES && std::str::from_utf8(c_title.as_bytes()).is_ok());
+
+    // 2. MV -> Grouped via `format_level_label` (Var: Level exceeds MAX_TITLE_BYTES).
+    let ctx_grp = TransformContext { selected_data_sets: vec![0, 1, 2], ..Default::default() };
+    let out_grp = execute_transform(
+        &mv,
+        &TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Grouped,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: None,
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: true,
+        },
+        &ctx_grp,
+    )
+    .expect("T1B-4 Grouped reshape with >255-byte multi-byte level labels must succeed");
+    out_grp.data_sheet.validate().expect("Grouped output sheet titles must satisfy MAX_TITLE_BYTES");
+    let grp = as_grouped(&out_grp.data_sheet);
+    for ds in &grp.data_sets {
+        assert!(ds.title.len() <= MAX_TITLE_BYTES, "Grouped dataset title exceeds MAX_TITLE_BYTES: {}", ds.title.len());
+        assert!(ds.title.contains(':'), "prefixed label must keep separator: {:?}", ds.title);
+    }
+
+    // 3. MV -> Contingency with count column and >255-byte multi-byte headers stays bounded too.
+    let mv_cont = mv_sheet_roles(
+        "mv-long-cont",
+        &[
+            (long_var.as_str(), VariableRole::Categorical, &[txt(&level_a), txt(&level_a), txt(&level_b), txt(&level_b)]),
+            ("Arm", VariableRole::Categorical, &[txt("Ctrl"), txt("Drug"), txt("Ctrl"), txt("Drug")]),
+            ("Count", VariableRole::Continuous, &[num(1.0), num(2.0), num(3.0), num(4.0)]),
+        ],
+    );
+    let out_cont = execute_transform(
+        &mv_cont,
+        &TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Contingency,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: None,
+            row_title_column: None,
+            contingency_count_column: Some(2),
+            include_variable_name_prefixes: true,
+        },
+        &TransformContext { selected_data_sets: vec![0, 1, 2], ..Default::default() },
+    )
+    .expect("T1B-4 Contingency reshape with >255-byte multi-byte headers must succeed");
+    out_cont.data_sheet.validate().expect("Contingency output sheet titles must satisfy MAX_TITLE_BYTES");
+}

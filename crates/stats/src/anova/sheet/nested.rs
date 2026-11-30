@@ -8,6 +8,7 @@
 //!   generalized linear mixed-effects models. *Methods in Ecology and Evolution* 4(2):133–142.
 //!   doi:10.1111/j.2041-210x.2012.00261.x
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeSet;
 
 use curvebook_doc::{
@@ -297,7 +298,7 @@ pub(in crate::anova) fn append_nested_multiplicity(
             };
             let var_trend = est.diff * est.diff * sum_c2 / kf;
             let var_total = var_fixed + res.variance_subclusters + res.variance_error;
-            let r_squared = if var_total > 0.0 { (var_trend / var_total).clamp(0.0, 1.0) } else { 0.0 };
+            let r_squared = if var_total > 0.0 { (var_trend / var_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
 
             push_scalar(out, "Linear trend F", None, f_tr);
             push_scalar(out, "Linear trend P", None, p_tr);

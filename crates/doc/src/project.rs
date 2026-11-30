@@ -269,6 +269,32 @@ impl ProjectDocument {
         Ok(())
     }
 
+    /// Normalize recoverable metadata across the project and child sheets when `mode == ValidationMode::Normalize`,
+    /// then run [`Self::validate`].
+    pub fn validate_with_mode(&mut self, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<(), DocError> {
+        if mode == crate::error::ValidationMode::Normalize {
+            crate::error::validate_title_with_mode(&mut self.title, "project title", mode, warnings)?;
+            warnings.extend(self.clear_dangling_selection_ids());
+            for ds in &mut self.data_sheets {
+                ds.validate_with_mode(mode, warnings)?;
+                ds.validate_finite_metadata_with_mode(mode, warnings)?;
+            }
+            for info in &mut self.info_sheets {
+                info.validate_with_mode(mode, warnings)?;
+            }
+            for rs in &mut self.result_sheets {
+                rs.validate_with_mode(mode, warnings)?;
+            }
+            for gs in &mut self.graph_sheets {
+                gs.validate_with_mode(mode, warnings)?;
+            }
+            for ls in &mut self.layout_sheets {
+                ls.validate_with_mode(mode, warnings)?;
+            }
+        }
+        self.validate()
+    }
+
     fn ensure_can_insert(&self, id: &SheetId) -> Result<(), DocError> {
         id.validate_hook_safe_bounded()?;
         if self.sheet_section(id).is_some() {
@@ -635,8 +661,9 @@ impl ProjectDocument {
     }
 }
 
-impl<'de> serde::Deserialize<'de> for ProjectDocument {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+impl ProjectDocument {
+    /// Deserialize a [`ProjectDocument`] using `mode` to either strictly reject or normalize recoverable anomalies.
+    pub fn deserialize_with_mode<'de, D>(deserializer: D, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
@@ -644,11 +671,11 @@ impl<'de> serde::Deserialize<'de> for ProjectDocument {
         struct RawProjectDocument {
             schema_version: u32,
             title: String,
-            data_sheets: Vec<DataSheet>,
-            info_sheets: Vec<InfoSheet>,
-            result_sheets: Vec<ResultSheet>,
-            graph_sheets: Vec<GraphSheet>,
-            layout_sheets: Vec<LayoutSheet>,
+            data_sheets: Vec<crate::links::RawDataSheet>,
+            info_sheets: Vec<crate::info::RawInfoSheet>,
+            result_sheets: Vec<crate::result::RawResultSheet>,
+            graph_sheets: Vec<crate::graph::RawGraphSheet>,
+            layout_sheets: Vec<crate::layout::RawLayoutSheet>,
             active_sheet_id: Option<SheetId>,
             family_anchor_sheet_id: Option<SheetId>,
             #[serde(default)]
@@ -657,22 +684,50 @@ impl<'de> serde::Deserialize<'de> for ProjectDocument {
             image_assets: Vec<ProjectImageAsset>,
         }
 
-        let raw = RawProjectDocument::deserialize(deserializer)?;
-        let doc = Self {
+        let raw = <RawProjectDocument as serde::Deserialize>::deserialize(deserializer)?;
+        let mut doc = Self {
             schema_version: raw.schema_version,
             title: raw.title,
-            data_sheets: raw.data_sheets,
-            info_sheets: raw.info_sheets,
-            result_sheets: raw.result_sheets,
-            graph_sheets: raw.graph_sheets,
-            layout_sheets: raw.layout_sheets,
+            data_sheets: raw.data_sheets.into_iter().map(DataSheet::from_raw).collect(),
+            info_sheets: raw.info_sheets.into_iter().map(InfoSheet::from_raw).collect(),
+            result_sheets: raw.result_sheets.into_iter().map(ResultSheet::from_raw).collect(),
+            graph_sheets: raw.graph_sheets.into_iter().map(GraphSheet::from_raw).collect(),
+            layout_sheets: raw.layout_sheets.into_iter().map(LayoutSheet::from_raw).collect(),
             active_sheet_id: raw.active_sheet_id,
             family_anchor_sheet_id: raw.family_anchor_sheet_id,
             checkpoints: raw.checkpoints,
             image_assets: raw.image_assets,
         };
+        if mode == crate::error::ValidationMode::Normalize {
+            crate::error::validate_title_with_mode(&mut doc.title, "project title", mode, warnings).map_err(serde::de::Error::custom)?;
+        }
+        for ds in &mut doc.data_sheets {
+            ds.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
+            ds.validate_finite_metadata_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
+        }
+        for info in &mut doc.info_sheets {
+            info.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
+        }
+        for rs in &mut doc.result_sheets {
+            rs.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
+        }
+        for gs in &mut doc.graph_sheets {
+            gs.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
+        }
+        for ls in &mut doc.layout_sheets {
+            ls.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
+        }
         doc.validate_structural_limits().map_err(serde::de::Error::custom)?;
         Ok(doc)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectDocument {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Self::deserialize_with_mode(deserializer, crate::error::ValidationMode::Strict, &mut Vec::new())
     }
 }
 
@@ -861,7 +916,7 @@ fn result_cell_is_finite(cell: &ResultCell) -> bool {
             };
             bound_ok(*lower) && bound_ok(*upper)
         }
-        ResultCell::Empty | ResultCell::Text(_) | ResultCell::Boolean(_) => true,
+        ResultCell::Empty | ResultCell::Integer(_) | ResultCell::Text(_) | ResultCell::Boolean(_) => true,
     }
 }
 

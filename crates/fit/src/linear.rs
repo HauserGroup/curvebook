@@ -29,6 +29,7 @@
 //!
 //! Reference: Efron, B. & Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*. Chapman & Hall.
 
+use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 
 use curvebook_doc::{CiBound, CurveSamplePoint};
@@ -608,9 +609,9 @@ pub(crate) fn fit_linear_points(
     let ci_slope = (fit.slope - t_crit * fit.se_slope, fit.slope + t_crit * fit.se_slope);
     let ci_intercept = (fit.intercept - t_crit * fit.se_intercept, fit.intercept + t_crit * fit.se_intercept);
 
-    let r_squared = if fit.s_yy > 0.0 { (1.0 - fit.rss / fit.s_yy).clamp(0.0, 1.0) } else { 1.0 };
+    let r_squared = if fit.s_yy > 0.0 { (1.0 - fit.rss / fit.s_yy).clamp_or_lo(0.0, 1.0) } else { 1.0 };
     let r = if !is_constrained && fit.s_xx > 0.0 && fit.s_yy > 0.0 {
-        ((fit.s_xy / fit.s_xx.sqrt()) / fit.s_yy.sqrt()).clamp(-1.0, 1.0)
+        ((fit.s_xy / fit.s_xx.sqrt()) / fit.s_yy.sqrt()).clamp_or_lo(-1.0, 1.0)
     } else {
         f64::NAN
     };
@@ -879,7 +880,7 @@ pub(crate) fn linear_grid((x_min, x_max): (f64, f64), grid_points: usize) -> imp
     let span = x_max - x_min;
     (0..count).map(move |i| {
         let frac = (i as f64) / ((count - 1) as f64);
-        if i == count - 1 { x_max } else { (x_min + frac * span).clamp(x_min, x_max) }
+        if i == count - 1 { x_max } else { (x_min + frac * span).clamp_or_lo(x_min, x_max) }
     })
 }
 

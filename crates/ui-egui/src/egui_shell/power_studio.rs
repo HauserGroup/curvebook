@@ -2,6 +2,7 @@
 //! `35%` live sensitivity sidebar) in `egui 0.37` (`R15.4`, `gui-layout-spec.md` §8.13).
 
 use curvebook_doc::AnalysisKind;
+use curvebook_math::SafeClamp;
 use curvebook_stats::power::{CorrelationPowerMethod, PowerAnalysisResult, PowerSolveTarget, PowerTestFamily, TwoProportionsMethod};
 use egui::{
     Align2, Context, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, scroll_area::ScrollBarVisibility,
@@ -334,7 +335,7 @@ fn format_power_banner(pw: &PowerWizardState) -> String {
 
 /// Synchronize `pw.group_means` length with `pw.anova_groups` (padding or truncating cleanly).
 pub fn sync_anova_group_means(pw: &mut PowerWizardState) {
-    let k = pw.anova_groups.clamp(2, 24);
+    let k = pw.anova_groups.clamp_or_lo(2, 24);
     pw.anova_groups = k;
     if pw.group_means.len() > k {
         pw.group_means.truncate(k);
@@ -446,7 +447,7 @@ fn render_stage1_design(
         );
         if step != 0 {
             let mut next = pw.clone();
-            next.anova_groups = (next.anova_groups as isize + step as isize).clamp(2, 24) as usize;
+            next.anova_groups = (next.anova_groups as isize + step as isize).clamp_or_lo(2, 24) as usize;
             sync_anova_group_means(&mut next);
             let _ = next.recalculate();
             intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
@@ -466,7 +467,7 @@ fn render_stage1_design(
         );
         if step != 0 {
             let mut next = pw.clone();
-            next.chi_square_df = (next.chi_square_df + f64::from(step)).clamp(1.0, 40.0);
+            next.chi_square_df = (next.chi_square_df + f64::from(step)).clamp_or_lo(1.0, 40.0);
             let _ = next.recalculate();
             intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
         }
@@ -541,7 +542,7 @@ fn render_stage2_log_rank_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &To
     );
     if s_hr != 0 {
         let mut next = pw.clone();
-        next.survival_hazard_ratio = (next.survival_hazard_ratio + f64::from(s_hr) * 0.05).clamp(0.10, 5.0);
+        next.survival_hazard_ratio = (next.survival_hazard_ratio + f64::from(s_hr) * 0.05).clamp_or_lo(0.10, 5.0);
         next.sync_survival_proportions();
         let _ = next.recalculate();
         intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
@@ -559,7 +560,7 @@ fn render_stage2_log_rank_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &To
     );
     if s_ev != 0 {
         let mut next = pw.clone();
-        next.survival_event_prob = (next.survival_event_prob + f64::from(s_ev) * 0.05).clamp(0.05, 0.95);
+        next.survival_event_prob = (next.survival_event_prob + f64::from(s_ev) * 0.05).clamp_or_lo(0.05, 0.95);
         next.sync_survival_proportions();
         let _ = next.recalculate();
         intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
@@ -661,14 +662,14 @@ fn render_stage2_paired_t_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &To
             meta,
             intents,
             |next, d| {
-                next.within_pair_correlation = (next.within_pair_correlation + f64::from(d) * 0.05).clamp(-0.90, 0.95);
+                next.within_pair_correlation = (next.within_pair_correlation + f64::from(d) * 0.05).clamp_or_lo(-0.90, 0.95);
             },
         );
     }
 }
 
 fn render_stage2_anova_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let k = pw.anova_groups.clamp(2, 24);
+    let k = pw.anova_groups.clamp_or_lo(2, 24);
     let mut cur_means = pw.group_means.clone();
     if cur_means.len() > k {
         cur_means.truncate(k);
@@ -764,7 +765,7 @@ fn render_stage2_regression_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &
             meta,
             intents,
             |next, d| {
-                next.r_squared = (next.r_squared + f64::from(d) * 0.05).clamp(0.01, 0.95);
+                next.r_squared = (next.r_squared + f64::from(d) * 0.05).clamp_or_lo(0.01, 0.95);
             },
         );
         return;
@@ -926,7 +927,7 @@ fn render_stage2_effect(
             meta,
             intents,
             |next, d| {
-                next.standardized_effect = (next.standardized_effect + f64::from(d) * 0.05).clamp(0.05, 5.0);
+                next.standardized_effect = (next.standardized_effect + f64::from(d) * 0.05).clamp_or_lo(0.05, 5.0);
             },
         );
     } else {
@@ -986,7 +987,7 @@ fn render_stage2_effect(
                     meta,
                     intents,
                     |next, d| {
-                        next.p1 = (next.p1 + f64::from(d) * 0.05).clamp(0.02, 0.98);
+                        next.p1 = (next.p1 + f64::from(d) * 0.05).clamp_or_lo(0.02, 0.98);
                     },
                 );
                 let p2_str = format!("{:.2}", pw.p2);
@@ -998,7 +999,7 @@ fn render_stage2_effect(
                     meta,
                     intents,
                     |next, d| {
-                        next.p2 = (next.p2 + f64::from(d) * 0.05).clamp(0.02, 0.98);
+                        next.p2 = (next.p2 + f64::from(d) * 0.05).clamp_or_lo(0.02, 0.98);
                     },
                 );
             }
@@ -1019,7 +1020,7 @@ fn render_stage2_effect(
                     meta,
                     intents,
                     move |next, d| {
-                        next.standardized_effect = (next.standardized_effect + f64::from(d) * 0.05).clamp(0.05, hi);
+                        next.standardized_effect = (next.standardized_effect + f64::from(d) * 0.05).clamp_or_lo(0.05, hi);
                     },
                 );
             }
@@ -1338,7 +1339,7 @@ fn render_stage4_results(
 
 fn render_power_curve_plot(ui: &mut Ui, res: &PowerAnalysisResult, state: &mut PowerStudioEguiState, tokens: &Tokens, meta: &mut FrameInspectMeta) {
     render_section_title(ui, tokens, "Interactive Power vs. Sample Size Curve");
-    let w = ui.available_width().clamp(200.0, 560.0);
+    let w = ui.available_width().clamp_or_lo(200.0, 560.0);
     let h = 210.0_f32;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(6), tokens.panel_bg);
@@ -1351,14 +1352,14 @@ fn render_power_curve_plot(ui: &mut Ui, res: &PowerAnalysisResult, state: &mut P
     let min_n = res.power_curve.first().map_or(2.0, |p| p.n).max(1.0);
     let max_n = res.power_curve.last().map_or((res.n_per_group as f64 * 2.0).max(20.0), |p| p.n).max(min_n + 1.0);
     let to_screen = |n: f64, pwr: f64| -> Pos2 {
-        let fx = ((n - min_n) / (max_n - min_n)).clamp(0.0, 1.0) as f32;
-        let fy = pwr.clamp(0.0, 1.0) as f32;
+        let fx = ((n - min_n) / (max_n - min_n)).clamp_or_lo(0.0, 1.0) as f32;
+        let fy = pwr.clamp_or_lo(0.0, 1.0) as f32;
         Pos2::new(plot.left() + fx * plot.width(), plot.bottom() - fy * plot.height())
     };
 
     // Target power horizontal threshold
     if let Some(tp) = res.target_power {
-        let y_tp = plot.bottom() - (tp.clamp(0.0, 1.0) as f32) * plot.height();
+        let y_tp = plot.bottom() - (tp.clamp_or_lo(0.0, 1.0) as f32) * plot.height();
         ui.painter().line_segment([Pos2::new(plot.left(), y_tp), Pos2::new(plot.right(), y_tp)], Stroke::new(1.0, tokens.accent));
     }
 
@@ -1375,7 +1376,7 @@ fn render_power_curve_plot(ui: &mut Ui, res: &PowerAnalysisResult, state: &mut P
     // Interactive pointer crosshair hover
     let mut hover_desc = format!("Solved: N = {}, Power = {:.1}%", res.n_per_group, res.achieved_power * 100.0);
     if let Some(pos) = resp.hover_pos().filter(|p| plot.contains(*p)) {
-        let frac = ((pos.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
+        let frac = ((pos.x - plot.left()) / plot.width().max(1.0)).clamp_or_lo(0.0, 1.0);
         let n_hover = min_n + f64::from(frac) * (max_n - min_n);
         let nearest = res.power_curve.iter().min_by(|a, b| (a.n - n_hover).abs().total_cmp(&(b.n - n_hover).abs()));
         if let Some(pt) = nearest {
@@ -1489,7 +1490,7 @@ fn render_live_sidebar(
     );
     if let Some(next_alpha) = alpha_out.committed_value {
         let mut next = pw.clone();
-        next.alpha = next_alpha.clamp(0.001, 0.25);
+        next.alpha = next_alpha.clamp_or_lo(0.001, 0.25);
         let _ = next.recalculate();
         intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
     }
@@ -1518,7 +1519,7 @@ fn render_live_sidebar(
     );
     if let Some(next_pct) = pwr_out.committed_value {
         let mut next = pw.clone();
-        next.target_power = (next_pct / 100.0).clamp(0.50, 0.995);
+        next.target_power = (next_pct / 100.0).clamp_or_lo(0.50, 0.995);
         let _ = next.recalculate();
         intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
     }
@@ -1538,7 +1539,7 @@ fn render_live_sidebar(
         );
         if step_n != 0 {
             let mut next = pw.clone();
-            next.sample_size = (next.sample_size + f64::from(step_n) * 2.0).clamp(4.0, 10_000.0);
+            next.sample_size = (next.sample_size + f64::from(step_n) * 2.0).clamp_or_lo(4.0, 10_000.0);
             let _ = next.recalculate();
             intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
         }

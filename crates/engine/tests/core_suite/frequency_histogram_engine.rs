@@ -179,3 +179,102 @@ fn frequency_distribution_rejects_invalid_parameters() {
     );
     assert!(bad_bounds.is_err());
 }
+
+#[test]
+fn frequency_distribution_syncs_linked_histograms_and_graph_set_spec_updates_axis_titles() {
+    let mut session = make_session_with_column_data();
+
+    // 1. Create FrequencyDistribution (Percentages + Gaussian overlay ON) with linked Histogram graph.
+    let out = session
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "data-1",
+                "sheet_id": "res-freq",
+                "kind": "frequency_distribution",
+                "bin_width": 2.0,
+                "first_bin_center": 1.0,
+                "last_bin_center": 9.0,
+                "output_mode": "percentages",
+                "overlay_gaussian": true
+            }),
+        )
+        .expect("analysis.run frequency_distribution");
+    let graph_id = out.payload["histogram_graph_sheet_id"].as_str().expect("linked histogram graph id").to_owned();
+    let g_sid = SheetId::new(&graph_id);
+
+    let g0 = session.document().graph_sheet(&g_sid).unwrap();
+    assert!(g0.spec.histogram.show_gaussian_overlay);
+    assert_eq!(g0.spec.histogram.output_mode, FrequencyOutputMode::Percentages);
+    assert!(!g0.spec.histogram.cumulative);
+    assert_eq!(g0.spec.histogram.binning_rule, FrequencyBinningRule::ExplicitWidth { width: 2.0 });
+    assert_eq!(g0.spec.y_axis.title, "Percentage (%)");
+
+    // 2. Toggle Gaussian overlay OFF, switch output_mode -> cumulative_frequency and binning -> Scott.
+    session
+        .execute(
+            "analysis.updateParams",
+            json!({
+                "sheet_id": "res-freq",
+                "overlay_gaussian": false,
+                "output_mode": "cumulative_frequency",
+                "binning_rule": "scott",
+                "first_bin_center": null,
+                "last_bin_center": null
+            }),
+        )
+        .expect("updateParams syncs linked histogram");
+    let g1 = session.document().graph_sheet(&g_sid).unwrap();
+    assert!(!g1.spec.histogram.show_gaussian_overlay, "overlay_gaussian=false must sync to linked histogram");
+    assert_eq!(g1.spec.histogram.output_mode, FrequencyOutputMode::CumulativeFrequency);
+    assert!(g1.spec.histogram.cumulative, "cumulative flag must sync with cumulative_frequency output_mode");
+    assert_eq!(g1.spec.histogram.binning_rule, FrequencyBinningRule::AutoScott);
+    assert_eq!(g1.spec.y_axis.title, "Cumulative frequency");
+
+    // 3. Turn cumulative OFF via graph.setSpec without explicit y_axis.title -> syncs output_mode & default Y title.
+    session.execute("graph.setSpec", json!({ "sheet_id": &graph_id, "histogram": { "cumulative": false } })).expect("graph.setSpec cumulative=false");
+    let g2 = session.document().graph_sheet(&g_sid).unwrap();
+    assert!(!g2.spec.histogram.cumulative);
+    assert_eq!(g2.spec.histogram.output_mode, FrequencyOutputMode::RelativeFrequency);
+    assert_eq!(g2.spec.y_axis.title, "Relative frequency");
+
+    // 4. Overwrite via analysis.run(overwrite=true, create_histogram_graph=false) still syncs existing linked histogram
+    //    when y_axis.title is default, then verify custom y_axis.title is preserved across later mode changes.
+    session
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "data-1",
+                "sheet_id": "res-freq",
+                "kind": "frequency_distribution",
+                "overwrite": true,
+                "output_mode": "counts",
+                "overlay_gaussian": true,
+                "create_histogram_graph": false
+            }),
+        )
+        .expect("analysis.run overwrite");
+    let g3 = session.document().graph_sheet(&g_sid).unwrap();
+    assert!(g3.spec.histogram.show_gaussian_overlay);
+    assert_eq!(g3.spec.histogram.output_mode, FrequencyOutputMode::Counts);
+    assert!(!g3.spec.histogram.cumulative);
+    assert_eq!(g3.spec.y_axis.title, "Number of values");
+
+    // Set a custom user y_axis.title, then change modes via BOTH analysis.updateParams AND graph.setSpec.
+    session.execute("graph.setSpec", json!({ "sheet_id": &graph_id, "y_axis": { "title": "Cell events / bin" } })).expect("set custom y_axis.title");
+    session
+        .execute("analysis.updateParams", json!({ "sheet_id": "res-freq", "output_mode": "cumulative_percentages" }))
+        .expect("updateParams preserves custom title");
+    let g4 = session.document().graph_sheet(&g_sid).unwrap();
+    assert_eq!(g4.spec.histogram.output_mode, FrequencyOutputMode::CumulativePercentages);
+    assert!(g4.spec.histogram.cumulative);
+    assert_eq!(g4.spec.y_axis.title, "Cell events / bin");
+
+    session
+        .execute("graph.setSpec", json!({ "sheet_id": &graph_id, "histogram": { "cumulative": false } }))
+        .expect("graph.setSpec preserves custom title");
+    let g5 = session.document().graph_sheet(&g_sid).unwrap();
+    assert!(!g5.spec.histogram.cumulative);
+    assert_eq!(g5.spec.histogram.output_mode, FrequencyOutputMode::Percentages);
+    assert_eq!(g5.spec.y_axis.title, "Cell events / bin");
+}

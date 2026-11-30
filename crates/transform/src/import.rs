@@ -174,6 +174,8 @@ pub fn apply_import_link_pipeline(
     // Stage 2: Row/column window, decimation, unstacking, baseline, and exclusion rules.
     let promote_first_row_header =
         is_delimited && spec.placement.propagate_title_header && !spec.placement.transpose && spec.filter.unstack_group_column.is_none();
+    let promote_post_transpose_header =
+        is_delimited && spec.placement.propagate_title_header && spec.placement.transpose && spec.filter.unstack_group_column.is_none();
     let mut shaped = apply_stage2_filter(raw_grid, &spec.filter, opts, &mut header_row, promote_first_row_header, info_sheet.as_deref())?;
 
     // Stage 3: Orientation (transpose), blank-skipping, and placement at anchor.
@@ -189,10 +191,14 @@ pub fn apply_import_link_pipeline(
             validate_sheet_cells(total)?;
         }
         shaped = transpose_cell_grid(&shaped);
+        // Delimited horizontal tables carry series titles in column 0, which becomes row 0 after transpose.
+        if promote_post_transpose_header && header_row.is_empty() && !shaped.is_empty() {
+            header_row = shaped.remove(0);
+        }
     }
 
     // Validate all propagated column titles before mutating `target`.
-    let propagate_headers = spec.placement.propagate_title_header && !spec.placement.transpose;
+    let propagate_headers = spec.placement.propagate_title_header && (!spec.placement.transpose || promote_post_transpose_header);
     let validated_headers: Vec<Option<String>> = if propagate_headers {
         let mut titles = Vec::with_capacity(header_row.len());
         for hdr in &header_row {
@@ -213,9 +219,10 @@ pub fn apply_import_link_pipeline(
 
     if propagate_headers {
         let base_col = target_range.start.col;
+        let base_sub = target_range.start.subcol;
         for (offset, title_opt) in validated_headers.iter().enumerate() {
             if let Some(title) = title_opt.as_deref()
-                && let Some(col) = base_col.checked_add(offset)
+                && let Ok((col, 0)) = advance_col_sub(&target.archetype, base_col, base_sub, offset)
             {
                 set_column_title_if_possible(&mut target.archetype, col, title);
             }
@@ -331,10 +338,10 @@ fn extract_stage1(
             Ok((grid, headers))
         }
         (LinkSource::ExternalDelimitedFile { delimiter, decimal_separator, .. }, ImportSourcePayload::DelimitedText { text, .. }) => {
-            Ok((parse_delimited_text(text, *delimiter, *decimal_separator, filter.parse_asterisk_exclusions)?, Vec::new()))
+            Ok((parse_delimited_text_with_blanks(text, *delimiter, *decimal_separator, filter.parse_asterisk_exclusions, true)?, Vec::new()))
         }
         (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator }) => {
-            Ok((parse_delimited_text(text, delimiter, decimal_separator, filter.parse_asterisk_exclusions)?, Vec::new()))
+            Ok((parse_delimited_text_with_blanks(text, delimiter, decimal_separator, filter.parse_asterisk_exclusions, true)?, Vec::new()))
         }
         (LinkSource::Clipboard, ImportSourcePayload::InternalData(sheet)) => {
             let full = SheetCellRange::new(CellCoord::default(), CellCoord::new(usize::MAX, usize::MAX, usize::MAX));
@@ -360,6 +367,7 @@ fn result_cell_to_cell(rc: &ResultCell) -> Cell {
     match rc {
         ResultCell::Empty => Cell::empty(),
         ResultCell::Number { value, .. } => Cell::number(*value),
+        ResultCell::Integer(n) => Cell::number(*n as f64),
         ResultCell::PValue { raw, .. } => Cell::number(*raw),
         ResultCell::Text(s) => Cell::text(s.clone()),
         ResultCell::Boolean(b) => Cell::number(if *b { 1.0 } else { 0.0 }),
@@ -383,7 +391,18 @@ fn map_delimited_scan_error(err: DelimitedScanError) -> TransformError {
     }
 }
 
+#[cfg(test)]
 fn parse_delimited_text(text: &str, delimiter: char, decimal_sep: char, parse_asterisk: bool) -> Result<Vec<Vec<Cell>>, TransformError> {
+    parse_delimited_text_with_blanks(text, delimiter, decimal_sep, parse_asterisk, false)
+}
+
+fn parse_delimited_text_with_blanks(
+    text: &str,
+    delimiter: char,
+    decimal_sep: char,
+    parse_asterisk: bool,
+    preserve_blank_lines: bool,
+) -> Result<Vec<Vec<Cell>>, TransformError> {
     if decimal_sep != '.' && decimal_sep != ',' {
         return Err(TransformError::InvalidSpec { message: format!("unsupported decimal separator `{decimal_sep}` (expected '.' or ',')") });
     }
@@ -396,7 +415,9 @@ fn parse_delimited_text(text: &str, delimiter: char, decimal_sep: char, parse_as
     let scan_opts = DelimitedScanOptions { delimiter, quote_char: (delimiter != '"').then_some('"') };
 
     scan_delimited(text, scan_opts, |field| {
-        if field.end_of_record && field.field_index == 0 && !field.quoted && field.text.is_empty() {
+        // Live-link row_window operates on 0-based raw source rows (matching preview/unlinked CSV
+        // parsing), whereas unit helper `parse_delimited_text` preserves legacy blank-line skipping.
+        if !preserve_blank_lines && field.end_of_record && field.field_index == 0 && !field.quoted && field.text.is_empty() {
             return Ok(());
         }
         if current_row.len() >= max_cols {

@@ -26,6 +26,7 @@
 //!   *Journal of the American Statistical Association*, 22(158), 209–212.
 //!   <https://doi.org/10.1080/01621459.1927.10502953>
 
+use curvebook_math::SafeClamp;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -526,11 +527,8 @@ fn resample_xy_table(rng: &mut DeterministicRng, xy: &mut curvebook_doc::XyTable
     if n == 0 {
         return Err(String::from("cannot bootstrap empty XY table"));
     }
-    let orig_x: Vec<Vec<Cell>> = if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. })
-        && (xy.x_cells.len() < n || xy.x_cells.iter().any(Vec::is_empty))
-    {
-        let mat: Vec<Vec<Cell>> =
-            (0..n).map(|r| xy.x_cells.get(r).filter(|row| !row.is_empty()).cloned().unwrap_or_else(|| vec![xy.materialized_x_cell_at(r)])).collect();
+    let orig_x: Vec<Vec<Cell>> = if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. }) {
+        let mat: Vec<Vec<Cell>> = (0..n).map(|r| vec![xy.materialized_x_cell_at(r)]).collect();
         xy.x_cells = mat.clone();
         xy.x_mode = curvebook_doc::XColumnMode::Numbers { subcolumn_mode: curvebook_doc::SubcolumnMode::Single };
         mat
@@ -673,7 +671,7 @@ fn sample_binomial(rng: &mut DeterministicRng, n: u64, p_in: f64) -> u64 {
             return yu;
         }
     }
-    (np + (np * q).sqrt() * rng.standard_normal()).round().clamp(0.0, nf) as u64
+    (np + (np * q).sqrt() * rng.standard_normal()).round().clamp_or_lo(0.0, nf) as u64
 }
 
 fn resample_contingency_table(
@@ -717,7 +715,7 @@ fn resample_contingency_table(
             }
             break;
         }
-        let p = (w / remaining_w).clamp(0.0, 1.0);
+        let p = (w / remaining_w).clamp_or_lo(0.0, 1.0);
         let drawn = sample_binomial(rng, remaining_n, p);
         if let Some(slot) = counts.get_mut(idx) {
             *slot = drawn;

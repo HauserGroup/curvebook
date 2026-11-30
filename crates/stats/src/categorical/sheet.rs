@@ -38,7 +38,7 @@ use super::ratios_nnt::analyze_2x2_ratios;
 use super::types::{BarnardExactResult, ContingencyResult, KappaResult};
 use crate::common::{
     KvTabBuilder, TabBuilder, checklist_item, ci_cell, enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_ci_cell, opt_num_cell,
-    p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
+    p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices, u64_count_cell,
 };
 use crate::error::StatsError;
 
@@ -750,8 +750,8 @@ fn run_exact_binomial_analysis(
             .row(
                 "Binomial proportion vs null",
                 [
-                    num_cell(res.successes as f64),
-                    num_cell(res.total as f64),
+                    u64_count_cell(res.successes),
+                    u64_count_cell(res.total),
                     num_cell(res.proportion),
                     num_cell(res.null_proportion),
                     p_cell_at_alpha(res.p_value_sterne, p_fmt, alpha),

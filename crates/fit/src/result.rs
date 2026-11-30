@@ -12,9 +12,10 @@
 //!
 //! Reference: Press, W. H., Teukolsky, S. A., Vetterling, W. T. & Flannery, B. P. (2007). *Numerical Recipes: The Art of Scientific Computing*, 3rd ed. Cambridge University Press.
 
+use curvebook_math::SafeClamp;
 use std::collections::{HashMap, HashSet};
 
-use curvebook_doc::result_builder::{KvTabBuilder, TabBuilder, bool_cell, ci_cell, num_cell, opt_num_cell, p_cell, text_cell};
+use curvebook_doc::result_builder::{KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, num_cell, opt_num_cell, p_cell, text_cell};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveSamplePoint, DataSheet,
     DemingErrorSpec, ErrorCode, FitFlagRules, FittedCurveOverlay, IdentifiabilityMode, LinearRegressionSpec, NonlinearFitSpec, ObservationAccounting,
@@ -350,7 +351,7 @@ fn append_linear_observation_counts(tab: &mut TabBuilder, counts: impl Iterator<
     let mut count_rows = [Vec::new(), Vec::new(), Vec::new()];
     for counts in counts {
         for (row, count) in count_rows.iter_mut().zip(counts) {
-            row.push(num_cell(count as f64));
+            row.push(count_cell(count));
         }
     }
     for (label, row) in ["Observations analyzed", "Excluded by X range", "Residual degrees of freedom"].into_iter().zip(count_rows) {
@@ -636,7 +637,7 @@ pub fn execute_nonlinear_analysis(
 
     if let Some((comp_method, comp_question)) = nl_spec.effective_comparison() {
         if matches!(fit.status, FitStatus::Converged | FitStatus::Ambiguous) {
-            let comp = compare_models_question(
+            match compare_models_question(
                 model.as_ref(),
                 &fit,
                 &datasets,
@@ -646,16 +647,27 @@ pub fn execute_nonlinear_analysis(
                 &comp_question,
                 nl_spec.prefer_well_defined_fit,
                 nl_spec.fit_flag_rules.as_ref(),
-            )?;
-            append_comparison_tab(
-                &mut result,
-                &comp.model_a_label,
-                &comp.model_a_fit,
-                &comp.model_b_label,
-                &comp.model_b_fit,
-                &comp.outcome,
-                spec.p_value_format,
-            );
+            ) {
+                Ok(comp) => append_comparison_tab(
+                    &mut result,
+                    &comp.model_a_label,
+                    &comp.model_a_fit,
+                    &comp.model_b_label,
+                    &comp.model_b_fit,
+                    &comp.outcome,
+                    spec.p_value_format,
+                ),
+                Err(FitError::InvalidParameter { name: "comparison", reason }) => {
+                    result.checklist.push(ChecklistItem {
+                        assumption: "Model comparison".to_owned(),
+                        status: ChecklistStatus::Violated,
+                        diagnostic_metric: None,
+                        explanation: format!("Skipped model comparison: {reason}"),
+                        remediation: None,
+                    });
+                }
+                Err(err) => return Err(err),
+            }
         } else {
             let reason = if fit.has_partial_independent_convergence() {
                 "Skipped model comparison because one or more datasets did not converge."
@@ -1347,7 +1359,7 @@ fn append_independent_nonlinear_gof_tab(
 
     gof.push_row(
         "Degrees of Freedom",
-        fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.df as f64) } else { ResultCell::Empty }),
+        fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { count_cell(ds.df) } else { ResultCell::Empty }),
     );
     gof.push_row("R squared", fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.r_squared) } else { ResultCell::Empty }));
     gof.push_row(
@@ -1398,7 +1410,7 @@ fn append_independent_nonlinear_gof_tab(
             }
         }),
     );
-    gof.push_row("Number of points analyzed", fit.datasets.iter().map(|ds| num_cell(ds.n_obs as f64)));
+    gof.push_row("Number of points analyzed", fit.datasets.iter().map(|ds| count_cell(ds.n_obs)));
     if weighted_obj {
         let label = if is_poisson { "Poisson Deviance" } else { "Weighted Sum of Squares" };
         gof.push_row(label, fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.weighted_ss) } else { ResultCell::Empty }));
@@ -1543,9 +1555,9 @@ fn append_independent_nonlinear_gof_tab(
         );
     }
     if fit.n_outliers_excluded > 0 {
-        gof.push_row("ROUT outliers excluded", fit.datasets.iter().map(|ds| num_cell(ds.n_outliers as f64)));
+        gof.push_row("ROUT outliers excluded", fit.datasets.iter().map(|ds| count_cell(ds.n_outliers)));
     } else if fit.rout.is_some() {
-        gof.push_row("ROUT outliers identified", fit.datasets.iter().map(|ds| num_cell(ds.n_outliers as f64)));
+        gof.push_row("ROUT outliers identified", fit.datasets.iter().map(|ds| count_cell(ds.n_outliers)));
     }
     if let Some(rules) = nl_spec.fit_flag_rules.as_ref().filter(|r| !nl_spec.plot_function_only && r.has_any_rule()) {
         let per_ds_flags: Vec<_> = fit.datasets.iter().map(|ds| evaluate_dataset_fit_flags(fit, ds, rules)).collect();
@@ -1576,7 +1588,7 @@ fn append_nonlinear_gof_tab(
     }
 
     let mut gof = KvTabBuilder::new("nonlinear_gof", "Goodness of Fit", ResultTabKind::MainSummary, fit.equation_name.as_str())
-        .num("Degrees of Freedom", fit.df as f64)
+        .count("Degrees of Freedom", fit.df)
         .num("R squared", fit.r_squared)
         .num("Sum of Squares (RSS)", fit.rss)
         .cell("Sy.x", if is_robust { na_cell() } else { num_cell(fit.rsd) });
@@ -1585,7 +1597,7 @@ fn append_nonlinear_gof_tab(
     }
     gof.push_cell("AICc", if is_robust { na_cell() } else { opt_num_cell(fit.aic_c) })
         .push_cell("BIC", if is_robust { na_cell() } else { opt_num_cell(fit.bic) })
-        .push_num("Number of points analyzed", fit.n_obs as f64);
+        .push_count("Number of points analyzed", fit.n_obs);
     if weighted_obj {
         gof.push_num(if is_poisson { "Poisson Deviance" } else { "Weighted Sum of Squares" }, fit.weighted_ss).push_footnote(weighted_footnote);
     }
@@ -1622,9 +1634,9 @@ fn append_nonlinear_gof_tab(
         gof.push_num("Homoscedasticity (Spearman rho)", homo.spearman_rho).push_cell("Homoscedasticity P value", p_cell(homo.p_value, p_fmt));
     }
     if fit.n_outliers_excluded > 0 {
-        gof.push_num("ROUT outliers excluded", fit.n_outliers_excluded as f64);
+        gof.push_count("ROUT outliers excluded", fit.n_outliers_excluded);
     } else if let Some(rout) = &fit.rout {
-        gof.push_num("ROUT outliers identified", rout.outlier_indices.len() as f64);
+        gof.push_count("ROUT outliers identified", rout.outlier_indices.len());
     }
     if let Some(flags) = flag_outcome {
         gof.push_cell("Fit quality flag", text_cell(if flags.flagged { "Flagged" } else { "Pass" }));
@@ -2487,7 +2499,7 @@ fn append_comparison_tab(
                     .text("Null hypothesis model", null_lbl)
                     .text("Alternative model", complex_lbl)
                     .num("LR statistic D = 2*(ln L_alt - ln L_null)", lrt.lr_statistic)
-                    .num("DF (diff)", lrt.df_diff as f64)
+                    .count("DF (diff)", lrt.df_diff)
                     .cell("P value", p_cell(lrt.p_value, p_fmt))
                     .text("Preferred model", preferred_label(null_lbl, complex_lbl, lrt.preferred_complex_model));
             if swapped {
@@ -2889,7 +2901,7 @@ fn append_nonlinear_outliers_tab(result: &mut ResultSheet, fit: &NonlinearFitRes
         let ds_label = ds_names.get(&pt.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", pt.data_set_index.saturating_add(1)));
         tab.push_row(
             format!("Outlier {count}"),
-            [text_cell(ds_label), num_cell((pt.row + 1) as f64), num_cell(pt.x0), num_cell(pt.y), num_cell(pt.residual), text_cell(action_label)],
+            [text_cell(ds_label), count_cell(pt.row + 1), num_cell(pt.x0), num_cell(pt.y), num_cell(pt.residual), text_cell(action_label)],
         );
     }
     if count == 0 {
@@ -3416,7 +3428,7 @@ fn compute_model_grid_auc(
     for i in 0..n_grid {
         let frac = (i as f64) / ((n_grid - 1) as f64);
         let x = if use_log {
-            (log_min + frac * log_span).exp().clamp(x_min, x_max)
+            (log_min + frac * log_span).exp().clamp_or_lo(x_min, x_max)
         } else if i + 1 == n_grid {
             x_max
         } else {
@@ -3574,10 +3586,10 @@ mod tests {
     }
 
     fn assert_num_cell_approx(cell: &ResultCell, expected: f64, tol: f64, ctx: &str) {
-        let ResultCell::Number { value, .. } = cell else {
+        let Some(value) = cell.as_f64() else {
             panic!("{ctx}: expected numeric cell, got {cell:?}");
         };
-        assert!((*value - expected).abs() <= tol, "{ctx}: got {value}, expected {expected} (tol {tol})");
+        assert!((value - expected).abs() <= tol, "{ctx}: got {value}, expected {expected} (tol {tol})");
     }
 
     #[test]
@@ -4408,5 +4420,50 @@ mod tests {
         let spec_all_bad =
             AnalysisSpec::new("fit-all-short", "all-short", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("one_phase_decay"))).unwrap();
         assert!(matches!(execute_analysis(&spec_all_bad, &sheet_all_bad, &HookContext::default()), Err(FitError::InsufficientData { .. })));
+    }
+
+    #[test]
+    fn integer_count_and_df_cells_emit_exact_result_cell_integer() {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+        xy.data_sets[0].title = String::from("Signal");
+        let mut sheet = DataSheet::new("xy-int", "Signal", TableArchetype::Xy(xy)).unwrap();
+        for (r, x) in [1.0, 2.0, 3.0, 4.0, 10.0].into_iter().enumerate() {
+            sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+            sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(2.0 * x + 1.0)).unwrap();
+        }
+        let lin_spec = AnalysisSpec::new(
+            "fit-lin-int",
+            "xy-int",
+            AnalysisKind::LinearRegression(LinearRegressionSpec { x_range_filter: Some((Some(1.0), Some(5.0))), ..LinearRegressionSpec::default() }),
+        )
+        .unwrap();
+        let lin_res = execute_analysis(&lin_spec, &sheet, &HookContext::default()).unwrap();
+        let lin_tab = lin_res.tabs.iter().find(|t| t.id == "linear_summary").expect("linear_summary tab");
+        let row_cell = |lbl: &str| {
+            let idx = lin_tab.row_labels.iter().position(|r| r == lbl).unwrap_or_else(|| panic!("missing `{lbl}`"));
+            &lin_tab.rows[idx][0]
+        };
+        assert_eq!(row_cell("Observations analyzed"), &ResultCell::Integer(4));
+        assert_eq!(row_cell("Excluded by X range"), &ResultCell::Integer(1));
+        assert_eq!(row_cell("Residual degrees of freedom"), &ResultCell::Integer(2));
+
+        let nl_spec = AnalysisSpec::new(
+            "fit-nl-int",
+            "xy-int",
+            AnalysisKind::NonlinearRegression(NonlinearFitSpec {
+                output_significant_digits: Some(2),
+                profile_likelihood_ci: false,
+                ..NonlinearFitSpec::new("straight_line")
+            }),
+        )
+        .unwrap();
+        let nl_res = execute_analysis(&nl_spec, &sheet, &HookContext::default()).unwrap();
+        let gof = nl_res.tabs.iter().find(|t| t.id == "nonlinear_gof").expect("nonlinear_gof tab");
+        let gof_cell = |lbl: &str| {
+            let idx = gof.row_labels.iter().position(|r| r == lbl).unwrap_or_else(|| panic!("missing `{lbl}`"));
+            &gof.rows[idx][0]
+        };
+        assert_eq!(gof_cell("Degrees of Freedom"), &ResultCell::Integer(3));
+        assert_eq!(gof_cell("Number of points analyzed"), &ResultCell::Integer(5));
     }
 }

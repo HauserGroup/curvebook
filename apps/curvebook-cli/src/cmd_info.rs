@@ -220,6 +220,10 @@ fn result_cell_json(cell: &ResultCell) -> Value {
             "prefix": prefix,
             "units": units,
         }),
+        ResultCell::Integer(n) => json!({
+            "type": "integer",
+            "value": n,
+        }),
         ResultCell::ConfidenceInterval { lower, upper } => json!({
             "type": "ci",
             "lower": format_ci_bound(*lower),

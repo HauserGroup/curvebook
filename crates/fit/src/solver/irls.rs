@@ -9,16 +9,17 @@
 //! - Motulsky, H. J. & Brown, R. E. (2006). Detecting outliers when fitting data with nonlinear regression – a new method based on robust nonlinear regression and the false discovery rate. *BMC Bioinformatics* 7, 123.
 
 use curvebook_doc::{ConvergenceStrictness, WeightingScheme};
+use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, qr_col_pivoted};
 use curvebook_math::special::deviance_bd0;
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::compute_rsdr;
-use crate::dsl::ode_fit_budget_exceeded;
+use crate::dsl::{implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
 use crate::error::{FitError, FitStatus};
 use crate::library::ParametricModel;
 use crate::solver::layout::{
-    ObsRecord, ParameterLayout, apply_predicted_y_weights, obs_ss_within, ode_budget_error, project_theta, reset_observations_unweighted,
+    ObsRecord, ParameterLayout, apply_predicted_y_weights, dsl_budget_error, obs_ss_within, project_theta, reset_observations_unweighted,
 };
 use crate::solver::lm::{
     LmRunOptions, LmRunOutput, compute_jacobian, eval_residuals_with_domain, nelder_mead_optimize, nelder_mead_poisson_feasibility_rescue,
@@ -93,7 +94,7 @@ pub(in crate::solver) fn fit_poisson_irls(
         if eval_residuals_with_domain(model, layout, &work_obs, &theta, false).is_some() {
             match solve_with_warm_start_with_domain(model, layout, &work_obs, &theta, config, false) {
                 Ok(out) => ls_cand = Some(out),
-                Err(err @ FitError::OdeIntegrationFailed { .. }) => return Err(err),
+                Err(err @ (FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. })) => return Err(err),
                 Err(_) => {}
             }
         }
@@ -107,7 +108,7 @@ pub(in crate::solver) fn fit_poisson_irls(
                     .or_else(|| ls_seed.and_then(|s| nelder_mead_poisson_feasibility_rescue(model, layout, &work_obs, s)));
                 if let Some(start_pos) = feasible {
                     solve_with_warm_start_with_domain(model, layout, &work_obs, &start_pos, config, true)?
-                } else if let Some(err) = ode_budget_error() {
+                } else if let Some(err) = dsl_budget_error() {
                     return Err(err);
                 } else {
                     return Err(FitError::ImpossibleWeights {
@@ -126,7 +127,7 @@ pub(in crate::solver) fn fit_poisson_irls(
     let mut outer_converged = k_free == 0 && last_out.status == FitStatus::Converged;
 
     if k_free > 0 {
-        let max_passes = config.max_iters.clamp(1, 60);
+        let max_passes = config.max_iters.clamp_or_lo(1, 60);
         for _ in 0..max_passes {
             theta = last_out.theta.clone();
             assign_poisson_irls_weights(&mut work_obs, &last_out.y_hat)?;
@@ -333,7 +334,7 @@ pub(in crate::solver) fn run_cauchy_irls_loop(
     let mut work_obs = obs.to_vec();
     let mut total_iters = last_out.iterations;
     let mut outer_converged = false;
-    let max_passes = config.max_iters.clamp(1, 60);
+    let max_passes = config.max_iters.clamp_or_lo(1, 60);
     for _ in 0..max_passes {
         let prev_theta = last_out.theta.clone();
         let abs_res: Vec<f64> = obs.iter().zip(last_out.y_hat.iter()).map(|(o, yh)| ((o.point.y - yh) * o.sqrt_weight).abs()).collect();
@@ -379,7 +380,7 @@ pub(in crate::solver) fn fit_cauchy_irls(
     if k_free > 0 && config.use_simplex_warm_start {
         let bounds = layout.u_bounds();
         let nm_seed = nelder_mead_optimize(layout, init_theta, 500, 0.05, |th| {
-            if ode_fit_budget_exceeded().is_some() {
+            if ode_fit_budget_exceeded().is_some() || implicit_fit_budget_exceeded().is_some() {
                 return f64::INFINITY;
             }
             let mut clamped = th.to_vec();
@@ -436,7 +437,7 @@ pub(in crate::solver) fn fit_cauchy_predicted_y_irls(
 
     let mut total_iters = last_out.iterations;
     let mut outer_converged = false;
-    let max_passes = config.max_iters.clamp(1, 25);
+    let max_passes = config.max_iters.clamp_or_lo(1, 25);
     for _ in 0..max_passes {
         let prev_theta = last_out.theta.clone();
         let w_y_scale = obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
@@ -529,7 +530,7 @@ pub(in crate::solver) fn fit_predicted_y_irls(
     let mut prev_wss = last_out.weighted_ss + obs_ss_within(obs);
     let mut total_iters = last_out.iterations;
     let mut outer_converged = false;
-    let max_passes = config.max_iters.clamp(1, 50);
+    let max_passes = config.max_iters.clamp_or_lo(1, 50);
 
     for _ in 0..max_passes {
         let prev_theta = last_out.theta.clone();

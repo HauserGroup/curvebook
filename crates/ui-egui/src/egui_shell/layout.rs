@@ -1,6 +1,7 @@
 //! Responsive `egui_shell` layout solver, viewport tiers, and canonical `1.0x` geometry metrics
 //! (`docs/planning/gui-layout-spec.md` §2.3, §9.1, & §10).
 
+use curvebook_math::SafeClamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -127,7 +128,7 @@ impl LayoutMetrics {
     #[must_use]
     pub fn scaled_px(pt: f32, scale_factor: f32) -> f32 {
         let safe_pt = if pt.is_finite() && pt > 0.0 { pt } else { 0.0 };
-        let safe_scale = if scale_factor.is_finite() { scale_factor.clamp(0.5, 8.0) } else { 1.0 };
+        let safe_scale = if scale_factor.is_finite() { scale_factor.clamp_or_lo(0.5, 8.0) } else { 1.0 };
         (safe_pt * safe_scale).round()
     }
 
@@ -253,12 +254,12 @@ impl LayoutMetrics {
         let mut lead_w = if lead_collapsed {
             rail
         } else {
-            input.leading_width_override_pt.unwrap_or(self.navigator_default_w).clamp(self.navigator_min_w, self.navigator_max_w)
+            input.leading_width_override_pt.unwrap_or(self.navigator_default_w).clamp_or_lo(self.navigator_min_w, self.navigator_max_w)
         };
         let mut trail_w = if trail_collapsed {
             rail
         } else {
-            input.trailing_width_override_pt.unwrap_or(self.inspector_default_w).clamp(self.inspector_min_w, self.inspector_max_w)
+            input.trailing_width_override_pt.unwrap_or(self.inspector_default_w).clamp_or_lo(self.inspector_min_w, self.inspector_max_w)
         };
         let mut lead_split = if lead_collapsed { 0.0 } else { split };
         let mut trail_split = if trail_collapsed { 0.0 } else { split };

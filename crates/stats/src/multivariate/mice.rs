@@ -13,6 +13,7 @@
 //!   Transactions on Mathematical Software*, 26(3), 363-372.
 
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, sym_eigen};
 use curvebook_math::rng::DeterministicRng;
@@ -94,8 +95,8 @@ pub fn rubin_pool_estimates(
     }
 
     let pooled_se = t_total.sqrt();
-    let lambda = (b_inflated / t_total).clamp(0.0, 1.0);
-    let one_minus_lambda = (u_bar / t_total).clamp(0.0, 1.0);
+    let lambda = (b_inflated / t_total).clamp_or_lo(0.0, 1.0);
+    let one_minus_lambda = (u_bar / t_total).clamp_or_lo(0.0, 1.0);
     let riv = if u_bar > 0.0 { b_inflated / u_bar } else { f64::INFINITY };
 
     let (df, fmi) = if b <= 0.0 || lambda <= 1.0e-15 {
@@ -106,7 +107,7 @@ pub fn rubin_pool_estimates(
         // Rubin's large-sample df nu_old = (m - 1) / lambda^2 capped at complete_data_df (Rubin 1987).
         let nu_old = (m_f - 1.0) / (lambda * lambda);
         let df_val = complete_data_df.map_or(nu_old, |vc| nu_old.min(vc));
-        let fmi_val = (lambda + one_minus_lambda * (2.0 / (df_val + 3.0))).clamp(0.0, 1.0);
+        let fmi_val = (lambda + one_minus_lambda * (2.0 / (df_val + 3.0))).clamp_or_lo(0.0, 1.0);
         (df_val, fmi_val)
     } else {
         let nu_old = (m_f - 1.0) / (lambda * lambda);
@@ -116,7 +117,7 @@ pub fn rubin_pool_estimates(
         } else {
             nu_old
         };
-        let fmi_val = (lambda + one_minus_lambda * (2.0 / (df_val + 3.0))).clamp(0.0, 1.0);
+        let fmi_val = (lambda + one_minus_lambda * (2.0 / (df_val + 3.0))).clamp_or_lo(0.0, 1.0);
         (df_val, fmi_val)
     };
 
@@ -323,7 +324,7 @@ fn impute_column_pmm(
     let x_mis = build_design_matrix(rows, mis_rows, &predictors)?;
     let y_hat_mis = predict_rows(&x_mis, &beta_star);
 
-    let donors_k = if n_obs <= 3 { n_obs } else { (n_obs / 2).clamp(2, 5) };
+    let donors_k = if n_obs <= 3 { n_obs } else { (n_obs / 2).clamp_or_lo(2, 5) };
     let mut distances: Vec<(usize, f64)> = Vec::with_capacity(n_obs);
 
     for (m_pos, &r_mis) in mis_rows.iter().enumerate() {

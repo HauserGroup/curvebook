@@ -2,6 +2,7 @@
 
 use curvebook_doc::{CellCoord, ErrorCode, SheetId};
 use curvebook_engine::EngineError;
+use curvebook_math::SafeClamp;
 
 use super::super::layout::LayoutMetrics;
 use super::super::{import_wizard, power_studio};
@@ -110,7 +111,7 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::SetUiScale(scale) => {
-            let clamped = if scale.is_finite() { scale.clamp(0.75, 3.0) } else { 1.0 };
+            let clamped = if scale.is_finite() { scale.clamp_or_lo(0.75, 3.0) } else { 1.0 };
             app.theme.ui_scale = clamped;
             Ok(UiIntentOutcome::ShellUpdated)
         }
@@ -207,7 +208,7 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             if !pos_pt[0].is_finite() || !pos_pt[1].is_finite() {
                 return Err(EngineError::with_code(ErrorCode::Conflict, "floating note position must be finite"));
             }
-            let clamped = [pos_pt[0].clamp(0.0, 2400.0) as f32, pos_pt[1].clamp(0.0, 2400.0) as f32];
+            let clamped = [pos_pt[0].clamp_or_lo(0.0, 2400.0) as f32, pos_pt[1].clamp_or_lo(0.0, 2400.0) as f32];
             let key = (sheet_id, note_id);
             app.egui_views.center_stage.note_positions_pt.insert(key.clone(), clamped);
             app.egui_views.center_stage.focused_floating_note_id = Some(key);
@@ -270,7 +271,7 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.nav.active_pane = pane;
         }
         UiIntent::SetCanvasZoom { zoom } => {
-            let clamped = if zoom.is_finite() { zoom.clamp(0.1, 8.0) } else { 1.0 };
+            let clamped = if zoom.is_finite() { zoom.clamp_or_lo(0.1, 8.0) } else { 1.0 };
             app.canvas_dialogs.canvas.zoom = clamped;
             app.canvas_dialogs.pan_zoom.zoom = clamped;
             app.egui_views.canvas_view.fit_zoom_active = false;
@@ -373,11 +374,11 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.reset_workspace_layout();
         }
         UiIntent::SyncLeadingWidth { width_pt } => {
-            let clamped = width_pt.clamp(LayoutMetrics::CANONICAL.navigator_min_w, LayoutMetrics::CANONICAL.navigator_max_w);
+            let clamped = width_pt.clamp_or_lo(LayoutMetrics::CANONICAL.navigator_min_w, LayoutMetrics::CANONICAL.navigator_max_w);
             app.egui_views.leading_width_pt = Some(clamped);
         }
         UiIntent::SyncTrailingWidth { width_pt } => {
-            let clamped = width_pt.clamp(LayoutMetrics::CANONICAL.inspector_min_w, LayoutMetrics::CANONICAL.inspector_max_w);
+            let clamped = width_pt.clamp_or_lo(LayoutMetrics::CANONICAL.inspector_min_w, LayoutMetrics::CANONICAL.inspector_max_w);
             app.egui_views.trailing_width_pt = Some(clamped);
         }
         UiIntent::ToggleLeadingCollapsedRail => {
@@ -1364,8 +1365,8 @@ fn batch_layout_grid_dims(count: usize) -> (u8, u8) {
         5 | 6 => (2, 3),
         7..=9 => (3, 3),
         _ => {
-            let cols = (count as f64).sqrt().ceil().clamp(1.0, 8.0) as u8;
-            let rows = count.div_ceil(usize::from(cols)).clamp(1, 8) as u8;
+            let cols = (count as f64).sqrt().ceil().clamp_or_lo(1.0, 8.0) as u8;
+            let rows = count.div_ceil(usize::from(cols)).clamp_or_lo(1, 8) as u8;
             (rows, cols)
         }
     }
@@ -1381,6 +1382,7 @@ fn apply_place_selected_onto_new_layout(app: &mut UiApp, graph_ids: &[SheetId]) 
     }
     let (rows, cols) = batch_layout_grid_dims(valid.len());
     let placed = valid.len().min(usize::from(rows) * usize::from(cols));
+    let skipped = valid.len().saturating_sub(placed);
     let placed_ids = &valid[..placed];
     let layout_id = app.execute_atomic_group(|a| {
         let create_out = a.execute_session_ui_cmd(
@@ -1412,9 +1414,14 @@ fn apply_place_selected_onto_new_layout(app: &mut UiApp, graph_ids: &[SheetId]) 
     };
     app.nav.gallery.open = false;
     app.sync_views();
+    if skipped > 0 {
+        let placed_lbl = crate::i18n::tr(&app.locale, "gallery.layout_limit_placed");
+        let skipped_lbl = crate::i18n::tr(&app.locale, "gallery.layout_limit_skipped");
+        app.canvas_dialogs.status_banner = Some(format!("{placed_lbl} {placed}/{} — {skipped} {skipped_lbl}", valid.len()));
+    }
     Ok(UiIntentOutcome::Ui {
         command_id: String::from("ui.gallery.placeOnNewLayout"),
-        result: Some(serde_json::json!({ "sheet_id": layout_id.as_str(), "panel_count": placed })),
+        result: Some(serde_json::json!({ "sheet_id": layout_id.as_str(), "panel_count": placed, "skipped_count": skipped })),
     })
 }
 
@@ -1446,7 +1453,7 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             if save {
                 let scale_val = app.egui_views.app_modals.preferences.ui_scale_spinner.last_committed_value;
                 if let Some(pct) = scale_val {
-                    let scale = (pct / 100.0).clamp(0.75, 3.0) as f32;
+                    let scale = (pct / 100.0).clamp_or_lo(0.75, 3.0) as f32;
                     app.theme.ui_scale = scale;
                 }
                 if let Some(staged) = app.egui_views.app_modals.preferences.staged_shortcuts.take() {

@@ -7,6 +7,7 @@ use curvebook_doc::{
     LevelOrderSpec, MultivariateGraphEncoding, MultivariatePlotMode, ProjectDocument, SizeChannelMapping, TableArchetype, VariableRole,
     WhiskerMethod,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, ColormapId, simulate_cvd};
 use egui::{CornerRadius, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
@@ -422,7 +423,7 @@ pub(super) fn render_heatmap_advanced(
     };
     if let Some(v) = studio_numeric_spinner(ui, tokens, meta, hm_labels.cell_gap_pt, &mut state.graph_inspector.heatmap_gap_spinner, gap_cfg) {
         let mut next = hm_labels;
-        next.cell_gap_pt = v.clamp(0.0, 12.0);
+        next.cell_gap_pt = v.clamp_or_lo(0.0, 12.0);
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": next }));
     }
 }
@@ -480,7 +481,7 @@ fn var_name(names: &[String], idx: usize) -> &str {
 fn clamp_mv_max_radius_pt(min_radius_pt: f64, max_val: f64) -> (f64, f64) {
     let lo = if min_radius_pt.is_finite() { min_radius_pt.max(1.0) } else { 2.5 };
     let hi_cap = lo.max(36.0);
-    let hi = if max_val.is_finite() { max_val.clamp(lo, hi_cap) } else { hi_cap };
+    let hi = if max_val.is_finite() { max_val.clamp_or_lo(lo, hi_cap) } else { hi_cap };
     (lo, hi)
 }
 
@@ -936,7 +937,7 @@ pub(super) fn render_mv_advanced(
                 ..ScrubUnitFieldConfig::new("inspector.graph.mv.constant_radius", "Radius", 1.0, 24.0)
             };
             if let Some(val) = studio_numeric_spinner(ui, tokens, meta, radius_pt, &mut state.graph_inspector.mv_min_radius_spinner, cfg) {
-                enc.size = SizeChannelMapping::Constant { radius_pt: val.clamp(1.0, 24.0) };
+                enc.size = SizeChannelMapping::Constant { radius_pt: val.clamp_or_lo(1.0, 24.0) };
                 enc_changed = true;
             }
         }
@@ -980,7 +981,7 @@ pub(super) fn render_mv_advanced(
                 ..ScrubUnitFieldConfig::new("inspector.graph.mv.min_radius", "Min Radius", 1.0, cur_min.max(24.0))
             };
             if let Some(min_val) = studio_numeric_spinner(ui, tokens, meta, cur_min, &mut state.graph_inspector.mv_min_radius_spinner, min_cfg) {
-                active_min = if min_val.is_finite() { min_val.clamp(1.0, 24.0) } else { 2.5 };
+                active_min = if min_val.is_finite() { min_val.clamp_or_lo(1.0, 24.0) } else { 2.5 };
                 active_max = active_max.max(active_min);
                 enc.size = SizeChannelMapping::Variable { column: active_col, min_radius_pt: active_min, max_radius_pt: active_max };
                 enc_changed = true;

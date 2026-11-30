@@ -1,18 +1,18 @@
 use std::path::Path;
 
-use crate::common::{TempDirGuard, bracket_spec, callout_item, live_graph_item, make_import_link_spec, param_rule, result_sheet_with_kind};
+use crate::common::{TempDirGuard, bracket_spec, callout_item, live_graph_item, param_rule, result_sheet_with_kind};
 use curvebook_doc::{
-    AdditionalTick, AnalysisKind, AreaFillSpec, AxisThreshold, CellCoord, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConnectingLineStyle,
-    ContingencySpec, DataSheet, DescriptiveSpec, ErrorBarSpec, FactorialAnovaSpec, FitMethod, FloatingNote, GraphAnnotation, GraphSheet,
-    GraphicalDataObject, GroupedTable, InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, MathTransformPreset,
-    MultipleRowTestsSpec, MultiplicitySpec, MultivariateGraphEncoding, MultivariatePlotMode, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor,
-    OneWayAnovaSpec, OutlierSpec, ParameterScope, PlacementMode, PointStyleOverride, ProjectDocument, RectPt, ReplicateLineMode, SeriesOffsetSpec,
-    SeriesSpec, SheetId, SimulationNoise, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec,
-    TwoGroupMethod, TwoGroupSpec, WeightingScheme, XyTable,
+    AdditionalTick, AnalysisKind, AreaFillSpec, AxisThreshold, ColorChannelMapping, ConnectingLineStyle, ContingencySpec, DataSheet, DescriptiveSpec,
+    ErrorBarSpec, FactorialAnovaSpec, FitMethod, FloatingNote, GraphAnnotation, GraphSheet, GraphicalDataObject, GroupedTable, InfoSheet,
+    JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, MathTransformPreset, MultipleRowTestsSpec, MultiplicitySpec,
+    MultivariateGraphEncoding, MultivariatePlotMode, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OutlierSpec,
+    ParameterScope, PointStyleOverride, ProjectDocument, RectPt, ReplicateLineMode, SeriesOffsetSpec, SeriesSpec, SheetId, SimulationNoise,
+    SizeChannelMapping, SizePt, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec,
+    WeightingScheme,
 };
 use curvebook_format::{
-    FormatError, ImportBaselineAdjustment, apply_csv_import_link, open_project_bytes, open_project_unpacked_dir, save_project_bytes,
-    save_project_unpacked_dir, save_template_bytes, validate_project_document,
+    FormatError, open_project_bytes, open_project_unpacked_dir, save_project_bytes, save_project_unpacked_dir, save_template_bytes,
+    validate_project_document,
 };
 use curvebook_palette::{ColorRamp, ColorStop, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 
@@ -322,81 +322,6 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
         let mut d = base.clone();
         d.result_sheets[0].analysis.kind = kind;
         assert_save_paths_reject_nonfinite(label, &d, tmp.path());
-    }
-    Ok(())
-}
-
-#[test]
-fn r1_s06_13_apply_headers_to_sheet_respects_subcolumns_across_archetypes() -> Result<(), FormatError> {
-    let mut xy_rep = XyTable::new(SubcolumnMode::RawReplicates(2), 3, 2)?;
-    let mut grp_off = GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 1)?;
-    for i in 0..3 {
-        xy_rep.data_sets[i].title = format!("Init{i}");
-        grp_off.data_sets[i].title = format!("Keep{i}");
-    }
-
-    type CellExpectations<'a> = &'a [(CellCoord, f64)];
-    type HeaderCase<'a> = (&'a str, DataSheet, CellCoord, &'a str, &'a [&'a str], CellExpectations<'a>);
-    let cases: [HeaderCase<'_>; 5] = [
-        (
-            "xy_rep2",
-            DataSheet::new("xy-rep", "XY Rep", TableArchetype::Xy(xy_rep))?,
-            CellCoord::new(0, 0, 0),
-            "Ctrl_R1,Ctrl_R2,Treat_R1,Treat_R2\n1,2,3,4\n5,6,7,8\n",
-            &["Ctrl_R1", "Treat_R1", "Init2"],
-            &[(CellCoord::new(0, 0, 0), 1.0), (CellCoord::new(0, 0, 1), 2.0), (CellCoord::new(0, 1, 0), 3.0), (CellCoord::new(0, 1, 1), 4.0)],
-        ),
-        (
-            "grp_offset",
-            DataSheet::new("grp-off", "Grouped2", TableArchetype::Grouped(grp_off))?,
-            CellCoord::new(0, 0, 1),
-            "Sub1Of0,NewDS1,Sub1Of1,NewDS2\n10,20,30,40\n",
-            &["Keep0", "NewDS1", "NewDS2"],
-            &[(CellCoord::new(0, 0, 1), 10.0), (CellCoord::new(0, 1, 0), 20.0), (CellCoord::new(0, 1, 1), 30.0), (CellCoord::new(0, 2, 0), 40.0)],
-        ),
-        (
-            "col_mean_sd_n",
-            DataSheet::new(
-                "col-msd",
-                "PreSummarized",
-                TableArchetype::Column(ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 2, 1)?),
-            )?,
-            CellCoord::new(0, 0, 0),
-            "GroupA,SD_ignored,N_ignored,GroupB,SD_b,N_b\n10,1.5,4,20,2.5,5\n",
-            &["GroupA", "GroupB"],
-            &[],
-        ),
-        (
-            "grp_rep3",
-            DataSheet::new("grp-1", "Grouped", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 1)?))?,
-            CellCoord::new(0, 0, 0),
-            "Vehicle_1,Vehicle_2,Vehicle_3,Drug_1,Drug_2,Drug_3\n1,2,3,4,5,6\n",
-            &["Vehicle_1", "Drug_1"],
-            &[],
-        ),
-        (
-            "xy_mean_sem_n",
-            DataSheet::new("xy-1", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::MeanSemN, 2, 1)?))?,
-            CellCoord::new(0, 0, 0),
-            "DoseA,SEM_A,N_A,DoseB,SEM_B,N_B\n10,1,3,20,2,4\n",
-            &["DoseA", "DoseB"],
-            &[],
-        ),
-    ];
-
-    for (label, mut sheet, anchor, csv, expected_titles, expected_cells) in cases {
-        let spec = make_import_link_spec(PlacementMode::Overwrite, anchor, true);
-        apply_csv_import_link(&mut sheet, csv, &spec, true, ImportBaselineAdjustment::None, label, label)?;
-        let actual: Vec<&str> = match &sheet.archetype {
-            TableArchetype::Xy(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
-            TableArchetype::Grouped(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
-            TableArchetype::Column(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
-            other => panic!("{label}: unexpected archetype {other:?}"),
-        };
-        assert_eq!(actual, expected_titles, "{label}: titles");
-        for &(coord, expected) in expected_cells {
-            assert_eq!(sheet.cell(coord).and_then(|c| c.active_number()), Some(expected), "{label}: {coord:?}");
-        }
     }
     Ok(())
 }

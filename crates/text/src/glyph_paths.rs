@@ -6,6 +6,7 @@
 //! oriented for the nonzero winding fill rule (positive area for outer contours, negative area
 //! for inner holes).
 
+use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 use std::cell::Cell;
 
@@ -825,7 +826,7 @@ fn cleanroom_vector_outline_with_y_shift(
 
     // Map normalized x in [0, 1] into padded glyph advance width [pad_l .. adv_em - pad_r].
     let cell_adv = if adv_em > 0.0 { adv_em } else { 0.36 };
-    let pad = (cell_adv * 0.10).clamp(0.03, 0.09);
+    let pad = (cell_adv * 0.10).clamp_or_lo(0.03, 0.09);
     let draw_w = (cell_adv - 2.0 * pad).max(0.08);
     let map_pt = |(nx, ny): (f64, f64)| -> (f64, f64) { (pad + nx * draw_w, ny + y_shift) };
 

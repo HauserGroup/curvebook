@@ -1,6 +1,7 @@
 //! External `.prism` analysis translation, 3-hop `preferredResultSheet` imported-result ingestion,
 //! data-driven mapping table with textbook justifications, and cached-vs-recomputed diagnostics (§5.2).
 
+use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
@@ -1594,24 +1595,34 @@ fn parse_selected_pairs_target(
 /// all-null placeholder lists, incomplete pairs, `STATISTICAL` with `NO_TEST`, unknown test names,
 /// and 2D `COMPARE_CELLS` targets stay explicitly blocked.
 fn parse_post_test_threshold(mc: Option<&JsonMap>, is_fdr: bool, blocking: &mut Vec<String>) -> (f64, Option<ConfidenceLevel>) {
-    let raw_opt = if is_fdr {
+    if is_fdr {
         let opts = get_obj(get_obj(mc, "fdr"), "options");
-        opts.and_then(|o| o.get("q").or_else(|| o.get("Q")).or_else(|| o.get("desiredFdr")).or_else(|| o.get("significanceLevel")))
-    } else {
-        let opts = get_obj(get_obj(mc, "statistical"), "options");
-        opts.and_then(|o| o.get("significanceLevel"))
-    };
-    let Some(raw) = raw_opt else {
+        if let Some(raw_pct) = opts.and_then(|o| o.get("discoveryLevel")) {
+            let Some(pct) = raw_pct.as_f64().filter(|&v| v.is_finite() && v > 0.0 && v < 100.0) else {
+                blocking.push(String::from("invalid FDR `discoveryLevel`; must be finite percent in (0, 100)"));
+                return (0.05, None);
+            };
+            return (pct / 100.0, None);
+        }
+        let Some(raw) = opts.and_then(|o| o.get("q").or_else(|| o.get("Q")).or_else(|| o.get("desiredFdr")).or_else(|| o.get("significanceLevel")))
+        else {
+            return (0.05, None);
+        };
+        let Some(q) = raw.as_f64().filter(|&v| v.is_finite() && v > 0.0 && v < 1.0) else {
+            blocking.push(String::from("invalid FDR threshold `Q`; must be finite in (0, 1)"));
+            return (0.05, None);
+        };
+        return (q, None);
+    }
+
+    let opts = get_obj(get_obj(mc, "statistical"), "options");
+    let Some(raw) = opts.and_then(|o| o.get("significanceLevel")) else {
         return (0.05, None);
     };
     let Some(alpha) = raw.as_f64().filter(|&v| v.is_finite() && v > 0.0 && v < 1.0) else {
-        let label = if is_fdr { "FDR threshold `Q`" } else { "statistical `significanceLevel`" };
-        blocking.push(format!("invalid {label}; must be finite in (0, 1)"));
+        blocking.push(String::from("invalid statistical `significanceLevel`; must be finite in (0, 1)"));
         return (0.05, None);
     };
-    if is_fdr {
-        return (alpha, None);
-    }
     let pct = (1.0 - alpha) * 100.0;
     match validate_confidence_level(pct) {
         Ok(cl) => (alpha, Some(cl)),
@@ -2477,7 +2488,7 @@ fn translate_nonlinear(content: Option<&JsonMap>, blocking: &mut Vec<String>) ->
             && let Ok(n) = usize::try_from(max_iters)
             && n > 0
         {
-            spec.max_iters = n.clamp(1, NonlinearFitSpec::HARD_MAX_ITERS);
+            spec.max_iters = n.clamp_or_lo(1, NonlinearFitSpec::HARD_MAX_ITERS);
         }
         if let Some(criteria) = get_str(Some(conv), "criteriaType") {
             let switch_to_strict = get_bool(Some(conv), "switchToStrictCriteria").unwrap_or(false);
@@ -3388,7 +3399,7 @@ fn load_single_result_tab(
     let max_csv_cols = records.iter().map(Vec::len).max().unwrap_or(0);
     let data_col_start = usize::from(has_row_titles);
     let inferred_data_cols = max_csv_cols.saturating_sub(data_col_start);
-    let col_count = headers.len().max(inferred_data_cols).clamp(1, MAX_RESULT_TAB_COLS);
+    let col_count = headers.len().max(inferred_data_cols).clamp_or_lo(1, MAX_RESULT_TAB_COLS);
     while headers.len() < col_count {
         headers.push(default_column_label(headers.len()));
     }
@@ -3456,7 +3467,7 @@ fn resolve_view_column_headers(
             }
         }
     }
-    let fallback_rep = view_sheet.table.replicates_count.unwrap_or(1).clamp(1, MAX_RESULT_TAB_COLS);
+    let fallback_rep = view_sheet.table.replicates_count.unwrap_or(1).clamp_or_lo(1, MAX_RESULT_TAB_COLS);
     let data_fmt_width = match view_sheet.table.data_format.as_deref().map(str::to_ascii_lowercase).as_deref() {
         Some("y_replicates" | "text_replicates") => fallback_rep,
         Some("y_sd_n" | "y_se_n" | "y_plus_minus" | "y_high_low" | "y_cv_n") => 3,
@@ -3468,7 +3479,7 @@ fn resolve_view_column_headers(
             break;
         }
         let ds_meta = read_dataset_meta(zip_index, id_index, ds_uid)?;
-        let width = ds_meta.as_ref().map(|ds| ds.replicates.len()).filter(|&n| n > 0).unwrap_or(data_fmt_width).clamp(1, MAX_RESULT_TAB_COLS);
+        let width = ds_meta.as_ref().map(|ds| ds.replicates.len()).filter(|&n| n > 0).unwrap_or(data_fmt_width).clamp_or_lo(1, MAX_RESULT_TAB_COLS);
         let title = ds_meta.and_then(|ds| ds.title_plain).unwrap_or_else(|| default_column_label(idx));
         if width <= 1 {
             headers.push(title);
@@ -3636,10 +3647,10 @@ pub fn load_cached_transform_table(
     } else {
         0
     };
-    let fallback_rep = view_sheet.table.replicates_count.unwrap_or(1).clamp(1, MAX_RESULT_TAB_COLS);
+    let fallback_rep = view_sheet.table.replicates_count.unwrap_or(1).clamp_or_lo(1, MAX_RESULT_TAB_COLS);
     let mut ds_widths = Vec::with_capacity(view_sheet.table.data_sets.len().min(MAX_RESULT_TAB_COLS));
     for ds_uid in view_sheet.table.data_sets.iter().take(MAX_RESULT_TAB_COLS) {
-        let w = read_dataset_replicate_width(zip_index, id_index, ds_uid, fallback_rep)?.clamp(1, MAX_RESULT_TAB_COLS);
+        let w = read_dataset_replicate_width(zip_index, id_index, ds_uid, fallback_rep)?.clamp_or_lo(1, MAX_RESULT_TAB_COLS);
         ds_widths.push(w);
     }
 

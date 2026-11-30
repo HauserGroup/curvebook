@@ -1430,7 +1430,7 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
         format_result_cell_display_text, render_results_view_for_sheet, visible_row_index_for_raw_row,
     };
     use curvebook_ui_egui::egui_shell::sheet_find_bar::{
-        DataSheetFindMatch, ResultSheetFindMatch, SheetFindBarState, X_OR_TIME_COL_SENTINEL, find_matches_in_data_sheet_cached,
+        DataSheetFindMatch, ResultFindMatchKind, ResultSheetFindMatch, SheetFindBarState, X_OR_TIME_COL_SENTINEL, find_matches_in_data_sheet_cached,
         find_matches_in_data_sheet_with_locale, find_matches_in_result_sheet, find_matches_in_result_sheet_cached, render_sheet_find_bar,
     };
     use curvebook_ui_egui::egui_shell::{FrameInspectMeta, UiIntent};
@@ -1597,12 +1597,19 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
     );
     assert_eq!(
         find_matches_in_result_sheet(&rs, 1, false, "Not bounded", false, true),
-        vec![ResultSheetFindMatch { tab_idx: 1, row_idx: 0, col_idx: 1 }]
+        vec![ResultSheetFindMatch { tab_idx: 1, kind: ResultFindMatchKind::DataCell, row_idx: 0, col_idx: 1 }]
     );
-    assert_eq!(find_matches_in_result_sheet(&rs, 1, false, "Mean", true, true), vec![ResultSheetFindMatch { tab_idx: 1, row_idx: 0, col_idx: 0 }]);
+    assert_eq!(
+        find_matches_in_result_sheet(&rs, 1, false, "Mean", true, true),
+        vec![
+            ResultSheetFindMatch { tab_idx: 1, kind: ResultFindMatchKind::Header, row_idx: 0, col_idx: 0 },
+            ResultSheetFindMatch { tab_idx: 1, kind: ResultFindMatchKind::RowLabel, row_idx: 0, col_idx: 0 },
+            ResultSheetFindMatch { tab_idx: 1, kind: ResultFindMatchKind::DataCell, row_idx: 0, col_idx: 0 },
+        ]
+    );
     assert_eq!(
         find_matches_in_result_sheet_cached(1, &rs, 1, false, "12.3", false, true),
-        vec![ResultSheetFindMatch { tab_idx: 1, row_idx: 1, col_idx: 1 }]
+        vec![ResultSheetFindMatch { tab_idx: 1, kind: ResultFindMatchKind::DataCell, row_idx: 1, col_idx: 1 }]
     );
     assert_eq!(format_result_cell_display_text(&rs.tabs[1].rows[0][1], &rs, &rs.tabs[1]), "Not bounded");
 
@@ -1654,7 +1661,7 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
     sw_app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::new()));
     let tok = Tokens::from_theme_spec(&sw_app.theme, &sw_app.locale);
     let mut rv = ResultsViewEguiState::default();
-    rv.scroll_to_match(SheetId::new("res-sw"), 0, 0, 0);
+    rv.scroll_to_match(SheetId::new("res-sw"), 0, ResultFindMatchKind::DataCell, 0, 0);
     let mut i_sc = PendingUiIntents::new();
     run_egui_pass_with_ctx(&egui::Context::default(), egui::vec2(800.0, 500.0), Default::default(), true, |_, ui| {
         let _ = render_results_view_for_sheet(

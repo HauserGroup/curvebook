@@ -19,6 +19,7 @@ use curvebook_doc::{
     ReplicateStacking, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RowStatisticsSpec, RowSummaryKind,
     SubcolumnMode, SummarizedPoint, TableArchetype, VariableColumn, VariableRole, XyTable,
 };
+use curvebook_math::SafeClamp;
 use curvebook_math::{dist, quantile_type7_sorted, sum};
 
 use crate::error::TransformError;
@@ -41,7 +42,7 @@ pub fn quantile_type6_sorted(sorted: &[f64], p: f64) -> Option<f64> {
     #[allow(clippy::cast_precision_loss)]
     let n_f = n as f64;
     #[allow(clippy::cast_precision_loss)]
-    let h = (p * ((n + 1) as f64)).clamp(1.0, n_f);
+    let h = (p * ((n + 1) as f64)).clamp_or_lo(1.0, n_f);
     let h_floor = h.floor();
     let h_ceil = h.ceil();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -202,29 +203,9 @@ impl RowMetrics {
                 m.mean = subcells.first().and_then(Cell::active_number);
                 m.sem = subcells.get(1).and_then(Cell::active_number).filter(|&s| s >= 0.0);
             }
-            SubcolumnMode::MeanLowHigh => {
+            SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits => {
+                // Error-bar offsets and CI/error limits are not raw sample extrema, so Min/Max/Range stay blank.
                 m.mean = subcells.first().and_then(Cell::active_number);
-                let lo_err = subcells.get(1).and_then(Cell::active_number).filter(|&e| e >= 0.0);
-                let hi_err = subcells.get(2).and_then(Cell::active_number).filter(|&e| e >= 0.0);
-                if let Some(mean) = m.mean {
-                    m.min = lo_err.map(|e| mean - e).filter(|v| v.is_finite());
-                    m.max = hi_err.map(|e| mean + e).filter(|v| v.is_finite());
-                    if let (Some(lo), Some(hi)) = (m.min, m.max) {
-                        let range = hi - lo;
-                        m.range = range.is_finite().then_some(range);
-                    }
-                }
-            }
-            SubcolumnMode::UpperLowerLimits => {
-                m.mean = subcells.first().and_then(Cell::active_number);
-                m.min = subcells.get(1).and_then(Cell::active_number);
-                m.max = subcells.get(2).and_then(Cell::active_number);
-                if let (Some(lo), Some(hi)) = (m.min, m.max)
-                    && hi >= lo
-                {
-                    let range = hi - lo;
-                    m.range = range.is_finite().then_some(range);
-                }
             }
             SubcolumnMode::MedianIqr => {
                 m.median = subcells.first().and_then(Cell::active_number);
@@ -672,7 +653,9 @@ fn build_row_stats_tab(
         ));
     }
     if pre_summarized_note {
-        footnotes.push(String::from("Input table is pre-summarized; order-statistic and geometric summaries require raw replicate subcolumns."));
+        footnotes.push(String::from(
+            "Input table is pre-summarized; Min/Max/Range, order-statistic, and geometric summaries require raw replicate subcolumns and are not inferred from error-bar or confidence limits.",
+        ));
     }
 
     ResultTab {

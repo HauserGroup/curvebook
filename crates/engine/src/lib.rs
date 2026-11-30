@@ -16,7 +16,7 @@ pub mod monte_carlo;
 pub mod path_policy;
 pub use path_policy::{ExternalPathPolicy, PATH_PARAM_KEYS};
 pub mod services;
-pub use services::{BatchCommandStep, BatchStepFailure, UserEquationEntry, UserEquationLibrary};
+pub use services::{BatchCommandStep, BatchStepFailure, UserEquationEntry, UserEquationLibrary, normalize_loaded_document};
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -1009,7 +1009,12 @@ impl Session {
         let (mut journal, mut report) = CrashRecoveryJournal::open_or_recover(backend, owner_id, ttl_ms, now_epoch_ms)?;
         let doc = match &report.snapshot {
             Some(bytes) => match curvebook_format::open_project_bytes(bytes) {
-                Ok(doc) => doc,
+                Ok(mut doc) => {
+                    for msg in normalize_loaded_document(&mut doc) {
+                        report.warnings.push(JournalRecoveryWarning { line: 0, kind: String::from("normalized_legacy_analysis"), message: msg });
+                    }
+                    doc
+                }
                 Err(err) => {
                     let _ = journal.release_lease();
                     return Err(err.into());
@@ -1140,23 +1145,7 @@ impl Session {
         if !mutated {
             return Ok(());
         }
-        let mut needs_checkpoint = Self::command_requires_wal_checkpoint(command_id);
-        if !needs_checkpoint
-            && matches!(command_id, "fit.run" | "analysis.add" | "analysis.run" | "analysis.updateParams")
-            && !params.get("custom_dsl").is_some_and(|v| !v.is_null())
-        {
-            let target_rs = params
-                .get("sheet_id")
-                .and_then(Value::as_str)
-                .and_then(|sid| self.doc.result_sheet(&SheetId::new(sid)))
-                .or_else(|| self.doc.result_sheets.last());
-            if let Some(rs) = target_rs
-                && matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(ref nl) if nl.custom_dsl.is_some())
-            {
-                needs_checkpoint = true;
-            }
-        }
-        if needs_checkpoint {
+        if Self::command_requires_wal_checkpoint(command_id) {
             return self.checkpoint_journal(journal);
         }
         let mut journal_params = params.clone();
@@ -1647,6 +1636,7 @@ impl Session {
                 .with_details(json!({ "command_id": spec.id })));
         }
         if self.path_policy.is_constrained() && spec.effects.intersects(cmd::Effects::READS_FILESYSTEM.with(cmd::Effects::WRITES_FILESYSTEM)) {
+            canonicalize_analysis_nonpath_aliases(&self.doc, spec.id, &mut params);
             self.path_policy.enforce_command_path_params(&mut params)?;
         }
         if spec.id == "edit.undo" || spec.id == "edit.redo" {
@@ -1925,6 +1915,50 @@ impl Session {
     /// Compile a graph or layout sheet into a resolution-independent [`ChartScene`].
     pub fn render_sheet_scene(&self, sheet_id: &SheetId) -> Result<ChartScene, EngineError> {
         guard::run_guarded("session.render_sheet_scene", || cmd::helpers::compile_sheet_scene(&self.doc, sheet_id))
+    }
+}
+
+fn is_frequency_distribution_target(doc: &ProjectDocument, command_id: &str, params: &Value) -> bool {
+    let is_freq_kind = |val: &Value| -> bool {
+        if let Some(raw) = val.as_str() {
+            let norm: String = raw.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+            return matches!(norm.as_str(), "frequencydistribution" | "frequency" | "histogram" | "freqdist" | "statsfrequencydistribution");
+        }
+        val.as_object().is_some_and(|obj| obj.contains_key("FrequencyDistribution"))
+    };
+    if let Some(kind_val) = params.get("kind")
+        && !kind_val.is_null()
+    {
+        return is_freq_kind(kind_val);
+    }
+    if let Some(kind_val) = params.pointer("/spec/kind") {
+        return is_freq_kind(kind_val);
+    }
+    command_id == "analysis.updateParams"
+        && params
+            .get("sheet_id")
+            .and_then(Value::as_str)
+            .and_then(|sid| doc.result_sheet(&SheetId::new(sid)))
+            .is_some_and(|rs| matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::FrequencyDistribution(_)))
+}
+
+fn canonicalize_analysis_nonpath_aliases(doc: &ProjectDocument, command_id: &str, params: &mut Value) {
+    if !matches!(command_id, "analysis.add" | "analysis.run" | "analysis.updateParams") || !is_frequency_distribution_target(doc, command_id, params)
+    {
+        return;
+    }
+    let rename_output = |obj: &mut serde_json::Map<String, Value>| {
+        if !obj.contains_key("output_mode")
+            && let Some(val) = obj.remove("output")
+        {
+            obj.insert(String::from("output_mode"), val);
+        }
+    };
+    if let Some(obj) = params.as_object_mut() {
+        rename_output(obj);
+        if let Some(nested) = obj.get_mut("params").and_then(Value::as_object_mut) {
+            rename_output(nested);
+        }
     }
 }
 

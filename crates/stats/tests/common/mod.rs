@@ -456,10 +456,7 @@ pub fn scalar_ds(res: &ResultSheet, key: &str, ds: Option<usize>) -> f64 {
 }
 
 pub fn cell_num(cell: &ResultCell) -> f64 {
-    match cell {
-        ResultCell::Number { value, .. } => *value,
-        other => panic!("expected Number cell, got {other:?}"),
-    }
+    cell.as_f64().unwrap_or_else(|| panic!("expected Number or Integer cell, got {cell:?}"))
 }
 
 pub fn cell_p(cell: &ResultCell) -> f64 {

@@ -64,6 +64,7 @@
 //!
 //! Reference: Benjamini, Y. & Hochberg, Y. (1995). Controlling the false discovery rate: a practical and powerful approach to multiple testing. *Journal of the Royal Statistical Society, Series B* 57(1), 289–300.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::CiBound;
@@ -347,7 +348,7 @@ fn compute_rank_deficient_xtx_inv(j_scaled: &DenseMatrix, col_norms: &[f64]) -> 
         } else if diag_prod <= 1.0 {
             0.0
         } else {
-            (1.0 - 1.0 / diag_prod).clamp(0.0, 1.0)
+            (1.0 - 1.0 / diag_prod).clamp_or_lo(0.0, 1.0)
         };
         deps.push(dep);
     }
@@ -413,7 +414,7 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
             } else if diag_prod <= 1.0 {
                 0.0
             } else {
-                (1.0 - 1.0 / diag_prod).clamp(0.0, 1.0)
+                (1.0 - 1.0 / diag_prod).clamp_or_lo(0.0, 1.0)
             };
             deps.push(dep);
             for j in 0..p {
@@ -469,7 +470,7 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
             } else if i == j {
                 1.0
             } else if denom > 0.0 && denom.is_finite() && cov_vec[i][j].is_finite() {
-                (cov_vec[i][j] / denom).clamp(-1.0, 1.0)
+                (cov_vec[i][j] / denom).clamp_or_lo(-1.0, 1.0)
             } else {
                 0.0
             };
@@ -916,7 +917,7 @@ where
             if val == br.x_pos {
                 return br.f_pos;
             }
-            let t = if span.abs() > 0.0 { ((val - br.x_neg) / span).clamp(0.0, 1.0) } else { 0.5 };
+            let t = if span.abs() > 0.0 { ((val - br.x_neg) / span).clamp_or_lo(0.0, 1.0) } else { 0.5 };
             interp_w.clear();
             for (j, (&wn, &wp)) in br.w_neg.iter().zip(br.w_pos.iter()).enumerate() {
                 interp_w.push(if j == ctx.k { val } else { wn + t * (wp - wn) });
@@ -1098,7 +1099,7 @@ pub fn compare_models_lrt(
     } else {
         ((n_obs as f64) * (ss_null / ss_alt).ln()).max(0.0)
     };
-    let p_value = chi2_sf(lr_statistic, df_diff as f64)?.clamp(0.0, 1.0);
+    let p_value = chi2_sf(lr_statistic, df_diff as f64)?.clamp_or_lo(0.0, 1.0);
     Ok(LikelihoodRatioResult { lr_statistic, df_diff, df_null, df_alt, p_value, preferred_complex_model: p_value < alpha })
 }
 
@@ -1119,7 +1120,7 @@ pub(crate) fn compare_models_lrt_deviance(
     }
     let df_diff = df_null - df_alt;
     let lr_statistic = (dev_null - dev_alt).max(0.0);
-    let p_value = chi2_sf(lr_statistic, df_diff as f64)?.clamp(0.0, 1.0);
+    let p_value = chi2_sf(lr_statistic, df_diff as f64)?.clamp_or_lo(0.0, 1.0);
     Ok(LikelihoodRatioResult { lr_statistic, df_diff, df_null, df_alt, p_value, preferred_complex_model: p_value < alpha })
 }
 
@@ -1198,7 +1199,7 @@ pub(crate) fn compare_models_lrt_from_neg2ll(
     }
     let df_diff = df_null - df_alt;
     let lr_statistic = (neg2_ll_null - neg2_ll_alt).max(0.0);
-    let p_value = chi2_sf(lr_statistic, df_diff as f64)?.clamp(0.0, 1.0);
+    let p_value = chi2_sf(lr_statistic, df_diff as f64)?.clamp_or_lo(0.0, 1.0);
     Ok(LikelihoodRatioResult { lr_statistic, df_diff, df_null, df_alt, p_value, preferred_complex_model: p_value < alpha })
 }
 
@@ -1277,7 +1278,7 @@ pub fn runs_test(residuals: &[f64]) -> RunsTestResult {
         let z = ((runs as f64) + 0.5 - expected) / sd;
         1.0 - norm_sf(z)
     }
-    .clamp(0.0, 1.0);
+    .clamp_or_lo(0.0, 1.0);
 
     let p_two_sided = if signs.len() <= 200 {
         exact_runs_two_sided(runs, n_above, n_below)
@@ -1287,7 +1288,7 @@ pub fn runs_test(residuals: &[f64]) -> RunsTestResult {
         let z = (((runs as f64) - expected).abs() - 0.5).max(0.0) / sd;
         2.0 * norm_sf(z)
     }
-    .clamp(0.0, 1.0);
+    .clamp_or_lo(0.0, 1.0);
 
     RunsTestResult {
         runs,
@@ -1339,7 +1340,7 @@ pub(crate) fn combine_runs_tests(per_dataset: &[RunsTestResult]) -> Option<RunsT
         let p_obs = pmf.get(total_runs).copied().unwrap_or(0.0);
         let p_few: f64 = pmf.iter().take(total_runs.saturating_add(1)).sum();
         let p_two: f64 = pmf.iter().copied().filter(|&p| p <= p_obs + 1e-12).sum();
-        (p_few.clamp(0.0, 1.0), p_two.clamp(0.0, 1.0))
+        (p_few.clamp_or_lo(0.0, 1.0), p_two.clamp_or_lo(0.0, 1.0))
     } else {
         let total_var: f64 = per_dataset
             .iter()
@@ -1356,7 +1357,7 @@ pub(crate) fn combine_runs_tests(per_dataset: &[RunsTestResult]) -> Option<RunsT
             let sd = total_var.sqrt();
             let z_few = ((total_runs as f64) + 0.5 - expected_total) / sd;
             let z_two = (((total_runs as f64) - expected_total).abs() - 0.5).max(0.0) / sd;
-            ((1.0 - norm_sf(z_few)).clamp(0.0, 1.0), (2.0 * norm_sf(z_two)).clamp(0.0, 1.0))
+            ((1.0 - norm_sf(z_few)).clamp_or_lo(0.0, 1.0), (2.0 * norm_sf(z_two)).clamp_or_lo(0.0, 1.0))
         }
     };
 
@@ -1442,7 +1443,7 @@ fn exact_runs_cdf(r_obs: usize, n1: usize, n2: usize) -> f64 {
     for r in 2..=r_obs.min(max_r) {
         acc.add(exact_runs_prob(r, n1, n2));
     }
-    acc.total().clamp(0.0, 1.0)
+    acc.total().clamp_or_lo(0.0, 1.0)
 }
 
 fn exact_runs_two_sided(r_obs: usize, n1: usize, n2: usize) -> f64 {
@@ -1455,7 +1456,7 @@ fn exact_runs_two_sided(r_obs: usize, n1: usize, n2: usize) -> f64 {
             acc.add(p);
         }
     }
-    acc.total().clamp(0.0, 1.0)
+    acc.total().clamp_or_lo(0.0, 1.0)
 }
 
 #[derive(Clone, Copy)]
@@ -1657,7 +1658,7 @@ pub fn homoscedasticity_spearman_test(y_hat: &[f64], residuals: &[f64], alpha: f
         (if rho >= 0.0 { f64::INFINITY } else { f64::NEG_INFINITY }, 0.0)
     } else {
         let t = rho * ((df as f64) / one_m_r2).sqrt();
-        let p = student_t_two_sided_p(t, df as f64).ok()?.clamp(0.0, 1.0);
+        let p = student_t_two_sided_p(t, df as f64).ok()?.clamp_or_lo(0.0, 1.0);
         (t, p)
     };
     Some(HomoscedasticityResult { spearman_rho: rho, statistic_t, df, p_value, homoscedastic: p_value >= alpha })

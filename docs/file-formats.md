@@ -73,6 +73,11 @@ Projects saved under `v0` through `v8` migrate forward cleanly (`v8 -> v9`), whi
    - **Never overwrite a newer version:** Neither project save paths, `.cbplate` savers, nor desktop settings/preferences savers may overwrite an on-disk file whose persisted version is higher than `max_supported`, preventing silent loss of fields added in newer releases.
 3. **Atomic persistence:**
    - All project, template, plate layout, settings, and manifest saves write through a temporary sibling file -> flush/sync -> atomic rename (`curvebook-platform`), so crashes never truncate existing files ([docs/pitfalls.md](pitfalls.md)).
+4. **Two validation modes (`Strict` vs. `Normalize`):**
+   - Every validator for persisted data takes an explicit `ValidationMode` (`curvebook_doc::ValidationMode`):
+     - **`ValidationMode::Strict`** is used by saves, exports, and live document/engine mutations: invalid identifiers, leading/trailing identifier whitespace, over-length strings, negative/non-finite note geometry, or violated count bounds return a typed error.
+     - **`ValidationMode::Normalize`** is used by archive/document load paths and all external importers (`.curvebook`, `.curvebook.d/`, `.cbplate`, `preferences.json`, `.pzfx`, `.prism`, `.xlsx`): recoverable anomalies from earlier alphas or third-party corpora (for example surrounding whitespace on note or checkpoint IDs, 257–4096 byte checkpoint IDs, oversized titles or note bodies, or excess metadata items) are trimmed, deterministically shortened, truncated on a valid UTF-8 boundary, or defaulted with human-readable load/import warnings rather than rejecting the user's file.
+   - Importer size/count caps follow **"truncate and warn, never reject"** for non-structural metadata (such as floating-note counts > 64, floating-note bodies > 64 KiB, and overlong titles/note IDs).
 
 ---
 
@@ -82,7 +87,7 @@ Whenever a change alters persisted JSON structure, adds required fields, or chan
 
 1. **Bump the version constant:** Increment `CURRENT_SCHEMA_VERSION` in `crates/doc/src/error.rs` (used by `crates/format/src/archive.rs`), or the target format's `CURRENT_PLATE_MAP_VERSION` in `crates/format/src/plate.rs` / `CURRENT_PREFERENCES_VERSION` in `crates/format/src/versioned.rs` / `CURRENT_JOURNAL_VERSION` / `CURRENT_LOCK_VERSION` in `crates/format/src/recovery.rs`.
 2. **Add a `VersionStep`:** Implement a pure `from_version -> from_version + 1` migration step transforming the serialized JSON payload (updating `"schema_version"`/`"version"`/`"format_version"` alongside migrated fields) and append it sequentially to `MIGRATION_STEPS` in `crates/format/src/archive.rs`, `PLATE_MAP_MIGRATION_STEPS` in `crates/format/src/plate.rs`, or `PREFERENCES_MIGRATION_STEPS` in `crates/format/src/versioned.rs` (a `const` assert ties each slice's length to its version constant). Never skip step numbers or mutate files in place during migration tests before validation succeeds.
-3. **Add golden round-trip & forward-refusal tests:** Keep a minimal representative fixture of the previous version under `crates/format/tests/` (and register any fixture rows in `ASSETS.md` if outside test code). Assert both successful upgrade to current and clean refusal (`UnsupportedSchemaVersion`) on `CURRENT + 1`.
+3. **Add golden round-trip, alpha compat, & forward-refusal tests:** Keep minimal representative fixtures of prior schema versions and released alpha tags (`crates/format/tests/fixtures/compat/<tag>/`, generated via the respective tagged release CLI and registered in `ASSETS.md`) so the `open -> save -> reopen` compatibility suite verifies both historical migration/normalization (`ValidationMode::Normalize`) and post-normalization `ValidationMode::Strict` round-tripping, plus clean refusal (`UnsupportedSchemaVersion`) on `CURRENT + 1`.
 4. **Regenerate & verify schemas:**
 
 ```sh

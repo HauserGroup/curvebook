@@ -1,6 +1,7 @@
 //! Shared geometry, scrolling, render contexts, formatting, and pointer/focus helpers for the
 //! unified virtualized data grid across all 8 table archetypes.
 
+use curvebook_math::SafeClamp;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -484,8 +485,8 @@ pub(super) fn compute_multi_geom(
 pub(super) fn clamp_multi_scroll(state: &mut ColumnGridEguiState, geom: &MultiGridGeom) {
     let max_x = (geom.content_w - geom.body_inner_clip.width()).max(0.0);
     let max_y = (geom.content_h - geom.body_inner_clip.height()).max(0.0);
-    state.scroll_offset_pt.x = if state.scroll_offset_pt.x.is_finite() { state.scroll_offset_pt.x.clamp(0.0, max_x) } else { 0.0 };
-    state.scroll_offset_pt.y = if state.scroll_offset_pt.y.is_finite() { state.scroll_offset_pt.y.clamp(0.0, max_y) } else { 0.0 };
+    state.scroll_offset_pt.x = if state.scroll_offset_pt.x.is_finite() { state.scroll_offset_pt.x.clamp_or_lo(0.0, max_x) } else { 0.0 };
+    state.scroll_offset_pt.y = if state.scroll_offset_pt.y.is_finite() { state.scroll_offset_pt.y.clamp_or_lo(0.0, max_y) } else { 0.0 };
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1112,7 +1113,7 @@ fn clamp_row_at_y(geom: &MultiGridGeom, scroll_y: f32, y: f32) -> usize {
     let min_y = geom.body_inner_clip.min.y;
     let max_y = (geom.body_inner_clip.max.y - 0.5).max(min_y);
     let origin_y = geom.body_inner_clip.min.y - scroll_y;
-    let rel_y = (y.clamp(min_y, max_y) - origin_y).max(0.0);
+    let rel_y = (y.clamp_or_lo(min_y, max_y) - origin_y).max(0.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let row = (rel_y / geom.row_h).floor().max(0.0) as usize;
     row.min(geom.row_count.saturating_sub(1))
@@ -1122,7 +1123,7 @@ fn clamp_flat_all_at_x(geom: &MultiGridGeom, scroll_x: f32, x: f32) -> usize {
     let min_x = geom.body_inner_clip.min.x;
     let max_x = (geom.body_inner_clip.max.x - 0.5).max(min_x);
     let origin_x = geom.body_inner_clip.min.x - scroll_x;
-    let rel_x = (x.clamp(min_x, max_x) - origin_x).max(0.0);
+    let rel_x = (x.clamp_or_lo(min_x, max_x) - origin_x).max(0.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let flat = (rel_x / geom.subcol_w).floor().max(0.0) as usize;
     flat.min(geom.total_flat_cols.saturating_sub(1))
@@ -1138,10 +1139,10 @@ fn edge_autoscroll_axis_delta(pos: f32, min_edge: f32, max_edge: f32, band: f32,
     let max_speed = 720.0_f32;
     let ramp_span = 64.0_f32;
     if pos < min_edge + inside_band {
-        let t = ((min_edge + inside_band - pos) / ramp_span).clamp(0.0, 1.0);
+        let t = ((min_edge + inside_band - pos) / ramp_span).clamp_or_lo(0.0, 1.0);
         -(min_speed + t * (max_speed - min_speed)) * dt
     } else if pos > max_edge - inside_band {
-        let t = ((pos - (max_edge - inside_band)) / ramp_span).clamp(0.0, 1.0);
+        let t = ((pos - (max_edge - inside_band)) / ramp_span).clamp_or_lo(0.0, 1.0);
         (min_speed + t * (max_speed - min_speed)) * dt
     } else {
         0.0
@@ -1251,7 +1252,7 @@ fn apply_drag_edge_autoscroll(
     let band_y = 12.0_f32;
     let band_x = 16.0_f32;
     let raw_dt = ui.input(|i| i.stable_dt);
-    let dt = if raw_dt > 0.0 { raw_dt.clamp(1.0 / 120.0, 0.05) } else { 1.0 / 60.0 };
+    let dt = if raw_dt > 0.0 { raw_dt.clamp_or_lo(1.0 / 120.0, 0.05) } else { 1.0 / 60.0 };
     let mut dx = 0.0_f32;
     let mut dy = 0.0_f32;
     match drag.origin {

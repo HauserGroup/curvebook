@@ -576,7 +576,7 @@ Registered commands: 121
 
 ### `analysis.add` — Add Analysis
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
 - **Menu:** `Analyze/Add Analysis`
 - **Summary:** Attach and compute a new analysis of any domain (transform, stats, or regression) for a data sheet.
 - **Beginner note:** Adds a new live analysis sheet linked to an input table and computes its initial results.
@@ -608,7 +608,7 @@ Registered commands: 121
 
 ### `analysis.run` — New / Run Analysis
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
 - **Menu:** `Analyze/Analyze Data`
 - **Summary:** Create and run a new analysis sheet, recalculate an existing result sheet by ID, or recalculate the project when empty.
 - **Beginner note:** Runs a new analysis when source and kind are provided, or refreshes an existing analysis sheet.
@@ -616,7 +616,7 @@ Registered commands: 121
 
 ### `analysis.updateParams` — Change Analysis Parameters
 
-- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | IDEMPOTENT`
 - **Menu:** `Change/Analysis Parameters`
 - **Summary:** Update analysis kind, confidence level, dataset selection, P-value formatting, or parameter rules and recalculate.
 - **Beginner note:** Modifies settings on an existing result sheet without recreating it and refreshes downstream sheets.
@@ -665,7 +665,7 @@ Registered commands: 121
 
 ### `fit.run` — Run Curve Fit / Regression
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
 - **Menu:** `Analyze/Fit Curve`
 - **Summary:** Create and execute linear, Deming, built-in nonlinear, global shared-parameter, or custom DSL regression.
 - **Beginner note:** Fits a linear or nonlinear dose-response/kinetic curve with confidence bands and model comparisons.

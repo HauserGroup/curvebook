@@ -6,6 +6,7 @@
 //!   *QUADPACK: A Subroutine Package for Automatic Integration*. Springer.
 //! - NIST Digital Library of Mathematical Functions, §3.5 (Quadrature).
 
+use crate::SafeClamp;
 use std::sync::OnceLock;
 
 use crate::error::MathError;
@@ -198,7 +199,7 @@ pub fn integrate_adaptive<F: FnMut(f64) -> f64>(mut f: F, a: f64, b: f64, option
         return Ok(init_est);
     }
 
-    let cap = options.max_subdivisions.clamp(1, 4096);
+    let cap = options.max_subdivisions.clamp_or_lo(1, 4096);
     let mut pool = Vec::with_capacity(cap + 1);
     pool.push(SubInterval { a, b, est: init_est, err: init_err });
     let mut total_est = init_est;

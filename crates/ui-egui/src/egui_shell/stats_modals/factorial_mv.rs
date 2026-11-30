@@ -1,6 +1,7 @@
 //! Factorial ANOVA and Multivariate (PCA / PCR / Clustering / Multiple Imputation) design controls.
 
 use curvebook_doc::{AnalysisKind, ClusterDistance, ClusterLinkage, MultivariateSpec, ProjectDocument, SumOfSquaresType, TableArchetype};
+use curvebook_math::SafeClamp;
 use egui::Ui;
 
 use crate::dialogs_canvas::EditAnalysisParametersState;
@@ -381,7 +382,7 @@ pub(super) fn render_multivariate_design_controls(
                 let mut next = spec.clone();
                 if let AnalysisKind::Multivariate(MultivariateSpec::Clustering { k_means_k: km, .. }) = &mut next.kind {
                     let next_k = if step > 0 {
-                        k_val.saturating_add(1).clamp(2, 12)
+                        k_val.saturating_add(1).clamp_or_lo(2, 12)
                     } else if k_val <= 2 {
                         0
                     } else {
@@ -406,7 +407,7 @@ pub(super) fn render_multivariate_design_controls(
             if sweep_step != 0 {
                 let mut next = spec.clone();
                 if let AnalysisKind::Multivariate(MultivariateSpec::Clustering { k_sweep_max: ks, .. }) = &mut next.kind {
-                    let next_sweep = if sweep_step > 0 { sweep_val.saturating_add(1).clamp(2, 12) } else { sweep_val.saturating_sub(1).max(2) };
+                    let next_sweep = if sweep_step > 0 { sweep_val.saturating_add(1).clamp_or_lo(2, 12) } else { sweep_val.saturating_sub(1).max(2) };
                     *ks = Some(next_sweep);
                 }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
@@ -439,7 +440,7 @@ pub(super) fn render_multivariate_design_controls(
             if step_m != 0 {
                 let mut next = spec.clone();
                 if let AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { imputations_m: m, .. }) = &mut next.kind {
-                    *m = (*m as isize + step_m as isize).clamp(2, 50) as usize;
+                    *m = (*m as isize + step_m as isize).clamp_or_lo(2, 50) as usize;
                 }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
             }
@@ -457,7 +458,7 @@ pub(super) fn render_multivariate_design_controls(
             if step_it != 0 {
                 let mut next = spec.clone();
                 if let AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { max_iters: it, .. }) = &mut next.kind {
-                    *it = (*it as isize + step_it as isize * 5).clamp(5, 100) as usize;
+                    *it = (*it as isize + step_it as isize * 5).clamp_or_lo(5, 100) as usize;
                 }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
             }

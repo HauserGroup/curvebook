@@ -5,6 +5,7 @@
 //! primitives with span coalescing and auto-sized bordered/borderless annotation frames.
 
 use curvebook_doc::ProjectDocument;
+use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::{RichSpan, RichText, SpanSlope, SpanWeight, measure_text_pt, parse_markup};
 
@@ -174,12 +175,12 @@ pub fn resolve_model_equation_hit_bounds(scene: &ChartScene, bounds_pt: curveboo
 }
 
 fn sanitize_font_size(font_size_pt: f64) -> f64 {
-    if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt.clamp(4.0, 96.0) } else { DEFAULT_FONT_SIZE_PT }
+    if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt.clamp_or_lo(4.0, 96.0) } else { DEFAULT_FONT_SIZE_PT }
 }
 
 fn sanitize_padding(font_size: f64) -> (f64, f64) {
-    let pad_x = (font_size * 0.6).clamp(4.0, 10.0);
-    let pad_y = (font_size * 0.45).clamp(3.0, 8.0);
+    let pad_x = (font_size * 0.6).clamp_or_lo(4.0, 10.0);
+    let pad_y = (font_size * 0.45).clamp_or_lo(3.0, 8.0);
     (pad_x, pad_y)
 }
 
@@ -244,7 +245,7 @@ fn render_tex_box(scene: &mut ChartScene, bounds: RectPt, tex: &str, font_size: 
     };
 
     let measured_lines: Vec<LayoutBox> = lines.iter().map(|line| layout_nodes(line, root_ctx)).collect();
-    let line_gap = (font_size * 0.35).clamp(2.0, 6.0);
+    let line_gap = (font_size * 0.35).clamp_or_lo(2.0, 6.0);
     let max_row_w = measured_lines.iter().map(|r| r.width).fold(0.0_f64, f64::max);
     let total_h: f64 = measured_lines.iter().map(|r| r.height + r.depth).sum::<f64>() + (measured_lines.len().saturating_sub(1) as f64) * line_gap;
 

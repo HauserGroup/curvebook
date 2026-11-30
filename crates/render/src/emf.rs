@@ -6,6 +6,7 @@
 //! labels, optional bottom-up BGRA `EMR_STRETCHDIBITS` bitmaps, and clean `EMR_DELETEOBJECT`
 //! handle lifecycle management.
 
+use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 
 use curvebook_chart::{
@@ -883,9 +884,9 @@ impl EmfWriter {
         let max_scale = (2048.0 / aabb.width.max(1e-3)).min(2048.0 / aabb.height.max(1e-3));
         let scale = nat_scale.min(max_scale).max(1e-3);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let bw = (aabb.width * scale).ceil().clamp(1.0, 2048.0) as u32;
+        let bw = (aabb.width * scale).ceil().clamp_or_lo(1.0, 2048.0) as u32;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let bh = (aabb.height * scale).ceil().clamp(1.0, 2048.0) as u32;
+        let bh = (aabb.height * scale).ceil().clamp_or_lo(1.0, 2048.0) as u32;
         let sx = f64::from(bw) / aabb.width;
         let sy = f64::from(bh) / aabb.height;
 
@@ -1202,7 +1203,7 @@ fn scale_logical(val_pt: f64) -> i32 {
         return 0;
     }
     let scaled = (val_pt * LOGICAL_SCALE).round();
-    scaled.clamp(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32
+    scaled.clamp_or_lo(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32
 }
 
 fn point_to_logical(pt: PointPt) -> (i32, i32) {
@@ -1222,7 +1223,7 @@ fn pt_to_dev_px(pt: f64) -> i32 {
         return 0;
     }
     let dev = (pt * REF_DPI / 72.0).round();
-    dev.clamp(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32
+    dev.clamp_or_lo(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32
 }
 
 fn pt_to_himetric(pt: f64) -> i32 {
@@ -1230,7 +1231,7 @@ fn pt_to_himetric(pt: f64) -> i32 {
         return 0;
     }
     let hmm = (pt * 2540.0 / 72.0).round();
-    hmm.clamp(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32
+    hmm.clamp_or_lo(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32
 }
 
 const fn point_is_finite(pt: PointPt) -> bool {

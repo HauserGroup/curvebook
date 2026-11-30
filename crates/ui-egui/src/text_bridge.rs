@@ -6,6 +6,8 @@
 //!   clean-room glyph outlines).
 //! - Native `egui` shell rendering consumes shaped metrics and fonts via `egui_shell::fonts`.
 
+#[cfg(any(test, feature = "test-support"))]
+use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::{RichText, SpanSlope, SpanWeight, TextDirection};
 use serde::{Deserialize, Serialize};
@@ -85,7 +87,7 @@ impl UiTextStyle {
 
     #[cfg(any(test, feature = "test-support"))]
     fn clamped_size_px(&self) -> f64 {
-        if self.size_px.is_finite() && self.size_px > 0.0 { self.size_px.clamp(6.0, 96.0) } else { 13.0 }
+        if self.size_px.is_finite() && self.size_px > 0.0 { self.size_px.clamp_or_lo(6.0, 96.0) } else { 13.0 }
     }
 }
 
@@ -137,6 +139,7 @@ pub use desktop::DesktopTextMeasurer;
 
 #[cfg(any(test, feature = "test-support"))]
 mod desktop {
+    use curvebook_math::SafeClamp;
     use std::collections::BTreeMap;
     use std::sync::OnceLock;
 
@@ -380,7 +383,7 @@ mod desktop {
         }
         let rich = RichText::plain(ch.to_string());
         let m = measure_text_pt(&rich, 10.0);
-        (m.width_pt / 10.0).clamp(0.45, 1.05)
+        (m.width_pt / 10.0).clamp_or_lo(0.45, 1.05)
     }
 
     fn has_cleanroom_outline(ch: char) -> bool {

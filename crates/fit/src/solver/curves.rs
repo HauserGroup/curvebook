@@ -5,6 +5,7 @@
 //! - Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
 //! - Brent, R. P. (1973). *Algorithms for Minimization without Derivatives*. Prentice-Hall.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
@@ -110,7 +111,7 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
 
     for i in 0..n_grid {
         let frac = (i as f64) / ((n_grid - 1) as f64);
-        let x = if use_log { (log_min + frac * log_span).exp().clamp(x_min, x_max) } else { x_min + frac * (x_max - x_min) };
+        let x = if use_log { (log_min + frac * log_span).exp().clamp_or_lo(x_min, x_max) } else { x_min + frac * (x_max - x_min) };
         let Some(y) = ctx.model.eval(&[x], ctx.ds_params, model_ds_idx) else {
             continue;
         };
@@ -786,7 +787,7 @@ fn build_scan_grid(lo: f64, hi: f64, anchor: Option<f64>) -> Vec<f64> {
             let ln_lo = pos_lo.ln();
             let ln_span = hi.ln() - ln_lo;
             for i in 0..=log_steps {
-                let x = (ln_lo + (i as f64) / (log_steps as f64) * ln_span).exp().clamp(pos_lo, hi);
+                let x = (ln_lo + (i as f64) / (log_steps as f64) * ln_span).exp().clamp_or_lo(pos_lo, hi);
                 if x.is_finite() && x >= lo && x <= hi {
                     grid.push(x);
                 }

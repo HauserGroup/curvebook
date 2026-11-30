@@ -1,6 +1,7 @@
 //! Native OS clipboard multi-flavor bundles (`PDF`, `SVG`, `HTML`, `PNG`, `EMF`) and host
 //! pasteboard / print-spooler integration (`docs/evidence/platforms.md` `G10`, `G11`, `G13`).
 
+use curvebook_math::SafeClamp;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
@@ -54,8 +55,8 @@ impl ClipboardBundle {
         }
 
         let scale = f64::from(dpi) / 72.0;
-        let width_px = (scene.width_pt * scale).round().clamp(1.0, 8192.0) as u32;
-        let height_px = (scene.height_pt * scale).round().clamp(1.0, 8192.0) as u32;
+        let width_px = (scene.width_pt * scale).round().clamp_or_lo(1.0, 8192.0) as u32;
+        let height_px = (scene.height_pt * scale).round().clamp_or_lo(1.0, 8192.0) as u32;
 
         let pdf_opts = PdfExportOptions { title: Some(scene.title.clone()), ..PdfExportOptions::default() };
         let pdf_bytes = render_pdf(scene, &pdf_opts).map_err(|err| format!("clipboard PDF encode failed: {err}"))?;
@@ -1680,8 +1681,8 @@ const fn is_forbidden_filename_char(ch: char) -> bool {
 #[must_use]
 pub fn sanitize_filename_stem(raw: &str, separator: char, max_chars: usize, fallback: &str) -> String {
     let sep = if matches!(separator, '-' | '_') { separator } else { '_' };
-    let char_cap = max_chars.clamp(1, 128);
-    let byte_cap = char_cap.saturating_mul(2).clamp(16, 120);
+    let char_cap = max_chars.clamp_or_lo(1, 128);
+    let byte_cap = char_cap.saturating_mul(2).clamp_or_lo(16, 120);
     let mut out = String::with_capacity(raw.len().min(byte_cap));
     let mut count = 0usize;
 
@@ -1889,7 +1890,7 @@ pub fn submit_os_print_pdf_bytes(pdf_bytes: &[u8], printer: Option<&str>) -> Res
 #[cfg(not(target_arch = "wasm32"))]
 pub fn submit_os_print_pdf_bytes_with_copies(pdf_bytes: &[u8], printer: Option<&str>, copies: u16) -> Result<OsAdapterStatus, String> {
     let clean_printer = validate_printer_name(printer)?;
-    let candidates = os_print_candidates(clean_printer, copies.clamp(1, 999));
+    let candidates = os_print_candidates(clean_printer, copies.clamp_or_lo(1, 999));
     submit_os_print_bytes_with(&candidates, pdf_bytes)
 }
 
@@ -2129,7 +2130,7 @@ fn os_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn os_print_candidates(printer: Option<&str>, copies: u16) -> Vec<OsCommandCandidate> {
-    let clamped_copies = copies.clamp(1, 999);
+    let clamped_copies = copies.clamp_or_lo(1, 999);
     let copies_str = clamped_copies.to_string();
 
     let mut lp_args: Vec<String> = Vec::new();

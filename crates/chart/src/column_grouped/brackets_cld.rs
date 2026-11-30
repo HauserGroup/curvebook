@@ -1,5 +1,6 @@
 //! Pairwise significance bracket resolution/stacking and Compact Letter Display (CLD) overlays.
 
+use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
@@ -121,7 +122,7 @@ pub(crate) fn cld_reserved_top_margin_pt(spec: &GraphSpec) -> f64 {
     };
     let font = if cld.font_size_pt.is_finite() && cld.font_size_pt > 0.0 { cld.font_size_pt } else { 9.5 };
     let offset = if cld.offset_pt.is_finite() && cld.offset_pt >= 0.0 { cld.offset_pt } else { 6.0 };
-    (font + offset + 6.0).clamp(16.0, 34.0)
+    (font + offset + 6.0).clamp_or_lo(16.0, 34.0)
 }
 
 fn collect_cld_means_override(res: &curvebook_doc::ResultSheet, slot_metas: &[(usize, &str, &str, Option<f64>, f64)]) -> Option<Vec<(usize, f64)>> {

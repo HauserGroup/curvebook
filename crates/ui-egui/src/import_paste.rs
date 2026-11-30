@@ -1593,6 +1593,7 @@ fn extract_resultsheet_preview_grid(rs: &curvebook_doc::ResultSheet, active_tab_
                 .map(|rc| match rc {
                     ResultCell::Empty => Cell::empty(),
                     ResultCell::Number { value, .. } => Cell::number(*value),
+                    ResultCell::Integer(n) => Cell::number(*n as f64),
                     ResultCell::PValue { raw, .. } => Cell::number(*raw),
                     ResultCell::Text(s) => Cell::text(s.clone()),
                     ResultCell::Boolean(b) => Cell::number(if *b { 1.0 } else { 0.0 }),

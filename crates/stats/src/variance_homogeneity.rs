@@ -41,8 +41,8 @@ use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, enforce_summary_mode_matrix, extract_numeric_columns,
-    init_result_sheet, num_cell, push_scalar, sanitize_result_sheet_floats,
+    KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix,
+    extract_numeric_columns, init_result_sheet, num_cell, push_scalar, sanitize_result_sheet_floats,
 };
 use crate::error::StatsError;
 use crate::two_group::{LeveneTestResult, levene_variance_core};
@@ -127,8 +127,8 @@ pub fn run_levene_analysis(sheet: &DataSheet, spec: &AnalysisSpec, lt: &LeveneTe
         KvTabBuilder::new("levene-summary", "Homogeneity of variances", ResultTabKind::MainSummary, format!("{k} groups"))
             .text("Method", out.center.method_label())
             .text("Deviations from group", out.center.center_name())
-            .num("Number of groups", k as f64)
-            .num("Total N", total_n as f64)
+            .count("Number of groups", k)
+            .count("Total N", total_n)
             .num("F", out.test.f_statistic)
             .num("DFn", out.test.df_between)
             .num("DFd", out.test.df_within)
@@ -145,7 +145,7 @@ pub fn run_levene_analysis(sheet: &DataSheet, spec: &AnalysisSpec, lt: &LeveneTe
         "SD",
     ]);
     for g in &out.groups {
-        group_tab.push_row(g.label.clone(), [num_cell(g.n as f64), num_cell(g.center), num_cell(g.mean_abs_deviation), num_cell(g.sd)]);
+        group_tab.push_row(g.label.clone(), [count_cell(g.n), num_cell(g.center), num_cell(g.mean_abs_deviation), num_cell(g.sd)]);
     }
     group_tab.push_footnote(format!(
         "Absolute deviations |x - {}| per group; F is the one-way ANOVA F on these deviations with DFn = k - 1 and DFd = N - k.",

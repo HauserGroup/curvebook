@@ -2,11 +2,11 @@
 //! of user-facing strings, package descriptions, workflows, and packaging metadata (`AGENTS.md`).
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
-use flate2::read::GzDecoder;
+use flate2::read::{GzDecoder, ZlibDecoder};
 
 use crate::rust_lex::{ExtractedLiteral, RustLexer, count_newlines};
 use crate::scan_util::{
@@ -45,6 +45,7 @@ const BINARY_ASSET_EXT: &str =
     "png jpg jpeg gif webp bmp tif tiff ico icns avif svgz pdf eps icc icm cur ani ase aco ttf otf ttc woff woff2 eot pfb mp4 wav mp3";
 const MAX_DIST_FILE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_GZIP_INFLATE_BYTES: usize = 1_048_576;
+const MAX_SVG_DATA_URI_DEPTH: usize = 4;
 
 fn words_has(list: &str, needle: &str) -> bool {
     !needle.is_empty() && list.split_ascii_whitespace().any(|w| w == needle)
@@ -106,7 +107,11 @@ pub fn scan_repo_checked(root: &Path, files: &[String]) -> Result<Vec<BrandHit>,
             }
         } else if !handled {
             match decode_text_file(path, &bytes) {
-                Ok(Some(text)) => scan_file(path, &text, &mut hits),
+                Ok(Some(text)) => {
+                    if let Err(e) = scan_file_checked(path, &text, &mut hits) {
+                        errs.push(e);
+                    }
+                }
                 Ok(None) => {}
                 Err(e) => errs.push(e),
             }
@@ -216,10 +221,18 @@ pub(crate) fn mask_attributed_upstream_url<'a>(path: &str, text: &'a str, allow_
     Cow::Owned(out)
 }
 
-pub(crate) fn inflate_gzip_bounded(gz: &[u8]) -> Result<Vec<u8>, ()> {
+fn read_bounded<R: Read>(r: R) -> Result<Vec<u8>, ()> {
     let mut out = Vec::new();
-    GzDecoder::new(gz).take((MAX_GZIP_INFLATE_BYTES + 1) as u64).read_to_end(&mut out).map_err(|_| ())?;
+    r.take((MAX_GZIP_INFLATE_BYTES + 1) as u64).read_to_end(&mut out).map_err(|_| ())?;
     (out.len() <= MAX_GZIP_INFLATE_BYTES).then_some(out).ok_or(())
+}
+
+pub(crate) fn inflate_gzip_bounded(gz: &[u8]) -> Result<Vec<u8>, ()> {
+    read_bounded(GzDecoder::new(gz))
+}
+
+fn inflate_zlib_bounded(zlib: &[u8]) -> Result<Vec<u8>, ()> {
+    read_bounded(ZlibDecoder::new(zlib))
 }
 
 fn is_macos_ds_store(path: &str, bytes: &[u8]) -> bool {
@@ -228,31 +241,671 @@ fn is_macos_ds_store(path: &str, bytes: &[u8]) -> bool {
     matches!(leaf, "DS_Store" | ".DS_Store") && bytes.starts_with(b"\x00\x00\x00\x01Bud1")
 }
 
+fn detect_icon_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"icns") && bytes.len() >= 8 {
+        return Some("icns");
+    }
+    (bytes.len() >= 6 && matches!(&bytes[..4], [0, 0, 1, 0] | [0, 0, 2, 0])).then_some("ico")
+}
+
+fn detect_raster_format_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("jpg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.starts_with(b"II\x2A\x00") || bytes.starts_with(b"MM\x00\x2A") || bytes.starts_with(b"II\x2B\x00") || bytes.starts_with(b"MM\x00\x2B") {
+        return Some("tif");
+    }
+    (bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && matches!(&bytes[8..12], b"avif" | b"avis")).then_some("avif")
+}
+
+/// Detect raster, icon, or document asset formats by magic header bytes (for extension-mismatched files).
+pub(crate) fn detect_binary_asset_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("png");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("gif");
+    }
+    if bytes.get(..bytes.len().min(1024)).is_some_and(|h| h.windows(5).any(|w| w == b"%PDF-")) {
+        return Some("pdf");
+    }
+    detect_raster_format_magic(bytes).or_else(|| detect_icon_magic(bytes))
+}
+
+fn latin1_to_string(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| if b == 0 { '\n' } else { char::from(b) }).collect()
+}
+
+fn scan_binary_ascii_runs(source: &str, line: usize, bytes: &[u8], out: &mut Vec<BrandHit>) {
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if !(bytes[idx].is_ascii_graphic() || bytes[idx] == b' ') {
+            idx += 1;
+            continue;
+        }
+        let start = idx;
+        while idx < bytes.len() && (bytes[idx].is_ascii_graphic() || bytes[idx] == b' ') {
+            idx += 1;
+        }
+        if idx - start >= 3
+            && let Ok(run) = std::str::from_utf8(&bytes[start..idx])
+        {
+            check_single_string_with_extra(source, line, run, PrismPolicy::Strict, true, out);
+        }
+    }
+}
+
+fn scan_metadata_blob(source: &str, idx: usize, payload: &[u8], out: &mut Vec<BrandHit>) {
+    if payload.windows(10).any(|w| w == b"<x:xmpmeta")
+        || payload.windows(9).any(|w| w == b"<?xpacket")
+        || payload.windows(8).any(|w| w == b"<rdf:RDF")
+    {
+        let xml = String::from_utf8_lossy(payload);
+        scan_xml_text_fragment(source, idx, &xml, false, out);
+    }
+    scan_binary_ascii_runs(source, idx, payload, out);
+    if payload.contains(&0) {
+        let stripped: Vec<u8> = payload.iter().copied().filter(|&b| b != 0).collect();
+        scan_binary_ascii_runs(source, idx, &stripped, out);
+    }
+}
+
+pub(crate) fn check_png_metadata_checked(source: &str, png_bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if !png_bytes.starts_with(PNG_SIG) {
+        return Err(format!("cannot scan {source}: invalid PNG magic signature"));
+    }
+    let (mut out, mut pos, mut chunk_idx) = (Vec::new(), 8usize, 0usize);
+    while pos < png_bytes.len() {
+        if pos + 12 > png_bytes.len() {
+            return Err(format!("cannot scan {source}: truncated PNG chunk header at offset {pos}"));
+        }
+        chunk_idx += 1;
+        let chunk_len = u32::from_be_bytes([png_bytes[pos], png_bytes[pos + 1], png_bytes[pos + 2], png_bytes[pos + 3]]) as usize;
+        let ctype = &png_bytes[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let data_end = data_start
+            .checked_add(chunk_len)
+            .filter(|&end| end.checked_add(4).is_some_and(|w| w <= png_bytes.len()))
+            .ok_or_else(|| format!("cannot scan {source}: truncated PNG chunk {chunk_idx}"))?;
+        let cdata = &png_bytes[data_start..data_end];
+        match ctype {
+            b"tEXt" => check_single_string_with_extra(source, chunk_idx, &latin1_to_string(cdata), PrismPolicy::Strict, true, &mut out),
+            b"zTXt" => {
+                let nul = cdata.iter().position(|&b| b == 0).ok_or_else(|| format!("cannot scan {source}: malformed PNG zTXt chunk {chunk_idx}"))?;
+                check_single_string_with_extra(source, chunk_idx, &latin1_to_string(&cdata[..nul]), PrismPolicy::Strict, true, &mut out);
+                let &method = cdata.get(nul + 1).ok_or_else(|| format!("cannot scan {source}: truncated PNG zTXt chunk {chunk_idx}"))?;
+                if method != 0 {
+                    return Err(format!("cannot scan {source}: unsupported PNG zTXt compression method {method} in chunk {chunk_idx}"));
+                }
+                let raw = inflate_zlib_bounded(cdata.get(nul + 2..).unwrap_or(&[]))
+                    .map_err(|()| format!("cannot scan {source}: corrupt or oversized PNG zTXt chunk {chunk_idx}"))?;
+                check_single_string_with_extra(source, chunk_idx, &latin1_to_string(&raw), PrismPolicy::Strict, true, &mut out);
+            }
+            b"iTXt" => check_png_itxt_chunk(source, chunk_idx, cdata, &mut out)?,
+            _ => {}
+        }
+        pos = data_end + 4;
+    }
+    Ok(out)
+}
+
+fn check_png_itxt_chunk(source: &str, chunk_idx: usize, cdata: &[u8], out: &mut Vec<BrandHit>) -> Result<(), String> {
+    let nul1 = cdata.iter().position(|&b| b == 0).ok_or_else(|| format!("cannot scan {source}: malformed PNG iTXt chunk {chunk_idx}"))?;
+    check_single_string_with_extra(source, chunk_idx, &latin1_to_string(&cdata[..nul1]), PrismPolicy::Strict, true, out);
+    let comp_flag = *cdata.get(nul1 + 1).ok_or_else(|| format!("cannot scan {source}: truncated PNG iTXt chunk {chunk_idx}"))?;
+    let comp_method = *cdata.get(nul1 + 2).ok_or_else(|| format!("cannot scan {source}: truncated PNG iTXt chunk {chunk_idx}"))?;
+    let rest_lang = cdata.get(nul1 + 3..).ok_or_else(|| format!("cannot scan {source}: truncated PNG iTXt chunk {chunk_idx}"))?;
+    let nul2 = rest_lang.iter().position(|&b| b == 0).ok_or_else(|| format!("cannot scan {source}: malformed PNG iTXt chunk {chunk_idx}"))?;
+    let rest_trans = rest_lang.get(nul2 + 1..).ok_or_else(|| format!("cannot scan {source}: truncated PNG iTXt chunk {chunk_idx}"))?;
+    let nul3 = rest_trans.iter().position(|&b| b == 0).ok_or_else(|| format!("cannot scan {source}: malformed PNG iTXt chunk {chunk_idx}"))?;
+    check_single_string_with_extra(source, chunk_idx, &String::from_utf8_lossy(&rest_trans[..nul3]), PrismPolicy::Strict, true, out);
+    let payload = rest_trans.get(nul3 + 1..).unwrap_or(&[]);
+    let decoded = match comp_flag {
+        0 => None,
+        1 => {
+            if comp_method != 0 {
+                return Err(format!("cannot scan {source}: unsupported PNG iTXt compression method {comp_method} in chunk {chunk_idx}"));
+            }
+            Some(inflate_zlib_bounded(payload).map_err(|()| format!("cannot scan {source}: corrupt or oversized PNG iTXt chunk {chunk_idx}"))?)
+        }
+        _ => return Err(format!("cannot scan {source}: invalid PNG iTXt compression flag {comp_flag} in chunk {chunk_idx}")),
+    };
+    let text = String::from_utf8_lossy(decoded.as_deref().unwrap_or(payload));
+    check_single_string_with_extra(source, chunk_idx, &text, PrismPolicy::Strict, true, out);
+    Ok(())
+}
+
+pub(crate) fn check_icon_container_metadata_checked(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    let mut out = Vec::new();
+    if bytes.starts_with(b"icns") && bytes.len() >= 8 {
+        let total_len = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+        if total_len < 8 || total_len > bytes.len() {
+            return Err(format!("cannot scan {source}: truncated or invalid ICNS header length {total_len}"));
+        }
+        let (mut pos, mut chunk_idx) = (8usize, 0usize);
+        while pos < total_len {
+            let hdr = bytes.get(pos..pos + 8).ok_or_else(|| format!("cannot scan {source}: truncated ICNS chunk header at offset {pos}"))?;
+            chunk_idx += 1;
+            let len = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+            if len < 8 || pos.checked_add(len).is_none_or(|end| end > total_len) {
+                return Err(format!("cannot scan {source}: truncated or invalid ICNS chunk {chunk_idx}"));
+            }
+            let payload = &bytes[pos + 8..pos + len];
+            if payload.starts_with(PNG_SIG) {
+                out.extend(check_png_metadata_checked(&format!("{source}#icns_png{chunk_idx}"), payload)?);
+            } else if matches!(&hdr[..4], b"info" | b"name" | b"icnV") {
+                let tag = String::from_utf8_lossy(&hdr[..4]);
+                scan_binary_ascii_runs(&format!("{source}#icns_{tag}"), chunk_idx, payload, &mut out);
+            }
+            pos += len;
+        }
+        return Ok(out);
+    }
+    if bytes.len() >= 6 && matches!(&bytes[..4], [0, 0, 1, 0] | [0, 0, 2, 0]) {
+        let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+        let dir_end =
+            count.checked_mul(16).and_then(|n| 6usize.checked_add(n)).ok_or_else(|| format!("cannot scan {source}: ICO directory overflow"))?;
+        if count == 0 || dir_end > bytes.len() {
+            return Err(format!("cannot scan {source}: truncated or empty ICO directory ({count} entries)"));
+        }
+        for idx in 0..count {
+            let e = 6 + idx * 16;
+            let img_size = u32::from_le_bytes([bytes[e + 8], bytes[e + 9], bytes[e + 10], bytes[e + 11]]) as usize;
+            let img_off = u32::from_le_bytes([bytes[e + 12], bytes[e + 13], bytes[e + 14], bytes[e + 15]]) as usize;
+            let img_end = img_off
+                .checked_add(img_size)
+                .filter(|&end| img_size > 0 && end <= bytes.len())
+                .ok_or_else(|| format!("cannot scan {source}: truncated ICO entry {}", idx + 1))?;
+            let payload = &bytes[img_off..img_end];
+            if payload.starts_with(PNG_SIG) {
+                out.extend(check_png_metadata_checked(&format!("{source}#png{}", idx + 1), payload)?);
+            }
+        }
+        return Ok(out);
+    }
+    Err(format!("cannot scan {source}: invalid ICO/ICNS container signature"))
+}
+
+pub(crate) fn check_gif_metadata_checked(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
+    if !(bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) || bytes.len() < 13 {
+        return Err(format!("cannot scan {source}: invalid GIF magic signature"));
+    }
+    let gct_len = if (bytes[10] & 0x80) != 0 { 3usize * (1usize << ((bytes[10] & 0x07) + 1)) } else { 0 };
+    let (mut out, mut pos, mut ext_idx) = (Vec::new(), 13usize.saturating_add(gct_len), 0usize);
+    while let Some(&intro) = bytes.get(pos) {
+        pos += 1;
+        match intro {
+            0x3B => break,
+            0x21 => {
+                let Some(&label) = bytes.get(pos) else { break };
+                pos += 1;
+                let data = read_gif_subblocks(bytes, &mut pos);
+                if matches!(label, 0xFE | 0xFF) {
+                    ext_idx += 1;
+                    check_single_string_with_extra(
+                        &format!("{source}#gif_ext{ext_idx}"),
+                        ext_idx,
+                        &String::from_utf8_lossy(&data),
+                        PrismPolicy::Strict,
+                        true,
+                        &mut out,
+                    );
+                }
+            }
+            0x2C => {
+                let Some(desc) = bytes.get(pos..pos + 9) else { break };
+                let lct_len = if (desc[8] & 0x80) != 0 { 3usize * (1usize << ((desc[8] & 0x07) + 1)) } else { 0 };
+                pos = pos.saturating_add(9).saturating_add(lct_len);
+                if pos >= bytes.len() {
+                    break;
+                }
+                pos += 1;
+                let _ = read_gif_subblocks(bytes, &mut pos);
+            }
+            _ => break,
+        }
+    }
+    Ok(out)
+}
+
+fn read_gif_subblocks(bytes: &[u8], pos: &mut usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    while let Some(&sub_len) = bytes.get(*pos) {
+        *pos += 1;
+        if sub_len == 0 {
+            break;
+        }
+        let n = usize::from(sub_len);
+        let Some(chunk) = bytes.get(*pos..*pos + n) else {
+            *pos = bytes.len();
+            break;
+        };
+        buf.extend_from_slice(chunk);
+        *pos += n;
+    }
+    buf
+}
+
+pub(crate) fn check_raster_metadata_checked(source: &str, ext: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
+    match ext {
+        "jpg" | "jpeg" => check_jpeg_metadata(source, bytes),
+        "webp" => check_webp_metadata(source, bytes),
+        "tif" | "tiff" => check_tiff_metadata(source, bytes),
+        "avif" => {
+            if bytes.len() < 12 || &bytes[4..8] != b"ftyp" || !matches!(&bytes[8..12], b"avif" | b"avis") {
+                return Err(format!("cannot scan {source}: invalid AVIF/ISOBMFF magic signature"));
+            }
+            let mut out = Vec::new();
+            scan_isobmff_boxes(source, bytes, bytes, 0, &mut out)?;
+            Ok(out)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn check_jpeg_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return Err(format!("cannot scan {source}: invalid JPEG magic signature"));
+    }
+    let (mut out, mut pos, mut seg_idx) = (Vec::new(), 2usize, 0usize);
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos] != 0xFF {
+            pos += 1;
+        }
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        let Some(&marker) = bytes.get(pos) else { break };
+        pos += 1;
+        if matches!(marker, 0xD9 | 0xDA) {
+            break;
+        }
+        if matches!(marker, 0x00 | 0x01 | 0xD0..=0xD8) {
+            continue;
+        }
+        let len_b = bytes.get(pos..pos + 2).ok_or_else(|| format!("cannot scan {source}: truncated JPEG segment length for 0x{marker:02X}"))?;
+        let seg_len = usize::from(u16::from_be_bytes([len_b[0], len_b[1]]));
+        if seg_len < 2 || pos.checked_add(seg_len).is_none_or(|end| end > bytes.len()) {
+            return Err(format!("cannot scan {source}: truncated JPEG segment 0x{marker:02X}"));
+        }
+        if marker == 0xFE || (0xE1..=0xEF).contains(&marker) {
+            seg_idx += 1;
+            let payload = &bytes[pos + 2..pos + seg_len];
+            let seg_src = format!("{source}#jpeg_seg{seg_idx}");
+            scan_metadata_blob(&seg_src, seg_idx, payload, &mut out);
+            if let Some(tiff_bytes) = payload.strip_prefix(b"Exif\0\0")
+                && tiff_bytes.len() >= 8
+            {
+                out.extend(check_tiff_metadata(&format!("{seg_src}_exif"), tiff_bytes)?);
+            }
+        }
+        pos += seg_len;
+    }
+    Ok(out)
+}
+
+fn check_webp_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Err(format!("cannot scan {source}: invalid WebP magic signature"));
+    }
+    let (mut out, mut pos, mut chunk_idx) = (Vec::new(), 12usize, 0usize);
+    while let Some(hdr) = bytes.get(pos..pos + 8) {
+        chunk_idx += 1;
+        let fourcc = &hdr[..4];
+        let chunk_len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+        let data_start = pos + 8;
+        let data_end = data_start
+            .checked_add(chunk_len)
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| format!("cannot scan {source}: truncated WebP chunk {chunk_idx}"))?;
+        if matches!(fourcc, b"EXIF" | b"XMP " | b"ICCP") {
+            let chunk = &bytes[data_start..data_end];
+            let chunk_src = format!("{source}#webp_{}", String::from_utf8_lossy(fourcc).trim());
+            scan_metadata_blob(&chunk_src, chunk_idx, chunk, &mut out);
+            if fourcc == b"EXIF" {
+                let tiff = chunk.strip_prefix(b"Exif\0\0").unwrap_or(chunk);
+                if tiff.starts_with(b"II\x2A\x00") || tiff.starts_with(b"MM\x00\x2A") {
+                    out.extend(check_tiff_metadata(&format!("{chunk_src}_tiff"), tiff)?);
+                }
+            }
+        }
+        pos = data_end.saturating_add(chunk_len & 1);
+    }
+    Ok(out)
+}
+
+fn check_tiff_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
+    let little = if bytes.starts_with(b"II\x2A\x00") || bytes.starts_with(b"II\x2B\x00") {
+        true
+    } else if bytes.starts_with(b"MM\x00\x2A") || bytes.starts_with(b"MM\x00\x2B") {
+        false
+    } else {
+        return Err(format!("cannot scan {source}: invalid TIFF magic signature"));
+    };
+    let mut out = Vec::new();
+    if (bytes[2] == 0x2A || bytes[3] == 0x2A) && bytes.len() >= 8 {
+        let u16_at = |off: usize| -> Option<u16> {
+            let s = bytes.get(off..off + 2)?;
+            Some(if little { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) })
+        };
+        let u32_at = |off: usize| -> Option<u32> {
+            let s = bytes.get(off..off + 4)?;
+            Some(if little { u32::from_le_bytes([s[0], s[1], s[2], s[3]]) } else { u32::from_be_bytes([s[0], s[1], s[2], s[3]]) })
+        };
+        let (mut queue, mut visited) = (vec![u32_at(4).unwrap_or(0) as usize], BTreeSet::new());
+        while let Some(ifd) = queue.pop() {
+            if ifd == 0 || !visited.insert(ifd) || visited.len() > 64 {
+                continue;
+            }
+            if ifd + 2 > bytes.len() {
+                return Err(format!("cannot scan {source}: truncated TIFF IFD at offset {ifd}"));
+            }
+            let count = usize::from(u16_at(ifd).unwrap_or(0));
+            for idx in 0..count.min(256) {
+                let off = ifd + 2 + idx * 12;
+                let (Some(tag), Some(ty), Some(cnt)) = (u16_at(off), u16_at(off + 2), u32_at(off + 4)) else { break };
+                if matches!(tag, 330 | 34665 | 34853 | 40965) && matches!(ty, 4 | 13) && (1..=16).contains(&cnt) {
+                    if cnt == 1 {
+                        if let Some(sub) = u32_at(off + 8) {
+                            queue.push(sub as usize);
+                        }
+                    } else if let Some(arr) = u32_at(off + 8).map(|v| v as usize) {
+                        for k in 0..cnt as usize {
+                            if let Some(sub) = u32_at(arr + k * 4) {
+                                queue.push(sub as usize);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let is_meta = matches!(ty, 2 | 129)
+                    || matches!(tag, 270 | 271 | 272 | 305 | 315 | 700 | 33432 | 33723 | 37510 | 40091..=40095 | 42016 | 42032..=42037);
+                if is_meta && (1..=4 * 1024 * 1024).contains(&cnt) {
+                    let byte_len = cnt as usize;
+                    let slice = if byte_len <= 4 {
+                        bytes.get(off + 8..off + 8 + byte_len)
+                    } else {
+                        u32_at(off + 8).and_then(|v| (v as usize).checked_add(byte_len).and_then(|e| bytes.get(v as usize..e)))
+                    };
+                    if let Some(payload) = slice {
+                        scan_metadata_blob(&format!("{source}#tiff_tag{tag}"), usize::from(tag), payload, &mut out);
+                    }
+                }
+            }
+            if let Some(next) = u32_at(ifd + 2 + count * 12)
+                && next != 0
+            {
+                queue.push(next as usize);
+            }
+        }
+    }
+    Ok(out)
+}
+
+type IsobmffBox<'a> = (&'a [u8; 4], &'a [u8]);
+
+fn parse_isobmff_boxes<'a>(source: &str, bytes: &'a [u8]) -> Result<Vec<IsobmffBox<'a>>, String> {
+    let (mut boxes, mut pos) = (Vec::new(), 0usize);
+    while pos < bytes.len() {
+        let hdr = bytes.get(pos..pos + 8).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF box header at offset {pos}"))?;
+        let size32 = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+        let box_type: &[u8; 4] = hdr[4..8].try_into().map_err(|_| format!("cannot scan {source}: invalid ISOBMFF box header"))?;
+        let (hdr_len, box_size) = if size32 == 0 {
+            (8usize, bytes.len().saturating_sub(pos))
+        } else if size32 == 1 {
+            let ext = bytes.get(pos + 8..pos + 16).ok_or_else(|| format!("cannot scan {source}: truncated 64-bit ISOBMFF box size"))?;
+            let sz = usize::try_from(u64::from_be_bytes([ext[0], ext[1], ext[2], ext[3], ext[4], ext[5], ext[6], ext[7]]))
+                .map_err(|_| format!("cannot scan {source}: oversized 64-bit ISOBMFF box size"))?;
+            (16usize, sz)
+        } else {
+            (8usize, size32)
+        };
+        if box_size < hdr_len || pos.checked_add(box_size).is_none_or(|end| end > bytes.len()) {
+            return Err(format!("cannot scan {source}: truncated or invalid ISOBMFF box `{}`", String::from_utf8_lossy(box_type)));
+        }
+        boxes.push((box_type, &bytes[pos + hdr_len..pos + box_size]));
+        pos += box_size;
+    }
+    Ok(boxes)
+}
+
+fn read_be_uint(bytes: &[u8], pos: &mut usize, size: u8) -> Option<u64> {
+    match size {
+        0 => Some(0),
+        4 => {
+            let s = bytes.get(*pos..*pos + 4)?;
+            *pos += 4;
+            Some(u64::from(u32::from_be_bytes([s[0], s[1], s[2], s[3]])))
+        }
+        8 => {
+            let s = bytes.get(*pos..*pos + 8)?;
+            *pos += 8;
+            Some(u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+        }
+        _ => None,
+    }
+}
+
+fn parse_iinf_metadata_items(source: &str, iinf_body: &[u8]) -> Result<BTreeMap<u32, [u8; 4]>, String> {
+    let mut items = BTreeMap::new();
+    let &version = iinf_body.first().ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `iinf` box"))?;
+    let children = iinf_body
+        .get(if version == 0 { 6usize } else { 8usize }..)
+        .ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `iinf` header"))?;
+    for (btype, body) in parse_isobmff_boxes(source, children)? {
+        if btype != b"infe" {
+            continue;
+        }
+        let &ver = body.first().ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `infe` box"))?;
+        if ver < 2 {
+            continue;
+        }
+        let (item_id, type_off) = if ver == 2 {
+            let h = body.get(4..12).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `infe` v2"))?;
+            (u32::from(u16::from_be_bytes([h[0], h[1]])), 8usize)
+        } else {
+            let h = body.get(4..14).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `infe` v3"))?;
+            (u32::from_be_bytes([h[0], h[1], h[2], h[3]]), 10usize)
+        };
+        let ts = body.get(type_off..type_off + 4).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `infe` item_type"))?;
+        let itype = [ts[0], ts[1], ts[2], ts[3]];
+        if matches!(&itype, b"Exif" | b"mime" | b"uri ") {
+            items.insert(item_id, itype);
+        }
+    }
+    Ok(items)
+}
+
+fn scan_iloc_metadata_items(
+    source: &str,
+    iloc: &[u8],
+    meta_items: &BTreeMap<u32, [u8; 4]>,
+    full_file: &[u8],
+    idat_body: Option<&[u8]>,
+    out: &mut Vec<BrandHit>,
+) -> Result<(), String> {
+    const MAX_ILOC_ITEMS: u32 = 4096;
+    const MAX_ILOC_ITEM_BYTES: usize = 16 * 1024 * 1024;
+    if iloc.len() < 8 {
+        return Err(format!("cannot scan {source}: truncated ISOBMFF `iloc` box"));
+    }
+    let (ver, off_sz, len_sz, base_sz) = (iloc[0], (iloc[4] >> 4) & 0xF, iloc[4] & 0xF, (iloc[5] >> 4) & 0xF);
+    let idx_sz = if ver == 1 || ver == 2 { iloc[5] & 0xF } else { 0 };
+    if ![off_sz, len_sz, base_sz, idx_sz].iter().all(|s| matches!(s, 0 | 4 | 8)) {
+        return Err(format!("cannot scan {source}: invalid ISOBMFF `iloc` field sizes"));
+    }
+    let mut pos = 6usize;
+    let take_u16_or_u32 = |p: &mut usize, is32: bool, what: &str| -> Result<u32, String> {
+        if is32 {
+            let s = iloc.get(*p..*p + 4).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` {what}"))?;
+            *p += 4;
+            Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+        } else {
+            let s = iloc.get(*p..*p + 2).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` {what}"))?;
+            *p += 2;
+            Ok(u32::from(u16::from_be_bytes([s[0], s[1]])))
+        }
+    };
+    let item_count = take_u16_or_u32(&mut pos, ver >= 2, "item_count")?;
+    if item_count > MAX_ILOC_ITEMS {
+        return Err(format!("cannot scan {source}: ISOBMFF `iloc` item_count {item_count} exceeds limit {MAX_ILOC_ITEMS}"));
+    }
+    for _ in 0..item_count {
+        let item_id = take_u16_or_u32(&mut pos, ver >= 2, "item_id")?;
+        let method = if ver == 1 || ver == 2 {
+            let s = iloc.get(pos..pos + 2).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` method"))?;
+            pos += 2;
+            u16::from_be_bytes([s[0], s[1]]) & 0xF
+        } else {
+            0
+        };
+        if iloc.get(pos..pos + 2).is_none() {
+            return Err(format!("cannot scan {source}: truncated `iloc` data_reference_index"));
+        }
+        pos += 2;
+        let base_off = read_be_uint(iloc, &mut pos, base_sz).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` base_offset"))?;
+        let ext_cnt_b = iloc.get(pos..pos + 2).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` extent_count"))?;
+        pos += 2;
+        let wanted = meta_items.get(&item_id).copied();
+        let backing = match (wanted.is_some(), method) {
+            (false, _) => None,
+            (true, 0) => Some(full_file),
+            (true, 1) => Some(idat_body.ok_or_else(|| format!("cannot scan {source}: `iloc` references missing `idat` box"))?),
+            (true, other) => return Err(format!("cannot scan {source}: unsupported ISOBMFF `iloc` construction_method {other} for item {item_id}")),
+        };
+        let mut payload = Vec::new();
+        for _ in 0..u16::from_be_bytes([ext_cnt_b[0], ext_cnt_b[1]]) {
+            if ver == 1 || ver == 2 {
+                let _ = read_be_uint(iloc, &mut pos, idx_sz).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` extent_index"))?;
+            }
+            let ext_off = read_be_uint(iloc, &mut pos, off_sz).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` extent_offset"))?;
+            let ext_len = read_be_uint(iloc, &mut pos, len_sz).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` extent_length"))?;
+            if let Some(bk) = backing {
+                let abs_off = usize::try_from(base_off.checked_add(ext_off).ok_or_else(|| format!("cannot scan {source}: `iloc` offset overflow"))?)
+                    .map_err(|_| format!("cannot scan {source}: `iloc` offset overflow"))?;
+                if abs_off > bk.len() {
+                    return Err(format!("cannot scan {source}: out-of-bounds ISOBMFF `iloc` offset for item {item_id}"));
+                }
+                let end = if len_sz == 0 || ext_len == 0 {
+                    bk.len()
+                } else {
+                    let len = usize::try_from(ext_len).map_err(|_| format!("cannot scan {source}: `iloc` extent too large"))?;
+                    abs_off
+                        .checked_add(len)
+                        .filter(|&e| e <= bk.len())
+                        .ok_or_else(|| format!("cannot scan {source}: out-of-bounds ISOBMFF `iloc` extent for item {item_id}"))?
+                };
+                if payload.len().saturating_add(end - abs_off) > MAX_ILOC_ITEM_BYTES {
+                    return Err(format!("cannot scan {source}: ISOBMFF `iloc` item {item_id} exceeds {MAX_ILOC_ITEM_BYTES} B limit"));
+                }
+                payload.extend_from_slice(&bk[abs_off..end]);
+            }
+        }
+        if let Some(itype) = wanted
+            && !payload.is_empty()
+        {
+            let item_src = format!("{source}#avif_item{item_id}");
+            scan_metadata_blob(&item_src, item_id as usize, &payload, out);
+            if &itype == b"Exif" && payload.len() >= 4 {
+                let tiff_off = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+                if let Some(tiff_bytes) = 4usize.checked_add(tiff_off).and_then(|s| payload.get(s..))
+                    && tiff_bytes.len() >= 8
+                {
+                    out.extend(check_tiff_metadata(&format!("{item_src}_exif"), tiff_bytes)?);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn scan_isobmff_boxes(source: &str, full_file: &[u8], bytes: &[u8], depth: usize, out: &mut Vec<BrandHit>) -> Result<(), String> {
+    if depth >= 4 {
+        return Ok(());
+    }
+    for (idx, (box_type, body)) in parse_isobmff_boxes(source, bytes)?.into_iter().enumerate() {
+        let box_idx = idx + 1;
+        match box_type {
+            b"meta" => {
+                let children = body.get(4..).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `meta` box"))?;
+                let child_boxes = parse_isobmff_boxes(source, children)?;
+                let (mut iinf, mut iloc, mut idat) = (BTreeMap::new(), None, None);
+                for (ct, cb) in &child_boxes {
+                    match *ct {
+                        b"iinf" => iinf.extend(parse_iinf_metadata_items(source, cb)?),
+                        b"iloc" => iloc = Some(cb),
+                        b"idat" => idat = Some(cb),
+                        _ => {}
+                    }
+                }
+                if !iinf.is_empty()
+                    && let Some(il) = iloc
+                {
+                    scan_iloc_metadata_items(source, il, &iinf, full_file, idat.copied(), out)?;
+                }
+                scan_isobmff_boxes(source, full_file, children, depth + 1, out)?;
+            }
+            b"udta" | b"ilst" | b"iprp" | b"ipco" => scan_isobmff_boxes(source, full_file, body, depth + 1, out)?,
+            b"xml " | b"bxml" | b"uuid" | b"Exif" | b"idat" | b"data" => {
+                scan_metadata_blob(&format!("{source}#avif_{}", String::from_utf8_lossy(box_type).trim()), box_idx, body, out);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn try_scan_doc_binary_metadata(path: &str, ext: &str, bytes: &[u8], allow_packaged: bool, hits: &mut Vec<BrandHit>) -> Result<bool, String> {
-    if ext == "pdf" || bytes.starts_with(b"%PDF-") {
-        hits.extend(check_pdf_metadata_checked(path, bytes)?);
-        return Ok(true);
+    let effective = match ext {
+        "png" | "ico" | "icns" | "gif" | "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "avif" | "pdf" | "svgz" => Some(ext),
+        _ if is_macos_ds_store(path, bytes) => Some("ds_store"),
+        _ => detect_binary_asset_magic(bytes).or_else(|| (bytes.starts_with(&[0x1F, 0x8B]) && is_binary_asset_ext(path)).then_some("svgz")),
+    };
+    let Some(kind) = effective else {
+        return Ok(false);
+    };
+    match kind {
+        "png" => hits.extend(check_png_metadata_checked(path, bytes)?),
+        "ico" | "icns" => hits.extend(check_icon_container_metadata_checked(path, bytes)?),
+        "gif" => hits.extend(check_gif_metadata_checked(path, bytes)?),
+        "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "avif" => hits.extend(check_raster_metadata_checked(path, kind, bytes)?),
+        "pdf" => hits.extend(check_pdf_metadata_checked(path, bytes)?),
+        "ds_store" => {
+            let ascii_runs: String = bytes.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { char::from(b) } else { '\n' }).collect();
+            let nul_stripped: Vec<u8> = bytes.iter().copied().filter(|&b| b != 0).collect();
+            let utf16_ascii: String = nul_stripped.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { char::from(b) } else { '\n' }).collect();
+            let from = hits.len();
+            scan_strict_label_words(path, &ascii_runs, allow_packaged, hits);
+            scan_strict_label_words(path, &utf16_ascii, allow_packaged, hits);
+            dedup_tail_hits(hits, from);
+        }
+        "svgz" => {
+            let raw = inflate_gzip_bounded(bytes).map_err(|()| format!("cannot scan {path}: corrupt or oversized .svgz gzip payload"))?;
+            let svg = decode_text_file(path, &raw)?.ok_or_else(|| format!("cannot scan {path}: .svgz payload is not valid UTF-8/UTF-16 SVG text"))?;
+            let from = hits.len();
+            scan_suite_lines_with_scope(path, &svg, allow_packaged, hits);
+            hits.extend(check_svg_metadata_checked(path, &svg)?);
+            dedup_tail_hits(hits, from);
+        }
+        _ => return Ok(false),
     }
-    if is_macos_ds_store(path, bytes) {
-        let ascii_runs: String = bytes.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { char::from(b) } else { '\n' }).collect();
-        let nul_stripped: Vec<u8> = bytes.iter().copied().filter(|&b| b != 0).collect();
-        let utf16_ascii: String = nul_stripped.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { char::from(b) } else { '\n' }).collect();
-        let from = hits.len();
-        scan_strict_label_words(path, &ascii_runs, allow_packaged, hits);
-        scan_strict_label_words(path, &utf16_ascii, allow_packaged, hits);
-        dedup_tail_hits(hits, from);
-        return Ok(true);
+    Ok(true)
+}
+
+pub(crate) fn scan_binary_or_svg_asset_metadata_checked(display_path: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
+    let ext = lower_ext(display_path);
+    if ext == "svg" {
+        let svg = decode_utf8_or_utf16(bytes).ok().flatten().ok_or_else(|| format!("{display_path}: invalid UTF-8/UTF-16 in SVG"))?;
+        return check_svg_metadata_checked(display_path, &svg);
     }
-    if ext == "svgz" || (bytes.starts_with(&[0x1F, 0x8B]) && is_binary_asset_ext(path)) {
-        let raw = inflate_gzip_bounded(bytes).map_err(|()| format!("cannot scan {path}: corrupt or oversized .svgz gzip payload"))?;
-        let svg = decode_text_file(path, &raw)?.ok_or_else(|| format!("cannot scan {path}: .svgz payload is not valid UTF-8/UTF-16 SVG text"))?;
-        let from = hits.len();
-        scan_suite_lines_with_scope(path, &svg, allow_packaged, hits);
-        hits.extend(check_svg_metadata(path, &svg));
-        dedup_tail_hits(hits, from);
-        return Ok(true);
-    }
-    Ok(false)
+    let mut hits = Vec::new();
+    let _ = try_scan_doc_binary_metadata(display_path, &ext, bytes, true, &mut hits)?;
+    Ok(hits)
 }
 
 fn is_prism_format_module_path(path: &str) -> bool {
@@ -301,12 +954,12 @@ fn skip_path(path: &str) -> bool {
     words_has(SELF_SCANNER_PATHS, &norm_rel(path))
 }
 
-fn scan_common_surface_text(path: &str, ext: &str, text: &str, allow_packaged: bool, out: &mut Vec<BrandHit>) -> bool {
+fn scan_common_surface_text_checked(path: &str, ext: &str, text: &str, allow_packaged: bool, out: &mut Vec<BrandHit>) -> Result<bool, String> {
     let lp = path.to_ascii_lowercase();
     if ext == "svg" {
-        out.extend(check_svg_metadata(path, text));
+        out.extend(check_svg_metadata_checked(path, text)?);
     } else if matches!(ext, "html" | "htm") {
-        out.extend(check_html_metadata(path, text));
+        out.extend(scan_markup_metadata_checked(path, text, true, 0, true)?);
     } else if ext == "wxs" {
         scan_wxs(path, text, out);
     } else if lp.ends_with(".plist")
@@ -319,9 +972,9 @@ fn scan_common_surface_text(path: &str, ext: &str, text: &str, allow_packaged: b
     } else if allow_packaged && ext == "json" {
         out.extend(check_manifest_metadata(path, text));
     } else {
-        return false;
+        return Ok(false);
     }
-    true
+    Ok(true)
 }
 
 fn scan_wxs(path: &str, text: &str, out: &mut Vec<BrandHit>) {
@@ -409,7 +1062,7 @@ fn scan_packaging_descriptor(path: &str, lp: &str, text: &str, out: &mut Vec<Bra
     }
 }
 
-fn scan_file(path: &str, text: &str, out: &mut Vec<BrandHit>) {
+fn scan_file_checked(path: &str, text: &str, out: &mut Vec<BrandHit>) -> Result<(), String> {
     let (from, ext) = (out.len(), lower_ext(path));
     scan_suite_lines_with_scope(path, text, false, out);
     let is_prov = matches!(Path::new(path).file_name().and_then(|n| n.to_str()), Some("ASSETS.md" | "ATTRIBUTION.md" | "NOTICE"));
@@ -417,13 +1070,14 @@ fn scan_file(path: &str, text: &str, out: &mut Vec<BrandHit>) {
         scan_rust(path, text, out);
     } else if path == "Cargo.toml" || path.ends_with("/Cargo.toml") {
         scan_cargo_toml(path, text, out);
-    } else if path == "Cargo.lock" || scan_common_surface_text(path, &ext, text, false, out) {
+    } else if path == "Cargo.lock" || scan_common_surface_text_checked(path, &ext, text, false, out)? {
     } else if path == "crates/ui-egui/locales/catalog.tsv" {
         scan_locale_catalog_tsv(path, text, out);
     } else {
         scan_text_lines(path, text, false, !is_prov && ext == "md", out);
     }
     dedup_tail_hits(out, from);
+    Ok(())
 }
 
 fn scan_locale_catalog_tsv(path: &str, text: &str, out: &mut Vec<BrandHit>) {
@@ -969,20 +1623,199 @@ fn scan_xml_text_fragment(source: &str, start_line: usize, raw: &str, svg_title:
     }
 }
 
-fn scan_markup_tag_attrs(source: &str, line: usize, trimmed: &str, is_html: bool, is_gen_docs: bool, out: &mut Vec<BrandHit>) -> String {
+fn percent_decode_utf8_lossy(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0usize);
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(&h), Some(&l)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(hd), Some(ld)) = (char::from(h).to_digit(16), char::from(l).to_digit(16))
+        {
+            out.push(((hd << 4) | ld) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_base64_for_data_uri(raw: &str) -> Option<Vec<u8>> {
+    let mut clean: String = raw.chars().filter(|c| !matches!(c, ' ' | '\t' | '\r' | '\n')).collect();
+    if clean.is_empty() {
+        return None;
+    }
+    match clean.len() % 4 {
+        0 => {}
+        2 => clean.push_str("=="),
+        3 => clean.push('='),
+        _ => return None,
+    }
+    curvebook_platform::base64::decode(&clean).ok()
+}
+
+fn find_data_uri_end(decoded: &str, hit: usize, marker_len: usize, inside_attr: bool) -> usize {
+    let bytes = decoded.as_bytes();
+    let mut back = hit;
+    while back > 0 && bytes[back - 1].is_ascii_whitespace() {
+        back -= 1;
+    }
+    let closing_delim = match bytes.get(back.saturating_sub(1)).filter(|_| back > 0) {
+        Some(b'"') => Some(b'"'),
+        Some(b'\'') => Some(b'\''),
+        Some(b'(') => Some(b')'),
+        _ => None,
+    };
+    let after = decoded.get(hit + marker_len..).unwrap_or("");
+    if let Some(delim) = closing_delim {
+        return after.find(char::from(delim)).unwrap_or(after.len());
+    }
+    if inside_attr && decoded.get(..hit).unwrap_or("").trim().is_empty() {
+        return after.len();
+    }
+    let stops: &[char] = if inside_attr { &['"', '\'', ')', ';'] } else { &['"', '\'', ')', '<', '>', ';'] };
+    after
+        .find(stops)
+        .filter(|&sep| after.find(',').is_some_and(|comma| sep > comma))
+        .or_else(|| after.find(&stops[..stops.len() - 1]))
+        .unwrap_or(after.len())
+}
+
+#[derive(Clone, Copy)]
+struct MarkupDataUriCtx<'a> {
+    path: &'a str,
+    line_no: usize,
+    depth: usize,
+    fail_hard: bool,
+}
+
+fn inspect_data_uri_payload(
+    ctx: MarkupDataUriCtx<'_>,
+    mime: &str,
+    is_base64: bool,
+    raw_payload: &str,
+    out: &mut Vec<BrandHit>,
+) -> Result<(), String> {
+    let MarkupDataUriCtx { path, line_no, depth, fail_hard } = ctx;
+    if !is_base64 && mime == "svg+xml" {
+        if depth >= MAX_SVG_DATA_URI_DEPTH {
+            return Err(format!("cannot scan {path}:{line_no}: nested SVG data:image/ URI depth exceeded (max {MAX_SVG_DATA_URI_DEPTH})"));
+        }
+        let svg_text = percent_decode_utf8_lossy(raw_payload);
+        scan_suite_lines_with_scope(path, &svg_text, true, out);
+        out.extend(scan_markup_metadata_checked(path, &svg_text, false, depth + 1, fail_hard)?);
+        return Ok(());
+    }
+    if !is_base64 {
+        return Err(format!("cannot scan {path}:{line_no}: unsupported non-base64 data:image/{mime} URI"));
+    }
+    let decoded = decode_base64_for_data_uri(raw_payload)
+        .ok_or_else(|| format!("cannot scan {path}:{line_no}: malformed base64 payload in data:image/{mime} URI"))?;
+    if decoded.is_empty() {
+        return Err(format!("cannot scan {path}:{line_no}: empty base64 payload in data:image/{mime} URI"));
+    }
+    if mime == "png" || decoded.starts_with(b"\x89PNG\r\n\x1a\n") {
+        out.extend(check_png_metadata_checked(path, &decoded)?);
+    } else if mime == "gif" || decoded.starts_with(b"GIF87a") || decoded.starts_with(b"GIF89a") {
+        out.extend(check_gif_metadata_checked(path, &decoded)?);
+    } else if matches!(mime, "x-icon" | "vnd.microsoft.icon") {
+        out.extend(check_icon_container_metadata_checked(path, &decoded)?);
+    } else if matches!(mime, "jpeg" | "jpg" | "webp" | "tiff" | "tif" | "avif") {
+        let ext = match mime {
+            "jpeg" => "jpg",
+            "tiff" => "tif",
+            other => other,
+        };
+        out.extend(check_raster_metadata_checked(path, ext, &decoded)?);
+    } else if mime == "svg+xml" {
+        if depth >= MAX_SVG_DATA_URI_DEPTH {
+            return Err(format!("cannot scan {path}:{line_no}: nested SVG data:image/ URI depth exceeded (max {MAX_SVG_DATA_URI_DEPTH})"));
+        }
+        let svg_text = decode_utf8_or_utf16(&decoded)?
+            .ok_or_else(|| format!("cannot scan {path}:{line_no}: base64 data:image/svg+xml payload is not valid UTF-8/UTF-16"))?;
+        scan_suite_lines_with_scope(path, &svg_text, true, out);
+        out.extend(scan_markup_metadata_checked(path, &svg_text, false, depth + 1, fail_hard)?);
+    } else {
+        return Err(format!("cannot scan {path}:{line_no}: unrecognized data:image/{mime} payload"));
+    }
+    Ok(())
+}
+
+fn inspect_and_strip_data_uris(
+    ctx: MarkupDataUriCtx<'_>,
+    decoded: &str,
+    inside_attr: bool,
+    out: &mut Vec<BrandHit>,
+) -> Result<Option<String>, String> {
+    let MarkupDataUriCtx { path, line_no: base_line, depth, fail_hard } = ctx;
+    const MARKER: &str = "data:image/";
+    let lower = decoded.to_ascii_lowercase();
+    if !lower.contains(MARKER) {
+        return Ok(None);
+    }
+    let (mut stripped, mut last_copied, mut pos, mut line_no) = (String::with_capacity(decoded.len().min(4096)), 0usize, 0usize, base_line);
+    while let Some(rel) = lower.get(pos..).and_then(|s| s.find(MARKER)) {
+        let hit = pos + rel;
+        stripped.push_str(decoded.get(last_copied..hit).unwrap_or(""));
+        line_no += count_newlines(decoded.get(pos..hit).unwrap_or("").as_bytes());
+        let uri_end = find_data_uri_end(decoded, hit, MARKER.len(), inside_attr);
+        let after = decoded.get(hit + MARKER.len()..).unwrap_or("");
+        let after_lower = lower.get(hit + MARKER.len()..).unwrap_or("");
+        let (uri_body, uri_body_lower) = (after.get(..uri_end).unwrap_or(after), after_lower.get(..uri_end).unwrap_or(after_lower));
+        let res = if let Some(comma_rel) = uri_body.find(',') {
+            let (meta_raw, meta_lower) = (uri_body.get(..comma_rel).unwrap_or(""), uri_body_lower.get(..comma_rel).unwrap_or(""));
+            check_single_string_with_extra(path, line_no, meta_raw, PrismPolicy::Strict, true, out);
+            let mime = meta_lower.split(';').next().unwrap_or("").trim();
+            let is_base64 = meta_lower.split(';').skip(1).any(|p| p.trim() == "base64");
+            inspect_data_uri_payload(
+                MarkupDataUriCtx { path, line_no, depth, fail_hard },
+                mime,
+                is_base64,
+                uri_body.get(comma_rel + 1..).unwrap_or(""),
+                out,
+            )
+        } else {
+            Err(format!("cannot scan {path}:{line_no}: malformed data:image/ URI missing `,` payload separator"))
+        };
+        if let Err(err) = res {
+            if fail_hard {
+                return Err(err);
+            }
+            out.push(BrandHit { path: path.to_owned(), line: line_no, brand: "prism" });
+        }
+        let span_newlines = count_newlines(uri_body.as_bytes());
+        stripped.push_str("data:image/stripped");
+        for _ in 0..span_newlines {
+            stripped.push('\n');
+        }
+        line_no += span_newlines;
+        pos = hit + MARKER.len() + uri_end;
+        last_copied = pos;
+    }
+    stripped.push_str(decoded.get(last_copied..).unwrap_or(""));
+    Ok(Some(stripped))
+}
+
+fn scan_markup_tag_attrs(
+    ctx: MarkupDataUriCtx<'_>,
+    trimmed: &str,
+    is_html: bool,
+    is_gen_docs: bool,
+    out: &mut Vec<BrandHit>,
+) -> Result<String, String> {
+    let MarkupDataUriCtx { path: source, line_no: line, .. } = ctx;
     let raw_name = extract_html_tag_name(trimmed);
     let local = raw_name.rsplit_once(':').map_or(raw_name, |(_, l)| l).to_ascii_lowercase();
     if trimmed.starts_with('/') {
-        return local;
+        return Ok(local);
     }
     if !is_gen_docs {
         check_single_string_with_extra(source, line, raw_name, PrismPolicy::Strict, true, out);
     }
     for (k, raw_val) in parse_html_tag_attributes(trimmed) {
-        let val = match raw_val.split_once(',') {
-            Some((m, _)) if m.trim_start().to_ascii_lowercase().starts_with("data:image/") && m.to_ascii_lowercase().contains(";base64") => m,
-            _ => raw_val.as_str(),
-        };
+        let stripped = inspect_and_strip_data_uris(ctx, &raw_val, true, out)?;
+        let val = stripped.as_deref().unwrap_or(raw_val.as_str());
         if !is_html {
             check_single_string_with_extra(source, line, &k, PrismPolicy::Strict, true, out);
             scan_xml_text_fragment(source, line, val, false, out);
@@ -996,21 +1829,29 @@ fn scan_markup_tag_attrs(source: &str, line: usize, trimmed: &str, is_html: bool
             check_single_string_with_extra(source, line, masked.as_deref().unwrap_or(val), PrismPolicy::Strict, true, out);
         }
     }
-    local
+    Ok(local)
 }
 
-fn scan_markup_metadata(source: &str, doc: &str, is_html: bool) -> Vec<BrandHit> {
-    let (mut out, mut line, mut pos, mut depth, mut text_start) = (Vec::new(), 1usize, 0usize, 0usize, 1usize);
+fn scan_markup_metadata_checked(source: &str, doc: &str, is_html: bool, depth: usize, fail_hard: bool) -> Result<Vec<BrandHit>, String> {
+    if depth > MAX_SVG_DATA_URI_DEPTH {
+        return Err(format!("cannot scan {source}: nested SVG data:image/ URI depth exceeded (max {MAX_SVG_DATA_URI_DEPTH})"));
+    }
+    let (mut out, mut line, mut pos, mut elem_depth, mut text_start) = (Vec::new(), 1usize, 0usize, 0usize, 1usize);
     let (mut raw_close, mut buf, is_gen_docs) = (None::<&'static str>, String::new(), is_html && is_generated_docs_html_path(source));
     let mut homepage_phrase_used = [0usize; 4];
-    let mut flush = |sl: usize, raw: &str, allow_mask: bool, include_pre: bool, out: &mut Vec<BrandHit>| {
+    let mut flush = |sl: usize, raw: &str, allow_mask: bool, include_pre: bool, out: &mut Vec<BrandHit>| -> Result<(), String> {
         if raw.trim().is_empty() {
-            return;
+            return Ok(());
         }
+        let decoded = decode_xml_html_entities(raw);
+        let ctx = MarkupDataUriCtx { path: source, line_no: sl, depth, fail_hard };
+        let stripped = inspect_and_strip_data_uris(ctx, &decoded, false, out)?;
+        let effective = stripped.as_deref().unwrap_or(decoded.as_str());
         if !is_html {
-            return scan_xml_text_fragment(source, sl, raw, include_pre, out);
+            scan_xml_text_fragment(source, sl, effective, include_pre, out);
+            return Ok(());
         }
-        for (off, l) in decode_xml_html_entities(raw).lines().enumerate() {
+        for (off, l) in effective.lines().enumerate() {
             let masked = allow_mask
                 .then(|| {
                     if is_gen_docs {
@@ -1022,16 +1863,17 @@ fn scan_markup_metadata(source: &str, doc: &str, is_html: bool) -> Vec<BrandHit>
                 .flatten();
             check_single_string_with_extra(source, sl + off, masked.as_deref().unwrap_or(l), PrismPolicy::Strict, include_pre, out);
         }
+        Ok(())
     };
     while let Some(rest) = doc.get(pos..).filter(|s| !s.is_empty()) {
         if let Some(tag) = raw_close {
             let cp = find_html_raw_close_tag_start(doc, pos, tag);
-            flush(line, doc.get(pos..cp.unwrap_or(doc.len())).unwrap_or(""), false, true, &mut out);
+            flush(line, doc.get(pos..cp.unwrap_or(doc.len())).unwrap_or(""), false, true, &mut out)?;
             let end = cp.map_or(doc.len(), |ts| doc.get(ts..).and_then(|s| s.find('>')).map_or(doc.len(), |g| ts + g + 1));
             (line, pos, raw_close) = (line + count_newlines(doc.get(pos..end).unwrap_or("").as_bytes()), end, None);
         } else if let Some(after) = rest.strip_prefix("<!--") {
             let end_rel = find_html_comment_end(after).unwrap_or(after.len());
-            flush(line, after.get(..end_rel).unwrap_or(after).trim_end_matches("-->"), false, true, &mut out);
+            flush(line, after.get(..end_rel).unwrap_or(after).trim_end_matches("-->"), false, true, &mut out)?;
             let end = pos + 4 + end_rel;
             (line, pos) = (line + count_newlines(doc.get(pos..end).unwrap_or(rest).as_bytes()), end);
         } else if !is_html && let Some(after) = rest.strip_prefix("<![CDATA[") {
@@ -1044,15 +1886,16 @@ fn scan_markup_metadata(source: &str, doc: &str, is_html: bool) -> Vec<BrandHit>
         } else if rest.starts_with('<')
             && let Some(gt_rel) = find_html_tag_close(rest.get(1..).unwrap_or(""))
         {
-            flush(text_start, &buf, depth == 0, is_html || depth > 0, &mut out);
+            flush(text_start, &buf, elem_depth == 0, is_html || elem_depth > 0, &mut out)?;
             buf.clear();
             let (tag_end, trimmed) = (pos + gt_rel + 2, rest.get(1..1 + gt_rel).unwrap_or("").trim());
             let (is_close, self_closing) = (trimmed.starts_with('/'), !trimmed.starts_with('/') && trimmed.ends_with('/'));
-            let local = scan_markup_tag_attrs(source, line, trimmed, is_html, is_gen_docs, &mut out);
+            let ctx = MarkupDataUriCtx { path: source, line_no: line, depth, fail_hard };
+            let local = scan_markup_tag_attrs(ctx, trimmed, is_html, is_gen_docs, &mut out)?;
             if is_html && !is_close && !self_closing && matches!(local.as_str(), "script" | "style") {
                 raw_close = Some(if local == "script" { "script" } else { "style" });
             } else if matches!(local.as_str(), "title" | "desc") || (is_html && local == "metadata") {
-                depth = if is_close { depth.saturating_sub(1) } else { depth + usize::from(!self_closing || is_html) };
+                elem_depth = if is_close { elem_depth.saturating_sub(1) } else { elem_depth + usize::from(!self_closing || is_html) };
             }
             (line, pos) = (line + count_newlines(doc.get(pos..tag_end).unwrap_or("").as_bytes()), tag_end);
         } else {
@@ -1065,18 +1908,22 @@ fn scan_markup_metadata(source: &str, doc: &str, is_html: bool) -> Vec<BrandHit>
             (line, pos) = (line + count_newlines(chunk.as_bytes()), next_lt);
         }
     }
-    flush(text_start, &buf, depth == 0, is_html || depth > 0, &mut out);
+    flush(text_start, &buf, elem_depth == 0, is_html || elem_depth > 0, &mut out)?;
     dedup_tail_hits(&mut out, 0);
-    out
+    Ok(out)
+}
+
+pub(crate) fn check_svg_metadata_checked(source: &str, svg: &str) -> Result<Vec<BrandHit>, String> {
+    scan_markup_metadata_checked(source, svg, false, 0, true)
 }
 
 #[must_use]
 pub fn check_svg_metadata(source: &str, svg: &str) -> Vec<BrandHit> {
-    scan_markup_metadata(source, svg, false)
+    scan_markup_metadata_checked(source, svg, false, 0, false).unwrap_or_default()
 }
 #[must_use]
 pub fn check_html_metadata(source: &str, html: &str) -> Vec<BrandHit> {
-    scan_markup_metadata(source, html, true)
+    scan_markup_metadata_checked(source, html, true, 0, false).unwrap_or_default()
 }
 
 fn decode_pdf_string(bytes: &[u8], pos: &mut usize, line: &mut usize) -> Option<String> {
@@ -1244,6 +2091,19 @@ fn scan_mcp_json_value(ctx: McpScanCtx<'_>, ptr: &str, val: &serde_json::Value, 
                 check_single_string_with_extra(&src, i + 1, k, PrismPolicy::Strict, true, out);
                 if !is_png {
                     scan_mcp_json_value(child, &format!("{ptr}/{k}"), v, out);
+                }
+            }
+            if is_png && let Some(b64) = map.get("data").and_then(serde_json::Value::as_str) {
+                let png_src = format!("{src}/data#png");
+                let ok = decode_base64_for_data_uri(b64).is_some_and(|raw| match check_png_metadata_checked(&png_src, &raw) {
+                    Ok(hits) => {
+                        out.extend(hits);
+                        true
+                    }
+                    Err(_) => false,
+                });
+                if !ok {
+                    out.push(BrandHit { path: png_src, line: 1, brand: "prism" });
                 }
             }
         }
@@ -1428,7 +2288,7 @@ fn scan_dist_bytes(display_path: &str, bytes: &[u8], depth: usize, stats: &mut D
     };
     let from = hits.len();
     scan_suite_lines_with_scope(display_path, &text, true, hits);
-    if !scan_common_surface_text(display_path, &ext, &text, true, hits) {
+    if !scan_common_surface_text_checked(display_path, &ext, &text, true, hits)? {
         scan_text_lines(display_path, &text, true, false, hits);
     }
     dedup_tail_hits(hits, from);
@@ -1463,7 +2323,7 @@ mod tests {
     type RustCase = (&'static str, &'static str, &'static [(usize, &'static str)]);
     fn scan(path: &str, text: &str) -> Vec<BrandHit> {
         let mut hits = Vec::new();
-        scan_file(path, text, &mut hits);
+        scan_file_checked(path, text, &mut hits).unwrap();
         hits
     }
     fn hit(path: &str, line: usize, brand: &'static str) -> BrandHit {
@@ -1576,19 +2436,25 @@ mod tests {
     #[test]
     fn interop_corpus_allowlist_and_corpus_bundle_gate() {
         let mut ok_hits = Vec::new();
-        super::scan_file("xtask/src/interop_corpus.rs", "pub(crate) const DEFAULT_CORPUS_DIR: &str = \"corpus/third-party-prism\";\n", &mut ok_hits);
+        super::scan_file_checked(
+            "xtask/src/interop_corpus.rs",
+            "pub(crate) const DEFAULT_CORPUS_DIR: &str = \"corpus/third-party-prism\";\n",
+            &mut ok_hits,
+        )
+        .unwrap();
         assert!(ok_hits.is_empty(), "exact default corpus dir constant must be allowed in interop_corpus.rs: {ok_hits:?}");
 
         let mut other_file_hits = Vec::new();
-        super::scan_file("xtask/src/other.rs", "const DIR: &str = \"corpus/third-party-prism\";\n", &mut other_file_hits);
+        super::scan_file_checked("xtask/src/other.rs", "const DIR: &str = \"corpus/third-party-prism\";\n", &mut other_file_hits).unwrap();
         assert!(other_file_hits.iter().any(|h| h.brand == "prism"), "other file must reject third-party-prism: {other_file_hits:?}");
 
         let mut extra_hits = Vec::new();
-        super::scan_file(
+        super::scan_file_checked(
             "xtask/src/interop_corpus.rs",
             "const BAD1: &str = \"corpus/third-party-prism/sub\";\nconst BAD2: &str = \"Prism\";\n",
             &mut extra_hits,
-        );
+        )
+        .unwrap();
         assert_eq!(extra_hits.len(), 2, "non-exact tokens in interop_corpus.rs must still fail: {extra_hits:?}");
 
         assert!(super::is_corpus_path("corpus"));
@@ -1873,5 +2739,158 @@ mod tests {
         let mut bad_hits = Vec::new();
         super::scan_dist_bytes("dmg/.DS_Store", bad, 0, &mut super::DistScanStats::default(), &mut bad_hits).unwrap();
         assert!(bad_hits.iter().any(|h| h.brand == "lumencraft"), "leaked brand inside DS_Store must be caught: {bad_hits:?}");
+    }
+
+    fn build_test_png_with_chunk(ctype: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+        png.extend_from_slice(ctype);
+        png.extend_from_slice(data);
+        png.extend_from_slice(&[0u8; 4]);
+        png
+    }
+
+    fn zlib_compress_test(data: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    fn isobmff_box(fourcc: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = u32::try_from(8 + body.len()).unwrap().to_be_bytes().to_vec();
+        out.extend_from_slice(fourcc);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn icns_chunk(fourcc: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = fourcc.to_vec();
+        out.extend_from_slice(&u32::try_from(8 + body.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn t2e1_raster_icon_and_data_uri_metadata_scanners() {
+        // 1. PNG tEXt / zTXt / iTXt negative + near-miss + fail-closed corrupt zTXt.
+        let ok_png = build_test_png_with_chunk(b"tEXt", b"Software\x00CurveBook\x00sample.prism");
+        assert!(super::check_png_metadata_checked("ok.png", &ok_png).unwrap().is_empty());
+        let strict_png_phrase = build_test_png_with_chunk(b"tEXt", b"Software\x00optical prism");
+        assert!(super::check_png_metadata_checked("strict.png", &strict_png_phrase).unwrap().iter().any(|h| h.brand == "prism"));
+        let bad_png_text = build_test_png_with_chunk(b"tEXt", b"Software\x00GraphPad");
+        assert!(super::check_png_metadata_checked("t.png", &bad_png_text).unwrap().iter().any(|h| h.brand == "graphpad"));
+
+        let mut ztxt = b"Comment\x00\x00".to_vec();
+        ztxt.extend_from_slice(&zlib_compress_test(b"OriginPro"));
+        assert!(
+            super::check_png_metadata_checked("z.png", &build_test_png_with_chunk(b"zTXt", &ztxt)).unwrap().iter().any(|h| h.brand == "originpro")
+        );
+
+        let mut itxt = b"XML:com.adobe.xmp\x00\x01\x00en\x00title\x00".to_vec();
+        itxt.extend_from_slice(&zlib_compress_test(b"Minitab"));
+        assert!(super::check_png_metadata_checked("i.png", &build_test_png_with_chunk(b"iTXt", &itxt)).unwrap().iter().any(|h| h.brand == "minitab"));
+        assert!(super::check_png_metadata_checked("corrupt.png", &build_test_png_with_chunk(b"zTXt", b"k\x00\x00\x78\x9cBAD")).is_err());
+
+        // 2. ICO/ICNS embedded PNG + ICNS `info`/`name` + fail-closed corrupt ICO.
+        let mut ico = vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0];
+        ico.extend_from_slice(&u32::try_from(bad_png_text.len()).unwrap().to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        ico.extend_from_slice(&bad_png_text);
+        assert!(super::check_icon_container_metadata_checked("bad.ico", &ico).unwrap().iter().any(|h| h.brand == "graphpad"));
+        assert!(
+            super::check_icon_container_metadata_checked(
+                "ok.ico",
+                &[0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 4, 0, 0, 0, 22, 0, 0, 0, 1, 2, 3, 4]
+            )
+            .unwrap()
+            .is_empty()
+        );
+
+        let mut icns_chunk_bytes = Vec::new();
+        icns_chunk_bytes.extend_from_slice(&icns_chunk(b"info", b"OriginPro"));
+        icns_chunk_bytes.extend_from_slice(&icns_chunk(b"ic08", &ok_png));
+        let mut icns = b"icns".to_vec();
+        icns.extend_from_slice(&u32::try_from(8 + icns_chunk_bytes.len()).unwrap().to_be_bytes());
+        icns.extend_from_slice(&icns_chunk_bytes);
+        assert!(super::check_icon_container_metadata_checked("bad.icns", &icns).unwrap().iter().any(|h| h.brand == "originpro"));
+
+        // 3. GIF Comment / Application Extension.
+        let mut gif = b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x21\xFE\x06Systat\x00\x3B".to_vec();
+        assert!(super::check_gif_metadata_checked("bad.gif", &gif).unwrap().iter().any(|h| h.brand == "systat"));
+        gif[16..22].copy_from_slice(b"Curves");
+        assert!(super::check_gif_metadata_checked("ok.gif", &gif).unwrap().is_empty());
+
+        // 4. JPEG COM / APP1, TIFF IFD, WebP EXIF/XMP, and AVIF ISOBMFF `meta`/`iinf`/`iloc`.
+        let com = b"JMP Plot";
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xFE];
+        jpg.extend_from_slice(&u16::try_from(2 + com.len()).unwrap().to_be_bytes());
+        jpg.extend_from_slice(com);
+        jpg.extend_from_slice(&[0xFF, 0xD9]);
+        assert!(super::check_raster_metadata_checked("bad.jpg", "jpg", &jpg).unwrap().iter().any(|h| h.brand == "jmp"));
+        assert!(super::check_raster_metadata_checked("trunc.jpg", "jpg", &[0xFF, 0xD8, 0xFF, 0xE1, 0x00]).is_err());
+
+        let tiff_str = b"GraphPad\x00";
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II\x2A\x00");
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&305u16.to_le_bytes()); // Software
+        tiff.extend_from_slice(&2u16.to_le_bytes()); // ASCII
+        tiff.extend_from_slice(&u32::try_from(tiff_str.len()).unwrap().to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        tiff.extend_from_slice(tiff_str);
+        assert!(super::check_raster_metadata_checked("bad.tif", "tif", &tiff).unwrap().iter().any(|h| h.brand == "graphpad"));
+
+        let xmp = b"<?xpacket?><x:xmpmeta>OriginPro</x:xmpmeta>";
+        let mut webp = b"RIFF".to_vec();
+        let xmp_chunk = [b"XMP ".as_slice(), &u32::try_from(xmp.len()).unwrap().to_le_bytes(), xmp, &[0; 1][..xmp.len() & 1]].concat();
+        webp.extend_from_slice(&u32::try_from(4 + xmp_chunk.len()).unwrap().to_le_bytes());
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(&xmp_chunk);
+        assert!(super::check_raster_metadata_checked("bad.webp", "webp", &webp).unwrap().iter().any(|h| h.brand == "originpro"));
+
+        let ftyp = isobmff_box(b"ftyp", b"avif\x00\x00\x00\x00avif");
+        let infe = isobmff_box(b"infe", b"\x02\x00\x00\x00\x00\x01\x00\x00mimeapplication/rdf+xml\x00");
+        let mut iinf_body = vec![0, 0, 0, 0, 0, 1];
+        iinf_body.extend_from_slice(&infe);
+        let iinf = isobmff_box(b"iinf", &iinf_body);
+        let avif_xmp = b"<x:xmpmeta>Minitab</x:xmpmeta>";
+        let idat_header_and_body = isobmff_box(b"idat", avif_xmp);
+        let mut iloc_body = vec![0, 0, 0, 0, 0x44, 0x00, 0, 1, 0, 1, 0, 0, 0, 1];
+        iloc_body.extend_from_slice(&0u32.to_be_bytes());
+        iloc_body.extend_from_slice(&u32::try_from(avif_xmp.len()).unwrap().to_be_bytes());
+        let iloc = isobmff_box(b"iloc", &iloc_body);
+        let avif = [ftyp, isobmff_box(b"meta", &[vec![0, 0, 0, 0], iinf, iloc, idat_header_and_body].concat())].concat();
+        assert!(super::check_raster_metadata_checked("bad.avif", "avif", &avif).unwrap().iter().any(|h| h.brand == "minitab"));
+
+        // 5. Polyglot / renamed image binary detected by magic in dist scan.
+        let mut dist_poly = Vec::new();
+        super::scan_dist_bytes("app/renamed.bin", &bad_png_text, 0, &mut super::DistScanStats::default(), &mut dist_poly).unwrap();
+        assert!(dist_poly.iter().any(|h| h.brand == "graphpad"), "{dist_poly:?}");
+
+        // 6. SVG/HTML base64 + entity-encoded `data:image/` payloads (catch dirty, pass clean without false base64 hits, fail closed on corrupt).
+        let clean_png_b64 = curvebook_platform::base64::encode(&ok_png);
+        let dirty_png_b64 = curvebook_platform::base64::encode(&bad_png_text);
+        assert!(check_html_metadata("page.html", &format!(r#"<img src="data:image/png;base64,{clean_png_b64}" alt="Figure">"#)).is_empty());
+        assert!(
+            check_html_metadata("page.html", &format!(r#"<img src="data:image/png;base64,{dirty_png_b64}">"#)).iter().any(|h| h.brand == "graphpad")
+        );
+        assert!(!check_html_metadata("page.html", r#"<img src="data:image/png;base64,!!!not-b64!!!">"#).is_empty());
+
+        let svg_b64_dirty = "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"data&#58;image/svg+xml;base64,PHN2Zz48dGl0bGU+T3JpZ2luUHJvPC90aXRsZT48L3N2Zz4=\"/></svg>";
+        assert!(super::check_svg_metadata_checked("e.svg", svg_b64_dirty).unwrap().iter().any(|h| h.brand == "originpro"));
+        let svg_escaped_xml = "<svg><image href=\"data:image/svg+xml,&lt;svg&gt;&lt;title&gt;OriginPro&lt;/title&gt;&lt;/svg&gt;\"/></svg>";
+        assert!(super::check_svg_metadata_checked("esc.svg", svg_escaped_xml).unwrap().iter().any(|h| h.brand == "originpro"));
+        let svg_style_css = "<svg><!-- it's --><style>/* it's */ .a { background: url('data&#58;image/svg+xml;base64,PHN2Zz48dGl0bGU+T3JpZ2luUHJvPC90aXRsZT48L3N2Zz4='); }</style></svg>";
+        assert!(super::check_svg_metadata_checked("css.svg", svg_style_css).unwrap().iter().any(|h| h.brand == "originpro"));
+        assert!(super::check_svg_metadata_checked("bad.svg", "<svg><image href=\"data:image/png;base64,!!!\"/></svg>").is_err());
+
+        // 7. MCP inline PNG base64 response.
+        let bad_mcp = serde_json::json!({ "result": { "content": [{ "type": "image", "mimeType": "image/png", "data": dirty_png_b64 }] } });
+        assert!(check_mcp_rpc_response("mcp", "tools/call", Some("export"), &bad_mcp).iter().any(|h| h.brand == "graphpad"));
+        let ok_mcp = serde_json::json!({ "result": { "content": [{ "type": "image", "mimeType": "image/png", "data": clean_png_b64 }] } });
+        assert!(check_mcp_rpc_response("mcp", "tools/call", Some("export"), &ok_mcp).is_empty());
     }
 }

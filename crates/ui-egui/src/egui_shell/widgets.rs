@@ -5,6 +5,7 @@
 
 //! Pure-`egui` widget primitives adapted for CurveBook's [`Tokens`] and `i18n::tr_or`.
 
+use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
@@ -87,7 +88,7 @@ fn paint_symbol(ui: &Ui, symbol: &str, rect: Rect, color: Color32) {
             ui.painter().line_segment([c + dir * r, c + dir * (r + 4.0)], stroke);
         }
         other => {
-            let size = (rect.height() * 0.72).clamp(10.0, 18.0);
+            let size = (rect.height() * 0.72).clamp_or_lo(10.0, 18.0);
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, other, egui::FontId::proportional(size), color);
         }
     }
@@ -1330,6 +1331,10 @@ fn paint_dropdown_trigger(
     paint_chevron(ui, chevron_rect, true, chevron_color);
 }
 
+fn dropdown_opens_above(space_above: f32, space_below: f32, desired_height: f32) -> bool {
+    space_below < desired_height && space_above > space_below
+}
+
 fn show_dropdown_popup<R>(
     ui: &Ui,
     t: &Tokens,
@@ -1342,9 +1347,10 @@ fn show_dropdown_popup<R>(
     let screen = ui.ctx().content_rect();
     let space_below = (screen.bottom() - trigger_resp.rect.bottom() - 16.0).max(0.0);
     let space_above = (trigger_resp.rect.top() - screen.top() - 16.0).max(0.0);
-    let open_above = space_above > space_below;
+    let desired_h = max_popup_height.min((screen.height() - 24.0).max(48.0));
+    let open_above = dropdown_opens_above(space_above, space_below, desired_h);
     let available_h = if open_above { space_above } else { space_below };
-    let max_popup_h = max_popup_height.min((screen.height() - 24.0).max(48.0)).min(available_h).max(48.0);
+    let max_popup_h = desired_h.min(available_h).max(48.0);
     let max_popup_w = (screen.width() - 24.0).max(button_w.min((screen.width() - 24.0).max(40.0)));
     let inner_min_w = (button_w - 8.0).max(40.0);
     let inner_max_w = (max_popup_w - 8.0).max(inner_min_w);
@@ -1541,5 +1547,48 @@ mod tests {
             });
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn dropdown_opens_below_when_it_fits_even_if_more_space_above() {
+        // Trigger in lower half of an 800pt window: 440pt above vs 300pt below, 260pt popup fits below.
+        assert!(!super::dropdown_opens_above(440.0, 300.0, 260.0));
+        // Near bottom edge: 80pt below cannot fit 260pt and 660pt above > 80pt below -> opens above.
+        assert!(super::dropdown_opens_above(660.0, 80.0, 260.0));
+        // Near top edge: doesn't fit below (only 80pt) AND even less space above (40pt) -> stays below.
+        assert!(!super::dropdown_opens_above(40.0, 80.0, 260.0));
+
+        // End-to-end egui popup placement check in lower half of an 800pt screen.
+        let ctx = egui::Context::default();
+        ctx.set_fonts(test_font_definitions());
+        Tokens::default().apply_to_ctx(&ctx);
+        let mut trigger_rect = egui::Rect::NOTHING;
+        let mut popup_rect = egui::Rect::NOTHING;
+        for frame in 0..3 {
+            let input =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.add_space(450.0);
+                let out_dd = super::dropdown("lower_half_dropdown", "Item A").width(160.0).max_popup_height(180.0).show_ui(ui, |ui| {
+                    let _ = ui.selectable_label(true, "Item A");
+                    let _ = ui.selectable_label(false, "Item B");
+                });
+                trigger_rect = out_dd.response.rect;
+                if frame == 0 {
+                    egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&out_dd.response));
+                }
+                if frame == 2
+                    && let Some(p_resp) = out_dd.popup_response
+                {
+                    popup_rect = p_resp.rect;
+                }
+            });
+            out.textures_delta.clear();
+        }
+        assert!(popup_rect.is_positive(), "expected open dropdown popup rect");
+        assert!(
+            popup_rect.top() >= trigger_rect.bottom() - 1.0,
+            "dropdown that fits below must open downward (trigger={trigger_rect:?}, popup={popup_rect:?})"
+        );
     }
 }

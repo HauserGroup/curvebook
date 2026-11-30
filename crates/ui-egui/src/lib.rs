@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::indexing_slicing)] // Legacy dense layout/UI/lexer indexing (FA-SEC23-03); string_slice remains denied and all 14 I/O/boundary/app crates enforce workspace indexing_slicing = "deny".
 
+use curvebook_math::SafeClamp;
 pub mod control_io;
 pub mod dialogs_canvas;
 pub mod dialogs_r9;
@@ -169,7 +170,7 @@ pub fn clamp_ui_scale(scale: f32) -> f32 {
     if !scale.is_finite() || scale <= 0.0 {
         return DEFAULT_UI_SCALE;
     }
-    let clamped = scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
+    let clamped = scale.clamp_or_lo(MIN_UI_SCALE, MAX_UI_SCALE);
     (clamped * 100.0).round() / 100.0
 }
 
@@ -318,7 +319,7 @@ fn normalize_dock_width_opt(width_opt: Option<f32>, min_w: f32, max_w: f32, defa
     if !raw.is_finite() || raw <= 0.0 {
         return None;
     }
-    let clamped = (raw.clamp(min_w, max_w) * 10.0).round() / 10.0;
+    let clamped = (raw.clamp_or_lo(min_w, max_w) * 10.0).round() / 10.0;
     if (clamped - default_w).abs() < 0.05 { None } else { Some(clamped) }
 }
 
@@ -1775,7 +1776,7 @@ impl UiApp {
     pub fn execute_print_dialog_spool(&mut self, submit_to_os: bool) -> Result<PrintSpoolOutput, String> {
         let spool = self.canvas_dialogs.print.job.spool_pdf(&self.session)?;
         self.canvas_dialogs.print.last_spool_bytes = spool.pdf_bytes.len();
-        let copies = self.canvas_dialogs.print.copies.clamp(1, 999);
+        let copies = self.canvas_dialogs.print.copies.clamp_or_lo(1, 999);
         if submit_to_os {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -2131,9 +2132,9 @@ fn run_settled_egui_on_ctx(
         style.animation_time = 0.0;
     });
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let width_px = (w_pt * ppp).round().clamp(1.0, 16_384.0) as u32;
+    let width_px = (w_pt * ppp).round().clamp_or_lo(1.0, 16_384.0) as u32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let height_px = (h_pt * ppp).round().clamp(1.0, 16_384.0) as u32;
+    let height_px = (h_pt * ppp).round().clamp_or_lo(1.0, 16_384.0) as u32;
 
     let mut meta = egui_shell::FrameInspectMeta::default();
     let mut carried_intents = egui_shell::PendingUiIntents::default();

@@ -1582,7 +1582,7 @@ fn is_ev_ambiguous_asterisk_text(s: &str) -> bool {
         return false;
     };
     let c = core.trim();
-    c.is_empty() || !c.bytes().any(|b| b.is_ascii_alphabetic())
+    super::import::classify_pzfx_numeric_token(c) != super::import::PzfxTokenClass::PlainText
 }
 
 fn slice_has_active_asterisk_text(cells: &[Cell]) -> bool {

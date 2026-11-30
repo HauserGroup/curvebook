@@ -12,4 +12,9 @@ disallowed-types = [
   { path = "std::sync::RwLockWriteGuard", reason = "use curvebook_platform::sync::RwLockWriteGuard via curvebook_platform::sync::RwLock" },
   { path = "egui::ComboBox", reason = "egui::ComboBox traps its open popup at its opening height (egui #5225); use `crate::egui_shell::widgets::dropdown` instead" },
 ]
+disallowed-methods = [
+  { path = "core::cmp::Ord::clamp", reason = "panics if min > max; use SafeClamp::clamp_or_lo" },
+  { path = "f64::clamp", reason = "panics if min > max or NaN; use SafeClamp::clamp_or_lo" },
+  { path = "f32::clamp", reason = "panics if min > max or NaN; use SafeClamp::clamp_or_lo" },
+]
 cognitive-complexity-threshold = 30

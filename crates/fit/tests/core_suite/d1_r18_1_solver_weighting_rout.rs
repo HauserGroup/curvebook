@@ -724,3 +724,49 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     assert!(pois_single.datasets[0].poisson_ll.is_some_and(f64::is_finite), "FT-20: single-dataset poisson_ll must be populated");
     assert!(pois_single.datasets[0].poisson_gof.is_some(), "FT-12: single-dataset poisson_gof must be populated");
 }
+
+#[test]
+fn t1b2_predicted_y_extra_ss_f_omits_comparison_with_diagnostic() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ChecklistStatus, ModelComparisonMethod, ResultTabKind};
+
+    let xs_py = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let ys_py = [0.01, 0.01, 0.01, 10.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0];
+    let sheet_py = xy_sheet_single("xy-py-cmp", "PredY Comparison", "Het", &xs_py, &ys_py);
+
+    // Unsupported Extra-SS F comparison under PredictedY weighting (both explicit and implicit
+    // default when `comparison_method: None`) must NOT fail the whole `execute_analysis` call.
+    // Instead, return the fit without a comparison tab and record a `"Model comparison"` checklist diagnostic.
+    for comp_method_opt in [None, Some(ModelComparisonMethod::ExtraSumOfSquaresF)] {
+        let mut nl_py_cmp = nl_fast("straight_line");
+        nl_py_cmp.weighting = WeightingScheme::RelativeSquare;
+        nl_py_cmp.weighting_source = WeightingSource::PredictedY;
+        nl_py_cmp.comparison_method = comp_method_opt;
+        nl_py_cmp.comparison_question =
+            Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("Slope"), theoretical_value: 0.0 });
+        let spec_py_cmp = AnalysisSpec::new("fit-py-cmp", "xy-py-cmp", AnalysisKind::NonlinearRegression(nl_py_cmp)).unwrap();
+        let rs_py_cmp = curvebook_fit::execute_analysis(&spec_py_cmp, &sheet_py, &HookContext::default())
+            .expect("T1B-2: unsupported Extra-SS F under PredictedY must not fail the whole fit");
+        assert_eq!(rs_py_cmp.status, ResultStatus::UpToDate);
+        assert!(!rs_py_cmp.fitted_curves.is_empty(), "primary fitted curve must still be emitted");
+        assert!(rs_py_cmp.tabs.iter().any(|t| t.id == "nonlinear_parameters"), "primary parameters tab must still be emitted");
+        assert!(
+            rs_py_cmp.tabs.iter().all(|t| t.kind != ResultTabKind::ModelComparison && !t.id.starts_with("model_comparison")),
+            "unsupported Extra-SS F comparison tab must be omitted: {:?}",
+            rs_py_cmp.tabs.iter().map(|t| &t.id).collect::<Vec<_>>()
+        );
+        let item = rs_py_cmp.checklist.iter().find(|c| c.assumption == "Model comparison").expect("expected Model comparison checklist diagnostic");
+        assert_eq!(item.status, ChecklistStatus::Violated);
+        assert!(item.explanation.contains("PredictedY"), "unexpected checklist explanation: {}", item.explanation);
+    }
+
+    // Supported LikelihoodRatioTest on the exact same PredictedY weighting + question still produces comparison tab.
+    let mut nl_py_lrt = nl_fast("straight_line");
+    nl_py_lrt.weighting = WeightingScheme::RelativeSquare;
+    nl_py_lrt.weighting_source = WeightingSource::PredictedY;
+    nl_py_lrt.comparison_method = Some(ModelComparisonMethod::LikelihoodRatioTest);
+    nl_py_lrt.comparison_question =
+        Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("Slope"), theoretical_value: 0.0 });
+    let spec_py_lrt = AnalysisSpec::new("fit-py-lrt", "xy-py-cmp", AnalysisKind::NonlinearRegression(nl_py_lrt)).unwrap();
+    let rs_py_lrt = curvebook_fit::execute_analysis(&spec_py_lrt, &sheet_py, &HookContext::default()).expect("LRT under PredictedY");
+    assert!(rs_py_lrt.tabs.iter().any(|t| t.id == "model_comparison_lrt" && t.kind == ResultTabKind::ModelComparison));
+}

@@ -10,7 +10,7 @@ use curvebook_math::sum::NeumaierSum;
 use crate::diagnostics::{
     CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_information_criteria_with_log_weight_penalty, compute_rsdr,
 };
-use crate::dsl::{DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_ode_fit_budget};
+use crate::dsl::{DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_implicit_fit_budget, enter_ode_fit_budget};
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::assembly::{DatasetAssemblyConfig, assemble_dataset_results, build_fitted_parameter_summaries};
@@ -648,6 +648,7 @@ fn solve_independent_batch(
                 RoutSlotOutcome::Ready { cleaned, seed, n_outliers } => {
                     let ds_rules = rules_for_dataset(&config.parameter_rules, cleaned.data_set_index);
                     let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
+                    let _ds_implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT);
                     let mut sub = match solve_single_dataset_unit(
                         model,
                         &cleaned,
@@ -691,6 +692,7 @@ fn solve_independent_batch(
     for (d_idx, ds) in datasets.iter().enumerate() {
         let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
         let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
+        let _ds_implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT);
         let sub = match solve_single_dataset_unit(model, ds, d_idx, hooks, &ds_rules, config, None, Some(all_column_titles)) {
             Ok(sub) => {
                 any_non_hard = true;
@@ -1172,6 +1174,7 @@ fn run_independent_rout_prefilter(
         let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
         let stage1 = {
             let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
+            let _ds_implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT);
             solve_single_dataset_unit(model, ds, d_idx, hooks, &ds_rules, &cauchy_cfg, None, Some(column_titles))
         };
         let sub = match stage1 {

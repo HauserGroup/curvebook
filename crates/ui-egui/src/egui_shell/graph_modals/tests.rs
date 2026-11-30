@@ -269,3 +269,41 @@ fn r10_31_format_image_signed_units_locale_and_crop_invariants() {
         assert!((rect[idx].as_f64().expect("coord") - exp).abs() < 1e-9);
     }
 }
+
+#[test]
+fn large_polygon_ear_clip_caps_vertices_and_preview_caches_triangulated_meshes() {
+    use super::change_graph_type::{MAX_EAR_CLIP_VERTICES, get_or_compile_preview, paint_cached_preview_scene, triangulate_polygon_ear_clip};
+
+    // 2,000-vertex concave polygon must be decimated <= MAX_EAR_CLIP_VERTICES (512) so triangulation stays bounded.
+    let n = 2000usize;
+    let pts: Vec<Pos2> = (0..n)
+        .map(|i| {
+            let angle = (i as f32) * std::f32::consts::TAU / (n as f32);
+            let r = if i % 2 == 0 { 100.0 } else { 70.0 };
+            Pos2::new(r * angle.cos(), r * angle.sin())
+        })
+        .collect();
+    let (verts, tris) = triangulate_polygon_ear_clip(&pts);
+    assert!(verts.len() <= MAX_EAR_CLIP_VERTICES, "triangulator must cap vertices at {MAX_EAR_CLIP_VERTICES}, got {}", verts.len());
+    assert!(!tris.is_empty());
+
+    // Live Change Graph Type preview caches triangulated meshes across repeated frames / shifted paper origin.
+    let (mut app, _, g_id) = build_xy_app();
+    let doc = app.document().clone();
+    let gs = doc.graph_sheet(&g_id).expect("gs").clone();
+    app.canvas_dialogs.change_graph_type.open_for_graph(&gs, &doc);
+    let mut state = GraphModalEguiState::default();
+    let (_, rebuilt) = get_or_compile_preview(&mut state, &app, &app.canvas_dialogs.change_graph_type);
+    assert!(rebuilt);
+    assert_eq!(state.mesh_rebuild_count, 0);
+
+    let ctx = Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let p = ui.painter();
+        paint_cached_preview_scene(p, &mut state, Rect::from_min_size(Pos2::new(10.0, 10.0), egui::Vec2::new(220.0, 84.0)));
+        paint_cached_preview_scene(p, &mut state, Rect::from_min_size(Pos2::new(30.0, 50.0), egui::Vec2::new(220.0, 84.0)));
+        paint_cached_preview_scene(p, &mut state, Rect::from_min_size(Pos2::new(10.0, 10.0), egui::Vec2::new(220.0, 84.0)));
+    });
+    out.textures_delta.clear();
+    assert_eq!(state.mesh_rebuild_count, 1, "triangulated preview mesh must build once per compiled preview + paper size");
+}

@@ -11,6 +11,7 @@
 //! - Trefethen, L. N., & Weideman, J. A. C. (2014). The exponentially convergent trapezoidal rule.
 //!   *SIAM Review*, 56(3), 385-458. `doi:10.1137/130932132`.
 
+use crate::SafeClamp;
 use crate::error::MathError;
 use crate::special::gamma::{digamma, ln_beta, ln_gamma};
 
@@ -597,7 +598,7 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
 
     let curv_u = (x * t0 + c.abs() * t0 / ((1.0 + t0) * (1.0 + t0))).max(a_ref).max(0.25);
     let curv_s = 4.0 * curv_u;
-    let right_scan_step = (0.5 / curv_s.sqrt()).clamp(1e-8, 0.5);
+    let right_scan_step = (0.5 / curv_s.sqrt()).clamp_or_lo(1e-8, 0.5);
     let left_scan_step = if a < 1.0 { 0.5 } else { right_scan_step };
 
     let mut s_lo = if a < 1.0 { s_left_peak.min(-1.0) } else { -left_scan_step };
@@ -625,9 +626,9 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
     }
 
     let span = s_hi - s_lo;
-    let h0 = (0.4 / curv_s.sqrt()).clamp(1e-9, 0.25);
+    let h0 = (0.4 / curv_s.sqrt()).clamp_or_lo(1e-9, 0.25);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let mut n_steps = ((span / h0).ceil() as usize).clamp(32, 4_096);
+    let mut n_steps = ((span / h0).ceil() as usize).clamp_or_lo(32, 4_096);
 
     // Evaluate trapezoidal rule in running log-sum-exp space so large or tiny intermediate
     // integrals never overflow/underflow before dividing by Gamma(a).
@@ -1147,10 +1148,10 @@ fn hyp2f1_euler_integral_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64
 
     // Locate peaks across interior mode, tiny-b left endpoint, tiny-(c-b) right endpoint, and
     // near-singularity 1 - t ~ one_minus_x.
-    let s_mode = ((b / cb).ln() / std::f64::consts::PI).asinh().clamp(-700.0, 700.0);
-    let s_left_peak = if b < 1.0 { (0.5 * std::f64::consts::PI * b).max(1e-300).ln().clamp(-700.0, 0.0) } else { s_mode };
-    let s_right_peak = if cb < 1.0 { -(0.5 * std::f64::consts::PI * cb).max(1e-300).ln().clamp(-700.0, 0.0) } else { s_mode };
-    let s_omx_peak = ((-one_minus_x.ln()).max(1.0) / std::f64::consts::PI).asinh().clamp(0.0, 700.0);
+    let s_mode = ((b / cb).ln() / std::f64::consts::PI).asinh().clamp_or_lo(-700.0, 700.0);
+    let s_left_peak = if b < 1.0 { (0.5 * std::f64::consts::PI * b).max(1e-300).ln().clamp_or_lo(-700.0, 0.0) } else { s_mode };
+    let s_right_peak = if cb < 1.0 { -(0.5 * std::f64::consts::PI * cb).max(1e-300).ln().clamp_or_lo(-700.0, 0.0) } else { s_mode };
+    let s_omx_peak = ((-one_minus_x.ln()).max(1.0) / std::f64::consts::PI).asinh().clamp_or_lo(0.0, 700.0);
     let probes = [0.0, s_mode, s_left_peak, s_right_peak, s_omx_peak];
     let mut peak_est = f64::NEG_INFINITY;
     let mut s_min_probe = 0.0_f64;
@@ -1165,7 +1166,7 @@ fn hyp2f1_euler_integral_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64
     }
 
     let curv = b.max(cb).max(a.abs()).max(1.0);
-    let scan_step = (0.5 / curv.sqrt()).clamp(1e-4, 0.5);
+    let scan_step = (0.5 / curv.sqrt()).clamp_or_lo(1e-4, 0.5);
     let left_scan_step = if b < 1.0 { 0.5 } else { scan_step };
     let right_scan_step = if cb < 1.0 || one_minus_x < 1e-3 { 0.5 } else { scan_step };
 
@@ -1193,9 +1194,9 @@ fn hyp2f1_euler_integral_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64
     }
 
     let span = s_hi - s_lo;
-    let h0 = (0.25 / curv.sqrt()).clamp(1e-4, 0.25);
+    let h0 = (0.25 / curv.sqrt()).clamp_or_lo(1e-4, 0.25);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let mut n_steps = ((span / h0).ceil() as usize).clamp(32, 4_096);
+    let mut n_steps = ((span / h0).ceil() as usize).clamp_or_lo(32, 4_096);
 
     let eval_trap_ln = |steps: usize| -> f64 {
         let step = span / (steps as f64);

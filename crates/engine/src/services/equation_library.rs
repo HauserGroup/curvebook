@@ -479,68 +479,31 @@ fn reject_symlink_store_file(path: &Path) -> Result<(), EngineError> {
 
 #[cfg(all(not(target_arch = "wasm32"), unix))]
 const fn unix_store_open_flags() -> i32 {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
-    {
-        0x0004 | 0x0100
-    }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86",
-            target_arch = "x86_64",
-            target_arch = "riscv32",
-            target_arch = "riscv64",
-            target_arch = "s390x",
-            target_arch = "loongarch64"
-        )
-    ))]
-    {
-        0x0800 | 0x0002_0000
-    }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "arm", target_arch = "aarch64", target_arch = "powerpc", target_arch = "powerpc64")
-    ))]
-    {
-        0x0800 | 0x0001_0000
-    }
-    #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "mips", target_arch = "mips64")))]
-    {
-        0x0080 | 0x0002_0000
-    }
-    #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64")))]
-    {
-        0x4000 | 0x0002_0000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        all(
-            any(target_os = "linux", target_os = "android"),
-            any(
-                target_arch = "x86",
-                target_arch = "x86_64",
-                target_arch = "arm",
-                target_arch = "aarch64",
-                target_arch = "riscv32",
-                target_arch = "riscv64",
-                target_arch = "powerpc",
-                target_arch = "powerpc64",
-                target_arch = "s390x",
-                target_arch = "loongarch64",
-                target_arch = "mips",
-                target_arch = "mips64",
-                target_arch = "sparc",
-                target_arch = "sparc64"
-            )
-        )
-    )))]
-    {
-        0
+    unix_store_open_flags_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Target-exact `O_NONBLOCK | O_NOFOLLOW` flags verified against platform `fcntl.h` / Linux UAPI headers:
+/// - macOS / iOS / BSDs: `O_NONBLOCK` (`0x0004`) | `O_NOFOLLOW` (`0x0100`).
+/// - Linux `asm-generic` (`x86`, `x86_64`, `riscv32`, `riscv64`, `s390x`, `loongarch64`):
+///   `O_NONBLOCK` (`00004000` = `0x0800`) | `O_NOFOLLOW` (`00400000` = `0x0002_0000`).
+/// - Linux `arm` / `arm64` (`aarch64`) / `powerpc` / `powerpc64`:
+///   `O_NONBLOCK` (`00004000` = `0x0800`) | `O_NOFOLLOW` (`0100000` = `0x8000`; `0x0001_0000` is `O_DIRECT`/`O_LARGEFILE`).
+/// - Linux `mips` / `mips64`:
+///   `O_NONBLOCK` (`0x0080`) | `O_NOFOLLOW` (`0x0002_0000`).
+/// - Linux `sparc` / `sparc64`:
+///   `O_NONBLOCK` (`0x4000`) | `O_NOFOLLOW` (`0x0002_0000`).
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+const fn unix_store_open_flags_for(target_os: &str, target_arch: &str) -> i32 {
+    match target_os.as_bytes() {
+        b"macos" | b"ios" | b"freebsd" | b"openbsd" | b"netbsd" | b"dragonfly" => 0x0004 | 0x0100,
+        b"linux" | b"android" => match target_arch.as_bytes() {
+            b"x86" | b"x86_64" | b"riscv32" | b"riscv64" | b"s390x" | b"loongarch64" => 0x0800 | 0x0002_0000,
+            b"arm" | b"aarch64" | b"powerpc" | b"powerpc64" => 0x0800 | 0x8000,
+            b"mips" | b"mips64" => 0x0080 | 0x0002_0000,
+            b"sparc" | b"sparc64" => 0x4000 | 0x0002_0000,
+            _ => 0,
+        },
+        _ => 0,
     }
 }
 
@@ -1345,6 +1308,59 @@ Ratio = \\
             ErrorCode::PathEscape
         );
         assert!(!outside_dangling.exists(), "dangling symlink target must never be created");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[test]
+    fn unix_store_open_flags_pin_platform_nonblock_and_nofollow_constants() {
+        assert_eq!(unix_store_open_flags(), unix_store_open_flags_for(std::env::consts::OS, std::env::consts::ARCH));
+
+        for bsd_os in ["macos", "ios", "freebsd", "openbsd", "netbsd", "dragonfly"] {
+            assert_eq!(unix_store_open_flags_for(bsd_os, "aarch64"), 0x0004 | 0x0100, "os={bsd_os}");
+            assert_eq!(unix_store_open_flags_for(bsd_os, "x86_64"), 0x0004 | 0x0100, "os={bsd_os}");
+        }
+
+        for linux_os in ["linux", "android"] {
+            for arch in ["x86", "x86_64", "riscv32", "riscv64", "s390x", "loongarch64"] {
+                assert_eq!(unix_store_open_flags_for(linux_os, arch), 0x0800 | 0x0002_0000, "os={linux_os} arch={arch}");
+            }
+            for arch in ["arm", "aarch64", "powerpc", "powerpc64"] {
+                let flags = unix_store_open_flags_for(linux_os, arch);
+                assert_eq!(flags, 0x0800 | 0x8000, "os={linux_os} arch={arch} must use O_NOFOLLOW=0100000 (0x8000)");
+                assert_eq!(
+                    flags & 0x0001_0000,
+                    0,
+                    "os={linux_os} arch={arch} must not set bit 0x0001_0000 (O_DIRECT/O_LARGEFILE) instead of O_NOFOLLOW"
+                );
+            }
+            for arch in ["mips", "mips64"] {
+                assert_eq!(unix_store_open_flags_for(linux_os, arch), 0x0080 | 0x0002_0000, "os={linux_os} arch={arch}");
+            }
+            for arch in ["sparc", "sparc64"] {
+                assert_eq!(unix_store_open_flags_for(linux_os, arch), 0x4000 | 0x0002_0000, "os={linux_os} arch={arch}");
+            }
+        }
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[test]
+    fn read_store_bytes_no_symlink_enforces_o_nofollow_directly() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("curvebook-eqlib-nofollow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("mkdir root");
+        let target = root.join("target.json");
+        std::fs::write(&target, br#"{"schema_version":1,"equations":[]}"#).expect("write target");
+        let link = root.join("link.json");
+        symlink(&target, &link).expect("create symlink");
+
+        let direct_bytes = read_store_bytes_no_symlink(&target).expect("regular file read succeeds");
+        assert!(direct_bytes.is_some());
+        let err = read_store_bytes_no_symlink(&link).expect_err("O_NOFOLLOW must reject symlink directly");
+        assert_eq!(err.code, ErrorCode::PathEscape);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

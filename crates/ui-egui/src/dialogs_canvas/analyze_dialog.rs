@@ -4,8 +4,8 @@ use curvebook_doc::{
     AnalysisKind, BaselineOperation, ClusterDistance, ClusterLinkage, ContingencyMethod, CorrelationMethod, CoxTieMethod, DataSheet,
     ErrorPropagationMode, FitMethod, GlmFamily, MathTransformPreset, MultiplicityMethod, MultivariateSpec, NonlinearFitSpec, OneWayMethod,
     OutlierSpec, PValueStackMethod, ParameterRule, ProjectDocument, RepeatedMeasuresDesign, ResidualCovariance, ResultCell, ResultSheet, ResultTab,
-    SheetId, SubcolumnAggregation, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, TwoGroupMethod,
-    VariableRole, WeightingScheme,
+    SheetId, SubcolumnAggregation, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableRole,
+    WeightingScheme,
 };
 use curvebook_palette::Rgba8;
 
@@ -19,7 +19,7 @@ use super::analysis_catalog::{
     ANALYSIS_CATALOG, AnalysisCatalogItem, AnalysisCategory, analyze_search_matches, catalog_item_by_id, curated_entry_ids_for_table_kind,
     default_analysis_kind_for_id,
 };
-use super::edit_params::{TwoGroupSubmethodMemory, check_pcr_target_leakage, default_true_flag, toggle_sorted_col};
+use super::edit_params::{check_pcr_target_leakage, default_true_flag, toggle_sorted_col};
 
 /// Filter rule applied to `MultipleVariables` column pickers in analysis and bubble dialogs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -187,10 +187,6 @@ pub struct AnalyzeDialogState {
     #[serde(default = "default_baseline_operation")]
     pub baseline_operation: BaselineOperation,
     #[serde(default)]
-    pub two_group_method: Option<TwoGroupMethod>,
-    #[serde(default)]
-    pub two_group_hypothetical: f64,
-    #[serde(default)]
     pub mv_group_column: Option<usize>,
     #[serde(default)]
     pub mv_response_column: Option<usize>,
@@ -304,8 +300,6 @@ pub struct AnalyzeDialogState {
     pub outlier_fdr_q_percent: f64,
     #[serde(default)]
     pub outlier_iterative: bool,
-    #[serde(flatten)]
-    pub two_group_memory: TwoGroupSubmethodMemory,
     #[serde(skip)]
     pub explicit_response_column: Option<usize>,
     #[serde(skip)]
@@ -396,8 +390,6 @@ impl Default for AnalyzeDialogState {
             transform_target_archetype: default_transform_target_archetype(),
             baseline_columns: default_baseline_columns(),
             baseline_operation: default_baseline_operation(),
-            two_group_method: None,
-            two_group_hypothetical: 0.0,
             mv_group_column: None,
             mv_response_column: None,
             contingency_method: None,
@@ -455,7 +447,6 @@ impl Default for AnalyzeDialogState {
             outlier_alpha: default_outlier_alpha(),
             outlier_fdr_q_percent: default_outlier_fdr_q(),
             outlier_iterative: false,
-            two_group_memory: TwoGroupSubmethodMemory::default(),
             explicit_response_column: None,
             force_create_new_once: false,
             collapsed_categories: Vec::new(),
@@ -843,15 +834,6 @@ impl AnalyzeDialogState {
                 desc.save_as_default = false;
             }
             AnalysisKind::TwoGroupComparison(tg) => {
-                if let Some(m) = self.two_group_method {
-                    tg.method = m;
-                }
-                if let TwoGroupMethod::OneSampleT { hypothetical } | TwoGroupMethod::OneSampleWilcoxon { hypothetical } = &mut tg.method {
-                    *hypothetical = self.two_group_hypothetical;
-                } else if let TwoGroupMethod::OneSampleRatioT { hypothetical } = &mut tg.method {
-                    *hypothetical =
-                        if self.two_group_hypothetical.is_finite() && self.two_group_hypothetical > 0.0 { self.two_group_hypothetical } else { 1.0 };
-                }
                 if let Some(ces) = self.compute_effect_sizes {
                     tg.compute_effect_sizes = ces;
                 }

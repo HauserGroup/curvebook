@@ -1,5 +1,6 @@
 //! Settled-frame AccessKit & `egui_shell` inspection side-table metadata and geometry stamp.
 
+use curvebook_math::SafeClamp;
 use egui::Rect;
 use serde::{Deserialize, Serialize};
 
@@ -244,7 +245,7 @@ impl GeometryStamp {
     /// Quantize a `pixels_per_point` float into integer basis points (`10_000` == `1.0x`).
     #[must_use]
     pub fn quantize_scale(pixels_per_point: f32) -> u32 {
-        let clamped = if pixels_per_point.is_finite() { pixels_per_point.clamp(0.5, 8.0) } else { 1.0 };
+        let clamped = if pixels_per_point.is_finite() { pixels_per_point.clamp_or_lo(0.5, 8.0) } else { 1.0 };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let bps = (f64::from(clamped) * 10_000.0).round() as u32;
         bps

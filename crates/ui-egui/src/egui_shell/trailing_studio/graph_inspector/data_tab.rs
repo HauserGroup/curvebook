@@ -6,6 +6,7 @@ use curvebook_doc::{
     AnalysisKind, CartesianOrientation, ColorChannelMapping, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, ErrorBarMetric, GraphKind,
     GraphSheet, GraphicalDataObject, GroupedArrangement, LineConnectionKind, ReplicateLineMode, ResultSheet, SeriesSpec, SummaryMeasure,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::{CvdKind, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8, simulate_cvd};
 use egui::{Color32, CornerRadius, Sense, Vec2};
 use serde_json::{Map, Value, json};
@@ -182,6 +183,14 @@ fn push_existing_error_bar_patch(gs: &GraphSheet, sel_idx: usize, apply_all: boo
         let mut fields = Map::new();
         fields.insert(String::from("y_error_bars"), eb_patch);
         push_series_patch(gs, sel_idx, false, fields, intents);
+    }
+}
+
+fn series_matches_display(series: &SeriesSpec, target_bar: bool) -> bool {
+    if target_bar {
+        matches!(series.gdo, GraphicalDataObject::BarWithReplicates { .. })
+    } else {
+        matches!(series.gdo, GraphicalDataObject::ScatterAndLine { .. })
     }
 }
 
@@ -1158,7 +1167,7 @@ fn render_data_advanced_section(
             for pct in [25u8, 50, 75, 100] {
                 let lbl = format!("{pct}%");
                 let wid = format!("inspector.graph.alpha.{pct}");
-                let alpha_u8 = ((f64::from(pct) / 100.0) * 255.0).round().clamp(0.0, 255.0) as u8;
+                let alpha_u8 = ((f64::from(pct) / 100.0) * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
                 if studio_sized_button(
                     row,
                     tokens,
@@ -1210,6 +1219,7 @@ fn render_data_advanced_section(
                         .series
                         .iter()
                         .enumerate()
+                        .filter(|(_, s)| series_supports_markers(s) && current_series_marker(s).is_none())
                         .map(|(idx, s)| {
                             let color = series_primary_color(s);
                             (
@@ -1222,7 +1232,9 @@ fn render_data_advanced_section(
                             )
                         })
                         .collect();
-                    intents.push(UiIntent::EngineCommandGroup { commands: cmds });
+                    if !cmds.is_empty() {
+                        intents.push(UiIntent::EngineCommandGroup { commands: cmds });
+                    }
                 } else {
                     let mut fields = Map::new();
                     if show_symbols {
@@ -1272,10 +1284,13 @@ fn render_data_advanced_section(
                                 .series
                                 .iter()
                                 .enumerate()
+                                .filter(|(_, s)| !series_matches_display(s, target_bar))
                                 .map(|(idx, s)| json!({ "series_index": idx, "gdo": build_display_gdo(target_bar, series_primary_color(s)) }))
                                 .collect();
-                            push_per_series_patches(gs, patches, intents);
-                        } else {
+                            if !patches.is_empty() {
+                                push_per_series_patches(gs, patches, intents);
+                            }
+                        } else if !series_matches_display(series, target_bar) {
                             let mut fields = Map::new();
                             fields.insert(String::from("gdo"), json!(build_display_gdo(target_bar, series_primary_color(series))));
                             push_series_patch(gs, sel_idx, false, fields, intents);
@@ -1735,4 +1750,177 @@ fn render_advanced_palette_and_cvd(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LineDashStyle, MarkerFillMode, MarkerShape, render_data_tab};
+    use crate::UiApp;
+    use crate::egui_shell::layout::{LayoutMetrics, ShellLayoutInput};
+    use crate::egui_shell::trailing_studio::{TrailingStudioContext, TrailingStudioEguiState};
+    use curvebook_doc::{DataSheet, GraphSheet, GraphicalDataObject, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_engine::Session;
+    use serde_json::json;
+
+    #[test]
+    fn apply_all_show_symbols_and_series_display_preserve_existing_series_specs() {
+        let mut doc = ProjectDocument::new("Graph Inspector All-Series Test").unwrap();
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+        xy.x_cells[0][0] = curvebook_doc::Cell::number(1.0);
+        xy.data_sets[0].cells[0][0] = curvebook_doc::Cell::number(2.0);
+        xy.data_sets[1].cells[0][0] = curvebook_doc::Cell::number(4.0);
+        let ds = DataSheet::new("xy-1", "Data", TableArchetype::Xy(xy)).unwrap();
+        let gid = SheetId::new("g-1");
+        let gs = GraphSheet::new_uninitialized_for_data(gid.clone(), &ds).unwrap();
+        doc.add_data_sheet(ds).unwrap();
+        doc.add_graph_sheet(gs).unwrap();
+
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        // Customize series 0 with open Square marker (10pt) and series 1 with markerless Dashed line.
+        app.execute_command(
+            "graph.setSeries",
+            json!({
+                "sheet_id": "g-1",
+                "series_index": 0,
+                "marker": {
+                    "shape": "Square",
+                    "size_pt": 10.0,
+                    "fill_mode": "Open",
+                    "stroke_color": [20, 40, 200, 255],
+                    "fill_color": [255, 255, 255, 255],
+                    "stroke_width_pt": 1.2
+                }
+            }),
+        )
+        .unwrap();
+        app.execute_command(
+            "graph.setSeries",
+            json!({
+                "sheet_id": "g-1",
+                "series_index": 1,
+                "marker": null,
+                "gdo": serde_json::to_value(GraphicalDataObject::ScatterAndLine {
+                    marker: None,
+                    line: Some(curvebook_doc::ConnectingLineStyle {
+                        kind: Default::default(),
+                        dash_style: LineDashStyle::Dashed,
+                        stroke_width_pt: 2.5,
+                        color: curvebook_palette::Rgba8::rgb(180, 30, 30),
+                    }),
+                    area_fill: None,
+                    replicate_lines: Default::default(),
+                }).unwrap()
+            }),
+        )
+        .unwrap();
+        app.sync_views();
+
+        let ctx = egui::Context::default();
+        let tokens = crate::egui_shell::Tokens::default();
+        let layout = LayoutMetrics::default().solve_shell_layout(ShellLayoutInput {
+            viewport_w_pt: 1280.0,
+            viewport_h_pt: 960.0,
+            empty_workspace: false,
+            navigator_open: true,
+            inspector_open: true,
+            family_open: false,
+            leading_user_collapsed: false,
+            trailing_user_collapsed: false,
+            leading_width_override_pt: None,
+            trailing_width_override_pt: None,
+            host_draws_menu_bar: false,
+            is_rtl: false,
+        });
+        let mut studio = TrailingStudioEguiState::default();
+        studio.graph_inspector.apply_all_series = true;
+        studio.graph_inspector.data_advanced_open = true;
+
+        let click_id = |app: &mut UiApp, studio: &mut TrailingStudioEguiState, wid: &str| {
+            let gs = app.document().graph_sheet(&gid).unwrap().clone();
+            let mut meta = crate::egui_shell::FrameInspectMeta {
+                viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 2400.0)),
+                ..Default::default()
+            };
+            let raw =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 2400.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let cx = TrailingStudioContext {
+                    tokens: &tokens,
+                    layout,
+                    enabled: true,
+                    focused: true,
+                    selected_panel_index: None,
+                    selected_graph_annotation: None,
+                };
+                render_data_tab(ui, app, &gs, studio, cx, &mut meta, &mut crate::egui_shell::PendingUiIntents::default());
+            });
+            out.textures_delta.clear();
+            let pos = meta.entries.iter().find(|e| e.widget_id == wid).unwrap_or_else(|| panic!("missing {wid}")).clipped_rect.center();
+            let mut intents = crate::egui_shell::PendingUiIntents::default();
+            for pressed in [true, false] {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 2400.0))),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+                    ],
+                    ..Default::default()
+                };
+                let mut out_ev = ctx.run_ui(raw, |ui| {
+                    let cx = TrailingStudioContext {
+                        tokens: &tokens,
+                        layout,
+                        enabled: true,
+                        focused: true,
+                        selected_panel_index: None,
+                        selected_graph_annotation: None,
+                    };
+                    let mut step_meta = crate::egui_shell::FrameInspectMeta {
+                        viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 2400.0)),
+                        ..Default::default()
+                    };
+                    render_data_tab(ui, app, &gs, studio, cx, &mut step_meta, &mut intents);
+                });
+                out_ev.textures_delta.clear();
+            }
+            let _ = intents.commit_if_settled(app, false);
+        };
+
+        // Enable Show symbols with All series ON -> preserves series 0 Square/10pt/Open, adds marker to series 1.
+        click_id(&mut app, &mut studio, "inspector.graph.show_symbols");
+        {
+            let gs = app.document().graph_sheet(&gid).unwrap();
+            match &gs.spec.series[0].gdo {
+                GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } => {
+                    assert_eq!(m.shape, MarkerShape::Square);
+                    assert!((m.size_pt - 10.0).abs() < 1e-6);
+                    assert_eq!(m.fill_mode, MarkerFillMode::Open);
+                }
+                other => panic!("unexpected series 0 gdo: {other:?}"),
+            }
+            match &gs.spec.series[1].gdo {
+                GraphicalDataObject::ScatterAndLine { marker: Some(_), line: Some(l), .. } => {
+                    assert_eq!(l.dash_style, LineDashStyle::Dashed);
+                }
+                other => panic!("unexpected series 1 gdo: {other:?}"),
+            }
+        }
+
+        // Click Scatter / Line with All series ON -> skips already-ScatterAndLine series 0 and 1.
+        click_id(&mut app, &mut studio, "inspector.graph.series_gdo.scatter_line");
+        let gs = app.document().graph_sheet(&gid).unwrap();
+        match &gs.spec.series[0].gdo {
+            GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } => {
+                assert_eq!(m.shape, MarkerShape::Square);
+                assert_eq!(m.fill_mode, MarkerFillMode::Open);
+            }
+            other => panic!("series 0 overwritten by scatter_line: {other:?}"),
+        }
+        match &gs.spec.series[1].gdo {
+            GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => {
+                assert_eq!(l.dash_style, LineDashStyle::Dashed);
+            }
+            other => panic!("series 1 line overwritten by scatter_line: {other:?}"),
+        }
+    }
 }

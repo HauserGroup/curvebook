@@ -2,6 +2,7 @@
 //! `38%` structured Key/Value/Hook-Badge constants table + `62%` formatted laboratory notes.
 
 use curvebook_doc::{ConstantValue, InfoConstant, InfoSheet, ProjectDocument, SheetId, extract_template_hooks};
+use curvebook_math::SafeClamp;
 use curvebook_text::expand_template_hooks;
 use egui::{CornerRadius, FontId, Id, Key, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Vec2, pos2, vec2};
 use serde_json::json;
@@ -313,7 +314,7 @@ pub fn render_info_view_for_sheet(
     let inner_w = (avail.width() - DIVIDER_VISUAL_W).max(20.0);
     let min_left = (inner_w * MIN_SPLIT_RATIO).max(160.0).min(inner_w * 0.55);
     let max_left = (inner_w * MAX_SPLIT_RATIO).max(min_left);
-    let left_w = (inner_w * ratio).clamp(min_left, max_left);
+    let left_w = (inner_w * ratio).clamp_or_lo(min_left, max_left);
     let table_rect = Rect::from_min_max(avail.min, pos2(avail.left() + left_w, avail.bottom()));
     let divider_rect =
         Rect::from_min_max(pos2(table_rect.right(), avail.top()), pos2((table_rect.right() + DIVIDER_VISUAL_W).min(avail.right()), avail.bottom()));
@@ -341,7 +342,7 @@ pub fn render_info_view_for_sheet(
             state.split_ratio = DEFAULT_SPLIT_RATIO;
         } else if div_resp.dragged() && enabled {
             let next_left = (table_rect.width() + div_resp.drag_delta().x) / inner_w.max(1.0);
-            state.split_ratio = next_left.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+            state.split_ratio = next_left.clamp_or_lo(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
         }
         report.split_ratio = sanitize_split_ratio(state.split_ratio);
 
@@ -1142,8 +1143,8 @@ fn paint_ellipsized_cell_text(ui: &egui::Ui, rect: Rect, text: &str, color: egui
     elided
 }
 
-const fn sanitize_split_ratio(ratio: f32) -> f32 {
-    if ratio.is_finite() { ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO) } else { DEFAULT_SPLIT_RATIO }
+fn sanitize_split_ratio(ratio: f32) -> f32 {
+    if ratio.is_finite() { ratio.clamp_or_lo(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO) } else { DEFAULT_SPLIT_RATIO }
 }
 
 fn ensure_solid_scrollbar_style(ui: &mut egui::Ui, tokens: &Tokens) {

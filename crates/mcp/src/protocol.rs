@@ -3,6 +3,7 @@
 //! Supports both LSP-style `Content-Length: N\r\n\r\n` framing and newline-delimited JSON-RPC,
 //! enforcing strict size caps and zero-panic error reporting on malformed or adversarial inputs.
 
+use curvebook_math::SafeClamp;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -170,7 +171,7 @@ pub fn serve_concurrent<R: BufRead + Send + 'static, W: Write>(
     state: &mut McpServerState,
     max_bytes: usize,
 ) -> io::Result<()> {
-    let effective_max = max_bytes.clamp(1, MAX_REQUEST_BYTES);
+    let effective_max = max_bytes.clamp_or_lo(1, MAX_REQUEST_BYTES);
     let cancel_registry = state.cancellation_registry();
     let (tx, rx) = std::sync::mpsc::channel::<io::Result<NextFrame>>();
 
@@ -295,7 +296,7 @@ pub fn serve<R: BufRead, W: Write>(reader: &mut R, writer: &mut W, state: &mut M
 /// clamped to `1..=MAX_REQUEST_BYTES`.
 pub fn serve_with_max_bytes<R: BufRead, W: Write>(reader: &mut R, writer: &mut W, state: &mut McpServerState, max_bytes: usize) -> io::Result<()> {
     let mut last_mode = FramingMode::Newline;
-    let effective_max = max_bytes.clamp(1, MAX_REQUEST_BYTES);
+    let effective_max = max_bytes.clamp_or_lo(1, MAX_REQUEST_BYTES);
     loop {
         match read_next_frame(reader, effective_max, last_mode)? {
             NextFrame::Eof => return Ok(()),
@@ -921,7 +922,7 @@ fn handle_prompts_get(id: Value, params: &Value) -> JsonRpcResponse {
 }
 
 fn read_next_frame<R: BufRead>(reader: &mut R, max_bytes: usize, fallback_mode: FramingMode) -> io::Result<NextFrame> {
-    let effective_max = max_bytes.clamp(1, MAX_REQUEST_BYTES);
+    let effective_max = max_bytes.clamp_or_lo(1, MAX_REQUEST_BYTES);
     let Some(first_byte) = skip_leading_ascii_whitespace(reader)? else {
         return Ok(NextFrame::Eof);
     };

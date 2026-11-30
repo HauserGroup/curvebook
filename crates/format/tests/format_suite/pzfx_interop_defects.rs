@@ -473,3 +473,72 @@ fn pzfx_warns_non_primary_shared_info_and_checks_x_error_replicates_coverage() {
     let d_bold = lookup_pzfx_feature_coverage("elem:d/B").unwrap();
     assert!(d_bold.corpus_files >= d_bold.corpus_sources);
 }
+
+#[test]
+fn pzfx_floating_notes_truncate_and_warn_without_failing_import() {
+    use curvebook_doc::{MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, error::MAX_SHEET_ID_BYTES};
+
+    // 1. 70 <FloatingNote> children + <Notes> on a single <Table> -> caps at 64 + TruncatedMetadata warning.
+    let mut notes_xml = String::from("<Notes>Trailing table notes that overflow 64 notes</Notes>");
+    for i in 0..70 {
+        notes_xml.push_str(&format!("<FloatingNote ID=\"n-{i}\"><Font>Note {i}</Font></FloatingNote>"));
+    }
+    let many_xml = pzfx_tables(&format!(
+        "<Table ID=\"many-notes\" TableType=\"OneWay\">{notes_xml}<YColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></YColumn></Table>"
+    ));
+    let many_rep = import_pzfx_str(&many_xml).unwrap();
+    let many_sheet = &many_rep.document.data_sheets[0];
+    assert_eq!(many_sheet.floating_notes.len(), MAX_FLOATING_NOTES_PER_SHEET);
+    assert!(
+        many_rep.warnings.iter().any(|w| w.kind == ImportWarningKind::TruncatedMetadata && w.source == "many-notes"),
+        "expected TruncatedMetadata warning when note count exceeds 64, got: {:?}",
+        many_rep.warnings
+    );
+    assert!(curvebook_format::save_project_bytes(&many_rep.document).is_ok());
+
+    // 2. Oversized UTF-8 body (> 64 KiB straddling multibyte boundary) + oversized note ID with padding.
+    let body_padding = "a".repeat(MAX_FLOATING_NOTE_BODY_BYTES - 1);
+    let oversized_body = format!("{body_padding}étail");
+    let oversized_id = format!("  {}{}   ", "id-", "é".repeat(130));
+    let big_xml = pzfx_tables(&format!(
+        "<Table ID=\"big-note\" TableType=\"OneWay\"><FloatingNote ID=\"{oversized_id}\"><Font>{oversized_body}</Font></FloatingNote><YColumn Subcolumns=\"1\"><Subcolumn><d>2</d></Subcolumn></YColumn></Table>"
+    ));
+    let big_rep = import_pzfx_str(&big_xml).unwrap();
+    let note = &big_rep.document.data_sheets[0].floating_notes[0];
+    assert!(note.body_markdown.len() <= MAX_FLOATING_NOTE_BODY_BYTES);
+    assert_eq!(note.body_markdown.len(), MAX_FLOATING_NOTE_BODY_BYTES - 1, "must cut cleanly before split multi-byte char");
+    assert!(note.id.as_str().len() <= MAX_SHEET_ID_BYTES);
+    assert_eq!(note.id.as_str(), note.id.as_str().trim());
+    assert!(
+        big_rep.warnings.iter().any(|w| w.kind == ImportWarningKind::TruncatedMetadata && w.message.contains("body")),
+        "expected TruncatedMetadata warning on oversized body, got: {:?}",
+        big_rep.warnings
+    );
+    assert!(curvebook_format::save_project_bytes(&big_rep.document).is_ok());
+}
+
+#[test]
+fn pzfx_export_escapes_ambiguous_scientific_and_grouped_asterisk_text_cells() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
+    use curvebook_format::{compare_pzfx_data_layer, export_pzfx_bytes};
+
+    let mut doc = ProjectDocument::new("Asterisk Scientific Ambiguity").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5).unwrap();
+    col.data_sets[0].cells[0][0] = Cell::text("1e5*");
+    col.data_sets[0].cells[1][0] = Cell::text("-2.5e-3*");
+    col.data_sets[0].cells[2][0] = Cell::text(".5*");
+    col.data_sets[0].cells[3][0] = Cell::text("1,234*");
+    col.data_sets[0].cells[4][0] = Cell::excluded_number(1e5);
+    doc.add_data_sheet(DataSheet::new("c1", "Col", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let exported = export_pzfx_bytes(&doc).unwrap();
+    let re = import_pzfx_bytes(&exported.bytes).unwrap();
+    let diff = compare_pzfx_data_layer(&doc, &re.document);
+    assert!(diff.is_identical(), "scientific/grouped asterisk text round-trip diff: {diff:?}");
+    let TableArchetype::Column(re_col) = &re.document.data_sheets[0].archetype else { panic!() };
+    assert_eq!(re_col.data_sets[0].cells[0][0], Cell::text("1e5*"));
+    assert_eq!(re_col.data_sets[0].cells[1][0], Cell::text("-2.5e-3*"));
+    assert_eq!(re_col.data_sets[0].cells[2][0], Cell::text(".5*"));
+    assert_eq!(re_col.data_sets[0].cells[3][0], Cell::text("1,234*"));
+    assert_eq!(re_col.data_sets[0].cells[4][0], Cell::excluded_number(1e5));
+}

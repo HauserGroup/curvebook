@@ -31,6 +31,7 @@
 //! - Fritsch, F. N. & Butland, J. (1984). A method for constructing local monotone piecewise cubic
 //!   interpolants. *SIAM Journal on Scientific and Statistical Computing* 5(2), 300–304.
 
+use crate::SafeClamp;
 use std::sync::OnceLock;
 
 use crate::dist::norm_cdf;
@@ -196,7 +197,7 @@ fn eval_pchip(x: &[f64; NUM_P_NODES], y: &[f64; NUM_P_NODES], d: &[f64; NUM_P_NO
         return 0.0;
     };
     let h = x1 - x0;
-    let t = ((xq - x0) / h).clamp(0.0, 1.0);
+    let t = ((xq - x0) / h).clamp_or_lo(0.0, 1.0);
     let t2 = t * t;
     let t3 = t2 * t;
     let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
@@ -292,7 +293,7 @@ pub fn lilliefors_p_value(d_stat: f64, n: usize) -> Result<f64, MathError> {
         eval_pchip(&w_row, ln_p, &slopes, w).exp()
     };
 
-    Ok(p.clamp(0.0, 1.0))
+    Ok(p.clamp_or_lo(0.0, 1.0))
 }
 
 #[cfg(test)]

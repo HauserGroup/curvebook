@@ -6,6 +6,7 @@
 //! `ChartScene`/`LayoutScene`-only Rulers toggle, and strictly `Graph`/`Layout`/`Gallery`-only
 //! canvas Zoom controls.
 
+use curvebook_math::SafeClamp;
 use std::cmp::Ordering;
 
 use curvebook_doc::{
@@ -22,7 +23,7 @@ use crate::egui_shell::{
     EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent, doc_sheet_title,
 };
 use crate::grid_view::{resolve_flat_coord, total_flat_data_subcolumns};
-use crate::i18n::{is_rtl_locale, tr_or_fallback};
+use crate::i18n::{is_rtl_locale, tr, tr_or_fallback};
 use crate::inspect::ZLayer;
 
 /// Hard selection cell cap (`50,000`) preventing pathological UI stalls on 1M-row sheets (`§7.2`).
@@ -745,7 +746,7 @@ fn center_stage_cursor_coords(ui: &egui::Ui, app: &UiApp, views: &EguiShellViewS
     if !stage_rect.contains(pos) {
         return None;
     }
-    let zoom = app.canvas_dialogs.canvas.zoom.clamp(0.1, 8.0);
+    let zoom = app.canvas_dialogs.canvas.zoom.clamp_or_lo(0.1, 8.0);
     let pan = views.canvas_view.pan_pt;
     let rel_x = f64::from(pos.x - stage_rect.min.x - pan[0]) / zoom;
     let rel_y = f64::from(pos.y - stage_rect.min.y - pan[1]) / zoom;
@@ -784,7 +785,7 @@ fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterChipSpec<'_>
     job.wrap.max_width = max_text_w;
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let ellipsized = galley.elided;
-    let w = (galley.size().x + 12.0).clamp(min_w.min(max_w), max_w.max(12.0));
+    let w = (galley.size().x + 12.0).clamp_or_lo(min_w.min(max_w), max_w.max(12.0));
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, FOOTER_CTRL_H), if enabled { Sense::click() } else { Sense::hover() });
 
     let bg = if !enabled {
@@ -871,7 +872,7 @@ fn draw_footer_summary_label(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterSum
     job.wrap.max_width = (spec.max_w - 8.0).max(8.0);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let ellipsized = galley.elided;
-    let w = (galley.size().x + 8.0).clamp(24.0_f32.min(spec.max_w.max(8.0)), spec.max_w.max(8.0));
+    let w = (galley.size().x + 8.0).clamp_or_lo(24.0_f32.min(spec.max_w.max(8.0)), spec.max_w.max(8.0));
     let active_clickable = spec.clickable && spec.enabled;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, FOOTER_CTRL_H), if active_clickable { Sense::click() } else { Sense::hover() });
     if ui.is_rect_visible(rect) {
@@ -954,13 +955,13 @@ fn show_stats_popover(ctx: &egui::Context, tokens: &Tokens, anchor: Rect, stats:
     #[allow(clippy::cast_possible_truncation)]
     let margin_i8 = m.space_sm.round() as i8;
     let frame_pad = (f32::from(margin_i8) + m.stroke_thin_pt) * 2.0;
-    let max_outer_w = (viewport.width() - m.space_xl).clamp(120.0, 260.0);
+    let max_outer_w = (viewport.width() - m.space_xl).clamp_or_lo(120.0, 260.0);
     let min_outer_w = 176.0_f32.min(max_outer_w);
-    let outer_w = (measured_inner_w + frame_pad).ceil().clamp(min_outer_w, max_outer_w);
+    let outer_w = (measured_inner_w + frame_pad).ceil().clamp_or_lo(min_outer_w, max_outer_w);
     let inner_w = (outer_w - frame_pad).max(96.0);
     let est_h = (rows.len() as f32) * 18.0 + frame_pad;
     let raw_x = if anchor.center().x > viewport.center().x { anchor.right() - outer_w } else { anchor.left() };
-    let est_x = raw_x.clamp(safe.left(), (safe.right() - outer_w).max(safe.left()));
+    let est_x = raw_x.clamp_or_lo(safe.left(), (safe.right() - outer_w).max(safe.left()));
     let est_y = (anchor.top() - m.space_xs).max(safe.top() + est_h);
 
     let area_resp = egui::Area::new(egui::Id::unique("egui_shell.footer.stats_popover"))
@@ -1278,7 +1279,7 @@ fn render_footer_trailing_controls(
         ui.spacing_mut().item_spacing.x = 4.0;
 
         if flags.show_zoom && flags.gallery_open {
-            let cur_w = views.center_stage.gallery_zoom_pt.clamp(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
+            let cur_w = views.center_stage.gallery_zoom_pt.clamp_or_lo(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
             if draw_footer_chip(
                 ui,
                 ctx_in.tokens,
@@ -1323,7 +1324,7 @@ fn render_footer_trailing_controls(
             )
             .clicked()
             {
-                views.center_stage.gallery_zoom_pt = (cur_w + GALLERY_STEP_PT).clamp(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
+                views.center_stage.gallery_zoom_pt = (cur_w + GALLERY_STEP_PT).clamp_or_lo(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
             }
 
             let zpct = format!("{:.0}%", (cur_w / GALLERY_DEFAULT_ZOOM_PT) * 100.0);
@@ -1370,7 +1371,7 @@ fn render_footer_trailing_controls(
             )
             .clicked()
             {
-                views.center_stage.gallery_zoom_pt = (cur_w - GALLERY_STEP_PT).clamp(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
+                views.center_stage.gallery_zoom_pt = (cur_w - GALLERY_STEP_PT).clamp_or_lo(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
             }
         } else if flags.show_zoom {
             let zoom = app.canvas_dialogs.canvas.zoom;
@@ -1417,7 +1418,7 @@ fn render_footer_trailing_controls(
             )
             .clicked()
             {
-                intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 1.25).clamp(0.1, 8.0) });
+                intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 1.25).clamp_or_lo(0.1, 8.0) });
             }
 
             let zpct = format!("{:.0}%", zoom * 100.0);
@@ -1464,7 +1465,7 @@ fn render_footer_trailing_controls(
             )
             .clicked()
             {
-                intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 0.8).clamp(0.1, 8.0) });
+                intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 0.8).clamp_or_lo(0.1, 8.0) });
             }
         }
 
@@ -1770,11 +1771,12 @@ pub fn render_status_footer(
                         intents.push(UiIntent::DismissFigureExportWarning);
                     }
                     warn_resp.context_menu(|menu| {
-                        if menu.button("Copy message").clicked() {
+                        let copy_msg_lbl = tr(ctx_in.tokens.locale, "status.copy_message");
+                        if menu.button(copy_msg_lbl).clicked() {
                             menu.ctx().copy_text(warning.to_owned());
                             menu.close();
                         }
-                        if menu.button("Dismiss").clicked() {
+                        if menu.button(tr(ctx_in.tokens.locale, "results.banner.dismiss")).clicked() {
                             intents.push(UiIntent::DismissFigureExportWarning);
                             menu.close();
                         }
@@ -1810,11 +1812,12 @@ pub fn render_status_footer(
                         intents.push(UiIntent::DismissStatusBanner);
                     }
                     banner_resp.context_menu(|menu| {
-                        if menu.button("Copy message").clicked() {
+                        let copy_msg_lbl = tr(ctx_in.tokens.locale, "status.copy_message");
+                        if menu.button(copy_msg_lbl).clicked() {
                             menu.ctx().copy_text(banner.to_owned());
                             menu.close();
                         }
-                        if menu.button("Dismiss").clicked() {
+                        if menu.button(tr(ctx_in.tokens.locale, "results.banner.dismiss")).clicked() {
                             intents.push(UiIntent::DismissStatusBanner);
                             menu.close();
                         }

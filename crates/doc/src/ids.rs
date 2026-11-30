@@ -5,7 +5,7 @@ use std::fmt;
 
 use curvebook_palette::Rgba8;
 
-use crate::error::{DocError, MAX_SHEET_ID_BYTES, validate_title};
+use crate::error::{DocError, MAX_SHEET_ID_BYTES, MAX_TITLE_BYTES, ValidationMode, truncate_utf8_to_bytes, validate_title, validate_title_with_mode};
 
 /// Stable project-unique identifier for a `DataSheet`, `InfoSheet`, `ResultSheet`, `GraphSheet`,
 /// or `LayoutSheet`.
@@ -243,6 +243,52 @@ impl FloatingNote {
         }
         Ok(())
     }
+
+    /// Normalize identifier, body length, and optional geometry when `mode == ValidationMode::Normalize`, then validate strictly.
+    pub fn validate_with_mode(&mut self, check_geometry: bool, mode: ValidationMode, warnings: &mut Vec<String>) -> Result<(), DocError> {
+        if mode == ValidationMode::Normalize {
+            let trimmed = self.id.as_str().trim();
+            if trimmed.is_empty() {
+                self.id = NoteId::new("note-1");
+                warnings.push(String::from("floating note had empty identifier; defaulted to `note-1`"));
+            } else if trimmed != self.id.as_str() {
+                let normalized = trimmed.to_owned();
+                warnings.push(format!("normalized floating note identifier `{normalized}` by trimming surrounding whitespace"));
+                self.id = NoteId::new(normalized);
+            }
+            if self.id.as_str().len() > MAX_SHEET_ID_BYTES {
+                let capped = truncate_utf8_to_bytes(self.id.as_str(), MAX_SHEET_ID_BYTES).trim_end();
+                let replacement = if capped.is_empty() { String::from("note-1") } else { capped.to_owned() };
+                warnings.push(format!("truncated oversized floating note identifier `{replacement}` to {MAX_SHEET_ID_BYTES} UTF-8 bytes"));
+                self.id = NoteId::new(replacement);
+            }
+            if self.body_markdown.len() > MAX_FLOATING_NOTE_BODY_BYTES {
+                let len = truncate_utf8_to_bytes(&self.body_markdown, MAX_FLOATING_NOTE_BODY_BYTES).len();
+                self.body_markdown.truncate(len);
+                warnings.push(format!("truncated floating note `{}` body_markdown to {MAX_FLOATING_NOTE_BODY_BYTES} UTF-8 bytes", self.id.as_str()));
+            }
+            if check_geometry
+                && (!self.bounds_pt.x.is_finite()
+                    || !self.bounds_pt.y.is_finite()
+                    || !self.bounds_pt.width.is_finite()
+                    || !self.bounds_pt.height.is_finite()
+                    || self.bounds_pt.width < 0.0
+                    || self.bounds_pt.height < 0.0)
+            {
+                self.bounds_pt = RectPt::new(self.bounds_pt.x, self.bounds_pt.y, self.bounds_pt.width, self.bounds_pt.height);
+                warnings.push(format!("normalized invalid geometry on floating note `{}`", self.id.as_str()));
+            }
+        }
+        if check_geometry {
+            self.validate()
+        } else {
+            self.validate_id()?;
+            if self.body_markdown.len() > MAX_FLOATING_NOTE_BODY_BYTES {
+                return Err(DocError::InvalidIdentifier { reason: "floating note body_markdown must be at most 65536 UTF-8 bytes" });
+            }
+            Ok(())
+        }
+    }
     /// Default warm pastel yellow note fill (`#FFF7CC`) with high black-text contrast.
     pub const DEFAULT_FILL: Rgba8 = Rgba8::rgb(0xFF, 0xF7, 0xCC);
     /// Soft pastel blue note fill preset (`#DBEAFE`) with high black-text contrast.
@@ -286,6 +332,47 @@ pub fn validate_floating_notes(notes: &[FloatingNote]) -> Result<(), DocError> {
         note.validate()?;
     }
     Ok(())
+}
+
+/// Validate or normalize per-sheet [`FloatingNote`] metadata, body size, unique identifiers, and optional geometry.
+pub fn validate_floating_notes_with_mode(
+    notes: &mut Vec<FloatingNote>,
+    check_geometry: bool,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<(), DocError> {
+    if mode == ValidationMode::Normalize {
+        if notes.len() > MAX_FLOATING_NOTES_PER_SHEET {
+            let dropped = notes.len() - MAX_FLOATING_NOTES_PER_SHEET;
+            notes.truncate(MAX_FLOATING_NOTES_PER_SHEET);
+            warnings.push(format!("truncated {dropped} excess floating notes beyond limit {MAX_FLOATING_NOTES_PER_SHEET}"));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(notes.len());
+        for (idx, note) in notes.iter_mut().enumerate() {
+            if note.id.as_str().trim().is_empty() {
+                note.id = NoteId::new(format!("note-{}", idx + 1));
+                warnings.push(format!("floating note #{idx} had empty identifier; defaulted to `{}`", note.id.as_str()));
+            }
+            note.validate_with_mode(check_geometry, mode, warnings)?;
+            if !seen.insert(note.id.0.clone()) {
+                let original = note.id.0.clone();
+                let mut suffix = 2_usize;
+                let unique = loop {
+                    let suf = format!("-{suffix}");
+                    let max_base = MAX_SHEET_ID_BYTES.saturating_sub(suf.len());
+                    let base = truncate_utf8_to_bytes(&original, max_base).trim_end();
+                    let candidate = if base.is_empty() { format!("note{suf}") } else { format!("{base}{suf}") };
+                    if seen.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                    suffix += 1;
+                };
+                warnings.push(format!("deduplicated duplicate floating note identifier `{original}` to `{unique}`"));
+                note.id = NoteId::new(unique);
+            }
+        }
+    }
+    if check_geometry { validate_floating_notes(notes) } else { validate_floating_notes_metadata(notes) }
 }
 
 /// Upstream source for a hooked constant used in regression parameter constraints, normalization
@@ -410,5 +497,17 @@ impl SheetOrigin {
             return Err(DocError::InvalidIdentifier { reason: "sheet origin source_label must not contain path separators or NUL bytes" });
         }
         Ok(())
+    }
+
+    /// Validate or normalize [`SheetOrigin`] field bounds under `mode`, truncating oversized metadata in [`ValidationMode::Normalize`].
+    pub fn validate_with_mode(&mut self, mode: ValidationMode, warnings: &mut Vec<String>) -> Result<(), DocError> {
+        if mode == ValidationMode::Normalize
+            && (self.source_label.len() > MAX_TITLE_BYTES || self.source_format.len() > MAX_TITLE_BYTES || self.merged_at.len() > MAX_TITLE_BYTES)
+        {
+            validate_title_with_mode(&mut self.source_label, "sheet origin source_label", mode, warnings)?;
+            validate_title_with_mode(&mut self.source_format, "sheet origin source_format", mode, warnings)?;
+            validate_title_with_mode(&mut self.merged_at, "sheet origin merged_at", mode, warnings)?;
+        }
+        self.validate()
     }
 }

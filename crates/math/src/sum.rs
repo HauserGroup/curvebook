@@ -12,6 +12,7 @@
 //! - Ogita, T., Rump, S. M., & Oishi, S. (2005). Accurate sum and dot product.
 //!   *SIAM Journal on Scientific Computing*, 26(6), 1955-1988.
 
+use crate::SafeClamp;
 use crate::error::MathError;
 
 /// Streaming Neumaier (improved Kahan-Babuska) compensated summation accumulator.
@@ -114,7 +115,7 @@ fn pow2_scale_for_max_abs(max_abs: f64) -> (f64, f64) {
     if max_abs == 0.0 || !max_abs.is_finite() || (max_abs > 1e-140 && max_abs < 1e130) {
         return (1.0, 1.0);
     }
-    let exp2_shift = (max_abs.log2().floor() as i32).clamp(-1000, 1000);
+    let exp2_shift = (max_abs.log2().floor() as i32).clamp_or_lo(-1000, 1000);
     (2.0_f64.powi(exp2_shift), 2.0_f64.powi(-exp2_shift))
 }
 
@@ -358,7 +359,7 @@ pub fn pearson_r(x: &[f64], y: &[f64]) -> Result<f64, MathError> {
     let sd_x = css_x.sqrt();
     let sd_y = css_y.sqrt();
     let r = if sd_x >= sd_y { ((cross_s / sd_x) / sd_y) * scale_ratio } else { ((cross_s / sd_y) / sd_x) * scale_ratio };
-    Ok(r.clamp(-1.0, 1.0))
+    Ok(r.clamp_or_lo(-1.0, 1.0))
 }
 
 /// Sample lag-1 autocorrelation coefficient matching the NIST StRD univariate definition:
@@ -404,7 +405,7 @@ pub fn lag1_autocorrelation(values: &[f64]) -> Result<f64, MathError> {
     }
     acc.add(-delta * pair_dev_acc.total());
     acc.add(((values.len() - 1) as f64) * delta * delta);
-    Ok((acc.total() / css_s).clamp(-1.0, 1.0))
+    Ok((acc.total() / css_s).clamp_or_lo(-1.0, 1.0))
 }
 
 #[cfg(test)]

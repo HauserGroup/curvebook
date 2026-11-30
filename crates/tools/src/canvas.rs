@@ -7,6 +7,7 @@ use curvebook_doc::{
     AxisSpec, BracketLabelMode, BracketStyle, DataSheet, GraphAnnotation, GraphKind, GraphSheet, GraphSpec, GroupedArrangement, GroupedTable,
     LayoutItem, LayoutSpec, PairwiseBracketSpec, ProjectDocument, RectPt as DocRectPt, SheetFolderKind, SheetId, TableArchetype,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -272,7 +273,7 @@ impl CanvasToolState {
     /// Clamp and update viewport zoom multiplier in `[MIN_ZOOM, MAX_ZOOM]`.
     pub fn set_zoom(&mut self, zoom: f64) {
         if zoom.is_finite() && zoom > 0.0 {
-            self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+            self.zoom = zoom.clamp_or_lo(MIN_ZOOM, MAX_ZOOM);
         }
     }
 
@@ -282,7 +283,7 @@ impl CanvasToolState {
             return;
         }
         let world_before = self.screen_to_scene(anchor_screen_pt);
-        let next_zoom = (sanitized_zoom(self.zoom) * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let next_zoom = (sanitized_zoom(self.zoom) * factor).clamp_or_lo(MIN_ZOOM, MAX_ZOOM);
         self.zoom = next_zoom;
         self.pan_pt = PointPt::new(anchor_screen_pt.x - world_before.x * next_zoom, anchor_screen_pt.y - world_before.y * next_zoom);
     }
@@ -310,7 +311,7 @@ impl CanvasToolState {
         let pad = padding_px.max(0.0);
         let avail_w = (viewport_size_px.x - pad * 2.0).max(1.0);
         let avail_h = (viewport_size_px.y - pad * 2.0).max(1.0);
-        let fit_zoom = (avail_w / scene_size_pt.x).min(avail_h / scene_size_pt.y).clamp(MIN_ZOOM, MAX_ZOOM);
+        let fit_zoom = (avail_w / scene_size_pt.x).min(avail_h / scene_size_pt.y).clamp_or_lo(MIN_ZOOM, MAX_ZOOM);
         let pan_x = (viewport_size_px.x - scene_size_pt.x * fit_zoom) * 0.5;
         let pan_y = (viewport_size_px.y - scene_size_pt.y * fit_zoom) * 0.5;
         if fit_zoom.is_finite() && pan_x.is_finite() && pan_y.is_finite() {
@@ -356,7 +357,7 @@ impl CanvasToolState {
         let first = self.pending_bracket_start.take()?;
         let (group_a, group_b) = resolve_bracket_group_pair(&first, &anchor)?;
         let result_sheet_id = anchor.result_sheet_id.or(first.result_sheet_id)?;
-        let step_pt = (first.pt.y - anchor.pt.y).abs().clamp(10.0, 48.0);
+        let step_pt = (first.pt.y - anchor.pt.y).abs().clamp_or_lo(10.0, 48.0);
         let spec = PairwiseBracketSpec {
             result_sheet_id,
             group_a,
@@ -714,7 +715,7 @@ pub fn axis_break_positions_pt(plot_rect: RectPt, kind: AxisKind, axis: &AxisSpe
 }
 
 fn sanitized_zoom(zoom: f64) -> f64 {
-    if zoom.is_finite() && zoom > 0.0 { zoom.clamp(MIN_ZOOM, MAX_ZOOM) } else { 1.0 }
+    if zoom.is_finite() && zoom > 0.0 { zoom.clamp_or_lo(MIN_ZOOM, MAX_ZOOM) } else { 1.0 }
 }
 
 /// Resolved horizontal category slot bounds in scene coordinates (`pt`) for bracket placement.
@@ -940,7 +941,7 @@ fn adjust_axis_segment_share(axis: &mut AxisSpec, segment_index: usize, new_shar
     if !curr_share.is_finite() || !neighbor_share.is_finite() || !pair_total.is_finite() || pair_total <= 0.1 {
         return false;
     }
-    let clamped = new_share.clamp(0.05, pair_total - 0.05);
+    let clamped = new_share.clamp_or_lo(0.05, pair_total - 0.05);
     if let Some(gap) = new_gap_pt.filter(|val| val.is_finite() && *val >= 0.0) {
         axis.gap_width_pt = gap;
     }
@@ -1221,7 +1222,7 @@ fn point_to_segment_distance(pt: PointPt, a: PointPt, b: PointPt) -> f64 {
     if len_sq <= f64::EPSILON {
         return distance(pt, a);
     }
-    let t = (((pt.x - a.x) * abx + (pt.y - a.y) * aby) / len_sq).clamp(0.0, 1.0);
+    let t = (((pt.x - a.x) * abx + (pt.y - a.y) * aby) / len_sq).clamp_or_lo(0.0, 1.0);
     let proj = PointPt::new(a.x + t * abx, a.y + t * aby);
     distance(pt, proj)
 }
@@ -1243,7 +1244,7 @@ fn finite_non_neg(value: f64) -> f64 {
 }
 
 fn sanitized_inertia_zoom(zoom: f64) -> f64 {
-    if zoom.is_finite() && zoom > 0.0 { zoom.clamp(MIN_ZOOM, MAX_ZOOM) } else { 1.0 }
+    if zoom.is_finite() && zoom > 0.0 { zoom.clamp_or_lo(MIN_ZOOM, MAX_ZOOM) } else { 1.0 }
 }
 
 /// Smooth trackpad pinch-to-zoom and exponential inertial pan state (`L4`).
@@ -1272,7 +1273,7 @@ impl PanZoomInertiaState {
             return;
         }
         let old_zoom = sanitized_inertia_zoom(self.zoom);
-        let next_zoom = (old_zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let next_zoom = (old_zoom * factor).clamp_or_lo(MIN_ZOOM, MAX_ZOOM);
         let pan_x = finite_or_zero(self.pan_pt[0]);
         let pan_y = finite_or_zero(self.pan_pt[1]);
         if (next_zoom - old_zoom) == 0.0 {
@@ -1309,7 +1310,7 @@ impl PanZoomInertiaState {
         if !inst_vx.is_finite() || !inst_vy.is_finite() {
             return;
         }
-        let alpha = (1.0 - (-dt_sec * PAN_VELOCITY_SMOOTHING_RATE).exp()).clamp(0.25, 1.0);
+        let alpha = (1.0 - (-dt_sec * PAN_VELOCITY_SMOOTHING_RATE).exp()).clamp_or_lo(0.25, 1.0);
         let prev_vx = finite_or_zero(self.vel_pt_per_sec[0]);
         let prev_vy = finite_or_zero(self.vel_pt_per_sec[1]);
         let next_vx = prev_vx + (inst_vx - prev_vx) * alpha;
@@ -1376,7 +1377,7 @@ impl PanZoomInertiaState {
         if !cw.is_finite() || !ch.is_finite() || !vw.is_finite() || !vh.is_finite() || cw <= 0.0 || ch <= 0.0 || vw <= 0.0 || vh <= 0.0 {
             return;
         }
-        let fit_zoom = (vw / cw).min(vh / ch).clamp(MIN_ZOOM, MAX_ZOOM);
+        let fit_zoom = (vw / cw).min(vh / ch).clamp_or_lo(MIN_ZOOM, MAX_ZOOM);
         if !fit_zoom.is_finite() || fit_zoom <= 0.0 {
             return;
         }
@@ -1394,7 +1395,7 @@ impl PanZoomInertiaState {
         if !pct.is_finite() || pct <= 0.0 {
             return;
         }
-        self.zoom = (pct / 100.0).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.zoom = (pct / 100.0).clamp_or_lo(MIN_ZOOM, MAX_ZOOM);
     }
 
     /// Transform a view-space point into content-space points.
@@ -1569,7 +1570,7 @@ fn select_decimal_step(min_major_units: f64, quarter_ones: bool) -> (f64, u32) {
     if min_major_units > 1e30 {
         return (min_major_units, 1);
     }
-    let clamped = min_major_units.clamp(1e-6, 1e30);
+    let clamped = min_major_units.clamp_or_lo(1e-6, 1e30);
     #[allow(clippy::cast_possible_truncation)]
     let exp = clamped.log10().floor() as i32;
     let base = 10.0_f64.powi(exp);

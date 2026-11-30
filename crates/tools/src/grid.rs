@@ -2,6 +2,7 @@
 //! pinned row-title geometry, block-edge navigation, rectangular quick statistics, and
 //! TSV clipboard / command-intent emitters.
 
+use curvebook_math::SafeClamp;
 #[cfg(test)]
 use std::cmp::Ordering;
 use std::fmt;
@@ -1449,7 +1450,7 @@ fn step_page(state: &GridToolState, sheet: &DataSheet, row: usize, flat_col: usi
     let pinned = state.pinned_row_title_geometry(sheet);
     let body_h = (state.viewport.sanitized_viewport_height_px() - pinned.header_height_px).max(0.0);
     let row_h = state.viewport.sanitized_row_height_px();
-    let page_rows = ((body_h / row_h).floor() as usize).clamp(1, total_rows.max(1));
+    let page_rows = ((body_h / row_h).floor() as usize).clamp_or_lo(1, total_rows.max(1));
     let next_row = if up { row.saturating_sub(page_rows) } else { row.saturating_add(page_rows).min(total_rows - 1) };
     (next_row, flat_col)
 }

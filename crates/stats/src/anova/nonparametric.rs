@@ -26,6 +26,7 @@
 //!   overview of some recommended measures of effect size. *Trends in Sport Sciences* 1(21):19–25.
 //! - Zar, J. H. (2010). *Biostatistical Analysis* (5th ed.). Pearson Prentice Hall.
 
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::chi2_sf;
 use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
@@ -277,7 +278,7 @@ fn kw_exact_k2_p(two_ranks: &[usize], na: usize, nb: usize) -> Option<f64> {
     } else {
         0.0
     };
-    Some(((lo_cnt + hi_cnt) / total_ways).clamp(0.0, 1.0))
+    Some(((lo_cnt + hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
 }
 
 /// Add shifted counts along the first rank-sum axis `(c1 - 1, c2) -> (c1, c2)` in `k == 3` 2D DP.
@@ -360,7 +361,7 @@ fn kw_k3_tail_prob(final_plane: &[u64], ctx: &K3ScoreCtx) -> Option<f64> {
     if total_cnt == 0 {
         return None;
     }
-    Some(((hits as f64) / (total_cnt as f64)).clamp(0.0, 1.0))
+    Some(((hits as f64) / (total_cnt as f64)).clamp_or_lo(0.0, 1.0))
 }
 
 /// Exact conditional permutation *P* value for `k == 3` Kruskal–Wallis via 2D `u64` rank-sum DP
@@ -996,7 +997,7 @@ fn kw_exact_kge4_p(two_ranks: &[usize], group_sizes: &[usize], lcm: u128) -> Opt
     let mut scratch = MitmScratch::new(n);
     let mut work_remaining = KW_EXACT_KGE4_MAX_DP_OPS;
     let hits = count_kge4_recursive(&ws, &ns, &ms, lcm, 0, q_obs_w, &mut scratch, &mut work_remaining)?;
-    Some(((hits as f64) / (total_ways as f64)).clamp(0.0, 1.0))
+    Some(((hits as f64) / (total_ways as f64)).clamp_or_lo(0.0, 1.0))
 }
 
 /// Attempt exact conditional permutation Kruskal–Wallis *P* value within bounded memory and time.
@@ -1100,7 +1101,7 @@ pub fn kruskal_wallis_test_with_method(groups: &[&[f64]], p_method: KruskalWalli
         },
         KruskalWallisPMethod::Asymptotic => (chi2_sf(h_corr, df)?, false),
     };
-    let eps2 = (h_corr / (nf - 1.0)).clamp(0.0, 1.0);
+    let eps2 = (h_corr / (nf - 1.0)).clamp_or_lo(0.0, 1.0);
 
     Ok(KruskalWallisResult {
         h_statistic: h_corr,
@@ -1151,7 +1152,7 @@ pub fn friedman_test(blocks: &[Vec<f64>]) -> Result<FriedmanResult, StatsError> 
     let q_stat = if denom > 0.0 { (ss_cols / denom).max(0.0) } else { 0.0 };
     let df = kf - 1.0;
     let p_value = chi2_sf(q_stat, df)?;
-    let kendalls_w = (q_stat / (nf * df)).clamp(0.0, 1.0);
+    let kendalls_w = (q_stat / (nf * df)).clamp_or_lo(0.0, 1.0);
     let mean_ranks = rank_sums.iter().map(|&r| r / nf).collect();
 
     Ok(FriedmanResult {

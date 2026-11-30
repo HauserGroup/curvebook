@@ -1,6 +1,7 @@
 //! `Bubble Plot Channels` modal body (`gui-layout-spec.md` §8.11).
 
 use curvebook_doc::{ColorChannelMapping, GraphicalDataObject, MultivariatePlotMode, SizeChannelMapping, VariableRole, WhiskerMethod};
+use curvebook_math::SafeClamp;
 use curvebook_palette::{ColormapId, PaletteId};
 use egui::Ui;
 
@@ -354,7 +355,7 @@ fn render_bubble_size_controls(
             };
             let out = render_scrub_unit_field(ui, radius_pt, &mut state.mv_min_radius_spinner, cfg, gctx.tokens, gctx.meta);
             if let Some(v) = out.committed_value {
-                draft.size_channel = SizeChannelMapping::Constant { radius_pt: v.clamp(1.0, 24.0) };
+                draft.size_channel = SizeChannelMapping::Constant { radius_pt: v.clamp_or_lo(1.0, 24.0) };
                 *dirty = true;
             }
         }

@@ -30,6 +30,7 @@
 #![deny(clippy::indexing_slicing)]
 #![deny(missing_docs)]
 
+pub mod clamp;
 pub mod dist;
 pub mod error;
 pub mod linalg;
@@ -43,6 +44,7 @@ pub mod rout;
 pub mod special;
 pub mod sum;
 
+pub use clamp::SafeClamp;
 pub use dist::noncentral::{noncentral_chi2_ci, noncentral_f_ci, noncentral_t_ci};
 pub use error::MathError;
 pub use linalg::{

@@ -2,6 +2,7 @@
 
 //! Interactive `eframe` + `egui` + `wgpu` native desktop window host for CurveBook.
 
+use curvebook_math::SafeClamp;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -847,8 +848,8 @@ impl CurveBookNativeApp {
                 }
             }
         };
-        let width_px = parse_dim("width_px", stamp.physical_width_px.clamp(64, 4096))?;
-        let height_px = parse_dim("height_px", stamp.physical_height_px.clamp(64, 4096))?;
+        let width_px = parse_dim("width_px", stamp.physical_width_px.clamp_or_lo(64, 4096))?;
+        let height_px = parse_dim("height_px", stamp.physical_height_px.clamp_or_lo(64, 4096))?;
         let dpi = if let Some(v) = obj.get("dpi").filter(|v| !v.is_null()) {
             let n = v
                 .as_u64()
@@ -864,11 +865,11 @@ impl CurveBookNativeApp {
                 .filter(|x| x.is_finite())
                 .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`scale_factor` must be a finite number"))?;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let computed = (96.0 * sf.clamp(0.5, 6.0)).round().clamp(72.0, 600.0) as u16;
+            let computed = (96.0 * sf.clamp_or_lo(0.5, 6.0)).round().clamp_or_lo(72.0, 600.0) as u16;
             computed
         } else {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let computed = (96.0 * f64::from(stamp.scale_factor()).clamp(0.5, 6.0)).round().clamp(72.0, 600.0) as u16;
+            let computed = (96.0 * f64::from(stamp.scale_factor()).clamp_or_lo(0.5, 6.0)).round().clamp_or_lo(72.0, 600.0) as u16;
             computed
         };
 
@@ -1413,18 +1414,18 @@ impl CurveBookNativeApp {
         let params_entry = obj.entry(String::from("params")).or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
         if let Some(map) = ensure_params_object(params_entry) {
             if !map.contains_key("width_px") {
-                map.insert(String::from("width_px"), serde_json::json!(stamp.physical_width_px.clamp(64, 4096)));
+                map.insert(String::from("width_px"), serde_json::json!(stamp.physical_width_px.clamp_or_lo(64, 4096)));
                 updated = true;
             }
             if !map.contains_key("height_px") {
-                map.insert(String::from("height_px"), serde_json::json!(stamp.physical_height_px.clamp(64, 4096)));
+                map.insert(String::from("height_px"), serde_json::json!(stamp.physical_height_px.clamp_or_lo(64, 4096)));
                 updated = true;
             }
             let has_dpi = map.get("dpi").is_some_and(|v| !v.is_null());
             let has_scale = map.get("scale_factor").is_some_and(|v| !v.is_null());
             if !has_dpi && !has_scale {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let dpi = (scale * 96.0).round().clamp(72.0, 600.0) as u16;
+                let dpi = (scale * 96.0).round().clamp_or_lo(72.0, 600.0) as u16;
                 map.insert(String::from("dpi"), serde_json::json!(dpi));
                 updated = true;
             }
@@ -1903,7 +1904,7 @@ impl CurveBookNativeApp {
             }
         }
         let content_rect = ctx.content_rect();
-        let ppp = ctx.pixels_per_point().clamp(0.5, 8.0);
+        let ppp = ctx.pixels_per_point().clamp_or_lo(0.5, 8.0);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let phys_w = (content_rect.width() * ppp).round().max(1.0) as u32;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

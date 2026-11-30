@@ -10,11 +10,12 @@
 //! 6. `DataPointDrillBack`: Data Point Drill-Back (datum coords, row/col coords, exclude toggle, `Jump to Datasheet Cell`)
 //! 7. `PageLayoutComposer`: Page Layout Composer (`85 mm` / `114 mm` / `174 mm` presets, margins, DPI, snap, alignment)
 
+use curvebook_math::SafeClamp;
 mod drill_back;
 mod graph_inspector;
 mod helpers;
 mod metadata_hooks;
-mod mv_formula;
+pub(in crate::egui_shell) mod mv_formula;
 mod page_layout;
 mod results_interpret;
 mod table_selection;
@@ -671,8 +672,8 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
                         - ctx_in.layout.trailing_splitter_w_pt
                         - target_center_min)
                         .max(metrics.inspector_min_w);
-                    let new_w =
-                        (ctx_in.layout.trailing_dock_w_pt + delta_w).clamp(metrics.inspector_min_w, metrics.inspector_max_w.min(max_for_center));
+                    let new_w = (ctx_in.layout.trailing_dock_w_pt + delta_w)
+                        .clamp_or_lo(metrics.inspector_min_w, metrics.inspector_max_w.min(max_for_center));
                     intents.push(UiIntent::SyncTrailingWidth { width_pt: new_w });
                 }
             }

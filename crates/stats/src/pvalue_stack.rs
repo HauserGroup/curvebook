@@ -28,6 +28,7 @@
 //!   Yekutieli, D. (2001). *The control of the false discovery rate in multiple testing under
 //!   dependency*. Annals of Statistics, 29(4), 1165–1188.
 
+use curvebook_math::SafeClamp;
 use std::collections::HashSet;
 
 use curvebook_doc::{
@@ -38,8 +39,8 @@ use curvebook_math::MathError;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    append_ignored_text_checklist_and_footnote, build_tab, checklist_item, enforce_summary_mode_matrix, init_result_sheet, num_cell, p_cell_at_alpha,
-    push_scalar, sanitize_result_sheet_floats,
+    append_ignored_text_checklist_and_footnote, build_tab, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet, num_cell,
+    p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats,
 };
 use crate::error::StatsError;
 use crate::multiplicity::{MultiplicityProcedure, try_adjust_p_values};
@@ -207,7 +208,7 @@ fn compute_column_result(
         if !adj_raw.is_finite() {
             return Err(StatsError::Math(MathError::DomainError { name: "adjusted_p_value", value: adj_raw }));
         }
-        let adj = if adj_raw == 0.0 { 0.0 } else { adj_raw.clamp(0.0, 1.0) };
+        let adj = if adj_raw == 0.0 { 0.0 } else { adj_raw.clamp_or_lo(0.0, 1.0) };
         let discovery = adj <= threshold;
         if discovery {
             discovery_count += 1;
@@ -546,19 +547,19 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
             r.push(num_cell(col.threshold));
         }
         if let Some(r) = sum_rows.get_mut(3) {
-            r.push(num_cell(col.count as f64));
+            r.push(count_cell(col.count));
         }
         if let Some(r) = sum_rows.get_mut(4) {
-            r.push(num_cell(col.discovery_count as f64));
+            r.push(count_cell(col.discovery_count));
         }
         if let Some(r) = sum_rows.get_mut(5) {
-            r.push(num_cell(non_disc as f64));
+            r.push(count_cell(non_disc));
         }
         if let Some(r) = sum_rows.get_mut(6) {
             r.push(num_cell(frac));
         }
         if let Some(r) = sum_rows.get_mut(7) {
-            r.push(num_cell(col.skipped_excluded_or_empty as f64));
+            r.push(count_cell(col.skipped_excluded_or_empty));
         }
         if let Some(r) = sum_rows.get_mut(8) {
             r.push(p_cell_at_alpha(col.min_raw_p, p_fmt, col.threshold));
@@ -605,8 +606,8 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
             detail_row_labels.push(label);
             detail_rows.push(vec![
                 ResultCell::Text(col.column_label.clone()),
-                num_cell((r.table_row_index + 1) as f64),
-                num_cell(r.rank as f64),
+                count_cell(r.table_row_index + 1),
+                count_cell(r.rank),
                 p_cell_at_alpha(r.raw_p, p_fmt, col.threshold),
                 p_cell_at_alpha(r.adjusted_p_or_q, p_fmt, col.threshold),
                 ResultCell::Boolean(r.discovery),
