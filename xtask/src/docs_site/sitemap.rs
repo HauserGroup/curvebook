@@ -212,7 +212,7 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
     guide(
         "get-started.html",
         "Install CurveBook",
-        "System requirements, installation, download verification, fonts, and how to cite CurveBook.",
+        "Download, install, and open CurveBook, make a first graph, update or uninstall, and cite it.",
         "get-started",
         "docs/reference/get-started.md",
     ),

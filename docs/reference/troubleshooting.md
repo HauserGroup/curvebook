@@ -11,14 +11,14 @@ This page explains how to get past installer security prompts, missing fonts, GP
 ### macOS Gatekeeper and quarantine {#macos-gatekeeper}
 
 - Beta universal `.dmg` releases are signed with an Apple Developer ID and notarized.
-- If Gatekeeper warns about a copy that you moved from unsigned local media, first verify its checksum and build attestation ([Verifying downloads](get-started.md#verifying-downloads)). Then move **CurveBook.app** into `/Applications`.
-- If Terminal reports `command not found` for `curvebook-cli`, add `/Applications/CurveBook.app/Contents/MacOS` to your `PATH` ([macOS install steps](get-started.md#install-macos)).
+- If Gatekeeper warns about a copy that you moved from unsigned local media, first verify its checksum and build attestation ([Verifying downloads](privacy-security.md#verify-download-steps)). Then move **CurveBook.app** into `/Applications`.
+- If Terminal reports `command not found` for `curvebook-cli`, add `/Applications/CurveBook.app/Contents/MacOS` to your `PATH` ([where curvebook-cli is installed](automation/cli.md#install-locations)).
 
 ### Windows SmartScreen and Smart App Control {#windows-smartscreen}
 
-- Defender SmartScreen ("Windows protected your PC"): The Beta Windows `.msi` installers (x64 and ARM64) are currently unsigned. Before you continue, verify the installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads](get-started.md#verifying-downloads)). Then click **More info** and **Run anyway**.
+- Defender SmartScreen ("Windows protected your PC"): The Beta Windows `.msi` installers (x64 and ARM64) are currently unsigned. Before you continue, verify the installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads](privacy-security.md#verify-download-steps)). Then click **More info** and **Run anyway**.
 - Windows 11 Smart App Control: In enforcement mode, Smart App Control blocks unsigned installers and offers no override. Signed Windows installers or a signed Microsoft Store MSIX package will address this after Beta.
-- Duplicate installer scope error: You cannot mix a per-user install with a machine-wide (`ALLUSERS=1`) install. Uninstall the existing copy before you switch scopes ([Windows install steps](get-started.md#install-windows)).
+- Duplicate installer scope error: You cannot mix a per-user install with a machine-wide (`ALLUSERS=1`) install. Uninstall the existing copy before you switch scopes ([Windows install scopes](automation/cli.md#install-locations)).
 
 ### Linux AppImage and missing FUSE v2 (`libfuse2`) {#linux-fuse}
 
@@ -37,7 +37,7 @@ Running the `.AppImage` can fail with `dlopen(): error loading libfuse.so.2` or 
 
 ## Fonts and rendering issues {#fonts-and-rendering}
 
-- Missing CJK, RTL, or mathematical glyphs: CurveBook bundles no binary fonts and uses the TrueType and OpenType fonts installed on your system. On minimal Linux or FreeBSD systems without Noto Sans CJK or DejaVu Sans, install system fonts. Alternatively, set `CURVEBOOK_FONTS_DIR` to a folder of `.ttf` or `.otf` files, or pass `--ttf-font <path>` to `curvebook`.
+- Missing CJK, RTL, or mathematical glyphs: CurveBook bundles no binary fonts and uses the TrueType and OpenType fonts installed on your system. On minimal Linux or FreeBSD systems without Noto Sans CJK or DejaVu Sans, install system fonts. Alternatively, set `CURVEBOOK_FONTS_DIR` to a folder of `.ttf` or `.otf` files, or pass `--ttf-font <path>` to `curvebook`. Fonts in `CURVEBOOK_FONTS_DIR` load before system fonts. If no matching font is found, built-in fallback metrics keep canvas text and PDF export working.
 - Preflight warnings (`min_font_size`, `hairline_stroke`, `text_outside_canvas`): When you shrink figures for narrow journal columns, run `graph.preflightCheck`, or set the [page-layout resize mode](graphs.md#page-layouts) to `KeepTypographyPt`. That mode keeps labels at 5.0 pt or larger and strokes at 0.25 pt or thicker.
 
 ### GPU and graphics initialization {#gpu-graphics}
@@ -180,7 +180,7 @@ Error details and limits:
 - Draft translations: Until native-speaker scientific review is finished, the non-English Beta interface languages show a `[Draft]` label in **View › Language**. These languages are German, Spanish, French, Italian, Dutch, Polish, Portuguese, Russian, Turkish, Japanese, Korean, and Simplified and Traditional Chinese.
 - Right-to-left interface languages: Full right-to-left mirroring of the desktop layout (for Arabic, Hebrew, Persian, and Urdu) is unscheduled and unlikely. CurveBook hides right-to-left languages in the language picker, and falls back to English if an existing preferences file requests one. Mathematical axes and formulas stay left-to-right.
 - A browser version of CurveBook is unscheduled.
-- No bundled binary fonts: CJK, RTL, and special scientific symbols depend on system TrueType and OpenType fonts, or on fonts you supply through `CURVEBOOK_FONTS_DIR` or `--ttf-font` ([Fonts](get-started.md#fonts)).
+- No bundled binary fonts: CJK, RTL, and special scientific symbols depend on system TrueType and OpenType fonts, or on fonts you supply through `CURVEBOOK_FONTS_DIR` or `--ttf-font` ([Fonts](#fonts-and-rendering)).
 - Legacy archives are rejected: CurveBook rejects early pre-CurveBook archive files with `unsupported_format`. It opens current `.curvebook` and `.curvebook.d/` projects, `.cbtemplate` templates, `.cbplate` plate maps, and `.csv`, `.tsv`, `.xlsx`, `.pzfx`, and `.prism` files.
 - Calculated Variables support numeric math, Boolean and three-valued logic, conditional aggregates, and window functions. Text manipulation and date arithmetic are outside the Beta scope.
 - Release notes: See [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) for the notes, checksums, and build attestations of each release.
