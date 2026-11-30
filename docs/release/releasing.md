@@ -34,7 +34,7 @@ Before tagging or publishing a release, verify both source invariants and packag
 
 1. **Workspace gates & licences:**
    - Bump version cleanly: `cargo xtask version set <X.Y.Z>` (updates `[workspace.package] version` in `Cargo.toml`, refreshes `Cargo.lock`, and synchronizes `version:` in root `CITATION.cff`; update `date-released` in `crates/doc/src/citation.rs` and `CITATION.cff` when cutting a release, then check synced outputs with `git diff`).
-   - **Zenodo concept DOI activation (one-time post-Beta maintainer step, `R14.7`):** enable the Zenodo↔GitHub repository integration for `HauserGroup/curvebook` on Zenodo/GitHub (never adding outbound token egress or wider permissions to `.github/workflows/*`), publish one release so Zenodo archives it and mints a concept DOI, and record that concept DOI in `CURVEBOOK_CITATION.concept_doi` (`crates/doc/src/citation.rs`), `CITATION.cff`, `docs/index.html`, `docs/reference/get-started.md`, and `README.md`.
+   - **Zenodo DOI (`R14.7`, done 2026-11-30):** the Zenodo↔GitHub integration archives each published release and mints a version DOI automatically. The concept DOI `10.5281/zenodo.24687273` is recorded in `CURVEBOOK_CITATION.concept_doi` and never changes, so releases need no DOI edits.
    - Run the Zero-Telemetry & static security hygiene gate:
      ```sh
      cargo xtask telemetry

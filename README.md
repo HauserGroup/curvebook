@@ -18,10 +18,11 @@
   <a href="https://curvebook.org/privacy.html"><img src="https://img.shields.io/badge/Telemetry-Zero-059669?style=flat-square" alt="Zero telemetry" /></a>
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-2563EB?style=flat-square" alt="License: MIT or Apache-2.0" /></a>
   <a href="https://github.com/HauserGroup/curvebook/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/HauserGroup/curvebook/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
+  <a href="https://doi.org/10.5281/zenodo.24687273"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24687273-1682D4?style=flat-square" alt="DOI: 10.5281/zenodo.24687273" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/HauserGroup/curvebook/releases"><img src="https://img.shields.io/badge/Download%20the%20Beta-D96240?style=for-the-badge" alt="Download the Beta" height="36" /></a>
+  <a href="https://github.com/HauserGroup/curvebook/releases/latest"><img src="https://img.shields.io/badge/Download%20the%20Beta-D96240?style=for-the-badge" alt="Download the Beta" height="36" /></a>
 </p>
 
 <p align="center">
@@ -162,7 +163,7 @@ A browser version is not currently scheduled. The full list of known issues is i
 If you use CurveBook in published research, please cite it and include the exact version you used. You can find the version under **Help › Cite CurveBook** or **About CurveBook**. CurveBook can also write a methods paragraph for each analysis.
 
 ```text
-Jakob Madsen, CurveBook Contributors (2026). CurveBook [Computer software]. https://github.com/HauserGroup/curvebook
+Jakob Madsen, CurveBook Contributors (2026). CurveBook [Computer software]. https://doi.org/10.5281/zenodo.24687273
 ```
 
 <details>
@@ -174,13 +175,14 @@ Jakob Madsen, CurveBook Contributors (2026). CurveBook [Computer software]. http
   title   = {{CurveBook}},
   year    = {2026},
   license = {MIT OR Apache-2.0},
+  doi     = {10.5281/zenodo.24687273},
   url     = {https://github.com/HauserGroup/curvebook}
 }
 ```
 
 </details>
 
-Citation managers can read [`CITATION.cff`](CITATION.cff) directly. See [How to cite CurveBook](https://curvebook.org/manual/latest/get-started.html#how-to-cite) for more.
+CurveBook is archived on Zenodo under DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), which always points to the newest version. Each release also has its own DOI on Zenodo if you need to cite one exact version. Citation managers can read [`CITATION.cff`](CITATION.cff) directly. See [How to cite CurveBook](https://curvebook.org/manual/latest/get-started.html#how-to-cite) for more.
 
 ---
 
