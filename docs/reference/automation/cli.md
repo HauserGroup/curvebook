@@ -6,6 +6,32 @@
 
 If you have not installed `curvebook-cli` yet, see [Install CurveBook](../get-started.md). The [CLI Reference Registry](../registry/cli.html) and `curvebook-cli --help` both draw their command names, usage lines, flags, defaults, and exit codes from the same typed catalog.
 
+## Where `curvebook-cli` is installed {#install-locations}
+
+Every desktop installer includes `curvebook-cli`. It is not added to your shell `PATH` automatically.
+
+- **macOS:** Run `/Applications/CurveBook.app/Contents/MacOS/curvebook-cli`, or add its folder to your `PATH` in `~/.zshrc`:
+
+  ```zsh
+  export PATH="/Applications/CurveBook.app/Contents/MacOS:$PATH"
+  ```
+
+- **Windows:** The per-user installer places `curvebook-cli.exe` in `%LocalAppData%\Programs\CurveBook`. Administrators can install for all users with `msiexec` and `ALLUSERS=1`; uninstall any existing copy before you switch install scopes.
+- **Linux:** Extract the AppImage once, then run the bundled CLI. The extracted copy also works on systems without FUSE v2:
+
+  ```sh
+  ./curvebook-<version>-linux-x86_64.AppImage --appimage-extract
+  ./squashfs-root/usr/bin/curvebook-cli --version
+  ```
+
+- **FreeBSD:** The command-line-only x86_64 archive contains `bin/curvebook-cli` and the local MCP server, with no desktop app:
+
+  ```sh
+  tar -xzf curvebook-<version>-freebsd-x86_64.tar.gz
+  ```
+
+Run `curvebook-cli --version` to check that it works.
+
 ## Global syntax and options
 
 The top-level invocation forms are:

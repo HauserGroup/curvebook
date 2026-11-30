@@ -74,8 +74,8 @@ Linux:   <extracted-folder>/squashfs-root/usr/bin/curvebook-cli
 ```
 
 - **Windows:** Write each backslash twice (`\\`) in JSON, and type your real username instead of environment variables.
-- **Linux:** Extract the AppImage once with `--appimage-extract` ([Linux install](reference/get-started.md#install-linux)).
-- **FreeBSD or source builds:** See [FreeBSD install](reference/get-started.md#install-freebsd) or the [developer MCP guide](mcp.md).
+- **Linux:** Extract the AppImage once with `--appimage-extract` ([CLI install locations](reference/automation/cli.md#install-locations)).
+- **FreeBSD or source builds:** See [CLI install locations](reference/automation/cli.md#install-locations) or the [developer MCP guide](mcp.md).
 
 Save the file, then fully quit and reopen your AI app.
 
