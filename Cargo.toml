@@ -52,7 +52,7 @@ egui = { version = "0.37", default-features = false }
 egui_kittest = { version = "0.37", default-features = false }
 fontdb = { version = "0.24", default-features = false }
 js-sys = "0.3"
-muda = { version = "0.21.2", default-features = false }
+muda = { version = "0.22.0", default-features = false }
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
 read-fonts = "0.47"
