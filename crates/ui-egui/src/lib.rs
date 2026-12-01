@@ -2240,7 +2240,7 @@ mod tests {
             assert!(UI_COMMANDS.iter().any(|spec| spec.id == required), "missing UI command {required}");
         }
         let locale_doc = UI_COMMANDS.iter().find(|spec| spec.id == "ui.locale.set").map(|spec| spec.params_doc).unwrap_or("");
-        for tag in ["it", "nl", "pl", "ru", "tr", "ar", "he"] {
+        for tag in ["it", "nl", "pl", "ru", "tr", "da", "ar", "he"] {
             assert!(locale_doc.contains(tag), "ui.locale.set params doc missing `{tag}`: {locale_doc}");
         }
     }

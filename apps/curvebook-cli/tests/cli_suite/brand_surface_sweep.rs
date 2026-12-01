@@ -1,4 +1,4 @@
-//! Relocated Wave 6 `R0.21` strict alpha branding + live UI / MCP / 16-locale `egui_shell` /
+//! Relocated Wave 6 `R0.21` strict alpha branding + live UI / MCP / all-locale `egui_shell` /
 //! export metadata brand surface sweeps (moved from `xtask/src/brands.rs` and
 //! `xtask/tests/r021_strict_alpha_branding.rs` so `xtask` stays decoupled from heavy app crates).
 
@@ -38,7 +38,7 @@ fn export_cmd_id() -> String {
     join(&["project.", "ex", "port", "Pr", "ism"])
 }
 
-/// Scan all registered 16-locale `i18n::CATALOG` translations and locale display names.
+/// Scan all registered all-locale `i18n::CATALOG` translations and locale display names.
 #[must_use]
 pub fn check_i18n_catalog() -> Vec<BrandHit> {
     let mut entries: Vec<(&str, &str, &str)> = Vec::with_capacity(i18n::CATALOG.len() * i18n::LOCALES.len() + i18n::LOCALES.len());
@@ -350,8 +350,8 @@ fn check_export_metadata_sweep(doc: &ProjectDocument, hits: &mut Vec<BrandHit>) 
     Ok(())
 }
 
-/// Sweep in-process UI strings across 16-locale `i18n`, tooltips, all 8 table archetypes,
-/// all 26 `ActiveDialog` states, all 7 `ActiveInspector` tabs, live 16-locale `egui_shell` renders,
+/// Sweep in-process UI strings across all-locale `i18n`, tooltips, all 8 table archetypes,
+/// all 26 `ActiveDialog` states, all 7 `ActiveInspector` tabs, live all-locale `egui_shell` renders,
 /// live MCP headless & GUI-hosted JSON-RPC surfaces, `CommandPalette`, engine/UI command catalogs,
 /// and SVG/PDF/HTML/manifest/window export metadata.
 pub fn check_ui_surfaces() -> Result<Vec<BrandHit>, String> {
@@ -647,7 +647,7 @@ fn check_engine_and_ui_commands(hits: &mut Vec<BrandHit>) {
 }
 
 /// Sweep live `egui_shell` painted text runs, `FrameInspectNodeMeta`, and AccessKit strings
-/// across ALL `16` `LOCALES`, all `5` sheet kinds, all `4` `WelcomeMode`s, all `7` `ActiveInspector`
+/// across ALL `LOCALES`, all `5` sheet kinds, all `4` `WelcomeMode`s, all `7` `ActiveInspector`
 /// tabs, all `26` `ActiveDialog` variants, open dropdown menus, toolbar overflow, split view, and
 /// portfolio gallery.
 pub fn check_live_egui_shell_surfaces() -> Result<Vec<BrandHit>, String> {
@@ -999,7 +999,7 @@ fn assert_clean_egui_capture(ctx: &str, cap: &EguiSurfaceCapture, locale: &str, 
 }
 
 #[test]
-fn r021_live_egui_shell_and_a11y_clean_across_all_16_locales_and_5_sheets() -> Result<(), String> {
+fn r021_live_egui_shell_and_a11y_clean_across_all_locales_and_5_sheets() -> Result<(), String> {
     let mut doc = ProjectDocument::new("R021 Live Egui Shell Sweep").map_err(|e| e.to_string())?;
     for (idx, fixture) in SAMPLE_FIXTURES.iter().enumerate() {
         let ds = instantiate_sample_fixture(fixture.id, format!("data-{}", idx + 1)).map_err(|e| e.to_string())?;

@@ -2068,6 +2068,7 @@ fn localized_home_label(locale: &str) -> &'static str {
         "pl" => "Start",
         "ru" => "Главная",
         "tr" => "Giriş",
+        "da" => "Start",
         "ja" => "ホーム",
         "ko" => "홈",
         "zh-CN" => "主页",

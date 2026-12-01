@@ -90,7 +90,7 @@ fn desktop_menu_bar_sets_host_draws_flag_suppresses_canvas_duplicates_and_drives
         assert!(inspect_ui_tree(win.app(), Some("menus"), true).menus.as_ref().is_some_and(|m| !m.is_empty()));
     }
 
-    assert_eq!((LOCALES.len(), BETA_ACTIVE_LOCALES.len()), (16, 14));
+    assert_eq!((LOCALES.len(), BETA_ACTIVE_LOCALES.len()), (17, 15));
     assert_eq!((normalize_beta_gui_locale("ar"), normalize_beta_gui_locale("he")), ("en", "en"));
 
     let _ = h.app.runtime_mut().dispatch(DesktopHostEvent::MenuAction { window_id: win_id, command_id: String::from("ui.theme.set:dark") })?;

@@ -1212,7 +1212,7 @@ fn grid_core_arrow_down_nav_zero_1m_clone_fast() -> BoxRes {
 }
 
 #[test]
-fn all_14_beta_locales_and_viewports_pass_parity_and_scrollbar_non_overlap() -> BoxRes {
+fn all_beta_locales_and_viewports_pass_parity_and_scrollbar_non_overlap() -> BoxRes {
     for locale in BETA_LOCALE_CODES {
         for target in ["info-1", "res-1", "g-1", "gallery"] {
             for vp in [ViewportMetrics::new(640.0, 420.0, 1.0), ViewportMetrics::new(1440.0, 600.0, 1.0)] {

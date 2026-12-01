@@ -86,7 +86,7 @@ fn assert_tier_heights(driver: &EguiHumanPathDriver<'_, TopChromeHarnessState>, 
 }
 
 #[test]
-fn top_chrome_all_14_beta_locales_zero_bleed_640x420_and_1440x600() -> TestRes {
+fn top_chrome_all_beta_locales_zero_bleed_640x420_and_1440x600() -> TestRes {
     for &locale in &BETA_LOCALE_CODES {
         for &host_draws_menu_bar in &[false, true] {
             let mut state = TopChromeHarnessState::new(locale, host_draws_menu_bar);
