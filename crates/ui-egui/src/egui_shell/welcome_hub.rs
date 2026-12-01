@@ -1761,6 +1761,171 @@ fn render_middle_clone_pipeline(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>
     }
 }
 
+fn recent_entry_display_label(raw_path: &str) -> String {
+    let trimmed = raw_path.trim_end_matches(['/', '\\']);
+    if let Some(idx) = trimmed.rfind(['/', '\\'])
+        && let Some(name) = trimmed.get(idx + 1..)
+        && !name.is_empty()
+    {
+        return name.to_owned();
+    }
+    raw_path.to_owned()
+}
+
+fn dispatch_open_file_path(app: &UiApp, state: &mut WelcomeHubEguiState, raw_path: &str, frame_nr: u64, intents: &mut PendingUiIntents) {
+    let open_path = match app.session().path_policy() {
+        curvebook_engine::ExternalPathPolicy::Unconstrained => raw_path.to_owned(),
+        curvebook_engine::ExternalPathPolicy::RejectExternal => {
+            state.open_file_error = Some(String::from("External file access is disabled by host security policy."));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        curvebook_engine::ExternalPathPolicy::Workdir(guard) => match guard.resolve(raw_path) {
+            Ok(resolved) => resolved.to_string_lossy().into_owned(),
+            Err(err) => {
+                state.open_file_error = Some(err.to_string());
+                return;
+            }
+        },
+    };
+    state.open_file_error = None;
+    begin_pending_open(app, state, frame_nr, false);
+    intents.push_engine("project.open", json!({ "path": open_path }));
+}
+
+fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, enabled: bool) {
+    let locale = cx.app.locale.as_str();
+    let tokens = cx.tokens;
+    let z_layer = cx.z_layer;
+    let content_w = cx.content_w;
+    let recents = cx.app.recent_items();
+
+    ui.add_space(10.0);
+    if recents.is_empty() {
+        render_clipped_text_label(
+            ui,
+            "welcome.open.recent_empty",
+            tr(locale, "welcome.open.recent_empty"),
+            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            tokens.text_muted,
+            z_layer,
+            cx.meta,
+        );
+        return;
+    }
+
+    let mut chosen_file: Option<String> = None;
+    let mut chosen_folder: Option<String> = None;
+
+    if !recents.files.is_empty() {
+        ui.horizontal(|ui| {
+            render_clipped_text_label(
+                ui,
+                "welcome.open.recent_files.heading",
+                tr(locale, "welcome.open.recent_files"),
+                FontId::proportional(tokens.metrics.font_ui_small_pt),
+                tokens.text_strong,
+                z_layer,
+                cx.meta,
+            );
+            ui.add_space(8.0);
+            if render_pill_button(
+                ui,
+                64.0,
+                tokens,
+                cx.meta,
+                LabelSpec {
+                    widget_id: "welcome.open.recent_clear",
+                    role: "button",
+                    a11y_role: egui::Role::Button,
+                    label: tr(locale, "welcome.open.recent_clear"),
+                    command_id: None,
+                    selected: false,
+                    enabled: cx.enabled,
+                    disabled_reason: None,
+                    z_layer,
+                },
+            ) && cx.enabled
+            {
+                cx.intents.push(UiIntent::ClearRecentItems);
+            }
+        });
+        ui.add_space(4.0);
+        for (idx, path) in recents.files.iter().take(6).enumerate() {
+            let wid = format!("welcome.open.recent_file.{idx}");
+            let label = recent_entry_display_label(path);
+            let clicked = render_pill_button(
+                ui,
+                (content_w - 8.0).max(120.0),
+                tokens,
+                cx.meta,
+                LabelSpec {
+                    widget_id: &wid,
+                    role: "button",
+                    a11y_role: egui::Role::Button,
+                    label: &label,
+                    command_id: None,
+                    selected: cx.state.open_file_path_draft.trim() == path,
+                    enabled,
+                    disabled_reason: None,
+                    z_layer,
+                },
+            );
+            if clicked && enabled {
+                chosen_file = Some(path.clone());
+            }
+            ui.add_space(2.0);
+        }
+    }
+
+    if !recents.folders.is_empty() {
+        ui.add_space(6.0);
+        render_clipped_text_label(
+            ui,
+            "welcome.open.recent_folders.heading",
+            tr(locale, "welcome.open.recent_folders"),
+            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            tokens.text_strong,
+            z_layer,
+            cx.meta,
+        );
+        ui.add_space(4.0);
+        for (idx, folder) in recents.folders.iter().take(4).enumerate() {
+            let wid = format!("welcome.open.recent_folder.{idx}");
+            let label = recent_entry_display_label(folder);
+            let clicked = render_pill_button(
+                ui,
+                (content_w - 8.0).max(120.0),
+                tokens,
+                cx.meta,
+                LabelSpec {
+                    widget_id: &wid,
+                    role: "button",
+                    a11y_role: egui::Role::Button,
+                    label: &label,
+                    command_id: None,
+                    selected: cx.state.open_file_path_draft.trim() == folder,
+                    enabled,
+                    disabled_reason: None,
+                    z_layer,
+                },
+            );
+            if clicked && enabled {
+                chosen_folder = Some(folder.clone());
+            }
+            ui.add_space(2.0);
+        }
+    }
+
+    if let Some(path) = chosen_file {
+        cx.state.open_file_path_draft = path.clone();
+        dispatch_open_file_path(cx.app, cx.state, &path, ui.ctx().cumulative_frame_nr(), cx.intents);
+    } else if let Some(folder) = chosen_folder {
+        cx.state.open_file_path_draft = folder;
+        cx.state.open_file_error = None;
+    }
+}
+
 fn render_middle_open_file(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
     let locale = cx.app.locale.as_str();
     let tokens = cx.tokens;
@@ -1825,6 +1990,7 @@ fn render_middle_open_file(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
         ui.add_space(4.0);
         render_wrapped_status_text(ui, "welcome.open.error", err_msg, tokens.link_red, true, z_layer, meta);
     }
+    render_recent_items_section(ui, cx, enabled);
 }
 
 fn render_right_pane(
@@ -2068,31 +2234,14 @@ fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHubEguiState,
                 state.open_file_error = Some(String::from("External file access is disabled by host security policy."));
                 return;
             }
-            let trimmed = state.open_file_path_draft.trim();
+            let trimmed = state.open_file_path_draft.trim().to_owned();
             if trimmed.is_empty() {
                 state.open_file_error = None;
                 state.open_file_request_count = state.open_file_request_count.saturating_add(1);
                 begin_pending_open(app, state, frame_nr, false);
                 intents.push(UiIntent::OpenProjectFile);
             } else {
-                let open_path = match app.session().path_policy() {
-                    curvebook_engine::ExternalPathPolicy::Unconstrained => trimmed.to_owned(),
-                    curvebook_engine::ExternalPathPolicy::RejectExternal => {
-                        state.open_file_error = Some(String::from("External file access is disabled by host security policy."));
-                        return;
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    curvebook_engine::ExternalPathPolicy::Workdir(guard) => match guard.resolve(trimmed) {
-                        Ok(resolved) => resolved.to_string_lossy().into_owned(),
-                        Err(err) => {
-                            state.open_file_error = Some(err.to_string());
-                            return;
-                        }
-                    },
-                };
-                state.open_file_error = None;
-                begin_pending_open(app, state, frame_nr, false);
-                intents.push_engine("project.open", json!({ "path": open_path }));
+                dispatch_open_file_path(app, state, &trimmed, frame_nr, intents);
             }
         }
         WelcomeLeftMode::ImportData => {
@@ -3915,5 +4064,43 @@ mod sample_error_tests {
         assert_eq!(st_tpl.template_error.as_deref(), Some("Template file is corrupted"));
         assert!(st_tpl.open_file_error.is_none());
         assert!(meta_tpl.find_by_widget_id("welcome.template.error").is_some(), "template error must be rendered visibly");
+    }
+
+    #[test]
+    fn welcome_open_file_renders_and_dispatches_recent_files_and_folders() {
+        let mut app = UiApp::new();
+        app.egui_views.welcome_hub.left_mode = WelcomeLeftMode::OpenFile;
+        let tokens = Tokens::for_mode(crate::UiThemeMode::Light);
+        let mut driver = crate::egui_shell::driver::EguiHumanPathDriver::new(app, crate::ViewportMetrics::default(), move |ui, meta, app| {
+            let mut intents = PendingUiIntents::default();
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut hub = std::mem::take(&mut app.egui_views.welcome_hub);
+                let _ = render_welcome_hub(ui, app, &mut hub, &tokens, true, meta, &mut intents);
+                app.egui_views.welcome_hub = hub;
+            });
+            let _ = intents.commit_all_if_settled(app, ui.ctx().will_discard());
+        });
+
+        // 1. Empty state renders the empty-recents hint.
+        let ids: Vec<&str> = driver.frame_meta().entries.iter().map(|e| e.widget_id.as_str()).collect();
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_empty").is_some(), "missing recent_empty; widgets={ids:?}");
+
+        // 2. Populated recents render both recent files and recent folders.
+        driver.state_mut().record_recent_file("/lab/experiments/assay_a.curvebook");
+        driver.state_mut().record_recent_file("/lab/archive/dose_response.prism");
+        driver.run_settled();
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_file.0").is_some());
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_file.1").is_some());
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_folder.0").is_some());
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_folder.1").is_some());
+
+        // 3. Clicking a recent folder populates `open_file_path_draft` with that folder path.
+        driver.click_widget_id("welcome.open.recent_folder.0").unwrap();
+        assert_eq!(driver.state().egui_views.welcome_hub.open_file_path_draft, "/lab/archive");
+
+        // 4. Clicking Clear clears both recent files and folders via `UiIntent::ClearRecentItems`.
+        driver.click_widget_id("welcome.open.recent_clear").unwrap();
+        assert!(driver.state().recent_items().is_empty());
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_empty").is_some());
     }
 }

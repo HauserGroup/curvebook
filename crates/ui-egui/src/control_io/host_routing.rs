@@ -28,6 +28,7 @@ pub struct HostPrefFingerprint {
     pub ui_scale_bits: u32,
     pub shortcuts_json: Option<String>,
     pub workspace_layout: crate::WorkspaceLayoutFingerprint,
+    pub recent_items: crate::RecentItemsPreferences,
 }
 
 /// Capture the current preference fingerprint for `app`.
@@ -39,6 +40,7 @@ pub fn capture_pref_fingerprint(app: &UiApp) -> HostPrefFingerprint {
         ui_scale_bits: app.ui_scale().to_bits(),
         shortcuts_json: app.shortcuts.export_overrides_json().ok(),
         workspace_layout: app.workspace_layout_preferences().fingerprint(),
+        recent_items: app.recent_items().clone(),
     }
 }
 

@@ -200,6 +200,10 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             Ok(UiIntentOutcome::Ui { command_id: format!("textbox.sync:{widget_id}"), result: None })
         }
         UiIntent::OpenProjectFile => Ok(UiIntentOutcome::ShellUpdated),
+        UiIntent::ClearRecentItems => {
+            app.clear_recent_items();
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
         UiIntent::CopyResultTable { sheet_id, force_full } => {
             let outcome = crate::dialogs_canvas::copy_result_table_to_clipboard(app, sheet_id.as_str(), force_full);
             Ok(UiIntentOutcome::Ui { command_id: outcome.command_id.unwrap_or(outcome.action), result: outcome.command_result })
