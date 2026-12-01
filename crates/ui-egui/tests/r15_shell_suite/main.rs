@@ -61,6 +61,7 @@ mod r17_7_plate_auc_gui;
 mod r18_5_linear_deming;
 mod r18_7_spline_lowess;
 mod r19_2_levene_ui;
+mod rm_sphericity_and_reduction_ui;
 mod rv_ledger_third_pass_ui;
 mod ui_parity_ux;
 mod zz_overlap_probe;

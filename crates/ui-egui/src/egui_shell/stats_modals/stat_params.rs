@@ -1,8 +1,8 @@
 //! Statistical parameter modal dispatcher, dynamic test banners, and shared tabs (Design router, Range, RM, Multiplicity, Options, Diagnostics).
 
 use curvebook_doc::{
-    AnalysisKind, GlmFamily, MultiplicityMethod, MultivariateSpec, OutlierSpec, PValueFormat, RepeatedMeasuresDesign, SumOfSquaresType,
-    SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod,
+    AnalysisKind, FractionDenominator, GlmFamily, MultiplicityMethod, MultivariateSpec, OutlierSpec, PValueFormat, ProportionCiMethod,
+    RepeatedMeasuresDesign, RmSphericityCorrection, RowSummaryKind, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod,
 };
 use curvebook_math::SafeClamp;
 use egui::{Context, CornerRadius, Key, Modifiers, Stroke, Ui, Vec2};
@@ -12,7 +12,7 @@ use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{
     ControlEnablement, evaluate_dialog_button_for_app, evaluate_edit_params_tab, is_reml_mixed_effects_active, r1_paired_or_matched_allowed,
-    r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r4_two_group_diagnostics, r9_pvalue_precision_spinner,
+    r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r1b_sphericity_correction, r4_two_group_diagnostics, r9_pvalue_precision_spinner,
 };
 
 use crate::egui_shell::stat_anova_modal::{
@@ -76,7 +76,7 @@ fn tabs_for_spec(app: &UiApp, spec: &curvebook_doc::AnalysisSpec, locale: &str) 
             v.push(StatTabDef { slug: "diagnostics", label: tr(locale, "stat_params.tab.diagnostics") });
             v
         }
-        AnalysisKind::CurveCalculus(_) => vec![
+        AnalysisKind::CurveCalculus(_) | AnalysisKind::RowStatistics(_) | AnalysisKind::FractionOfTotal(_) => vec![
             StatTabDef { slug: "experimental_design", label: tr(locale, "stat_params.tab.parameters") },
             StatTabDef { slug: "options", label: tr(locale, "stat_params.tab.options") },
         ],
@@ -193,7 +193,8 @@ fn resolve_factorial_anova_banner(app: &UiApp, f: &curvebook_doc::FactorialAnova
         SumOfSquaresType::TypeI => "Type I SS",
         SumOfSquaresType::TypeIII => "Type III SS",
     };
-    let rm = if f.mixed_effects_reml || is_reml_mixed_effects_active(&app.canvas_dialogs.edit_params, app.document()) {
+    let reml_active = f.mixed_effects_reml || is_reml_mixed_effects_active(&app.canvas_dialogs.edit_params, app.document());
+    let rm = if reml_active {
         "REML mixed-effects"
     } else {
         match f.repeated_measures {
@@ -203,7 +204,16 @@ fn resolve_factorial_anova_banner(app: &UiApp, f: &curvebook_doc::FactorialAnova
             RepeatedMeasuresDesign::BothFactorsMatched => "Doubly RM",
         }
     };
-    (String::from("Parameters: Factorial / Multifactor ANOVA"), format!("{kind} ANOVA ({rm}, {ss})"))
+    let sph = if !reml_active && f.repeated_measures != RepeatedMeasuresDesign::None {
+        match f.sphericity_correction {
+            RmSphericityCorrection::None => "",
+            RmSphericityCorrection::GreenhouseGeisser => ", GG",
+            RmSphericityCorrection::HuynhFeldt => ", HF",
+        }
+    } else {
+        ""
+    };
+    (String::from("Parameters: Factorial / Multifactor ANOVA"), format!("{kind} ANOVA ({rm}{sph}, {ss})"))
 }
 
 fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64) -> (String, String) {
@@ -391,6 +401,41 @@ pub fn resolve_stat_params_banner(app: &UiApp, spec: &curvebook_doc::AnalysisSpe
                 String::from("Parameters: Analysis of Covariance (ANCOVA)"),
                 format!("{} covariate(s), {ss}{slopes} (α={alpha:.3})", anc.covariate_columns.len().max(1)),
             )
+        }
+        AnalysisKind::RowStatistics(rs) => {
+            let desc = match rs.summary {
+                RowSummaryKind::MeanSd => String::from("Mean & SD"),
+                RowSummaryKind::MeanSem => String::from("Mean & SEM"),
+                RowSummaryKind::MeanCv => String::from("Mean & %CV"),
+                RowSummaryKind::MeanCi => format!("Mean & {conf:.0}% CI"),
+                RowSummaryKind::MeanMinMax => String::from("Mean with Min & Max"),
+                RowSummaryKind::Total => String::from("Row totals (Sum)"),
+                RowSummaryKind::MedianQuartiles => String::from("Median & Quartiles (IQR)"),
+                RowSummaryKind::MedianMinMax => String::from("Median with Min & Max"),
+                RowSummaryKind::MedianPercentiles => {
+                    let up = rs.upper_percentile.unwrap_or(90.0);
+                    let lo = (100.0 - up).max(0.0);
+                    format!("Median & {lo:.0}%–{up:.0}% percentiles")
+                }
+                RowSummaryKind::GeometricMeanSd => String::from("Geometric Mean & GeoSD"),
+                RowSummaryKind::GeometricMeanCi => format!("Geometric Mean & {conf:.0}% CI"),
+            };
+            (String::from("Parameters: Row Statistics"), desc)
+        }
+        AnalysisKind::FractionOfTotal(fot) => {
+            let denom = match fot.denominator {
+                FractionDenominator::ColumnTotal => "Column totals",
+                FractionDenominator::RowTotal => "Row totals",
+                FractionDenominator::GrandTotal => "Grand total",
+                FractionDenominator::AllThree => "Column, row & grand totals",
+            };
+            let scale = if fot.output_percent { "%" } else { "fraction" };
+            let ci = match fot.ci_method {
+                ProportionCiMethod::None => "",
+                ProportionCiMethod::Wilson => ", Wilson CI",
+                ProportionCiMethod::ClopperPearson => ", Clopper-Pearson CI",
+            };
+            (String::from("Parameters: Fraction of Total"), format!("{denom} ({scale}{ci})"))
         }
         AnalysisKind::CurveCalculus(cc) => {
             let desc = match cc.operation {
@@ -978,9 +1023,11 @@ fn render_stat_rm_tab(
     intents: &mut PendingUiIntents,
 ) {
     let reml_active = is_reml_mixed_effects_active(ep, app.document());
-    let reml_ctrl_en = r1_sphericity_or_reml_control(ep.paired_or_matched);
     match &spec.kind {
         AnalysisKind::FactorialAnova(f) => {
+            let rm_active = f.repeated_measures != RepeatedMeasuresDesign::None;
+            let fac_reml_ctrl_en = r1_sphericity_or_reml_control(rm_active);
+            let sph_en = r1b_sphericity_correction(rm_active, reml_active);
             render_section_title(ui, tokens, "Repeated-Measures Matching Axis");
             for (wid, lbl, rm) in [
                 ("edit.fac.rm.none", "No matching (independent cells)", RepeatedMeasuresDesign::None),
@@ -996,10 +1043,26 @@ fn render_stat_rm_tab(
                     intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
                 }
             }
+            ui.add_space(4.0);
+            render_section_title(ui, tokens, tr(tokens.locale, "stat_params.fac.sphericity_title"));
+            for (wid, key, corr) in [
+                ("edit.fac.sphericity.none", "stat_params.fac.sphericity.none", RmSphericityCorrection::None),
+                ("edit.fac.sphericity.gg", "stat_params.fac.sphericity.gg", RmSphericityCorrection::GreenhouseGeisser),
+                ("edit.fac.sphericity.hf", "stat_params.fac.sphericity.hf", RmSphericityCorrection::HuynhFeldt),
+            ] {
+                if render_modal_radio(ui, tokens, meta, wid, tr(tokens.locale, key), f.sphericity_correction == corr, &sph_en) {
+                    let mut next = spec.clone();
+                    if let AnalysisKind::FactorialAnova(fa) = &mut next.kind {
+                        fa.sphericity_correction = corr;
+                    }
+                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+                }
+            }
+            ui.add_space(4.0);
             let reml_chk_en = if reml_active && !f.mixed_effects_reml {
                 ControlEnablement::disabled("Mixed-Effects REML is automatically required by incomplete RM blocks or unstructured covariance.")
             } else {
-                reml_ctrl_en.clone()
+                fac_reml_ctrl_en.clone()
             };
             if render_modal_checkbox(
                 ui,
@@ -1016,8 +1079,8 @@ fn render_stat_rm_tab(
                 }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
             }
-            render_df_method_picker(ui, spec, f.df_method, &reml_ctrl_en, tokens, meta, intents);
-            render_cov_structure_picker(ui, spec, f.residual_covariance, &reml_ctrl_en, tokens, meta, intents);
+            render_df_method_picker(ui, spec, f.df_method, &fac_reml_ctrl_en, tokens, meta, intents);
+            render_cov_structure_picker(ui, spec, f.residual_covariance, &fac_reml_ctrl_en, tokens, meta, intents);
         }
         AnalysisKind::TwoGroupComparison(_) => {
             let paired_en = r1_paired_or_matched_allowed(app.document(), spec.source_sheet_id.as_ref());

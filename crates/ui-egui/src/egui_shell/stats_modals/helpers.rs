@@ -558,6 +558,12 @@ pub(super) fn method_reference_text(spec: &curvebook_doc::AnalysisSpec) -> &'sta
         AnalysisKind::CurveCalculus(_) => {
             "Savitzky-Golay (1964) local polynomial smoothing, Cleveland (1979) LOWESS, centered finite-difference derivatives, and cumulative trapezoidal integration."
         }
+        AnalysisKind::RowStatistics(_) => {
+            "Per-row replicate summaries: arithmetic mean (SD, SEM, %CV, Student-t CI), Hyndman & Fan (1996) Type-7 quantiles/percentiles, and log-scale geometric mean/SD."
+        }
+        AnalysisKind::FractionOfTotal(_) => {
+            "Row, column, and grand-total proportions/percentages with Wilson (1927) score and Clopper & Pearson (1934) exact beta-quantile binomial confidence intervals."
+        }
         AnalysisKind::Manova(_) => {
             "One-way MANOVA H/E SSCP matrices with Pillai (1955), Wilks (1932) / Rao (1951), Hotelling-Lawley, and Roy criteria (Rencher 2002)."
         }
