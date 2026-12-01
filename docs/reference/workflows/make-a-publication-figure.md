@@ -1,11 +1,13 @@
 # Make a publication figure
 
-<!-- Audience: Tier 2 Technical Reference — step-by-step workflow guide with desktop app and CLI/MCP paths. -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_25_31::wf25_human_violin_boxplot_bars_and_error_bars, human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style, human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes -->
 
 ## Goal {#goal}
 
-Combine the one-way ANOVA graph from [One-way ANOVA with Tukey](one-way-anova-tukey-export.md) (Panel A) and the 4PL dose-response graph from [Fit a dose-response curve and find the EC50](dose-response-curve-ec50.md) (Panel B) into a single double-column publication figure with appropriate error bars, a colorblind-safe palette, aligned plot origins, preflight checks, and journal-sized SVG, PDF, and 300 DPI PNG exports.
+Turn two finished graphs into one two-panel figure for a manuscript. By the end you will have chosen an honest graph type and error bars, applied a colour-blind-safe palette, laid out panels A and B with aligned axes, checked the figure for print problems, and exported it.
+
+**You need:** the ANOVA graph from [One-way ANOVA with Tukey](one-way-anova-tukey-export.md) and the dose-response graph from [Fit a dose-response curve and find the EC50](dose-response-curve-ec50.md), in one project.
 
 ---
 
@@ -20,25 +22,47 @@ This guide reuses the two clean-room synthetic datasets from the previous guides
 
 ## Desktop app steps {#desktop-steps}
 
+### 1. Choose the graph type and error bars for panel A {#fig-type}
+
 <!-- Verified GUI path: human_wf_25_31::wf25_human_violin_boxplot_bars_and_error_bars -->
 
-1. **Choose the right graph type and error bars for Panel A:**
-   - Open the ANOVA graph and click **Change › Graph Type…** to compare **Bar with Replicates**, **Box-and-Whisker**, **Violin**, and **Aligned Dot Plot**.
-   - With `n = 6` per group, show individual replicate points over the summary bar or median. Open the **Graph Inspector** (`Cmd/Ctrl+Shift+I`) and choose **SD** (to show data spread) or **95% CI** (to show precision of the mean); avoid bare dynamite bars without points.
-2. **Apply a colorblind-safe palette and preview CVD / grayscale:**
-   <!-- Verified GUI path: human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes -->
-   - In the **Graph Inspector**, select **Okabe–Ito** (categorical groups) or **Paul Tol Bright**.
-   - Check distinguishability using **View › Color Vision Preview** (Deuteranopia, Protanopia, Tritanopia, and Grayscale). The preview is non-mutating: it never alters your saved colors.
-   - To copy typography, frame style, and palette from Panel A to another graph without overwriting its data, select the target graph and choose **Graph › Apply Style From**.
-3. **Compose a two-panel layout at journal column width:**
-   <!-- Verified GUI path: human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style -->
-   - Choose **Insert › New Layout…** (or open **Layouts** in the **Navigator**).
-   - Pick a journal width preset: **Double Column (180 mm)** for a side-by-side two-panel figure (or **Single Column (88 mm)** / **1.5 Column (130 mm)** for narrower figures).
-   - Place the ANOVA graph in slot **A** and the 4PL dose-response graph in slot **B**. CurveBook adds live panel badges (`A`, `B`) automatically.
-   - Choose **Graph › Layout › Align Plot Origins** so both panels share a clean horizontal baseline.
-4. **Run preflight and export at final print size:**
-   - Run **Analyze › Preflight Check** to verify minimum font sizes, hairline stroke widths, and margin clipping before submission.
-   - Open **File › Export › Export Figure** (`toolbar.export_figure`) and export vector **SVG** (for vector editors), **PDF 1.7** (for manuscript submission and LaTeX), or **PNG / TIFF at 300–600 DPI**.
+1. Open the ANOVA graph and choose **Graph › Change Graph Type**.
+2. With six replicates per group, pick a type that shows every point: **Bar with Individual Points**, **Box and Whiskers (Tukey / Min-Max)**, or **Violin Plot**.
+3. For error bars, choose **SD** to show the spread of the data or **95% CI** to show how precisely the mean is known.
+4. Click **OK**.
+
+**You should see:** the graph redrawn with individual points visible.
+
+### 2. Use a colour-blind-safe palette {#fig-palette}
+
+<!-- Verified GUI path: human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes (preview filter), human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style (palette, Apply Style From) -->
+
+1. Click **Format** on the toolbar. On the **Data** tab, under **Palette**, choose **Okabe-Ito** or **Tol Bright**.
+2. To check, choose **View › Set Viewport Color-Vision / Grayscale Preview Filter** and try **Deuteranopia**, **Protanopia**, **Tritanopia**, and **Grayscale Print**. Choose **Normal Vision** when done. The preview never changes your saved colours.
+3. To give the dose-response graph the same look, open it and choose **Graph › Apply Style From**. Pick the ANOVA graph as the source and click **OK**. Data are not changed.
+
+**You should see:** both graphs in the same palette, still distinguishable in every preview mode.
+
+### 3. Lay out the two panels {#fig-layout}
+
+<!-- Verified GUI path: human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style -->
+
+1. Choose **Insert › New Page Layout**.
+2. In the layout inspector, under **Add Graph Panel**, click the ANOVA graph and then the dose-response graph.
+3. Set the panel badges to **A, B**.
+4. Click **Align Plot Origins**.
+
+**You should see:** two panels labelled A and B with their axes on a shared baseline. To size the page to a journal column, see [Page layouts](../graphs.md#page-layouts).
+
+### 4. Check and export {#fig-export}
+
+<!-- Verified GUI path: human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style (preflight), human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes (Export Figure) -->
+
+1. Choose **Graph › Run Publication Preflight Check** and fix anything it reports, such as text that is too small or lines that are too thin to print.
+2. Choose **File › Export › Export Figure**.
+3. Pick **PDF (Vector)** for journal upload or LaTeX, **SVG (Vector)** for further editing, or **PNG (Raster)** / **TIFF** with **Resolution (DPI)** set to 300–600 for Word or slides. Click **Export**.
+
+**You should see:** a file at the final print size, ready to submit.
 
 ---
 

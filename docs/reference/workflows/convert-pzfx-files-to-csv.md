@@ -1,11 +1,13 @@
 # Convert `.prism` and `.pzfx` files to CSV {#convert-pzfx-files-to-csv}
 
-<!-- Audience: Tier 2 Technical Reference — step-by-step workflow guide with desktop app and CLI/MCP paths. -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_import_export::r10_30_human_pzfx_and_archive_import_warnings_and_live_edit, human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv, human_wf_import_export::s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt -->
 
 ## Goal {#goal}
 
-Inspect the tables inside an existing `.pzfx` or `.prism` file, export one or all tables to `.csv` or `.tsv` (including semicolon-delimited decimal-comma files), and convert the full workbook into a `.curvebook` project offline.
+Get the tables out of an existing `.pzfx` or `.prism` file. By the end you will have checked what the file contains, exported one table or every table to CSV or TSV (including semicolon-delimited, decimal-comma files), and, if you want, kept the whole workbook as a CurveBook project.
+
+**You need:** CurveBook installed. No other software is required, and nothing leaves your computer.
 
 ---
 
@@ -36,18 +38,38 @@ A clean-room `.prism` archive (`study.prism`) contains the same **Groups** table
 
 ## Desktop app steps {#desktop-steps}
 
-<!-- Verified GUI path: human_wf_import_export::r10_30_human_pzfx_and_archive_import_warnings_and_live_edit -->
+### 1. Import the file {#pzfx-import}
 
-1. **Open the file:** Choose **File › Open…** (or drag `experiment.pzfx` or `study.prism` onto the CurveBook window).
-   - If you already have an open project with unsaved work, CurveBook asks whether to replace the project or merge the imported sheets into it.
-2. **Review any import notices:** If the file contains unsupported vendor graphs or binary blocks, CurveBook imports the data tables cleanly and flags the skipped items in **Import Warnings** (reopen from the status bar or **File › Import › Import Warnings…**).
-3. **Inspect the tables:** Click **Dose response** and **Groups** in the **Navigator** to verify column headers, replicate subcolumns, and excluded values (shown with strikethrough and preserved in the grid).
-4. **Save as a native project:** Choose **File › Save As…** and save as `experiment.curvebook` so all tables, info sheets, and future analyses stay in one reproducible archive.
-5. **Export one table to CSV or TSV:**
-   <!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv -->
-   - Select the table you want to export and choose **File › Export › CSV Table…**.
-   - Choose comma (`,`) with decimal point (`.`), semicolon (`;`) with decimal comma (`,`), or tab-separated `.tsv` output.
-6. **Export every data table at once:** Choose **File › Export › Export All Data Tables…** and pick a destination folder to write one `.csv` file per table.
+<!-- Verified GUI path: human_wf_import_export::r10_30_human_pzfx_and_archive_import_warnings_and_live_edit, human_wf_import_export::r10_30_human_import_replace_or_merge_on_dirty_project -->
+
+1. Choose **File › Import › Import .pzfx files** (or **Import .prism files**) and pick the file.
+2. If your current project has unsaved work, CurveBook asks how to bring the file in. Choose **Add to current project** or **Open as new project**.
+
+**You should see:** each table from the file in the Navigator. If anything could not be imported, **Import Warnings** opens and lists it.
+
+### 2. Review import warnings {#pzfx-warnings}
+
+Unsupported parts of a file, such as proprietary graph blocks, are skipped while the data tables import cleanly. Read the list, then click **Close**. Reopen it later from the **Warnings** pill in the status bar or **File › Import › Import Warnings**.
+
+### 3. Check the tables {#pzfx-check}
+
+Click **Dose response** and **Groups** in the Navigator. Check the column titles and replicate subcolumns. Excluded values keep their place in the grid and are shown struck through.
+
+### 4. Export one table {#pzfx-export-one}
+
+<!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv (delimiter and decimal choices, all-tables export) -->
+
+1. Open the table and choose **File › Export › CSV Table**.
+2. In **Export CSV Table**, set **Delimiter** and **Decimal separator**. For example, choose **Semicolon (;)** with **Comma (,)** for spreadsheets set to a decimal-comma locale.
+3. Choose where to save. Naming the file `.tsv` switches to tab-separated output automatically.
+
+**You should see:** one file with the table's values, and a trailing `*` on any excluded value.
+
+### 5. Export every table at once {#pzfx-export-all}
+
+Choose **File › Export › Export All Data Tables** and pick a folder. **You should see:** one CSV file per data table in that folder.
+
+To keep everything, including future analyses, as a CurveBook project, save the project; see [Files and sharing](../files.md).
 
 ---
 
@@ -124,12 +146,12 @@ In an MCP client connected to `curvebook-cli mcp --workdir <dir>`, run `command_
 
 | Target | Desktop menu | CLI command | What is written |
 |---|---|---|---|
-| Single CSV | **File › Export › CSV Table…** | `curvebook-cli convert in.pzfx out.csv --sheet "Groups"` | Selected table (`,` / `.` by default) |
-| Single TSV | **File › Export › CSV Table…** (`.tsv`) | `curvebook-cli convert in.pzfx out.tsv --sheet "Groups"` | Tab-separated table |
-| Decimal-comma CSV | **File › Export › CSV Table…** (`;` / `,`) | `curvebook-cli table.exportCsv --in proj.curvebook --sheet-id groups --path out.csv --delimiter ";" --decimal-separator ","` | Semicolon-delimited table with `,` decimals |
-| All tables | **File › Export › Export All Data Tables…** | Loop `convert --sheet <id>` per table from `info --json` | One CSV per data sheet |
-| CurveBook project | **File › Save As…** | `curvebook-cli convert in.pzfx out.curvebook` | Full native archive |
-| Data-only `.pzfx` | **File › Export › .pzfx file…** | `curvebook-cli convert out.curvebook export.pzfx` | Data tables and info sheets only |
+| Single CSV | **File › Export › CSV Table** | `curvebook-cli convert in.pzfx out.csv --sheet "Groups"` | Selected table (`,` / `.` by default) |
+| Single TSV | **File › Export › CSV Table** (`.tsv`) | `curvebook-cli convert in.pzfx out.tsv --sheet "Groups"` | Tab-separated table |
+| Decimal-comma CSV | **File › Export › CSV Table** (`;` / `,`) | `curvebook-cli table.exportCsv --in proj.curvebook --sheet-id groups --path out.csv --delimiter ";" --decimal-separator ","` | Semicolon-delimited table with `,` decimals |
+| All tables | **File › Export › Export All Data Tables** | Loop `convert --sheet <id>` per table from `info --json` | One CSV per data sheet |
+| CurveBook project | **File › Save As** | `curvebook-cli convert in.pzfx out.curvebook` | Full native archive |
+| Data-only `.pzfx` | **File › Export › .pzfx file** | `curvebook-cli convert out.curvebook export.pzfx` | Data tables and info sheets only |
 
 <!-- Verified GUI path: human_wf_import_export::s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt -->
 

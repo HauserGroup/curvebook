@@ -1,11 +1,13 @@
 # Fit a dose-response curve and find the EC50
 
-<!-- Audience: Tier 2 Technical Reference — step-by-step workflow guide with desktop app and CLI/MCP paths. -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_13_18::wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7, human_wf_32_37::wf36_human_direct_mv_4pl_dose_response, human_wf_51_58::wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50, human_wf_51_58::wf52_human_4pl_identifiability_recovery_extrapolation_and_qq_drillback -->
 
 ## Goal {#goal}
 
-Transform molar concentrations to $\log_{10}(X)$, fit four-parameter (4PL) and five-parameter (5PL) logistic dose-response curves, report $\text{EC}_{50}$ with a 95% profile-likelihood confidence interval, interpolate unknown responses, flag outliers with ROUT, and recover unstable fits with parameter constraints.
+Fit a dose-response standard curve to duplicate data. By the end you will have a four-parameter logistic (4PL) fit on log concentration with its $\text{EC}_{50}$, interpolated unknowns, ROUT outlier flags, a 4PL-versus-5PL comparison, and a way to rescue unstable fits with constraints.
+
+**You need:** CurveBook installed and the basics from the [first curve-fit tutorial](../desktop-gui.md), which walks through a simpler version of this fit.
 
 ---
 
@@ -29,25 +31,67 @@ Clean-room synthetic agonist assay (`Agonist Dose-Response`, XY table with conce
 
 ## Desktop app steps {#desktop-steps}
 
-<!-- Verified GUI path: human_wf_13_18::wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7 -->
-<!-- Verified GUI path: human_wf_51_58::wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50 -->
+### 1. Enter the XY data {#dr-enter}
 
-1. **Enter the XY data:** Create a new **XY** table with `2` replicate Y subcolumns and enter or paste the concentration and response values above. Leave `X` blank on the unknown-sample rows at the bottom.
-2. **Transform concentrations to $\log_{10}(X)$:** Click **Analyze** (`Cmd/Ctrl+Shift+A`), choose **Transform**, select `X = Log10(X)`, and click **OK**. CurveBook creates a linked transformed table so your raw molar values stay untouched.
-3. **Fit a 4PL curve with interpolation and ROUT outlier detection:**
-   - From the transformed result sheet, click **Analyze** and choose **Nonlinear regression**.
-   - Select **Dose-response — Stimulation › log(agonist) vs. response — Variable slope (four parameters)** (`log_agonist_vs_response_4pl`).
-   - On the **Fit** tab, enable **Interpolate unknowns from standard curve** so blank-X rows produce interpolated `log(EC50)`-scale estimates (both **Interpolated Mean X** and **Interpolated Replicates** tabs).
-   - On the **Fit** tab, switch fitting method to **Robust / ROUT outlier detection** (`Q = 1%`) to identify the `98.5` spike at `1e-7 M`. CurveBook marks the detected outlier with a graph outlier badge without deleting the cell.
-   - On the **Confidence** tab, select **Profile likelihood (asymmetrical)** 95% confidence intervals for `LogEC50` and `EC50`.
-   - Click **OK**.
-4. **Compare 4PL vs. 5PL (optional):** Press `Cmd/Ctrl+T` on the fit sheet to test **Asymmetric (five parameters)** (`log_agonist_vs_response_5pl`) or open the **Compare** tab to run an extra-sum-of-squares *F* test or $\text{AIC}_c$ comparison.
-5. **Check and recover unstable parameters:**
-   <!-- Verified GUI path: human_wf_51_58::wf52_human_4pl_identifiability_recovery_extrapolation_and_qq_drillback -->
-   - On the **Diagnostics** tab, enable **Identify unstable parameters**. If a sparse dose series lacks a lower or upper plateau, CurveBook marks the fit **Ambiguous** and labels the under-determined parameter `(Unstable)`.
-   - Open the **Constrain** tab and fix a physically known baseline (for example `Bottom = 0` or `Top = 100`), or share `HillSlope` across curves, then recalculate.
-6. **Direct tidy-table option:** If your data live in a long-format **Multiple Variables** table with a grouping column, bind `X`, `Y`, and `Grouping` directly inside **Nonlinear regression** without reshaping.
-   <!-- Verified GUI path: human_wf_32_37::wf36_human_direct_mv_4pl_dose_response -->
+<!-- Verified GUI path: human_wf_51_58::wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50 (one data set with replicates), human_wf_01_06::r10_39_analyze_short_list_search_and_raw_dose_response_workflow -->
+
+1. On **Welcome to CurveBook**, click **New Data Table**, then **XY**.
+2. Next to **Data Sets**, click **−** until it shows 1. Choose **Replicates** and set **Replicates (k)** to 2.
+3. Click **Create Table**, click the first X cell, and paste the dataset above. Leave X blank on the two unknown-sample rows at the bottom.
+
+**You should see:** seven standards with two replicates each, and two rows with responses but no X.
+
+### 2. Convert concentrations to log10 {#dr-log}
+
+<!-- Verified GUI path: human_wf_01_06::wf02_human_normalize_to_result_sheet_chaining_and_log_x (Transform Math, log10(X)) -->
+
+The 4PL model used below expects log concentration.
+
+1. Click **Analyze**, choose **Transform Math (Log / Exp / Scale / Lineweaver-Burk)**, and click **OK**.
+2. Choose **Analyze › Change Analysis Parameters** (`Cmd/Ctrl+Shift+P`), select **log10(X)** for X, leave Y unchanged, and click **OK**.
+
+**You should see:** a linked transformed table with X from −10 to −4. Your molar values stay untouched in the original table.
+
+### 3. Fit the 4PL curve with interpolation and ROUT {#dr-fit}
+
+<!-- Verified GUI path: human_wf_13_18::wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7 (fit, interpolation, bands), human_wf_51_58::wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50 (ROUT), human_wf_01_06::r10_39_analyze_log_dose_response_workflow (Concentration column scale) -->
+
+1. With the transformed table open, click **Analyze** and choose **Fit a dose–response curve**.
+2. Under **Concentration column scale**, choose **Log-transformed**, then click **OK**. The **Parameters: Nonlinear Curve Fitting** dialog opens with **log(agonist) vs. response, variable Hill slope (four parameters)** selected on the **Model** tab.
+3. On the **Output** tab, tick **Interpolate unknowns from standard curve** and **Plot 95% confidence bands**.
+4. On the **Weight** tab, choose **ROUT Outlier Detection + Refit**. ROUT uses Q = 1%.
+5. Click **Fit Curve**.
+
+**You should see:** a results sheet with **Bottom**, **Top**, **LogEC50**, and **HillSlope** on **Best-fit values & confidence intervals**, $\text{EC}_{50}$ on **Derived values & confidence intervals**, the 98.5 spike at 10⁻⁷ M on **Outliers**, and interpolated X for the two unknowns.
+
+Profile-likelihood confidence intervals are not available together with ROUT. For asymmetric $\text{EC}_{50}$ intervals, make a second fit with the default weighting and choose **Profile-likelihood asymmetrical CIs (recommended)** on **Output**.
+<!-- Verified GUI path: human_wf_01_06::wf01_human_xy_dose_response_format_exclude_with_reason (fit.ci.profile) -->
+
+### 4. Compare 4PL with 5PL {#dr-compare}
+
+<!-- Verified GUI path: human_wf_51_58::wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50 (extra sum-of-squares F test) -->
+
+1. On the fit's results sheet, choose **Analyze › Change Analysis Parameters**.
+2. On the **Compare** tab, choose **Extra sum-of-squares F test (nested models)** and pick **Asymmetric (five parameters) log(agonist) vs. response** as the alternative model.
+3. Click **OK**.
+
+**You should see:** a comparison telling you whether the extra asymmetry parameter is justified by the data.
+
+### 5. Find and fix unstable parameters {#dr-unstable}
+
+<!-- Verified GUI path: human_wf_51_58::wf52_human_4pl_identifiability_recovery_extrapolation_and_qq_drillback -->
+
+1. Open **Analyze › Change Analysis Parameters** and tick **Identify unstable / ambiguous parameters** on the **Output** tab. Click **OK**.
+2. If the fit status reads **Ambiguous** or a parameter is marked **(Unstable)**, reopen the dialog and go to the **Constrain** tab.
+3. Set a parameter you know from the experiment to **Constant** (for example **Bottom** at 0), or set **HillSlope** to **Shared global** across curves. Click **OK**.
+
+**You should see:** the fit converge with finite confidence intervals.
+
+### Alternative: fit straight from a tidy table {#dr-tidy}
+
+<!-- Verified GUI path: human_wf_32_37::wf36_human_direct_mv_4pl_dose_response -->
+
+If your data are in long format (one row per well with a group column), create a **Multiple Variables** table instead. In the fit dialog's **Data** tab, bind **X**, **Y**, and the grouping column directly; no reshaping is needed.
 
 ---
 
@@ -162,6 +206,8 @@ In an MCP client, invoke the same commands with `command_run` and inspect the fi
 
 ## Exporting {#exporting}
 
-- **Fit table and interpolated unknowns:** **File › Export › CSV Results…** (`analysis.exportCsv`) or **File › Export › JSON Results…** (`analysis.exportJson`).
-- **Methods summary:** **File › Export › Save Methods Report…** (`result.generateReport`).
-- **Dose-response figure:** **File › Export › Export Figure** (`export.svg`, `export.pdf`, `export.png`) with the fitted curve, 95% confidence band, and outlier badge intact.
+<!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv (result exports, shown on an ANOVA result), human_wf_import_export::desktop_workflow_xlsx_import_live_4pl_fit_and_export_figure (4PL figure export) -->
+
+- **Fit table and interpolated unknowns:** open the results sheet and choose **File › Export › CSV Results** or **File › Export › Export Result Sheet JSON**.
+- **Methods summary:** **File › Export › Save Methods Report**.
+- **Figure:** open the graph, choose **File › Export › Export Figure**, pick **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**, and click **Export**. To show the fitted curve on the graph, attach it first as in the [first curve-fit tutorial](../desktop-gui.md#show-the-curve).
