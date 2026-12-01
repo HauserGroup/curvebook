@@ -1434,3 +1434,166 @@ fn r19_2_levene_test_five_stage_workflow() -> TestRes {
 
     run.finish()
 }
+
+#[test]
+fn fit_auto_attaches_overlay_to_linked_xy_graph_atomic_undo_and_main_data_tab() -> TestRes {
+    // Stage 1: Create XY table via Welcome Hub and locate its linked XY graph.
+    let mut run = WorkflowRun::start("Fit-AutoOverlay");
+    let fx = dose_response_4pl();
+    let graphs_before = graph_id_set(run.document());
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "Auto Overlay Assay", &["welcome.stepper.cols.dec", "welcome.subcol.raw"])?;
+    let graph_id = diff_new_graph_for_source(run.document(), &graphs_before, &xy_id)?;
+
+    // Stage 2: Enter dose-response data via clipboard paste.
+    run.enter_column_title(0, "Agonist_A")?;
+    run.enter_column_title(1, "Agonist_B")?;
+    let data_tsv: String = fx
+        .rows
+        .iter()
+        .map(|row| {
+            let mut cols = vec![format!("{}", row.x)];
+            for series in &row.series_replicates {
+                for &v in series {
+                    cols.push(format!("{v}"));
+                }
+            }
+            cols.join("\t")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard(&data_tsv)?;
+
+    // Stage 3: Commit 4PL fit via Analyze -> Fit Parameters -> verify linked XY graph auto-attaches
+    // with confidence band in the same atomic batch, and one Undo removes both fit and overlay.
+    let before_rs = run.document().result_sheets.len();
+    run.click("toolbar.analyze")?;
+    run.click("analyze.entry.fit.nonlinear")?;
+    run.click("analyze.dose_x_scale.log")?;
+    run.commit_modal_ok()?;
+    run.commit_modal_ok()?;
+    ensure(run.document().result_sheets.len() == before_rs + 1, "4PL fit commit must create one ResultSheet")?;
+    let first_fit_id = run.document().result_sheets.last().map(|r| r.id.clone()).ok_or("missing auto-attached 4PL fit")?;
+    {
+        let gs = run.document().graph_sheet(&graph_id).ok_or("missing linked XY graph after fit commit")?;
+        ensure(!gs.spec.series.is_empty(), "linked XY graph must have series")?;
+        for (idx, series) in gs.spec.series.iter().enumerate() {
+            let ov = series.regression_overlay.as_ref().ok_or_else(|| format!("series {idx} must have auto-attached regression_overlay"))?;
+            ensure(
+                ov.result_sheet_id == first_fit_id && ov.show_confidence_band,
+                format!("series {idx} overlay must reference {first_fit_id} with confidence band enabled"),
+            )?;
+        }
+    }
+
+    // One Edit > Undo removes both the ResultSheet and the auto-attached regression overlay.
+    run.open_menu_and_click("menu.edit", &[], "menu.edit.undo")?;
+    ensure(run.document().result_sheets.len() == before_rs, "single Undo must remove committed fit ResultSheet")?;
+    {
+        let gs = run.document().graph_sheet(&graph_id).ok_or("missing linked XY graph after Undo")?;
+        ensure(
+            gs.spec.series.iter().all(|s| s.regression_overlay.is_none()),
+            "single Undo must also remove auto-attached regression overlay from linked XY graph",
+        )?;
+    }
+
+    // Re-commit the 4PL fit -> auto-attaches again; a second fit does not overwrite the existing overlay.
+    run.select_sheet(&xy_id)?;
+    run.click("toolbar.analyze")?;
+    run.click("analyze.entry.fit.nonlinear")?;
+    run.click("analyze.dose_x_scale.log")?;
+    run.commit_modal_ok()?;
+    run.commit_modal_ok()?;
+    let fit_id = run.document().result_sheets.last().map(|r| r.id.clone()).ok_or("missing re-committed 4PL fit")?;
+    {
+        let gs = run.document().graph_sheet(&graph_id).ok_or("missing linked XY graph after re-commit")?;
+        ensure(
+            gs.spec.series.iter().all(|s| s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == fit_id && ov.show_confidence_band)),
+            "re-committed 4PL fit must auto-attach with confidence band",
+        )?;
+    }
+
+    run.select_sheet(&xy_id)?;
+    let lin_id = run.run_analyze_entry("Linear", "analyze.entry.fit.linear")?;
+    ensure(lin_id != fit_id, "second linear fit must be a distinct ResultSheet")?;
+    {
+        let gs = run.document().graph_sheet(&graph_id).ok_or("missing linked XY graph after second fit")?;
+        ensure(
+            gs.spec.series.iter().all(|s| s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == fit_id)),
+            "second fit must not overwrite existing overlay on linked XY graph",
+        )?;
+    }
+
+    // Verify Regression Overlay controls live on the main Data tab (without opening Advanced).
+    run.select_sheet(&graph_id)?;
+    run.click("toolbar.format")?;
+    run.inspector_click("inspector.graph.overlay.clear")?;
+    ensure(
+        run.document().graph_sheet(&graph_id).is_some_and(|g| g.spec.series[0].regression_overlay.is_none()),
+        "clearing overlay from main Data tab must detach series 0 overlay",
+    )?;
+    run.inspector_click("inspector.graph.overlay.attach.0")?;
+    ensure(
+        run.document()
+            .graph_sheet(&graph_id)
+            .is_some_and(|g| g.spec.series[0].regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == fit_id)),
+        "attaching overlay from main Data tab must re-attach 4PL fit without opening Advanced",
+    )?;
+
+    // Stage 4: D1 oracle verification against fresh headless Session.
+    let mut ref_sheet = fx.to_data_sheet("ref-auto-overlay").map_err(|e| e.to_string())?;
+    ref_sheet.title = String::from("Auto Overlay Assay");
+    let nl_kind =
+        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+    let expected_fit_id = fit_id.clone();
+
+    run.verify_reference(
+        ReferenceSpec::for_result(fit_id.clone(), move |sess| {
+            sess.execute(
+                "analysis.run",
+                json!({
+                    "source_sheet_id": "ref-auto-overlay",
+                    "sheet_id": "ref-fit-auto-overlay",
+                    "kind": nl_kind
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+            sess.execute(
+                "graph.create",
+                json!({ "data_sheet_id": "ref-auto-overlay", "sheet_id": "ref-graph-auto-overlay", "kind": "xy", "initialized": true }),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-fit-auto-overlay"))
+        .with_graph(graph_id.clone())
+        .scalar("LogEC50", Some(0), 1e-4, 1e-4)
+        .scalar("HillSlope", Some(0), 1e-4, 1e-4)
+        .scalar("R2", None, 1e-6, 1e-6)
+        .check_graph(move |gui_gs, _ref_gs| {
+            ensure(
+                gui_gs
+                    .spec
+                    .series
+                    .first()
+                    .and_then(|s| s.regression_overlay.as_ref())
+                    .is_some_and(|ov| ov.result_sheet_id == expected_fit_id && ov.show_confidence_band),
+                "linked XY graph must carry auto-attached 4PL overlay with confidence band",
+            )
+        }),
+    )?;
+
+    // Stage 5: Live upstream cell edit -> UpToDate refit and updated graph SVG.
+    run.select_sheet(&xy_id)?;
+    run.live_edit_all(
+        LiveEditTarget::gui(|wf| wf.enter_grid_cell(4, 0, 0, "45.0")),
+        vec![
+            LiveEditExpectation::scalar_changed(fit_id.clone(), "LogEC50", Some(0), 1e-4),
+            LiveEditExpectation::scalar_changed(fit_id, "R2", None, 1e-5),
+            LiveEditExpectation::graph_svg_changed(graph_id),
+        ],
+    )?;
+
+    run.finish()
+}

@@ -177,15 +177,15 @@ Owner: open · Status: todo · Was: U3/U10 scoping 2026-12-01 · Depends on: non
 - [ ] Extend `r15_shell_suite/r15_8_curated_menus.rs` with a Title Case check; verify `ui-commands --check`, `commands --check`, `i18n-report`, and `docs-site --check`.
 
 ### R10.47 Draw fits on their linked graph (usability U5, U8)
-Owner: open · Status: todo · Was: U5/U8 scoping 2026-12-01 (first inspection: U5 **Not met**) · Depends on: [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3) · Gate: none · Est. note: 6–10 h
+Owner: r10-47 · Status: done · Was: U5/U8 scoping 2026-12-01 (first inspection: U5 **Not met**) · Depends on: [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3) · Gate: none · Est. note: 6–10 h
 
 **Problem.** A fitted curve is never drawn on its linked graph; the only route is **Format › Data › Advanced › Regression Overlay**, four extra actions on the most common task. The survival number-at-risk table has no control in the Format Inspector.
 
 **Scope:** the Analyze commit in `egui_shell/dialog_actions.rs` and the Data tab in `trailing_studio/graph_inspector/data_tab.rs`.
 
-- [ ] When an overlay-compatible fit is committed and its source table has a linked XY graph without an overlay, add `graph.setRegressionOverlay` (with confidence band) to the same atomic batch, so one **Undo** removes both. GUI path only.
-- [ ] Show **Regression Overlay** on the main **Data** tab instead of under **Advanced**, and add a **Number at Risk** toggle there for survival graphs (existing `survival_number_at_risk`).
-- [ ] Cover both with `WorkflowRun` tests, then drop the attach step from [`desktop-gui.md`](reference/desktop-gui.md) and the [dose-response guide](reference/workflows/dose-response-curve-ec50.md).
+- [x] When an overlay-compatible fit is committed and its source table has a linked XY graph without an overlay, add `graph.setRegressionOverlay` (with confidence band) to the same atomic batch, so one **Undo** removes both. GUI path only.
+- [x] Show **Regression Overlay** on the main **Data** tab instead of under **Advanced**, and add a **Number at Risk** toggle there for survival graphs (existing `survival_number_at_risk`).
+- [x] Cover both with `WorkflowRun` tests, then drop the attach step from [`desktop-gui.md`](reference/desktop-gui.md) and the [dose-response guide](reference/workflows/dose-response-curve-ec50.md).
 
 ### R10.48 Show what to do when something fails (usability U7)
 Owner: open · Status: todo · Was: U7 scoping 2026-12-01 (first inspection: **Partly met**) · Depends on: none · Gate: none · Est. note: 4–6 h

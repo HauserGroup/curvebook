@@ -63,7 +63,7 @@ You should see seven filled rows. If every number landed in one column, copy the
 4. Click **OK**. The **Parameters: Nonlinear Curve Fitting** dialog opens. The four-parameter model with a variable Hill slope is already chosen.
 5. Click **Fit Curve**.
 
-CurveBook adds a results sheet under **Results** in the Navigator on the left. Open it if it is not already showing.
+CurveBook adds a results sheet under **Results** in the Navigator on the left, and draws the fitted curve and its confidence band on the linked graph automatically. Open the results sheet if it is not already showing.
 
 Check your numbers:
 
@@ -96,16 +96,13 @@ In a real study, record why you excluded a value. See [Cell exclusions](concepts
 
 ---
 
-## Step 5: Show the curve on the graph {#show-the-curve}
+## Step 5: Check the curve on the graph {#show-the-curve}
 
-<!-- Verified GUI path: human_wf_import_export::human_export_figure_pending_fit_warning_omits_curve_and_clears_on_clean_export (Format > Data > Advanced > Regression Overlay attach) -->
+<!-- Verified GUI path: human_wf_01_06::fit_auto_attaches_overlay_to_linked_xy_graph_atomic_undo_and_main_data_tab -->
 
 1. In the Navigator, under **Graphs**, click the graph CurveBook made in step 1.
-2. Click **Format** on the toolbar. The Graph Inspector opens on the right.
-3. On the **Data** tab, open **Advanced**.
-4. Under **Regression Overlay:**, click the button with the name of your fit.
 
-You should see the fitted curve and its confidence band drawn through your points.
+You should see the fitted curve and its confidence band already drawn through your points. To switch or clear the curve later, click **Format** on the toolbar and use **Regression Overlay:** on the **Data** tab.
 
 ---
 
@@ -126,7 +123,7 @@ Open the PDF to check it. You now have a figure of your fitted dose-response cur
 - An XY table with replicates holds a dose-response experiment.
 - **Analyze** turns a table into linked results. When the data change, the results update by themselves.
 - Excluding a value keeps it in the table but leaves it out of every analysis.
-- A fitted curve is added to a graph from the Graph Inspector.
+- CurveBook draws the fitted curve and its confidence band on the table's linked graph automatically.
 
 ---
 
