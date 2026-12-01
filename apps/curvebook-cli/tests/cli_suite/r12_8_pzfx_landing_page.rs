@@ -107,6 +107,47 @@ fn r12_8_pzfx_sheet_flag_selects_a_table_by_title_and_project_conversion_works()
 }
 
 #[test]
+fn r12_2_guide1_tsv_and_decimal_comma_csv_exports() {
+    let tmp = TempDir::new("guide1_tsv_eu");
+    fs::write(tmp.0.join("experiment.pzfx"), SAMPLE_PZFX).unwrap();
+
+    run_cli(&tmp.0, &["convert", "experiment.pzfx", "groups.tsv", "--sheet", "Groups"]);
+    assert_eq!(csv_rows(&tmp.0.join("groups.tsv")), ["Control\tTreated", "1.2\t2.3", "1.4\t2.6", "1.1\t2"]);
+
+    run_cli(&tmp.0, &["convert", "experiment.pzfx", "experiment.curvebook"]);
+    run_cli(
+        &tmp.0,
+        &[
+            "table.exportCsv",
+            "--in",
+            "experiment.curvebook",
+            "--sheet-id",
+            "groups",
+            "--path",
+            "groups-eu.csv",
+            "--delimiter",
+            ";",
+            "--decimal-separator",
+            ",",
+        ],
+    );
+    assert_eq!(csv_rows(&tmp.0.join("groups-eu.csv")), ["Control;Treated", "1,2;2,3", "1,4;2,6", "1,1;2"]);
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let guide1 = fs::read_to_string(repo_root.join("docs/reference/workflows/convert-pzfx-files-to-csv.md")).unwrap();
+    for needle in [
+        "curvebook-cli info experiment.pzfx",
+        "curvebook-cli convert experiment.pzfx groups.tsv --sheet \"Groups\"",
+        "curvebook-cli table.exportCsv",
+        "--delimiter \";\"",
+        "--decimal-separator \",\"",
+        "curvebook-cli convert experiment.pzfx experiment.curvebook",
+    ] {
+        assert!(guide1.contains(needle), "Guide 1 missing `{needle}`");
+    }
+}
+
+#[test]
 fn r12_8_prism_csv_tables_import_and_unknown_parts_are_skipped_with_a_warning() {
     let tmp = TempDir::new("prism");
     let mut zip = ZipWriter::new();

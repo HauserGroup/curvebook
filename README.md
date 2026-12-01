@@ -134,7 +134,7 @@ The [User Manual](https://curvebook.org/manual/latest/index.html) lists every an
 2. **Analyze.** Click **Analyze…** and choose a test or a curve fit. CurveBook creates a linked results sheet, warns you about assumptions your data may not meet, and draws a matching graph.
 3. **Polish and export.** Style the graph, arrange panels on a page layout if you need a multi-panel figure, then export SVG, PDF, PNG, or TIFF, or copy it into your slides.
 
-The [Get Started guide](https://curvebook.org/manual/latest/get-started.html) covers installation, a guided first project, and how to cite CurveBook.
+The [Get Started guide](https://curvebook.org/manual/latest/get-started.html) covers installation, a guided first project, and how to cite CurveBook. For full worked examples, follow the [Example workflow guides](https://curvebook.org/manual/latest/section-workflows.html) ([converting `.prism` and `.pzfx` files to CSV](https://curvebook.org/manual/latest/workflows/convert-pzfx-files-to-csv.html), [one-way ANOVA with Tukey](https://curvebook.org/manual/latest/workflows/one-way-anova-tukey-export.html), [dose-response EC50 fitting](https://curvebook.org/manual/latest/workflows/dose-response-curve-ec50.html), [Kaplan–Meier survival](https://curvebook.org/manual/latest/workflows/kaplan-meier-survival-log-rank.html), and [making a publication figure](https://curvebook.org/manual/latest/workflows/make-a-publication-figure.html)).
 
 ---
 
