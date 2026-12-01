@@ -904,8 +904,12 @@ where
             })
         }
         ActiveDialog::ChangeGraphType { .. } => {
-            let intents = app.canvas_dialogs.change_graph_type.commit_intents(app.document());
-            commit_modal_intent_batch(app, intents.into_iter().map(|i| (i.command_id, i.params)), "dialog.change_graph_type_committed")
+            let intent = app
+                .canvas_dialogs
+                .change_graph_type
+                .commit_intent_for_doc(Some(app.document()))
+                .ok_or_else(|| String::from("no graph preset selected for Change Graph Type"))?;
+            commit_modal_intent(app, &intent.command_id, intent.params, "dialog.change_graph_type_committed")
         }
         ActiveDialog::PairwiseComparisons { .. } => {
             let intents = app.canvas_dialogs.pairwise.commit_intents();
