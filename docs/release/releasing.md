@@ -15,7 +15,7 @@ Use the **Release** GitHub Actions workflow (`release.yml`); Alpha and Beta are 
    - **Unchecked (`false`, or tag push):** enforces **fail-closed Apple Developer ID signing and notarization** on macOS (`R8.10`). If any of `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `KEYCHAIN_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD`, or `APPLE_TEAM_ID` is missing, the `macos` job stops with an error instead of falling back to ad-hoc output. Windows `.msi` installers remain **unsigned** for Beta until [`R8.11`](../ROADMAP.md#r811-windows-authenticode-signing-after-beta).
 4. **Weekly schedule & single rehearsal run (`R8.11`):** scheduled dry runs skip the `macos` and `publish` jobs, guard all Windows signing secrets (`github.event_name != 'schedule'`), and upload Actions artifacts only. Run a single integrated rehearsal dispatch (e.g. `v0.1.0-beta.1` after changes land on `main`) rather than separate per-branch hosted dry runs.
 5. The `licenses` job verifies crate licences (`cargo deny`, `cargo about`, `cargo xtask licenses`), generates `THIRD-PARTY-LICENSES.html`, and builds a deterministic CycloneDX 1.5 JSON SBOM (`curvebook-<version>.cdx.json`) via CI-only `cargo-cyclonedx` (`packaging/sbom.sh`, validated immediately with `cargo xtask release-scan --no-checksums sbom`). Every platform build job (`linux`, `macos`, `windows`, and `freebsd`) runs `cargo xtask release-scan` and uploads a `scan-report-*` artifact. The `publish` job depends on all build jobs passing, combines the installers, `THIRD-PARTY-LICENSES.html`, and `curvebook-<version>.cdx.json`, generates `SHA256SUMS.txt`, runs `release-scan --expect-beta-set "$ver" --cross-os-reports dist/scan-reports` to verify exact Beta asset parity and native scan records, creates keyless Sigstore build provenance attestations (`actions/attest-build-provenance`) for all files plus CycloneDX SBOM attestations (`actions/attest`) bound to the platform packages, verifies every file's attestations, and drafts the GitHub Release.
-6. After all jobs pass, review the draft release under **Releases**, paste the [Beta Release Notes Template](#beta-release-notes-template) for Beta cuts, and publish when ready. Draft assets require repository access; public distribution begins only when a maintainer publishes the reviewed release.
+6. After all jobs pass, review the draft release under **Releases**, write the notes from the [Release Notes Template](#release-notes-template), and publish when ready. Draft assets require repository access; public distribution begins only when a maintainer publishes the reviewed release.
 
 Rerunning a version updates its existing draft and replaces matching assets. The workflow refuses to modify a release that is already published before creating any attestations.
 
@@ -118,9 +118,9 @@ Beta releases ship one installer format per OS and one file per architecture (de
 
 **Browser bundle (`curvebook-web`).** Browser delivery is unscheduled. `curvebook-web-<version>.zip` is omitted from CurveBook release assets (`R0.28`, [`R11`](../ROADMAP.md#r11-usable-browser-app)). Automatic WASM verification is paused in both CI and the release workflow. To verify a browser bundle on demand, build it with `./packaging/web/package.sh` and run `CURVEBOOK_REQUIRE_WEB_BUNDLE=1 cargo xtask web-bundle` to check the `R10.22` size budget.
 
-### Beta Release Notes Template
+### Release Notes Template
 
-Use this template when editing a drafted Beta GitHub Release (`v<version>`) before publishing:
+Use this template when editing a drafted GitHub Release (`v<version>`) before publishing. Its sections are adapted from The Good Docs Project's [release-notes template](https://gitlab.com/tgdp/templates) (`MIT-0`). Delete any section that has no entries, except **Known issues**.
 
 ```markdown
 ## CurveBook v<version> (Beta)
@@ -130,18 +130,51 @@ Use this template when editing a drafted Beta GitHub Release (`v<version>`) befo
 - **Install, "which file do I need?", and download verification:** [Get Started](https://curvebook.org/manual/latest/get-started.html)
 - **Known issues and platform status:** [Troubleshooting & Known Issues](https://curvebook.org/manual/latest/troubleshooting.html#known-issues)
 
+### Action needed
+
+- <What changed> — <what you need to do, and by when>. See <manual page>.
+
 ### Highlights
 
-- <Verified changes in this Beta cut>
+- **<Short name of the feature>.** You can now <what the reader can do>. This means <benefit>. See <manual page>.
+
+### Improvements
+
+- <What now works better>. See <manual page>.
+
+### Fixes
+
+- <Feature> now <correct behaviour> (#<issue>).
+
+### Known issues
+
+- <Scenario or problem>. Workaround: <steps, or "none yet">. See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 
 ### Release Assets & Signatures
 
 - **macOS (`curvebook-<version>-macos-universal.dmg`):** Developer ID signed and notarized (`CurveBook.app` bundles `curvebook-cli` inside `Contents/MacOS/`).
-- **Windows (`curvebook-<version>-windows-x64.msi`, `curvebook-<version>-windows-arm64.msi`):** Ships **unsigned** until `R8.11`; verify `SHA256SUMS.txt` and the GitHub Sigstore attestation before running.
+- **Windows (`curvebook-<version>-windows-x64.msi`, `curvebook-<version>-windows-arm64.msi`):** Ships **unsigned** until Windows code signing is available; verify `SHA256SUMS.txt` and the GitHub Sigstore attestation before running.
 - **Linux (`curvebook-<version>-linux-x86_64.AppImage`, `curvebook-<version>-linux-aarch64.AppImage`):** Self-contained desktop + CLI downloads; verify via `SHA256SUMS.txt` and `gh attestation verify`.
 - **FreeBSD (`curvebook-<version>-freebsd-x86_64.tar.gz`):** Tier 2 CLI-only archive (`curvebook-cli` + MCP; no desktop GUI); verify via `SHA256SUMS.txt` and `gh attestation verify`.
 - **Notices, SBOM & Checksums:** `curvebook-<version>.cdx.json` (CycloneDX 1.5 SBOM), `THIRD-PARTY-LICENSES.html`, and `SHA256SUMS.txt`.
 ```
+
+For a release candidate or stable release, change the heading and drop the **Beta prerelease** line.
+
+**Writing the notes:**
+
+| Section | What goes in it | How to write it |
+|---|---|---|
+| **Action needed** | Anything that stops working or needs the reader to act: a removed flag or command, a changed default, a file-format version bump, a deprecation | Say what changed, what to do, and by which release. Put it first so nobody misses it. |
+| **Highlights** | New features, most useful first | "You can now …", then the benefit and a manual link. |
+| **Improvements** | Better behaviour in an existing feature | Present tense; describe the effect, not the code change. |
+| **Fixes** | Bugs fixed in this release | Say what now happens, not how it was fixed. Do not start each line with "Fixed". Link the issue. |
+| **Known issues** | Problems that ship in this release | The scenario, then the workaround or "none yet". Keep it in step with the known-issues list in [`troubleshooting.md`](../reference/troubleshooting.md#known-issues). |
+
+- List only changes that landed on the tagged commit with their gates passing.
+- Write for scientists: second person, plain language, and the manual page as the full source of truth.
+- Keep roadmap IDs (`R<m>.<n>`), internal tags, crate names, and test names out of the notes. Issue numbers are fine.
+- Never hardcode counts that change between releases, and never name competitor products.
 
 ### Verifying Downloaded Release Artefacts
 

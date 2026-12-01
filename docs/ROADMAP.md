@@ -24,7 +24,7 @@ Claimable engineering roadmap for **CurveBook**. Verified capabilities, live cou
 | **R9** Scientific quality-of-life suite | Deferred | done (active scope) | Active items archived ([`r9.md`](history/roadmap/r9.md)); `R9.10`–`R9.11` deferred, `R9.13`/`R9.15` dropped ([scope](planning/qol-enhancements.md)). |
 | **R10** Human-operable GUI & `65`-workflow completion | post-Beta / 1.0 | in progress | `65/65` automated workflows, `R10.29`–`R10.31`, `R10.34`–`R10.41` archived ([`r10.md`](history/roadmap/r10.md)); [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) (done). Open: [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) (**1.0**); [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) (post-Beta). |
 | **R11** Usable browser app | None | parked | Browser delivery and parity are unscheduled. See [scope](#r11-usable-browser-app) and [proposal](history/roadmap/r11.md). |
-| **R12** User documentation, Pages site & workflow guides | post-Beta / 1.0 | done | All items archived ([`r12.md`](history/roadmap/r12.md)). |
+| **R12** User documentation, Pages site & workflow guides | post-Beta / 1.0 | done | [`R12.16`](#r1216-symptom-first-troubleshooting-and-a-fuller-release-notes-template) (done; troubleshooting entries and release notes). Archived: [`r12.md`](history/roadmap/r12.md). |
 | **R13**, **R15**, **R19**–**R22** GUI overhaul, `WF-51`–`WF-65`, `D1` breadth, LOC reduction & interop | Beta / post-Beta | done | All items archived ([`r13.md`](history/roadmap/r13.md), [`r15.md`](history/roadmap/r15.md), [`r19.md`](history/roadmap/r19.md)–[`r22.md`](history/roadmap/r22.md)). |
 | **R14** Releases & distribution | Beta / post-Beta | in progress | Open: [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta). Done: [`R14.4`](#r144-homebrew-tap-for-macos-post-beta). Archived: [`r14.md`](history/roadmap/r14.md). |
 | **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)); [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done). Open: [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host). |
@@ -165,6 +165,14 @@ See the [parked implementation and QA proposal](history/roadmap/r11.md) for `R11
 ## R12 User documentation
 
 **Rules:** `cargo run -p xtask --features docs-site -- docs-site` renders `docs/reference/` and typed registries into a script-free static HTML manual staged purely in CI (gitignored `target/docs-manual/` -> `_site/manual/`; [`R12.10`](history/roadmap/r12.md#r1210-generate-manual-html-purely-in-ci), [`R21.4`](history/roadmap/r21.md#r214-reduce-documentation-footprint-audit-bloat-and-generated-files)). Document desktop GUI paths only once covered by a passing five-stage `WorkflowRun` or `R10.30` test ([pitfalls §6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)), and prefer lowercase `".pzfx files"` / `".prism files"` (`AGENTS.md` §1).
+
+### R12.16 Symptom-first troubleshooting and a fuller release-notes template
+Owner: maintainers · Status: done · Was: Maintainer request 2026-12-01 (scope review of The Good Docs Project templates) · Depends on: none · Gate: none (post-Beta) · Est. note: 2–4 h
+
+The Good Docs Project ([gitlab.com/tgdp/templates](https://gitlab.com/tgdp/templates), `MIT-0`) publishes page templates for tutorials, how-to guides, reference, and concept pages, plus troubleshooting and release notes. Our own writing rules already cover the first four, so this item borrows only the troubleshooting and release-notes patterns. The templates are adapted in our own words, not vendored into the repository.
+
+- [x] **Troubleshooting.** Rewrite each entry in [`reference/troubleshooting.md`](reference/troubleshooting.md) as a symptom heading (what the reader sees), then its cause, then numbered fix steps. Keep every existing `{#anchor}`, the error-code table, and the known-issues list.
+- [x] **Release notes.** Extend the release-notes template in [`release/releasing.md`](release/releasing.md) with *Fixes*, *Known issues*, and *Action needed* sections and short writing rules. Keep the notes free of roadmap IDs, and list only changes whose gates passed.
 
 
 ---
