@@ -307,7 +307,7 @@ fn r13_5_axes_ticks_paper_fill_equalize_scaling_studio_zorder_and_context_menu()
 }
 
 #[test]
-fn r13_8_p1_14_beta_locales_3_themes_2_sizes_2_dpis_and_modal_capture() -> TestRes {
+fn r13_8_p1_beta_locales_3_themes_2_sizes_2_dpis_and_modal_capture() -> TestRes {
     let base_app = build_seeded_project()?;
     let create_case = ("ui.graph.create.open", json!({ "data_sheet_id": "xy-1" }));
     let eq_case = ("ui.layout.equalizeScaling.open", json!({ "sheet_id": "lay-1" }));

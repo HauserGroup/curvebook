@@ -33,7 +33,7 @@ pub struct CorrelationPairResult {
     pub r: f64,
     /// Squared coefficient `r^2` in `[0, 1]` representing shared linear variance (Pearson) or squared rank association.
     pub r_squared: f64,
-    /// Two-sided Fisher *z*-transformed asymptotic confidence interval `(lower, upper)` clamped to `[-1, 1]` (`None` when `n < 4` or degenerate).
+    /// Two-sided Fisher *z*-transformed asymptotic confidence interval `(lower, upper)` clamped to `[-1, 1]` (`None` when `n < 4`, degenerate, or for Kendall tau-b).
     pub ci: Option<(f64, f64)>,
     /// Test statistic (`t = r sqrt((n - 2) / (1 - r^2))` for Pearson/Spearman or normal `z` for Kendall tau-b).
     pub statistic: f64,
@@ -68,9 +68,9 @@ pub struct CorrelationMatrixResult {
 /// Complete Principal Component Analysis result (Hotelling 1933; Horn 1965 parallel analysis).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PcaResult {
-    /// Number of complete observations (rows) used in PCA (`n >= 2`).
+    /// Number of complete observations (rows) used in PCA (`n >= 3`).
     pub n: usize,
-    /// Number of numeric predictor variables (columns) analyzed (`p >= 1`).
+    /// Number of numeric predictor variables (columns) analyzed (`p >= 2`).
     pub p: usize,
     /// True when variables were standardized to correlation matrix (unit variance), false for centered covariance matrix.
     pub standardized: bool,

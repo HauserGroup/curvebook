@@ -458,7 +458,7 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
 }
 
 #[test]
-fn responsive_viewports_themes_and_all_14_beta_locales() -> TestRes {
+fn responsive_viewports_themes_and_all_beta_locales() -> TestRes {
     let mut driver = make_doc_driver(build_all_eight_archetypes_doc(), 1440.0, 600.0);
 
     for (w, h) in [(640.0, 420.0), (1440.0, 600.0)] {

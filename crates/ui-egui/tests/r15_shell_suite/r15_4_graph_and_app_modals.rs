@@ -352,13 +352,13 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
 }
 
 #[test]
-fn preferences_5_categories_14_locales_and_shortcut_conflict_guard() -> BoxRes {
+fn preferences_5_categories_beta_locales_and_shortcut_conflict_guard() -> BoxRes {
     let SeededFixture { mut app, .. } = seed_paired_column_and_graphs()?;
     app.egui_views.app_modals.preferences_open = true;
     app.egui_views.app_modals.preferences.active_category = PreferencesCategory::Language;
     let mut driver = make_driver(app, 1440.0, 600.0);
 
-    assert_eq!(BETA_ACTIVE_LOCALES.len(), 14);
+    assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
     for &loc in BETA_ACTIVE_LOCALES {
         assert!(!is_rtl_locale(loc) && driver.frame_meta().find_by_widget_id(&format!("prefs.locale.{loc}")).is_some(), "missing {loc}");
     }
@@ -419,9 +419,9 @@ fn preferences_5_categories_14_locales_and_shortcut_conflict_guard() -> BoxRes {
 }
 
 #[test]
-fn all_14_beta_locales_pass_640x420_and_1440x600_non_overlap_and_backdrop_capture() -> BoxRes {
+fn all_beta_locales_pass_640x420_and_1440x600_non_overlap_and_backdrop_capture() -> BoxRes {
     let SeededFixture { app: base_app, col_id, col_gid, .. } = seed_paired_column_and_graphs()?;
-    assert_eq!(BETA_LOCALE_CODES.len(), 14);
+    assert_eq!(BETA_LOCALE_CODES.len(), 15);
 
     for locale in BETA_LOCALE_CODES {
         for [w_pt, h_pt] in [[640.0_f64, 420.0], [1440.0, 600.0]] {

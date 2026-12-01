@@ -8,8 +8,7 @@
 
 use std::collections::HashSet;
 
-use super::entities::is_valid_xml10_char;
-use super::{XmlElement, XmlNode};
+use super::{XmlElement, XmlNode, validate_decoded_xml10_chars};
 use crate::error::FormatError;
 
 /// Deterministic XML 1.0 writer with caller-controlled attribute order and strict validation.
@@ -331,12 +330,7 @@ fn is_duplicate_attr_slice<'a>(prior: &[(&'a str, &'a str)], seen: &mut Option<H
 }
 
 fn validate_xml10_text(text: &str, offset: usize) -> Result<(), FormatError> {
-    for ch in text.chars() {
-        if !is_valid_xml10_char(ch) {
-            return Err(FormatError::XmlParse { offset, reason: format!("forbidden XML 1.0 character U+{:04X}", ch as u32) });
-        }
-    }
-    Ok(())
+    validate_decoded_xml10_chars(text, offset)
 }
 
 fn validate_xml10_name(name: &str, offset: usize, kind: &str) -> Result<(), FormatError> {
@@ -381,7 +375,7 @@ const fn is_xml10_name_char(ch: char) -> bool {
     is_xml10_name_start_char(ch) || matches!(ch as u32, 0x2D | 0x2E | 0x30..=0x39 | 0xB7 | 0x0300..=0x036F | 0x203F..=0x2040)
 }
 
-fn push_escaped_xml_text(out: &mut String, text: &str) {
+fn push_escaped_xml(out: &mut String, text: &str, escape_attr_ws: bool) {
     for ch in text.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
@@ -389,24 +383,18 @@ fn push_escaped_xml_text(out: &mut String, text: &str) {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            '\t' if escape_attr_ws => out.push_str("&#x9;"),
+            '\n' if escape_attr_ws => out.push_str("&#xA;"),
             '\r' => out.push_str("&#xD;"),
             other => out.push(other),
         }
     }
 }
 
+fn push_escaped_xml_text(out: &mut String, text: &str) {
+    push_escaped_xml(out, text, false);
+}
+
 fn push_escaped_xml_attr(out: &mut String, value: &str) {
-    for ch in value.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            '\t' => out.push_str("&#x9;"),
-            '\n' => out.push_str("&#xA;"),
-            '\r' => out.push_str("&#xD;"),
-            other => out.push(other),
-        }
-    }
+    push_escaped_xml(out, value, true);
 }

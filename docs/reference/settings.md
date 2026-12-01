@@ -60,7 +60,7 @@ Every supported BCP-47 locale has complete UI string coverage, with no missing k
 |---|---|---|---|
 | English | `en` | LTR | Primary reviewed source (`English (en)`) |
 | Tier-1 scientific | `de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`, `zh-TW` | LTR | Marked `[Draft]` until native scientific review |
-| Tier-2 European | `it`, `nl`, `pl`, `ru`, `tr` | LTR | Marked `[Draft]` until native scientific review |
+| Tier-2 European | `it`, `nl`, `pl`, `ru`, `tr`, `da` | LTR | Marked `[Draft]` until native scientific review |
 | Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; desktop GUI mirroring unscheduled (unlikely) |
 
 - **`[Draft]` indicator:** Every non-English entry in the locale picker ends with `[Draft]` (`<Autonym> (<code>) [Draft]`). The tag shows that the translation was machine-drafted and is waiting for native scientific review.

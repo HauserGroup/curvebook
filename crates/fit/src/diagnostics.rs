@@ -166,9 +166,9 @@ pub struct RunsTestResult {
     pub n_below: usize,
     /// Expected number of runs $1 + 2 n_{\text{above}} n_{\text{below}} / (n_{\text{above}} + n_{\text{below}})$ under independence.
     pub expected_runs: f64,
-    /// Exact lower-tail probability $P(R \le r_{\text{obs}})$ that residuals cluster into too few runs (`1.0` when degenerate).
+    /// Lower-tail probability $P(R \le r_{\text{obs}})$ that residuals cluster into too few runs (exact for $n \le 200$, or exact discrete convolution across curves in global fits up to `400` total non-zero signs with each curve $\le 200$, and continuity-corrected normal approximation for larger samples; `1.0` when degenerate).
     pub p_too_few_runs: f64,
-    /// Exact two-sided probability of observing a run count at least as extreme as `runs` relative to `expected_runs`.
+    /// Two-sided probability of observing a run count at least as extreme as `runs` relative to `expected_runs` (exact for $n \le 200$, or exact discrete convolution up to `400` total non-zero signs across curves of size $\le 200$, and continuity-corrected normal approximation for larger samples).
     pub p_two_sided: f64,
     /// True when `p_too_few_runs < 0.05` (standard 5% non-randomness clustering threshold).
     pub deviates_significantly: bool,
@@ -197,7 +197,7 @@ pub struct LackOfFitResult {
 /// Omnibus residual normality test result (e.g. D'Agostino–Pearson $K^2$, Anderson–Darling $A^2$, or Lilliefors KS).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NormalityTestResult {
-    /// Diagnostic test name (`"D'Agostino-Pearson K^2"`, `"Anderson-Darling"`, or `"Lilliefors (Kolmogorov-Smirnov)"`).
+    /// Diagnostic test name (`"Shapiro-Wilk"`, `"D'Agostino-Pearson K2"`, `"Anderson-Darling A2*"`, or `"Kolmogorov-Smirnov (Lilliefors)"`).
     pub test_name: String,
     /// Test statistic value in the native scale of `test_name` (dimensionless).
     pub statistic: f64,
@@ -237,7 +237,7 @@ pub struct HomoscedasticityResult {
     pub df: usize,
     /// Two-sided *P* value from the $t(\mathrm{df})$ distribution testing zero rank trend in residual magnitude.
     pub p_value: f64,
-    /// True when `p_value >= 0.05` (no significant evidence of heteroscedasticity at the 5% level).
+    /// True when `p_value >= alpha` (`1 - confidence`; no significant evidence of heteroscedasticity at the configured significance level).
     pub homoscedastic: bool,
 }
 
