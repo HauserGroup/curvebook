@@ -28,11 +28,11 @@ Claimable engineering roadmap for **CurveBook**. Verified capabilities, live cou
 | **R13**, **R15**, **R19**–**R22** GUI overhaul, `WF-51`–`WF-65`, `D1` breadth, LOC reduction & interop | Beta / post-Beta | done | All items archived ([`r13.md`](history/roadmap/r13.md), [`r15.md`](history/roadmap/r15.md), [`r19.md`](history/roadmap/r19.md)–[`r22.md`](history/roadmap/r22.md)). |
 | **R14** Releases & distribution | Beta / post-Beta | in progress | Open: [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta). Done: [`R14.4`](#r144-homebrew-tap-for-macos-post-beta). Archived: [`r14.md`](history/roadmap/r14.md). |
 | **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)); [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done). Open: [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host). |
-| **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open: [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) (external QA), [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance). Archived: [`r17.md`](history/roadmap/r17.md). |
+| **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open: [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) (external QA), [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance), [`R17.9`](#r179-word-and-powerpoint-export)–[`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) (office export, undo grouping). Archived: [`r17.md`](history/roadmap/r17.md). |
 | **R23** Analytical, statistical, regression & formula breadth | Deferred | done (active scope) | Headless `L0`–`L5` complete; `R23.1`–`R23.2` archived ([`r23.md`](history/roadmap/r23.md)); `RowStatistics`, `FractionOfTotal`, `CurveCalculus`, 2-way RM GG/HF sphericity & survival power wired in desktop GUI; remaining [`R23.3`](#r233-data-reduction-curve-calculus-unwired-transforms--chained-monte-carlo-simulation)–[`R23.6`](#r236-nonlinear-regression-constraints-derived-ci-transforms-equation-catalog-dsl-depth--theoretical-plotting-62) desktop GUI forms deferred. |
 | **R24** Advanced graph formatting, layouts & visual audit | post-Beta (deferred) | todo | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta). |
 | **R25** Imported analysis live recompute & interop accuracy | Beta / post-Beta | in progress | `R25.1`–`R25.4` archived ([`r25.md`](history/roadmap/r25.md)). Open: [`R25.5`](#r255-probe-set-e-external-verification-for-data-only-archive-export-post-beta) (Probe Set E external check of the `.prism` writer), [`R25.6`](#r256-re-verify-the-fixed-imported-analysis-designs-against-the-corpus-post-beta) (corpus re-verification of the `#71`–`#79` fixes). |
-| **R26** Modern statistical methods | post-Beta (non-blocking) | todo | Open: [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests) (negative binomial GLM, TOST, RMST, Brunner–Munzel, bootstrap CIs, *t*-test Bayes factors); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) (bootstrap estimation plots). |
+| **R26** Modern statistical methods | post-Beta (non-blocking) | todo | Open: [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests) (negative binomial GLM, TOST, RMST, Brunner–Munzel, bootstrap CIs, *t*-test Bayes factors), [`R26.8`](#r268-complete-the-standard-p-value-adjustment-set)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models) (*p*-value adjustments, AUC score CI, REML AR(1) covariance); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) (bootstrap estimation plots). |
 
 **Gate summary:**
 - **Alpha:** Released 2026-11-17 as [`v0.1.0-alpha.1`](https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-alpha.1).
@@ -259,6 +259,27 @@ Start with a single selected endpoint read from a 96- or 384-well plate. OpenRea
 
 Kinetic and spectral reads can follow once the endpoint path is verified. Extend provenance to identify the acquisition point or explicitly selected reduction window before mapping those reads.
 
+### R17.9 Word and PowerPoint export
+Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: none (post-Beta) · Est. note: 20–32 h
+
+Scientists move figures and results into manuscripts and slide decks. Today that means exporting images one at a time or using the clipboard (`ui.clipboard.copyForSlides`). This item writes `.docx` and `.pptx` files directly.
+
+- [ ] **Slides (`.pptx`).** Export selected graphs and layouts as one slide each, with the sheet title as an optional slide title and a 16:9 or 4:3 slide size. Embed each figure as a vector EMF picture (`crates/render/src/emf.rs`) with a PNG fallback so it stays sharp when resized.
+- [ ] **Documents (`.docx`).** Export selected figures with numbered captions, results sheets as native Word tables, and the methods paragraph from `methods_report.rs` as ordinary paragraphs. Keep the styling plain so it adopts the journal or lab template it is pasted into.
+- [ ] **Build it in pure Rust from the public spec.** Write the minimal package parts from ECMA-376 (Office Open XML) using the existing ZIP writer (`crates/format/src/zip.rs`). Don't base templates on files saved by office applications. Keep output deterministic (fixed timestamps and part order, so the same project gives byte-identical files), keep the writer `wasm32`-clean, and save through `curvebook-platform` atomic writes. Figures stay pictures; editable native office charts are out of scope.
+- [ ] **Engine first, then GUI.** Add `export` commands per [`command-ids.md`](command-ids.md) with typed errors for empty selections and oversized output, regenerate `docs/commands.md` and the schemas, then add File ▸ Export entries and extend an export human-path workflow test.
+- [ ] **Verify.** Test that every required part, content type, and relationship is present and well-formed, that output is byte-identical across runs, and that the existing ZIP reader opens it. Smoke-test locally in LibreOffice, Word, and PowerPoint and record the results under `docs/evidence/`; the interactive office-application checks can share a session with [`R17.2`](#r172-downstream-vector-and-document-export-interoperability).
+
+### R17.10 Group repeated small edits into one undo step
+Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: none (post-Beta) · Est. note: 4–8 h
+
+Drags and typed values already save once per gesture, and multi-step commands collapse through `Session::execute_atomic_group`. The gap is controls that save on every key press or click, so a burst of small nudges leaves one undo step per press.
+
+- [ ] Fix [HauserGroup/curvebook#125](https://github.com/HauserGroup/curvebook/issues/125): arrow keys on number spinners (`handle_chip_keyboard` in `crates/ui-egui/src/egui_shell/unit_spinners.rs`) show each step immediately but save once, on `Enter`, focus loss, or a short pause. A pending value must still be saved, never dropped, when the panel closes or the selection changes.
+- [ ] Check the desktop GUI for other controls that save on every press or click (steppers, +/− buttons, keyboard moves of annotations or layout items) and buffer them the same way. List what was found and changed in the PR.
+- [ ] Test through a human-path test: several presses, then one Undo restores the original value and one Redo restores the final value.
+- Out of scope (decided 2026-12-01): time-window grouping inside the engine undo stack. Its interactions with redo, save state, crash-recovery replay, and MCP/CLI callers carry too much risk for the gain.
+
 ---
 
 ## R23 Analytical, statistical, regression & formula breadth (headless complete; remaining GUI deferred)
@@ -410,6 +431,39 @@ Extends the existing two-group Gardner–Altman builder (`crates/chart/src/multi
 - [ ] Add Cumming-style multi-group plots: shared control, several independent two-group pairs, and paired or repeated-measures designs with slope lines, with raw data drawn as a swarm and effects on an aligned lower panel (Cumming 2012; Ho et al. 2019).
 - [ ] Verify through chart-suite layout invariants (axis alignment of zero difference with the control mean, CI endpoints matching `R26.5` results) and a GUI workflow; delta-delta and mini-meta-analysis stay out of scope.
 
+### R26.8 Complete the standard p-value adjustment set
+Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 8–12 h
+
+`crates/stats/src/multiplicity.rs` already adjusts *p* values with Bonferroni, Šidák, Holm, Holm–Šidák, Benjamini–Hochberg, Benjamini–Yekutieli, and two-stage BKY. Hochberg and Hommel are missing, so the standard set of adjustments people expect (`holm`, `hochberg`, `hommel`, `bonferroni`, `BH`/`fdr`, `BY`) is incomplete.
+
+- [ ] Add `MultiplicityProcedure::Hochberg` (step-up; Hochberg 1988, *Biometrika* 75:800–803, doi:10.2307/2336325) and `MultiplicityProcedure::Hommel` (Hommel 1988, *Biometrika* 75:383–386, doi:10.2307/2336190), both reported as adjusted *p* values (Wright 1992, *Biometrics* 48:1005–1013, doi:10.2307/2532694). Implement from the papers only; R's source is copyleft and must not be read ([`clean-room.md`](clean-room.md)).
+- [ ] Offer both wherever Holm is offered today: the standalone *P*-value stack analysis (`pvalue_stack.rs`), multiple row *t* tests, and the post-test choices that use `adjust_p_values`. State in the result that both assume independent or positively dependent tests (Sarkar & Chang 1997, doi:10.2307/2965431; Sarkar 1998, doi:10.1214/aos/1028144846), and point to Holm or Benjamini–Yekutieli otherwise.
+- [ ] Accept the short names `holm`, `hochberg`, `hommel`, `bonferroni`, `BH`, `fdr` (same as `BH`), and `BY` as input aliases for the matching procedures in commands and MCP, and list them in `docs/commands.md`. Methods-report prose cites Holm 1979, Benjamini & Hochberg 1995, Benjamini & Yekutieli 2001, and the two new papers, with Shaffer 1995 (doi:10.1146/annurev.ps.46.020195.003021) as the review reference.
+- [ ] Define degenerate cases: an empty list, a single *p* value (every method returns it unchanged), ties, *p* values of exactly 0 or 1, and `NaN` or out-of-range input (typed error, or excluded and reported, matching the existing procedures).
+- [ ] `D1` oracle: R `4.5.2` `stats::p.adjust` as a black-box oracle for all seven names on random, tied, and boundary inputs, plus hand-computed Hochberg and Hommel cases from the original papers. Check the invariants: adjusted values are monotone in the raw ordering, never below the raw value, never above 1, and Hommel ≤ Hochberg ≤ Holm.
+- [ ] GUI: add both to the procedure choices and extend the *P*-value stack workflow test.
+
+### R26.9 Newcombe score interval for the ROC AUC
+Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 6–10 h
+
+The ROC AUC interval (`crates/stats/src/roc.rs`) is a Wald interval from the DeLong or Hanley–McNeil SE, with a Wilson fallback under complete separation. Wald intervals behave poorly near 0 and 1, where good diagnostic markers live.
+
+- [ ] Add the score-type interval recommended by Newcombe (2006, *Statistics in Medicine* 25(4):559–573, Part 2: asymptotic methods) as an AUC CI option, keeping DeLong as the default.
+- [ ] Define degenerate cases: AUC of exactly 0 or 1 (the interval stays inside [0, 1] without a fallback), heavy ties, one subject in a group, and empty groups (typed error).
+- [ ] `D1` oracle: Newcombe's published worked examples plus an independent `mpmath` root-finding implementation of the same interval.
+- [ ] GUI: CI method choice in the ROC dialog; extend the ROC workflow test.
+
+### R26.10 AR(1) covariance for REML mixed models
+Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 10–16 h
+
+Repeated-measures mixed models (`crates/stats/src/anova/reml.rs`) offer only compound symmetry and unstructured covariance (`ResidualCovariance`). Compound symmetry is often too strict for measurements over time, and unstructured needs many parameters for long series. Random slopes and other longitudinal structures are [parked](#parked).
+
+- [ ] Add `ResidualCovariance::Ar1` (first-order autoregressive: correlation ρ^|i−j| between timepoints *i* and *j*) for equally spaced timepoints. Refuse unequal spacing with a typed error; continuous-time AR(1) is out of scope.
+- [ ] Report AIC and BIC for every structure so users can compare them on the same fixed effects (Wolfinger 1993, *Communications in Statistics – Simulation and Computation* 22(4):1079–1106; Pinheiro & Bates 2000). Keep Satterthwaite and Kenward–Roger degrees of freedom working for AR(1).
+- [ ] Define degenerate cases: ρ near ±1 (fit on a bounded transformed scale), two timepoints (AR(1) matches compound symmetry; say so in the result), subjects with missing timepoints, and non-convergence (bounded iterations, typed error).
+- [ ] `D1` oracle: R `4.5.2` `nlme::gls` with `corAR1`, as black-box numbers only, on at least one balanced and one unbalanced dataset.
+- [ ] The new `ResidualCovariance` variant is persisted, so follow the [format migration and schema rules](file-formats.md#3-adding-a-versionstep-migration--updating-schemas). Add the choice to the mixed-model dialog and extend the repeated-measures workflow test.
+
 ---
 
 ## Order and dependencies
@@ -427,7 +481,8 @@ Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequenci
 | **Post-Beta plate-reader interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | [`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) (done); verify the OpenReadout JSON contract on two export families | None (post-Beta) |
 | **Post-Beta analytical & graphing backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | **Beta** release | Post-**Beta** |
 | **Post-Beta imported-analysis accuracy & interop** | [`R25.5`](#r255-probe-set-e-external-verification-for-data-only-archive-export-post-beta) (Probe Set E `.prism` export verification), [`R25.6`](#r256-re-verify-the-fixed-imported-analysis-designs-against-the-corpus-post-beta) (corpus promotion of fixed designs) | [`R25.1`](history/roadmap/r25.md#r251-promote-corpus-verified-imported-analyses-to-live-recompute-beta-gate)–[`R25.4`](history/roadmap/r25.md#r254-interop-follow-ups-saving-rebuilt-graphs--post-test-cost-post-beta) (done) | Post-**Beta** |
-| **Post-Beta modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | None (`R26.7` needs `R26.5`) | None (post-Beta) |
+| **Post-Beta modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests), [`R26.8`](#r268-complete-the-standard-p-value-adjustment-set)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | None (`R26.7` needs `R26.5`) | None (post-Beta) |
+| **Post-Beta office export & undo polish** | [`R17.9`](#r179-word-and-powerpoint-export), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) | None | None (post-Beta) |
 | **1.0 desktop QA, signing & translations** | [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) | **1.0** |
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R14.1`, `R8.5`, `R10.13` | Store channel |
 
@@ -457,6 +512,7 @@ Items explicitly deferred or unlikely:
 - **Plugin SDK / dynamic plugins:** deferred (`L0`–`L7` workspace stays self-contained with `#![forbid(unsafe_code)]`).
 - **Multi-project in-window document tabs & multi-window tiling:** deferred post-`1.0` ([`gui-layout-spec.md`](planning/gui-layout-spec.md) §3.1).
 - **External public-source teaching-workflow & pain-point corpus mining:** deferred (local corpora stay outside the tracked repository).
+- **Random slopes and other longitudinal covariance structures in mixed models:** deferred 2026-12-01. Random slopes need numeric time and regression-style longitudinal modelling, which falls outside table-based repeated measures; Unstructured already covers the short series typical of bench experiments. Only AR(1) is planned ([`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models)).
 
 ---
 
