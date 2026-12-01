@@ -172,6 +172,34 @@ fn post_hoc_banner_name(method: MultiplicityMethod) -> &'static str {
     }
 }
 
+/// Concise, localized one-line hover help explaining each multiple-comparison choice (`R10.49`).
+#[must_use]
+pub fn multiplicity_hover_help(locale: &str, method: MultiplicityMethod) -> &'static str {
+    match method {
+        MultiplicityMethod::None => tr(locale, "stat_params.post_hoc.help.none"),
+        MultiplicityMethod::TukeyHsd => tr(locale, "stat_params.post_hoc.help.tukey"),
+        MultiplicityMethod::Dunnett { .. } => tr(locale, "stat_params.post_hoc.help.dunnett"),
+        MultiplicityMethod::DunnRankSum => tr(locale, "stat_params.post_hoc.help.dunn"),
+        MultiplicityMethod::Bonferroni => tr(locale, "stat_params.post_hoc.help.bonferroni"),
+        MultiplicityMethod::HolmBonferroni => tr(locale, "stat_params.post_hoc.help.holm_bonferroni"),
+        MultiplicityMethod::Hochberg => tr(locale, "stat_params.post_hoc.help.hochberg"),
+        MultiplicityMethod::Hommel => tr(locale, "stat_params.post_hoc.help.hommel"),
+        MultiplicityMethod::Sidak => tr(locale, "stat_params.post_hoc.help.sidak"),
+        MultiplicityMethod::HolmSidak => tr(locale, "stat_params.post_hoc.help.holm_sidak"),
+        MultiplicityMethod::Duncan => tr(locale, "stat_params.post_hoc.help.duncan"),
+        MultiplicityMethod::Scheffe => tr(locale, "stat_params.post_hoc.help.scheffe"),
+        MultiplicityMethod::FisherLsd => tr(locale, "stat_params.post_hoc.help.fisher_lsd"),
+        MultiplicityMethod::GamesHowell => tr(locale, "stat_params.post_hoc.help.games_howell"),
+        MultiplicityMethod::DunnettT3 => tr(locale, "stat_params.post_hoc.help.dunnett_t3"),
+        MultiplicityMethod::TamhaneT2 => tr(locale, "stat_params.post_hoc.help.tamhane_t2"),
+        MultiplicityMethod::BenjaminiHochbergFdr => tr(locale, "stat_params.post_hoc.help.bh"),
+        MultiplicityMethod::TwoStageBkyFdr => tr(locale, "stat_params.post_hoc.help.bky"),
+        MultiplicityMethod::BenjaminiYekutieliFdr => tr(locale, "stat_params.post_hoc.help.by"),
+        MultiplicityMethod::NewmanKeuls => tr(locale, "stat_params.post_hoc.help.newman_keuls"),
+        MultiplicityMethod::LinearTrend => tr(locale, "stat_params.post_hoc.help.linear_trend"),
+    }
+}
+
 /// Compute the live Dynamic Resolved-Test Banner text for the active One-Way ANOVA parameters.
 #[must_use]
 pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
@@ -876,7 +904,7 @@ fn render_design_controls_left(
     render_multiplicity_dropdown(ui, rc, reml_active, "anova_tab1_mult", meta, intents);
 
     let tukey_en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, MultiplicityMethod::TukeyHsd);
-    if render_modal_radio(
+    if render_modal_radio_with_tooltip(
         ui,
         rc.tokens,
         meta,
@@ -884,12 +912,13 @@ fn render_design_controls_left(
         "Tukey HSD (all-pairs)",
         rc.anova.multiplicity.method == MultiplicityMethod::TukeyHsd,
         &tukey_en,
+        multiplicity_hover_help(rc.locale, MultiplicityMethod::TukeyHsd),
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.post_hoc.tukey") });
     }
 
     let dunn_en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, MultiplicityMethod::DunnRankSum);
-    if render_modal_radio(
+    if render_modal_radio_with_tooltip(
         ui,
         rc.tokens,
         meta,
@@ -897,6 +926,7 @@ fn render_design_controls_left(
         "Dunn's rank-sum comparisons",
         rc.anova.multiplicity.method == MultiplicityMethod::DunnRankSum,
         &dunn_en,
+        multiplicity_hover_help(rc.locale, MultiplicityMethod::DunnRankSum),
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.post_hoc.dunn") });
     }
@@ -1145,7 +1175,7 @@ fn render_tab_multiple_comparisons(
     render_section_title(ui, rc.tokens, tr(rc.locale, "stat_params.tab.multiple_comparisons"));
     render_multiplicity_dropdown(ui, &rc, reml_active, "anova_tab3_mult", meta, intents);
 
-    if render_modal_radio(
+    if render_modal_radio_with_tooltip(
         ui,
         rc.tokens,
         meta,
@@ -1153,21 +1183,24 @@ fn render_tab_multiple_comparisons(
         "Tukey HSD (all-pairwise equal variance)",
         mult.method == MultiplicityMethod::TukeyHsd,
         &gate(MultiplicityMethod::TukeyHsd),
+        multiplicity_hover_help(rc.locale, MultiplicityMethod::TukeyHsd),
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.post_hoc.tukey") });
     }
-    if render_modal_radio(
+    let dunnett_method = MultiplicityMethod::Dunnett { control_column: rc.ep.control_column };
+    if render_modal_radio_with_tooltip(
         ui,
         rc.tokens,
         meta,
         "edit.post_hoc.dunnett",
         "Dunnett (every group vs. control column)",
         matches!(mult.method, MultiplicityMethod::Dunnett { .. }),
-        &gate(MultiplicityMethod::Dunnett { control_column: rc.ep.control_column }),
+        &gate(dunnett_method),
+        multiplicity_hover_help(rc.locale, dunnett_method),
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.post_hoc.dunnett") });
     }
-    if render_modal_radio(
+    if render_modal_radio_with_tooltip(
         ui,
         rc.tokens,
         meta,
@@ -1175,6 +1208,7 @@ fn render_tab_multiple_comparisons(
         "Dunn's rank-sum comparisons (nonparametric)",
         mult.method == MultiplicityMethod::DunnRankSum,
         &gate(MultiplicityMethod::DunnRankSum),
+        multiplicity_hover_help(rc.locale, MultiplicityMethod::DunnRankSum),
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.post_hoc.dunn") });
     }
@@ -1204,7 +1238,7 @@ fn render_tab_multiple_comparisons(
     ui.horizontal_wrapped(|ui| {
         for (wid, slug, lbl, m) in seg_methods {
             let en = gate(m);
-            if render_modal_seg_btn(ui, rc.tokens, meta, wid, lbl, mult.method == m, &en) {
+            if render_modal_seg_btn_with_tooltip(ui, rc.tokens, meta, wid, lbl, mult.method == m, &en, multiplicity_hover_help(rc.locale, m)) {
                 intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
             }
         }
@@ -1875,7 +1909,12 @@ fn render_multiplicity_dropdown(
             if !ui.clip_rect().intersects(resp.rect) {
                 ui.ctx().accesskit_node_builder(resp.id, |node| node.set_hidden());
             }
-            let resp = if let Some(reason) = en.disabled_reason.as_deref() { resp.on_disabled_hover_text(reason) } else { resp };
+            let tip = multiplicity_hover_help(rc.locale, method);
+            let resp = if let Some(reason) = en.disabled_reason.as_deref() {
+                resp.on_disabled_hover_text(format!("{tip}\n{reason}"))
+            } else {
+                resp.on_hover_text(tip)
+            };
             if en.enabled && resp.clicked() {
                 intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
             }
@@ -2102,7 +2141,21 @@ pub(super) fn render_modal_checkbox(
     checked: bool,
     enablement: &ControlEnablement,
 ) -> bool {
-    render_modal_choice_row(ui, tokens, meta, ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement })
+    render_modal_choice_row(ui, tokens, meta, ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: None })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_modal_checkbox_with_tooltip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    checked: bool,
+    enablement: &ControlEnablement,
+    tooltip: &str,
+) -> bool {
+    render_modal_choice_row(ui, tokens, meta, ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: Some(tooltip) })
 }
 
 pub(super) fn render_modal_radio(
@@ -2114,7 +2167,26 @@ pub(super) fn render_modal_radio(
     selected: bool,
     enablement: &ControlEnablement,
 ) -> bool {
-    render_modal_choice_row(ui, tokens, meta, ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement })
+    render_modal_choice_row(ui, tokens, meta, ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: None })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_modal_radio_with_tooltip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    selected: bool,
+    enablement: &ControlEnablement,
+    tooltip: &str,
+) -> bool {
+    render_modal_choice_row(
+        ui,
+        tokens,
+        meta,
+        ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: Some(tooltip) },
+    )
 }
 
 pub(super) struct ModalChoiceSpec<'a> {
@@ -2123,10 +2195,11 @@ pub(super) struct ModalChoiceSpec<'a> {
     pub(super) checked: bool,
     pub(super) is_radio: bool,
     pub(super) enablement: &'a ControlEnablement,
+    pub(super) tooltip: Option<&'a str>,
 }
 
 pub(super) fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
-    crate::egui_shell::ui_kit::choice_row(
+    crate::egui_shell::ui_kit::choice_row_with_tooltip(
         ui,
         tokens,
         meta,
@@ -2143,6 +2216,7 @@ pub(super) fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut F
             value: json!(spec.checked),
             tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::ModalAlwaysOpen,
         },
+        spec.tooltip,
     )
 }
 
@@ -2155,6 +2229,34 @@ pub(super) fn render_modal_seg_btn(
     selected: bool,
     enablement: &ControlEnablement,
 ) -> bool {
+    render_modal_seg_btn_inner(ui, tokens, meta, widget_id, label, selected, enablement, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_modal_seg_btn_with_tooltip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    selected: bool,
+    enablement: &ControlEnablement,
+    tooltip: &str,
+) -> bool {
+    render_modal_seg_btn_inner(ui, tokens, meta, widget_id, label, selected, enablement, Some(tooltip))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_modal_seg_btn_inner(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    selected: bool,
+    enablement: &ControlEnablement,
+    tooltip: Option<&str>,
+) -> bool {
     let max_w = (ui.available_width() - 2.0).max(32.0);
     let (_, clicked) = crate::egui_shell::ui_kit::styled_button(
         ui,
@@ -2166,7 +2268,7 @@ pub(super) fn render_modal_seg_btn(
             a11y_role: egui::Role::Button,
             a11y_selectable: true,
             label,
-            tooltip: None,
+            tooltip,
             command_id: None,
             width: crate::egui_shell::ui_kit::ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 },
             height: 22.0,

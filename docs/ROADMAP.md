@@ -198,11 +198,11 @@ Owner: open · Status: todo · Was: U7 scoping 2026-12-01 (first inspection: **P
 - [ ] Verify with a host test and `i18n-report`.
 
 ### R10.49 Explain multiple-comparison and confidence-interval choices (usability U2)
-Owner: open · Status: todo · Was: U2 scoping 2026-12-01 · Depends on: [`R10.46`](#r1046-consistent-labels-for-analyses-and-commands-usability-u3-u10) (final option labels) · Gate: none · Est. note: 4–8 h
+Owner: r10-49 · Status: in review (`feature/R10.49-mc-ci-hover-help`) · Was: U2 scoping 2026-12-01 · Depends on: [`R10.46`](#r1046-consistent-labels-for-analyses-and-commands-usability-u3-u10) (final option labels) · Gate: none · Est. note: 4–8 h
 
 **Scope:** the **Multiple Comparisons** tab of `stat_anova_modal.rs` and the confidence-interval choices on the **Output** tab of `fit_modal.rs`.
 
-- [ ] Add one-line hover help to each choice, worded from [`analyses.md`](reference/analyses.md) and [`fitting.md`](reference/fitting.md), with 16-locale strings; verify `i18n-report`.
+- [x] Add one-line hover help to each choice, worded from [`analyses.md`](reference/analyses.md) and [`fitting.md`](reference/fitting.md), with 16-locale strings; verify `i18n-report`.
 
 ### R10.50 Check manual menu paths against the app (usability U12, U9)
 Owner: open · Status: todo · Was: U12/U9 scoping 2026-12-01 (first inspection: both **Partly met**) · Depends on: none · Gate: none · Est. note: 6–10 h

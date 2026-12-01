@@ -24,8 +24,9 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::{ControlEnablement, r9_pvalue_precision_spinner};
 
 use super::stat_anova_modal::{
-    ClippedTextSpec, StepperSpec, record_widget, render_clipped_text, render_modal_checkbox, render_modal_radio, render_modal_seg_btn,
-    render_modal_textbox_row, render_section_title, render_stepper_row,
+    ClippedTextSpec, StepperSpec, record_widget, render_clipped_text, render_modal_checkbox, render_modal_checkbox_with_tooltip, render_modal_radio,
+    render_modal_radio_with_tooltip, render_modal_seg_btn, render_modal_seg_btn_with_tooltip, render_modal_textbox_row, render_section_title,
+    render_stepper_row,
 };
 use super::stats_modals::{Wave4ModalShell, render_modal_action_button, render_mv_role_badge, render_tex_equation_preview, show_wave4_modal};
 use super::ui_kit::{LinkButtonSpec, TooltipMode, TooltipSpec, link_button};
@@ -1939,6 +1940,59 @@ fn render_fit_weight_tab(
     });
 }
 
+/// Confidence-interval and curve-band choices on the Output tab of the Nonlinear Curve Fitting modal (`R10.49`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FitCiChoice {
+    ProfileLikelihood,
+    SymmetricWald,
+    Confidence90,
+    Confidence95,
+    Confidence99,
+    ConfidenceBands,
+    PredictionBands,
+}
+
+impl FitCiChoice {
+    /// Every confidence-interval and band choice on the Output tab.
+    pub const ALL: [Self; 7] = [
+        Self::ProfileLikelihood,
+        Self::SymmetricWald,
+        Self::Confidence90,
+        Self::Confidence95,
+        Self::Confidence99,
+        Self::ConfidenceBands,
+        Self::PredictionBands,
+    ];
+
+    /// Widget ID rendered for this choice in [`render_fit_modal`].
+    #[must_use]
+    pub const fn widget_id(self) -> &'static str {
+        match self {
+            Self::ProfileLikelihood => "fit.ci.profile",
+            Self::SymmetricWald => "fit.ci.wald",
+            Self::Confidence90 => "fit.conf.90",
+            Self::Confidence95 => "fit.conf.95",
+            Self::Confidence99 => "fit.conf.99",
+            Self::ConfidenceBands => "fit.out.conf_bands",
+            Self::PredictionBands => "fit.out.pred_bands",
+        }
+    }
+}
+
+/// Concise, localized one-line hover help explaining each confidence-interval and curve-band choice (`R10.49`).
+#[must_use]
+pub fn fit_ci_hover_help(locale: &str, choice: FitCiChoice) -> &'static str {
+    match choice {
+        FitCiChoice::ProfileLikelihood => tr(locale, "fit.ci.help.profile"),
+        FitCiChoice::SymmetricWald => tr(locale, "fit.ci.help.wald"),
+        FitCiChoice::Confidence90 => tr(locale, "fit.conf.help.90"),
+        FitCiChoice::Confidence95 => tr(locale, "fit.conf.help.95"),
+        FitCiChoice::Confidence99 => tr(locale, "fit.conf.help.99"),
+        FitCiChoice::ConfidenceBands => tr(locale, "fit.out.help.conf_bands"),
+        FitCiChoice::PredictionBands => tr(locale, "fit.out.help.pred_bands"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_fit_output_tab(
     ui: &mut Ui,
@@ -1951,7 +2005,7 @@ fn render_fit_output_tab(
     intents: &mut PendingUiIntents,
 ) {
     render_section_title(ui, tokens, "Confidence Intervals & Curve Bands");
-    if render_modal_radio(
+    if render_modal_radio_with_tooltip(
         ui,
         tokens,
         meta,
@@ -1959,6 +2013,7 @@ fn render_fit_output_tab(
         "Profile-likelihood asymmetrical CIs (recommended)",
         nl.profile_likelihood_ci,
         &ControlEnablement::enabled(),
+        fit_ci_hover_help(locale, FitCiChoice::ProfileLikelihood),
     ) {
         let mut next = spec.clone();
         if let AnalysisKind::NonlinearRegression(fit) = &mut next.kind {
@@ -1966,7 +2021,16 @@ fn render_fit_output_tab(
         }
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
     }
-    if render_modal_radio(ui, tokens, meta, "fit.ci.wald", "Symmetric Wald-t intervals", !nl.profile_likelihood_ci, &ControlEnablement::enabled()) {
+    if render_modal_radio_with_tooltip(
+        ui,
+        tokens,
+        meta,
+        "fit.ci.wald",
+        "Symmetric Wald-t intervals",
+        !nl.profile_likelihood_ci,
+        &ControlEnablement::enabled(),
+        fit_ci_hover_help(locale, FitCiChoice::SymmetricWald),
+    ) {
         let mut next = spec.clone();
         if let AnalysisKind::NonlinearRegression(fit) = &mut next.kind {
             fit.profile_likelihood_ci = false;
@@ -1976,9 +2040,21 @@ fn render_fit_output_tab(
 
     let conf_pct = spec.confidence_level.percent();
     ui.horizontal_wrapped(|ui| {
-        for (wid, pct, lbl) in [("fit.conf.90", 90.0_f64, "90% CI"), ("fit.conf.95", 95.0, "95% CI"), ("fit.conf.99", 99.0, "99% CI")] {
-            if render_modal_seg_btn(ui, tokens, meta, wid, lbl, (conf_pct - pct).abs() < 0.05, &ControlEnablement::enabled())
-                && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
+        for (wid, pct, lbl, choice) in [
+            ("fit.conf.90", 90.0_f64, "90% CI", FitCiChoice::Confidence90),
+            ("fit.conf.95", 95.0, "95% CI", FitCiChoice::Confidence95),
+            ("fit.conf.99", 99.0, "99% CI", FitCiChoice::Confidence99),
+        ] {
+            if render_modal_seg_btn_with_tooltip(
+                ui,
+                tokens,
+                meta,
+                wid,
+                lbl,
+                (conf_pct - pct).abs() < 0.05,
+                &ControlEnablement::enabled(),
+                fit_ci_hover_help(locale, choice),
+            ) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
             {
                 intents.push(UiIntent::SetEditParamsConfidence { level });
             }
@@ -1987,16 +2063,32 @@ fn render_fit_output_tab(
 
     ui.add_space(6.0);
     render_section_title(ui, tokens, "Diagnostics, Interpolation & Output Tabs");
-    if render_modal_checkbox(ui, tokens, meta, "fit.out.conf_bands", "Plot 95% confidence bands", nl.confidence_bands, &ControlEnablement::enabled())
-    {
+    if render_modal_checkbox_with_tooltip(
+        ui,
+        tokens,
+        meta,
+        "fit.out.conf_bands",
+        "Plot 95% confidence bands",
+        nl.confidence_bands,
+        &ControlEnablement::enabled(),
+        fit_ci_hover_help(locale, FitCiChoice::ConfidenceBands),
+    ) {
         let mut next = spec.clone();
         if let AnalysisKind::NonlinearRegression(fit) = &mut next.kind {
             fit.confidence_bands = !nl.confidence_bands;
         }
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
     }
-    if render_modal_checkbox(ui, tokens, meta, "fit.out.pred_bands", "Plot 95% prediction bands", nl.prediction_bands, &ControlEnablement::enabled())
-    {
+    if render_modal_checkbox_with_tooltip(
+        ui,
+        tokens,
+        meta,
+        "fit.out.pred_bands",
+        "Plot 95% prediction bands",
+        nl.prediction_bands,
+        &ControlEnablement::enabled(),
+        fit_ci_hover_help(locale, FitCiChoice::PredictionBands),
+    ) {
         let mut next = spec.clone();
         if let AnalysisKind::NonlinearRegression(fit) = &mut next.kind {
             fit.prediction_bands = !nl.prediction_bands;

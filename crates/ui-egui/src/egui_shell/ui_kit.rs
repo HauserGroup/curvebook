@@ -629,11 +629,21 @@ fn resolve_structured_tooltip<'a>(
     label: &'a str,
     custom_tip: Option<&'a str>,
 ) -> Option<TooltipSpec<'a>> {
-    if !enabled {
-        let reason = disabled_reason.map(str::trim).filter(|s| !s.is_empty())?;
-        return Some(TooltipSpec::new(label).with_disabled_reason(reason));
-    }
     let summary = custom_tip.map(str::trim).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(label.trim()));
+    if !enabled {
+        let reason = disabled_reason.map(str::trim).filter(|s| !s.is_empty());
+        if reason.is_none() && summary.is_none() {
+            return None;
+        }
+        let mut spec = TooltipSpec::new(label);
+        if let Some(body) = summary {
+            spec = spec.with_summary(body);
+        }
+        if let Some(r) = reason {
+            spec = spec.with_disabled_reason(r);
+        }
+        return Some(spec);
+    }
     if ellipsized {
         let mut spec = TooltipSpec::new(label);
         if let Some(body) = summary {
@@ -686,6 +696,17 @@ pub(super) struct ChoiceRowSpec<'a> {
 
 /// Render a token-styled checkbox or radio choice row with elided label, AccessKit metadata, and `FrameInspectMeta`.
 pub(super) fn choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ChoiceRowSpec<'_>) -> bool {
+    choice_row_with_tooltip(ui, tokens, meta, spec, None)
+}
+
+/// Render a token-styled checkbox or radio choice row with an optional concise hover-help tooltip.
+pub(super) fn choice_row_with_tooltip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: ChoiceRowSpec<'_>,
+    custom_tip: Option<&str>,
+) -> bool {
     let avail_w = ui.available_width().max(48.0);
     let fg = if spec.enabled { tokens.text_primary } else { tokens.text_disabled };
     let (galley, ellipsized) = elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, (avail_w - 24.0).max(16.0), false);
@@ -744,7 +765,7 @@ pub(super) fn choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMe
     let checked = spec.checked;
     resp.widget_info(move || WidgetInfo::selected(ak_role, enabled, checked, ak_name.clone()));
 
-    let resp = show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, None, spec.tooltip_mode);
+    let resp = show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, custom_tip, spec.tooltip_mode);
 
     record_visible_viewport(
         ui,
