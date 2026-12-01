@@ -2937,9 +2937,12 @@ impl DesktopHostRuntime {
         let win = self.window_mut(window_id)?;
         win.execute_and_journal("project.save", json!({ "path": path_str, "unpacked": is_unpacked }))?;
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
+        let final_path_str = final_path.to_string_lossy().into_owned();
         win.app_mut().session_mut().set_file_path(Some(final_path), true);
+        win.app_mut().record_recent_file(&final_path_str);
         win.dirty_commands.clear();
         win.checkpoint_recovery_journal()?;
+        self.notify_preferences_changed(window_id);
         Ok(Self::completed_file_dialog_outcome(window_id, command_id, &target_path))
     }
 
@@ -3174,7 +3177,7 @@ impl DesktopHostRuntime {
     }
 
     fn sync_preferences_from_window(&mut self, source_id: DesktopWindowId) {
-        let Some((locale, theme_mode, ui_scale, shortcuts, desc_default, workspace_layout)) = self.windows.get(&source_id).map(|w| {
+        let Some((locale, theme_mode, ui_scale, shortcuts, desc_default, workspace_layout, recent_items)) = self.windows.get(&source_id).map(|w| {
             (
                 w.app.locale.clone(),
                 w.app.theme.mode,
@@ -3182,6 +3185,7 @@ impl DesktopHostRuntime {
                 w.app.shortcuts.clone(),
                 w.app.saved_descriptive_default().cloned(),
                 w.app.workspace_layout_preferences(),
+                w.app.recent_items().clone(),
             )
         }) else {
             return;
@@ -3207,6 +3211,9 @@ impl DesktopHostRuntime {
             }
             if win.app.workspace_layout_preferences().fingerprint() != workspace_layout.fingerprint() {
                 win.app.apply_workspace_layout_preferences(workspace_layout);
+            }
+            if win.app.recent_items() != &recent_items {
+                win.app.set_recent_items(recent_items.clone());
             }
             win.app.sync_views();
         }
@@ -3546,6 +3553,7 @@ impl DesktopHostRuntime {
             app.shortcuts = donor.app.shortcuts.clone();
             app.set_saved_descriptive_default(donor.app.saved_descriptive_default().cloned());
             app.apply_workspace_layout_preferences(donor.app.workspace_layout_preferences());
+            app.set_recent_items(donor.app.recent_items().clone());
         }
         if let Err(err) = configure_app_overrides(&mut app, &self.config) {
             if let Some((_, journal, _)) = recovery {
@@ -4012,8 +4020,10 @@ impl DesktopHostRuntime {
                     win.app.set_clipboard_adapter(adapter);
                 }
                 Self::record_loaded_project_import_warnings(win.app_mut(), &path, import_command_id, &import_warnings);
+                win.app_mut().record_recent_file(&path.to_string_lossy());
                 win.dirty_commands.clear();
                 win.checkpoint_recovery_journal()?;
+                self.notify_preferences_changed(window_id);
                 Ok(DesktopEventOutcome {
                     handled: true,
                     action: String::from("file.dropped_loaded_in_window"),

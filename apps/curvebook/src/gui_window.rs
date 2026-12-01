@@ -1713,6 +1713,7 @@ impl CurveBookNativeApp {
                 || cur_fp.theme_mode != prev_fp.theme_mode
                 || cur_fp.ui_scale_bits != prev_fp.ui_scale_bits
                 || cur_fp.shortcuts_json != prev_fp.shortcuts_json
+                || cur_fp.recent_items != prev_fp.recent_items
                 || win.app().saved_descriptive_default() != prev_desc.as_ref();
             let workspace_changed = cur_fp.workspace_layout != prev_fp.workspace_layout;
             if workspace_changed && pointer_down && !other_changed {

@@ -32,9 +32,10 @@ use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::theme::install_fonts;
 use curvebook_ui_egui::{
     ControlAuth, ControlPostRequestContext, DEFAULT_UI_SCALE, ScreenshotRegionTarget, UiApp, UiThemeMode, WorkspaceLayoutPreferences,
-    bind_control_tcp_listener, extract_descriptive_default_from_preferences_extra, extract_ui_scale_from_preferences_extra,
-    extract_workspace_layout_from_preferences_extra, normalize_beta_gui_locale, normalize_locale, parse_control_port, validate_loopback_addr,
-    write_descriptive_default_to_preferences_extra, write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
+    bind_control_tcp_listener, extract_descriptive_default_from_preferences_extra, extract_recent_items_from_preferences_extra,
+    extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra, normalize_beta_gui_locale, normalize_locale,
+    parse_control_port, validate_loopback_addr, write_descriptive_default_to_preferences_extra, write_recent_items_to_preferences_extra,
+    write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
 const RECOVERY_LOCK_TTL_MS: u64 = 300_000;
@@ -937,6 +938,7 @@ fn should_persist_preferences(app: &UiApp, paths: &AppPaths) -> Result<bool, Str
         || (app.ui_scale() - DEFAULT_UI_SCALE).abs() > 0.001
         || app.saved_descriptive_default().is_some()
         || app.workspace_layout_preferences() != WorkspaceLayoutPreferences::default()
+        || !app.recent_items().is_empty()
     {
         return Ok(true);
     }
@@ -1303,6 +1305,13 @@ fn load_shortcut_preferences(app: &mut UiApp, paths: &AppPaths) -> Result<usize,
                 eprintln!("curvebook preferences warning: ignoring invalid workspace_layout in `{}`: {err}", paths.preferences_file.display());
             }
         }
+        match extract_recent_items_from_preferences_extra(&prefs.extra) {
+            Ok(Some(recent_items)) => app.set_recent_items(recent_items),
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!("curvebook preferences warning: ignoring invalid recent_items in `{}`: {err}", paths.preferences_file.display());
+            }
+        }
         if prefs.shortcuts.is_empty() {
             return Ok(0);
         }
@@ -1347,6 +1356,7 @@ fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result<(), String
     write_ui_scale_to_preferences_extra(&mut prefs.extra, app.ui_scale());
     write_descriptive_default_to_preferences_extra(&mut prefs.extra, app.saved_descriptive_default());
     write_workspace_layout_to_preferences_extra(&mut prefs.extra, app.workspace_layout_preferences());
+    write_recent_items_to_preferences_extra(&mut prefs.extra, app.recent_items());
     save_preferences_file(&paths.preferences_file, &prefs)
         .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))
 }
@@ -2334,6 +2344,55 @@ mod tests {
         future_app.family_open = true;
         assert!(super::save_shortcut_preferences(&future_app, &app_paths).is_err());
         assert_eq!(std::fs::read_to_string(&app_paths.preferences_file)?, future_raw);
+        Ok(())
+    }
+
+    #[test]
+    fn recent_items_preferences_persist_sync_and_clear() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TestDir::new("recent-items-prefs")?;
+        let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
+        std::fs::create_dir_all(&app_paths.config_dir)?;
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let init_paths = app_paths.clone();
+        let init_cfg = LaunchConfig::default();
+        rt.set_preferences_init_hook(move |app| {
+            super::configure_window_preferences(app, &init_paths, &init_cfg, false);
+        });
+        let persist_paths = app_paths.clone();
+        rt.set_preferences_persist_hook(move |app| {
+            super::persist_window_preferences_best_effort(app, &persist_paths, false);
+        });
+
+        let win_id = rt.open_window(None, ViewportMetrics::default())?;
+        {
+            let win = rt.window_mut(win_id)?;
+            win.app_mut().record_recent_file("/lab/run1/assay.curvebook");
+            win.app_mut().record_recent_file("/lab/run2/kinetics.prism");
+        }
+        rt.notify_preferences_changed(win_id);
+
+        let win2_id = rt.open_window(None, ViewportMetrics::default())?;
+        assert_eq!(
+            rt.window(win2_id)?.app().recent_items().files,
+            vec![String::from("/lab/run2/kinetics.prism"), String::from("/lab/run1/assay.curvebook")]
+        );
+        assert_eq!(rt.window(win2_id)?.app().recent_items().folders, vec![String::from("/lab/run2"), String::from("/lab/run1")]);
+        rt.close_all_force()?;
+
+        // Relaunch hydrates persisted recents from `preferences.json`.
+        let mut relaunched = UiApp::new();
+        super::configure_window_preferences(&mut relaunched, &app_paths, &LaunchConfig::default(), false);
+        assert_eq!(
+            relaunched.recent_items().files,
+            vec![String::from("/lab/run2/kinetics.prism"), String::from("/lab/run1/assay.curvebook")]
+        );
+        assert_eq!(relaunched.recent_items().folders, vec![String::from("/lab/run2"), String::from("/lab/run1")]);
+
+        // Clearing recents omits `recent_items` from `preferences.json`.
+        relaunched.clear_recent_items();
+        super::save_shortcut_preferences(&relaunched, &app_paths)?;
+        let saved_json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&app_paths.preferences_file)?)?;
+        assert!(saved_json.get("recent_items").is_none(), "empty recent_items should be omitted");
         Ok(())
     }
 }
