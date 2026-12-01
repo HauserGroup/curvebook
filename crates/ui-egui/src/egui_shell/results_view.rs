@@ -860,8 +860,8 @@ pub(super) fn render_results_view_for_sheet_with_options(
                     let raw_r = ui.allocate_space(vec2(fn_max_w, galley.size().y.max(14.0))).1;
                     let vis_r = raw_r.intersect(clip_r);
                     if vis_r.width() >= 2.0 && vis_r.height() >= 2.0 {
-                        ui.painter().with_clip_rect(vis_r).galley(raw_r.min, galley, color);
-                        let n_resp = ui.interact(vis_r, Id::unique(("res_fn", rs.id.as_str(), &tab.id, salt)), Sense::hover());
+                        let n_resp = ui.interact(vis_r, Id::unique(("res_fn", rs.id.as_str(), &tab.id, salt)), super::ui_kit::static_text_sense(ui));
+                        super::ui_kit::paint_static_text(ui, &n_resp, raw_r.min, galley, color);
                         let ak_txt = text.to_owned();
                         n_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_txt.clone()));
                     }

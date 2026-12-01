@@ -841,8 +841,10 @@ pub fn label_row(ui: &mut Ui, label: &str, label_width: f32, add: impl FnOnce(&m
         return;
     }
     ui.horizontal(|ui| {
-        let (r, resp) = ui.allocate_exact_size(vec2(capped_w, t.metrics.min_hit_target_pt), Sense::hover());
-        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, &shown, egui::FontId::proportional(t.metrics.font_ui_body_pt), t.text_primary);
+        let (r, resp) = ui.allocate_exact_size(vec2(capped_w, t.metrics.min_hit_target_pt), super::ui_kit::static_text_sense(ui));
+        let galley = ui.painter().layout_no_wrap(shown.clone(), egui::FontId::proportional(t.metrics.font_ui_body_pt), t.text_primary);
+        let text_pos = egui::pos2(r.left(), r.center().y - galley.size().y * 0.5);
+        super::ui_kit::paint_static_text(ui, &resp, text_pos, galley, t.text_primary);
         let accessible = shown.clone();
         let ui_enabled = ui.is_enabled();
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, ui_enabled, accessible.clone()));
