@@ -27,7 +27,7 @@ Claimable engineering roadmap for **CurveBook**. Verified capabilities, live cou
 | **R12** User documentation, Pages site & workflow guides | post-Beta / 1.0 | in progress | Open: [`R12.2`](#r122-example-workflow-guides), [`R12.3`](#r123-functionality-and-methods-reference), [`R12.7`](#r127-desktop-application-user-guide). Archived: [`r12.md`](history/roadmap/r12.md). |
 | **R13**, **R15**, **R19**–**R22** GUI overhaul, `WF-51`–`WF-65`, `D1` breadth, LOC reduction & interop | Beta / post-Beta | done | All items archived ([`r13.md`](history/roadmap/r13.md), [`r15.md`](history/roadmap/r15.md), [`r19.md`](history/roadmap/r19.md)–[`r22.md`](history/roadmap/r22.md)). |
 | **R14** Releases & distribution | Beta / post-Beta | in progress | Open: [`R14.4`](#r144-homebrew-tap-for-macos-post-beta)–[`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta). Archived: [`r14.md`](history/roadmap/r14.md). |
-| **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)). Open: [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path). |
+| **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)). Open: [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path), [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors). |
 | **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open (external/hardware QA only): [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes). Archived: [`r17.md`](history/roadmap/r17.md). |
 | **R23** Analytical, statistical, regression & formula breadth | Optional before Beta | in progress | Open: [`R23.3`](#r233-data-reduction-curve-calculus-unwired-transforms--chained-monte-carlo-simulation)–[`R23.6`](#r236-nonlinear-regression-constraints-derived-ci-transforms-equation-catalog-dsl-depth--theoretical-plotting-62) (non-blocking). `R23.1`–`R23.2` archived ([`r23.md`](history/roadmap/r23.md)). |
 | **R24** Advanced graph formatting, layouts & visual audit | post-Beta (deferred) | todo | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta). |
@@ -218,6 +218,12 @@ Owner: open · Status: todo · Was: Desktop simplification follow-up 2026-11-28 
 - [ ] Extend `graph.setKind` so a preset change validates and applies kind, arrangement, and series options in one engine operation, removing duplicate desktop preset construction and follow-up `graph.setSpec`/`graph.setSeries` calls.
 - [ ] Verify equivalent preset results via desktop picker and headless commands for XY, grouped, histogram, and diagnostic graphs (one undo step on success; graph unchanged on rejection).
 
+### R16.21 Slice-based audits by trusted contributors
+Owner: open · Status: in progress — claimed: jsture, branch docs/R16.21-audit-slices · Was: maintainer request 2026-11-30 · Depends on: none · Gate: none
+
+- [x] Split the codebase into 20 fixed audit slices by folder ([CONTRIBUTING.md §4](../CONTRIBUTING.md#auditing-a-slice)).
+- [x] Add the **Audit report** issue form (`.github/ISSUE_TEMPLATE/audit_report.yml`) with a slice dropdown, commit, and a findings checklist marked verified or unverified.
+
 ---
 
 ## R17 Post-Beta adoption, interoperability & real-world polish
@@ -335,6 +341,7 @@ Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequenci
 |---|---|---|---|
 | **Beta hosted checks & rehearsal** | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline), [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages) (done) | Apple credentials (configured); all local Beta code complete | **Beta** |
 | **Optional pre-Beta analytical wave** | [`R23.3`](#r233-data-reduction-curve-calculus-unwired-transforms--chained-monte-carlo-simulation)–[`R23.6`](#r236-nonlinear-regression-constraints-derived-ci-transforms-equation-catalog-dsl-depth--theoretical-plotting-62) (headless core landed locally; GUI controls open) | Coordinates with [`R19.2`](history/roadmap/r19.md#r192-high-usage-statistical-analyses--graph-families) (done) | Optional before **Beta** |
+| **Contributor audits** | [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors) | None | None |
 | **Desktop & engine simplification follow-ups** | [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path), [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) | [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) | None |
 | **Post-Beta distribution & citation** | [`R14.4`](#r144-homebrew-tap-for-macos-post-beta), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) | Post-**Beta** |
 | **Post-Beta guides & search** | [`R12.2`](#r122-example-workflow-guides), [`R12.3`](#r123-functionality-and-methods-reference), [`R12.7`](#r127-desktop-application-user-guide) | `R12.1`, **Beta** release | Post-**Beta** / **1.0** |
