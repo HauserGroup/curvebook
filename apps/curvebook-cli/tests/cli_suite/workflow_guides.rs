@@ -1,11 +1,14 @@
-//! `R12.2`: executes the exact `curvebook.batch.v1` workflow manifests published in Guides 2–5
-//! under `docs/reference/workflows/` and verifies key analytical and export outputs.
+//! Example workflow guides: runs the CLI steps from Guide 1 and executes the exact
+//! `curvebook.batch.v1` workflow manifests published in Guides 2–5 under
+//! `docs/reference/workflows/`, verifying key analytical and export outputs.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::r12_8_pzfx_landing_page::{SAMPLE_PZFX, csv_rows, run_cli};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -191,4 +194,45 @@ fn r12_2_guide5_publication_figure_two_panel_layout() {
     let png = fs::read(tmp.0.join("figure-1.png")).unwrap();
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "invalid PNG export");
     assert!(tmp.0.join("figure-1.curvebook").is_file(), "missing .curvebook project export");
+}
+
+#[test]
+fn r12_2_guide1_tsv_and_decimal_comma_csv_exports() {
+    let tmp = TempDir::new("guide1_tsv_eu");
+    fs::write(tmp.0.join("experiment.pzfx"), SAMPLE_PZFX).unwrap();
+
+    run_cli(&tmp.0, &["convert", "experiment.pzfx", "groups.tsv", "--sheet", "Groups"]);
+    assert_eq!(csv_rows(&tmp.0.join("groups.tsv")), ["Control\tTreated", "1.2\t2.3", "1.4\t2.6", "1.1\t2"]);
+
+    run_cli(&tmp.0, &["convert", "experiment.pzfx", "experiment.curvebook"]);
+    run_cli(
+        &tmp.0,
+        &[
+            "table.exportCsv",
+            "--in",
+            "experiment.curvebook",
+            "--sheet-id",
+            "groups",
+            "--path",
+            "groups-eu.csv",
+            "--delimiter",
+            ";",
+            "--decimal-separator",
+            ",",
+        ],
+    );
+    assert_eq!(csv_rows(&tmp.0.join("groups-eu.csv")), ["Control;Treated", "1,2;2,3", "1,4;2,6", "1,1;2"]);
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let guide1 = fs::read_to_string(repo_root.join("docs/reference/workflows/convert-pzfx-files-to-csv.md")).unwrap();
+    for needle in [
+        "curvebook-cli info experiment.pzfx",
+        "curvebook-cli convert experiment.pzfx groups.tsv --sheet \"Groups\"",
+        "curvebook-cli table.exportCsv",
+        "--delimiter \";\"",
+        "--decimal-separator \",\"",
+        "curvebook-cli convert experiment.pzfx experiment.curvebook",
+    ] {
+        assert!(guide1.contains(needle), "Guide 1 missing `{needle}`");
+    }
 }
