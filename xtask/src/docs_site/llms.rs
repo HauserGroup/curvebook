@@ -83,6 +83,11 @@ const MANUAL_HUBS_AND_REGISTRIES: &[(&str, &str, &str)] = &[
     ),
     ("registry/commands.html", "Engine and UI command registry", "Live typed registry of CurveBook engine commands and desktop UI actions."),
     (
+        "registry/shortcuts.html",
+        "Keyboard shortcuts and UI commands",
+        "Auto-generated CurveBook keyboard shortcuts and desktop UI commands compiled from UI_COMMANDS and the command registry.",
+    ),
+    (
         "registry/mcp-tools.html",
         "MCP tools, toolsets, resources and prompts",
         "Live typed registry of CurveBook Model Context Protocol tools, resource URI schemes, and prompts.",
