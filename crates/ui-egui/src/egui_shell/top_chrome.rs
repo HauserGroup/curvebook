@@ -304,6 +304,51 @@ struct ChromeButtonSpec<'a> {
     max_w: f32,
 }
 
+fn paint_bar_bottom_divider(ui: &egui::Ui, rect: Rect, tokens: &Tokens) {
+    let y = rect.bottom();
+    ui.painter().line_segment([Pos2::new(rect.left() - 8.0, y), Pos2::new(rect.right() + 8.0, y)], Stroke::new(1.0, tokens.divider));
+}
+
+struct DropdownMenuContainerSpec {
+    egui_id: Id,
+    widget_id: String,
+    label: String,
+    command_id: Option<String>,
+    value: Option<Value>,
+    enabled: bool,
+    unclipped_rect: Rect,
+    clipped_rect: Rect,
+}
+
+fn record_dropdown_menu_container(meta: &mut FrameInspectMeta, spec: DropdownMenuContainerSpec) {
+    meta.record(FrameInspectNodeMeta {
+        egui_id: spec.egui_id,
+        accesskit_id: spec.egui_id.accesskit_id(),
+        widget_id: spec.widget_id,
+        role: String::from("menu"),
+        label: spec.label,
+        command_id: spec.command_id,
+        value: spec.value,
+        enabled: spec.enabled,
+        disabled_reason: None,
+        unclipped_rect: spec.unclipped_rect,
+        clipped_rect: spec.clipped_rect,
+        z_layer: ZLayer::DropdownMenu,
+        ellipsized: false,
+        full_label: None,
+        action_rank: None,
+    });
+}
+
+fn paint_chrome_with_focus(ui: &egui::Ui, rect: Rect, tokens: &Tokens, spec: super::widgets::InteractiveChromeSpec, has_focus: bool) {
+    let radius = spec.radius;
+    let enabled = spec.enabled;
+    super::widgets::paint_interactive_chrome(ui, rect, tokens, spec);
+    if enabled && has_focus {
+        ui.painter().rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring), StrokeKind::Inside);
+    }
+}
+
 /// Render optional in-window menu bar (`28 pt`, strictly when `!host_draws_menu_bar`) and the
 /// unified toolbar (`38 pt`) cleanly (`R20.9` + `R20.18`).
 ///
@@ -348,13 +393,7 @@ pub fn render_top_chrome(
                     render_tier1_menu_bar(ui, bar_input, state, meta, intents);
                 });
                 report.tier1_rect_pt = Some(tier1_resp.response.rect);
-
-                let div_y = tier1_resp.response.rect.bottom();
-                let panel_w = tier1_resp.response.rect.width();
-                ui.painter().line_segment(
-                    [Pos2::new(tier1_resp.response.rect.left() - 8.0, div_y), Pos2::new(tier1_resp.response.rect.left() + panel_w + 8.0, div_y)],
-                    Stroke::new(1.0, tokens.divider),
-                );
+                paint_bar_bottom_divider(ui, tier1_resp.response.rect, tokens);
             } else {
                 state.active_in_window_menu = None;
                 report.tier1_rect_pt = None;
@@ -364,13 +403,7 @@ pub fn render_top_chrome(
                 render_unified_toolbar(ui, bar_input, state, &mut tier1_anchors, &mut tier2_overflow, meta, intents);
             });
             report.tier2_rect_pt = Some(tier2_resp.response.rect);
-
-            let bottom_y = tier2_resp.response.rect.bottom();
-            let panel_w = tier2_resp.response.rect.width();
-            ui.painter().line_segment(
-                [Pos2::new(tier2_resp.response.rect.left() - 8.0, bottom_y), Pos2::new(tier2_resp.response.rect.left() + panel_w + 8.0, bottom_y)],
-                Stroke::new(1.0, tokens.divider),
-            );
+            paint_bar_bottom_divider(ui, tier2_resp.response.rect, tokens);
         });
 
     report.total_height_pt = panel_resp.response.rect.height();
@@ -588,23 +621,19 @@ fn render_top_menu_button(
                 let p_resp = ui.interact(popup_rect, popup_id, Sense::hover());
                 let p_lbl = sec.title.clone();
                 p_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Menu, true, p_lbl.clone()));
-                meta.record(FrameInspectNodeMeta {
-                    egui_id: p_resp.id,
-                    accesskit_id: p_resp.id.accesskit_id(),
-                    widget_id: format!("popup.{}", sec.menu_key),
-                    role: String::from("menu"),
-                    label: sec.title.clone(),
-                    command_id: None,
-                    value: Some(json!(true)),
-                    enabled: true,
-                    disabled_reason: None,
-                    unclipped_rect: ui.min_rect(),
-                    clipped_rect: popup_rect,
-                    z_layer: ZLayer::DropdownMenu,
-                    ellipsized: false,
-                    full_label: None,
-                    action_rank: None,
-                });
+                record_dropdown_menu_container(
+                    meta,
+                    DropdownMenuContainerSpec {
+                        egui_id: p_resp.id,
+                        widget_id: format!("popup.{}", sec.menu_key),
+                        label: sec.title.clone(),
+                        command_id: None,
+                        value: Some(json!(true)),
+                        enabled: true,
+                        unclipped_rect: ui.min_rect(),
+                        clipped_rect: popup_rect,
+                    },
+                );
             }
         });
     }
@@ -779,23 +808,19 @@ fn render_menu_leaf_item(
                         let p_lbl = item.label.clone();
                         let p_en = item.enabled;
                         p_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Menu, p_en, p_lbl.clone()));
-                        meta.record(FrameInspectNodeMeta {
-                            egui_id: p_resp.id,
-                            accesskit_id: p_resp.id.accesskit_id(),
-                            widget_id: String::from("popup.menu.ui.locale.set"),
-                            role: String::from("menu"),
-                            label: item.label.clone(),
-                            command_id: Some(String::from("ui.locale.set")),
-                            value: None,
-                            enabled: item.enabled,
-                            disabled_reason: None,
-                            unclipped_rect: scroll_out.inner_rect,
-                            clipped_rect: popup_rect,
-                            z_layer: ZLayer::DropdownMenu,
-                            ellipsized: false,
-                            full_label: None,
-                            action_rank: None,
-                        });
+                        record_dropdown_menu_container(
+                            meta,
+                            DropdownMenuContainerSpec {
+                                egui_id: p_resp.id,
+                                widget_id: String::from("popup.menu.ui.locale.set"),
+                                label: item.label.clone(),
+                                command_id: Some(String::from("ui.locale.set")),
+                                value: None,
+                                enabled: item.enabled,
+                                unclipped_rect: scroll_out.inner_rect,
+                                clipped_rect: popup_rect,
+                            },
+                        );
                     }
                 })
             })
@@ -1070,7 +1095,7 @@ fn render_inline_search_capsule(
                     pal_resp = pal_resp.on_hover_cursor(egui::CursorIcon::Default);
                 }
                 let pill_radius = CornerRadius::same(tokens.metrics.radius_sm);
-                super::widgets::paint_interactive_chrome(
+                paint_chrome_with_focus(
                     ui,
                     pal_rect,
                     tokens,
@@ -1083,15 +1108,8 @@ fn render_inline_search_capsule(
                         pressed: pal_resp.is_pointer_button_down_on(),
                         enabled,
                     },
+                    pal_resp.has_focus(),
                 );
-                if enabled && pal_resp.has_focus() {
-                    ui.painter().rect_stroke(
-                        pal_rect,
-                        pill_radius,
-                        Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring),
-                        StrokeKind::Inside,
-                    );
-                }
                 let pill_fg = if !enabled {
                     tokens.text_disabled
                 } else if selected {
@@ -1354,23 +1372,19 @@ fn render_inline_search_dropdown(
 
     let popup_rect = area_resp.response.rect;
     area_resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Menu, true, "Search Suggestions"));
-    meta.record(FrameInspectNodeMeta {
-        egui_id: area_resp.response.id,
-        accesskit_id: area_resp.response.id.accesskit_id(),
-        widget_id: String::from("toolbar.search_dropdown"),
-        role: String::from("menu"),
-        label: String::from("Search Suggestions"),
-        command_id: None,
-        value: Some(json!({ "count": items.len(), "anchor_rect": [anchor.min.x, anchor.min.y, anchor.max.x, anchor.max.y] })),
-        enabled: true,
-        disabled_reason: None,
-        unclipped_rect: popup_rect,
-        clipped_rect: meta.viewport_rect.intersect(popup_rect),
-        z_layer: ZLayer::DropdownMenu,
-        ellipsized: false,
-        full_label: None,
-        action_rank: None,
-    });
+    record_dropdown_menu_container(
+        meta,
+        DropdownMenuContainerSpec {
+            egui_id: area_resp.response.id,
+            widget_id: String::from("toolbar.search_dropdown"),
+            label: String::from("Search Suggestions"),
+            command_id: None,
+            value: Some(json!({ "count": items.len(), "anchor_rect": [anchor.min.x, anchor.min.y, anchor.max.x, anchor.max.y] })),
+            enabled: true,
+            unclipped_rect: popup_rect,
+            clipped_rect: meta.viewport_rect.intersect(popup_rect),
+        },
+    );
 
     let clicked_outside = ctx.input(|i| {
         i.pointer.any_click()
@@ -1448,48 +1462,30 @@ fn render_split_preset_popup(
         &entries,
     );
 
-    match out.clicked_entry {
-        Some(0) => {
-            intents.push_ui("ui.split.toggle", json!({ "enabled": false }));
-            state.split_menu_open = false;
-        }
-        Some(1) => {
-            if let (Some(ds), Some(gs)) = (first_ds.as_ref(), first_gs.as_ref()) {
-                intents.push_ui(
-                    "ui.split.toggle",
-                    json!({ "enabled": true, "primary_sheet_id": ds, "secondary_sheet_id": gs, "ratio": 0.4, "auto_pin_graph": true }),
-                );
-                state.split_menu_open = false;
-            }
-        }
-        Some(2) => {
-            if let (Some(ds), Some(rs)) = (first_ds.as_ref(), first_rs.as_ref()) {
-                intents.push_ui(
-                    "ui.split.toggle",
-                    json!({ "enabled": true, "primary_sheet_id": ds, "secondary_sheet_id": rs, "ratio": 0.5, "auto_pin_graph": false }),
-                );
-                state.split_menu_open = false;
-            }
-        }
-        Some(3) => {
-            if let Some((p, s)) = two_up_pair.as_ref() {
-                intents.push_ui(
-                    "ui.split.toggle",
-                    json!({ "enabled": true, "primary_sheet_id": p, "secondary_sheet_id": s, "ratio": 0.5, "auto_pin_graph": false }),
-                );
-                state.split_menu_open = false;
-            }
-        }
-        Some(4) => {
-            if let (Some(p), Some(s)) = (cur_primary.as_ref(), cur_secondary.as_ref()) {
-                intents.push_ui("ui.split.toggle", json!({ "enabled": true, "primary_sheet_id": s.as_str(), "secondary_sheet_id": p.as_str() }));
-                state.split_menu_open = false;
-            }
-        }
-        _ if !input.enabled || out.dismissed => {
-            state.split_menu_open = false;
-        }
-        _ => {}
+    let split_payload = match out.clicked_entry {
+        Some(0) => Some(json!({ "enabled": false })),
+        Some(1) => first_ds
+            .as_ref()
+            .zip(first_gs.as_ref())
+            .map(|(ds, gs)| json!({ "enabled": true, "primary_sheet_id": ds, "secondary_sheet_id": gs, "ratio": 0.4, "auto_pin_graph": true })),
+        Some(2) => first_ds
+            .as_ref()
+            .zip(first_rs.as_ref())
+            .map(|(ds, rs)| json!({ "enabled": true, "primary_sheet_id": ds, "secondary_sheet_id": rs, "ratio": 0.5, "auto_pin_graph": false })),
+        Some(3) => two_up_pair
+            .as_ref()
+            .map(|(p, s)| json!({ "enabled": true, "primary_sheet_id": p, "secondary_sheet_id": s, "ratio": 0.5, "auto_pin_graph": false })),
+        Some(4) => cur_primary
+            .as_ref()
+            .zip(cur_secondary.as_ref())
+            .map(|(p, s)| json!({ "enabled": true, "primary_sheet_id": s.as_str(), "secondary_sheet_id": p.as_str() })),
+        _ => None,
+    };
+    if let Some(payload) = split_payload {
+        intents.push_ui("ui.split.toggle", payload);
+        state.split_menu_open = false;
+    } else if !input.enabled || out.dismissed {
+        state.split_menu_open = false;
     }
 }
 
@@ -1729,404 +1725,177 @@ fn detect_tier2_context(app: &UiApp) -> Tier2SheetContext {
     Tier2SheetContext::EmptyWorkspace
 }
 
+impl<'a> Tier2ActionInput<'a> {
+    fn new(widget_id: &'a str, label: &'a str, command_id: &'a str, enabled: bool) -> Self {
+        Self { widget_id, label, command_id, params: json!({}), enabled, disabled_reason: None, primary: false }
+    }
+
+    fn params(mut self, params: Value) -> Self {
+        self.params = params;
+        self
+    }
+
+    const fn primary(mut self, primary: bool) -> Self {
+        self.primary = primary;
+        self
+    }
+
+    const fn disabled_reason(mut self, reason: Option<&'a str>) -> Self {
+        self.disabled_reason = reason;
+        self
+    }
+}
+
+fn make_overflow_analyze_action(app: &UiApp, enabled: bool, reason: Option<&str>) -> Tier2ActionSpec {
+    let mut act = make_ui_action(
+        app,
+        Tier2ActionInput::new("toolbar.analyze", tr(&app.locale, "menu.analyze.analyze"), "ui.analyze.open", enabled).disabled_reason(reason),
+    );
+    act.rank = ActionRank::Overflow;
+    act
+}
+
 fn collect_tier2_actions(app: &UiApp, modal_enabled: bool) -> Vec<Tier2ActionSpec> {
     let doc = app.document();
+    let locale = app.locale.as_str();
     let context = detect_tier2_context(app);
-    let mut actions = Vec::new();
+    let can_undo = app.session().undo_depth() > 0;
+    let can_redo = app.session().redo_depth() > 0;
+    let reason_if = |cond: bool, msg: &'static str| (!cond).then_some(if modal_enabled { msg } else { "modal dialog is active" });
 
     // Fixed universal left anchors (`+ New`, `Undo`, `Redo`).
-    actions.push(make_engine_action(
-        app,
-        Tier2ActionInput {
-            widget_id: "toolbar.new",
-            label: tr(&app.locale, "toolbar.new"),
-            command_id: "sheet.createData",
-            params: json!({ "kind": "column", "cols": 3, "rows": 8 }),
-            enabled: modal_enabled,
-            disabled_reason: None,
-            primary: matches!(context, Tier2SheetContext::EmptyWorkspace),
-        },
-        true,
-    ));
-
-    let can_undo = app.session().undo_depth() > 0;
-    let undo_ok = modal_enabled && can_undo;
-    let undo_disabled_reason = (!undo_ok).then_some(if modal_enabled { "Nothing to undo" } else { "modal dialog is active" });
-    let undo_action = make_engine_action(
-        app,
-        Tier2ActionInput {
-            widget_id: "toolbar.undo",
-            label: tr(&app.locale, "toolbar.undo"),
-            command_id: "edit.undo",
-            params: json!({}),
-            enabled: undo_ok,
-            disabled_reason: undo_disabled_reason,
-            primary: false,
-        },
-        can_undo,
-    );
-    actions.push(undo_action);
-
-    let can_redo = app.session().redo_depth() > 0;
-    let redo_ok = modal_enabled && can_redo;
-    let redo_disabled_reason = (!redo_ok).then_some(if modal_enabled { "Nothing to redo" } else { "modal dialog is active" });
-    let redo_action = make_engine_action(
-        app,
-        Tier2ActionInput {
-            widget_id: "toolbar.redo",
-            label: tr(&app.locale, "toolbar.redo"),
-            command_id: "edit.redo",
-            params: json!({}),
-            enabled: redo_ok,
-            disabled_reason: redo_disabled_reason,
-            primary: false,
-        },
-        can_redo,
-    );
-    actions.push(redo_action);
+    let mut actions = vec![
+        make_engine_action(
+            app,
+            Tier2ActionInput::new("toolbar.new", tr(locale, "toolbar.new"), "sheet.createData", modal_enabled)
+                .params(json!({ "kind": "column", "cols": 3, "rows": 8 }))
+                .primary(matches!(context, Tier2SheetContext::EmptyWorkspace)),
+            true,
+        ),
+        make_engine_action(
+            app,
+            Tier2ActionInput::new("toolbar.undo", tr(locale, "toolbar.undo"), "edit.undo", modal_enabled && can_undo)
+                .disabled_reason(reason_if(modal_enabled && can_undo, "Nothing to undo")),
+            can_undo,
+        ),
+        make_engine_action(
+            app,
+            Tier2ActionInput::new("toolbar.redo", tr(locale, "toolbar.redo"), "edit.redo", modal_enabled && can_redo)
+                .disabled_reason(reason_if(modal_enabled && can_redo, "Nothing to redo")),
+            can_redo,
+        ),
+    ];
 
     let active_ds_id = doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()).map(|id| id.as_str().to_owned());
     let analyze_ready = modal_enabled && can_analyze_active(app);
-    let analyze_reason = if !modal_enabled {
-        Some("modal dialog is active")
-    } else if !analyze_ready {
-        Some("Select a DataSheet before analyzing")
-    } else {
-        None
-    };
-
-    let on_result_sheet = resolve_result_sheet_for_shortcut(app, true).is_some();
-    let edit_reason: Option<String> = if !modal_enabled {
-        Some(String::from("modal dialog is active"))
-    } else if !on_result_sheet {
-        Some(String::from("Open a ResultSheet to edit analysis parameters"))
-    } else {
-        None
-    };
+    let analyze_reason = reason_if(analyze_ready, "Select a DataSheet before analyzing");
+    let rs_id = resolve_result_sheet_for_shortcut(app, true);
+    let on_result_sheet = rs_id.is_some();
+    let edit_reason = reason_if(modal_enabled && on_result_sheet, "Open a ResultSheet to edit analysis parameters");
+    let ui_act = |wid, lbl, cmd, en, prim| make_ui_action(app, Tier2ActionInput::new(wid, lbl, cmd, en).primary(prim));
 
     match context {
         Tier2SheetContext::EmptyWorkspace => {
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.open",
-                    label: tr(&app.locale, "toolbar.open"),
-                    command_id: "project.open",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: false,
-                },
-            ));
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.empty.import",
-                    label: tr(&app.locale, "cmd.ui.import.data.open"),
-                    command_id: "ui.import.data.open",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: false,
-                },
-            ));
-            let mut chain_analyze = make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.analyze",
-                    label: tr(&app.locale, "menu.analyze.analyze"),
-                    command_id: "ui.analyze.open",
-                    params: json!({}),
-                    enabled: analyze_ready,
-                    disabled_reason: analyze_reason,
-                    primary: false,
-                },
-            );
-            chain_analyze.rank = ActionRank::Overflow;
-            actions.push(chain_analyze);
+            actions.push(ui_act("toolbar.open", tr(locale, "toolbar.open"), "project.open", modal_enabled, false));
+            actions.push(ui_act("toolbar.empty.import", tr(locale, "cmd.ui.import.data.open"), "ui.import.data.open", modal_enabled, false));
+            actions.push(make_overflow_analyze_action(app, analyze_ready, analyze_reason));
         }
         Tier2SheetContext::DataStructured => {
             actions.push(make_ui_action(
                 app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.analyze",
-                    label: tr(&app.locale, "menu.analyze.analyze"),
-                    command_id: "ui.analyze.open",
-                    params: json!({}),
-                    enabled: analyze_ready,
-                    disabled_reason: analyze_reason,
-                    primary: true,
-                },
+                Tier2ActionInput::new("toolbar.analyze", tr(locale, "menu.analyze.analyze"), "ui.analyze.open", analyze_ready)
+                    .disabled_reason(analyze_reason)
+                    .primary(true),
             ));
             if let Some(ds_id) = active_ds_id {
                 actions.push(make_engine_action(
                     app,
-                    Tier2ActionInput {
-                        widget_id: "toolbar.new_graph",
-                        label: tr(&app.locale, "menu.insert.new_graph"),
-                        command_id: "graph.create",
-                        params: json!({ "data_sheet_id": ds_id }),
-                        enabled: modal_enabled,
-                        disabled_reason: None,
-                        primary: false,
-                    },
+                    Tier2ActionInput::new("toolbar.new_graph", tr(locale, "menu.insert.new_graph"), "graph.create", modal_enabled)
+                        .params(json!({ "data_sheet_id": ds_id })),
                     true,
                 ));
             }
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.convert_archetype",
-                    label: tr(&app.locale, "cmd.ui.table.convertArchetype.open"),
-                    command_id: "ui.table.convertArchetype.open",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: false,
-                },
+            actions.push(ui_act(
+                "toolbar.convert_archetype",
+                tr(locale, "cmd.ui.table.convertArchetype.open"),
+                "ui.table.convertArchetype.open",
+                modal_enabled,
+                false,
             ));
             if on_result_sheet {
                 actions.push(make_ui_action(
                     app,
-                    Tier2ActionInput {
-                        widget_id: "toolbar.edit_params",
-                        label: tr(&app.locale, "toolbar.parameters"),
-                        command_id: "ui.editParams.open",
-                        params: json!({}),
-                        enabled: modal_enabled && on_result_sheet,
-                        disabled_reason: edit_reason.as_deref(),
-                        primary: false,
-                    },
+                    Tier2ActionInput::new("toolbar.edit_params", tr(locale, "toolbar.parameters"), "ui.editParams.open", modal_enabled)
+                        .disabled_reason(edit_reason),
                 ));
-            }
-            if let Some(note_act) = make_add_floating_note_action(app, modal_enabled) {
-                actions.push(note_act);
             }
         }
         Tier2SheetContext::DataMultipleVariables => {
             actions.push(make_ui_action(
                 app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.analyze",
-                    label: tr(&app.locale, "menu.analyze.analyze"),
-                    command_id: "ui.analyze.open",
-                    params: json!({}),
-                    enabled: analyze_ready,
-                    disabled_reason: analyze_reason,
-                    primary: true,
-                },
+                Tier2ActionInput::new("toolbar.analyze", tr(locale, "menu.analyze.analyze"), "ui.analyze.open", analyze_ready)
+                    .disabled_reason(analyze_reason)
+                    .primary(true),
             ));
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.formula_bar",
-                    label: tr(&app.locale, "cmd.ui.table.openFormulaBar"),
-                    command_id: "ui.table.openFormulaBar",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: false,
-                },
-            ));
-            if let Some(note_act) = make_add_floating_note_action(app, modal_enabled) {
-                actions.push(note_act);
-            }
+            actions.push(ui_act("toolbar.formula_bar", tr(locale, "cmd.ui.table.openFormulaBar"), "ui.table.openFormulaBar", modal_enabled, false));
         }
         Tier2SheetContext::ResultSheet => {
+            let res_en = modal_enabled && on_result_sheet;
             actions.push(make_ui_action(
                 app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.edit_params",
-                    label: tr(&app.locale, "toolbar.parameters"),
-                    command_id: "ui.editParams.open",
-                    params: json!({}),
-                    enabled: modal_enabled && on_result_sheet,
-                    disabled_reason: edit_reason.as_deref(),
-                    primary: true,
-                },
+                Tier2ActionInput::new("toolbar.edit_params", tr(locale, "toolbar.parameters"), "ui.editParams.open", res_en)
+                    .disabled_reason(edit_reason)
+                    .primary(true),
             ));
-            let rs_id = resolve_result_sheet_for_shortcut(app, true);
             let mut change_data = make_ui_action(
                 app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.change_data",
-                    label: tr(&app.locale, "toolbar.data_analyzed"),
-                    command_id: "ui.analyze.open",
-                    params: json!({}),
-                    enabled: modal_enabled && rs_id.is_some(),
-                    disabled_reason: edit_reason.as_deref(),
-                    primary: false,
-                },
+                Tier2ActionInput::new("toolbar.change_data", tr(locale, "toolbar.data_analyzed"), "ui.analyze.open", res_en)
+                    .disabled_reason(edit_reason),
             );
             change_data.retarget_sheet_id = rs_id.clone();
             actions.push(change_data);
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.methods_report",
-                    label: tr(&app.locale, "cmd.ui.result.copyMethodsReport"),
-                    command_id: "ui.result.copyMethodsReport",
-                    params: json!({}),
-                    enabled: modal_enabled && on_result_sheet,
-                    disabled_reason: edit_reason.as_deref(),
-                    primary: false,
-                },
-            ));
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.diagnostics",
-                    label: tr(&app.locale, "cmd.ui.result.inspectDiagnostics"),
-                    command_id: "ui.result.inspectDiagnostics",
-                    params: json!({}),
-                    enabled: modal_enabled && on_result_sheet,
-                    disabled_reason: edit_reason.as_deref(),
-                    primary: false,
-                },
-            ));
+            for (wid, key, cmd) in [
+                ("toolbar.methods_report", "cmd.ui.result.copyMethodsReport", "ui.result.copyMethodsReport"),
+                ("toolbar.diagnostics", "cmd.ui.result.inspectDiagnostics", "ui.result.inspectDiagnostics"),
+            ] {
+                actions.push(make_ui_action(app, Tier2ActionInput::new(wid, tr(locale, key), cmd, res_en).disabled_reason(edit_reason)));
+            }
             let is_clustering = rs_id
                 .as_ref()
                 .and_then(|id| doc.result_sheet(id))
                 .is_some_and(|rs| matches!(rs.analysis.kind, AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. })));
             if is_clustering {
-                actions.push(make_ui_action(
-                    app,
-                    Tier2ActionInput {
-                        widget_id: "toolbar.append_cluster",
-                        label: tr(&app.locale, "cmd.ui.result.appendClusterColumn"),
-                        command_id: "ui.result.appendClusterColumn",
-                        params: json!({}),
-                        enabled: modal_enabled,
-                        disabled_reason: None,
-                        primary: false,
-                    },
+                actions.push(ui_act(
+                    "toolbar.append_cluster",
+                    tr(locale, "cmd.ui.result.appendClusterColumn"),
+                    "ui.result.appendClusterColumn",
+                    modal_enabled,
+                    false,
                 ));
             }
-            let mut chain_analyze = make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.analyze",
-                    label: tr(&app.locale, "menu.analyze.analyze"),
-                    command_id: "ui.analyze.open",
-                    params: json!({}),
-                    enabled: analyze_ready,
-                    disabled_reason: analyze_reason,
-                    primary: false,
-                },
-            );
-            chain_analyze.rank = ActionRank::Overflow;
-            actions.push(chain_analyze);
-            if let Some(note_act) = make_add_floating_note_action(app, modal_enabled) {
-                actions.push(note_act);
-            }
+            actions.push(make_overflow_analyze_action(app, analyze_ready, analyze_reason));
         }
         Tier2SheetContext::GraphSheet => {
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.graph_type",
-                    label: tr(&app.locale, "toolbar.graph_type"),
-                    command_id: "ui.changeGraphType.open",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: true,
-                },
-            ));
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.format",
-                    label: tr(&app.locale, "toolbar.format"),
-                    command_id: "ui.inspector.open",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: false,
-                },
-            ));
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.export_figure",
-                    label: tr(&app.locale, "cmd.ui.export.figure.open"),
-                    command_id: "ui.export.figure.open",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: false,
-                },
-            ));
-            let mut chain_analyze = make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.analyze",
-                    label: tr(&app.locale, "menu.analyze.analyze"),
-                    command_id: "ui.analyze.open",
-                    params: json!({}),
-                    enabled: analyze_ready,
-                    disabled_reason: analyze_reason,
-                    primary: false,
-                },
-            );
-            chain_analyze.rank = ActionRank::Overflow;
-            actions.push(chain_analyze);
-            if let Some(note_act) = make_add_floating_note_action(app, modal_enabled) {
-                actions.push(note_act);
-            }
+            actions.push(ui_act("toolbar.graph_type", tr(locale, "toolbar.graph_type"), "ui.changeGraphType.open", modal_enabled, true));
+            actions.push(ui_act("toolbar.format", tr(locale, "toolbar.format"), "ui.inspector.open", modal_enabled, false));
+            actions.push(ui_act("toolbar.export_figure", tr(locale, "cmd.ui.export.figure.open"), "ui.export.figure.open", modal_enabled, false));
+            actions.push(make_overflow_analyze_action(app, analyze_ready, analyze_reason));
         }
         Tier2SheetContext::LayoutSheet => {
+            actions.push(ui_act(
+                "toolbar.layout_composer",
+                tr(locale, "cmd.ui.layout.composer.open"),
+                "ui.layout.composer.open",
+                modal_enabled,
+                true,
+            ));
+            actions.push(ui_act("toolbar.rulers", tr(locale, "toolbar.rulers"), "ui.rulers.toggle", modal_enabled, false));
             actions.push(make_ui_action(
                 app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.layout_composer",
-                    label: tr(&app.locale, "cmd.ui.layout.composer.open"),
-                    command_id: "ui.layout.composer.open",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: true,
-                },
+                Tier2ActionInput::new("toolbar.canvas_preset", "Page Preset", "ui.canvas.applyPreset", modal_enabled)
+                    .params(json!({ "preset": "ColumnAndHalf130mm" })),
             ));
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.rulers",
-                    label: tr(&app.locale, "toolbar.rulers"),
-                    command_id: "ui.rulers.toggle",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: false,
-                },
-            ));
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.canvas_preset",
-                    label: "Page Preset",
-                    command_id: "ui.canvas.applyPreset",
-                    params: json!({ "preset": "ColumnAndHalf130mm" }),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: false,
-                },
-            ));
-            actions.push(make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.export_figure",
-                    label: tr(&app.locale, "cmd.ui.export.figure.open"),
-                    command_id: "ui.export.figure.open",
-                    params: json!({}),
-                    enabled: modal_enabled,
-                    disabled_reason: None,
-                    primary: false,
-                },
-            ));
-            if let Some(note_act) = make_add_floating_note_action(app, modal_enabled) {
-                actions.push(note_act);
-            }
+            actions.push(ui_act("toolbar.export_figure", tr(locale, "cmd.ui.export.figure.open"), "ui.export.figure.open", modal_enabled, false));
         }
         Tier2SheetContext::InfoSheet => {
             let info_opt = doc.active_sheet_id.as_ref().and_then(|id| doc.info_sheet(id));
@@ -2134,50 +1903,28 @@ fn collect_tier2_actions(app: &UiApp, modal_enabled: bool) -> Vec<Tier2ActionSpe
             let const_name = info_opt.map(next_unused_constant_name).unwrap_or_else(|| String::from("Constant 1"));
             actions.push(make_engine_action(
                 app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.info_add_constant",
-                    label: "+ Constant",
-                    command_id: "info.setConstant",
-                    params: json!({ "sheet_id": info_id, "name": const_name, "value": Value::Null }),
-                    enabled: modal_enabled && info_opt.is_some(),
-                    disabled_reason: None,
-                    primary: true,
-                },
+                Tier2ActionInput::new("toolbar.info_add_constant", "+ Constant", "info.setConstant", modal_enabled && info_opt.is_some())
+                    .params(json!({ "sheet_id": info_id, "name": const_name, "value": Value::Null }))
+                    .primary(true),
                 true,
             ));
             let first_ds = doc.data_sheets.first().map(|ds| ds.id.as_str().to_owned());
             let can_new_graph = first_ds.is_some();
             actions.push(make_engine_action(
                 app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.new_graph",
-                    label: tr(&app.locale, "menu.insert.new_graph"),
-                    command_id: "graph.create",
-                    params: first_ds.as_ref().map_or_else(|| json!({}), |id| json!({ "data_sheet_id": id })),
-                    enabled: modal_enabled && can_new_graph,
-                    disabled_reason: Some(if modal_enabled { "Create a DataSheet before creating a Graph" } else { "modal dialog is active" }),
-                    primary: false,
-                },
+                Tier2ActionInput::new("toolbar.new_graph", tr(locale, "menu.insert.new_graph"), "graph.create", modal_enabled && can_new_graph)
+                    .params(first_ds.as_ref().map_or_else(|| json!({}), |id| json!({ "data_sheet_id": id })))
+                    .disabled_reason(Some(if modal_enabled { "Create a DataSheet before creating a Graph" } else { "modal dialog is active" })),
                 can_new_graph,
             ));
-            let mut chain_analyze = make_ui_action(
-                app,
-                Tier2ActionInput {
-                    widget_id: "toolbar.analyze",
-                    label: tr(&app.locale, "menu.analyze.analyze"),
-                    command_id: "ui.analyze.open",
-                    params: json!({}),
-                    enabled: analyze_ready,
-                    disabled_reason: analyze_reason,
-                    primary: false,
-                },
-            );
-            chain_analyze.rank = ActionRank::Overflow;
-            actions.push(chain_analyze);
-            if let Some(note_act) = make_add_floating_note_action(app, modal_enabled) {
-                actions.push(note_act);
-            }
+            actions.push(make_overflow_analyze_action(app, analyze_ready, analyze_reason));
         }
+    }
+
+    if !matches!(context, Tier2SheetContext::EmptyWorkspace)
+        && let Some(note_act) = make_add_floating_note_action(app, modal_enabled)
+    {
+        actions.push(note_act);
     }
 
     actions
@@ -2244,7 +1991,7 @@ fn slot_action_rank(command_id: &str, primary: bool) -> ActionRank {
     if primary { ActionRank::Primary } else { default_command_action_rank(command_id).max(ActionRank::Secondary) }
 }
 
-fn make_engine_action(app: &UiApp, input: Tier2ActionInput<'_>, base_enabled: bool) -> Tier2ActionSpec {
+fn make_tier2_action(app: &UiApp, input: Tier2ActionInput<'_>, is_engine: bool, base_enabled: bool) -> Tier2ActionSpec {
     let Tier2ActionInput { widget_id, label, command_id, params, enabled, disabled_reason, primary } = input;
     let eff_enabled = enabled && base_enabled;
     let rank = slot_action_rank(command_id, primary);
@@ -2257,7 +2004,7 @@ fn make_engine_action(app: &UiApp, input: Tier2ActionInput<'_>, base_enabled: bo
         tooltip: format_command_tooltip(tip.as_ref()),
         command_id: command_id.to_owned(),
         params,
-        is_engine: true,
+        is_engine,
         enabled: eff_enabled,
         disabled_reason: (!eff_enabled).then(|| disabled_reason.unwrap_or("modal dialog is active").to_owned()),
         primary,
@@ -2266,25 +2013,12 @@ fn make_engine_action(app: &UiApp, input: Tier2ActionInput<'_>, base_enabled: bo
     }
 }
 
+fn make_engine_action(app: &UiApp, input: Tier2ActionInput<'_>, base_enabled: bool) -> Tier2ActionSpec {
+    make_tier2_action(app, input, true, base_enabled)
+}
+
 fn make_ui_action(app: &UiApp, input: Tier2ActionInput<'_>) -> Tier2ActionSpec {
-    let Tier2ActionInput { widget_id, label, command_id, params, enabled, disabled_reason, primary } = input;
-    let rank = slot_action_rank(command_id, primary);
-    let tip = command_tooltip(app, command_id);
-    let shortcut = resolve_command_shortcut_for_platform(app, command_id, tip.as_ref());
-    Tier2ActionSpec {
-        widget_id: widget_id.to_owned(),
-        label: label.to_owned(),
-        shortcut,
-        tooltip: format_command_tooltip(tip.as_ref()),
-        command_id: command_id.to_owned(),
-        params,
-        is_engine: false,
-        enabled,
-        disabled_reason: (!enabled).then(|| disabled_reason.unwrap_or("modal dialog is active").to_owned()),
-        primary,
-        rank,
-        retarget_sheet_id: None,
-    }
+    make_tier2_action(app, input, false, true)
 }
 
 fn emit_tier2_action_intent(act: &Tier2ActionSpec, intents: &mut PendingUiIntents) {
@@ -2307,25 +2041,20 @@ fn emit_tier2_action_intent(act: &Tier2ActionSpec, intents: &mut PendingUiIntent
 }
 
 fn collect_two_up_pair(doc: &curvebook_doc::ProjectDocument, split: &SplitWorkspaceState) -> Option<(String, String)> {
-    let mut ids = Vec::new();
-    for ds in &doc.data_sheets {
-        ids.push(ds.id.as_str().to_owned());
-    }
-    for rs in &doc.result_sheets {
-        ids.push(rs.id.as_str().to_owned());
-    }
-    for gs in &doc.graph_sheets {
-        ids.push(gs.id.as_str().to_owned());
-    }
-    for ls in &doc.layout_sheets {
-        ids.push(ls.id.as_str().to_owned());
-    }
+    let ids: Vec<&str> = doc
+        .data_sheets
+        .iter()
+        .map(|s| s.id.as_str())
+        .chain(doc.result_sheets.iter().map(|s| s.id.as_str()))
+        .chain(doc.graph_sheets.iter().map(|s| s.id.as_str()))
+        .chain(doc.layout_sheets.iter().map(|s| s.id.as_str()))
+        .collect();
     if ids.len() < 2 {
         return None;
     }
-    let primary = doc.active_sheet_id.as_ref().or(split.primary_sheet_id.as_ref()).map_or_else(|| ids[0].clone(), |id| id.as_str().to_owned());
-    let secondary = ids.iter().find(|id| *id != &primary).cloned().unwrap_or_else(|| ids[1].clone());
-    Some((primary, secondary))
+    let primary = doc.active_sheet_id.as_ref().or(split.primary_sheet_id.as_ref()).map_or(ids[0], SheetId::as_str);
+    let secondary = ids.iter().copied().find(|&id| id != primary).unwrap_or(ids[1]);
+    Some((primary.to_owned(), secondary.to_owned()))
 }
 
 fn localized_home_label(locale: &str) -> &'static str {
@@ -2375,7 +2104,7 @@ fn render_brand_home_button(
     resp = resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
 
     let radius = CornerRadius::same(tokens.metrics.radius_md);
-    super::widgets::paint_interactive_chrome(
+    paint_chrome_with_focus(
         ui,
         rect,
         tokens,
@@ -2388,10 +2117,8 @@ fn render_brand_home_button(
             pressed: resp.is_pointer_button_down_on(),
             enabled,
         },
+        resp.has_focus(),
     );
-    if enabled && resp.has_focus() {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring), StrokeKind::Inside);
-    }
 
     let mark_rect = Rect::from_center_size(rect.center(), mark_size);
     crate::egui_shell::brand::paint_mark(ui, mark_rect);
@@ -2443,7 +2170,7 @@ fn render_undo_redo_icon_button(
         resp = resp.on_hover_cursor(egui::CursorIcon::Default);
     }
     let radius = CornerRadius::same(tokens.metrics.radius_md);
-    super::widgets::paint_interactive_chrome(
+    paint_chrome_with_focus(
         ui,
         rect,
         tokens,
@@ -2456,10 +2183,8 @@ fn render_undo_redo_icon_button(
             pressed: resp.is_pointer_button_down_on(),
             enabled: act.enabled,
         },
+        resp.has_focus(),
     );
-    if act.enabled && resp.has_focus() {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring), StrokeKind::Inside);
-    }
 
     let fg = if act.enabled { tokens.text_strong } else { tokens.text_disabled };
     paint_curved_history_arrow(ui.painter(), rect.center(), is_redo, fg);
@@ -2589,7 +2314,7 @@ fn chrome_button_fitted_with_rank(
         };
         ui.painter().rect(rect, radius, fill, stroke, StrokeKind::Inside);
     } else {
-        super::widgets::paint_interactive_chrome(
+        paint_chrome_with_focus(
             ui,
             rect,
             tokens,
@@ -2602,10 +2327,8 @@ fn chrome_button_fitted_with_rank(
                 pressed: resp.is_pointer_button_down_on(),
                 enabled,
             },
+            resp.has_focus(),
         );
-        if enabled && resp.has_focus() {
-            ui.painter().rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring), StrokeKind::Inside);
-        }
     }
     ui.painter().with_clip_rect(rect.shrink(3.0)).galley(
         Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5),
@@ -2660,7 +2383,7 @@ fn render_command_palette_icon_button(
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::splat(tokens.metrics.min_toolbar_target_pt), if enabled { Sense::click() } else { Sense::hover() });
     let radius = CornerRadius::same(tokens.metrics.radius_md);
-    super::widgets::paint_interactive_chrome(
+    paint_chrome_with_focus(
         ui,
         rect,
         tokens,
@@ -2673,10 +2396,8 @@ fn render_command_palette_icon_button(
             pressed: resp.is_pointer_button_down_on(),
             enabled,
         },
+        resp.has_focus(),
     );
-    if enabled && resp.has_focus() {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring), StrokeKind::Inside);
-    }
     let fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
 
     // Monochrome vector magnifying-glass icon centered inside the button.

@@ -132,6 +132,15 @@ pub(crate) fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, 
 // R9.14 Dialogs: Randomize Groups, Random Sample Rows, Simulate Distributions
 // ============================================================================
 
+fn insert_optional_title_and_info(payload: &mut serde_json::Map<String, Value>, title: &str, info_sheet_id: Option<&SheetId>) {
+    if !title.trim().is_empty() {
+        payload.insert(String::from("title"), json!(title.trim()));
+    }
+    if let Some(iid) = info_sheet_id {
+        payload.insert(String::from("info_sheet_id"), json!(iid.as_str()));
+    }
+}
+
 /// Allocation scheme for [`RandomizeGroupsDialogState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum RandomizationSchemeKind {
@@ -235,12 +244,7 @@ impl RandomizeGroupsDialogState {
             payload.insert(String::from("block_sizes"), json!(self.block_sizes));
         }
         payload.insert(String::from("seed"), json!(self.seed));
-        if !self.title.trim().is_empty() {
-            payload.insert(String::from("title"), json!(self.title.trim()));
-        }
-        if let Some(iid) = &self.target_info_sheet_id {
-            payload.insert(String::from("info_sheet_id"), json!(iid.as_str()));
-        }
+        insert_optional_title_and_info(&mut payload, &self.title, self.target_info_sheet_id.as_ref());
         Some(ToolCommandIntent::new("table.randomizeGroups", Value::Object(payload)))
     }
 }
@@ -308,12 +312,7 @@ impl RandomSampleRowsDialogState {
             payload.insert(String::from("stratify_column"), json!(col));
             payload.insert(String::from("proportional_allocation"), json!(self.proportional_allocation));
         }
-        if !self.title.trim().is_empty() {
-            payload.insert(String::from("title"), json!(self.title.trim()));
-        }
-        if let Some(iid) = &self.target_info_sheet_id {
-            payload.insert(String::from("info_sheet_id"), json!(iid.as_str()));
-        }
+        insert_optional_title_and_info(&mut payload, &self.title, self.target_info_sheet_id.as_ref());
         Some(ToolCommandIntent::new("table.randomSampleRows", Value::Object(payload)))
     }
 }
@@ -531,26 +530,30 @@ impl InsertModelEquationDialogState {
         let res_id = self.result_sheet_id.as_ref()?;
         if self.update_existing
             && let Some(gs) = doc.and_then(|d| d.graph_sheet(graph_id))
-            && gs.spec.annotations.iter().any(|ann| matches!(ann, GraphAnnotation::ModelEquation { .. }))
+            && let Some(idx) = gs
+                .spec
+                .annotations
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, ann)| match ann {
+                    GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, .. } => {
+                        let prio = if result_sheet_id == res_id && *data_set_index == self.data_set_index {
+                            0_u8
+                        } else if result_sheet_id == res_id {
+                            1_u8
+                        } else {
+                            2_u8
+                        };
+                        Some((prio, idx))
+                    }
+                    _ => None,
+                })
+                .min()
+                .map(|(_, idx)| idx)
         {
             let mut next_annotations = gs.spec.annotations.clone();
-            let exact_idx = next_annotations.iter().position(|ann| {
-                matches!(
-                    ann,
-                    GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, .. }
-                        if result_sheet_id == res_id && *data_set_index == self.data_set_index
-                )
-            });
-            let result_idx = next_annotations.iter().position(|ann| {
-                matches!(
-                    ann,
-                    GraphAnnotation::ModelEquation { result_sheet_id, .. } if result_sheet_id == res_id
-                )
-            });
-            let fallback_idx = next_annotations.iter().position(|ann| matches!(ann, GraphAnnotation::ModelEquation { .. }));
-            if let Some(idx) = exact_idx.or(result_idx).or(fallback_idx)
-                && let GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, mode, bounds_pt, font_size_pt, bordered } =
-                    &mut next_annotations[idx]
+            if let GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, mode, bounds_pt, font_size_pt, bordered } =
+                &mut next_annotations[idx]
             {
                 *result_sheet_id = res_id.clone();
                 *data_set_index = self.data_set_index;
@@ -558,13 +561,7 @@ impl InsertModelEquationDialogState {
                 *bounds_pt = self.bounds_pt;
                 *font_size_pt = self.font_size_pt;
                 *bordered = self.bordered;
-                return Some(ToolCommandIntent::new(
-                    "graph.setSpec",
-                    json!({
-                        "sheet_id": graph_id.as_str(),
-                        "annotations": next_annotations,
-                    }),
-                ));
+                return Some(ToolCommandIntent::new("graph.setSpec", json!({ "sheet_id": graph_id.as_str(), "annotations": next_annotations })));
             }
         }
         Some(ToolCommandIntent::new(

@@ -258,47 +258,29 @@ impl ExportFigureState {
     /// Emit engine export intent (`graph.exportSvg`, `graph.exportPdf`, `graph.exportPng`, or `export.tiff`).
     #[must_use]
     pub fn commit_intent(&self, sheet_id: &SheetId) -> ToolCommandIntent {
-        match self.format {
-            ExportFigureFormat::Svg => {
-                let mut params = json!({ "sheet_id": sheet_id.as_str() });
-                if self.transparent_bg
-                    && let Some(obj) = params.as_object_mut()
-                {
-                    obj.insert(String::from("transparent_bg"), json!(true));
+        let mut params = json!({ "sheet_id": sheet_id.as_str() });
+        let (cmd, supports_transparency) = match self.format {
+            ExportFigureFormat::Svg => ("graph.exportSvg", true),
+            ExportFigureFormat::Pdf => ("graph.exportPdf", false),
+            ExportFigureFormat::Png | ExportFigureFormat::Tiff(_) => {
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert(String::from("width_px"), json!(self.width_px.max(16)));
+                    obj.insert(String::from("height_px"), json!(self.height_px.max(16)));
+                    obj.insert(String::from("dpi"), json!(self.dpi.max(72)));
+                    if let ExportFigureFormat::Tiff(compression) = self.format {
+                        obj.insert(String::from("compression"), json!(format!("{compression:?}")));
+                    }
                 }
-                ToolCommandIntent::new("graph.exportSvg", params)
+                (if matches!(self.format, ExportFigureFormat::Tiff(_)) { "export.tiff" } else { "graph.exportPng" }, true)
             }
-            ExportFigureFormat::Pdf => ToolCommandIntent::new("graph.exportPdf", json!({ "sheet_id": sheet_id.as_str() })),
-            ExportFigureFormat::Png => {
-                let mut params = json!({
-                    "sheet_id": sheet_id.as_str(),
-                    "width_px": self.width_px.max(16),
-                    "height_px": self.height_px.max(16),
-                    "dpi": self.dpi.max(72),
-                });
-                if self.transparent_bg
-                    && let Some(obj) = params.as_object_mut()
-                {
-                    obj.insert(String::from("transparent_bg"), json!(true));
-                }
-                ToolCommandIntent::new("graph.exportPng", params)
-            }
-            ExportFigureFormat::Tiff(compression) => {
-                let mut params = json!({
-                    "sheet_id": sheet_id.as_str(),
-                    "width_px": self.width_px.max(16),
-                    "height_px": self.height_px.max(16),
-                    "dpi": self.dpi.max(72),
-                    "compression": format!("{compression:?}"),
-                });
-                if self.transparent_bg
-                    && let Some(obj) = params.as_object_mut()
-                {
-                    obj.insert(String::from("transparent_bg"), json!(true));
-                }
-                ToolCommandIntent::new("export.tiff", params)
-            }
+        };
+        if supports_transparency
+            && self.transparent_bg
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert(String::from("transparent_bg"), json!(true));
         }
+        ToolCommandIntent::new(cmd, params)
     }
 }
 
