@@ -3,13 +3,12 @@
 use curvebook_chart::preflight_check_scene;
 use curvebook_doc::{
     AdditionalTick, AnalysisKind, AnnotationShapeKind, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode, BracketStyle, CanvasResizeMode,
-    CategoricalTickSource, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, ConnectingLineStyle, DiagnosticPlotKind, DocError,
-    EquationDisplayMode, ErrorBarSpec, ErrorCode, FigureCanvasPreset, FrequencyBinningRule, FrequencyOutputMode, GraphAnnotation, GraphAxisScale,
-    GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapLabelSpec, HistogramBinAlignment, HistogramDisplayStyle,
+    CategoricalTickSource, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, ConnectingLineStyle, DataSheet, DiagnosticPlotKind, DocError,
+    EquationDisplayMode, ErrorBarMetric, ErrorBarSpec, ErrorCode, FigureCanvasPreset, FrequencyBinningRule, FrequencyOutputMode, GraphAnnotation,
+    GraphAxisScale, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, HeatmapLabelSpec, HistogramBinAlignment, HistogramDisplayStyle,
     HistogramMultiSeriesMode, HistogramSpec, LevelOrderSpec, LineConnectionKind, MAX_SHEETS_PER_PROJECT, MultivariateGraphEncoding,
-    MultivariatePlotMode, PairwiseBracketSpec, PairwiseComparisonRecord, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride,
-    ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ReplicateOverlayStyle, SeriesSpec, SizeChannelMapping, SizePt, SummaryMeasure,
-    SurvivalDisplayMetric, TickLabelFormat, WhiskerMethod,
+    MultivariatePlotMode, PairwiseBracketSpec, PairwiseComparisonRecord, PairwiseDisplayMode, PointStyleOverride, ProjectDocument, RectPt,
+    RegressionOverlaySpec, ReplicateLineMode, SeriesSpec, SizeChannelMapping, SizePt, SummaryMeasure, SurvivalDisplayMetric, TickLabelFormat,
 };
 use curvebook_math::LogitDomain;
 use curvebook_math::SafeClamp;
@@ -29,6 +28,7 @@ use super::params::{
     obj_schema, parse_params, str_schema,
 };
 use super::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
+use crate::graph_presets::{GraphPresetOptions, apply_graph_kind_defaults, apply_graph_preset, default_gdo_for_kind, find_graph_preset};
 use crate::{CommandOutcome, EngineError};
 
 const MUTATE_IDEMPOTENT: Effects = Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT);
@@ -423,6 +423,8 @@ struct GraphCreateParams {
     sheet_id: Option<String>,
     title: Option<String>,
     kind: Option<Value>,
+    #[serde(default)]
+    option_id: Option<String>,
     initialized: Option<bool>,
     #[serde(default)]
     one_per_data_set: Option<bool>,
@@ -437,6 +439,7 @@ fn schema_graph_create() -> Value {
             ("sheet_id", nullable_schema(non_empty_str_schema("Optional explicit graph sheet ID (prefix when creating multiple graphs)"))),
             ("title", nullable_schema(str_schema("Optional graph title"))),
             ("kind", nullable_schema(any_json_schema("Optional initial graph kind string or GraphKind object"))),
+            ("option_id", nullable_schema(str_schema("Optional canonical graph preset identifier"))),
             ("initialized", nullable_schema(bool_schema("Whether the graph starts marked as initialized"))),
             ("one_per_data_set", nullable_schema(bool_schema("When true, create one single-series graph sheet per data set in one undo step"))),
             ("y_axis_title", nullable_schema(str_schema("Optional initial Y-axis title"))),
@@ -472,6 +475,16 @@ struct GraphSetKindParams {
     reset_series_style: Option<bool>,
     #[serde(default)]
     option_id: Option<String>,
+    #[serde(default)]
+    summary_measure: Option<SummaryMeasure>,
+    #[serde(default)]
+    error_bar_metric: Option<ErrorBarMetric>,
+    #[serde(default)]
+    survival_metric: Option<SurvivalDisplayMetric>,
+    #[serde(default)]
+    survival_staircase: Option<bool>,
+    #[serde(default)]
+    survival_error_display: Option<ErrorBarMetric>,
 }
 
 fn schema_graph_set_kind() -> Value {
@@ -480,7 +493,33 @@ fn schema_graph_set_kind() -> Value {
             ("sheet_id", non_empty_str_schema("Graph sheet ID to update")),
             ("kind", any_json_schema("Replacement graph kind string or typed GraphKind object")),
             ("reset_series_style", nullable_schema(bool_schema("Reinitialize series GDOs to defaults for the new kind (default true)"))),
-            ("option_id", nullable_schema(str_schema("Optional UI graph type catalog identifier"))),
+            ("option_id", nullable_schema(str_schema("Optional canonical graph preset identifier"))),
+            (
+                "summary_measure",
+                nullable_schema(enum_str_schema("Optional summary statistic for bar and aligned-dot presets", &["Mean", "Median", "GeometricMean"])),
+            ),
+            (
+                "error_bar_metric",
+                nullable_schema(enum_str_schema(
+                    "Optional error-bar dispersion metric applied when resetting series",
+                    &["Sd", "Sem", "ConfidenceInterval95", "InterquartileRange", "Range", "ExplicitSubcolumns"],
+                )),
+            ),
+            (
+                "survival_metric",
+                nullable_schema(enum_str_schema(
+                    "Optional Kaplan-Meier Y-axis display metric",
+                    &["PercentSurvival", "PercentCumulativeEvent", "FractionSurvival"],
+                )),
+            ),
+            ("survival_staircase", nullable_schema(bool_schema("Optional Kaplan-Meier staircase rendering flag (default true)"))),
+            (
+                "survival_error_display",
+                nullable_schema(enum_str_schema(
+                    "Optional Kaplan-Meier uncertainty band/error display metric",
+                    &["Sd", "Sem", "ConfidenceInterval95", "InterquartileRange", "Range", "ExplicitSubcolumns"],
+                )),
+            ),
         ],
         &["sheet_id", "kind"],
         false,
@@ -1051,7 +1090,19 @@ fn run_graph_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Eng
 
     let data_id = parse_sheet_id(&params.data_sheet_id)?;
     let (ds, res_title_opt) = resolve_graph_create_source_sheet(doc, &data_id)?;
-    let parsed_kind = params.kind.as_ref().map(parse_graph_kind).transpose()?;
+    let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let preset = match option_id {
+        Some(opt) => Some(find_graph_preset(opt).ok_or_else(|| {
+            bad_input_ptr("/option_id", format!("unsupported graph `option_id` `{opt}`"))
+                .with_remediation("Supply a supported `option_id` (such as `parts.donut`, `parts.pie`, `xy.scatter`, or `col.bar_replicates`).")
+        })?),
+        None => None,
+    };
+    let parsed_kind = match preset {
+        Some(_) => params.kind.as_ref().and_then(|v| parse_graph_kind(v).ok()),
+        None => params.kind.as_ref().map(parse_graph_kind).transpose()?,
+    };
+    let source_table_kind = Some(ds.kind());
     if let Some(ref y_title) = params.y_axis_title {
         curvebook_doc::validate_title(y_title)?;
     }
@@ -1062,7 +1113,9 @@ fn run_graph_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Eng
         }
         let seed_id = next_unique_sheet_id(doc, "graph")?;
         let mut proto = GraphSheet::new_uninitialized_for_data(seed_id, &ds)?;
-        if let Some(kind) = parsed_kind {
+        if let Some(p) = preset {
+            let _ = apply_graph_preset(&mut proto.spec, p, parsed_kind, source_table_kind, GraphPresetOptions::default(), true);
+        } else if let Some(kind) = parsed_kind {
             apply_graph_kind(&mut proto.spec, kind, true);
         }
         let n = proto.spec.series.len();
@@ -1118,8 +1171,11 @@ fn run_graph_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Eng
             if let Some(ref y_title) = params.y_axis_title {
                 graph.spec.y_axis.title = y_title.clone();
             }
-            graph.initialized =
-                if parsed_kind.is_some() { params.initialized.unwrap_or(true) } else { params.initialized.unwrap_or(proto.initialized) };
+            graph.initialized = if preset.is_some() || parsed_kind.is_some() {
+                params.initialized.unwrap_or(true)
+            } else {
+                params.initialized.unwrap_or(proto.initialized)
+            };
             validate_graph_spec_in_doc(doc, &graph.id, &graph.spec)?;
             candidates.push(graph);
         }
@@ -1174,7 +1230,24 @@ fn run_graph_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Eng
         AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
         _ => None,
     });
-    if let Some(kind) = parsed_kind {
+    if let Some(p) = preset {
+        let kind = apply_graph_preset(&mut graph.spec, p, parsed_kind, source_table_kind, GraphPresetOptions::default(), true);
+        if kind == GraphKind::Histogram
+            && let Some(ref fd) = freq_source_spec
+        {
+            graph.spec.x_axis.title = String::from("Bin center");
+            graph.spec.y_axis.title = fd.output_mode.label().to_owned();
+            graph.spec.histogram = HistogramSpec {
+                cumulative: p.histogram.map_or_else(|| fd.output_mode.is_cumulative(), |h| h.cumulative),
+                display_style: p.histogram.map_or(HistogramDisplayStyle::Bars, |h| h.display_style),
+                show_gaussian_overlay: fd.overlay_gaussian,
+                binning_rule: fd.binning_rule,
+                output_mode: fd.output_mode,
+                ..HistogramSpec::default()
+            };
+        }
+        graph.initialized = params.initialized.unwrap_or(true);
+    } else if let Some(kind) = parsed_kind {
         apply_graph_kind(&mut graph.spec, kind, true);
         if kind == GraphKind::Histogram
             && let Some(ref fd) = freq_source_spec
@@ -1571,20 +1644,38 @@ fn run_graph_set_kind(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, E
     let schema = schema_graph_set_kind();
     let params: GraphSetKindParams = parse_params(&schema, raw)?;
     let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let requested_kind = parse_graph_kind(&params.kind).ok();
-    let (kind, opt_arrangement, gdo_preset) = match option_id {
-        Some(opt) => resolve_graph_option(opt, requested_kind).ok_or_else(|| {
+    let preset = match option_id {
+        Some(opt) => Some(find_graph_preset(opt).ok_or_else(|| {
             bad_input_ptr("/option_id", format!("unsupported graph `option_id` `{opt}`"))
                 .with_remediation("Supply a supported `option_id` (such as `parts.donut`, `parts.pie`, `xy.scatter`, or `col.bar_replicates`).")
-        })?,
-        None => (parse_graph_kind(&params.kind)?, None, None),
+        })?),
+        None => None,
+    };
+    let requested_kind = match preset {
+        Some(_) => parse_graph_kind(&params.kind).ok(),
+        None => Some(parse_graph_kind(&params.kind)?),
     };
     let id = parse_sheet_id(&params.sheet_id)?;
     let reset_series = params.reset_series_style.unwrap_or(true);
+    let preset_options = GraphPresetOptions {
+        summary_measure: params.summary_measure.unwrap_or_default(),
+        error_bar_metric: params.error_bar_metric.unwrap_or_default(),
+        survival_metric: params.survival_metric.unwrap_or_default(),
+        survival_staircase: params.survival_staircase.unwrap_or(true),
+        survival_error_display: params.survival_error_display,
+    };
+    let source_table_kind =
+        ctx.session.doc.graph_sheet(&id).and_then(|gs| ctx.session.doc.data_sheet(&gs.spec.primary_source_sheet_id)).map(DataSheet::kind);
 
-    mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
-        apply_graph_kind_with_option(spec, kind, opt_arrangement, gdo_preset, reset_series);
-        Ok(())
+    let kind = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
+        if let Some(p) = preset {
+            Ok(apply_graph_preset(spec, p, requested_kind, source_table_kind, preset_options, reset_series))
+        } else if let Some(k) = requested_kind {
+            apply_graph_kind_defaults(spec, k, preset_options, reset_series);
+            Ok(k)
+        } else {
+            Err(bad_input_ptr("/kind", "missing graph `kind`"))
+        }
     })?;
 
     let payload = match option_id {
@@ -2481,187 +2572,8 @@ fn okabe_swatch(idx: usize) -> Rgba8 {
     swatches.get(idx % swatches.len()).copied().unwrap_or(Rgba8::BLACK)
 }
 
-fn resolve_graph_option(option_id: &str, requested_kind: Option<GraphKind>) -> Option<(GraphKind, Option<GroupedArrangement>, Option<&'static str>)> {
-    match option_id.to_ascii_lowercase().as_str() {
-        "diag.residual" | "diag.residuals" | "diag.residual_plot" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::ResidualPlot), None, None)),
-        "diag.normal_qq" | "diag.qq" | "diag.qq_plot" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::NormalQqPlot), None, None)),
-        "diag.heatmap" | "heatmap" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap), None, None)),
-        "diag.volcano" | "volcano" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::Volcano), None, None)),
-        "diag.bland_altman" | "bland_altman" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::BlandAltman), None, None)),
-        "diag.roc" | "roc" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve), None, None)),
-        "diag.forest" | "forest" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot), None, None)),
-        "diag.homoscedasticity" | "homoscedasticity" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::HomoscedasticityPlot), None, None)),
-        "diag.actual_vs_predicted" | "actual_vs_predicted" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::ActualVsPredictedPlot), None, None)),
-        "diag.residual_vs_row" | "residual_vs_row" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::ResidualVsRowPlot), None, None)),
-        "diag.gap_statistic" | "gap_statistic" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::GapStatisticPlot), None, None)),
-        "diag.param_corr_heatmap" | "param_corr_heatmap" => {
-            Some((GraphKind::Diagnostic(DiagnosticPlotKind::ParameterCorrelationHeatmap), None, None))
-        }
-        "diag.lognormal_qq" | "lognormal_qq" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::LognormalQqPlot), None, None)),
-        "diag.dendrogram" | "dendrogram" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram), None, None)),
-        "diag.pca_biplot" | "pca_biplot" | "biplot" => Some((GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot), None, None)),
-        "diag.estimation_plot" | "estimation_plot" | "estimation" | "gardner_altman" => {
-            Some((GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot), None, None))
-        }
-        "xy.scatter" => Some((GraphKind::Xy, None, Some("xy.scatter"))),
-        "xy.scatter_line" | "xy_points_connecting" => Some((GraphKind::Xy, None, Some("xy.scatter_line"))),
-        "col.bar_replicates" | "col.scatter_bar" => Some((GraphKind::Column, None, Some("col.bar_replicates"))),
-        "col.before_after" => Some((GraphKind::Column, None, Some("col.before_after"))),
-        "col.box_whisker" | "col.box_tukey" => Some((GraphKind::Column, None, Some("col.box_whisker"))),
-        "col.violin" => Some((GraphKind::Column, None, Some("col.violin"))),
-        "col.raincloud" => Some((GraphKind::Column, None, Some("col.raincloud"))),
-        "col.aligned_dot" => Some((GraphKind::Column, None, Some("col.aligned_dot"))),
-        "grouped.interleaved" => {
-            let kind = if requested_kind == Some(GraphKind::Contingency) { GraphKind::Contingency } else { GraphKind::Grouped };
-            Some((kind, Some(GroupedArrangement::Interleaved), Some("grouped.interleaved")))
-        }
-        "grouped.stacked" => {
-            let kind = if requested_kind == Some(GraphKind::Contingency) { GraphKind::Contingency } else { GraphKind::Grouped };
-            Some((kind, Some(GroupedArrangement::Stacked), Some("grouped.stacked")))
-        }
-        "grouped.superimposed" => {
-            let kind = if requested_kind == Some(GraphKind::Contingency) { GraphKind::Contingency } else { GraphKind::Grouped };
-            Some((kind, Some(GroupedArrangement::Superimposed), Some("grouped.superimposed")))
-        }
-        "survival.km" => Some((GraphKind::Survival, None, Some("survival.km"))),
-        "parts.donut" => Some((GraphKind::PartsOfWhole, None, Some("parts.donut"))),
-        "parts.pie" => Some((GraphKind::PartsOfWhole, None, Some("parts.pie"))),
-        "mv.bubble" => Some((GraphKind::MultipleVariables, None, Some("mv.bubble"))),
-        "hist.bars" | "histogram" | "hist.histogram" => Some((GraphKind::Histogram, None, Some("hist.bars"))),
-        "hist.curve" | "hist.xy_curve" => Some((GraphKind::Histogram, None, Some("hist.curve"))),
-        "hist.step" | "hist.step_outline" => Some((GraphKind::Histogram, None, Some("hist.step"))),
-        "hist.cumulative" => Some((GraphKind::Histogram, None, Some("hist.cumulative"))),
-        _ => None,
-    }
-}
-
-fn default_gdo_for_option(preset: &str, color: Rgba8) -> GraphicalDataObject {
-    let marker = MarkerStyle { fill_color: color, stroke_color: color, ..MarkerStyle::default() };
-    match preset {
-        "xy.scatter" | "mv.bubble" => GraphicalDataObject::ScatterAndLine {
-            marker: Some(marker),
-            line: None,
-            area_fill: None,
-            replicate_lines: curvebook_doc::ReplicateLineMode::SummaryCenter,
-        },
-        "xy.scatter_line" => GraphicalDataObject::ScatterAndLine {
-            marker: Some(marker),
-            line: Some(ConnectingLineStyle { kind: LineConnectionKind::PointToPoint, dash_style: LineDashStyle::Solid, stroke_width_pt: 1.5, color }),
-            area_fill: None,
-            replicate_lines: curvebook_doc::ReplicateLineMode::SummaryCenter,
-        },
-        "col.before_after" => GraphicalDataObject::BeforeAfterLines { marker: Some(marker), line_color: color, stroke_width_pt: 1.2 },
-        "col.box_whisker" => GraphicalDataObject::BoxAndWhisker {
-            whiskers: WhiskerMethod::Tukey1_5Iqr,
-            fill_color: color.with_alpha(190),
-            stroke_color: color,
-            show_outliers: true,
-            show_all_points: false,
-        },
-        "col.violin" => GraphicalDataObject::Violin {
-            fill_color: color.with_alpha(190),
-            stroke_color: color,
-            clip_to_observed_range: true,
-            show_median_and_quartiles: true,
-            half_violin_with_points: false,
-        },
-        "col.raincloud" => GraphicalDataObject::Violin {
-            fill_color: color.with_alpha(190),
-            stroke_color: color,
-            clip_to_observed_range: true,
-            show_median_and_quartiles: true,
-            half_violin_with_points: true,
-        },
-        "col.aligned_dot" => GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::Mean, marker, show_crossbar: true },
-        "col.bar_replicates" | "grouped.interleaved" | "grouped.stacked" | "grouped.superimposed" => GraphicalDataObject::BarWithReplicates {
-            summary: SummaryMeasure::Mean,
-            fill_color: color.with_alpha(210),
-            border_color: Rgba8::BLACK,
-            border_width_pt: 0.75,
-            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
-        },
-        "survival.km" => default_gdo_for_kind(GraphKind::Survival, color),
-        "parts.donut" => GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Donut, show_center_total: true },
-        "parts.pie" => GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Pie, show_center_total: false },
-        "hist.bars" | "hist.curve" | "hist.step" | "hist.cumulative" => default_gdo_for_kind(GraphKind::Histogram, color),
-        _ => default_gdo_for_kind(GraphKind::Xy, color),
-    }
-}
-
-fn apply_graph_kind_with_option(
-    spec: &mut GraphSpec,
-    kind: GraphKind,
-    opt_arrangement: Option<GroupedArrangement>,
-    gdo_preset: Option<&'static str>,
-    reset_series: bool,
-) {
-    spec.kind = kind;
-    if let Some(arr) = opt_arrangement {
-        spec.grouped_arrangement = arr;
-    }
-    match gdo_preset {
-        Some("hist.bars") => {
-            spec.histogram.display_style = HistogramDisplayStyle::Bars;
-            spec.histogram.cumulative = false;
-        }
-        Some("hist.curve") => {
-            spec.histogram.display_style = HistogramDisplayStyle::XyCurve;
-            spec.histogram.cumulative = false;
-        }
-        Some("hist.step") => {
-            spec.histogram.display_style = HistogramDisplayStyle::StepOutline;
-            spec.histogram.cumulative = false;
-        }
-        Some("hist.cumulative") => {
-            spec.histogram.display_style = HistogramDisplayStyle::XyCurve;
-            spec.histogram.cumulative = true;
-        }
-        _ => {}
-    }
-    if !reset_series {
-        return;
-    }
-    let swatch = okabe_swatch(0);
-    for (idx, s) in spec.series.iter_mut().enumerate() {
-        let color = if idx == 0 { swatch } else { okabe_swatch(idx) };
-        s.gdo = match gdo_preset {
-            Some(preset) => default_gdo_for_option(preset, color),
-            None => default_gdo_for_kind(kind, color),
-        };
-    }
-}
-
 fn apply_graph_kind(spec: &mut GraphSpec, kind: GraphKind, reset_series: bool) {
-    apply_graph_kind_with_option(spec, kind, None, None, reset_series);
-}
-
-fn default_gdo_for_kind(kind: GraphKind, color: Rgba8) -> GraphicalDataObject {
-    match kind {
-        GraphKind::Xy | GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => GraphicalDataObject::ScatterAndLine {
-            marker: Some(MarkerStyle { fill_color: color, stroke_color: color, ..MarkerStyle::default() }),
-            line: Some(ConnectingLineStyle { kind: LineConnectionKind::PointToPoint, dash_style: LineDashStyle::Solid, stroke_width_pt: 1.5, color }),
-            area_fill: None,
-            replicate_lines: curvebook_doc::ReplicateLineMode::SummaryCenter,
-        },
-        GraphKind::Column | GraphKind::Grouped | GraphKind::Contingency | GraphKind::Histogram => GraphicalDataObject::BarWithReplicates {
-            summary: SummaryMeasure::Mean,
-            fill_color: color,
-            border_color: Rgba8::BLACK,
-            border_width_pt: 0.75,
-            replicate_overlay: None,
-        },
-        GraphKind::Survival => GraphicalDataObject::KaplanMeierStep {
-            line_color: color,
-            stroke_width_pt: 1.5,
-            show_censored_ticks: true,
-            show_greenwood_ci: false,
-            ci_dashed: true,
-            display_metric: curvebook_doc::SurvivalDisplayMetric::PercentSurvival,
-            staircase: true,
-            error_display: None,
-        },
-        GraphKind::PartsOfWhole => GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Donut, show_center_total: true },
-    }
+    apply_graph_kind_defaults(spec, kind, GraphPresetOptions::default(), reset_series);
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -3217,7 +3129,7 @@ fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> SeriesSpec {
         data_set_index,
         legend_label: None,
         bind_to_right_y2: false,
-        gdo: default_gdo_for_kind(spec.kind, okabe_swatch(data_set_index)),
+        gdo: default_gdo_for_kind(spec.kind, okabe_swatch(data_set_index), GraphPresetOptions::default()),
         y_error_bars: None,
         x_error_bars: None,
         regression_overlay: None,

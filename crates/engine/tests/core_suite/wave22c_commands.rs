@@ -159,3 +159,30 @@ fn graph_set_kind_honors_option_id_and_preserves_kind_compat() {
     assert_eq!(gs(&session, "g-1").spec.kind, GraphKind::Xy);
     let _ = assert_bad_input(&mut session, "graph.setKind", json!({ "sheet_id": "g-1", "option_id": "diag.residual" }));
 }
+
+#[test]
+fn graph_presets_create_set_kind_atomicity_and_rejection() {
+    let mut session = session_with("Graph Presets", vec![make_mv_sheet("mv-1")]);
+
+    // `graph.create` with `option_id` reuses the unified engine preset path.
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-created", "data_sheet_id": "mv-1", "option_id": "grouped.superimposed" }));
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-changed", "data_sheet_id": "mv-1" }));
+    let undo_before = session.undo_depth();
+    ok_cmd(&mut session, "graph.setKind", json!({ "sheet_id": "g-changed", "kind": "grouped", "option_id": "grouped.superimposed" }));
+    assert_eq!(session.undo_depth(), undo_before + 1);
+    assert_eq!(gs(&session, "g-created").spec.kind, gs(&session, "g-changed").spec.kind);
+    assert_eq!(gs(&session, "g-created").spec.grouped_arrangement, gs(&session, "g-changed").spec.grouped_arrangement);
+    assert_eq!(gs(&session, "g-created").spec.series, gs(&session, "g-changed").spec.series);
+
+    // Invalid preset or invalid series option leaves graph and undo stack untouched.
+    let spec_before = gs(&session, "g-changed").spec.clone();
+    let undo_after_ok = session.undo_depth();
+    let _ = assert_bad_input(&mut session, "graph.setKind", json!({ "sheet_id": "g-changed", "kind": "xy", "option_id": "unknown.preset" }));
+    let _ = assert_bad_input(
+        &mut session,
+        "graph.setKind",
+        json!({ "sheet_id": "g-changed", "kind": "xy", "option_id": "xy.scatter", "error_bar_metric": "not_a_metric" }),
+    );
+    assert_eq!(gs(&session, "g-changed").spec, spec_before);
+    assert_eq!(session.undo_depth(), undo_after_ok);
+}

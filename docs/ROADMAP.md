@@ -27,7 +27,7 @@ Claimable engineering roadmap for **CurveBook**. Verified capabilities, live cou
 | **R12** User documentation, Pages site & workflow guides | post-Beta / 1.0 | in progress | Open: [`R12.2`](#r122-example-workflow-guides), [`R12.3`](#r123-functionality-and-methods-reference), [`R12.7`](#r127-desktop-application-user-guide). Archived: [`r12.md`](history/roadmap/r12.md). |
 | **R13**, **R15**, **R19**–**R22** GUI overhaul, `WF-51`–`WF-65`, `D1` breadth, LOC reduction & interop | Beta / post-Beta | done | All items archived ([`r13.md`](history/roadmap/r13.md), [`r15.md`](history/roadmap/r15.md), [`r19.md`](history/roadmap/r19.md)–[`r22.md`](history/roadmap/r22.md)). |
 | **R14** Releases & distribution | Beta / post-Beta | in progress | Open: [`R14.4`](#r144-homebrew-tap-for-macos-post-beta)–[`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta). Archived: [`r14.md`](history/roadmap/r14.md). |
-| **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)). Open: [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path), [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors). |
+| **R16** Core- and GUI-crate maintainability | None | done | All items verified & archived ([`r16.md`](history/roadmap/r16.md)). |
 | **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open (external/hardware QA only): [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes). Archived: [`r17.md`](history/roadmap/r17.md). |
 | **R23** Analytical, statistical, regression & formula breadth | Optional before Beta | in progress | Open: [`R23.3`](#r233-data-reduction-curve-calculus-unwired-transforms--chained-monte-carlo-simulation)–[`R23.6`](#r236-nonlinear-regression-constraints-derived-ci-transforms-equation-catalog-dsl-depth--theoretical-plotting-62) (non-blocking). `R23.1`–`R23.2` archived ([`r23.md`](history/roadmap/r23.md)). |
 | **R24** Advanced graph formatting, layouts & visual audit | post-Beta (deferred) | todo | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta). |
@@ -207,25 +207,6 @@ Owner: maintainers · Status: todo · Was: Maintainer request 2026-11-24 · Depe
 
 ---
 
-## R16 Core- and GUI-crate maintainability (no gate)
-
-Completed maintainability items (`R16.1`–`R16.19`, including `R16.1` optional Tier 2 deferral notes) are archived in [`history/roadmap/r16.md`](history/roadmap/r16.md).
-
-### R16.20 Apply graph presets through one engine path
-Owner: open · Status: todo · Was: Desktop simplification follow-up 2026-11-28 · Depends on: [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) · Gate: none
-
-- [ ] Give the engine one definition for each preset's graph kind, supported source types, arrangement, and series defaults (reused for graph creation and type changes; desktop supplies thumbnails and labels).
-- [ ] Extend `graph.setKind` so a preset change validates and applies kind, arrangement, and series options in one engine operation, removing duplicate desktop preset construction and follow-up `graph.setSpec`/`graph.setSeries` calls.
-- [ ] Verify equivalent preset results via desktop picker and headless commands for XY, grouped, histogram, and diagnostic graphs (one undo step on success; graph unchanged on rejection).
-
-### R16.21 Slice-based audits by trusted contributors
-Owner: open · Status: in progress — claimed: jsture, branch docs/R16.21-audit-slices · Was: maintainer request 2026-11-30 · Depends on: none · Gate: none
-
-- [x] Split the codebase into 20 fixed audit slices by folder ([CONTRIBUTING.md §4](../CONTRIBUTING.md#auditing-a-slice)).
-- [x] Add the **Audit report** issue form (`.github/ISSUE_TEMPLATE/audit_report.yml`) with a slice dropdown, commit, and a findings checklist marked verified or unverified.
-
----
-
 ## R17 Post-Beta adoption, interoperability & real-world polish
 
 Completed local items (`R17.1`, `R17.5`–`R17.7`) are archived in [`history/roadmap/r17.md`](history/roadmap/r17.md). Only external commercial-app, Windows/Linux hardware, and GUI-MCP-host QA checks remain open.
@@ -341,8 +322,7 @@ Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequenci
 |---|---|---|---|
 | **Beta hosted checks & rehearsal** | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline), [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages) (done) | Apple credentials (configured); all local Beta code complete | **Beta** |
 | **Optional pre-Beta analytical wave** | [`R23.3`](#r233-data-reduction-curve-calculus-unwired-transforms--chained-monte-carlo-simulation)–[`R23.6`](#r236-nonlinear-regression-constraints-derived-ci-transforms-equation-catalog-dsl-depth--theoretical-plotting-62) (headless core landed locally; GUI controls open) | Coordinates with [`R19.2`](history/roadmap/r19.md#r192-high-usage-statistical-analyses--graph-families) (done) | Optional before **Beta** |
-| **Contributor audits** | [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors) | None | None |
-| **Desktop & engine simplification follow-ups** | [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path), [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) | [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) | None |
+| **Desktop simplification follow-ups** | [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) | [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) | None |
 | **Post-Beta distribution & citation** | [`R14.4`](#r144-homebrew-tap-for-macos-post-beta), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) | Post-**Beta** |
 | **Post-Beta guides & search** | [`R12.2`](#r122-example-workflow-guides), [`R12.3`](#r123-functionality-and-methods-reference), [`R12.7`](#r127-desktop-application-user-guide) | `R12.1`, **Beta** release | Post-**Beta** / **1.0** |
 | **Post-Beta polish & external QA** | [`R8.13`](#r813-older-macos-metal-device-lost-hardening--windows-console-suppression), [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) | Independent (external apps/hardware for `R17.2`–`R17.4`) | Post-**Beta** |
@@ -401,7 +381,7 @@ Each milestone links to its archive file and verification records.
 | [R13 Advanced regression, composite graphing & layout objects](history/roadmap/r13.md#r13-advanced-regression-diagnostics-composite-graphing-layout-objects--65-workflow-human-completion) | [`R13.1`](history/roadmap/r13.md#r131-domain-restricted-regression-fit-identifiability-replicate-unknown-interpolation--outlier-overlays)–[`R13.10`](history/roadmap/r13.md#r1310-missing-format-graph-controls-and-65-workflow-control-gap-sweep) |
 | [R14 Releases & distribution](history/roadmap/r14.md#r14-releases--distribution) | [`R14.2`](history/roadmap/r14.md#r142-release-sbom-and-ci-runner-hardening), [`R14.3`](history/roadmap/r14.md#r143-retry-transient-release-verification-failures), [`R14.6`](history/roadmap/r14.md#r146-alpha-to-beta-project-upgrade-test), [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline), [`R14.7`](history/roadmap/r14.md#r147-software-citation-citationcff-zenodo-doi--versioned-methods-paragraph-post-beta), [`R14.8`](history/roadmap/r14.md#r148-capture-a-beta-compatibility-baseline) |
 | [R15 Modern egui desktop GUI overhaul (Beta gate)](history/roadmap/r15.md#r15-modern-egui-desktop-gui-overhaul-beta-gate) | [`R15.1`](history/roadmap/r15.md#r151-duplicate-menu-bar-suppression-backend-switch-accesskit-inspection-cpu-screenshot-fallback-driver-and-fontlocale-gates)–[`R15.10`](history/roadmap/r15.md#r1510-scientific-visual-design-language-derived-oklaboklch-tokens--structural-hierarchy-gates) |
-| [R16 Core- and GUI-crate maintainability](history/roadmap/r16.md#r16-core--and-gui-crate-maintainability-no-gate) | [`R16.1`](history/roadmap/r16.md#r161-split-the-stats-anova-module-by-method-family)–[`R16.19`](history/roadmap/r16.md#r1619-replace-egui-combo-boxes-with-a-dropdown-that-can-grow-while-open) |
+| [R16 Core- and GUI-crate maintainability](history/roadmap/r16.md#r16-core--and-gui-crate-maintainability-no-gate) | [`R16.1`](history/roadmap/r16.md#r161-split-the-stats-anova-module-by-method-family)–[`R16.21`](history/roadmap/r16.md#r1621-slice-based-audits-by-trusted-contributors) |
 | [R17 Post-Beta adoption, interoperability & real-world polish](history/roadmap/r17.md#r17-post-beta-adoption-interoperability--real-world-polish) | [`R17.1`](history/roadmap/r17.md#r171-direct-xlsx-import-os-drag-and-drop-and-messy-spreadsheet-clipboard-paste), [`R17.5`](history/roadmap/r17.md#r175-real-world-legacy-project-import-hardening)–[`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) |
 | [R19 Statistical, fitting & `D1` oracle breadth](history/roadmap/r19.md#r19-statistical-fitting--d1-oracle-breadth) | [`R19.1`](history/roadmap/r19.md#r191-descriptive-statistics-resultui-parity--nonlinear-identifiability-formatting)–[`R19.7`](history/roadmap/r19.md#r197-nonlinear-fit-report-clarity-per-dataset-goodness-of-fit--null-model-diagnostics) |
 | [R20 Desktop GUI visual system & layout overhaul](history/roadmap/r20.md#r20-desktop-gui-visual-system--layout-overhaul) | [`R20.1`](history/roadmap/r20.md#r201-visual-design-system--layout-specification-overhaul)–[`R20.22`](history/roadmap/r20.md#r2022-apple-hig-alertmodal-button-order-macos-window-menu--menu-bar-parity) |

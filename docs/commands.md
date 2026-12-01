@@ -751,7 +751,7 @@ Registered commands: 121
 - **Menu:** `Insert/New Graph`
 - **Summary:** Create a new graph sheet bound to an input data sheet with optional kind, title, and initialization state.
 - **Beginner note:** Creates a new graph linked to one of your data tables.
-- **Parameters:** `data_sheet_id*` (string), `initialized` (any), `kind` (any), `one_per_data_set` (any), `sheet_id` (any), `title` (any), `y_axis_title` (any)
+- **Parameters:** `data_sheet_id*` (string), `initialized` (any), `kind` (any), `one_per_data_set` (any), `option_id` (any), `sheet_id` (any), `title` (any), `y_axis_title` (any)
 
 ### `graph.formatSelectedPoints` — Format Selected Points
 
@@ -815,7 +815,7 @@ Registered commands: 121
 - **Menu:** `Change/Graph Type`
 - **Summary:** Switch a graph's visualization type (XY, column, grouped, survival, multivariate, diagnostic) with optional style reset.
 - **Beginner note:** Changes the chart type of an existing graph without recreating the sheet.
-- **Parameters:** `kind*` (any), `option_id` (any), `reset_series_style` (any), `sheet_id*` (string)
+- **Parameters:** `error_bar_metric` (any), `kind*` (any), `option_id` (any), `reset_series_style` (any), `sheet_id*` (string), `summary_measure` (any), `survival_error_display` (any), `survival_metric` (any), `survival_staircase` (any)
 
 ### `graph.setRegressionOverlay` — Overlay Regression Curve
 

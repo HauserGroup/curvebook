@@ -617,8 +617,115 @@ mod aud09_remediation_tests {
             selected_option_id: String::from("grouped.superimposed"),
             ..Default::default()
         };
-        assert_eq!(cgt.commit_intent().unwrap().params["grouped_arrangement"], json!(curvebook_doc::GroupedArrangement::Superimposed));
-        assert!(cgt.commit_intents(&doc).iter().any(|i| i.command_id == "graph.setSpec" && i.params["grouped_arrangement"] == json!(curvebook_doc::GroupedArrangement::Superimposed)));
+        let intent = cgt.commit_intent().unwrap();
+        assert_eq!((intent.command_id.as_str(), &intent.params["option_id"]), ("graph.setKind", &json!("grouped.superimposed")));
+        let intents = cgt.commit_intents(&doc);
+        assert_eq!(intents.len(), 1);
+        assert_eq!((intents[0].command_id.as_str(), &intents[0].params["option_id"]), ("graph.setKind", &json!("grouped.superimposed")));
+    }
+
+    #[test]
+    fn graph_type_presets_match_engine_single_path_and_undo_atomicity() {
+        use crate::dialogs_canvas::GRAPH_TYPE_OPTIONS;
+        use curvebook_doc::{ErrorBarMetric, GraphKind, GroupedArrangement, SummaryMeasure, TableKind};
+        use curvebook_engine::{Session, find_graph_preset};
+
+        // Every desktop option must back onto a canonical engine preset with identical kind & compatibility.
+        for opt in GRAPH_TYPE_OPTIONS {
+            let preset = find_graph_preset(opt.id).unwrap_or_else(|| panic!("missing engine preset for {}", opt.id));
+            assert_eq!(opt.id, preset.id);
+            assert_eq!(opt.graph_kind, preset.graph_kind, "graph_kind drift for {}", opt.id);
+            assert_eq!(opt.compatible_tables, preset.compatible_tables, "compatible_tables drift for {}", opt.id);
+        }
+
+        let make_session = |kind: TableKind| -> (Session, SheetId) {
+            let kind_str = match kind {
+                TableKind::Xy => "xy",
+                TableKind::Grouped => "grouped",
+                _ => "column",
+            };
+            let doc = ProjectDocument::new("Preset Equivalence").unwrap();
+            let mut sess = Session::from_document(doc);
+            let create_params = if kind == TableKind::Grouped {
+                json!({ "sheet_id": "data-1", "kind": kind_str, "replicates": 2 })
+            } else {
+                json!({ "sheet_id": "data-1", "kind": kind_str })
+            };
+            sess.execute("sheet.createData", create_params).unwrap();
+            let out = sess.execute("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "data-1" })).unwrap();
+            assert!(out.mutated);
+            (sess, SheetId::new("g-1"))
+        };
+
+        let cases = [
+            (TableKind::Xy, "xy.scatter_line", SummaryMeasure::Median, ErrorBarMetric::Sem, json!("xy")),
+            (TableKind::Grouped, "grouped.superimposed", SummaryMeasure::Mean, ErrorBarMetric::ConfidenceInterval95, json!("grouped")),
+            (TableKind::Grouped, "grouped.stacked", SummaryMeasure::Mean, ErrorBarMetric::Sd, json!("grouped")),
+            (TableKind::Column, "hist.cumulative", SummaryMeasure::Mean, ErrorBarMetric::Sd, json!("histogram")),
+            (TableKind::Column, "diag.normal_qq", SummaryMeasure::Mean, ErrorBarMetric::Sd, json!("diagnostic")),
+        ];
+
+        for (table_kind, option_id, summary_measure, error_bar_metric, headless_kind) in cases {
+            let (mut sess_ui, gid) = make_session(table_kind);
+            let (mut sess_headless, _) = make_session(table_kind);
+            let before_spec = sess_ui.document().graph_sheet(&gid).unwrap().spec.clone();
+            let before_undo = sess_ui.undo_depth();
+
+            // Desktop picker path emits exactly one atomic `graph.setKind` intent.
+            let mut cgt = ChangeGraphTypeState::default();
+            cgt.open_for_graph(sess_ui.document().graph_sheet(&gid).unwrap(), sess_ui.document());
+            cgt.selected_option_id = String::from(option_id);
+            cgt.summary_measure = summary_measure;
+            cgt.error_bar_metric = error_bar_metric;
+            let intents = cgt.commit_intents(sess_ui.document());
+            assert_eq!(intents.len(), 1, "desktop preset `{option_id}` must emit exactly 1 command");
+            assert_eq!(intents[0].command_id, "graph.setKind");
+            sess_ui.execute(&intents[0].command_id, intents[0].params.clone()).unwrap();
+
+            // Headless command path produces the exact same GraphSpec.
+            sess_headless
+                .execute(
+                    "graph.setKind",
+                    json!({
+                        "sheet_id": gid.as_str(),
+                        "kind": headless_kind,
+                        "option_id": option_id,
+                        "summary_measure": summary_measure,
+                        "error_bar_metric": error_bar_metric,
+                    }),
+                )
+                .unwrap();
+
+            assert_eq!(
+                sess_ui.document().graph_sheet(&gid).unwrap().spec,
+                sess_headless.document().graph_sheet(&gid).unwrap().spec,
+                "desktop vs headless spec mismatch for `{option_id}`"
+            );
+
+            // Exactly one undo step on success, cleanly reverting to the prior spec.
+            assert_eq!(sess_ui.undo_depth(), before_undo + 1, "expected 1 undo step for `{option_id}`");
+            assert!(sess_ui.undo().unwrap());
+            assert_eq!(sess_ui.document().graph_sheet(&gid).unwrap().spec, before_spec);
+        }
+
+        // Rejection leaves graph spec and undo depth untouched.
+        let (mut sess, gid) = make_session(TableKind::Grouped);
+        sess.execute("graph.setKind", json!({ "sheet_id": "g-1", "kind": "grouped", "option_id": "grouped.superimposed" })).unwrap();
+        let spec_before = sess.document().graph_sheet(&gid).unwrap().spec.clone();
+        let undo_before = sess.undo_depth();
+        assert_eq!(spec_before.kind, GraphKind::Grouped);
+        assert_eq!(spec_before.grouped_arrangement, GroupedArrangement::Superimposed);
+
+        for bad_params in [
+            json!({ "sheet_id": "g-1", "kind": "grouped", "option_id": "grouped.nonexistent" }),
+            json!({ "sheet_id": "g-1", "kind": "grouped", "option_id": "grouped.stacked", "error_bar_metric": "bogus_metric" }),
+            json!({ "sheet_id": "g-1", "kind": "grouped", "option_id": "grouped.stacked", "summary_measure": "bogus_summary" }),
+        ] {
+            let err = sess.execute("graph.setKind", bad_params).unwrap_err();
+            assert_eq!(err.code, curvebook_doc::ErrorCode::BadInput);
+            assert_eq!(sess.document().graph_sheet(&gid).unwrap().spec, spec_before);
+            assert_eq!(sess.undo_depth(), undo_before);
+        }
     }
 
     #[test]

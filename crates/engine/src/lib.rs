@@ -10,6 +10,11 @@
 pub mod cmd;
 pub use cmd::Caller;
 pub mod dag;
+pub mod graph_presets;
+pub use graph_presets::{
+    GRAPH_PRESETS, GraphPreset, GraphPresetGdoKind, GraphPresetOptions, HistogramPresetDefaults, apply_graph_kind_defaults, apply_graph_preset,
+    find_graph_preset,
+};
 pub mod guard;
 pub mod methods_report;
 pub mod monte_carlo;
