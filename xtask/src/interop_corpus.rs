@@ -780,50 +780,74 @@ fn decode_xml_for_observation(bytes: &[u8]) -> (String, String) {
         return (String::from(label), decode_utf16(bytes, le));
     }
     if let Ok(s) = std::str::from_utf8(bytes) {
-        let decl = peek_xml_declared_encoding(bytes);
-        let label = decl.unwrap_or_else(|| String::from("utf-8"));
+        let label = xml_declared_encoding(bytes).unwrap_or_else(|| String::from("utf-8"));
         return (label, s.to_owned());
     }
-    let declared = peek_xml_declared_encoding(bytes).unwrap_or_else(|| String::from("non-utf8-unknown"));
+    let declared = xml_declared_encoding(bytes).unwrap_or_else(|| String::from("non-utf8-unknown"));
     let decoded = match declared.as_str() {
-        "windows-1252" | "cp1252" => decode_windows_1252(bytes),
+        "windows-1252" | "cp1252" => decode_cp1252_for_observation(bytes),
         _ => bytes.iter().map(|&b| char::from(b)).collect(),
     };
     (declared, decoded)
 }
 
-fn peek_xml_declared_encoding(bytes: &[u8]) -> Option<String> {
-    let head_len = bytes.len().min(256);
-    let head: String = bytes.get(..head_len)?.iter().map(|&b| char::from(b)).collect();
-    let decl_start = head.find("<?xml")?;
-    let decl_end = head.get(decl_start..)?.find("?>")?;
-    let decl = head.get(decl_start..decl_start + decl_end)?;
-    let lower = decl.to_ascii_lowercase();
-    let enc_pos = lower.find("encoding")?;
-    let after = decl.get(enc_pos + 8..)?.trim_start();
-    let after = after.strip_prefix('=')?.trim_start();
-    let quote = after.chars().next().filter(|&c| c == '"' || c == '\'')?;
-    let rest = after.get(1..)?;
-    let end = rest.find(quote)?;
-    let val = rest.get(..end)?.trim().to_ascii_lowercase();
-    (!val.is_empty()).then_some(val)
+#[cfg(feature = "docs-site")]
+fn xml_declared_encoding(bytes: &[u8]) -> Option<String> {
+    let trimmed = bytes.trim_ascii_start();
+    curvebook_format::xml::extract_xml_decl_encoding(trimmed).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())
 }
 
-fn decode_windows_1252(bytes: &[u8]) -> String {
-    const CP1252_HIGH: [char; 32] = [
-        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}',
-        '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}',
-        '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
-    ];
-    let mut out = String::with_capacity(bytes.len());
-    for &b in bytes {
-        if (0x80..=0x9F).contains(&b) {
-            out.push(CP1252_HIGH.get(usize::from(b - 0x80)).copied().unwrap_or(char::from(b)));
-        } else {
-            out.push(char::from(b));
-        }
-    }
-    out
+#[cfg(not(feature = "docs-site"))]
+fn xml_declared_encoding(bytes: &[u8]) -> Option<String> {
+    let head: String = bytes.get(..bytes.len().min(256))?.iter().map(|&b| char::from(b)).collect();
+    let body = head.split_once("<?xml")?.1.split_once("?>")?.0;
+    crate::scan_util::parse_html_tag_attributes(&format!("xml {body}"))
+        .into_iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("encoding"))
+        .map(|(_, v)| v.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(feature = "docs-site")]
+fn decode_cp1252_for_observation(bytes: &[u8]) -> String {
+    curvebook_format::xml::decode_windows_1252_lossy(bytes)
+}
+
+#[cfg(not(feature = "docs-site"))]
+fn decode_cp1252_for_observation(bytes: &[u8]) -> String {
+    // Structural-only observation inspects ASCII XML markup, tags, attributes, and numeric tokens;
+    // preserving single-byte code points keeps all ASCII offsets and non-ASCII flags identical.
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+#[cfg(feature = "docs-site")]
+fn xml_tag_end(s: &str) -> Option<usize> {
+    curvebook_format::xml::find_xml_tag_end(s)
+}
+
+#[cfg(not(feature = "docs-site"))]
+fn xml_tag_end(s: &str) -> Option<usize> {
+    s.strip_prefix('<').and_then(crate::scan_util::find_html_tag_close).map(|i| i + 1)
+}
+
+#[cfg(feature = "docs-site")]
+fn xml_tag_header(header: &str) -> (String, Vec<(String, String)>) {
+    curvebook_format::xml::parse_xml_tag_header(header)
+}
+
+#[cfg(not(feature = "docs-site"))]
+fn xml_tag_header(header: &str) -> (String, Vec<(String, String)>) {
+    (crate::scan_util::extract_html_tag_name(header).to_owned(), crate::scan_util::parse_html_tag_attributes(header))
+}
+
+#[cfg(feature = "docs-site")]
+fn local_xml_name(raw: &str) -> &str {
+    curvebook_format::xml::local_name(raw)
+}
+
+#[cfg(not(feature = "docs-site"))]
+fn local_xml_name(raw: &str) -> &str {
+    raw.rsplit_once(':').map_or(raw, |(_, local)| local)
 }
 
 #[derive(Debug, Default)]
@@ -865,6 +889,19 @@ struct PzfxScanState<'a> {
     in_title_or_note: usize,
 }
 
+impl PzfxScanState<'_> {
+    fn push_text(&mut self, chunk: &str) {
+        if let Some(t) = self.table.as_mut()
+            && t.in_d_cell
+        {
+            t.d_buf.push_str(chunk);
+        }
+        if self.constant.in_value {
+            self.constant.value_buf.push_str(chunk);
+        }
+    }
+}
+
 fn scan_pzfx_xml_structure(text: &str, obs: &mut PzfxObservation) {
     let bytes = text.as_bytes();
     let mut state =
@@ -874,27 +911,12 @@ fn scan_pzfx_xml_structure(text: &str, obs: &mut PzfxObservation) {
 
     while pos < bytes.len() {
         let Some(rel_lt) = text.get(pos..).and_then(|s| s.find('<')) else {
-            if let Some(t) = state.table.as_mut()
-                && t.in_d_cell
-            {
-                t.d_buf.push_str(text.get(pos..).unwrap_or(""));
-            }
-            if state.constant.in_value {
-                state.constant.value_buf.push_str(text.get(pos..).unwrap_or(""));
-            }
+            state.push_text(text.get(pos..).unwrap_or(""));
             break;
         };
         let lt = pos + rel_lt;
         if lt > pos {
-            let chunk = text.get(pos..lt).unwrap_or("");
-            if let Some(t) = state.table.as_mut()
-                && t.in_d_cell
-            {
-                t.d_buf.push_str(chunk);
-            }
-            if state.constant.in_value {
-                state.constant.value_buf.push_str(chunk);
-            }
+            state.push_text(text.get(pos..lt).unwrap_or(""));
         }
         let tail = text.get(lt..).unwrap_or("");
         if tail.starts_with("<!--") {
@@ -910,15 +932,7 @@ fn scan_pzfx_xml_structure(text: &str, obs: &mut PzfxObservation) {
                 state.obs.parse_error_class = Some(String::from("unclosed_cdata"));
                 return;
             };
-            let body = tail.get(9..end_rel).unwrap_or("");
-            if let Some(t) = state.table.as_mut()
-                && t.in_d_cell
-            {
-                t.d_buf.push_str(body);
-            }
-            if state.constant.in_value {
-                state.constant.value_buf.push_str(body);
-            }
+            state.push_text(tail.get(9..end_rel).unwrap_or(""));
             pos = lt + end_rel + 3;
             continue;
         }
@@ -935,22 +949,21 @@ fn scan_pzfx_xml_structure(text: &str, obs: &mut PzfxObservation) {
             if head_upper.starts_with("<!DOCTYPE") || head_upper.starts_with("<!ENTITY") {
                 state.obs.has_doctype = true;
             }
-            let Some(gt_rel) = find_xml_tag_end(tail) else {
+            let Some(gt_rel) = xml_tag_end(tail) else {
                 state.obs.parse_error_class = Some(String::from("unclosed_decl"));
                 return;
             };
             pos = lt + gt_rel + 1;
             continue;
         }
-        let Some(gt_rel) = find_xml_tag_end(tail) else {
+        let Some(gt_rel) = xml_tag_end(tail) else {
             state.obs.parse_error_class = Some(String::from("unclosed_tag"));
             return;
         };
         let tag_inner = tail.get(1..gt_rel).unwrap_or("").trim();
         let next_pos = lt + gt_rel + 1;
         if let Some(close_name_raw) = tag_inner.strip_prefix('/') {
-            let close_name = close_name_raw.trim();
-            handle_end_tag(&mut state, close_name);
+            handle_end_tag(&mut state, close_name_raw.trim());
             pos = next_pos;
             if state.root_raw_name.is_some() && state.stack.is_empty() {
                 root_closed_at = Some(pos);
@@ -960,7 +973,7 @@ fn scan_pzfx_xml_structure(text: &str, obs: &mut PzfxObservation) {
         }
         let self_closing = tag_inner.ends_with('/');
         let header = if self_closing { tag_inner.trim_end_matches('/').trim_end() } else { tag_inner };
-        let (raw_name, attrs) = parse_tag_name_and_attrs(header);
+        let (raw_name, attrs) = xml_tag_header(header);
         if raw_name.is_empty() {
             state.obs.parse_error_class = Some(String::from("empty_tag_name"));
             return;
@@ -976,7 +989,7 @@ fn scan_pzfx_xml_structure(text: &str, obs: &mut PzfxObservation) {
             if let Some((after_close, body_len, body_class)) = skip_opaque_template_body(text, next_pos, &raw_name) {
                 state.obs.template_elements += 1;
                 state.obs.template_total_bytes = state.obs.template_total_bytes.saturating_add(body_len);
-                *state.obs.template_body_classes.entry(body_class).or_insert(0) += 1;
+                bump_count(&mut state.obs.template_body_classes, body_class);
                 handle_end_tag(&mut state, &raw_name);
                 pos = after_close;
             } else {
@@ -1052,81 +1065,6 @@ fn skip_opaque_template_body(text: &str, body_start: usize, raw_open_name: &str)
     Some((body_start + close_end, body.len(), String::from(class)))
 }
 
-fn find_xml_tag_end(s: &str) -> Option<usize> {
-    let mut quote: Option<u8> = None;
-    for (idx, b) in s.bytes().enumerate() {
-        if let Some(q) = quote {
-            if b == q {
-                quote = None;
-            }
-        } else {
-            match b {
-                b'"' | b'\'' => quote = Some(b),
-                b'>' => return Some(idx),
-                _ => {}
-            }
-        }
-    }
-    None
-}
-
-fn parse_tag_name_and_attrs(header: &str) -> (String, Vec<(String, String)>) {
-    let bytes = header.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    let name_start = i;
-    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
-        i += 1;
-    }
-    let name = header.get(name_start..i).unwrap_or("").to_owned();
-    let mut attrs = Vec::new();
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let k_start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
-            i += 1;
-        }
-        let key = header.get(k_start..i).unwrap_or("");
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if bytes.get(i) != Some(&b'=') {
-            break;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let Some(&q) = bytes.get(i).filter(|&&b| b == b'"' || b == b'\'') else {
-            break;
-        };
-        i += 1;
-        let v_start = i;
-        while i < bytes.len() && bytes[i] != q {
-            i += 1;
-        }
-        let val = header.get(v_start..i).unwrap_or("");
-        if i < bytes.len() {
-            i += 1;
-        }
-        if !key.is_empty() {
-            attrs.push((key.to_owned(), val.to_owned()));
-        }
-    }
-    (name, attrs)
-}
-
-fn local_xml_name(raw: &str) -> &str {
-    raw.rsplit_once(':').map_or(raw, |(_, local)| local)
-}
-
 /// Inline mixed-content rich-text parents whose child tag order reflects user prose rather than
 /// XML container schema order (for example `H<SUB>2</SUB>O <I>in vitro</I>` vs `<I>V</I><SUB>max</SUB>`).
 fn is_mixed_content_rich_text_parent(parent: &str) -> bool {
@@ -1157,6 +1095,13 @@ fn attr_val<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
     attrs.iter().find(|(k, _)| local_xml_name(k) == key).map(|(_, v)| v.as_str())
 }
 
+fn xml_schema_version_attr(attrs: &[(String, String)]) -> Option<String> {
+    attr_val(attrs, "PrismXMLVersion")
+        .or_else(|| attr_val(attrs, "SchemaVersion"))
+        .or_else(|| attr_val(attrs, "Version"))
+        .map(|ver| ver.trim().to_owned())
+}
+
 fn handle_start_tag(state: &mut PzfxScanState<'_>, raw_name: &str, local: &str, attrs: &[(String, String)], self_closing: bool) {
     let is_root = state.root_raw_name.is_none();
     let canonical_tag = if is_root {
@@ -1170,15 +1115,15 @@ fn handle_start_tag(state: &mut PzfxScanState<'_>, raw_name: &str, local: &str, 
         } else {
             String::from("other_root")
         };
-        if let Some(ver) = attr_val(attrs, "PrismXMLVersion").or_else(|| attr_val(attrs, "SchemaVersion")).or_else(|| attr_val(attrs, "Version")) {
-            state.obs.xml_schema_version = Some(ver.trim().to_owned());
+        if let Some(ver) = xml_schema_version_attr(attrs) {
+            state.obs.xml_schema_version = Some(ver);
         }
         String::from("<Root>")
     } else if local.ends_with("PrismFile") {
         if state.obs.xml_schema_version.is_none()
-            && let Some(ver) = attr_val(attrs, "PrismXMLVersion").or_else(|| attr_val(attrs, "SchemaVersion")).or_else(|| attr_val(attrs, "Version"))
+            && let Some(ver) = xml_schema_version_attr(attrs)
         {
-            state.obs.xml_schema_version = Some(ver.trim().to_owned());
+            state.obs.xml_schema_version = Some(ver);
         }
         String::from("<InnerRoot>")
     } else {
@@ -1197,7 +1142,7 @@ fn handle_start_tag(state: &mut PzfxScanState<'_>, raw_name: &str, local: &str, 
             }
         }
     }
-    *state.obs.element_counts.entry(canonical_tag.clone()).or_insert(0) += 1;
+    bump_count(&mut state.obs.element_counts, canonical_tag.clone());
     let attr_set = state.obs.element_attrs.entry(canonical_tag.clone()).or_default();
     for (k, _) in attrs {
         attr_set.insert(local_xml_name(k).to_owned());
@@ -1205,7 +1150,7 @@ fn handle_start_tag(state: &mut PzfxScanState<'_>, raw_name: &str, local: &str, 
 
     if local == "Template" && self_closing {
         state.obs.template_elements += 1;
-        *state.obs.template_body_classes.entry(String::from("empty")).or_insert(0) += 1;
+        bump_key(&mut state.obs.template_body_classes, "empty");
     }
 
     observe_sequence_start(state, local, attrs);
@@ -1223,7 +1168,7 @@ fn observe_sequence_start(state: &mut PzfxScanState<'_>, local: &str, attrs: &[(
         (Some("TableSequence" | "HugeTableSequence"), "Ref") => {
             state.obs.table_seq_ref_count += 1;
             if let Some(sel) = attr_val(attrs, "Selected") {
-                *state.obs.table_seq_selected_values.entry(sel.trim().to_owned()).or_insert(0) += 1;
+                bump_key(&mut state.obs.table_seq_selected_values, sel.trim());
             }
         }
         (Some("TableSequence" | "HugeTableSequence"), "Table" | "HugeTable") => {
@@ -1232,7 +1177,7 @@ fn observe_sequence_start(state: &mut PzfxScanState<'_>, local: &str, attrs: &[(
         (Some("InfoSequence"), "Ref") => {
             state.obs.info_seq_ref_count += 1;
             if let Some(sel) = attr_val(attrs, "Selected") {
-                *state.obs.info_seq_selected_values.entry(sel.trim().to_owned()).or_insert(0) += 1;
+                bump_key(&mut state.obs.info_seq_selected_values, sel.trim());
             }
         }
         (Some("InfoSequence"), "Info") => {
@@ -1250,6 +1195,25 @@ fn observe_table_start(state: &mut PzfxScanState<'_>, local: &str, attrs: &[(Str
     observe_table_child_start(state, local, attrs, self_closing);
 }
 
+fn record_table_meta_attrs(obs: &mut PzfxObservation, elem_prefix: Option<&str>, attrs: &[(String, String)]) {
+    let key_for = |lk: &str| match elem_prefix {
+        Some(prefix) => format!("{prefix}@{lk}"),
+        None => lk.to_owned(),
+    };
+    for (k, _) in attrs {
+        let lk = local_xml_name(k);
+        if lk == "Decimals" {
+            obs.has_decimals_attr = true;
+        }
+        if lk.to_ascii_lowercase().contains("color") {
+            bump_count(&mut obs.color_attr_names, key_for(lk));
+        }
+        if matches!(lk, "XStart" | "XInterval" | "XStep" | "XIncrement" | "XAdvanced" | "XUnits" | "Units") {
+            bump_count(&mut obs.x_progression_attr_names, key_for(lk));
+        }
+    }
+}
+
 fn begin_table_observation(state: &mut PzfxScanState<'_>, local: &str, attrs: &[(String, String)], self_closing: bool) {
     let is_huge = matches!(local, "HugeTable" | "Table1024");
     if is_huge {
@@ -1262,37 +1226,27 @@ fn begin_table_observation(state: &mut PzfxScanState<'_>, local: &str, attrs: &[
         Some(ext) => format!("{base_table_type}|Ext={ext}"),
         None => base_table_type.to_owned(),
     };
-    let y_format = attr_val(attrs, "YFormat").unwrap_or("<missing>").trim().to_owned();
-    let ev_format = attr_val(attrs, "EVFormat").unwrap_or("<missing>").trim().to_owned();
-    let x_format = attr_val(attrs, "XFormat").unwrap_or("<missing>").trim().to_owned();
-    let x_ev_format = attr_val(attrs, "XEVFormat").unwrap_or("<missing>").trim().to_owned();
-    let subcols = attr_val(attrs, "Subcolumns").unwrap_or("<missing>").trim().to_owned();
-    let reps = attr_val(attrs, "Replicates").unwrap_or("<missing>").trim().to_owned();
+    let attr_or_missing = |key: &str| attr_val(attrs, key).unwrap_or("<missing>").trim().to_owned();
+    let y_format = attr_or_missing("YFormat");
+    let ev_format = attr_or_missing("EVFormat");
+    let x_format = attr_or_missing("XFormat");
+    let x_ev_format = attr_or_missing("XEVFormat");
+    let subcols = attr_or_missing("Subcolumns");
+    let reps = attr_or_missing("Replicates");
 
-    *state.obs.table_type_hist.entry(table_type.clone()).or_insert(0) += 1;
-    *state.obs.y_format_hist.entry(y_format.clone()).or_insert(0) += 1;
-    *state.obs.y_format_subcols_hist.entry(format!("{y_format}|Subcolumns={subcols}|Replicates={reps}")).or_insert(0) += 1;
+    bump_count(&mut state.obs.table_type_hist, table_type.clone());
+    bump_count(&mut state.obs.y_format_hist, y_format.clone());
+    bump_count(&mut state.obs.y_format_subcols_hist, format!("{y_format}|Subcolumns={subcols}|Replicates={reps}"));
     if x_format != "<missing>" {
-        *state.obs.x_format_hist.entry(x_format).or_insert(0) += 1;
+        bump_count(&mut state.obs.x_format_hist, x_format);
     }
     if x_ev_format != "<missing>" {
-        *state.obs.x_ev_format_hist.entry(x_ev_format.clone()).or_insert(0) += 1;
+        bump_count(&mut state.obs.x_ev_format_hist, x_ev_format.clone());
     }
     if reps != "<missing>" {
-        *state.obs.replicates_hist.entry(reps).or_insert(0) += 1;
+        bump_count(&mut state.obs.replicates_hist, reps);
     }
-    for (k, _) in attrs {
-        let lk = local_xml_name(k);
-        if lk.to_ascii_lowercase().contains("color") {
-            *state.obs.color_attr_names.entry(lk.to_owned()).or_insert(0) += 1;
-        }
-        if matches!(lk, "XStart" | "XInterval" | "XStep" | "XIncrement" | "XAdvanced" | "XUnits" | "Units") {
-            *state.obs.x_progression_attr_names.entry(lk.to_owned()).or_insert(0) += 1;
-        }
-        if lk == "Decimals" {
-            state.obs.has_decimals_attr = true;
-        }
-    }
+    record_table_meta_attrs(state.obs, None, attrs);
     let is_cv = y_format.eq_ignore_ascii_case("CV") || y_format.eq_ignore_ascii_case("CVN");
     let tbl =
         ActiveTableState { is_huge, table_type, ev_format, subcolumns_attr: subcols, x_ev_format, is_cv_table: is_cv, ..ActiveTableState::default() };
@@ -1305,18 +1259,7 @@ fn observe_table_child_start(state: &mut PzfxScanState<'_>, local: &str, attrs: 
     let Some(t) = state.table.as_mut() else {
         return;
     };
-    for (k, _) in attrs {
-        let lk = local_xml_name(k);
-        if lk == "Decimals" {
-            state.obs.has_decimals_attr = true;
-        }
-        if lk.to_ascii_lowercase().contains("color") {
-            *state.obs.color_attr_names.entry(format!("{local}@{lk}")).or_insert(0) += 1;
-        }
-        if matches!(lk, "XStart" | "XInterval" | "XStep" | "XIncrement" | "XAdvanced" | "XUnits" | "Units") {
-            *state.obs.x_progression_attr_names.entry(format!("{local}@{lk}")).or_insert(0) += 1;
-        }
-    }
+    record_table_meta_attrs(state.obs, Some(local), attrs);
     match local {
         "YColumn" => {
             t.y_col_count += 1;
@@ -1358,7 +1301,7 @@ fn observe_table_child_start(state: &mut PzfxScanState<'_>, local: &str, attrs: 
                 t.max_rows = t.cur_subcol_rows;
             }
             if let Some(ex) = attr_val(attrs, "Excluded") {
-                *state.obs.excluded_attr_values.entry(ex.trim().to_owned()).or_insert(0) += 1;
+                bump_key(&mut state.obs.excluded_attr_values, ex.trim());
             }
             if t.is_cv_table && t.cur_subcol_idx.is_some() {
                 if self_closing {
@@ -1381,7 +1324,7 @@ fn observe_rich_text_and_info_start(state: &mut PzfxScanState<'_>, local: &str, 
     if matches!(local, "Title" | "Note" | "Notes" | "Description") && !self_closing {
         state.in_title_or_note += 1;
     } else if state.in_title_or_note > 0 && matches!(local, "b" | "i" | "u" | "sup" | "sub" | "Font" | "br" | "B" | "I" | "U" | "Sup" | "Sub") {
-        *state.obs.rich_text_tags.entry(local.to_owned()).or_insert(0) += 1;
+        bump_key(&mut state.obs.rich_text_tags, local);
         if local == "Font"
             && let Some(face) = attr_val(attrs, "Face")
             && face.trim().eq_ignore_ascii_case("symbol")
@@ -1445,7 +1388,7 @@ fn handle_end_tag(state: &mut PzfxScanState<'_>, close_raw: &str) {
                 }
                 if t.is_cv_table {
                     state.obs.cv_diagnostics.cv_y_columns += 1;
-                    *state.obs.cv_diagnostics.actual_subcolumns_hist.entry(t.cur_y_subcols).or_insert(0) += 1;
+                    bump_count(&mut state.obs.cv_diagnostics.actual_subcolumns_hist, t.cur_y_subcols);
                     if let (Some(c0), Some(c1)) = (t.cur_y_col_subcol_nums.first(), t.cur_y_col_subcol_nums.get(1)) {
                         for (a, b) in c0.iter().zip(c1.iter()) {
                             if let (Some(v0), Some(v1)) = (*a, *b) {
@@ -1459,17 +1402,16 @@ fn handle_end_tag(state: &mut PzfxScanState<'_>, close_raw: &str) {
             "XColumn" | "XAdvancedColumn" if t.in_x_col => {
                 t.in_x_col = false;
                 if t.x_ev_format != "<missing>" {
-                    let key = format!("{}|actual_subcols={}", t.x_ev_format, t.cur_x_subcols);
-                    *state.obs.x_ev_subcols_hist.entry(key).or_insert(0) += 1;
+                    bump_count(&mut state.obs.x_ev_subcols_hist, format!("{}|actual_subcols={}", t.x_ev_format, t.cur_x_subcols));
                 }
             }
             "Table" | "HugeTable" | "Table1024" => {
                 if let Some(finished) = state.table.take() {
                     if finished.is_cv_table {
                         state.obs.cv_diagnostics.cv_tables += 1;
-                        *state.obs.cv_diagnostics.declared_subcolumns_hist.entry(finished.subcolumns_attr.clone()).or_insert(0) += 1;
-                        *state.obs.cv_diagnostics.table_type_hist.entry(finished.table_type.clone()).or_insert(0) += 1;
-                        *state.obs.cv_diagnostics.ev_format_hist.entry(finished.ev_format.clone()).or_insert(0) += 1;
+                        bump_count(&mut state.obs.cv_diagnostics.declared_subcolumns_hist, finished.subcolumns_attr);
+                        bump_key(&mut state.obs.cv_diagnostics.table_type_hist, &finished.table_type);
+                        bump_count(&mut state.obs.cv_diagnostics.ev_format_hist, finished.ev_format);
                     }
                     if finished.is_huge {
                         state.obs.huge_table_dims.push((finished.y_col_count, finished.max_subcols, finished.max_rows, finished.table_type));
@@ -1505,7 +1447,7 @@ fn record_info_constant_shape(obs: &mut PzfxObservation, raw: &str) {
     } else {
         "other_text"
     };
-    *obs.info_constant_shapes.entry(String::from(shape)).or_insert(0) += 1;
+    bump_key(&mut obs.info_constant_shapes, shape);
 }
 
 fn is_strict_iso_date(s: &str) -> bool {
@@ -1772,11 +1714,10 @@ fn classify_archive_entry(entry: &LazyZipEntry, obs: &mut ArchiveObservation) {
         _ => {
             obs.opaque_entries += 1;
             let key = if ext.is_empty() { String::from("<no-ext>") } else { format!(".{ext}") };
-            *obs.opaque_extensions.entry(key).or_insert(0) += 1;
+            bump_count(&mut obs.opaque_extensions, key);
         }
     }
-    let tpl = normalize_structural_path_template(&entry.normalized_name);
-    *obs.path_templates.entry(tpl).or_insert(0) += 1;
+    bump_count(&mut obs.path_templates, normalize_structural_path_template(&entry.normalized_name));
 }
 
 fn normalize_structural_path_template(path: &str) -> String {
@@ -1932,19 +1873,19 @@ fn inspect_archive_json_and_csv(bytes: &[u8], entries: &[&LazyZipEntry], read_bu
         if let Some(obj) = val.as_object() {
             if let Some(pref) = obj.get("preferredResultSheet").and_then(Value::as_str) {
                 analysis_preferred_results.insert(pref.to_owned());
-                *obs.analysis_result_shapes.entry(String::from("has_preferredResultSheet")).or_insert(0) += 1;
+                bump_key(&mut obs.analysis_result_shapes, "has_preferredResultSheet");
             }
             if obj.get("parameters").is_some() || obj.get("analysisParameters").is_some() || file_name_ci(&entry.normalized_name, "parameters.json") {
                 obs.has_analysis_params_json = true;
             }
             if obj.get("results").is_some() || file_name_ci(&entry.normalized_name, "results.json") {
-                *obs.analysis_result_shapes.entry(String::from("has_results_json")).or_insert(0) += 1;
+                bump_key(&mut obs.analysis_result_shapes, "has_results_json");
             }
             if let Some(ac) = obj.get("analysisClass").and_then(Value::as_str)
                 && !ac.is_empty()
                 && file_name_ci(&entry.normalized_name, "sheet.json")
             {
-                *obs.analysis_classes.entry(ac.to_owned()).or_insert(0) += 1;
+                bump_key(&mut obs.analysis_classes, ac);
             }
             if let Some(table) = obj.get("table").and_then(Value::as_object) {
                 observe_archive_table_obj(table, obs, &mut data_table_probes);
@@ -1981,10 +1922,10 @@ struct ArchiveTableProbe {
 
 fn observe_archive_table_obj(table: &Map<String, Value>, obs: &mut ArchiveObservation, probes: &mut Vec<ArchiveTableProbe>) {
     let data_format = table.get("dataFormat").and_then(Value::as_str).unwrap_or("<missing>").to_owned();
-    *obs.data_formats.entry(data_format.clone()).or_insert(0) += 1;
+    bump_key(&mut obs.data_formats, &data_format);
     for k in ["format", "xDataSetFormat", "tableType", "type", "kind", "tableKind", "archetype"] {
         if let Some(s) = table.get(k).and_then(Value::as_str) {
-            *obs.table_types.entry(format!("{k}={s}")).or_insert(0) += 1;
+            bump_count(&mut obs.table_types, format!("{k}={s}"));
         }
     }
     let has_x = table.get("xDataSet").is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
@@ -2039,30 +1980,21 @@ fn probe_archive_csv(csv_text: &str, data_fmt: &str, has_x: bool, has_row_titles
         } else {
             "row0_mixed"
         };
-        *obs.csv_header_probe.entry(String::from(class)).or_insert(0) += 1;
+        bump_key(&mut obs.csv_header_probe, class);
     }
 
     if has_x && has_row_titles {
-        let mut c0_num = 0usize;
-        let mut c0_txt = 0usize;
-        let mut c1_num = 0usize;
-        let mut c1_txt = 0usize;
-        for row in &rows {
-            if let Some(v0) = row.first().map(String::as_str).filter(|s| !s.is_empty()) {
-                if parse_lenient_f64(v0).is_some() {
-                    c0_num += 1;
-                } else {
-                    c0_txt += 1;
+        let count_col = |idx: usize| -> (usize, usize) {
+            let (mut num, mut txt) = (0usize, 0usize);
+            for row in &rows {
+                if let Some(val) = row.get(idx).map(String::as_str).filter(|s| !s.is_empty()) {
+                    if parse_lenient_f64(val).is_some() { num += 1 } else { txt += 1 }
                 }
             }
-            if let Some(v1) = row.get(1).map(String::as_str).filter(|s| !s.is_empty()) {
-                if parse_lenient_f64(v1).is_some() {
-                    c1_num += 1;
-                } else {
-                    c1_txt += 1;
-                }
-            }
-        }
+            (num, txt)
+        };
+        let (c0_num, c0_txt) = count_col(0);
+        let (c1_num, c1_txt) = count_col(1);
         let order = if c0_num > 0 && c0_txt == 0 && c1_txt > 0 {
             "col0_x_numeric_col1_row_titles_text"
         } else if c1_num > 0 && c1_txt == 0 && c0_txt > 0 {
@@ -2070,7 +2002,7 @@ fn probe_archive_csv(csv_text: &str, data_fmt: &str, has_x: bool, has_row_titles
         } else {
             "ambiguous_both_numeric_or_empty"
         };
-        *obs.x_vs_row_titles_probe.entry(String::from(order)).or_insert(0) += 1;
+        bump_key(&mut obs.x_vs_row_titles_probe, order);
     }
 
     if data_fmt == "y_high_low" {
@@ -2522,69 +2454,33 @@ pub struct ProfileExclusion {
     pub reason: &'static str,
 }
 
+const fn excl(format: &'static str, feature: &'static str, reason: &'static str) -> ProfileExclusion {
+    ProfileExclusion { format, feature, reason }
+}
+
 /// Tracked, documented §6.3 exclusion list.
 pub const EXCLUSION_LIST: &[ProfileExclusion] = &[
-    ProfileExclusion {
-        format: ".pzfx",
-        feature: "attr:OriginalVersion@CreatedByProgram",
-        reason: "vendor-identifying creator program string must never be forged",
-    },
-    ProfileExclusion {
-        format: ".pzfx",
-        feature: "attr:OriginalVersion@CreatedByVersion",
-        reason: "vendor-identifying creator application version must never be forged",
-    },
-    ProfileExclusion { format: ".pzfx", feature: "attr:OriginalVersion@Login", reason: "depositor login name reveals personal user identity" },
-    ProfileExclusion {
-        format: ".pzfx",
-        feature: "attr:OriginalVersion@DateTime",
-        reason: "wall-clock creation timestamp breaks deterministic byte-identical export",
-    },
-    ProfileExclusion { format: ".pzfx", feature: "attr:OriginalVersion@Machine", reason: "depositor machine hostname reveals user environment" },
-    ProfileExclusion { format: ".pzfx", feature: "attr:OriginalVersion@FilePath", reason: "local filesystem path reveals user directory structure" },
-    ProfileExclusion {
-        format: ".pzfx",
-        feature: "attr:OriginalVersion@RegisteredTo",
-        reason: "software registration owner reveals user/institution identity",
-    },
-    ProfileExclusion {
-        format: ".pzfx",
-        feature: "attr:MostRecentVersion@CreatedByProgram",
-        reason: "vendor-identifying creator program string must never be forged",
-    },
-    ProfileExclusion {
-        format: ".pzfx",
-        feature: "attr:MostRecentVersion@CreatedByVersion",
-        reason: "vendor-identifying creator application version must never be forged",
-    },
-    ProfileExclusion { format: ".pzfx", feature: "attr:MostRecentVersion@Login", reason: "depositor login name reveals personal user identity" },
-    ProfileExclusion {
-        format: ".pzfx",
-        feature: "attr:MostRecentVersion@DateTime",
-        reason: "wall-clock modification timestamp breaks deterministic byte-identical export",
-    },
-    ProfileExclusion {
-        format: ".pzfx",
-        feature: "attr:MostRecentVersion@RegisteredTo",
-        reason: "software registration owner reveals user/institution identity",
-    },
-    ProfileExclusion { format: ".pzfx", feature: "elem:<Root>/Template", reason: "opaque binary/template blob is not CurveBook-authored data" },
-    ProfileExclusion { format: ".prism", feature: "key:document.json:createdBy", reason: "vendor/creator identity field must never be copied" },
-    ProfileExclusion { format: ".prism", feature: "key:document.json:modifiedBy", reason: "vendor/modifier identity field must never be copied" },
-    ProfileExclusion {
-        format: ".prism",
-        feature: "key:document.json:creationDate",
-        reason: "wall-clock creation timestamp breaks deterministic export",
-    },
-    ProfileExclusion {
-        format: ".prism",
-        feature: "key:document.json:modificationDate",
-        reason: "wall-clock modification timestamp breaks deterministic export",
-    },
-    ProfileExclusion { format: ".prism", feature: "key:document.json:createdAt", reason: "wall-clock timestamp breaks deterministic export" },
-    ProfileExclusion { format: ".prism", feature: "key:document.json:updatedAt", reason: "wall-clock timestamp breaks deterministic export" },
-    ProfileExclusion { format: ".prism", feature: "key:document.json:author", reason: "depositor identity metadata must never be copied" },
-    ProfileExclusion { format: ".prism", feature: "key:document.json:filePath", reason: "local user filesystem path must never be emitted" },
+    excl(".pzfx", "attr:OriginalVersion@CreatedByProgram", "vendor-identifying creator program string must never be forged"),
+    excl(".pzfx", "attr:OriginalVersion@CreatedByVersion", "vendor-identifying creator application version must never be forged"),
+    excl(".pzfx", "attr:OriginalVersion@Login", "depositor login name reveals personal user identity"),
+    excl(".pzfx", "attr:OriginalVersion@DateTime", "wall-clock creation timestamp breaks deterministic byte-identical export"),
+    excl(".pzfx", "attr:OriginalVersion@Machine", "depositor machine hostname reveals user environment"),
+    excl(".pzfx", "attr:OriginalVersion@FilePath", "local filesystem path reveals user directory structure"),
+    excl(".pzfx", "attr:OriginalVersion@RegisteredTo", "software registration owner reveals user/institution identity"),
+    excl(".pzfx", "attr:MostRecentVersion@CreatedByProgram", "vendor-identifying creator program string must never be forged"),
+    excl(".pzfx", "attr:MostRecentVersion@CreatedByVersion", "vendor-identifying creator application version must never be forged"),
+    excl(".pzfx", "attr:MostRecentVersion@Login", "depositor login name reveals personal user identity"),
+    excl(".pzfx", "attr:MostRecentVersion@DateTime", "wall-clock modification timestamp breaks deterministic byte-identical export"),
+    excl(".pzfx", "attr:MostRecentVersion@RegisteredTo", "software registration owner reveals user/institution identity"),
+    excl(".pzfx", "elem:<Root>/Template", "opaque binary/template blob is not CurveBook-authored data"),
+    excl(".prism", "key:document.json:createdBy", "vendor/creator identity field must never be copied"),
+    excl(".prism", "key:document.json:modifiedBy", "vendor/modifier identity field must never be copied"),
+    excl(".prism", "key:document.json:creationDate", "wall-clock creation timestamp breaks deterministic export"),
+    excl(".prism", "key:document.json:modificationDate", "wall-clock modification timestamp breaks deterministic export"),
+    excl(".prism", "key:document.json:createdAt", "wall-clock timestamp breaks deterministic export"),
+    excl(".prism", "key:document.json:updatedAt", "wall-clock timestamp breaks deterministic export"),
+    excl(".prism", "key:document.json:author", "depositor identity metadata must never be copied"),
+    excl(".prism", "key:document.json:filePath", "local user filesystem path must never be emitted"),
 ];
 
 /// Returns the exclusion reason if `(format, feature)` appears on [`EXCLUSION_LIST`].
@@ -2991,7 +2887,20 @@ pub struct AnalysisClassDiagnosticSummary {
     pub variants: BTreeMap<String, DesignVariantDiagnostic>,
 }
 
+macro_rules! json_obj {
+    ($($k:literal : $v:expr),* $(,)?) => {{
+        let mut map = Map::new();
+        $(map.insert(String::from($k), json!($v));)*
+        Value::Object(map)
+    }};
+}
+
 impl AnalysisClassDiagnosticSummary {
+    #[cfg(feature = "docs-site")]
+    fn variant_mut(&mut self, label: String, key: curvebook_format::AnalysisDesignKey) -> &mut DesignVariantDiagnostic {
+        self.variants.entry(label).or_insert_with(|| DesignVariantDiagnostic { design_key: Some(key), ..DesignVariantDiagnostic::default() })
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "mapping_status": self.mapping_status,
@@ -3095,53 +3004,43 @@ pub struct EnginePipelineSummary {
 impl EnginePipelineSummary {
     fn to_json(&self) -> Value {
         let diag_map: Map<String, Value> = self.archive_analysis_diagnostics.iter().map(|(k, v)| (k.clone(), v.to_json())).collect();
-        let mut map = Map::new();
-        map.insert(String::from("enabled"), json!(self.enabled));
-        map.insert(String::from("attempted"), json!(self.attempted));
-        map.insert(String::from("import_ok"), json!(self.import_ok));
-        map.insert(String::from("import_err"), json!(self.import_err));
-        map.insert(String::from("panics"), json!(self.panics));
-        map.insert(
-            String::from("pzfx_import"),
+        let format_import = |ok, err, valid, corrupt, cap, panics| {
             json!({
-                "ok": self.pzfx_import_ok,
-                "err": self.pzfx_import_err,
-                "valid_unexpected_err": self.pzfx_valid_import_err,
-                "known_corrupt_err": self.pzfx_known_corrupt_err,
-                "safety_cap_refused_err": self.pzfx_safety_cap_err,
-                "panics": self.pzfx_panics,
-            }),
-        );
-        map.insert(
-            String::from("archive_import"),
-            json!({
-                "ok": self.archive_import_ok,
-                "err": self.archive_import_err,
-                "valid_unexpected_err": self.archive_valid_import_err,
-                "known_corrupt_err": self.archive_known_corrupt_err,
-                "safety_cap_refused_err": self.archive_safety_cap_err,
-                "panics": self.archive_panics,
-            }),
-        );
-        map.insert(String::from("parse_failure_classes"), json!(self.parse_failure_classes));
-        map.insert(String::from("parse_failure_subclasses"), json!(self.parse_failure_subclasses));
-        map.insert(String::from("corrupt_file_classes"), json!(self.corrupt_file_classes));
-        map.insert(String::from("safety_cap_refusal_classes"), json!(self.safety_cap_refusal_classes));
-        map.insert(String::from("warning_kinds"), json!(self.warning_kinds));
-        map.insert(String::from("dropped_sections"), json!(self.dropped_sections));
-        map.insert(String::from("archetypes"), json!(self.archetypes));
-        map.insert(String::from("subcolumn_modes"), json!(self.subcolumn_modes));
-        map.insert(String::from("engine_recalc_ok"), json!(self.engine_recalc_ok));
-        map.insert(String::from("engine_recalc_err"), json!(self.engine_recalc_err));
-        map.insert(String::from("curvebook_roundtrip_ok"), json!(self.curvebook_roundtrip_ok));
-        map.insert(String::from("curvebook_roundtrip_err"), json!(self.curvebook_roundtrip_err));
-        map.insert(String::from("curvebook_roundtrip_unexpected_err"), json!(self.curvebook_roundtrip_unexpected_err));
-        map.insert(String::from("curvebook_roundtrip_safety_cap_err"), json!(self.curvebook_roundtrip_safety_cap_err));
-        map.insert(String::from("curvebook_roundtrip_err_classes"), json!(self.curvebook_roundtrip_err_classes));
-        map.insert(String::from("curvebook_roundtrip_diffs"), json!(self.curvebook_roundtrip_diffs));
-        map.insert(
-            String::from("pzfx_reexport_fidelity"),
-            json!({
+                "ok": ok, "err": err, "valid_unexpected_err": valid,
+                "known_corrupt_err": corrupt, "safety_cap_refused_err": cap, "panics": panics,
+            })
+        };
+        json_obj! {
+            "enabled": self.enabled,
+            "attempted": self.attempted,
+            "import_ok": self.import_ok,
+            "import_err": self.import_err,
+            "panics": self.panics,
+            "pzfx_import": format_import(
+                self.pzfx_import_ok, self.pzfx_import_err, self.pzfx_valid_import_err,
+                self.pzfx_known_corrupt_err, self.pzfx_safety_cap_err, self.pzfx_panics,
+            ),
+            "archive_import": format_import(
+                self.archive_import_ok, self.archive_import_err, self.archive_valid_import_err,
+                self.archive_known_corrupt_err, self.archive_safety_cap_err, self.archive_panics,
+            ),
+            "parse_failure_classes": self.parse_failure_classes,
+            "parse_failure_subclasses": self.parse_failure_subclasses,
+            "corrupt_file_classes": self.corrupt_file_classes,
+            "safety_cap_refusal_classes": self.safety_cap_refusal_classes,
+            "warning_kinds": self.warning_kinds,
+            "dropped_sections": self.dropped_sections,
+            "archetypes": self.archetypes,
+            "subcolumn_modes": self.subcolumn_modes,
+            "engine_recalc_ok": self.engine_recalc_ok,
+            "engine_recalc_err": self.engine_recalc_err,
+            "curvebook_roundtrip_ok": self.curvebook_roundtrip_ok,
+            "curvebook_roundtrip_err": self.curvebook_roundtrip_err,
+            "curvebook_roundtrip_unexpected_err": self.curvebook_roundtrip_unexpected_err,
+            "curvebook_roundtrip_safety_cap_err": self.curvebook_roundtrip_safety_cap_err,
+            "curvebook_roundtrip_err_classes": self.curvebook_roundtrip_err_classes,
+            "curvebook_roundtrip_diffs": self.curvebook_roundtrip_diffs,
+            "pzfx_reexport_fidelity": json_obj! {
                 "export_ok": self.pzfx_export_ok,
                 "export_err": self.pzfx_export_err,
                 "export_panics": self.pzfx_export_panics,
@@ -3160,11 +3059,8 @@ impl EnginePipelineSummary {
                 "info_sheets_compared": self.pzfx_reexport_info_sheets_compared,
                 "diff_classes": self.pzfx_reexport_diff_classes,
                 "diff_subclasses": self.pzfx_reexport_diff_subclasses,
-            }),
-        );
-        map.insert(
-            String::from("archive_data_layer_fidelity"),
-            json!({
+            },
+            "archive_data_layer_fidelity": json_obj! {
                 "files_checked": self.archive_fidelity_files_checked,
                 "tables_checked": self.archive_fidelity_tables_checked,
                 "cells_checked": self.archive_fidelity_cells_checked,
@@ -3172,11 +3068,8 @@ impl EnginePipelineSummary {
                 "diff_files": self.archive_fidelity_diff_files,
                 "diffs_total": self.archive_fidelity_diffs_total,
                 "diff_classes": self.archive_fidelity_diff_classes,
-            }),
-        );
-        map.insert(
-            String::from("archive_rebuilt_graphs"),
-            json!({
+            },
+            "archive_rebuilt_graphs": json_obj! {
                 "graphs_rebuilt": self.archive_graphs_rebuilt,
                 "files_with_rebuilt_graphs": self.archive_graphs_rebuilt_files,
                 "by_kind": self.archive_graphs_rebuilt_by_kind,
@@ -3184,12 +3077,11 @@ impl EnginePipelineSummary {
                 "preflight_ok": self.archive_graphs_preflight_ok,
                 "preflight_err": self.archive_graphs_preflight_err,
                 "preflight_panics": self.archive_graphs_preflight_panics,
-            }),
-        );
-        map.insert(String::from("pzfx_conformance"), self.pzfx_conformance.to_json());
-        map.insert(String::from("archive_analysis_diagnostics"), Value::Object(diag_map));
-        map.insert(String::from("import_duration_ms"), self.import_ms_dist.to_json());
-        Value::Object(map)
+            },
+            "pzfx_conformance": self.pzfx_conformance.to_json(),
+            "archive_analysis_diagnostics": Value::Object(diag_map),
+            "import_duration_ms": self.import_ms_dist.to_json(),
+        }
     }
 }
 
@@ -3346,90 +3238,90 @@ impl CorpusRunSummary {
     }
 
     fn pzfx_observations_json(&self) -> Value {
-        let mut map = Map::new();
-        map.insert(String::from("encodings"), json!(self.pzfx_encodings));
-        map.insert(String::from("xml_schema_versions"), json!(self.pzfx_xml_versions));
-        map.insert(String::from("root_shapes"), json!(self.pzfx_root_shapes));
-        map.insert(String::from("parse_errors"), json!(self.pzfx_parse_errors));
-        map.insert(String::from("with_doctype"), json!(self.pzfx_with_doctype));
-        map.insert(String::from("with_trailing_non_ws"), json!(self.pzfx_with_trailing_non_ws));
-        map.insert(String::from("trailing_classes"), json!(self.pzfx_trailing_classes));
-        map.insert(String::from("trailing_non_ws_bytes"), self.pzfx_trailing_bytes_dist.to_json());
-        map.insert(String::from("with_template"), json!(self.pzfx_with_template));
-        map.insert(String::from("template_elements_total"), json!(self.pzfx_template_elements_total));
-        map.insert(String::from("template_body_classes"), json!(self.pzfx_template_body_classes));
-        map.insert(String::from("template_bytes"), self.pzfx_template_bytes_dist.to_json());
-        map.insert(String::from("tables_total"), json!(self.pzfx_tables_total));
-        map.insert(String::from("huge_tables_total"), json!(self.pzfx_huge_tables_total));
-        map.insert(String::from("files_with_huge_table"), json!(self.pzfx_files_with_huge_table));
-        map.insert(String::from("huge_table_ycols_range"), json!([self.pzfx_huge_table_min_ycols, self.pzfx_huge_table_max_ycols]));
-        map.insert(String::from("huge_table_subcols_range"), json!([self.pzfx_huge_table_min_subcols, self.pzfx_huge_table_max_subcols]));
-        map.insert(String::from("huge_table_types"), json!(self.pzfx_huge_table_types));
-        map.insert(String::from("regular_table_max_ycols"), json!(self.pzfx_max_regular_ycols));
-        map.insert(String::from("regular_table_max_subcols"), json!(self.pzfx_max_regular_subcols));
-        map.insert(String::from("table_types"), json!(self.pzfx_table_types));
-        map.insert(String::from("y_formats"), json!(self.pzfx_y_formats));
-        map.insert(String::from("y_format_subcols"), json!(self.pzfx_y_format_subcols));
-        map.insert(String::from("x_formats"), json!(self.pzfx_x_formats));
-        map.insert(String::from("x_ev_formats"), json!(self.pzfx_x_ev_formats));
-        map.insert(String::from("x_ev_subcols"), json!(self.pzfx_x_ev_subcols));
-        map.insert(String::from("table_seq_refs"), json!(self.pzfx_table_seq_refs));
-        map.insert(String::from("table_seq_direct_tables"), json!(self.pzfx_table_seq_direct_tables));
-        map.insert(String::from("table_seq_selected"), json!(self.pzfx_table_seq_selected));
-        map.insert(String::from("info_seq_refs"), json!(self.pzfx_info_seq_refs));
-        map.insert(String::from("info_seq_direct_infos"), json!(self.pzfx_info_seq_direct_infos));
-        map.insert(String::from("info_seq_selected"), json!(self.pzfx_info_seq_selected));
-        map.insert(String::from("color_attrs"), json!(self.pzfx_color_attrs));
-        map.insert(String::from("x_progression_attrs"), json!(self.pzfx_x_prog_attrs));
-        map.insert(String::from("excluded_attr_values"), json!(self.pzfx_excluded_values));
-        map.insert(String::from("rich_text_tags"), json!(self.pzfx_rich_text_tags));
-        map.insert(String::from("files_with_symbol_font"), json!(self.pzfx_files_with_symbol_font));
-        map.insert(String::from("files_with_subcolumn_titles"), json!(self.pzfx_files_with_subcol_titles));
-        map.insert(String::from("files_with_decimals_attr"), json!(self.pzfx_files_with_decimals));
-        map.insert(String::from("info_constant_shapes"), json!(self.pzfx_info_constant_shapes));
-        map.insert(String::from("cv_2subcol_diagnostics"), self.pzfx_cv_diagnostics.to_json());
-        Value::Object(map)
+        json_obj! {
+            "encodings": self.pzfx_encodings,
+            "xml_schema_versions": self.pzfx_xml_versions,
+            "root_shapes": self.pzfx_root_shapes,
+            "parse_errors": self.pzfx_parse_errors,
+            "with_doctype": self.pzfx_with_doctype,
+            "with_trailing_non_ws": self.pzfx_with_trailing_non_ws,
+            "trailing_classes": self.pzfx_trailing_classes,
+            "trailing_non_ws_bytes": self.pzfx_trailing_bytes_dist.to_json(),
+            "with_template": self.pzfx_with_template,
+            "template_elements_total": self.pzfx_template_elements_total,
+            "template_body_classes": self.pzfx_template_body_classes,
+            "template_bytes": self.pzfx_template_bytes_dist.to_json(),
+            "tables_total": self.pzfx_tables_total,
+            "huge_tables_total": self.pzfx_huge_tables_total,
+            "files_with_huge_table": self.pzfx_files_with_huge_table,
+            "huge_table_ycols_range": json!([self.pzfx_huge_table_min_ycols, self.pzfx_huge_table_max_ycols]),
+            "huge_table_subcols_range": json!([self.pzfx_huge_table_min_subcols, self.pzfx_huge_table_max_subcols]),
+            "huge_table_types": self.pzfx_huge_table_types,
+            "regular_table_max_ycols": self.pzfx_max_regular_ycols,
+            "regular_table_max_subcols": self.pzfx_max_regular_subcols,
+            "table_types": self.pzfx_table_types,
+            "y_formats": self.pzfx_y_formats,
+            "y_format_subcols": self.pzfx_y_format_subcols,
+            "x_formats": self.pzfx_x_formats,
+            "x_ev_formats": self.pzfx_x_ev_formats,
+            "x_ev_subcols": self.pzfx_x_ev_subcols,
+            "table_seq_refs": self.pzfx_table_seq_refs,
+            "table_seq_direct_tables": self.pzfx_table_seq_direct_tables,
+            "table_seq_selected": self.pzfx_table_seq_selected,
+            "info_seq_refs": self.pzfx_info_seq_refs,
+            "info_seq_direct_infos": self.pzfx_info_seq_direct_infos,
+            "info_seq_selected": self.pzfx_info_seq_selected,
+            "color_attrs": self.pzfx_color_attrs,
+            "x_progression_attrs": self.pzfx_x_prog_attrs,
+            "excluded_attr_values": self.pzfx_excluded_values,
+            "rich_text_tags": self.pzfx_rich_text_tags,
+            "files_with_symbol_font": self.pzfx_files_with_symbol_font,
+            "files_with_subcolumn_titles": self.pzfx_files_with_subcol_titles,
+            "files_with_decimals_attr": self.pzfx_files_with_decimals,
+            "info_constant_shapes": self.pzfx_info_constant_shapes,
+            "cv_2subcol_diagnostics": self.pzfx_cv_diagnostics.to_json(),
+        }
     }
 
     fn archive_observations_json(&self) -> Value {
-        let mut map = Map::new();
-        map.insert(String::from("gate_1_3_met"), json!(self.archive_gate_met));
-        map.insert(String::from("gate_min_files"), json!(MIN_ARCHIVE_GATE_FILES));
-        map.insert(String::from("gate_min_major_versions"), json!(MIN_ARCHIVE_GATE_MAJOR_VERSIONS));
-        map.insert(String::from("parse_errors"), json!(self.archive_parse_errors));
-        map.insert(String::from("zip64_files"), json!(self.archive_zip64_count));
-        map.insert(String::from("backslash_path_files"), json!(self.archive_backslash_count));
-        map.insert(String::from("non_utf8_name_files"), json!(self.archive_non_utf8_count));
-        map.insert(String::from("compression_methods"), json!(self.archive_compression_methods));
-        map.insert(String::from("csv_entries_total"), json!(self.archive_csv_entries_total));
-        map.insert(String::from("json_entries_total"), json!(self.archive_json_entries_total));
-        map.insert(String::from("image_entries_total"), json!(self.archive_image_entries_total));
-        map.insert(String::from("xml_entries_total"), json!(self.archive_xml_entries_total));
-        map.insert(String::from("opaque_entries_total"), json!(self.archive_opaque_entries_total));
-        map.insert(String::from("files_with_opaque_entries"), json!(self.archive_files_with_opaque));
-        map.insert(String::from("opaque_extensions"), json!(self.archive_opaque_extensions));
-        map.insert(String::from("path_templates"), json!(self.archive_path_templates));
-        map.insert(String::from("dialects"), json!(self.archive_dialects));
-        map.insert(String::from("app_versions"), json!(self.archive_app_versions));
-        map.insert(String::from("major_versions"), json!(self.archive_major_versions));
-        map.insert(String::from("version_keys"), json!(self.archive_version_keys));
-        map.insert(String::from("document_json_keys"), json!(self.archive_document_json_keys));
-        map.insert(String::from("sheets_subkeys"), json!(self.archive_sheets_subkeys));
-        map.insert(String::from("sheet_attrs_map_keys"), json!(self.archive_sheet_attrs_map_keys));
-        map.insert(String::from("role_json_keys"), json!(self.archive_role_json_keys));
-        map.insert(String::from("data_formats"), json!(self.archive_data_formats));
-        map.insert(String::from("table_types"), json!(self.archive_table_types));
-        map.insert(String::from("analysis_classes"), json!(self.archive_analysis_classes));
-        map.insert(String::from("csv_header_probe"), json!(self.archive_csv_header_probe));
-        map.insert(String::from("x_vs_row_titles_probe"), json!(self.archive_x_vs_row_titles_probe));
-        map.insert(String::from("analysis_result_shapes"), json!(self.archive_analysis_result_shapes));
-        map.insert(String::from("files_with_analysis_params_json"), json!(self.archive_files_with_analysis_params));
-        map.insert(String::from("files_with_graph_previews"), json!(self.archive_files_with_graph_previews));
-        map.insert(String::from("files_with_exclusions_key"), json!(self.archive_files_with_exclusions));
-        map.insert(String::from("files_with_info_sheets"), json!(self.archive_files_with_info_sheets));
-        map.insert(String::from("high_low_probe"), self.archive_high_low_probe.to_json());
-        map.insert(String::from("cv_probe"), self.archive_cv_probe.to_json());
-        Value::Object(map)
+        json_obj! {
+            "gate_1_3_met": self.archive_gate_met,
+            "gate_min_files": MIN_ARCHIVE_GATE_FILES,
+            "gate_min_major_versions": MIN_ARCHIVE_GATE_MAJOR_VERSIONS,
+            "parse_errors": self.archive_parse_errors,
+            "zip64_files": self.archive_zip64_count,
+            "backslash_path_files": self.archive_backslash_count,
+            "non_utf8_name_files": self.archive_non_utf8_count,
+            "compression_methods": self.archive_compression_methods,
+            "csv_entries_total": self.archive_csv_entries_total,
+            "json_entries_total": self.archive_json_entries_total,
+            "image_entries_total": self.archive_image_entries_total,
+            "xml_entries_total": self.archive_xml_entries_total,
+            "opaque_entries_total": self.archive_opaque_entries_total,
+            "files_with_opaque_entries": self.archive_files_with_opaque,
+            "opaque_extensions": self.archive_opaque_extensions,
+            "path_templates": self.archive_path_templates,
+            "dialects": self.archive_dialects,
+            "app_versions": self.archive_app_versions,
+            "major_versions": self.archive_major_versions,
+            "version_keys": self.archive_version_keys,
+            "document_json_keys": self.archive_document_json_keys,
+            "sheets_subkeys": self.archive_sheets_subkeys,
+            "sheet_attrs_map_keys": self.archive_sheet_attrs_map_keys,
+            "role_json_keys": self.archive_role_json_keys,
+            "data_formats": self.archive_data_formats,
+            "table_types": self.archive_table_types,
+            "analysis_classes": self.archive_analysis_classes,
+            "csv_header_probe": self.archive_csv_header_probe,
+            "x_vs_row_titles_probe": self.archive_x_vs_row_titles_probe,
+            "analysis_result_shapes": self.archive_analysis_result_shapes,
+            "files_with_analysis_params_json": self.archive_files_with_analysis_params,
+            "files_with_graph_previews": self.archive_files_with_graph_previews,
+            "files_with_exclusions_key": self.archive_files_with_exclusions,
+            "files_with_info_sheets": self.archive_files_with_info_sheets,
+            "high_low_probe": self.archive_high_low_probe.to_json(),
+            "cv_probe": self.archive_cv_probe.to_json(),
+        }
     }
 }
 
@@ -3527,93 +3419,74 @@ pub fn run_with_options(workspace_root: &Path, opts: &InteropCorpusOptions) -> R
             }
         };
 
-        *summary.counts_by_source.entry(source.to_owned()).or_insert(0) += 1;
-        *summary.counts_by_licence.entry(licence.to_owned()).or_insert(0) += 1;
+        bump_key(&mut summary.counts_by_source, source);
+        bump_key(&mut summary.counts_by_licence, licence);
 
-        match item.declared_format {
+        let record_pcff = |summary: &mut CorpusRunSummary, pcff_sizes: &mut Vec<u64>, fmt: InteropFormat| {
+            summary.pcff_binary_total += 1;
+            match fmt {
+                InteropFormat::BinaryPzf => summary.pzf_ext_total += 1,
+                InteropFormat::Pzfx => summary.pcff_with_pzfx_ext += 1,
+                InteropFormat::ZipArchive => summary.pcff_with_archive_ext += 1,
+            }
+            pcff_sizes.push(bytes.len() as u64);
+            bump_key(&mut summary.counts_by_format, InteropFormat::BinaryPzf.label());
+        };
+
+        let known_corrupt = match item.declared_format {
             InteropFormat::BinaryPzf => {
-                summary.pcff_binary_total += 1;
-                summary.pzf_ext_total += 1;
-                pcff_sizes.push(bytes.len() as u64);
-                *summary.counts_by_format.entry(InteropFormat::BinaryPzf.label().to_owned()).or_insert(0) += 1;
+                record_pcff(&mut summary, &mut pcff_sizes, InteropFormat::BinaryPzf);
+                continue;
+            }
+            InteropFormat::Pzfx if bytes.starts_with(b"PCFF") => {
+                record_pcff(&mut summary, &mut pcff_sizes, InteropFormat::Pzfx);
+                continue;
+            }
+            InteropFormat::ZipArchive if bytes.starts_with(b"PCFF") => {
+                record_pcff(&mut summary, &mut pcff_sizes, InteropFormat::ZipArchive);
+                continue;
             }
             InteropFormat::Pzfx => {
-                if bytes.starts_with(b"PCFF") {
-                    summary.pcff_binary_total += 1;
-                    summary.pcff_with_pzfx_ext += 1;
-                    pcff_sizes.push(bytes.len() as u64);
-                    *summary.counts_by_format.entry(InteropFormat::BinaryPzf.label().to_owned()).or_insert(0) += 1;
-                    continue;
-                }
                 summary.pzfx_xml_total += 1;
                 pzfx_sizes.push(bytes.len() as u64);
-                *summary.counts_by_format.entry(InteropFormat::Pzfx.label().to_owned()).or_insert(0) += 1;
-                let mut pzfx_known_corrupt = false;
+                bump_key(&mut summary.counts_by_format, InteropFormat::Pzfx.label());
                 if let Some(obs) = observe_pzfx_bytes(&bytes, &file_id, &observed_at, source, record_id, licence) {
-                    pzfx_known_corrupt = obs.parse_error_class.is_some();
+                    let corrupt = obs.parse_error_class.is_some();
                     fold_pzfx_observation(&obs, &mut summary, &mut trailing_sizes, &mut template_sizes, &mut pzfx_profile_builder);
                     if ledger_dir.is_some() {
                         pzfx_obs_records.push(obs.to_ledger_json());
                     }
-                }
-                let _ = pzfx_known_corrupt;
-                #[cfg(feature = "docs-site")]
-                if !opts.structural_only {
-                    run_engine_pipeline_for_file(
-                        InteropFormat::Pzfx,
-                        &bytes,
-                        record_id,
-                        pzfx_known_corrupt,
-                        &mut summary.pipeline,
-                        &mut import_durations_ms,
-                        &mut reexported_pzfx_candidates,
-                    );
+                    corrupt
+                } else {
+                    false
                 }
             }
             InteropFormat::ZipArchive => {
-                if bytes.starts_with(b"PCFF") {
-                    summary.pcff_binary_total += 1;
-                    summary.pcff_with_archive_ext += 1;
-                    pcff_sizes.push(bytes.len() as u64);
-                    *summary.counts_by_format.entry(InteropFormat::BinaryPzf.label().to_owned()).or_insert(0) += 1;
-                    continue;
-                }
                 summary.archive_total += 1;
                 archive_sizes.push(bytes.len() as u64);
-                *summary.counts_by_format.entry(InteropFormat::ZipArchive.label().to_owned()).or_insert(0) += 1;
+                bump_key(&mut summary.counts_by_format, InteropFormat::ZipArchive.label());
                 let obs = observe_archive_bytes(&bytes, &file_id, &observed_at, source, record_id, licence);
-                let archive_known_corrupt = obs.parse_error_class.as_deref().is_some_and(|c| c != "zip_entry_limit_exceeded")
-                    || obs.dialect == "invalid_document_json"
-                    || matches!(
-                        obs.dialect.as_str(),
-                        "unreadable_document_json:invalid_lfh"
-                            | "unreadable_document_json:crc_mismatch"
-                            | "unreadable_document_json:deflate_error"
-                            | "unreadable_document_json:payload_truncated"
-                            | "unreadable_document_json:unsupported_compression"
-                            | "unreadable_document_json:lfh_offset_overflow"
-                            | "unreadable_document_json:comp_size_overflow"
-                            | "unreadable_document_json:data_end_overflow"
-                    );
+                let corrupt = is_known_corrupt_archive(&obs);
                 archive_entries.push(obs.entry_count as u64);
                 fold_archive_observation(&obs, &mut summary, &mut archive_profile_builder);
                 if ledger_dir.is_some() {
                     archive_obs_records.push(obs.to_ledger_json());
                 }
-                let _ = archive_known_corrupt;
-                #[cfg(feature = "docs-site")]
-                if !opts.structural_only {
-                    run_engine_pipeline_for_file(
-                        InteropFormat::ZipArchive,
-                        &bytes,
-                        record_id,
-                        archive_known_corrupt,
-                        &mut summary.pipeline,
-                        &mut import_durations_ms,
-                        &mut reexported_pzfx_candidates,
-                    );
-                }
+                corrupt
             }
+        };
+        let _ = known_corrupt;
+        #[cfg(feature = "docs-site")]
+        if !opts.structural_only {
+            run_engine_pipeline_for_file(
+                item.declared_format,
+                &bytes,
+                record_id,
+                known_corrupt,
+                &mut summary.pipeline,
+                &mut import_durations_ms,
+                &mut reexported_pzfx_candidates,
+            );
         }
     }
 
@@ -3649,6 +3522,22 @@ pub fn run_with_options(workspace_root: &Path, opts: &InteropCorpusOptions) -> R
     Ok(summary)
 }
 
+fn is_known_corrupt_archive(obs: &ArchiveObservation) -> bool {
+    obs.parse_error_class.as_deref().is_some_and(|c| c != "zip_entry_limit_exceeded")
+        || obs.dialect == "invalid_document_json"
+        || matches!(
+            obs.dialect.as_str(),
+            "unreadable_document_json:invalid_lfh"
+                | "unreadable_document_json:crc_mismatch"
+                | "unreadable_document_json:deflate_error"
+                | "unreadable_document_json:payload_truncated"
+                | "unreadable_document_json:unsupported_compression"
+                | "unreadable_document_json:lfh_offset_overflow"
+                | "unreadable_document_json:comp_size_overflow"
+                | "unreadable_document_json:data_end_overflow"
+        )
+}
+
 fn fold_pzfx_observation(
     obs: &PzfxObservation,
     summary: &mut CorpusRunSummary,
@@ -3656,21 +3545,18 @@ fn fold_pzfx_observation(
     template_sizes: &mut Vec<u64>,
     profile_builder: &mut DialectProfileBuilder,
 ) {
-    *summary.pzfx_encodings.entry(obs.encoding.clone()).or_insert(0) += 1;
-    let ver = obs.xml_schema_version.clone().unwrap_or_else(|| String::from("<missing>"));
-    *summary.pzfx_xml_versions.entry(ver).or_insert(0) += 1;
-    *summary.pzfx_root_shapes.entry(obs.root_shape.clone()).or_insert(0) += 1;
+    bump_key(&mut summary.pzfx_encodings, &obs.encoding);
+    bump_key(&mut summary.pzfx_xml_versions, obs.xml_schema_version.as_deref().unwrap_or("<missing>"));
+    bump_key(&mut summary.pzfx_root_shapes, &obs.root_shape);
     if let Some(err) = &obs.parse_error_class {
-        *summary.pzfx_parse_errors.entry(err.clone()).or_insert(0) += 1;
+        bump_key(&mut summary.pzfx_parse_errors, err);
     }
-    if obs.has_doctype {
-        summary.pzfx_with_doctype += 1;
-    }
+    summary.pzfx_with_doctype += usize::from(obs.has_doctype);
     if obs.trailing_non_ws_bytes > 0 {
         summary.pzfx_with_trailing_non_ws += 1;
         trailing_sizes.push(obs.trailing_non_ws_bytes as u64);
     }
-    *summary.pzfx_trailing_classes.entry(obs.trailing_class.clone()).or_insert(0) += 1;
+    bump_key(&mut summary.pzfx_trailing_classes, &obs.trailing_class);
     if obs.template_elements > 0 {
         summary.pzfx_with_template += 1;
         summary.pzfx_template_elements_total += obs.template_elements;
@@ -3679,15 +3565,13 @@ fn fold_pzfx_observation(
     merge_counts(&mut summary.pzfx_template_body_classes, &obs.template_body_classes);
     summary.pzfx_tables_total += obs.table_count;
     summary.pzfx_huge_tables_total += obs.huge_table_count;
-    if obs.huge_table_count > 0 {
-        summary.pzfx_files_with_huge_table += 1;
-    }
+    summary.pzfx_files_with_huge_table += usize::from(obs.huge_table_count > 0);
     for (ycols, subcols, _rows, tt) in &obs.huge_table_dims {
         summary.pzfx_huge_table_min_ycols = Some(summary.pzfx_huge_table_min_ycols.map_or(*ycols, |m| m.min(*ycols)));
         summary.pzfx_huge_table_max_ycols = summary.pzfx_huge_table_max_ycols.max(*ycols);
         summary.pzfx_huge_table_min_subcols = Some(summary.pzfx_huge_table_min_subcols.map_or(*subcols, |m| m.min(*subcols)));
         summary.pzfx_huge_table_max_subcols = summary.pzfx_huge_table_max_subcols.max(*subcols);
-        *summary.pzfx_huge_table_types.entry(tt.clone()).or_insert(0) += 1;
+        bump_key(&mut summary.pzfx_huge_table_types, tt);
     }
     summary.pzfx_max_regular_ycols = summary.pzfx_max_regular_ycols.max(obs.max_regular_table_ycols);
     summary.pzfx_max_regular_subcols = summary.pzfx_max_regular_subcols.max(obs.max_regular_table_subcols);
@@ -3707,15 +3591,9 @@ fn fold_pzfx_observation(
     merge_counts(&mut summary.pzfx_x_prog_attrs, &obs.x_progression_attr_names);
     merge_counts(&mut summary.pzfx_excluded_values, &obs.excluded_attr_values);
     merge_counts(&mut summary.pzfx_rich_text_tags, &obs.rich_text_tags);
-    if obs.has_symbol_font {
-        summary.pzfx_files_with_symbol_font += 1;
-    }
-    if obs.has_subcolumn_titles {
-        summary.pzfx_files_with_subcol_titles += 1;
-    }
-    if obs.has_decimals_attr {
-        summary.pzfx_files_with_decimals += 1;
-    }
+    summary.pzfx_files_with_symbol_font += usize::from(obs.has_symbol_font);
+    summary.pzfx_files_with_subcol_titles += usize::from(obs.has_subcolumn_titles);
+    summary.pzfx_files_with_decimals += usize::from(obs.has_decimals_attr);
     merge_counts(&mut summary.pzfx_info_constant_shapes, &obs.info_constant_shapes);
     summary.pzfx_cv_diagnostics.merge(&obs.cv_diagnostics);
 
@@ -3795,54 +3673,44 @@ fn classify_blocking_option(raw: &str) -> String {
 
 fn fold_archive_observation(obs: &ArchiveObservation, summary: &mut CorpusRunSummary, profile_builder: &mut DialectProfileBuilder) {
     if let Some(err) = &obs.parse_error_class {
-        *summary.archive_parse_errors.entry(err.clone()).or_insert(0) += 1;
+        bump_key(&mut summary.archive_parse_errors, err);
         return;
     }
-    if obs.uses_zip64 {
-        summary.archive_zip64_count += 1;
-    }
-    if obs.has_backslash_paths {
-        summary.archive_backslash_count += 1;
-    }
-    if obs.has_non_utf8_names {
-        summary.archive_non_utf8_count += 1;
-    }
+    summary.archive_zip64_count += usize::from(obs.uses_zip64);
+    summary.archive_backslash_count += usize::from(obs.has_backslash_paths);
+    summary.archive_non_utf8_count += usize::from(obs.has_non_utf8_names);
     for &m in &obs.compression_methods {
-        *summary.archive_compression_methods.entry(m).or_insert(0) += 1;
+        bump_count(&mut summary.archive_compression_methods, m);
     }
     summary.archive_csv_entries_total += obs.csv_entries;
     summary.archive_json_entries_total += obs.json_entries;
     summary.archive_image_entries_total += obs.image_entries;
     summary.archive_xml_entries_total += obs.xml_entries;
     summary.archive_opaque_entries_total += obs.opaque_entries;
-    if obs.opaque_entries > 0 {
-        summary.archive_files_with_opaque += 1;
-    }
+    summary.archive_files_with_opaque += usize::from(obs.opaque_entries > 0);
     merge_counts(&mut summary.archive_opaque_extensions, &obs.opaque_extensions);
     merge_counts(&mut summary.archive_path_templates, &obs.path_templates);
-    *summary.archive_dialects.entry(obs.dialect.clone()).or_insert(0) += 1;
+    bump_key(&mut summary.archive_dialects, &obs.dialect);
     if let Some(av) = &obs.app_version {
-        *summary.archive_app_versions.entry(av.clone()).or_insert(0) += 1;
+        bump_key(&mut summary.archive_app_versions, av);
     }
     if let Some(maj) = obs.major_version {
-        *summary.archive_major_versions.entry(maj).or_insert(0) += 1;
+        bump_count(&mut summary.archive_major_versions, maj);
     }
     for (k, v) in &obs.version_keys {
-        *summary.archive_version_keys.entry(k.clone()).or_default().entry(v.clone()).or_insert(0) += 1;
+        bump_key(summary.archive_version_keys.entry(k.clone()).or_default(), v);
     }
     for (k, ty) in &obs.document_json_keys {
-        *summary.archive_document_json_keys.entry(format!("{k}:{ty}")).or_insert(0) += 1;
+        bump_count(&mut summary.archive_document_json_keys, format!("{k}:{ty}"));
     }
-    for (k, count) in &obs.sheets_subkeys {
-        *summary.archive_sheets_subkeys.entry(k.clone()).or_insert(0) += *count;
-    }
+    merge_counts(&mut summary.archive_sheets_subkeys, &obs.sheets_subkeys);
     for k in &obs.sheet_attrs_map_keys {
-        *summary.archive_sheet_attrs_map_keys.entry(k.clone()).or_insert(0) += 1;
+        bump_key(&mut summary.archive_sheet_attrs_map_keys, k);
     }
     for (role, keys) in &obs.role_json_keys {
         let entry = summary.archive_role_json_keys.entry(role.clone()).or_default();
         for k in keys {
-            *entry.entry(k.clone()).or_insert(0) += 1;
+            bump_key(entry, k);
         }
     }
     merge_counts(&mut summary.archive_data_formats, &obs.data_formats);
@@ -3851,18 +3719,10 @@ fn fold_archive_observation(obs: &ArchiveObservation, summary: &mut CorpusRunSum
     merge_counts(&mut summary.archive_csv_header_probe, &obs.csv_header_probe);
     merge_counts(&mut summary.archive_x_vs_row_titles_probe, &obs.x_vs_row_titles_probe);
     merge_counts(&mut summary.archive_analysis_result_shapes, &obs.analysis_result_shapes);
-    if obs.has_analysis_params_json {
-        summary.archive_files_with_analysis_params += 1;
-    }
-    if obs.has_graph_previews {
-        summary.archive_files_with_graph_previews += 1;
-    }
-    if obs.has_exclusions_key {
-        summary.archive_files_with_exclusions += 1;
-    }
-    if obs.has_info_sheets {
-        summary.archive_files_with_info_sheets += 1;
-    }
+    summary.archive_files_with_analysis_params += usize::from(obs.has_analysis_params_json);
+    summary.archive_files_with_graph_previews += usize::from(obs.has_graph_previews);
+    summary.archive_files_with_exclusions += usize::from(obs.has_exclusions_key);
+    summary.archive_files_with_info_sheets += usize::from(obs.has_info_sheets);
     summary.archive_high_low_probe.merge(&obs.high_low_probe);
     summary.archive_cv_probe.merge(&obs.zip_cv_probe);
 
@@ -3907,6 +3767,129 @@ fn seed_analysis_mapping_diagnostics(map: &mut BTreeMap<String, AnalysisClassDia
 }
 
 #[cfg(feature = "docs-site")]
+fn record_import_error(fmt: InteropFormat, err: &curvebook_format::FormatError, known_corrupt: bool, pipeline: &mut EnginePipelineSummary) {
+    pipeline.import_err += 1;
+    bump_count(&mut pipeline.parse_failure_classes, format!("{}:{}", fmt.label(), format_error_class(err)));
+    let subcls = format!("{}:{}", fmt.label(), format_error_subclass(err));
+    bump_count(&mut pipeline.parse_failure_subclasses, subcls.clone());
+    let (import_err, safety_err, corrupt_err, valid_err) = match fmt {
+        InteropFormat::Pzfx => (
+            &mut pipeline.pzfx_import_err,
+            &mut pipeline.pzfx_safety_cap_err,
+            &mut pipeline.pzfx_known_corrupt_err,
+            &mut pipeline.pzfx_valid_import_err,
+        ),
+        InteropFormat::ZipArchive => (
+            &mut pipeline.archive_import_err,
+            &mut pipeline.archive_safety_cap_err,
+            &mut pipeline.archive_known_corrupt_err,
+            &mut pipeline.archive_valid_import_err,
+        ),
+        InteropFormat::BinaryPzf => return,
+    };
+    *import_err += 1;
+    if is_documented_safety_cap_error(err) {
+        *safety_err += 1;
+        bump_count(&mut pipeline.safety_cap_refusal_classes, subcls);
+    } else if known_corrupt {
+        *corrupt_err += 1;
+        bump_count(&mut pipeline.corrupt_file_classes, subcls);
+    } else {
+        *valid_err += 1;
+    }
+}
+
+#[cfg(feature = "docs-site")]
+fn record_roundtrip_error(stage: &str, err: &curvebook_format::FormatError, pipeline: &mut EnginePipelineSummary) {
+    pipeline.curvebook_roundtrip_err += 1;
+    let cls = format!("{stage}:{}", format_error_subclass(err));
+    bump_count(&mut pipeline.curvebook_roundtrip_err_classes, cls.clone());
+    if is_documented_safety_cap_error(err) {
+        pipeline.curvebook_roundtrip_safety_cap_err += 1;
+        bump_count(&mut pipeline.safety_cap_refusal_classes, format!(".curvebook:{cls}"));
+    } else {
+        pipeline.curvebook_roundtrip_unexpected_err += 1;
+    }
+}
+
+#[cfg(feature = "docs-site")]
+fn collect_warned_insufficient(warnings: &[curvebook_format::PzfxExportWarning], mut hist: Option<&mut BTreeMap<String, usize>>) -> BTreeSet<String> {
+    use curvebook_format::PzfxExportWarningKind;
+
+    let mut out = BTreeSet::new();
+    for w in warnings {
+        if w.kind == PzfxExportWarningKind::InsufficientCorpusCoverage
+            && let Some(feat) = extract_backtick_feature(&w.message)
+        {
+            if let Some(ref mut map) = hist {
+                bump_key(map, &feat);
+            }
+            out.insert(feat);
+        }
+    }
+    out
+}
+
+#[cfg(feature = "docs-site")]
+fn run_pzfx_reexport_check(
+    doc: &curvebook_doc::ProjectDocument,
+    pipeline: &mut EnginePipelineSummary,
+    reexported_pzfx_candidates: &mut Vec<(CandidateStructure, BTreeSet<String>)>,
+) {
+    use curvebook_format::{compare_pzfx_data_layer, export_pzfx_bytes, import_pzfx_bytes};
+
+    let export_rep = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export_pzfx_bytes(doc))) {
+        Err(_) => {
+            pipeline.pzfx_export_panics += 1;
+            return;
+        }
+        Ok(Err(_)) => {
+            pipeline.pzfx_export_err += 1;
+            return;
+        }
+        Ok(Ok(rep)) => rep,
+    };
+    pipeline.pzfx_export_ok += 1;
+    for w in &export_rep.warnings {
+        bump_count(&mut pipeline.pzfx_export_warning_kinds, format!("{:?}", w.kind));
+    }
+    let warned_insufficient = collect_warned_insufficient(&export_rep.warnings, Some(&mut pipeline.pzfx_export_insufficient_features));
+    for group in &export_rep.preflight.dropped {
+        bump_count(&mut pipeline.pzfx_export_dropped_kinds, format!("{:?}", group.kind));
+    }
+    if let Some(reexp_obs) = observe_pzfx_bytes(&export_rep.bytes, "reexport", "unix:0", "reexport", "reexport:0", "internal") {
+        reexported_pzfx_candidates.push((candidate_from_pzfx_observation(&reexp_obs), warned_insufficient));
+    }
+
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| import_pzfx_bytes(&export_rep.bytes))) {
+        Err(_) => pipeline.pzfx_reimport_panics += 1,
+        Ok(Err(err)) => {
+            pipeline.pzfx_reimport_err += 1;
+            bump_count(&mut pipeline.pzfx_reimport_err_classes, format_error_subclass(&err));
+        }
+        Ok(Ok(reimported)) => {
+            pipeline.pzfx_reimport_ok += 1;
+            let diff = compare_pzfx_data_layer(doc, &reimported.document);
+            pipeline.pzfx_reexport_tables_compared = pipeline.pzfx_reexport_tables_compared.saturating_add(diff.tables_compared);
+            pipeline.pzfx_reexport_cells_compared = pipeline.pzfx_reexport_cells_compared.saturating_add(diff.cells_compared);
+            pipeline.pzfx_reexport_info_sheets_compared = pipeline.pzfx_reexport_info_sheets_compared.saturating_add(diff.info_sheets_compared);
+            if diff.is_identical() {
+                pipeline.pzfx_reexport_identical += 1;
+            } else {
+                pipeline.pzfx_reexport_diff_files += 1;
+                pipeline.pzfx_reexport_diffs_total = pipeline.pzfx_reexport_diffs_total.saturating_add(diff.differences.len());
+                for d in &diff.differences {
+                    let cls = classify_pzfx_diff_location(&d.location);
+                    let subcls = classify_pzfx_diff_subclass(&cls, &d.expected, &d.actual);
+                    bump_count(&mut pipeline.pzfx_reexport_diff_classes, cls);
+                    bump_count(&mut pipeline.pzfx_reexport_diff_subclasses, subcls);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "docs-site")]
 fn run_engine_pipeline_for_file(
     fmt: InteropFormat,
     bytes: &[u8],
@@ -3917,10 +3900,7 @@ fn run_engine_pipeline_for_file(
     reexported_pzfx_candidates: &mut Vec<(CandidateStructure, BTreeSet<String>)>,
 ) {
     use curvebook_doc::TableArchetype;
-    use curvebook_format::{
-        FormatError, ImportWarningKind, PzfxExportWarningKind, compare_pzfx_data_layer, export_pzfx_bytes, import_prism_bytes, import_pzfx_bytes,
-        open_project_bytes, save_project_bytes,
-    };
+    use curvebook_format::{FormatError, ImportWarningKind, import_prism_bytes, import_pzfx_bytes, open_project_bytes, save_project_bytes};
 
     pipeline.attempted += 1;
     let start = std::time::Instant::now();
@@ -3929,8 +3909,7 @@ fn run_engine_pipeline_for_file(
         InteropFormat::ZipArchive => import_prism_bytes(bytes),
         InteropFormat::BinaryPzf => Err(FormatError::UnsupportedFormat { reason: String::from("binary") }),
     }));
-    let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    durations_ms.push(elapsed_ms);
+    durations_ms.push(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
 
     let report = match res {
         Err(_) => {
@@ -3943,39 +3922,7 @@ fn run_engine_pipeline_for_file(
             return;
         }
         Ok(Err(err)) => {
-            pipeline.import_err += 1;
-            let cls = format!("{}:{}", fmt.label(), format_error_class(&err));
-            *pipeline.parse_failure_classes.entry(cls).or_insert(0) += 1;
-            let subcls = format!("{}:{}", fmt.label(), format_error_subclass(&err));
-            *pipeline.parse_failure_subclasses.entry(subcls.clone()).or_insert(0) += 1;
-            let is_safety_cap = is_documented_safety_cap_error(&err);
-            match fmt {
-                InteropFormat::Pzfx => {
-                    pipeline.pzfx_import_err += 1;
-                    if is_safety_cap {
-                        pipeline.pzfx_safety_cap_err += 1;
-                        *pipeline.safety_cap_refusal_classes.entry(subcls).or_insert(0) += 1;
-                    } else if known_corrupt {
-                        pipeline.pzfx_known_corrupt_err += 1;
-                        *pipeline.corrupt_file_classes.entry(subcls).or_insert(0) += 1;
-                    } else {
-                        pipeline.pzfx_valid_import_err += 1;
-                    }
-                }
-                InteropFormat::ZipArchive => {
-                    pipeline.archive_import_err += 1;
-                    if is_safety_cap {
-                        pipeline.archive_safety_cap_err += 1;
-                        *pipeline.safety_cap_refusal_classes.entry(subcls).or_insert(0) += 1;
-                    } else if known_corrupt {
-                        pipeline.archive_known_corrupt_err += 1;
-                        *pipeline.corrupt_file_classes.entry(subcls).or_insert(0) += 1;
-                    } else {
-                        pipeline.archive_valid_import_err += 1;
-                    }
-                }
-                InteropFormat::BinaryPzf => {}
-            }
+            record_import_error(fmt, &err, known_corrupt, pipeline);
             return;
         }
         Ok(Ok(rep)) => rep,
@@ -3990,7 +3937,7 @@ fn run_engine_pipeline_for_file(
 
     for w in &report.warnings {
         let kind_label = format!("{:?}", w.kind);
-        *pipeline.warning_kinds.entry(kind_label.clone()).or_insert(0) += 1;
+        bump_count(&mut pipeline.warning_kinds, kind_label.clone());
         if matches!(
             w.kind,
             ImportWarningKind::IgnoredSection
@@ -4001,83 +3948,26 @@ fn run_engine_pipeline_for_file(
                 | ImportWarningKind::UnsupportedChunk
                 | ImportWarningKind::UnsupportedTableType
         ) {
-            *pipeline.dropped_sections.entry(kind_label).or_insert(0) += 1;
+            bump_count(&mut pipeline.dropped_sections, kind_label);
         }
     }
 
     for ds in &report.document.data_sheets {
-        let arch_label = format!("{:?}", ds.archetype.kind());
-        *pipeline.archetypes.entry(arch_label).or_insert(0) += 1;
-        match &ds.archetype {
-            TableArchetype::Xy(t) => {
-                *pipeline.subcolumn_modes.entry(format!("{:?}", t.y_subcolumn_mode)).or_insert(0) += 1;
-            }
-            TableArchetype::Column(t) => {
-                *pipeline.subcolumn_modes.entry(format!("{:?}", t.subcolumn_mode)).or_insert(0) += 1;
-            }
-            TableArchetype::Grouped(t) => {
-                *pipeline.subcolumn_modes.entry(format!("{:?}", t.subcolumn_mode)).or_insert(0) += 1;
-            }
-            _ => {}
+        bump_count(&mut pipeline.archetypes, format!("{:?}", ds.archetype.kind()));
+        let mode = match &ds.archetype {
+            TableArchetype::Xy(t) => Some(t.y_subcolumn_mode),
+            TableArchetype::Column(t) => Some(t.subcolumn_mode),
+            TableArchetype::Grouped(t) => Some(t.subcolumn_mode),
+            _ => None,
+        };
+        if let Some(m) = mode {
+            bump_count(&mut pipeline.subcolumn_modes, format!("{m:?}"));
         }
     }
 
     // Step 4 & §6.2: `.pzfx` export -> re-import -> data-layer fidelity + §6.3 candidate capture.
     if fmt == InteropFormat::Pzfx {
-        let exp_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export_pzfx_bytes(&report.document)));
-        match exp_res {
-            Err(_) => pipeline.pzfx_export_panics += 1,
-            Ok(Err(_)) => pipeline.pzfx_export_err += 1,
-            Ok(Ok(export_rep)) => {
-                pipeline.pzfx_export_ok += 1;
-                let mut warned_insufficient = BTreeSet::new();
-                for w in &export_rep.warnings {
-                    *pipeline.pzfx_export_warning_kinds.entry(format!("{:?}", w.kind)).or_insert(0) += 1;
-                    if w.kind == PzfxExportWarningKind::InsufficientCorpusCoverage
-                        && let Some(feat) = extract_backtick_feature(&w.message)
-                    {
-                        *pipeline.pzfx_export_insufficient_features.entry(feat.clone()).or_insert(0) += 1;
-                        warned_insufficient.insert(feat);
-                    }
-                }
-                for group in &export_rep.preflight.dropped {
-                    *pipeline.pzfx_export_dropped_kinds.entry(format!("{:?}", group.kind)).or_insert(0) += 1;
-                }
-                if let Some(reexp_obs) = observe_pzfx_bytes(&export_rep.bytes, "reexport", "unix:0", "reexport", "reexport:0", "internal") {
-                    reexported_pzfx_candidates.push((candidate_from_pzfx_observation(&reexp_obs), warned_insufficient));
-                }
-
-                let reimp_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| import_pzfx_bytes(&export_rep.bytes)));
-                match reimp_res {
-                    Err(_) => pipeline.pzfx_reimport_panics += 1,
-                    Ok(Err(err)) => {
-                        pipeline.pzfx_reimport_err += 1;
-                        let subcls = format_error_subclass(&err);
-                        *pipeline.pzfx_reimport_err_classes.entry(subcls).or_insert(0) += 1;
-                    }
-                    Ok(Ok(reimported)) => {
-                        pipeline.pzfx_reimport_ok += 1;
-                        let diff = compare_pzfx_data_layer(&report.document, &reimported.document);
-                        pipeline.pzfx_reexport_tables_compared = pipeline.pzfx_reexport_tables_compared.saturating_add(diff.tables_compared);
-                        pipeline.pzfx_reexport_cells_compared = pipeline.pzfx_reexport_cells_compared.saturating_add(diff.cells_compared);
-                        pipeline.pzfx_reexport_info_sheets_compared =
-                            pipeline.pzfx_reexport_info_sheets_compared.saturating_add(diff.info_sheets_compared);
-                        if diff.is_identical() {
-                            pipeline.pzfx_reexport_identical += 1;
-                        } else {
-                            pipeline.pzfx_reexport_diff_files += 1;
-                            pipeline.pzfx_reexport_diffs_total = pipeline.pzfx_reexport_diffs_total.saturating_add(diff.differences.len());
-                            for d in &diff.differences {
-                                let cls = classify_pzfx_diff_location(&d.location);
-                                let subcls = classify_pzfx_diff_subclass(&cls, &d.expected, &d.actual);
-                                *pipeline.pzfx_reexport_diff_classes.entry(cls).or_insert(0) += 1;
-                                *pipeline.pzfx_reexport_diff_subclasses.entry(subcls).or_insert(0) += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        run_pzfx_reexport_check(&report.document, pipeline, reexported_pzfx_candidates);
     }
 
     // §6.2 & Step 7 for `.prism`: CSV/JSON data-layer fidelity + cached-result diagnostic comparison.
@@ -4128,29 +4018,9 @@ fn run_engine_pipeline_for_file(
                     pipeline.curvebook_roundtrip_diffs += 1;
                 }
             }
-            Err(err) => {
-                pipeline.curvebook_roundtrip_err += 1;
-                let cls = format!("open:{}", format_error_subclass(&err));
-                *pipeline.curvebook_roundtrip_err_classes.entry(cls.clone()).or_insert(0) += 1;
-                if is_documented_safety_cap_error(&err) {
-                    pipeline.curvebook_roundtrip_safety_cap_err += 1;
-                    *pipeline.safety_cap_refusal_classes.entry(format!(".curvebook:{cls}")).or_insert(0) += 1;
-                } else {
-                    pipeline.curvebook_roundtrip_unexpected_err += 1;
-                }
-            }
+            Err(err) => record_roundtrip_error("open", &err, pipeline),
         },
-        Err(err) => {
-            pipeline.curvebook_roundtrip_err += 1;
-            let cls = format!("save:{}", format_error_subclass(&err));
-            *pipeline.curvebook_roundtrip_err_classes.entry(cls.clone()).or_insert(0) += 1;
-            if is_documented_safety_cap_error(&err) {
-                pipeline.curvebook_roundtrip_safety_cap_err += 1;
-                *pipeline.safety_cap_refusal_classes.entry(format!(".curvebook:{cls}")).or_insert(0) += 1;
-            } else {
-                pipeline.curvebook_roundtrip_unexpected_err += 1;
-            }
-        }
+        Err(err) => record_roundtrip_error("save", &err, pipeline),
     }
 }
 
@@ -4163,7 +4033,7 @@ fn check_rebuilt_archive_graphs(
     pipeline.archive_graphs_rebuilt_files += 1;
     for gs in &doc.graph_sheets {
         pipeline.archive_graphs_rebuilt += 1;
-        *pipeline.archive_graphs_rebuilt_by_kind.entry(format!("{:?}", gs.spec.kind)).or_insert(0) += 1;
+        bump_count(&mut pipeline.archive_graphs_rebuilt_by_kind, format!("{:?}", gs.spec.kind));
         pipeline.archive_graph_annotations_imported = pipeline.archive_graph_annotations_imported.saturating_add(gs.spec.annotations.len());
         if let Some(ref mut active_session) = session {
             let sheet_id = gs.id.as_str().to_owned();
@@ -4332,6 +4202,78 @@ fn format_error_subclass(err: &curvebook_format::FormatError) -> String {
 }
 
 #[cfg(feature = "docs-site")]
+struct LoadedArchiveTableData {
+    sheet_meta: curvebook_format::prism::schema::ExternalDataSheetJson,
+    x_set: Option<curvebook_format::prism::schema::ExternalDataSetJson>,
+    y_sets: Vec<curvebook_format::prism::schema::ExternalDataSetJson>,
+    csv_text: String,
+}
+
+#[cfg(feature = "docs-site")]
+enum LoadedArchiveTable {
+    Ready(Box<LoadedArchiveTableData>),
+    Ignored,
+    SkippedWithWarning,
+}
+
+#[cfg(feature = "docs-site")]
+fn load_archive_table_for_check(
+    zip_index: &mut curvebook_format::zip::ZipIndex<'_>,
+    id_index: &curvebook_format::prism::schema::ArchiveIdIndex,
+    sheet_uid: &str,
+) -> LoadedArchiveTable {
+    use curvebook_format::prism::import::is_supported_external_table_plan;
+    use curvebook_format::prism::schema::{ExternalDataSetJson, ExternalDataSheetJson, IdLookup};
+
+    let IdLookup::Found(sheet_path) = id_index.find_data_sheet_json(sheet_uid) else {
+        return LoadedArchiveTable::SkippedWithWarning;
+    };
+    let Ok(Some(sheet_bytes)) = zip_index.read_entry(&sheet_path) else {
+        return LoadedArchiveTable::SkippedWithWarning;
+    };
+    let Ok(sheet_val) = serde_json::from_slice::<Value>(&sheet_bytes) else {
+        return LoadedArchiveTable::SkippedWithWarning;
+    };
+    let Some(sheet_meta) = ExternalDataSheetJson::from_json(&sheet_val) else {
+        return LoadedArchiveTable::Ignored;
+    };
+    if sheet_meta.is_analysis_view() {
+        return LoadedArchiveTable::Ignored;
+    }
+    let Some(table_uid) = sheet_meta.table.uid.as_deref().filter(|s| !s.trim().is_empty()) else {
+        return LoadedArchiveTable::SkippedWithWarning;
+    };
+    let IdLookup::Found(csv_path) = id_index.find_table_csv(table_uid) else {
+        return LoadedArchiveTable::SkippedWithWarning;
+    };
+    let Some(x_set) = load_opt_dataset_for_check(zip_index, id_index, sheet_meta.table.x_data_set.as_deref()) else {
+        return LoadedArchiveTable::SkippedWithWarning;
+    };
+    if sheet_meta.table.row_titles_data_set.is_some()
+        && load_opt_dataset_for_check(zip_index, id_index, sheet_meta.table.row_titles_data_set.as_deref()).is_none()
+    {
+        return LoadedArchiveTable::SkippedWithWarning;
+    }
+    let mut y_sets: Vec<ExternalDataSetJson> = Vec::with_capacity(sheet_meta.table.data_sets.len());
+    for ds_uid in &sheet_meta.table.data_sets {
+        let Some(Some(ds)) = load_opt_dataset_for_check(zip_index, id_index, Some(ds_uid.as_str())) else {
+            return LoadedArchiveTable::SkippedWithWarning;
+        };
+        y_sets.push(ds);
+    }
+    if !is_supported_external_table_plan(&sheet_meta, &y_sets) {
+        return LoadedArchiveTable::SkippedWithWarning;
+    }
+    let Ok(Some(csv_bytes)) = zip_index.read_entry(&csv_path) else {
+        return LoadedArchiveTable::SkippedWithWarning;
+    };
+    let Ok(csv_text) = String::from_utf8(csv_bytes) else {
+        return LoadedArchiveTable::SkippedWithWarning;
+    };
+    LoadedArchiveTable::Ready(Box::new(LoadedArchiveTableData { sheet_meta, x_set, y_sets, csv_text }))
+}
+
+#[cfg(feature = "docs-site")]
 fn verify_archive_data_layer_and_analyses(
     bytes: &[u8],
     record_id: &str,
@@ -4339,9 +4281,7 @@ fn verify_archive_data_layer_and_analyses(
     pipeline: &mut EnginePipelineSummary,
 ) {
     use curvebook_format::prism::import::external_archive_zip_limits;
-    use curvebook_format::prism::schema::{
-        ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, IdLookup, is_external_indexed_document,
-    };
+    use curvebook_format::prism::schema::{ArchiveIdIndex, ExternalDocumentIndex, is_external_indexed_document};
     use curvebook_format::zip::{ZipIndex, ZipReadOptions};
 
     let Ok(mut zip_index) = ZipIndex::from_bytes_with_options(bytes, external_archive_zip_limits(), ZipReadOptions::external_interop()) else {
@@ -4376,73 +4316,19 @@ fn verify_archive_data_layer_and_analyses(
     let mut data_set_positions = curvebook_format::ExternalDataSetPositions::new();
 
     for sheet_uid in &doc_index.data_sheet_ids {
-        let IdLookup::Found(sheet_path) = id_index.find_data_sheet_json(sheet_uid) else {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
-        };
-        let Ok(Some(sheet_bytes)) = zip_index.read_entry(&sheet_path) else {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
-        };
-        let Ok(sheet_val) = serde_json::from_slice::<Value>(&sheet_bytes) else {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
-        };
-        let Some(sheet_meta) = ExternalDataSheetJson::from_json(&sheet_val) else {
-            continue;
-        };
-        if sheet_meta.is_analysis_view() {
-            continue;
-        }
-        let Some(table_uid) = sheet_meta.table.uid.as_deref().filter(|s| !s.trim().is_empty()) else {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
-        };
-        let IdLookup::Found(csv_path) = id_index.find_table_csv(table_uid) else {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
-        };
-        let Some(x_set) = load_opt_dataset_for_check(&mut zip_index, &id_index, sheet_meta.table.x_data_set.as_deref()) else {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
-        };
-        if sheet_meta.table.row_titles_data_set.is_some()
-            && load_opt_dataset_for_check(&mut zip_index, &id_index, sheet_meta.table.row_titles_data_set.as_deref()).is_none()
+        let LoadedArchiveTableData { sheet_meta, x_set, y_sets, csv_text } = match load_archive_table_for_check(&mut zip_index, &id_index, sheet_uid)
         {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
-        }
-        let mut y_sets: Vec<ExternalDataSetJson> = Vec::with_capacity(sheet_meta.table.data_sets.len());
-        let mut missing_y = false;
-        for ds_uid in &sheet_meta.table.data_sets {
-            match load_opt_dataset_for_check(&mut zip_index, &id_index, Some(ds_uid.as_str())) {
-                Some(Some(ds)) => y_sets.push(ds),
-                _ => {
-                    missing_y = true;
-                    break;
-                }
+            LoadedArchiveTable::Ready(data) => *data,
+            LoadedArchiveTable::Ignored => continue,
+            LoadedArchiveTable::SkippedWithWarning => {
+                pipeline.archive_fidelity_tables_skipped_with_warning += 1;
+                continue;
             }
-        }
-        if missing_y {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
-        }
-        if !is_supported_external_table_plan(&sheet_meta, &y_sets) {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
-        }
-        let Ok(Some(csv_bytes)) = zip_index.read_entry(&csv_path) else {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
-        };
-        let Ok(csv_text) = std::str::from_utf8(&csv_bytes) else {
-            pipeline.archive_fidelity_tables_skipped_with_warning += 1;
-            continue;
         };
 
         let Some(imported_ds) = report.document.data_sheets.get(imported_ds_idx) else {
             file_diffs += 1;
-            *pipeline.archive_fidelity_diff_classes.entry(String::from("missing_imported_data_sheet")).or_insert(0) += 1;
+            bump_key(&mut pipeline.archive_fidelity_diff_classes, "missing_imported_data_sheet");
             break;
         };
         imported_ds_idx += 1;
@@ -4455,7 +4341,7 @@ fn verify_archive_data_layer_and_analyses(
             &sheet_meta,
             x_set.as_ref(),
             &y_sets,
-            csv_text,
+            &csv_text,
             imported_ds,
             &mut pipeline.archive_fidelity_diff_classes,
         );
@@ -4466,7 +4352,7 @@ fn verify_archive_data_layer_and_analyses(
 
     if imported_ds_idx != report.document.data_sheets.len() {
         file_diffs += 1;
-        *pipeline.archive_fidelity_diff_classes.entry(String::from("extra_imported_data_sheet")).or_insert(0) += 1;
+        bump_key(&mut pipeline.archive_fidelity_diff_classes, "extra_imported_data_sheet");
     }
 
     if file_diffs > 0 {
@@ -4492,96 +4378,68 @@ fn load_opt_dataset_for_check(
     let IdLookup::Found(path) = id_index.find_dataset_json(uid) else {
         return None;
     };
-    let Ok(Some(bytes)) = zip_index.read_entry(&path) else {
-        return None;
-    };
-    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
-        return None;
-    };
+    let bytes = zip_index.read_entry(&path).ok()??;
+    let val = serde_json::from_slice::<Value>(&bytes).ok()?;
     ExternalDataSetJson::from_json(&val).map(Some)
 }
 
 #[cfg(feature = "docs-site")]
-fn is_supported_external_table_plan(
-    sheet_meta: &curvebook_format::prism::schema::ExternalDataSheetJson,
-    y_sets: &[curvebook_format::prism::schema::ExternalDataSetJson],
-) -> bool {
-    use curvebook_doc::{SubcolumnMode, TableKind};
-    let kind = match sheet_meta.table.format.as_deref().map(str::trim) {
-        Some(f) if f.eq_ignore_ascii_case("xy") => TableKind::Xy,
-        Some(f) if f.eq_ignore_ascii_case("column") => TableKind::Column,
-        Some(f) if f.eq_ignore_ascii_case("grouped") => TableKind::Grouped,
-        Some(f) if f.eq_ignore_ascii_case("survival") => TableKind::Survival,
-        Some(f) if f.eq_ignore_ascii_case("contingency") => TableKind::Contingency,
-        Some(f) if f.eq_ignore_ascii_case("multivariable") => TableKind::MultipleVariables,
-        Some(f) if f.eq_ignore_ascii_case("nested") => TableKind::Nested,
-        Some(f) if f.eq_ignore_ascii_case("parts_of_whole") => TableKind::PartsOfWhole,
-        None | Some("") => {
-            if sheet_meta.table.x_data_set.is_some() {
-                TableKind::Xy
-            } else {
-                TableKind::Column
-            }
-        }
-        Some(_) => return false,
-    };
-    let raw_fmt = sheet_meta.table.data_format.as_deref().map(str::trim).unwrap_or("y_single");
-    let max_ds_reps = y_sets.iter().map(|ds| ds.replicates.len()).max().unwrap_or(0);
-    let mode = match raw_fmt.to_ascii_lowercase().as_str() {
-        "y_single" | "text" => {
-            if matches!(kind, TableKind::Grouped | TableKind::Nested) {
-                SubcolumnMode::RawReplicates(1)
-            } else {
-                SubcolumnMode::Single
-            }
-        }
-        "y_replicates" | "text_replicates" => {
-            let reps = match sheet_meta.table.replicates_count {
-                Some(0) => 0,
-                Some(n) => n.max(max_ds_reps),
-                None => max_ds_reps,
-            };
-            if reps == 0 {
-                return false;
-            }
-            if reps == 1 && !matches!(kind, TableKind::Grouped | TableKind::Nested) && !kind.allows_subcolumn_mode(SubcolumnMode::RawReplicates(1)) {
-                SubcolumnMode::Single
-            } else {
-                SubcolumnMode::RawReplicates(reps)
-            }
-        }
-        "y_sd_n" | "y_cv_n" => SubcolumnMode::MeanSdN,
-        "y_se_n" => SubcolumnMode::MeanSemN,
-        "y_sd" | "y_cv" => SubcolumnMode::MeanSd,
-        "y_se" => SubcolumnMode::MeanSem,
-        "y_high_low" | "y_plus_minus" => SubcolumnMode::MeanLowHigh,
-        _ => return false,
-    };
-    kind.allows_subcolumn_mode(mode)
-        || (kind == TableKind::Column && TableKind::Grouped.allows_subcolumn_mode(mode))
-        || (matches!(kind, TableKind::Grouped | TableKind::Nested) && mode == SubcolumnMode::Single)
+struct CsvLayoutSpec<'a> {
+    has_rt: bool,
+    rt_cols: usize,
+    x_fmt: &'a str,
+    x_csv_cols: usize,
 }
 
 #[cfg(feature = "docs-site")]
-#[allow(clippy::too_many_arguments)]
+struct CellCheckCounters<'a> {
+    cells_checked: usize,
+    diffs: usize,
+    diff_classes: &'a mut BTreeMap<String, usize>,
+}
+
+#[cfg(feature = "docs-site")]
+impl CellCheckCounters<'_> {
+    fn record_diff(&mut self, cls: &str) {
+        self.diffs += 1;
+        bump_key(self.diff_classes, cls);
+    }
+
+    fn check_cell(&mut self, exp: &curvebook_doc::Cell, act: &curvebook_doc::Cell, prefix: &str) {
+        use curvebook_doc::CellValue;
+
+        self.cells_checked += 1;
+        if exp.excluded != act.excluded {
+            self.diffs += 1;
+            bump_count(self.diff_classes, format!("{prefix}_excluded_mismatch"));
+        }
+        let vals_eq = match (&exp.value, &act.value) {
+            (CellValue::Empty, CellValue::Empty) => true,
+            (CellValue::Number(a), CellValue::Number(b)) => floats_close_1e12(*a, *b),
+            (CellValue::Text(a), CellValue::Text(b)) => a == b,
+            _ => false,
+        };
+        if !vals_eq {
+            self.diffs += 1;
+            bump_count(self.diff_classes, format!("{prefix}_value_mismatch"));
+        }
+    }
+}
+
+#[cfg(feature = "docs-site")]
 fn compare_external_csv_x_and_titles(
     sheet_meta: &curvebook_format::prism::schema::ExternalDataSheetJson,
     x_set: Option<&curvebook_format::prism::schema::ExternalDataSetJson>,
     records: &[Vec<String>],
     imported_ds: &curvebook_doc::DataSheet,
     csv_opts: &curvebook_format::csv::CsvOptions,
-    has_rt: bool,
-    rt_cols: usize,
-    x_fmt: &str,
-    x_csv_cols: usize,
-    cells_checked: &mut usize,
-    diffs: &mut usize,
-    diff_classes: &mut BTreeMap<String, usize>,
+    layout: &CsvLayoutSpec<'_>,
+    counters: &mut CellCheckCounters<'_>,
 ) {
-    use curvebook_doc::{Cell, MAX_TITLE_BYTES, TableArchetype, XColumnMode};
+    use curvebook_doc::{Cell, MAX_TITLE_BYTES, TableArchetype, XColumnMode, truncate_utf8_to_bytes};
     use curvebook_format::csv::parse_cell_token;
 
-    if has_rt {
+    if layout.has_rt {
         let imported_rt: &[String] = match &imported_ds.archetype {
             TableArchetype::Xy(t) => &t.row_titles,
             TableArchetype::Column(t) => &t.row_titles,
@@ -4593,54 +4451,47 @@ fn compare_external_csv_x_and_titles(
             TableArchetype::Nested(t) => &t.row_titles,
         };
         for (r, rec) in records.iter().enumerate() {
-            let expected = clamp_utf8_bytes(rec.first().map(String::as_str).unwrap_or("").trim(), MAX_TITLE_BYTES);
+            let expected = truncate_utf8_to_bytes(rec.first().map(String::as_str).unwrap_or("").trim(), MAX_TITLE_BYTES);
             let actual = imported_rt.get(r).map(String::as_str).unwrap_or("");
             if expected != actual {
-                *diffs += 1;
-                *diff_classes.entry(String::from("row_title_mismatch")).or_insert(0) += 1;
+                counters.record_diff("row_title_mismatch");
             }
         }
     }
 
     match &imported_ds.archetype {
-        TableArchetype::Xy(xy) if x_csv_cols > 0 => {
+        TableArchetype::Xy(xy) if layout.x_csv_cols > 0 => {
             let x_subs = xy.x_mode.subcolumn_count();
-            if x_subs != x_csv_cols {
-                *diffs += 1;
-                *diff_classes.entry(String::from("x_subcolumn_count_mismatch")).or_insert(0) += 1;
+            if x_subs != layout.x_csv_cols {
+                counters.record_diff("x_subcolumn_count_mismatch");
             }
             for (r, rec) in records.iter().enumerate() {
-                for s in 0..x_subs.min(x_csv_cols) {
-                    let raw = rec.get(rt_cols + s).map(String::as_str).unwrap_or("");
+                for s in 0..x_subs.min(layout.x_csv_cols) {
+                    let raw = rec.get(layout.rt_cols + s).map(String::as_str).unwrap_or("");
                     let mut exp = parse_cell_token(raw, csv_opts);
                     if x_set.and_then(|xs| xs.replicates.get(s)).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
                         exp.excluded = true;
                     }
                     let act = xy.x_cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty);
-                    *cells_checked += 1;
-                    check_cell_fidelity(&exp, &act, "x_cell", diffs, diff_classes);
+                    counters.check_cell(&exp, &act, "x_cell");
                 }
             }
         }
-        TableArchetype::Xy(xy) if sheet_meta.table.x_data_set.is_some() && x_fmt == "series" => {
+        TableArchetype::Xy(xy) if sheet_meta.table.x_data_set.is_some() && layout.x_fmt == "series" => {
             let rep = x_set.and_then(|s| s.replicates.first());
             let exp_start = rep.and_then(|r| r.start_value).unwrap_or(0.0);
             let exp_step = rep.and_then(|r| r.interval).unwrap_or(1.0);
             match xy.x_mode {
                 XColumnMode::GeneratedSequence { start, step, .. } => {
                     if !floats_close_1e12(start, exp_start) || !floats_close_1e12(step, exp_step) {
-                        *diffs += 1;
-                        *diff_classes.entry(String::from("x_series_params_mismatch")).or_insert(0) += 1;
+                        counters.record_diff("x_series_params_mismatch");
                     }
                 }
-                _ => {
-                    *diffs += 1;
-                    *diff_classes.entry(String::from("x_series_mode_mismatch")).or_insert(0) += 1;
-                }
+                _ => counters.record_diff("x_series_mode_mismatch"),
             }
         }
         TableArchetype::Survival(surv) if sheet_meta.table.x_data_set.is_some() => {
-            if x_fmt == "series" {
+            if layout.x_fmt == "series" {
                 let rep = x_set.and_then(|s| s.replicates.first());
                 let exp_start = rep.and_then(|r| r.start_value).unwrap_or(0.0);
                 let exp_step = rep.and_then(|r| r.interval).unwrap_or(1.0);
@@ -4648,19 +4499,17 @@ fn compare_external_csv_x_and_titles(
                     let val = exp_start + (r as f64) * exp_step;
                     let exp = if val.is_finite() { Cell::number(val) } else { Cell::empty() };
                     let act = surv.times.get(r).cloned().unwrap_or_else(Cell::empty);
-                    *cells_checked += 1;
-                    check_cell_fidelity(&exp, &act, "survival_time", diffs, diff_classes);
+                    counters.check_cell(&exp, &act, "survival_time");
                 }
             } else {
                 for (r, rec) in records.iter().enumerate() {
-                    let raw = rec.get(rt_cols).map(String::as_str).unwrap_or("");
+                    let raw = rec.get(layout.rt_cols).map(String::as_str).unwrap_or("");
                     let mut exp = parse_cell_token(raw, csv_opts);
                     if x_set.and_then(|xs| xs.replicates.first()).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
                         exp.excluded = true;
                     }
                     let act = surv.times.get(r).cloned().unwrap_or_else(Cell::empty);
-                    *cells_checked += 1;
-                    check_cell_fidelity(&exp, &act, "survival_time", diffs, diff_classes);
+                    counters.check_cell(&exp, &act, "survival_time");
                 }
             }
         }
@@ -4682,16 +4531,14 @@ fn compare_external_csv_against_datasheet(
 
     let csv_opts = CsvOptions { header_rows: 0, has_row_titles: false, parse_asterisk_exclusions: true, ..CsvOptions::csv() };
     let Ok(records) = parse_delimited_records(csv_text, &csv_opts) else {
-        *diff_classes.entry(String::from("csv_parse_error")).or_insert(0) += 1;
+        bump_key(diff_classes, "csv_parse_error");
         return (0, 1);
     };
 
-    let mut cells_checked = 0usize;
-    let mut diffs = 0usize;
+    let mut counters = CellCheckCounters { cells_checked: 0, diffs: 0, diff_classes };
     let expected_rows = records.len().max(1);
     if imported_ds.archetype.row_count() != expected_rows {
-        diffs += 1;
-        *diff_classes.entry(String::from("row_count_mismatch")).or_insert(0) += 1;
+        counters.record_diff("row_count_mismatch");
     }
     let has_rt = sheet_meta.table.row_titles_data_set.is_some();
     let rt_cols = usize::from(has_rt);
@@ -4714,21 +4561,9 @@ fn compare_external_csv_against_datasheet(
         }
     };
     let y_start = rt_cols + x_csv_cols;
+    let layout = CsvLayoutSpec { has_rt, rt_cols, x_fmt: &x_fmt, x_csv_cols };
 
-    compare_external_csv_x_and_titles(
-        sheet_meta,
-        x_set,
-        &records,
-        imported_ds,
-        &csv_opts,
-        has_rt,
-        rt_cols,
-        &x_fmt,
-        x_csv_cols,
-        &mut cells_checked,
-        &mut diffs,
-        diff_classes,
-    );
+    compare_external_csv_x_and_titles(sheet_meta, x_set, &records, imported_ds, &csv_opts, &layout, &mut counters);
 
     // 3. Verify Y datasets.
     let raw_fmt = sheet_meta.table.data_format.as_deref().map(str::trim).unwrap_or("y_single").to_ascii_lowercase();
@@ -4745,14 +4580,12 @@ fn compare_external_csv_against_datasheet(
 
     let mut verify_ds_columns = |cols: &[DataSetColumn], target_subs: usize, censored_code: Option<i64>| {
         if cols.len() != y_sets.len() {
-            diffs += 1;
-            *diff_classes.entry(String::from("y_column_count_mismatch")).or_insert(0) += 1;
+            counters.record_diff("y_column_count_mismatch");
         }
         let mut csv_col_base = y_start;
         for (col_idx, ds_meta) in y_sets.iter().enumerate() {
             let Some(act_col) = cols.get(col_idx) else {
-                diffs += 1;
-                *diff_classes.entry(String::from("missing_y_column")).or_insert(0) += 1;
+                counters.record_diff("missing_y_column");
                 break;
             };
             let ds_reps = ds_meta.replicates.len();
@@ -4760,8 +4593,7 @@ fn compare_external_csv_against_datasheet(
             let use_swap_3 = raw_fmt == "y_high_low" || (raw_fmt == "y_plus_minus" && ds_reps >= 3);
             let use_dup_2 = raw_fmt == "y_plus_minus" && !use_swap_3;
             if ((use_swap_3 || use_dup_2) && target_subs != 3) || (!use_swap_3 && !use_dup_2 && ds_width > target_subs) {
-                diffs += 1;
-                *diff_classes.entry(String::from("y_subcolumn_width_mismatch")).or_insert(0) += 1;
+                counters.record_diff("y_subcolumn_width_mismatch");
             }
 
             for (r, rec) in records.iter().enumerate() {
@@ -4771,16 +4603,14 @@ fn compare_external_csv_against_datasheet(
                     let c_minus = parse_ext_cell_for_check(rec, csv_col_base + 2, r, 2, ds_meta, false, &csv_opts);
                     for (s, exp) in [(0, &c0), (1, &c_minus), (2, &c_plus)] {
                         let act = act_col.cell(r, s).cloned().unwrap_or_else(Cell::empty);
-                        cells_checked += 1;
-                        check_cell_fidelity(exp, &act, "y_cell", &mut diffs, diff_classes);
+                        counters.check_cell(exp, &act, "y_cell");
                     }
                 } else if use_dup_2 {
                     let c0 = parse_ext_cell_for_check(rec, csv_col_base, r, 0, ds_meta, false, &csv_opts);
                     let c_err = parse_ext_cell_for_check(rec, csv_col_base + 1, r, 1, ds_meta, false, &csv_opts);
                     for (s, exp) in [(0, &c0), (1, &c_err), (2, &c_err)] {
                         let act = act_col.cell(r, s).cloned().unwrap_or_else(Cell::empty);
-                        cells_checked += 1;
-                        check_cell_fidelity(exp, &act, "y_cell", &mut diffs, diff_classes);
+                        counters.check_cell(exp, &act, "y_cell");
                     }
                 } else {
                     for s in 0..ds_width.min(target_subs) {
@@ -4793,8 +4623,7 @@ fn compare_external_csv_against_datasheet(
                             exp.value = CellValue::Number(cc as f64);
                         }
                         let act = act_col.cell(r, s).cloned().unwrap_or_else(Cell::empty);
-                        cells_checked += 1;
-                        check_cell_fidelity(&exp, &act, "y_cell", &mut diffs, diff_classes);
+                        counters.check_cell(&exp, &act, "y_cell");
                     }
                 }
             }
@@ -4811,50 +4640,43 @@ fn compare_external_csv_against_datasheet(
         TableArchetype::Survival(t) => verify_ds_columns(&t.cohorts, 1, Some(t.censored_code)),
         TableArchetype::MultipleVariables(mv) => {
             if mv.variables.len() != y_sets.len() {
-                diffs += 1;
-                *diff_classes.entry(String::from("mv_variable_count_mismatch")).or_insert(0) += 1;
+                counters.record_diff("mv_variable_count_mismatch");
             }
             let mut csv_col_base = y_start;
             for (col_idx, ds_meta) in y_sets.iter().enumerate() {
                 let Some(act_var) = mv.variables.get(col_idx) else {
-                    diffs += 1;
-                    *diff_classes.entry(String::from("missing_mv_variable")).or_insert(0) += 1;
+                    counters.record_diff("missing_mv_variable");
                     break;
                 };
                 let is_str = ds_meta.replicates.first().and_then(|r| r.value_type.as_deref()).is_some_and(|vt| vt.eq_ignore_ascii_case("string"));
                 for (r, rec) in records.iter().enumerate() {
                     let exp = parse_ext_cell_for_check(rec, csv_col_base, r, 0, ds_meta, is_str, &csv_opts);
                     let act = act_var.cells.get(r).cloned().unwrap_or_else(Cell::empty);
-                    cells_checked += 1;
-                    check_cell_fidelity(&exp, &act, "mv_cell", &mut diffs, diff_classes);
+                    counters.check_cell(&exp, &act, "mv_cell");
                 }
                 csv_col_base = csv_col_base.saturating_add(ds_meta.replicates.len().max(1));
             }
         }
         TableArchetype::Nested(nested) => {
             if nested.groups.len() != y_sets.len() {
-                diffs += 1;
-                *diff_classes.entry(String::from("nested_group_count_mismatch")).or_insert(0) += 1;
+                counters.record_diff("nested_group_count_mismatch");
             }
             let units = nested.groups.first().map_or(1, curvebook_doc::NestedGroupColumn::biological_unit_count).max(1);
             let mut csv_col_base = y_start;
             for (col_idx, ds_meta) in y_sets.iter().enumerate() {
                 let Some(act_grp) = nested.groups.get(col_idx) else {
-                    diffs += 1;
-                    *diff_classes.entry(String::from("missing_nested_group")).or_insert(0) += 1;
+                    counters.record_diff("missing_nested_group");
                     break;
                 };
                 let ds_width = if ds_meta.replicates.is_empty() { units } else { ds_meta.replicates.len() };
                 if ds_width > units {
-                    diffs += 1;
-                    *diff_classes.entry(String::from("nested_subcolumn_width_mismatch")).or_insert(0) += 1;
+                    counters.record_diff("nested_subcolumn_width_mismatch");
                 }
                 for (r, rec) in records.iter().enumerate() {
                     for s in 0..ds_width.min(units) {
                         let exp = parse_ext_cell_for_check(rec, csv_col_base + s, r, s, ds_meta, false, &csv_opts);
                         let act = act_grp.cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty);
-                        cells_checked += 1;
-                        check_cell_fidelity(&exp, &act, "nested_cell", &mut diffs, diff_classes);
+                        counters.check_cell(&exp, &act, "nested_cell");
                     }
                 }
                 csv_col_base = csv_col_base.saturating_add(ds_width);
@@ -4862,7 +4684,7 @@ fn compare_external_csv_against_datasheet(
         }
     }
 
-    (cells_checked, diffs)
+    (counters.cells_checked, counters.diffs)
 }
 
 #[cfg(feature = "docs-site")]
@@ -4892,49 +4714,11 @@ fn parse_ext_cell_for_check(
 }
 
 #[cfg(feature = "docs-site")]
-fn check_cell_fidelity(
-    exp: &curvebook_doc::Cell,
-    act: &curvebook_doc::Cell,
-    prefix: &str,
-    diffs: &mut usize,
-    diff_classes: &mut BTreeMap<String, usize>,
-) {
-    use curvebook_doc::CellValue;
-
-    if exp.excluded != act.excluded {
-        *diffs += 1;
-        *diff_classes.entry(format!("{prefix}_excluded_mismatch")).or_insert(0) += 1;
-    }
-    let vals_eq = match (&exp.value, &act.value) {
-        (CellValue::Empty, CellValue::Empty) => true,
-        (CellValue::Number(a), CellValue::Number(b)) => floats_close_1e12(*a, *b),
-        (CellValue::Text(a), CellValue::Text(b)) => a == b,
-        _ => false,
-    };
-    if !vals_eq {
-        *diffs += 1;
-        *diff_classes.entry(format!("{prefix}_value_mismatch")).or_insert(0) += 1;
-    }
-}
-
-#[cfg(feature = "docs-site")]
 fn floats_close_1e12(a: f64, b: f64) -> bool {
     let a = if a == 0.0 { 0.0 } else { a };
     let b = if b == 0.0 { 0.0 } else { b };
     let tol = 1e-12 * a.abs().max(b.abs()).max(1.0);
     (a - b).abs() <= tol
-}
-
-#[cfg(feature = "docs-site")]
-fn clamp_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s.get(..end).unwrap_or("")
 }
 
 #[cfg(feature = "docs-site")]
@@ -4970,6 +4754,34 @@ struct ArchiveSourceMaps<'a> {
 }
 
 #[cfg(feature = "docs-site")]
+fn read_analysis_json(
+    zip_index: &mut curvebook_format::zip::ZipIndex<'_>,
+    id_index: &curvebook_format::prism::schema::ArchiveIdIndex,
+    analysis_uid: &str,
+    filename: &str,
+) -> Option<Value> {
+    let curvebook_format::prism::schema::IdLookup::Found(path) = id_index.find_analysis_entry(analysis_uid, filename) else {
+        return None;
+    };
+    let bytes = zip_index.read_entry(&path).ok()??;
+    serde_json::from_slice::<Value>(&bytes).ok()
+}
+
+#[cfg(feature = "docs-site")]
+fn record_blocked_analysis(
+    diag_entry: &mut AnalysisClassDiagnosticSummary,
+    variant_label: String,
+    design_key: curvebook_format::AnalysisDesignKey,
+    reasons: &[String],
+) {
+    diag_entry.translated_blocked += 1;
+    diag_entry.variant_mut(variant_label, design_key).translated_blocked += 1;
+    for opt in reasons {
+        bump_count(&mut diag_entry.blocking_reason_classes, classify_blocking_option(opt));
+    }
+}
+
+#[cfg(feature = "docs-site")]
 fn run_archive_analysis_diagnostics(
     zip_index: &mut curvebook_format::zip::ZipIndex<'_>,
     id_index: &curvebook_format::prism::schema::ArchiveIdIndex,
@@ -4980,7 +4792,6 @@ fn run_archive_analysis_diagnostics(
     pipeline: &mut EnginePipelineSummary,
 ) {
     use curvebook_doc::{AnalysisSpec, ProjectDocument, ResultSheet, ResultStatus, SheetId};
-    use curvebook_format::prism::schema::IdLookup;
     use curvebook_format::{
         CACHED_SCALAR_LINKS, CachedTransformTable, cached_values_for_link, check_control_in_selection, check_source_sheet_option_compatibility,
         compare_recomputed_against_cached_results, compare_recomputed_transform_against_cached_table, count_analyzable_finite_cells,
@@ -4989,13 +4800,7 @@ fn run_archive_analysis_diagnostics(
     };
 
     for analysis_uid in &doc_index.analysis_sheet_ids {
-        let IdLookup::Found(sheet_path) = id_index.find_analysis_entry(analysis_uid, "sheet.json") else {
-            continue;
-        };
-        let Ok(Some(sheet_bytes)) = zip_index.read_entry(&sheet_path) else {
-            continue;
-        };
-        let Ok(sheet_val) = serde_json::from_slice::<Value>(&sheet_bytes) else {
+        let Some(sheet_val) = read_analysis_json(zip_index, id_index, analysis_uid, "sheet.json") else {
             continue;
         };
         let Some(sheet_obj) = sheet_val.as_object() else {
@@ -5023,13 +4828,9 @@ fn run_archive_analysis_diagnostics(
             continue;
         };
 
-        let params_val = match id_index.find_analysis_entry(analysis_uid, "parameters.json") {
-            IdLookup::Found(p) => zip_index.read_entry(&p).ok().flatten().and_then(|b| serde_json::from_slice::<Value>(&b).ok()),
-            _ => None,
-        };
-        let Some(params_val) = params_val else {
+        let Some(params_val) = read_analysis_json(zip_index, id_index, analysis_uid, "parameters.json") else {
             diag_entry.translated_blocked += 1;
-            *diag_entry.blocking_reason_classes.entry(String::from("missing_parameters_json")).or_insert(0) += 1;
+            bump_key(&mut diag_entry.blocking_reason_classes, "missing_parameters_json");
             continue;
         };
         let design_key = extract_analysis_design_key(&class_key, &params_val);
@@ -5049,16 +4850,7 @@ fn run_archive_analysis_diagnostics(
             translated.blocking_options.push(reason);
         }
         if !translated.blocking_options.is_empty() {
-            diag_entry.translated_blocked += 1;
-            diag_entry
-                .variants
-                .entry(variant_label.clone())
-                .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key.clone()), ..DesignVariantDiagnostic::default() })
-                .translated_blocked += 1;
-            for opt in &translated.blocking_options {
-                let cls = classify_blocking_option(opt);
-                *diag_entry.blocking_reason_classes.entry(cls).or_insert(0) += 1;
-            }
+            record_blocked_analysis(diag_entry, variant_label, design_key, &translated.blocking_options);
             continue;
         }
         diag_entry.translated_clean += 1;
@@ -5074,25 +4866,14 @@ fn run_archive_analysis_diagnostics(
         };
         if let Err(reason) = check_source_sheet_option_compatibility(&class_key, &params_val, source_ds) {
             diag_entry.translated_clean = diag_entry.translated_clean.saturating_sub(1);
-            diag_entry.translated_blocked += 1;
-            diag_entry
-                .variants
-                .entry(variant_label.clone())
-                .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key.clone()), ..DesignVariantDiagnostic::default() })
-                .translated_blocked += 1;
-            let cls = classify_blocking_option(&reason);
-            *diag_entry.blocking_reason_classes.entry(cls).or_insert(0) += 1;
+            record_blocked_analysis(diag_entry, variant_label, design_key, &[reason]);
             continue;
         }
 
         let is_transform_math = class_key.eq_ignore_ascii_case("TRNSFORM");
         let cached_transform_table =
             if is_transform_math { load_cached_transform_table(zip_index, id_index, analysis_uid, sheet_obj).ok().flatten() } else { None };
-        let results_val = match id_index.find_analysis_entry(analysis_uid, "results.json") {
-            IdLookup::Found(p) => zip_index.read_entry(&p).ok().flatten().and_then(|b| serde_json::from_slice::<Value>(&b).ok()),
-            _ => None,
-        }
-        .unwrap_or(Value::Null);
+        let results_val = read_analysis_json(zip_index, id_index, analysis_uid, "results.json").unwrap_or(Value::Null);
         let cached_link_values: usize = if let Some(ref tbl) = cached_transform_table {
             CachedTransformTable::finite_value_count(tbl)
         } else {
@@ -5123,87 +4904,78 @@ fn run_archive_analysis_diagnostics(
         match recompute_outcome {
             Err(_) => {
                 diag_entry.recompute_panics += 1;
-                diag_entry
-                    .variants
-                    .entry(variant_label)
-                    .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key), ..DesignVariantDiagnostic::default() })
-                    .recompute_panics += 1;
+                diag_entry.variant_mut(variant_label, design_key).recompute_panics += 1;
             }
-            Ok(Err(_)) => {
-                diag_entry.recomputed_failed += 1;
-                diag_entry
-                    .variants
-                    .entry(variant_label)
-                    .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key), ..DesignVariantDiagnostic::default() })
-                    .recomputed_failed += 1;
-            }
-            Ok(Ok(recomputed)) => {
-                if recomputed.status == ResultStatus::UpToDate {
-                    diag_entry.recomputed_ok += 1;
-                    let recomputed_val_count = if is_transform_math { count_analyzable_finite_cells(&recomputed) } else { recomputed.scalars.len() };
-                    diag_entry.recomputed_scalars_total = diag_entry.recomputed_scalars_total.saturating_add(recomputed_val_count);
-                    let cmp = if let Some(ref tbl) = cached_transform_table {
-                        let out_indices = resolve_transform_output_dataset_indices(
-                            sheet_obj,
-                            source_uid,
-                            &selected_data_sets,
-                            source_maps.data_set_positions,
-                            tbl.y_data_sets.len(),
-                        );
-                        compare_recomputed_transform_against_cached_table(
-                            &recomputed,
-                            tbl,
-                            &out_indices,
-                            row.absolute_tolerance,
-                            row.relative_tolerance,
-                        )
-                    } else {
-                        compare_recomputed_against_cached_results(
-                            &recomputed,
-                            &class_key,
-                            &results_val,
-                            row.absolute_tolerance,
-                            row.relative_tolerance,
-                        )
-                    };
-                    let pw_agreed = cmp.pairwise_compared_count.saturating_sub(cmp.pairwise_disagreements);
-                    let variant = diag_entry
-                        .variants
-                        .entry(variant_label)
-                        .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key), ..DesignVariantDiagnostic::default() });
-                    variant.recomputed_ok += 1;
-                    variant.pairwise_compared = variant.pairwise_compared.saturating_add(cmp.pairwise_compared_count);
-                    variant.pairwise_agreed = variant.pairwise_agreed.saturating_add(pw_agreed);
-                    if cmp.compared_count > 0 {
-                        variant.analyses_compared += 1;
-                        variant.source_records_compared.insert(record_id.to_owned());
-                        if cmp.disagreements.is_empty() {
-                            variant.analyses_fully_agreed += 1;
-                        }
-                    } else if cached_link_values > 0 {
-                        variant.cached_uncompared += 1;
-                    }
-                    for (key, n) in &cmp.compared_by_key {
-                        *diag_entry.compared_scalar_keys.entry(key.clone()).or_insert(0) += n;
-                    }
-                    diag_entry.scalars_compared = diag_entry.scalars_compared.saturating_add(cmp.compared_count);
-                    diag_entry.scalars_disagreed = diag_entry.scalars_disagreed.saturating_add(cmp.disagreements.len());
-                    diag_entry.scalars_agreed = diag_entry.scalars_agreed.saturating_add(cmp.compared_count.saturating_sub(cmp.disagreements.len()));
-                    diag_entry.pairwise_compared = diag_entry.pairwise_compared.saturating_add(cmp.pairwise_compared_count);
-                    diag_entry.pairwise_agreed = diag_entry.pairwise_agreed.saturating_add(pw_agreed);
-                    for d in &cmp.disagreements {
-                        *variant.disagreed_scalar_keys.entry(d.key.clone()).or_insert(0) += 1;
-                        *diag_entry.disagreed_scalar_keys.entry(d.key.clone()).or_insert(0) += 1;
-                    }
+            Ok(Ok(recomputed)) if recomputed.status == ResultStatus::UpToDate => {
+                diag_entry.recomputed_ok += 1;
+                let recomputed_val_count = if is_transform_math { count_analyzable_finite_cells(&recomputed) } else { recomputed.scalars.len() };
+                diag_entry.recomputed_scalars_total = diag_entry.recomputed_scalars_total.saturating_add(recomputed_val_count);
+                let cmp = if let Some(ref tbl) = cached_transform_table {
+                    let out_indices = resolve_transform_output_dataset_indices(
+                        sheet_obj,
+                        source_uid,
+                        &selected_data_sets,
+                        source_maps.data_set_positions,
+                        tbl.y_data_sets.len(),
+                    );
+                    compare_recomputed_transform_against_cached_table(&recomputed, tbl, &out_indices, row.absolute_tolerance, row.relative_tolerance)
                 } else {
-                    diag_entry.recomputed_failed += 1;
-                    diag_entry
-                        .variants
-                        .entry(variant_label)
-                        .or_insert_with(|| DesignVariantDiagnostic { design_key: Some(design_key), ..DesignVariantDiagnostic::default() })
-                        .recomputed_failed += 1;
+                    compare_recomputed_against_cached_results(&recomputed, &class_key, &results_val, row.absolute_tolerance, row.relative_tolerance)
+                };
+                let pw_agreed = cmp.pairwise_compared_count.saturating_sub(cmp.pairwise_disagreements);
+                let variant = diag_entry.variant_mut(variant_label, design_key);
+                variant.recomputed_ok += 1;
+                variant.pairwise_compared = variant.pairwise_compared.saturating_add(cmp.pairwise_compared_count);
+                variant.pairwise_agreed = variant.pairwise_agreed.saturating_add(pw_agreed);
+                if cmp.compared_count > 0 {
+                    variant.analyses_compared += 1;
+                    variant.source_records_compared.insert(record_id.to_owned());
+                    if cmp.disagreements.is_empty() {
+                        variant.analyses_fully_agreed += 1;
+                    }
+                } else if cached_link_values > 0 {
+                    variant.cached_uncompared += 1;
+                }
+                for d in &cmp.disagreements {
+                    bump_key(&mut variant.disagreed_scalar_keys, &d.key);
+                }
+                merge_counts(&mut diag_entry.compared_scalar_keys, &cmp.compared_by_key);
+                diag_entry.scalars_compared = diag_entry.scalars_compared.saturating_add(cmp.compared_count);
+                diag_entry.scalars_disagreed = diag_entry.scalars_disagreed.saturating_add(cmp.disagreements.len());
+                diag_entry.scalars_agreed = diag_entry.scalars_agreed.saturating_add(cmp.compared_count.saturating_sub(cmp.disagreements.len()));
+                diag_entry.pairwise_compared = diag_entry.pairwise_compared.saturating_add(cmp.pairwise_compared_count);
+                diag_entry.pairwise_agreed = diag_entry.pairwise_agreed.saturating_add(pw_agreed);
+                for d in &cmp.disagreements {
+                    bump_key(&mut diag_entry.disagreed_scalar_keys, &d.key);
                 }
             }
+            Ok(Err(_) | Ok(_)) => {
+                diag_entry.recomputed_failed += 1;
+                diag_entry.variant_mut(variant_label, design_key).recomputed_failed += 1;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "docs-site")]
+fn fold_conformance_report(
+    conf: &ConformanceReport,
+    conformant: &mut usize,
+    non_conformant: &mut usize,
+    violations: &mut BTreeMap<String, usize>,
+    insufficient: &mut BTreeMap<String, usize>,
+) {
+    if conf.has_non_conformant() {
+        *non_conformant += 1;
+        for v in &conf.violations {
+            bump_key(violations, v);
+        }
+    } else {
+        *conformant += 1;
+    }
+    for (feat, outcome) in &conf.feature_outcomes {
+        if matches!(outcome, FeatureOutcome::InsufficientCorpusCoverage { .. }) {
+            bump_key(insufficient, feat);
         }
     }
 }
@@ -5214,9 +4986,7 @@ fn evaluate_pzfx_corpus_conformance(
     reexported_candidates: &[(CandidateStructure, BTreeSet<String>)],
     out: &mut PzfxConformanceSummary,
 ) {
-    use curvebook_format::{
-        PZFX_FEATURE_CORPUS_COVERAGE, PzfxExportWarningKind, PzfxFeatureCoverageStatus, compare_pzfx_data_layer, export_pzfx_bytes, import_pzfx_bytes,
-    };
+    use curvebook_format::{PZFX_FEATURE_CORPUS_COVERAGE, PzfxFeatureCoverageStatus, compare_pzfx_data_layer, export_pzfx_bytes, import_pzfx_bytes};
 
     out.static_table_rows_total = PZFX_FEATURE_CORPUS_COVERAGE.len();
     for row in PZFX_FEATURE_CORPUS_COVERAGE {
@@ -5253,12 +5023,12 @@ fn evaluate_pzfx_corpus_conformance(
     for (case_label, doc) in synthetic_docs {
         let Ok(rep1) = export_pzfx_bytes(&doc) else {
             out.synthetic_non_conformant_cases += 1;
-            *out.synthetic_violations.entry(format!("synthetic_export_failed:{case_label}")).or_insert(0) += 1;
+            bump_count(&mut out.synthetic_violations, format!("synthetic_export_failed:{case_label}"));
             continue;
         };
         let Ok(rep2) = export_pzfx_bytes(&doc) else {
             out.synthetic_non_conformant_cases += 1;
-            *out.synthetic_violations.entry(format!("synthetic_export2_failed:{case_label}")).or_insert(0) += 1;
+            bump_count(&mut out.synthetic_violations, format!("synthetic_export2_failed:{case_label}"));
             continue;
         };
         if rep1.bytes == rep2.bytes {
@@ -5273,61 +5043,71 @@ fn evaluate_pzfx_corpus_conformance(
                     out.synthetic_roundtrip_diffs += 1;
                     for d in &diff.differences {
                         let cls = classify_pzfx_diff_location(&d.location);
-                        *out.synthetic_violations.entry(format!("synthetic_roundtrip_diff:{case_label}:{cls}")).or_insert(0) += 1;
+                        bump_count(&mut out.synthetic_violations, format!("synthetic_roundtrip_diff:{case_label}:{cls}"));
                     }
                 }
             }
             Err(_) => {
                 out.synthetic_roundtrip_diffs += 1;
-                *out.synthetic_violations.entry(format!("synthetic_reimport_failed:{case_label}")).or_insert(0) += 1;
+                bump_count(&mut out.synthetic_violations, format!("synthetic_reimport_failed:{case_label}"));
             }
         }
 
-        let mut warned_insufficient = BTreeSet::new();
-        for w in &rep1.warnings {
-            if w.kind == PzfxExportWarningKind::InsufficientCorpusCoverage
-                && let Some(feat) = extract_backtick_feature(&w.message)
-            {
-                warned_insufficient.insert(feat);
-            }
-        }
+        let warned_insufficient = collect_warned_insufficient(&rep1.warnings, None);
         let Some(obs) = observe_pzfx_bytes(&rep1.bytes, "synthetic", "unix:0", "synthetic", "synthetic:0", "internal") else {
             out.synthetic_non_conformant_cases += 1;
-            *out.synthetic_violations.entry(format!("synthetic_observe_failed:{case_label}")).or_insert(0) += 1;
+            bump_count(&mut out.synthetic_violations, format!("synthetic_observe_failed:{case_label}"));
             continue;
         };
         let cand = candidate_from_pzfx_observation(&obs);
         let conf = check_conformance_with_warned_gaps(pzfx_profile, &cand, &warned_insufficient);
-        if conf.has_non_conformant() {
-            out.synthetic_non_conformant_cases += 1;
-            for v in &conf.violations {
-                *out.synthetic_violations.entry(v.clone()).or_insert(0) += 1;
-            }
-        } else {
-            out.synthetic_conformant_cases += 1;
-        }
-        for (feat, outcome) in &conf.feature_outcomes {
-            if matches!(outcome, FeatureOutcome::InsufficientCorpusCoverage { .. }) {
-                *out.synthetic_insufficient_features.entry(feat.clone()).or_insert(0) += 1;
-            }
-        }
+        fold_conformance_report(
+            &conf,
+            &mut out.synthetic_conformant_cases,
+            &mut out.synthetic_non_conformant_cases,
+            &mut out.synthetic_violations,
+            &mut out.synthetic_insufficient_features,
+        );
     }
 
     // 3. Re-exported real corpus `.pzfx` files checked against `pzfx_profile`.
     out.reexported_files_checked = reexported_candidates.len();
     for (cand, warned_insufficient) in reexported_candidates {
         let conf = check_conformance_with_warned_gaps(pzfx_profile, cand, warned_insufficient);
-        if conf.has_non_conformant() {
-            out.reexported_non_conformant_files += 1;
-            for v in &conf.violations {
-                *out.reexported_violations.entry(v.clone()).or_insert(0) += 1;
-            }
-        } else {
-            out.reexported_conformant_files += 1;
+        fold_conformance_report(
+            &conf,
+            &mut out.reexported_conformant_files,
+            &mut out.reexported_non_conformant_files,
+            &mut out.reexported_violations,
+            &mut out.reexported_insufficient_features,
+        );
+    }
+}
+
+#[cfg(feature = "docs-site")]
+fn single_sheet_doc(proj_title: &str, sheet_title: &str, archetype: curvebook_doc::TableArchetype) -> Option<curvebook_doc::ProjectDocument> {
+    let mut doc = curvebook_doc::ProjectDocument::new(proj_title).ok()?;
+    doc.add_data_sheet(curvebook_doc::DataSheet::new("Table0", sheet_title, archetype).ok()?).ok()?;
+    Some(doc)
+}
+
+#[cfg(feature = "docs-site")]
+fn fill_datasets(
+    cols: &mut [curvebook_doc::DataSetColumn],
+    rows: usize,
+    subs: usize,
+    title_prefix: Option<&str>,
+    mut cell_fn: impl FnMut(usize, usize, usize) -> curvebook_doc::Cell,
+) {
+    for (c, ds) in cols.iter_mut().enumerate() {
+        if let Some(prefix) = title_prefix {
+            ds.title = format!("{prefix} {}", c + 1);
         }
-        for (feat, outcome) in &conf.feature_outcomes {
-            if matches!(outcome, FeatureOutcome::InsufficientCorpusCoverage { .. }) {
-                *out.reexported_insufficient_features.entry(feat.clone()).or_insert(0) += 1;
+        for r in 0..rows {
+            for s in 0..subs {
+                if let Some(slot) = ds.cell_mut(r, s) {
+                    *slot = cell_fn(c, r, s);
+                }
             }
         }
     }
@@ -5344,9 +5124,7 @@ fn build_synthetic_pzfx_conformance_suite() -> Vec<(&'static str, curvebook_doc:
 
 #[cfg(feature = "docs-site")]
 fn push_synthetic_xy_and_column_cases(cases: &mut Vec<(&'static str, curvebook_doc::ProjectDocument)>) {
-    use curvebook_doc::{
-        Cell, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode, XyTable,
-    };
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
 
     let all_subcol_modes: &[(&'static str, SubcolumnMode)] = &[
         ("single", SubcolumnMode::Single),
@@ -5362,13 +5140,32 @@ fn push_synthetic_xy_and_column_cases(cases: &mut Vec<(&'static str, curvebook_d
     ];
 
     for &(tag, mode) in all_subcol_modes {
-        if let Some(doc) = make_synthetic_xy_doc(mode) {
-            cases.push((tag, doc));
+        if let Ok(mut xy) = XyTable::new(mode, 2, 3) {
+            xy.x_title = String::from("Dose");
+            xy.x_display_decimals = Some(2);
+            for (r, row) in xy.x_cells.iter_mut().take(3).enumerate() {
+                if let Some(slot) = row.first_mut() {
+                    *slot = Cell::number((r + 1) as f64);
+                }
+            }
+            for ds in &mut xy.data_sets {
+                ds.display_decimals = Some(3);
+            }
+            fill_datasets(&mut xy.data_sets, 3, mode.subcolumn_count(), Some("Series"), |c, r, s| {
+                if r == 2 && s == 0 && c == 0 { Cell::excluded_number(10.0 + (r + c + s) as f64) } else { Cell::number(5.0 + (r * 2 + c + s) as f64) }
+            });
+            if let Some(doc) = single_sheet_doc("Synthetic XY", "XY Study", TableArchetype::Xy(xy)) {
+                cases.push((tag, doc));
+            }
         }
-        if !matches!(mode, SubcolumnMode::RawReplicates(_))
-            && let Some(doc) = make_synthetic_column_doc(mode)
-        {
-            cases.push((tag, doc));
+        if !matches!(mode, SubcolumnMode::RawReplicates(_)) {
+            let hint = if mode.is_pre_summarized() { ColumnDesignHint::PrecomputedError } else { ColumnDesignHint::UnpairedReplicates };
+            if let Ok(mut col) = ColumnTable::new_with_subcolumns(hint, mode, 2, 3) {
+                fill_datasets(&mut col.data_sets, 3, mode.subcolumn_count(), Some("Group"), |c, r, s| Cell::number(20.0 + (r + c + s) as f64));
+                if let Some(doc) = single_sheet_doc("Synthetic Column", "Column Study", TableArchetype::Column(col)) {
+                    cases.push((tag, doc));
+                }
+            }
         }
     }
 
@@ -5379,81 +5176,26 @@ fn push_synthetic_xy_and_column_cases(cases: &mut Vec<(&'static str, curvebook_d
         ("xy_x_err_sem", XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem }),
     ];
     for (tag, x_mode) in x_mode_specs {
-        if let Ok(mut doc) = ProjectDocument::new("Synthetic XY XMode")
-            && let Ok(mut xy) = XyTable::new_with_x_mode(x_mode.clone(), SubcolumnMode::Single, 1, 3)
-        {
+        if let Ok(mut xy) = XyTable::new_with_x_mode(x_mode.clone(), SubcolumnMode::Single, 1, 3) {
             xy.x_title = String::from("Time");
-            for r in 0..3 {
-                for s in 0..x_mode.subcolumn_count() {
-                    if let Some(slot) = xy.x_cells.get_mut(r).and_then(|row| row.get_mut(s)) {
-                        *slot = Cell::number((r + 1) as f64 + 0.1 * (s as f64));
-                    }
-                }
-                if let Some(slot) = xy.data_sets.first_mut().and_then(|c| c.cell_mut(r, 0)) {
-                    *slot = Cell::number(10.0 + (r as f64));
+            for (r, row) in xy.x_cells.iter_mut().take(3).enumerate() {
+                for (s, slot) in row.iter_mut().take(x_mode.subcolumn_count()).enumerate() {
+                    *slot = Cell::number((r + 1) as f64 + 0.1 * (s as f64));
                 }
             }
-            if let Ok(sheet) = DataSheet::new("Table0", "XY XMode", TableArchetype::Xy(xy))
-                && doc.add_data_sheet(sheet).is_ok()
-            {
+            fill_datasets(&mut xy.data_sets, 3, 1, None, |_, r, _| Cell::number(10.0 + (r as f64)));
+            if let Some(doc) = single_sheet_doc("Synthetic XY XMode", "XY XMode", TableArchetype::Xy(xy)) {
                 cases.push((tag, doc));
             }
         }
-    }
-
-    fn make_synthetic_xy_doc(mode: SubcolumnMode) -> Option<ProjectDocument> {
-        let mut doc = ProjectDocument::new("Synthetic XY").ok()?;
-        let mut xy = XyTable::new(mode, 2, 3).ok()?;
-        xy.x_title = String::from("Dose");
-        xy.x_display_decimals = Some(2);
-        for r in 0..3 {
-            if let Some(slot) = xy.x_cells.get_mut(r).and_then(|row| row.first_mut()) {
-                *slot = Cell::number((r + 1) as f64);
-            }
-        }
-        for (c, ds) in xy.data_sets.iter_mut().enumerate() {
-            ds.title = format!("Series {}", c + 1);
-            ds.display_decimals = Some(3);
-            for r in 0..3 {
-                for s in 0..mode.subcolumn_count() {
-                    if let Some(cell) = ds.cell_mut(r, s) {
-                        *cell = if r == 2 && s == 0 && c == 0 {
-                            Cell::excluded_number(10.0 + (r + c + s) as f64)
-                        } else {
-                            Cell::number(5.0 + (r * 2 + c + s) as f64)
-                        };
-                    }
-                }
-            }
-        }
-        doc.add_data_sheet(DataSheet::new("Table0", "XY Study", TableArchetype::Xy(xy)).ok()?).ok()?;
-        Some(doc)
-    }
-
-    fn make_synthetic_column_doc(mode: SubcolumnMode) -> Option<ProjectDocument> {
-        let hint = if mode.is_pre_summarized() { ColumnDesignHint::PrecomputedError } else { ColumnDesignHint::UnpairedReplicates };
-        let mut doc = ProjectDocument::new("Synthetic Column").ok()?;
-        let mut col = ColumnTable::new_with_subcolumns(hint, mode, 2, 3).ok()?;
-        for (c, ds) in col.data_sets.iter_mut().enumerate() {
-            ds.title = format!("Group {}", c + 1);
-            for r in 0..3 {
-                for s in 0..mode.subcolumn_count() {
-                    if let Some(slot) = ds.cell_mut(r, s) {
-                        *slot = Cell::number(20.0 + (r + c + s) as f64);
-                    }
-                }
-            }
-        }
-        doc.add_data_sheet(DataSheet::new("Table0", "Column Study", TableArchetype::Column(col)).ok()?).ok()?;
-        Some(doc)
     }
 }
 
 #[cfg(feature = "docs-site")]
 fn push_synthetic_grouped_and_other_archetypes(cases: &mut Vec<(&'static str, curvebook_doc::ProjectDocument)>) {
     use curvebook_doc::{
-        Cell, ContingencyTable, DataSheet, GroupedTable, MultipleVariablesTable, NestedTable, PartsOfWholeTable, ProjectDocument, SubcolumnMode,
-        SurvivalTable, TableArchetype, VariableRole,
+        Cell, ContingencyTable, GroupedTable, MultipleVariablesTable, NestedTable, PartsOfWholeTable, SubcolumnMode, SurvivalTable, TableArchetype,
+        VariableRole,
     };
 
     for &(tag, mode) in &[
@@ -5462,71 +5204,31 @@ fn push_synthetic_grouped_and_other_archetypes(cases: &mut Vec<(&'static str, cu
         ("grouped_sdn", SubcolumnMode::MeanSdN),
         ("grouped_sen", SubcolumnMode::MeanSemN),
     ] {
-        if let Some(doc) = make_grouped_doc(mode) {
-            cases.push((tag, doc));
-        }
-    }
-    if let Some(doc) = make_contingency_doc() {
-        cases.push(("contingency", doc));
-    }
-    if let Some(doc) = make_survival_doc() {
-        cases.push(("survival", doc));
-    }
-    if let Some(doc) = make_parts_doc() {
-        cases.push(("parts_of_whole", doc));
-    }
-    if let Some(doc) = make_mv_doc() {
-        cases.push(("multivariable", doc));
-    }
-    if let Some(doc) = make_nested_doc() {
-        cases.push(("nested", doc));
-    }
-
-    fn make_grouped_doc(mode: SubcolumnMode) -> Option<ProjectDocument> {
-        let mut doc = ProjectDocument::new("Synthetic Grouped").ok()?;
-        let mut grp = GroupedTable::new(mode, 2, 2).ok()?;
-        grp.row_titles = vec![String::from("Control"), String::from("Treated")];
-        for (c, ds) in grp.data_sets.iter_mut().enumerate() {
-            ds.title = format!("Dose {}", c + 1);
-            if mode.subcolumn_count() > 1 {
-                ds.subcolumn_titles = (0..mode.subcolumn_count()).map(|s| format!("Sub {}", s + 1)).collect();
-            }
-            for r in 0..2 {
-                for s in 0..mode.subcolumn_count() {
-                    if let Some(slot) = ds.cell_mut(r, s) {
-                        *slot = Cell::number(30.0 + (r + c + s) as f64);
-                    }
+        if let Ok(mut grp) = GroupedTable::new(mode, 2, 2) {
+            grp.row_titles = vec![String::from("Control"), String::from("Treated")];
+            let subs = mode.subcolumn_count();
+            if subs > 1 {
+                for ds in &mut grp.data_sets {
+                    ds.subcolumn_titles = (0..subs).map(|s| format!("Sub {}", s + 1)).collect();
                 }
             }
+            fill_datasets(&mut grp.data_sets, 2, subs, Some("Dose"), |c, r, s| Cell::number(30.0 + (r + c + s) as f64));
+            if let Some(doc) = single_sheet_doc("Synthetic Grouped", "Grouped Study", TableArchetype::Grouped(grp)) {
+                cases.push((tag, doc));
+            }
         }
-        doc.add_data_sheet(DataSheet::new("Table0", "Grouped Study", TableArchetype::Grouped(grp)).ok()?).ok()?;
-        Some(doc)
     }
-
-    fn make_contingency_doc() -> Option<ProjectDocument> {
-        let mut doc = ProjectDocument::new("Synthetic Contingency").ok()?;
-        let mut cont = ContingencyTable::new(2, 2).ok()?;
+    if let Ok(mut cont) = ContingencyTable::new(2, 2) {
         cont.row_titles = vec![String::from("Positive"), String::from("Negative")];
-        for (c, ds) in cont.data_sets.iter_mut().enumerate() {
-            ds.title = format!("Arm {}", c + 1);
-            for r in 0..2 {
-                if let Some(slot) = ds.cell_mut(r, 0) {
-                    *slot = Cell::number((10 + c * 5 + r * 3) as f64);
-                }
-            }
+        fill_datasets(&mut cont.data_sets, 2, 1, Some("Arm"), |c, r, _| Cell::number((10 + c * 5 + r * 3) as f64));
+        if let Some(doc) = single_sheet_doc("Synthetic Contingency", "Contingency", TableArchetype::Contingency(cont)) {
+            cases.push(("contingency", doc));
         }
-        doc.add_data_sheet(DataSheet::new("Table0", "Contingency", TableArchetype::Contingency(cont)).ok()?).ok()?;
-        Some(doc)
     }
-
-    fn make_survival_doc() -> Option<ProjectDocument> {
-        let mut doc = ProjectDocument::new("Synthetic Survival").ok()?;
-        let mut surv = SurvivalTable::new(2, 3).ok()?;
+    if let Ok(mut surv) = SurvivalTable::new(2, 3) {
         surv.time_title = String::from("Days");
-        for (r, t) in [5.0, 12.0, 20.0].into_iter().enumerate() {
-            if let Some(slot) = surv.times.get_mut(r) {
-                *slot = Cell::number(t);
-            }
+        for (slot, t) in surv.times.iter_mut().zip([5.0, 12.0, 20.0]) {
+            *slot = Cell::number(t);
         }
         if let Some(slot) = surv.cohorts.first_mut().and_then(|c| c.cell_mut(0, 0)) {
             *slot = Cell::number(1.0);
@@ -5534,66 +5236,46 @@ fn push_synthetic_grouped_and_other_archetypes(cases: &mut Vec<(&'static str, cu
         if let Some(slot) = surv.cohorts.get_mut(1).and_then(|c| c.cell_mut(1, 0)) {
             *slot = Cell::number(0.0);
         }
-        doc.add_data_sheet(DataSheet::new("Table0", "Survival", TableArchetype::Survival(surv)).ok()?).ok()?;
-        Some(doc)
-    }
-
-    fn make_parts_doc() -> Option<ProjectDocument> {
-        let mut doc = ProjectDocument::new("Synthetic PartsOfWhole").ok()?;
-        let mut pow = PartsOfWholeTable::new(1, 3).ok()?;
-        pow.slice_labels = vec![String::from("A"), String::from("B"), String::from("C")];
-        for (r, v) in [25.0, 50.0, 25.0].into_iter().enumerate() {
-            if let Some(slot) = pow.data_sets.first_mut().and_then(|c| c.cell_mut(r, 0)) {
-                *slot = Cell::number(v);
-            }
+        if let Some(doc) = single_sheet_doc("Synthetic Survival", "Survival", TableArchetype::Survival(surv)) {
+            cases.push(("survival", doc));
         }
-        doc.add_data_sheet(DataSheet::new("Table0", "Parts", TableArchetype::PartsOfWhole(pow)).ok()?).ok()?;
-        Some(doc)
     }
-
-    fn make_mv_doc() -> Option<ProjectDocument> {
-        let mut doc = ProjectDocument::new("Synthetic MV").ok()?;
-        let mut mv = MultipleVariablesTable::new(2, 2).ok()?;
+    if let Ok(mut pow) = PartsOfWholeTable::new(1, 3) {
+        pow.slice_labels = vec![String::from("A"), String::from("B"), String::from("C")];
+        let vals = [25.0, 50.0, 25.0];
+        fill_datasets(&mut pow.data_sets, 3, 1, None, |_, r, _| Cell::number(vals.get(r).copied().unwrap_or(0.0)));
+        if let Some(doc) = single_sheet_doc("Synthetic PartsOfWhole", "Parts", TableArchetype::PartsOfWhole(pow)) {
+            cases.push(("parts_of_whole", doc));
+        }
+    }
+    if let Ok(mut mv) = MultipleVariablesTable::new(2, 2) {
         if let Some(v0) = mv.variables.first_mut() {
             v0.title = String::from("Age");
             v0.role = VariableRole::Continuous;
-            if let Some(c0) = v0.cells.first_mut() {
-                *c0 = Cell::number(34.0);
-            }
-            if let Some(c1) = v0.cells.get_mut(1) {
-                *c1 = Cell::number(41.0);
-            }
+            v0.cells = vec![Cell::number(34.0), Cell::number(41.0)];
         }
         if let Some(v1) = mv.variables.get_mut(1) {
             v1.title = String::from("Cohort");
             v1.role = VariableRole::Categorical;
-            if let Some(c0) = v1.cells.first_mut() {
-                *c0 = Cell::text("Alpha");
-            }
-            if let Some(c1) = v1.cells.get_mut(1) {
-                *c1 = Cell::text("Beta");
-            }
+            v1.cells = vec![Cell::text("Alpha"), Cell::text("Beta")];
         }
-        doc.add_data_sheet(DataSheet::new("Table0", "Multivariable", TableArchetype::MultipleVariables(mv)).ok()?).ok()?;
-        Some(doc)
+        if let Some(doc) = single_sheet_doc("Synthetic MV", "Multivariable", TableArchetype::MultipleVariables(mv)) {
+            cases.push(("multivariable", doc));
+        }
     }
-
-    fn make_nested_doc() -> Option<ProjectDocument> {
-        let mut doc = ProjectDocument::new("Synthetic Nested").ok()?;
-        let mut nested = NestedTable::new(2, 3, 2).ok()?;
+    if let Ok(mut nested) = NestedTable::new(2, 3, 2) {
         for (g, grp) in nested.groups.iter_mut().enumerate() {
             grp.title = format!("Arm {}", g + 1);
             grp.subcolumn_titles = vec![format!("A{g}U1"), format!("A{g}U2"), format!("A{g}U3")];
-            for r in 0..2 {
-                for s in 0..3 {
-                    if let Some(slot) = grp.cells.get_mut(r).and_then(|row| row.get_mut(s)) {
-                        *slot = Cell::number((10 + g * 5 + r + s) as f64);
-                    }
+            for (r, row) in grp.cells.iter_mut().take(2).enumerate() {
+                for (s, slot) in row.iter_mut().take(3).enumerate() {
+                    *slot = Cell::number((10 + g * 5 + r + s) as f64);
                 }
             }
         }
-        doc.add_data_sheet(DataSheet::new("Table0", "Nested", TableArchetype::Nested(nested)).ok()?).ok()?;
-        Some(doc)
+        if let Some(doc) = single_sheet_doc("Synthetic Nested", "Nested", TableArchetype::Nested(nested)) {
+            cases.push(("nested", doc));
+        }
     }
 }
 
@@ -5605,36 +5287,27 @@ fn push_synthetic_metadata_and_wide_cases(cases: &mut Vec<(&'static str, curvebo
     };
     use curvebook_palette::Rgba8;
 
-    if let Some(doc) = make_rich_metadata_doc() {
-        cases.push(("rich_metadata", doc));
-    }
-    if let Some(doc) = make_wide_column_doc("Synthetic HugeTable", "Huge", 105) {
-        cases.push(("huge_table", doc));
-    }
-    if let Some(doc) = make_wide_column_doc("Synthetic Table1024", "Wide", 257) {
-        cases.push(("table1024", doc));
-    }
-
-    fn make_rich_metadata_doc() -> Option<ProjectDocument> {
+    let rich = (|| -> Option<ProjectDocument> {
         let mut doc = ProjectDocument::new("Synthetic Rich Metadata").ok()?;
         let mut info0 = InfoSheet::new_preseeded("Info0", "Project Info").ok()?;
         let mut info1 = InfoSheet::new_preseeded("Info1", "Table Info").ok()?;
         let mut xy = XyTable::new(SubcolumnMode::MeanSd, 1, 2).ok()?;
         info0.notes_markdown = String::from("Primary notes");
-        info0.constants.clear();
-        info0.constants.push(InfoConstant::new("Experiment Date", ConstantValue::Date(String::from("2026-11-26")), None).ok()?);
-        info0.constants.push(InfoConstant::new("Lot", ConstantValue::Number(42.0), None).ok()?);
+        info0.constants = vec![
+            InfoConstant::new("Experiment Date", ConstantValue::Date(String::from("2026-11-26")), None).ok()?,
+            InfoConstant::new("Lot", ConstantValue::Number(42.0), None).ok()?,
+        ];
         info1.notes_markdown = String::from("Embedded info notes");
-        info1.constants.clear();
-        info1.constants.push(InfoConstant::new("Protocol", ConstantValue::Text(String::from("Standard")), None).ok()?);
+        info1.constants = vec![InfoConstant::new("Protocol", ConstantValue::Text(String::from("Standard")), None).ok()?];
         if let Some(slot) = xy.x_cells.first_mut().and_then(|row| row.first_mut()) {
             *slot = Cell::number(1.0);
         }
-        if let Some(slot) = xy.data_sets.first_mut().and_then(|c| c.cell_mut(0, 0)) {
-            *slot = Cell::number(12.0);
-        }
-        if let Some(slot) = xy.data_sets.first_mut().and_then(|c| c.cell_mut(0, 1)) {
-            *slot = Cell::number(1.5);
+        if let Some(ds) = xy.data_sets.first_mut() {
+            for (s, v) in [(0, 12.0), (1, 1.5)] {
+                if let Some(slot) = ds.cell_mut(0, s) {
+                    *slot = Cell::number(v);
+                }
+            }
         }
         let mut sheet = DataSheet::new("Table0", "**Bold** *Italic* H~2~O x^2^", TableArchetype::Xy(xy)).ok()?;
         sheet.color_tag = Some(Rgba8::rgb(255, 255, 0));
@@ -5645,18 +5318,19 @@ fn push_synthetic_metadata_and_wide_cases(cases: &mut Vec<(&'static str, curvebo
         doc.add_data_sheet(sheet).ok()?;
         let _ = doc.select_in_navigator(&SheetId::new("Info0"));
         Some(doc)
+    })();
+    if let Some(doc) = rich {
+        cases.push(("rich_metadata", doc));
     }
-
-    fn make_wide_column_doc(proj_title: &str, sheet_title: &str, col_count: usize) -> Option<ProjectDocument> {
-        let mut doc = ProjectDocument::new(proj_title).ok()?;
-        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, col_count, 1).ok()?;
-        for (idx, ds) in col.data_sets.iter_mut().enumerate() {
-            if let Some(slot) = ds.cell_mut(0, 0) {
-                *slot = Cell::number(idx as f64);
+    for (tag, proj_title, sheet_title, col_count) in
+        [("huge_table", "Synthetic HugeTable", "Huge", 105), ("table1024", "Synthetic Table1024", "Wide", 257)]
+    {
+        if let Ok(mut col) = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, col_count, 1) {
+            fill_datasets(&mut col.data_sets, 1, 1, None, |c, _, _| Cell::number(c as f64));
+            if let Some(doc) = single_sheet_doc(proj_title, sheet_title, TableArchetype::Column(col)) {
+                cases.push((tag, doc));
             }
         }
-        doc.add_data_sheet(DataSheet::new("Table0", sheet_title, TableArchetype::Column(col)).ok()?).ok()?;
-        Some(doc)
     }
 }
 
@@ -5688,6 +5362,12 @@ fn format_error_class(err: &curvebook_format::FormatError) -> &'static str {
     }
 }
 
+fn write_pretty_json(path: &Path, val: &Value, label: &str) -> Result<(), String> {
+    let mut txt = serde_json::to_string_pretty(val).map_err(|e| format!("serialize {label}: {e}"))?;
+    txt.push('\n');
+    write_atomic(path, txt.as_bytes()).map_err(|e| format!("write {label}: {e}"))
+}
+
 fn write_observation_ledger(
     dir: &Path,
     summary: &CorpusRunSummary,
@@ -5697,22 +5377,11 @@ fn write_observation_ledger(
     archive_profile: &DialectProfile,
 ) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("create ledger dir: {e}"))?;
-    let mut summary_txt = serde_json::to_string_pretty(&summary.to_json()).map_err(|e| format!("serialize summary: {e}"))?;
-    summary_txt.push('\n');
-    write_atomic(&dir.join("summary.json"), summary_txt.as_bytes()).map_err(|e| format!("write summary.json: {e}"))?;
-
+    write_pretty_json(&dir.join("summary.json"), &summary.to_json(), "summary.json")?;
     write_jsonl(&dir.join("pzfx-observations.jsonl"), pzfx_records)?;
     write_jsonl(&dir.join("archive-observations.jsonl"), archive_records)?;
-
-    let mut pzfx_prof_txt = serde_json::to_string_pretty(&pzfx_profile.to_json()).map_err(|e| format!("serialize pzfx profile: {e}"))?;
-    pzfx_prof_txt.push('\n');
-    write_atomic(&dir.join("pzfx-dialect-profile.json"), pzfx_prof_txt.as_bytes()).map_err(|e| format!("write pzfx-dialect-profile.json: {e}"))?;
-
-    let mut arc_prof_txt = serde_json::to_string_pretty(&archive_profile.to_json()).map_err(|e| format!("serialize archive profile: {e}"))?;
-    arc_prof_txt.push('\n');
-    write_atomic(&dir.join("archive-dialect-profile.json"), arc_prof_txt.as_bytes())
-        .map_err(|e| format!("write archive-dialect-profile.json: {e}"))?;
-    Ok(())
+    write_pretty_json(&dir.join("pzfx-dialect-profile.json"), &pzfx_profile.to_json(), "pzfx-dialect-profile.json")?;
+    write_pretty_json(&dir.join("archive-dialect-profile.json"), &archive_profile.to_json(), "archive-dialect-profile.json")
 }
 
 fn write_jsonl(path: &Path, records: &[Value]) -> Result<(), String> {
@@ -5912,6 +5581,16 @@ fn enforce_strict_gates(summary: &CorpusRunSummary) -> Result<(), String> {
     if failures.is_empty() { Ok(()) } else { Err(format!("interop-corpus --strict failed:\n  {}", failures.join("\n  "))) }
 }
 
+fn size_quad(d: &SizeDistribution) -> (u64, u64, u64, u64) {
+    (d.min, d.p50, d.p95, d.max)
+}
+
+fn print_opt_map<K: std::fmt::Display, V: std::fmt::Display>(label: &str, map: &BTreeMap<K, V>) {
+    if !map.is_empty() {
+        println!("  {label}: {}", format_map(map));
+    }
+}
+
 fn print_aggregate_summary(s: &CorpusRunSummary) {
     println!("interop-corpus aggregate summary ({}):", s.observed_at);
     println!(
@@ -5936,9 +5615,9 @@ fn print_aggregate_summary(s: &CorpusRunSummary) {
     );
     println!(
         "  size_bytes: .pzfx={:?}, pcff={:?}, .prism={:?}",
-        (s.pzfx_size_dist.min, s.pzfx_size_dist.p50, s.pzfx_size_dist.p95, s.pzfx_size_dist.max),
-        (s.pcff_size_dist.min, s.pcff_size_dist.p50, s.pcff_size_dist.p95, s.pcff_size_dist.max),
-        (s.archive_size_dist.min, s.archive_size_dist.p50, s.archive_size_dist.p95, s.archive_size_dist.max)
+        size_quad(&s.pzfx_size_dist),
+        size_quad(&s.pcff_size_dist),
+        size_quad(&s.archive_size_dist)
     );
     println!(
         "  .pzfx structure: xml_files={}, encodings={}, xml_versions={}, trailing_non_ws={}, template_files={} (elems={}), tables={}, huge_tables={} (files={})",
@@ -5984,7 +5663,7 @@ fn print_aggregate_summary(s: &CorpusRunSummary) {
         format_map(&s.archive_major_versions),
         format_map(&s.archive_app_versions),
         format_map(&s.archive_dialects),
-        (s.archive_entry_count_dist.min, s.archive_entry_count_dist.p50, s.archive_entry_count_dist.p95, s.archive_entry_count_dist.max),
+        size_quad(&s.archive_entry_count_dist),
         s.archive_opaque_entries_total,
         s.archive_files_with_opaque,
         format_map(&s.archive_opaque_extensions)
@@ -5998,169 +5677,156 @@ fn print_aggregate_summary(s: &CorpusRunSummary) {
         format_map(&s.archive_x_vs_row_titles_probe)
     );
     if s.pipeline.enabled {
-        let p = &s.pipeline;
-        println!(
-            "  curvebook pipeline: attempted={}, import_ok={}, import_err={}, panics={}, recalc_ok={}, recalc_err={}, roundtrip_ok={}, roundtrip_unexpected_err={}, roundtrip_safety_cap_err={}, roundtrip_diffs={}",
-            p.attempted,
-            p.import_ok,
-            p.import_err,
-            p.panics,
-            p.engine_recalc_ok,
-            p.engine_recalc_err,
-            p.curvebook_roundtrip_ok,
-            p.curvebook_roundtrip_unexpected_err,
-            p.curvebook_roundtrip_safety_cap_err,
-            p.curvebook_roundtrip_diffs
-        );
-        println!(
-            "  pipeline per-format import: .pzfx(ok={}, err={}, valid_err={}, corrupt_err={}, safety_cap_err={}, panics={}), .prism(ok={}, err={}, valid_err={}, corrupt_err={}, safety_cap_err={}, panics={})",
-            p.pzfx_import_ok,
-            p.pzfx_import_err,
-            p.pzfx_valid_import_err,
-            p.pzfx_known_corrupt_err,
-            p.pzfx_safety_cap_err,
-            p.pzfx_panics,
-            p.archive_import_ok,
-            p.archive_import_err,
-            p.archive_valid_import_err,
-            p.archive_known_corrupt_err,
-            p.archive_safety_cap_err,
-            p.archive_panics
-        );
-        if !p.corrupt_file_classes.is_empty() {
-            println!("  pipeline corrupt_third_party_files: {}", format_map(&p.corrupt_file_classes));
-        }
-        if !p.safety_cap_refusal_classes.is_empty() {
-            println!("  pipeline safety_cap_refusals: {}", format_map(&p.safety_cap_refusal_classes));
-        }
-        println!("  pipeline parse_failure_classes: {}", format_map(&p.parse_failure_classes));
-        if !p.parse_failure_subclasses.is_empty() {
-            println!("  pipeline parse_failure_subclasses: {}", format_map(&p.parse_failure_subclasses));
-        }
-        if !p.curvebook_roundtrip_err_classes.is_empty() {
-            println!("  pipeline curvebook_roundtrip_err_classes: {}", format_map(&p.curvebook_roundtrip_err_classes));
-        }
-        println!("  pipeline warning_kinds: {}", format_map(&p.warning_kinds));
-        println!("  pipeline dropped_sections: {}", format_map(&p.dropped_sections));
-        println!("  pipeline archetypes: {}", format_map(&p.archetypes));
-        println!("  pipeline subcolumn_modes: {}", format_map(&p.subcolumn_modes));
-        println!(
-            "  .prism rebuilt graphs: graphs={}, files={}, annotations={}, preflight_ok={}, preflight_err={}, preflight_panics={}, by_kind={}",
-            p.archive_graphs_rebuilt,
-            p.archive_graphs_rebuilt_files,
-            p.archive_graph_annotations_imported,
-            p.archive_graphs_preflight_ok,
-            p.archive_graphs_preflight_err,
-            p.archive_graphs_preflight_panics,
-            format_map(&p.archive_graphs_rebuilt_by_kind)
-        );
-        println!(
-            "  .pzfx re-export fidelity (§6.2): export_ok={}, export_err={}, export_panics={}, reimport_ok={}, reimport_err={}, reimport_panics={}, identical={}, diff_files={}, diffs_total={}, tables={}, cells={}, info_sheets={}, diff_classes={}",
-            p.pzfx_export_ok,
-            p.pzfx_export_err,
-            p.pzfx_export_panics,
-            p.pzfx_reimport_ok,
-            p.pzfx_reimport_err,
-            p.pzfx_reimport_panics,
-            p.pzfx_reexport_identical,
-            p.pzfx_reexport_diff_files,
-            p.pzfx_reexport_diffs_total,
-            p.pzfx_reexport_tables_compared,
-            p.pzfx_reexport_cells_compared,
-            p.pzfx_reexport_info_sheets_compared,
-            format_map(&p.pzfx_reexport_diff_classes)
-        );
-        if !p.pzfx_reimport_err_classes.is_empty() {
-            println!("  .pzfx reimport_err_classes: {}", format_map(&p.pzfx_reimport_err_classes));
-        }
-        if !p.pzfx_reexport_diff_subclasses.is_empty() {
-            println!("  .pzfx reexport_diff_subclasses: {}", format_map(&p.pzfx_reexport_diff_subclasses));
-        }
-        println!(
-            "  .pzfx export warnings: kinds={}, dropped={}, insufficient_features={}",
-            format_map(&p.pzfx_export_warning_kinds),
-            format_map(&p.pzfx_export_dropped_kinds),
-            format_map(&p.pzfx_export_insufficient_features)
-        );
-        println!(
-            "  .prism data-layer fidelity (§6.2): files_checked={}, tables_checked={}, cells_checked={}, skipped_with_warning={}, diff_files={}, diffs_total={}, diff_classes={}",
-            p.archive_fidelity_files_checked,
-            p.archive_fidelity_tables_checked,
-            p.archive_fidelity_cells_checked,
-            p.archive_fidelity_tables_skipped_with_warning,
-            p.archive_fidelity_diff_files,
-            p.archive_fidelity_diffs_total,
-            format_map(&p.archive_fidelity_diff_classes)
-        );
-        let c = &p.pzfx_conformance;
-        println!(
-            "  .pzfx conformance (§6.3): evaluated={}, static_table(rows={}, conformant={}, insufficient={}, sync_errors={}), synthetic(cases={}, det={}, rt_ok={}, rt_diffs={}, conformant={}, non_conformant={}), reexported(checked={}, conformant={}, non_conformant={})",
-            c.evaluated,
-            c.static_table_rows_total,
-            c.static_table_conformant_rows,
-            c.static_table_insufficient_rows,
-            c.static_table_sync_errors.len(),
-            c.synthetic_cases_total,
-            c.synthetic_determinism_ok,
-            c.synthetic_roundtrip_ok,
-            c.synthetic_roundtrip_diffs,
-            c.synthetic_conformant_cases,
-            c.synthetic_non_conformant_cases,
-            c.reexported_files_checked,
-            c.reexported_conformant_files,
-            c.reexported_non_conformant_files
-        );
-        if !c.static_table_sync_errors.is_empty() {
-            println!("  .pzfx static_table_sync_errors: {:?}", c.static_table_sync_errors);
-        }
-        if !c.synthetic_violations.is_empty() {
-            println!("  .pzfx synthetic_violations: {}", format_map(&c.synthetic_violations));
-        }
-        if !c.reexported_violations.is_empty() {
-            println!("  .pzfx reexported_violations: {}", format_map(&c.reexported_violations));
-        }
-        if !c.synthetic_insufficient_features.is_empty() || !c.reexported_insufficient_features.is_empty() {
-            println!(
-                "  .pzfx insufficient_corpus_coverage: synthetic={}, reexported={}",
-                format_map(&c.synthetic_insufficient_features),
-                format_map(&c.reexported_insufficient_features)
-            );
-        }
-        println!("  .prism analysis diagnostics (Step 7, {} classes):", p.archive_analysis_diagnostics.len());
-        for (cls, d) in &p.archive_analysis_diagnostics {
-            println!(
-                "    {cls}: status={}, kind={}, observed={}, clean={}, blocked={}, unresolv={}, recomp_ok={}, recomp_fail={}, panics={}, scalars(cached={}, recomp={}, compared={}, agreed={}, disagreed={}), pairwise(compared={}, agreed={})",
-                d.mapping_status,
-                d.curvebook_kind,
-                d.analyses_observed,
-                d.translated_clean,
-                d.translated_blocked,
-                d.incompatible_or_unresolved_source,
-                d.recomputed_ok,
-                d.recomputed_failed,
-                d.recompute_panics,
-                d.cached_scalars_total,
-                d.recomputed_scalars_total,
-                d.scalars_compared,
-                d.scalars_agreed,
-                d.scalars_disagreed,
-                d.pairwise_compared,
-                d.pairwise_agreed,
-            );
-            for (variant_label, v) in &d.variants {
-                println!(
-                    "      design `{variant_label}`: recomp_ok={}, compared={}, agreed={}, sources={}, pairwise={}/{}",
-                    v.recomputed_ok,
-                    v.analyses_compared,
-                    v.analyses_fully_agreed,
-                    v.source_records_compared.len(),
-                    v.pairwise_agreed,
-                    v.pairwise_compared,
-                );
-            }
-        }
+        print_pipeline_summary(&s.pipeline);
     } else {
         println!("  curvebook pipeline: skipped (--structural-only)");
+    }
+}
+
+fn print_pipeline_summary(p: &EnginePipelineSummary) {
+    println!(
+        "  curvebook pipeline: attempted={}, import_ok={}, import_err={}, panics={}, recalc_ok={}, recalc_err={}, roundtrip_ok={}, roundtrip_unexpected_err={}, roundtrip_safety_cap_err={}, roundtrip_diffs={}",
+        p.attempted,
+        p.import_ok,
+        p.import_err,
+        p.panics,
+        p.engine_recalc_ok,
+        p.engine_recalc_err,
+        p.curvebook_roundtrip_ok,
+        p.curvebook_roundtrip_unexpected_err,
+        p.curvebook_roundtrip_safety_cap_err,
+        p.curvebook_roundtrip_diffs
+    );
+    println!(
+        "  pipeline per-format import: .pzfx(ok={}, err={}, valid_err={}, corrupt_err={}, safety_cap_err={}, panics={}), .prism(ok={}, err={}, valid_err={}, corrupt_err={}, safety_cap_err={}, panics={})",
+        p.pzfx_import_ok,
+        p.pzfx_import_err,
+        p.pzfx_valid_import_err,
+        p.pzfx_known_corrupt_err,
+        p.pzfx_safety_cap_err,
+        p.pzfx_panics,
+        p.archive_import_ok,
+        p.archive_import_err,
+        p.archive_valid_import_err,
+        p.archive_known_corrupt_err,
+        p.archive_safety_cap_err,
+        p.archive_panics
+    );
+    print_opt_map("pipeline corrupt_third_party_files", &p.corrupt_file_classes);
+    print_opt_map("pipeline safety_cap_refusals", &p.safety_cap_refusal_classes);
+    println!("  pipeline parse_failure_classes: {}", format_map(&p.parse_failure_classes));
+    print_opt_map("pipeline parse_failure_subclasses", &p.parse_failure_subclasses);
+    print_opt_map("pipeline curvebook_roundtrip_err_classes", &p.curvebook_roundtrip_err_classes);
+    println!("  pipeline warning_kinds: {}", format_map(&p.warning_kinds));
+    println!("  pipeline dropped_sections: {}", format_map(&p.dropped_sections));
+    println!("  pipeline archetypes: {}", format_map(&p.archetypes));
+    println!("  pipeline subcolumn_modes: {}", format_map(&p.subcolumn_modes));
+    println!(
+        "  .prism rebuilt graphs: graphs={}, files={}, annotations={}, preflight_ok={}, preflight_err={}, preflight_panics={}, by_kind={}",
+        p.archive_graphs_rebuilt,
+        p.archive_graphs_rebuilt_files,
+        p.archive_graph_annotations_imported,
+        p.archive_graphs_preflight_ok,
+        p.archive_graphs_preflight_err,
+        p.archive_graphs_preflight_panics,
+        format_map(&p.archive_graphs_rebuilt_by_kind)
+    );
+    println!(
+        "  .pzfx re-export fidelity (§6.2): export_ok={}, export_err={}, export_panics={}, reimport_ok={}, reimport_err={}, reimport_panics={}, identical={}, diff_files={}, diffs_total={}, tables={}, cells={}, info_sheets={}, diff_classes={}",
+        p.pzfx_export_ok,
+        p.pzfx_export_err,
+        p.pzfx_export_panics,
+        p.pzfx_reimport_ok,
+        p.pzfx_reimport_err,
+        p.pzfx_reimport_panics,
+        p.pzfx_reexport_identical,
+        p.pzfx_reexport_diff_files,
+        p.pzfx_reexport_diffs_total,
+        p.pzfx_reexport_tables_compared,
+        p.pzfx_reexport_cells_compared,
+        p.pzfx_reexport_info_sheets_compared,
+        format_map(&p.pzfx_reexport_diff_classes)
+    );
+    print_opt_map(".pzfx reimport_err_classes", &p.pzfx_reimport_err_classes);
+    print_opt_map(".pzfx reexport_diff_subclasses", &p.pzfx_reexport_diff_subclasses);
+    println!(
+        "  .pzfx export warnings: kinds={}, dropped={}, insufficient_features={}",
+        format_map(&p.pzfx_export_warning_kinds),
+        format_map(&p.pzfx_export_dropped_kinds),
+        format_map(&p.pzfx_export_insufficient_features)
+    );
+    println!(
+        "  .prism data-layer fidelity (§6.2): files_checked={}, tables_checked={}, cells_checked={}, skipped_with_warning={}, diff_files={}, diffs_total={}, diff_classes={}",
+        p.archive_fidelity_files_checked,
+        p.archive_fidelity_tables_checked,
+        p.archive_fidelity_cells_checked,
+        p.archive_fidelity_tables_skipped_with_warning,
+        p.archive_fidelity_diff_files,
+        p.archive_fidelity_diffs_total,
+        format_map(&p.archive_fidelity_diff_classes)
+    );
+    let c = &p.pzfx_conformance;
+    println!(
+        "  .pzfx conformance (§6.3): evaluated={}, static_table(rows={}, conformant={}, insufficient={}, sync_errors={}), synthetic(cases={}, det={}, rt_ok={}, rt_diffs={}, conformant={}, non_conformant={}), reexported(checked={}, conformant={}, non_conformant={})",
+        c.evaluated,
+        c.static_table_rows_total,
+        c.static_table_conformant_rows,
+        c.static_table_insufficient_rows,
+        c.static_table_sync_errors.len(),
+        c.synthetic_cases_total,
+        c.synthetic_determinism_ok,
+        c.synthetic_roundtrip_ok,
+        c.synthetic_roundtrip_diffs,
+        c.synthetic_conformant_cases,
+        c.synthetic_non_conformant_cases,
+        c.reexported_files_checked,
+        c.reexported_conformant_files,
+        c.reexported_non_conformant_files
+    );
+    if !c.static_table_sync_errors.is_empty() {
+        println!("  .pzfx static_table_sync_errors: {:?}", c.static_table_sync_errors);
+    }
+    print_opt_map(".pzfx synthetic_violations", &c.synthetic_violations);
+    print_opt_map(".pzfx reexported_violations", &c.reexported_violations);
+    if !c.synthetic_insufficient_features.is_empty() || !c.reexported_insufficient_features.is_empty() {
+        println!(
+            "  .pzfx insufficient_corpus_coverage: synthetic={}, reexported={}",
+            format_map(&c.synthetic_insufficient_features),
+            format_map(&c.reexported_insufficient_features)
+        );
+    }
+    println!("  .prism analysis diagnostics (Step 7, {} classes):", p.archive_analysis_diagnostics.len());
+    for (cls, d) in &p.archive_analysis_diagnostics {
+        println!(
+            "    {cls}: status={}, kind={}, observed={}, clean={}, blocked={}, unresolv={}, recomp_ok={}, recomp_fail={}, panics={}, scalars(cached={}, recomp={}, compared={}, agreed={}, disagreed={}), pairwise(compared={}, agreed={})",
+            d.mapping_status,
+            d.curvebook_kind,
+            d.analyses_observed,
+            d.translated_clean,
+            d.translated_blocked,
+            d.incompatible_or_unresolved_source,
+            d.recomputed_ok,
+            d.recomputed_failed,
+            d.recompute_panics,
+            d.cached_scalars_total,
+            d.recomputed_scalars_total,
+            d.scalars_compared,
+            d.scalars_agreed,
+            d.scalars_disagreed,
+            d.pairwise_compared,
+            d.pairwise_agreed,
+        );
+        for (variant_label, v) in &d.variants {
+            println!(
+                "      design `{variant_label}`: recomp_ok={}, compared={}, agreed={}, sources={}, pairwise={}/{}",
+                v.recomputed_ok,
+                v.analyses_compared,
+                v.analyses_fully_agreed,
+                v.source_records_compared.len(),
+                v.pairwise_agreed,
+                v.pairwise_compared,
+            );
+        }
     }
 }
 
@@ -6170,6 +5836,18 @@ fn format_map<K: std::fmt::Display, V: std::fmt::Display>(map: &BTreeMap<K, V>) 
     }
     let parts: Vec<String> = map.iter().map(|(k, v)| format!("{k}={v}")).collect();
     format!("{{{}}}", parts.join(", "))
+}
+
+fn bump_count<K: Ord>(map: &mut BTreeMap<K, usize>, key: K) {
+    *map.entry(key).or_insert(0) += 1;
+}
+
+fn bump_key(map: &mut BTreeMap<String, usize>, key: &str) {
+    if let Some(v) = map.get_mut(key) {
+        *v += 1;
+    } else {
+        map.insert(key.to_owned(), 1);
+    }
 }
 
 fn merge_counts<K: Ord + Clone>(dst: &mut BTreeMap<K, usize>, src: &BTreeMap<K, usize>) {

@@ -10,7 +10,7 @@ use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ColumnEqualsFilter, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, DocError, GroupedTable,
     MAX_DATA_SETS, MAX_PROJECT_CELLS, MAX_ROWS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, MultipleVariablesTable, NestedGroupColumn,
     NestedTable, PartsOfWholeTable, ProjectDocument, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable,
-    validate_data_sets, validate_rows, validate_subcolumns, validate_title,
+    truncate_utf8_to_bytes, validate_data_sets, validate_rows, validate_subcolumns, validate_title,
 };
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -1916,21 +1916,6 @@ fn clamp_title(raw: &str, kind: &str, warnings: &mut Vec<ImportWarning>) -> Stri
         format!("truncated oversized {kind} title to {MAX_TITLE_BYTES} bytes"),
     ));
     format!("{clipped}...")
-}
-
-fn truncate_utf8_to_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = 0_usize;
-    for (idx, ch) in s.char_indices() {
-        let next = idx + ch.len_utf8();
-        if next > max_bytes {
-            break;
-        }
-        end = next;
-    }
-    s.get(..end).unwrap_or("")
 }
 
 fn sheet_base_slug(raw_name: &str, index: usize) -> String {

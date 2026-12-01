@@ -32,6 +32,7 @@ use curvebook_stats::two_group::{
 use curvebook_text::{LocaleNumberPolicy, RichText, parse_markup};
 
 use super::super::multivariate::{cell_token, column_categorical_levels};
+use super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_vertical_whisker};
 use super::{
     collect_ds_active_values_with_sources, find_matching_result_where_checked, has_blocked_matching_result, resolve_analysis_source_data_sheet,
     resolve_source_data_sheet_checked,
@@ -42,9 +43,7 @@ use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
     TextAnchor,
 };
-use crate::survival_cat::{
-    PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, solid_stroke, text_metrics,
-};
+use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, layout_and_render_segmented_chrome, solid_stroke, text_metrics};
 use crate::xy::{SegmentedAxis, format_point_value, is_log_like};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,12 +89,11 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     scene: &mut ChartScene,
 ) -> Result<(), ChartError> {
     let Some(data) = extract_estimation_data(graph, doc, &mut scene.warnings) else {
-        scene.warnings.push(ChartWarning::new(
+        return emit_empty_diagnostic(
+            scene,
             "empty_estimation_plot",
             "insufficient two-group observations (need at least 2 finite values per group) for estimation plot",
-        ));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        );
     };
 
     let mut frame_graph = graph.clone();
@@ -298,14 +296,7 @@ fn emit_group_observations(scene: &mut ChartScene, graph: &GraphSheet, group: &E
     }
     let dot_r = 2.4_f64;
     let offsets = if style.paired { vec![0.0_f64; mapped.len()] } else { compute_beeswarm_x_offsets(&mapped, dot_r * 2.15, style.max_half_w) };
-    let base_marker = MarkerStyle {
-        shape: MarkerShape::Circle,
-        fill_mode: MarkerFillMode::Filled,
-        size_pt: dot_r * 2.0,
-        fill_color: style.color.with_alpha(205),
-        stroke_color: Rgba8::WHITE,
-        stroke_width_pt: 0.45,
-    };
+    let base_marker = diag_circle_marker(style.color.with_alpha(205), dot_r * 2.0, 0.45);
     for ((_, py, obs), dx) in mapped.into_iter().zip(offsets) {
         let Some(marker) = crate::resolve_overridden_marker_for_col(
             &graph.spec,
@@ -385,21 +376,7 @@ fn compute_beeswarm_x_offsets(mapped: &[(usize, f64, &ObsPoint)], min_sep_pt: f6
 fn emit_group_mean_ci(scene: &mut ChartScene, group: &EstimationGroup, cx: f64, y_axis: &SegmentedAxis, clip: RectPt, color: Rgba8, paired: bool) {
     let ci_stroke = StrokePaint::solid(Rgba8::rgb(25, 28, 34), 1.5);
     if let (Some((_, y_lo_pt)), Some((_, y_hi_pt))) = (y_axis.map_value(group.ci_lo), y_axis.map_value(group.ci_hi)) {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(cx, y_lo_pt), PointPt::new(cx, y_hi_pt)),
-            fill: None,
-            stroke: Some(ci_stroke),
-            clip: Some(clip),
-        });
-        let cap = 3.2;
-        for y_end in [y_lo_pt, y_hi_pt] {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(cx - cap, y_end), PointPt::new(cx + cap, y_end)),
-                fill: None,
-                stroke: Some(ci_stroke),
-                clip: Some(clip),
-            });
-        }
+        emit_vertical_whisker(scene, cx, y_lo_pt, y_hi_pt, 3.2, ci_stroke, clip);
     }
     if let Some((_, y_mean_pt)) = y_axis.map_value(group.mean) {
         if paired {
@@ -566,62 +543,21 @@ fn render_floating_difference_axis(
         && let (Some((_, y_ci_lo)), Some((_, y_ci_hi))) =
             (y_axis.map_value(effect_anchor_value(data, diff_ci_lo)), y_axis.map_value(effect_anchor_value(data, diff_ci_hi)))
     {
-        let ci_stroke = StrokePaint::solid(Rgba8::BLACK, 2.0);
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(effect_x, y_ci_lo), PointPt::new(effect_x, y_ci_hi)),
-            fill: None,
-            stroke: Some(ci_stroke),
-            clip: Some(eff_clip),
-        });
-        let cap = 3.5;
-        for y_end in [y_ci_lo, y_ci_hi] {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(effect_x - cap, y_end), PointPt::new(effect_x + cap, y_end)),
-                fill: None,
-                stroke: Some(ci_stroke),
-                clip: Some(eff_clip),
-            });
-        }
+        emit_vertical_whisker(scene, effect_x, y_ci_lo, y_ci_hi, 3.5, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_clip);
     }
     if let Some((_, y_eff_pt)) = y_axis.map_value(effect_anchor_value(data, data.diff)) {
-        let eff_marker = MarkerStyle {
-            shape: MarkerShape::Circle,
-            fill_mode: MarkerFillMode::Filled,
-            size_pt: 6.8,
-            fill_color: Rgba8::BLACK,
-            stroke_color: Rgba8::WHITE,
-            stroke_width_pt: 0.9,
-        };
+        let eff_marker = diag_circle_marker(Rgba8::BLACK, 6.8, 0.9);
         emit_marker(&mut scene.primitives, PointPt::new(effect_x, y_eff_pt), &eff_marker, Some(eff_clip));
     }
 
     // Concise effect-size footer under the difference panel aligned with the X-axis ticks.
-    let ci_pct = data.confidence.percent().round();
-    let delta_lbl = if data.diff_ci.is_some() {
-        match data.effect_mode {
-            EffectMode::GeometricMeanRatio => {
-                format!("Ratio = {} ({} / {}, {ci_pct:.0}% CI)", format_point_value(data.diff), data.group_a.label, data.group_b.label)
-            }
-            EffectMode::HodgesLehmannMedianDiff => {
-                format!("\u{0394} med = {} ({} \u{2212} {}, {ci_pct:.0}% CI)", format_point_value(data.diff), data.group_a.label, data.group_b.label)
-            }
-            EffectMode::ArithmeticMeanDiff => {
-                format!("\u{0394} = {} ({} \u{2212} {}, {ci_pct:.0}% CI)", format_point_value(data.diff), data.group_a.label, data.group_b.label)
-            }
-        }
-    } else {
-        match data.effect_mode {
-            EffectMode::GeometricMeanRatio => {
-                format!("Ratio = {} ({} / {})", format_point_value(data.diff), data.group_a.label, data.group_b.label)
-            }
-            EffectMode::HodgesLehmannMedianDiff => {
-                format!("\u{0394} med = {} ({} \u{2212} {})", format_point_value(data.diff), data.group_a.label, data.group_b.label)
-            }
-            EffectMode::ArithmeticMeanDiff => {
-                format!("\u{0394} = {} ({} \u{2212} {})", format_point_value(data.diff), data.group_a.label, data.group_b.label)
-            }
-        }
+    let ci_suffix = if data.diff_ci.is_some() { format!(", {:.0}% CI", data.confidence.percent().round()) } else { String::new() };
+    let (prefix, op) = match data.effect_mode {
+        EffectMode::GeometricMeanRatio => ("Ratio", "/"),
+        EffectMode::HodgesLehmannMedianDiff => ("\u{0394} med", "\u{2212}"),
+        EffectMode::ArithmeticMeanDiff => ("\u{0394}", "\u{2212}"),
     };
+    let delta_lbl = format!("{prefix} = {} ({} {op} {}{ci_suffix})", format_point_value(data.diff), data.group_a.label, data.group_b.label);
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: RichText::plain(delta_lbl),
         anchor_pt: PointPt::new(effect_x, left_r.bottom() + 13.0),
@@ -851,6 +787,35 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
 
 type ExtractedTwoGroups = (String, Vec<ObsPoint>, String, Vec<ObsPoint>, Vec<(f64, f64)>);
 
+fn extract_unpaired_col_pair(ds: &DataSheet, ca: usize, cb: usize) -> ExtractedTwoGroups {
+    let (raw_a, la) = collect_ds_active_values_with_sources(ds, ca);
+    let (raw_b, lb) = collect_ds_active_values_with_sources(ds, cb);
+    let obs_a = raw_a.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
+    let obs_b = raw_b.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
+    (la, obs_a, lb, obs_b, Vec::new())
+}
+
+fn extract_paired_col_pair(
+    ds: &DataSheet,
+    row_count: usize,
+    cols: (usize, usize),
+    labels: (String, String),
+    cell_val: impl Fn(usize, usize) -> Option<f64>,
+) -> ExtractedTwoGroups {
+    let (ca, cb) = cols;
+    let mut obs_a = Vec::new();
+    let mut obs_b = Vec::new();
+    let mut links = Vec::new();
+    for r in 0..row_count {
+        if let (Some(va), Some(vb)) = (cell_val(ca, r), cell_val(cb, r)) {
+            obs_a.push(ObsPoint { value: va, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: ca, subcol: 0 } });
+            obs_b.push(ObsPoint { value: vb, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: cb, subcol: 0 } });
+            links.push((va, vb));
+        }
+    }
+    (labels.0, obs_a, labels.1, obs_b, links)
+}
+
 fn pair_mv_groups(
     raw_a: Vec<(ObsPoint, Option<String>)>,
     raw_b: Vec<(ObsPoint, Option<String>)>,
@@ -926,29 +891,16 @@ fn extract_two_groups_from_sheet(
                     }
                 })
                 .unwrap_or((0, 1));
-            let label_a = col.data_sets[ca].title.clone();
-            let label_b = col.data_sets[cb].title.clone();
             if paired {
-                let mut obs_a = Vec::new();
-                let mut obs_b = Vec::new();
-                let mut links = Vec::new();
-                for r in 0..col.row_count() {
-                    if let (Some(va), Some(vb)) = (
-                        col.data_sets[ca].cells.get(r).and_then(|s| s.first()).and_then(|c| c.active_number()).filter(|v| v.is_finite()),
-                        col.data_sets[cb].cells.get(r).and_then(|s| s.first()).and_then(|c| c.active_number()).filter(|v| v.is_finite()),
-                    ) {
-                        obs_a.push(ObsPoint { value: va, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: ca, subcol: 0 } });
-                        obs_b.push(ObsPoint { value: vb, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: cb, subcol: 0 } });
-                        links.push((va, vb));
-                    }
-                }
-                Some((label_a, obs_a, label_b, obs_b, links))
+                Some(extract_paired_col_pair(
+                    ds,
+                    col.row_count(),
+                    (ca, cb),
+                    (col.data_sets[ca].title.clone(), col.data_sets[cb].title.clone()),
+                    |c, r| col.data_sets[c].cells.get(r).and_then(|s| s.first()).and_then(|cell| cell.active_number()).filter(|v| v.is_finite()),
+                ))
             } else {
-                let (raw_a, la) = collect_ds_active_values_with_sources(ds, ca);
-                let (raw_b, lb) = collect_ds_active_values_with_sources(ds, cb);
-                let obs_a = raw_a.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
-                let obs_b = raw_b.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
-                Some((la, obs_a, lb, obs_b, Vec::new()))
+                Some(extract_unpaired_col_pair(ds, ca, cb))
             }
         }
         TableArchetype::Grouped(g) if g.data_sets.len() >= 2 => {
@@ -978,11 +930,7 @@ fn extract_two_groups_from_sheet(
                 }
                 Some((label_a, obs_a, label_b, obs_b, links))
             } else {
-                let (raw_a, la) = collect_ds_active_values_with_sources(ds, ca);
-                let (raw_b, lb) = collect_ds_active_values_with_sources(ds, cb);
-                let obs_a: Vec<ObsPoint> = raw_a.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
-                let obs_b: Vec<ObsPoint> = raw_b.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
-                Some((la, obs_a, lb, obs_b, Vec::new()))
+                Some(extract_unpaired_col_pair(ds, ca, cb))
             }
         }
         TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 2 => {
@@ -1041,29 +989,16 @@ fn extract_two_groups_from_sheet(
             }
             // Fallback: two numeric columns treated directly as Group A and Group B.
             let (ca, cb) = preferred_cols.filter(|&(a, b)| a < mv.variables.len() && b < mv.variables.len() && a != b).unwrap_or((0, 1));
-            let label_a = mv.variables[ca].title.clone();
-            let label_b = mv.variables[cb].title.clone();
             if paired {
-                let mut obs_a = Vec::new();
-                let mut obs_b = Vec::new();
-                let mut links = Vec::new();
-                for r in 0..mv.row_count() {
-                    if let (Some(va), Some(vb)) = (
-                        mv.variables[ca].cells.get(r).and_then(|c| c.active_number()).filter(|v| v.is_finite()),
-                        mv.variables[cb].cells.get(r).and_then(|c| c.active_number()).filter(|v| v.is_finite()),
-                    ) {
-                        obs_a.push(ObsPoint { value: va, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: ca, subcol: 0 } });
-                        obs_b.push(ObsPoint { value: vb, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: cb, subcol: 0 } });
-                        links.push((va, vb));
-                    }
-                }
-                Some((label_a, obs_a, label_b, obs_b, links))
+                Some(extract_paired_col_pair(
+                    ds,
+                    mv.row_count(),
+                    (ca, cb),
+                    (mv.variables[ca].title.clone(), mv.variables[cb].title.clone()),
+                    |c, r| mv.variables[c].cells.get(r).and_then(|cell| cell.active_number()).filter(|v| v.is_finite()),
+                ))
             } else {
-                let (raw_a, la) = collect_ds_active_values_with_sources(ds, ca);
-                let (raw_b, lb) = collect_ds_active_values_with_sources(ds, cb);
-                let obs_a = raw_a.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
-                let obs_b = raw_b.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
-                Some((la, obs_a, lb, obs_b, Vec::new()))
+                Some(extract_unpaired_col_pair(ds, ca, cb))
             }
         }
         _ => None,

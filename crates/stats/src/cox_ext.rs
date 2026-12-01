@@ -32,11 +32,10 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares};
-use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
 use crate::error::StatsError;
-use crate::glm_ext::brent_root;
+use crate::glm_ext::{compute_vifs, solve_profile_ci_bound};
 use crate::survival::{
     CoxBaselinePoint, CoxSubject, KaplanMeierCohortResult, OrderedCoxSubject, PreparedCoxOrder, cox_eval_ordered_with_offset, kaplan_meier_curve,
     prepare_cox_ordered,
@@ -170,32 +169,14 @@ pub fn median_survival_ratio_ci(
 #[must_use]
 pub fn compute_cox_vifs(subjects: &[CoxSubject], p: usize) -> Vec<Option<f64>> {
     let n = subjects.len();
-    let mut vifs = vec![None; p];
     if p <= 1 || n <= p || subjects.iter().any(|s| s.x.len() != p) {
-        return vifs;
+        return vec![None; p];
     }
-    for (j, slot) in vifs.iter_mut().enumerate() {
-        let target: Vec<f64> = subjects.iter().map(|s| s.x[j]).collect();
-        let Ok(tm) = SummaryMoments::from_slice(&target) else { continue };
-        if tm.css <= 0.0 {
-            continue;
-        }
-        let mut pred_data = Vec::with_capacity(n * p);
-        for s in subjects {
-            pred_data.push(1.0);
-            for (k, &xk) in s.x.iter().enumerate() {
-                if k != j {
-                    pred_data.push(xk);
-                }
-            }
-        }
-        let Ok(xm) = DenseMatrix::from_row_major(n, p, pred_data) else { continue };
-        if let Ok((sol, _)) = solve_linear_least_squares(&xm, &target) {
-            let r2 = (1.0 - sol.rss / tm.css).clamp_or_lo(0.0, 0.999_999_999);
-            *slot = Some(1.0 / (1.0 - r2));
-        }
-    }
-    vifs
+    let flat: Vec<f64> = subjects.iter().flat_map(|s| s.x.iter().copied()).collect();
+    let Ok(x_mat) = DenseMatrix::from_row_major(n, p, flat) else {
+        return vec![None; p];
+    };
+    compute_vifs(&x_mat, None, false, &vec![false; p])
 }
 
 /// Evaluate predicted cumulative hazard `H(t | x_0)` and survival `S(t | x_0) = exp(-H(t | x_0))`
@@ -445,38 +426,11 @@ pub fn cox_profile_likelihood_ci(
 
         let solve_side = |dir: f64| -> f64 {
             let mut b_warm = b_rest_mle_std.clone();
-            let mut eval_diff = |bj: f64| -> Option<f64> {
+            solve_profile_ci_bound(b0, se, z, ll_max, thresh, dir, |bj| {
                 let offset: Vec<f64> = xj_ordered.iter().map(|&xj| bj * xj).collect();
                 let ll = solve_cox_nuisance_ll(&ordered_rest, &clusters, &offset, tie_method, &mut b_warm)?;
                 Some(ll - thresh)
-            };
-            let mut prev_x = b0;
-            let mut prev_f = ll_max - thresh;
-            let base_step = (z * se).max(1e-12 * (1.0 + b0.abs()));
-            let mut cur_step = base_step;
-            let max_dist = (50.0 * se).max(20.0 * base_step);
-            let brent_tol = 1e-10 * (se + b0.abs()).max(1e-12);
-            for _ in 0..32 {
-                let cand = prev_x + dir * cur_step;
-                if (cand - b0).abs() > max_dist {
-                    return if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
-                }
-                let Some(fc) = eval_diff(cand) else {
-                    cur_step *= 0.5;
-                    if cur_step < 1e-10 * base_step {
-                        return f64::NAN;
-                    }
-                    continue;
-                };
-                if fc <= 0.0 {
-                    let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
-                    return brent_root(eval_diff, a, fa, b, fb, brent_tol).unwrap_or(f64::NAN);
-                }
-                prev_x = cand;
-                prev_f = fc;
-                cur_step *= 1.6;
-            }
-            if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY }
+            })
         };
 
         out.push((solve_side(-1.0), solve_side(1.0)));
