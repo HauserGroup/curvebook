@@ -28,11 +28,12 @@
 
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::chi2_sf;
-use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
 use crate::anova::results::{FriedmanResult, KruskalWallisResult};
-use crate::common::{rank_with_ties, validate_finite_slice};
+use crate::common::{
+    EXACT_TWO_GROUP_RANK_MAX_CELLS, EXACT_TWO_GROUP_RANK_MAX_N, exact_two_group_rank_sum_p, gcd_usize, rank_with_ties, validate_finite_slice,
+};
 use crate::error::StatsError;
 
 /// Method used to evaluate the Kruskal–Wallis omnibus *P* value.
@@ -50,12 +51,6 @@ pub enum KruskalWallisPMethod {
     /// ch. 10), matching `R` `stats::kruskal.test`.
     Asymptotic,
 }
-
-/// Maximum combined sample size for exact 1D permutation DP when `k == 2`.
-const KW_EXACT_K2_MAX_N: usize = 250;
-
-/// Maximum `f64` DP table cells allocated per tail pass when `k == 2` (~32 MiB cap).
-const KW_EXACT_K2_MAX_CELLS: usize = 4_000_000;
 
 /// Maximum combined sample size for exact 2D `u64` rank-sum DP when `k == 3`.
 ///
@@ -79,15 +74,6 @@ const KW_EXACT_KGE4_MAX_SPLITS: u128 = 50_000;
 /// bail out cleanly to asymptotic $\chi^2(k - 1)$ within interactive latency.
 const KW_EXACT_KGE4_MAX_DP_OPS: u64 = 40_000_000;
 
-const fn gcd_usize(mut a: usize, mut b: usize) -> usize {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    a
-}
-
 const fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
         let r = a % b;
@@ -102,15 +88,6 @@ fn lcm_u128(a: u128, b: u128) -> Option<u128> {
         return None;
     }
     (a / gcd_u128(a, b)).checked_mul(b)
-}
-
-fn binom_f64(n: usize, k: usize) -> f64 {
-    let k_eff = k.min(n.saturating_sub(k));
-    let mut acc = 1.0_f64;
-    for j in 1..=k_eff {
-        acc = acc * ((n - k_eff + j) as f64) / (j as f64);
-    }
-    acc
 }
 
 fn binom_u128(n: usize, k: usize) -> Option<u128> {
@@ -136,149 +113,6 @@ fn multinomial_u128(ns: &[usize]) -> Option<u128> {
         rem = rem.checked_sub(ni)?;
     }
     Some(acc)
-}
-
-/// Count subsets of size `k` from non-negative integer `weights` whose sum is at most `cap`,
-/// using the Streitberg & Röhmel (1986) shift algorithm with GCD scaling and suffix-minimum pruning.
-fn count_subsets_sum_le_f64(weights: &[usize], k: usize, cap: usize) -> Option<f64> {
-    let n = weights.len();
-    if k == 0 {
-        return Some(1.0);
-    }
-    if k > n {
-        return Some(0.0);
-    }
-    let mut g = 0_usize;
-    for &w in weights {
-        if w > 0 {
-            g = gcd_usize(g, w);
-            if g == 1 {
-                break;
-            }
-        }
-    }
-    if g == 0 {
-        return Some(binom_f64(n, k));
-    }
-    let mut ws: Vec<usize> = if g > 1 { weights.iter().map(|&w| w / g).collect() } else { weights.to_vec() };
-    let scaled_cap = cap / g;
-    ws.sort_unstable();
-
-    let min_possible: usize = ws.iter().take(k).sum();
-    if scaled_cap < min_possible {
-        return Some(0.0);
-    }
-    let max_possible: usize = ws.iter().rev().take(k).sum();
-    if scaled_cap >= max_possible {
-        return Some(binom_f64(n, k));
-    }
-
-    let stride = scaled_cap.checked_add(1)?;
-    let cells = k.checked_add(1)?.checked_mul(stride)?;
-    if cells > KW_EXACT_K2_MAX_CELLS {
-        return None;
-    }
-
-    let mut prefix = Vec::with_capacity(n + 1);
-    prefix.push(0_usize);
-    let mut acc_p = 0_usize;
-    for &w in &ws {
-        acc_p = acc_p.checked_add(w)?;
-        prefix.push(acc_p);
-    }
-
-    let mut dp = vec![0.0_f64; cells];
-    if let Some(first) = dp.first_mut() {
-        *first = 1.0;
-    }
-    let mut row_max: Vec<Option<usize>> = vec![None; k + 1];
-    if let Some(slot) = row_max.first_mut() {
-        *slot = Some(0);
-    }
-
-    for (idx, &w) in ws.iter().enumerate() {
-        let rem = n - 1 - idx;
-        let i_min = k.saturating_sub(rem).max(1);
-        let i_max = k.min(idx + 1);
-        for i in (i_min..=i_max).rev() {
-            let Some(prev_max) = row_max.get(i - 1).copied().flatten() else {
-                continue;
-            };
-            let need = k - i;
-            let suffix_min = prefix.get(idx + 1 + need).copied().unwrap_or(0).saturating_sub(prefix.get(idx + 1).copied().unwrap_or(0));
-            if suffix_min > scaled_cap {
-                continue;
-            }
-            let eff_cap = scaled_cap - suffix_min;
-            if w > eff_cap {
-                continue;
-            }
-            let hi = eff_cap.min(prev_max.saturating_add(w));
-            let split_at = i * stride;
-            let (before, after) = dp.split_at_mut(split_at);
-            let prev_start = (i - 1) * stride;
-            let prev_row = before.get(prev_start..split_at)?;
-            let cur_row = after.get_mut(..stride)?;
-            if let (Some(dst), Some(src)) = (cur_row.get_mut(w..=hi), prev_row.get(..=hi - w)) {
-                for (d, &s) in dst.iter_mut().zip(src.iter()) {
-                    *d += s;
-                }
-            }
-            if let Some(slot) = row_max.get_mut(i) {
-                *slot = Some(slot.map_or(hi, |m| m.max(hi)));
-            }
-        }
-    }
-
-    let Some(final_max) = row_max.get(k).copied().flatten() else {
-        return Some(0.0);
-    };
-    let mut tail_sum = NeumaierSum::new();
-    if let Some(final_row) = dp.get(k * stride..=k * stride + final_max) {
-        for &c in final_row {
-            tail_sum.add(c);
-        }
-    }
-    Some(tail_sum.total())
-}
-
-/// Exact conditional permutation *P* value for `k == 2` Kruskal–Wallis (algebraically identical
-/// to the two-sided Mann–Whitney symmetric deviation test `P(|S - E[S]| >= |S_obs - E[S]|)`).
-fn kw_exact_k2_p(two_ranks: &[usize], na: usize, nb: usize) -> Option<f64> {
-    let n = two_ranks.len();
-    if n > KW_EXACT_K2_MAX_N || na == 0 || nb == 0 || na + nb != n {
-        return None;
-    }
-    let (k, obs_sum) = if na <= nb { (na, two_ranks.iter().take(na).sum::<usize>()) } else { (nb, two_ranks.iter().skip(na).sum::<usize>()) };
-    let min_r = two_ranks.iter().copied().min()?;
-    let max_r = two_ranks.iter().copied().max()?;
-    if min_r == max_r {
-        return Some(1.0);
-    }
-    let exp_sum = k.checked_mul(n.checked_add(1)?)?;
-    let obs_dev = obs_sum.abs_diff(exp_sum);
-    if obs_dev == 0 {
-        return Some(1.0);
-    }
-    let total_ways = binom_f64(n, k);
-    if !total_ways.is_finite() || total_ways <= 0.0 {
-        return None;
-    }
-    let k_min_r = k.checked_mul(min_r)?;
-    let k_max_r = k.checked_mul(max_r)?;
-    let lo_cnt = if let Some(cap_lo) = exp_sum.checked_sub(obs_dev).and_then(|t| t.checked_sub(k_min_r)) {
-        let w_lo: Vec<usize> = two_ranks.iter().map(|&r| r - min_r).collect();
-        count_subsets_sum_le_f64(&w_lo, k, cap_lo)?
-    } else {
-        0.0
-    };
-    let hi_cnt = if let Some(cap_hi) = exp_sum.checked_add(obs_dev).and_then(|t| k_max_r.checked_sub(t)) {
-        let w_hi: Vec<usize> = two_ranks.iter().map(|&r| max_r - r).collect();
-        count_subsets_sum_le_f64(&w_hi, k, cap_hi)?
-    } else {
-        0.0
-    };
-    Some(((lo_cnt + hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
 }
 
 /// Add shifted counts along the first rank-sum axis `(c1 - 1, c2) -> (c1, c2)` in `k == 3` 2D DP.
@@ -1015,7 +849,14 @@ fn kruskal_wallis_exact_p(ranks: &[f64], group_sizes: &[usize]) -> Option<f64> {
     }
 
     if k == 2 {
-        return kw_exact_k2_p(&two_ranks, group_sizes[0], group_sizes[1]);
+        return exact_two_group_rank_sum_p(
+            &two_ranks,
+            group_sizes[0],
+            group_sizes[1],
+            true,
+            EXACT_TWO_GROUP_RANK_MAX_N,
+            EXACT_TWO_GROUP_RANK_MAX_CELLS,
+        );
     }
 
     let mut lcm = 1_u128;

@@ -1,5 +1,5 @@
 //! Native `egui` human-path driver (`EguiHumanPathDriver`), IME preedit/commit checks,
-//! AccessKit/`Role::ScrollBar` parity verification, and 14-locale ellipsis verification (`R15.1`).
+//! AccessKit/`Role::ScrollBar` parity verification, and all-Beta-locale ellipsis verification (`R15.1`).
 #![cfg(any(test, feature = "test-support"))]
 
 use curvebook_math::SafeClamp;
@@ -20,7 +20,7 @@ use crate::inspect::{ParityReport, ParityViolation, ZLayer};
 use crate::interaction::{KeyModifiers, PointerButton, ViewportMetrics};
 
 /// All 14 Beta-active non-RTL BCP-47 locale identifiers (`docs/planning/gui-layout-spec.md` §1.1, §9.4).
-pub const BETA_LOCALE_CODES: [&str; 14] = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr"];
+pub const BETA_LOCALE_CODES: [&str; 15] = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da"];
 
 const MAX_SETTLE_FRAMES: usize = 12;
 const BLEED_TOLERANCE_PT: f32 = 1.5;
@@ -2037,7 +2037,7 @@ mod tests {
 
     #[test]
     fn key_parser_and_beta_locale_list_cover_expected_entries() {
-        assert_eq!(BETA_LOCALE_CODES.len(), 14);
+        assert_eq!(BETA_LOCALE_CODES.len(), 15);
         assert_eq!(BETA_LOCALE_CODES.as_slice(), crate::i18n::BETA_ACTIVE_LOCALES);
         assert!(BETA_LOCALE_CODES.contains(&"pt-BR"));
         assert!(BETA_LOCALE_CODES.contains(&"zh-CN"));

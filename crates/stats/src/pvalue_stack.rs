@@ -75,13 +75,13 @@ pub struct PValueStackColumnResult {
     pub column_label: String,
     /// Multiple-testing adjustment procedure applied to the column's valid *P* values.
     pub method: PValueStackMethod,
-    /// True when an FDR control procedure (Benjamini–Hochberg 1995 or Benjamini–Krieger–Yekutieli 2006) is used instead of FWER control (Holm/Bonferroni).
+    /// True when an FDR control procedure (Benjamini–Hochberg 1995, Benjamini–Yekutieli 2001, or Benjamini–Krieger–Yekutieli 2006) is used instead of FWER control (Bonferroni, Holm, Šídák, or Holm–Šídák).
     pub is_fdr: bool,
     /// Decision significance threshold (`alpha` for FWER procedures or target FDR `Q` for FDR procedures) in `(0, 1)`.
     pub threshold: f64,
     /// Number of valid numeric *P* values in `[0, 1]` included in this multiplicity family (`m`).
     pub count: usize,
-    /// Total count of hypotheses marked as discoveries (`adjusted <= threshold`, or BKY adaptive step-up threshold).
+    /// Total count of hypotheses marked as discoveries (`adjusted_p_or_q <= threshold`).
     pub discovery_count: usize,
     /// Minimum raw *P* value observed across valid hypotheses in `[0, 1]`.
     pub min_raw_p: f64,
