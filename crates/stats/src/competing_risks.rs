@@ -24,16 +24,15 @@
 //! - Marubini, E., & Valsecchi, M. G. (1995). *Analysing Survival Data from Clinical Trials and
 //!   Observational Studies*. Chichester: Wiley.
 
-use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
     AnalysisSpec, Cell, ChecklistStatus, CompetingRisksSpec, CurveSamplePoint, DataSheet, FittedCurveOverlay, ObservationAccounting,
     ObservationAccountingKind, ResultSheet, ResultTabKind, TableArchetype, VariableColumn, VariableRole,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{chi2_sf, norm_two_sided_isf};
 use curvebook_math::linalg::{DenseMatrix, sym_eigen};
+use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
@@ -149,11 +148,6 @@ pub struct CompetingRisksResult {
     pub gray_competing: Option<GrayTestResult>,
 }
 
-#[inline]
-fn normalize_time(t: f64) -> f64 {
-    if t == 0.0 { 0.0 } else { t }
-}
-
 fn cif_pointwise_ci(cif: f64, se: f64, z: f64, log_log: bool) -> (f64, f64) {
     if !cif.is_finite() || !se.is_finite() || se <= 0.0 {
         let clamped = cif.clamp_or_lo(0.0, 1.0);
@@ -210,7 +204,7 @@ pub fn aalen_johansen_cif(
         if !obs.time.is_finite() || obs.time < 0.0 {
             return Err(StatsError::InvalidParameter { name: "survival_time", value: obs.time });
         }
-        cleaned.push(CompetingRiskObservation { time: normalize_time(obs.time), status: obs.status });
+        cleaned.push(CompetingRiskObservation { time: normalize_zero(obs.time), status: obs.status });
     }
     cleaned.sort_by(|a, b| a.time.total_cmp(&b.time));
 
@@ -385,7 +379,7 @@ fn validate_and_sort_gray_groups(
             if !o.time.is_finite() || o.time < 0.0 {
                 return Err(StatsError::InvalidParameter { name: "survival_time", value: o.time });
             }
-            let t = normalize_time(o.time);
+            let t = normalize_zero(o.time);
             if !matches!(o.status, CompetingRiskStatus::Censored) {
                 ev_times.push(t);
             }
@@ -787,7 +781,7 @@ fn extract_cr_survival_groups(
                 return Err(StatsError::InvalidParameter { name: "survival_time", value: t });
             }
             if let Some(status) = classify_code(code, &eff_spec) {
-                obs.push(CompetingRiskObservation { time: normalize_time(t), status });
+                obs.push(CompetingRiskObservation { time: normalize_zero(t), status });
             } else {
                 omitted_rows += 1;
                 record_omitted_row_reason(&mut accounting, false, false, true);
@@ -906,7 +900,7 @@ fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &Co
                     order.push(glbl);
                     Vec::new()
                 });
-                entry.push(CompetingRiskObservation { time: normalize_time(t), status });
+                entry.push(CompetingRiskObservation { time: normalize_zero(t), status });
             } else {
                 omitted_rows += 1;
                 record_omitted_row_reason(&mut accounting, false, false, true);
