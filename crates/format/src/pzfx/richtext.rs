@@ -15,7 +15,8 @@ use curvebook_doc::{ConstantValue, FloatingNote};
 use curvebook_palette::Rgba8;
 
 use crate::error::FormatError;
-use crate::xml::{XmlElement, XmlNode, XmlWriter};
+use crate::richtext::{parse_hex_color, parse_iso8601_calendar_date, push_escaped_markup_text};
+use crate::xml::{XmlElement, XmlNode, XmlWriter, normalize_xml10_line_endings};
 
 const MAX_RICHTEXT_DEPTH: usize = 128;
 
@@ -361,8 +362,8 @@ impl RichTextConverter {
     }
 
     fn push_text(&mut self, raw: &str, ctx: FontContext) {
-        let normalized = normalize_line_endings(raw);
-        let decoded = if ctx.symbol_font { decode_symbol_font_text(&normalized) } else { normalized };
+        let normalized = normalize_xml10_line_endings(raw);
+        let decoded = if ctx.symbol_font { decode_symbol_font_text(&normalized) } else { normalized.into_owned() };
         self.push_decoded_text(&decoded);
     }
 
@@ -453,108 +454,6 @@ fn count_trigger_chars(el: &XmlElement, symbol_font: bool, depth: usize, stars: 
                 count_trigger_chars(child, next_symbol, depth + 1, stars, dollars);
             }
         }
-    }
-}
-
-fn normalize_line_endings(raw: &str) -> String {
-    if !raw.contains('\r') {
-        return raw.to_owned();
-    }
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                let _ = chars.next();
-            }
-            out.push('\n');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn push_escaped_markup_text(out: &mut String, text: &str, escape_stars: bool, escape_dollars: bool, has_following: bool) {
-    for (idx, ch) in text.char_indices() {
-        let rest = text.get(idx..).unwrap_or_default();
-        let after = text.get(idx + ch.len_utf8()..).unwrap_or_default();
-        let needs_escape = match ch {
-            '\\' => true,
-            '<' => starts_with_curvebook_markup_tag(rest),
-            '&' => starts_with_curvebook_markup_entity(rest),
-            '^' | '_' => is_script_trigger_after(after, has_following),
-            '*' => escape_stars && is_star_emphasis_trigger_after(after, has_following),
-            '$' => escape_dollars,
-            _ => false,
-        };
-        if needs_escape {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-}
-
-fn starts_with_curvebook_markup_tag(rest: &str) -> bool {
-    let Some(after) = rest.strip_prefix('<') else {
-        return false;
-    };
-    let Some(close_idx) = after.as_bytes().iter().take(8).position(|&b| b == b'>') else {
-        return false;
-    };
-    let Some(inner) = after.get(..close_idx) else {
-        return false;
-    };
-    inner.eq_ignore_ascii_case("b")
-        || inner.eq_ignore_ascii_case("/b")
-        || inner.eq_ignore_ascii_case("i")
-        || inner.eq_ignore_ascii_case("/i")
-        || inner.eq_ignore_ascii_case("sup")
-        || inner.eq_ignore_ascii_case("/sup")
-        || inner.eq_ignore_ascii_case("sub")
-        || inner.eq_ignore_ascii_case("/sub")
-}
-
-fn starts_with_curvebook_markup_entity(rest: &str) -> bool {
-    let Some(after) = rest.strip_prefix('&') else {
-        return false;
-    };
-    let Some(semi_idx) = after.as_bytes().iter().take(17).position(|&b| b == b';') else {
-        return false;
-    };
-    if semi_idx == 0 || semi_idx > 16 {
-        return false;
-    }
-    let Some(name) = after.get(..semi_idx) else {
-        return false;
-    };
-    if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
-        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
-    } else if let Some(dec) = name.strip_prefix('#') {
-        !dec.is_empty() && dec.bytes().all(|b| b.is_ascii_digit())
-    } else {
-        name.bytes().all(|b| b.is_ascii_alphabetic())
-    }
-}
-
-fn is_script_trigger_after(after: &str, has_following: bool) -> bool {
-    let Some(first) = after.chars().next() else {
-        return has_following;
-    };
-    if first == '{' || first == '\\' || first.is_alphanumeric() {
-        return true;
-    }
-    if first == '-' || first == '\u{2212}' {
-        return after.get(first.len_utf8()..).and_then(|s| s.chars().next()).is_some_and(char::is_alphanumeric);
-    }
-    false
-}
-
-fn is_star_emphasis_trigger_after(after: &str, has_following: bool) -> bool {
-    let after_run = after.trim_start_matches('*');
-    match after_run.chars().next() {
-        Some(next) => !next.is_whitespace(),
-        None => has_following,
     }
 }
 
@@ -765,63 +664,13 @@ fn parse_inline_tag_prefix(rest: &str) -> Option<(&'static str, bool, usize)> {
 /// year `0000`, and out-of-range months or days.
 #[must_use]
 pub(crate) fn parse_strict_iso8601_date(raw: &str) -> Option<String> {
-    let s = raw.trim();
-    let bytes = s.as_bytes();
-    if bytes.len() != 10 {
-        return None;
-    }
-    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
-        return None;
-    }
-    let year = parse_ascii_digits_u16(bytes.get(0..4)?)?;
-    let month = parse_ascii_digits_u8(bytes.get(5..7)?)?;
-    let day = parse_ascii_digits_u8(bytes.get(8..10)?)?;
-
-    if year == 0 || !(1..=12).contains(&month) {
-        return None;
-    }
-    let max_day = static_max_day_for_month(month);
-    if day == 0 || day > max_day {
-        return None;
-    }
-    Some(s.to_owned())
+    parse_iso8601_calendar_date(raw.trim())
 }
 
 /// Convert a strict ISO-8601 date string (`YYYY-MM-DD`) into [`ConstantValue::Date`].
 #[must_use]
 pub(crate) fn parse_pzfx_constant_date(raw: &str) -> Option<ConstantValue> {
     parse_strict_iso8601_date(raw).map(ConstantValue::Date)
-}
-
-const fn static_max_day_for_month(month: u8) -> u8 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => 29,
-        _ => 0,
-    }
-}
-
-fn parse_ascii_digits_u16(bytes: &[u8]) -> Option<u16> {
-    let mut acc = 0_u16;
-    for &b in bytes {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        acc = acc.checked_mul(10)?.checked_add(u16::from(b - b'0'))?;
-    }
-    Some(acc)
-}
-
-fn parse_ascii_digits_u8(bytes: &[u8]) -> Option<u8> {
-    let mut acc = 0_u8;
-    for &b in bytes {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        acc = acc.checked_mul(10)?.checked_add(b - b'0')?;
-    }
-    Some(acc)
 }
 
 // ---------------------------------------------------------------------------
@@ -919,19 +768,6 @@ fn rgb_distance_sq(a: Rgba8, b: Rgba8) -> u32 {
     let dg = i32::from(a.g) - i32::from(b.g);
     let db = i32::from(a.b) - i32::from(b.b);
     (dr * dr + dg * dg + db * db) as u32
-}
-
-fn parse_hex_color(hex: &str) -> Option<Rgba8> {
-    match hex.len() {
-        3 => {
-            let r = u8::from_str_radix(hex.get(0..1)?, 16).ok()? * 17;
-            let g = u8::from_str_radix(hex.get(1..2)?, 16).ok()? * 17;
-            let b = u8::from_str_radix(hex.get(2..3)?, 16).ok()? * 17;
-            Some(Rgba8::rgb(r, g, b))
-        }
-        6 | 8 => Rgba8::from_hex(hex),
-        _ => None,
-    }
 }
 
 fn parse_rgb_functional(trimmed: &str) -> Option<Rgba8> {
