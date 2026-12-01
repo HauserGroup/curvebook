@@ -166,9 +166,7 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
     let ds = mctx.ds;
     let label_has_selection = crate::egui_shell::has_label_text_selection(ui.ctx());
     let has_workspace_copy = fstate.intents.intents().iter().any(|it| matches!(it, UiIntent::WorkspaceCopy { .. }));
-    let has_slide_copy = fstate.intents.intents().iter().any(|it| matches!(it, UiIntent::WorkspaceCopyForSlides { .. }));
     let copy_key = !label_has_selection
-        && !has_slide_copy
         && (ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Copy)))
             || pressed_key_event_modifiers(ui, Key::C).is_some_and(|m| !m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl)));
     if !label_has_selection && (has_workspace_copy || copy_key) {

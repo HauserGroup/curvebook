@@ -34,9 +34,8 @@ use curvebook_ui_egui::menus::{CuratedMenuNode, TOOLBAR_BUTTONS, curated_menu_ba
 use curvebook_ui_egui::theme::UiThemeMode;
 use curvebook_ui_egui::workspace_nav::WelcomeMode;
 use curvebook_ui_egui::{
-    ClipboardBundle, ControlAuth, ControlPostRequestContext, OsAdapterStatus, UiApp, dispatch_ui_command, is_http_request_line,
-    normalize_beta_gui_locale, read_os_pasteboard, serve_control_stream_with_quit_and_hook, tr, write_os_clipboard_bundle,
-    write_os_clipboard_bundle_for_slides, write_os_pasteboard,
+    ClipboardBundle, ControlAuth, ControlPostRequestContext, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiApp, dispatch_ui_command, is_http_request_line,
+    normalize_beta_gui_locale, read_os_pasteboard, serve_control_stream_with_quit_and_hook, tr, write_os_clipboard_bundle, write_os_pasteboard,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -2194,19 +2193,12 @@ pub trait OsClipboardAdapter: fmt::Debug + Send + Sync {
     /// Returns an error if the OS clipboard backend fails unexpectedly.
     fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String>;
 
-    /// Write a multi-flavor [`ClipboardBundle`] (SVG, PDF, PNG, TIFF, EMF, HTML) to the OS pasteboard.
+    /// Write a slide/document-friendly multi-flavor [`ClipboardBundle`] (SVG, PDF, PNG, TIFF, EMF,
+    /// `<img>`-backed HTML, omitting raw `<svg>` XML plain-text) to the OS pasteboard.
     ///
     /// # Errors
     /// Returns an error if the OS clipboard backend fails unexpectedly.
     fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String>;
-
-    /// Write a slide/document-focused [`ClipboardBundle`] (omitting raw `<svg>` XML plain-text fallback).
-    ///
-    /// # Errors
-    /// Returns an error if the OS clipboard backend fails unexpectedly.
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        self.write_bundle(bundle)
-    }
 
     /// Read plain UTF-8 text from the OS pasteboard.
     ///
@@ -2227,10 +2219,6 @@ impl OsClipboardAdapter for SystemOsClipboardAdapter {
         write_os_clipboard_bundle(bundle)
     }
 
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        write_os_clipboard_bundle_for_slides(bundle)
-    }
-
     fn read_text(&self) -> Result<OsAdapterStatus, String> {
         read_os_pasteboard()
     }
@@ -2246,10 +2234,6 @@ impl OsClipboardAdapter for PlatformOsClipboardBridge {
 
     fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
         self.0.write_bundle(bundle)
-    }
-
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        self.0.write_slide_bundle(bundle)
     }
 
     fn read_text(&self) -> Result<OsAdapterStatus, String> {
@@ -4067,7 +4051,6 @@ impl DesktopHostRuntime {
                 "app.quit" => self.request_app_quit(Some(window_id), false),
                 "edit.cut" => self.cut_selection(window_id),
                 "edit.copy" => self.handle_clipboard_copy(window_id),
-                "ui.clipboard.copyForSlides" => self.handle_clipboard_copy_for_slides(window_id, 300),
                 "edit.paste" => self.handle_clipboard_paste(window_id, None),
                 "table.pasteTranspose" => self.handle_clipboard_paste_with_transpose(window_id, None, true),
                 other => Err(format!("unhandled host action `{other}`")),
@@ -4175,10 +4158,15 @@ impl DesktopHostRuntime {
         };
         match os_read {
             Ok(status) if status.available => {
-                let Some(os_text) = status.text.clone() else {
+                let Some(os_text) = status.text.clone().filter(|t| !t.is_empty()) else {
+                    let action = if !inline_active && self.clipboard_bundle.is_some() {
+                        String::from("clipboard.paste_bundle_not_tabular")
+                    } else {
+                        String::from("clipboard.paste_empty")
+                    };
                     return Ok(Err(DesktopEventOutcome {
                         handled: false,
-                        action: String::from("clipboard.paste_empty"),
+                        action,
                         window_id: Some(window_id),
                         command_result: Some(json!({ "os_clipboard": status })),
                         ..Default::default()
@@ -4242,7 +4230,7 @@ impl DesktopHostRuntime {
         enum CopyTarget {
             InlineText(String),
             TableTsv(String),
-            Bundle(Box<ClipboardBundle>),
+            Bundle { sheet_id: SheetId, bundle: Box<ClipboardBundle> },
             NothingSelected,
         }
 
@@ -4264,8 +4252,10 @@ impl DesktopHostRuntime {
                 } else if let Some(sheet_id) = active_id
                     && matches!(doc.sheet_section(sheet_id), Some(SheetSection::Graphs | SheetSection::Layouts))
                 {
-                    let dpi = win.viewport.dpi_for_base(BASE_LOGICAL_DPI);
-                    CopyTarget::Bundle(Box::new(ClipboardBundle::from_sheet(win.app.session(), sheet_id, dpi)?))
+                    CopyTarget::Bundle {
+                        sheet_id: sheet_id.clone(),
+                        bundle: Box::new(ClipboardBundle::from_sheet(win.app.session(), sheet_id, FIGURE_CLIPBOARD_DPI)?),
+                    }
                 } else {
                     CopyTarget::NothingSelected
                 }
@@ -4274,6 +4264,7 @@ impl DesktopHostRuntime {
 
         let isolated = self.is_os_clipboard_isolated(window_id);
         let isolated_status = || Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"));
+        let mut bundle_meta: Option<serde_json::Map<String, Value>> = None;
         let (copied_text, copied_bundle, base_action, write_res) = match target {
             CopyTarget::InlineText(text) => {
                 let res = if isolated { isolated_status() } else { self.clipboard_adapter.write_text(&text) };
@@ -4283,7 +4274,20 @@ impl DesktopHostRuntime {
                 let res = if isolated { isolated_status() } else { self.clipboard_adapter.write_text(&tsv) };
                 (Some(tsv), None, "clipboard.copied_tsv", res)
             }
-            CopyTarget::Bundle(bundle) => {
+            CopyTarget::Bundle { sheet_id, bundle } => {
+                let mut meta = serde_json::Map::new();
+                meta.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
+                meta.insert(String::from("dpi"), json!(bundle.dpi));
+                meta.insert(String::from("width_px"), json!(bundle.width_px));
+                meta.insert(String::from("height_px"), json!(bundle.height_px));
+                meta.insert(String::from("flavors"), json!(bundle.available_flavors()));
+                meta.insert(String::from("pdf_bytes"), json!(bundle.pdf_bytes.len()));
+                meta.insert(String::from("svg_bytes"), json!(bundle.svg.len()));
+                meta.insert(String::from("png_bytes"), json!(bundle.png_bytes.len()));
+                meta.insert(String::from("tiff_bytes"), json!(bundle.tiff_bytes.as_ref().map_or(0, Vec::len)));
+                meta.insert(String::from("emf_bytes"), json!(bundle.emf_bytes.as_ref().map_or(0, Vec::len)));
+                meta.insert(String::from("omits_plain_text_svg"), json!(true));
+                bundle_meta = Some(meta);
                 let res = if isolated { isolated_status() } else { self.clipboard_adapter.write_bundle(&bundle) };
                 (None, Some(*bundle), "clipboard.copied_bundle", res)
             }
@@ -4299,8 +4303,20 @@ impl DesktopHostRuntime {
 
         self.clipboard_text = copied_text;
         self.clipboard_bundle = copied_bundle;
-        let (action, result_json) = Self::format_os_clipboard_write(base_action, write_res)?;
-        Ok(DesktopEventOutcome { handled: true, action, window_id: Some(window_id), command_result: Some(result_json), ..Default::default() })
+        let (action, mut result_json) = Self::format_os_clipboard_write(base_action, write_res)?;
+        if let (Some(obj), Some(meta)) = (result_json.as_object_mut(), bundle_meta) {
+            for (k, v) in meta {
+                obj.insert(k, v);
+            }
+        }
+        Ok(DesktopEventOutcome {
+            handled: true,
+            action,
+            window_id: Some(window_id),
+            command_id: Some(String::from("edit.copy")),
+            command_result: Some(result_json),
+            ..Default::default()
+        })
     }
 
     /// Copy plain text (for example an error or warning banner message) into both the internal
@@ -4320,76 +4336,6 @@ impl DesktopHostRuntime {
         self.clipboard_bundle = None;
         let (action, result_json) = Self::format_os_clipboard_write("clipboard.copied_notice_text", write_res)?;
         Ok(DesktopEventOutcome { handled: true, action, window_id: Some(window_id), command_result: Some(result_json), ..Default::default() })
-    }
-
-    /// Copy the active (or first renderable) Graph/Layout sheet at `dpi` (default 300 DPI)
-    /// using the slide/document pasteboard profile (no raw XML plain-text fallback).
-    ///
-    /// # Errors
-    /// Returns an error if the window does not exist or vector/raster clipboard generation fails.
-    pub fn handle_clipboard_copy_for_slides(&mut self, window_id: DesktopWindowId, dpi: u16) -> Result<DesktopEventOutcome, String> {
-        let effective_dpi = dpi.max(72);
-        let sheet_id = {
-            let win = self.window(window_id)?;
-            let doc = win.app.document();
-            doc.active_sheet_id
-                .as_ref()
-                .filter(|id| matches!(doc.sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
-                .cloned()
-                .or_else(|| resolve_renderable_sheet_id(doc))
-        };
-        let Some(sheet_id) = sheet_id else {
-            return Ok(DesktopEventOutcome {
-                handled: false,
-                action: String::from("clipboard.copy_nothing_selected"),
-                window_id: Some(window_id),
-                ..Default::default()
-            });
-        };
-
-        let bundle = {
-            let win = self.window(window_id)?;
-            ClipboardBundle::from_sheet(win.app.session(), &sheet_id, effective_dpi)?
-        };
-        let flavors = bundle.available_flavors();
-        let pdf_bytes = bundle.pdf_bytes.len();
-        let svg_bytes = bundle.svg.len();
-        let png_bytes = bundle.png_bytes.len();
-        let tiff_bytes = bundle.tiff_bytes.as_ref().map_or(0, Vec::len);
-        let emf_bytes = bundle.emf_bytes.as_ref().map_or(0, Vec::len);
-        let width_px = bundle.width_px;
-        let height_px = bundle.height_px;
-        let write_res = if self.is_os_clipboard_isolated(window_id) {
-            Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
-        } else {
-            self.clipboard_adapter.write_slide_bundle(&bundle)
-        };
-
-        self.clipboard_text = None;
-        self.clipboard_bundle = Some(bundle);
-        let (action, mut result_json) = Self::format_os_clipboard_write("clipboard.copied_slide_bundle", write_res)?;
-        if let Some(obj) = result_json.as_object_mut() {
-            obj.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
-            obj.insert(String::from("dpi"), json!(effective_dpi));
-            obj.insert(String::from("width_px"), json!(width_px));
-            obj.insert(String::from("height_px"), json!(height_px));
-            obj.insert(String::from("flavors"), json!(flavors));
-            obj.insert(String::from("pdf_bytes"), json!(pdf_bytes));
-            obj.insert(String::from("svg_bytes"), json!(svg_bytes));
-            obj.insert(String::from("png_bytes"), json!(png_bytes));
-            obj.insert(String::from("tiff_bytes"), json!(tiff_bytes));
-            obj.insert(String::from("emf_bytes"), json!(emf_bytes));
-            obj.insert(String::from("profile"), json!("slides_and_documents"));
-            obj.insert(String::from("omits_plain_text_svg"), json!(true));
-        }
-        Ok(DesktopEventOutcome {
-            handled: true,
-            action,
-            window_id: Some(window_id),
-            command_id: Some(String::from("ui.clipboard.copyForSlides")),
-            command_result: Some(result_json),
-            ..Default::default()
-        })
     }
 
     fn attach_os_clipboard_note(command_result: &mut Option<Value>, note: Value) {
@@ -4602,7 +4548,6 @@ fn resolve_host_or_ui_route(
         "file.quit" | "app.quit" => Ok(Some(DesktopCommandRoute::HostAction { action: "app.quit" })),
         "edit.cut" => Ok(Some(DesktopCommandRoute::HostAction { action: "edit.cut" })),
         "edit.copy" => Ok(Some(DesktopCommandRoute::HostAction { action: "edit.copy" })),
-        "ui.clipboard.copyForSlides" => Ok(Some(DesktopCommandRoute::HostAction { action: "ui.clipboard.copyForSlides" })),
         "edit.paste" => Ok(Some(DesktopCommandRoute::HostAction { action: "edit.paste" })),
         "table.pasteTranspose" => Ok(Some(DesktopCommandRoute::HostAction { action: "table.pasteTranspose" })),
         "toolbar.format" => Ok(Some(DesktopCommandRoute::UiCommand {

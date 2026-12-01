@@ -2970,7 +2970,6 @@ fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, is_image: bool, b
 #[derive(Clone, Copy)]
 enum GraphCtxAction {
     CopyImage,
-    CopyForSlides,
     PasteTable,
     PasteImage,
     InsertImage,
@@ -3005,11 +3004,7 @@ fn render_graph_context_menu(
     let locale = ov.tokens.locale;
 
     let mut entries = vec![
-        ActionMenuEntry::Item(ActionMenuItem::menu_item("canvas.graph_ctx.copy_image", "Copy as Image").command_id(Some("edit.copy"))),
-        ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("canvas.graph_ctx.copy_for_slides", "Copy for Slides & Documents")
-                .command_id(Some("ui.clipboard.copyForSlides")),
-        ),
+        ActionMenuEntry::Item(ActionMenuItem::menu_item("canvas.graph_ctx.copy_image", tr(locale, "menu.edit.copy")).command_id(Some("edit.copy"))),
         ActionMenuEntry::Separator,
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("canvas.graph_ctx.paste_table", tr(locale, "r13.canvas.paste_table"))
@@ -3026,7 +3021,6 @@ fn render_graph_context_menu(
     ];
     let mut actions = vec![
         Some(GraphCtxAction::CopyImage),
-        Some(GraphCtxAction::CopyForSlides),
         None,
         Some(GraphCtxAction::PasteTable),
         Some(GraphCtxAction::PasteImage),
@@ -3069,8 +3063,7 @@ fn render_graph_context_menu(
         && let Some(Some(action)) = actions.get(hit)
     {
         match *action {
-            GraphCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: 144 }),
-            GraphCtxAction::CopyForSlides => intents.push(UiIntent::WorkspaceCopyForSlides { dpi: 300 }),
+            GraphCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI }),
             GraphCtxAction::PasteTable => ov.push_scene_paste_table(&gs.id, scene_anchor, intents),
             GraphCtxAction::PasteImage => {
                 intents.push(UiIntent::PasteImageFromClipboard { target_sheet_id: gs.id.clone(), anchor_pt: Some(scene_anchor) });
@@ -3094,7 +3087,6 @@ fn render_graph_context_menu(
 enum LayoutCtxAction<'a> {
     Reorder(usize, &'a str),
     CopyImage,
-    CopyForSlides,
     FormatTable(usize),
     FormatImage(usize),
     PasteImage,
@@ -3148,12 +3140,10 @@ fn render_layout_context_menu_popup(
         actions.push(None);
     }
 
-    entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item("canvas.layout_ctx.copy_image", "Copy as Image").command_id(Some("edit.copy"))));
-    actions.push(Some(LayoutCtxAction::CopyImage));
     entries.push(ActionMenuEntry::Item(
-        ActionMenuItem::menu_item("canvas.layout_ctx.copy_for_slides", "Copy for Slides & Documents").command_id(Some("ui.clipboard.copyForSlides")),
+        ActionMenuItem::menu_item("canvas.layout_ctx.copy_image", tr(locale, "menu.edit.copy")).command_id(Some("edit.copy")),
     ));
-    actions.push(Some(LayoutCtxAction::CopyForSlides));
+    actions.push(Some(LayoutCtxAction::CopyImage));
     entries.push(ActionMenuEntry::Separator);
     actions.push(None);
 
@@ -3222,8 +3212,7 @@ fn render_layout_context_menu_popup(
             LayoutCtxAction::Reorder(panel_idx, action_str) => {
                 intents.push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx, "action": action_str }));
             }
-            LayoutCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: 144 }),
-            LayoutCtxAction::CopyForSlides => intents.push(UiIntent::WorkspaceCopyForSlides { dpi: 300 }),
+            LayoutCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI }),
             LayoutCtxAction::FormatTable(panel_idx) => {
                 intents.push_ui("ui.embeddedTable.format.open", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx }));
             }

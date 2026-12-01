@@ -136,8 +136,8 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
             label: i18n::tr("en", "menu.edit.copy"),
             localized_label: app.tr("menu.edit.copy"),
             shortcut: app.shortcuts.active_combo("edit.copy").unwrap_or("Cmd+C").to_owned(),
-            summary: "Copy the selected cells, result table, or graph/layout vector image.",
-            beginner: "Copy the active selection or figure to the system clipboard.",
+            summary: "Copy the selected text, cells, result table, or slide-ready graph/layout figure (native vector + 300 DPI bitmap).",
+            beginner: "Copy the active selection or figure to paste directly into spreadsheets, slides, or documents. Use Export Figure for explicit SVG files.",
             menu_path: "Edit/Copy",
             enabled: has_sheet,
             read_only: true,
@@ -278,7 +278,6 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "edit.cut", Some("menu.edit.cut"));
     push_action(&mut nodes, app, "edit.copy", Some("menu.edit.copy"));
-    push_action(&mut nodes, app, "ui.clipboard.copyForSlides", None);
     push_action(&mut nodes, app, "edit.paste", Some("menu.edit.paste"));
     push_action(&mut nodes, app, "table.pasteTranspose", Some("menu.edit.paste_transpose"));
     push_action(&mut nodes, app, "table.pasteLink", Some("menu.edit.paste_link"));

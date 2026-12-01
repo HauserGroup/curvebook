@@ -23,6 +23,9 @@ use serde::{Deserialize, Serialize};
 const MIN_DPI: u16 = 72;
 const MAX_DPI: u16 = 1200;
 
+/// Default raster DPI used when copying a graph or layout figure to the system clipboard (`R10.42`).
+pub const FIGURE_CLIPBOARD_DPI: u16 = 300;
+
 /// Multi-flavor publication clipboard payload (`PDF`, `TIFF`, `SVG`, `HTML`, high-DPI `PNG`, and `EMF`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClipboardBundle {
@@ -187,20 +190,12 @@ pub trait PlatformClipboardAdapter: std::fmt::Debug + Send + Sync {
     /// Returns a descriptive error string when the clipboard backend fails unexpectedly.
     fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String>;
 
-    /// Write a multi-flavor [`ClipboardBundle`] (`%PDF-1.7`, `TIFF`, `SVG`, `HTML`, `PNG`, `EMF`) to the platform clipboard.
+    /// Write a slide/document-friendly multi-flavor [`ClipboardBundle`] (`%PDF-1.7`, `TIFF`, `SVG`,
+    /// `<img>`-backed `HTML`, `PNG`, `EMF`, omitting raw `<svg>` XML plain-text) to the platform clipboard.
     ///
     /// # Errors
     /// Returns a descriptive error string when the bundle is empty or the clipboard backend fails.
     fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String>;
-
-    /// Write a slide/document-optimized [`ClipboardBundle`] (vector PDF/SVG + 300 DPI PNG/TIFF + HTML `<img>`,
-    /// omitting raw `<svg>` XML plain-text) so Word, PowerPoint, Keynote, and Google Docs paste graphics cleanly.
-    ///
-    /// # Errors
-    /// Returns a descriptive error string when the bundle is empty or the clipboard backend fails.
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        self.write_bundle(bundle)
-    }
 
     /// Read plain UTF-8 text from the platform clipboard, if supported by the adapter.
     ///
@@ -250,20 +245,6 @@ impl PlatformClipboardAdapter for SystemPlatformClipboardAdapter {
         }
     }
 
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            write_os_clipboard_bundle_for_slides(bundle)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if bundle.available_flavors().is_empty() {
-                return Err(String::from("cannot write empty clipboard bundle to pasteboard"));
-            }
-            Ok(OsAdapterStatus::unavailable("wasm-pasteboard", "browser clipboard requires host DOM bridge"))
-        }
-    }
-
     fn read_text(&self) -> Result<OsAdapterStatus, String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -291,7 +272,6 @@ impl PlatformClipboardAdapter for SystemPlatformClipboardAdapter {
 #[derive(Debug, Clone, Default)]
 struct StubClipboardInner {
     bundles: Vec<ClipboardBundle>,
-    slide_bundles: Vec<ClipboardBundle>,
     texts: Vec<String>,
     image_bytes: Option<Vec<u8>>,
     available: bool,
@@ -320,7 +300,7 @@ impl StubPlatformClipboardAdapter {
         Self {
             inner: std::sync::Arc::new(curvebook_platform::sync::RwLock::named(
                 "ui.stub_clipboard",
-                StubClipboardInner { bundles: Vec::new(), slide_bundles: Vec::new(), texts: Vec::new(), image_bytes: None, available: true },
+                StubClipboardInner { bundles: Vec::new(), texts: Vec::new(), image_bytes: None, available: true },
             )),
         }
     }
@@ -332,7 +312,7 @@ impl StubPlatformClipboardAdapter {
         Self {
             inner: std::sync::Arc::new(curvebook_platform::sync::RwLock::named(
                 "ui.stub_clipboard.unavailable",
-                StubClipboardInner { bundles: Vec::new(), slide_bundles: Vec::new(), texts: Vec::new(), image_bytes: None, available: false },
+                StubClipboardInner { bundles: Vec::new(), texts: Vec::new(), image_bytes: None, available: false },
             )),
         }
     }
@@ -343,22 +323,10 @@ impl StubPlatformClipboardAdapter {
         self.inner.read_or_recover().map(|guard| guard.bundles.clone()).unwrap_or_default()
     }
 
-    /// Return all captured slide/document [`ClipboardBundle`] writes in submission order.
-    #[must_use]
-    pub fn captured_slide_bundles(&self) -> Vec<ClipboardBundle> {
-        self.inner.read_or_recover().map(|guard| guard.slide_bundles.clone()).unwrap_or_default()
-    }
-
     /// Return the most recently captured [`ClipboardBundle`], if any.
     #[must_use]
     pub fn last_bundle(&self) -> Option<ClipboardBundle> {
         self.inner.read_or_recover().ok().and_then(|guard| guard.bundles.last().cloned())
-    }
-
-    /// Return the most recently captured slide/document [`ClipboardBundle`], if any.
-    #[must_use]
-    pub fn last_slide_bundle(&self) -> Option<ClipboardBundle> {
-        self.inner.read_or_recover().ok().and_then(|guard| guard.slide_bundles.last().cloned())
     }
 
     /// Return all captured plain-text / TSV writes in submission order.
@@ -392,7 +360,6 @@ impl StubPlatformClipboardAdapter {
     pub fn clear(&self) {
         if let Ok(mut guard) = self.inner.write_or_recover() {
             guard.bundles.clear();
-            guard.slide_bundles.clear();
             guard.texts.clear();
             guard.image_bytes = None;
         }
@@ -432,28 +399,6 @@ impl PlatformClipboardAdapter for StubPlatformClipboardAdapter {
                 availability: OsAdapterAvailability::Submitted,
                 backend: String::from("stub-pasteboard"),
                 detail: format!("captured {} pasteboard flavors ({})", flavors.len(), flavors.join(", ")),
-                text: None,
-                job_id: None,
-            })
-        } else {
-            Ok(OsAdapterStatus::unavailable("stub-pasteboard", "stubbed pasteboard marked unavailable"))
-        }
-    }
-
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        let flavors = bundle.available_flavors();
-        if flavors.is_empty() {
-            return Err(String::from("cannot write empty clipboard bundle to pasteboard"));
-        }
-        let mut guard = self.inner.write_or_recover().map_err(|err| err.to_string())?;
-        guard.bundles.push(bundle.clone());
-        guard.slide_bundles.push(bundle.clone());
-        if guard.available {
-            Ok(OsAdapterStatus {
-                available: true,
-                availability: OsAdapterAvailability::Submitted,
-                backend: String::from("stub-pasteboard"),
-                detail: format!("captured {} slide/document pasteboard flavors ({})", flavors.len(), flavors.join(", ")),
                 text: None,
                 job_id: None,
             })
@@ -1067,34 +1012,24 @@ impl Drop for StageDirGuard {
     }
 }
 
+/// Write a slide/document-friendly [`ClipboardBundle`] to the native OS pasteboard without raw
+/// XML `<svg>` plain-text fallback, prioritizing vector (`PDF`/`SVG`/`EMF`), high-DPI bitmap
+/// (`TIFF`/`PNG`), and `<img>`-backed HTML flavors so Word, PowerPoint, Keynote, and Google Docs
+/// paste rendered graphics cleanly instead of raw SVG source text (`R10.42`).
+///
+/// # Errors
+/// Returns an error if `bundle` has no populated flavors or writing to the OS pasteboard fails.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_os_clipboard_bundle(bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
     let flavors = bundle.available_flavors();
     if flavors.is_empty() {
         return Err(String::from("cannot write empty clipboard bundle to OS pasteboard"));
     }
-    let primary_text = if !bundle.svg.is_empty() { bundle.svg.as_str() } else { bundle.html.as_str() };
-    write_os_clipboard_bundle_platform(bundle, primary_text, &flavors)
-}
-
-/// Write a slide/document-optimized [`ClipboardBundle`] to the native OS pasteboard without raw
-/// XML `<svg>` plain-text fallback, prioritizing vector (`PDF`/`SVG`/`EMF`), 300 DPI bitmap
-/// (`TIFF`/`PNG`), and `<img>`-backed HTML flavors so Word, PowerPoint, Keynote, and Google Docs
-/// paste graphics cleanly instead of raw SVG source text.
-///
-/// # Errors
-/// Returns an error if `bundle` has no populated flavors or writing to the OS pasteboard fails.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn write_os_clipboard_bundle_for_slides(bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-    let flavors = bundle.available_flavors();
-    if flavors.is_empty() {
-        return Err(String::from("cannot write empty clipboard bundle to OS pasteboard"));
-    }
-    write_os_clipboard_bundle_platform(bundle, "", &flavors)
+    write_os_clipboard_bundle_platform(bundle, &flavors)
 }
 
 #[cfg(target_os = "macos")]
-fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, primary_text: &str, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
+fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
     const JXA_WRITE_PASTEBOARD: &str = "\
 ObjC.import('Foundation');
 ObjC.import('AppKit');
@@ -1104,8 +1039,7 @@ function run(argv) {
     ['public.tiff', argv[1]],
     ['public.png', argv[2]],
     ['public.svg-image', argv[3]],
-    ['public.html', argv[4]],
-    ['public.utf8-plain-text', argv[5]]
+    ['public.html', argv[4]]
   ];
   var types = $.NSMutableArray.alloc.init;
   var payloads = [];
@@ -1138,7 +1072,6 @@ function run(argv) {
     let png_arg = stage_optional_file(stage_dir.path(), "clip.png", &bundle.png_bytes)?;
     let svg_arg = stage_optional_file(stage_dir.path(), "clip.svg", bundle.svg.as_bytes())?;
     let html_arg = stage_optional_file(stage_dir.path(), "clip.html", bundle.html.as_bytes())?;
-    let txt_arg = stage_optional_file(stage_dir.path(), "clip.txt", primary_text.as_bytes())?;
 
     let candidate = OsCommandCandidate {
         program: String::from("/usr/bin/osascript"),
@@ -1152,7 +1085,6 @@ function run(argv) {
             png_arg,
             svg_arg,
             html_arg,
-            txt_arg,
         ],
     };
     if let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) {
@@ -1170,33 +1102,20 @@ function run(argv) {
     }
 
     drop(stage_dir);
-    if primary_text.is_empty() {
-        return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
-    }
-    let fallback_candidates = os_pasteboard_write_candidates();
-    if fallback_candidates.is_empty() {
-        return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
-    }
-    write_os_clipboard_bundle_with(&fallback_candidates, bundle, primary_text, flavors)
+    Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"))
 }
 
 #[cfg(target_os = "windows")]
-fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, primary_text: &str, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
+fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
     const PS_WRITE_PASTEBOARD: &str = r#"param(
   [string]$EmfPath,
   [string]$PngPath,
   [string]$HtmlPath,
-  [string]$SvgPath,
-  [string]$TxtPath
+  [string]$SvgPath
 )
 Add-Type -AssemblyName System.Windows.Forms
 $dataObj = New-Object System.Windows.Forms.DataObject
 $wrote = 0
-if ($TxtPath -and (Test-Path -LiteralPath $TxtPath)) {
-  $txt = [System.IO.File]::ReadAllText($TxtPath, [System.Text.Encoding]::UTF8)
-  $dataObj.SetText($txt, [System.Windows.Forms.TextDataFormat]::UnicodeText)
-  $wrote++
-}
 if ($HtmlPath -and (Test-Path -LiteralPath $HtmlPath)) {
   $htmlBytes = [System.IO.File]::ReadAllBytes($HtmlPath)
   $htmlStream = New-Object System.IO.MemoryStream(, $htmlBytes)
@@ -1253,7 +1172,6 @@ Write-Output $wrote
     let cf_html = if bundle.html.is_empty() { String::new() } else { build_cf_html_payload(&bundle.html) };
     let html_arg = stage_optional_file(stage_dir.path(), "clip.html", cf_html.as_bytes())?;
     let svg_arg = stage_optional_file(stage_dir.path(), "clip.svg", bundle.svg.as_bytes())?;
-    let txt_arg = stage_optional_file(stage_dir.path(), "clip.txt", primary_text.as_bytes())?;
     let ps1_path = stage_dir.path().join("write_bundle.ps1");
     curvebook_platform::write_atomic(&ps1_path, PS_WRITE_PASTEBOARD.as_bytes())
         .map_err(|err| format!("failed to stage PowerShell clipboard helper: {err}"))?;
@@ -1272,7 +1190,6 @@ Write-Output $wrote
             png_arg,
             html_arg,
             svg_arg,
-            txt_arg,
         ],
     };
     if let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) {
@@ -1290,24 +1207,19 @@ Write-Output $wrote
     }
 
     drop(stage_dir);
-    if primary_text.is_empty() {
-        return Ok(OsAdapterStatus::unavailable(
-            "powershell-win32-clipboard",
-            "multi-flavor figure clipboard unavailable; refusing to overwrite clipboard with placeholder text",
-        ));
-    }
-    let fallback_candidates = vec![OsCommandCandidate::new("clip", &[])];
-    write_os_clipboard_bundle_with(&fallback_candidates, bundle, primary_text, flavors)
+    Ok(OsAdapterStatus::unavailable(
+        "powershell-win32-clipboard",
+        "multi-flavor figure clipboard unavailable; refusing to overwrite clipboard with placeholder text",
+    ))
 }
 
 #[cfg(all(not(target_arch = "wasm32"), all(unix, not(target_os = "macos"))))]
-fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, primary_text: &str, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
-    let fallback_candidates = os_pasteboard_write_candidates();
-    if fallback_candidates.is_empty() {
+fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
+    if os_pasteboard_write_candidates().is_empty() {
         return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
     }
 
-    if primary_text.is_empty() && !bundle.png_bytes.is_empty() {
+    if !bundle.png_bytes.is_empty() {
         let mut png_candidates = Vec::new();
         if has_nonempty_env("WAYLAND_DISPLAY") {
             png_candidates.push(OsCommandCandidate::new("wl-copy", &["--type", "image/png"]));
@@ -1373,13 +1285,10 @@ fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, primary_text: &s
         }
     }
 
-    if primary_text.is_empty() {
-        return Ok(OsAdapterStatus::unavailable(
-            "os-pasteboard",
-            "binary figure clipboard backend unavailable; refusing to overwrite clipboard with placeholder text",
-        ));
-    }
-    write_os_clipboard_bundle_with(&fallback_candidates, bundle, primary_text, flavors)
+    Ok(OsAdapterStatus::unavailable(
+        "os-pasteboard",
+        "binary figure clipboard backend unavailable; refusing to overwrite clipboard with placeholder text",
+    ))
 }
 
 #[cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "windows")))]
@@ -1902,7 +1811,7 @@ fn validate_printer_name(printer: Option<&str>) -> Result<Option<&str>, String> 
     validate_printer_name_value(raw).map(Some)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn write_os_clipboard_bundle_with(
     candidates: &[OsCommandCandidate],
     bundle: &ClipboardBundle,

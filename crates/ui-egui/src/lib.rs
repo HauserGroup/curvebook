@@ -76,7 +76,7 @@ pub use menus::{
 };
 pub use modal_predicates::ControlEnablement;
 pub use os_integration::{
-    ClipboardBundle, GITHUB_FEEDBACK_URL, OsAdapterAvailability, OsAdapterStatus, PlatformClipboardAdapter, PlatformUrlOpener,
+    ClipboardBundle, FIGURE_CLIPBOARD_DPI, GITHUB_FEEDBACK_URL, OsAdapterAvailability, OsAdapterStatus, PlatformClipboardAdapter, PlatformUrlOpener,
     SystemPlatformClipboardAdapter, SystemPlatformUrlOpener, build_cf_html_payload, discover_os_printers, open_allowlisted_external_url,
     open_github_issue_url, open_os_print_preview_dialog, open_os_print_preview_dialog_titled, read_os_clipboard_pdf_bytes, read_os_clipboard_text,
     validate_external_url, validate_github_issue_url,
@@ -86,7 +86,7 @@ pub use os_integration::{StubPlatformClipboardAdapter, StubPlatformUrlOpener};
 #[cfg(not(target_arch = "wasm32"))]
 pub use os_integration::{
     read_os_pasteboard, submit_os_print_job, submit_os_print_job_with_copies, submit_os_print_pdf_bytes, submit_os_print_pdf_bytes_with_copies,
-    write_os_clipboard_bundle, write_os_clipboard_bundle_for_slides, write_os_pasteboard,
+    write_os_clipboard_bundle, write_os_pasteboard,
 };
 pub use power_wizard::{PowerWizardStage, PowerWizardState};
 #[cfg(any(test, feature = "test-support"))]
@@ -1296,13 +1296,6 @@ impl UiApp {
         self.clipboard_adapter.adapter.write_bundle(bundle)
     }
 
-    pub(crate) fn write_slide_clipboard_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
-            return Ok(OsAdapterStatus::unavailable("os-pasteboard", "live OS pasteboard disabled under human_path_only without stub adapter"));
-        }
-        self.clipboard_adapter.adapter.write_slide_bundle(bundle)
-    }
-
     pub(crate) fn read_clipboard_text(&self) -> Result<OsAdapterStatus, String> {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(OsAdapterStatus::unavailable("os-pasteboard", "live OS pasteboard disabled under human_path_only without stub adapter"));
@@ -2188,7 +2181,7 @@ mod tests {
 
     #[test]
     fn ui_commands_table_covers_parity_surface() {
-        assert_eq!(UI_COMMANDS.len(), 69);
+        assert_eq!(UI_COMMANDS.len(), 68);
         for required in [
             "ui.import.data.open",
             "ui.export.pzfx.open",
@@ -2206,7 +2199,6 @@ mod tests {
             "ui.applyStyleFrom.open",
             "ui.graph.create.open",
             "ui.layout.equalizeScaling.open",
-            "ui.clipboard.copyForSlides",
             "ui.view.rowTitles.toggle",
             "ui.gridOverlay.toggle",
             "ui.embeddedTable.format.open",

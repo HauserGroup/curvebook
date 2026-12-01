@@ -35,8 +35,7 @@ struct ScriptedOsClipboard {
     fail_read_text: Option<String>,
     read_queue: RwLock<VecDeque<Option<String>>>,
     written_texts: RwLock<Vec<String>>,
-    written_bundles: RwLock<Vec<String>>,
-    written_slide_bundles: RwLock<Vec<ClipboardBundle>>,
+    written_bundles: RwLock<Vec<ClipboardBundle>>,
 }
 
 impl ScriptedOsClipboard {
@@ -49,7 +48,6 @@ impl ScriptedOsClipboard {
             read_queue: RwLock::new(VecDeque::new()),
             written_texts: RwLock::new(Vec::new()),
             written_bundles: RwLock::new(Vec::new()),
-            written_slide_bundles: RwLock::new(Vec::new()),
         }
     }
 
@@ -94,26 +92,12 @@ impl OsClipboardAdapter for ScriptedOsClipboard {
             return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
         }
         if let Ok(mut g) = self.written_bundles.write() {
-            g.push(bundle.svg.clone());
+            g.push(bundle.clone());
         }
         if let Ok(mut q) = self.read_queue.write() {
             q.clear();
-            q.push_back(Some(bundle.svg.clone()));
         }
         Ok(Self::ok_status(OsAdapterAvailability::Submitted, "ok", None))
-    }
-
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        if let Some(err) = &self.fail_write_bundle {
-            return Err(err.clone());
-        }
-        if !self.available {
-            return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
-        }
-        if let Ok(mut g) = self.written_slide_bundles.write() {
-            g.push(bundle.clone());
-        }
-        Ok(Self::ok_status(OsAdapterAvailability::Submitted, "slides-ok", None))
     }
 
     fn read_text(&self) -> Result<OsAdapterStatus, String> {
@@ -136,9 +120,6 @@ impl OsClipboardAdapter for SharedClip {
     }
     fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
         self.0.write_bundle(bundle)
-    }
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        self.0.write_slide_bundle(bundle)
     }
     fn read_text(&self) -> Result<OsAdapterStatus, String> {
         self.0.read_text()
@@ -489,34 +470,89 @@ fn r2_s11_14_open_filter_matches_format_registry_and_exposes_unpacked_folder_act
 }
 
 #[test]
-fn r17_2_desktop_host_copy_for_slides_routes_at_300_dpi_without_plain_text_svg() -> Result<(), Box<dyn std::error::Error>> {
+fn r10_42_desktop_host_ordinary_copy_routes_figures_at_300_dpi_and_preserves_text_and_tables() -> Result<(), Box<dyn std::error::Error>> {
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
     let clip = Arc::new(ScriptedOsClipboard::available());
     rt.set_clipboard_adapter(Box::new(SharedClip(Arc::clone(&clip))));
     let win_id = rt.open_window(None, default_viewport())?;
-    {
+    let (gid, rs_id) = {
         let win = rt.window_mut(win_id)?;
         win.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-slides", "kind": "column", "cols": 2, "rows": 3, "auto_graph": true }))?;
+        win.execute_and_journal("table.setCell", json!({ "sheet_id": "ds-slides", "row": 0, "col": 0, "value": 42.5 }))?;
+        win.execute_and_journal("table.setCell", json!({ "sheet_id": "ds-slides", "row": 1, "col": 0, "value": 48.0 }))?;
+        let res = win.execute_and_journal(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "ds-slides",
+                "kind": {
+                    "DescriptiveStats": {
+                        "aggregation": "PerSubcolumn",
+                        "custom_upper_percentile": null,
+                        "run_normality_battery": false,
+                        "hypothetical_value": null
+                    }
+                }
+            }),
+        )?;
+        let rs_id = res.payload["sheet_id"].as_str().ok_or("missing result sheet_id")?.to_owned();
         let gid = win.app().document().graph_sheets.first().ok_or("missing auto graph")?.id.clone();
+        win.execute_and_journal("layout.create", json!({ "sheet_id": "ls-slides", "title": "Layout", "preset": "double_column" }))?;
+        win.execute_and_journal(
+            "layout.addPanel",
+            json!({ "sheet_id": "ls-slides", "kind": "graph", "graph_sheet_id": gid.as_str(), "bounds_pt": { "x": 12.0, "y": 12.0, "width": 180.0, "height": 140.0 } }),
+        )?;
         win.execute_and_journal("sheet.select", json!({ "sheet_id": gid.as_str() }))?;
-    }
+        (gid, rs_id)
+    };
 
-    let menu_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: win_id, command_id: String::from("ui.clipboard.copyForSlides") })?;
-    assert!(menu_out.handled && menu_out.action == "clipboard.copied_slide_bundle" && rt.clipboard_text().is_none());
-    let res = menu_out.command_result.as_ref().ok_or("missing command_result")?;
+    // 1. Ordinary `edit.copy` on active GraphSheet emits the 300 DPI slide-friendly bundle without plain-text SVG.
+    let graph_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: win_id, command_id: String::from("edit.copy") })?;
+    assert!(graph_out.handled && graph_out.action == "clipboard.copied_bundle" && rt.clipboard_text().is_none());
+    let res = graph_out.command_result.as_ref().ok_or("missing command_result")?;
+    assert_eq!(res.get("sheet_id").and_then(serde_json::Value::as_str), Some(gid.as_str()));
     assert_eq!(res.get("dpi").and_then(serde_json::Value::as_u64), Some(300));
     assert_eq!(res.get("omits_plain_text_svg").and_then(serde_json::Value::as_bool), Some(true));
-    assert_eq!(res.get("profile").and_then(serde_json::Value::as_str), Some("slides_and_documents"));
 
+    // 2. Ordinary `edit.copy` on active LayoutSheet emits the 300 DPI slide-friendly bundle.
+    rt.window_mut(win_id)?.execute_and_journal("sheet.select", json!({ "sheet_id": "ls-slides" }))?;
+    let layout_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: win_id, command_id: String::from("edit.copy") })?;
+    assert!(layout_out.handled && layout_out.action == "clipboard.copied_bundle" && rt.clipboard_text().is_none());
+    assert_eq!(layout_out.command_result.as_ref().and_then(|v| v.get("sheet_id")).and_then(serde_json::Value::as_str), Some("ls-slides"));
+
+    // 3. Ordinary `edit.copy` on inline text, DataSheet, and ResultSheet still copies plain text / TSV.
+    rt.window_mut(win_id)?.execute_and_journal("sheet.select", json!({ "sheet_id": "ds-slides" }))?;
+    rt.window_mut(win_id)?.app_mut().grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+    let data_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: win_id, command_id: String::from("edit.copy") })?;
+    assert!(data_out.handled && data_out.action == "clipboard.copied_tsv");
+    assert_eq!(rt.clipboard_text().map(str::trim), Some("42.5"));
+
+    rt.window_mut(win_id)?.app_mut().inline_editor.active = true;
+    rt.window_mut(win_id)?.app_mut().inline_editor.buffer = String::from("inline-snippet");
+    let inline_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: win_id, command_id: String::from("edit.copy") })?;
+    assert!(inline_out.handled && inline_out.action == "clipboard.copied_inline_text");
+    assert_eq!(rt.clipboard_text(), Some("inline-snippet"));
+    rt.window_mut(win_id)?.app_mut().inline_editor.active = false;
+
+    rt.window_mut(win_id)?.execute_and_journal("sheet.select", json!({ "sheet_id": rs_id }))?;
+    let res_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: win_id, command_id: String::from("edit.copy") })?;
+    assert!(res_out.handled && res_out.action == "clipboard.copied_tsv");
+    assert!(rt.clipboard_text().is_some_and(|t| !t.trim().is_empty() && !t.contains("<svg")));
+
+    // 4. `Cmd+C` in native `CurveBookNativeApp` on a GraphSheet dispatches the 300 DPI slide-friendly bundle.
+    rt.window_mut(win_id)?.execute_and_journal("sheet.select", json!({ "sheet_id": gid.as_str() }))?;
     let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, win_id, None));
     h.settle(1);
-    let _ = h.key_down(egui::Key::C, egui::Modifiers { command: true, shift: true, ..Default::default() });
+    let _ = h.key_down(egui::Key::C, egui::Modifiers { command: true, ..Default::default() });
 
-    let slides = clip.written_slide_bundles.read().map_err(|_| "clip lock")?;
-    assert_eq!(slides.len(), 2);
-    assert_eq!(slides[0].dpi, 300);
-    assert!(slides[0].tiff_bytes.as_deref().is_some_and(|b| b.starts_with(b"II*\0")));
-    assert!(slides[0].html.contains("<img src=\"data:image/png;base64,"));
-    assert!(clip.written_bundles.read().map_err(|_| "clip lock")?.is_empty());
+    let bundles = clip.written_bundles.read().map_err(|_| "clip lock")?;
+    assert_eq!(bundles.len(), 3);
+    for b in bundles.iter() {
+        assert_eq!(b.dpi, 300);
+        assert!(b.pdf_bytes.starts_with(b"%PDF-1.7"));
+        assert!(b.tiff_bytes.as_deref().is_some_and(|t| t.starts_with(b"II*\0")));
+        assert!(b.emf_bytes.as_deref().is_some_and(|e| e.len() >= 88));
+        assert!(b.html.contains("<img src=\"data:image/png;base64,"));
+        assert!(!b.html.contains("<svg "));
+    }
     Ok(())
 }
