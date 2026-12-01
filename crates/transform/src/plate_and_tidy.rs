@@ -11,6 +11,7 @@ use curvebook_doc::{
     TableKind, XColumnMode, XyTable, validate_data_sets, validate_rows, validate_subcolumns, validate_title,
 };
 pub use curvebook_doc::{PlateGeometry, PlateWellRole};
+use curvebook_math::normalize_zero;
 use curvebook_math::sum::{self, SummaryMoments};
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -2210,10 +2211,6 @@ fn build_grouped_row_index(has_x_col: bool, records: &[TidyRecord]) -> Result<(V
         }
     }
     Ok((titles, lookup))
-}
-
-fn normalize_zero(v: f64) -> f64 {
-    if v == 0.0 { 0.0 } else { v }
 }
 
 fn non_empty_or(candidate: &str, fallback: &str) -> String {

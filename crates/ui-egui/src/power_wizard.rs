@@ -433,77 +433,23 @@ impl PowerWizardState {
     #[must_use]
     pub fn to_doc_spec(&self, info_sheet_id: Option<SheetId>) -> curvebook_doc::PowerAnalysisSpec {
         let req = self.to_request();
-        let family = match req.family {
-            PowerTestFamily::TwoSampleUnpairedT => curvebook_doc::PowerTestFamily::TwoSampleUnpairedT,
-            PowerTestFamily::TwoSamplePairedT => curvebook_doc::PowerTestFamily::TwoSamplePairedT,
-            PowerTestFamily::OneSampleT => curvebook_doc::PowerTestFamily::OneSampleT,
-            PowerTestFamily::OneWayAnova => curvebook_doc::PowerTestFamily::OneWayAnova,
-            PowerTestFamily::TwoProportions => curvebook_doc::PowerTestFamily::TwoProportions,
-            PowerTestFamily::Correlation => curvebook_doc::PowerTestFamily::Correlation,
-            PowerTestFamily::ChiSquare => curvebook_doc::PowerTestFamily::ChiSquare,
-            PowerTestFamily::SimpleLinearRegression => curvebook_doc::PowerTestFamily::SimpleLinearRegression,
-            PowerTestFamily::LogRankSurvival => curvebook_doc::PowerTestFamily::LogRankSurvival,
-        };
-        let solve_target = match req.solve_target {
-            PowerSolveTarget::SampleSize => curvebook_doc::PowerSolveTarget::SampleSize,
-            PowerSolveTarget::Power => curvebook_doc::PowerSolveTarget::Power,
-            PowerSolveTarget::DetectableEffect => curvebook_doc::PowerSolveTarget::DetectableEffect,
-        };
-        let tail_mode = match req.tail_mode {
-            TailMode::TwoSided => curvebook_doc::PowerTailMode::TwoSided,
-            TailMode::OneSided(OneSidedDirection::Greater) => curvebook_doc::PowerTailMode::OneSided(curvebook_doc::PowerOneSidedDirection::Greater),
-            TailMode::OneSided(OneSidedDirection::Less) => curvebook_doc::PowerTailMode::OneSided(curvebook_doc::PowerOneSidedDirection::Less),
-        };
-        let two_proportions_mode = match req.two_proportions_mode {
-            TwoProportionsMethod::PooledNullUnpooledAlt => curvebook_doc::TwoProportionsMethod::PooledNullUnpooledAlt,
-            TwoProportionsMethod::Unpooled => curvebook_doc::TwoProportionsMethod::Unpooled,
-            TwoProportionsMethod::CohensH => curvebook_doc::TwoProportionsMethod::CohensH,
-        };
-        let correlation_method = match req.correlation_method {
-            CorrelationPowerMethod::FisherZ => curvebook_doc::CorrelationPowerMethod::FisherZ,
-            CorrelationPowerMethod::FisherZWithTCrit => curvebook_doc::CorrelationPowerMethod::FisherZWithTCrit,
-            CorrelationPowerMethod::ExactTTransform => curvebook_doc::CorrelationPowerMethod::ExactTTransform,
-            CorrelationPowerMethod::ConditionalSlopeT => curvebook_doc::CorrelationPowerMethod::ConditionalSlopeT,
-        };
-        let effect = match req.effect {
-            PowerEffectSpec::Unspecified => curvebook_doc::PowerEffectSpec::Unspecified,
-            PowerEffectSpec::Standardized(d) => curvebook_doc::PowerEffectSpec::Standardized(d),
-            PowerEffectSpec::MeanDiffAndSd { mean_diff, sd, sd_group2, within_pair_correlation } => {
-                curvebook_doc::PowerEffectSpec::MeanDiffAndSd { mean_diff, sd, sd_group2, within_pair_correlation }
-            }
-            PowerEffectSpec::PairedDiff { mean_diff, sd_diff } => curvebook_doc::PowerEffectSpec::PairedDiff { mean_diff, sd_diff },
-            PowerEffectSpec::GroupMeansAndSd { means, within_sd } => curvebook_doc::PowerEffectSpec::GroupMeansAndSd { means, within_sd },
-            PowerEffectSpec::TwoProportions { p1, p2 } => curvebook_doc::PowerEffectSpec::TwoProportions { p1, p2 },
-            PowerEffectSpec::BaselineProportion { p1 } => curvebook_doc::PowerEffectSpec::BaselineProportion { p1 },
-            PowerEffectSpec::RSquared(r2) => curvebook_doc::PowerEffectSpec::RSquared(r2),
-            PowerEffectSpec::RegressionSlope { beta1, sigma_x, sigma_eps } => {
-                curvebook_doc::PowerEffectSpec::RegressionSlope { beta1, sigma_x, sigma_eps }
-            }
-            PowerEffectSpec::HazardRatio { hazard_ratio, event_prob_group1, event_prob_group2 } => {
-                curvebook_doc::PowerEffectSpec::HazardRatio { hazard_ratio, event_prob_group1, event_prob_group2 }
-            }
-        };
-        let survival_method = match req.survival_method {
-            SurvivalPowerMethod::Schoenfeld => curvebook_doc::SurvivalPowerMethod::Schoenfeld,
-            SurvivalPowerMethod::Freedman => curvebook_doc::SurvivalPowerMethod::Freedman,
-        };
         curvebook_doc::PowerAnalysisSpec {
-            family,
-            solve_target,
-            tail_mode,
+            family: req.family,
+            solve_target: req.solve_target,
+            tail_mode: req.tail_mode,
             alpha: req.alpha,
             target_power: req.target_power,
             sample_size: req.sample_size,
             sample_size_group2: req.sample_size_group2,
             allocation_ratio: req.allocation_ratio,
-            effect,
+            effect: req.effect,
             num_groups: req.num_groups,
             chi_square_df: req.chi_square_df,
-            two_proportions_mode,
+            two_proportions_mode: req.two_proportions_mode,
             continuity_correction: req.continuity_correction,
-            correlation_method,
+            correlation_method: req.correlation_method,
             info_sheet_id,
-            survival_method,
+            survival_method: req.survival_method,
             target_events: req.target_events,
             event_prob_group1: req.event_prob_group1,
             event_prob_group2: req.event_prob_group2,
@@ -513,29 +459,15 @@ impl PowerWizardState {
     /// Populate wizard fields from an existing L1 [`curvebook_doc::PowerAnalysisSpec`] (`Cmd+T` re-entry).
     pub fn sync_from_doc_spec(&mut self, spec: &curvebook_doc::PowerAnalysisSpec) {
         self.stage = PowerWizardStage::ExperimentDesign;
-        self.family = match spec.family {
-            curvebook_doc::PowerTestFamily::TwoSampleUnpairedT => PowerTestFamily::TwoSampleUnpairedT,
-            curvebook_doc::PowerTestFamily::TwoSamplePairedT => PowerTestFamily::TwoSamplePairedT,
-            curvebook_doc::PowerTestFamily::OneSampleT => PowerTestFamily::OneSampleT,
-            curvebook_doc::PowerTestFamily::OneWayAnova => PowerTestFamily::OneWayAnova,
-            curvebook_doc::PowerTestFamily::TwoProportions => PowerTestFamily::TwoProportions,
-            curvebook_doc::PowerTestFamily::Correlation => PowerTestFamily::Correlation,
-            curvebook_doc::PowerTestFamily::ChiSquare => PowerTestFamily::ChiSquare,
-            curvebook_doc::PowerTestFamily::SimpleLinearRegression => PowerTestFamily::SimpleLinearRegression,
-            curvebook_doc::PowerTestFamily::LogRankSurvival => PowerTestFamily::LogRankSurvival,
-        };
-        self.solve_target = match spec.solve_target {
-            curvebook_doc::PowerSolveTarget::SampleSize => PowerSolveTarget::SampleSize,
-            curvebook_doc::PowerSolveTarget::Power => PowerSolveTarget::Power,
-            curvebook_doc::PowerSolveTarget::DetectableEffect => PowerSolveTarget::DetectableEffect,
-        };
+        self.family = spec.family;
+        self.solve_target = spec.solve_target;
         match spec.tail_mode {
-            curvebook_doc::PowerTailMode::TwoSided => self.two_tailed = true,
-            curvebook_doc::PowerTailMode::OneSided(curvebook_doc::PowerOneSidedDirection::Greater) => {
+            TailMode::TwoSided => self.two_tailed = true,
+            TailMode::OneSided(OneSidedDirection::Greater) => {
                 self.two_tailed = false;
                 self.one_sided_greater = true;
             }
-            curvebook_doc::PowerTailMode::OneSided(curvebook_doc::PowerOneSidedDirection::Less) => {
+            TailMode::OneSided(OneSidedDirection::Less) => {
                 self.two_tailed = false;
                 self.one_sided_greater = false;
             }
@@ -550,23 +482,11 @@ impl PowerWizardState {
         self.sample_size_group2 = spec.sample_size_group2;
         self.allocation_ratio = spec.allocation_ratio;
         self.chi_square_df = spec.chi_square_df;
-        self.two_proportions_mode = match spec.two_proportions_mode {
-            curvebook_doc::TwoProportionsMethod::PooledNullUnpooledAlt => TwoProportionsMethod::PooledNullUnpooledAlt,
-            curvebook_doc::TwoProportionsMethod::Unpooled => TwoProportionsMethod::Unpooled,
-            curvebook_doc::TwoProportionsMethod::CohensH => TwoProportionsMethod::CohensH,
-        };
+        self.two_proportions_mode = spec.two_proportions_mode;
         self.continuity_correction = spec.continuity_correction;
-        self.correlation_method = match spec.correlation_method {
-            curvebook_doc::CorrelationPowerMethod::FisherZ => CorrelationPowerMethod::FisherZ,
-            curvebook_doc::CorrelationPowerMethod::FisherZWithTCrit => CorrelationPowerMethod::FisherZWithTCrit,
-            curvebook_doc::CorrelationPowerMethod::ExactTTransform => CorrelationPowerMethod::ExactTTransform,
-            curvebook_doc::CorrelationPowerMethod::ConditionalSlopeT => CorrelationPowerMethod::ConditionalSlopeT,
-        };
-        self.survival_log_rank = spec.family == curvebook_doc::PowerTestFamily::LogRankSurvival;
-        self.survival_method = match spec.survival_method {
-            curvebook_doc::SurvivalPowerMethod::Schoenfeld => SurvivalPowerMethod::Schoenfeld,
-            curvebook_doc::SurvivalPowerMethod::Freedman => SurvivalPowerMethod::Freedman,
-        };
+        self.correlation_method = spec.correlation_method;
+        self.survival_log_rank = spec.family == PowerTestFamily::LogRankSurvival;
+        self.survival_method = spec.survival_method;
         self.target_events = spec.target_events;
         if let Some(p1) = spec.event_prob_group1 {
             self.survival_event_prob = p1;
@@ -579,12 +499,12 @@ impl PowerWizardState {
             self.effect_mode = PowerEffectInputMode::HazardRatio;
         }
         match &spec.effect {
-            curvebook_doc::PowerEffectSpec::Unspecified => {}
-            curvebook_doc::PowerEffectSpec::Standardized(d) => {
+            PowerEffectSpec::Unspecified => {}
+            PowerEffectSpec::Standardized(d) => {
                 self.effect_mode = PowerEffectInputMode::Standardized;
                 self.standardized_effect = *d;
             }
-            curvebook_doc::PowerEffectSpec::MeanDiffAndSd { mean_diff, sd, sd_group2, within_pair_correlation } => {
+            PowerEffectSpec::MeanDiffAndSd { mean_diff, sd, sd_group2, within_pair_correlation } => {
                 self.effect_mode = PowerEffectInputMode::MeansAndSd;
                 self.mean_diff = *mean_diff;
                 self.sd = *sd;
@@ -593,12 +513,12 @@ impl PowerWizardState {
                     self.within_pair_correlation = *rho;
                 }
             }
-            curvebook_doc::PowerEffectSpec::PairedDiff { mean_diff, sd_diff } => {
+            PowerEffectSpec::PairedDiff { mean_diff, sd_diff } => {
                 self.effect_mode = PowerEffectInputMode::PairedDiffDirect;
                 self.mean_diff = *mean_diff;
                 self.paired_sd_diff = *sd_diff;
             }
-            curvebook_doc::PowerEffectSpec::GroupMeansAndSd { means, within_sd } => {
+            PowerEffectSpec::GroupMeansAndSd { means, within_sd } => {
                 self.effect_mode = PowerEffectInputMode::MeansAndSd;
                 if !means.is_empty() {
                     self.group_means = means.clone();
@@ -606,26 +526,26 @@ impl PowerWizardState {
                 }
                 self.sd = *within_sd;
             }
-            curvebook_doc::PowerEffectSpec::TwoProportions { p1, p2 } => {
+            PowerEffectSpec::TwoProportions { p1, p2 } => {
                 self.effect_mode = PowerEffectInputMode::Proportions;
                 self.p1 = *p1;
                 self.p2 = *p2;
             }
-            curvebook_doc::PowerEffectSpec::BaselineProportion { p1 } => {
+            PowerEffectSpec::BaselineProportion { p1 } => {
                 self.effect_mode = PowerEffectInputMode::Proportions;
                 self.p1 = *p1;
             }
-            curvebook_doc::PowerEffectSpec::RSquared(r2) => {
+            PowerEffectSpec::RSquared(r2) => {
                 self.effect_mode = PowerEffectInputMode::RegressionRSquared;
                 self.r_squared = *r2;
             }
-            curvebook_doc::PowerEffectSpec::RegressionSlope { beta1, sigma_x, sigma_eps } => {
+            PowerEffectSpec::RegressionSlope { beta1, sigma_x, sigma_eps } => {
                 self.effect_mode = PowerEffectInputMode::RegressionSlope;
                 self.beta1 = *beta1;
                 self.sigma_x = *sigma_x;
                 self.sigma_eps = *sigma_eps;
             }
-            curvebook_doc::PowerEffectSpec::HazardRatio { hazard_ratio, event_prob_group1, event_prob_group2 } => {
+            PowerEffectSpec::HazardRatio { hazard_ratio, event_prob_group1, event_prob_group2 } => {
                 self.effect_mode = PowerEffectInputMode::HazardRatio;
                 self.survival_hazard_ratio = *hazard_ratio;
                 if let Some(p1) = event_prob_group1 {
