@@ -100,7 +100,7 @@ pub struct CmhResult {
     pub breslow_day_chi2: Option<f64>,
     /// Tarone-corrected (1985) Breslow–Day homogeneity statistic (`None` when non-estimable).
     pub breslow_day_tarone_chi2: Option<f64>,
-    /// Homogeneity test degrees of freedom (`informative_strata - 1`).
+    /// Homogeneity test degrees of freedom (`valid_strata - 1`, where `valid_strata >= 2` counts strata with strictly positive fitted cells; `None` when common OR is 0/undefined or `< 2` strata have positive fitted cells).
     pub breslow_day_df: Option<f64>,
     /// Upper-tail *P* value for classical Breslow–Day statistic.
     pub breslow_day_p: Option<f64>,

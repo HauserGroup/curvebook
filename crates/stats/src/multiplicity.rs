@@ -194,7 +194,46 @@ pub struct PairwiseComparisonDetail {
     pub significant: bool,
 }
 
+/// Numeric payload fields shared across pairwise comparison constructors.
+pub(crate) struct ContrastDetailFields {
+    pub(crate) mean_diff: f64,
+    pub(crate) se_diff: f64,
+    pub(crate) statistic: f64,
+    pub(crate) df: f64,
+    pub(crate) raw_p: f64,
+    pub(crate) adjusted_p_or_q: f64,
+    pub(crate) is_fdr_q: bool,
+    pub(crate) ci: Option<(f64, f64)>,
+}
+
 impl PairwiseComparisonDetail {
+    /// Construct a [`PairwiseComparisonDetail`] with `significant` evaluated against `threshold`.
+    #[must_use]
+    pub(crate) fn from_contrast(
+        group_a: usize,
+        group_b: usize,
+        label_a: impl Into<String>,
+        label_b: impl Into<String>,
+        stats: ContrastDetailFields,
+        threshold: f64,
+    ) -> Self {
+        Self {
+            group_a,
+            group_b,
+            label_a: label_a.into(),
+            label_b: label_b.into(),
+            mean_diff: stats.mean_diff,
+            se_diff: stats.se_diff,
+            statistic: stats.statistic,
+            df: stats.df,
+            raw_p: stats.raw_p,
+            adjusted_p_or_q: stats.adjusted_p_or_q,
+            is_fdr_q: stats.is_fdr_q,
+            ci: stats.ci,
+            significant: threshold.is_finite() && stats.adjusted_p_or_q.is_finite() && stats.adjusted_p_or_q <= threshold,
+        }
+    }
+
     /// Convert to [`PairwiseComparisonRecord`] for [`curvebook_doc::ResultSheet`].
     #[must_use]
     pub fn to_record(&self) -> PairwiseComparisonRecord {
@@ -624,15 +663,16 @@ pub(crate) fn validate_multiplicity_control_spec(spec: &MultiplicitySpec) -> Res
     }
 }
 
-fn resolve_group_pair_indices(groups: &[GroupComparisonInput], family: MultiplicityFamilySelection<'_>) -> Result<Vec<(usize, usize)>, StatsError> {
-    let k = groups.len();
+fn resolve_pair_indices_by_pos<F>(k: usize, family: MultiplicityFamilySelection<'_>, find_pos: F) -> Result<Vec<(usize, usize)>, StatsError>
+where
+    F: Fn(usize) -> Option<usize>,
+{
     match family {
         MultiplicityFamilySelection::ControlVsAll(ctrl) => {
-            let ctrl_pos =
-                groups.iter().position(|g| g.index == ctrl).ok_or(StatsError::InvalidParameter { name: "control_column", value: ctrl as f64 })?;
+            let ctrl_pos = find_pos(ctrl).ok_or(StatsError::InvalidParameter { name: "control_column", value: ctrl as f64 })?;
             Ok((0..k).filter(|&i| i != ctrl_pos).map(|i| (i, ctrl_pos)).collect())
         }
-        MultiplicityFamilySelection::SelectedPairs(pairs) => resolve_selected_pair_positions(pairs, |idx| groups.iter().position(|g| g.index == idx)),
+        MultiplicityFamilySelection::SelectedPairs(pairs) => resolve_selected_pair_positions(pairs, find_pos),
         MultiplicityFamilySelection::AllPairs => {
             let mut pairs = Vec::with_capacity(k * k.saturating_sub(1) / 2);
             for i in 0..k {
@@ -643,6 +683,14 @@ fn resolve_group_pair_indices(groups: &[GroupComparisonInput], family: Multiplic
             Ok(pairs)
         }
     }
+}
+
+fn resolve_group_pair_indices(groups: &[GroupComparisonInput], family: MultiplicityFamilySelection<'_>) -> Result<Vec<(usize, usize)>, StatsError> {
+    resolve_pair_indices_by_pos(groups.len(), family, |idx| groups.iter().position(|g| g.index == idx))
+}
+
+fn group_pair_detail(ga: &GroupComparisonInput, gb: &GroupComparisonInput, stats: ContrastDetailFields, threshold: f64) -> PairwiseComparisonDetail {
+    PairwiseComparisonDetail::from_contrast(ga.index, gb.index, ga.label.clone(), gb.label.clone(), stats, threshold)
 }
 
 /// Compute pairwise comparisons across `groups` using pooled `mse` and `df_error` (for parametric
@@ -827,7 +875,7 @@ fn compare_groups_impl(
     }
 }
 
-fn zero_se_stat_p(diff: f64, signed: bool) -> (f64, f64) {
+pub(crate) fn zero_se_stat_p(diff: f64, signed: bool) -> (f64, f64) {
     if diff != 0.0 {
         let stat = if signed { diff.signum() * f64::INFINITY } else { f64::INFINITY };
         (stat, 0.0)
@@ -886,20 +934,13 @@ fn compare_pooled_or_fdr(
     let out = entries
         .into_iter()
         .zip(adj)
-        .map(|((ga, gb, diff, se, t_stat, p_val, ci), adj_p)| PairwiseComparisonDetail {
-            group_a: ga.index,
-            group_b: gb.index,
-            label_a: ga.label.clone(),
-            label_b: gb.label.clone(),
-            mean_diff: diff,
-            se_diff: se,
-            statistic: t_stat,
-            df: df_error,
-            raw_p: p_val,
-            adjusted_p_or_q: adj_p,
-            is_fdr_q: is_fdr,
-            ci,
-            significant: adj_p.is_finite() && adj_p <= threshold,
+        .map(|((ga, gb, mean_diff, se_diff, statistic, raw_p, ci), adjusted_p_or_q)| {
+            group_pair_detail(
+                ga,
+                gb,
+                ContrastDetailFields { mean_diff, se_diff, statistic, df: df_error, raw_p, adjusted_p_or_q, is_fdr_q: is_fdr, ci },
+                threshold,
+            )
         })
         .collect();
     Ok(out)
@@ -944,21 +985,21 @@ fn compare_scheffe(
             (stat, p, p)
         };
         let ci = s_crit.map(|sc| (diff - sc * se, diff + sc * se));
-        out.push(PairwiseComparisonDetail {
-            group_a: ga.index,
-            group_b: gb.index,
-            label_a: ga.label.clone(),
-            label_b: gb.label.clone(),
-            mean_diff: diff,
-            se_diff: se,
-            statistic: t_stat,
-            df: df_error,
-            raw_p,
-            adjusted_p_or_q: adj_p,
-            is_fdr_q: false,
-            ci,
-            significant: adj_p.is_finite() && adj_p <= threshold,
-        });
+        out.push(group_pair_detail(
+            ga,
+            gb,
+            ContrastDetailFields {
+                mean_diff: diff,
+                se_diff: se,
+                statistic: t_stat,
+                df: df_error,
+                raw_p,
+                adjusted_p_or_q: adj_p,
+                is_fdr_q: false,
+                ci,
+            },
+            threshold,
+        ));
     }
     Ok(out)
 }
@@ -1005,122 +1046,18 @@ fn compare_tukey_kramer(
     for (&idx, &ap) in active_indices.iter().zip(batched_p.iter()) {
         staged[idx].7 = ap;
     }
-    let mut out = Vec::with_capacity(n_pairs);
-    for (ga, gb, diff, se_tukey, se_diff, q_stat, raw_p, adj_p) in staged {
-        let ci = q_crit.map(|qc| (diff - qc * se_tukey, diff + qc * se_tukey));
-        out.push(PairwiseComparisonDetail {
-            group_a: ga.index,
-            group_b: gb.index,
-            label_a: ga.label.clone(),
-            label_b: gb.label.clone(),
-            mean_diff: diff,
-            se_diff,
-            statistic: q_stat,
-            df: df_error,
-            raw_p,
-            adjusted_p_or_q: adj_p,
-            is_fdr_q: false,
-            ci,
-            significant: adj_p.is_finite() && adj_p <= threshold,
-        });
-    }
-    Ok(out)
-}
-
-/// Student–Newman–Keuls multiple-range comparisons (Newman 1939; Keuls 1952), with Kramer (1956)
-/// unequal-`n` standard errors.
-///
-/// Each pair of means spanning `p` ordered means is referred to the studentized range with `p`
-/// means and `df_error` df. Adjusted *p*-values are made coherent with the step-down rule (a range is
-/// declared different only if every range containing it is) by taking the maximum with the
-/// enclosing ranges. Newman–Keuls does not control the familywise error rate when `k > 3`
-/// (Hsu 1996).
-fn compare_newman_keuls(
-    groups: &[GroupComparisonInput],
-    mse: f64,
-    df_error: f64,
-    threshold: f64,
-) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
-    let k = groups.len();
-    let mut sorted_idx: Vec<usize> = (0..k).collect();
-    sorted_idx.sort_by(|&a, &b| groups[a].mean.total_cmp(&groups[b].mean));
-
-    // Compute p-values in sorted-mean matrix `[p_lo][p_hi]` for `p_lo < p_hi`, enforcing superset
-    // step-down monotonicity: `adj_p[i][j] = max(raw_p[i][j], adj_p[i-1][j], adj_p[i][j+1])`.
-    let mut cache = StudentizedRangeCache::new();
-    let mut p_mat = vec![vec![1.0_f64; k]; k];
-    for span in (2..=k).rev() {
-        let count = k - span + 1;
-        let mut row_raw_p = vec![0.0_f64; count];
-        let mut active_lo = Vec::with_capacity(count);
-        let mut qs = Vec::with_capacity(count);
-        for lo in 0..count {
-            let hi = lo + span - 1;
-            let ga = &groups[sorted_idx[lo]];
-            let gb = &groups[sorted_idx[hi]];
-            let diff_span = gb.mean - ga.mean;
-            let se_q = (0.5 * mse * (1.0 / ga.n + 1.0 / gb.n)).max(0.0).sqrt();
-            if se_q > 0.0 {
-                active_lo.push(lo);
-                qs.push(diff_span.abs() / se_q);
-            } else {
-                row_raw_p[lo] = zero_se_stat_p(diff_span, false).1;
-            }
-        }
-        let batched_p = cache.sf_batch(&qs, span, df_error)?;
-        for (&lo, &p_val) in active_lo.iter().zip(batched_p.iter()) {
-            row_raw_p[lo] = p_val;
-        }
-        for lo in 0..count {
-            let hi = lo + span - 1;
-            let mut adj = row_raw_p[lo];
-            if lo > 0 {
-                adj = adj.max(p_mat[lo - 1][hi]);
-            }
-            if hi + 1 < k {
-                adj = adj.max(p_mat[lo][hi + 1]);
-            }
-            p_mat[lo][hi] = adj.clamp_or_lo(0.0, 1.0);
-        }
-    }
-
-    let mut pos_of = vec![0_usize; k];
-    for (pos, &orig) in sorted_idx.iter().enumerate() {
-        pos_of[orig] = pos;
-    }
-
-    let mut out = Vec::with_capacity(k * (k - 1) / 2);
-    for i in 0..k {
-        for j in (i + 1)..k {
-            let ga = &groups[i];
-            let gb = &groups[j];
-            let diff = ga.mean - gb.mean;
-            let se_q = (0.5 * mse * (1.0 / ga.n + 1.0 / gb.n)).max(0.0).sqrt();
-            let (q_stat, raw_p) = if se_q > 0.0 {
-                let q = diff.abs() / se_q;
-                (q, studentized_range_sf(q, 2, df_error)?)
-            } else {
-                zero_se_stat_p(diff, false)
-            };
-            let (p_lo, p_hi) = if pos_of[i] < pos_of[j] { (pos_of[i], pos_of[j]) } else { (pos_of[j], pos_of[i]) };
-            let adj_p = p_mat[p_lo][p_hi];
-            out.push(PairwiseComparisonDetail {
-                group_a: ga.index,
-                group_b: gb.index,
-                label_a: ga.label.clone(),
-                label_b: gb.label.clone(),
-                mean_diff: diff,
-                se_diff: se_q * std::f64::consts::SQRT_2,
-                statistic: q_stat,
-                df: df_error,
-                raw_p,
-                adjusted_p_or_q: adj_p,
-                is_fdr_q: false,
-                ci: None,
-                significant: adj_p.is_finite() && adj_p <= threshold,
-            });
-        }
-    }
+    let out = staged
+        .into_iter()
+        .map(|(ga, gb, mean_diff, se_tukey, se_diff, statistic, raw_p, adjusted_p_or_q)| {
+            let ci = q_crit.map(|qc| (mean_diff - qc * se_tukey, mean_diff + qc * se_tukey));
+            group_pair_detail(
+                ga,
+                gb,
+                ContrastDetailFields { mean_diff, se_diff, statistic, df: df_error, raw_p, adjusted_p_or_q, is_fdr_q: false, ci },
+                threshold,
+            )
+        })
+        .collect();
     Ok(out)
 }
 
@@ -1144,16 +1081,23 @@ pub(crate) fn duncan_range_adjusted_p(p_range: f64, span: usize) -> f64 {
     (-((-clamped).ln_1p() * exp).exp_m1()).clamp_or_lo(0.0, 1.0)
 }
 
-/// Duncan's (1955) new multiple range test with Kramer (1956) unequal-`n` standard errors.
+/// Shared step-down Studentized multiple-range engine for Student–Newman–Keuls (Newman 1939;
+/// Keuls 1952) and Duncan's (1955) new multiple range test, with Kramer (1956) unequal-`n`
+/// standard errors.
 ///
 /// Each pair of means spanning `p = hi - lo + 1` ordered means is referred to the Studentized
-/// range distribution with `p` means and `df_error` df under Duncan's protection level
-/// `alpha_p = 1 - (1 - alpha)^(p - 1)` (yielding nominal adjusted *p*-value
-/// `1 - (1 - P(Q_{p, df} >= q))^(1 / (p - 1))`), with step-down superset monotonicity enforced so
-/// no sub-range of a non-significant range is declared significant. Like Newman–Keuls, Duncan's
-/// procedure omits simultaneous confidence intervals and does not strongly control FWER for
-/// `k > 2` groups (Duncan 1955; Hsu 1996).
-fn compare_duncan(groups: &[GroupComparisonInput], mse: f64, df_error: f64, threshold: f64) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+/// range distribution with `p` means and `df_error` df (applying Duncan's protection-level map
+/// `1 - (1 - P(Q_{p, df} >= q))^(1 / (p - 1))` when `use_duncan` is true), with step-down
+/// superset monotonicity enforced (`adj_p[lo][hi] = max(raw_p[lo][hi], adj_p[lo-1][hi],
+/// adj_p[lo][hi+1])`). Neither procedure reports simultaneous confidence intervals or strongly
+/// controls FWER for `k > 3` (Hsu 1996).
+fn compare_multiple_range(
+    groups: &[GroupComparisonInput],
+    mse: f64,
+    df_error: f64,
+    threshold: f64,
+    use_duncan: bool,
+) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
     let k = groups.len();
     let mut sorted_idx: Vec<usize> = (0..k).collect();
     sorted_idx.sort_by(|&a, &b| groups[a].mean.total_cmp(&groups[b].mean));
@@ -1180,7 +1124,7 @@ fn compare_duncan(groups: &[GroupComparisonInput], mse: f64, df_error: f64, thre
         }
         let batched_p = cache.sf_batch(&qs, span, df_error)?;
         for (&lo, &p_val) in active_lo.iter().zip(batched_p.iter()) {
-            row_raw_p[lo] = duncan_range_adjusted_p(p_val, span);
+            row_raw_p[lo] = if use_duncan { duncan_range_adjusted_p(p_val, span) } else { p_val };
         }
         for lo in 0..count {
             let hi = lo + span - 1;
@@ -1213,26 +1157,41 @@ fn compare_duncan(groups: &[GroupComparisonInput], mse: f64, df_error: f64, thre
             } else {
                 zero_se_stat_p(diff, false)
             };
-            let (p_lo, p_hi) = if pos_of[i] < pos_of[j] { (pos_of[i], pos_of[j]) } else { (pos_of[j], pos_of[i]) };
-            let adj_p = p_mat[p_lo][p_hi];
-            out.push(PairwiseComparisonDetail {
-                group_a: ga.index,
-                group_b: gb.index,
-                label_a: ga.label.clone(),
-                label_b: gb.label.clone(),
-                mean_diff: diff,
-                se_diff: se_q * std::f64::consts::SQRT_2,
-                statistic: q_stat,
-                df: df_error,
-                raw_p,
-                adjusted_p_or_q: adj_p,
-                is_fdr_q: false,
-                ci: None,
-                significant: adj_p.is_finite() && adj_p <= threshold,
-            });
+            let (p_lo, p_hi) = (pos_of[i].min(pos_of[j]), pos_of[i].max(pos_of[j]));
+            out.push(group_pair_detail(
+                ga,
+                gb,
+                ContrastDetailFields {
+                    mean_diff: diff,
+                    se_diff: se_q * std::f64::consts::SQRT_2,
+                    statistic: q_stat,
+                    df: df_error,
+                    raw_p,
+                    adjusted_p_or_q: p_mat[p_lo][p_hi],
+                    is_fdr_q: false,
+                    ci: None,
+                },
+                threshold,
+            ));
         }
     }
     Ok(out)
+}
+
+/// Student–Newman–Keuls multiple-range comparisons (Newman 1939; Keuls 1952), with Kramer (1956)
+/// unequal-`n` standard errors.
+fn compare_newman_keuls(
+    groups: &[GroupComparisonInput],
+    mse: f64,
+    df_error: f64,
+    threshold: f64,
+) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    compare_multiple_range(groups, mse, df_error, threshold, false)
+}
+
+/// Duncan's (1955) new multiple range test with Kramer (1956) unequal-`n` standard errors.
+fn compare_duncan(groups: &[GroupComparisonInput], mse: f64, df_error: f64, threshold: f64) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    compare_multiple_range(groups, mse, df_error, threshold, true)
 }
 
 /// Dunnett (1955) many-to-one comparisons of each treatment against a control: pooled-variance
@@ -1262,7 +1221,7 @@ fn compare_dunnett(
     let d_crit = if report_ci { Some(dunnett_two_sided_crit(ci_alpha, df_error, ctrl.n, &treat_sizes)?) } else { None };
 
     let mut out = Vec::with_capacity(treatments.len());
-    for (idx, tr) in treatments.iter().enumerate() {
+    for tr in treatments {
         let diff = tr.mean - ctrl.mean;
         let se = (mse * (1.0 / tr.n + 1.0 / ctrl.n)).max(0.0).sqrt();
         let (t_stat, raw_p, adj_p) = if se > 0.0 {
@@ -1275,23 +1234,22 @@ fn compare_dunnett(
             let (stat, p) = zero_se_stat_p(diff, true);
             (stat, p, p)
         };
-        let _ = idx;
         let ci = d_crit.map(|dc| (diff - dc * se, diff + dc * se));
-        out.push(PairwiseComparisonDetail {
-            group_a: tr.index,
-            group_b: ctrl.index,
-            label_a: tr.label.clone(),
-            label_b: ctrl.label.clone(),
-            mean_diff: diff,
-            se_diff: se,
-            statistic: t_stat,
-            df: df_error,
-            raw_p,
-            adjusted_p_or_q: adj_p,
-            is_fdr_q: false,
-            ci,
-            significant: adj_p.is_finite() && adj_p <= threshold,
-        });
+        out.push(group_pair_detail(
+            tr,
+            ctrl,
+            ContrastDetailFields {
+                mean_diff: diff,
+                se_diff: se,
+                statistic: t_stat,
+                df: df_error,
+                raw_p,
+                adjusted_p_or_q: adj_p,
+                is_fdr_q: false,
+                ci,
+            },
+            threshold,
+        ));
     }
     Ok(out)
 }
@@ -1366,21 +1324,12 @@ fn compare_games_howell(
             } else {
                 None
             };
-            out.push(PairwiseComparisonDetail {
-                group_a: ga.index,
-                group_b: gb.index,
-                label_a: ga.label.clone(),
-                label_b: gb.label.clone(),
-                mean_diff: diff,
-                se_diff: se,
-                statistic: q_stat,
-                df,
-                raw_p,
-                adjusted_p_or_q: adj_p,
-                is_fdr_q: false,
-                ci,
-                significant: adj_p.is_finite() && adj_p <= threshold,
-            });
+            out.push(group_pair_detail(
+                ga,
+                gb,
+                ContrastDetailFields { mean_diff: diff, se_diff: se, statistic: q_stat, df, raw_p, adjusted_p_or_q: adj_p, is_fdr_q: false, ci },
+                threshold,
+            ));
         }
     }
     Ok(out)
@@ -1422,21 +1371,12 @@ fn compare_tamhane_t2(
         } else {
             None
         };
-        out.push(PairwiseComparisonDetail {
-            group_a: ga.index,
-            group_b: gb.index,
-            label_a: ga.label.clone(),
-            label_b: gb.label.clone(),
-            mean_diff: diff,
-            se_diff: se,
-            statistic: t_stat,
-            df,
-            raw_p,
-            adjusted_p_or_q: adj_p,
-            is_fdr_q: false,
-            ci,
-            significant: adj_p.is_finite() && adj_p <= threshold,
-        });
+        out.push(group_pair_detail(
+            ga,
+            gb,
+            ContrastDetailFields { mean_diff: diff, se_diff: se, statistic: t_stat, df, raw_p, adjusted_p_or_q: adj_p, is_fdr_q: false, ci },
+            threshold,
+        ));
     }
     Ok(out)
 }
@@ -1504,21 +1444,12 @@ fn compare_dunnett_t3(
         } else {
             None
         };
-        out.push(PairwiseComparisonDetail {
-            group_a: ga.index,
-            group_b: gb.index,
-            label_a: ga.label.clone(),
-            label_b: gb.label.clone(),
-            mean_diff: diff,
-            se_diff: se,
-            statistic: t_stat,
-            df,
-            raw_p,
-            adjusted_p_or_q: adj_p,
-            is_fdr_q: false,
-            ci,
-            significant: adj_p.is_finite() && adj_p <= threshold,
-        });
+        out.push(group_pair_detail(
+            ga,
+            gb,
+            ContrastDetailFields { mean_diff: diff, se_diff: se, statistic: t_stat, df, raw_p, adjusted_p_or_q: adj_p, is_fdr_q: false, ci },
+            threshold,
+        ));
     }
     Ok(out)
 }
@@ -1561,27 +1492,7 @@ pub fn compare_dunn_ranks(
     }
     let family = validate_multiplicity_family_spec(spec)?;
     let proc_req = MultiplicityProcedure::from(spec.method);
-    let pair_indices: Vec<(usize, usize)> = match family {
-        MultiplicityFamilySelection::ControlVsAll(control_column) => {
-            let ctrl_pos = group_labels
-                .iter()
-                .position(|(idx, _)| *idx == control_column)
-                .ok_or(StatsError::InvalidParameter { name: "control_column", value: control_column as f64 })?;
-            (0..k).filter(|&i| i != ctrl_pos).map(|i| (i, ctrl_pos)).collect()
-        }
-        MultiplicityFamilySelection::SelectedPairs(pairs) => {
-            resolve_selected_pair_positions(pairs, |target| group_labels.iter().position(|(idx, _)| *idx == target))?
-        }
-        MultiplicityFamilySelection::AllPairs => {
-            let mut pairs = Vec::with_capacity(k * (k - 1) / 2);
-            for i in 0..k {
-                for j in (i + 1)..k {
-                    pairs.push((i, j));
-                }
-            }
-            pairs
-        }
-    };
+    let pair_indices = resolve_pair_indices_by_pos(k, family, |target| group_labels.iter().position(|(idx, _)| *idx == target))?;
 
     let nf = total_n as f64;
     let tie_factor = (nf * (nf + 1.0) / 12.0 - tie_sum_t3_minus_t / (12.0 * (nf - 1.0))).max(0.0);
@@ -1628,20 +1539,15 @@ pub fn compare_dunn_ranks(
     let out = entries
         .into_iter()
         .zip(adj)
-        .map(|(((idx_a, lbl_a), (idx_b, lbl_b), diff, se, z_stat, p_val), adj_p)| PairwiseComparisonDetail {
-            group_a: *idx_a,
-            group_b: *idx_b,
-            label_a: lbl_a.clone(),
-            label_b: lbl_b.clone(),
-            mean_diff: diff,
-            se_diff: se,
-            statistic: z_stat,
-            df: f64::INFINITY,
-            raw_p: p_val,
-            adjusted_p_or_q: adj_p,
-            is_fdr_q: is_fdr,
-            ci: None,
-            significant: spec.threshold.is_finite() && adj_p.is_finite() && adj_p <= spec.threshold,
+        .map(|(((idx_a, lbl_a), (idx_b, lbl_b), mean_diff, se_diff, statistic, raw_p), adjusted_p_or_q)| {
+            PairwiseComparisonDetail::from_contrast(
+                *idx_a,
+                *idx_b,
+                lbl_a.clone(),
+                lbl_b.clone(),
+                ContrastDetailFields { mean_diff, se_diff, statistic, df: f64::INFINITY, raw_p, adjusted_p_or_q, is_fdr_q: is_fdr, ci: None },
+                spec.threshold,
+            )
         })
         .collect();
     Ok(out)

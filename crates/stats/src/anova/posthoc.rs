@@ -17,8 +17,7 @@ use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
-    FactorialComparisonFamilyMode, MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, PValueFormat, PairwiseComparisonRecord,
-    RepeatedMeasuresDesign, ResultSheet,
+    FactorialComparisonFamilyMode, MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, PValueFormat, RepeatedMeasuresDesign, ResultSheet,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{
@@ -31,7 +30,9 @@ use crate::anova::factorial::{FactorialObservations, OlsPostHocModel};
 use crate::anova::results::FactorialAnovaResult;
 use crate::anova::rm_two_way::{RmBalancedPostHocModel, RmThreeWayPostHocModel};
 use crate::error::StatsError;
-use crate::multiplicity::{MultiplicityProcedure, PairwiseComparisonDetail, build_multiplicity_tab, try_adjust_p_values};
+use crate::multiplicity::{
+    ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, build_multiplicity_tab, try_adjust_p_values, zero_se_stat_p,
+};
 
 #[derive(Debug, Clone)]
 pub(in crate::anova) struct RemlContrastModel {
@@ -1152,18 +1153,7 @@ pub(in crate::anova) fn push_pairwise_outputs_with_footnote(
         tab.footnotes.push(note);
     }
     out.tabs.push(tab);
-    for d in details {
-        out.pairwise_comparisons.push(PairwiseComparisonRecord {
-            group_a: d.group_a,
-            group_b: d.group_b,
-            label_a: d.label_a.clone(),
-            label_b: d.label_b.clone(),
-            estimate_diff: Some(d.mean_diff),
-            raw_p_or_q: d.adjusted_p_or_q,
-            is_fdr_q: d.is_fdr_q,
-            significant: d.significant,
-        });
-    }
+    out.pairwise_comparisons.extend(details.iter().map(PairwiseComparisonDetail::to_record));
 }
 
 /// Set `significant` on a pairwise comparison: true when the adjusted *p* (or FDR *q*) is finite and
@@ -1174,7 +1164,144 @@ pub(in crate::anova) fn mark_pair_significance(mut detail: PairwiseComparisonDet
 }
 
 pub(in crate::anova) fn zero_se_pair(diff: f64, unsigned: bool) -> (f64, f64) {
-    if diff != 0.0 { (if unsigned { f64::INFINITY } else { diff.signum() * f64::INFINITY }, 0.0) } else { (0.0, 1.0) }
+    zero_se_stat_p(diff, !unsigned)
+}
+
+fn slice_contrast_detail(
+    e: &NamedSliceContrast<'_>,
+    statistic: f64,
+    raw_p: f64,
+    adjusted_p_or_q: f64,
+    is_fdr_q: bool,
+    ci: Option<(f64, f64)>,
+    threshold: f64,
+) -> PairwiseComparisonDetail {
+    PairwiseComparisonDetail::from_contrast(
+        e.id_a,
+        e.id_b,
+        e.label_a,
+        e.label_b,
+        ContrastDetailFields { mean_diff: e.diff, se_diff: e.se, statistic, df: e.df, raw_p, adjusted_p_or_q, is_fdr_q, ci },
+        threshold,
+    )
+}
+
+fn eval_pair_detail(
+    level_a: &(usize, String),
+    level_b: &(usize, String),
+    est: &ContrastEstimate,
+    stats: (f64, f64, f64),
+    ci: Option<(f64, f64)>,
+    threshold: f64,
+) -> PairwiseComparisonDetail {
+    PairwiseComparisonDetail::from_contrast(
+        level_a.0,
+        level_b.0,
+        level_a.1.as_str(),
+        level_b.1.as_str(),
+        ContrastDetailFields {
+            mean_diff: est.diff,
+            se_diff: est.se,
+            statistic: stats.0,
+            df: est.df,
+            raw_p: stats.1,
+            adjusted_p_or_q: stats.2,
+            is_fdr_q: false,
+            ci,
+        },
+        threshold,
+    )
+}
+
+fn sidak_slice_alpha(ci_alpha: f64, n_slices: usize) -> f64 {
+    if n_slices > 1 { -((-ci_alpha.clamp_or_lo(1e-12, 0.9999)).ln_1p() / (n_slices as f64)).exp_m1() } else { ci_alpha }
+}
+
+fn sidak_slice_adjust_p(p_slice: f64, n_slices: usize) -> f64 {
+    if n_slices > 1 {
+        let pc = p_slice.clamp_or_lo(0.0, 1.0);
+        if pc >= 1.0 { 1.0 } else { (-((n_slices as f64) * (-pc).ln_1p()).exp_m1()).clamp_or_lo(pc, 1.0) }
+    } else {
+        p_slice
+    }
+}
+
+fn eval_tukey_contrast_entries(
+    entries: &[NamedSliceContrast<'_>],
+    n_slices: usize,
+    k_means: usize,
+    threshold: f64,
+    ci_alpha: f64,
+    report_ci: bool,
+    crit_memo: &mut CriticalValueMemo,
+) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    let n_pairs = entries.len();
+    let mut active_indices = Vec::with_capacity(n_pairs);
+    let mut queries = Vec::with_capacity(n_pairs);
+    let mut base_stats = Vec::with_capacity(n_pairs);
+    for (idx, e) in entries.iter().enumerate() {
+        let se_q = e.se * std::f64::consts::FRAC_1_SQRT_2;
+        if se_q > 0.0 {
+            let q = e.diff.abs() / se_q;
+            let rp = student_t_two_sided_p(e.diff / e.se, e.df)?;
+            active_indices.push(idx);
+            queries.push((q, e.df));
+            base_stats.push((q, rp, rp));
+        } else {
+            let (st, rp) = zero_se_pair(e.diff, true);
+            base_stats.push((st, rp, rp));
+        }
+    }
+    let batched_p = crit_memo.batch_max_sf(n_slices, k_means, &queries)?;
+    for (&orig_idx, &ap) in active_indices.iter().zip(batched_p.iter()) {
+        base_stats[orig_idx].2 = ap;
+    }
+    let mut out = Vec::with_capacity(n_pairs);
+    for (idx, e) in entries.iter().enumerate() {
+        let se_q = e.se * std::f64::consts::FRAC_1_SQRT_2;
+        let (q_stat, raw_p, adj_p) = base_stats[idx];
+        let ci = if report_ci {
+            let qc = crit_memo.max_isf(ci_alpha, n_slices, k_means, e.df)?;
+            Some((e.diff - qc * se_q, e.diff + qc * se_q))
+        } else {
+            None
+        };
+        out.push(slice_contrast_detail(e, q_stat, raw_p, adj_p, false, ci, threshold));
+    }
+    Ok(out)
+}
+
+fn eval_scheffe_contrast_entries(
+    entries: &[NamedSliceContrast<'_>],
+    n_slices: usize,
+    k_means: usize,
+    threshold: f64,
+    ci_alpha: f64,
+    report_ci: bool,
+) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    let n_slices = n_slices.max(1);
+    let df1 = k_means.saturating_sub(1).max(1) as f64;
+    let slice_alpha = sidak_slice_alpha(ci_alpha, n_slices);
+    let mut out = Vec::with_capacity(entries.len());
+    for e in entries {
+        let (t_stat, raw_p, adj_p) = if e.se > 0.0 {
+            let t = e.diff / e.se;
+            let rp = student_t_two_sided_p(t, e.df)?;
+            let ap_slice = f_sf((t * t) / df1, df1, e.df)?;
+            (t, rp, sidak_slice_adjust_p(ap_slice, n_slices))
+        } else {
+            let (st, rp) = zero_se_pair(e.diff, false);
+            (st, rp, rp)
+        };
+        let ci = if report_ci {
+            let s_crit = (df1 * f_isf(slice_alpha.clamp_or_lo(1e-12, 0.9999), df1, e.df)?).max(0.0).sqrt();
+            Some((e.diff - s_crit * e.se, e.diff + s_crit * e.se))
+        } else {
+            None
+        };
+        out.push(slice_contrast_detail(e, t_stat, raw_p, adj_p, false, ci, threshold));
+    }
+    Ok(out)
 }
 
 pub(in crate::anova) fn compare_independent_newman_keuls(
@@ -1208,28 +1335,7 @@ pub(in crate::anova) fn compare_independent_newman_keuls(
         adj_vec[orig_idx] = running_max;
     }
 
-    let mut out = Vec::with_capacity(m);
-    for (idx, e) in entries.iter().enumerate() {
-        out.push(mark_pair_significance(
-            PairwiseComparisonDetail {
-                group_a: e.id_a,
-                group_b: e.id_b,
-                label_a: e.label_a.to_owned(),
-                label_b: e.label_b.to_owned(),
-                mean_diff: e.diff,
-                se_diff: e.se,
-                df: e.df,
-                statistic: stats[idx],
-                raw_p: raw_p[idx],
-                adjusted_p_or_q: adj_vec[idx],
-                is_fdr_q: false,
-                ci: None,
-                significant: false,
-            },
-            threshold,
-        ));
-    }
-    Ok(out)
+    Ok(entries.iter().enumerate().map(|(idx, e)| slice_contrast_detail(e, stats[idx], raw_p[idx], adj_vec[idx], false, None, threshold)).collect())
 }
 
 pub(in crate::anova) fn compare_independent_contrast_family(
@@ -1299,24 +1405,7 @@ pub(in crate::anova) fn compare_independent_contrast_family_with_memo(
             } else {
                 None
             };
-            out.push(mark_pair_significance(
-                PairwiseComparisonDetail {
-                    group_a: e.id_a,
-                    group_b: e.id_b,
-                    label_a: e.label_a.to_owned(),
-                    label_b: e.label_b.to_owned(),
-                    mean_diff: e.diff,
-                    se_diff: e.se,
-                    df: e.df,
-                    statistic: stats[idx],
-                    raw_p: raw_p[idx],
-                    adjusted_p_or_q: raw_p[idx],
-                    is_fdr_q: false,
-                    ci,
-                    significant: false,
-                },
-                threshold,
-            ));
+            out.push(slice_contrast_detail(e, stats[idx], raw_p[idx], raw_p[idx], false, ci, threshold));
         }
         return Ok(out);
     }
@@ -1344,31 +1433,13 @@ pub(in crate::anova) fn compare_independent_contrast_family_with_memo(
             }
             let mut out = Vec::with_capacity(m);
             for (idx, e) in entries.iter().enumerate() {
-                let adj_p = adj_ps[idx];
                 let ci = if report_ci {
                     let crit = crit_memo.max_isf(ci_alpha, m, 2, e.df)? * std::f64::consts::FRAC_1_SQRT_2;
                     Some((e.diff - crit * e.se, e.diff + crit * e.se))
                 } else {
                     None
                 };
-                out.push(mark_pair_significance(
-                    PairwiseComparisonDetail {
-                        group_a: e.id_a,
-                        group_b: e.id_b,
-                        label_a: e.label_a.to_owned(),
-                        label_b: e.label_b.to_owned(),
-                        mean_diff: e.diff,
-                        se_diff: e.se,
-                        df: e.df,
-                        statistic: stats[idx],
-                        raw_p: raw_p[idx],
-                        adjusted_p_or_q: adj_p,
-                        is_fdr_q: false,
-                        ci,
-                        significant: false,
-                    },
-                    threshold,
-                ));
+                out.push(slice_contrast_detail(e, stats[idx], raw_p[idx], adj_ps[idx], false, ci, threshold));
             }
             Ok(out)
         }
@@ -1389,24 +1460,7 @@ pub(in crate::anova) fn compare_independent_contrast_family_with_memo(
                     }
                     _ => None,
                 };
-                out.push(mark_pair_significance(
-                    PairwiseComparisonDetail {
-                        group_a: e.id_a,
-                        group_b: e.id_b,
-                        label_a: e.label_a.to_owned(),
-                        label_b: e.label_b.to_owned(),
-                        mean_diff: e.diff,
-                        se_diff: e.se,
-                        df: e.df,
-                        statistic: stats[idx],
-                        raw_p: raw_p[idx],
-                        adjusted_p_or_q: adj_p[idx],
-                        is_fdr_q: is_fdr,
-                        ci,
-                        significant: false,
-                    },
-                    threshold,
-                ));
+                out.push(slice_contrast_detail(e, stats[idx], raw_p[idx], adj_p[idx], is_fdr, ci, threshold));
             }
             Ok(out)
         }
@@ -1526,125 +1580,35 @@ pub(in crate::anova) fn compare_contrast_family_with_memo(
     }
     let k_eff = used.iter().filter(|&&u| u).count().max(2);
 
+    let as_slice_entries = || -> Vec<NamedSliceContrast<'_>> {
+        eval.pairs
+            .iter()
+            .map(|&(i, j, ref est)| NamedSliceContrast {
+                id_a: eval.levels[i].0,
+                id_b: eval.levels[j].0,
+                label_a: eval.levels[i].1.as_str(),
+                label_b: eval.levels[j].1.as_str(),
+                diff: est.diff,
+                se: est.se,
+                df: est.df,
+            })
+            .collect()
+    };
+
     match proc_req {
         MultiplicityProcedure::Dunnett { .. } => compare_contrast_dunnett(&eval, threshold, ci_alpha, report_ci, crit_memo),
         MultiplicityProcedure::TukeyKramer | MultiplicityProcedure::GamesHowell => {
-            let n_pairs = eval.pairs.len();
-            let mut active_indices = Vec::with_capacity(n_pairs);
-            let mut queries = Vec::with_capacity(n_pairs);
-            let mut base_stats = Vec::with_capacity(n_pairs);
-            for (idx, (_, _, est)) in eval.pairs.iter().enumerate() {
-                let se_q = est.se * std::f64::consts::FRAC_1_SQRT_2;
-                if se_q > 0.0 {
-                    let q = est.diff.abs() / se_q;
-                    let rp = student_t_two_sided_p(est.diff / est.se, est.df)?;
-                    active_indices.push(idx);
-                    queries.push((q, est.df));
-                    base_stats.push((q, rp, rp));
-                } else {
-                    let (st, rp) = zero_se_pair(est.diff, true);
-                    base_stats.push((st, rp, rp));
-                }
-            }
-            let batched_p = crit_memo.batch_max_sf(n_slices, k_eff, &queries)?;
-            for (&orig_idx, &ap) in active_indices.iter().zip(batched_p.iter()) {
-                base_stats[orig_idx].2 = ap;
-            }
-
-            let mut out = Vec::with_capacity(n_pairs);
-            for (idx, &(i, j, ref est)) in eval.pairs.iter().enumerate() {
-                let se_q = est.se * std::f64::consts::FRAC_1_SQRT_2;
-                let (q_stat, raw_p, adj_p) = base_stats[idx];
-                let ci = if report_ci {
-                    let qc = crit_memo.max_isf(ci_alpha, n_slices, k_eff, est.df)?;
-                    Some((est.diff - qc * se_q, est.diff + qc * se_q))
-                } else {
-                    None
-                };
-                out.push(mark_pair_significance(
-                    PairwiseComparisonDetail {
-                        group_a: eval.levels[i].0,
-                        group_b: eval.levels[j].0,
-                        label_a: eval.levels[i].1.clone(),
-                        label_b: eval.levels[j].1.clone(),
-                        mean_diff: est.diff,
-                        se_diff: est.se,
-                        df: est.df,
-                        statistic: q_stat,
-                        raw_p,
-                        adjusted_p_or_q: adj_p,
-                        is_fdr_q: false,
-                        ci,
-                        significant: false,
-                    },
-                    threshold,
-                ));
-            }
-            Ok((out, None))
+            let entries = as_slice_entries();
+            Ok((eval_tukey_contrast_entries(&entries, n_slices, k_eff, threshold, ci_alpha, report_ci, crit_memo)?, None))
         }
         MultiplicityProcedure::NewmanKeuls => Ok((compare_contrast_newman_keuls(&eval, threshold, crit_memo, false)?, None)),
         MultiplicityProcedure::Duncan => Ok((compare_contrast_newman_keuls(&eval, threshold, crit_memo, true)?, None)),
         MultiplicityProcedure::Scheffe => {
-            let df1 = k.saturating_sub(1).max(1) as f64;
-            let slice_ci_alpha = if n_slices > 1 { -((-ci_alpha.clamp_or_lo(1e-12, 0.9999)).ln_1p() / (n_slices as f64)).exp_m1() } else { ci_alpha };
-            let mut out = Vec::with_capacity(eval.pairs.len());
-            for &(i, j, ref est) in &eval.pairs {
-                let (t_stat, raw_p, adj_p) = if est.se > 0.0 {
-                    let t = est.diff / est.se;
-                    let rp = student_t_two_sided_p(t, est.df)?;
-                    let ap_slice = f_sf((t * t) / df1, df1, est.df)?;
-                    let ap = if n_slices > 1 {
-                        let pc = ap_slice.clamp_or_lo(0.0, 1.0);
-                        if pc >= 1.0 { 1.0 } else { (-((n_slices as f64) * (-pc).ln_1p()).exp_m1()).clamp_or_lo(pc, 1.0) }
-                    } else {
-                        ap_slice
-                    };
-                    (t, rp, ap)
-                } else {
-                    let (st, rp) = zero_se_pair(est.diff, false);
-                    (st, rp, rp)
-                };
-                let ci = if report_ci {
-                    let s_crit = (df1 * f_isf(slice_ci_alpha.clamp_or_lo(1e-12, 0.9999), df1, est.df)?).max(0.0).sqrt();
-                    Some((est.diff - s_crit * est.se, est.diff + s_crit * est.se))
-                } else {
-                    None
-                };
-                out.push(mark_pair_significance(
-                    PairwiseComparisonDetail {
-                        group_a: eval.levels[i].0,
-                        group_b: eval.levels[j].0,
-                        label_a: eval.levels[i].1.clone(),
-                        label_b: eval.levels[j].1.clone(),
-                        mean_diff: est.diff,
-                        se_diff: est.se,
-                        df: est.df,
-                        statistic: t_stat,
-                        raw_p,
-                        adjusted_p_or_q: adj_p,
-                        is_fdr_q: false,
-                        ci,
-                        significant: false,
-                    },
-                    threshold,
-                ));
-            }
-            Ok((out, None))
+            let entries = as_slice_entries();
+            Ok((eval_scheffe_contrast_entries(&entries, n_slices, k, threshold, ci_alpha, report_ci)?, None))
         }
         _ => {
-            let entries: Vec<NamedSliceContrast<'_>> = eval
-                .pairs
-                .iter()
-                .map(|&(i, j, ref est)| NamedSliceContrast {
-                    id_a: eval.levels[i].0,
-                    id_b: eval.levels[j].0,
-                    label_a: eval.levels[i].1.as_str(),
-                    label_b: eval.levels[j].1.as_str(),
-                    diff: est.diff,
-                    se: est.se,
-                    df: est.df,
-                })
-                .collect();
+            let entries = as_slice_entries();
             let details = compare_independent_contrast_family_with_memo(&entries, proc_req, threshold, ci_alpha, report_ci, crit_memo)?;
             Ok((details, None))
         }
@@ -1779,24 +1743,7 @@ pub(in crate::anova) fn compare_contrast_dunnett(
             } else {
                 None
             };
-            out.push(mark_pair_significance(
-                PairwiseComparisonDetail {
-                    group_a: eval.levels[i].0,
-                    group_b: eval.levels[j].0,
-                    label_a: eval.levels[i].1.clone(),
-                    label_b: eval.levels[j].1.clone(),
-                    mean_diff: est.diff,
-                    se_diff: est.se,
-                    df: est.df,
-                    statistic: t_stat,
-                    raw_p,
-                    adjusted_p_or_q: adj_p,
-                    is_fdr_q: false,
-                    ci,
-                    significant: false,
-                },
-                threshold,
-            ));
+            out.push(eval_pair_detail(&eval.levels[i], &eval.levels[j], est, (t_stat, raw_p, adj_p), ci, threshold));
         }
         let note = String::from(
             "Contrast correlation structure is non-estimable in single-factor Dunnett form; conservative Studentized Maximum Modulus adjustment applied.",
@@ -1805,7 +1752,7 @@ pub(in crate::anova) fn compare_contrast_dunnett(
     };
 
     let df_joint = eval.pairs.iter().map(|(_, _, e)| e.df).fold(f64::INFINITY, f64::min).max(1.0);
-    let slice_ci_alpha = if n_slices > 1 { -((-ci_alpha.clamp_or_lo(1e-12, 0.9999)).ln_1p() / (n_slices as f64)).exp_m1() } else { ci_alpha };
+    let slice_ci_alpha = sidak_slice_alpha(ci_alpha, n_slices);
     let d_crit = if report_ci {
         Some(if m == 1 {
             student_t_two_sided_isf(slice_ci_alpha.clamp_or_lo(1e-12, 0.9999), df_joint)?
@@ -1822,36 +1769,13 @@ pub(in crate::anova) fn compare_contrast_dunnett(
             let t = est.diff / est.se;
             let rp = student_t_two_sided_p(t, est.df)?;
             let ap_slice = if m == 1 { rp } else { dunnett_two_sided_p_loadings(t.abs(), df_joint, &loadings)? };
-            let ap = if n_slices > 1 {
-                let pc = ap_slice.clamp_or_lo(0.0, 1.0);
-                if pc >= 1.0 { 1.0 } else { (-((n_slices as f64) * (-pc).ln_1p()).exp_m1()).clamp_or_lo(pc, 1.0) }
-            } else {
-                ap_slice
-            };
-            (t, rp, ap)
+            (t, rp, sidak_slice_adjust_p(ap_slice, n_slices))
         } else {
             let (st, rp) = zero_se_pair(est.diff, false);
             (st, rp, rp)
         };
         let ci = d_crit.map(|dc| (est.diff - dc * est.se, est.diff + dc * est.se));
-        out.push(mark_pair_significance(
-            PairwiseComparisonDetail {
-                group_a: eval.levels[i].0,
-                group_b: eval.levels[j].0,
-                label_a: eval.levels[i].1.clone(),
-                label_b: eval.levels[j].1.clone(),
-                mean_diff: est.diff,
-                se_diff: est.se,
-                df: est.df,
-                statistic: t_stat,
-                raw_p,
-                adjusted_p_or_q: adj_p,
-                is_fdr_q: false,
-                ci,
-                significant: false,
-            },
-            threshold,
-        ));
+        out.push(eval_pair_detail(&eval.levels[i], &eval.levels[j], est, (t_stat, raw_p, adj_p), ci, threshold));
     }
     Ok((out, None))
 }
@@ -1959,25 +1883,7 @@ pub(in crate::anova) fn compare_contrast_newman_keuls(
         let (q_stat, raw_p) =
             if se_q > 0.0 { (est.diff.abs() / se_q, student_t_two_sided_p(est.diff / est.se, est.df)?) } else { zero_se_pair(est.diff, true) };
         let (p_lo, p_hi) = (pos_of[i].min(pos_of[j]), pos_of[i].max(pos_of[j]));
-        let adj_p = p_mat[p_lo][p_hi];
-        out.push(mark_pair_significance(
-            PairwiseComparisonDetail {
-                group_a: eval.levels[i].0,
-                group_b: eval.levels[j].0,
-                label_a: eval.levels[i].1.clone(),
-                label_b: eval.levels[j].1.clone(),
-                mean_diff: est.diff,
-                se_diff: est.se,
-                df: est.df,
-                statistic: q_stat,
-                raw_p,
-                adjusted_p_or_q: adj_p,
-                is_fdr_q: false,
-                ci: None,
-                significant: false,
-            },
-            threshold,
-        ));
+        out.push(eval_pair_detail(&eval.levels[i], &eval.levels[j], est, (q_stat, raw_p, p_mat[p_lo][p_hi]), None, threshold));
     }
     Ok(out)
 }
@@ -2421,6 +2327,19 @@ fn evaluate_cell_pair_family(
         return Ok(Vec::new());
     }
 
+    let entries: Vec<NamedSliceContrast<'_>> = labels_owned
+        .iter()
+        .map(|(ia, ib, la, lb, est)| NamedSliceContrast {
+            id_a: *ia,
+            id_b: *ib,
+            label_a: la.as_str(),
+            label_b: lb.as_str(),
+            diff: est.diff,
+            se: est.se,
+            df: est.df,
+        })
+        .collect();
+
     let mut details = if matches!(mult_spec.method, MultiplicityMethod::TukeyHsd | MultiplicityMethod::GamesHowell) {
         let (n_slices, k_means) = opts.tukey_family_hint.unwrap_or_else(|| {
             let mut uniq = BTreeSet::new();
@@ -2430,108 +2349,13 @@ fn evaluate_cell_pair_family(
             }
             (1, uniq.len().max(2))
         });
-        let n_pairs = labels_owned.len();
-        let mut active_indices = Vec::with_capacity(n_pairs);
-        let mut queries = Vec::with_capacity(n_pairs);
-        let mut base_stats = Vec::with_capacity(n_pairs);
-        for (idx, (_, _, _, _, est)) in labels_owned.iter().enumerate() {
-            if est.se > 0.0 {
-                let t_abs = (est.diff / est.se).abs();
-                let q = std::f64::consts::SQRT_2 * t_abs;
-                let rp = student_t_two_sided_p(t_abs, est.df)?;
-                active_indices.push(idx);
-                queries.push((q, est.df));
-                base_stats.push((q, rp, rp));
-            } else {
-                let (st, p) = zero_se_pair(est.diff, true);
-                base_stats.push((st, p, p));
-            }
-        }
-        let batched_p = crit_memo.batch_max_sf(n_slices, k_means, &queries)?;
-        for (&orig_idx, &ap) in active_indices.iter().zip(batched_p.iter()) {
-            base_stats[orig_idx].2 = ap;
-        }
-        let mut out_det = Vec::with_capacity(n_pairs);
-        for (idx, (id_a, id_b, label_a, label_b, est)) in labels_owned.into_iter().enumerate() {
-            let (q_stat, raw_p, adj_p) = base_stats[idx];
-            let ci = if mult_spec.report_confidence_intervals {
-                let q_crit = crit_memo.max_isf(ci_alpha, n_slices, k_means, est.df)?;
-                let half = (q_crit / std::f64::consts::SQRT_2) * est.se;
-                Some((est.diff - half, est.diff + half))
-            } else {
-                None
-            };
-            out_det.push(mark_pair_significance(
-                PairwiseComparisonDetail {
-                    group_a: id_a,
-                    group_b: id_b,
-                    label_a,
-                    label_b,
-                    mean_diff: est.diff,
-                    se_diff: est.se,
-                    statistic: q_stat,
-                    df: est.df,
-                    raw_p,
-                    adjusted_p_or_q: adj_p,
-                    is_fdr_q: false,
-                    ci,
-                    significant: false,
-                },
-                mult_spec.threshold,
-            ));
-        }
-        out_det
+        eval_tukey_contrast_entries(&entries, n_slices, k_means, mult_spec.threshold, ci_alpha, mult_spec.report_confidence_intervals, crit_memo)?
     } else if mult_spec.method == MultiplicityMethod::Scheffe {
         let (n_slices, k_means) = opts.tukey_family_hint.unwrap_or_else(|| {
             let total_cells: usize = obs.factor_levels.iter().map(Vec::len).product();
             (1, total_cells.max(2))
         });
-        let n_slices = n_slices.max(1);
-        let df1 = k_means.saturating_sub(1).max(1) as f64;
-        let slice_ci_alpha = if n_slices > 1 { -((-ci_alpha.clamp_or_lo(1e-12, 0.9999)).ln_1p() / (n_slices as f64)).exp_m1() } else { ci_alpha };
-        let mut out_det = Vec::with_capacity(labels_owned.len());
-        for (id_a, id_b, label_a, label_b, est) in labels_owned {
-            let (t_stat, raw_p, adj_p) = if est.se > 0.0 {
-                let t = est.diff / est.se;
-                let rp = student_t_two_sided_p(t, est.df)?;
-                let ap_slice = f_sf((t * t) / df1, df1, est.df)?;
-                let ap = if n_slices > 1 {
-                    let pc = ap_slice.clamp_or_lo(0.0, 1.0);
-                    if pc >= 1.0 { 1.0 } else { (-((n_slices as f64) * (-pc).ln_1p()).exp_m1()).clamp_or_lo(pc, 1.0) }
-                } else {
-                    ap_slice
-                };
-                (t, rp, ap)
-            } else {
-                let (st, p) = zero_se_pair(est.diff, false);
-                (st, p, p)
-            };
-            let ci = if mult_spec.report_confidence_intervals {
-                let s_crit = (df1 * f_isf(slice_ci_alpha.clamp_or_lo(1e-12, 0.9999), df1, est.df)?).max(0.0).sqrt();
-                Some((est.diff - s_crit * est.se, est.diff + s_crit * est.se))
-            } else {
-                None
-            };
-            out_det.push(mark_pair_significance(
-                PairwiseComparisonDetail {
-                    group_a: id_a,
-                    group_b: id_b,
-                    label_a,
-                    label_b,
-                    mean_diff: est.diff,
-                    se_diff: est.se,
-                    statistic: t_stat,
-                    df: est.df,
-                    raw_p,
-                    adjusted_p_or_q: adj_p,
-                    is_fdr_q: false,
-                    ci,
-                    significant: false,
-                },
-                mult_spec.threshold,
-            ));
-        }
-        out_det
+        eval_scheffe_contrast_entries(&entries, n_slices, k_means, mult_spec.threshold, ci_alpha, mult_spec.report_confidence_intervals)?
     } else {
         let proc_req = MultiplicityProcedure::from(mult_spec.method);
         if matches!(proc_req, MultiplicityProcedure::Dunnett { .. } | MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan) {
@@ -2539,18 +2363,6 @@ fn evaluate_cell_pair_family(
                 expected: "a multiplicity procedure supported for arbitrary cell-pair subsets (None, TukeyHsd, GamesHowell, Scheffe, Bonferroni, Sidak, HolmBonferroni, HolmSidak, TamhaneT2, DunnettT3, FisherLsd, or FDR); use Standard, PerSliceFamilies, TwoFactorFamilies, or SingleGrandFamily for Duncan/NewmanKeuls",
             });
         }
-        let entries: Vec<NamedSliceContrast<'_>> = labels_owned
-            .iter()
-            .map(|(ia, ib, la, lb, est)| NamedSliceContrast {
-                id_a: *ia,
-                id_b: *ib,
-                label_a: la.as_str(),
-                label_b: lb.as_str(),
-                diff: est.diff,
-                se: est.se,
-                df: est.df,
-            })
-            .collect();
         compare_independent_contrast_family_with_memo(
             &entries,
             proc_req,
@@ -2808,6 +2620,108 @@ fn run_single_grand_family_posthoc(
     Ok(())
 }
 
+/// Canonical factor iteration order: within-row (varying column factor = 1 first for 2-way,
+/// matching R oracle), then within-column (factor = 0), then any higher-order factors.
+fn factorial_factor_order(n_factors: usize) -> Vec<usize> {
+    if n_factors >= 2 {
+        let mut ord = vec![1, 0];
+        ord.extend(2..n_factors);
+        ord
+    } else {
+        (0..n_factors).collect()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_factor_slice_families(
+    out: &mut ResultSheet,
+    obs: &FactorialObservations,
+    post_hoc: &FactorialPostHocContext,
+    mult_spec: &MultiplicitySpec,
+    family_target: Option<&FactorialFamilyTarget>,
+    swap_direction: bool,
+    per_slice: bool,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let tab_prefix = if per_slice { "multiple-comparisons-per-slice-factor" } else { "multiple-comparisons-family-factor" };
+    let emit_slice_tab = |out: &mut ResultSheet, f_var: usize, details: &[PairwiseComparisonDetail], mut note: String, extra_note: Option<String>| {
+        if details.is_empty() {
+            return;
+        }
+        let f_name = obs.factor_names.get(f_var).map_or("Factor", String::as_str);
+        let tab_id = format!("{tab_prefix}-{}", f_var + 1);
+        let title = if per_slice {
+            format!("Multiple comparisons (per-slice families): {f_name}")
+        } else {
+            format!("Multiple comparisons: family varying {f_name}")
+        };
+        if let Some(extra) = extra_note {
+            note.push(' ');
+            note.push_str(&extra);
+        }
+        push_pairwise_outputs_with_footnote(out, details, &tab_id, &title, p_fmt, confidence, Some(note));
+    };
+
+    if let Some(target) = family_target {
+        let target_f = target.factor();
+        let k_var = obs.factor_levels[target_f].len();
+        let target_pairs = target.pair_indices(k_var);
+        let (details, n_slices, extra_note) =
+            evaluate_target_factor_slices(obs, post_hoc, target_f, &target_pairs, mult_spec, confidence, swap_direction, per_slice)?;
+        let f_name = obs.factor_names.get(target_f).map_or("Factor", String::as_str);
+        let note = match (per_slice, target) {
+            (false, FactorialFamilyTarget::Control { control, .. }) => {
+                let ctrl_lbl = obs.factor_levels[target_f].get(*control).map_or("control", String::as_str);
+                format!(
+                    "Multiplicity adjusted across the single family of {} control-versus-all comparisons varying {f_name} against `{ctrl_lbl}`.",
+                    details.len()
+                )
+            }
+            (false, FactorialFamilyTarget::SelectedPairs { pairs, .. }) => format!(
+                "Multiplicity adjusted across the single family of {} planned comparison(s) ({} selected pair(s) per slice) varying {f_name}.",
+                details.len(),
+                pairs.len()
+            ),
+            (true, FactorialFamilyTarget::Control { control, .. }) => {
+                let ctrl_lbl = obs.factor_levels[target_f].get(*control).map_or("control", String::as_str);
+                format!(
+                    "Each slice compares {} non-control levels of {f_name} against `{ctrl_lbl}` as its own comparison family ({n_slices} slices).",
+                    k_var.saturating_sub(1)
+                )
+            }
+            (true, FactorialFamilyTarget::SelectedPairs { pairs, .. }) => {
+                format!("Each slice compares {} selected pair(s) of {f_name} as its own comparison family ({n_slices} slices).", pairs.len())
+            }
+        };
+        emit_slice_tab(out, target_f, &details, note, extra_note);
+        return Ok(());
+    }
+
+    for f_var in factorial_factor_order(obs.factor_levels.len()) {
+        let k_var = obs.factor_levels[f_var].len();
+        if k_var < 2 {
+            continue;
+        }
+        let mut all_pairs = Vec::with_capacity(k_var * (k_var - 1) / 2);
+        for a in 0..k_var {
+            for b in (a + 1)..k_var {
+                all_pairs.push((a, b));
+            }
+        }
+        let (details, n_slices, extra_note) =
+            evaluate_target_factor_slices(obs, post_hoc, f_var, &all_pairs, mult_spec, confidence, swap_direction, per_slice)?;
+        let f_name = obs.factor_names.get(f_var).map_or("Factor", String::as_str);
+        let note = if per_slice {
+            format!("Each slice of {} levels of {f_name} is adjusted independently as its own comparison family ({} slices).", k_var, n_slices)
+        } else {
+            format!("Multiplicity adjusted within the factor family of {} comparisons varying {f_name}.", details.len())
+        };
+        emit_slice_tab(out, f_var, &details, note, extra_note);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_one_factor_diff_posthoc(
     out: &mut ResultSheet,
@@ -2819,15 +2733,7 @@ fn run_one_factor_diff_posthoc(
     confidence: ConfidenceLevel,
 ) -> Result<(), StatsError> {
     let mut all_pairs = Vec::new();
-    // Order: within-row (varying column factor = 1 first for 2-way, matching R oracle), then within-col (varying row = 0), then remaining factors.
-    let factor_order: Vec<usize> = if obs.factor_levels.len() >= 2 {
-        let mut ord = vec![1, 0];
-        ord.extend(2..obs.factor_levels.len());
-        ord
-    } else {
-        (0..obs.factor_levels.len()).collect()
-    };
-    for f_var in factor_order {
+    for f_var in factorial_factor_order(obs.factor_levels.len()) {
         all_pairs.extend(collect_one_factor_diff_pairs_by_factor(obs, f_var)?);
     }
     let total_cells: usize = obs.factor_levels.iter().map(Vec::len).product();
@@ -2909,143 +2815,10 @@ pub(in crate::anova) fn run_factorial_multiplicity_with_options(
             run_single_grand_family_posthoc(out, obs, post_hoc, mult_spec, swap_direction, p_fmt, confidence)
         }
         FactorialComparisonFamilyMode::TwoFactorFamilies => {
-            if let Some(target) = family_target.as_ref() {
-                let target_f = target.factor();
-                let k_var = obs.factor_levels[target_f].len();
-                let target_pairs = target.pair_indices(k_var);
-                let (details, _n_slices, extra_note) =
-                    evaluate_target_factor_slices(obs, post_hoc, target_f, &target_pairs, mult_spec, confidence, swap_direction, false)?;
-                if !details.is_empty() {
-                    let f_name = obs.factor_names.get(target_f).map_or("Factor", String::as_str);
-                    let tab_id = format!("multiple-comparisons-family-factor-{}", target_f + 1);
-                    let title = format!("Multiple comparisons: family varying {f_name}");
-                    let mut note = match target {
-                        FactorialFamilyTarget::Control { control, .. } => {
-                            let ctrl_lbl = obs.factor_levels[target_f].get(*control).map_or("control", String::as_str);
-                            format!(
-                                "Multiplicity adjusted across the single family of {} control-versus-all comparisons varying {f_name} against `{ctrl_lbl}`.",
-                                details.len()
-                            )
-                        }
-                        FactorialFamilyTarget::SelectedPairs { pairs, .. } => format!(
-                            "Multiplicity adjusted across the single family of {} planned comparison(s) ({} selected pair(s) per slice) varying {f_name}.",
-                            details.len(),
-                            pairs.len()
-                        ),
-                    };
-                    if let Some(extra) = extra_note {
-                        note.push(' ');
-                        note.push_str(&extra);
-                    }
-                    push_pairwise_outputs_with_footnote(out, &details, &tab_id, &title, p_fmt, confidence, Some(note));
-                }
-                return Ok(());
-            }
-            let n_factors = obs.factor_levels.len();
-            let factor_order: Vec<usize> = if n_factors >= 2 {
-                let mut ord = vec![1, 0];
-                ord.extend(2..n_factors);
-                ord
-            } else {
-                (0..n_factors).collect()
-            };
-            for f_var in factor_order {
-                let k_var = obs.factor_levels[f_var].len();
-                if k_var < 2 {
-                    continue;
-                }
-                let mut all_pairs = Vec::with_capacity(k_var * (k_var - 1) / 2);
-                for a in 0..k_var {
-                    for b in (a + 1)..k_var {
-                        all_pairs.push((a, b));
-                    }
-                }
-                let (details, _n_slices, extra_note) =
-                    evaluate_target_factor_slices(obs, post_hoc, f_var, &all_pairs, mult_spec, confidence, swap_direction, false)?;
-                if details.is_empty() {
-                    continue;
-                }
-                let f_name = obs.factor_names.get(f_var).map_or("Factor", String::as_str);
-                let tab_id = format!("multiple-comparisons-family-factor-{}", f_var + 1);
-                let title = format!("Multiple comparisons: family varying {f_name}");
-                let mut note = format!("Multiplicity adjusted within the factor family of {} comparisons varying {f_name}.", details.len());
-                if let Some(extra) = extra_note {
-                    note.push(' ');
-                    note.push_str(&extra);
-                }
-                push_pairwise_outputs_with_footnote(out, &details, &tab_id, &title, p_fmt, confidence, Some(note));
-            }
-            Ok(())
+            run_factor_slice_families(out, obs, post_hoc, mult_spec, family_target.as_ref(), swap_direction, false, p_fmt, confidence)
         }
         FactorialComparisonFamilyMode::PerSliceFamilies => {
-            if let Some(target) = family_target.as_ref() {
-                let target_f = target.factor();
-                let k_var = obs.factor_levels[target_f].len();
-                let target_pairs = target.pair_indices(k_var);
-                let (details, n_slices, extra_note) =
-                    evaluate_target_factor_slices(obs, post_hoc, target_f, &target_pairs, mult_spec, confidence, swap_direction, true)?;
-                if !details.is_empty() {
-                    let f_name = obs.factor_names.get(target_f).map_or("Factor", String::as_str);
-                    let tab_id = format!("multiple-comparisons-per-slice-factor-{}", target_f + 1);
-                    let title = format!("Multiple comparisons (per-slice families): {f_name}");
-                    let mut note = match target {
-                        FactorialFamilyTarget::Control { control, .. } => {
-                            let ctrl_lbl = obs.factor_levels[target_f].get(*control).map_or("control", String::as_str);
-                            format!(
-                                "Each slice compares {} non-control levels of {f_name} against `{ctrl_lbl}` as its own comparison family ({n_slices} slices).",
-                                k_var.saturating_sub(1)
-                            )
-                        }
-                        FactorialFamilyTarget::SelectedPairs { pairs, .. } => format!(
-                            "Each slice compares {} selected pair(s) of {f_name} as its own comparison family ({n_slices} slices).",
-                            pairs.len()
-                        ),
-                    };
-                    if let Some(extra) = extra_note {
-                        note.push(' ');
-                        note.push_str(&extra);
-                    }
-                    push_pairwise_outputs_with_footnote(out, &details, &tab_id, &title, p_fmt, confidence, Some(note));
-                }
-                return Ok(());
-            }
-            let n_factors = obs.factor_levels.len();
-            let factor_order: Vec<usize> = if n_factors >= 2 {
-                let mut ord = vec![1, 0];
-                ord.extend(2..n_factors);
-                ord
-            } else {
-                (0..n_factors).collect()
-            };
-            for f_var in factor_order {
-                let k_var = obs.factor_levels[f_var].len();
-                if k_var < 2 {
-                    continue;
-                }
-                let mut all_pairs = Vec::with_capacity(k_var * (k_var - 1) / 2);
-                for a in 0..k_var {
-                    for b in (a + 1)..k_var {
-                        all_pairs.push((a, b));
-                    }
-                }
-                let (all_slice_details, n_slices, extra_note) =
-                    evaluate_target_factor_slices(obs, post_hoc, f_var, &all_pairs, mult_spec, confidence, swap_direction, true)?;
-                if !all_slice_details.is_empty() {
-                    let f_name = obs.factor_names.get(f_var).map_or("Factor", String::as_str);
-                    let tab_id = format!("multiple-comparisons-per-slice-factor-{}", f_var + 1);
-                    let title = format!("Multiple comparisons (per-slice families): {f_name}");
-                    let mut note = format!(
-                        "Each slice of {} levels of {f_name} is adjusted independently as its own comparison family ({} slices).",
-                        k_var, n_slices
-                    );
-                    if let Some(extra) = extra_note {
-                        note.push(' ');
-                        note.push_str(&extra);
-                    }
-                    push_pairwise_outputs_with_footnote(out, &all_slice_details, &tab_id, &title, p_fmt, confidence, Some(note));
-                }
-            }
-            Ok(())
+            run_factor_slice_families(out, obs, post_hoc, mult_spec, family_target.as_ref(), swap_direction, true, p_fmt, confidence)
         }
         FactorialComparisonFamilyMode::PreselectedPairs => {
             if family_target.is_some() {

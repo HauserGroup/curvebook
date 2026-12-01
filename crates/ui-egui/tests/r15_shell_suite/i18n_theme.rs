@@ -1,5 +1,5 @@
 //! Integration tests for `curvebook-ui-egui` theming, WCAG 2.1 AA contrast, font feature
-//! handling, and 16-locale scientific internationalization, RTL layout helpers, and number formatting.
+//! handling, and multi-locale scientific internationalization, RTL layout helpers, and number formatting.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::HashSet;
@@ -52,9 +52,9 @@ fn wcag_contrast_meets_aa_for_light_dark_and_high_contrast() {
 }
 
 #[test]
-fn all_sixteen_locales_are_complete_and_genuinely_translated() {
-    let expected = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "ar", "he"];
-    assert_eq!((LOCALES, LOCALES.len(), catalog_len(), missing_translations().is_empty()), (&expected[..], 16, 1287, true));
+fn all_locales_are_complete_and_genuinely_translated() {
+    let expected = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "ar", "he"];
+    assert_eq!((LOCALES, LOCALES.len(), catalog_len(), missing_translations().is_empty()), (&expected[..], 17, 1287, true));
 
     let keys: Vec<&'static str> = all_keys().collect();
     assert_eq!(keys.len(), keys.iter().copied().collect::<HashSet<_>>().len());
@@ -161,6 +161,8 @@ fn all_sixteen_locales_are_complete_and_genuinely_translated() {
         ("pl-PL", "pl"),
         ("ru_RU", "ru"),
         ("tr-TR", "tr"),
+        ("da-DK", "da"),
+        ("da_DK", "da"),
         ("ar-EG", "ar"),
         ("he_IL", "he"),
         ("zz-Unknown", "en"),
@@ -180,7 +182,7 @@ fn all_sixteen_locales_are_complete_and_genuinely_translated() {
 fn locale_presets_integrate_number_policy_and_csv_options() {
     for &locale in LOCALES {
         let preset = LocalePreset::for_locale(locale);
-        let comma = matches!(locale, "de" | "es" | "fr" | "pt-BR" | "it" | "nl" | "pl" | "ru" | "tr");
+        let comma = matches!(locale, "de" | "es" | "fr" | "pt-BR" | "it" | "nl" | "pl" | "ru" | "tr" | "da");
         assert_eq!(
             (preset.decimal_separator, preset.csv_delimiter, preset.is_rtl()),
             (if comma { ',' } else { '.' }, if comma { ';' } else { ',' }, matches!(locale, "ar" | "he")),
@@ -217,7 +219,7 @@ fn rtl_locale_predicates_and_mirroring_work_cleanly() {
     for code in ["ar", "he", "fa", "ur", "ar-EG", "ar_SA", "he-IL", "he_IL", "fa-IR", "ur-PK", " ar-EG "] {
         assert!(is_rtl_locale(code), "{code}");
     }
-    for code in ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "", "unknown"] {
+    for code in ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "", "unknown"] {
         assert!(!is_rtl_locale(code), "{code}");
     }
     for (loc, rtl) in [("ar", true), ("ar-EG", true), ("he", true), ("he-IL", true), ("it", false), ("ru", false)] {

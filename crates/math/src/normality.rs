@@ -43,7 +43,7 @@ use crate::sum::{NeumaierSum, SummaryMoments};
 pub struct NormalityResult {
     /// Observed test statistic (`W`, `K^2`, or `A^{*2}`).
     pub statistic: f64,
-    /// Upper-tail *p*-value clamped to `[0.0, 1.0]`.
+    /// Test *p*-value clamped to `[0.0, 1.0]` (lower-tail for Shapiro–Wilk `W`; upper-tail for `K^2` and `A^{*2}`).
     pub p_value: f64,
 }
 

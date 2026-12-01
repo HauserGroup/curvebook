@@ -53,7 +53,7 @@ pub struct SolverConfig {
     pub compute_runs_test: bool,
     /// Run pure-error vs lack-of-fit *F*-test when replicate observations share identical predictor coordinates.
     pub compute_lack_of_fit: bool,
-    /// Run residual normality tests (D'Agostino–Pearson $K^2$, Anderson–Darling, Lilliefors KS).
+    /// Run residual normality tests (Shapiro–Wilk for `3 <= n <= 5000` with D'Agostino–Pearson $K^2$ fallback for `n > 5000`, plus Anderson–Darling $A^{2*}$ and Lilliefors KS).
     pub compute_normality: bool,
     /// Run Spearman rank homoscedasticity check on `|residual|` vs predicted `Y`.
     pub compute_homoscedasticity: bool,
@@ -444,7 +444,7 @@ pub struct FittedDatasetResult {
     pub residuals: Vec<f64>,
     /// Objective-weighted residuals $\sqrt{w_i}(y_i - \hat{y}_i)$ (or Pearson residuals $(y_i - \mu_i) / \sqrt{\mu_i}$ for `PoissonDeviance`).
     pub weighted_residuals: Vec<f64>,
-    /// Internally studentized residuals $r_i / (\hat{\sigma}_w \sqrt{1 - h_{ii}})$ (`NaN` where leverage `h_ii >= 1` or under `RobustCauchy`).
+    /// Internally studentized residuals $r_{w,i} / (\hat{\sigma}_w \sqrt{1 - h_{ii}})$ with leverage clamped to $h_{ii} \le 1 - 10^{-12}$ (falls back to plain standardized residuals with $h_{ii} = 0$ when the fit is ambiguous or $K_{\text{free}} > 64$, and `0.0` when $\hat{\sigma}_w \le 0$; `NaN` under `RobustCauchy`).
     #[serde(default, deserialize_with = "deserialize_opt_f64_vec")]
     pub studentized_residuals: Vec<f64>,
     /// Unweighted residual sum of squares $\sum (y_i - \hat{y}_i)^2$ for this dataset in original $Y$ units.
@@ -527,16 +527,16 @@ pub struct FittedDatasetResult {
     /// Per-dataset unweighted root-mean-square error `sqrt(RSS / n)` (`NaN` if unpopulated).
     #[serde(default = "default_nan_f64", deserialize_with = "deserialize_f64_or_nan")]
     pub rmse: f64,
-    /// Per-dataset weighted R² under non-uniform weighting (`None` when unweighted/robust/Poisson).
+    /// Per-dataset weighted R² (populated for converged least-squares fits; `None` for Poisson, Robust Cauchy, or degenerate cases).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weighted_r_squared: Option<f64>,
-    /// Per-dataset weighted adjusted R² (`None` when unweighted/robust/Poisson or `df == 0`).
+    /// Per-dataset weighted adjusted R² (populated for converged least-squares fits when `df > 0`; `None` for Poisson, Robust Cauchy, or when `df == 0` / degenerate).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weighted_adj_r_squared: Option<f64>,
-    /// Per-dataset weighted RMSE (`None` when unweighted/robust/Poisson).
+    /// Per-dataset weighted RMSE (populated for converged least-squares fits; `None` for Poisson, Robust Cauchy, or degenerate cases).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weighted_rmse: Option<f64>,
-    /// Per-dataset weighted residual SD `sqrt(SS_w / df)` (`None` when unweighted/robust/Poisson or `df == 0`).
+    /// Per-dataset weighted residual SD `sqrt(SS_w / df)` (populated for converged least-squares fits when `df > 0`; `None` for Poisson, Robust Cauchy, or when `df == 0` / degenerate).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weighted_sy_x: Option<f64>,
     /// Per-dataset Poisson deviance goodness-of-fit diagnostics (`None` unless `FitMethod::PoissonDeviance`).
@@ -716,13 +716,13 @@ pub struct NonlinearFitResult {
     pub runs_test: Option<RunsTestResult>,
     /// Pure-error vs lack-of-fit *F*-test when `compute_lack_of_fit` is enabled and replicate `X` values allow, else `None`.
     pub lack_of_fit: Option<LackOfFitResult>,
-    /// D'Agostino–Pearson $K^2$ residual normality test when `compute_normality` is enabled and sample size suffices, else `None`.
+    /// Primary residual normality test (Shapiro–Wilk for `3 <= n <= 5000` with D'Agostino–Pearson $K^2$ fallback for `n > 5000`) when `compute_normality` is enabled and sample size suffices, else `None`.
     pub normality: Option<NormalityTestResult>,
     /// Anderson–Darling residual normality test when `compute_normality` is enabled and sample size suffices, else `None`.
     pub normality_anderson_darling: Option<NormalityTestResult>,
     /// Lilliefors (Kolmogorov–Smirnov) residual normality test when `compute_normality` is enabled and sample size suffices, else `None`.
     pub normality_lilliefors_ks: Option<NormalityTestResult>,
-    /// Spearman rank homoscedasticity check when `compute_homoscedasticity` is enabled and `n_obs >= 4`, else `None`.
+    /// Spearman rank homoscedasticity check when `compute_homoscedasticity` is enabled and `n_obs >= 3`, else `None`.
     pub homoscedasticity: Option<HomoscedasticityResult>,
     /// ROUT outlier detection summary and per-point audit when `FitMethod::RoutOutlierElimination` is active, else `None`.
     pub rout: Option<RoutDetectionResult>,
