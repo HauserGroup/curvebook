@@ -223,8 +223,8 @@ fn select_sheet(app: &mut UiApp, id: &str) -> TestRes {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn r10_9_unicode_16_locales_3_themes_4_hidpi_glyph_coverage_gate() -> TestRes {
-    ensure(LOCALES.len() == 16, format!("expected 16 locales, found {}", LOCALES.len()))?;
+fn r10_9_unicode_all_locales_3_themes_4_hidpi_glyph_coverage_gate() -> TestRes {
+    ensure(LOCALES.len() == 17, format!("expected 17 locales, found {}", LOCALES.len()))?;
     for mode in UiThemeMode::ALL {
         let spec = UiThemeSpec::for_mode(mode);
         ensure(spec.meets_wcag_aa() && spec.meets_wcag_aa_borders(), format!("theme {mode:?} fails WCAG AA"))?;

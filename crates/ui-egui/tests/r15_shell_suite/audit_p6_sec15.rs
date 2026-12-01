@@ -329,14 +329,14 @@ fn fa_sec15_14_i18n_localization_quality_and_no_qol7_tag() {
         assert!(!tr(loc, "menu.file.import_reshape").contains("Tidy Long"), "{loc} retained Tidy Long");
         assert!(!tr(loc, "cmd.ui.result.applyRemediation").contains("QOL-7"), "{loc} leaked QOL-7");
     }
-    for &loc in &["de", "es", "fr", "pt-BR", "it", "nl", "pl", "tr"] {
+    for &loc in &["de", "es", "fr", "pt-BR", "it", "nl", "pl", "tr", "da"] {
         assert!(!tr(loc, "pw.section.sensitivity").contains("Alpha x Power"), "{loc} sensitivity");
         assert!(tr(loc, "pw.param.alpha").contains('α'), "{loc} alpha");
         assert!(tr(loc, "pw.param.target_power").contains("1 - β"), "{loc} target_power");
         let title = tr(loc, "pw.plot.title");
         assert!(!title.contains("vs.") && !title.contains(" vs "), "{loc} plot.title: `{title}`");
     }
-    for &loc in &["de", "es", "fr", "pt-BR", "it", "pl"] {
+    for &loc in &["de", "es", "fr", "pt-BR", "it", "pl", "da"] {
         let note = tr(loc, "import_paste.notes.record_info");
         assert!(!note.contains("Info-Blatt") && !note.split_whitespace().any(|w| w == "Info"), "{loc} record_info: `{note}`");
     }
@@ -344,7 +344,7 @@ fn fa_sec15_14_i18n_localization_quality_and_no_qol7_tag() {
 
 #[test]
 fn fa_sec15_15_i18n_dead_scaffolding_removed() {
-    assert!(EXTRA_SHARD_CATALOGS.is_empty() && catalog_len() == 1287 && missing_translations().is_empty());
+    assert!(EXTRA_SHARD_CATALOGS.is_empty() && catalog_len() == 1291 && missing_translations().is_empty());
     assert!(all_keys().all(|k| !k.starts_with("w6.cjk_rtl.")));
     for key in [
         "w6.view.btn.create",

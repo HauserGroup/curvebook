@@ -77,7 +77,7 @@ fn aud_10_pure_math_locale_image_and_geometry_invariants() {
     clamp_image_crop_to_bounds(&mut bad_crop, 62.0, 62.0);
     assert!((bad_crop.left_pt - 40.0).abs() < 1e-6 && (bad_crop.right_pt - 20.0).abs() < 1e-6);
 
-    for loc in ["de", "es", "fr", "pt-BR", "it", "nl", "pl", "ru", "tr"] {
+    for loc in ["de", "es", "fr", "pt-BR", "it", "nl", "pl", "ru", "tr", "da"] {
         let p = LocalePreset::for_locale(loc);
         assert!(p.decimal_separator == ',' && format_drag_value_localized(7.5, &p) == "7,5");
         assert_eq!(parse_drag_value_localized("7,5 pt", " pt", &p), Some(7.5));
@@ -206,7 +206,7 @@ fn assert_signed_unit_conversion_roundtrips() {
 }
 
 fn assert_localized_unit_drag_parsing() {
-    for loc in ["de", "es", "fr", "pt-BR", "it", "nl", "pl", "ru", "tr"] {
+    for loc in ["de", "es", "fr", "pt-BR", "it", "nl", "pl", "ru", "tr", "da"] {
         let p = LocalePreset::for_locale(loc);
         assert_eq!(format_drag_value_localized(-25.4, &p), "-25,4");
         assert_eq!(format_drag_value_localized(-1.25, &p), "-1,25");

@@ -265,7 +265,7 @@ pub fn verify_r13_matrix_and_accesskit(
     theme_cases: &[(&str, Value)],
     open_ak_dialog: impl FnOnce(&mut UiApp) -> bool,
 ) -> TestRes {
-    ensure(BETA_LOCALE_CODES.len() == 14, format!("expected 14 beta locales, got {}", BETA_LOCALE_CODES.len()))?;
+    ensure(BETA_LOCALE_CODES.len() == 15, format!("expected 15 beta locales, got {}", BETA_LOCALE_CODES.len()))?;
     for locale in BETA_LOCALE_CODES {
         for [w_pt, h_pt] in [[640.0_f64, 420.0], [1440.0, 600.0]] {
             for (cmd_id, params) in locale_cases {

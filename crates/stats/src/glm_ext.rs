@@ -36,7 +36,7 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{f_isf, f_sf, norm_two_sided_isf, student_t_two_sided_isf, student_t_two_sided_p};
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares};
-use curvebook_math::sum::NeumaierSum;
+use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use serde::{Deserialize, Serialize};
 
 use crate::common::validate_finite_slice;
@@ -326,7 +326,7 @@ pub fn compute_glm_sandwich_cov(
     Ok(DenseMatrix::from_row_major(p, p, out)?)
 }
 
-fn compute_vifs_weighted(x: &DenseMatrix, weights: &[f64], has_intercept: bool, aliased: &[bool]) -> Vec<Option<f64>> {
+pub(crate) fn compute_vifs(x: &DenseMatrix, weights: Option<&[f64]>, has_intercept: bool, aliased: &[bool]) -> Vec<Option<f64>> {
     let n = x.nrows();
     let p = x.ncols();
     let mut vifs = vec![None; p];
@@ -335,11 +335,17 @@ fn compute_vifs_weighted(x: &DenseMatrix, weights: &[f64], has_intercept: bool, 
     if active_preds <= 1 {
         return vifs;
     }
-    let sw: Vec<f64> = weights.iter().map(|&w| w.sqrt()).collect();
-    let w_sum: f64 = weights.iter().sum();
-    if !w_sum.is_finite() || w_sum <= 0.0 {
-        return vifs;
-    }
+    let weighted = match weights {
+        Some(w) => {
+            let w_sum: f64 = w.iter().sum();
+            if !w_sum.is_finite() || w_sum <= 0.0 {
+                return vifs;
+            }
+            let sw: Vec<f64> = w.iter().map(|&wi| wi.sqrt()).collect();
+            Some((w, sw, w_sum))
+        }
+        None => None,
+    };
     for (j, slot) in vifs.iter_mut().enumerate().skip(start) {
         if aliased.get(j).copied().unwrap_or(false) {
             continue;
@@ -350,49 +356,125 @@ fn compute_vifs_weighted(x: &DenseMatrix, weights: &[f64], has_intercept: bool, 
         }
         let extra_intercept = usize::from(!has_intercept);
         let xm_ncols = retained_cols.len() + extra_intercept;
-        let mut target_w = Vec::with_capacity(n);
-        let mut mean_j = 0.0_f64;
-        for (r, &wr) in weights.iter().enumerate() {
-            mean_j += wr * x.get(r, j).unwrap_or(0.0);
-        }
-        mean_j /= w_sum;
-        let mut css_w = 0.0_f64;
+        let mut target = Vec::with_capacity(n);
         let mut pred_cols = Vec::with_capacity(n * xm_ncols);
-        for r in 0..n {
-            let xrj = x.get(r, j).unwrap_or(0.0);
-            css_w += weights[r] * (xrj - mean_j).powi(2);
-            target_w.push(sw[r] * xrj);
-            if !has_intercept {
-                pred_cols.push(sw[r]);
+        let css = if let Some((w, ref sw, w_sum)) = weighted {
+            let mean_j = w.iter().enumerate().map(|(r, &wr)| wr * x.get(r, j).unwrap_or(0.0)).sum::<f64>() / w_sum;
+            let mut css_w = 0.0_f64;
+            for r in 0..n {
+                let xrj = x.get(r, j).unwrap_or(0.0);
+                css_w += w[r] * (xrj - mean_j).powi(2);
+                target.push(sw[r] * xrj);
+                if !has_intercept {
+                    pred_cols.push(sw[r]);
+                }
+                for &c in &retained_cols {
+                    pred_cols.push(sw[r] * x.get(r, c).unwrap_or(0.0));
+                }
             }
-            for &c in &retained_cols {
-                pred_cols.push(sw[r] * x.get(r, c).unwrap_or(0.0));
+            css_w
+        } else {
+            for r in 0..n {
+                target.push(x.get(r, j).unwrap_or(0.0));
+                if !has_intercept {
+                    pred_cols.push(1.0);
+                }
+                for &c in &retained_cols {
+                    pred_cols.push(x.get(r, c).unwrap_or(0.0));
+                }
             }
-        }
-        if css_w <= 0.0 {
+            let Ok(tm) = SummaryMoments::from_slice(&target) else { continue };
+            tm.css
+        };
+        if css <= 0.0 {
             continue;
         }
         let Ok(xm) = DenseMatrix::from_row_major(n, xm_ncols, pred_cols) else { continue };
-        if let Ok((sol, _)) = solve_linear_least_squares(&xm, &target_w) {
-            let r2 = (1.0 - sol.rss / css_w).clamp_or_lo(0.0, 0.999_999_999);
+        if let Ok((sol, _)) = solve_linear_least_squares(&xm, &target) {
+            let r2 = (1.0 - sol.rss / css).clamp_or_lo(0.0, 0.999_999_999);
             *slot = Some(1.0 / (1.0 - r2));
         }
     }
     vifs
 }
 
-fn drop_col_from_dense(x: &DenseMatrix, drop_col: usize) -> Result<DenseMatrix, StatsError> {
+pub(crate) fn drop_matrix_columns(x: &DenseMatrix, drop_start: usize, drop_end: usize) -> Result<DenseMatrix, StatsError> {
     let nr = x.nrows();
     let nc = x.ncols();
-    let mut data = Vec::with_capacity(nr * nc.saturating_sub(1));
+    let drop_end = drop_end.min(nc);
+    let drop_start = drop_start.min(drop_end);
+    let kept = nc - (drop_end - drop_start);
+    let mut data = Vec::with_capacity(nr * kept);
     for r in 0..nr {
         for c in 0..nc {
-            if c != drop_col {
+            if c < drop_start || c >= drop_end {
                 data.push(x.get(r, c).unwrap_or(0.0));
             }
         }
     }
-    Ok(DenseMatrix::from_row_major(nr, nc.saturating_sub(1), data)?)
+    Ok(DenseMatrix::from_row_major(nr, kept, data)?)
+}
+
+pub(crate) fn drop_matrix_column(x: &DenseMatrix, drop_col: usize) -> Result<DenseMatrix, StatsError> {
+    drop_matrix_columns(x, drop_col, drop_col.saturating_add(1))
+}
+
+/// Assemble symmetric weighted Fisher information matrix `X^T diag(weights) X`.
+pub(crate) fn accumulate_weighted_xtx(x: &DenseMatrix, weights: &[f64]) -> Result<DenseMatrix, StatsError> {
+    let p = x.ncols();
+    let mut info = vec![0.0_f64; p * p];
+    for (r, &wr) in weights.iter().enumerate() {
+        for j in 0..p {
+            let xrj = x.get(r, j).unwrap_or(0.0);
+            for k in j..p {
+                info[j * p + k] += wr * xrj * x.get(r, k).unwrap_or(0.0);
+            }
+        }
+    }
+    for j in 0..p {
+        for k in 0..j {
+            info[j * p + k] = info[k * p + j];
+        }
+    }
+    Ok(DenseMatrix::from_row_major(p, p, info)?)
+}
+
+/// Assemble GLM score gradient `X^T (y - mean)` and symmetric Fisher information `X^T diag(weights) X`,
+/// optionally applying an L2 ridge penalty on non-intercept coordinates `1..p`.
+pub(crate) fn accumulate_glm_grad_and_info(
+    x: &DenseMatrix,
+    y: &[f64],
+    mean: &[f64],
+    weights: &[f64],
+    ridge: Option<(f64, &[f64])>,
+) -> Result<(Vec<f64>, DenseMatrix), StatsError> {
+    let p = x.ncols();
+    let mut grad = vec![0.0_f64; p];
+    let mut info = vec![0.0_f64; p * p];
+    for (r, ((&yr, &mr), &wr)) in y.iter().zip(mean.iter()).zip(weights.iter()).enumerate() {
+        let diff = yr - mr;
+        for j in 0..p {
+            let xrj = x.get(r, j).unwrap_or(0.0);
+            grad[j] += xrj * diff;
+            for k in j..p {
+                info[j * p + k] += wr * xrj * x.get(r, k).unwrap_or(0.0);
+            }
+        }
+    }
+    if let Some((lambda, beta)) = ridge
+        && lambda > 0.0
+    {
+        for j in 1..p {
+            grad[j] -= lambda * beta[j];
+            info[j * p + j] += lambda;
+        }
+    }
+    for j in 0..p {
+        for k in 0..j {
+            info[j * p + k] = info[k * p + j];
+        }
+    }
+    Ok((grad, DenseMatrix::from_row_major(p, p, info)?))
 }
 
 struct LinearDiagScalars {
@@ -483,22 +565,22 @@ fn compute_linear_row_diagnostics(
     }
 }
 
-struct LinearTermsContext {
-    has_intercept: bool,
-    rank: usize,
-    rss: f64,
-    mse: f64,
-    df_resid_f: f64,
-    t_crit: f64,
-    exact_fit: bool,
+pub(crate) struct LinearTermsContext {
+    pub(crate) has_intercept: bool,
+    pub(crate) rank: usize,
+    pub(crate) rss: f64,
+    pub(crate) mse: f64,
+    pub(crate) df_resid_f: f64,
+    pub(crate) t_crit: f64,
+    pub(crate) exact_fit: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_weighted_linear_terms(
-    xw: &DenseMatrix,
-    yw: &[f64],
+pub(crate) fn build_linear_terms(
+    x_eval: &DenseMatrix,
+    y_eval: &[f64],
     coefficients: &[f64],
-    cov_beta_mat: &DenseMatrix,
+    raw_ses: &[f64],
     term_names: &[String],
     aliased_flags: &[bool],
     vifs: &[Option<f64>],
@@ -523,7 +605,7 @@ fn build_weighted_linear_terms(
             continue;
         }
         let est = coefficients[j];
-        let raw_se = cov_beta_mat.get(j, j).unwrap_or(0.0).max(0.0).sqrt();
+        let raw_se = raw_ses[j];
         let se = if ctx.exact_fit && ctx.rss == 0.0 { 0.0 } else { raw_se };
         let (t_stat, p_val, ci) = if se > 0.0 && !ctx.exact_fit {
             let t_v = est / se;
@@ -534,8 +616,8 @@ fn build_weighted_linear_terms(
         };
 
         let (ss_iii, f_iii, p_iii) = if p > 1 && !(ctx.has_intercept && j == 0) {
-            let xw_red = drop_col_from_dense(xw, j)?;
-            if let Ok((red_sol, _)) = solve_linear_least_squares(&xw_red, yw) {
+            let x_red = drop_matrix_column(x_eval, j)?;
+            if let Ok((red_sol, _)) = solve_linear_least_squares(&x_red, y_eval) {
                 if red_sol.rank >= ctx.rank {
                     (None, None, None)
                 } else {
@@ -742,15 +824,16 @@ pub fn multiple_linear_regression_weighted(
 
     let diagnostics =
         compute_linear_row_diagnostics(x, &residuals, &w_vec, &cov_unscaled, &aliased_flags, LinearDiagScalars { rss, mse, rank, df_resid_f });
-    let vifs = if compute_vif { compute_vifs_weighted(x, &w_vec, has_intercept, &aliased_flags) } else { vec![None; p] };
+    let vifs = if compute_vif { compute_vifs(x, Some(&w_vec), has_intercept, &aliased_flags) } else { vec![None; p] };
     let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid_f)?;
     let exact_fit = mse <= 0.0 || rss <= exact_fit_floor;
+    let raw_ses: Vec<f64> = (0..p).map(|j| cov_beta_mat.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
 
-    let terms = build_weighted_linear_terms(
+    let terms = build_linear_terms(
         &xw,
         &yw,
         &sol.coefficients,
-        &cov_beta_mat,
+        &raw_ses,
         term_names,
         &aliased_flags,
         &vifs,
@@ -800,15 +883,26 @@ pub fn multiple_linear_regression_weighted(
     Ok(LinearGlmExtendedResult { core, diagnostics, correlation_matrix, weights: w_vec, dispersion_mode })
 }
 
-/// Compute Pregibon (1981) / R `influence.glm` row-level diagnostics for a fitted Logistic GLM.
-pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], cov_canonical: &DenseMatrix) -> Result<GlmRowDiagnostics, StatsError> {
+/// Shared Pregibon (1981) / R `stats::influence.glm` row-level GLM diagnostics kernel.
+///
+/// Computes hat-matrix leverage `h_ii = w_i x_i^T Cov x_i`, Pearson and deviance residuals,
+/// dispersion-standardized residuals, Cook's distance, and R-compatible deviance DFBETAs using
+/// leave-one-out deviance scale `s_del = sqrt((D - r_D^2 / (1 - h)) / (n - p - 1))`.
+fn compute_glm_row_diagnostics(
+    x: &DenseMatrix,
+    y: &[f64],
+    fitted: &[f64],
+    cov_canonical: &DenseMatrix,
+    phi: f64,
+    row_stats: impl Fn(f64, f64) -> (f64, f64, f64, f64),
+) -> Result<GlmRowDiagnostics, StatsError> {
     let n = x.nrows();
     let p = x.ncols();
     if y.len() != n {
         return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
     }
-    if probs.len() != n {
-        return Err(StatsError::DimensionMismatch { expected: n, actual: probs.len() });
+    if fitted.len() != n {
+        return Err(StatsError::DimensionMismatch { expected: n, actual: fitted.len() });
     }
     if cov_canonical.nrows() != p {
         return Err(StatsError::DimensionMismatch { expected: p, actual: cov_canonical.nrows() });
@@ -816,6 +910,7 @@ pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], c
     if cov_canonical.ncols() != p {
         return Err(StatsError::DimensionMismatch { expected: p, actual: cov_canonical.ncols() });
     }
+    let phi_sqrt = phi.sqrt();
     let mut leverage = Vec::with_capacity(n);
     let mut pearson = Vec::with_capacity(n);
     let mut deviance = Vec::with_capacity(n);
@@ -826,9 +921,8 @@ pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], c
     let mut w_vec = Vec::with_capacity(n);
     let mut dev_total = 0.0_f64;
 
-    for (r, (&yi, &pi)) in y.iter().zip(probs.iter()).enumerate() {
-        let pc = pi.clamp_or_lo(1e-12, 1.0 - 1e-12);
-        let wi = (pc * (1.0 - pc)).max(1e-12);
+    for (r, (&yi, &fi)) in y.iter().zip(fitted.iter()).enumerate() {
+        let (wi, rp, dev_i, rd) = row_stats(yi, fi);
         w_vec.push(wi);
         let mut cx = vec![0.0_f64; p];
         for j in 0..p {
@@ -844,23 +938,20 @@ pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], c
         leverage.push(hi);
         cx_rows.push(cx);
 
-        let rp = (yi - pi) / wi.sqrt();
-        let dev_i = (-2.0 * (yi * pc.ln() + (1.0 - yi) * (1.0 - pc).ln())).max(0.0);
-        let rd = if yi >= pi { dev_i.sqrt() } else { -dev_i.sqrt() };
         dev_total += dev_i;
         pearson.push(rp);
         deviance.push(rd);
-        std_p.push(rp / omh.sqrt());
-        std_d.push(rd / omh.sqrt());
-        cooks.push((rp * rp / (p as f64)) * hi / (omh * omh));
+        let std_denom = phi_sqrt * omh.sqrt();
+        std_p.push(rp / std_denom);
+        std_d.push(rd / std_denom);
+        cooks.push((rp * rp / (phi * (p as f64))) * hi / (omh * omh));
     }
 
     let se_diag: Vec<f64> = (0..p).map(|j| cov_canonical.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
     let df_m1 = (n as f64) - (p as f64) - 1.0;
     // Match R's `stats::dfbetas(glm)` (`stats::influence.glm` / `stats::lm.influence` with
     // `weighted.residuals(glm) = residuals(glm, type = "deviance")` and leave-one-out deviance
-    // scale `s_del = sqrt((D - r_D^2 / (1 - h)) / (n - p - 1))`), rather than Pregibon (1981)
-    // one-step Pearson `r_P` with fixed canonical `phi = 1`.
+    // scale `s_del = sqrt((D - r_D^2 / (1 - h)) / (n - p - 1))`; invariant to dispersion `phi`).
     let mut dfbetas = Vec::with_capacity(n);
     for r in 0..n {
         let hi = leverage[r];
@@ -890,6 +981,18 @@ pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], c
     })
 }
 
+/// Compute Pregibon (1981) / R `influence.glm` row-level diagnostics for a fitted Logistic GLM.
+pub fn compute_logistic_diagnostics(x: &DenseMatrix, y: &[f64], probs: &[f64], cov_canonical: &DenseMatrix) -> Result<GlmRowDiagnostics, StatsError> {
+    compute_glm_row_diagnostics(x, y, probs, cov_canonical, 1.0, |yi, pi| {
+        let pc = pi.clamp_or_lo(1e-12, 1.0 - 1e-12);
+        let wi = (pc * (1.0 - pc)).max(1e-12);
+        let rp = (yi - pi) / wi.sqrt();
+        let dev_i = (-2.0 * (yi * pc.ln() + (1.0 - yi) * (1.0 - pc).ln())).max(0.0);
+        let rd = if yi >= pi { dev_i.sqrt() } else { -dev_i.sqrt() };
+        (wi, rp, dev_i, rd)
+    })
+}
+
 /// Compute R `stats::influence.glm` / `stats::rstandard` / `stats::dfbetas` row-level diagnostics
 /// for a fitted Poisson or quasi-Poisson GLM (Pregibon 1981; Davison & Snell 1991).
 ///
@@ -904,91 +1007,13 @@ pub fn compute_poisson_diagnostics(
     cov_canonical: &DenseMatrix,
     dispersion_phi: f64,
 ) -> Result<GlmRowDiagnostics, StatsError> {
-    let n = x.nrows();
-    let p = x.ncols();
-    if y.len() != n {
-        return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
-    }
-    if mus.len() != n {
-        return Err(StatsError::DimensionMismatch { expected: n, actual: mus.len() });
-    }
-    if cov_canonical.nrows() != p {
-        return Err(StatsError::DimensionMismatch { expected: p, actual: cov_canonical.nrows() });
-    }
-    if cov_canonical.ncols() != p {
-        return Err(StatsError::DimensionMismatch { expected: p, actual: cov_canonical.ncols() });
-    }
     let phi = if dispersion_phi.is_finite() && dispersion_phi > 0.0 { dispersion_phi } else { 1.0 };
-    let phi_sqrt = phi.sqrt();
-    let mut leverage = Vec::with_capacity(n);
-    let mut pearson = Vec::with_capacity(n);
-    let mut deviance = Vec::with_capacity(n);
-    let mut std_p = Vec::with_capacity(n);
-    let mut std_d = Vec::with_capacity(n);
-    let mut cooks = Vec::with_capacity(n);
-    let mut cx_rows = Vec::with_capacity(n);
-    let mut w_vec = Vec::with_capacity(n);
-    let mut dev_total = 0.0_f64;
-
-    for (r, (&yi, &mui)) in y.iter().zip(mus.iter()).enumerate() {
+    compute_glm_row_diagnostics(x, y, mus, cov_canonical, phi, |yi, mui| {
         let mu = mui.max(1e-12);
-        w_vec.push(mu);
-        let mut cx = vec![0.0_f64; p];
-        for j in 0..p {
-            let mut acc = 0.0_f64;
-            for k in 0..p {
-                acc += cov_canonical.get(j, k).unwrap_or(0.0) * x.get(r, k).unwrap_or(0.0);
-            }
-            cx[j] = acc;
-        }
-        let quad: f64 = (0..p).map(|j| x.get(r, j).unwrap_or(0.0) * cx[j]).sum();
-        let hi = (mu * quad).clamp_or_lo(0.0, 0.999_999);
-        let omh = (1.0 - hi).max(1e-12);
-        leverage.push(hi);
-        cx_rows.push(cx);
-
         let rp = (yi - mu) / mu.sqrt();
         let dev_i = if yi > 0.0 { (2.0 * (yi * (yi / mu).ln() - (yi - mu))).max(0.0) } else { (2.0 * mu).max(0.0) };
         let rd = if yi >= mu { dev_i.sqrt() } else { -dev_i.sqrt() };
-        dev_total += dev_i;
-        pearson.push(rp);
-        deviance.push(rd);
-        let std_denom = phi_sqrt * omh.sqrt();
-        std_p.push(rp / std_denom);
-        std_d.push(rd / std_denom);
-        cooks.push((rp * rp / (phi * (p as f64))) * hi / (omh * omh));
-    }
-
-    let se_diag: Vec<f64> = (0..p).map(|j| cov_canonical.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
-    let df_m1 = (n as f64) - (p as f64) - 1.0;
-    // Matches R's `stats::dfbetas(glm)` (`weighted.residuals` = deviance residuals, leave-one-out
-    // deviance scale `s_del`; invariant to dispersion `phi`).
-    let mut dfbetas = Vec::with_capacity(n);
-    for r in 0..n {
-        let hi = leverage[r];
-        let omh = (1.0 - hi).max(1e-12);
-        let rd = deviance[r];
-        let s_del = if df_m1 > 0.0 { ((dev_total - rd * rd / omh).max(0.0) / df_m1).sqrt() } else { 1.0 };
-        let mut row = vec![f64::NAN; p];
-        if s_del > 0.0 {
-            let scale = w_vec[r].sqrt() * rd / (omh * s_del);
-            for j in 0..p {
-                if se_diag[j] > 0.0 {
-                    row[j] = (cx_rows[r][j] * scale) / se_diag[j];
-                }
-            }
-        }
-        dfbetas.push(row);
-    }
-
-    Ok(GlmRowDiagnostics {
-        leverage,
-        pearson_residuals: pearson,
-        deviance_residuals: deviance,
-        standardized_pearson: std_p,
-        standardized_deviance: std_d,
-        cooks_distance: cooks,
-        dfbetas,
+        (mu, rp, dev_i, rd)
     })
 }
 
@@ -1130,6 +1155,47 @@ pub(crate) fn brent_root<F: FnMut(f64) -> Option<f64>>(mut f: F, mut a: f64, mut
     Some(b)
 }
 
+/// Bracket and refine one endpoint (`dir = -1.0` for lower, `dir = 1.0` for upper) of a
+/// Venzon–Moolgavkar (1988) profile-likelihood confidence interval via geometric step expansion
+/// and bounded Brent root-finding.
+pub(crate) fn solve_profile_ci_bound<F: FnMut(f64) -> Option<f64>>(
+    b0: f64,
+    se: f64,
+    step_mult: f64,
+    ll_max: f64,
+    thresh: f64,
+    dir: f64,
+    mut eval_diff: F,
+) -> f64 {
+    let mut prev_x = b0;
+    let mut prev_f = ll_max - thresh;
+    let base_step = (step_mult * se).max(1e-12 * (1.0 + b0.abs()));
+    let mut cur_step = base_step;
+    let max_dist = (50.0 * se).max(20.0 * base_step);
+    let brent_tol = 1e-10 * (se + b0.abs()).max(1e-12);
+    for _ in 0..32 {
+        let cand = prev_x + dir * cur_step;
+        if (cand - b0).abs() > max_dist {
+            return if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
+        }
+        let Some(fc) = eval_diff(cand) else {
+            cur_step *= 0.5;
+            if cur_step < 1e-10 * base_step {
+                return f64::NAN;
+            }
+            continue;
+        };
+        if fc <= 0.0 {
+            let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
+            return brent_root(eval_diff, a, fa, b, fb, brent_tol).unwrap_or(f64::NAN);
+        }
+        prev_x = cand;
+        prev_f = fc;
+        cur_step *= 1.6;
+    }
+    if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY }
+}
+
 fn eval_logistic_offset_ll(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_rest: &[f64]) -> Option<(f64, Vec<f64>)> {
     let n = y.len();
     let q = b_rest.len();
@@ -1151,6 +1217,30 @@ fn eval_logistic_offset_ll(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_re
     }
     let val = ll.total();
     val.is_finite().then_some((val, probs))
+}
+
+fn eval_poisson_offset_ll(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], ln_fact: &[f64], b_rest: &[f64]) -> Option<(f64, Vec<f64>)> {
+    let n = y.len();
+    let q = b_rest.len();
+    let mut ll = NeumaierSum::new();
+    let mut mus = Vec::with_capacity(n);
+    for (r, ((&yr, &off), &lnf)) in y.iter().zip(offset.iter()).zip(ln_fact.iter()).enumerate() {
+        let mut eta = off;
+        for (c, &bc) in b_rest.iter().enumerate().take(q) {
+            eta += x_rest.get(r, c).unwrap_or(0.0) * bc;
+        }
+        if !eta.is_finite() || eta > 500.0 {
+            return None;
+        }
+        let mu = eta.exp();
+        if !mu.is_finite() {
+            return None;
+        }
+        ll.add(yr * eta - mu - lnf);
+        mus.push(mu);
+    }
+    let val = ll.total();
+    val.is_finite().then_some((val, mus))
 }
 
 struct StandardizedProfileNuisance {
@@ -1228,41 +1318,38 @@ fn standardize_profile_nuisance(x_rest: &DenseMatrix, col_j: &[f64], b0: f64, b_
     Ok(StandardizedProfileNuisance { z_rest, col_j_adj, b_warm_std_init })
 }
 
-fn solve_logistic_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_warm: &mut [f64]) -> Option<f64> {
+/// Maximize a canonical-link GLM offset log-likelihood over standardized nuisance parameters via
+/// warm-started damped IRLS with backtracking line search and final-gradient convergence verification.
+fn solve_glm_offset_nuisance<E, W>(
+    x_rest: &DenseMatrix,
+    y: &[f64],
+    y_scale: f64,
+    b_warm: &mut [f64],
+    mut eval_ll_and_mean: E,
+    weight_fn: W,
+) -> Option<f64>
+where
+    E: FnMut(&[f64]) -> Option<(f64, Vec<f64>)>,
+    W: Fn(f64) -> f64,
+{
     let n = y.len();
     let q = b_warm.len();
-    let (mut ll_curr, mut probs) = eval_logistic_offset_ll(x_rest, offset, y, b_warm)?;
+    let (mut ll_curr, mut means) = eval_ll_and_mean(b_warm)?;
     if q == 0 {
         return Some(ll_curr);
     }
-    let grad_tol = 1e-7 * (n as f64).max(1.0);
+    let grad_tol = 1e-7 * (n as f64).max(1.0) * y_scale;
+    let conv_grad_tol = 1e-10 * y_scale;
     for _ in 0..80 {
-        let mut grad = vec![0.0_f64; q];
-        let mut info = vec![0.0_f64; q * q];
-        for r in 0..n {
-            let diff = y[r] - probs[r];
-            let wr = (probs[r] * (1.0 - probs[r])).max(1e-12);
-            for j in 0..q {
-                let xrj = x_rest.get(r, j).unwrap_or(0.0);
-                grad[j] += xrj * diff;
-                for k in j..q {
-                    info[j * q + k] += wr * xrj * x_rest.get(r, k).unwrap_or(0.0);
-                }
-            }
-        }
-        for j in 0..q {
-            for k in 0..j {
-                info[j * q + k] = info[k * q + j];
-            }
-        }
+        let weights: Vec<f64> = means.iter().map(|&m| weight_fn(m)).collect();
+        let (grad, info_mat) = accumulate_glm_grad_and_info(x_rest, y, &means, &weights, None).ok()?;
         let max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
         if !max_grad.is_finite() {
             return None;
         }
-        if max_grad < 1e-10 {
+        if max_grad < conv_grad_tol {
             return Some(ll_curr);
         }
-        let info_mat = DenseMatrix::from_row_major(q, q, info).ok()?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
             chol.solve(&grad).ok()?
         } else {
@@ -1284,13 +1371,13 @@ fn solve_logistic_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_wa
         let mut accepted = false;
         for _ in 0..24 {
             let cand: Vec<f64> = b_warm.iter().zip(step.iter()).map(|(&b, &s)| b + scale * s).collect();
-            if let Some((ll_c, p_c)) = eval_logistic_offset_ll(x_rest, offset, y, &cand)
+            if let Some((ll_c, m_c)) = eval_ll_and_mean(&cand)
                 && ll_c >= ll_curr - 1e-12
             {
                 let delta = (ll_c - ll_curr).abs();
                 b_warm.copy_from_slice(&cand);
                 ll_curr = ll_c;
-                probs = p_c;
+                means = m_c;
                 accepted = true;
                 if delta < 1e-12 && max_eta * scale < 1e-9 {
                     return Some(ll_curr);
@@ -1306,7 +1393,7 @@ fn solve_logistic_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_wa
     // Check final gradient before giving up: never return an unconverged profile log-likelihood.
     let mut final_grad = vec![0.0_f64; q];
     for r in 0..n {
-        let diff = y[r] - probs[r];
+        let diff = y[r] - means[r];
         for j in 0..q {
             final_grad[j] += x_rest.get(r, j).unwrap_or(0.0) * diff;
         }
@@ -1315,15 +1402,16 @@ fn solve_logistic_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_wa
     (final_max_grad.is_finite() && final_max_grad <= grad_tol).then_some(ll_curr)
 }
 
-/// Compute Venzon–Moolgavkar (1988) profile-likelihood confidence intervals for every parameter
-/// in a Logistic GLM via standardized warm-started offset IRLS and bounded Brent root-finding.
-pub fn profile_ci_logistic(
+#[allow(clippy::too_many_arguments)]
+fn profile_ci_glm(
     x: &DenseMatrix,
     y: &[f64],
     beta_hat: &[f64],
     se_hat: &[f64],
     ll_max: f64,
-    confidence: ConfidenceLevel,
+    thresh: f64,
+    step_mult: f64,
+    solve_nuisance: impl Fn(&DenseMatrix, &[f64], &mut [f64]) -> Option<f64>,
 ) -> Result<Vec<(f64, f64)>, StatsError> {
     let n = x.nrows();
     let p = x.ncols();
@@ -1336,10 +1424,7 @@ pub fn profile_ci_logistic(
     if se_hat.len() != p {
         return Err(StatsError::DimensionMismatch { expected: p, actual: se_hat.len() });
     }
-    let z = norm_two_sided_isf(confidence.alpha())?;
-    let thresh = ll_max - 0.5 * z * z;
     let mut out = Vec::with_capacity(p);
-
     for j in 0..p {
         let b0 = beta_hat[j];
         let se = se_hat[j];
@@ -1348,160 +1433,38 @@ pub fn profile_ci_logistic(
             continue;
         }
         let col_j: Vec<f64> = (0..n).map(|r| x.get(r, j).unwrap_or(0.0)).collect();
-        let x_rest = if p > 1 { drop_col_from_dense(x, j)? } else { DenseMatrix::zeros(n, 0)? };
+        let x_rest = if p > 1 { drop_matrix_column(x, j)? } else { DenseMatrix::zeros(n, 0)? };
         let b_rest_mle: Vec<f64> = beta_hat.iter().enumerate().filter(|&(k, _)| k != j).map(|(_, &v)| v).collect();
         let std_nuis = standardize_profile_nuisance(&x_rest, &col_j, b0, &b_rest_mle)?;
 
         let solve_side = |dir: f64| -> f64 {
             let mut b_warm = std_nuis.b_warm_std_init.clone();
-            let mut eval_diff = |bj: f64| -> Option<f64> {
+            solve_profile_ci_bound(b0, se, step_mult, ll_max, thresh, dir, |bj| {
                 let offset: Vec<f64> = std_nuis.col_j_adj.iter().map(|&xj| bj * xj).collect();
-                let ll = solve_logistic_nuisance(&std_nuis.z_rest, &offset, y, &mut b_warm)?;
+                let ll = solve_nuisance(&std_nuis.z_rest, &offset, &mut b_warm)?;
                 Some(ll - thresh)
-            };
-            let mut prev_x = b0;
-            let mut prev_f = ll_max - thresh;
-            let base_step = (z * se).max(1e-12 * (1.0 + b0.abs()));
-            let mut cur_step = base_step;
-            let max_dist = (50.0 * se).max(20.0 * base_step);
-            let brent_tol = 1e-10 * (se + b0.abs()).max(1e-12);
-            for _ in 0..32 {
-                let cand = prev_x + dir * cur_step;
-                if (cand - b0).abs() > max_dist {
-                    return if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
-                }
-                let Some(fc) = eval_diff(cand) else {
-                    cur_step *= 0.5;
-                    if cur_step < 1e-10 * base_step {
-                        return f64::NAN;
-                    }
-                    continue;
-                };
-                if fc <= 0.0 {
-                    let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
-                    return brent_root(eval_diff, a, fa, b, fb, brent_tol).unwrap_or(f64::NAN);
-                }
-                prev_x = cand;
-                prev_f = fc;
-                cur_step *= 1.6;
-            }
-            if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY }
+            })
         };
-
         out.push((solve_side(-1.0), solve_side(1.0)));
     }
     Ok(out)
 }
 
-fn eval_poisson_offset_ll(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], ln_fact: &[f64], b_rest: &[f64]) -> Option<(f64, Vec<f64>)> {
-    let n = y.len();
-    let q = b_rest.len();
-    let mut ll = NeumaierSum::new();
-    let mut mus = Vec::with_capacity(n);
-    for (r, ((&yr, &off), &lnf)) in y.iter().zip(offset.iter()).zip(ln_fact.iter()).enumerate() {
-        let mut eta = off;
-        for (c, &bc) in b_rest.iter().enumerate().take(q) {
-            eta += x_rest.get(r, c).unwrap_or(0.0) * bc;
-        }
-        if !eta.is_finite() || eta > 500.0 {
-            return None;
-        }
-        let mu = eta.exp();
-        if !mu.is_finite() {
-            return None;
-        }
-        ll.add(yr * eta - mu - lnf);
-        mus.push(mu);
-    }
-    let val = ll.total();
-    val.is_finite().then_some((val, mus))
-}
-
-fn solve_poisson_nuisance(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], ln_fact: &[f64], b_warm: &mut [f64]) -> Option<f64> {
-    let n = y.len();
-    let q = b_warm.len();
-    let (mut ll_curr, mut mus) = eval_poisson_offset_ll(x_rest, offset, y, ln_fact, b_warm)?;
-    if q == 0 {
-        return Some(ll_curr);
-    }
-    let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
-    let grad_tol = 1e-7 * (n as f64).max(1.0) * y_scale;
-    for _ in 0..80 {
-        let mut grad = vec![0.0_f64; q];
-        let mut info = vec![0.0_f64; q * q];
-        for r in 0..n {
-            let diff = y[r] - mus[r];
-            let wr = mus[r].max(1e-12);
-            for j in 0..q {
-                let xrj = x_rest.get(r, j).unwrap_or(0.0);
-                grad[j] += xrj * diff;
-                for k in j..q {
-                    info[j * q + k] += wr * xrj * x_rest.get(r, k).unwrap_or(0.0);
-                }
-            }
-        }
-        for j in 0..q {
-            for k in 0..j {
-                info[j * q + k] = info[k * q + j];
-            }
-        }
-        let max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-        if !max_grad.is_finite() {
-            return None;
-        }
-        if max_grad < 1e-10 * y_scale {
-            return Some(ll_curr);
-        }
-        let info_mat = DenseMatrix::from_row_major(q, q, info).ok()?;
-        let step = if let Ok(chol) = cholesky(&info_mat) {
-            chol.solve(&grad).ok()?
-        } else {
-            let (ls, _) = solve_linear_least_squares(&info_mat, &grad).ok()?;
-            ls.coefficients
-        };
-        let max_step = step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-        if !max_step.is_finite() {
-            return None;
-        }
-        let max_eta = (0..n).map(|r| (0..q).map(|j| x_rest.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
-        if !max_eta.is_finite() {
-            return None;
-        }
-        if max_eta < 1e-11 && max_step < 1e-11 {
-            return Some(ll_curr);
-        }
-        let mut scale = if max_eta > 8.0 { 8.0 / max_eta } else { 1.0 };
-        let mut accepted = false;
-        for _ in 0..24 {
-            let cand: Vec<f64> = b_warm.iter().zip(step.iter()).map(|(&b, &s)| b + scale * s).collect();
-            if let Some((ll_c, m_c)) = eval_poisson_offset_ll(x_rest, offset, y, ln_fact, &cand)
-                && ll_c >= ll_curr - 1e-12
-            {
-                let delta = (ll_c - ll_curr).abs();
-                b_warm.copy_from_slice(&cand);
-                ll_curr = ll_c;
-                mus = m_c;
-                accepted = true;
-                if delta < 1e-12 && max_eta * scale < 1e-9 {
-                    return Some(ll_curr);
-                }
-                break;
-            }
-            scale *= 0.5;
-        }
-        if !accepted {
-            return (max_grad <= grad_tol).then_some(ll_curr);
-        }
-    }
-    let mut final_grad = vec![0.0_f64; q];
-    for r in 0..n {
-        let diff = y[r] - mus[r];
-        for j in 0..q {
-            final_grad[j] += x_rest.get(r, j).unwrap_or(0.0) * diff;
-        }
-    }
-    let final_max_grad = final_grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-    (final_max_grad.is_finite() && final_max_grad <= grad_tol).then_some(ll_curr)
+/// Compute Venzon–Moolgavkar (1988) profile-likelihood confidence intervals for every parameter
+/// in a Logistic GLM via standardized warm-started offset IRLS and bounded Brent root-finding.
+pub fn profile_ci_logistic(
+    x: &DenseMatrix,
+    y: &[f64],
+    beta_hat: &[f64],
+    se_hat: &[f64],
+    ll_max: f64,
+    confidence: ConfidenceLevel,
+) -> Result<Vec<(f64, f64)>, StatsError> {
+    let z = norm_two_sided_isf(confidence.alpha())?;
+    let thresh = ll_max - 0.5 * z * z;
+    profile_ci_glm(x, y, beta_hat, se_hat, ll_max, thresh, z, |z_rest, offset, b_warm| {
+        solve_glm_offset_nuisance(z_rest, y, 1.0, b_warm, |b| eval_logistic_offset_ll(z_rest, offset, y, b), |p| (p * (1.0 - p)).max(1e-12))
+    })
 }
 
 /// Compute Venzon–Moolgavkar (1988) profile-likelihood confidence intervals for every parameter
@@ -1517,17 +1480,6 @@ pub fn profile_ci_poisson(
     quasi_dispersion: Option<(f64, f64)>,
     confidence: ConfidenceLevel,
 ) -> Result<Vec<(f64, f64)>, StatsError> {
-    let n = x.nrows();
-    let p = x.ncols();
-    if y.len() != n {
-        return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
-    }
-    if beta_hat.len() != p {
-        return Err(StatsError::DimensionMismatch { expected: p, actual: beta_hat.len() });
-    }
-    if se_hat.len() != p {
-        return Err(StatsError::DimensionMismatch { expected: p, actual: se_hat.len() });
-    }
     let (drop_ll, step_mult) = match quasi_dispersion {
         Some((phi, df_resid)) if phi.is_finite() && phi > 0.0 && df_resid >= 1.0 => {
             let f_crit = f_isf(confidence.alpha(), 1.0, df_resid)?;
@@ -1540,59 +1492,10 @@ pub fn profile_ci_poisson(
     };
     let thresh = ll_max - drop_ll;
     let ln_fact: Vec<f64> = y.iter().map(|&yr| curvebook_math::special::ln_gamma(yr + 1.0).unwrap_or(0.0)).collect();
-    let mut out = Vec::with_capacity(p);
-
-    for j in 0..p {
-        let b0 = beta_hat[j];
-        let se = se_hat[j];
-        if !b0.is_finite() || !se.is_finite() || se <= 0.0 {
-            out.push((f64::NAN, f64::NAN));
-            continue;
-        }
-        let col_j: Vec<f64> = (0..n).map(|r| x.get(r, j).unwrap_or(0.0)).collect();
-        let x_rest = if p > 1 { drop_col_from_dense(x, j)? } else { DenseMatrix::zeros(n, 0)? };
-        let b_rest_mle: Vec<f64> = beta_hat.iter().enumerate().filter(|&(k, _)| k != j).map(|(_, &v)| v).collect();
-        let std_nuis = standardize_profile_nuisance(&x_rest, &col_j, b0, &b_rest_mle)?;
-
-        let solve_side = |dir: f64| -> f64 {
-            let mut b_warm = std_nuis.b_warm_std_init.clone();
-            let mut eval_diff = |bj: f64| -> Option<f64> {
-                let offset: Vec<f64> = std_nuis.col_j_adj.iter().map(|&xj| bj * xj).collect();
-                let ll = solve_poisson_nuisance(&std_nuis.z_rest, &offset, y, &ln_fact, &mut b_warm)?;
-                Some(ll - thresh)
-            };
-            let mut prev_x = b0;
-            let mut prev_f = ll_max - thresh;
-            let base_step = (step_mult * se).max(1e-12 * (1.0 + b0.abs()));
-            let mut cur_step = base_step;
-            let max_dist = (50.0 * se).max(20.0 * base_step);
-            let brent_tol = 1e-10 * (se + b0.abs()).max(1e-12);
-            for _ in 0..32 {
-                let cand = prev_x + dir * cur_step;
-                if (cand - b0).abs() > max_dist {
-                    return if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
-                }
-                let Some(fc) = eval_diff(cand) else {
-                    cur_step *= 0.5;
-                    if cur_step < 1e-10 * base_step {
-                        return f64::NAN;
-                    }
-                    continue;
-                };
-                if fc <= 0.0 {
-                    let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
-                    return brent_root(eval_diff, a, fa, b, fb, brent_tol).unwrap_or(f64::NAN);
-                }
-                prev_x = cand;
-                prev_f = fc;
-                cur_step *= 1.6;
-            }
-            if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY }
-        };
-
-        out.push((solve_side(-1.0), solve_side(1.0)));
-    }
-    Ok(out)
+    let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+    profile_ci_glm(x, y, beta_hat, se_hat, ll_max, thresh, step_mult, |z_rest, offset, b_warm| {
+        solve_glm_offset_nuisance(z_rest, y, y_scale, b_warm, |b| eval_poisson_offset_ll(z_rest, offset, y, &ln_fact, b), |mu| mu.max(1e-12))
+    })
 }
 
 /// Compute out-of-sample Linear GLM predictions, confidence intervals (for mean response), and
@@ -1670,14 +1573,7 @@ pub fn predict_linear_oos(
     Ok(out)
 }
 
-/// Compute out-of-sample Logistic GLM predicted probabilities and link-scale back-transformed CIs.
-pub fn predict_logistic_oos(
-    x_new: &DenseMatrix,
-    beta: &[f64],
-    cov_beta: &DenseMatrix,
-    cutoff: f64,
-    confidence: ConfidenceLevel,
-) -> Result<Vec<LogisticOosPrediction>, StatsError> {
+fn predict_glm_eta_se(x_new: &DenseMatrix, beta: &[f64], cov_beta: &DenseMatrix) -> Result<Vec<(f64, f64)>, StatsError> {
     let p = x_new.ncols();
     if beta.len() != p {
         return Err(StatsError::DimensionMismatch { expected: p, actual: beta.len() });
@@ -1688,8 +1584,6 @@ pub fn predict_logistic_oos(
     if cov_beta.ncols() != p {
         return Err(StatsError::DimensionMismatch { expected: p, actual: cov_beta.ncols() });
     }
-    let z_crit = norm_two_sided_isf(confidence.alpha())?;
-    let logistic = |eta: f64| -> f64 { 1.0 / (1.0 + (-eta.clamp_or_lo(-50.0, 50.0)).exp()) };
     let mut out = Vec::with_capacity(x_new.nrows());
     for r in 0..x_new.nrows() {
         let mut eta = 0.0_f64;
@@ -1701,19 +1595,35 @@ pub fn predict_logistic_oos(
                 var_eta += xj * cov_beta.get(j, k).unwrap_or(0.0) * x_new.get(r, k).unwrap_or(0.0);
             }
         }
-        let se_eta = var_eta.max(0.0).sqrt();
-        let prob = logistic(eta);
-        let lo = logistic(eta - z_crit * se_eta);
-        let hi = logistic(eta + z_crit * se_eta);
-        out.push(LogisticOosPrediction {
-            eta,
-            se_eta,
-            probability: prob,
-            prob_ci: (lo, hi),
-            predicted_class: if prob >= cutoff { 1.0 } else { 0.0 },
-        });
+        out.push((eta, var_eta.max(0.0).sqrt()));
     }
     Ok(out)
+}
+
+/// Compute out-of-sample Logistic GLM predicted probabilities and link-scale back-transformed CIs.
+pub fn predict_logistic_oos(
+    x_new: &DenseMatrix,
+    beta: &[f64],
+    cov_beta: &DenseMatrix,
+    cutoff: f64,
+    confidence: ConfidenceLevel,
+) -> Result<Vec<LogisticOosPrediction>, StatsError> {
+    let eta_se = predict_glm_eta_se(x_new, beta, cov_beta)?;
+    let z_crit = norm_two_sided_isf(confidence.alpha())?;
+    let logistic = |eta: f64| -> f64 { 1.0 / (1.0 + (-eta.clamp_or_lo(-50.0, 50.0)).exp()) };
+    Ok(eta_se
+        .into_iter()
+        .map(|(eta, se_eta)| {
+            let prob = logistic(eta);
+            LogisticOosPrediction {
+                eta,
+                se_eta,
+                probability: prob,
+                prob_ci: (logistic(eta - z_crit * se_eta), logistic(eta + z_crit * se_eta)),
+                predicted_class: if prob >= cutoff { 1.0 } else { 0.0 },
+            }
+        })
+        .collect())
 }
 
 /// Compute out-of-sample Poisson GLM expected counts / rates and log-link back-transformed CIs.
@@ -1723,32 +1633,14 @@ pub fn predict_poisson_oos(
     cov_beta: &DenseMatrix,
     crit_val: f64,
 ) -> Result<Vec<PoissonOosPrediction>, StatsError> {
-    let p = x_new.ncols();
-    if beta.len() != p {
-        return Err(StatsError::DimensionMismatch { expected: p, actual: beta.len() });
-    }
-    if cov_beta.nrows() != p {
-        return Err(StatsError::DimensionMismatch { expected: p, actual: cov_beta.nrows() });
-    }
-    if cov_beta.ncols() != p {
-        return Err(StatsError::DimensionMismatch { expected: p, actual: cov_beta.ncols() });
-    }
-    let mut out = Vec::with_capacity(x_new.nrows());
-    for r in 0..x_new.nrows() {
-        let mut eta = 0.0_f64;
-        let mut var_eta = 0.0_f64;
-        for j in 0..p {
-            let xj = x_new.get(r, j).unwrap_or(0.0);
-            eta += xj * beta[j];
-            for k in 0..p {
-                var_eta += xj * cov_beta.get(j, k).unwrap_or(0.0) * x_new.get(r, k).unwrap_or(0.0);
-            }
-        }
-        let se_eta = var_eta.max(0.0).sqrt();
-        let rate = eta.clamp_or_lo(-500.0, 500.0).exp();
-        let lo = (eta - crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp();
-        let hi = (eta + crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp();
-        out.push(PoissonOosPrediction { eta, se_eta, rate, rate_ci: (lo, hi) });
-    }
-    Ok(out)
+    let eta_se = predict_glm_eta_se(x_new, beta, cov_beta)?;
+    Ok(eta_se
+        .into_iter()
+        .map(|(eta, se_eta)| PoissonOosPrediction {
+            eta,
+            se_eta,
+            rate: eta.clamp_or_lo(-500.0, 500.0).exp(),
+            rate_ci: ((eta - crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp(), (eta + crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp()),
+        })
+        .collect())
 }

@@ -14,6 +14,8 @@ use curvebook_doc::{
     validate_title,
 };
 
+use curvebook_math::normalize_zero;
+
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
 
@@ -2358,10 +2360,6 @@ fn build_xy_row_titles(xy: &XyTable, rows: usize) -> Result<XyRowTitles, Transfo
         titles.push(lbl);
     }
     Ok(XyRowTitles { titles, spacing, x_used_as_label })
-}
-
-fn normalize_zero(v: f64) -> f64 {
-    if v == 0.0 { 0.0 } else { v }
 }
 
 fn format_normalized_f64(v: f64) -> String {

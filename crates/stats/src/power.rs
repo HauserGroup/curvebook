@@ -40,10 +40,13 @@
 //! - Schoenfeld, D. A. (1983). Sample-size formula for the proportional-hazards regression model.
 //!   *Biometrics*, 39(2), 499-503. doi:10.2307/2531021.
 
-pub use curvebook_doc::SurvivalPowerMethod;
 use curvebook_doc::{
     AnalysisSpec, Cell, ChecklistStatus, DataSheet, ResultCell, ResultSheet, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, XColumnMode,
     XyTable,
+};
+pub use curvebook_doc::{
+    CorrelationPowerMethod, PowerEffectSpec, PowerOneSidedDirection as OneSidedDirection, PowerSolveTarget, PowerTailMode as TailMode,
+    PowerTestFamily, SurvivalPowerMethod, TwoProportionsMethod,
 };
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{
@@ -73,244 +76,6 @@ const DEFAULT_SENSITIVITY_POWERS: &[f64] = &[0.70, 0.80, 0.90, 0.95];
 // ============================================================================
 // Domain Model & Configuration Types
 // ============================================================================
-
-/// Supported hypothesis test families for power and sample-size planning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum PowerTestFamily {
-    /// Two-group independent Student *t* (or Welch–Satterthwaite *t* when `sd_group2` differs from `sd`).
-    #[default]
-    TwoSampleUnpairedT,
-    /// Paired matched-pairs Student *t* (`n - 1` df) parameterized by `Cohen's d_z` or `(mean_diff, sd_diff / r)`.
-    TwoSamplePairedT,
-    /// Single-sample Student *t* against known null mean $\mu_0$ (`n - 1` df).
-    OneSampleT,
-    /// Omnibus *k*-group one-way fixed-effects ANOVA *F*-test (`df1 = k - 1`, `df2 = N - k`) parameterized by Cohen's *f*.
-    OneWayAnova,
-    /// Two independent binomial proportions test (`PooledNullUnpooledAlt`, `Unpooled`, or arcsine `CohensH`).
-    TwoProportions,
-    /// Single-sample Pearson correlation *r* test against $H_0: \rho = 0$ (`FisherZ`, `ExactTTransform`, etc.).
-    Correlation,
-    /// Pearson chi-square goodness-of-fit or independence test parameterized by Cohen's *w* and `chi_square_df`.
-    ChiSquare,
-    /// Conditional fixed-*x* simple linear regression slope *t*-test (`df = n - 2`, Cohen's $f^2 = R^2 / (1 - R^2)$).
-    SimpleLinearRegression,
-    /// Two-arm log-rank survival comparison via Schoenfeld (1983) or Freedman (1982) event formulas.
-    LogRankSurvival,
-}
-
-impl PowerTestFamily {
-    /// All nine supported power-analysis test families in canonical wizard order.
-    pub const ALL: [Self; 9] = [
-        Self::TwoSampleUnpairedT,
-        Self::TwoSamplePairedT,
-        Self::OneSampleT,
-        Self::OneWayAnova,
-        Self::TwoProportions,
-        Self::Correlation,
-        Self::ChiSquare,
-        Self::SimpleLinearRegression,
-        Self::LogRankSurvival,
-    ];
-
-    /// Neutral display label for UI pickers and result summaries.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::TwoSampleUnpairedT => "Unpaired t test",
-            Self::TwoSamplePairedT => "Paired t test",
-            Self::OneSampleT => "One-sample t test",
-            Self::OneWayAnova => "One-way ANOVA",
-            Self::TwoProportions => "Two proportions",
-            Self::Correlation => "Pearson correlation",
-            Self::ChiSquare => "Chi-square test",
-            Self::SimpleLinearRegression => "Simple linear regression",
-            Self::LogRankSurvival => "Log-rank survival test",
-        }
-    }
-
-    /// Name of the canonical standardized effect size for this test family.
-    #[must_use]
-    pub const fn default_effect_label(self) -> &'static str {
-        match self {
-            Self::TwoSampleUnpairedT | Self::OneSampleT => "Cohen's d",
-            Self::TwoSamplePairedT => "Cohen's dz",
-            Self::OneWayAnova => "Cohen's f",
-            Self::TwoProportions => "Cohen's h",
-            Self::Correlation => "Pearson r",
-            Self::ChiSquare => "Cohen's w",
-            Self::SimpleLinearRegression => "Cohen's f^2",
-            Self::LogRankSurvival => "Hazard ratio (HR)",
-        }
-    }
-
-    /// Whether one-sided alternatives (`Greater` / `Less`) are meaningful for this family.
-    #[must_use]
-    pub const fn supports_one_sided(self) -> bool {
-        !matches!(self, Self::OneWayAnova | Self::ChiSquare)
-    }
-
-    /// Default minimum valid integer primary sample size for this test family.
-    ///
-    /// Note that specific design contexts may permit smaller valid integer `n1` (for example,
-    /// `Correlation` under [`CorrelationPowerMethod::ExactTTransform`] or
-    /// [`CorrelationPowerMethod::ConditionalSlopeT`] allows `n = 3`, and homoscedastic
-    /// `TwoSampleUnpairedT` with effective `n2 >= 2` allows `n1 = 1`).
-    #[must_use]
-    pub const fn min_integer_n(self) -> usize {
-        match self {
-            Self::TwoSampleUnpairedT | Self::TwoSamplePairedT | Self::OneSampleT | Self::OneWayAnova | Self::LogRankSurvival => 2,
-            Self::SimpleLinearRegression => 3,
-            Self::Correlation => 4,
-            Self::TwoProportions | Self::ChiSquare => 1,
-        }
-    }
-}
-
-/// Direction for one-sided hypothesis tests (`H1: theta > theta_0` vs `H1: theta < theta_0`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum OneSidedDirection {
-    /// Upper-tail alternative (`effect > 0`).
-    #[default]
-    Greater,
-    /// Lower-tail alternative (`effect < 0`).
-    Less,
-}
-
-/// Hypothesis tail mode for power calculations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum TailMode {
-    /// Two-sided alternative hypothesis (`H1: effect != 0`).
-    #[default]
-    TwoSided,
-    /// Directional one-sided alternative specified by [`OneSidedDirection`].
-    OneSided(OneSidedDirection),
-}
-
-impl TailMode {
-    /// Convenience constant for upper-tail one-sided tests (`H1: effect > 0`).
-    pub const ONE_SIDED_GREATER: Self = Self::OneSided(OneSidedDirection::Greater);
-    /// Convenience constant for lower-tail one-sided tests (`H1: effect < 0`).
-    pub const ONE_SIDED_LESS: Self = Self::OneSided(OneSidedDirection::Less);
-}
-
-/// Unknown quantity solved by [`solve_power`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum PowerSolveTarget {
-    /// Solve for required continuous and ceiling integer sample size (`n1`, `n2`, `total_n`) given `alpha`, `target_power`, and effect.
-    #[default]
-    SampleSize,
-    /// Solve for exact statistical power `1 - beta` given `alpha`, `sample_size`, and effect.
-    Power,
-    /// Solve for minimum detectable standardized and raw effect size given `alpha`, `target_power`, and `sample_size`.
-    DetectableEffect,
-}
-
-/// Variance / standard-error approximation used by [`PowerTestFamily::TwoProportions`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum TwoProportionsMethod {
-    /// Pooled proportion `p_bar` under `H0` and unpooled SE under `H1` (Fleiss / G*Power standard):
-    /// the normal-approximation power formula of Fleiss, Levin & Paik (2003).
-    #[default]
-    PooledNullUnpooledAlt,
-    /// Unpooled Wald SE under both `H0` and `H1` (Chow, Shao & Wang 2008).
-    Unpooled,
-    /// Arcsine-transformed Cohen's `h = 2 asin(sqrt(p1)) - 2 asin(sqrt(p2))` (`pwr::pwr.2p.test`);
-    /// Cohen (1988, ch. 6), with `z = h * sqrt(n1 n2 / (n1 + n2))` for unequal `n`.
-    CohensH,
-}
-
-/// Power-curve convention used by [`PowerTestFamily::Correlation`] (`H0: rho = 0`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum CorrelationPowerMethod {
-    /// Standard Fisher *z*-transformation (`z = atanh(r)`, `SE = 1 / sqrt(n - 3)`; Fisher 1921):
-    /// yields exact size `alpha` at `r = 0` and is strictly monotonic for all `n > 3`.
-    #[default]
-    FisherZ,
-    /// R `pwr::pwr.r.test` convention: exact *t*-transform critical threshold `r_c` under `H0`
-    /// paired with bias-corrected Fisher *z* (`atanh(r) + r / (2*(n-1))`, `SE = 1/sqrt(n-3)`).
-    /// The bias term `rho / (2(n - 1))` is Fisher's (1921) approximation to the mean of `atanh(r)`.
-    FisherZWithTCrit,
-    /// Exact unconditional distribution of sample Pearson correlation *r* under bivariate normality
-    /// (`rho != 0`, `n > 2`; Fisher 1915, *Biometrika* 10:507–521; Hotelling 1953, *JRSS-B*
-    /// 15:193–232; Anderson 2003, Ch. 4). Integrates the exact hypergeometric density of *r* over
-    /// the exact `t_{n - 2}` rejection region in Fisher `z = atanh(r)` space.
-    ExactTTransform,
-    /// Conditional fixed-*x* regression slope *t*-test (`df = n - 2`,
-    /// `delta = (r / sqrt(1 - r^2)) * sqrt(n)`): uses the same `lambda = n * f^2` noncentrality
-    /// convention (`f^2 = r^2 / (1 - r^2)`) as [`PowerTestFamily::SimpleLinearRegression`]
-    /// (Cohen 1988, Ch. 9; Chow, Shao & Wang 2008, §10.2), so fixed-*x* correlation and simple
-    /// linear regression with `R^2 = r^2` agree identically.
-    ConditionalSlopeT,
-}
-
-/// Effect-size input parameterization for [`PowerAnalysisRequest`].
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub enum PowerEffectSpec {
-    /// Omitted effect size (valid when `solve_target == PowerSolveTarget::DetectableEffect`).
-    #[default]
-    Unspecified,
-    /// Direct standardized effect size (`d`, `d_z`, `f`, `h`, `r`, `w`, or `f^2`).
-    Standardized(f64),
-    /// Group mean difference (`mu_1 - mu_2` or `mu - mu_0`) and common/group SD `sigma`.
-    /// For [`PowerTestFamily::TwoSamplePairedT`], `within_pair_correlation` converts `sigma` via
-    /// `sigma_d = sigma * sqrt(2 * (1 - r))` (or `sqrt(sd1^2 + sd2^2 - 2 * r * sd1 * sd2)`).
-    MeanDiffAndSd {
-        /// Expected difference of means (`mu_1 - mu_2` for two-sample or `mu - mu_0` for one-sample) in raw response units.
-        mean_diff: f64,
-        /// Common or first-group population standard deviation `sigma > 0` in raw response units.
-        sd: f64,
-        /// Optional distinct second-group standard deviation `sigma_2 > 0` triggering Welch–Satterthwaite *t* calculations when unequal to `sd`.
-        sd_group2: Option<f64>,
-        /// Optional within-pair Pearson correlation `r` in `(-1, 1)` used to derive `sigma_d` for paired *t* designs (`None` treats `sd` directly or defaults per family).
-        within_pair_correlation: Option<f64>,
-    },
-    /// Direct paired-differences mean difference and SD of paired differences (`sigma_d`).
-    PairedDiff {
-        /// Expected mean of paired differences `mu_d` in raw response units.
-        mean_diff: f64,
-        /// Standard deviation of paired differences `sigma_d > 0` in raw response units.
-        sd_diff: f64,
-    },
-    /// Raw group means and common within-group SD (for `OneWayAnova` or `TwoSampleUnpairedT`).
-    GroupMeansAndSd {
-        /// Expected group population means `[mu_1, ..., mu_k]` across `k >= 2` groups.
-        means: Vec<f64>,
-        /// Pooled within-group standard deviation `sigma > 0` in raw response units.
-        within_sd: f64,
-    },
-    /// Group proportions `(p1, p2)` in `[0, 1]` for [`PowerTestFamily::TwoProportions`].
-    TwoProportions {
-        /// Group 1 baseline / control proportion `p_1` in `(0, 1)` (or `[0, 1]`).
-        p1: f64,
-        /// Group 2 treatment / comparison proportion `p_2` in `(0, 1)` (or `[0, 1]`).
-        p2: f64,
-    },
-    /// Fixed baseline proportion `p1` when solving `DetectableEffect` for `p2` in [`PowerTestFamily::TwoProportions`].
-    BaselineProportion {
-        /// Known baseline proportion `p_1` in `(0, 1)` used as anchor when solving minimum detectable `p_2`.
-        p1: f64,
-    },
-    /// Coefficient of determination `R^2` in `[0, 1)` for [`PowerTestFamily::SimpleLinearRegression`].
-    RSquared(f64),
-    /// Regression slope `beta1`, predictor SD `sigma_x`, and residual SD `sigma_eps`.
-    RegressionSlope {
-        /// Hypothesized alternative slope `beta_1` in `Y / X` units.
-        beta1: f64,
-        /// Predictor population standard deviation `sigma_X > 0`.
-        sigma_x: f64,
-        /// Residual error standard deviation `sigma_epsilon > 0`.
-        sigma_eps: f64,
-    },
-    /// Hazard ratio (`HR > 0`, `HR != 1`) and optional per-arm cumulative event probabilities for [`PowerTestFamily::LogRankSurvival`].
-    HazardRatio {
-        /// Alternative hazard ratio `HR = lambda_2 / lambda_1 > 0`.
-        hazard_ratio: f64,
-        /// Optional cumulative event probability in arm 1 (`(0, 1]`).
-        event_prob_group1: Option<f64>,
-        /// Optional cumulative event probability in arm 2 (`(0, 1]`).
-        event_prob_group2: Option<f64>,
-    },
-}
 
 /// Typed input specification for [`solve_power`], [`compute_power_curve`], and [`compute_sensitivity_table`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -634,7 +399,7 @@ pub struct PowerCurvePoint {
     pub n: f64,
     /// Exact achieved statistical power `1 - beta` in `[0, 1]` at `(n, effect_size)`.
     pub power: f64,
-    /// Standardized effect size on the test family's canonical scale (`d`, `d_z`, `f`, `h`, `r`, `w`, or `f^2`).
+    /// Standardized effect size on the test family's canonical scale (`d`, `d_z`, `f`, `h`, `r`, `w`, `f^2`, or `HR`).
     pub effect_size: f64,
     /// Total sample size across all groups (`total_n >= n`).
     pub total_n: f64,
@@ -649,7 +414,7 @@ pub struct SensitivityCell {
     pub target_power: f64,
     /// Ceiling integer primary sample size `n1` required to attain at least `target_power` (or input `n1` when solving `DetectableEffect`).
     pub sample_size: usize,
-    /// Standardized effect size used or solved in this cell (`d`, `d_z`, `f`, `h`, `r`, `w`, or `f^2`).
+    /// Standardized effect size used or solved in this cell (`d`, `d_z`, `f`, `h`, `r`, `w`, `f^2`, or `HR`).
     pub effect_size: f64,
     /// Total integer sample size across all groups.
     pub total_n: usize,
@@ -682,7 +447,7 @@ pub struct PowerAnalysisResult {
     pub power_at_continuous_n: f64,
     /// Exact achieved power evaluated at the ceiling integer sample size(s) (`n_per_group`, `n_group2`).
     pub achieved_power: f64,
-    /// Standardized effect size on the family's canonical scale (`d`, `d_z`, `f`, `h`, `r`, `w`, or `f^2`).
+    /// Standardized effect size on the family's canonical scale (`d`, `d_z`, `f`, `h`, `r`, `w`, `f^2`, or `HR`).
     pub effect_size: f64,
     /// Raw-unit effect size when scale information was supplied (`mean_diff`, `p1 - p2`, `beta1`, or `f * within_sd`).
     pub raw_effect_size: Option<f64>,
@@ -698,7 +463,7 @@ pub struct PowerAnalysisResult {
     /// Pooled cumulative event probability `p_bar = (p_E1 + k * p_E2) / (1 + k)` for [`PowerTestFamily::LogRankSurvival`].
     #[serde(default)]
     pub pooled_event_prob: Option<f64>,
-    /// Denominator / test degrees of freedom evaluated at ceiling `n` (`None` for normal-approx two proportions).
+    /// Denominator / test degrees of freedom evaluated at ceiling `n` (`None` for normal-approximation `TwoProportions`, `LogRankSurvival`, and Fisher-*z* correlation).
     pub actual_df: Option<f64>,
     /// Numerator degrees of freedom (`Some(k - 1)` for ANOVA, `Some(1.0)` for SimpleLinearRegression).
     pub numerator_df: Option<f64>,
@@ -2939,76 +2704,21 @@ pub fn compute_sensitivity_table(req: &PowerAnalysisRequest, alphas: &[f64], tar
 /// [`PowerAnalysisRequest`].
 #[must_use]
 pub fn power_request_from_doc_spec(spec: &curvebook_doc::PowerAnalysisSpec) -> PowerAnalysisRequest {
-    let family = match spec.family {
-        curvebook_doc::PowerTestFamily::TwoSampleUnpairedT => PowerTestFamily::TwoSampleUnpairedT,
-        curvebook_doc::PowerTestFamily::TwoSamplePairedT => PowerTestFamily::TwoSamplePairedT,
-        curvebook_doc::PowerTestFamily::OneSampleT => PowerTestFamily::OneSampleT,
-        curvebook_doc::PowerTestFamily::OneWayAnova => PowerTestFamily::OneWayAnova,
-        curvebook_doc::PowerTestFamily::TwoProportions => PowerTestFamily::TwoProportions,
-        curvebook_doc::PowerTestFamily::Correlation => PowerTestFamily::Correlation,
-        curvebook_doc::PowerTestFamily::ChiSquare => PowerTestFamily::ChiSquare,
-        curvebook_doc::PowerTestFamily::SimpleLinearRegression => PowerTestFamily::SimpleLinearRegression,
-        curvebook_doc::PowerTestFamily::LogRankSurvival => PowerTestFamily::LogRankSurvival,
-    };
-    let solve_target = match spec.solve_target {
-        curvebook_doc::PowerSolveTarget::SampleSize => PowerSolveTarget::SampleSize,
-        curvebook_doc::PowerSolveTarget::Power => PowerSolveTarget::Power,
-        curvebook_doc::PowerSolveTarget::DetectableEffect => PowerSolveTarget::DetectableEffect,
-    };
-    let tail_mode = match spec.tail_mode {
-        curvebook_doc::PowerTailMode::TwoSided => TailMode::TwoSided,
-        curvebook_doc::PowerTailMode::OneSided(curvebook_doc::PowerOneSidedDirection::Greater) => TailMode::OneSided(OneSidedDirection::Greater),
-        curvebook_doc::PowerTailMode::OneSided(curvebook_doc::PowerOneSidedDirection::Less) => TailMode::OneSided(OneSidedDirection::Less),
-    };
-    let two_proportions_mode = match spec.two_proportions_mode {
-        curvebook_doc::TwoProportionsMethod::PooledNullUnpooledAlt => TwoProportionsMethod::PooledNullUnpooledAlt,
-        curvebook_doc::TwoProportionsMethod::Unpooled => TwoProportionsMethod::Unpooled,
-        curvebook_doc::TwoProportionsMethod::CohensH => TwoProportionsMethod::CohensH,
-    };
-    let correlation_method = match spec.correlation_method {
-        curvebook_doc::CorrelationPowerMethod::FisherZ => CorrelationPowerMethod::FisherZ,
-        curvebook_doc::CorrelationPowerMethod::FisherZWithTCrit => CorrelationPowerMethod::FisherZWithTCrit,
-        curvebook_doc::CorrelationPowerMethod::ExactTTransform => CorrelationPowerMethod::ExactTTransform,
-        curvebook_doc::CorrelationPowerMethod::ConditionalSlopeT => CorrelationPowerMethod::ConditionalSlopeT,
-    };
-    let effect = match &spec.effect {
-        curvebook_doc::PowerEffectSpec::Unspecified => PowerEffectSpec::Unspecified,
-        curvebook_doc::PowerEffectSpec::Standardized(d) => PowerEffectSpec::Standardized(*d),
-        curvebook_doc::PowerEffectSpec::MeanDiffAndSd { mean_diff, sd, sd_group2, within_pair_correlation } => PowerEffectSpec::MeanDiffAndSd {
-            mean_diff: *mean_diff,
-            sd: *sd,
-            sd_group2: *sd_group2,
-            within_pair_correlation: *within_pair_correlation,
-        },
-        curvebook_doc::PowerEffectSpec::PairedDiff { mean_diff, sd_diff } => PowerEffectSpec::PairedDiff { mean_diff: *mean_diff, sd_diff: *sd_diff },
-        curvebook_doc::PowerEffectSpec::GroupMeansAndSd { means, within_sd } => {
-            PowerEffectSpec::GroupMeansAndSd { means: means.clone(), within_sd: *within_sd }
-        }
-        curvebook_doc::PowerEffectSpec::TwoProportions { p1, p2 } => PowerEffectSpec::TwoProportions { p1: *p1, p2: *p2 },
-        curvebook_doc::PowerEffectSpec::BaselineProportion { p1 } => PowerEffectSpec::BaselineProportion { p1: *p1 },
-        curvebook_doc::PowerEffectSpec::RSquared(r2) => PowerEffectSpec::RSquared(*r2),
-        curvebook_doc::PowerEffectSpec::RegressionSlope { beta1, sigma_x, sigma_eps } => {
-            PowerEffectSpec::RegressionSlope { beta1: *beta1, sigma_x: *sigma_x, sigma_eps: *sigma_eps }
-        }
-        curvebook_doc::PowerEffectSpec::HazardRatio { hazard_ratio, event_prob_group1, event_prob_group2 } => {
-            PowerEffectSpec::HazardRatio { hazard_ratio: *hazard_ratio, event_prob_group1: *event_prob_group1, event_prob_group2: *event_prob_group2 }
-        }
-    };
     PowerAnalysisRequest {
-        family,
-        solve_target,
-        tail_mode,
+        family: spec.family,
+        solve_target: spec.solve_target,
+        tail_mode: spec.tail_mode,
         alpha: spec.alpha,
         target_power: spec.target_power,
         sample_size: spec.sample_size,
         sample_size_group2: spec.sample_size_group2,
         allocation_ratio: spec.allocation_ratio,
-        effect,
+        effect: spec.effect.clone(),
         num_groups: spec.num_groups,
         chi_square_df: spec.chi_square_df,
-        two_proportions_mode,
+        two_proportions_mode: spec.two_proportions_mode,
         continuity_correction: spec.continuity_correction,
-        correlation_method,
+        correlation_method: spec.correlation_method,
         survival_method: spec.survival_method,
         target_events: spec.target_events,
         event_prob_group1: spec.event_prob_group1,

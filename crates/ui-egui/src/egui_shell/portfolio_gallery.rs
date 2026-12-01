@@ -92,6 +92,60 @@ struct GalleryBtnSpec<'a> {
     disabled_reason: Option<&'a str>,
 }
 
+impl<'a> GalleryBtnSpec<'a> {
+    const fn new(widget_id: &'a str, label: &'a str, enabled: bool) -> Self {
+        Self { widget_id, label, tooltip: label, enabled, selected: false, command_id: None, disabled_reason: None }
+    }
+
+    const fn tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = tooltip;
+        self
+    }
+
+    const fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    const fn command(mut self, command_id: &'a str) -> Self {
+        self.command_id = Some(command_id);
+        self
+    }
+
+    const fn disabled_reason(mut self, reason: Option<&'a str>) -> Self {
+        self.disabled_reason = reason;
+        self
+    }
+}
+
+const fn gallery_section_order(sort_order: GallerySortOrder) -> [SheetFolderKind; 5] {
+    match sort_order {
+        GallerySortOrder::Type => GALLERY_TYPE_SECTION_ORDER,
+        _ => GALLERY_NAV_SECTION_ORDER,
+    }
+}
+
+fn is_rect_clipped_out(rect: Rect, clip: Rect) -> bool {
+    let vis = rect.intersect(clip);
+    vis.height() < 4.0 || vis.width() < 4.0
+}
+
+fn toggle_gallery_selection_set(snapshot: &BTreeSet<SheetId>, sheet_id: &SheetId, intents: &mut PendingUiIntents) {
+    let mut next = snapshot.clone();
+    if !next.remove(sheet_id) {
+        next.insert(sheet_id.clone());
+    }
+    intents.push(UiIntent::SetGallerySelection { sheet_ids: next.into_iter().collect() });
+}
+
+fn open_gallery_sheet(sheet_id: &SheetId, views: &mut EguiShellViewState, intents: &mut PendingUiIntents) {
+    views.center_stage.gallery_anchor_id = Some(sheet_id.clone());
+    intents.push(UiIntent::SetLauncherOpen { open: false });
+    intents.push(UiIntent::SetGallerySelection { sheet_ids: vec![sheet_id.clone()] });
+    intents.push_engine("sheet.select", json!({ "sheet_id": sheet_id.as_str() }));
+    intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
+}
+
 fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpec<'_>, meta: &mut FrameInspectMeta) -> egui::Response {
     let min_h = tokens.metrics.min_hit_target_pt;
     let fill = if spec.selected { tokens.accent_strong } else { tokens.panel_bg };
@@ -203,6 +257,71 @@ struct GalleryPrimaryToolbarSpec<'a> {
     counts: GalleryFolderCounts,
 }
 
+fn render_gallery_sort_dropdown(
+    bar: &mut egui::Ui,
+    app: &UiApp,
+    tokens: &Tokens,
+    enabled: bool,
+    sort_text: &str,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let locale = app.locale.as_str();
+    let cur_sort = app.nav.gallery.sort_order;
+    let mut chosen_sort: Option<GallerySortOrder> = None;
+    let sort_drop = dropdown("gallery.sort", RichText::new(sort_text).small().color(tokens.text_primary))
+        .width(144.0)
+        .height(tokens.metrics.min_hit_target_pt)
+        .enabled(enabled)
+        .accessible_name(sort_text.to_owned())
+        .show_ui(bar, |pop_ui| {
+            let row_w = pop_ui.available_width().max(148.0);
+            for opt in GallerySortOrder::ALL {
+                let is_sel = opt == cur_sort;
+                let opt_lbl = tr_or_fallback(locale, opt.label_key(), opt.slug());
+                let (row_r, row_resp) = pop_ui
+                    .allocate_exact_size(Vec2::new(row_w, tokens.metrics.min_hit_target_pt), if enabled { Sense::click() } else { Sense::hover() });
+                super::widgets::paint_hover_row(pop_ui, row_r, CornerRadius::same(tokens.metrics.radius_md), row_resp.hovered(), is_sel, tokens);
+                let col = if is_sel { tokens.selected_accent_text() } else { tokens.text_primary };
+                pop_ui.painter().text(
+                    Pos2::new(row_r.left() + tokens.metrics.space_sm, row_r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    opt_lbl,
+                    FontId::proportional(tokens.metrics.font_ui_small_pt),
+                    col,
+                );
+                meta.record_response(
+                    pop_ui,
+                    &row_resp,
+                    FrameInspectEntryInput {
+                        widget_id: &format!("gallery.sort.{}", opt.slug()),
+                        role: "option",
+                        label: opt_lbl,
+                        command_id: None,
+                        value: is_sel.then_some(json!(true)),
+                        enabled,
+                        disabled_reason: None,
+                        z_layer: ZLayer::DropdownMenu,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+                if row_resp.clicked() && enabled {
+                    chosen_sort = Some(opt);
+                    pop_ui.close();
+                }
+            }
+        });
+    meta.record_response(
+        bar,
+        &sort_drop.response,
+        inspect_input("gallery.sort", "combobox", sort_text, None, Some(json!(cur_sort.slug())), enabled, ZLayer::Workspace),
+    );
+    if let Some(next_sort) = chosen_sort {
+        intents.push(UiIntent::SetGalleryViewOptions { search_query: None, sort_order: Some(next_sort), current_family_only: None });
+    }
+}
+
 fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryPrimaryToolbarSpec<'_>, io: &mut GalleryFrameIo<'_>) {
     let GalleryPrimaryToolbarSpec { inner_w, tokens, enabled, visible_ids, selected_count, counts } = spec;
     let GalleryFrameIo { views, meta, intents } = io;
@@ -233,7 +352,7 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
     let search_hint = tr_or_fallback(locale, "w5.gallery.search", "Search sheets");
     let search_desired_w = (inner_w * 0.16).clamp_or_lo(88.0, 128.0);
 
-    let filter_defs: [(Option<SheetFolderKind>, &str, &str, &str); 6] = [
+    const FILTER_DEFS: [(Option<SheetFolderKind>, &str, &str, &str); 6] = [
         (None, "all", "gallery.filter.all", "gallery.filter.all_label"),
         (Some(SheetFolderKind::Graphs), "graphs", "gallery.filter.graphs", "nav.graphs"),
         (Some(SheetFolderKind::Layouts), "layouts", "gallery.filter.layouts", "nav.layouts"),
@@ -241,20 +360,19 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
         (Some(SheetFolderKind::Results), "results", "gallery.filter.results", "nav.results"),
         (Some(SheetFolderKind::Info), "info", "gallery.filter.info", "nav.info"),
     ];
-    let filter_labels: Vec<String> = filter_defs
+    let filter_labels: Vec<String> = FILTER_DEFS
         .iter()
-        .map(|(folder_opt, _, _, key)| {
-            let count = counts.for_filter(*folder_opt);
-            let base = if *key == "gallery.filter.all_label" { tr_or_fallback(locale, key, "All") } else { tr(locale, key) };
-            format!("{base} ({count})")
+        .map(|&(folder_opt, _, _, key)| {
+            let base = if key == "gallery.filter.all_label" { tr_or_fallback(locale, key, "All") } else { tr(locale, key) };
+            format!("{base} ({})", counts.for_filter(folder_opt))
         })
         .collect();
 
     let family_active = app.nav.gallery.current_family_only;
     let fam_lbl = tr_or_fallback(locale, "gallery.filter.current_family", "Current Family");
-    let sort_prefix = tr_or_fallback(locale, "gallery.sort.label", "Sort");
     let cur_sort = app.nav.gallery.sort_order;
-    let sort_text = format!("{sort_prefix}: {}", tr_or_fallback(locale, cur_sort.label_key(), cur_sort.slug()));
+    let sort_text =
+        format!("{}: {}", tr_or_fallback(locale, "gallery.sort.label", "Sort"), tr_or_fallback(locale, cur_sort.label_key(), cur_sort.slug()));
     let close_lbl = tr_or_fallback(locale, "w5.gallery.close", "Close Gallery");
 
     #[derive(Clone, Copy)]
@@ -271,35 +389,26 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
         Close,
     }
 
-    let mut items = Vec::with_capacity(15);
-    let mut widths = Vec::with_capacity(15);
-    items.push(PrimaryToken::Heading);
-    widths.push(heading_w);
+    let mut entries: Vec<(PrimaryToken, f32)> = Vec::with_capacity(15);
+    entries.push((PrimaryToken::Heading, heading_w));
     if let Some(bw) = sel_badge_w {
-        items.push(PrimaryToken::SelectionBadge);
-        widths.push(bw);
+        entries.push((PrimaryToken::SelectionBadge, bw));
     }
-    items.push(PrimaryToken::SelectAll);
-    widths.push(gallery_text_item_width(ui, tokens, sel_all_lbl));
-    items.push(PrimaryToken::Clear);
-    widths.push(gallery_text_item_width(ui, tokens, clear_lbl));
-    items.push(PrimaryToken::Search);
-    widths.push(search_desired_w + 10.0);
-    for (idx, lbl) in filter_labels.iter().enumerate() {
-        items.push(PrimaryToken::Filter(idx));
-        widths.push(gallery_text_item_width(ui, tokens, lbl));
-    }
-    items.push(PrimaryToken::CurrentFamily);
-    widths.push(gallery_text_item_width(ui, tokens, fam_lbl));
-    items.push(PrimaryToken::Sort);
-    widths.push(146.0);
-    items.push(PrimaryToken::ZoomSlider);
-    widths.push(84.0);
-    items.push(PrimaryToken::Close);
-    widths.push(gallery_text_item_width(ui, tokens, close_lbl));
+    entries.extend([
+        (PrimaryToken::SelectAll, gallery_text_item_width(ui, tokens, sel_all_lbl)),
+        (PrimaryToken::Clear, gallery_text_item_width(ui, tokens, clear_lbl)),
+        (PrimaryToken::Search, search_desired_w + 10.0),
+    ]);
+    entries.extend(filter_labels.iter().enumerate().map(|(idx, lbl)| (PrimaryToken::Filter(idx), gallery_text_item_width(ui, tokens, lbl))));
+    entries.extend([
+        (PrimaryToken::CurrentFamily, gallery_text_item_width(ui, tokens, fam_lbl)),
+        (PrimaryToken::Sort, 146.0),
+        (PrimaryToken::ZoomSlider, 84.0),
+        (PrimaryToken::Close, gallery_text_item_width(ui, tokens, close_lbl)),
+    ]);
 
-    let rows = pack_flow_rows(&widths, inner_w, gap);
-    for (row_idx, row_range) in rows.into_iter().enumerate() {
+    let widths: Vec<f32> = entries.iter().map(|&(_, w)| w).collect();
+    for (row_idx, row_range) in pack_flow_rows(&widths, inner_w, gap).into_iter().enumerate() {
         if row_idx > 0 {
             ui.add_space(tokens.metrics.space_xs);
         }
@@ -307,7 +416,7 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
             bar.spacing_mut().item_spacing.x = gap;
             bar.spacing_mut().slider_width = 76.0;
             for item_idx in row_range {
-                match items[item_idx] {
+                match entries[item_idx].0 {
                     PrimaryToken::Heading => {
                         bar.label(RichText::new(heading).strong().color(tokens.text_strong));
                     }
@@ -343,45 +452,19 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
                         }
                     }
                     PrimaryToken::SelectAll => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.select_all",
-                                label: sel_all_lbl,
-                                tooltip: tr_or_fallback(locale, "gallery.select_all.tip", "Select all visible sheets"),
-                                enabled: sel_all_enabled,
-                                selected: false,
-                                command_id: None,
-                                disabled_reason: Some(tr_or_fallback(
-                                    locale,
-                                    "gallery.select_all.disabled",
-                                    "All visible sheets are already selected",
-                                )),
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && sel_all_enabled {
+                        let spec = GalleryBtnSpec::new("gallery.select_all", sel_all_lbl, sel_all_enabled)
+                            .tooltip(tr_or_fallback(locale, "gallery.select_all.tip", "Select all visible sheets"))
+                            .disabled_reason(Some(tr_or_fallback(locale, "gallery.select_all.disabled", "All visible sheets are already selected")));
+                        if gallery_action_button(bar, tokens, spec, meta).clicked() && sel_all_enabled {
                             views.center_stage.gallery_anchor_id = visible_ids.first().cloned();
                             intents.push(UiIntent::SetGallerySelection { sheet_ids: visible_ids.to_vec() });
                         }
                     }
                     PrimaryToken::Clear => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.clear_selection",
-                                label: clear_lbl,
-                                tooltip: tr_or_fallback(locale, "gallery.clear_selection.tip", "Clear gallery selection"),
-                                enabled: clear_enabled,
-                                selected: false,
-                                command_id: None,
-                                disabled_reason: Some(tr_or_fallback(locale, "gallery.batch.need_selection", "Select one or more sheets first")),
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && clear_enabled {
+                        let spec = GalleryBtnSpec::new("gallery.clear_selection", clear_lbl, clear_enabled)
+                            .tooltip(tr_or_fallback(locale, "gallery.clear_selection.tip", "Clear gallery selection"))
+                            .disabled_reason(Some(tr_or_fallback(locale, "gallery.batch.need_selection", "Select one or more sheets first")));
+                        if gallery_action_button(bar, tokens, spec, meta).clicked() && clear_enabled {
                             views.center_stage.gallery_anchor_id = None;
                             intents.push(UiIntent::SetGallerySelection { sheet_ids: Vec::new() });
                         }
@@ -409,47 +492,19 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
                         );
                     }
                     PrimaryToken::Filter(f_idx) => {
-                        let (folder_opt, folder_param, wid, _) = filter_defs[f_idx];
-                        let active = app.nav.gallery.filter_folder == folder_opt;
-                        let lbl = &filter_labels[f_idx];
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: wid,
-                                label: lbl,
-                                tooltip: lbl,
-                                enabled,
-                                selected: active,
-                                command_id: Some("ui.gallery.toggle"),
-                                disabled_reason: None,
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && enabled {
+                        let (folder_opt, folder_param, wid, _) = FILTER_DEFS[f_idx];
+                        let spec = GalleryBtnSpec::new(wid, &filter_labels[f_idx], enabled)
+                            .selected(app.nav.gallery.filter_folder == folder_opt)
+                            .command("ui.gallery.toggle");
+                        if gallery_action_button(bar, tokens, spec, meta).clicked() && enabled {
                             intents.push_ui("ui.gallery.toggle", json!({ "open": true, "folder": folder_param }));
                         }
                     }
                     PrimaryToken::CurrentFamily => {
-                        let fam_resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.filter.current_family",
-                                label: fam_lbl,
-                                tooltip: tr_or_fallback(
-                                    locale,
-                                    "gallery.filter.current_family.tip",
-                                    "Show sheets linked to the active sheet's lineage",
-                                ),
-                                enabled,
-                                selected: family_active,
-                                command_id: None,
-                                disabled_reason: None,
-                            },
-                            meta,
-                        );
-                        if fam_resp.clicked() && enabled {
+                        let spec = GalleryBtnSpec::new("gallery.filter.current_family", fam_lbl, enabled)
+                            .tooltip(tr_or_fallback(locale, "gallery.filter.current_family.tip", "Show sheets linked to the active sheet's lineage"))
+                            .selected(family_active);
+                        if gallery_action_button(bar, tokens, spec, meta).clicked() && enabled {
                             intents.push(UiIntent::SetGalleryViewOptions {
                                 search_query: None,
                                 sort_order: None,
@@ -458,71 +513,7 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
                         }
                     }
                     PrimaryToken::Sort => {
-                        let mut chosen_sort: Option<GallerySortOrder> = None;
-                        let sort_drop = dropdown("gallery.sort", RichText::new(&sort_text).small().color(tokens.text_primary))
-                            .width(144.0)
-                            .height(tokens.metrics.min_hit_target_pt)
-                            .enabled(enabled)
-                            .accessible_name(sort_text.clone())
-                            .show_ui(bar, |pop_ui| {
-                                let row_w = pop_ui.available_width().max(148.0);
-                                for opt in GallerySortOrder::ALL {
-                                    let is_sel = opt == cur_sort;
-                                    let opt_lbl = tr_or_fallback(locale, opt.label_key(), opt.slug());
-                                    let (row_r, row_resp) = pop_ui.allocate_exact_size(
-                                        Vec2::new(row_w, tokens.metrics.min_hit_target_pt),
-                                        if enabled { Sense::click() } else { Sense::hover() },
-                                    );
-                                    super::widgets::paint_hover_row(
-                                        pop_ui,
-                                        row_r,
-                                        CornerRadius::same(tokens.metrics.radius_md),
-                                        row_resp.hovered(),
-                                        is_sel,
-                                        tokens,
-                                    );
-                                    let col = if is_sel { tokens.selected_accent_text() } else { tokens.text_primary };
-                                    pop_ui.painter().text(
-                                        Pos2::new(row_r.left() + tokens.metrics.space_sm, row_r.center().y),
-                                        egui::Align2::LEFT_CENTER,
-                                        opt_lbl,
-                                        FontId::proportional(tokens.metrics.font_ui_small_pt),
-                                        col,
-                                    );
-                                    meta.record_response(
-                                        pop_ui,
-                                        &row_resp,
-                                        FrameInspectEntryInput {
-                                            widget_id: &format!("gallery.sort.{}", opt.slug()),
-                                            role: "option",
-                                            label: opt_lbl,
-                                            command_id: None,
-                                            value: is_sel.then_some(json!(true)),
-                                            enabled,
-                                            disabled_reason: None,
-                                            z_layer: ZLayer::DropdownMenu,
-                                            ellipsized: false,
-                                            full_label: None,
-                                        },
-                                    );
-                                    if row_resp.clicked() && enabled {
-                                        chosen_sort = Some(opt);
-                                        pop_ui.close();
-                                    }
-                                }
-                            });
-                        meta.record_response(
-                            bar,
-                            &sort_drop.response,
-                            inspect_input("gallery.sort", "combobox", &sort_text, None, Some(json!(cur_sort.slug())), enabled, ZLayer::Workspace),
-                        );
-                        if let Some(next_sort) = chosen_sort {
-                            intents.push(UiIntent::SetGalleryViewOptions {
-                                search_query: None,
-                                sort_order: Some(next_sort),
-                                current_family_only: None,
-                            });
-                        }
+                        render_gallery_sort_dropdown(bar, app, tokens, enabled, &sort_text, meta, intents);
                     }
                     PrimaryToken::ZoomSlider => {
                         let zoom_lbl = "Thumbnail Zoom";
@@ -544,21 +535,8 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
                         );
                     }
                     PrimaryToken::Close => {
-                        let close_resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.close",
-                                label: close_lbl,
-                                tooltip: close_lbl,
-                                enabled,
-                                selected: false,
-                                command_id: Some("ui.gallery.toggle"),
-                                disabled_reason: None,
-                            },
-                            meta,
-                        );
-                        if close_resp.clicked() && enabled {
+                        let spec = GalleryBtnSpec::new("gallery.close", close_lbl, enabled).command("ui.gallery.toggle");
+                        if gallery_action_button(bar, tokens, spec, meta).clicked() && enabled {
                             intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
                         }
                     }
@@ -586,63 +564,125 @@ fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryBat
         selected_ordered.iter().filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()).cloned().collect();
     let selected_data: Vec<SheetId> = selected_ordered.iter().filter(|id| doc.data_sheet(id).is_some()).cloned().collect();
     let all_data_frozen = !selected_data.is_empty() && selected_data.iter().all(|id| doc.data_sheet(id).is_some_and(|ds| ds.frozen));
+    let any_selected_frozen = selected_ordered.iter().any(|id| doc.data_sheet(id).is_some_and(|ds| ds.frozen));
 
     let split_en = enabled && selected_ordered.len() == 2;
-    let split_lbl = tr(locale, "nav.ctx.compare_split");
     let place_en = enabled && !selected_graphs.is_empty();
-    let place_lbl = tr_or_fallback(locale, "gallery.batch.place_layout", "Place on New Layout");
-    let style_en = enabled && !selected_graphs.is_empty() && doc.graph_sheets.len() >= 2;
-    let style_lbl = tr(locale, "r13.gallery.apply_style_from");
+    let style_en = place_en && doc.graph_sheets.len() >= 2;
     let export_en = enabled && !selected_renderables.is_empty();
-    let export_lbl = tr_or_fallback(locale, "gallery.batch.export", "Export Selected");
-    let print_lbl = tr_or_fallback(locale, "gallery.batch.print", "Print Selected");
     let csv_en = enabled && !selected_data.is_empty();
-    let csv_lbl = tr_or_fallback(locale, "gallery.batch.export_csv", "Export CSV");
     let dup_en = enabled && !selected_ordered.is_empty();
-    let any_selected_frozen = selected_ordered.iter().any(|id| doc.data_sheet(id).is_some_and(|ds| ds.frozen));
     let del_en = dup_en && !any_selected_frozen;
-    let del_disabled_reason = if any_selected_frozen {
-        Some(tr(locale, "nav.frozen_badge"))
-    } else {
-        Some(tr_or_fallback(locale, "gallery.batch.need_selection", "Select one or more sheets first"))
-    };
-    let dup_lbl = tr_or_fallback(locale, "gallery.batch.duplicate", "Duplicate");
+    let need_sel = Some(tr_or_fallback(locale, "gallery.batch.need_selection", "Select one or more sheets first"));
+    let need_renderables = Some(tr_or_fallback(locale, "gallery.batch.need_renderables", "Select one or more Graph or Layout sheets"));
+    let need_data = Some(tr_or_fallback(locale, "gallery.batch.need_data", "Select one or more Data tables"));
     let freeze_cmd = if all_data_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
     let freeze_lbl = if all_data_frozen {
         tr_or_fallback(locale, "gallery.batch.unfreeze", "Unfreeze")
     } else {
         tr_or_fallback(locale, "gallery.batch.freeze", "Freeze")
     };
-    let del_lbl = tr_or_fallback(locale, "gallery.batch.delete", "Delete");
 
-    let labels = [split_lbl, place_lbl, style_lbl, export_lbl, print_lbl, csv_lbl, dup_lbl, freeze_lbl, del_lbl];
-    let widths: Vec<f32> = labels.iter().map(|l| gallery_text_item_width(ui, tokens, l)).collect();
-    let rows = pack_flow_rows(&widths, inner_w, gap);
+    #[derive(Clone, Copy)]
+    enum BatchAction {
+        CompareSplit,
+        PlaceLayout,
+        ApplyStyle,
+        ExportFigure,
+        Print,
+        ExportCsv,
+        Duplicate,
+        Freeze,
+        Delete,
+    }
 
-    for (row_idx, row_range) in rows.into_iter().enumerate() {
+    let descriptors: [(BatchAction, GalleryBtnSpec<'_>); 9] = [
+        (
+            BatchAction::CompareSplit,
+            GalleryBtnSpec::new("gallery.batch.compare_split", tr(locale, "nav.ctx.compare_split"), split_en)
+                .command("ui.split.toggle")
+                .disabled_reason(Some(tr_or_fallback(locale, "gallery.batch.need_two", "Select 2 sheets to compare side by side"))),
+        ),
+        (
+            BatchAction::PlaceLayout,
+            GalleryBtnSpec::new("gallery.batch.place_layout", tr_or_fallback(locale, "gallery.batch.place_layout", "Place on New Layout"), place_en)
+                .tooltip(tr_or_fallback(locale, "gallery.batch.place_layout.tip", "Create a grid layout containing the selected graphs"))
+                .command("layout.create")
+                .disabled_reason(Some(tr_or_fallback(locale, "gallery.batch.need_graphs", "Select one or more Graph sheets"))),
+        ),
+        (
+            BatchAction::ApplyStyle,
+            GalleryBtnSpec::new("gallery.apply_style_from", tr(locale, "r13.gallery.apply_style_from"), style_en)
+                .command("ui.applyStyleFrom.open")
+                .disabled_reason(Some(tr_or_fallback(
+                    locale,
+                    "gallery.batch.need_two_graphs",
+                    "Requires a selected graph and at least 2 graphs in the project",
+                ))),
+        ),
+        (
+            BatchAction::ExportFigure,
+            GalleryBtnSpec::new("gallery.batch.export", tr_or_fallback(locale, "gallery.batch.export", "Export Selected"), export_en)
+                .command("ui.export.figure.open")
+                .disabled_reason(need_renderables),
+        ),
+        (
+            BatchAction::Print,
+            GalleryBtnSpec::new("gallery.batch.print", tr_or_fallback(locale, "gallery.batch.print", "Print Selected"), export_en)
+                .command("ui.print.open")
+                .disabled_reason(need_renderables),
+        ),
+        (
+            BatchAction::ExportCsv,
+            GalleryBtnSpec::new("gallery.batch.export_csv", tr_or_fallback(locale, "gallery.batch.export_csv", "Export CSV"), csv_en)
+                .tooltip(tr_or_fallback(locale, "gallery.batch.export_csv.tip", "Export selected Data tables to CSV or TSV"))
+                .command("ui.export.tableCsv.open")
+                .disabled_reason(need_data),
+        ),
+        (
+            BatchAction::Duplicate,
+            GalleryBtnSpec::new("gallery.batch.duplicate", tr_or_fallback(locale, "gallery.batch.duplicate", "Duplicate"), dup_en)
+                .command("sheet.duplicate")
+                .disabled_reason(need_sel),
+        ),
+        (BatchAction::Freeze, GalleryBtnSpec::new("gallery.batch.freeze", freeze_lbl, csv_en).command(freeze_cmd).disabled_reason(need_data)),
+        (
+            BatchAction::Delete,
+            GalleryBtnSpec::new("gallery.batch.delete", tr_or_fallback(locale, "gallery.batch.delete", "Delete"), del_en)
+                .command("sheet.delete")
+                .disabled_reason(if any_selected_frozen { Some(tr(locale, "nav.frozen_badge")) } else { need_sel }),
+        ),
+    ];
+
+    let widths: Vec<f32> = descriptors.iter().map(|(_, btn)| gallery_text_item_width(ui, tokens, btn.label)).collect();
+    for (row_idx, row_range) in pack_flow_rows(&widths, inner_w, gap).into_iter().enumerate() {
         if row_idx > 0 {
             ui.add_space(tokens.metrics.space_xs);
         }
         ui.horizontal(|bar| {
             bar.spacing_mut().item_spacing.x = gap;
             for idx in row_range {
-                match idx {
-                    0 => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.batch.compare_split",
-                                label: split_lbl,
-                                tooltip: split_lbl,
-                                enabled: split_en,
-                                selected: false,
-                                command_id: Some("ui.split.toggle"),
-                                disabled_reason: Some(tr_or_fallback(locale, "gallery.batch.need_two", "Select 2 sheets to compare side by side")),
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && split_en {
+                let (action, ref btn_spec) = descriptors[idx];
+                let btn_enabled = btn_spec.enabled;
+                if gallery_action_button(
+                    bar,
+                    tokens,
+                    GalleryBtnSpec {
+                        widget_id: btn_spec.widget_id,
+                        label: btn_spec.label,
+                        tooltip: btn_spec.tooltip,
+                        enabled: btn_enabled,
+                        selected: btn_spec.selected,
+                        command_id: btn_spec.command_id,
+                        disabled_reason: btn_spec.disabled_reason,
+                    },
+                    meta,
+                )
+                .clicked()
+                    && btn_enabled
+                {
+                    match action {
+                        BatchAction::CompareSplit => {
                             intents.push_ui(
                                 "ui.split.toggle",
                                 json!({
@@ -653,186 +693,35 @@ fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryBat
                             );
                             intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
                         }
-                    }
-                    1 => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.batch.place_layout",
-                                label: place_lbl,
-                                tooltip: tr_or_fallback(
-                                    locale,
-                                    "gallery.batch.place_layout.tip",
-                                    "Create a grid layout containing the selected graphs",
-                                ),
-                                enabled: place_en,
-                                selected: false,
-                                command_id: Some("layout.create"),
-                                disabled_reason: Some(tr_or_fallback(locale, "gallery.batch.need_graphs", "Select one or more Graph sheets")),
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && place_en {
+                        BatchAction::PlaceLayout => {
                             intents.push(UiIntent::PlaceSelectedOntoNewLayout { graph_ids: selected_graphs.clone() });
                         }
-                    }
-                    2 => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.apply_style_from",
-                                label: style_lbl,
-                                tooltip: style_lbl,
-                                enabled: style_en,
-                                selected: false,
-                                command_id: Some("ui.applyStyleFrom.open"),
-                                disabled_reason: Some(tr_or_fallback(
-                                    locale,
-                                    "gallery.batch.need_two_graphs",
-                                    "Requires a selected graph and at least 2 graphs in the project",
-                                )),
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && style_en {
+                        BatchAction::ApplyStyle => {
                             let target_ids: Vec<&str> = selected_graphs.iter().map(SheetId::as_str).collect();
                             intents.push(UiIntent::SetLauncherOpen { open: false });
                             intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
                             intents.push_ui("ui.applyStyleFrom.open", json!({ "target_sheet_ids": target_ids }));
                         }
-                    }
-                    3 => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.batch.export",
-                                label: export_lbl,
-                                tooltip: export_lbl,
-                                enabled: export_en,
-                                selected: false,
-                                command_id: Some("ui.export.figure.open"),
-                                disabled_reason: Some(tr_or_fallback(
-                                    locale,
-                                    "gallery.batch.need_renderables",
-                                    "Select one or more Graph or Layout sheets",
-                                )),
-                            },
-                            meta,
-                        );
-                        if resp.clicked()
-                            && export_en
-                            && let Some(first) = selected_renderables.first()
-                        {
-                            intents.push(UiIntent::OpenExportFigure {
-                                sheet_id: first.clone(),
-                                target_selected: selected_renderables.len() > 1 || selected_ordered.len() > 1,
-                            });
+                        BatchAction::ExportFigure => {
+                            if let Some(first) = selected_renderables.first() {
+                                intents.push(UiIntent::OpenExportFigure {
+                                    sheet_id: first.clone(),
+                                    target_selected: selected_renderables.len() > 1 || selected_ordered.len() > 1,
+                                });
+                            }
                         }
-                    }
-                    4 => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.batch.print",
-                                label: print_lbl,
-                                tooltip: print_lbl,
-                                enabled: export_en,
-                                selected: false,
-                                command_id: Some("ui.print.open"),
-                                disabled_reason: Some(tr_or_fallback(
-                                    locale,
-                                    "gallery.batch.need_renderables",
-                                    "Select one or more Graph or Layout sheets",
-                                )),
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && export_en {
-                            intents.push(UiIntent::OpenPrintForSheets { sheet_ids: selected_renderables.clone() });
-                        }
-                    }
-                    5 => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.batch.export_csv",
-                                label: csv_lbl,
-                                tooltip: tr_or_fallback(locale, "gallery.batch.export_csv.tip", "Export selected Data tables to CSV or TSV"),
-                                enabled: csv_en,
-                                selected: false,
-                                command_id: Some("ui.export.tableCsv.open"),
-                                disabled_reason: Some(tr_or_fallback(locale, "gallery.batch.need_data", "Select one or more Data tables")),
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && csv_en {
-                            intents.push(UiIntent::OpenCsvExportForSheets { sheet_ids: selected_data.clone() });
-                        }
-                    }
-                    6 => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.batch.duplicate",
-                                label: dup_lbl,
-                                tooltip: dup_lbl,
-                                enabled: dup_en,
-                                selected: false,
-                                command_id: Some("sheet.duplicate"),
-                                disabled_reason: Some(tr_or_fallback(locale, "gallery.batch.need_selection", "Select one or more sheets first")),
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && dup_en {
+                        BatchAction::Print => intents.push(UiIntent::OpenPrintForSheets { sheet_ids: selected_renderables.clone() }),
+                        BatchAction::ExportCsv => intents.push(UiIntent::OpenCsvExportForSheets { sheet_ids: selected_data.clone() }),
+                        BatchAction::Duplicate => {
                             let cmds =
                                 selected_ordered.iter().map(|id| (String::from("sheet.duplicate"), json!({ "sheet_id": id.as_str() }))).collect();
                             intents.push(UiIntent::EngineCommandGroup { commands: cmds });
                         }
-                    }
-                    7 => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.batch.freeze",
-                                label: freeze_lbl,
-                                tooltip: freeze_lbl,
-                                enabled: csv_en,
-                                selected: false,
-                                command_id: Some(freeze_cmd),
-                                disabled_reason: Some(tr_or_fallback(locale, "gallery.batch.need_data", "Select one or more Data tables")),
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && csv_en {
+                        BatchAction::Freeze => {
                             let cmds = selected_data.iter().map(|id| (String::from(freeze_cmd), json!({ "sheet_id": id.as_str() }))).collect();
                             intents.push(UiIntent::EngineCommandGroup { commands: cmds });
                         }
-                    }
-                    _ => {
-                        let resp = gallery_action_button(
-                            bar,
-                            tokens,
-                            GalleryBtnSpec {
-                                widget_id: "gallery.batch.delete",
-                                label: del_lbl,
-                                tooltip: del_lbl,
-                                enabled: del_en,
-                                selected: false,
-                                command_id: Some("sheet.delete"),
-                                disabled_reason: del_disabled_reason,
-                            },
-                            meta,
-                        );
-                        if resp.clicked() && del_en {
-                            trigger_gallery_delete(doc, locale, selected_ordered, views, intents, bar.ctx());
-                        }
+                        BatchAction::Delete => trigger_gallery_delete(doc, locale, selected_ordered, views, intents, bar.ctx()),
                     }
                 }
             }
@@ -918,11 +807,7 @@ fn handle_gallery_keyboard(
     if ui.input(|i| i.key_pressed(egui::Key::Enter))
         && let Some(id) = target_id
     {
-        views.center_stage.gallery_anchor_id = Some(id.clone());
-        intents.push(UiIntent::SetLauncherOpen { open: false });
-        intents.push(UiIntent::SetGallerySelection { sheet_ids: vec![id.clone()] });
-        intents.push_engine("sheet.select", json!({ "sheet_id": id.as_str() }));
-        intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
+        open_gallery_sheet(&id, views, intents);
     }
 }
 
@@ -944,8 +829,7 @@ fn render_gallery_card_grid_chunked(grid_ui: &mut egui::Ui, app: &UiApp, spec: G
     let clip = grid_ui.clip_rect();
     for row_cards in cards_slice.chunks(cols.max(1)) {
         let pred_row = Rect::from_min_size(grid_ui.cursor().min, Vec2::new(inner_w, card_size.y));
-        let vis_row = pred_row.intersect(clip);
-        if vis_row.height() < 4.0 || vis_row.width() < 4.0 {
+        if is_rect_clipped_out(pred_row, clip) {
             grid_ui.allocate_space(Vec2::new(inner_w, card_size.y));
             continue;
         }
@@ -1128,11 +1012,7 @@ pub(super) fn render_portfolio_gallery(
     let sort_order = app.nav.gallery.sort_order;
     let show_sections = app.nav.gallery.filter_folder.is_none() && sort_order.uses_collapsible_sections();
     let visible_ids: Vec<SheetId> = if show_sections {
-        let section_order = match sort_order {
-            GallerySortOrder::Type => GALLERY_TYPE_SECTION_ORDER,
-            _ => GALLERY_NAV_SECTION_ORDER,
-        };
-        section_order
+        gallery_section_order(sort_order)
             .into_iter()
             .filter(|f| !io.views.center_stage.gallery_collapsed_sections.contains(f))
             .flat_map(|f| cards.iter().filter(move |c| c.folder == f).map(|c| c.sheet_id.clone()))
@@ -1194,11 +1074,7 @@ pub(super) fn render_portfolio_gallery(
             && !gal_ui.ctx().egui_wants_keyboard_input();
         handle_gallery_keyboard(&gal_ui, doc, io.views, &visible_ids, est_cols, io.intents);
         if space_toggle_requested && let Some(fid) = io.views.center_stage.gallery_focused_id.clone().or(prev_focused) {
-            let mut next = selected_ids_snapshot.clone();
-            if !next.remove(&fid) {
-                next.insert(fid);
-            }
-            io.intents.push(UiIntent::SetGallerySelection { sheet_ids: next.into_iter().collect() });
+            toggle_gallery_selection_set(&selected_ids_snapshot, &fid, io.intents);
         }
     }
 
@@ -1210,13 +1086,27 @@ pub(super) fn render_portfolio_gallery(
         let card_w = ((inner_w - spacing * (cols.saturating_sub(1) as f32)) / (cols as f32)).max(120.0);
         let card_h = (desired_card_w * 0.54).clamp_or_lo(80.0, 148.0);
         let card_size = Vec2::new(card_w, card_h);
+        let render_slice = |grid_ui: &mut egui::Ui, slice: &[&PortfolioCard], io: &mut GalleryFrameIo<'_>| {
+            render_gallery_card_grid_chunked(
+                grid_ui,
+                app,
+                GalleryCardGridSpec {
+                    doc,
+                    cards_slice: slice,
+                    visible_ids: &visible_ids,
+                    selected_ids_snapshot: &selected_ids_snapshot,
+                    cols,
+                    card_size,
+                    spacing,
+                    inner_w,
+                    enabled,
+                },
+                io,
+            );
+        };
 
         if show_sections {
-            let section_order = match sort_order {
-                GallerySortOrder::Type => GALLERY_TYPE_SECTION_ORDER,
-                _ => GALLERY_NAV_SECTION_ORDER,
-            };
-            for folder in section_order {
+            for folder in gallery_section_order(sort_order) {
                 let bucket: Vec<&PortfolioCard> = cards.iter().filter(|c| c.folder == folder).collect();
                 if bucket.is_empty() {
                     continue;
@@ -1224,8 +1114,7 @@ pub(super) fn render_portfolio_gallery(
                 let collapsed = io.views.center_stage.gallery_collapsed_sections.contains(&folder);
                 let header_h = tokens.metrics.min_hit_target_pt;
                 let pred_h = Rect::from_min_size(grid_ui.cursor().min, Vec2::new(inner_w, header_h));
-                let vis_h = pred_h.intersect(grid_ui.clip_rect());
-                if vis_h.height() < 4.0 || vis_h.width() < 4.0 {
+                if is_rect_clipped_out(pred_h, grid_ui.clip_rect()) {
                     grid_ui.allocate_space(Vec2::new(inner_w, header_h));
                 } else {
                     let (h_rect, h_resp) =
@@ -1270,42 +1159,12 @@ pub(super) fn render_portfolio_gallery(
                     }
                 }
                 if !collapsed {
-                    render_gallery_card_grid_chunked(
-                        grid_ui,
-                        app,
-                        GalleryCardGridSpec {
-                            doc,
-                            cards_slice: &bucket,
-                            visible_ids: &visible_ids,
-                            selected_ids_snapshot: &selected_ids_snapshot,
-                            cols,
-                            card_size,
-                            spacing,
-                            inner_w,
-                            enabled,
-                        },
-                        io,
-                    );
+                    render_slice(grid_ui, &bucket, io);
                 }
             }
         } else {
             let flat: Vec<&PortfolioCard> = cards.iter().collect();
-            render_gallery_card_grid_chunked(
-                grid_ui,
-                app,
-                GalleryCardGridSpec {
-                    doc,
-                    cards_slice: &flat,
-                    visible_ids: &visible_ids,
-                    selected_ids_snapshot: &selected_ids_snapshot,
-                    cols,
-                    card_size,
-                    spacing,
-                    inner_w,
-                    enabled,
-                },
-                io,
-            );
+            render_slice(grid_ui, &flat, io);
         }
     });
 
@@ -1336,6 +1195,13 @@ struct GalleryCardDrawCtx<'a> {
     card: &'a PortfolioCard,
     card_rect: Rect,
     tokens: &'a Tokens,
+}
+
+fn paint_ellipsized_card_line(painter: &egui::Painter, clip: Rect, pos: Pos2, max_width: f32, text: String, font_size: f32, color: Color32) {
+    let mut job = egui::text::LayoutJob::single_section(text, egui::text::TextFormat::simple(FontId::proportional(font_size), color));
+    job.wrap = egui::text::TextWrapping { max_width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = painter.layout_job(job);
+    painter.with_clip_rect(clip).galley(pos, galley, color);
 }
 
 fn render_gallery_card_label_area(
@@ -1388,11 +1254,7 @@ fn render_gallery_card_label_area(
     let title_pos = pos2(card_rect.left() + 8.0, card_rect.bottom() - 31.0);
     let active_pill_w = if card.active { 38.0 } else { 0.0 };
     let max_title_w = (text_clip.right() - title_pos.x - 4.0 - active_pill_w).min(card_rect.width() - 16.0).max(16.0);
-    let mut title_job =
-        egui::text::LayoutJob::single_section(card.title.clone(), egui::text::TextFormat::simple(FontId::proportional(11.5), tokens.text_primary));
-    title_job.wrap = egui::text::TextWrapping { max_width: max_title_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-    let galley = ui.painter().layout_job(title_job);
-    ui.painter().with_clip_rect(text_clip).galley(title_pos, galley, tokens.text_primary);
+    paint_ellipsized_card_line(ui.painter(), text_clip, title_pos, max_title_w, card.title.clone(), 11.5, tokens.text_primary);
 
     if card.active {
         let active_lbl = tr_or_fallback(locale, "gallery.badge.active", "Active");
@@ -1411,19 +1273,16 @@ fn render_gallery_card_label_area(
     }
 
     let sub_pos = pos2(card_rect.left() + 8.0, card_rect.bottom() - 15.0);
-    let sub_text = format!("{} · {}", card.badge_label, card.subtitle);
-    let mut sub_job = egui::text::LayoutJob::single_section(
-        sub_text,
-        egui::text::TextFormat::simple(FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted),
+    let sub_max_w = (text_clip.right() - sub_pos.x - 4.0).min(card_rect.width() - 16.0).max(16.0);
+    paint_ellipsized_card_line(
+        ui.painter(),
+        text_clip,
+        sub_pos,
+        sub_max_w,
+        format!("{} · {}", card.badge_label, card.subtitle),
+        tokens.metrics.font_ui_small_pt,
+        tokens.text_muted,
     );
-    sub_job.wrap = egui::text::TextWrapping {
-        max_width: (text_clip.right() - sub_pos.x - 4.0).min(card_rect.width() - 16.0).max(16.0),
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
-    };
-    let sub_galley = ui.painter().layout_job(sub_job);
-    ui.painter().with_clip_rect(text_clip).galley(sub_pos, sub_galley, tokens.text_muted);
 }
 
 fn render_gallery_card_checkbox(
@@ -1435,8 +1294,7 @@ fn render_gallery_card_checkbox(
     meta: &mut FrameInspectMeta,
 ) -> Option<egui::Response> {
     let GalleryCardDrawCtx { locale, card, tokens, .. } = draw;
-    let vis_chk = chk_rect.intersect(ui.clip_rect());
-    if vis_chk.height() < 4.0 || vis_chk.width() < 4.0 {
+    if is_rect_clipped_out(chk_rect, ui.clip_rect()) {
         return None;
     }
     let r = ui.interact(
@@ -1552,13 +1410,9 @@ fn render_gallery_card(
         views.center_stage.gallery_context_menu =
             Some(GalleryContextMenuState { sheet_id: card.sheet_id.clone(), anchor_pos, folder: card.folder, is_frozen: card.is_frozen });
     } else if chk_resp.as_ref().is_some_and(egui::Response::clicked) && enabled {
-        let mut next = selected_ids_snapshot.clone();
-        if !next.remove(&card.sheet_id) {
-            next.insert(card.sheet_id.clone());
-        }
         views.center_stage.gallery_anchor_id = Some(card.sheet_id.clone());
         views.center_stage.gallery_focused_id = Some(card.sheet_id.clone());
-        intents.push(UiIntent::SetGallerySelection { sheet_ids: next.into_iter().collect() });
+        toggle_gallery_selection_set(selected_ids_snapshot, &card.sheet_id, intents);
     } else if resp.clicked() && enabled {
         let pointer_in_chk = ui.ctx().pointer_latest_pos().is_some_and(|p| chk_rect.contains(p));
         if pointer_in_chk {
@@ -1575,12 +1429,8 @@ fn render_gallery_card(
                 .unwrap_or(i.modifiers)
         });
         if modifiers.command || modifiers.ctrl {
-            let mut next = selected_ids_snapshot.clone();
-            if !next.remove(&card.sheet_id) {
-                next.insert(card.sheet_id.clone());
-            }
             views.center_stage.gallery_anchor_id = Some(card.sheet_id.clone());
-            intents.push(UiIntent::SetGallerySelection { sheet_ids: next.into_iter().collect() });
+            toggle_gallery_selection_set(selected_ids_snapshot, &card.sheet_id, intents);
         } else if modifiers.shift {
             let anchor_pos = views
                 .center_stage
@@ -1592,17 +1442,12 @@ fn render_gallery_card(
                 .unwrap_or(0);
             let click_pos = visible_ids.iter().position(|id| id == &card.sheet_id).unwrap_or(anchor_pos);
             let (lo, hi) = if anchor_pos <= click_pos { (anchor_pos, click_pos) } else { (click_pos, anchor_pos) };
-            let range_ids: Vec<SheetId> = visible_ids[lo..=hi].to_vec();
             if views.center_stage.gallery_anchor_id.is_none() {
                 views.center_stage.gallery_anchor_id = visible_ids.get(anchor_pos).cloned();
             }
-            intents.push(UiIntent::SetGallerySelection { sheet_ids: range_ids });
+            intents.push(UiIntent::SetGallerySelection { sheet_ids: visible_ids[lo..=hi].to_vec() });
         } else {
-            views.center_stage.gallery_anchor_id = Some(card.sheet_id.clone());
-            intents.push(UiIntent::SetLauncherOpen { open: false });
-            intents.push(UiIntent::SetGallerySelection { sheet_ids: vec![card.sheet_id.clone()] });
-            intents.push_engine("sheet.select", json!({ "sheet_id": card.sheet_id.as_str() }));
-            intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
+            open_gallery_sheet(&card.sheet_id, views, intents);
         }
     }
 }

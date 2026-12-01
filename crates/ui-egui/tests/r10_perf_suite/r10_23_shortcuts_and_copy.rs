@@ -240,7 +240,7 @@ fn r10_23_graph_and_layout_cmd_ctrl_c_vector_clipboard_bundle_human_path() -> Te
 }
 
 #[test]
-fn r10_23_language_picker_marks_15_non_english_locales_as_draft_human_path() -> TestRes {
+fn r10_23_language_picker_marks_non_english_locales_as_draft_human_path() -> TestRes {
     let mut h = EguiWfHarness::from_app(build_r10_23_workspace()?, default_viewport());
     let initial_png = h.screenshot_png(ScreenshotRegionTarget::FullWindow)?;
     let open_lang_menu = |h: &mut EguiWfHarness| -> TestRes {
@@ -262,13 +262,13 @@ fn r10_23_language_picker_marks_15_non_english_locales_as_draft_human_path() -> 
         let pos = h.widget_center("popup.menu.ui.locale.set")?;
         h.driver.wheel_at(pos, egui::vec2(0.0, -160.0))?;
     }
-    assert_eq!((seen_labels.len(), seen_labels.get(&0).map(String::as_str), is_draft_translation_locale("en")), (16, Some("English (en)"), false));
+    assert_eq!((seen_labels.len(), seen_labels.get(&0).map(String::as_str), is_draft_translation_locale("en")), (17, Some("English (en)"), false));
     for (idx, &loc) in LOCALES.iter().enumerate().skip(1) {
         let expected = format!("{} ({loc}) [Draft]", locale_display_name(loc));
         assert!(is_draft_translation_locale(loc) && locale_picker_label(loc) == expected && seen_labels.get(&idx) == Some(&expected));
     }
 
-    h.click("popup.menu.ui.locale.set.opt.14")?;
+    h.click("popup.menu.ui.locale.set.opt.15")?;
     assert_eq!(h.app().locale, "ar");
     assert_ne!(h.screenshot_png(ScreenshotRegionTarget::FullWindow)?, initial_png);
 

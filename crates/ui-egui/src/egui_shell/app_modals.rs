@@ -1,7 +1,7 @@
 //! Application-level modals in `egui 0.37` (`R15.4`, `gui-layout-spec.md` §8.14):
 //! conditional `Export Figure / Layout`, `Print`, `Unsaved Changes`, `About`,
 //! `Find & Replace`, and 4-category `Preferences` (with pure-Rust conflict-checked
-//! staged `Keyboard Shortcuts` editor and strict 14-locale Beta language selector).
+//! staged `Keyboard Shortcuts` editor and strict Beta language selector).
 
 use curvebook_doc::{CURVEBOOK_CITATION, SheetId};
 use curvebook_math::SafeClamp;
@@ -3639,8 +3639,8 @@ mod tests {
     use crate::i18n::{BETA_ACTIVE_LOCALES, is_rtl_locale};
 
     #[test]
-    fn beta_locale_list_is_strictly_14_non_rtl() {
-        assert_eq!(BETA_ACTIVE_LOCALES.len(), 14);
+    fn beta_locale_list_is_strictly_non_rtl() {
+        assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
         assert!(BETA_ACTIVE_LOCALES.iter().all(|loc| !is_rtl_locale(loc)));
         assert_eq!(PreferencesCategory::ALL.len(), 4);
         assert!(!AppModalsEguiState::default().any_open());
