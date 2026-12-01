@@ -152,6 +152,11 @@ Owner: open · Status: done · Was: Desktop simplification follow-up 2026-11-28 
 - [x] Use the existing slide-friendly clipboard bundle for ordinary Copy on the active graph or layout (keeping native vector + bitmap representations), retire **Copy for Slides & Documents**, and use SVG export for explicit SVG output.
 - [x] Verify normal Copy for graphs and layouts, native paste paths in [`R17.2`](#r172-downstream-vector-and-document-export-interoperability), and ordinary inline-text, data-table, and result-table Copy.
 
+### R10.43 Inspection-based usability guidelines
+Owner: claimed (branch `docs/usability-guidelines`) · Status: in progress · Was: Maintainer request 2026-12-01 (guidelines that indicate user friendliness, without pilots or user tests) · Depends on: none · Gate: none
+
+- [x] Add usability guidelines U1–U12 (inspection checks, rating method, key-task step counts, review rule, citations) as [`design-language.md` §8](design-language.md#8-usability-guidelines).
+
 ---
 
 ## R11 Usable browser app
