@@ -483,6 +483,20 @@ fn run_headless_accept_loop<'scope>(
     }
 }
 
+fn write_control_line<W: Write>(writer: &mut W, text: &str) -> io::Result<()> {
+    writer.write_all(text.as_bytes())?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+fn guard_control_line(line: &str, f: impl FnOnce() -> (String, ControlLoopAction)) -> (String, ControlLoopAction) {
+    let best_effort_id = extract_best_effort_request_id(line);
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(output) => output,
+        Err(payload) => (serialize_response(&panic_control_response(best_effort_id, &*payload)), ControlLoopAction::Continue),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn reject_busy_headless_tcp_client(mut stream: std::net::TcpStream) {
     let _ = stream.set_nonblocking(false);
@@ -491,9 +505,7 @@ fn reject_busy_headless_tcp_client(mut stream: std::net::TcpStream) {
         Value::String(String::new()),
         format!("control server busy: maximum concurrent clients ({MAX_HEADLESS_CONTROL_CLIENTS}) reached"),
     );
-    let _ = stream.write_all(serialize_response(&resp).as_bytes());
-    let _ = stream.write_all(b"\n");
-    let _ = stream.flush();
+    let _ = write_control_line(&mut stream, &serialize_response(&resp));
     let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
@@ -520,9 +532,7 @@ fn serve_headless_tcp_client(
             HeadlessLineRead::Done => return Ok(()),
             HeadlessLineRead::Oversized => {
                 let resp = ControlResponse::err(Value::String(String::new()), format!("control line exceeds {line_cap} bytes"));
-                let _ = stream.write_all(serialize_response(&resp).as_bytes());
-                let _ = stream.write_all(b"\n");
-                let _ = stream.flush();
+                let _ = write_control_line(&mut stream, &serialize_response(&resp));
                 let _ = stream.shutdown(std::net::Shutdown::Write);
                 drain_headless_reader_briefly(&mut reader);
                 return Ok(());
@@ -532,9 +542,7 @@ fn serve_headless_tcp_client(
             Ok(text) => text,
             Err(err) => {
                 let resp = ControlResponse::err(Value::String(String::new()), format!("control line is not valid UTF-8: {err}"));
-                stream.write_all(serialize_response(&resp).as_bytes())?;
-                stream.write_all(b"\n")?;
-                stream.flush()?;
+                write_control_line(&mut stream, &serialize_response(&resp))?;
                 continue;
             }
         };
@@ -557,14 +565,10 @@ fn serve_headless_tcp_client(
         };
         conn_authenticated = reply.conn_authenticated;
         if reply.quit {
-            let _ = stream.write_all(reply.response_json.as_bytes());
-            let _ = stream.write_all(b"\n");
-            let _ = stream.flush();
+            let _ = write_control_line(&mut stream, &reply.response_json);
             return Ok(());
         }
-        stream.write_all(reply.response_json.as_bytes())?;
-        stream.write_all(b"\n")?;
-        stream.flush()?;
+        write_control_line(&mut stream, &reply.response_json)?;
     }
 }
 
@@ -729,9 +733,7 @@ where
             Err(err) => {
                 if err.kind() == io::ErrorKind::InvalidData {
                     let resp = ControlResponse::err(Value::String(String::new()), err.to_string());
-                    let _ = writer.write_all(serialize_response(&resp).as_bytes());
-                    let _ = writer.write_all(b"\n");
-                    let _ = writer.flush();
+                    let _ = write_control_line(writer, &serialize_response(&resp));
                 }
                 return Err(err);
             }
@@ -740,9 +742,7 @@ where
             Ok(line) => line,
             Err(err) => {
                 let resp = ControlResponse::err(Value::String(String::new()), format!("control line is not valid UTF-8: {err}"));
-                writer.write_all(serialize_response(&resp).as_bytes())?;
-                writer.write_all(b"\n")?;
-                writer.flush()?;
+                write_control_line(writer, &serialize_response(&resp))?;
                 continue;
             }
         };
@@ -756,9 +756,7 @@ where
             return Ok(false);
         }
         let (response_json, action) = handle_authenticated_control_line(app, trimmed, auth, &mut connection_authenticated, &mut handler);
-        writer.write_all(response_json.as_bytes())?;
-        writer.write_all(b"\n")?;
-        writer.flush()?;
+        write_control_line(writer, &response_json)?;
         if action == ControlLoopAction::Quit {
             return Ok(true);
         }
@@ -775,12 +773,7 @@ fn handle_authenticated_control_line<F>(
 where
     F: FnMut(&mut UiApp, ControlRequest) -> (ControlResponse, ControlLoopAction),
 {
-    let best_effort_id = extract_best_effort_request_id(line);
-    let guarded = catch_unwind(AssertUnwindSafe(|| process_authenticated_line(app, line, auth, connection_authenticated, handler)));
-    match guarded {
-        Ok(output) => output,
-        Err(payload) => (serialize_response(&panic_control_response(best_effort_id, &*payload)), ControlLoopAction::Continue),
-    }
+    guard_control_line(line, || process_authenticated_line(app, line, auth, connection_authenticated, handler))
 }
 
 fn process_authenticated_line<F>(
@@ -922,23 +915,13 @@ pub fn handle_control_line(app: &mut UiApp, line: &str) -> String {
 /// Handle a single in-process JSON-lines request against `app` and return `(response_json, loop_action)`.
 #[must_use]
 pub fn handle_control_line_with_action(app: &mut UiApp, line: &str) -> (String, ControlLoopAction) {
-    let best_effort_id = extract_best_effort_request_id(line);
-    let guarded = catch_unwind(AssertUnwindSafe(|| {
-        let req = match parse_control_request(line) {
-            Ok(parsed) => parsed,
-            Err((id, message)) => {
-                let resp = ControlResponse::err(id, message);
-                return (serialize_response(&resp), ControlLoopAction::Continue);
-            }
-        };
-
-        let (response, action) = dispatch_request(app, req);
-        (serialize_response(&response), action)
-    }));
-    match guarded {
-        Ok(output) => output,
-        Err(payload) => (serialize_response(&panic_control_response(best_effort_id, &*payload)), ControlLoopAction::Continue),
-    }
+    guard_control_line(line, || match parse_control_request(line) {
+        Ok(req) => {
+            let (response, action) = dispatch_request(app, req);
+            (serialize_response(&response), action)
+        }
+        Err((id, message)) => (serialize_response(&ControlResponse::err(id, message)), ControlLoopAction::Continue),
+    })
 }
 
 /// Dispatch one front-end UI command from [`UI_COMMANDS`].
@@ -1117,7 +1100,6 @@ fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHandler> {
         }),
         "ui.embeddedTable.format.open" => Some(|app, p| map_ui_err(dispatch_ui_embedded_object_format_open(app, p, false))),
         "ui.image.format.open" => Some(|app, p| map_ui_err(dispatch_ui_embedded_object_format_open(app, p, true))),
-        "ui.clipboard.copyForSlides" => Some(dispatch_ui_copy_for_slides),
         _ => None,
     }
 }
@@ -1210,27 +1192,11 @@ fn dispatch_request_inner(
         return (ControlResponse::ok(id, json!({ "quit": true })), ControlLoopAction::Quit);
     }
 
-    let result = if is_gui_action_method(method.as_str()) {
-        dispatch_gui_action_and_record(app, &method, params, recorded)
-    } else {
-        match method.as_str() {
-            "ping" => Ok(json!({
-                "pong": true,
-                "bundled_fonts": crate::bundled_fonts_enabled(),
-                "version": env!("CARGO_PKG_VERSION"),
-            })),
-            "command.list" => Ok(handle_command_list(app)),
-            "command.run" => handle_command_run(app, &params, recorded.as_deref_mut()),
-            "command.batch" => handle_command_batch(app, &params, recorded, rolled_back),
-            "doc.inspect" => handle_doc_inspect(app.session().document(), app.session().is_dirty(), app.session().file_path(), &params),
-            "doc.export" => handle_doc_export(app, &params),
-            "render.svg" => handle_render_svg(app, &params),
-            "render.pdf" => handle_render_pdf(app, &params),
-            "render.preview" => handle_render_preview(app, &params),
-            "ui.state" | "state.snapshot" => Ok(handle_ui_state(app)),
-            "engine.execute" => handle_engine_execute(app, &params, recorded),
-            _ => dispatch_command_by_id(app, &method, params, recorded),
-        }
+    let result = match method.as_str() {
+        "command.run" => handle_command_run(app, &params, recorded.as_deref_mut()),
+        "command.batch" => handle_command_batch(app, &params, recorded, rolled_back),
+        "engine.execute" => handle_engine_execute(app, &params, recorded),
+        _ => dispatch_command_by_id(app, &method, params, recorded),
     };
 
     let response = match result {
@@ -1557,6 +1523,39 @@ fn build_batch_failure_detail(
     Value::Object(map)
 }
 
+fn batch_step_failed_err(
+    idx: usize,
+    cmd_id: &str,
+    completed_steps: usize,
+    rolled_back: bool,
+    persisted_fs_steps: &[usize],
+    reason: &str,
+    cause: Option<Value>,
+) -> ControlCallError {
+    ControlCallError {
+        message: format!("batch step {idx} ({cmd_id}) failed (rolled_back={rolled_back}): {reason}"),
+        detail: Some(build_batch_failure_detail(Some(idx), Some(cmd_id), completed_steps, rolled_back, persisted_fs_steps, cause)),
+    }
+}
+
+fn push_bounded_batch_entry(
+    results: &mut Vec<Value>,
+    accumulated_bytes: &mut usize,
+    max_payload_bytes: usize,
+    idx: usize,
+    cmd_id: &str,
+    val: Value,
+) -> bool {
+    let entry = json!({ "index": idx, "command": cmd_id, "result": val });
+    let entry_bytes = serde_json::to_string(&entry).map(|s| s.len().saturating_add(1)).unwrap_or(MAX_CONTROL_LINE_BYTES);
+    *accumulated_bytes = accumulated_bytes.saturating_add(entry_bytes);
+    if *accumulated_bytes > max_payload_bytes {
+        return false;
+    }
+    results.push(entry);
+    true
+}
+
 fn try_execute_pure_engine_atomic_batch(
     app: &mut UiApp,
     items: &[Value],
@@ -1576,6 +1575,13 @@ fn try_execute_pure_engine_atomic_batch(
     }
     let baseline_for_frame_overflow = app.session.clone();
     let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let rollback_pure = |app: &mut UiApp, baseline: Session, rolled_back: Option<&mut bool>| {
+        app.session = baseline;
+        app.sync_views();
+        if let Some(flag) = rolled_back {
+            *flag = true;
+        }
+    };
     match app.session.execute_batch_atomic(&steps, Caller::Control, &cancelled) {
         Ok(outcomes) => {
             let persisted_fs_steps: Vec<usize> =
@@ -1589,54 +1595,31 @@ fn try_execute_pure_engine_atomic_batch(
                 let val = match serde_json::to_value(outcome) {
                     Ok(v) => v,
                     Err(err) => {
-                        app.session = baseline_for_frame_overflow;
-                        app.sync_views();
-                        if let Some(flag) = rolled_back {
-                            *flag = true;
-                        }
-                        let detail = build_batch_failure_detail(
-                            Some(idx),
-                            Some(step.command_id.as_str()),
+                        rollback_pure(app, baseline_for_frame_overflow, rolled_back);
+                        let reason = format!("failed to serialize command outcome: {err}");
+                        return Some(Err(batch_step_failed_err(
+                            idx,
+                            &step.command_id,
                             results.len(),
                             true,
                             &persisted_fs_steps,
-                            Some(json!({ "code": "INTERNAL_ERROR", "reason": format!("failed to serialize command outcome: {err}") })),
-                        );
-                        return Some(Err(ControlCallError {
-                            message: format!(
-                                "batch step {idx} ({}) failed (rolled_back=true): failed to serialize command outcome: {err}",
-                                step.command_id
-                            ),
-                            detail: Some(detail),
-                        }));
+                            &reason,
+                            Some(json!({ "code": "INTERNAL_ERROR", "reason": reason })),
+                        )));
                     }
                 };
-                let entry = json!({ "index": idx, "command": step.command_id, "result": val });
-                let entry_bytes = serde_json::to_string(&entry).map(|s| s.len().saturating_add(1)).unwrap_or(MAX_CONTROL_LINE_BYTES);
-                accumulated_bytes = accumulated_bytes.saturating_add(entry_bytes);
-                if accumulated_bytes > max_payload_bytes {
-                    app.session = baseline_for_frame_overflow;
-                    app.sync_views();
-                    if let Some(flag) = rolled_back {
-                        *flag = true;
-                    }
-                    let detail = build_batch_failure_detail(
-                        Some(idx),
-                        Some(step.command_id.as_str()),
+                if !push_bounded_batch_entry(&mut results, &mut accumulated_bytes, max_payload_bytes, idx, &step.command_id, val) {
+                    rollback_pure(app, baseline_for_frame_overflow, rolled_back);
+                    return Some(Err(batch_step_failed_err(
+                        idx,
+                        &step.command_id,
                         results.len(),
                         true,
                         &persisted_fs_steps,
+                        &format!("command.batch serialized payload exceeds maximum control line size of {MAX_CONTROL_LINE_BYTES} bytes"),
                         Some(json!({ "code": "RESOURCE_LIMIT", "max_control_line_bytes": MAX_CONTROL_LINE_BYTES })),
-                    );
-                    return Some(Err(ControlCallError {
-                        message: format!(
-                            "batch step {idx} ({}) failed (rolled_back=true): command.batch serialized payload exceeds maximum control line size of {MAX_CONTROL_LINE_BYTES} bytes",
-                            step.command_id
-                        ),
-                        detail: Some(detail),
-                    }));
+                    )));
                 }
-                results.push(entry);
             }
             if any_mutated {
                 app.mutation_seq.0 = app.mutation_seq.0.wrapping_add(1);
@@ -1660,18 +1643,15 @@ fn try_execute_pure_engine_atomic_batch(
             if let Some(flag) = rolled_back {
                 *flag = true;
             }
-            let detail = build_batch_failure_detail(
-                Some(failure.failed_index),
-                Some(failure.failed_command_id.as_str()),
+            Some(Err(batch_step_failed_err(
+                failure.failed_index,
+                &failure.failed_command_id,
                 failure.failed_index,
                 true,
                 &persisted_fs_steps,
+                &failure.error.to_string(),
                 Some(engine_error_detail(&failure.error)),
-            );
-            Some(Err(ControlCallError {
-                message: format!("batch step {} ({}) failed (rolled_back=true): {}", failure.failed_index, failure.failed_command_id, failure.error),
-                detail: Some(detail),
-            }))
+            )))
         }
     }
 }
@@ -1753,36 +1733,22 @@ fn handle_command_batch(
                 if step_writes_fs {
                     persisted_fs_steps.push(idx);
                 }
-                let entry = json!({ "index": idx, "command": cmd_id, "result": val });
-                let entry_bytes = serde_json::to_string(&entry).map(|s| s.len().saturating_add(1)).unwrap_or(MAX_CONTROL_LINE_BYTES);
-                accumulated_bytes = accumulated_bytes.saturating_add(entry_bytes);
-                if accumulated_bytes > max_payload_bytes {
+                if !push_bounded_batch_entry(&mut results, &mut accumulated_bytes, max_payload_bytes, idx, &cmd_id, val) {
                     let did_rollback = rollback_or_commit_partial_batch(app, rollback, recorded, batch_steps, rolled_back);
-                    let detail = build_batch_failure_detail(
-                        Some(idx),
-                        Some(cmd_id.as_str()),
+                    return Err(batch_step_failed_err(
+                        idx,
+                        &cmd_id,
                         results.len(),
                         did_rollback,
                         &persisted_fs_steps,
+                        &format!("command.batch serialized payload exceeds maximum control line size of {MAX_CONTROL_LINE_BYTES} bytes"),
                         Some(json!({ "code": "RESOURCE_LIMIT", "max_control_line_bytes": MAX_CONTROL_LINE_BYTES })),
-                    );
-                    return Err(ControlCallError {
-                        message: format!(
-                            "batch step {idx} ({cmd_id}) failed (rolled_back={did_rollback}): command.batch serialized payload exceeds maximum control line size of {MAX_CONTROL_LINE_BYTES} bytes"
-                        ),
-                        detail: Some(detail),
-                    });
+                    ));
                 }
-                results.push(entry);
             }
             Err(err) => {
                 let did_rollback = rollback_or_commit_partial_batch(app, rollback, recorded, batch_steps, rolled_back);
-                let detail =
-                    build_batch_failure_detail(Some(idx), Some(cmd_id.as_str()), results.len(), did_rollback, &persisted_fs_steps, err.detail);
-                return Err(ControlCallError {
-                    message: format!("batch step {idx} ({cmd_id}) failed (rolled_back={did_rollback}): {}", err.message),
-                    detail: Some(detail),
-                });
+                return Err(batch_step_failed_err(idx, &cmd_id, results.len(), did_rollback, &persisted_fs_steps, &err.message, err.detail));
             }
         }
     }
@@ -2855,25 +2821,25 @@ fn dispatch_ui_grid_exclude_with_reason(app: &mut UiApp, params: &Value) -> Resu
 
 fn dispatch_ui_apply_style_from_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
     let doc = app.document().clone();
+    let multi_targets_response = |app: &UiApp| {
+        json!({
+            "dialog": "ApplyStyleFrom",
+            "target_sheet_ids": app.canvas_dialogs.apply_style.target_graph_ids.iter().map(SheetId::as_str).collect::<Vec<_>>(),
+        })
+    };
     if let Some(arr) = params.get("target_sheet_ids").and_then(Value::as_array) {
         let targets: Vec<SheetId> = arr.iter().filter_map(Value::as_str).map(SheetId::new).collect();
         if !targets.is_empty() {
             if !app.canvas_dialogs.open_apply_style_from_targets(&doc, &targets) {
                 return Err(String::from("none of the requested `target_sheet_ids` matched existing graph sheets"));
             }
-            return Ok(json!({
-                "dialog": "ApplyStyleFrom",
-                "target_sheet_ids": app.canvas_dialogs.apply_style.target_graph_ids.iter().map(SheetId::as_str).collect::<Vec<_>>(),
-            }));
+            return Ok(multi_targets_response(app));
         }
     }
     let gallery_graphs: Vec<SheetId> = app.nav.selected_gallery_ids().into_iter().filter(|id| doc.graph_sheet(id).is_some()).collect();
     if gallery_graphs.len() >= 2 && params.get("sheet_id").is_none() && params.get("sheetId").is_none() {
         let _ = app.canvas_dialogs.open_apply_style_from_targets(&doc, &gallery_graphs);
-        return Ok(json!({
-            "dialog": "ApplyStyleFrom",
-            "target_sheet_ids": app.canvas_dialogs.apply_style.target_graph_ids.iter().map(SheetId::as_str).collect::<Vec<_>>(),
-        }));
+        return Ok(multi_targets_response(app));
     }
     let graph_id = resolve_target_graph_id(&doc, params)?;
     require_open_ok(app.canvas_dialogs.open_apply_style_from(&doc, &graph_id), SheetDialogTarget::Graph, Some(&graph_id))?;
@@ -2958,7 +2924,7 @@ fn dispatch_ui_append_cluster_column(app: &mut UiApp, params: &Value) -> Result<
         return Err(EngineError::with_code(ErrorCode::BadInput, "clustering `kmeans-assignments` tab has no cluster assignments").into());
     }
 
-    if let Some(col_idx) = mv.find_variable(col_title) {
+    let (column, updated_existing) = if let Some(col_idx) = mv.find_variable(col_title) {
         let edits: Vec<Value> =
             assigned.iter().enumerate().map(|(row, label_opt)| json!({ "row": row, "col": col_idx, "value": label_opt.as_deref() })).collect();
         app.execute_atomic_group(|a| {
@@ -2966,31 +2932,24 @@ fn dispatch_ui_append_cluster_column(app: &mut UiApp, params: &Value) -> Result<
             a.execute_command("table.setVariableRole", json!({ "sheet_id": source_id.as_str(), "col": col_idx, "role": "categorical" }))?;
             Ok::<(), EngineError>(())
         })?;
-        return Ok(json!({
-            "result_sheet_id": rs_id.as_str(),
-            "source_sheet_id": source_id.as_str(),
-            "column": col_idx,
-            "title": col_title,
-            "updated_existing": true,
-            "assigned_rows": assigned_count,
-        }));
-    }
-
-    let target_col = mv.variables.len();
-    let rows: Vec<Vec<Value>> = assigned.iter().map(|opt| vec![opt.as_ref().map_or(Value::Null, |s| Value::String(s.clone()))]).collect();
-    app.execute_atomic_group(|a| {
-        a.execute_command("table.paste", json!({ "sheet_id": source_id.as_str(), "mode": "append_columns", "rows": rows }))?;
-        a.execute_command("table.setGroupTitles", json!({ "sheet_id": source_id.as_str(), "col": target_col, "title": col_title }))?;
-        a.execute_command("table.setVariableRole", json!({ "sheet_id": source_id.as_str(), "col": target_col, "role": "categorical" }))?;
-        Ok::<(), EngineError>(())
-    })?;
-
+        (col_idx, true)
+    } else {
+        let target_col = mv.variables.len();
+        let rows: Vec<Vec<Value>> = assigned.iter().map(|opt| vec![opt.as_ref().map_or(Value::Null, |s| Value::String(s.clone()))]).collect();
+        app.execute_atomic_group(|a| {
+            a.execute_command("table.paste", json!({ "sheet_id": source_id.as_str(), "mode": "append_columns", "rows": rows }))?;
+            a.execute_command("table.setGroupTitles", json!({ "sheet_id": source_id.as_str(), "col": target_col, "title": col_title }))?;
+            a.execute_command("table.setVariableRole", json!({ "sheet_id": source_id.as_str(), "col": target_col, "role": "categorical" }))?;
+            Ok::<(), EngineError>(())
+        })?;
+        (target_col, false)
+    };
     Ok(json!({
         "result_sheet_id": rs_id.as_str(),
         "source_sheet_id": source_id.as_str(),
-        "column": target_col,
+        "column": column,
         "title": col_title,
-        "updated_existing": false,
+        "updated_existing": updated_existing,
         "assigned_rows": assigned_count,
     }))
 }
@@ -3091,15 +3050,7 @@ fn resolve_target_embedded_index(doc: &ProjectDocument, sheet_id: &SheetId, expl
 
 fn dispatch_ui_embedded_object_format_open(app: &mut UiApp, params: &Value, want_image: bool) -> Result<Value, String> {
     let doc = app.document().clone();
-    let sheet_id = resolve_target_sheet_matching(
-        &doc,
-        params,
-        &[],
-        "graph or layout sheet",
-        true,
-        |d, id| d.graph_sheet(id).is_some() || d.layout_sheet(id).is_some(),
-        |d| d.graph_sheets.first().map(|g| g.id.clone()).or_else(|| d.layout_sheets.first().map(|l| l.id.clone())),
-    )?;
+    let sheet_id = resolve_renderable_sheet_id(&doc, params)?;
     let explicit_idx = opt_usize_param(params, &["annotation_index", "panel_index", "item_index"])?;
     let (label, dialog_name) = if want_image { ("embedded image", "FormatImage") } else { ("embedded result table", "FormatEmbeddedTable") };
     let idx = resolve_target_embedded_index(&doc, &sheet_id, explicit_idx, want_image)
@@ -3166,11 +3117,6 @@ fn dispatch_ui_csv_export_open(app: &mut UiApp, params: &Value, mode: CsvExportO
             (CsvExportTargetKind::AllDataTables, "AllDataTables", None, Some(app.document().data_sheets.len()))
         }
     };
-    let batch_count = match &target_kind {
-        CsvExportTargetKind::DataTables { sheet_ids } => Some(sheet_ids.len()),
-        _ => table_count_opt,
-    };
-    let table_count_opt = batch_count;
     app.canvas_dialogs.csv_export.reset_for_locale(app.locale_preset.decimal_separator);
     app.canvas_dialogs.active_dialog = ActiveDialog::CsvExportOptions(target_kind);
     let mut payload = json!({
@@ -3197,58 +3143,31 @@ fn dispatch_ui_export_all_tables_csv_fallback(app: &mut UiApp, _params: &Value) 
     Err(String::from("ui.export.allTablesCsv requires the native desktop host folder picker"))
 }
 
-fn dispatch_ui_pzfx_export_open(app: &mut UiApp, _params: &Value) -> Result<Value, String> {
-    let preflight = curvebook_format::preflight_pzfx_export(app.document());
+fn dispatch_ui_interchange_export_open(app: &mut UiApp, is_archive: bool) -> Result<Value, String> {
+    let preflight =
+        if is_archive { curvebook_format::preflight_archive_export(app.document()) } else { curvebook_format::preflight_pzfx_export(app.document()) };
     let total_dropped = preflight.total_dropped_count();
     if total_dropped > 0 {
-        app.canvas_dialogs.active_dialog = ActiveDialog::PzfxExportConfirm { preflight: preflight.clone() };
-        Ok(json!({
-            "dialog": "PzfxExportConfirm",
-            "prompted": true,
-            "total_dropped_count": total_dropped,
-            "preflight": preflight,
-        }))
+        let dialog_name = if is_archive {
+            app.canvas_dialogs.active_dialog = ActiveDialog::ArchiveExportConfirm { preflight: preflight.clone() };
+            "ArchiveExportConfirm"
+        } else {
+            app.canvas_dialogs.active_dialog = ActiveDialog::PzfxExportConfirm { preflight: preflight.clone() };
+            "PzfxExportConfirm"
+        };
+        Ok(json!({ "dialog": dialog_name, "prompted": true, "total_dropped_count": total_dropped, "preflight": preflight }))
     } else {
         app.canvas_dialogs.active_dialog = ActiveDialog::None;
-        Ok(json!({
-            "dialog": Value::Null,
-            "prompted": false,
-            "ready_to_export": true,
-            "total_dropped_count": 0,
-            "preflight": preflight,
-        }))
+        Ok(json!({ "dialog": Value::Null, "prompted": false, "ready_to_export": true, "total_dropped_count": 0, "preflight": preflight }))
     }
+}
+
+fn dispatch_ui_pzfx_export_open(app: &mut UiApp, _params: &Value) -> Result<Value, String> {
+    dispatch_ui_interchange_export_open(app, false)
 }
 
 fn dispatch_ui_archive_export_open(app: &mut UiApp, _params: &Value) -> Result<Value, String> {
-    let preflight = curvebook_format::preflight_archive_export(app.document());
-    let total_dropped = preflight.total_dropped_count();
-    if total_dropped > 0 {
-        app.canvas_dialogs.active_dialog = ActiveDialog::ArchiveExportConfirm { preflight: preflight.clone() };
-        Ok(json!({
-            "dialog": "ArchiveExportConfirm",
-            "prompted": true,
-            "total_dropped_count": total_dropped,
-            "preflight": preflight,
-        }))
-    } else {
-        app.canvas_dialogs.active_dialog = ActiveDialog::None;
-        Ok(json!({
-            "dialog": Value::Null,
-            "prompted": false,
-            "ready_to_export": true,
-            "total_dropped_count": 0,
-            "preflight": preflight,
-        }))
-    }
-}
-
-fn dispatch_ui_copy_for_slides(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
-    require_params_object_or_null(params, "ui.clipboard.copyForSlides")?;
-    let sheet_id = resolve_renderable_sheet_id(app.document(), params).map_err(ControlCallError::from)?;
-    let dpi = opt_u16_bounded_param(params, "dpi", 72, 1200)?.unwrap_or(300);
-    let outcome = crate::interaction::copy_figure_sheet_slide_bundle_dpi(app, &sheet_id, dpi).map_err(ControlCallError::from)?;
-    Ok(outcome.command_result.unwrap_or_else(|| json!({ "sheet_id": sheet_id.as_str(), "dpi": dpi })))
+    dispatch_ui_interchange_export_open(app, true)
 }
 
 fn dispatch_ui_print_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
@@ -3327,7 +3246,7 @@ const THEME_MODES: &[(UiThemeMode, &str, &[&str])] = &[
     (UiThemeMode::HighContrast, "high_contrast", &["high_contrast", "highcontrast"]),
 ];
 
-const SUPPORTED_LOCALE_PRIMARIES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt", "zh", "it", "nl", "pl", "ru", "tr", "ar", "he", "iw"];
+const SUPPORTED_LOCALE_PRIMARIES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt", "zh", "it", "nl", "pl", "ru", "tr", "da", "ar", "he", "iw"];
 
 fn enum_canonical_name<T: Copy + PartialEq>(table: &[(T, &'static str, &[&str])], val: T) -> &'static str {
     table.iter().find_map(|(v, name, _)| (*v == val).then_some(*name)).unwrap_or("")
@@ -3355,6 +3274,26 @@ fn theme_mode_name(mode: UiThemeMode) -> &'static str {
 
 type UiToggleFn = fn(&mut UiApp, &Value) -> Result<Value, String>;
 
+#[cfg(not(target_arch = "wasm32"))]
+const fn graph_studio_tab_slug(tab: crate::egui_shell::trailing_studio::GraphStudioTab) -> &'static str {
+    use crate::egui_shell::trailing_studio::GraphStudioTab;
+    match tab {
+        GraphStudioTab::Data => "data",
+        GraphStudioTab::Axes => "axes",
+        GraphStudioTab::Legends => "legends",
+        GraphStudioTab::Annotations => "annotations",
+        GraphStudioTab::Canvas => "canvas",
+    }
+}
+
+const fn graph_axis_label(axis: u8) -> &'static str {
+    match axis {
+        0 => "X",
+        2 => "Y2",
+        _ => "Y",
+    }
+}
+
 /// Open and focus the Graph Format Inspector drawer directly on `app`, expanding it if collapsed
 /// and optionally targeting a specific graph sheet, tab, axis (`0=X, 1=Y, 2=Y2`), or series index.
 #[cfg(not(target_arch = "wasm32"))]
@@ -3365,13 +3304,7 @@ pub(crate) fn open_graph_inspector_direct(
     axis: Option<u8>,
     series_index: Option<usize>,
 ) -> Result<Value, EngineError> {
-    let tab_str = tab.map(|t| match t {
-        crate::egui_shell::trailing_studio::GraphStudioTab::Data => "data",
-        crate::egui_shell::trailing_studio::GraphStudioTab::Axes => "axes",
-        crate::egui_shell::trailing_studio::GraphStudioTab::Legends => "legends",
-        crate::egui_shell::trailing_studio::GraphStudioTab::Annotations => "annotations",
-        crate::egui_shell::trailing_studio::GraphStudioTab::Canvas => "canvas",
-    });
+    let tab_str = tab.map(graph_studio_tab_slug);
     let axis_str = axis.map(|a| match a {
         0 => "x",
         2 => "y2",
@@ -3479,30 +3412,15 @@ fn open_graph_inspector_impl(
         } else if series_len > 0 && app.egui_views.trailing_studio.graph_series_index >= series_len {
             app.egui_views.trailing_studio.graph_series_index = 0;
         }
-        let tab_out = match app.egui_views.trailing_studio.graph_tab {
-            GraphStudioTab::Data => "data",
-            GraphStudioTab::Axes => "axes",
-            GraphStudioTab::Legends => "legends",
-            GraphStudioTab::Annotations => "annotations",
-            GraphStudioTab::Canvas => "canvas",
-        };
-        let axis_out = match app.egui_views.trailing_studio.graph_axis_target {
-            0 => "X",
-            2 => "Y2",
-            _ => "Y",
-        };
-        (tab_out, axis_out, app.egui_views.trailing_studio.graph_series_index)
+        (
+            graph_studio_tab_slug(app.egui_views.trailing_studio.graph_tab),
+            graph_axis_label(app.egui_views.trailing_studio.graph_axis_target),
+            app.egui_views.trailing_studio.graph_series_index,
+        )
     };
     #[cfg(target_arch = "wasm32")]
-    let (active_tab_slug, active_axis_label, active_series_idx) = (
-        parsed_tab.unwrap_or("data"),
-        match parsed_axis.unwrap_or(1) {
-            0 => "X",
-            2 => "Y2",
-            _ => "Y",
-        },
-        clamped_series.unwrap_or(0),
-    );
+    let (active_tab_slug, active_axis_label, active_series_idx) =
+        (parsed_tab.unwrap_or("data"), graph_axis_label(parsed_axis.unwrap_or(1)), clamped_series.unwrap_or(0));
 
     Ok(json!({
         "inspector_open": true,
@@ -3517,14 +3435,18 @@ fn handle_ui_inspector_open(app: &mut UiApp, params: &Value) -> Result<Value, St
     let sheet_id = opt_non_empty_str_param(params, &["sheet_id"])?.map(SheetId::new);
     let tab_raw = opt_non_empty_str_param(params, &["tab"])?;
     let axis_raw = opt_non_empty_str_param(params, &["axis", "target_axis"])?;
-    let series_index = match params.as_object().and_then(|o| o.get("series_index")) {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let n = v.as_u64().ok_or_else(|| String::from("`series_index` must be a non-negative integer"))?;
-            Some(usize::try_from(n).map_err(|_| String::from("`series_index` out of range"))?)
-        }
-    };
+    let series_index = opt_usize_param(params, &["series_index"])?;
     open_graph_inspector_impl(app, sheet_id.as_ref(), tab_raw, axis_raw, series_index)
+}
+
+fn step_canvas_zoom(app: &mut UiApp, factor: f64) -> Result<Value, String> {
+    app.canvas_dialogs.canvas.zoom = (app.canvas_dialogs.canvas.zoom * factor).clamp_or_lo(0.1, 8.0);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.egui_views.canvas_view.fit_zoom_active = false;
+        app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
+    }
+    Ok(json!({ "zoom": app.canvas_dialogs.canvas.zoom, "fit": false }))
 }
 
 const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
@@ -3532,38 +3454,15 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     ("ui.inspector.toggle", |a, _| Ok(json!({ "inspector_open": a.toggle_inspector_pane() }))),
     ("ui.inspector.open", handle_ui_inspector_open),
     ("ui.family.toggle", |a, _| Ok(json!({ "family_open": a.toggle_family_pane() }))),
-    ("ui.zoom.in", |a, _| {
-        let next = (a.canvas_dialogs.canvas.zoom * 1.25).clamp_or_lo(0.1, 8.0);
-        a.canvas_dialogs.canvas.zoom = next;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            a.egui_views.canvas_view.fit_zoom_active = false;
-            a.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
-        }
-        Ok(json!({ "zoom": a.canvas_dialogs.canvas.zoom, "fit": false }))
-    }),
-    ("ui.zoom.out", |a, _| {
-        let next = (a.canvas_dialogs.canvas.zoom / 1.25).clamp_or_lo(0.1, 8.0);
-        a.canvas_dialogs.canvas.zoom = next;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            a.egui_views.canvas_view.fit_zoom_active = false;
-            a.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
-        }
-        Ok(json!({ "zoom": a.canvas_dialogs.canvas.zoom, "fit": false }))
-    }),
+    ("ui.zoom.in", |a, _| step_canvas_zoom(a, 1.25)),
+    ("ui.zoom.out", |a, _| step_canvas_zoom(a, 1.0 / 1.25)),
     ("ui.zoom.fitSheet", |a, _| {
         a.canvas_dialogs.reset_zoom_to_fit();
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            a.egui_views.canvas_view.fit_zoom_active = true;
-            a.egui_views.canvas_view.pan_pt = [0.0, 0.0];
-            for vp in a.egui_views.canvas_view.sheet_viewports.values_mut() {
-                vp.pan_pt = [0.0, 0.0];
-            }
-            a.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = true;
-            a.egui_views.center_stage.secondary_canvas_view.pan_pt = [0.0, 0.0];
-            for vp in a.egui_views.center_stage.secondary_canvas_view.sheet_viewports.values_mut() {
+        for view in [&mut a.egui_views.canvas_view, &mut a.egui_views.center_stage.secondary_canvas_view] {
+            view.fit_zoom_active = true;
+            view.pan_pt = [0.0, 0.0];
+            for vp in view.sheet_viewports.values_mut() {
                 vp.pan_pt = [0.0, 0.0];
             }
         }
@@ -3654,7 +3553,7 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
         let lower = raw.replace('_', "-").to_ascii_lowercase();
         if !SUPPORTED_LOCALE_PRIMARIES.contains(&lower.split('-').next().unwrap_or("")) {
             return Err(format!(
-                "unsupported locale `{raw}`; expected one of en, de, es, fr, ja, ko, pt-BR, zh-CN, zh-TW, it, nl, pl, ru, tr, ar, he"
+                "unsupported locale `{raw}`; expected one of en, de, es, fr, ja, ko, pt-BR, zh-CN, zh-TW, it, nl, pl, ru, tr, da, ar, he"
             ));
         }
         a.set_locale(normalize_locale(raw));
@@ -3753,66 +3652,65 @@ fn resolve_print_sheet_ids(requested: &[SheetId], doc: &ProjectDocument) -> Resu
     collect_all_renderable_ids(doc)
 }
 
-fn scale_scene_for_print(scene: &ChartScene, factor: f64) -> ChartScene {
-    if (factor - 1.0).abs() <= f64::EPSILON {
-        return scene.clone();
-    }
-    let scale_pt = |pt: PointPt| PointPt::new(pt.x * factor, pt.y * factor);
-    let scale_rect = |r: RectPt| RectPt::new(r.x * factor, r.y * factor, r.width * factor, r.height * factor);
-    let primitives = scene.primitives.iter().map(|prim| transform_primitive(prim, factor, &scale_pt, &scale_rect)).collect();
+fn map_scene_geometry(
+    scene: &ChartScene,
+    width_pt: f64,
+    height_pt: f64,
+    scalar: f64,
+    map_pt: impl Fn(PointPt) -> PointPt,
+    map_rect: impl Fn(RectPt) -> RectPt,
+) -> ChartScene {
+    let primitives = scene.primitives.iter().map(|prim| transform_primitive(prim, scalar, &map_pt, &map_rect)).collect();
     let plotted_points = scene
         .plotted_points
         .iter()
         .map(|p| {
             let mut next = p.clone();
-            next.center_pt = scale_pt(p.center_pt);
-            next.radius_pt *= factor;
+            next.center_pt = map_pt(p.center_pt);
+            next.radius_pt *= scalar;
             next
         })
         .collect();
-
     ChartScene {
         sheet_id: scene.sheet_id.clone(),
         title: scene.title.clone(),
-        width_pt: (scene.width_pt * factor).max(1.0),
-        height_pt: (scene.height_pt * factor).max(1.0),
+        width_pt,
+        height_pt,
         background: scene.background,
-        plot_rect_pt: scale_rect(scene.plot_rect_pt),
+        plot_rect_pt: map_rect(scene.plot_rect_pt),
         primitives,
         warnings: scene.warnings.clone(),
         plotted_points,
     }
 }
 
+fn scale_scene_for_print(scene: &ChartScene, factor: f64) -> ChartScene {
+    if (factor - 1.0).abs() <= f64::EPSILON {
+        return scene.clone();
+    }
+    map_scene_geometry(
+        scene,
+        (scene.width_pt * factor).max(1.0),
+        (scene.height_pt * factor).max(1.0),
+        factor,
+        |pt| PointPt::new(pt.x * factor, pt.y * factor),
+        |r| RectPt::new(r.x * factor, r.y * factor, r.width * factor, r.height * factor),
+    )
+}
+
 fn decorate_scene_for_print(scene: &ChartScene, margin_pt: f64, crop_marks: bool) -> ChartScene {
-    let shift_pt = |pt: PointPt| PointPt::new(pt.x + margin_pt, pt.y + margin_pt);
-    let shift_rect = |r: RectPt| RectPt::new(r.x + margin_pt, r.y + margin_pt, r.width, r.height);
-    let mut primitives: Vec<ScenePrimitive> = scene.primitives.iter().map(|prim| transform_primitive(prim, 1.0, &shift_pt, &shift_rect)).collect();
-
+    let mut out = map_scene_geometry(
+        scene,
+        scene.width_pt + 2.0 * margin_pt,
+        scene.height_pt + 2.0 * margin_pt,
+        1.0,
+        |pt| PointPt::new(pt.x + margin_pt, pt.y + margin_pt),
+        |r| RectPt::new(r.x + margin_pt, r.y + margin_pt, r.width, r.height),
+    );
     if crop_marks {
-        push_corner_crop_marks(&mut primitives, margin_pt, scene.width_pt, scene.height_pt);
+        push_corner_crop_marks(&mut out.primitives, margin_pt, scene.width_pt, scene.height_pt);
     }
-    let plotted_points = scene
-        .plotted_points
-        .iter()
-        .map(|p| {
-            let mut next = p.clone();
-            next.center_pt = shift_pt(p.center_pt);
-            next
-        })
-        .collect();
-
-    ChartScene {
-        sheet_id: scene.sheet_id.clone(),
-        title: scene.title.clone(),
-        width_pt: scene.width_pt + 2.0 * margin_pt,
-        height_pt: scene.height_pt + 2.0 * margin_pt,
-        background: scene.background,
-        plot_rect_pt: shift_rect(scene.plot_rect_pt),
-        primitives,
-        warnings: scene.warnings.clone(),
-        plotted_points,
-    }
+    out
 }
 
 fn transform_primitive<FP, FR>(prim: &ScenePrimitive, scalar: f64, map_pt: &FP, map_rect: &FR) -> ScenePrimitive
@@ -4083,14 +3981,14 @@ mod tests {
     }
 
     #[test]
-    fn wave3_locale_set_covers_all_16_locales_and_rtl() -> Result<(), Box<dyn std::error::Error>> {
+    fn wave3_locale_set_covers_all_locales_and_rtl() -> Result<(), Box<dyn std::error::Error>> {
         use serde_json::json;
 
         use crate::UiApp;
         use crate::i18n::LOCALES;
 
         let mut app = UiApp::new();
-        assert_eq!(LOCALES.len(), 16);
+        assert_eq!(LOCALES.len(), 17);
 
         for &locale in LOCALES {
             let reply = dispatch_json(&mut app, &json!({"id": 1, "method": "ui.locale.set", "params": {"locale": locale}}))?;

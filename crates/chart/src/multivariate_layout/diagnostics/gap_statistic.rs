@@ -10,15 +10,23 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 use curvebook_stats::multivariate::compute_gap_statistic;
 use curvebook_text::RichText;
 
+use super::scatter_common::{
+    apply_default_axis_titles, diag_circle_marker, emit_empty_diagnostic, emit_mapped_polyline, emit_vertical_ref_line, emit_vertical_whisker,
+    layout_diag_xy_frame,
+};
 use super::{find_header_col, find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
 use crate::markers::emit_marker;
-use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor,
-};
-use crate::survival_cat::{
-    PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move, solid_stroke,
-};
+use crate::scene::{ChartError, ChartScene, ChartWarning, PlottedPointMeta, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor};
+use crate::survival_cat::{PlotMarginConfig, solid_stroke};
 use crate::xy::format_point_value;
+
+fn is_k_header(h: &str) -> bool {
+    h.contains("cluster") || h == "k" || h.ends_with("(k)")
+}
+
+fn is_se_header(h: &str) -> bool {
+    h.contains("se") || h.contains("s_k") || h.contains("sd")
+}
 
 #[derive(Debug, Clone, Copy)]
 struct GapPoint {
@@ -35,7 +43,7 @@ struct GapExtracted {
 fn find_gap_tab(res: &ResultSheet) -> Option<&ResultTab> {
     res.tabs.iter().find(|t| t.id == "gap-statistic").or_else(|| {
         res.tabs.iter().find(|t| {
-            let has_k = find_header_col(&t.column_headers, |h| h.contains("cluster") || h == "k" || h.ends_with("(k)")).is_some();
+            let has_k = find_header_col(&t.column_headers, is_k_header).is_some();
             let has_gap = find_header_col(&t.column_headers, |h| h.contains("gap")).is_some();
             has_k && has_gap
         })
@@ -81,9 +89,7 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
         }
     }
     if extracted.points.is_empty() {
-        scene.warnings.push(ChartWarning::new("empty_gap_statistic", "no Gap statistic G(k) coordinates available"));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        return emit_empty_diagnostic(scene, "empty_gap_statistic", "no Gap statistic G(k) coordinates available");
     }
 
     extracted.points.sort_by(|a, b| a.k.total_cmp(&b.k));
@@ -96,13 +102,7 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
     let (y_min, y_max) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.gap - p.se), b.max(p.gap + p.se)));
     let y_pad = (y_max - y_min).max(0.25) * 0.16;
 
-    let mut frame_graph = graph.clone();
-    if frame_graph.spec.x_axis.title.trim().is_empty() || frame_graph.spec.x_axis.title == "X" {
-        frame_graph.spec.x_axis.title = String::from("Number of Clusters (k)");
-    }
-    if frame_graph.spec.y_axis.title.trim().is_empty() || frame_graph.spec.y_axis.title == "Y" {
-        frame_graph.spec.y_axis.title = String::from("Gap Statistic G(k)");
-    }
+    let mut frame_graph = apply_default_axis_titles(graph, "Number of Clusters (k)", "Gap Statistic G(k)", true);
     let all_integer_k = pts.iter().all(|p| (p.k - p.k.round()).abs() <= 1e-9);
     if all_integer_k
         && (k_max - k_min) <= 15.0
@@ -112,19 +112,8 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
         seg.major_tick_interval = Some(1.0);
     }
 
-    let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
-        scene,
-        &frame_graph,
-        doc,
-        &SegmentedFrameSpec {
-            x_bounds: (k_min - 0.5, k_max + 0.5),
-            y_bounds: (y_min - y_pad, y_max + y_pad),
-            y2_bounds: None,
-            cat_x: None,
-            cat_y: None,
-            margins: PlotMarginConfig::default(),
-        },
-    );
+    let (x_axis, y_axis) =
+        layout_diag_xy_frame(scene, &frame_graph, doc, (k_min - 0.5, k_max + 0.5), (y_min - y_pad, y_max + y_pad), PlotMarginConfig::default());
     let r = scene.plot_rect_pt;
 
     let primary = graph.spec.palette.color_at(0);
@@ -132,14 +121,8 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
 
     // 1. Optimal-k vertical dashed marker line + inside-plot callout.
     if let Some(k_opt) = optimal_k
-        && let Some((_, x_opt_pt)) = x_axis.map_value(k_opt)
+        && let Some(x_opt_pt) = emit_vertical_ref_line(scene, &x_axis, k_opt, solid_stroke(accent, 1.1, LineDashStyle::Dashed))
     {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(x_opt_pt, r.y), PointPt::new(x_opt_pt, r.bottom())),
-            fill: None,
-            stroke: Some(solid_stroke(accent, 1.1, LineDashStyle::Dashed)),
-            clip: Some(r),
-        });
         let k_text = if (k_opt - k_opt.round()).abs() <= 1e-9 { format!("k* = {}", k_opt.round() as i64) } else { format!("k* = {k_opt:.2}") };
         let place_left = x_opt_pt > r.x + r.width * 0.72;
         let (lbl_x, anchor) = if place_left {
@@ -159,27 +142,7 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
 
     // 2. Connecting polyline across (k, Gap(k)).
     if pts.len() >= 2 {
-        let mut line = Path2D::new();
-        let mut started = false;
-        for pt in pts {
-            if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.k), y_axis.map_value(pt.gap)) {
-                let p = PointPt::new(px, py);
-                if !started {
-                    path_move(&mut line, p);
-                    started = true;
-                } else {
-                    path_line(&mut line, p);
-                }
-            }
-        }
-        if started {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: line,
-                fill: None,
-                stroke: Some(solid_stroke(primary, 1.6, LineDashStyle::Solid)),
-                clip: Some(r),
-            });
-        }
+        emit_mapped_polyline(scene, &x_axis, &y_axis, pts.iter().map(|p| (p.k, p.gap)), solid_stroke(primary, 1.6, LineDashStyle::Solid));
     }
 
     // 3. ± s_k error bars + point markers (highlighting optimal k).
@@ -196,20 +159,7 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
             let (_, py_lo, _) = y_axis.map_clamped_to_nearest(pt.gap - pt.se);
             let (_, py_hi, _) = y_axis.map_clamped_to_nearest(pt.gap + pt.se);
             let stroke = if is_opt { solid_stroke(accent, 1.15, LineDashStyle::Solid) } else { err_stroke };
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(px, py_lo), PointPt::new(px, py_hi)),
-                fill: None,
-                stroke: Some(stroke),
-                clip: Some(r),
-            });
-            for cap_y in [py_lo, py_hi] {
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::line(PointPt::new(px - cap_half, cap_y), PointPt::new(px + cap_half, cap_y)),
-                    fill: None,
-                    stroke: Some(stroke),
-                    clip: Some(r),
-                });
-            }
+            emit_vertical_whisker(scene, px, py_lo, py_hi, cap_half, stroke, r);
         }
 
         let marker = if is_opt {
@@ -222,14 +172,7 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
                 stroke_width_pt: 0.75,
             }
         } else {
-            MarkerStyle {
-                shape: MarkerShape::Circle,
-                fill_mode: MarkerFillMode::Filled,
-                size_pt: 5.0,
-                fill_color: primary,
-                stroke_color: Rgba8::WHITE,
-                stroke_width_pt: 0.6,
-            }
+            diag_circle_marker(primary, 5.0, 0.6)
         };
         let center_pt = PointPt::new(px, py);
         emit_marker(&mut scene.primitives, center_pt, &marker, Some(r));
@@ -249,9 +192,9 @@ fn extract_gap_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Ve
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, is_gap_result)
         && let Some(tab) = find_gap_tab(res)
     {
-        let k_col = find_header_col(&tab.column_headers, |h| h.contains("cluster") || h == "k" || h.ends_with("(k)")).unwrap_or(0);
+        let k_col = find_header_col(&tab.column_headers, is_k_header).unwrap_or(0);
         let gap_col = find_header_col(&tab.column_headers, |h| h.contains("gap")).unwrap_or(3);
-        let se_col = find_header_col(&tab.column_headers, |h| h.contains("se") || h.contains("s_k") || h.contains("sd"));
+        let se_col = find_header_col(&tab.column_headers, is_se_header);
 
         let points: Vec<GapPoint> = tab
             .rows
@@ -285,10 +228,10 @@ fn extract_gap_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Ve
     match &ds.archetype {
         TableArchetype::MultipleVariables(mv) => {
             let titles: Vec<String> = mv.variables.iter().map(|v| v.title.clone()).collect();
-            let k_col = find_header_col(&titles, |h| h.contains("cluster") || h == "k" || h.ends_with("(k)"));
+            let k_col = find_header_col(&titles, is_k_header);
             let gap_col = find_header_col(&titles, |h| h.contains("gap"));
             if let (Some(kc), Some(gc)) = (k_col, gap_col) {
-                let se_col = find_header_col(&titles, |h| h.contains("se") || h.contains("s_k") || h.contains("sd"));
+                let se_col = find_header_col(&titles, is_se_header);
                 let points: Vec<GapPoint> = (0..mv.row_count())
                     .filter_map(|r| {
                         let k = mv.variables.get(kc)?.cells.get(r)?.active_number().filter(|v| v.is_finite())?;

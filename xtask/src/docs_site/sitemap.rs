@@ -79,6 +79,18 @@ const BETA_SECTIONS: &[SectionDef] = &[
         "Installing CurveBook, checking your download, fonts, a first tour of the desktop app, and connecting an AI assistant.",
     ),
     sec(
+        "workflows",
+        "Example workflows",
+        GS,
+        "Step-by-step lab workflows covering file conversion, one-way ANOVA, dose-response EC50 fitting, Kaplan–Meier survival, and publication figures.",
+    ),
+    sec(
+        "using-the-app",
+        "Using the app",
+        RF,
+        "Desktop workspace layout, navigator and sheet lifecycle, menus and dialogs, accessibility, capability map, and auto-generated keyboard shortcuts.",
+    ),
+    sec(
         "concepts",
         "Concepts",
         RF,
@@ -231,6 +243,48 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
         "docs/mcp-for-beginners.md",
     ),
     guide(
+        "workflows/convert-pzfx-files-to-csv.html",
+        "Convert .prism and .pzfx files to CSV",
+        "Inspect .prism and .pzfx workbooks, export tables to CSV, TSV, or decimal-comma CSV, and convert to .curvebook projects.",
+        "workflows",
+        "docs/reference/workflows/convert-pzfx-files-to-csv.md",
+    ),
+    guide(
+        "workflows/one-way-anova-tukey-export.html",
+        "One-way ANOVA with Tukey, and exporting the results",
+        "Run one-way ANOVA with assumption checks, Tukey/Dunnett, Welch, and Kruskal–Wallis options, add brackets and CLD, and export results.",
+        "workflows",
+        "docs/reference/workflows/one-way-anova-tukey-export.md",
+    ),
+    guide(
+        "workflows/dose-response-curve-ec50.html",
+        "Fit a dose-response curve and find the EC50",
+        "Transform concentrations to log10(X), fit 4PL and 5PL curves, find EC50 with 95% CI, interpolate unknowns, and handle ROUT outliers.",
+        "workflows",
+        "docs/reference/workflows/dose-response-curve-ec50.md",
+    ),
+    guide(
+        "workflows/kaplan-meier-survival-log-rank.html",
+        "Kaplan–Meier survival with log-rank and number at risk",
+        "Estimate Kaplan–Meier survival medians, log-rank and pairwise tests, two-arm hazard ratios, and an X-axis-coupled number-at-risk table.",
+        "workflows",
+        "docs/reference/workflows/kaplan-meier-survival-log-rank.md",
+    ),
+    guide(
+        "workflows/make-a-publication-figure.html",
+        "Make a publication figure",
+        "Choose error bars and colorblind-safe palettes, compose a two-panel journal layout with aligned origins, run preflight, and export.",
+        "workflows",
+        "docs/reference/workflows/make-a-publication-figure.md",
+    ),
+    guide(
+        "using-the-app.html",
+        "Using the desktop application",
+        "Workspace panes, navigator and sheet lifecycle, menus and dialogs, accessibility, and reaching every scientific capability in the GUI.",
+        "using-the-app",
+        "docs/reference/using-the-app.md",
+    ),
+    guide(
         "concepts.html",
         "Concepts and recalculation",
         "Project structure, the five sheet types, automatic recalculation, exclusions, checkpoints, and undo.",
@@ -333,6 +387,7 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
 const FALLBACK_REGS: &[(&str, &str, &str)] = &[
     ("get-started.html", "Format and package reference", "registry/formats.html"),
     ("desktop-gui.html", "UI command catalog", "registry/commands.html#ui-commands"),
+    ("using-the-app.html", "Keyboard shortcuts and UI commands", "registry/shortcuts.html"),
     ("concepts.html", "Table and analysis registry", "registry/tables.html"),
     ("tables.html", "Table archetypes and subcolumn registry", "registry/tables.html#table-archetypes"),
     ("fitting.html", "Parametric equations and fitting registry", "registry/equations.html"),
@@ -515,7 +570,7 @@ pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, Strin
             None,
             "Complete static reference manual for CurveBook scientific tables, statistical methods, nonlinear regression, publication graphics, MCP/CLI automation, and contributor guides on GitHub.",
             &[
-                ("group-start-here", "Start Here", &["get-started", "concepts"]),
+                ("group-start-here", "Start Here", &["get-started", "workflows", "using-the-app", "concepts"]),
                 ("group-scientific-reference", "Scientific & Graphing Reference", &["tables", "analyses", "fitting", "graphs", "qol"]),
                 ("group-files-automation-settings", "Files, Automation & Settings", &["files", "automation", "settings"]),
                 ("group-support-contribute", "Support & Contribute", &["privacy-security", "troubleshooting", "glossary", "contribute"]),
@@ -526,11 +581,11 @@ pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, Strin
         build_grouped_hub(
             "reference.html",
             "Reference",
-            "Grouped reference directory for CurveBook concepts, data tables, statistical analyses, curve fitting, graphs, calculators, files, settings, and glossary.",
+            "Grouped reference directory for CurveBook desktop usage, concepts, data tables, statistical analyses, curve fitting, graphs, calculators, files, settings, and glossary.",
             Some(RF),
-            "Scientific and workspace reference across core concepts, data tables, statistical analyses, curve fitting, graphs, calculators, files, settings, and terminology.",
+            "Scientific and workspace reference across desktop usage, core concepts, data tables, statistical analyses, curve fitting, graphs, calculators, files, settings, and terminology.",
             &[
-                ("group-core-concepts-data", "Core concepts & data", &["concepts", "tables"]),
+                ("group-core-concepts-data", "Core concepts & data", &["using-the-app", "concepts", "tables"]),
                 ("group-stats-fitting", "Statistics & curve fitting", &["analyses", "fitting"]),
                 ("group-graphs-files-settings", "Graphs, files & settings", &["graphs", "qol", "files", "settings"]),
                 ("group-terminology", "Terminology", &["glossary"]),
@@ -657,6 +712,7 @@ fn ordered_content_pages(registry_pages: Vec<RegistryPageSpec>) -> Vec<PageItem>
         })
         .collect();
     for (reg_path, sec_id) in [
+        ("registry/shortcuts.html", "using-the-app"),
         ("registry/tables.html", "tables"),
         ("registry/equations.html", "fitting"),
         ("registry/graphs.html", "graphs"),

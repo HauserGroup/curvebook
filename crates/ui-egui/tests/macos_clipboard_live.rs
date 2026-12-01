@@ -27,7 +27,7 @@ fn macos_live_pasteboard_de_de_tsv_formula_and_bundle_roundtrip() {
     use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, GraphKind, GraphSheet, ProjectDocument, TableArchetype};
     use curvebook_engine::Session;
     use curvebook_ui_egui::{
-        ClipboardBundle, OsAdapterAvailability, UiApp, read_os_clipboard_pdf_bytes, read_os_clipboard_text, read_os_pasteboard,
+        ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterAvailability, UiApp, read_os_clipboard_pdf_bytes, read_os_clipboard_text, read_os_pasteboard,
         write_os_clipboard_bundle, write_os_pasteboard,
     };
 
@@ -115,7 +115,7 @@ fn macos_live_pasteboard_de_de_tsv_formula_and_bundle_roundtrip() {
     let read_text = read_os_clipboard_text().expect("read_os_clipboard_text TSV roundtrip");
     assert_eq!(read_text, payload);
 
-    let bundle = ClipboardBundle::from_sheet(&session, &"g-clip".into(), 144).expect("bundle");
+    let bundle = ClipboardBundle::from_sheet(&session, &"g-clip".into(), FIGURE_CLIPBOARD_DPI).expect("bundle");
     assert!(bundle.emf_bytes.is_some());
     assert!(bundle.pdf_bytes.starts_with(b"%PDF-1.7"));
     let bundle_status = write_os_clipboard_bundle(&bundle).expect("write_os_clipboard_bundle");
@@ -126,10 +126,12 @@ fn macos_live_pasteboard_de_de_tsv_formula_and_bundle_roundtrip() {
     assert!(live_pdf.starts_with(b"%PDF-1.7"), "pasteboard PDF missing %PDF-1.7 header");
     assert_eq!(live_pdf, bundle.pdf_bytes, "exact PDF byte roundtrip failed on macOS NSPasteboard");
 
-    let bundle_text = read_os_clipboard_text().expect("read_os_clipboard_text after bundle write");
-    assert_eq!(bundle_text, bundle.svg);
+    // R10.42: figure clipboard bundles must omit raw `<svg>` XML from plain-text pasteboard flavor
+    // so slides and word processors paste rendered graphics instead of XML text.
+    let bundle_text = read_os_clipboard_text().ok().unwrap_or_default();
+    assert!(!bundle_text.contains("<svg"), "figure clipboard bundle must not expose raw <svg> XML as plain text, got {bundle_text:?}");
 
-    // Also verify a multi-panel LayoutSheet bundle via UiApp roundtrips exact %PDF-1.7 + text.
+    // Also verify a multi-panel LayoutSheet bundle via UiApp roundtrips exact %PDF-1.7 without plain-text SVG.
     let mut app = UiApp::new();
     app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "d-ui", "kind": "xy", "title": "Assay", "auto_graph": true }))
         .expect("data");
@@ -145,14 +147,15 @@ fn macos_live_pasteboard_de_de_tsv_formula_and_bundle_roundtrip() {
         serde_json::json!({ "sheet_id": "layout-ui", "kind": "graph", "graph_sheet_id": graph_id, "bounds_pt": { "x": 12.0, "y": 12.0, "width": 180.0, "height": 140.0 } }),
     )
     .expect("add layout panel");
-    let layout_bundle = ClipboardBundle::from_sheet(app.session(), &"layout-ui".into(), 144).expect("layout bundle");
+    let layout_bundle = ClipboardBundle::from_sheet(app.session(), &"layout-ui".into(), 300).expect("layout bundle");
     let layout_status = write_os_clipboard_bundle(&layout_bundle).expect("write layout bundle");
     assert!(layout_status.available);
     assert_eq!(layout_status.availability, OsAdapterAvailability::Submitted);
     let layout_pdf = read_os_clipboard_pdf_bytes().expect("read layout pdf from pasteboard");
     assert!(layout_pdf.starts_with(b"%PDF-1.7"));
     assert_eq!(layout_pdf, layout_bundle.pdf_bytes);
-    assert_eq!(read_os_clipboard_text().expect("layout pasteboard text"), layout_bundle.svg);
+    let layout_text = read_os_clipboard_text().ok().unwrap_or_default();
+    assert!(!layout_text.contains("<svg"), "layout clipboard bundle must not expose raw <svg> XML as plain text, got {layout_text:?}");
 
     println!(
         "macos_clipboard_live: EXECUTED_LIVE_ROUNDTRIP sentinel={sentinel} tsv_bytes={} emf_bytes={} pdf_bytes={} layout_pdf_bytes={}",

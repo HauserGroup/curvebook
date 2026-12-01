@@ -26,7 +26,7 @@ use crate::egui_shell::app_modals::render_app_modal;
 use crate::egui_shell::center_stage::{CenterStageContext, render_center_stage};
 use crate::egui_shell::command_palette::render_command_palette;
 use crate::egui_shell::fit_modal::{is_nonlinear_fit_dialog_active, render_fit_modal, render_hook_constant_modal};
-use crate::egui_shell::graph_modals::{is_graph_modal_active, render_graph_modal};
+use crate::egui_shell::graph_modals::render_graph_modal;
 use crate::egui_shell::import_wizard::render_import_or_convert_modal;
 use crate::egui_shell::leading_dock::{LeadingDockContext, render_leading_dock};
 use crate::egui_shell::manage_vars_modal::render_manage_vars_modal;
@@ -129,6 +129,34 @@ pub struct ModalCaptureReport {
     pub outside_wheel_captured: bool,
 }
 
+fn modal_inspect_node(
+    egui_id: egui::Id,
+    widget_id: String,
+    role: &str,
+    label: String,
+    unclipped_rect: Rect,
+    clipped_rect: Rect,
+    z_layer: ZLayer,
+) -> FrameInspectNodeMeta {
+    FrameInspectNodeMeta {
+        egui_id,
+        accesskit_id: egui_id.accesskit_id(),
+        widget_id,
+        role: role.to_owned(),
+        label,
+        command_id: None,
+        value: None,
+        enabled: true,
+        disabled_reason: None,
+        unclipped_rect,
+        clipped_rect,
+        z_layer,
+        ellipsized: false,
+        full_label: None,
+        action_rank: None,
+    }
+}
+
 /// Record `modal.backdrop` + `dialog.*` into [`FrameInspectMeta`] and absorb outside clicks/wheel.
 pub fn finalize_egui_modal_response<T>(
     ctx: &egui::Context,
@@ -137,23 +165,15 @@ pub fn finalize_egui_modal_response<T>(
     meta: &mut FrameInspectMeta,
 ) -> ModalCaptureReport {
     let viewport = ctx.content_rect();
-    meta.record(FrameInspectNodeMeta {
-        egui_id: modal_resp.backdrop_response.id,
-        accesskit_id: modal_resp.backdrop_response.id.accesskit_id(),
-        widget_id: String::from("modal.backdrop"),
-        role: String::from("backdrop"),
-        label: String::from("Modal Backdrop"),
-        command_id: None,
-        value: None,
-        enabled: true,
-        disabled_reason: None,
-        unclipped_rect: viewport,
-        clipped_rect: viewport,
-        z_layer: ZLayer::ModalBackdrop,
-        ellipsized: false,
-        full_label: None,
-        action_rank: None,
-    });
+    meta.record(modal_inspect_node(
+        modal_resp.backdrop_response.id,
+        String::from("modal.backdrop"),
+        "backdrop",
+        String::from("Modal Backdrop"),
+        viewport,
+        viewport,
+        ZLayer::ModalBackdrop,
+    ));
 
     let pointer_pos = ctx.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
     let dlg_rect = modal_resp.response.rect;
@@ -177,23 +197,15 @@ pub fn finalize_egui_modal_response<T>(
         outside_wheel_captured = true;
     }
 
-    meta.record(FrameInspectNodeMeta {
-        egui_id: modal_resp.response.id,
-        accesskit_id: modal_resp.response.id.accesskit_id(),
-        widget_id: spec.widget_id.to_owned(),
-        role: String::from("dialog"),
-        label: spec.title.to_owned(),
-        command_id: None,
-        value: None,
-        enabled: true,
-        disabled_reason: None,
-        unclipped_rect: dlg_rect,
-        clipped_rect: meta.viewport_rect.intersect(dlg_rect),
-        z_layer: spec.z_dialog,
-        ellipsized: false,
-        full_label: None,
-        action_rank: None,
-    });
+    meta.record(modal_inspect_node(
+        modal_resp.response.id,
+        spec.widget_id.to_owned(),
+        "dialog",
+        spec.title.to_owned(),
+        dlg_rect,
+        meta.viewport_rect.intersect(dlg_rect),
+        spec.z_dialog,
+    ));
 
     ModalCaptureReport { dialog_rect_pt: Some(dlg_rect), outside_click_captured, outside_wheel_captured }
 }
@@ -313,7 +325,6 @@ fn classify_active_dialog_surface(app: &UiApp) -> HybridModalSurface {
         | ActiveDialog::RandomSampleRows { .. }
         | ActiveDialog::SimulateDistributions
         | ActiveDialog::ResultViewer { .. } => HybridModalSurface::EguiStatParams,
-        other if is_graph_modal_active(other) => HybridModalSurface::EguiGraphModal,
         _ => HybridModalSurface::EguiGraphModal,
     }
 }
@@ -504,33 +515,29 @@ fn widget_node_from_meta(entry: &FrameInspectNodeMeta, ak: &AccessKitLookup<'_>,
 }
 
 fn resolve_dialog_target_sheet_id(app: &UiApp) -> Option<String> {
-    match &app.canvas_dialogs.active_dialog {
-        ActiveDialog::ExportFigure { sheet_id } | ActiveDialog::ConvertArchetype { sheet_id } | ActiveDialog::ExcludeWithReason { sheet_id } => {
-            Some(sheet_id.as_str().to_owned())
-        }
-        ActiveDialog::AnalyzeSheet { source_sheet_id } | ActiveDialog::DuplicateAnalysisPrompt { source_sheet_id, .. } => {
-            Some(source_sheet_id.as_str().to_owned())
-        }
+    let sheet_id = match &app.canvas_dialogs.active_dialog {
+        ActiveDialog::ExportFigure { sheet_id }
+        | ActiveDialog::ConvertArchetype { sheet_id }
+        | ActiveDialog::ExcludeWithReason { sheet_id }
+        | ActiveDialog::FormatEmbeddedTable { sheet_id, .. }
+        | ActiveDialog::FormatImage { sheet_id, .. } => Some(sheet_id),
+        ActiveDialog::AnalyzeSheet { source_sheet_id } | ActiveDialog::DuplicateAnalysisPrompt { source_sheet_id, .. } => Some(source_sheet_id),
         ActiveDialog::EditAnalysisParameters { result_sheet_id }
         | ActiveDialog::ChangeDataAnalyzed { result_sheet_id }
-        | ActiveDialog::ResultViewer { result_sheet_id } => Some(result_sheet_id.as_str().to_owned()),
-        ActiveDialog::ConstantHookPicker { target_sheet_id } => Some(target_sheet_id.as_str().to_owned()),
+        | ActiveDialog::ResultViewer { result_sheet_id } => Some(result_sheet_id),
+        ActiveDialog::ConstantHookPicker { target_sheet_id } => Some(target_sheet_id),
         ActiveDialog::ChangeGraphType { graph_sheet_id }
         | ActiveDialog::PairwiseComparisons { graph_sheet_id }
         | ActiveDialog::BubblePlotInspector { graph_sheet_id }
         | ActiveDialog::FormatSelectedPoints { graph_sheet_id }
-        | ActiveDialog::InsertModelEquation { graph_sheet_id } => Some(graph_sheet_id.as_str().to_owned()),
-        ActiveDialog::ApplyStyleFrom { target_graph_id } => Some(target_graph_id.as_str().to_owned()),
-        ActiveDialog::PageLayoutComposer { layout_sheet_id } | ActiveDialog::EqualizeScaling { layout_sheet_id } => {
-            Some(layout_sheet_id.as_str().to_owned())
-        }
-        ActiveDialog::FormatEmbeddedTable { sheet_id, .. } | ActiveDialog::FormatImage { sheet_id, .. } => Some(sheet_id.as_str().to_owned()),
-        ActiveDialog::CreateGraph { source_sheet_id } | ActiveDialog::RandomSampleRows { source_sheet_id } => {
-            source_sheet_id.as_ref().map(|s| s.as_str().to_owned())
-        }
-        ActiveDialog::Print { sheet_id } => sheet_id.as_ref().map(|s| s.as_str().to_owned()),
-        _ => app.egui_views.leading_dock.delete_confirm.as_ref().map(|d| d.sheet_id.as_str().to_owned()),
-    }
+        | ActiveDialog::InsertModelEquation { graph_sheet_id } => Some(graph_sheet_id),
+        ActiveDialog::ApplyStyleFrom { target_graph_id } => Some(target_graph_id),
+        ActiveDialog::PageLayoutComposer { layout_sheet_id } | ActiveDialog::EqualizeScaling { layout_sheet_id } => Some(layout_sheet_id),
+        ActiveDialog::CreateGraph { source_sheet_id } | ActiveDialog::RandomSampleRows { source_sheet_id } => source_sheet_id.as_ref(),
+        ActiveDialog::Print { sheet_id } => sheet_id.as_ref(),
+        _ => app.egui_views.leading_dock.delete_confirm.as_ref().map(|d| &d.sheet_id),
+    };
+    sheet_id.map(|s| s.as_str().to_owned())
 }
 
 fn resolve_dialog_stage(app: &UiApp) -> Option<String> {
@@ -981,10 +988,15 @@ fn configure_ctx_for_app(ctx: &egui::Context, app: &UiApp) {
     });
 }
 
-fn configure_offscreen_egui_ctx(app: &UiApp, metrics: ViewportMetrics) -> (egui::Context, f32, f32, f32) {
+fn new_offscreen_egui_ctx() -> egui::Context {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    ctx
+}
+
+fn configure_offscreen_egui_ctx(app: &UiApp, metrics: ViewportMetrics) -> (egui::Context, f32, f32, f32) {
+    let ctx = new_offscreen_egui_ctx();
     configure_ctx_for_app(&ctx, app);
     let (w_pt, h_pt, native_ppp) = viewport_geom_for_app(app, metrics);
     (ctx, w_pt, h_pt, native_ppp)
@@ -996,19 +1008,12 @@ fn acquire_headless_egui_ctx(app: &UiApp, metrics: ViewportMetrics) -> (egui::Co
         if let Some((ctx, t)) = guard.as_ref() {
             (ctx.clone(), *t)
         } else {
-            let ctx = egui::Context::default();
-            ctx.enable_accesskit();
-            crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+            let ctx = new_offscreen_egui_ctx();
             *guard = Some((ctx.clone(), 0.0));
             (ctx, 0.0)
         }
     });
-    let (ctx, time_sec) = existing.unwrap_or_else(|| {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
-        (ctx, 0.0)
-    });
+    let (ctx, time_sec) = existing.unwrap_or_else(|| (new_offscreen_egui_ctx(), 0.0));
     let monotonic_t = time_sec.max(ctx.input(|i| i.time));
     configure_ctx_for_app(&ctx, app);
     (ctx, w_pt, h_pt, native_ppp, monotonic_t)
@@ -1022,6 +1027,20 @@ fn store_headless_egui_time(app: &UiApp, time_sec: f64) {
     }
 }
 
+fn build_offscreen_raw_input((w_pt, h_pt, native_ppp): (f32, f32, f32), time_sec: f64, events: Vec<egui::Event>) -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(w_pt, h_pt))),
+        time: Some(time_sec),
+        predicted_dt: 1.0 / 60.0,
+        focused: true,
+        events,
+        viewports: [(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(native_ppp), ..Default::default() })]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    }
+}
+
 fn step_egui_shell_with_events(
     ctx: &egui::Context,
     app: &mut UiApp,
@@ -1031,21 +1050,8 @@ fn step_egui_shell_with_events(
     time_sec: f64,
     initial_events: Vec<egui::Event>,
 ) -> Result<Vec<UiIntentOutcome>, EngineError> {
-    let (outcomes, _ak) = step_egui_shell_with_events_and_ak(ctx, app, views, meta, geom, time_sec, initial_events)?;
+    let (outcomes, _, _) = step_egui_shell_with_events_and_ak_repaint(ctx, app, views, meta, geom, time_sec, initial_events)?;
     Ok(outcomes)
-}
-
-fn step_egui_shell_with_events_and_ak(
-    ctx: &egui::Context,
-    app: &mut UiApp,
-    views: &mut EguiShellViewState,
-    meta: &mut FrameInspectMeta,
-    geom: (f32, f32, f32),
-    time_sec: f64,
-    initial_events: Vec<egui::Event>,
-) -> Result<(Vec<UiIntentOutcome>, Option<egui::accesskit::TreeUpdate>), EngineError> {
-    let (outcomes, ak, _) = step_egui_shell_with_events_and_ak_repaint(ctx, app, views, meta, geom, time_sec, initial_events)?;
-    Ok((outcomes, ak))
 }
 
 fn step_egui_shell_with_events_and_ak_repaint(
@@ -1057,23 +1063,10 @@ fn step_egui_shell_with_events_and_ak_repaint(
     time_sec: f64,
     initial_events: Vec<egui::Event>,
 ) -> Result<(Vec<UiIntentOutcome>, Option<egui::accesskit::TreeUpdate>, bool), EngineError> {
-    let (w_pt, h_pt, native_ppp) = geom;
     let mut pending_events = initial_events;
     let mut carried_intents = PendingUiIntents::default();
     for pass in 0..6_u32 {
-        let events = std::mem::take(&mut pending_events);
-        let pass_time = time_sec + f64::from(pass) * 0.0005;
-        let raw_input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(w_pt, h_pt))),
-            time: Some(pass_time),
-            predicted_dt: 1.0 / 60.0,
-            focused: true,
-            events,
-            viewports: [(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(native_ppp), ..Default::default() })]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
+        let raw_input = build_offscreen_raw_input(geom, time_sec + f64::from(pass) * 0.0005, std::mem::take(&mut pending_events));
         let mut settled = false;
         let mut output = ctx.run_ui(raw_input, |ui| {
             let mut pass_intents = PendingUiIntents::default();
@@ -1181,38 +1174,24 @@ pub fn dispatch_egui_pointer_drag(
     let delta = end - start;
     let dist = delta.length();
 
-    let mut t = 0.0_f64;
-    let _ = step_egui_shell_with_events(&ctx, app, &mut views, &mut meta, geom, t, Vec::new())?;
-    t += 0.02;
-    let _ = step_egui_shell_with_events(&ctx, app, &mut views, &mut meta, geom, t, vec![egui::Event::PointerMoved(start)])?;
-    t += 0.02;
-    let _ = step_egui_shell_with_events(
-        &ctx,
-        app,
-        &mut views,
-        &mut meta,
-        geom,
-        t,
+    let mut step_batches = vec![
+        Vec::new(),
+        vec![egui::Event::PointerMoved(start)],
         vec![egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui_mods }],
-    )?;
+    ];
     if dist > 6.1 {
-        t += 0.02;
-        let step = (dist - 0.1).min(6.2);
-        let trigger = start + delta.normalized() * step;
-        let _ = step_egui_shell_with_events(&ctx, app, &mut views, &mut meta, geom, t, vec![egui::Event::PointerMoved(trigger)])?;
+        let trigger = start + delta.normalized() * (dist - 0.1).min(6.2);
+        step_batches.push(vec![egui::Event::PointerMoved(trigger)]);
     }
-    t += 0.02;
-    let _ = step_egui_shell_with_events(&ctx, app, &mut views, &mut meta, geom, t, vec![egui::Event::PointerMoved(end)])?;
-    t += 0.02;
-    let outcomes = step_egui_shell_with_events(
-        &ctx,
-        app,
-        &mut views,
-        &mut meta,
-        geom,
-        t,
-        vec![egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui_mods }],
-    )?;
+    step_batches.push(vec![egui::Event::PointerMoved(end)]);
+    step_batches.push(vec![egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui_mods }]);
+
+    let mut t = 0.0_f64;
+    let mut outcomes = Vec::new();
+    for batch in step_batches {
+        outcomes = step_egui_shell_with_events(&ctx, app, &mut views, &mut meta, geom, t, batch)?;
+        t += 0.02;
+    }
 
     for item in outcomes {
         if let UiIntentOutcome::Engine { command_id, outcome } = item
@@ -1235,15 +1214,14 @@ pub fn dispatch_egui_pointer_drag(
 #[must_use]
 pub fn inspect_live_egui_snapshot(app: &UiApp, metrics: ViewportMetrics, scope: Option<&str>, include_bounds: bool) -> UiTreeSnapshot {
     let existing_ctx = app.headless_egui.inner.lock().ok().and_then(|g| g.as_ref().map(|(c, t)| (c.clone(), *t)));
-    let (ctx, w_pt, h_pt, native_ppp, time_sec) = match existing_ctx {
+    let (ctx, geom, time_sec) = match existing_ctx {
         Some((ctx, t)) => {
             configure_ctx_for_app(&ctx, app);
-            let (w_pt, h_pt, native_ppp) = viewport_geom_for_app(app, metrics);
-            (ctx, w_pt, h_pt, native_ppp, t)
+            (ctx, viewport_geom_for_app(app, metrics), t)
         }
         None => {
             let (ctx, w_pt, h_pt, native_ppp) = configure_offscreen_egui_ctx(app, metrics);
-            (ctx, w_pt, h_pt, native_ppp, 0.0)
+            (ctx, (w_pt, h_pt, native_ppp), 0.0)
         }
     };
 
@@ -1251,14 +1229,7 @@ pub fn inspect_live_egui_snapshot(app: &UiApp, metrics: ViewportMetrics, scope: 
     let mut meta = FrameInspectMeta::default();
     let mut last_ak = None;
     for _pass in 0..8_u32 {
-        let raw_input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(w_pt, h_pt))),
-            time: Some(time_sec),
-            viewports: [(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(native_ppp), ..Default::default() })]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
+        let raw_input = build_offscreen_raw_input(geom, time_sec, Vec::new());
         let mut intents = PendingUiIntents::default();
         let mut settled = false;
         let mut output = ctx.run_ui(raw_input, |ui| {
@@ -1272,6 +1243,10 @@ pub fn inspect_live_egui_snapshot(app: &UiApp, metrics: ViewportMetrics, scope: 
         }
     }
     build_ui_tree_snapshot_from_egui_with_views(app, &views, &meta, last_ak.as_ref(), scope, include_bounds, metrics)
+}
+
+fn lookup_bounds_px(meta: &FrameInspectMeta, wid: &str, include_bounds: bool) -> Option<[f64; 4]> {
+    include_bounds.then(|| meta.find_by_widget_id(wid).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, meta.scale_factor))).flatten()
 }
 
 fn navigator_section_slug(section: curvebook_doc::SheetSection) -> &'static str {
@@ -1288,21 +1263,13 @@ fn build_menus_snapshot(app: &UiApp, meta: &FrameInspectMeta, include_bounds: bo
     menu_bar_tooltips(app)
         .into_iter()
         .map(|sec| {
-            let bounds = if include_bounds {
-                meta.find_by_widget_id(sec.menu_key).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, meta.scale_factor))
-            } else {
-                None
-            };
+            let bounds = lookup_bounds_px(meta, sec.menu_key, include_bounds);
             let items = sec
                 .items
                 .into_iter()
                 .map(|item| {
                     let widget_id = format!("menu.{}", item.command_id);
-                    let item_bounds = if include_bounds {
-                        meta.find_by_widget_id(&widget_id).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, meta.scale_factor))
-                    } else {
-                        None
-                    };
+                    let item_bounds = lookup_bounds_px(meta, &widget_id, include_bounds);
                     UiWidgetNode {
                         widget_id,
                         role: String::from("menuitem"),
@@ -1326,11 +1293,7 @@ fn build_navigator_snapshot(app: &UiApp, meta: &FrameInspectMeta, include_bounds
         let sec_slug = navigator_section_slug(folder.section);
         for entry in &folder.entries {
             let wid = format!("nav.sheet.{}", entry.sheet_id.as_str());
-            let bounds = if include_bounds {
-                meta.find_by_widget_id(&wid).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, meta.scale_factor))
-            } else {
-                None
-            };
+            let bounds = lookup_bounds_px(meta, &wid, include_bounds);
             out.push(UiNavigatorSheetNode {
                 widget_id: wid,
                 sheet_id: entry.sheet_id.as_str().to_owned(),
@@ -1533,11 +1496,7 @@ fn build_ui_tree_snapshot_inner(
             for (idx, tab) in rs.tabs.iter().enumerate() {
                 let wid = format!("result.tab.{}", tab.id);
                 if !combined.iter().any(|n| n.widget_id == wid) {
-                    let bounds = if include_bounds {
-                        meta.find_by_widget_id(&wid).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, meta.scale_factor))
-                    } else {
-                        None
-                    };
+                    let bounds = lookup_bounds_px(meta, &wid, include_bounds);
                     combined.push(UiWidgetNode {
                         widget_id: wid,
                         role: String::from("tab"),
@@ -1687,12 +1646,7 @@ fn build_egui_grid_cells_snapshot(
         for (col_idx, var) in mv.variables.iter().enumerate() {
             let wid = format!("formula_bar.open_col.{col_idx}");
             if !egui_grid.iter().any(|n| n.widget_id == wid) {
-                let badge_id = format!("mv_formula.role_badge.{col_idx}");
-                let bounds = if include_bounds {
-                    meta.find_by_widget_id(&badge_id).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, meta.scale_factor))
-                } else {
-                    None
-                };
+                let bounds = lookup_bounds_px(meta, &format!("mv_formula.role_badge.{col_idx}"), include_bounds);
                 egui_grid.push(UiWidgetNode {
                     widget_id: wid,
                     role: String::from("button"),
@@ -1708,63 +1662,27 @@ fn build_egui_grid_cells_snapshot(
     }
 
     if app.grid.formula_bar.active || matches!(ds.archetype, TableArchetype::MultipleVariables(_)) {
-        let active = app.grid.formula_bar.active;
+        let fb = &app.grid.formula_bar;
+        let base_enabled = !ds.frozen && fb.active;
+        let base_reason = if ds.frozen {
+            Some(String::from("sheet is frozen"))
+        } else if !fb.active {
+            Some(String::from("Formula bar is inactive"))
+        } else {
+            None
+        };
+        let commit_reason =
+            base_reason.clone().or_else(|| (!fb.is_valid).then(|| fb.parse_error.clone().unwrap_or_else(|| String::from("Formula is invalid"))));
         let fb_nodes = [
-            (
-                "formula_bar.input",
-                "textbox",
-                "Formula Bar Input",
-                Some(json!(app.grid.formula_bar.input)),
-                !ds.frozen && active,
-                if ds.frozen {
-                    Some(String::from("sheet is frozen"))
-                } else if !active {
-                    Some(String::from("Formula bar is inactive"))
-                } else {
-                    None
-                },
-            ),
-            (
-                "formula_bar.commit",
-                "button",
-                "Apply Formula",
-                None,
-                !ds.frozen && active && app.grid.formula_bar.is_valid,
-                if ds.frozen {
-                    Some(String::from("sheet is frozen"))
-                } else if !active {
-                    Some(String::from("Formula bar is inactive"))
-                } else if !app.grid.formula_bar.is_valid {
-                    app.grid.formula_bar.parse_error.clone().or_else(|| Some(String::from("Formula is invalid")))
-                } else {
-                    None
-                },
-            ),
-            (
-                "formula_bar.cancel",
-                "button",
-                "Cancel Formula",
-                None,
-                !ds.frozen && active,
-                if ds.frozen {
-                    Some(String::from("sheet is frozen"))
-                } else if !active {
-                    Some(String::from("Formula bar is inactive"))
-                } else {
-                    None
-                },
-            ),
+            ("formula_bar.input", "textbox", "Formula Bar Input", Some(json!(fb.input)), base_enabled, base_reason.clone()),
+            ("formula_bar.commit", "button", "Apply Formula", None, base_enabled && fb.is_valid, commit_reason),
+            ("formula_bar.cancel", "button", "Cancel Formula", None, base_enabled, base_reason),
         ];
         for (wid, role, label, val, enabled, disabled_reason) in fb_nodes {
             if let Some(existing) = egui_grid.iter_mut().find(|n| n.widget_id == wid) {
                 existing.enabled = enabled;
                 existing.disabled_reason = disabled_reason;
             } else {
-                let bounds = if include_bounds {
-                    meta.find_by_widget_id(wid).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, meta.scale_factor))
-                } else {
-                    None
-                };
                 egui_grid.push(UiWidgetNode {
                     widget_id: String::from(wid),
                     role: String::from(role),
@@ -1773,7 +1691,7 @@ fn build_egui_grid_cells_snapshot(
                     value: val,
                     enabled,
                     disabled_reason,
-                    bounds,
+                    bounds: lookup_bounds_px(meta, wid, include_bounds),
                 });
             }
         }
@@ -2100,22 +2018,13 @@ fn resolve_menu_command_by_path(app: &UiApp, raw_path: &str, explicit_segs: &[St
         }
     }
 
-    for spec in cmd::registry().specs() {
-        if let Some(tip) = command_tooltip(app, spec.id)
+    for id in cmd::registry().specs().map(|s| s.id).chain(UI_COMMANDS.iter().map(|s| s.id)) {
+        if let Some(tip) = command_tooltip(app, id)
             && ((!tip.menu_path.is_empty() && normalize_menu_path_str(tip.menu_path) == norm_full)
                 || normalize_menu_token(tip.localized_label) == norm_full
                 || normalize_menu_token(tip.label) == norm_full)
         {
-            return Some(spec.id.to_owned());
-        }
-    }
-    for spec in UI_COMMANDS {
-        if let Some(tip) = command_tooltip(app, spec.id)
-            && ((!tip.menu_path.is_empty() && normalize_menu_path_str(tip.menu_path) == norm_full)
-                || normalize_menu_token(tip.localized_label) == norm_full
-                || normalize_menu_token(tip.label) == norm_full)
-        {
-            return Some(spec.id.to_owned());
+            return Some(id.to_owned());
         }
     }
     None
@@ -2350,38 +2259,16 @@ pub fn ensure_widget_scrolled_into_view_state(app: &mut UiApp, metrics: Viewport
         let vp_w = metrics.logical_width as f32;
         #[allow(clippy::cast_possible_truncation)]
         let vp_h = metrics.logical_height as f32;
-        let scrolled = if let Some(coord) = parse_grid_cell_widget_id(wid) {
-            super::data_grid::scroll_cell_into_view(
-                app,
-                &ds,
-                &mut grid_state,
-                layout_metrics,
-                (vp_w, vp_h),
-                super::data_grid::ScrollCellTarget { is_x: false, row: coord.row, col: coord.col, subcol: coord.subcol },
-            )
+        let target = if let Some(coord) = parse_grid_cell_widget_id(wid) {
+            Some(super::data_grid::ScrollCellTarget { is_x: false, row: coord.row, col: coord.col, subcol: coord.subcol })
         } else if let Some(col) = wid.strip_prefix("grid.col_title.").and_then(|s| s.parse::<usize>().ok()) {
-            super::data_grid::scroll_cell_into_view(
-                app,
-                &ds,
-                &mut grid_state,
-                layout_metrics,
-                (vp_w, vp_h),
-                super::data_grid::ScrollCellTarget { is_x: false, row: 0, col, subcol: 0 },
-            )
-        } else if let Some((row, subcol)) =
-            parse_x_cell_widget_id(wid).or_else(|| wid.strip_prefix("grid.x.").and_then(|rest| parse_x_cell_widget_id(&format!("grid.xcell.{rest}"))))
-        {
-            super::data_grid::scroll_cell_into_view(
-                app,
-                &ds,
-                &mut grid_state,
-                layout_metrics,
-                (vp_w, vp_h),
-                super::data_grid::ScrollCellTarget { is_x: true, row, col: 0, subcol },
-            )
+            Some(super::data_grid::ScrollCellTarget { is_x: false, row: 0, col, subcol: 0 })
         } else {
-            false
+            parse_x_cell_widget_id(wid)
+                .or_else(|| wid.strip_prefix("grid.x.").and_then(|rest| parse_x_cell_widget_id(&format!("grid.xcell.{rest}"))))
+                .map(|(row, subcol)| super::data_grid::ScrollCellTarget { is_x: true, row, col: 0, subcol })
         };
+        let scrolled = target.is_some_and(|t| super::data_grid::scroll_cell_into_view(app, &ds, &mut grid_state, layout_metrics, (vp_w, vp_h), t));
         app.egui_views.column_grid = grid_state;
         return scrolled;
     }
@@ -2546,16 +2433,44 @@ pub fn commit_active_grid_inline_edit(app: &mut UiApp) {
     let _ = crate::interaction::commit_inline_edit_if_active(app);
 }
 
-/// Format the JSON response payload for `ui.pointer_gesture` from committed intent outcomes.
-#[must_use]
-pub fn format_pointer_gesture_result(kind: &str, widget_id: Option<&str>, start_pos: Pos2, outcomes: &[UiIntentOutcome]) -> Value {
-    let cmd_ids: Vec<String> = outcomes
+fn collect_outcome_command_ids(outcomes: &[UiIntentOutcome]) -> Vec<String> {
+    outcomes
         .iter()
         .filter_map(|o| match o {
             UiIntentOutcome::Engine { command_id, .. } | UiIntentOutcome::Ui { command_id, .. } => Some(command_id.clone()),
             UiIntentOutcome::ShellUpdated => None,
         })
-        .collect();
+        .collect()
+}
+
+fn merge_outcome_payloads(out: &mut Value, outcomes: &[UiIntentOutcome], skip_keys: &[&str], track_mutated: bool) {
+    let Some(out_obj) = out.as_object_mut() else {
+        return;
+    };
+    for o in outcomes {
+        let val_opt = match o {
+            UiIntentOutcome::Engine { outcome, .. } => {
+                if track_mutated && outcome.mutated {
+                    out_obj.insert(String::from("mutated"), json!(true));
+                }
+                Some(&outcome.payload)
+            }
+            UiIntentOutcome::Ui { result: Some(val), .. } => Some(val),
+            UiIntentOutcome::Ui { result: None, .. } | UiIntentOutcome::ShellUpdated => None,
+        };
+        if let Some(map) = val_opt.and_then(Value::as_object) {
+            for (k, v) in map {
+                if !skip_keys.contains(&k.as_str()) {
+                    out_obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Format the JSON response payload for `ui.pointer_gesture` from committed intent outcomes.
+#[must_use]
+pub fn format_pointer_gesture_result(kind: &str, widget_id: Option<&str>, start_pos: Pos2, outcomes: &[UiIntentOutcome]) -> Value {
     let mut out = json!({
         "handled": true,
         "kind": kind,
@@ -2563,37 +2478,10 @@ pub fn format_pointer_gesture_result(kind: &str, widget_id: Option<&str>, start_
         "widget_id": widget_id,
         "x": f64::from(start_pos.x),
         "y": f64::from(start_pos.y),
-        "commands": cmd_ids,
+        "commands": collect_outcome_command_ids(outcomes),
         "mutated": false,
     });
-    if let Some(out_obj) = out.as_object_mut() {
-        for o in outcomes {
-            match o {
-                UiIntentOutcome::Engine { outcome, .. } => {
-                    if outcome.mutated {
-                        out_obj.insert(String::from("mutated"), json!(true));
-                    }
-                    if let Some(map) = outcome.payload.as_object() {
-                        for (k, v) in map {
-                            if !matches!(k.as_str(), "handled" | "kind" | "action" | "widget_id" | "x" | "y" | "commands") {
-                                out_obj.insert(k.clone(), v.clone());
-                            }
-                        }
-                    }
-                }
-                UiIntentOutcome::Ui { result: Some(val), .. } => {
-                    if let Some(map) = val.as_object() {
-                        for (k, v) in map {
-                            if !matches!(k.as_str(), "handled" | "kind" | "action" | "widget_id" | "x" | "y" | "commands") {
-                                out_obj.insert(k.clone(), v.clone());
-                            }
-                        }
-                    }
-                }
-                UiIntentOutcome::Ui { result: None, .. } | UiIntentOutcome::ShellUpdated => {}
-            }
-        }
-    }
+    merge_outcome_payloads(&mut out, outcomes, &["handled", "kind", "action", "widget_id", "x", "y", "commands"], true);
     out
 }
 
@@ -2738,13 +2626,8 @@ fn dispatch_gui_pointer_gesture(app: &mut UiApp, params: &Value) -> Result<Value
 
     let batches = build_pointer_gesture_batches(&parsed, start_pos, end_pos);
     let (_m2, _ak2, outcomes) = step_headless_batches(app, parsed.metrics, batches)?;
-    if parsed.kind == "right_click"
-        && parsed.widget_id.is_none()
-        && !outcomes.iter().any(|o| !matches!(o, UiIntentOutcome::ShellUpdated))
-        && app.egui_views.column_grid.context_menu.is_none()
-        && app.egui_views.leading_dock.context_menu.is_none()
-    {
-        app.interaction.context_menu_target = None;
+    if parsed.kind == "right_click" && parsed.widget_id.is_none() && !outcomes.iter().any(|o| !matches!(o, UiIntentOutcome::ShellUpdated)) {
+        clear_right_click_miss_context_menu(app);
     }
     Ok(format_pointer_gesture_result(&parsed.kind, parsed.widget_id, start_pos, &outcomes))
 }
@@ -2825,6 +2708,14 @@ pub fn prepare_grid_type_text_target(
     Ok((is_x_cell_target, is_y_cell_target))
 }
 
+const fn key_event(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> egui::Event {
+    egui::Event::Key { key, physical_key: Some(key), pressed, repeat, modifiers }
+}
+
+fn key_tap_events(key: Key, modifiers: Modifiers) -> [egui::Event; 2] {
+    [key_event(key, true, false, modifiers), key_event(key, false, false, modifiers)]
+}
+
 /// Build `egui::Event` batches for `ui.type_text`.
 #[must_use]
 pub fn build_type_text_batches(
@@ -2841,19 +2732,14 @@ pub fn build_type_text_batches(
         return vec![vec![egui::Event::Paste(text.to_owned())]];
     }
     if is_grid_cell && text.is_empty() && (submit || clear_first) {
-        return vec![vec![
-            egui::Event::Key { key: Key::Backspace, physical_key: Some(Key::Backspace), pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            egui::Event::Key { key: Key::Backspace, physical_key: Some(Key::Backspace), pressed: false, repeat: false, modifiers: Modifiers::NONE },
-        ]];
+        return vec![key_tap_events(Key::Backspace, Modifiers::NONE).into()];
     }
     let mut batches = Vec::new();
     if clear_first && (!is_grid_cell || inline_edit_open) {
-        batches.push(vec![
-            egui::Event::Key { key: Key::A, physical_key: Some(Key::A), pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
-            egui::Event::Key { key: Key::A, physical_key: Some(Key::A), pressed: false, repeat: false, modifiers: Modifiers::COMMAND },
-            egui::Event::Key { key: Key::Backspace, physical_key: Some(Key::Backspace), pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            egui::Event::Key { key: Key::Backspace, physical_key: Some(Key::Backspace), pressed: false, repeat: false, modifiers: Modifiers::NONE },
-        ]);
+        let mut clear_batch = Vec::with_capacity(4);
+        clear_batch.extend(key_tap_events(Key::A, Modifiers::COMMAND));
+        clear_batch.extend(key_tap_events(Key::Backspace, Modifiers::NONE));
+        batches.push(clear_batch);
     }
     if !text.is_empty() {
         batches.push(vec![egui::Event::Text(text.to_owned())]);
@@ -2864,10 +2750,7 @@ pub fn build_type_text_batches(
         batches.push(Vec::new());
     }
     if submit {
-        batches.push(vec![
-            egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: false, repeat: false, modifiers: Modifiers::NONE },
-        ]);
+        batches.push(key_tap_events(Key::Enter, Modifiers::NONE).into());
     }
     batches
 }
@@ -2968,8 +2851,8 @@ pub fn parse_press_key_params(params: &Value) -> Result<ParsedPressKeyParams<'_>
 #[must_use]
 pub fn build_press_key_batches(key: Key, modifiers: Modifiers, repeat: bool) -> Vec<Vec<egui::Event>> {
     let mut batches = vec![
-        vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat, modifiers }],
-        vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat, modifiers }],
+        vec![egui::Event::ModifiersChanged(modifiers), key_event(key, true, repeat, modifiers)],
+        vec![egui::Event::ModifiersChanged(modifiers), key_event(key, false, repeat, modifiers)],
     ];
     if !modifiers.is_none() {
         batches.push(vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
@@ -2980,35 +2863,12 @@ pub fn build_press_key_batches(key: Key, modifiers: Modifiers, repeat: bool) -> 
 /// Format the JSON response payload for `ui.press_key`.
 #[must_use]
 pub fn format_press_key_result(key_raw: &str, outcomes: &[UiIntentOutcome]) -> Value {
-    let cmd_ids: Vec<String> = outcomes
-        .iter()
-        .filter_map(|o| match o {
-            UiIntentOutcome::Engine { command_id, .. } | UiIntentOutcome::Ui { command_id, .. } => Some(command_id.clone()),
-            UiIntentOutcome::ShellUpdated => None,
-        })
-        .collect();
-
     let mut out = json!({
         "handled": true,
         "key": key_raw,
-        "commands": cmd_ids,
+        "commands": collect_outcome_command_ids(outcomes),
     });
-    if let Some(out_obj) = out.as_object_mut() {
-        for o in outcomes {
-            let val_opt = match o {
-                UiIntentOutcome::Engine { outcome, .. } => Some(&outcome.payload),
-                UiIntentOutcome::Ui { result: Some(val), .. } => Some(val),
-                UiIntentOutcome::Ui { result: None, .. } | UiIntentOutcome::ShellUpdated => None,
-            };
-            if let Some(map) = val_opt.and_then(Value::as_object) {
-                for (k, v) in map {
-                    if !matches!(k.as_str(), "handled" | "key" | "commands") {
-                        out_obj.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-        }
-    }
+    merge_outcome_payloads(&mut out, outcomes, &["handled", "key", "commands"], false);
     out
 }
 
@@ -3199,7 +3059,7 @@ fn dispatch_gui_switch_tab(app: &mut UiApp, params: &Value) -> Result<Value, Eng
     }
     let parsed = parse_switch_tab_params(params)?;
     if matches!(parsed.target, ParsedSwitchTabTarget::Sheet(_)) {
-        let _ = crate::interaction::commit_inline_edit_if_active(app);
+        commit_active_grid_inline_edit(app);
     }
     if let ParsedSwitchTabTarget::Tab(tab_id) = parsed.target
         && let Some(res) = try_switch_power_wizard_stage(app, tab_id)?
@@ -3624,27 +3484,15 @@ fn handle_shell_global_shortcuts(
     }
 
     let on_result_sheet = crate::interaction::resolve_result_sheet_for_shortcut(app, true).is_some();
-    let on_searchable_sheet = !views.launcher_open
-        && !app.nav.welcome.open
-        && !app.nav.gallery.open
-        && app
-            .document()
-            .active_sheet_id
-            .as_ref()
-            .is_some_and(|id| app.document().data_sheet(id).is_some() || app.document().result_sheet(id).is_some());
-    let active_canvas_target = if !views.launcher_open && !app.nav.welcome.open && !app.nav.gallery.open {
-        let doc = app.document();
-        doc.active_sheet_id.as_ref().filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()).cloned()
-    } else {
-        None
-    };
+    let on_sheet_stage = !views.launcher_open && !app.nav.welcome.open && !app.nav.gallery.open;
+    let doc = app.document();
+    let on_searchable_sheet =
+        on_sheet_stage && doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
+    let active_canvas_target = on_sheet_stage
+        .then(|| doc.active_sheet_id.as_ref().filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()).cloned())
+        .flatten();
 
     let label_has_selection = super::has_label_text_selection(ctx);
-    let has_renderable_figure = !views.launcher_open
-        && !app.nav.welcome.open
-        && !app.nav.gallery.open
-        && (!app.document().graph_sheets.is_empty() || !app.document().layout_sheets.is_empty());
-    let mut slide_copy_triggered = false;
     let mut copy_handled = false;
     let mut paste_handled = false;
 
@@ -3667,7 +3515,7 @@ fn handle_shell_global_shortcuts(
             return false;
         }
         if app.host_draws_menu_bar
-            && !matches!(cmd, "edit.copy" | "edit.paste" | "edit.pasteImage" | "table.paste" | "table.pasteTranspose" | "ui.clipboard.copyForSlides")
+            && !matches!(cmd, "edit.copy" | "edit.paste" | "edit.pasteImage" | "table.paste" | "table.pasteTranspose")
             && (is_desktop_host_routed_command(cmd) || cmd == "app.preferences")
         {
             return false;
@@ -3675,7 +3523,6 @@ fn handle_shell_global_shortcuts(
         match cmd {
             "ui.editParams.open" => on_result_sheet,
             "ui.sheet.find" => on_searchable_sheet,
-            "ui.clipboard.copyForSlides" => has_renderable_figure,
             "edit.paste" | "edit.pasteImage" | "table.paste" => active_canvas_target.is_some(),
             "table.pasteTranspose" => {
                 app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| !ds.frozen)
@@ -3729,12 +3576,7 @@ fn handle_shell_global_shortcuts(
             }
             "edit.copy" => {
                 copy_handled = true;
-                let dpi = ViewportMetrics::new(1.0, 1.0, f64::from(ctx.pixels_per_point())).dpi_for_base(144);
-                intents.push(UiIntent::WorkspaceCopy { dpi });
-            }
-            "ui.clipboard.copyForSlides" => {
-                slide_copy_triggered = true;
-                intents.push(UiIntent::WorkspaceCopyForSlides { dpi: 300 });
+                intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI });
             }
             "edit.paste" | "edit.pasteImage" | "table.paste" => {
                 paste_handled = true;
@@ -3770,40 +3612,12 @@ fn handle_shell_global_shortcuts(
     }
 
     let copy_key_unbound = !label_has_selection
-        && !slide_copy_triggered
         && !copy_handled
         && app.shortcuts.active_combo("edit.copy").is_none_or(|c| c == "Cmd+C")
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::CTRL);
-    let copy_default_bound = copy_key_unbound;
-    let copy_triggered = if label_has_selection {
-        false
-    } else {
-        ctx.input_mut(|i| {
-            let mut hit = false;
-            i.events.retain(|ev| {
-                if matches!(ev, egui::Event::Copy) {
-                    if copy_default_bound {
-                        hit = true;
-                        false
-                    } else {
-                        !(copy_handled || slide_copy_triggered)
-                    }
-                } else {
-                    true
-                }
-            });
-            if copy_key_unbound
-                && (i.consume_key(Modifiers::COMMAND, Key::C) || i.consume_key(Modifiers::CTRL, Key::C) || i.consume_key(Modifiers::MAC_CMD, Key::C))
-            {
-                hit = true;
-            }
-            hit
-        })
-    };
-    if copy_triggered {
-        let dpi = ViewportMetrics::new(1.0, 1.0, f64::from(ctx.pixels_per_point())).dpi_for_base(144);
-        intents.push(UiIntent::WorkspaceCopy { dpi });
+    if !label_has_selection && consume_clipboard_fallback(ctx, Key::C, copy_key_unbound, copy_key_unbound, copy_handled, false) {
+        intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI });
     }
 
     if let Some(target_id) = active_canvas_target {
@@ -3812,31 +3626,32 @@ fn handle_shell_global_shortcuts(
         let paste_key_unbound = paste_default_bound
             && !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::COMMAND)
             && !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::CTRL);
-        let paste_triggered = ctx.input_mut(|i| {
-            let mut hit = false;
-            i.events.retain(|ev| {
-                if matches!(ev, egui::Event::Paste(_)) {
-                    if paste_default_bound {
-                        hit = true;
-                        false
-                    } else {
-                        !paste_handled
-                    }
-                } else {
-                    true
-                }
-            });
-            if paste_key_unbound
-                && (i.consume_key(Modifiers::COMMAND, Key::V) || i.consume_key(Modifiers::CTRL, Key::V) || i.consume_key(Modifiers::MAC_CMD, Key::V))
-            {
-                hit = true;
-            }
-            hit
-        });
-        if paste_triggered {
+        if consume_clipboard_fallback(ctx, Key::V, paste_default_bound, paste_key_unbound, paste_handled, true) {
             intents.push(UiIntent::CanvasPaste { target_sheet_id: target_id, anchor_pt: None });
         }
     }
+}
+
+fn consume_clipboard_fallback(ctx: &egui::Context, key: Key, default_bound: bool, key_unbound: bool, already_handled: bool, is_paste: bool) -> bool {
+    ctx.input_mut(|i| {
+        let mut hit = false;
+        i.events.retain(|ev| {
+            let matches_ev = if is_paste { matches!(ev, egui::Event::Paste(_)) } else { matches!(ev, egui::Event::Copy) };
+            if !matches_ev {
+                return true;
+            }
+            if default_bound {
+                hit = true;
+                false
+            } else {
+                !already_handled
+            }
+        });
+        if key_unbound && (i.consume_key(Modifiers::COMMAND, key) || i.consume_key(Modifiers::CTRL, key) || i.consume_key(Modifiers::MAC_CMD, key)) {
+            hit = true;
+        }
+        hit
+    })
 }
 
 #[cfg(any(test, feature = "test-support"))]

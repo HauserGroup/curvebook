@@ -803,7 +803,7 @@ fn r10_30_human_anova_exports_and_all_tables_csv() -> TestRes {
     assert_file_bytes_eq("Replace (`Dose Groups.csv`)", &gui_dose, &ref_all_tables_dir.join("Dose Groups.csv"))?;
     assert_file_bytes_eq("Replace keeps earlier copy (`Dose Groups-2.csv`)", &gui_dose_copy, &ref_all_tables_dir.join("Dose Groups.csv"))?;
 
-    // Stage 5: Live-edit upstream ANOVA table cell and finish with full 14-locale + parity checks.
+    // Stage 5: Live-edit upstream ANOVA table cell and finish with full Beta-locale + parity checks.
     run.live_edit(LiveEditTarget::sheet_grid_cell(anova_table_id, 0, 2, 0, "35.0"), LiveEditExpectation::scalar_changed(res_id, "F", None, 1.0))?;
 
     run.finish()
@@ -902,7 +902,7 @@ fn r10_34_human_gui_file_extension_naming() -> TestRes {
     run.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE)?;
 
     run.assert_results_up_to_date("R10.34-NAMING")?;
-    run.verify_14_locales("R10.34-NAMING")?;
+    run.verify_beta_locales("R10.34-NAMING")?;
     run.assert_shell_health("R10.34-NAMING")
 }
 
@@ -1017,7 +1017,7 @@ fn s10_6_human_file_merge_project_oracle_badges_and_live_edit() -> TestRes {
     )?;
 
     run.assert_results_up_to_date("S10.6-MERGE-PROJECT")?;
-    run.verify_14_locales("S10.6-MERGE-PROJECT")?;
+    run.verify_beta_locales("S10.6-MERGE-PROJECT")?;
     run.assert_shell_health("S10.6-MERGE-PROJECT")
 }
 
@@ -1204,7 +1204,7 @@ fn s7_human_archive_imported_result_banner_stale_and_undo() -> TestRes {
         format!("S7-IMPORTED-RESULT: restored banner should not be stale: {:?}", restored_banner.label),
     )?;
 
-    run.verify_14_locales("S7-IMPORTED-RESULT")?;
+    run.verify_beta_locales("S7-IMPORTED-RESULT")?;
     run.assert_shell_health("S7-IMPORTED-RESULT")
 }
 
@@ -1472,7 +1472,7 @@ fn s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt() -> Test
         )?;
 
         run.assert_results_up_to_date("S7-PZFX-EXPORT-SKIP-PROMPT")?;
-        run.verify_14_locales("S7-PZFX-EXPORT-SKIP-PROMPT")?;
+        run.verify_beta_locales("S7-PZFX-EXPORT-SKIP-PROMPT")?;
         run.assert_shell_health("S7-PZFX-EXPORT-SKIP-PROMPT")?;
     }
 
@@ -2057,7 +2057,7 @@ fn desktop_workflow_mv_toolbar_and_data_menu_randomize_sample() -> TestRes {
     )?;
 
     run.assert_results_up_to_date("MV-DATA-MENU")?;
-    run.verify_14_locales("MV-DATA-MENU")?;
+    run.verify_beta_locales("MV-DATA-MENU")?;
     run.assert_shell_health("MV-DATA-MENU")
 }
 

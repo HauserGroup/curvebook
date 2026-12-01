@@ -810,7 +810,7 @@ pub enum CurveCalculusOp {
     },
     /// Centered unweighted moving-average smoothing over `window` adjacent points.
     SmoothMovingAverage {
-        /// Positive smoothing window width (`>= 2`).
+        /// Positive smoothing window width (`>= 1`).
         window: usize,
     },
     /// Cleveland (1979) locally weighted scatterplot smoothing (LOWESS).
@@ -3672,6 +3672,22 @@ impl PowerTestFamily {
     pub const fn supports_one_sided(self) -> bool {
         !matches!(self, Self::OneWayAnova | Self::ChiSquare)
     }
+
+    /// Default minimum valid integer primary sample size for this test family.
+    ///
+    /// Note that specific design contexts may permit smaller valid integer `n1` (for example,
+    /// `Correlation` under [`CorrelationPowerMethod::ExactTTransform`] or
+    /// [`CorrelationPowerMethod::ConditionalSlopeT`] allows `n = 3`, and homoscedastic
+    /// `TwoSampleUnpairedT` with effective `n2 >= 2` allows `n1 = 1`).
+    #[must_use]
+    pub const fn min_integer_n(self) -> usize {
+        match self {
+            Self::TwoSampleUnpairedT | Self::TwoSamplePairedT | Self::OneSampleT | Self::OneWayAnova | Self::LogRankSurvival => 2,
+            Self::SimpleLinearRegression => 3,
+            Self::Correlation => 4,
+            Self::TwoProportions | Self::ChiSquare => 1,
+        }
+    }
 }
 
 /// Required-events approximation formula for [`PowerTestFamily::LogRankSurvival`].
@@ -3704,6 +3720,13 @@ pub enum PowerTailMode {
     TwoSided,
     /// Directional one-sided rejection region at full `alpha` (rejected for omnibus `F` / `chi^2` families).
     OneSided(PowerOneSidedDirection),
+}
+
+impl PowerTailMode {
+    /// Convenience constant for upper-tail one-sided tests (`H1: effect > 0`).
+    pub const ONE_SIDED_GREATER: Self = Self::OneSided(PowerOneSidedDirection::Greater);
+    /// Convenience constant for lower-tail one-sided tests (`H1: effect < 0`).
+    pub const ONE_SIDED_LESS: Self = Self::OneSided(PowerOneSidedDirection::Less);
 }
 
 /// Target unknown quantity solved by a power analysis specification.

@@ -262,7 +262,7 @@ fn r13_7_clipboard_paste_handles_shift_aspect_rotation_format_image_and_non_expo
 }
 
 #[test]
-fn r13_8_p2_14_beta_locales_3_themes_2_sizes_2_dpis_and_modal_capture() -> TestRes {
+fn r13_8_p2_beta_locales_3_themes_2_sizes_2_dpis_and_modal_capture() -> TestRes {
     let (mut base_app, clip) = build_seeded_project()?;
     clip.seed_image_bytes(encode_synthetic_png_bytes(32, 16)?);
     run_cmd(&mut base_app, "edit.pasteResultTable", json!({ "source_sheet_id": "res-lin", "target_sheet_id": "g-xy" }))?;

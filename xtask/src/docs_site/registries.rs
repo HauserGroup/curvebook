@@ -16,7 +16,7 @@ use curvebook_palette::{ColormapId, PaletteId};
 use curvebook_stats::power::PowerTestFamily;
 use curvebook_ui_egui::dialogs_canvas::{ANALYSIS_CATALOG, GRAPH_TYPE_OPTIONS};
 use curvebook_ui_egui::i18n::LOCALES;
-use curvebook_ui_egui::menus::UI_COMMANDS;
+use curvebook_ui_egui::menus::{ShortcutRegistry, UI_COMMANDS, format_shortcut_for_os};
 
 use super::markdown::{TocHeading, escape_html as eh, github_slug, render_math_html};
 
@@ -45,6 +45,7 @@ pub struct AzEntry {
 pub struct ExpectedCoverage {
     pub engine_commands: Vec<String>,
     pub ui_commands: Vec<String>,
+    pub ui_shortcuts: Vec<String>,
     pub mcp_tools: Vec<String>,
     pub mcp_prompts: Vec<String>,
     pub cli_commands: Vec<String>,
@@ -72,6 +73,7 @@ pub fn generate_registry_pages(root: &Path, defined_analysis_anchors: &BTreeSet<
         build_formats_page(root, &mut az, &mut expected)?,
         build_graphs_page(&mut az, &mut expected),
         build_mcp_page(&mut az, &mut expected),
+        build_shortcuts_page(&mut az, &mut expected),
         build_tables_page(defined_analysis_anchors, &mut az, &mut expected),
     ];
     Ok(RegistryBundle { pages, az_entries: az, expected })
@@ -195,6 +197,104 @@ fn build_commands_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -
         "Engine and UI command registry",
         "Complete registry of CurveBook engine commands, JSON input schemas, effect masks, and UI commands.",
         "registry/commands.html",
+        toc,
+        body,
+    )
+}
+
+fn build_shortcuts_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> RegistryPageSpec {
+    let reg = ShortcutRegistry::new();
+    let ui_with_shortcut: Vec<_> = UI_COMMANDS.iter().filter(|u| !u.shortcut.trim().is_empty()).collect();
+    let engine_with_shortcut: Vec<_> = curvebook_engine::cmd::registry().specs().filter(|s| !s.shortcut.trim().is_empty()).collect();
+    let host_app_shortcuts: Vec<_> = ["app.preferences", "window.close", "app.quit"]
+        .into_iter()
+        .filter_map(|id| reg.get(id).filter(|b| !b.default_combo.trim().is_empty()))
+        .collect();
+    let total_shortcuts = ui_with_shortcut.len() + engine_with_shortcut.len() + host_app_shortcuts.len();
+    let (mut toc, mut body) = (Vec::new(), String::with_capacity(24_576));
+    let _ = writeln!(
+        body,
+        "<p class=\"lead\">Auto-generated keyboard shortcuts and desktop actions compiled directly from <code>UI_COMMANDS</code> (<strong>{}</strong> desktop commands, <strong>{}</strong> default shortcuts total across UI, project, and analysis commands).</p>\n<p>See <a href=\"../using-the-app.html\">Using the desktop application</a> for workspace navigation and <a href=\"../settings.html\">Settings, shortcuts and languages</a> to customize bindings.</p>",
+        UI_COMMANDS.len(),
+        total_shortcuts
+    );
+
+    push_heading(&mut toc, &mut body, 2, "desktop-ui-shortcuts", "Desktop Workspace & Dialog Shortcuts (UI_COMMANDS)");
+    write_table(&mut body, &["Action", "macOS", "Windows / Linux", "Command ID", "Description"], |body| {
+        for ui in &ui_with_shortcut {
+            let anchor = format!("shortcut-{}", kebab_id(ui.id).replace('_', "-"));
+            expected.ui_shortcuts.push(anchor.clone());
+            push_az(az, format!("{} ({})", ui.label, ui.shortcut), "Keyboard Shortcut", format!("registry/shortcuts.html#{anchor}"));
+            let mac = format_shortcut_for_os(ui.shortcut, true);
+            let win = format_shortcut_for_os(ui.shortcut, false);
+            write_tr(body, Some(&anchor), &[&eh(ui.label), &code(&mac), &code(&win), &code(ui.id), &eh(ui.beginner)]);
+        }
+    });
+
+    push_heading(&mut toc, &mut body, 2, "engine-and-app-shortcuts", "Project, Editing & Analysis Shortcuts");
+    write_table(&mut body, &["Action", "macOS", "Windows / Linux", "Menu", "Command ID"], |body| {
+        for spec in &engine_with_shortcut {
+            let anchor = format!("shortcut-{}", kebab_id(spec.id).replace('_', "-"));
+            expected.ui_shortcuts.push(anchor.clone());
+            push_az(az, format!("{} ({})", spec.label, spec.shortcut), "Keyboard Shortcut", format!("registry/shortcuts.html#{anchor}"));
+            let mac = format_shortcut_for_os(spec.shortcut, true);
+            let win = format_shortcut_for_os(spec.shortcut, false);
+            let menu = if spec.menu_path.is_empty() { "—" } else { spec.menu_path };
+            write_tr(body, Some(&anchor), &[&eh(spec.label), &code(&mac), &code(&win), &eh(menu), &code(spec.id)]);
+        }
+        for b in &host_app_shortcuts {
+            let anchor = format!("shortcut-{}", kebab_id(&b.command_id).replace('_', "-"));
+            expected.ui_shortcuts.push(anchor.clone());
+            push_az(az, format!("{} ({})", b.label, b.default_combo), "Keyboard Shortcut", format!("registry/shortcuts.html#{anchor}"));
+            let mac = format_shortcut_for_os(&b.default_combo, true);
+            let win = format_shortcut_for_os(&b.default_combo, false);
+            let menu = match b.command_id.as_str() {
+                "app.preferences" => "CurveBook / Edit › Settings",
+                "window.close" => "File › Close Window",
+                "app.quit" => "CurveBook / File › Quit",
+                _ => "—",
+            };
+            write_tr(body, Some(&anchor), &[&eh(&b.label), &code(&mac), &code(&win), &eh(menu), &code(&b.command_id)]);
+        }
+    });
+
+    push_heading(&mut toc, &mut body, 2, "all-ui-commands", "All Desktop UI Commands (UI_COMMANDS)");
+    write_table(&mut body, &["Action", "Default Shortcut", "Command ID", "Description"], |body| {
+        for ui in UI_COMMANDS {
+            let sc = if ui.shortcut.trim().is_empty() {
+                String::from("—")
+            } else {
+                format!("{} / {}", code(&format_shortcut_for_os(ui.shortcut, true)), code(&format_shortcut_for_os(ui.shortcut, false)))
+            };
+            write_tr(body, None, &[&eh(ui.label), &sc, &code(ui.id), &eh(ui.beginner)]);
+        }
+    });
+
+    push_heading(&mut toc, &mut body, 2, "navigation-and-accessibility-keys", "Navigation & Accessibility Keys");
+    write_table(&mut body, &["Key", "Where it works", "Behavior"], |body| {
+        for &(key, scope, desc) in &[
+            (
+                "F6 / Shift+F6",
+                "Workspace",
+                "Cycle keyboard focus forward or backward between Navigator, main sheet/canvas, Family Strip, and Format Inspector.",
+            ),
+            ("Tab / Shift+Tab", "Grids & dialogs", "Move to the next or previous cell or interactive dialog control."),
+            ("Arrow keys", "Data & result grids", "Move the active cell selection across rows and columns."),
+            (
+                "Enter / Escape",
+                "Grids & dialogs",
+                "Commit the active cell edit or confirm the primary dialog action; Escape cancels edits or closes popups.",
+            ),
+            ("Shift + Drag", "Graph & layout images", "Unlock image aspect ratio while resizing, or snap rotation to 15° increments."),
+        ] {
+            write_tr(body, None, &[&code(key), &eh(scope), &eh(desc)]);
+        }
+    });
+
+    reg_page(
+        "Keyboard shortcuts and UI commands",
+        "Auto-generated CurveBook keyboard shortcuts and desktop UI commands compiled from UI_COMMANDS and the command registry.",
+        "registry/shortcuts.html",
         toc,
         body,
     )

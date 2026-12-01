@@ -28,6 +28,7 @@ pub struct HostPrefFingerprint {
     pub ui_scale_bits: u32,
     pub shortcuts_json: Option<String>,
     pub workspace_layout: crate::WorkspaceLayoutFingerprint,
+    pub recent_items: crate::RecentItemsPreferences,
 }
 
 /// Capture the current preference fingerprint for `app`.
@@ -39,6 +40,7 @@ pub fn capture_pref_fingerprint(app: &UiApp) -> HostPrefFingerprint {
         ui_scale_bits: app.ui_scale().to_bits(),
         shortcuts_json: app.shortcuts.export_overrides_json().ok(),
         workspace_layout: app.workspace_layout_preferences().fingerprint(),
+        recent_items: app.recent_items().clone(),
     }
 }
 
@@ -124,7 +126,6 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.split.set"
             | "ui.grid.selectRange"
             | "ui.clipboard.copy"
-            | "ui.clipboard.copyForSlides"
             | "ui.export.figure"
             | "ui.navigator.toggle"
             | "ui.inspector.toggle"
@@ -904,8 +905,12 @@ where
             })
         }
         ActiveDialog::ChangeGraphType { .. } => {
-            let intents = app.canvas_dialogs.change_graph_type.commit_intents(app.document());
-            commit_modal_intent_batch(app, intents.into_iter().map(|i| (i.command_id, i.params)), "dialog.change_graph_type_committed")
+            let intent = app
+                .canvas_dialogs
+                .change_graph_type
+                .commit_intent_for_doc(Some(app.document()))
+                .ok_or_else(|| String::from("no graph preset selected for Change Graph Type"))?;
+            commit_modal_intent(app, &intent.command_id, intent.params, "dialog.change_graph_type_committed")
         }
         ActiveDialog::PairwiseComparisons { .. } => {
             let intents = app.canvas_dialogs.pairwise.commit_intents();

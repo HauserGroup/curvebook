@@ -145,6 +145,7 @@ pub enum UiIntent {
         text: String,
     },
     OpenProjectFile,
+    ClearRecentItems,
     CopyResultTable {
         sheet_id: SheetId,
         force_full: bool,
@@ -359,9 +360,6 @@ pub enum UiIntent {
         text: String,
     },
     WorkspaceCopy {
-        dpi: u16,
-    },
-    WorkspaceCopyForSlides {
         dpi: u16,
     },
     SyncResultSelection {

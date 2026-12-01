@@ -306,7 +306,8 @@ pub(crate) fn parse_declared_encoding_name(raw: &str) -> Result<DeclaredEncoding
 
 /// Extract the `encoding="..."` / `encoding='...'` value from a leading ASCII `<?xml ... ?>`
 /// declaration, if present.
-pub(crate) fn extract_xml_decl_encoding(bytes: &[u8]) -> Option<String> {
+#[must_use]
+pub fn extract_xml_decl_encoding(bytes: &[u8]) -> Option<String> {
     let after_prefix = bytes.strip_prefix(b"<?xml")?;
     let first = *after_prefix.first()?;
     if !is_ascii_xml_ws(first) {
@@ -363,11 +364,30 @@ fn skip_ascii_xml_ws(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
-/// Incremental single-byte (`ISO-8859-1`, `Windows-1252`, `MacRoman`) to UTF-8 [`BufRead`] adapter.
+/// Lossily decode Windows-1252 bytes into UTF-8 using the canonical `CP1252.TXT` mapping,
+/// preserving the five undefined C1 bytes (`0x81`, `0x8D`, `0x8F`, `0x90`, `0x9D`) as their
+/// numeric Unicode scalar values (`U+0081`, etc.).
+#[must_use]
+pub fn decode_windows_1252_lossy(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        let ch = if b < 0x80 { char::from(b) } else { CP1252_HIGH.get(usize::from(b - 0x80)).copied().flatten().unwrap_or_else(|| char::from(b)) };
+        out.push(ch);
+    }
+    out
+}
+
+const STREAM_CHUNK_CAPACITY: usize = 4096;
+
+/// Incremental non-UTF-8 (`ISO-8859-1`, `Windows-1252`, `MacRoman`, `UTF-16LE`, `UTF-16BE`) to
+/// UTF-8 [`BufRead`] adapter.
 ///
-/// Uses the same `<` / `>` chunk-boundary rule as [`Utf16ToUtf8Reader`] so trailing bytes past
-/// `</Root>` are never decoded and raw byte offsets at tag boundaries stay exact.
-pub(crate) struct SingleByteToUtf8Reader<'a> {
+/// Stops refilling immediately after emitting `>` (`U+003E`) and immediately before emitting `<`
+/// (`U+003C`) when the internal buffer is non-empty, guaranteeing:
+/// 1. Exact raw input byte positions at every element tag boundary (`raw_input_pos()` and
+///    `last_chunk_start_input_pos()`), and
+/// 2. Zero bytes of trailing data past `</Root>` are ever read or decoded.
+pub(crate) struct EncodedXmlReader<'a> {
     input: &'a [u8],
     input_pos: usize,
     chunk_start_input_pos: usize,
@@ -381,198 +401,13 @@ pub(crate) struct SingleByteToUtf8Reader<'a> {
     decode_error: Option<FormatError>,
 }
 
-impl<'a> SingleByteToUtf8Reader<'a> {
+impl<'a> EncodedXmlReader<'a> {
     pub(crate) fn new(input: &'a [u8], encoding: XmlEncoding) -> Self {
         Self {
             input,
             input_pos: 0,
             chunk_start_input_pos: 0,
             encoding,
-            buf: Vec::with_capacity(STREAM_CHUNK_CAPACITY),
-            buf_pos: 0,
-            text_event_cap: None,
-            event_utf8_bytes: 0,
-            event_started: false,
-            event_is_markup: false,
-            decode_error: None,
-        }
-    }
-
-    pub(crate) fn begin_event(&mut self, text_event_cap: Option<(usize, usize)>) {
-        self.text_event_cap = text_event_cap;
-        let rem = self.buf.get(self.buf_pos..).unwrap_or_default();
-        if let Some(&first) = rem.first() {
-            self.event_started = true;
-            self.event_is_markup = matches!(first, b'<' | b'&');
-            self.event_utf8_bytes = if self.event_is_markup { 0 } else { rem.len() };
-        } else {
-            self.event_started = false;
-            self.event_is_markup = false;
-            self.event_utf8_bytes = 0;
-        }
-    }
-
-    pub(crate) const fn raw_input_pos(&self) -> usize {
-        self.input_pos
-    }
-
-    pub(crate) const fn last_chunk_start_input_pos(&self) -> usize {
-        self.chunk_start_input_pos
-    }
-
-    pub(crate) fn take_error(&mut self) -> Option<FormatError> {
-        self.decode_error.take()
-    }
-
-    fn decode_byte(&self, byte: u8, offset: usize) -> Result<char, FormatError> {
-        if byte < 0x80 {
-            return Ok(char::from(byte));
-        }
-        match self.encoding {
-            XmlEncoding::Iso8859_1 => Ok(char::from(byte)),
-            XmlEncoding::Windows1252 => CP1252_HIGH
-                .get(usize::from(byte - 0x80))
-                .copied()
-                .flatten()
-                .ok_or_else(|| FormatError::XmlParse { offset, reason: format!("undefined Windows-1252 byte 0x{byte:02X}") }),
-            XmlEncoding::MacRoman => MAC_ROMAN_HIGH
-                .get(usize::from(byte - 0x80))
-                .copied()
-                .ok_or_else(|| FormatError::XmlParse { offset, reason: format!("invalid MacRoman byte 0x{byte:02X}") }),
-            XmlEncoding::Utf8 | XmlEncoding::Utf16Le | XmlEncoding::Utf16Be => Ok(char::from(byte)),
-        }
-    }
-
-    fn refill(&mut self) -> io::Result<()> {
-        self.buf.clear();
-        self.buf_pos = 0;
-        self.chunk_start_input_pos = self.input_pos;
-
-        while self.buf.len() + 4 <= STREAM_CHUNK_CAPACITY {
-            let Some(&byte) = self.input.get(self.input_pos) else {
-                break;
-            };
-            if (byte == b'<' || (byte == b'&' && !self.event_is_markup)) && !self.buf.is_empty() {
-                break;
-            }
-            let ch = match self.decode_byte(byte, self.input_pos) {
-                Ok(ch) => ch,
-                Err(err) => {
-                    self.decode_error = Some(err);
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid single-byte XML character"));
-                }
-            };
-            if !self.event_started {
-                self.event_started = true;
-                self.event_is_markup = matches!(byte, b'<' | b'&');
-            }
-            let mut enc = [0_u8; 4];
-            let encoded = ch.encode_utf8(&mut enc);
-            if !self.event_is_markup
-                && let Some((remaining_dom, dom_cap)) = self.text_event_cap
-            {
-                let next_event = self.event_utf8_bytes.saturating_add(encoded.len());
-                if next_event > remaining_dom {
-                    let attempted = dom_cap.saturating_sub(remaining_dom).saturating_add(next_event);
-                    self.decode_error = Some(FormatError::XmlParse {
-                        offset: self.input_pos,
-                        reason: format!("parsed XML DOM byte length {attempted} exceeds limit {dom_cap}"),
-                    });
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "parsed XML DOM byte length limit exceeded"));
-                }
-                self.event_utf8_bytes = next_event;
-            }
-            self.input_pos += 1;
-            self.buf.extend_from_slice(encoded.as_bytes());
-            if byte == b'>' || (byte == b';' && self.event_is_markup && self.buf.first() == Some(&b'&')) {
-                break;
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Read for SingleByteToUtf8Reader<'_> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let available = self.fill_buf()?;
-        let count = available.len().min(out.len());
-        if let (Some(dst), Some(src)) = (out.get_mut(..count), available.get(..count)) {
-            dst.copy_from_slice(src);
-        }
-        self.consume(count);
-        Ok(count)
-    }
-}
-
-impl BufRead for SingleByteToUtf8Reader<'_> {
-    fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        if self.buf_pos >= self.buf.len() {
-            self.refill()?;
-        }
-        Ok(self.buf.get(self.buf_pos..).unwrap_or_default())
-    }
-
-    fn consume(&mut self, amt: usize) {
-        self.buf_pos = self.buf_pos.saturating_add(amt).min(self.buf.len());
-    }
-}
-
-/// Check whether a raw trailing slice after the root element consists solely of XML 1.0
-/// whitespace (`#x20 | #x9 | #xD | #xA`) in `encoding`, stopping immediately at the first
-/// non-whitespace byte without decoding the tail.
-pub(crate) fn tail_is_only_xml_whitespace(tail: &[u8], encoding: XmlEncoding) -> bool {
-    match encoding {
-        XmlEncoding::Utf8 | XmlEncoding::Iso8859_1 | XmlEncoding::Windows1252 | XmlEncoding::MacRoman => tail.iter().all(|&b| is_ascii_xml_ws(b)),
-        XmlEncoding::Utf16Le | XmlEncoding::Utf16Be => {
-            if !tail.len().is_multiple_of(2) {
-                return false;
-            }
-            let mut idx = 0_usize;
-            while idx + 1 < tail.len() {
-                let (Some(&b0), Some(&b1)) = (tail.get(idx), tail.get(idx + 1)) else {
-                    return false;
-                };
-                let unit = if encoding == XmlEncoding::Utf16Be { u16::from_be_bytes([b0, b1]) } else { u16::from_le_bytes([b0, b1]) };
-                if !matches!(unit, 0x0020 | 0x0009 | 0x000A | 0x000D) {
-                    return false;
-                }
-                idx += 2;
-            }
-            true
-        }
-    }
-}
-
-/// Incremental UTF-16LE / UTF-16BE to UTF-8 [`BufRead`] adapter.
-///
-/// Stops refilling immediately after emitting `>` (`U+003E`) and immediately before emitting `<`
-/// (`U+003C`) when the internal buffer is non-empty, guaranteeing:
-/// 1. Exact raw UTF-16 byte positions at every element tag boundary (`raw_input_pos()` and
-///    `last_chunk_start_input_pos()`), and
-/// 2. Zero bytes of trailing data past `</Root>` are ever read or decoded.
-pub(crate) struct Utf16ToUtf8Reader<'a> {
-    input: &'a [u8],
-    input_pos: usize,
-    chunk_start_input_pos: usize,
-    big_endian: bool,
-    buf: Vec<u8>,
-    buf_pos: usize,
-    text_event_cap: Option<(usize, usize)>,
-    event_utf8_bytes: usize,
-    event_started: bool,
-    event_is_markup: bool,
-    decode_error: Option<FormatError>,
-}
-
-const STREAM_CHUNK_CAPACITY: usize = 4096;
-
-impl<'a> Utf16ToUtf8Reader<'a> {
-    pub(crate) fn new(input: &'a [u8], big_endian: bool) -> Self {
-        Self {
-            input,
-            input_pos: 0,
-            chunk_start_input_pos: 0,
-            big_endian,
             buf: Vec::with_capacity(STREAM_CHUNK_CAPACITY),
             buf_pos: 0,
             text_event_cap: None,
@@ -609,69 +444,60 @@ impl<'a> Utf16ToUtf8Reader<'a> {
         self.chunk_start_input_pos
     }
 
-    /// Take any stored structured UTF-16 decoding error.
+    /// Take any stored structured decoding error.
     pub(crate) fn take_error(&mut self) -> Option<FormatError> {
         self.decode_error.take()
     }
 
-    fn read_unit(&self, pos: usize) -> Option<u16> {
+    fn read_utf16_unit(&self, pos: usize) -> Option<u16> {
         let (&b0, &b1) = (self.input.get(pos)?, self.input.get(pos + 1)?);
-        Some(if self.big_endian { u16::from_be_bytes([b0, b1]) } else { u16::from_le_bytes([b0, b1]) })
+        Some(if self.encoding == XmlEncoding::Utf16Be { u16::from_be_bytes([b0, b1]) } else { u16::from_le_bytes([b0, b1]) })
     }
 
-    fn refill(&mut self) -> io::Result<()> {
-        self.buf.clear();
-        self.buf_pos = 0;
-        self.chunk_start_input_pos = self.input_pos;
-
-        while self.buf.len() + 4 <= STREAM_CHUNK_CAPACITY {
-            if self.input_pos >= self.input.len() {
-                break;
-            }
+    fn peek_next_ascii_or_eof(&mut self) -> io::Result<Option<Option<u8>>> {
+        if self.input_pos >= self.input.len() {
+            return Ok(None);
+        }
+        if self.encoding.is_utf16() {
             if self.input_pos + 1 >= self.input.len() {
                 self.decode_error =
                     Some(FormatError::XmlParse { offset: self.input_pos, reason: String::from("truncated trailing byte in UTF-16 XML stream") });
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated UTF-16 stream"));
             }
-            let Some(unit) = self.read_unit(self.input_pos) else {
-                break;
+            let Some(unit) = self.read_utf16_unit(self.input_pos) else {
+                return Ok(None);
             };
-            if (unit == u16::from(b'<') || (unit == u16::from(b'&') && !self.event_is_markup)) && !self.buf.is_empty() {
-                break;
-            }
-            let char_offset = self.input_pos;
-            let ch = self.decode_next_char(unit)?;
-            if !self.event_started {
-                self.event_started = true;
-                self.event_is_markup = unit == u16::from(b'<') || unit == u16::from(b'&');
-            }
-            let mut enc = [0_u8; 4];
-            let encoded = ch.encode_utf8(&mut enc);
-            if !self.event_is_markup
-                && let Some((remaining_dom, dom_cap)) = self.text_event_cap
-            {
-                let next_event = self.event_utf8_bytes.saturating_add(encoded.len());
-                if next_event > remaining_dom {
-                    let attempted = dom_cap.saturating_sub(remaining_dom).saturating_add(next_event);
-                    self.decode_error = Some(FormatError::XmlParse {
-                        offset: char_offset,
-                        reason: format!("parsed XML DOM byte length {attempted} exceeds limit {dom_cap}"),
-                    });
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "parsed XML DOM byte length limit exceeded"));
-                }
-                self.event_utf8_bytes = next_event;
-            }
-            self.buf.extend_from_slice(encoded.as_bytes());
-            if unit == u16::from(b'>') || (unit == u16::from(b';') && self.event_is_markup && self.buf.first() == Some(&b'&')) {
-                break;
-            }
+            Ok(Some((unit < 0x80).then_some(unit as u8)))
+        } else {
+            let Some(&byte) = self.input.get(self.input_pos) else {
+                return Ok(None);
+            };
+            Ok(Some((byte < 0x80).then_some(byte)))
         }
-        Ok(())
     }
 
-    fn decode_next_char(&mut self, unit: u16) -> io::Result<char> {
+    fn decode_single_byte(&self, byte: u8, offset: usize) -> Result<char, FormatError> {
+        if byte < 0x80 {
+            return Ok(char::from(byte));
+        }
+        match self.encoding {
+            XmlEncoding::Iso8859_1 => Ok(char::from(byte)),
+            XmlEncoding::Windows1252 => CP1252_HIGH
+                .get(usize::from(byte - 0x80))
+                .copied()
+                .flatten()
+                .ok_or_else(|| FormatError::XmlParse { offset, reason: format!("undefined Windows-1252 byte 0x{byte:02X}") }),
+            XmlEncoding::MacRoman => MAC_ROMAN_HIGH
+                .get(usize::from(byte - 0x80))
+                .copied()
+                .ok_or_else(|| FormatError::XmlParse { offset, reason: format!("invalid MacRoman byte 0x{byte:02X}") }),
+            XmlEncoding::Utf8 | XmlEncoding::Utf16Le | XmlEncoding::Utf16Be => Ok(char::from(byte)),
+        }
+    }
+
+    fn decode_next_utf16_char(&mut self, unit: u16) -> io::Result<char> {
         if (0xD800..=0xDBFF).contains(&unit) {
-            let Some(low) = self.read_unit(self.input_pos + 2) else {
+            let Some(low) = self.read_utf16_unit(self.input_pos + 2) else {
                 self.decode_error =
                     Some(FormatError::XmlParse { offset: self.input_pos, reason: format!("unpaired UTF-16 high surrogate 0x{unit:04X}") });
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "unpaired UTF-16 high surrogate"));
@@ -700,9 +526,77 @@ impl<'a> Utf16ToUtf8Reader<'a> {
             Ok(ch)
         }
     }
+
+    fn decode_next_char(&mut self) -> io::Result<char> {
+        if self.encoding.is_utf16() {
+            let Some(unit) = self.read_utf16_unit(self.input_pos) else {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected EOF in UTF-16 stream"));
+            };
+            self.decode_next_utf16_char(unit)
+        } else {
+            let Some(&byte) = self.input.get(self.input_pos) else {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected EOF in single-byte stream"));
+            };
+            match self.decode_single_byte(byte, self.input_pos) {
+                Ok(ch) => {
+                    self.input_pos += 1;
+                    Ok(ch)
+                }
+                Err(err) => {
+                    self.decode_error = Some(err);
+                    Err(io::Error::new(io::ErrorKind::InvalidData, "invalid single-byte XML character"))
+                }
+            }
+        }
+    }
+
+    fn refill(&mut self) -> io::Result<()> {
+        self.buf.clear();
+        self.buf_pos = 0;
+        self.chunk_start_input_pos = self.input_pos;
+
+        while self.buf.len() + 4 <= STREAM_CHUNK_CAPACITY {
+            let Some(next_ascii) = self.peek_next_ascii_or_eof()? else {
+                break;
+            };
+            if let Some(byte) = next_ascii
+                && (byte == b'<' || (byte == b'&' && !self.event_is_markup))
+                && !self.buf.is_empty()
+            {
+                break;
+            }
+            let char_offset = self.input_pos;
+            let ch = self.decode_next_char()?;
+            if !self.event_started {
+                self.event_started = true;
+                self.event_is_markup = matches!(ch, '<' | '&');
+            }
+            let mut enc = [0_u8; 4];
+            let encoded = ch.encode_utf8(&mut enc);
+            if !self.event_is_markup
+                && let Some((remaining_dom, dom_cap)) = self.text_event_cap
+            {
+                let next_event = self.event_utf8_bytes.saturating_add(encoded.len());
+                if next_event > remaining_dom {
+                    let attempted = dom_cap.saturating_sub(remaining_dom).saturating_add(next_event);
+                    self.decode_error = Some(FormatError::XmlParse {
+                        offset: char_offset,
+                        reason: format!("parsed XML DOM byte length {attempted} exceeds limit {dom_cap}"),
+                    });
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "parsed XML DOM byte length limit exceeded"));
+                }
+                self.event_utf8_bytes = next_event;
+            }
+            self.buf.extend_from_slice(encoded.as_bytes());
+            if ch == '>' || (ch == ';' && self.event_is_markup && self.buf.first() == Some(&b'&')) {
+                break;
+            }
+        }
+        Ok(())
+    }
 }
 
-impl Read for Utf16ToUtf8Reader<'_> {
+impl Read for EncodedXmlReader<'_> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let available = self.fill_buf()?;
         let count = available.len().min(out.len());
@@ -714,7 +608,7 @@ impl Read for Utf16ToUtf8Reader<'_> {
     }
 }
 
-impl BufRead for Utf16ToUtf8Reader<'_> {
+impl BufRead for EncodedXmlReader<'_> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         if self.buf_pos >= self.buf.len() {
             self.refill()?;
@@ -724,5 +618,31 @@ impl BufRead for Utf16ToUtf8Reader<'_> {
 
     fn consume(&mut self, amt: usize) {
         self.buf_pos = self.buf_pos.saturating_add(amt).min(self.buf.len());
+    }
+}
+
+/// Check whether a raw trailing slice after the root element consists solely of XML 1.0
+/// whitespace (`#x20 | #x9 | #xD | #xA`) in `encoding`, stopping immediately at the first
+/// non-whitespace byte without decoding the tail.
+pub(crate) fn tail_is_only_xml_whitespace(tail: &[u8], encoding: XmlEncoding) -> bool {
+    match encoding {
+        XmlEncoding::Utf8 | XmlEncoding::Iso8859_1 | XmlEncoding::Windows1252 | XmlEncoding::MacRoman => tail.iter().all(|&b| is_ascii_xml_ws(b)),
+        XmlEncoding::Utf16Le | XmlEncoding::Utf16Be => {
+            if !tail.len().is_multiple_of(2) {
+                return false;
+            }
+            let mut idx = 0_usize;
+            while idx + 1 < tail.len() {
+                let (Some(&b0), Some(&b1)) = (tail.get(idx), tail.get(idx + 1)) else {
+                    return false;
+                };
+                let unit = if encoding == XmlEncoding::Utf16Be { u16::from_be_bytes([b0, b1]) } else { u16::from_le_bytes([b0, b1]) };
+                if !matches!(unit, 0x0020 | 0x0009 | 0x000A | 0x000D) {
+                    return false;
+                }
+                idx += 2;
+            }
+            true
+        }
     }
 }

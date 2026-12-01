@@ -5,7 +5,7 @@
 Use CurveBook to enter lab data, run statistical tests and curve fits, and build multi-panel figures, all offline. To install CurveBook or check your download first, see [Getting started and installation](get-started.md).
 
 > [!NOTE]
-> **About this Beta guide:** This page introduces the main workspace and dialogs. A full menu-by-menu guide and tutorials will follow after the Beta.
+> **Want the full menu-by-menu guide?** This page is a quick tour. For workspace panes, sheet management, every menu and dialog, accessibility, and auto-generated keyboard shortcuts, see [Using the desktop application](using-the-app.md) and the [Keyboard shortcuts registry](registry/shortcuts.html).
 
 ---
 

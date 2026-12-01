@@ -30,6 +30,7 @@ mod dialogs_canvas;
 mod feedback_github_issue;
 mod frequency_histogram_ui;
 mod gap_desktop_ui_fixes;
+mod graph_presets;
 mod helpers;
 mod i18n_theme;
 mod interaction_hidpi_qol;

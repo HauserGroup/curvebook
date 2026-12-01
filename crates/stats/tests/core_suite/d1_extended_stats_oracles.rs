@@ -1197,3 +1197,77 @@ fn oracle_nist_gear_dat_levene_bartlett_and_anova() {
     assert_approx_eq(aov.df_within, 90.0, 1e-15, 0.0, "GEAR.DAT ANOVA df2");
     assert_approx_eq(aov.p_value, 2.266_081_927_864e-2, 1e-10, 1e-10, "GEAR.DAT ANOVA p");
 }
+
+#[test]
+fn oracle_published_steiger_2004_and_keuls_1952_worked_examples() {
+    let conf_90 = ConfidenceLevel::new(90.0).unwrap();
+
+    // 1. Steiger (2004, Psychol. Methods 9(2):164-182), Example 4 (p. 169):
+    // 5-group one-way ANOVA, n = 11 (N = 55), F(4, 50) = 11.221 => 90% CI on omega^2 = [0.261, 0.565].
+    let ex4 = curvebook_stats::anova::compute_anova_effect_sizes_for_n(4.0 * 11.221, 50.0, 4.0 * 11.221 + 50.0, 4.0, 50.0, 55, conf_90);
+    let (lo4, hi4) = ex4.partial_eta_squared_ci.expect("Steiger Ex 4 CI");
+    assert_approx_eq(lo4, 0.261, 1e-3, 0.0, "Steiger 2004 Ex 4 omega^2 lower");
+    assert_approx_eq(hi4, 0.565, 1e-3, 0.0, "Steiger 2004 Ex 4 omega^2 upper");
+
+    // 2. Steiger (2004), Example 5 (p. 170):
+    // 3-way 2x3x7 ANOVA, n = 6 (N = 252), Effect A: F(1, 210) = 4.2708
+    // => 90% CI: f in [0.01998, 0.234170], omega^2 in [0.000399035, 0.0519851].
+    let ex5 = curvebook_stats::anova::compute_anova_effect_sizes_for_n(4.2708, 210.0, 250.0, 1.0, 210.0, 252, conf_90);
+    let (p5_lo, p5_hi) = ex5.partial_eta_squared_ci.expect("Steiger Ex 5 partial_eta^2 CI");
+    let (f5_lo, f5_hi) = ex5.cohens_f_ci.expect("Steiger Ex 5 Cohen f CI");
+    assert_approx_eq(p5_lo, 0.000_399_035, 2e-6, 0.0, "Steiger 2004 Ex 5 omega^2 lower");
+    assert_approx_eq(p5_hi, 0.051_985_1, 2e-5, 0.0, "Steiger 2004 Ex 5 omega^2 upper");
+    assert_approx_eq(f5_lo, 0.019_98, 5e-5, 0.0, "Steiger 2004 Ex 5 f lower");
+    assert_approx_eq(f5_hi, 0.234_170, 5e-5, 0.0, "Steiger 2004 Ex 5 f upper");
+
+    // 3. Steiger (2004), Example 6 (p. 171):
+    // 2-way 2x7 ANOVA, n = 4 (N = 56), AB interaction: F(6, 42) = 2.50
+    // => 90% CI: f in [0.0909, 0.6797], omega^2 in [0.0082, 0.3160].
+    let ex6 = curvebook_stats::anova::compute_anova_effect_sizes_for_n(6.0 * 2.50, 42.0, 70.0, 6.0, 42.0, 56, conf_90);
+    let (p6_lo, p6_hi) = ex6.partial_eta_squared_ci.expect("Steiger Ex 6 partial_eta^2 CI");
+    let (f6_lo, f6_hi) = ex6.cohens_f_ci.expect("Steiger Ex 6 Cohen f CI");
+    assert_approx_eq(p6_lo, 0.0082, 5e-4, 0.0, "Steiger 2004 Ex 6 omega^2 lower");
+    assert_approx_eq(p6_hi, 0.3160, 5e-4, 0.0, "Steiger 2004 Ex 6 omega^2 upper");
+    assert_approx_eq(f6_lo, 0.0909, 5e-4, 0.0, "Steiger 2004 Ex 6 f lower");
+    assert_approx_eq(f6_hi, 0.6797, 5e-4, 0.0, "Steiger 2004 Ex 6 f upper");
+
+    // 4. Steiger (2004), Example 7 (p. 172):
+    // 3-group one-way ANOVA, n = 3 (N = 9), scores {1,2,3}, {4,5,6}, {7,8,9}, F(2, 6) = 27.0
+    // => 90% CI on rho^2 / omega^2 = [0.545, 0.930].
+    let ex7_aov = ordinary_one_way_anova(&[("G1", &[1.0, 2.0, 3.0]), ("G2", &[4.0, 5.0, 6.0]), ("G3", &[7.0, 8.0, 9.0])], conf_90).unwrap();
+    assert_approx_eq(ex7_aov.f_statistic, 27.0, 1e-12, 0.0, "Steiger 2004 Ex 7 F");
+    let (p7_lo, p7_hi) = ex7_aov.effect_sizes.eta_squared_ci.expect("Steiger Ex 7 CI");
+    assert_approx_eq(p7_lo, 0.545, 1e-3, 0.0, "Steiger 2004 Ex 7 rho^2 lower");
+    assert_approx_eq(p7_hi, 0.930, 1e-3, 0.0, "Steiger 2004 Ex 7 rho^2 upper");
+
+    // 5. Keuls (1952, Euphytica 1(2):112-122), Fig. 1 (pp. 113, 117, 120-121):
+    // 13 white-cabbage varieties, 3 blocks (n = 3), MSE = 124.29, df = 24.
+    // Variety 1 (176.0) vs Variety 3 (97.7) differs significantly (diff 78.3 > 33.61),
+    // Variety 1 vs Variety 11 (152.7) differs significantly (diff 23.3 > 18.80),
+    // while the bottom-5 subset {10, 5, 2, 8, 3} (124.3 down to 97.7, range 26.6 < 26.91) does not differ.
+    let keuls_means: [(usize, &str, f64); 13] = [
+        (0, "V1", 176.0),
+        (1, "V2", 111.3),
+        (2, "V3", 97.7),
+        (3, "V4", 128.7),
+        (4, "V5", 120.7),
+        (5, "V6", 132.0),
+        (6, "V7", 141.7),
+        (7, "V8", 100.7),
+        (8, "V9", 131.0),
+        (9, "V10", 124.3),
+        (10, "V11", 152.7),
+        (11, "V12", 150.7),
+        (12, "V13", 129.0),
+    ];
+    let keuls_groups: Vec<GroupComparisonInput> = keuls_means
+        .iter()
+        .map(|&(index, label, mean)| GroupComparisonInput { index, label: label.to_owned(), n: 3.0, mean, sd: 124.29_f64.sqrt() })
+        .collect();
+    let snk = compare_groups_with_procedure(&keuls_groups, 124.29, 24.0, MultiplicityProcedure::NewmanKeuls, 0.05, false).unwrap();
+    let find_pair = |a: usize, b: usize| snk.iter().find(|p| (p.group_a == a && p.group_b == b) || (p.group_a == b && p.group_b == a)).unwrap();
+    assert!(find_pair(0, 2).significant, "Keuls 1952: V1 vs V3 must be significant at alpha=0.05");
+    assert!(find_pair(0, 10).significant, "Keuls 1952: V1 vs V11 (adjacent top-2, diff 23.3 > 18.80) must be significant");
+    assert!(!find_pair(9, 2).significant, "Keuls 1952: V10 vs V3 (span 5, diff 26.6 < 26.91) must be non-significant");
+    assert!(!find_pair(4, 2).significant, "Keuls 1952: V5 vs V3 inside non-significant bottom-5 subset");
+}

@@ -261,7 +261,6 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.layout.equalizeScaling.open" => ("menu.graph", "Arrange/Equalize Scaling"),
         "ui.embeddedTable.format.open" => ("menu.graph", "Graph/Format Embedded Table"),
         "ui.image.format.open" => ("menu.graph", "Graph/Format Image"),
-        "ui.clipboard.copyForSlides" => ("menu.edit", "Edit/Copy for Slides & Documents"),
         _ => ("menu.view", "UI"),
     }
 }
@@ -319,9 +318,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             doc.graph_sheets.iter().any(|g| g.spec.annotations.iter().any(|a| matches!(a, curvebook_doc::GraphAnnotation::EmbeddedImage { .. })))
                 || doc.layout_sheets.iter().any(|l| l.spec.items.iter().any(|it| matches!(it, curvebook_doc::LayoutItem::EmbeddedImage { .. })))
         }
-        "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" | "ui.clipboard.copyForSlides" => {
-            !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty()
-        }
+        "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" => !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty(),
         _ => true,
     }
 }
@@ -399,9 +396,7 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.graph.pairwise.open"
         | "ui.applyStyleFrom.open" => i18n::tr(loc, "tooltip.disabled.need_graph"),
         "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => i18n::tr(loc, "tooltip.disabled.need_layout"),
-        "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" | "ui.clipboard.copyForSlides" => {
-            i18n::tr(loc, "nav.disabled_need_graph_or_layout")
-        }
+        "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" => i18n::tr(loc, "nav.disabled_need_graph_or_layout"),
         _ => {
             if !doc.data_sheets.is_empty() {
                 i18n::tr(loc, "tooltip.disabled.select_command_sheet")

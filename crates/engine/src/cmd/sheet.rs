@@ -524,6 +524,78 @@ fn rename_sheet_schema() -> Value {
     command_schema_with_aliases::<RenameSheetParams>(&[("sheet_id", &["id"]), ("title", &["new_title"])])
 }
 
+fn rewrite_embedded_source_title(current: &str, old_source: &str, new_source: &str) -> Option<String> {
+    if current == old_source {
+        return Some(new_source.to_owned());
+    }
+    for sep in [" of ", ": "] {
+        if let Some(prefix) = current.strip_suffix(old_source).and_then(|head| head.strip_suffix(sep)) {
+            return Some(format!("{prefix}{sep}{new_source}"));
+        }
+    }
+    for sep in [" - ", " — ", ": "] {
+        if let Some(suffix) = current.strip_prefix(old_source).and_then(|tail| tail.strip_prefix(sep)) {
+            return Some(format!("{new_source}{sep}{suffix}"));
+        }
+    }
+    None
+}
+
+fn propagate_auto_titles_on_rename(doc: &mut ProjectDocument, root_id: &SheetId, old_title: &str, new_title: &str) -> Vec<String> {
+    if old_title == new_title {
+        return Vec::new();
+    }
+    let mut cascaded_ids: Vec<String> = Vec::new();
+    let mut visited: HashSet<SheetId> = HashSet::new();
+    visited.insert(root_id.clone());
+    let mut queue: Vec<(SheetId, String, String)> = vec![(root_id.clone(), old_title.to_owned(), new_title.to_owned())];
+
+    while let Some((src_id, cur_old, cur_new)) = queue.pop() {
+        for gs in &mut doc.graph_sheets {
+            if gs.spec.primary_source_sheet_id != src_id {
+                continue;
+            }
+            let mut changed = false;
+            if let Some(next_title) = rewrite_embedded_source_title(&gs.title, &cur_old, &cur_new)
+                && validate_title(&next_title).is_ok()
+                && next_title != gs.title
+            {
+                gs.title = next_title;
+                changed = true;
+            }
+            if let Some(next_spec_title) = rewrite_embedded_source_title(&gs.spec.title, &cur_old, &cur_new)
+                && validate_title(&next_spec_title).is_ok()
+                && next_spec_title != gs.spec.title
+            {
+                gs.spec.title = next_spec_title;
+                changed = true;
+            }
+            if changed {
+                cascaded_ids.push(gs.id.as_str().to_owned());
+            }
+        }
+
+        for rs in &mut doc.result_sheets {
+            if rs.analysis.source_sheet_id.as_ref() != Some(&src_id) || rs.analysis.custom_title.is_some() {
+                continue;
+            }
+            let prev_auto = rs.analysis.auto_title.clone();
+            if let Some(next_auto) = rewrite_embedded_source_title(&prev_auto, &cur_old, &cur_new)
+                && validate_title(&next_auto).is_ok()
+                && next_auto != prev_auto
+            {
+                rs.analysis.auto_title.clone_from(&next_auto);
+                cascaded_ids.push(rs.id.as_str().to_owned());
+                if visited.insert(rs.id.clone()) {
+                    queue.push((rs.id.clone(), prev_auto, next_auto));
+                }
+            }
+        }
+    }
+
+    cascaded_ids
+}
+
 fn run_sheet_rename(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: RenameSheetParams = parse_params(&rename_sheet_schema(), params)?;
     let id = parse_sheet_id(&parsed.sheet_id)?;
@@ -539,13 +611,17 @@ fn run_sheet_rename(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, 
         .sheet_section(&id)
         .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found", id.as_str())))?;
 
+    let mut cascaded_sheet_ids: Vec<String> = Vec::new();
     match section {
         SheetSection::Data => {
-            {
+            let old_title = {
                 let ds = require_data_sheet_mut(&mut ctx.session.doc, &id)?;
                 ensure_sheet_not_frozen(ds)?;
+                let prev = ds.title.clone();
                 ds.set_title(title.clone())?;
-            }
+                prev
+            };
+            cascaded_sheet_ids = propagate_auto_titles_on_rename(&mut ctx.session.doc, &id, &old_title, &title);
             let _ = recalculate_dirty_with_links(&mut ctx.session.doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?;
         }
         SheetSection::Info => {
@@ -557,12 +633,17 @@ fn run_sheet_rename(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, 
             info.title.clone_from(&title);
         }
         SheetSection::Analyses => {
-            let rs = ctx
-                .session
-                .doc
-                .result_sheet_mut(&id)
-                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", id.as_str())))?;
-            rs.analysis.set_custom_title(Some(title.clone()))?;
+            let old_title = {
+                let rs = ctx
+                    .session
+                    .doc
+                    .result_sheet_mut(&id)
+                    .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", id.as_str())))?;
+                let prev = rs.title().to_owned();
+                rs.analysis.set_custom_title(Some(title.clone()))?;
+                prev
+            };
+            cascaded_sheet_ids = propagate_auto_titles_on_rename(&mut ctx.session.doc, &id, &old_title, &title);
         }
         SheetSection::Graphs => {
             let gs = ctx
@@ -589,6 +670,7 @@ fn run_sheet_rename(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, 
             "sheet_id": id.as_str(),
             "title": title,
             "section": format!("{section:?}"),
+            "cascaded_sheet_ids": cascaded_sheet_ids,
         }),
     ))
 }
@@ -2794,5 +2876,54 @@ mod tests {
         let updated_desc = session.document().result_sheet(&SheetId::new("res-desc")).unwrap();
         assert_eq!(updated_desc.status, ResultStatus::UpToDate);
         assert_ne!(initial_desc_tabs, updated_desc.tabs, "downstream analysis on extracted DataSheet must recompute");
+    }
+
+    #[test]
+    fn sheet_rename_cascades_auto_titles_and_preserves_custom_titles() {
+        let mut session = Session::new();
+        session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Assay A", "archetype": "column", "auto_graph": true })).unwrap();
+        session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 })).unwrap();
+        session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 1, "col": 0, "value": 12.0 })).unwrap();
+        let auto_graph_id = session.document().graph_sheets[0].id.clone();
+        assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().title, "Assay A");
+
+        // Second graph with a user-chosen custom title must NOT be overwritten on rename.
+        session.execute("graph.create", json!({ "data_sheet_id": "d1", "sheet_id": "g-custom", "title": "Figure 1A", "kind": "column" })).unwrap();
+
+        // Two analyses: one auto-titled embedding the source title, one user-renamed with `custom_title`.
+        session.execute("stats.run", json!({ "sheet_id": "r-auto", "source_sheet_id": "d1", "kind": "descriptive_stats" })).unwrap();
+        session
+            .execute("stats.run", json!({ "sheet_id": "r-custom", "source_sheet_id": "d1", "kind": "descriptive_stats", "title": "My Custom Stats" }))
+            .unwrap();
+        // Give `r-auto` a source-embedding auto_title to verify cascading into ResultSheets + downstream GraphSheets.
+        session.doc.result_sheet_mut(&SheetId::new("r-auto")).unwrap().analysis.auto_title = String::from("Descriptive statistics of Assay A");
+        session.execute("graph.create", json!({ "data_sheet_id": "r-auto", "sheet_id": "g-from-res", "kind": "column" })).unwrap();
+        assert_eq!(session.document().graph_sheet(&SheetId::new("g-from-res")).unwrap().title, "Descriptive statistics of Assay A");
+
+        let out = session.execute("sheet.rename", json!({ "sheet_id": "d1", "title": "Dose Response" })).unwrap();
+        let cascaded = out.payload["cascaded_sheet_ids"].as_array().unwrap();
+        assert!(cascaded.iter().any(|v| v.as_str() == Some(auto_graph_id.as_str())));
+        assert!(cascaded.iter().any(|v| v.as_str() == Some("r-auto")));
+        assert!(cascaded.iter().any(|v| v.as_str() == Some("g-from-res")));
+
+        assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().title, "Dose Response");
+        assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().spec.title, "Dose Response");
+        assert_eq!(session.document().graph_sheet(&SheetId::new("g-custom")).unwrap().title, "Figure 1A");
+        assert_eq!(session.document().result_sheet(&SheetId::new("r-auto")).unwrap().title(), "Descriptive statistics of Dose Response");
+        assert_eq!(session.document().result_sheet(&SheetId::new("r-custom")).unwrap().title(), "My Custom Stats");
+        assert_eq!(session.document().graph_sheet(&SheetId::new("g-from-res")).unwrap().title, "Descriptive statistics of Dose Response");
+
+        // Renaming a ResultSheet directly cascades to its auto-titled GraphSheet.
+        session.execute("sheet.rename", json!({ "sheet_id": "r-auto", "title": "Summary Table" })).unwrap();
+        assert_eq!(session.document().result_sheet(&SheetId::new("r-auto")).unwrap().title(), "Summary Table");
+        assert_eq!(session.document().graph_sheet(&SheetId::new("g-from-res")).unwrap().title, "Summary Table");
+
+        // Undo restores previous titles atomically.
+        session.undo().unwrap();
+        assert_eq!(session.document().graph_sheet(&SheetId::new("g-from-res")).unwrap().title, "Descriptive statistics of Dose Response");
+        session.undo().unwrap();
+        assert_eq!(session.document().data_sheet(&SheetId::new("d1")).unwrap().title, "Assay A");
+        assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().title, "Assay A");
+        assert_eq!(session.document().result_sheet(&SheetId::new("r-auto")).unwrap().title(), "Descriptive statistics of Assay A");
     }
 }

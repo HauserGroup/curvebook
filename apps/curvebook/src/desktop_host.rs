@@ -34,9 +34,8 @@ use curvebook_ui_egui::menus::{CuratedMenuNode, TOOLBAR_BUTTONS, curated_menu_ba
 use curvebook_ui_egui::theme::UiThemeMode;
 use curvebook_ui_egui::workspace_nav::WelcomeMode;
 use curvebook_ui_egui::{
-    ClipboardBundle, ControlAuth, ControlPostRequestContext, OsAdapterStatus, UiApp, dispatch_ui_command, is_http_request_line,
-    normalize_beta_gui_locale, read_os_pasteboard, serve_control_stream_with_quit_and_hook, tr, write_os_clipboard_bundle,
-    write_os_clipboard_bundle_for_slides, write_os_pasteboard,
+    ClipboardBundle, ControlAuth, ControlPostRequestContext, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, SystemPlatformClipboardAdapter, UiApp,
+    dispatch_ui_command, is_http_request_line, normalize_beta_gui_locale, serve_control_stream_with_quit_and_hook, tr,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -308,6 +307,23 @@ pub struct DesktopEventOutcome {
     pub frame: Option<DesktopFrameOutput>,
     pub command_id: Option<String>,
     pub command_result: Option<Value>,
+}
+
+impl DesktopEventOutcome {
+    fn window_action(handled: bool, window_id: DesktopWindowId, action: impl Into<String>) -> Self {
+        Self { handled, action: action.into(), window_id: Some(window_id), ..Default::default() }
+    }
+
+    fn command(window_id: DesktopWindowId, action: impl Into<String>, command_id: impl Into<String>, result: Option<Value>) -> Self {
+        Self {
+            handled: true,
+            action: action.into(),
+            window_id: Some(window_id),
+            command_id: Some(command_id.into()),
+            command_result: result,
+            ..Default::default()
+        }
+    }
 }
 
 /// Parse a CLI or configuration theme override into [`UiThemeMode`].
@@ -1052,22 +1068,20 @@ fn parse_auth_response_ok(response_bytes: &[u8]) -> bool {
 }
 
 fn extract_project_save_path(params: &Value) -> Option<PathBuf> {
-    params
-        .get("path")
-        .or_else(|| params.get("file_path"))
-        .or_else(|| params.get("filePath"))
-        .or_else(|| params.get("output_path"))
-        .or_else(|| params.get("outputPath"))
-        .or_else(|| params.get("destination_path"))
-        .or_else(|| params.get("destinationPath"))
-        .or_else(|| params.get("unpacked_dir"))
-        .or_else(|| params.get("unpackedDir"))
-        .or_else(|| params.get("dir"))
-        .or_else(|| params.get("directory"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
+    const PATH_KEYS: &[&str] = &[
+        "path",
+        "file_path",
+        "filePath",
+        "output_path",
+        "outputPath",
+        "destination_path",
+        "destinationPath",
+        "unpacked_dir",
+        "unpackedDir",
+        "dir",
+        "directory",
+    ];
+    PATH_KEYS.iter().find_map(|k| params.get(*k)).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
 }
 
 fn frame_has_valid_per_request_token(raw_bytes: &[u8], auth: &ControlAuth) -> bool {
@@ -1502,29 +1516,20 @@ impl DesktopWindowSession {
     }
 }
 
-struct PreferencesPersistHook(Box<dyn FnMut(&UiApp)>);
-
-impl std::fmt::Debug for PreferencesPersistHook {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PreferencesPersistHook(..)")
-    }
+macro_rules! define_debug_hook {
+    ($name:ident, $inner:ty) => {
+        struct $name($inner);
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+    };
 }
 
-struct PreferencesInitHook(Box<dyn FnMut(&mut UiApp)>);
-
-impl std::fmt::Debug for PreferencesInitHook {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PreferencesInitHook(..)")
-    }
-}
-
-struct OpenFileDialogHook(Box<dyn FnMut(DesktopWindowId) -> Result<Option<PathBuf>, String>>);
-
-impl std::fmt::Debug for OpenFileDialogHook {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("OpenFileDialogHook(..)")
-    }
-}
+define_debug_hook!(PreferencesPersistHook, Box<dyn FnMut(&UiApp)>);
+define_debug_hook!(PreferencesInitHook, Box<dyn FnMut(&mut UiApp)>);
+define_debug_hook!(OpenFileDialogHook, Box<dyn FnMut(DesktopWindowId) -> Result<Option<PathBuf>, String>>);
 
 /// Canonical file extensions accepted by native project/data `Open...` dialogs (`classify_and_load_path`).
 pub const NATIVE_OPEN_FILE_EXTENSIONS: &[&str] = &["curvebook", "cbtemplate", "prism", "pzfx", "xlsx", "csv", "tsv"];
@@ -1534,9 +1539,25 @@ pub const NATIVE_TEMPLATE_FILE_EXTENSIONS: &[&str] = &["cbtemplate"];
 pub const DEFAULT_TEMPLATE_FILE_NAME: &str = "untitled.cbtemplate";
 
 pub use curvebook_ui_egui::os_integration::{
-    NativeFileDialogKind, NativeFileDialogRequest, PlatformFileDialogAdapter as NativeFileDialogAdapter,
-    StubPlatformFileDialogAdapter as StubNativeFileDialogAdapter,
+    NativeFileDialogKind, NativeFileDialogRequest, PlatformClipboardAdapter as OsClipboardAdapter,
+    PlatformFileDialogAdapter as NativeFileDialogAdapter, StubPlatformFileDialogAdapter as StubNativeFileDialogAdapter,
 };
+
+fn file_dialog_req(
+    command_id: impl Into<String>,
+    kind: NativeFileDialogKind,
+    filter_label: impl Into<String>,
+    extensions: &[&str],
+    default_file_name: Option<String>,
+) -> NativeFileDialogRequest {
+    NativeFileDialogRequest {
+        command_id: command_id.into(),
+        kind,
+        filter_label: filter_label.into(),
+        extensions: extensions.iter().map(|s| (*s).to_owned()).collect(),
+        default_file_name,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NativeExportTargetKind {
@@ -1556,99 +1577,36 @@ struct NativeExportSpec {
     target_kind: NativeExportTargetKind,
 }
 
+impl NativeExportSpec {
+    const fn new(
+        command: &'static str,
+        filter_label: &'static str,
+        extensions: &'static [&'static str],
+        default_name: &'static str,
+        target_kind: NativeExportTargetKind,
+    ) -> Self {
+        Self { command, filter_label, extensions, default_name, target_kind }
+    }
+}
+
 fn native_export_spec_for_command(command_id: &str) -> Option<NativeExportSpec> {
+    use NativeExportTargetKind::{Graph, Layout, Renderable, Result, TableOrResult};
     let spec = match command_id {
-        "export.svg" | "file.export_svg" => NativeExportSpec {
-            command: "export.svg",
-            filter_label: "SVG Vector",
-            extensions: &["svg"],
-            default_name: "figure.svg",
-            target_kind: NativeExportTargetKind::Renderable,
-        },
-        "export.pdf" | "file.export_pdf" => NativeExportSpec {
-            command: "export.pdf",
-            filter_label: "PDF Document",
-            extensions: &["pdf"],
-            default_name: "figure.pdf",
-            target_kind: NativeExportTargetKind::Renderable,
-        },
-        "export.png" | "file.export_png" => NativeExportSpec {
-            command: "export.png",
-            filter_label: "PNG Image",
-            extensions: &["png"],
-            default_name: "figure.png",
-            target_kind: NativeExportTargetKind::Renderable,
-        },
-        "export.tiff" => NativeExportSpec {
-            command: "export.tiff",
-            filter_label: "TIFF Image",
-            extensions: &["tiff", "tif"],
-            default_name: "figure.tiff",
-            target_kind: NativeExportTargetKind::Renderable,
-        },
-        "graph.exportSvg" => NativeExportSpec {
-            command: "graph.exportSvg",
-            filter_label: "SVG Vector",
-            extensions: &["svg"],
-            default_name: "figure.svg",
-            target_kind: NativeExportTargetKind::Graph,
-        },
-        "graph.exportPdf" => NativeExportSpec {
-            command: "graph.exportPdf",
-            filter_label: "PDF Document",
-            extensions: &["pdf"],
-            default_name: "figure.pdf",
-            target_kind: NativeExportTargetKind::Graph,
-        },
-        "graph.exportPng" => NativeExportSpec {
-            command: "graph.exportPng",
-            filter_label: "PNG Image",
-            extensions: &["png"],
-            default_name: "figure.png",
-            target_kind: NativeExportTargetKind::Graph,
-        },
-        "graph.exportEmf" => NativeExportSpec {
-            command: "graph.exportEmf",
-            filter_label: "EMF Vector",
-            extensions: &["emf"],
-            default_name: "figure.emf",
-            target_kind: NativeExportTargetKind::Graph,
-        },
-        "layout.exportEmf" => NativeExportSpec {
-            command: "layout.exportEmf",
-            filter_label: "EMF Vector",
-            extensions: &["emf"],
-            default_name: "layout.emf",
-            target_kind: NativeExportTargetKind::Layout,
-        },
-        "table.exportCsv" => NativeExportSpec {
-            command: "table.exportCsv",
-            filter_label: "CSV Table",
-            extensions: &["csv", "tsv"],
-            default_name: "table.csv",
-            target_kind: NativeExportTargetKind::TableOrResult,
-        },
-        "analysis.exportJson" => NativeExportSpec {
-            command: "analysis.exportJson",
-            filter_label: "JSON Results",
-            extensions: &["json"],
-            default_name: "analysis.json",
-            target_kind: NativeExportTargetKind::Result,
-        },
-        "analysis.exportCsv" => NativeExportSpec {
-            command: "analysis.exportCsv",
-            filter_label: "CSV Results",
-            extensions: &["csv", "tsv"],
-            default_name: "analysis.csv",
-            target_kind: NativeExportTargetKind::Result,
-        },
-        "result.generateReport" => NativeExportSpec {
-            command: "result.generateReport",
-            filter_label: "Methods Report",
-            extensions: &["md", "txt", "tex"],
-            default_name: "methods-report.md",
-            target_kind: NativeExportTargetKind::Result,
-        },
+        "export.svg" | "file.export_svg" => NativeExportSpec::new("export.svg", "SVG Vector", &["svg"], "figure.svg", Renderable),
+        "export.pdf" | "file.export_pdf" => NativeExportSpec::new("export.pdf", "PDF Document", &["pdf"], "figure.pdf", Renderable),
+        "export.png" | "file.export_png" => NativeExportSpec::new("export.png", "PNG Image", &["png"], "figure.png", Renderable),
+        "export.tiff" => NativeExportSpec::new("export.tiff", "TIFF Image", &["tiff", "tif"], "figure.tiff", Renderable),
+        "graph.exportSvg" => NativeExportSpec::new("graph.exportSvg", "SVG Vector", &["svg"], "figure.svg", Graph),
+        "graph.exportPdf" => NativeExportSpec::new("graph.exportPdf", "PDF Document", &["pdf"], "figure.pdf", Graph),
+        "graph.exportPng" => NativeExportSpec::new("graph.exportPng", "PNG Image", &["png"], "figure.png", Graph),
+        "graph.exportEmf" => NativeExportSpec::new("graph.exportEmf", "EMF Vector", &["emf"], "figure.emf", Graph),
+        "layout.exportEmf" => NativeExportSpec::new("layout.exportEmf", "EMF Vector", &["emf"], "layout.emf", Layout),
+        "table.exportCsv" => NativeExportSpec::new("table.exportCsv", "CSV Table", &["csv", "tsv"], "table.csv", TableOrResult),
+        "analysis.exportJson" => NativeExportSpec::new("analysis.exportJson", "JSON Results", &["json"], "analysis.json", Result),
+        "analysis.exportCsv" => NativeExportSpec::new("analysis.exportCsv", "CSV Results", &["csv", "tsv"], "analysis.csv", Result),
+        "result.generateReport" => {
+            NativeExportSpec::new("result.generateReport", "Methods Report", &["md", "txt", "tex"], "methods-report.md", Result)
+        }
         _ => return None,
     };
     Some(spec)
@@ -1759,33 +1717,12 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
 /// Returns `true` when `stem` (bare or before its first `.`) is a Windows reserved device name
 /// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, ASCII case-insensitive; `GAP-07-05`).
 fn is_windows_reserved_device_name(stem: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+        "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
     let head = stem.split('.').next().unwrap_or(stem).trim_end_matches([' ', '.']);
-    let upper = head.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+    RESERVED.iter().any(|&r| head.eq_ignore_ascii_case(r))
 }
 
 fn sanitize_raw_export_stem(raw: &str) -> String {
@@ -2186,74 +2123,81 @@ fn resolve_native_export_sheet_id(doc: &ProjectDocument, kind: NativeExportTarge
     }
 }
 
-/// Injectable OS clipboard adapter used by [`DesktopHostRuntime`].
-pub trait OsClipboardAdapter: fmt::Debug + Send + Sync {
-    /// Write plain UTF-8 / TSV text to the OS pasteboard.
-    ///
-    /// # Errors
-    /// Returns an error if the OS clipboard backend fails unexpectedly.
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String>;
-
-    /// Write a multi-flavor [`ClipboardBundle`] (SVG, PDF, PNG, TIFF, EMF, HTML) to the OS pasteboard.
-    ///
-    /// # Errors
-    /// Returns an error if the OS clipboard backend fails unexpectedly.
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String>;
-
-    /// Write a slide/document-focused [`ClipboardBundle`] (omitting raw `<svg>` XML plain-text fallback).
-    ///
-    /// # Errors
-    /// Returns an error if the OS clipboard backend fails unexpectedly.
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        self.write_bundle(bundle)
-    }
-
-    /// Read plain UTF-8 text from the OS pasteboard.
-    ///
-    /// # Errors
-    /// Returns an error if the OS clipboard backend fails unexpectedly.
-    fn read_text(&self) -> Result<OsAdapterStatus, String>;
+fn isolated_clipboard_status() -> Result<OsAdapterStatus, String> {
+    Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
 }
 
-#[derive(Debug, Default)]
-struct SystemOsClipboardAdapter;
-
-impl OsClipboardAdapter for SystemOsClipboardAdapter {
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String> {
-        write_os_pasteboard(text)
+fn session_from_loaded_project(doc: ProjectDocument, archive_path: Option<PathBuf>, clean_archive: bool) -> Session {
+    let mut session = Session::from_document(doc);
+    if let Some(p) = archive_path {
+        session.set_file_path(Some(p), clean_archive);
+    } else if !session.is_dirty() {
+        let _ = session.collapse_atomic_group(Session::new());
     }
-
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        write_os_clipboard_bundle(bundle)
-    }
-
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        write_os_clipboard_bundle_for_slides(bundle)
-    }
-
-    fn read_text(&self) -> Result<OsAdapterStatus, String> {
-        read_os_pasteboard()
-    }
+    session
 }
 
-#[derive(Debug)]
-struct PlatformOsClipboardBridge(Arc<dyn curvebook_ui_egui::PlatformClipboardAdapter>);
+#[derive(Debug, Clone, Copy)]
+enum InterchangeExportKind {
+    Pzfx,
+    Archive,
+}
 
-impl OsClipboardAdapter for PlatformOsClipboardBridge {
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String> {
-        self.0.write_text(text)
+impl InterchangeExportKind {
+    const fn open_command(self) -> &'static str {
+        match self {
+            Self::Pzfx => "ui.export.pzfx.open",
+            Self::Archive => "ui.export.archive.open",
+        }
     }
 
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        self.0.write_bundle(bundle)
+    const fn export_command(self) -> &'static str {
+        match self {
+            Self::Pzfx => "project.exportPzfx",
+            Self::Archive => "project.exportPrism",
+        }
     }
 
-    fn write_slide_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        self.0.write_slide_bundle(bundle)
+    const fn confirm_action(self) -> &'static str {
+        match self {
+            Self::Pzfx => "native_file_dialog.confirm_pzfx_export:ui.export.pzfx.open",
+            Self::Archive => "native_file_dialog.confirm_archive_export:ui.export.archive.open",
+        }
     }
 
-    fn read_text(&self) -> Result<OsAdapterStatus, String> {
-        self.0.read_text()
+    const fn blocked_error(self) -> &'static str {
+        match self {
+            Self::Pzfx => "Close the active dialog before exporting to .pzfx.",
+            Self::Archive => "Close the active dialog before exporting to .prism.",
+        }
+    }
+
+    const fn filter_key(self) -> &'static str {
+        match self {
+            Self::Pzfx => "w6.view.shell.filter_xml_project",
+            Self::Archive => "w6.view.shell.filter_archive",
+        }
+    }
+
+    const fn extension(self) -> &'static str {
+        match self {
+            Self::Pzfx => "pzfx",
+            Self::Archive => curvebook_format::registry::DESC_PRISM.id,
+        }
+    }
+
+    const fn default_file_name(self) -> &'static str {
+        match self {
+            Self::Pzfx => "export.pzfx",
+            Self::Archive => "export.prism",
+        }
+    }
+
+    fn is_own_confirm_dialog(self, dialog: &curvebook_ui_egui::dialogs_canvas::ActiveDialog) -> bool {
+        match self {
+            Self::Pzfx => matches!(dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::PzfxExportConfirm { .. }),
+            Self::Archive => matches!(dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ArchiveExportConfirm { .. }),
+        }
     }
 }
 
@@ -2267,7 +2211,7 @@ pub struct DesktopHostRuntime {
     focused_window: Option<DesktopWindowId>,
     clipboard_text: Option<String>,
     clipboard_bundle: Option<ClipboardBundle>,
-    clipboard_adapter: Box<dyn OsClipboardAdapter>,
+    clipboard_adapter: Arc<dyn OsClipboardAdapter>,
     has_custom_clipboard_adapter: bool,
     preferences_init_hook: Option<PreferencesInitHook>,
     preferences_persist_hook: Option<PreferencesPersistHook>,
@@ -2281,10 +2225,8 @@ impl DesktopHostRuntime {
     #[must_use]
     pub fn new(config: DesktopHostConfig) -> Self {
         let has_custom_clipboard_adapter = config.clipboard_adapter.is_some();
-        let clipboard_adapter: Box<dyn OsClipboardAdapter> = match config.clipboard_adapter.as_ref() {
-            Some(adapter) => Box::new(PlatformOsClipboardBridge(Arc::clone(adapter))),
-            None => Box::new(SystemOsClipboardAdapter),
-        };
+        let clipboard_adapter: Arc<dyn OsClipboardAdapter> =
+            config.clipboard_adapter.clone().unwrap_or_else(|| Arc::new(SystemPlatformClipboardAdapter));
         Self {
             config,
             next_window_id: 1,
@@ -2305,7 +2247,7 @@ impl DesktopHostRuntime {
     /// Replace the OS clipboard backend (used in deterministic tests to simulate
     /// external OS pasteboard changes or OS pasteboard failures).
     pub fn set_clipboard_adapter(&mut self, adapter: Box<dyn OsClipboardAdapter>) {
-        self.clipboard_adapter = adapter;
+        self.clipboard_adapter = Arc::from(adapter);
         self.has_custom_clipboard_adapter = true;
     }
 
@@ -2408,13 +2350,13 @@ impl DesktopHostRuntime {
 
         let resolved_request = if request.needs_file() {
             if let Some(adapter) = self.file_dialog_adapter.as_ref().map(Arc::clone) {
-                let req = NativeFileDialogRequest {
-                    command_id: String::from("ui.import.data.open"),
-                    kind: NativeFileDialogKind::OpenFile,
-                    filter_label: String::from("Spreadsheets (.xlsx, .csv, .tsv)"),
-                    extensions: vec![String::from("xlsx"), String::from("csv"), String::from("tsv")],
-                    default_file_name: None,
-                };
+                let req = file_dialog_req(
+                    "ui.import.data.open",
+                    NativeFileDialogKind::OpenFile,
+                    "Spreadsheets (.xlsx, .csv, .tsv)",
+                    &["xlsx", "csv", "tsv"],
+                    None,
+                );
                 match adapter.pick(&req)? {
                     Some(chosen) => {
                         let validated = self.validate_host_path_for_window(Some(window_id), &chosen)?;
@@ -2435,18 +2377,12 @@ impl DesktopHostRuntime {
         let win = self.window_mut(window_id)?;
         win.hovered_files.clear();
         win.app_mut().open_spreadsheet_import_request(&resolved_request)?;
-        Ok(DesktopEventOutcome {
-            handled: true,
-            action: String::from("import.preview_opened"),
-            window_id: Some(window_id),
-            command_id: Some(String::from("ui.import.data.open")),
-            command_result: Some(json!({
-                "dialog": "ImportDataPreview",
-                "path": resolved_request.path,
-                "preview": true,
-            })),
-            ..Default::default()
-        })
+        Ok(DesktopEventOutcome::command(
+            window_id,
+            "import.preview_opened",
+            "ui.import.data.open",
+            Some(json!({ "dialog": "ImportDataPreview", "path": resolved_request.path, "preview": true })),
+        ))
     }
 
     /// Route a file-backed desktop command with explicit JSON `params` (such as `{"path": "..."}`
@@ -2461,23 +2397,20 @@ impl DesktopHostRuntime {
         command_id: &str,
         params: &Value,
     ) -> Result<Option<DesktopEventOutcome>, String> {
-        if command_id == "ui.import.data.open" {
-            let req =
-                curvebook_ui_egui::SpreadsheetImportRequest::from_command_params(params, curvebook_ui_egui::SpreadsheetImportTrigger::MenuOrCommand);
-            return self.handle_spreadsheet_import_request(window_id, req).map(Some);
-        }
-        if matches!(command_id, "table.importCsv" | "table.importXlsx")
-            && params.get("merge").and_then(Value::as_bool).is_none()
-            && params.get("new_window").and_then(Value::as_bool) != Some(true)
+        let wants_new_window = params.get("new_window").and_then(Value::as_bool) == Some(true);
+        let merge_param = params.get("merge").and_then(Value::as_bool);
+        if command_id == "ui.import.data.open"
+            || (matches!(command_id, "table.importCsv" | "table.importXlsx") && merge_param.is_none() && !wants_new_window)
         {
             let req =
                 curvebook_ui_egui::SpreadsheetImportRequest::from_command_params(params, curvebook_ui_egui::SpreadsheetImportTrigger::MenuOrCommand);
             return self.handle_spreadsheet_import_request(window_id, req).map(Some);
         }
+        let explicit_path = params.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         if matches!(command_id, "project.open" | "file.open" | "project.instantiateTemplate" | "project.merge")
-            && let Some(explicit_path) = params.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            && let Some(explicit_path) = explicit_path
         {
-            if params.get("new_window").and_then(Value::as_bool) == Some(true) {
+            if wants_new_window {
                 return self.open_interchange_in_new_window(window_id, command_id, PathBuf::from(explicit_path)).map(Some);
             }
             if command_id == "project.merge" {
@@ -2502,12 +2435,12 @@ impl DesktopHostRuntime {
             }
         }
         if matches!(command_id, "table.importPrism" | "table.importPzfx" | "table.importXlsx")
-            && let Some(explicit_path) = params.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            && let Some(explicit_path) = explicit_path
         {
-            if params.get("new_window").and_then(Value::as_bool) == Some(true) {
+            if wants_new_window {
                 return self.open_interchange_in_new_window(window_id, command_id, PathBuf::from(explicit_path)).map(Some);
             }
-            if let Some(merge) = params.get("merge").and_then(Value::as_bool) {
+            if let Some(merge) = merge_param {
                 let path = PathBuf::from(explicit_path);
                 let win = self.window_mut(window_id)?;
                 execute_native_import_at_path_with_params(win, command_id, &path, merge, params)?;
@@ -2526,10 +2459,10 @@ impl DesktopHostRuntime {
             }
             let picked = (hook.0)(window_id);
             self.open_file_dialog_hook = Some(hook);
-            if let Some(path) = picked? {
-                return self.open_or_prompt_interchange_in_window(window_id, path).map(Some);
-            }
-            return Ok(Some(Self::cancelled_file_dialog_outcome(window_id, command_id)));
+            return match picked? {
+                Some(path) => self.open_or_prompt_interchange_in_window(window_id, path).map(Some),
+                None => Ok(Some(Self::cancelled_file_dialog_outcome(window_id, command_id))),
+            };
         }
         if command_id == "ui.export.allTablesCsv"
             && let Some(choice) = params.get("on_existing").and_then(Value::as_str)
@@ -2543,209 +2476,118 @@ impl DesktopHostRuntime {
             return Ok(None);
         }
         let win_locale = self.window(window_id).map(|w| w.app().locale.clone()).unwrap_or_else(|_| String::from("en"));
+        let cancel = || Self::cancelled_file_dialog_outcome(window_id, command_id);
         let outcome = match command_id {
             "project.open" | "file.open" => {
                 if self.window(window_id)?.app().has_open_modal() {
                     return Err(String::from(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
                 }
-                let req = NativeFileDialogRequest {
-                    command_id: command_id.to_owned(),
-                    kind: NativeFileDialogKind::OpenFile,
-                    filter_label: String::from("CurveBook, .pzfx, .prism & Data files"),
-                    extensions: NATIVE_OPEN_FILE_EXTENSIONS.iter().map(|s| (*s).to_owned()).collect(),
-                    default_file_name: None,
-                };
+                let req = file_dialog_req(
+                    command_id,
+                    NativeFileDialogKind::OpenFile,
+                    "CurveBook, .pzfx, .prism & Data files",
+                    NATIVE_OPEN_FILE_EXTENSIONS,
+                    None,
+                );
                 match adapter.pick(&req)? {
                     Some(path) => self.open_or_prompt_interchange_in_window(window_id, path)?,
-                    None => Self::cancelled_file_dialog_outcome(window_id, command_id),
+                    None => cancel(),
                 }
             }
             "project.merge" => {
                 if self.window(window_id)?.app().has_open_modal() {
                     return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
                 }
-                let req = NativeFileDialogRequest {
-                    command_id: String::from("project.merge"),
-                    kind: NativeFileDialogKind::OpenFile,
-                    filter_label: tr(&win_locale, "w6.view.shell.filter_project").to_owned(),
-                    extensions: vec![String::from("curvebook"), String::from("cbtemplate")],
-                    default_file_name: None,
-                };
+                let req = file_dialog_req(
+                    "project.merge",
+                    NativeFileDialogKind::OpenFile,
+                    tr(&win_locale, "w6.view.shell.filter_project"),
+                    &["curvebook", "cbtemplate"],
+                    None,
+                );
                 match adapter.pick(&req)? {
                     Some(path) => {
                         let win = self.window_mut(window_id)?;
                         execute_native_import_at_path_with_params(win, "project.merge", &path, true, params)?;
                         Self::completed_file_dialog_outcome(window_id, "project.merge", &path)
                     }
-                    None => Self::cancelled_file_dialog_outcome(window_id, "project.merge"),
+                    None => cancel(),
                 }
             }
             "file.open_unpacked_dir" => {
                 if self.window(window_id)?.app().has_open_modal() {
                     return Err(String::from(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
                 }
-                let req = NativeFileDialogRequest {
-                    command_id: command_id.to_owned(),
-                    kind: NativeFileDialogKind::PickFolder,
-                    filter_label: String::from("CurveBook Unpacked Project"),
-                    extensions: Vec::new(),
-                    default_file_name: None,
-                };
+                let req = file_dialog_req(command_id, NativeFileDialogKind::PickFolder, "CurveBook Unpacked Project", &[], None);
                 match adapter.pick(&req)? {
                     Some(path) => self.open_path_in_window(window_id, path)?,
-                    None => Self::cancelled_file_dialog_outcome(window_id, command_id),
+                    None => cancel(),
                 }
             }
             "project.save" | "file.save" => self.execute_native_save_with_adapter(window_id, command_id, false, adapter.as_ref())?,
             "project.saveAs" | "file.save_as" => self.execute_native_save_with_adapter(window_id, command_id, true, adapter.as_ref())?,
             "project.saveTemplate" => {
-                let req = NativeFileDialogRequest {
-                    command_id: command_id.to_owned(),
-                    kind: NativeFileDialogKind::SaveFile,
-                    filter_label: tr(&win_locale, "w6.view.shell.filter_template").to_owned(),
-                    extensions: NATIVE_TEMPLATE_FILE_EXTENSIONS.iter().map(|s| (*s).to_owned()).collect(),
-                    default_file_name: Some(String::from(DEFAULT_TEMPLATE_FILE_NAME)),
-                };
+                let req = file_dialog_req(
+                    command_id,
+                    NativeFileDialogKind::SaveFile,
+                    tr(&win_locale, "w6.view.shell.filter_template"),
+                    NATIVE_TEMPLATE_FILE_EXTENSIONS,
+                    Some(String::from(DEFAULT_TEMPLATE_FILE_NAME)),
+                );
                 match adapter.pick(&req)? {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
-                        let win = self.window_mut(window_id)?;
-                        win.execute_and_journal("project.saveTemplate", json!({ "path": path_str }))?;
+                        self.window_mut(window_id)?.execute_and_journal("project.saveTemplate", json!({ "path": path_str }))?;
                         Self::completed_file_dialog_outcome(window_id, "project.saveTemplate", &path)
                     }
-                    None => Self::cancelled_file_dialog_outcome(window_id, "project.saveTemplate"),
+                    None => cancel(),
                 }
             }
-            "ui.export.pzfx.open" => {
-                if self.window(window_id)?.app().has_open_modal() {
-                    return Err(String::from("Close the active dialog before exporting to .pzfx."));
-                }
-                let preflight = {
-                    let win = self.window(window_id)?;
-                    curvebook_format::preflight_pzfx_export(win.app().document())
-                };
-                if preflight.total_dropped_count() > 0 {
-                    let total_dropped = preflight.total_dropped_count();
-                    let win = self.window_mut(window_id)?;
-                    win.app_mut().open_pzfx_export_confirm_dialog(preflight.clone());
-                    DesktopEventOutcome {
-                        handled: true,
-                        action: String::from("native_file_dialog.confirm_pzfx_export:ui.export.pzfx.open"),
-                        window_id: Some(window_id),
-                        command_id: Some(String::from("ui.export.pzfx.open")),
-                        command_result: Some(json!({
-                            "prompted": true,
-                            "total_dropped_count": total_dropped,
-                            "preflight": preflight,
-                        })),
-                        ..Default::default()
-                    }
-                } else {
-                    self.execute_native_pzfx_export_with_adapter(window_id, &win_locale, adapter.as_ref())?
-                }
-            }
-            "project.exportPzfx" => {
-                let win_app = self.window(window_id)?.app();
-                if win_app.has_open_modal()
-                    && !matches!(win_app.canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::PzfxExportConfirm { .. })
-                {
-                    return Err(String::from("Close the active dialog before exporting to .pzfx."));
-                }
-                self.execute_native_pzfx_export_with_adapter(window_id, &win_locale, adapter.as_ref())?
-            }
+            "ui.export.pzfx.open" => self.dispatch_interchange_export_open(window_id, InterchangeExportKind::Pzfx, &win_locale, adapter.as_ref())?,
+            "project.exportPzfx" => self.dispatch_interchange_export_direct(window_id, InterchangeExportKind::Pzfx, &win_locale, adapter.as_ref())?,
             "ui.export.archive.open" => {
-                if self.window(window_id)?.app().has_open_modal() {
-                    return Err(String::from("Close the active dialog before exporting to .prism."));
-                }
-                let preflight = {
-                    let win = self.window(window_id)?;
-                    curvebook_format::preflight_archive_export(win.app().document())
-                };
-                if preflight.total_dropped_count() > 0 {
-                    let total_dropped = preflight.total_dropped_count();
-                    let win = self.window_mut(window_id)?;
-                    win.app_mut().open_archive_export_confirm_dialog(preflight.clone());
-                    DesktopEventOutcome {
-                        handled: true,
-                        action: String::from("native_file_dialog.confirm_archive_export:ui.export.archive.open"),
-                        window_id: Some(window_id),
-                        command_id: Some(String::from("ui.export.archive.open")),
-                        command_result: Some(json!({
-                            "prompted": true,
-                            "total_dropped_count": total_dropped,
-                            "preflight": preflight,
-                        })),
-                        ..Default::default()
-                    }
-                } else {
-                    self.execute_native_archive_export_with_adapter(window_id, &win_locale, adapter.as_ref())?
-                }
+                self.dispatch_interchange_export_open(window_id, InterchangeExportKind::Archive, &win_locale, adapter.as_ref())?
             }
             "project.exportPrism" => {
-                let win_app = self.window(window_id)?.app();
-                if win_app.has_open_modal()
-                    && !matches!(win_app.canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ArchiveExportConfirm { .. })
-                {
-                    return Err(String::from("Close the active dialog before exporting to .prism."));
-                }
-                self.execute_native_archive_export_with_adapter(window_id, &win_locale, adapter.as_ref())?
+                self.dispatch_interchange_export_direct(window_id, InterchangeExportKind::Archive, &win_locale, adapter.as_ref())?
             }
             "project.instantiateTemplate" | "table.importCsv" | "table.importPrism" | "table.importPzfx" | "table.importXlsx" => {
                 // Refuse before showing the picker: neither replace-or-merge prompts nor file
                 // imports/templates may open behind an active modal dialog (`R0.36`).
-                if params.get("merge").and_then(Value::as_bool).is_none() && self.window(window_id)?.app().has_open_modal() {
+                if merge_param.is_none() && self.window(window_id)?.app().has_open_modal() {
                     return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
                 }
-                let (filter_label, extensions): (String, Vec<String>) = match command_id {
-                    "project.instantiateTemplate" => (
-                        tr(&win_locale, "w6.view.shell.filter_template").to_owned(),
-                        NATIVE_TEMPLATE_FILE_EXTENSIONS.iter().map(|s| (*s).to_owned()).collect(),
-                    ),
-                    "table.importCsv" => (
-                        tr(&win_locale, "w6.view.shell.filter_delimited").to_owned(),
-                        vec![String::from("csv"), String::from("tsv"), String::from("txt")],
-                    ),
-                    "table.importPrism" => (tr(&win_locale, "w6.view.shell.filter_archive").to_owned(), vec![String::from("prism")]),
-                    "table.importXlsx" => (tr(&win_locale, "cmd.table.importXlsx").to_owned(), vec![String::from("xlsx")]),
-                    _ => (tr(&win_locale, "w6.view.shell.filter_xml_project").to_owned(), vec![String::from("pzfx")]),
+                let (filter_key, extensions): (&str, &[&str]) = match command_id {
+                    "project.instantiateTemplate" => ("w6.view.shell.filter_template", NATIVE_TEMPLATE_FILE_EXTENSIONS),
+                    "table.importCsv" => ("w6.view.shell.filter_delimited", &["csv", "tsv", "txt"]),
+                    "table.importPrism" => ("w6.view.shell.filter_archive", &["prism"]),
+                    "table.importXlsx" => ("cmd.table.importXlsx", &["xlsx"]),
+                    _ => ("w6.view.shell.filter_xml_project", &["pzfx"]),
                 };
-                let req = NativeFileDialogRequest {
-                    command_id: command_id.to_owned(),
-                    kind: NativeFileDialogKind::OpenFile,
-                    filter_label,
-                    extensions,
-                    default_file_name: None,
-                };
+                let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, tr(&win_locale, filter_key), extensions, None);
                 match adapter.pick(&req)? {
                     Some(path) => {
                         let win = self.window_mut(window_id)?;
-                        if matches!(command_id, "table.importPrism" | "table.importPzfx" | "table.importXlsx") {
-                            if let Some(merge) = params.get("merge").and_then(Value::as_bool) {
-                                execute_native_import_at_path_with_params(win, command_id, &path, merge, params)?;
-                                Self::completed_file_dialog_outcome(window_id, command_id, &path)
-                            } else {
-                                match open_import_mode_prompt_if_needed(win, command_id, &path) {
-                                    ImportModePrompt::Opened => DesktopEventOutcome {
-                                        handled: true,
-                                        action: format!("native_file_dialog.confirm_import_mode:{command_id}"),
-                                        window_id: Some(window_id),
-                                        command_id: Some(command_id.to_owned()),
-                                        command_result: Some(json!({ "path": path.to_string_lossy(), "prompted": true })),
-                                        ..Default::default()
-                                    },
-                                    ImportModePrompt::Blocked => return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
-                                    ImportModePrompt::NotNeeded => {
-                                        execute_native_import_at_path_with_params(win, command_id, &path, false, params)?;
-                                        Self::completed_file_dialog_outcome(window_id, command_id, &path)
-                                    }
+                        if matches!(command_id, "table.importPrism" | "table.importPzfx" | "table.importXlsx") && merge_param.is_none() {
+                            match open_import_mode_prompt_if_needed(win, command_id, &path) {
+                                ImportModePrompt::Opened => DesktopEventOutcome::command(
+                                    window_id,
+                                    format!("native_file_dialog.confirm_import_mode:{command_id}"),
+                                    command_id,
+                                    Some(json!({ "path": path.to_string_lossy(), "prompted": true })),
+                                ),
+                                ImportModePrompt::Blocked => return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
+                                ImportModePrompt::NotNeeded => {
+                                    execute_native_import_at_path_with_params(win, command_id, &path, false, params)?;
+                                    Self::completed_file_dialog_outcome(window_id, command_id, &path)
                                 }
                             }
                         } else {
-                            execute_native_import_at_path_with_params(win, command_id, &path, false, params)?;
+                            execute_native_import_at_path_with_params(win, command_id, &path, merge_param.unwrap_or(false), params)?;
                             Self::completed_file_dialog_outcome(window_id, command_id, &path)
                         }
                     }
-                    None => Self::cancelled_file_dialog_outcome(window_id, command_id),
+                    None => cancel(),
                 }
             }
             "ui.export.allTablesCsv" => {
@@ -2754,13 +2596,7 @@ impl DesktopHostRuntime {
                 if win.app().document().data_sheets.is_empty() {
                     return Err(String::from("no data tables available to export"));
                 }
-                let req = NativeFileDialogRequest {
-                    command_id: String::from("ui.export.allTablesCsv"),
-                    kind: NativeFileDialogKind::PickFolder,
-                    filter_label: String::from("Export All Data Tables"),
-                    extensions: Vec::new(),
-                    default_file_name: None,
-                };
+                let req = file_dialog_req("ui.export.allTablesCsv", NativeFileDialogKind::PickFolder, "Export All Data Tables", &[], None);
                 match adapter.pick(&req)? {
                     Some(dir) => {
                         let delimiter = params.get("delimiter").and_then(Value::as_str).unwrap_or(",").to_owned();
@@ -2769,7 +2605,7 @@ impl DesktopHostRuntime {
                         let decimal_separator = params.get("decimal_separator").and_then(Value::as_str).map_or(default_decimal, ToOwned::to_owned);
                         self.export_all_tables_to_dir(window_id, PendingAllTablesExport { dir, delimiter, decimal_separator }, None)?
                     }
-                    None => Self::cancelled_file_dialog_outcome(window_id, "ui.export.allTablesCsv"),
+                    None => cancel(),
                 }
             }
             "graph.insertImage" | "layout.insertImage" => {
@@ -2780,21 +2616,15 @@ impl DesktopHostRuntime {
                     resolve_native_export_sheet_id_with_hint(win.app().document(), target_kind, sheet_hint)
                         .ok_or_else(|| format!("no matching target sheet available for `{command_id}`"))?
                 };
-                let req = NativeFileDialogRequest {
-                    command_id: command_id.to_owned(),
-                    kind: NativeFileDialogKind::OpenFile,
-                    filter_label: String::from("Images (PNG, JPEG, TIFF)"),
-                    extensions: NATIVE_IMAGE_FILE_EXTENSIONS.iter().map(|s| (*s).to_owned()).collect(),
-                    default_file_name: None,
-                };
+                let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, "Images (PNG, JPEG, TIFF)", NATIVE_IMAGE_FILE_EXTENSIONS, None);
                 match adapter.pick(&req)? {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
-                        let win = self.window_mut(window_id)?;
-                        win.execute_and_journal(command_id, json!({ "sheet_id": target_sheet_id.as_str(), "path": path_str }))?;
+                        self.window_mut(window_id)?
+                            .execute_and_journal(command_id, json!({ "sheet_id": target_sheet_id.as_str(), "path": path_str }))?;
                         Self::completed_file_dialog_outcome(window_id, command_id, &path)
                     }
-                    None => Self::cancelled_file_dialog_outcome(window_id, command_id),
+                    None => cancel(),
                 }
             }
             _ => {
@@ -2814,19 +2644,12 @@ impl DesktopHostRuntime {
                 } else {
                     spec.default_name.to_owned()
                 };
-                let req = NativeFileDialogRequest {
-                    command_id: spec.command.to_owned(),
-                    kind: NativeFileDialogKind::SaveFile,
-                    filter_label: spec.filter_label.to_owned(),
-                    extensions: spec.extensions.iter().map(|s| (*s).to_owned()).collect(),
-                    default_file_name: Some(default_file_name),
-                };
+                let req = file_dialog_req(spec.command, NativeFileDialogKind::SaveFile, spec.filter_label, spec.extensions, Some(default_file_name));
                 match adapter.pick(&req)? {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
                         let export_params = Self::build_native_export_params(spec.command, &target_sheet_id, &path, &path_str, params);
-                        let win = self.window_mut(window_id)?;
-                        let export_outcome = win.execute_and_journal(spec.command, export_params)?;
+                        let export_outcome = self.window_mut(window_id)?.execute_and_journal(spec.command, export_params)?;
                         Self::completed_file_dialog_outcome_with_warnings(window_id, spec.command, &path, &export_outcome.warnings)
                     }
                     None => Self::cancelled_file_dialog_outcome(window_id, spec.command),
@@ -2919,27 +2742,29 @@ impl DesktopHostRuntime {
         let target_path = if !force_dialog && let Some(path) = existing_path {
             path
         } else {
-            let req = NativeFileDialogRequest {
-                command_id: command_id.to_owned(),
-                kind: NativeFileDialogKind::SaveFile,
-                filter_label: String::from("CurveBook Project"),
-                extensions: vec![String::from("curvebook")],
-                default_file_name: Some(String::from("untitled.curvebook")),
-            };
+            let req = file_dialog_req(
+                command_id,
+                NativeFileDialogKind::SaveFile,
+                "CurveBook Project",
+                &["curvebook"],
+                Some(String::from("untitled.curvebook")),
+            );
             match adapter.pick(&req)? {
                 Some(path) => path,
                 None => return Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
             }
         };
-        let is_unpacked = is_unpacked_project_dir(&target_path)
-            || target_path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".curvebook.d"));
+        let is_unpacked = is_unpacked_project_dir(&target_path) || has_unpacked_dir_suffix(&target_path);
         let path_str = target_path.to_string_lossy().into_owned();
         let win = self.window_mut(window_id)?;
         win.execute_and_journal("project.save", json!({ "path": path_str, "unpacked": is_unpacked }))?;
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
+        let final_path_str = final_path.to_string_lossy().into_owned();
         win.app_mut().session_mut().set_file_path(Some(final_path), true);
+        win.app_mut().record_recent_file(&final_path_str);
         win.dirty_commands.clear();
         win.checkpoint_recovery_journal()?;
+        self.notify_preferences_changed(window_id);
         Ok(Self::completed_file_dialog_outcome(window_id, command_id, &target_path))
     }
 
@@ -2947,67 +2772,76 @@ impl DesktopHostRuntime {
         Self::completed_file_dialog_outcome_with_warnings(window_id, command_id, path, &[])
     }
 
-    fn execute_native_pzfx_export_with_adapter(
+    fn dispatch_interchange_export_open(
         &mut self,
         window_id: DesktopWindowId,
+        kind: InterchangeExportKind,
         win_locale: &str,
         adapter: &dyn NativeFileDialogAdapter,
     ) -> Result<DesktopEventOutcome, String> {
-        let req = NativeFileDialogRequest {
-            command_id: String::from("project.exportPzfx"),
-            kind: NativeFileDialogKind::SaveFile,
-            filter_label: tr(win_locale, "w6.view.shell.filter_xml_project").to_owned(),
-            extensions: vec![String::from("pzfx")],
-            default_file_name: Some(String::from("export.pzfx")),
-        };
-        let Some(path) = adapter.pick(&req)? else {
-            return Ok(Self::cancelled_file_dialog_outcome(window_id, "project.exportPzfx"));
-        };
-        let path_str = path.to_string_lossy().into_owned();
-        let win = self.window_mut(window_id)?;
-        let export_outcome = win.execute_and_journal("project.exportPzfx", json!({ "path": path_str, "return_bytes": false }))?;
-        let status_summary = curvebook_ui_egui::format_pzfx_export_status_summary(Some(&path), &export_outcome.payload, &export_outcome.warnings);
-        let mut payload = serde_json::Map::new();
-        payload.insert(String::from("path"), json!(path.to_string_lossy()));
-        for key in ["data_sheet_count", "info_sheet_count", "total_dropped_count"] {
-            if let Some(val) = export_outcome.payload.get(key) {
-                payload.insert(key.to_owned(), val.clone());
+        if self.window(window_id)?.app().has_open_modal() {
+            return Err(String::from(kind.blocked_error()));
+        }
+        let preflight = {
+            let doc = self.window(window_id)?.app().document();
+            match kind {
+                InterchangeExportKind::Pzfx => curvebook_format::preflight_pzfx_export(doc),
+                InterchangeExportKind::Archive => curvebook_format::preflight_archive_export(doc),
             }
+        };
+        if preflight.total_dropped_count() > 0 {
+            let total_dropped = preflight.total_dropped_count();
+            let win = self.window_mut(window_id)?;
+            match kind {
+                InterchangeExportKind::Pzfx => win.app_mut().open_pzfx_export_confirm_dialog(preflight.clone()),
+                InterchangeExportKind::Archive => win.app_mut().open_archive_export_confirm_dialog(preflight.clone()),
+            }
+            Ok(DesktopEventOutcome::command(
+                window_id,
+                kind.confirm_action(),
+                kind.open_command(),
+                Some(json!({ "prompted": true, "total_dropped_count": total_dropped, "preflight": preflight })),
+            ))
+        } else {
+            self.execute_native_interchange_export_with_adapter(window_id, kind, win_locale, adapter)
         }
-        payload.insert(String::from("warnings_count"), json!(export_outcome.warnings.len()));
-        if !export_outcome.warnings.is_empty() {
-            payload.insert(String::from("warnings"), json!(export_outcome.warnings));
-        }
-        payload.insert(String::from("status_summary"), Value::String(status_summary));
-        Ok(DesktopEventOutcome {
-            handled: true,
-            action: String::from("native_file_dialog.completed:project.exportPzfx"),
-            window_id: Some(window_id),
-            command_id: Some(String::from("project.exportPzfx")),
-            command_result: Some(Value::Object(payload)),
-            ..Default::default()
-        })
     }
 
-    fn execute_native_archive_export_with_adapter(
+    fn dispatch_interchange_export_direct(
         &mut self,
         window_id: DesktopWindowId,
+        kind: InterchangeExportKind,
         win_locale: &str,
         adapter: &dyn NativeFileDialogAdapter,
     ) -> Result<DesktopEventOutcome, String> {
-        let req = NativeFileDialogRequest {
-            command_id: String::from("project.exportPrism"),
-            kind: NativeFileDialogKind::SaveFile,
-            filter_label: tr(win_locale, "w6.view.shell.filter_archive").to_owned(),
-            extensions: vec![String::from(curvebook_format::registry::DESC_PRISM.id)],
-            default_file_name: Some(String::from("export.prism")),
-        };
+        let win_app = self.window(window_id)?.app();
+        if win_app.has_open_modal() && !kind.is_own_confirm_dialog(&win_app.canvas_dialogs.active_dialog) {
+            return Err(String::from(kind.blocked_error()));
+        }
+        self.execute_native_interchange_export_with_adapter(window_id, kind, win_locale, adapter)
+    }
+
+    fn execute_native_interchange_export_with_adapter(
+        &mut self,
+        window_id: DesktopWindowId,
+        kind: InterchangeExportKind,
+        win_locale: &str,
+        adapter: &dyn NativeFileDialogAdapter,
+    ) -> Result<DesktopEventOutcome, String> {
+        let cmd = kind.export_command();
+        let req = file_dialog_req(
+            cmd,
+            NativeFileDialogKind::SaveFile,
+            tr(win_locale, kind.filter_key()),
+            &[kind.extension()],
+            Some(String::from(kind.default_file_name())),
+        );
         let Some(path) = adapter.pick(&req)? else {
-            return Ok(Self::cancelled_file_dialog_outcome(window_id, "project.exportPrism"));
+            return Ok(Self::cancelled_file_dialog_outcome(window_id, cmd));
         };
         let path_str = path.to_string_lossy().into_owned();
         let win = self.window_mut(window_id)?;
-        let export_outcome = win.execute_and_journal("project.exportPrism", json!({ "path": path_str, "return_bytes": false }))?;
+        let export_outcome = win.execute_and_journal(cmd, json!({ "path": path_str, "return_bytes": false }))?;
         let status_summary = curvebook_ui_egui::format_pzfx_export_status_summary(Some(&path), &export_outcome.payload, &export_outcome.warnings);
         let mut payload = serde_json::Map::new();
         payload.insert(String::from("path"), json!(path.to_string_lossy()));
@@ -3021,14 +2855,7 @@ impl DesktopHostRuntime {
             payload.insert(String::from("warnings"), json!(export_outcome.warnings));
         }
         payload.insert(String::from("status_summary"), Value::String(status_summary));
-        Ok(DesktopEventOutcome {
-            handled: true,
-            action: String::from("native_file_dialog.completed:project.exportPrism"),
-            window_id: Some(window_id),
-            command_id: Some(String::from("project.exportPrism")),
-            command_result: Some(Value::Object(payload)),
-            ..Default::default()
-        })
+        Ok(DesktopEventOutcome::command(window_id, format!("native_file_dialog.completed:{cmd}"), cmd, Some(Value::Object(payload))))
     }
 
     fn completed_file_dialog_outcome_with_warnings(
@@ -3043,24 +2870,11 @@ impl DesktopHostRuntime {
             payload.insert(String::from("warnings_count"), json!(warnings.len()));
             payload.insert(String::from("warnings"), json!(warnings));
         }
-        DesktopEventOutcome {
-            handled: true,
-            action: format!("native_file_dialog.completed:{command_id}"),
-            window_id: Some(window_id),
-            command_id: Some(command_id.to_owned()),
-            command_result: Some(Value::Object(payload)),
-            ..Default::default()
-        }
+        DesktopEventOutcome::command(window_id, format!("native_file_dialog.completed:{command_id}"), command_id, Some(Value::Object(payload)))
     }
 
     fn cancelled_file_dialog_outcome(window_id: DesktopWindowId, command_id: &str) -> DesktopEventOutcome {
-        DesktopEventOutcome {
-            handled: true,
-            action: format!("native_file_dialog.cancelled:{command_id}"),
-            window_id: Some(window_id),
-            command_id: Some(command_id.to_owned()),
-            ..Default::default()
-        }
+        DesktopEventOutcome::command(window_id, format!("native_file_dialog.cancelled:{command_id}"), command_id, None)
     }
 
     /// Write one delimited file per data table into the batch folder (Export All Data Tables, `R10.29`).
@@ -3095,18 +2909,12 @@ impl DesktopHostRuntime {
             if !existing_files.is_empty() {
                 win.app_mut().open_export_all_tables_conflict_dialog(dir.to_string_lossy().into_owned(), existing_files.clone());
                 win.pending_all_tables_export = Some(batch);
-                return Ok(DesktopEventOutcome {
-                    handled: true,
-                    action: format!("native_file_dialog.confirm_existing_files:{COMMAND_ID}"),
-                    window_id: Some(window_id),
-                    command_id: Some(String::from(COMMAND_ID)),
-                    command_result: Some(json!({
-                        "path": dir.to_string_lossy(),
-                        "existing_files": existing_files,
-                        "prompted": true,
-                    })),
-                    ..Default::default()
-                });
+                return Ok(DesktopEventOutcome::command(
+                    window_id,
+                    format!("native_file_dialog.confirm_existing_files:{COMMAND_ID}"),
+                    COMMAND_ID,
+                    Some(json!({ "path": dir.to_string_lossy(), "existing_files": existing_files, "prompted": true })),
+                ));
             }
         }
 
@@ -3141,14 +2949,7 @@ impl DesktopHostRuntime {
         {
             obj.insert(String::from("warnings"), json!(report.leftover_files));
         }
-        Ok(DesktopEventOutcome {
-            handled: true,
-            action: format!("native_file_dialog.completed:{COMMAND_ID}"),
-            window_id: Some(window_id),
-            command_id: Some(String::from(COMMAND_ID)),
-            command_result: Some(payload),
-            ..Default::default()
-        })
+        Ok(DesktopEventOutcome::command(window_id, format!("native_file_dialog.completed:{COMMAND_ID}"), COMMAND_ID, Some(payload)))
     }
 
     /// Finish or drop the Export All Data Tables batch held at the existing-files prompt.
@@ -3174,7 +2975,7 @@ impl DesktopHostRuntime {
     }
 
     fn sync_preferences_from_window(&mut self, source_id: DesktopWindowId) {
-        let Some((locale, theme_mode, ui_scale, shortcuts, desc_default, workspace_layout)) = self.windows.get(&source_id).map(|w| {
+        let Some((locale, theme_mode, ui_scale, shortcuts, desc_default, workspace_layout, recent_items)) = self.windows.get(&source_id).map(|w| {
             (
                 w.app.locale.clone(),
                 w.app.theme.mode,
@@ -3182,6 +2983,7 @@ impl DesktopHostRuntime {
                 w.app.shortcuts.clone(),
                 w.app.saved_descriptive_default().cloned(),
                 w.app.workspace_layout_preferences(),
+                w.app.recent_items().clone(),
             )
         }) else {
             return;
@@ -3207,6 +3009,9 @@ impl DesktopHostRuntime {
             }
             if win.app.workspace_layout_preferences().fingerprint() != workspace_layout.fingerprint() {
                 win.app.apply_workspace_layout_preferences(workspace_layout);
+            }
+            if win.app.recent_items() != &recent_items {
+                win.app.set_recent_items(recent_items.clone());
             }
             win.app.sync_views();
         }
@@ -3546,6 +3351,7 @@ impl DesktopHostRuntime {
             app.shortcuts = donor.app.shortcuts.clone();
             app.set_saved_descriptive_default(donor.app.saved_descriptive_default().cloned());
             app.apply_workspace_layout_preferences(donor.app.workspace_layout_preferences());
+            app.set_recent_items(donor.app.recent_items().clone());
         }
         if let Err(err) = configure_app_overrides(&mut app, &self.config) {
             if let Some((_, journal, _)) = recovery {
@@ -3720,54 +3526,39 @@ impl DesktopHostRuntime {
             win.focused = *id == window_id;
         }
         self.focused_window = Some(window_id);
-        Ok(DesktopEventOutcome { handled: true, action: String::from("window.focused"), window_id: Some(window_id), ..Default::default() })
+        Ok(DesktopEventOutcome::window_action(true, window_id, "window.focused"))
     }
 
     fn handle_resized(&mut self, window_id: DesktopWindowId, width_px: u32, height_px: u32) -> Result<DesktopEventOutcome, String> {
         let win = self.window_mut(window_id)?;
         if width_px == 0 || height_px == 0 {
-            return Ok(DesktopEventOutcome {
-                handled: false,
-                action: String::from("window.resize_ignored_zero"),
-                window_id: Some(window_id),
-                ..Default::default()
-            });
+            return Ok(DesktopEventOutcome::window_action(false, window_id, "window.resize_ignored_zero"));
         }
         let scale = win.viewport.clamped_scale_factor();
         win.viewport = ViewportMetrics::from_physical(width_px, height_px, scale);
-        Ok(DesktopEventOutcome { handled: true, action: String::from("window.resized"), window_id: Some(window_id), ..Default::default() })
+        Ok(DesktopEventOutcome::window_action(true, window_id, "window.resized"))
     }
 
     fn handle_scale_factor_changed(&mut self, window_id: DesktopWindowId, scale_factor: f32) -> Result<DesktopEventOutcome, String> {
         let win = self.window_mut(window_id)?;
         let scale = f64::from(scale_factor);
         if !scale.is_finite() || scale <= 0.0 {
-            return Ok(DesktopEventOutcome {
-                handled: false,
-                action: String::from("window.scale_factor_ignored"),
-                window_id: Some(window_id),
-                ..Default::default()
-            });
+            return Ok(DesktopEventOutcome::window_action(false, window_id, "window.scale_factor_ignored"));
         }
         win.viewport = ViewportMetrics::new(win.viewport.logical_width, win.viewport.logical_height, scale);
-        Ok(DesktopEventOutcome {
-            handled: true,
-            action: String::from("window.scale_factor_changed"),
-            window_id: Some(window_id),
-            ..Default::default()
-        })
+        Ok(DesktopEventOutcome::window_action(true, window_id, "window.scale_factor_changed"))
     }
 
     fn handle_file_hovered(&mut self, window_id: DesktopWindowId, paths: Vec<PathBuf>) -> Result<DesktopEventOutcome, String> {
         let win = self.window_mut(window_id)?;
         win.hovered_files = paths;
-        Ok(DesktopEventOutcome { handled: true, action: String::from("file.hovered"), window_id: Some(window_id), ..Default::default() })
+        Ok(DesktopEventOutcome::window_action(true, window_id, "file.hovered"))
     }
 
     fn handle_file_hover_cancelled(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, String> {
         let win = self.window_mut(window_id)?;
         win.hovered_files.clear();
-        Ok(DesktopEventOutcome { handled: true, action: String::from("file.hover_cancelled"), window_id: Some(window_id), ..Default::default() })
+        Ok(DesktopEventOutcome::window_action(true, window_id, "file.hover_cancelled"))
     }
 
     /// Handle an OS file drop onto `window_id`.
@@ -3801,14 +3592,12 @@ impl DesktopHostRuntime {
             let win = self.window_mut(window_id)?;
             match open_import_mode_prompt_if_needed(win, command_id, &resolved_path) {
                 ImportModePrompt::Opened => {
-                    return Ok(DesktopEventOutcome {
-                        handled: true,
-                        action: format!("file.dropped_confirm_import_mode:{command_id}"),
-                        window_id: Some(window_id),
-                        command_id: Some(command_id.to_owned()),
-                        command_result: Some(json!({ "path": resolved_path.to_string_lossy(), "prompted": true })),
-                        ..Default::default()
-                    });
+                    return Ok(DesktopEventOutcome::command(
+                        window_id,
+                        format!("file.dropped_confirm_import_mode:{command_id}"),
+                        command_id,
+                        Some(json!({ "path": resolved_path.to_string_lossy(), "prompted": true })),
+                    ));
                 }
                 ImportModePrompt::Blocked => return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
                 ImportModePrompt::NotNeeded => {}
@@ -3850,14 +3639,12 @@ impl DesktopHostRuntime {
             win.hovered_files.clear();
             match open_import_mode_prompt_if_needed(win, command_id, &resolved_path) {
                 ImportModePrompt::Opened => {
-                    return Ok(DesktopEventOutcome {
-                        handled: true,
-                        action: format!("native_file_dialog.confirm_import_mode:{command_id}"),
-                        window_id: Some(window_id),
-                        command_id: Some(command_id.to_owned()),
-                        command_result: Some(json!({ "path": resolved_path.to_string_lossy(), "prompted": true })),
-                        ..Default::default()
-                    });
+                    return Ok(DesktopEventOutcome::command(
+                        window_id,
+                        format!("native_file_dialog.confirm_import_mode:{command_id}"),
+                        command_id,
+                        Some(json!({ "path": resolved_path.to_string_lossy(), "prompted": true })),
+                    ));
                 }
                 ImportModePrompt::Blocked => return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
                 ImportModePrompt::NotNeeded => {}
@@ -3899,12 +3686,7 @@ impl DesktopHostRuntime {
         else {
             return Err(format!("file `{}` did not yield a project document", resolved_path.display()));
         };
-        let mut session = Session::from_document(*doc);
-        if let Some(p) = archive_path {
-            session.set_file_path(Some(p), clean_archive);
-        } else if !session.is_dirty() {
-            let _ = session.collapse_atomic_group(Session::new());
-        }
+        let session = session_from_loaded_project(*doc, archive_path, clean_archive);
         let new_id = self.open_window_with_session(session, viewport, self.config.recovery_root.is_some())?;
         if let Ok(new_win) = self.window_mut(new_id) {
             Self::record_loaded_project_import_warnings(new_win.app_mut(), &resolved_path, import_command_id, &import_warnings);
@@ -3915,13 +3697,13 @@ impl DesktopHostRuntime {
             orig_win.app_mut().canvas_dialogs.close_dialog();
         }
         Ok(DesktopEventOutcome {
-            handled: true,
-            action: format!("native_file_dialog.opened_new_window:{command_id}"),
-            window_id: Some(window_id),
             opened_window_id: Some(new_id),
-            command_id: Some(command_id.to_owned()),
-            command_result: Some(json!({ "path": resolved_path.to_string_lossy(), "new_window": true })),
-            ..Default::default()
+            ..DesktopEventOutcome::command(
+                window_id,
+                format!("native_file_dialog.opened_new_window:{command_id}"),
+                command_id,
+                Some(json!({ "path": resolved_path.to_string_lossy(), "new_window": true })),
+            )
         })
     }
 
@@ -3951,46 +3733,25 @@ impl DesktopHostRuntime {
                     let _ = win.app.execute_command("sheet.select", json!({ "sheet_id": sheet_id }));
                     win.app.sync_views();
                 }
-                Ok(DesktopEventOutcome {
-                    handled: true,
-                    action: String::from("file.dropped_imported_table"),
-                    window_id: Some(window_id),
-                    command_id: Some(String::from("table.importCsv")),
-                    command_result: Some(outcome.payload),
-                    ..Default::default()
-                })
+                Ok(DesktopEventOutcome::command(window_id, "file.dropped_imported_table", "table.importCsv", Some(outcome.payload)))
             }
             LoadedPathPayload::Project { doc, archive_path, clean_archive, import_warnings, import_command_id } => {
                 let (open_new, viewport) = {
                     let win = self.window(window_id)?;
                     (self.config.new_instance || win.has_unsaved_changes(), win.viewport)
                 };
+                let session = session_from_loaded_project(*doc, archive_path, clean_archive);
                 if open_new {
-                    let mut session = Session::from_document(*doc);
-                    if let Some(p) = archive_path {
-                        session.set_file_path(Some(p), clean_archive);
-                    } else if !session.is_dirty() {
-                        let _ = session.collapse_atomic_group(Session::new());
-                    }
                     let new_id = self.open_window_with_session(session, viewport, self.config.recovery_root.is_some())?;
                     if let Ok(new_win) = self.window_mut(new_id) {
                         Self::record_loaded_project_import_warnings(new_win.app_mut(), &path, import_command_id, &import_warnings);
                     }
                     return Ok(DesktopEventOutcome {
-                        handled: true,
-                        action: String::from("file.dropped_opened_new_window"),
-                        window_id: Some(window_id),
                         opened_window_id: Some(new_id),
-                        ..Default::default()
+                        ..DesktopEventOutcome::window_action(true, window_id, "file.dropped_opened_new_window")
                     });
                 }
 
-                let mut session = Session::from_document(*doc);
-                if let Some(p) = archive_path {
-                    session.set_file_path(Some(p), clean_archive);
-                } else if !session.is_dirty() {
-                    let _ = session.collapse_atomic_group(Session::new());
-                }
                 let inherited_url_opener = self.url_opener.clone();
                 let cfg_path_policy = self.config.path_policy.clone();
                 let cfg_human_path_only = self.config.human_path_only;
@@ -4012,14 +3773,11 @@ impl DesktopHostRuntime {
                     win.app.set_clipboard_adapter(adapter);
                 }
                 Self::record_loaded_project_import_warnings(win.app_mut(), &path, import_command_id, &import_warnings);
+                win.app_mut().record_recent_file(&path.to_string_lossy());
                 win.dirty_commands.clear();
                 win.checkpoint_recovery_journal()?;
-                Ok(DesktopEventOutcome {
-                    handled: true,
-                    action: String::from("file.dropped_loaded_in_window"),
-                    window_id: Some(window_id),
-                    ..Default::default()
-                })
+                self.notify_preferences_changed(window_id);
+                Ok(DesktopEventOutcome::window_action(true, window_id, "file.dropped_loaded_in_window"))
             }
         }
     }
@@ -4052,12 +3810,8 @@ impl DesktopHostRuntime {
                     let viewport = self.window(window_id)?.viewport;
                     let new_id = self.open_window(None, viewport)?;
                     Ok(DesktopEventOutcome {
-                        handled: true,
-                        action: String::from("menu.new_window"),
-                        window_id: Some(window_id),
                         opened_window_id: Some(new_id),
-                        command_id: Some(trimmed.to_owned()),
-                        ..Default::default()
+                        ..DesktopEventOutcome::command(window_id, "menu.new_window", trimmed, None)
                     })
                 }
                 "window.close" => {
@@ -4067,7 +3821,6 @@ impl DesktopHostRuntime {
                 "app.quit" => self.request_app_quit(Some(window_id), false),
                 "edit.cut" => self.cut_selection(window_id),
                 "edit.copy" => self.handle_clipboard_copy(window_id),
-                "ui.clipboard.copyForSlides" => self.handle_clipboard_copy_for_slides(window_id, 300),
                 "edit.paste" => self.handle_clipboard_paste(window_id, None),
                 "table.pasteTranspose" => self.handle_clipboard_paste_with_transpose(window_id, None, true),
                 other => Err(format!("unhandled host action `{other}`")),
@@ -4086,27 +3839,13 @@ impl DesktopHostRuntime {
                 if prev_prefs != capture_pref_fingerprint(&win.app) {
                     self.notify_preferences_changed(window_id);
                 }
-                Ok(DesktopEventOutcome {
-                    handled: true,
-                    action: String::from("menu.ui_command"),
-                    window_id: Some(window_id),
-                    command_id: Some(trimmed.to_owned()),
-                    command_result: Some(ui_res),
-                    ..Default::default()
-                })
+                Ok(DesktopEventOutcome::command(window_id, "menu.ui_command", trimmed, Some(ui_res)))
             }
             DesktopCommandRoute::UiDialogOpener { kind, target_sheet_id, query } => {
                 let win = self.window_mut(window_id)?;
                 let payload = open_desktop_dialog(&mut win.app, kind, target_sheet_id.as_deref(), query.as_deref())?;
                 win.app.sync_views();
-                Ok(DesktopEventOutcome {
-                    handled: true,
-                    action: String::from("menu.dialog_opened"),
-                    window_id: Some(window_id),
-                    command_id: Some(trimmed.to_owned()),
-                    command_result: Some(payload),
-                    ..Default::default()
-                })
+                Ok(DesktopEventOutcome::command(window_id, "menu.dialog_opened", trimmed, Some(payload)))
             }
             DesktopCommandRoute::EngineCommand { engine_command_id, params } => {
                 let win = self.window_mut(window_id)?;
@@ -4115,14 +3854,7 @@ impl DesktopHostRuntime {
                 if prev_prefs != capture_pref_fingerprint(&win.app) {
                     self.notify_preferences_changed(window_id);
                 }
-                Ok(DesktopEventOutcome {
-                    handled: true,
-                    action: String::from("menu.engine_command"),
-                    window_id: Some(window_id),
-                    command_id: Some(trimmed.to_owned()),
-                    command_result: Some(outcome.payload),
-                    ..Default::default()
-                })
+                Ok(DesktopEventOutcome::command(window_id, "menu.engine_command", trimmed, Some(outcome.payload)))
             }
         }
     }
@@ -4168,20 +3900,28 @@ impl DesktopHostRuntime {
         window_id: DesktopWindowId,
         inline_active: bool,
     ) -> Result<Result<(String, Option<Value>), DesktopEventOutcome>, String> {
-        let os_read = if self.is_os_clipboard_isolated(window_id) {
-            Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
-        } else {
-            self.clipboard_adapter.read_text()
+        let os_read = if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.read_text() };
+        let fallback_or_err = |this: &Self, fallback_action: &str, note: Option<Value>, err_payload: Value| {
+            if let Some(cached) = this.clipboard_text.clone() {
+                return Ok(Ok((cached, note)));
+            }
+            let action = if this.clipboard_bundle.is_some() { "clipboard.paste_bundle_not_tabular" } else { fallback_action };
+            Ok(Err(DesktopEventOutcome {
+                command_result: Some(json!({ "os_clipboard": err_payload })),
+                ..DesktopEventOutcome::window_action(false, window_id, action)
+            }))
         };
         match os_read {
             Ok(status) if status.available => {
-                let Some(os_text) = status.text.clone() else {
+                let Some(os_text) = status.text.clone().filter(|t| !t.is_empty()) else {
+                    let action = if !inline_active && self.clipboard_bundle.is_some() {
+                        String::from("clipboard.paste_bundle_not_tabular")
+                    } else {
+                        String::from("clipboard.paste_empty")
+                    };
                     return Ok(Err(DesktopEventOutcome {
-                        handled: false,
-                        action: String::from("clipboard.paste_empty"),
-                        window_id: Some(window_id),
                         command_result: Some(json!({ "os_clipboard": status })),
-                        ..Default::default()
+                        ..DesktopEventOutcome::window_action(false, window_id, action)
                     }));
                 };
                 let is_own_bundle_markup = !inline_active
@@ -4190,50 +3930,18 @@ impl DesktopHostRuntime {
                         .as_ref()
                         .is_some_and(|b| (!b.svg.is_empty() && os_text == b.svg) || (!b.html.is_empty() && os_text == b.html));
                 if is_own_bundle_markup {
-                    return Ok(Err(DesktopEventOutcome {
-                        handled: false,
-                        action: String::from("clipboard.paste_bundle_not_tabular"),
-                        window_id: Some(window_id),
-                        ..Default::default()
-                    }));
+                    return Ok(Err(DesktopEventOutcome::window_action(false, window_id, "clipboard.paste_bundle_not_tabular")));
                 }
                 Ok(Ok((os_text, None)))
             }
             Ok(status) => {
                 let status_val = serde_json::to_value(&status).ok();
-                if let Some(cached) = self.clipboard_text.clone() {
-                    return Ok(Ok((cached, status_val)));
-                }
-                let action = if self.clipboard_bundle.is_some() {
-                    String::from("clipboard.paste_bundle_not_tabular")
-                } else {
-                    String::from("clipboard.paste_os_unavailable")
-                };
-                Ok(Err(DesktopEventOutcome {
-                    handled: false,
-                    action,
-                    window_id: Some(window_id),
-                    command_result: Some(json!({ "os_clipboard": status })),
-                    ..Default::default()
-                }))
+                let payload = status_val.clone().unwrap_or_else(|| json!(status));
+                fallback_or_err(self, "clipboard.paste_os_unavailable", status_val, payload)
             }
             Err(err) => {
                 let err_val = json!({ "available": false, "synced": false, "error": err });
-                if let Some(cached) = self.clipboard_text.clone() {
-                    return Ok(Ok((cached, Some(err_val))));
-                }
-                let action = if self.clipboard_bundle.is_some() {
-                    String::from("clipboard.paste_bundle_not_tabular")
-                } else {
-                    String::from("clipboard.paste_os_failed")
-                };
-                Ok(Err(DesktopEventOutcome {
-                    handled: false,
-                    action,
-                    window_id: Some(window_id),
-                    command_result: Some(json!({ "os_clipboard": err_val })),
-                    ..Default::default()
-                }))
+                fallback_or_err(self, "clipboard.paste_os_failed", Some(err_val.clone()), err_val)
             }
         }
     }
@@ -4242,7 +3950,7 @@ impl DesktopHostRuntime {
         enum CopyTarget {
             InlineText(String),
             TableTsv(String),
-            Bundle(Box<ClipboardBundle>),
+            Bundle { sheet_id: SheetId, bundle: Box<ClipboardBundle> },
             NothingSelected,
         }
 
@@ -4257,15 +3965,16 @@ impl DesktopHostRuntime {
                     && let Some(ds) = doc.data_sheet(sheet_id)
                 {
                     let dec = win.app.locale_preset.decimal_separator;
-                    let plan = win.app.grid.prepare_clipboard_selection(ds, dec)?;
-                    CopyTarget::TableTsv(plan.tsv)
+                    CopyTarget::TableTsv(win.app.grid.prepare_clipboard_selection(ds, dec)?.tsv)
                 } else if active_id.is_some_and(|id| doc.result_sheet(id).is_some()) {
-                    if let Some(tsv) = win.app.copy_active_result_selection_tsv() { CopyTarget::TableTsv(tsv) } else { CopyTarget::NothingSelected }
+                    win.app.copy_active_result_selection_tsv().map_or(CopyTarget::NothingSelected, CopyTarget::TableTsv)
                 } else if let Some(sheet_id) = active_id
                     && matches!(doc.sheet_section(sheet_id), Some(SheetSection::Graphs | SheetSection::Layouts))
                 {
-                    let dpi = win.viewport.dpi_for_base(BASE_LOGICAL_DPI);
-                    CopyTarget::Bundle(Box::new(ClipboardBundle::from_sheet(win.app.session(), sheet_id, dpi)?))
+                    CopyTarget::Bundle {
+                        sheet_id: sheet_id.clone(),
+                        bundle: Box::new(ClipboardBundle::from_sheet(win.app.session(), sheet_id, FIGURE_CLIPBOARD_DPI)?),
+                    }
                 } else {
                     CopyTarget::NothingSelected
                 }
@@ -4273,34 +3982,47 @@ impl DesktopHostRuntime {
         };
 
         let isolated = self.is_os_clipboard_isolated(window_id);
-        let isolated_status = || Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"));
+        let mut bundle_meta: Option<serde_json::Map<String, Value>> = None;
         let (copied_text, copied_bundle, base_action, write_res) = match target {
             CopyTarget::InlineText(text) => {
-                let res = if isolated { isolated_status() } else { self.clipboard_adapter.write_text(&text) };
+                let res = if isolated { isolated_clipboard_status() } else { self.clipboard_adapter.write_text(&text) };
                 (Some(text), None, "clipboard.copied_inline_text", res)
             }
             CopyTarget::TableTsv(tsv) => {
-                let res = if isolated { isolated_status() } else { self.clipboard_adapter.write_text(&tsv) };
+                let res = if isolated { isolated_clipboard_status() } else { self.clipboard_adapter.write_text(&tsv) };
                 (Some(tsv), None, "clipboard.copied_tsv", res)
             }
-            CopyTarget::Bundle(bundle) => {
-                let res = if isolated { isolated_status() } else { self.clipboard_adapter.write_bundle(&bundle) };
+            CopyTarget::Bundle { sheet_id, bundle } => {
+                let mut meta = serde_json::Map::new();
+                meta.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
+                meta.insert(String::from("dpi"), json!(bundle.dpi));
+                meta.insert(String::from("width_px"), json!(bundle.width_px));
+                meta.insert(String::from("height_px"), json!(bundle.height_px));
+                meta.insert(String::from("flavors"), json!(bundle.available_flavors()));
+                meta.insert(String::from("pdf_bytes"), json!(bundle.pdf_bytes.len()));
+                meta.insert(String::from("svg_bytes"), json!(bundle.svg.len()));
+                meta.insert(String::from("png_bytes"), json!(bundle.png_bytes.len()));
+                meta.insert(String::from("tiff_bytes"), json!(bundle.tiff_bytes.as_ref().map_or(0, Vec::len)));
+                meta.insert(String::from("emf_bytes"), json!(bundle.emf_bytes.as_ref().map_or(0, Vec::len)));
+                meta.insert(String::from("omits_plain_text_svg"), json!(true));
+                bundle_meta = Some(meta);
+                let res = if isolated { isolated_clipboard_status() } else { self.clipboard_adapter.write_bundle(&bundle) };
                 (None, Some(*bundle), "clipboard.copied_bundle", res)
             }
             CopyTarget::NothingSelected => {
-                return Ok(DesktopEventOutcome {
-                    handled: false,
-                    action: String::from("clipboard.copy_nothing_selected"),
-                    window_id: Some(window_id),
-                    ..Default::default()
-                });
+                return Ok(DesktopEventOutcome::window_action(false, window_id, "clipboard.copy_nothing_selected"));
             }
         };
 
         self.clipboard_text = copied_text;
         self.clipboard_bundle = copied_bundle;
-        let (action, result_json) = Self::format_os_clipboard_write(base_action, write_res)?;
-        Ok(DesktopEventOutcome { handled: true, action, window_id: Some(window_id), command_result: Some(result_json), ..Default::default() })
+        let (action, mut result_json) = Self::format_os_clipboard_write(base_action, write_res)?;
+        if let (Some(obj), Some(meta)) = (result_json.as_object_mut(), bundle_meta) {
+            for (k, v) in meta {
+                obj.insert(k, v);
+            }
+        }
+        Ok(DesktopEventOutcome::command(window_id, action, "edit.copy", Some(result_json)))
     }
 
     /// Copy plain text (for example an error or warning banner message) into both the internal
@@ -4310,86 +4032,11 @@ impl DesktopHostRuntime {
     /// Returns an error if `window_id` is unknown or the clipboard adapter fails unexpectedly.
     pub fn copy_plain_text(&mut self, window_id: DesktopWindowId, text: &str) -> Result<DesktopEventOutcome, String> {
         let _ = self.window(window_id)?;
-        let isolated = self.is_os_clipboard_isolated(window_id);
-        let write_res = if isolated {
-            Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
-        } else {
-            self.clipboard_adapter.write_text(text)
-        };
+        let write_res = if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.write_text(text) };
         self.clipboard_text = Some(text.to_owned());
         self.clipboard_bundle = None;
         let (action, result_json) = Self::format_os_clipboard_write("clipboard.copied_notice_text", write_res)?;
-        Ok(DesktopEventOutcome { handled: true, action, window_id: Some(window_id), command_result: Some(result_json), ..Default::default() })
-    }
-
-    /// Copy the active (or first renderable) Graph/Layout sheet at `dpi` (default 300 DPI)
-    /// using the slide/document pasteboard profile (no raw XML plain-text fallback).
-    ///
-    /// # Errors
-    /// Returns an error if the window does not exist or vector/raster clipboard generation fails.
-    pub fn handle_clipboard_copy_for_slides(&mut self, window_id: DesktopWindowId, dpi: u16) -> Result<DesktopEventOutcome, String> {
-        let effective_dpi = dpi.max(72);
-        let sheet_id = {
-            let win = self.window(window_id)?;
-            let doc = win.app.document();
-            doc.active_sheet_id
-                .as_ref()
-                .filter(|id| matches!(doc.sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
-                .cloned()
-                .or_else(|| resolve_renderable_sheet_id(doc))
-        };
-        let Some(sheet_id) = sheet_id else {
-            return Ok(DesktopEventOutcome {
-                handled: false,
-                action: String::from("clipboard.copy_nothing_selected"),
-                window_id: Some(window_id),
-                ..Default::default()
-            });
-        };
-
-        let bundle = {
-            let win = self.window(window_id)?;
-            ClipboardBundle::from_sheet(win.app.session(), &sheet_id, effective_dpi)?
-        };
-        let flavors = bundle.available_flavors();
-        let pdf_bytes = bundle.pdf_bytes.len();
-        let svg_bytes = bundle.svg.len();
-        let png_bytes = bundle.png_bytes.len();
-        let tiff_bytes = bundle.tiff_bytes.as_ref().map_or(0, Vec::len);
-        let emf_bytes = bundle.emf_bytes.as_ref().map_or(0, Vec::len);
-        let width_px = bundle.width_px;
-        let height_px = bundle.height_px;
-        let write_res = if self.is_os_clipboard_isolated(window_id) {
-            Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
-        } else {
-            self.clipboard_adapter.write_slide_bundle(&bundle)
-        };
-
-        self.clipboard_text = None;
-        self.clipboard_bundle = Some(bundle);
-        let (action, mut result_json) = Self::format_os_clipboard_write("clipboard.copied_slide_bundle", write_res)?;
-        if let Some(obj) = result_json.as_object_mut() {
-            obj.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
-            obj.insert(String::from("dpi"), json!(effective_dpi));
-            obj.insert(String::from("width_px"), json!(width_px));
-            obj.insert(String::from("height_px"), json!(height_px));
-            obj.insert(String::from("flavors"), json!(flavors));
-            obj.insert(String::from("pdf_bytes"), json!(pdf_bytes));
-            obj.insert(String::from("svg_bytes"), json!(svg_bytes));
-            obj.insert(String::from("png_bytes"), json!(png_bytes));
-            obj.insert(String::from("tiff_bytes"), json!(tiff_bytes));
-            obj.insert(String::from("emf_bytes"), json!(emf_bytes));
-            obj.insert(String::from("profile"), json!("slides_and_documents"));
-            obj.insert(String::from("omits_plain_text_svg"), json!(true));
-        }
-        Ok(DesktopEventOutcome {
-            handled: true,
-            action,
-            window_id: Some(window_id),
-            command_id: Some(String::from("ui.clipboard.copyForSlides")),
-            command_result: Some(result_json),
-            ..Default::default()
-        })
+        Ok(DesktopEventOutcome { command_result: Some(result_json), ..DesktopEventOutcome::window_action(true, window_id, action) })
     }
 
     fn attach_os_clipboard_note(command_result: &mut Option<Value>, note: Value) {
@@ -4554,6 +4201,54 @@ pub enum DesktopCommandRoute {
     EngineCommand { engine_command_id: String, params: Value },
 }
 
+impl DesktopCommandRoute {
+    const fn host(action: &'static str) -> Self {
+        Self::HostAction { action }
+    }
+
+    fn ui(id: &str, params: Value) -> Self {
+        Self::UiCommand { ui_command_id: id.to_owned(), params }
+    }
+
+    fn ui_sheet(id: &str, target: Option<SheetId>) -> Self {
+        Self::ui(id, sheet_id_obj_or_empty(target))
+    }
+
+    fn engine(id: &str, params: Value) -> Self {
+        Self::EngineCommand { engine_command_id: id.to_owned(), params }
+    }
+
+    fn dialog(kind: DesktopDialogOpener, target: Option<SheetId>, query: Option<&str>) -> Self {
+        Self::UiDialogOpener { kind, target_sheet_id: target.map(|id| id.as_str().to_owned()), query: query.map(str::to_owned) }
+    }
+}
+
+fn canvas_preset_route(target: Option<SheetId>, variant: Option<&str>) -> DesktopCommandRoute {
+    let mut params = sheet_id_obj_or_empty(target);
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert(String::from("preset"), Value::String(variant.unwrap_or("SingleColumn88mm").to_owned()));
+        obj.insert(String::from("resize_mode"), Value::String(String::from("KeepTypographyPt")));
+    }
+    DesktopCommandRoute::ui("ui.canvas.applyPreset", params)
+}
+
+fn inspector_tab_route(doc: &ProjectDocument, tab: &str) -> DesktopCommandRoute {
+    let mut params = sheet_id_obj_or_empty(resolve_graph_sheet_id(doc));
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert(String::from("tab"), Value::String(tab.to_owned()));
+    }
+    DesktopCommandRoute::ui("ui.inspector.open", params)
+}
+
+fn required_sheet_engine_route(
+    target: Option<SheetId>,
+    missing_msg: impl FnOnce() -> String,
+    cmd: &str,
+) -> Result<Option<DesktopCommandRoute>, String> {
+    let id = target.ok_or_else(missing_msg)?;
+    Ok(Some(DesktopCommandRoute::engine(cmd, json!({ "sheet_id": id.as_str() }))))
+}
+
 /// Resolve how a menu bar, toolbar, context menu, or shortcut command ID should be dispatched in
 /// the desktop shell without passing `Value::Null` to schema-validated commands.
 ///
@@ -4587,7 +4282,7 @@ pub fn resolve_desktop_command_route(app: &UiApp, session_file_path: Option<&Pat
         return Ok(route);
     }
 
-    Ok(DesktopCommandRoute::EngineCommand { engine_command_id: base_cmd.to_owned(), params: json!({}) })
+    Ok(DesktopCommandRoute::engine(base_cmd, json!({})))
 }
 
 fn resolve_host_or_ui_route(
@@ -4596,93 +4291,50 @@ fn resolve_host_or_ui_route(
     base_cmd: &str,
     variant: Option<&str>,
 ) -> Result<Option<DesktopCommandRoute>, String> {
-    match base_cmd {
-        "window.new" | "file.newWindow" => Ok(Some(DesktopCommandRoute::HostAction { action: "window.new" })),
-        "window.close" | "file.close" => Ok(Some(DesktopCommandRoute::HostAction { action: "window.close" })),
-        "file.quit" | "app.quit" => Ok(Some(DesktopCommandRoute::HostAction { action: "app.quit" })),
-        "edit.cut" => Ok(Some(DesktopCommandRoute::HostAction { action: "edit.cut" })),
-        "edit.copy" => Ok(Some(DesktopCommandRoute::HostAction { action: "edit.copy" })),
-        "ui.clipboard.copyForSlides" => Ok(Some(DesktopCommandRoute::HostAction { action: "ui.clipboard.copyForSlides" })),
-        "edit.paste" => Ok(Some(DesktopCommandRoute::HostAction { action: "edit.paste" })),
-        "table.pasteTranspose" => Ok(Some(DesktopCommandRoute::HostAction { action: "table.pasteTranspose" })),
-        "toolbar.format" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.inspector.open"),
-            params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
-        })),
-        "file.print" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.print.open"),
-            params: sheet_id_obj_or_empty(resolve_any_sheet_id(doc)),
-        })),
-        "ui.import.data.open" => {
-            Ok(Some(DesktopCommandRoute::UiDialogOpener { kind: DesktopDialogOpener::ImportDataPreview, target_sheet_id: None, query: None }))
-        }
-        "ui.export.allTablesCsv" => {
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.export.allTablesCsv.open"), params: json!({}) }))
-        }
-        "ui.theme.set" => {
-            let mode = variant.unwrap_or_else(|| next_theme_mode_name(app.theme.mode));
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.theme.set"), params: json!({ "mode": mode }) }))
-        }
-        "ui.previewFilter.set" => {
-            let filter = variant.unwrap_or_else(|| next_preview_filter_name(app.preview_filter));
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.previewFilter.set"), params: json!({ "filter": filter }) }))
-        }
-        "ui.workspace.reset" => Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.workspace.reset"), params: json!({}) })),
-        "ui.locale.set" => {
-            let locale = variant.unwrap_or_else(|| next_locale_code(&app.locale));
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.locale.set"), params: json!({ "locale": locale }) }))
-        }
-        "ui.canvas.applyPreset" => {
-            let preset = variant.unwrap_or("SingleColumn88mm");
-            let mut params = sheet_id_obj_or_empty(resolve_renderable_sheet_id(doc));
-            if let Some(obj) = params.as_object_mut() {
-                obj.insert(String::from("preset"), Value::String(preset.to_owned()));
-                obj.insert(String::from("resize_mode"), Value::String(String::from("KeepTypographyPt")));
-            }
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.canvas.applyPreset"), params }))
-        }
-        "ui.shortcut.set" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::CommandPalette,
-            target_sheet_id: None,
-            query: Some(String::from("shortcut")),
-        })),
+    let route = match base_cmd {
+        "window.new" | "file.newWindow" => DesktopCommandRoute::host("window.new"),
+        "window.close" | "file.close" => DesktopCommandRoute::host("window.close"),
+        "file.quit" | "app.quit" => DesktopCommandRoute::host("app.quit"),
+        "edit.cut" => DesktopCommandRoute::host("edit.cut"),
+        "edit.copy" => DesktopCommandRoute::host("edit.copy"),
+        "edit.paste" => DesktopCommandRoute::host("edit.paste"),
+        "table.pasteTranspose" => DesktopCommandRoute::host("table.pasteTranspose"),
+        "toolbar.format" => DesktopCommandRoute::ui_sheet("ui.inspector.open", resolve_graph_sheet_id(doc)),
+        "file.print" => DesktopCommandRoute::ui_sheet("ui.print.open", resolve_any_sheet_id(doc)),
+        "ui.import.data.open" => DesktopCommandRoute::dialog(DesktopDialogOpener::ImportDataPreview, None, None),
+        "ui.export.allTablesCsv" => DesktopCommandRoute::ui("ui.export.allTablesCsv.open", json!({})),
+        "ui.theme.set" => DesktopCommandRoute::ui("ui.theme.set", json!({ "mode": variant.unwrap_or_else(|| next_theme_mode_name(app.theme.mode)) })),
+        "ui.previewFilter.set" => DesktopCommandRoute::ui(
+            "ui.previewFilter.set",
+            json!({ "filter": variant.unwrap_or_else(|| next_preview_filter_name(app.preview_filter)) }),
+        ),
+        "ui.workspace.reset" => DesktopCommandRoute::ui("ui.workspace.reset", json!({})),
+        "ui.locale.set" => DesktopCommandRoute::ui("ui.locale.set", json!({ "locale": variant.unwrap_or_else(|| next_locale_code(&app.locale)) })),
+        "ui.canvas.applyPreset" => canvas_preset_route(resolve_renderable_sheet_id(doc), variant),
+        "ui.shortcut.set" => DesktopCommandRoute::dialog(DesktopDialogOpener::CommandPalette, None, Some("shortcut")),
         "ui.brush.point" => {
-            let ds_id = resolve_data_sheet_id(doc);
-            let params = match (ds_id, app.grid.tool.active, app.brushed_cell.as_ref()) {
-                (Some(id), Some(coord), _) => {
-                    json!({ "sheet_id": id.as_str(), "row": coord.row, "col": coord.col, "subcol": coord.subcol })
-                }
-                (_, None, Some(brushed)) => {
-                    json!({ "sheet_id": brushed.sheet_id.as_str(), "row": brushed.row, "col": brushed.col, "subcol": brushed.subcol })
-                }
+            let params = match (resolve_data_sheet_id(doc), app.grid.tool.active, app.brushed_cell.as_ref()) {
+                (Some(id), Some(c), _) => json!({ "sheet_id": id.as_str(), "row": c.row, "col": c.col, "subcol": c.subcol }),
+                (_, None, Some(b)) => json!({ "sheet_id": b.sheet_id.as_str(), "row": b.row, "col": b.col, "subcol": b.subcol }),
                 (Some(id), None, None) => json!({ "sheet_id": id.as_str(), "row": 0, "col": 0, "subcol": 0 }),
                 (None, _, _) => json!({}),
             };
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.brush.point"), params }))
+            DesktopCommandRoute::ui("ui.brush.point", params)
         }
-        "ui.result.applyRemediation" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.result.inspectDiagnostics"),
-            params: sheet_id_obj_or_empty(resolve_result_sheet_id(doc)),
-        })),
-        "ui.table.openFormulaBar" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.table.openFormulaBar"),
-            params: sheet_id_obj_or_empty(resolve_mv_sheet_id(doc)),
-        })),
-        "ui.event.dispatch" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.event.dispatch"),
-            params: json!({
+        "ui.result.applyRemediation" => DesktopCommandRoute::ui_sheet("ui.result.inspectDiagnostics", resolve_result_sheet_id(doc)),
+        "ui.table.openFormulaBar" => DesktopCommandRoute::ui_sheet("ui.table.openFormulaBar", resolve_mv_sheet_id(doc)),
+        "ui.event.dispatch" => DesktopCommandRoute::ui(
+            "ui.event.dispatch",
+            json!({
                 "event": { "PointerMove": { "x": 0.0, "y": 0.0, "modifiers": { "shift": false, "ctrl": false, "alt": false, "meta": false } } },
                 "metrics": { "logical_width": 1024.0, "logical_height": 640.0, "scale_factor": 1.0 }
             }),
-        })),
-        "app.preferences" => {
-            Ok(Some(DesktopCommandRoute::UiDialogOpener { kind: DesktopDialogOpener::Preferences, target_sheet_id: None, query: None }))
-        }
-        cmd if cmd.starts_with("ui.") || cmd == "app.about" || cmd == "app.cite" || cmd == "app.feedback" => {
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: cmd.to_owned(), params: json!({}) }))
-        }
-        _ => Ok(None),
-    }
+        ),
+        "app.preferences" => DesktopCommandRoute::dialog(DesktopDialogOpener::Preferences, None, None),
+        cmd if cmd.starts_with("ui.") || matches!(cmd, "app.about" | "app.cite" | "app.feedback") => DesktopCommandRoute::ui(cmd, json!({})),
+        _ => return Ok(None),
+    };
+    Ok(Some(route))
 }
 
 fn resolve_project_or_sheet_route(
@@ -4690,58 +4342,36 @@ fn resolve_project_or_sheet_route(
     session_file_path: Option<&Path>,
     base_cmd: &str,
 ) -> Result<Option<DesktopCommandRoute>, String> {
-    match base_cmd {
+    let route = match base_cmd {
         "edit.undo" | "edit.redo" | "file.new" | "project.new" | "project.inspect" | "project.recalculate" | "layout.create" => {
-            Ok(Some(DesktopCommandRoute::EngineCommand { engine_command_id: base_cmd.to_owned(), params: json!({}) }))
+            DesktopCommandRoute::engine(base_cmd, json!({}))
         }
         "project.open" | "project.merge" | "file.open" | "file.open_unpacked_dir" => {
-            Ok(Some(DesktopCommandRoute::UiDialogOpener { kind: DesktopDialogOpener::WelcomeOpenProject, target_sheet_id: None, query: None }))
+            DesktopCommandRoute::dialog(DesktopDialogOpener::WelcomeOpenProject, None, None)
         }
-        "project.instantiateTemplate" => {
-            Ok(Some(DesktopCommandRoute::UiDialogOpener { kind: DesktopDialogOpener::WelcomeFromTemplate, target_sheet_id: None, query: None }))
-        }
+        "project.instantiateTemplate" => DesktopCommandRoute::dialog(DesktopDialogOpener::WelcomeFromTemplate, None, None),
         "project.save" | "file.save" | "project.saveAs" | "file.save_as" => {
             let params = match session_file_path {
                 Some(path) => json!({ "path": path.to_string_lossy(), "unpacked": false }),
                 None => json!({ "return_bytes": true }),
             };
-            Ok(Some(DesktopCommandRoute::EngineCommand { engine_command_id: String::from("project.save"), params }))
+            DesktopCommandRoute::engine("project.save", params)
         }
-        "project.saveTemplate" => Ok(Some(DesktopCommandRoute::EngineCommand {
-            engine_command_id: String::from("project.saveTemplate"),
-            params: json!({ "return_bytes": true }),
-        })),
-        "project.exportPzfx" => Ok(Some(DesktopCommandRoute::EngineCommand {
-            engine_command_id: String::from("project.exportPzfx"),
-            params: json!({ "return_bytes": true }),
-        })),
-        "project.exportPrism" => Ok(Some(DesktopCommandRoute::EngineCommand {
-            engine_command_id: String::from("project.exportPrism"),
-            params: json!({ "return_bytes": true }),
-        })),
+        "project.saveTemplate" | "project.exportPzfx" | "project.exportPrism" => {
+            DesktopCommandRoute::engine(base_cmd, json!({ "return_bytes": true }))
+        }
         "project.createCheckpoint" | "project.listCheckpoints" | "project.restoreCheckpoint" | "project.deleteCheckpoint" => {
-            Ok(Some(DesktopCommandRoute::UiDialogOpener { kind: DesktopDialogOpener::Checkpoints, target_sheet_id: None, query: None }))
+            DesktopCommandRoute::dialog(DesktopDialogOpener::Checkpoints, None, None)
         }
-        "sheet.rename" | "sheet.updateFloatingNote" | "sheet.deleteFloatingNote" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::CommandPalette,
-            target_sheet_id: resolve_any_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: Some(base_cmd.to_owned()),
-        })),
-        "sheet.createData" => {
-            Ok(Some(DesktopCommandRoute::UiDialogOpener { kind: DesktopDialogOpener::WelcomeEmptyTable, target_sheet_id: None, query: None }))
+        "sheet.rename" | "sheet.updateFloatingNote" | "sheet.deleteFloatingNote" => {
+            DesktopCommandRoute::dialog(DesktopDialogOpener::CommandPalette, resolve_any_sheet_id(doc), Some(base_cmd))
         }
-        "sheet.clonePipeline" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.clonePipeline.open"),
-            params: sheet_id_obj_or_empty(resolve_any_sheet_id(doc)),
-        })),
-        "sheet.extractResultTab" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.analyze.open"),
-            params: sheet_id_obj_or_empty(resolve_result_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc))),
-        })),
-        "sheet.reorder" => {
-            let params = build_sheet_reorder_params(doc)?;
-            Ok(Some(DesktopCommandRoute::EngineCommand { engine_command_id: String::from("sheet.reorder"), params }))
+        "sheet.createData" => DesktopCommandRoute::dialog(DesktopDialogOpener::WelcomeEmptyTable, None, None),
+        "sheet.clonePipeline" => DesktopCommandRoute::ui_sheet("ui.clonePipeline.open", resolve_any_sheet_id(doc)),
+        "sheet.extractResultTab" => {
+            DesktopCommandRoute::ui_sheet("ui.analyze.open", resolve_result_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)))
         }
+        "sheet.reorder" => DesktopCommandRoute::engine("sheet.reorder", build_sheet_reorder_params(doc)?),
         "sheet.delete"
         | "sheet.duplicate"
         | "sheet.duplicateFamily"
@@ -4750,11 +4380,11 @@ fn resolve_project_or_sheet_route(
         | "sheet.select"
         | "sheet.clearOrigin"
         | "sheet.addFloatingNote" => {
-            let id = resolve_any_sheet_id(doc).ok_or_else(|| format!("no active sheet available for `{base_cmd}`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand { engine_command_id: base_cmd.to_owned(), params: json!({ "sheet_id": id.as_str() }) }))
+            return required_sheet_engine_route(resolve_any_sheet_id(doc), || format!("no active sheet available for `{base_cmd}`"), base_cmd);
         }
-        _ => Ok(None),
-    }
+        _ => return Ok(None),
+    };
+    Ok(Some(route))
 }
 
 fn build_sheet_reorder_params(doc: &ProjectDocument) -> Result<Value, String> {
@@ -4772,61 +4402,31 @@ fn build_sheet_reorder_params(doc: &ProjectDocument) -> Result<Value, String> {
 }
 
 fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Result<Option<DesktopCommandRoute>, String> {
-    match base_cmd {
-        "table.exclusionAuditReport" | "table.simulateXy" => {
-            Ok(Some(DesktopCommandRoute::EngineCommand { engine_command_id: base_cmd.to_owned(), params: json!({}) }))
-        }
+    let route = match base_cmd {
+        "table.exclusionAuditReport" | "table.simulateXy" => DesktopCommandRoute::engine(base_cmd, json!({})),
         "table.setCell" | "table.setCells" | "table.setXCells" | "table.clearCells" | "table.excludeCells" => {
-            let params = build_table_context_params(app, doc, base_cmd)?;
-            Ok(Some(DesktopCommandRoute::EngineCommand { engine_command_id: base_cmd.to_owned(), params }))
+            DesktopCommandRoute::engine(base_cmd, build_table_context_params(app, doc, base_cmd)?)
         }
-        "table.excludeCellsWithReason" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.grid.excludeWithReason"),
-            params: sheet_id_obj_or_empty(resolve_data_sheet_id(doc)),
-        })),
-        "table.randomizeGroups" => {
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.table.randomizeGroups"), params: json!({}) }))
-        }
+        "table.excludeCellsWithReason" => DesktopCommandRoute::ui_sheet("ui.grid.excludeWithReason", resolve_data_sheet_id(doc)),
+        "table.randomizeGroups" => DesktopCommandRoute::ui("ui.table.randomizeGroups", json!({})),
         "table.randomSampleRows" => {
-            let params = match resolve_data_sheet_id(doc) {
-                Some(id) => json!({ "source_sheet_id": id.as_str() }),
-                None => json!({}),
-            };
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.table.randomSampleRows"), params }))
+            let params = resolve_data_sheet_id(doc).map_or_else(|| json!({}), |id| json!({ "source_sheet_id": id.as_str() }));
+            DesktopCommandRoute::ui("ui.table.randomSampleRows", params)
         }
-        "table.simulateDistributions" => {
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.table.simulateDistributions"), params: json!({}) }))
+        "table.simulateDistributions" => DesktopCommandRoute::ui("ui.table.simulateDistributions", json!({})),
+        "table.convertArchetype" => DesktopCommandRoute::ui_sheet("ui.table.convertArchetype.open", resolve_data_sheet_id(doc)),
+        "table.importPlateMap" => DesktopCommandRoute::ui("ui.import.reshape.open", json!({ "mode": "Plate96" })),
+        "table.importTidyLong" => DesktopCommandRoute::ui("ui.import.reshape.open", json!({ "mode": "TidyLongPivot" })),
+        "table.setCalculatedVariable" => {
+            DesktopCommandRoute::ui_sheet("ui.table.openFormulaBar", resolve_mv_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)))
         }
-        "table.convertArchetype" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.table.convertArchetype.open"),
-            params: sheet_id_obj_or_empty(resolve_data_sheet_id(doc)),
-        })),
-        "table.importPlateMap" => {
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.import.reshape.open"), params: json!({ "mode": "Plate96" }) }))
+        "table.unlinkCalculatedVariable" => {
+            DesktopCommandRoute::dialog(DesktopDialogOpener::CommandPalette, resolve_mv_sheet_id(doc), Some(base_cmd))
         }
-        "table.importTidyLong" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.import.reshape.open"),
-            params: json!({ "mode": "TidyLongPivot" }),
-        })),
-        "table.setCalculatedVariable" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.table.openFormulaBar"),
-            params: sheet_id_obj_or_empty(resolve_mv_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc))),
-        })),
-        "table.unlinkCalculatedVariable" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::CommandPalette,
-            target_sheet_id: resolve_mv_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: Some(base_cmd.to_owned()),
-        })),
-        "table.setVariableRole" | "table.recodeLevels" | "table.setCategoricalOrder" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::VariablesDialog,
-            target_sheet_id: resolve_mv_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: None,
-        })),
-        "table.paste" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::ImportWizardPaste,
-            target_sheet_id: active_data_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: None,
-        })),
+        "table.setVariableRole" | "table.recodeLevels" | "table.setCategoricalOrder" => {
+            DesktopCommandRoute::dialog(DesktopDialogOpener::VariablesDialog, resolve_mv_sheet_id(doc), None)
+        }
+        "table.paste" => DesktopCommandRoute::dialog(DesktopDialogOpener::ImportWizardPaste, active_data_sheet_id(doc), None),
         "table.sortRows" => {
             let Some(ds) = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) else {
                 return Err(String::from("Select a Data table first"));
@@ -4837,32 +4437,17 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
             if ds.archetype.row_count() < 2 {
                 return Err(String::from("At least 2 rows are required to sort."));
             }
-            Ok(Some(DesktopCommandRoute::EngineCommand {
-                engine_command_id: String::from("table.sortRows"),
-                params: build_sort_rows_params(app, "table.sortRows", None),
-            }))
+            DesktopCommandRoute::engine("table.sortRows", build_sort_rows_params(app, "table.sortRows", None))
         }
-        "table.pasteLink" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::ImportWizardPasteLink,
-            target_sheet_id: active_data_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: None,
-        })),
-        "table.importXlsx" | "table.importCsv" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::ImportDataPreview,
-            target_sheet_id: active_data_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: None,
-        })),
-        "table.importPrism" | "table.importPzfx" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::CommandPalette,
-            target_sheet_id: active_data_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: Some(base_cmd.to_owned()),
-        })),
+        "table.pasteLink" => DesktopCommandRoute::dialog(DesktopDialogOpener::ImportWizardPasteLink, active_data_sheet_id(doc), None),
+        "table.importXlsx" | "table.importCsv" => {
+            DesktopCommandRoute::dialog(DesktopDialogOpener::ImportDataPreview, active_data_sheet_id(doc), None)
+        }
+        "table.importPrism" | "table.importPzfx" => {
+            DesktopCommandRoute::dialog(DesktopDialogOpener::CommandPalette, active_data_sheet_id(doc), Some(base_cmd))
+        }
         "table.setRowTitles" | "table.setGroupTitles" | "table.setTitles" | "table.setSubcolumnTitles" => {
-            Ok(Some(DesktopCommandRoute::UiDialogOpener {
-                kind: DesktopDialogOpener::CommandPalette,
-                target_sheet_id: resolve_data_sheet_id(doc).map(|id| id.as_str().to_owned()),
-                query: Some(base_cmd.to_owned()),
-            }))
+            DesktopCommandRoute::dialog(DesktopDialogOpener::CommandPalette, resolve_data_sheet_id(doc), Some(base_cmd))
         }
         "table.exportCsv" => {
             let target = doc
@@ -4871,15 +4456,16 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
                 .filter(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some())
                 .cloned()
                 .or_else(|| resolve_data_sheet_id(doc))
-                .or_else(|| resolve_result_sheet_id(doc))
-                .ok_or_else(|| String::from("no data or result sheet available for `table.exportCsv`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand {
-                engine_command_id: String::from("table.exportCsv"),
-                params: json!({ "sheet_id": target.as_str() }),
-            }))
+                .or_else(|| resolve_result_sheet_id(doc));
+            return required_sheet_engine_route(
+                target,
+                || String::from("no data or result sheet available for `table.exportCsv`"),
+                "table.exportCsv",
+            );
         }
-        _ => Ok(None),
-    }
+        _ => return Ok(None),
+    };
+    Ok(Some(route))
 }
 
 fn cell_value_to_json(val: &CellValue) -> Value {
@@ -4982,41 +4568,22 @@ fn resolve_analysis_export_graph_layout_info_route(
     base_cmd: &str,
     variant: Option<&str>,
 ) -> Result<Option<DesktopCommandRoute>, String> {
-    match base_cmd {
-        "analyze.run" => Ok(Some(DesktopCommandRoute::EngineCommand { engine_command_id: String::from("analyze.run"), params: json!({}) })),
+    let route = match base_cmd {
+        "analyze.run" => DesktopCommandRoute::engine("analyze.run", json!({})),
         "analysis.add" | "analysis.run" | "stats.run" | "transform.run" | "fit.run" | "stats.pvalueStack" => {
-            Ok(Some(DesktopCommandRoute::UiCommand {
-                ui_command_id: String::from("ui.analyze.open"),
-                params: sheet_id_obj_or_empty(resolve_data_sheet_id(doc)),
-            }))
+            DesktopCommandRoute::ui_sheet("ui.analyze.open", resolve_data_sheet_id(doc))
         }
         "fit.listUserEquations" | "fit.getUserEquation" | "fit.saveUserEquation" | "fit.deleteUserEquation" | "fit.cloneBuiltinEquation" => {
-            Ok(Some(DesktopCommandRoute::UiDialogOpener {
-                kind: DesktopDialogOpener::CommandPalette,
-                target_sheet_id: resolve_data_sheet_id(doc).map(|id| id.as_str().to_owned()),
-                query: Some(base_cmd.to_owned()),
-            }))
+            DesktopCommandRoute::dialog(DesktopDialogOpener::CommandPalette, resolve_data_sheet_id(doc), Some(base_cmd))
         }
-        "analysis.updateParams" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::EditAnalysisParameters,
-            target_sheet_id: resolve_result_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: None,
-        })),
-        "analysis.retargetData" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::ChangeDataAnalyzed,
-            target_sheet_id: resolve_result_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: None,
-        })),
+        "analysis.updateParams" => DesktopCommandRoute::dialog(DesktopDialogOpener::EditAnalysisParameters, resolve_result_sheet_id(doc), None),
+        "analysis.retargetData" => DesktopCommandRoute::dialog(DesktopDialogOpener::ChangeDataAnalyzed, resolve_result_sheet_id(doc), None),
         "analysis.exportJson" | "analysis.exportCsv" => {
-            let id = resolve_result_sheet_id(doc).ok_or_else(|| format!("no result sheet available for `{base_cmd}`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand { engine_command_id: base_cmd.to_owned(), params: json!({ "sheet_id": id.as_str() }) }))
+            return required_sheet_engine_route(resolve_result_sheet_id(doc), || format!("no result sheet available for `{base_cmd}`"), base_cmd);
         }
         "result.generateReport" => {
             let id = resolve_result_sheet_id(doc).ok_or_else(|| String::from("no result sheet available for `result.generateReport`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand {
-                engine_command_id: String::from("result.generateReport"),
-                params: json!({ "result_sheet_id": id.as_str() }),
-            }))
+            DesktopCommandRoute::engine("result.generateReport", json!({ "result_sheet_id": id.as_str() }))
         }
         "export.svg" | "file.export_svg" | "export.pdf" | "file.export_pdf" | "export.png" | "file.export_png" | "export.tiff" => {
             let engine_id = match base_cmd {
@@ -5025,187 +4592,99 @@ fn resolve_analysis_export_graph_layout_info_route(
                 "file.export_png" => "export.png",
                 other => other,
             };
-            let id = resolve_renderable_sheet_id(doc).ok_or_else(|| format!("no graph or layout sheet available for `{engine_id}`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand { engine_command_id: engine_id.to_owned(), params: json!({ "sheet_id": id.as_str() }) }))
+            return required_sheet_engine_route(
+                resolve_renderable_sheet_id(doc),
+                || format!("no graph or layout sheet available for `{engine_id}`"),
+                engine_id,
+            );
         }
         "graph.exportSvg" | "graph.exportPdf" | "graph.exportPng" | "graph.exportEmf" => {
-            let id = resolve_graph_sheet_id(doc).ok_or_else(|| format!("no graph sheet available for `{base_cmd}`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand { engine_command_id: base_cmd.to_owned(), params: json!({ "sheet_id": id.as_str() }) }))
+            return required_sheet_engine_route(resolve_graph_sheet_id(doc), || format!("no graph sheet available for `{base_cmd}`"), base_cmd);
         }
         "layout.exportEmf" => {
-            let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.exportEmf`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand {
-                engine_command_id: String::from("layout.exportEmf"),
-                params: json!({ "sheet_id": id.as_str() }),
-            }))
+            return required_sheet_engine_route(
+                resolve_layout_sheet_id(doc),
+                || String::from("no layout sheet available for `layout.exportEmf`"),
+                "layout.exportEmf",
+            );
         }
-        _ => resolve_graph_layout_info_only_route(doc, base_cmd, variant),
-    }
+        _ => return resolve_graph_layout_info_only_route(doc, base_cmd, variant),
+    };
+    Ok(Some(route))
 }
 
 fn resolve_graph_layout_info_only_route(doc: &ProjectDocument, base_cmd: &str, variant: Option<&str>) -> Result<Option<DesktopCommandRoute>, String> {
-    match base_cmd {
+    let route = match base_cmd {
         "graph.create" => {
             let ds_id = resolve_data_sheet_id(doc).ok_or_else(|| String::from("no data sheet available for `graph.create`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand {
-                engine_command_id: String::from("graph.create"),
-                params: json!({ "data_sheet_id": ds_id.as_str() }),
-            }))
+            DesktopCommandRoute::engine("graph.create", json!({ "data_sheet_id": ds_id.as_str() }))
         }
         "graph.initialize" => {
-            let gid = resolve_uninit_or_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.initialize`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand {
-                engine_command_id: String::from("graph.initialize"),
-                params: json!({ "sheet_id": gid.as_str() }),
-            }))
+            return required_sheet_engine_route(
+                resolve_uninit_or_graph_sheet_id(doc),
+                || String::from("no graph sheet available for `graph.initialize`"),
+                "graph.initialize",
+            );
         }
-        "graph.setKind" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.changeGraphType.open"),
-            params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
-        })),
-        "graph.setSpec" | "graph.setSeries" => {
-            let mut params = sheet_id_obj_or_empty(resolve_graph_sheet_id(doc));
-            if let Some(obj) = params.as_object_mut() {
-                obj.insert(String::from("tab"), Value::String(String::from("data")));
-            }
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.inspector.open"), params }))
+        "graph.setKind" => DesktopCommandRoute::ui_sheet("ui.changeGraphType.open", resolve_graph_sheet_id(doc)),
+        "graph.setSpec" | "graph.setSeries" => inspector_tab_route(doc, "data"),
+        "graph.setAxes" | "graph.setAdditionalTicks" => inspector_tab_route(doc, "axes"),
+        "graph.addComparisonBrackets" | "graph.setCompactLetterDisplay" => {
+            DesktopCommandRoute::ui_sheet("ui.graph.pairwise.open", resolve_graph_sheet_id(doc))
         }
-        "graph.setAxes" | "graph.setAdditionalTicks" => {
-            let mut params = sheet_id_obj_or_empty(resolve_graph_sheet_id(doc));
-            if let Some(obj) = params.as_object_mut() {
-                obj.insert(String::from("tab"), Value::String(String::from("axes")));
-            }
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.inspector.open"), params }))
+        "graph.setRegressionOverlay" | "graph.addAnnotation" => {
+            DesktopCommandRoute::ui_sheet("ui.graph.insertModelEquation", resolve_graph_sheet_id(doc))
         }
-        "graph.addComparisonBrackets" | "graph.setCompactLetterDisplay" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.graph.pairwise.open"),
-            params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
-        })),
-        "graph.setRegressionOverlay" | "graph.addAnnotation" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.graph.insertModelEquation"),
-            params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
-        })),
-        "graph.formatSelectedPoints" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.formatPoints.open"),
-            params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
-        })),
-        "graph.applyStyleFrom" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::ApplyStyleFrom,
-            target_sheet_id: resolve_graph_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: None,
-        })),
-        "graph.applyCanvasPreset" => {
-            let preset = variant.unwrap_or("SingleColumn88mm");
-            let mut params = sheet_id_obj_or_empty(resolve_graph_sheet_id(doc));
-            if let Some(obj) = params.as_object_mut() {
-                obj.insert(String::from("preset"), Value::String(preset.to_owned()));
-                obj.insert(String::from("resize_mode"), Value::String(String::from("KeepTypographyPt")));
-            }
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.canvas.applyPreset"), params }))
-        }
-        "graph.preflightCheck" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.canvas.preflight"),
-            params: sheet_id_obj_or_empty(resolve_renderable_sheet_id(doc)),
-        })),
-        "layout.setSpec" | "layout.addPanel" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.layout.composer.open"),
-            params: sheet_id_obj_or_empty(resolve_layout_sheet_id(doc)),
-        })),
+        "graph.formatSelectedPoints" => DesktopCommandRoute::ui_sheet("ui.formatPoints.open", resolve_graph_sheet_id(doc)),
+        "graph.applyStyleFrom" => DesktopCommandRoute::dialog(DesktopDialogOpener::ApplyStyleFrom, resolve_graph_sheet_id(doc), None),
+        "graph.applyCanvasPreset" => canvas_preset_route(resolve_graph_sheet_id(doc), variant),
+        "graph.preflightCheck" => DesktopCommandRoute::ui_sheet("ui.canvas.preflight", resolve_renderable_sheet_id(doc)),
+        "layout.setSpec" | "layout.addPanel" => DesktopCommandRoute::ui_sheet("ui.layout.composer.open", resolve_layout_sheet_id(doc)),
         "layout.alignOrigins" => {
             let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.alignOrigins`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand {
-                engine_command_id: String::from("layout.alignOrigins"),
-                params: json!({ "sheet_id": id.as_str(), "align": true, "normalize_bounds": true }),
-            }))
+            DesktopCommandRoute::engine("layout.alignOrigins", json!({ "sheet_id": id.as_str(), "align": true, "normalize_bounds": true }))
         }
-        "layout.applyCanvasPreset" => {
-            let preset = variant.unwrap_or("SingleColumn88mm");
-            let mut params = sheet_id_obj_or_empty(resolve_layout_sheet_id(doc));
-            if let Some(obj) = params.as_object_mut() {
-                obj.insert(String::from("preset"), Value::String(preset.to_owned()));
-                obj.insert(String::from("resize_mode"), Value::String(String::from("KeepTypographyPt")));
-            }
-            Ok(Some(DesktopCommandRoute::UiCommand { ui_command_id: String::from("ui.canvas.applyPreset"), params }))
-        }
+        "layout.applyCanvasPreset" => canvas_preset_route(resolve_layout_sheet_id(doc), variant),
         "edit.pasteResultTable" => {
             let src = resolve_result_sheet_id(doc).ok_or_else(|| String::from("no result sheet available for `edit.pasteResultTable`"))?;
             let target =
                 resolve_renderable_sheet_id(doc).ok_or_else(|| String::from("no graph or layout sheet available for `edit.pasteResultTable`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand {
-                engine_command_id: String::from("edit.pasteResultTable"),
-                params: json!({ "source_sheet_id": src.as_str(), "target_sheet_id": target.as_str() }),
-            }))
+            DesktopCommandRoute::engine("edit.pasteResultTable", json!({ "source_sheet_id": src.as_str(), "target_sheet_id": target.as_str() }))
         }
-        "edit.pasteImage" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::CommandPalette,
-            target_sheet_id: resolve_renderable_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: Some(String::from("edit.pasteImage")),
-        })),
-        "graph.insertImage" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::CommandPalette,
-            target_sheet_id: resolve_graph_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: Some(String::from("graph.insertImage")),
-        })),
-        "graph.updateImage" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.image.format.open"),
-            params: sheet_id_obj_or_empty(resolve_graph_sheet_id(doc)),
-        })),
-        "layout.insertImage" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::CommandPalette,
-            target_sheet_id: resolve_layout_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: Some(String::from("layout.insertImage")),
-        })),
-        "layout.updateImage" => Ok(Some(DesktopCommandRoute::UiCommand {
-            ui_command_id: String::from("ui.image.format.open"),
-            params: sheet_id_obj_or_empty(resolve_layout_sheet_id(doc)),
-        })),
+        "edit.pasteImage" => DesktopCommandRoute::dialog(DesktopDialogOpener::CommandPalette, resolve_renderable_sheet_id(doc), Some(base_cmd)),
+        "graph.insertImage" => DesktopCommandRoute::dialog(DesktopDialogOpener::CommandPalette, resolve_graph_sheet_id(doc), Some(base_cmd)),
+        "graph.updateImage" => DesktopCommandRoute::ui_sheet("ui.image.format.open", resolve_graph_sheet_id(doc)),
+        "layout.insertImage" => DesktopCommandRoute::dialog(DesktopDialogOpener::CommandPalette, resolve_layout_sheet_id(doc), Some(base_cmd)),
+        "layout.updateImage" => DesktopCommandRoute::ui_sheet("ui.image.format.open", resolve_layout_sheet_id(doc)),
         "layout.equalizeScaling" => {
             let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.equalizeScaling`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand {
-                engine_command_id: String::from("layout.equalizeScaling"),
-                params: json!({ "sheet_id": id.as_str(), "mode": "match_smallest" }),
-            }))
+            DesktopCommandRoute::engine("layout.equalizeScaling", json!({ "sheet_id": id.as_str(), "mode": "match_smallest" }))
         }
         "layout.reorderPanel" => {
             let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.reorderPanel`"))?;
-            Ok(Some(DesktopCommandRoute::EngineCommand {
-                engine_command_id: String::from("layout.reorderPanel"),
-                params: json!({ "sheet_id": id.as_str(), "panel_index": 0, "action": "bring_to_front" }),
-            }))
+            DesktopCommandRoute::engine("layout.reorderPanel", json!({ "sheet_id": id.as_str(), "panel_index": 0, "action": "bring_to_front" }))
         }
-        "info.setNote" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::InfoNotesEditor,
-            target_sheet_id: resolve_info_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: None,
-        })),
-        "info.setConstant" | "info.removeConstant" => Ok(Some(DesktopCommandRoute::UiDialogOpener {
-            kind: DesktopDialogOpener::InfoConstantHookPicker,
-            target_sheet_id: resolve_info_sheet_id(doc).map(|id| id.as_str().to_owned()),
-            query: None,
-        })),
-        _ => Ok(None),
-    }
+        "info.setNote" => DesktopCommandRoute::dialog(DesktopDialogOpener::InfoNotesEditor, resolve_info_sheet_id(doc), None),
+        "info.setConstant" | "info.removeConstant" => {
+            DesktopCommandRoute::dialog(DesktopDialogOpener::InfoConstantHookPicker, resolve_info_sheet_id(doc), None)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(route))
 }
 
 fn open_desktop_dialog(app: &mut UiApp, opener: DesktopDialogOpener, target_sheet_id: Option<&str>, query: Option<&str>) -> Result<Value, String> {
     let doc = app.document().clone();
     let parsed_target = target_sheet_id.and_then(|raw| SheetId::try_new(raw).ok());
+    let open_welcome = |app: &mut UiApp, mode: WelcomeMode, label: &str| {
+        app.nav.welcome.open = true;
+        app.nav.welcome.mode = mode;
+        Ok(json!({ "dialog": "WelcomeWizard", "mode": label }))
+    };
     match opener {
-        DesktopDialogOpener::WelcomeEmptyTable => {
-            app.nav.welcome.open = true;
-            app.nav.welcome.mode = WelcomeMode::EmptyTypedTable;
-            Ok(json!({ "dialog": "WelcomeWizard", "mode": "EmptyTypedTable" }))
-        }
-        DesktopDialogOpener::WelcomeOpenProject => {
-            app.nav.welcome.open = true;
-            app.nav.welcome.mode = WelcomeMode::TutorialSample;
-            Ok(json!({ "dialog": "WelcomeWizard", "mode": "TutorialSample" }))
-        }
-        DesktopDialogOpener::WelcomeFromTemplate => {
-            app.nav.welcome.open = true;
-            app.nav.welcome.mode = WelcomeMode::FromTemplate;
-            Ok(json!({ "dialog": "WelcomeWizard", "mode": "FromTemplate" }))
-        }
+        DesktopDialogOpener::WelcomeEmptyTable => open_welcome(app, WelcomeMode::EmptyTypedTable, "EmptyTypedTable"),
+        DesktopDialogOpener::WelcomeOpenProject => open_welcome(app, WelcomeMode::TutorialSample, "TutorialSample"),
+        DesktopDialogOpener::WelcomeFromTemplate => open_welcome(app, WelcomeMode::FromTemplate, "FromTemplate"),
         DesktopDialogOpener::ImportWizardPaste => {
             app.grid.import_wizard.open = true;
             app.grid.import_wizard.is_live_link = false;

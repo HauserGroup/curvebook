@@ -12,7 +12,6 @@
 //!   *Journal of the American Statistical Association*, 74(368), 829-836.
 //!   `doi:10.1080/01621459.1979.10481038`.
 
-use curvebook_math::SafeClamp;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
@@ -21,7 +20,7 @@ use curvebook_doc::{
     MAX_TITLE_BYTES, MultipleVariablesTable, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SplineLowessSpec,
     SubcolumnMode, SummarizedPoint, TableArchetype, VariableColumn, VariableRole, XColumnMode, XyTable,
 };
-use curvebook_math::{DenseMatrix, PivotedQr, qr_col_pivoted, sum};
+use curvebook_math::{DenseMatrix, PivotedQr, SafeClamp, normalize_zero, qr_col_pivoted, sum};
 
 use crate::error::TransformError;
 use crate::ops::{TransformContext, bounded_suffixed_str};
@@ -150,7 +149,7 @@ pub struct AucResult {
     pub net_area: f64,
     /// Sum of `area` across all retained [`Self::peaks`] passing `min_peak_height` and `min_area_fraction`.
     pub total_peak_area: f64,
-    /// Analytical Bailer (1988) standard error `sqrt(sum_i w_i^2 SE_i^2)` of `net_area` assuming independent point estimates; `None` when point SEs were not supplied (`compute_auc` or single-replicate series).
+    /// Analytical Bailer (1988) standard error `sqrt(sum_i w_i^2 SE_i^2)` of `net_area` assuming independent point estimates; `None` when point SEs were not supplied (`compute_auc` or single-replicate series) or when `compute_bailer_se` is `false`.
     pub standard_error: Option<f64>,
     /// Chronologically ordered (`start_x` ascending) positive excursions above `baseline` meeting height and area-fraction filters.
     pub peaks: Vec<PeakSummary>,
@@ -467,10 +466,6 @@ fn collect_replicate_auc_points(
 
 fn boundary_tol(bound: f64) -> f64 {
     1e-12 * bound.abs().max(1.0)
-}
-
-fn normalize_zero(v: f64) -> f64 {
-    if v == 0.0 { 0.0 } else { v }
 }
 
 fn validate_window_options(opts: &AucWindowOptions) -> Result<(), TransformError> {
