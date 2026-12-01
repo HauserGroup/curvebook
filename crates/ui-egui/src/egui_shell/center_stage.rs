@@ -296,25 +296,7 @@ pub fn resolve_center_stage_mode(app: &UiApp, views: &EguiShellViewState) -> Cen
     if views.launcher_open || app.nav.welcome.open || doc.total_sheet_count() == 0 {
         return CenterStageMode::Welcome;
     }
-    let Some(active_id) = doc.active_sheet_id.as_ref() else {
-        return CenterStageMode::Welcome;
-    };
-    if let Some(ds) = doc.data_sheet(active_id) {
-        if matches!(ds.archetype, TableArchetype::Column(_)) {
-            return CenterStageMode::ColumnGrid;
-        }
-        return CenterStageMode::DataGrid;
-    }
-    if doc.info_sheet(active_id).is_some() {
-        return CenterStageMode::InfoSheet;
-    }
-    if doc.result_sheet(active_id).is_some() {
-        return CenterStageMode::ResultSheet;
-    }
-    if doc.graph_sheet(active_id).is_some() || doc.layout_sheet(active_id).is_some() {
-        return CenterStageMode::CanvasViewport;
-    }
-    CenterStageMode::Welcome
+    doc.active_sheet_id.as_ref().map_or(CenterStageMode::Welcome, |id| mode_for_sheet(doc, id))
 }
 
 fn mode_for_sheet(doc: &ProjectDocument, sheet_id: &SheetId) -> CenterStageMode {
@@ -625,7 +607,8 @@ fn handle_f6_split_and_note_focus(
     let doc = app.document();
     let (primary_id, secondary_resolved) = app.split.resolve_sheets(doc);
     let secondary_id = secondary_resolved.or_else(|| pick_fallback_secondary_sheet(doc, primary_id.as_ref())).or_else(|| primary_id.clone());
-    let sync_active_sheet_for_slot = |slot: SplitPaneSlot, intents: &mut PendingUiIntents| {
+    let focus_slot = |slot: SplitPaneSlot, cs: &mut CenterStageEguiState, intents: &mut PendingUiIntents| {
+        cs.focused_split_pane = slot;
         let target = match slot {
             SplitPaneSlot::Primary => primary_id.as_ref(),
             SplitPaneSlot::Secondary => secondary_id.as_ref(),
@@ -635,6 +618,7 @@ fn handle_f6_split_and_note_focus(
         {
             intents.push_engine("sheet.select", json!({ "sheet_id": sid.as_str(), "mode": "family" }));
         }
+        ui.ctx().request_repaint();
     };
     let both_panes_visible = split_active && split_orientation != SplitOrientation::CompactSinglePane;
 
@@ -655,35 +639,22 @@ fn handle_f6_split_and_note_focus(
         }
         let reverse = cycle_reverse.unwrap_or(false);
         if ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid {
-            let consume_internal = match (views.center_stage.focused_split_pane, reverse) {
-                (SplitPaneSlot::Primary, false) => {
-                    views.center_stage.focused_split_pane = SplitPaneSlot::Secondary;
-                    sync_active_sheet_for_slot(SplitPaneSlot::Secondary, intents);
-                    ui.ctx().request_repaint();
-                    true
-                }
-                (SplitPaneSlot::Secondary, true) => {
-                    views.center_stage.focused_split_pane = SplitPaneSlot::Primary;
-                    sync_active_sheet_for_slot(SplitPaneSlot::Primary, intents);
-                    ui.ctx().request_repaint();
-                    true
-                }
-                _ => false,
+            let next_slot = match (views.center_stage.focused_split_pane, reverse) {
+                (SplitPaneSlot::Primary, false) => Some(SplitPaneSlot::Secondary),
+                (SplitPaneSlot::Secondary, true) => Some(SplitPaneSlot::Primary),
+                _ => None,
             };
-            if consume_internal {
+            if let Some(slot) = next_slot {
+                focus_slot(slot, &mut views.center_stage, intents);
                 strip_pane_cycle_intent(intents);
             }
         } else if reverse && ctx_in.focused_pane == ActiveWorkspacePane::Inspector {
-            views.center_stage.focused_split_pane = SplitPaneSlot::Secondary;
-            sync_active_sheet_for_slot(SplitPaneSlot::Secondary, intents);
-            ui.ctx().request_repaint();
+            focus_slot(SplitPaneSlot::Secondary, &mut views.center_stage, intents);
         } else if !reverse
             && (ctx_in.focused_pane == ActiveWorkspacePane::FamilyStrip
                 || (ctx_in.focused_pane == ActiveWorkspacePane::Navigator && !app.is_workspace_pane_visible(ActiveWorkspacePane::FamilyStrip)))
         {
-            views.center_stage.focused_split_pane = SplitPaneSlot::Primary;
-            sync_active_sheet_for_slot(SplitPaneSlot::Primary, intents);
-            ui.ctx().request_repaint();
+            focus_slot(SplitPaneSlot::Primary, &mut views.center_stage, intents);
         }
         return;
     }
@@ -698,13 +669,9 @@ fn handle_f6_split_and_note_focus(
     if ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid {
         if both_panes_visible {
             if !shift_held && views.center_stage.focused_split_pane == SplitPaneSlot::Primary {
-                views.center_stage.focused_split_pane = SplitPaneSlot::Secondary;
-                sync_active_sheet_for_slot(SplitPaneSlot::Secondary, intents);
-                ui.ctx().request_repaint();
+                focus_slot(SplitPaneSlot::Secondary, &mut views.center_stage, intents);
             } else if shift_held && views.center_stage.focused_split_pane == SplitPaneSlot::Secondary {
-                views.center_stage.focused_split_pane = SplitPaneSlot::Primary;
-                sync_active_sheet_for_slot(SplitPaneSlot::Primary, intents);
-                ui.ctx().request_repaint();
+                focus_slot(SplitPaneSlot::Primary, &mut views.center_stage, intents);
             } else if !shift_held && has_notes {
                 intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::FloatingNotes });
             } else {
@@ -720,9 +687,7 @@ fn handle_f6_split_and_note_focus(
     } else if ctx_in.focused_pane == ActiveWorkspacePane::FloatingNotes {
         if both_panes_visible {
             let target = if shift_held { SplitPaneSlot::Secondary } else { SplitPaneSlot::Primary };
-            views.center_stage.focused_split_pane = target;
-            sync_active_sheet_for_slot(target, intents);
-            ui.ctx().request_repaint();
+            focus_slot(target, &mut views.center_stage, intents);
         }
         intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::MainCanvasOrGrid });
     }
@@ -1036,17 +1001,13 @@ fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContex
         if divider_resp.hovered() || divider_resp.dragged() {
             ui.ctx().set_cursor_icon(cursor);
         }
+        let mut new_ratio: Option<f32> = None;
         if divider_resp.double_clicked() {
             let is_data_graph = primary_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some())
                 && secondary_id.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some());
-            ratio = if is_data_graph { 0.40 } else { DEFAULT_SPLIT_RATIO };
             views.center_stage.manual_ratio_pair = current_pair.clone();
             views.center_stage.auto_ratio_pending_pair = None;
-            views.center_stage.split_ratio_override = Some(ratio);
-            views.center_stage.last_seen_app_split_ratio = Some(f64::from(ratio).clamp_or_lo(0.15, 0.85));
-            intents.push(UiIntent::SetSplitRatio { ratio: f64::from(ratio) });
-            (primary_rect, divider_visual_rect, _, secondary_rect) =
-                compute_split_geometries(work_rect, orientation, ratio, ctx_in.tokens.metrics.splitter_hit_slop_w);
+            new_ratio = Some(if is_data_graph { 0.40 } else { DEFAULT_SPLIT_RATIO });
         } else if divider_resp.dragged() {
             views.center_stage.split_dragging = true;
             views.center_stage.manual_ratio_pair = current_pair.clone();
@@ -1056,15 +1017,18 @@ fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContex
                     SplitOrientation::Horizontal => (pointer.x - work_rect.left()) / work_rect.width().max(1.0),
                     SplitOrientation::Vertical | SplitOrientation::CompactSinglePane => (pointer.y - work_rect.top()) / work_rect.height().max(1.0),
                 };
-                ratio = raw.clamp_or_lo(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
-                views.center_stage.split_ratio_override = Some(ratio);
-                views.center_stage.last_seen_app_split_ratio = Some(f64::from(ratio).clamp_or_lo(0.15, 0.85));
-                intents.push(UiIntent::SetSplitRatio { ratio: f64::from(ratio) });
-                (primary_rect, divider_visual_rect, _, secondary_rect) =
-                    compute_split_geometries(work_rect, orientation, ratio, ctx_in.tokens.metrics.splitter_hit_slop_w);
+                new_ratio = Some(raw.clamp_or_lo(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO));
             }
         } else {
             views.center_stage.split_dragging = false;
+        }
+        if let Some(r) = new_ratio {
+            ratio = r;
+            views.center_stage.split_ratio_override = Some(ratio);
+            views.center_stage.last_seen_app_split_ratio = Some(f64::from(ratio).clamp_or_lo(0.15, 0.85));
+            intents.push(UiIntent::SetSplitRatio { ratio: f64::from(ratio) });
+            (primary_rect, divider_visual_rect, _, secondary_rect) =
+                compute_split_geometries(work_rect, orientation, ratio, ctx_in.tokens.metrics.splitter_hit_slop_w);
         }
     }
 
@@ -1081,18 +1045,7 @@ fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContex
     meta.record_response(
         ui,
         &divider_resp,
-        FrameInspectEntryInput {
-            widget_id: "split.divider",
-            role: "separator",
-            label: "Split Comparison Divider",
-            command_id: None,
-            value: Some(json!({ "ratio": ratio })),
-            enabled,
-            disabled_reason: (!enabled).then_some("Blocked by modal"),
-            z_layer: ZLayer::SplitHandle,
-            ellipsized: false,
-            full_label: None,
-        },
+        inspect_input("split.divider", "separator", "Split Comparison Divider", None, Some(json!({ "ratio": ratio })), enabled, ZLayer::SplitHandle),
     );
 
     report.primary_rect_pt = Some(primary_rect);
@@ -1171,6 +1124,14 @@ fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContex
     sync_two_way_split_brushing(app, views, primary_id.as_ref(), secondary_id.as_ref(), intents);
 }
 
+fn paint_split_header_chrome(ui: &egui::Ui, header_rect: Rect, tokens: &Tokens, focused: bool) {
+    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.panel_bg);
+    ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, tokens.divider));
+    if focused {
+        ui.painter().hline(header_rect.x_range(), header_rect.top() + 1.0, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.accent));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_compact_split_flip_header(
     ui: &mut egui::Ui,
@@ -1185,11 +1146,7 @@ fn render_compact_split_flip_header(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.panel_bg);
-    ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, tokens.divider));
-    if focused {
-        ui.painter().hline(header_rect.x_range(), header_rect.top() + 1.0, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.accent));
-    }
+    paint_split_header_chrome(ui, header_rect, tokens, focused);
 
     let p_title = primary_id.and_then(|id| doc_sheet_title(doc, id)).unwrap_or("Sheet 1");
     let s_title = secondary_id.and_then(|id| doc_sheet_title(doc, id)).unwrap_or("Sheet 2");
@@ -1341,11 +1298,7 @@ fn render_split_pane_header(
 ) {
     let SplitPaneHeaderSpec { slot, header_rect, sheet_id, other_sheet_id, last_active_data_sheet_id, locale, tokens, enabled, focused } = spec;
     let doc = app.document();
-    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.panel_bg);
-    ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, tokens.divider));
-    if focused {
-        ui.painter().hline(header_rect.x_range(), header_rect.top() + 1.0, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.accent));
-    }
+    paint_split_header_chrome(ui, header_rect, tokens, focused);
 
     let header_wid = match slot {
         SplitPaneSlot::Primary => "split.header.primary",
@@ -1674,35 +1627,30 @@ fn render_mv_formula_bar_if_active(
             {
                 edit_resp.request_focus();
             }
-            meta.record_response(
-                row,
-                &edit_resp,
-                FrameInspectEntryInput {
-                    widget_id: "formula_bar.input",
-                    role: "textbox",
-                    label: "Formula bar",
-                    command_id: None,
-                    value: Some(json!({
-                        "active": fb.active,
-                        "target_column": fb.target_column,
-                        "target_title": fb.target_title,
-                        "input": draft,
-                        "is_valid": fb.is_valid,
-                        "parse_error": fb.parse_error,
-                    })),
-                    enabled: input_enabled,
-                    disabled_reason: if !enabled {
-                        Some("modal dialog is active")
-                    } else if ds_frozen {
-                        Some("Data sheet is frozen (read-only).")
-                    } else {
-                        None
-                    },
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
-                },
+            let mut edit_meta = inspect_input(
+                "formula_bar.input",
+                "textbox",
+                "Formula bar",
+                None,
+                Some(json!({
+                    "active": fb.active,
+                    "target_column": fb.target_column,
+                    "target_title": fb.target_title,
+                    "input": draft,
+                    "is_valid": fb.is_valid,
+                    "parse_error": fb.parse_error,
+                })),
+                input_enabled,
+                ZLayer::Workspace,
             );
+            edit_meta.disabled_reason = if !enabled {
+                Some("modal dialog is active")
+            } else if ds_frozen {
+                Some("Data sheet is frozen (read-only).")
+            } else {
+                None
+            };
+            meta.record_response(row, &edit_resp, edit_meta);
             if draft != fb.input && input_enabled {
                 intents.push(UiIntent::SetFormulaBarInput { text: draft });
             }
@@ -1715,47 +1663,33 @@ fn render_mv_formula_bar_if_active(
             }
 
             let apply_resp = row.add_enabled(commit_enabled, egui::Button::new(RichText::new("Apply").small()));
-            meta.record_response(
-                row,
-                &apply_resp,
-                FrameInspectEntryInput {
-                    widget_id: "formula_bar.commit",
-                    role: "button",
-                    label: "Apply formula",
-                    command_id: Some("table.setCalculatedVariable"),
-                    value: Some(json!({
-                        "target_column": fb.target_column,
-                        "is_valid": fb.is_valid,
-                        "parse_error": fb.parse_error,
-                    })),
-                    enabled: commit_enabled,
-                    disabled_reason: commit_reason,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
-                },
+            let mut apply_meta = inspect_input(
+                "formula_bar.commit",
+                "button",
+                "Apply formula",
+                Some("table.setCalculatedVariable"),
+                Some(json!({ "target_column": fb.target_column, "is_valid": fb.is_valid, "parse_error": fb.parse_error })),
+                commit_enabled,
+                ZLayer::Workspace,
             );
+            apply_meta.disabled_reason = commit_reason;
+            meta.record_response(row, &apply_resp, apply_meta);
             if apply_resp.clicked() && commit_enabled {
                 intents.push(UiIntent::CommitFormulaBar);
             }
 
             let cancel_resp = row.add_enabled(enabled, egui::Button::new(RichText::new("Cancel").small()));
-            meta.record_response(
-                row,
-                &cancel_resp,
-                FrameInspectEntryInput {
-                    widget_id: "formula_bar.cancel",
-                    role: "button",
-                    label: "Cancel formula",
-                    command_id: None,
-                    value: Some(json!({ "active": fb.active })),
-                    enabled,
-                    disabled_reason: (!enabled).then_some("modal dialog is active"),
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
-                },
+            let mut cancel_meta = inspect_input(
+                "formula_bar.cancel",
+                "button",
+                "Cancel formula",
+                None,
+                Some(json!({ "active": fb.active })),
+                enabled,
+                ZLayer::Workspace,
             );
+            cancel_meta.disabled_reason = (!enabled).then_some("modal dialog is active");
+            meta.record_response(row, &cancel_resp, cancel_meta);
             if cancel_resp.clicked() && enabled {
                 intents.push(UiIntent::CancelFormulaBar);
             }
@@ -1910,6 +1844,25 @@ fn collect_graph_clipping_warnings(ctx: &egui::Context, app: &UiApp, gs: &GraphS
     (details.len(), details)
 }
 
+struct BannerBtnSpec<'a> {
+    widget_id: &'a str,
+    label: &'a str,
+    command_id: Option<&'a str>,
+    min_w: f32,
+    rank: Option<crate::menus::ActionRank>,
+}
+
+fn render_banner_action_btn(btns: &mut egui::Ui, meta: &mut FrameInspectMeta, spec: BannerBtnSpec<'_>, enabled: bool) -> bool {
+    let resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(spec.label).small()).min_size(vec2(spec.min_w, 22.0)));
+    let entry = inspect_input(spec.widget_id, "button", spec.label, spec.command_id, None, enabled, ZLayer::FloatingOverlay);
+    if let Some(rank) = spec.rank {
+        meta.record_ranked_response(btns, &resp, entry, rank);
+    } else {
+        meta.record_response(btns, &resp, entry);
+    }
+    resp.clicked() && enabled
+}
+
 struct BottomBannerSpec<'a> {
     kind: &'a BottomBannerKind,
     rect: Rect,
@@ -1985,17 +1938,19 @@ fn render_bottom_banner(
     let banner_cmd = (wid_prefix == "result.diagnostic_banner").then_some("ui.result.inspectDiagnostics");
     meta.record_response(&bar_ui, &lbl_resp, inspect_input(wid_prefix, "status", &summary, banner_cmd, None, enabled, ZLayer::FloatingOverlay));
 
-    let btn_min_h = 22.0_f32;
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
         let dismiss_lbl = if is_nl_result {
             tr_or_fallback(locale, "results.banner.dismiss", "Dismiss")
         } else {
             tr_or_fallback(locale, "w5.banner.dismiss", "Dismiss")
         };
-        let dismiss_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(dismiss_lbl).small()).min_size(vec2(54.0_f32, btn_min_h)));
         let dismiss_wid = format!("{wid_prefix}.dismiss");
-        meta.record_response(btns, &dismiss_resp, inspect_input(&dismiss_wid, "button", dismiss_lbl, None, None, enabled, ZLayer::FloatingOverlay));
-        if dismiss_resp.clicked() && enabled {
+        if render_banner_action_btn(
+            btns,
+            meta,
+            BannerBtnSpec { widget_id: &dismiss_wid, label: dismiss_lbl, command_id: None, min_w: 54.0, rank: None },
+            enabled,
+        ) {
             if views.center_stage.banner_details_open.as_ref() == Some(sheet_id) {
                 views.center_stage.banner_details_open = None;
             }
@@ -2011,10 +1966,13 @@ fn render_bottom_banner(
         if why_text.is_some() {
             let why_open = views.center_stage.banner_details_open.as_ref() == Some(sheet_id);
             let why_lbl = tr_or_fallback(locale, "results.banner.why", "Why?");
-            let why_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(why_lbl).small()).min_size(vec2(42.0_f32, btn_min_h)));
             let why_wid = format!("{wid_prefix}.why");
-            meta.record_response(btns, &why_resp, inspect_input(&why_wid, "button", why_lbl, None, None, enabled, ZLayer::FloatingOverlay));
-            if why_resp.clicked() && enabled {
+            if render_banner_action_btn(
+                btns,
+                meta,
+                BannerBtnSpec { widget_id: &why_wid, label: why_lbl, command_id: None, min_w: 42.0, rank: None },
+                enabled,
+            ) {
                 if views.results_view.compare_horizontal_open_sheet.as_ref() == Some(sheet_id) {
                     views.results_view.compare_horizontal_open_sheet = None;
                 }
@@ -2026,13 +1984,18 @@ fn render_bottom_banner(
             BottomBannerKind::ResultDiagnostic { sheet_id, banner } => {
                 if is_nl_result {
                     let cmp_lbl = tr_or_fallback(locale, "results.banner.compare_horizontal", "Compare vs. Horizontal Line");
-                    let cmp_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(cmp_lbl).small()).min_size(vec2(148.0_f32, btn_min_h)));
-                    meta.record_response(
+                    if render_banner_action_btn(
                         btns,
-                        &cmp_resp,
-                        inspect_input("result.diagnostic_banner.compare_horizontal", "button", cmp_lbl, None, None, enabled, ZLayer::FloatingOverlay),
-                    );
-                    if cmp_resp.clicked() && enabled {
+                        meta,
+                        BannerBtnSpec {
+                            widget_id: "result.diagnostic_banner.compare_horizontal",
+                            label: cmp_lbl,
+                            command_id: None,
+                            min_w: 148.0,
+                            rank: None,
+                        },
+                        enabled,
+                    ) {
                         if views.center_stage.banner_details_open.as_ref() == Some(sheet_id) {
                             views.center_stage.banner_details_open = None;
                         }
@@ -2040,42 +2003,34 @@ fn render_bottom_banner(
                     }
 
                     let constraints_lbl = tr_or_fallback(locale, "results.banner.constraints", "Constraints");
-                    let constraints_resp =
-                        btns.add_enabled(enabled, egui::Button::new(RichText::new(constraints_lbl).small()).min_size(vec2(74.0_f32, btn_min_h)));
-                    meta.record_ranked_response(
+                    if render_banner_action_btn(
                         btns,
-                        &constraints_resp,
-                        inspect_input(
-                            "result.diagnostic_banner.constraints",
-                            "button",
-                            constraints_lbl,
-                            Some("ui.editParams.open"),
-                            None,
-                            enabled,
-                            ZLayer::FloatingOverlay,
-                        ),
-                        crate::menus::ActionRank::Secondary,
-                    );
-                    if constraints_resp.clicked() && enabled {
+                        meta,
+                        BannerBtnSpec {
+                            widget_id: "result.diagnostic_banner.constraints",
+                            label: constraints_lbl,
+                            command_id: Some("ui.editParams.open"),
+                            min_w: 74.0,
+                            rank: Some(crate::menus::ActionRank::Secondary),
+                        },
+                        enabled,
+                    ) {
                         intents.push_ui("ui.editParams.open", json!({ "sheet_id": sheet_id.as_str() }));
                     }
                 } else {
                     let insp_lbl = tr_or_fallback(locale, "w5.banner.inspect", "Inspect Details");
-                    let insp_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(insp_lbl).small()).min_size(vec2(86.0_f32, btn_min_h)));
-                    meta.record_response(
+                    if render_banner_action_btn(
                         btns,
-                        &insp_resp,
-                        inspect_input(
-                            "result.diagnostic_banner.inspect",
-                            "button",
-                            insp_lbl,
-                            Some("ui.result.inspectDiagnostics"),
-                            None,
-                            enabled,
-                            ZLayer::FloatingOverlay,
-                        ),
-                    );
-                    if insp_resp.clicked() && enabled {
+                        meta,
+                        BannerBtnSpec {
+                            widget_id: "result.diagnostic_banner.inspect",
+                            label: insp_lbl,
+                            command_id: Some("ui.result.inspectDiagnostics"),
+                            min_w: 86.0,
+                            rank: None,
+                        },
+                        enabled,
+                    ) {
                         let mut params = json!({ "result_sheet_id": sheet_id.as_str() });
                         if let Some(tab_id) = banner.detail_tab_ids.first() {
                             params["tab_id"] = json!(tab_id);
@@ -2086,68 +2041,55 @@ fn render_bottom_banner(
             }
             BottomBannerKind::GraphClipping { sheet_id, .. } => {
                 let fit_lbl = tr(locale, "banner.fit_range");
-                let fit_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(fit_lbl).small()).min_size(vec2(66.0, 22.0)));
-                meta.record_response(
+                if render_banner_action_btn(
                     btns,
-                    &fit_resp,
-                    inspect_input(
-                        "canvas.clipping_banner.fit_range",
-                        "button",
-                        fit_lbl,
-                        Some("graph.setAxes"),
-                        None,
-                        enabled,
-                        ZLayer::FloatingOverlay,
-                    ),
-                );
-                if fit_resp.clicked() && enabled {
+                    meta,
+                    BannerBtnSpec {
+                        widget_id: "canvas.clipping_banner.fit_range",
+                        label: fit_lbl,
+                        command_id: Some("graph.setAxes"),
+                        min_w: 66.0,
+                        rank: None,
+                    },
+                    enabled,
+                ) {
                     intents.push_engine(
                         "graph.setAxes",
-                        json!({
-                            "sheet_id": sheet_id.as_str(),
-                            "x_axis": { "min": null, "max": null },
-                            "y_axis": { "min": null, "max": null },
-                        }),
+                        json!({ "sheet_id": sheet_id.as_str(), "x_axis": { "min": null, "max": null }, "y_axis": { "min": null, "max": null } }),
                     );
                 }
             }
             BottomBannerKind::DataLinkedRegion { sheet_id, upstream_id, .. } => {
                 let unlink_lbl = tr(locale, "banner.unlink_to_edit");
-                let unlink_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(unlink_lbl).small()).min_size(vec2(86.0, 22.0)));
-                meta.record_response(
+                if render_banner_action_btn(
                     btns,
-                    &unlink_resp,
-                    inspect_input(
-                        "canvas.linked_banner.unlink",
-                        "button",
-                        unlink_lbl,
-                        Some("table.clearCells"),
-                        None,
-                        enabled,
-                        ZLayer::FloatingOverlay,
-                    ),
-                );
-                if unlink_resp.clicked() && enabled {
+                    meta,
+                    BannerBtnSpec {
+                        widget_id: "canvas.linked_banner.unlink",
+                        label: unlink_lbl,
+                        command_id: Some("table.clearCells"),
+                        min_w: 86.0,
+                        rank: None,
+                    },
+                    enabled,
+                ) {
                     intents.push_engine("table.clearCells", json!({ "sheet_id": sheet_id.as_str(), "cells": [], "unlink": true }));
                 }
 
                 if let Some(up_id) = upstream_id {
                     let goto_lbl = tr(locale, "banner.go_to_source");
-                    let goto_resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(goto_lbl).small()).min_size(vec2(82.0, 22.0)));
-                    meta.record_response(
+                    if render_banner_action_btn(
                         btns,
-                        &goto_resp,
-                        inspect_input(
-                            "canvas.linked_banner.goto_source",
-                            "button",
-                            goto_lbl,
-                            Some("sheet.select"),
-                            None,
-                            enabled,
-                            ZLayer::FloatingOverlay,
-                        ),
-                    );
-                    if goto_resp.clicked() && enabled {
+                        meta,
+                        BannerBtnSpec {
+                            widget_id: "canvas.linked_banner.goto_source",
+                            label: goto_lbl,
+                            command_id: Some("sheet.select"),
+                            min_w: 82.0,
+                            rank: None,
+                        },
+                        enabled,
+                    ) {
                         intents.push_engine("sheet.select", json!({ "sheet_id": up_id.as_str() }));
                     }
                 }
@@ -2340,22 +2282,9 @@ fn render_floating_note_inline_editor(
         views.center_stage.pending_floating_note_edit_focus = None;
     }
     let editor_wid = format!("floating_note.{}.{}.editor", sheet_id.as_str(), note_id);
-    meta.record_response(
-        &editor_ui,
-        &editor_resp,
-        FrameInspectEntryInput {
-            widget_id: &editor_wid,
-            role: "textbox",
-            label: edit_label,
-            command_id: None,
-            value: Some(json!(draft_text)),
-            enabled: can_mutate,
-            disabled_reason: mutate_disabled_reason,
-            z_layer: ZLayer::FloatingOverlay,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
+    let mut editor_meta = inspect_input(&editor_wid, "textbox", edit_label, None, Some(json!(draft_text)), can_mutate, ZLayer::FloatingOverlay);
+    editor_meta.disabled_reason = mutate_disabled_reason;
+    meta.record_response(&editor_ui, &editor_resp, editor_meta);
 
     let mut actions_ui = area_ui.new_child(
         egui::UiBuilder::new()
@@ -2367,87 +2296,46 @@ fn render_floating_note_inline_editor(
     actions_ui.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
 
     let save_wid = format!("floating_note.{}.{}.save", sheet_id.as_str(), note_id);
-    let (_, save_clicked) = super::ui_kit::styled_button(
+    let save_clicked = render_note_editor_btn(
         &mut actions_ui,
         tokens,
         meta,
-        super::ui_kit::StyledButtonSpec {
+        NoteEditorBtnSpec {
             widget_id: &save_wid,
-            role: "button",
-            a11y_role: egui::Role::Button,
-            a11y_selectable: false,
             label: save_label,
-            tooltip: None,
             command_id: Some("sheet.updateFloatingNote"),
-            width: super::ui_kit::ButtonWidth::FitText { min_w: 52.0, max_w: 98.0, pad_x: 12.0 },
-            height: tokens.metrics.min_hit_target_pt,
-            font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_sm,
-            text_align: super::ui_kit::ButtonTextAlign::Center,
-            break_anywhere: false,
+            min_w: 52.0,
             primary: true,
-            selected: false,
             enabled: can_mutate,
-            accent_text_when_selected: false,
-            border_override: None,
-            value: None,
             disabled_reason: mutate_disabled_reason,
-            z_layer: ZLayer::FloatingOverlay,
-            skip_offscreen: false,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
         },
     );
 
     let cancel_wid = format!("floating_note.{}.{}.cancel", sheet_id.as_str(), note_id);
-    let (_, cancel_clicked) = super::ui_kit::styled_button(
+    let cancel_clicked = render_note_editor_btn(
         &mut actions_ui,
         tokens,
         meta,
-        super::ui_kit::StyledButtonSpec {
+        NoteEditorBtnSpec {
             widget_id: &cancel_wid,
-            role: "button",
-            a11y_role: egui::Role::Button,
-            a11y_selectable: false,
             label: cancel_label,
-            tooltip: None,
             command_id: None,
-            width: super::ui_kit::ButtonWidth::FitText { min_w: 56.0, max_w: 98.0, pad_x: 12.0 },
-            height: tokens.metrics.min_hit_target_pt,
-            font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_sm,
-            text_align: super::ui_kit::ButtonTextAlign::Center,
-            break_anywhere: false,
+            min_w: 56.0,
             primary: false,
-            selected: false,
             enabled,
-            accent_text_when_selected: false,
-            border_override: None,
-            value: None,
             disabled_reason: (!enabled).then_some("Blocked by modal"),
-            z_layer: ZLayer::FloatingOverlay,
-            skip_offscreen: false,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
         },
     );
 
     if (save_clicked || save_shortcut) && can_mutate {
         intents.push_engine(
             "sheet.updateFloatingNote",
-            json!({
-                "sheet_id": sheet_id.as_str(),
-                "note_id": note_id,
-                "body_markdown": draft_text,
-                "minimized": false,
-            }),
+            json!({ "sheet_id": sheet_id.as_str(), "note_id": note_id, "body_markdown": draft_text, "minimized": false }),
         );
-        views.center_stage.editing_floating_note = None;
-        views.center_stage.pending_floating_note_edit_focus = None;
+        clear_floating_note_edit(&mut views.center_stage);
         area_ui.ctx().request_repaint();
     } else if (cancel_clicked || cancel_shortcut) && enabled {
-        views.center_stage.editing_floating_note = None;
-        views.center_stage.pending_floating_note_edit_focus = None;
+        clear_floating_note_edit(&mut views.center_stage);
         area_ui.ctx().request_repaint();
     } else if let Some(edit) = views.center_stage.editing_floating_note.as_mut()
         && &edit.sheet_id == sheet_id
@@ -2455,6 +2343,63 @@ fn render_floating_note_inline_editor(
     {
         edit.draft_text = draft_text;
     }
+}
+
+struct NoteEditorBtnSpec<'a> {
+    widget_id: &'a str,
+    label: &'a str,
+    command_id: Option<&'a str>,
+    min_w: f32,
+    primary: bool,
+    enabled: bool,
+    disabled_reason: Option<&'a str>,
+}
+
+fn render_note_editor_btn(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: NoteEditorBtnSpec<'_>) -> bool {
+    super::ui_kit::styled_button(
+        ui,
+        tokens,
+        meta,
+        super::ui_kit::StyledButtonSpec {
+            widget_id: spec.widget_id,
+            role: "button",
+            a11y_role: egui::Role::Button,
+            a11y_selectable: false,
+            label: spec.label,
+            tooltip: None,
+            command_id: spec.command_id,
+            width: super::ui_kit::ButtonWidth::FitText { min_w: spec.min_w, max_w: 98.0, pad_x: 12.0 },
+            height: tokens.metrics.min_hit_target_pt,
+            font_size: tokens.metrics.font_ui_small_pt,
+            radius: tokens.metrics.radius_sm,
+            text_align: super::ui_kit::ButtonTextAlign::Center,
+            break_anywhere: false,
+            primary: spec.primary,
+            selected: false,
+            enabled: spec.enabled,
+            accent_text_when_selected: false,
+            border_override: None,
+            value: None,
+            disabled_reason: spec.disabled_reason,
+            z_layer: ZLayer::FloatingOverlay,
+            skip_offscreen: false,
+            clip_interact_to_viewport: false,
+            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+        },
+    )
+    .1
+}
+
+fn clear_floating_note_edit(cs: &mut CenterStageEguiState) {
+    cs.editing_floating_note = None;
+    cs.pending_floating_note_edit_focus = None;
+}
+
+fn push_floating_note_bounds_intent(intents: &mut PendingUiIntents, sheet_id: &SheetId, note_id: &str, [x, y, width, height]: [f64; 4]) {
+    intents.push_engine(
+        "sheet.updateFloatingNote",
+        json!({ "sheet_id": sheet_id.as_str(), "note_id": note_id, "bounds_pt": { "x": x, "y": y, "width": width, "height": height } }),
+    );
 }
 
 struct FloatingNoteCardCtx<'a> {
@@ -2531,19 +2476,7 @@ fn render_floating_note_drag_header(
                     .get(cx.key)
                     .copied()
                     .map_or([cx.note.bounds_pt.width, cx.note.bounds_pt.height], |[w, h]| [f64::from(w), f64::from(h)]);
-                intents.push_engine(
-                    "sheet.updateFloatingNote",
-                    json!({
-                        "sheet_id": cx.sheet_id.as_str(),
-                        "note_id": cx.note_id,
-                        "bounds_pt": {
-                            "x": f64::from(nx),
-                            "y": f64::from(ny),
-                            "width": persist_w,
-                            "height": persist_h,
-                        },
-                    }),
-                );
+                push_floating_note_bounds_intent(intents, cx.sheet_id, cx.note_id, [f64::from(nx), f64::from(ny), persist_w, persist_h]);
             }
         }
     }
@@ -2584,6 +2517,64 @@ struct NoteHeaderBtnSpec<'a> {
     ink: Color32,
 }
 
+impl<'a> NoteHeaderBtnSpec<'a> {
+    fn mutating(cx: &FloatingNoteCardCtx<'a>, salt: &'static str, rect: Rect, widget_suffix: &'static str, label: &'a str, glyph: &'a str) -> Self {
+        let ink = if cx.can_mutate { cx.note_ink } else { cx.tokens.text_disabled };
+        Self {
+            salt,
+            rect,
+            widget_suffix,
+            label,
+            glyph: Some(glyph),
+            swatch_fill: None,
+            command_id: None,
+            value: None,
+            active: false,
+            enabled: cx.can_mutate,
+            disabled_reason: cx.mutate_disabled_reason,
+            ink,
+        }
+    }
+
+    fn nav(cx: &FloatingNoteCardCtx<'a>, salt: &'static str, rect: Rect, widget_suffix: &'static str, label: &'a str, glyph: &'a str) -> Self {
+        Self {
+            salt,
+            rect,
+            widget_suffix,
+            label,
+            glyph: Some(glyph),
+            swatch_fill: None,
+            command_id: None,
+            value: None,
+            active: false,
+            enabled: cx.enabled,
+            disabled_reason: (!cx.enabled).then_some("Blocked by modal"),
+            ink: cx.note_ink,
+        }
+    }
+
+    const fn swatch(mut self, fill: Color32) -> Self {
+        self.glyph = None;
+        self.swatch_fill = Some(fill);
+        self
+    }
+
+    const fn cmd(mut self, command_id: Option<&'a str>) -> Self {
+        self.command_id = command_id;
+        self
+    }
+
+    fn value(mut self, value: serde_json::Value) -> Self {
+        self.value = Some(value);
+        self
+    }
+
+    const fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+}
+
 fn render_note_header_button(area_ui: &mut egui::Ui, cx: &FloatingNoteCardCtx<'_>, spec: NoteHeaderBtnSpec<'_>, meta: &mut FrameInspectMeta) -> bool {
     let resp = area_ui.interact(
         spec.rect,
@@ -2620,22 +2611,9 @@ fn render_note_header_button(area_ui: &mut egui::Ui, cx: &FloatingNoteCardCtx<'_
     attach_note_button_tooltip(&resp, cx.tokens, spec.label, spec.enabled, spec.disabled_reason);
 
     let wid = format!("floating_note.{}.{}.{}", cx.sheet_id.as_str(), cx.note_id, spec.widget_suffix);
-    meta.record_response(
-        area_ui,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id: &wid,
-            role: "button",
-            label: spec.label,
-            command_id: spec.command_id,
-            value: spec.value,
-            enabled: spec.enabled,
-            disabled_reason: (!spec.enabled).then_some(spec.disabled_reason).flatten(),
-            z_layer: ZLayer::FloatingOverlay,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
+    let mut entry = inspect_input(&wid, "button", spec.label, spec.command_id, spec.value, spec.enabled, ZLayer::FloatingOverlay);
+    entry.disabled_reason = (!spec.enabled).then_some(spec.disabled_reason).flatten();
+    meta.record_response(area_ui, &resp, entry);
     resp.clicked() && spec.enabled
 }
 
@@ -2649,39 +2627,25 @@ fn render_floating_note_header(
 ) {
     let btn_side = cx.tokens.metrics.min_hit_target_pt;
     let btn_gap = 2.0_f32;
-    let right_pad = 2.0_f32;
     let btn_top = hdr_rect.top() + ((FLOATING_NOTE_HEADER_H_PT - btn_side) * 0.5).max(0.0);
-
-    let delete_rect = Rect::from_min_size(pos2(hdr_rect.right() - right_pad - btn_side, btn_top), Vec2::splat(btn_side));
-    let col_rect = Rect::from_min_size(pos2(delete_rect.left() - btn_gap - btn_side, btn_top), Vec2::splat(btn_side));
-    let pin_rect = Rect::from_min_size(pos2(col_rect.left() - btn_gap - btn_side, btn_top), Vec2::splat(btn_side));
-    let color_rect = Rect::from_min_size(pos2(pin_rect.left() - btn_gap - btn_side, btn_top), Vec2::splat(btn_side));
-    let edit_rect = Rect::from_min_size(pos2(color_rect.left() - btn_gap - btn_side, btn_top), Vec2::splat(btn_side));
+    let btn_size = Vec2::splat(btn_side);
+    let btn_rect = |slot_from_right: f32| {
+        let x = hdr_rect.right() - 2.0 - btn_side - slot_from_right * (btn_side + btn_gap);
+        Rect::from_min_size(pos2(x, btn_top), btn_size)
+    };
+    let [delete_rect, col_rect, pin_rect, color_rect, edit_rect] = [0.0, 1.0, 2.0, 3.0, 4.0].map(btn_rect);
     let drag_rect = Rect::from_min_max(hdr_rect.min, pos2((edit_rect.left() - btn_gap).max(hdr_rect.left() + 24.0), hdr_rect.bottom()));
 
     render_floating_note_drag_header(area_ui, views, cx, drag_rect, meta, intents);
-
-    let btn_ink = if cx.can_mutate { cx.note_ink } else { cx.tokens.text_disabled };
-    let modal_reason = (!cx.enabled).then_some("Blocked by modal");
 
     let edit_label = tr_or_fallback(cx.locale, "floating_note.edit", "Edit Note");
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec {
-            salt: "floating_note_edit",
-            rect: edit_rect,
-            widget_suffix: "edit",
-            label: edit_label,
-            glyph: Some("E"),
-            swatch_fill: None,
-            command_id: Some("sheet.updateFloatingNote"),
-            value: Some(json!({ "editing": cx.is_editing })),
-            active: cx.is_editing,
-            enabled: cx.can_mutate,
-            disabled_reason: cx.mutate_disabled_reason,
-            ink: btn_ink,
-        },
+        NoteHeaderBtnSpec::mutating(cx, "floating_note_edit", edit_rect, "edit", edit_label, "E")
+            .cmd(Some("sheet.updateFloatingNote"))
+            .value(json!({ "editing": cx.is_editing }))
+            .active(cx.is_editing),
         meta,
     ) {
         views.center_stage.editing_floating_note =
@@ -2698,49 +2662,19 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec {
-            salt: "floating_note_color",
-            rect: color_rect,
-            widget_suffix: "color",
-            label: color_label,
-            glyph: None,
-            swatch_fill: Some(swatch_fill),
-            command_id: Some("sheet.updateFloatingNote"),
-            value: Some(json!({ "next_color": next_color })),
-            active: false,
-            enabled: cx.can_mutate,
-            disabled_reason: cx.mutate_disabled_reason,
-            ink: btn_ink,
-        },
+        NoteHeaderBtnSpec::mutating(cx, "floating_note_color", color_rect, "color", color_label, "")
+            .swatch(swatch_fill)
+            .cmd(Some("sheet.updateFloatingNote"))
+            .value(json!({ "next_color": next_color })),
         meta,
     ) {
-        intents.push_engine(
-            "sheet.updateFloatingNote",
-            json!({
-                "sheet_id": cx.sheet_id.as_str(),
-                "note_id": cx.note_id,
-                "fill_color": next_color,
-            }),
-        );
+        intents.push_engine("sheet.updateFloatingNote", json!({ "sheet_id": cx.sheet_id.as_str(), "note_id": cx.note_id, "fill_color": next_color }));
     }
 
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec {
-            salt: "floating_note_pin",
-            rect: pin_rect,
-            widget_suffix: "pin",
-            label: "Pin Floating Note",
-            glyph: Some(if cx.pinned { "P*" } else { "P" }),
-            swatch_fill: None,
-            command_id: None,
-            value: None,
-            active: cx.pinned,
-            enabled: cx.enabled,
-            disabled_reason: modal_reason,
-            ink: cx.note_ink,
-        },
+        NoteHeaderBtnSpec::nav(cx, "floating_note_pin", pin_rect, "pin", "Pin Floating Note", if cx.pinned { "P*" } else { "P" }).active(cx.pinned),
         meta,
     ) {
         views.center_stage.note_pinned.insert(cx.key.clone(), !cx.pinned);
@@ -2750,38 +2684,21 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec {
-            salt: "floating_note_col",
-            rect: col_rect,
-            widget_suffix: "collapse",
-            label: col_label,
-            glyph: Some(if cx.collapsed { "+" } else { "−" }),
-            swatch_fill: None,
-            command_id: (!cx.sheet_frozen).then_some("sheet.updateFloatingNote"),
-            value: None,
-            active: false,
-            enabled: cx.enabled,
-            disabled_reason: modal_reason,
-            ink: cx.note_ink,
-        },
+        NoteHeaderBtnSpec::nav(cx, "floating_note_col", col_rect, "collapse", col_label, if cx.collapsed { "+" } else { "−" })
+            .cmd((!cx.sheet_frozen).then_some("sheet.updateFloatingNote")),
         meta,
     ) {
         let next_collapsed = !cx.collapsed;
         views.center_stage.note_collapsed.insert(cx.key.clone(), next_collapsed);
         if next_collapsed && cx.is_editing {
-            views.center_stage.editing_floating_note = None;
-            views.center_stage.pending_floating_note_edit_focus = None;
+            clear_floating_note_edit(&mut views.center_stage);
         }
         if cx.sheet_frozen {
             intents.push(UiIntent::ToggleFloatingNoteCollapsed { sheet_id: cx.sheet_id.clone(), note_id: cx.note_id.to_owned() });
         } else {
             intents.push_engine(
                 "sheet.updateFloatingNote",
-                json!({
-                    "sheet_id": cx.sheet_id.as_str(),
-                    "note_id": cx.note_id,
-                    "minimized": next_collapsed,
-                }),
+                json!({ "sheet_id": cx.sheet_id.as_str(), "note_id": cx.note_id, "minimized": next_collapsed }),
             );
         }
     }
@@ -2790,33 +2707,13 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec {
-            salt: "floating_note_delete",
-            rect: delete_rect,
-            widget_suffix: "delete",
-            label: delete_label,
-            glyph: Some("×"),
-            swatch_fill: None,
-            command_id: Some("sheet.deleteFloatingNote"),
-            value: None,
-            active: false,
-            enabled: cx.can_mutate,
-            disabled_reason: cx.mutate_disabled_reason,
-            ink: btn_ink,
-        },
+        NoteHeaderBtnSpec::mutating(cx, "floating_note_delete", delete_rect, "delete", delete_label, "×").cmd(Some("sheet.deleteFloatingNote")),
         meta,
     ) {
         if cx.is_editing {
-            views.center_stage.editing_floating_note = None;
-            views.center_stage.pending_floating_note_edit_focus = None;
+            clear_floating_note_edit(&mut views.center_stage);
         }
-        intents.push_engine(
-            "sheet.deleteFloatingNote",
-            json!({
-                "sheet_id": cx.sheet_id.as_str(),
-                "note_id": cx.note_id,
-            }),
-        );
+        intents.push_engine("sheet.deleteFloatingNote", json!({ "sheet_id": cx.sheet_id.as_str(), "note_id": cx.note_id }));
     }
 }
 
@@ -2886,19 +2783,7 @@ fn render_floating_note_body_and_resize(
                 .copied()
                 .unwrap_or([cx.pos.x - cx.stage_bounds.left(), cx.pos.y - cx.stage_bounds.top()]);
             let [nw, nh] = views.center_stage.note_sizes_pt.get(cx.key).copied().unwrap_or([cx.card_w, cx.card_h]);
-            intents.push_engine(
-                "sheet.updateFloatingNote",
-                json!({
-                    "sheet_id": cx.sheet_id.as_str(),
-                    "note_id": cx.note_id,
-                    "bounds_pt": {
-                        "x": f64::from(nx),
-                        "y": f64::from(ny),
-                        "width": f64::from(nw),
-                        "height": f64::from(nh),
-                    },
-                }),
-            );
+            push_floating_note_bounds_intent(intents, cx.sheet_id, cx.note_id, [f64::from(nx), f64::from(ny), f64::from(nw), f64::from(nh)]);
         }
     }
     let resize_wid = format!("floating_note.{}.{}.resize_handle", cx.sheet_id.as_str(), cx.note_id);
@@ -2921,22 +2806,19 @@ fn render_floating_notes_overlay(
     let locale = app.locale.as_str();
 
     let mutation_seq = app.mutation_seq();
-    if let Some(prev_seq) = views.center_stage.last_note_sync_mutation_seq {
-        if prev_seq != mutation_seq {
-            views.center_stage.last_note_sync_mutation_seq = Some(mutation_seq);
-            let note_exists = |sid: &SheetId, nid: &str| active_sheet_floating_notes(doc, sid).iter().any(|n| n.id.as_str() == nid);
-            views.center_stage.note_pinned.retain(|(sid, nid), _| note_exists(sid, nid));
-            if views.center_stage.active_floating_note_drag.is_none() {
-                views.center_stage.note_positions_pt.retain(|(sid, nid), _| doc.data_sheet(sid).is_some_and(|ds| ds.frozen) && note_exists(sid, nid));
-            }
-            if views.center_stage.active_floating_note_resize.is_none() {
-                views.center_stage.note_sizes_pt.retain(|(sid, nid), _| doc.data_sheet(sid).is_some_and(|ds| ds.frozen) && note_exists(sid, nid));
-            }
-            views.center_stage.note_collapsed.retain(|(sid, nid), _| doc.data_sheet(sid).is_some_and(|ds| ds.frozen) && note_exists(sid, nid));
+    if views.center_stage.last_note_sync_mutation_seq.is_some_and(|prev| prev != mutation_seq) {
+        let note_exists = |sid: &SheetId, nid: &str| active_sheet_floating_notes(doc, sid).iter().any(|n| n.id.as_str() == nid);
+        let retain_frozen = |sid: &SheetId, nid: &str| doc.data_sheet(sid).is_some_and(|ds| ds.frozen) && note_exists(sid, nid);
+        views.center_stage.note_pinned.retain(|(sid, nid), _| note_exists(sid, nid));
+        if views.center_stage.active_floating_note_drag.is_none() {
+            views.center_stage.note_positions_pt.retain(|(sid, nid), _| retain_frozen(sid, nid));
         }
-    } else {
-        views.center_stage.last_note_sync_mutation_seq = Some(mutation_seq);
+        if views.center_stage.active_floating_note_resize.is_none() {
+            views.center_stage.note_sizes_pt.retain(|(sid, nid), _| retain_frozen(sid, nid));
+        }
+        views.center_stage.note_collapsed.retain(|(sid, nid), _| retain_frozen(sid, nid));
     }
+    views.center_stage.last_note_sync_mutation_seq = Some(mutation_seq);
 
     if let Some(edit) = views.center_stage.editing_floating_note.clone() {
         let edit_sheet_frozen = doc.data_sheet(&edit.sheet_id).is_some_and(|ds| ds.frozen);
@@ -2948,16 +2830,10 @@ fn render_floating_notes_overlay(
             {
                 intents.push_engine(
                     "sheet.updateFloatingNote",
-                    json!({
-                        "sheet_id": edit.sheet_id.as_str(),
-                        "note_id": edit.note_id,
-                        "body_markdown": edit.draft_text,
-                        "minimized": false,
-                    }),
+                    json!({ "sheet_id": edit.sheet_id.as_str(), "note_id": edit.note_id, "body_markdown": edit.draft_text, "minimized": false }),
                 );
             }
-            views.center_stage.editing_floating_note = None;
-            views.center_stage.pending_floating_note_edit_focus = None;
+            clear_floating_note_edit(&mut views.center_stage);
         }
     }
 
