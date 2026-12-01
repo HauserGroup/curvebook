@@ -202,11 +202,11 @@ pub struct CoxCovariateResult {
     pub p_value: f64,
     /// Estimated hazard ratio $\exp(\hat{\beta}) > 0$ per 1-unit increase in the covariate.
     pub hazard_ratio: f64,
-    /// Two-sided Wald confidence interval $\exp(\hat{\beta} \pm z_{\alpha/2}\mathrm{SE})$ for `hazard_ratio` at configured `ConfidenceLevel`.
+    /// Two-sided confidence interval for `hazard_ratio` at configured `ConfidenceLevel` (Wald $\exp(\hat{\beta} \pm z_{\alpha/2}\mathrm{SE})$, or profile-likelihood bounds when requested and converged; `NaN` under separation).
     pub hr_ci: (f64, f64),
-    /// Grambsch–Therneau (1994) Pearson correlation `rho` between scaled Schoenfeld residuals and event times (`0.0` if degenerate).
+    /// Grambsch–Therneau (1994) Pearson correlation `rho` between scaled Schoenfeld residuals and tied average event-rank time (`f64::NAN` when `< 3` events, `< 2` distinct event times, or covariance is unavailable).
     pub schoenfeld_rho: f64,
-    /// Two-sided proportional-hazards diagnostic *P* value testing $H_0: \rho = 0$ (`1.0` when `< 3` events).
+    /// Two-sided proportional-hazards diagnostic *P* value testing $H_0: \rho = 0$ (`f64::NAN` when `< 3` events, `< 2` distinct event times, or covariance is unavailable).
     pub schoenfeld_p: f64,
 }
 

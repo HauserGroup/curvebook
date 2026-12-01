@@ -810,7 +810,7 @@ pub enum CurveCalculusOp {
     },
     /// Centered unweighted moving-average smoothing over `window` adjacent points.
     SmoothMovingAverage {
-        /// Positive smoothing window width (`>= 2`).
+        /// Positive smoothing window width (`>= 1`).
         window: usize,
     },
     /// Cleveland (1979) locally weighted scatterplot smoothing (LOWESS).

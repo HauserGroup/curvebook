@@ -399,7 +399,7 @@ pub struct PowerCurvePoint {
     pub n: f64,
     /// Exact achieved statistical power `1 - beta` in `[0, 1]` at `(n, effect_size)`.
     pub power: f64,
-    /// Standardized effect size on the test family's canonical scale (`d`, `d_z`, `f`, `h`, `r`, `w`, or `f^2`).
+    /// Standardized effect size on the test family's canonical scale (`d`, `d_z`, `f`, `h`, `r`, `w`, `f^2`, or `HR`).
     pub effect_size: f64,
     /// Total sample size across all groups (`total_n >= n`).
     pub total_n: f64,
@@ -414,7 +414,7 @@ pub struct SensitivityCell {
     pub target_power: f64,
     /// Ceiling integer primary sample size `n1` required to attain at least `target_power` (or input `n1` when solving `DetectableEffect`).
     pub sample_size: usize,
-    /// Standardized effect size used or solved in this cell (`d`, `d_z`, `f`, `h`, `r`, `w`, or `f^2`).
+    /// Standardized effect size used or solved in this cell (`d`, `d_z`, `f`, `h`, `r`, `w`, `f^2`, or `HR`).
     pub effect_size: f64,
     /// Total integer sample size across all groups.
     pub total_n: usize,
@@ -447,7 +447,7 @@ pub struct PowerAnalysisResult {
     pub power_at_continuous_n: f64,
     /// Exact achieved power evaluated at the ceiling integer sample size(s) (`n_per_group`, `n_group2`).
     pub achieved_power: f64,
-    /// Standardized effect size on the family's canonical scale (`d`, `d_z`, `f`, `h`, `r`, `w`, or `f^2`).
+    /// Standardized effect size on the family's canonical scale (`d`, `d_z`, `f`, `h`, `r`, `w`, `f^2`, or `HR`).
     pub effect_size: f64,
     /// Raw-unit effect size when scale information was supplied (`mean_diff`, `p1 - p2`, `beta1`, or `f * within_sd`).
     pub raw_effect_size: Option<f64>,
@@ -463,7 +463,7 @@ pub struct PowerAnalysisResult {
     /// Pooled cumulative event probability `p_bar = (p_E1 + k * p_E2) / (1 + k)` for [`PowerTestFamily::LogRankSurvival`].
     #[serde(default)]
     pub pooled_event_prob: Option<f64>,
-    /// Denominator / test degrees of freedom evaluated at ceiling `n` (`None` for normal-approx two proportions).
+    /// Denominator / test degrees of freedom evaluated at ceiling `n` (`None` for normal-approximation `TwoProportions`, `LogRankSurvival`, and Fisher-*z* correlation).
     pub actual_df: Option<f64>,
     /// Numerator degrees of freedom (`Some(k - 1)` for ANOVA, `Some(1.0)` for SimpleLinearRegression).
     pub numerator_df: Option<f64>,
