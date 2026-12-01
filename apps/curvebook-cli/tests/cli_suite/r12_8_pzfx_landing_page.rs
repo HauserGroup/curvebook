@@ -20,7 +20,7 @@ use curvebook_format::ZipWriter;
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Two tables (XY with replicate Y subcolumns and an excluded value, plus a column table) and a graph node.
-const SAMPLE_PZFX: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+pub(crate) const SAMPLE_PZFX: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <PrismFile>
   <TableSequence>
     <Table ID="dose" TableType="XY" XFormat="numbers" YFormat="replicates" Replicates="2">
@@ -56,7 +56,7 @@ impl Drop for TempDir {
     }
 }
 
-fn run_cli(dir: &Path, args: &[&str]) -> Output {
+pub(crate) fn run_cli(dir: &Path, args: &[&str]) -> Output {
     let out = Command::new(env!("CARGO_BIN_EXE_curvebook-cli")).current_dir(dir).args(args).output().unwrap();
     assert!(
         out.status.success(),
@@ -67,7 +67,7 @@ fn run_cli(dir: &Path, args: &[&str]) -> Output {
     out
 }
 
-fn csv_rows(path: &Path) -> Vec<String> {
+pub(crate) fn csv_rows(path: &Path) -> Vec<String> {
     fs::read_to_string(path).unwrap().lines().map(str::to_owned).collect()
 }
 
@@ -104,47 +104,6 @@ fn r12_8_pzfx_sheet_flag_selects_a_table_by_title_and_project_conversion_works()
     run_cli(&tmp.0, &["convert", "experiment.curvebook", "export.pzfx"]);
     let exported = String::from_utf8(run_cli(&tmp.0, &["info", "export.pzfx"]).stdout).unwrap();
     assert!(exported.contains("2 tables") && exported.contains("`Dose response`") && exported.contains("`Groups`"), "{exported}");
-}
-
-#[test]
-fn r12_2_guide1_tsv_and_decimal_comma_csv_exports() {
-    let tmp = TempDir::new("guide1_tsv_eu");
-    fs::write(tmp.0.join("experiment.pzfx"), SAMPLE_PZFX).unwrap();
-
-    run_cli(&tmp.0, &["convert", "experiment.pzfx", "groups.tsv", "--sheet", "Groups"]);
-    assert_eq!(csv_rows(&tmp.0.join("groups.tsv")), ["Control\tTreated", "1.2\t2.3", "1.4\t2.6", "1.1\t2"]);
-
-    run_cli(&tmp.0, &["convert", "experiment.pzfx", "experiment.curvebook"]);
-    run_cli(
-        &tmp.0,
-        &[
-            "table.exportCsv",
-            "--in",
-            "experiment.curvebook",
-            "--sheet-id",
-            "groups",
-            "--path",
-            "groups-eu.csv",
-            "--delimiter",
-            ";",
-            "--decimal-separator",
-            ",",
-        ],
-    );
-    assert_eq!(csv_rows(&tmp.0.join("groups-eu.csv")), ["Control;Treated", "1,2;2,3", "1,4;2,6", "1,1;2"]);
-
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let guide1 = fs::read_to_string(repo_root.join("docs/reference/workflows/convert-pzfx-files-to-csv.md")).unwrap();
-    for needle in [
-        "curvebook-cli info experiment.pzfx",
-        "curvebook-cli convert experiment.pzfx groups.tsv --sheet \"Groups\"",
-        "curvebook-cli table.exportCsv",
-        "--delimiter \";\"",
-        "--decimal-separator \",\"",
-        "curvebook-cli convert experiment.pzfx experiment.curvebook",
-    ] {
-        assert!(guide1.contains(needle), "Guide 1 missing `{needle}`");
-    }
 }
 
 #[test]
