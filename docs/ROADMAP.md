@@ -22,7 +22,7 @@ Claimable engineering roadmap for **CurveBook**. Verified capabilities, live cou
 | **R0**–**R7** Principles, math, tables, stats, fit, charts, MV, automation | Alpha / Beta / 1.0 | done | All items verified & archived ([`r0.md`](history/roadmap/r0.md)–[`r7.md`](history/roadmap/r7.md)). |
 | **R8** Desktop/WASM shell, localization & `1.0` hardening | 1.0 / Store | in progress | Open: [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely). Archived: [`r8.md`](history/roadmap/r8.md). |
 | **R9** Scientific quality-of-life suite | Deferred | done (active scope) | Active items archived ([`r9.md`](history/roadmap/r9.md)); `R9.10`–`R9.11` deferred, `R9.13`/`R9.15` dropped ([scope](planning/qol-enhancements.md)). |
-| **R10** Human-operable GUI & `65`-workflow completion | post-Beta / 1.0 | in progress | `65/65` automated workflows, `R10.29`–`R10.31`, `R10.34`–`R10.42` archived ([`r10.md`](history/roadmap/r10.md)). Open: [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) (**1.0**); [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) (post-Beta). |
+| **R10** Human-operable GUI & `65`-workflow completion | post-Beta / 1.0 | in progress | `65/65` automated workflows, `R10.29`–`R10.31`, `R10.34`–`R10.42` archived ([`r10.md`](history/roadmap/r10.md)); [`R10.43`](#r1043-inspection-based-usability-guidelines) done. Open: [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) (**1.0**); [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) (post-Beta); [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.50`](#r1050-check-manual-menu-paths-against-the-app-usability-u12-u9) (usability). |
 | **R11** Usable browser app | None | parked | Browser delivery and parity are unscheduled. See [scope](#r11-usable-browser-app) and [proposal](history/roadmap/r11.md). |
 | **R12** User documentation, Pages site & workflow guides | post-Beta / 1.0 | in progress | [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule) open; `R12.1`–`R12.14` archived ([`r12.md`](history/roadmap/r12.md)). |
 | **R13**, **R15**, **R19**–**R22** GUI overhaul, `WF-51`–`WF-65`, `D1` breadth, LOC reduction & interop | Beta / post-Beta | done | All items archived ([`r13.md`](history/roadmap/r13.md), [`r15.md`](history/roadmap/r15.md), [`r19.md`](history/roadmap/r19.md)–[`r22.md`](history/roadmap/r22.md)). |
@@ -138,6 +138,83 @@ Owner: open · Status: in progress · Was: import/export spec audit 2026-11-24 �
 - [ ] Complete `Export Figure` options (`crates/ui-egui/src/egui_shell/app_modals.rs`, `crates/render/`): `Grayscale` and `1-bit Monochrome` color spaces, `JPG` and `BMP` raster output options, `Save as default`, and `Open folder after export` *(alpha-channel `transparent_bg` export for SVG/PNG/TIFF landed locally)*.
 
 *(Completed desktop workflow simplification items `R10.37`–`R10.42` are archived in [`history/roadmap/r10.md`](history/roadmap/r10.md#r1037-simplify-the-core-desktop-workflow).)*
+
+### R10.43 Inspection-based usability guidelines
+Owner: maintainers · Status: done · Was: Maintainer request 2026-12-01 (guidelines that indicate user friendliness, without pilots or user tests) · Depends on: none · Gate: none
+
+- [x] Add usability guidelines U1–U12 (inspection checks, rating method, key-task step counts, review rule, citations) as [`design-language.md` §8](design-language.md#8-usability-guidelines).
+
+### R10.44 Settings-first Analyze flow (usability U3)
+Owner: open · Status: todo · Was: U3 scoping 2026-12-01 (first inspection: U3 **Not met**) · Depends on: [`R10.43`](#r1043-inspection-based-usability-guidelines) · Gate: none · Est. note: 8–12 h
+
+**Decision (maintainer, 2026-12-01): settings-first.** Every Analyze entry opens its pre-filled parameters dialog, and nothing is created until the user commits it. Today only **Fit a dose–response curve** works this way (`should_defer_nonlinear_create`); every other entry runs immediately on catalog defaults. Run-first was rejected.
+
+**Scope:** `egui_shell/dialog_actions.rs` (`should_defer_nonlinear_create`, `stage_pending_nonlinear_create`), `dialogs_canvas/edit_params.rs` (`commit_intent`), the control-API copy in `control_io/host_routing.rs`, and the tests they affect.
+
+- [ ] Generalise the pending-create path from nonlinear fits to every Analyze entry, keeping atomic undo and the duplicate-analysis prompt.
+- [ ] Update tests that count result sheets right after the picker's **OK** (`run_analyze_entry` already handles pending-create) and the `inspect_bridge.rs` / `transform_modals.rs` unit tests; verify `human_wf_suite` (`65/65`) and `ci quick`.
+
+### R10.45 One footer for analysis parameter dialogs (usability U3)
+Owner: open · Status: todo · Was: U3 scoping 2026-12-01 · Depends on: [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3) · Gate: none · Est. note: 6–10 h
+
+**Problem.** Four dialogs build their own footers with six labels for two jobs (**Fit Curve**, **Run Analysis**, **OK**; **Update Fit**, **Update Analysis**, **Apply**), and `stat_params.rs` and `stat_anova_modal.rs` swap which button says **Update Analysis**.
+
+**Scope:** one footer builder in `ui_kit`, used by `fit_modal.rs`, `stat_anova_modal.rs`, `stats_modals/stat_params.rs`, and `transform_modals.rs`. Other dialogs and the dialog bodies are untouched ([`R16.23`](#r1623-unified-self-recording-widget-kit-and-declarative-form-builders) later migrates bodies onto the same kit).
+
+- [ ] Record the rule in [`design-language.md`](design-language.md) §4: footer order `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`; create = **Run Analysis**; edit = **Apply** (keeps the dialog open) and **OK** (commits and closes).
+- [ ] Add the builder (compact and wide layouts, keeping `modal.ok` / `modal.apply` / `modal.cancel` widget IDs), move the four dialogs onto it, and retire `fit.commit.create`, `fit.commit.update`, and `anova.update_analysis` with their locale strings.
+- [ ] Add one test that restricts these four footers to the agreed labels; verify `ci quick` and `i18n-report`.
+
+### R10.46 Consistent labels for analyses and commands (usability U3, U10)
+Owner: open · Status: todo · Was: U3/U10 scoping 2026-12-01 · Depends on: none · Gate: none · Est. note: 10–16 h
+
+**Scope:** label text only, no behaviour: `dialogs_canvas/analysis_catalog.rs` labels, `menus/ui_commands.rs` and engine command labels, `catalog.tsv` (16 locales, one translation pass), `menus/tooltips.rs`, regenerated `ui_catalog.rs` and `docs/commands.md`, and the manual pages that quote changed labels.
+
+- [ ] Record the rule in [`design-language.md`](design-language.md) §4: Title Case for menu items, commands, buttons, and Analyze entries; Analyze entries as noun phrases (method lists in parentheses stay, since they help people find entries); one dash rule for eponyms (Kaplan–Meier, Brown–Forsythe, Passing–Bablok, Holm–Šídák).
+- [ ] Apply it to the Analyze entries (for example **Fit a dose–response curve** → **Nonlinear Regression (Curve Fit)** with dose-response search keywords kept; **Linear regression** → **Linear Regression**).
+- [ ] One name per concept: **Change Analysis Parameters** (replacing "Edit Analysis Parameters" and the stale `Cmd+T` fallback and remediation text), **Format Inspector**, one label for **Align Plot/Panel Origins**, one **Methods Report** verb, and one **File › Export** naming pattern.
+- [ ] Shorten command labels longer than four words where meaning survives (for example **Color Vision Preview**, **Change Graph Type**, **Canvas Preset**), and move the hard-coded option labels in `stat_anova_modal.rs` into `catalog.tsv`, one label per method.
+- [ ] Extend `r15_shell_suite/r15_8_curated_menus.rs` with a Title Case check; verify `ui-commands --check`, `commands --check`, `i18n-report`, and `docs-site --check`.
+
+### R10.47 Draw fits on their linked graph (usability U5, U8)
+Owner: open · Status: todo · Was: U5/U8 scoping 2026-12-01 (first inspection: U5 **Not met**) · Depends on: [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3) · Gate: none · Est. note: 6–10 h
+
+**Problem.** A fitted curve is never drawn on its linked graph; the only route is **Format › Data › Advanced › Regression Overlay**, four extra actions on the most common task. The survival number-at-risk table has no control in the Format Inspector.
+
+**Scope:** the Analyze commit in `egui_shell/dialog_actions.rs` and the Data tab in `trailing_studio/graph_inspector/data_tab.rs`.
+
+- [ ] When an overlay-compatible fit is committed and its source table has a linked XY graph without an overlay, add `graph.setRegressionOverlay` (with confidence band) to the same atomic batch, so one **Undo** removes both. GUI path only.
+- [ ] Show **Regression Overlay** on the main **Data** tab instead of under **Advanced**, and add a **Number at Risk** toggle there for survival graphs (existing `survival_number_at_risk`).
+- [ ] Cover both with `WorkflowRun` tests, then drop the attach step from [`desktop-gui.md`](reference/desktop-gui.md) and the [dose-response guide](reference/workflows/dose-response-curve-ec50.md).
+
+### R10.48 Show what to do when something fails (usability U7)
+Owner: open · Status: todo · Was: U7 scoping 2026-12-01 (first inspection: **Partly met**) · Depends on: none · Gate: none · Est. note: 4–6 h
+
+**Problem.** A failed GUI action shows a red toast with the message only; the engine's `remediation` text never reaches the GUI, the toast's **Copy** and **×** strings are hard-coded English, and later errors in a batch are dropped.
+
+**Scope:** the status toast (`apps/curvebook/src/gui_window.rs`, `render_status_banner_toast`) and first-error collection in `egui_shell/intents/mod.rs`.
+
+- [ ] Carry `remediation` with the first error and show it under the message; add "and N more" when a batch had several failures; move the toast strings into `catalog.tsv`.
+- [ ] Verify with a host test and `i18n-report`.
+
+### R10.49 Explain multiple-comparison and confidence-interval choices (usability U2)
+Owner: open · Status: todo · Was: U2 scoping 2026-12-01 · Depends on: [`R10.46`](#r1046-consistent-labels-for-analyses-and-commands-usability-u3-u10) (final option labels) · Gate: none · Est. note: 4–8 h
+
+**Scope:** the **Multiple Comparisons** tab of `stat_anova_modal.rs` and the confidence-interval choices on the **Output** tab of `fit_modal.rs`.
+
+- [ ] Add one-line hover help to each choice, worded from [`analyses.md`](reference/analyses.md) and [`fitting.md`](reference/fitting.md), with 16-locale strings; verify `i18n-report`.
+
+### R10.50 Check manual menu paths against the app (usability U12, U9)
+Owner: open · Status: todo · Was: U12/U9 scoping 2026-12-01 (first inspection: both **Partly met**) · Depends on: none · Gate: none · Est. note: 6–10 h
+
+**Problem.** The manual drifted from the app unnoticed; the 2026-12-01 guide review found wrong menu paths, tabs, or shortcuts in every workflow guide.
+
+**Scope:** one test in the `ui-egui` shell suite plus the manual fixes it forces.
+
+- [ ] Add a test that extracts every bold menu path (**A › B › C**) from `docs/reference/**/*.md` and checks it against the headless-built curated menu tree, failing on paths that do not exist. No new `xtask` subcommand.
+- [ ] Fix the mismatches it finds, and record the U1–U12 ratings and U9 key-task action counts in a dated `docs/evidence/usability-review.md`.
+
+Not scheduled (each would sprawl or needs its own decision): changing statistical defaults (a `D1`-reviewed item under U5); remembering the last Welcome table setup (needs a `preferences.json` schema migration); a sweep adding `remediation` to every engine error or rerouting every discarded result in `egui_shell/` (handled incrementally by the U7 review rule in [`design-language.md` §8](design-language.md#8-usability-guidelines)); footers of non-analysis dialogs.
 
 ---
 
@@ -422,6 +499,7 @@ Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequenci
 | **Desktop & engine maintainability** | [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) | [`R16.20`](history/roadmap/r16.md#r1620-apply-graph-presets-through-one-engine-path) (done) | None |
 | **Post-Beta documentation & tutorials** | [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule) (screenshots and **File › Save** test open) | [`R12.2`](history/roadmap/r12.md#r122-example-workflow-guides), [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide) (done) | None |
 | **Post-Beta distribution** | [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) (done) | Post-**Beta** |
+| **Desktop usability (`U1`–`U12`)** | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.50`](#r1050-check-manual-menu-paths-against-the-app-usability-u12-u9) | [`R10.43`](#r1043-inspection-based-usability-guidelines) (done); `R10.45`/`R10.47` need `R10.44`; `R10.49` needs `R10.46` | None |
 | **Post-Beta polish & external QA** | [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) | Independent (external apps/hardware for `R17.2`–`R17.4`) | Post-**Beta** |
 | **Post-Beta plate-reader interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | [`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) (done); verify the OpenReadout JSON contract on two export families | None (post-Beta) |
 | **Post-Beta office export & undo polish** | [`R17.9`](#r179-word-and-powerpoint-export), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) | None | None (post-Beta) |

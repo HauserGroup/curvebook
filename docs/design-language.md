@@ -133,6 +133,45 @@ Shortcuts resolve against a clean-room four-layer precedence stack so platform a
 
 ---
 
+## 8. Usability Guidelines
+
+Sections 1–7 govern how CurveBook looks. This section governs whether it is easy to use. Each guideline can be judged by inspecting the running app, its source, and its text, with no user sessions required. Use them when you design or review a dialog, menu, analysis flow, or message, and to rate the app as a whole.
+
+**How to rate.** For each guideline, record **Met**, **Partly met**, or **Not met**, with evidence (a screen, label, or `file:line`). The ratings across U1–U12 form CurveBook's usability profile; do not collapse them into a single score.
+
+| ID | Guideline | Check by inspection | Basis |
+|---|---|---|---|
+| **U1** | **Every action shows its result.** | After each command, something visible changes or a message appears. Long work shows progress. Dependent results and graphs update without a manual rerun. | Nielsen 1; Shneiderman 3–4; ISO self-descriptiveness |
+| **U2** | **Speak the scientist's language.** | Labels use the term a bench scientist would search for (for example "Nonlinear regression", not only a dose-response wording). Jargon carries a one-line explanation. No internal IDs or code names appear. | Nielsen 2; ISO conformity with user expectations |
+| **U3** | **Same action, same behaviour, same words.** | Every analysis opens, runs, and commits the same way, with the same button names. One concept has one name across menus, dialogs, results, and the manual. | Nielsen 4; Shneiderman 1 |
+| **U4** | **Follow the platform.** | Open, Save, drag-and-drop, Undo, Copy, and the system shortcuts behave as the platform guidelines in §7 describe. | Nielsen 4; Apple, Fluent, and GNOME HIGs |
+| **U5** | **The obvious next step happens by default.** | Defaults fit the most common experiment. The expected outcome appears without extra configuration (for example a fit is drawn on its linked graph). | ISO suitability for the user's tasks and conformity with user expectations; Norman 2013 |
+| **U6** | **Prevent errors; make every change reversible.** | Incompatible options are disabled with a stated reason. Risky input triggers a warning before running. Data changes can be undone, and exclusions never delete values. | Nielsen 3 and 5; Shneiderman 5–6; ISO use error robustness |
+| **U7** | **Messages say what happened and what to do.** | Errors and warnings use plain words, name the sheet, cell, or option involved, and offer a fix. No message gives outdated advice (such as a retired shortcut). | Nielsen 9 |
+| **U8** | **Recognise, don't recall.** | Options appear where they are needed. Analyses and commands can be found by search. Settings people often need are not hidden under **Advanced**. | Nielsen 6; Shneiderman 8 |
+| **U9** | **Keep common tasks short; offer shortcuts.** | Count the actions for each key task below and justify every added step. Frequent actions have a shortcut that menus and the command palette display. | Nielsen 7; Shneiderman 2; Card, Moran & Newell 1980 |
+| **U10** | **Show only what matters.** | Menu and button labels stay short (aim for four words or fewer). Rarely used options sit behind progressive disclosure. No two controls do the same thing in the same place. | Nielsen 8 |
+| **U11** | **The scientist stays in control.** | Nothing changes the user's data, method, or file without an explicit action. Analyses never switch method silently. Every dialog can be cancelled. | Shneiderman 7; ISO controllability |
+| **U12** | **Help is findable and correct.** | Tooltips, in-app hints, and the manual use the same labels as the interface. The manual follows the page-type and tutorial rules in [extending.md](extending.md#writing-user-documentation). | Nielsen 10; ISO learnability |
+
+Accessibility (contrast, keyboard reach, colour-vision safety) is covered by §1–§4 and §7 and by WCAG 2.2, and is not repeated here.
+
+### Key tasks for step counts (U9)
+
+Count every click, key press, and decision from an empty project to the result. To estimate time, apply the keystroke-level model operators (point, click, keystroke, mental preparation; Card, Moran & Newell 1980). Re-count whenever a change touches one of these paths:
+
+1. Enter an XY dose-response table, fit a 4PL curve, see the curve on the graph, and export a PDF.
+2. Enter a column table, run one-way ANOVA with Tukey, and add significance brackets.
+3. Import a `.pzfx` file and export one table as CSV.
+4. Enter a survival table and run Kaplan–Meier with log-rank.
+5. Combine two graphs into a two-panel layout and export it.
+
+### Review rule
+
+A pull request that adds or changes a dialog, menu, analysis flow, or user-facing message states in its description which of U1–U12 it affects and how it meets them.
+
+---
+
 ## References
 
 - **Apple Inc.** *Human Interface Guidelines.* <https://developer.apple.com/design/human-interface-guidelines/>
@@ -144,3 +183,8 @@ Shortcuts resolve against a clean-room four-layer precedence stack so platform a
 - **Ottosson, B. (2020).** *A perceptual color space for image processing* (OKLab and OKLCH). <https://bottosson.github.io/posts/oklab/>
 - **Crameri, F., Shephard, G. E. & Heron, P. J. (2020).** The misuse of colour in science communication. *Nature Communications* **11**, 5444. <https://doi.org/10.1038/s41467-020-19160-7>
 - **Tol, P. (2021).** *Colour Schemes*, SRON Technical Note SRON/EPS/TN/09-002, Issue 3.2.
+- **Card, S. K., Moran, T. P. & Newell, A. (1980).** The keystroke-level model for user performance time with interactive systems. *Communications of the ACM* **23**(7), 396–410. <https://doi.org/10.1145/358886.358895>
+- **ISO (2020).** *ISO 9241-110:2020 Ergonomics of human-system interaction — Part 110: Interaction principles.* International Organization for Standardization.
+- **Nielsen, J. (1994).** Enhancing the explanatory power of usability heuristics. *Proceedings of CHI '94*, 152–158. ACM. <https://doi.org/10.1145/191666.191729> (the ten usability heuristics, numbered 1–10 above).
+- **Norman, D. A. (2013).** *The Design of Everyday Things* (revised and expanded edition). Basic Books.
+- **Shneiderman, B., Plaisant, C., Cohen, M., Jacobs, S., Elmqvist, N. & Diakopoulos, N. (2016).** *Designing the User Interface: Strategies for Effective Human-Computer Interaction* (6th ed.). Pearson (the Eight Golden Rules, numbered 1–8 above).
