@@ -206,7 +206,7 @@ fn r10_18_b1_inspector_mv_channels_variable_defs_grouping_and_defaults() -> Test
 }
 
 #[test]
-fn r10_8_w7_staged_i18n_16_locales_and_rtl_parity() -> TestRes {
+fn r10_8_w7_staged_i18n_all_locales_and_rtl_parity() -> TestRes {
     let mv_entries: Vec<_> = CATALOG.iter().filter(|e| e.key.starts_with("w7.mv.")).collect();
     assert!(!mv_entries.is_empty());
     for entry in mv_entries {

@@ -20,7 +20,7 @@ Claimable engineering roadmap for **CurveBook**. Verified capabilities, live cou
 | Milestone | Target gate | Status | Open items / Archive |
 |---|---|---|---|
 | **R0**–**R7** Principles, math, tables, stats, fit, charts, MV, automation | Alpha / Beta / 1.0 | done | All items verified & archived ([`r0.md`](history/roadmap/r0.md)–[`r7.md`](history/roadmap/r7.md)). |
-| **R8** Desktop/WASM shell, localization & `1.0` hardening | 1.0 / Store | in progress | Open: [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely), [`R8.13`](#r813-older-macos-metal-device-lost-hardening--windows-console-suppression). Archived: [`r8.md`](history/roadmap/r8.md). |
+| **R8** Desktop/WASM shell, localization & `1.0` hardening | 1.0 / Store | in progress | Open: [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely), [`R8.13`](#r813-older-macos-metal-device-lost-hardening--windows-console-suppression), [`R8.14`](#r814-danish-da-interface-locale). Archived: [`r8.md`](history/roadmap/r8.md). |
 | **R9** Scientific quality-of-life suite | Deferred | done (active scope) | Active items archived ([`r9.md`](history/roadmap/r9.md)); `R9.10`–`R9.11` deferred, `R9.13`/`R9.15` dropped ([scope](planning/qol-enhancements.md)). |
 | **R10** Human-operable GUI & `65`-workflow completion | post-Beta / 1.0 | in progress | `65/65` automated workflows, `R10.29`–`R10.31`, `R10.34`–`R10.41` archived ([`r10.md`](history/roadmap/r10.md)). Open: [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) (**1.0**); [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) (post-Beta / ungated). |
 | **R11** Usable browser app | None | parked | Browser delivery and parity are unscheduled. See [scope](#r11-usable-browser-app) and [proposal](history/roadmap/r11.md). |
@@ -79,7 +79,7 @@ Owner: open · Status: todo · Was: localization & GUI spec audit 2026-11-24; RT
 
 **RTL scope note (2026-11-27):** Arabic (`ar`) and Hebrew (`he`) desktop GUI mirroring (along with `fa`/`ur`) is **unlikely** and unscheduled; existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback in `normalize_beta_gui_locale`. The active **1.0** gate is native-speaker sign-off of the `13` shipped non-English LTR/CJK `[Draft]` locales.
 
-- [ ] Complete native-speaker review of the `13` shipped non-English LTR/CJK `[Draft]` locales in `catalog.tsv` (`de`, `es`, `fr`, `it`, `nl`, `pl`, `pt-BR`, `ru`, `tr`, `ja`, `ko`, `zh-CN`, `zh-TW`), apply terminology/scientific-register fixes, and remove `[Draft]` markers as each locale is signed off.
+- [ ] Complete native-speaker review of the `14` shipped non-English LTR/CJK `[Draft]` locales in `catalog.tsv` (`de`, `es`, `fr`, `it`, `nl`, `pl`, `pt-BR`, `ru`, `tr`, `da`, `ja`, `ko`, `zh-CN`, `zh-TW`), apply terminology/scientific-register fixes, and remove `[Draft]` markers as each locale is signed off.
 - [ ] Update [`docs/evidence/localization.md`](evidence/localization.md) and [`docs/reference/troubleshooting.md`](reference/troubleshooting.md) as each locale clears review (keeping the explicit note that `ar`/`he` RTL desktop GUI support is unlikely / unscheduled).
 
 ### R8.13 Older-macOS Metal device-lost hardening & Windows console suppression
@@ -87,6 +87,13 @@ Owner: open · Status: in progress · Was: platform & GPU compatibility audit 20
 
 - [x] Added `CREATE_NO_WINDOW` (`crates/platform/src/process.rs`), `gui_window.rs` init/surface/device-lost native error dialogs and stderr diagnostics, and documented older-macOS Metal / CPU-rasterizer fallback in [`troubleshooting.md#gpu-graphics`](reference/troubleshooting.md#gpu-graphics).
 - [ ] Track and adopt the upstream `wgpu-hal` Metal shader-version fix when updating `wgpu`.
+
+### R8.14 Danish (`da`) interface locale
+Owner: jsture · Status: in progress — claimed: jsture, branch `feature/R8.14-danish-locale` · Was: maintainer request 2026-12-01 · Depends on: none · Gate: none · Est. note: 1 day + native-speaker review under [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)
+
+- [x] Added a machine-drafted `da` column for every `catalog.tsv` row, registered `da` in `LOCALES` and `BETA_ACTIVE_LOCALES` (ahead of the hidden `ar`/`he` columns) with `da`/`da-DK` normalization, the `Dansk` autonym, the comma-decimal/semicolon-CSV preset, the macOS app and Window menu labels, and `ui.locale.set`.
+- [x] Updated the pinned locale counts in tests and renamed count-named locale tests (for example `verify_beta_locales`) so later locales need no renames.
+- [ ] Native-speaker review of the `da` strings is tracked with the other `[Draft]` locales in [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate).
 
 ---
 

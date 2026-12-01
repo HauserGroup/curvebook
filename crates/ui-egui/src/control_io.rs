@@ -3327,7 +3327,7 @@ const THEME_MODES: &[(UiThemeMode, &str, &[&str])] = &[
     (UiThemeMode::HighContrast, "high_contrast", &["high_contrast", "highcontrast"]),
 ];
 
-const SUPPORTED_LOCALE_PRIMARIES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt", "zh", "it", "nl", "pl", "ru", "tr", "ar", "he", "iw"];
+const SUPPORTED_LOCALE_PRIMARIES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt", "zh", "it", "nl", "pl", "ru", "tr", "da", "ar", "he", "iw"];
 
 fn enum_canonical_name<T: Copy + PartialEq>(table: &[(T, &'static str, &[&str])], val: T) -> &'static str {
     table.iter().find_map(|(v, name, _)| (*v == val).then_some(*name)).unwrap_or("")
@@ -3654,7 +3654,7 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
         let lower = raw.replace('_', "-").to_ascii_lowercase();
         if !SUPPORTED_LOCALE_PRIMARIES.contains(&lower.split('-').next().unwrap_or("")) {
             return Err(format!(
-                "unsupported locale `{raw}`; expected one of en, de, es, fr, ja, ko, pt-BR, zh-CN, zh-TW, it, nl, pl, ru, tr, ar, he"
+                "unsupported locale `{raw}`; expected one of en, de, es, fr, ja, ko, pt-BR, zh-CN, zh-TW, it, nl, pl, ru, tr, da, ar, he"
             ));
         }
         a.set_locale(normalize_locale(raw));
@@ -4083,14 +4083,14 @@ mod tests {
     }
 
     #[test]
-    fn wave3_locale_set_covers_all_16_locales_and_rtl() -> Result<(), Box<dyn std::error::Error>> {
+    fn wave3_locale_set_covers_all_locales_and_rtl() -> Result<(), Box<dyn std::error::Error>> {
         use serde_json::json;
 
         use crate::UiApp;
         use crate::i18n::LOCALES;
 
         let mut app = UiApp::new();
-        assert_eq!(LOCALES.len(), 16);
+        assert_eq!(LOCALES.len(), 17);
 
         for &locale in LOCALES {
             let reply = dispatch_json(&mut app, &json!({"id": 1, "method": "ui.locale.set", "params": {"locale": locale}}))?;

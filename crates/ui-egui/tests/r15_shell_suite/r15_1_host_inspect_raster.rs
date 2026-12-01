@@ -394,7 +394,7 @@ fn aud_07_08_13_control_routing_batch_budget_raster_and_headless_guards() -> Res
         visited.push(next.clone());
         app.set_locale(&next);
     }
-    assert!(visited.len() == 16 && visited.iter().any(|l| l == "ar") && visited.iter().any(|l| l == "he"));
+    assert!(visited.len() == 17 && visited.iter().any(|l| l == "ar") && visited.iter().any(|l| l == "he"));
     app.set_locale("en");
     let en_edit: Vec<&str> = curated_menu_bar(&app)
         .iter()
