@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference — complete statistical formulas, parameters, assumptions, edge cases, and citations belong here; keep desktop-gui.md and get-started.md concise for beginners. -->
 
-This reference describes, for every CurveBook analysis and transform, the statistical method, its option keys, the outputs it reports, the assumption checks it runs, how it handles edge cases, and the peer-reviewed sources it follows. For an interactive walkthrough of running analyses and viewing live graphs, start with the [Desktop GUI overview](desktop-gui.md).
+This reference describes, for every CurveBook analysis and transform, the statistical method, its option keys, the outputs it reports, the assumption checks it runs, how it handles edge cases, and the peer-reviewed sources it follows. For an interactive walkthrough of running analyses and viewing live graphs, start with the [first curve-fit tutorial](desktop-gui.md).
 
 Use the sidebar to jump to a specific test. Compact summaries of table compatibility and parameters are in the [Analysis Kinds Registry](registry/tables.html#analysis-kinds) and [Table Archetypes](tables.md#table-archetypes).
 

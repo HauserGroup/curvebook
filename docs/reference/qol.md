@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference — exhaustive quick-statistics formulas, quality-of-life commands, and guard rules belong here; link to Tier 1 guides (desktop-gui.md) for scientist walkthroughs. -->
 
-This technical reference describes CurveBook's live selection statistics, its everyday workflow commands, and the guards that keep those workflows non-destructive. For a quick tour of these tools in the workspace, see the [Desktop GUI guide](desktop-gui.md).
+This technical reference describes CurveBook's live selection statistics, its everyday workflow commands, and the guards that keep those workflows non-destructive. For where these tools live in the workspace, see [Using the desktop application](using-the-app.md).
 
 Alongside its statistical and graphing engine, CurveBook provides workflow tools and live diagnostics. These tools never alter raw measurements, they keep a record of where each value came from, and they report on statistical assumptions without making recommendations.
 

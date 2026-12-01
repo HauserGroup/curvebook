@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference — exhaustive table archetypes, subcolumn schemas, formula syntax, transforms, and import options belong here; link to Tier 1 guides (desktop-gui.md) for scientist walkthroughs. -->
 
-This technical reference covers CurveBook's eight typed table archetypes, subcolumn modes, the formula language for `=` Calculated Variables, non-destructive transforms, import options for tabular files, and microplate mapping. For a quick walkthrough of creating tables and entering data in the app, see the [Desktop GUI guide](desktop-gui.md).
+This technical reference covers CurveBook's eight typed table archetypes, subcolumn modes, the formula language for `=` Calculated Variables, non-destructive transforms, import options for tabular files, and microplate mapping. For a hands-on walkthrough of creating a table and entering data in the app, try the [first curve-fit tutorial](desktop-gui.md).
 
 ---
 

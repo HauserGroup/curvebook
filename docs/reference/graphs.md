@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference — exhaustive graph families, axis scales, annotations, layout rules, and export limits belong here; link to Tier 1 guides (desktop-gui.md) for scientist walkthroughs. -->
 
-This technical reference describes CurveBook's graph families, styling overrides, axis scales, annotations, colour palettes, page layouts, and the limits that apply to vector and raster export. For a hands-on guide to customizing figures and arranging multi-panel layouts, see the [Desktop GUI guide](desktop-gui.md).
+This technical reference describes CurveBook's graph families, styling overrides, axis scales, annotations, colour palettes, page layouts, and the limits that apply to vector and raster export. For a hands-on start, try the [first curve-fit tutorial](desktop-gui.md); for a multi-panel figure, follow [Make a publication figure](workflows/make-a-publication-figure.md).
 
 CurveBook compiles every graph and multi-panel page layout into a single device-independent vector scene. This guarantees identical geometry on the desktop canvas and in SVG, PDF 1.7, PNG and TIFF rasters, and ECMA-234 Enhanced Metafiles (`.emf`). For full command schemas, see the [Command Reference](../commands.md), [Automation: MCP](automation/mcp.md), the [Analysis Kinds Registry](registry/tables.html#analysis-kinds), and the [Parametric Equations Registry](registry/equations.html).
 

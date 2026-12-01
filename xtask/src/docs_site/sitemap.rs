@@ -230,8 +230,8 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
     ),
     guide(
         "desktop-gui.html",
-        "Desktop app overview",
-        "A tour of the desktop app: starting a project, entering data, running analyses, building graphs, and exporting.",
+        "Your first curve fit",
+        "A 15-minute tutorial: enter dose-response data, fit a curve, exclude a bad point, and export a figure.",
         "get-started",
         "docs/reference/desktop-gui.md",
     ),

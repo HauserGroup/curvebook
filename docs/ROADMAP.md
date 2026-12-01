@@ -166,6 +166,14 @@ See the [parked implementation and QA proposal](history/roadmap/r11.md) for `R11
 
 **Rules:** `cargo run -p xtask --features docs-site -- docs-site` renders `docs/reference/` and typed registries into a script-free static HTML manual staged purely in CI (gitignored `target/docs-manual/` -> `_site/manual/`; [`R12.10`](history/roadmap/r12.md#r1210-generate-manual-html-purely-in-ci), [`R21.4`](history/roadmap/r21.md#r214-reduce-documentation-footprint-audit-bloat-and-generated-files)). Document desktop GUI paths only once covered by a passing five-stage `WorkflowRun` or `R10.30` test ([pitfalls §6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)), and prefer lowercase `".pzfx files"` / `".prism files"` (`AGENTS.md` §1).
 
+### R12.15 Tutorial-first desktop getting-started page and tutorial writing rule
+Owner: claimed (branch `docs/desktop-tutorial`) · Status: in progress · Was: Maintainer request 2026-12-01 ("reads unnaturally and not at all pedagogical") · Depends on: [`R12.2`](history/roadmap/r12.md#r122-example-workflow-guides), [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide) (done) · Gate: none
+
+- [x] Add evidence-based page-type and tutorial rules (T1–T11, with citations) to [`extending.md` § Writing a tutorial](extending.md#writing-a-tutorial).
+- [x] Rewrite [`desktop-gui.md`](reference/desktop-gui.md) as a single-dataset tutorial (create XY table → paste → 4PL fit → exclude an outlier → attach curve → export PDF) whose steps cite passing `WorkflowRun` tests and whose expected values come from an engine run of the page dataset; retitle it in the manual sitemap and update inbound link text.
+- [ ] Pilot the tutorial with two or three newcomers (rule T11) and fix stalls; add cropped per-step screenshots (rule T8) via `cargo xtask screenshots`.
+- [ ] Add a human-path test for **File › Save** so the tutorial can teach saving directly (today it links to [`files.md`](reference/files.md)).
+
 
 ---
 
