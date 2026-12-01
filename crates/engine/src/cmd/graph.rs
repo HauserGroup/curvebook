@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use super::analysis::{de_present_opt, merge_json_struct, strip_keys};
 use super::export::{compile_scene_for_sheet, de_opt_u16, de_opt_usize};
 use super::graph_presets::{
-    GraphPreset, GraphPresetOptions, apply_graph_preset, default_gdo_for_kind, default_preset_for_kind, find_graph_preset,
+    GraphPreset, GraphPresetOptions, apply_graph_kind_only, apply_graph_preset, default_gdo_for_kind, default_preset_for_kind, find_graph_preset,
     presets as graph_preset_catalog, validate_graph_preset_options,
 };
 use super::helpers::{
@@ -1185,6 +1185,7 @@ fn run_graph_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Eng
             graph.id = gid;
             graph.title = title.clone();
             graph.spec.title = title;
+            graph.spec.custom_title = params.title.is_some();
             graph.spec.primary_source_sheet_id = data_id.clone();
             let mut single_series = proto_series.clone();
             single_series.source_sheet_id = data_id.clone();
@@ -1243,6 +1244,7 @@ fn run_graph_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Eng
         curvebook_doc::validate_title(title)?;
         graph.title = title.clone();
         graph.spec.title = title.clone();
+        graph.spec.custom_title = true;
     }
     let freq_source_spec = doc.result_sheet(&data_id).and_then(|res| match &res.analysis.kind {
         AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
@@ -1325,6 +1327,7 @@ fn run_graph_initialize(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome,
         }
         if let Some(ref title) = params.title {
             updated_spec.title = title.clone();
+            updated_spec.custom_title = true;
         }
         Ok(updated_spec.kind)
     })?;
@@ -1740,9 +1743,17 @@ fn run_graph_set_kind(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, E
         }
     };
     validate_graph_preset_options(preset, kind, &options)?;
+    if !reset_series && let Some(ptr) = options.first_series_override_pointer() {
+        return Err(bad_input_ptr(ptr, format!("`{}` cannot be combined with `reset_series_style: false`", ptr.strip_prefix('/').unwrap_or(ptr)))
+            .with_remediation("Set `reset_series_style: true` (or omit it) to apply series-level preset overrides, or remove the series override."));
+    }
 
     mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
-        apply_graph_preset(spec, preset, kind, &options, reset_series);
+        if explicit_preset.is_some() {
+            apply_graph_preset(spec, preset, kind, &options, reset_series);
+        } else {
+            apply_graph_kind_only(spec, preset, kind, &options, reset_series);
+        }
         Ok(())
     })?;
 
@@ -1832,6 +1843,9 @@ fn run_graph_set_spec(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, E
             && !spec_overrode_title
         {
             new_spec.title = title.clone();
+            new_spec.custom_title = true;
+        } else if spec_overrode_title {
+            new_spec.custom_title = true;
         }
         let explicit_point_overrides = patch.get("point_overrides").is_some();
         if explicit_point_overrides {

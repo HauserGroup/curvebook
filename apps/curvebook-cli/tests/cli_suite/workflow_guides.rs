@@ -141,6 +141,13 @@ fn r12_2_guide3_dose_response_4pl_5pl_rout_ec50() {
     let val: serde_json::Value = serde_json::from_str(&json_text).unwrap();
     assert!(val.is_object(), "fit JSON must be an object");
     assert!(json_text.contains("LogEC50") || json_text.contains("EC50"), "fit JSON missing EC50: {json_text}");
+    // PR122-01: verify unknown interpolation tab is produced with all seeded unknown rows.
+    let tabs = val["tabs"].as_array().expect("fit JSON tabs array");
+    let interp_tab = tabs
+        .iter()
+        .find(|t| t["id"].as_str() == Some("nonlinear_interpolated") || t["title"].as_str() == Some("Interpolated unknowns"))
+        .unwrap_or_else(|| panic!("missing `Interpolated unknowns` tab in ec50-fit.json"));
+    assert_eq!(interp_tab["rows"].as_array().map(Vec::len), Some(4), "expected 4 interpolated unknown rows in `Interpolated unknowns` tab");
 
     let methods = fs::read_to_string(tmp.0.join("ec50-methods.md")).unwrap();
     assert!(!methods.trim().is_empty(), "empty methods report");
@@ -161,6 +168,16 @@ fn r12_2_guide4_kaplan_meier_survival_log_rank_and_hr() {
 
     let csv = fs::read_to_string(tmp.0.join("km-three-arm.csv")).unwrap();
     assert!(csv.contains("Control") || csv.contains("Median") || csv.contains("Log-rank"), "unexpected KM CSV:\n{csv}");
+    // PR122-03: verify Holm-Sidak multiplicity adjustment is applied and Control vs Drug A is
+    // adjusted above alpha=0.05 (~0.0550 vs raw ~0.0279).
+    let control_vs_drug_a = csv
+        .lines()
+        .find(|line| line.contains("Control") && line.contains("Drug A"))
+        .unwrap_or_else(|| panic!("missing Control vs Drug A pairwise row in km-three-arm.csv:\n{csv}"));
+    assert!(
+        control_vs_drug_a.contains("0.055") || control_vs_drug_a.contains("No") || control_vs_drug_a.contains("ns"),
+        "expected Holm-Sidak adjusted P (~0.0550, non-significant) for Control vs Drug A, got: {control_vs_drug_a}"
+    );
 
     let json_text = fs::read_to_string(tmp.0.join("km-two-arm-hr.json")).unwrap();
     let val: serde_json::Value = serde_json::from_str(&json_text).unwrap();

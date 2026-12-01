@@ -305,12 +305,38 @@ fn r16_20_graph_set_kind_atomic_undo_across_families() {
                     display_metric: SurvivalDisplayMetric::PercentCumulativeEvent,
                     staircase: false,
                     error_display: Some(ErrorBarMetric::Sem),
-                    show_greenwood_ci: true,
+                    show_greenwood_ci: false,
                     ..
                 }
             ));
         },
     );
+    assert_single_undo(
+        &mut session,
+        "g-surv",
+        json!({
+            "sheet_id": "g-surv",
+            "kind": "survival",
+            "option_id": "survival.km",
+            "survival_error_display": "ci95"
+        }),
+        &|spec| {
+            assert!(matches!(
+                spec.series[0].gdo,
+                GraphicalDataObject::KaplanMeierStep { error_display: Some(ErrorBarMetric::ConfidenceInterval95), show_greenwood_ci: true, .. }
+            ));
+        },
+    );
+
+    // PR110-01: kind-only graph.setKind preserves existing histogram mode and grouped arrangement.
+    ok_cmd(&mut session, "graph.setKind", json!({ "sheet_id": "g-hist", "kind": "histogram", "option_id": "hist.cumulative" }));
+    ok_cmd(&mut session, "graph.setKind", json!({ "sheet_id": "g-hist", "kind": "histogram", "reset_series_style": false }));
+    assert_eq!(gs(&session, "g-hist").spec.histogram.display_style, HistogramDisplayStyle::XyCurve);
+    assert!(gs(&session, "g-hist").spec.histogram.cumulative);
+
+    ok_cmd(&mut session, "graph.setKind", json!({ "sheet_id": "g-grp", "kind": "grouped", "option_id": "grouped.stacked" }));
+    ok_cmd(&mut session, "graph.setKind", json!({ "sheet_id": "g-grp", "kind": "grouped", "reset_series_style": false }));
+    assert_eq!(gs(&session, "g-grp").spec.grouped_arrangement, GroupedArrangement::Stacked);
 }
 
 #[test]
@@ -344,6 +370,17 @@ fn r16_20_graph_set_kind_rejects_invalid_or_incompatible_options_without_mutatio
         ),
         (json!({ "sheet_id": "g-hist", "kind": "histogram", "option_id": "hist.bars", "error_bar_metric": "sem" }), "/error_bar_metric"),
         (json!({ "sheet_id": "g-diag", "kind": "diagnostic", "option_id": "diag.forest", "error_bar_metric": "ci95" }), "/error_bar_metric"),
+        // PR110-02: reject series-level overrides when reset_series_style is false.
+        (
+            json!({ "sheet_id": "g-grp", "kind": "column", "option_id": "col.bar_replicates", "summary_measure": "median", "reset_series_style": false }),
+            "/summary_measure",
+        ),
+        (
+            json!({ "sheet_id": "g-xy", "kind": "xy", "option_id": "xy.scatter", "error_bar_metric": "sem", "reset_series_style": false }),
+            "/error_bar_metric",
+        ),
+        // PR110-03: reject unsupported survival_error_display metrics.
+        (json!({ "sheet_id": "g-xy", "kind": "survival", "option_id": "survival.km", "survival_error_display": "Range" }), "/survival_error_display"),
     ] {
         let err = assert_bad_input(&mut session, "graph.setKind", params.clone());
         assert_eq!(

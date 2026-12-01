@@ -571,6 +571,15 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         rank: ActionRank::Overflow,
     },
     UiCommandSpec {
+        id: "ui.clipboard.copyForSlides",
+        label: "Copy for Slides & Documents (Deprecated)",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional GraphSheetId|LayoutSheetId\",\"dpi\":\"optional u16 (72..=1200, default 300)\"}",
+        summary: "Deprecated alias for ordinary figure Copy (`edit.copy`). Copies a graph or layout figure at the requested DPI (default 300) without raw SVG XML plain-text fallback.",
+        beginner: "Compatibility alias for ordinary Copy (`edit.copy`) with optional `sheet_id` and `dpi` overrides.",
+        rank: ActionRank::Overflow,
+    },
+    UiCommandSpec {
         id: "ui.import.warnings.open",
         label: "Import Warnings",
         shortcut: "",

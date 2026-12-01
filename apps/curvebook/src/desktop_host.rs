@@ -1556,6 +1556,7 @@ fn file_dialog_req(
         filter_label: filter_label.into(),
         extensions: extensions.iter().map(|s| (*s).to_owned()).collect(),
         default_file_name,
+        initial_directory: None,
     }
 }
 
@@ -2482,13 +2483,22 @@ impl DesktopHostRuntime {
                 if self.window(window_id)?.app().has_open_modal() {
                     return Err(String::from(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
                 }
-                let req = file_dialog_req(
+                let initial_dir = params
+                    .get("directory")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+                    .map(|p| self.validate_host_path_for_window(Some(window_id), &p))
+                    .transpose()?
+                    .map(|p| p.to_string_lossy().into_owned());
+                let mut req = file_dialog_req(
                     command_id,
                     NativeFileDialogKind::OpenFile,
                     "CurveBook, .pzfx, .prism & Data files",
                     NATIVE_OPEN_FILE_EXTENSIONS,
                     None,
                 );
+                req.initial_directory = initial_dir;
                 match adapter.pick(&req)? {
                     Some(path) => self.open_or_prompt_interchange_in_window(window_id, path)?,
                     None => cancel(),
@@ -3187,6 +3197,12 @@ impl DesktopHostRuntime {
         if let Some(sw) = startup_warnings {
             self.record_startup_import_warnings(id, &sw);
         }
+        if let Some(first_file) = files.first() {
+            if let Ok(win) = self.window_mut(id) {
+                win.app_mut().record_recent_file(&first_file.to_string_lossy());
+            }
+            self.notify_preferences_changed(id);
+        }
         Ok(id)
     }
 
@@ -3690,7 +3706,9 @@ impl DesktopHostRuntime {
         let new_id = self.open_window_with_session(session, viewport, self.config.recovery_root.is_some())?;
         if let Ok(new_win) = self.window_mut(new_id) {
             Self::record_loaded_project_import_warnings(new_win.app_mut(), &resolved_path, import_command_id, &import_warnings);
+            new_win.app_mut().record_recent_file(&resolved_path.to_string_lossy());
         }
+        self.notify_preferences_changed(new_id);
         if let Ok(orig_win) = self.window_mut(window_id)
             && matches!(orig_win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. })
         {
@@ -3745,7 +3763,9 @@ impl DesktopHostRuntime {
                     let new_id = self.open_window_with_session(session, viewport, self.config.recovery_root.is_some())?;
                     if let Ok(new_win) = self.window_mut(new_id) {
                         Self::record_loaded_project_import_warnings(new_win.app_mut(), &path, import_command_id, &import_warnings);
+                        new_win.app_mut().record_recent_file(&path.to_string_lossy());
                     }
+                    self.notify_preferences_changed(new_id);
                     return Ok(DesktopEventOutcome {
                         opened_window_id: Some(new_id),
                         ..DesktopEventOutcome::window_action(true, window_id, "file.dropped_opened_new_window")
@@ -3821,6 +3841,7 @@ impl DesktopHostRuntime {
                 "app.quit" => self.request_app_quit(Some(window_id), false),
                 "edit.cut" => self.cut_selection(window_id),
                 "edit.copy" => self.handle_clipboard_copy(window_id),
+                "ui.clipboard.copyForSlides" => self.handle_clipboard_copy_for_slides(window_id, FIGURE_CLIPBOARD_DPI),
                 "edit.paste" => self.handle_clipboard_paste(window_id, None),
                 "table.pasteTranspose" => self.handle_clipboard_paste_with_transpose(window_id, None, true),
                 other => Err(format!("unhandled host action `{other}`")),
@@ -4023,6 +4044,49 @@ impl DesktopHostRuntime {
             }
         }
         Ok(DesktopEventOutcome::command(window_id, action, "edit.copy", Some(result_json)))
+    }
+
+    /// Deprecated compatibility alias for ordinary figure Copy (`ui.clipboard.copyForSlides`, `PR121-01`).
+    ///
+    /// # Errors
+    /// Returns an error if the window does not exist or vector/raster clipboard generation fails.
+    pub fn handle_clipboard_copy_for_slides(&mut self, window_id: DesktopWindowId, dpi: u16) -> Result<DesktopEventOutcome, String> {
+        let sheet_id = {
+            let doc = self.window(window_id)?.app.document();
+            doc.active_sheet_id
+                .as_ref()
+                .filter(|id| matches!(doc.sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
+                .cloned()
+                .or_else(|| resolve_renderable_sheet_id(doc))
+        };
+        let Some(sheet_id) = sheet_id else {
+            return Ok(DesktopEventOutcome::window_action(false, window_id, "clipboard.copy_nothing_selected"));
+        };
+        let bundle = ClipboardBundle::from_sheet(self.window(window_id)?.app.session(), &sheet_id, dpi)?;
+        let write_res =
+            if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.write_bundle(&bundle) };
+        let mut meta = serde_json::Map::new();
+        meta.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
+        meta.insert(String::from("dpi"), json!(bundle.dpi));
+        meta.insert(String::from("width_px"), json!(bundle.width_px));
+        meta.insert(String::from("height_px"), json!(bundle.height_px));
+        meta.insert(String::from("flavors"), json!(bundle.available_flavors()));
+        meta.insert(String::from("pdf_bytes"), json!(bundle.pdf_bytes.len()));
+        meta.insert(String::from("svg_bytes"), json!(bundle.svg.len()));
+        meta.insert(String::from("png_bytes"), json!(bundle.png_bytes.len()));
+        meta.insert(String::from("tiff_bytes"), json!(bundle.tiff_bytes.as_ref().map_or(0, Vec::len)));
+        meta.insert(String::from("emf_bytes"), json!(bundle.emf_bytes.as_ref().map_or(0, Vec::len)));
+        meta.insert(String::from("omits_plain_text_svg"), json!(true));
+        meta.insert(String::from("deprecated_alias_for"), json!("edit.copy"));
+        self.clipboard_text = None;
+        self.clipboard_bundle = Some(bundle);
+        let (action, mut result_json) = Self::format_os_clipboard_write("clipboard.copied_bundle", write_res)?;
+        if let Some(obj) = result_json.as_object_mut() {
+            for (k, v) in meta {
+                obj.insert(k, v);
+            }
+        }
+        Ok(DesktopEventOutcome::command(window_id, action, "ui.clipboard.copyForSlides", Some(result_json)))
     }
 
     /// Copy plain text (for example an error or warning banner message) into both the internal
@@ -4297,6 +4361,7 @@ fn resolve_host_or_ui_route(
         "file.quit" | "app.quit" => DesktopCommandRoute::host("app.quit"),
         "edit.cut" => DesktopCommandRoute::host("edit.cut"),
         "edit.copy" => DesktopCommandRoute::host("edit.copy"),
+        "ui.clipboard.copyForSlides" => DesktopCommandRoute::host("ui.clipboard.copyForSlides"),
         "edit.paste" => DesktopCommandRoute::host("edit.paste"),
         "table.pasteTranspose" => DesktopCommandRoute::host("table.pasteTranspose"),
         "toolbar.format" => DesktopCommandRoute::ui_sheet("ui.inspector.open", resolve_graph_sheet_id(doc)),

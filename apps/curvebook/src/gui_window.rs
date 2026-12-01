@@ -40,6 +40,9 @@ impl NativeFileDialogAdapter for RfdNativeFileDialogAdapter {
             let ext_refs: Vec<&str> = request.extensions.iter().map(String::as_str).collect();
             dialog = dialog.add_filter(&request.filter_label, &ext_refs);
         }
+        if let Some(ref dir) = request.initial_directory {
+            dialog = dialog.set_directory(dir);
+        }
         if let Some(ref name) = request.default_file_name
             && request.kind == NativeFileDialogKind::SaveFile
         {
@@ -1539,8 +1542,12 @@ impl CurveBookNativeApp {
                     // (`AUD-10-22` ExportFigure / CsvExportOptions error & cancel preservation).
                     close_modals_after_host_commands = true;
                 }
-                UiIntent::OpenProjectFile => {
-                    host_commands.push((String::from("project.open"), serde_json::json!({})));
+                UiIntent::OpenProjectFile { initial_directory } => {
+                    let params = match initial_directory {
+                        Some(dir) if !dir.trim().is_empty() => serde_json::json!({ "directory": dir }),
+                        _ => serde_json::json!({}),
+                    };
+                    host_commands.push((String::from("project.open"), params));
                 }
                 UiIntent::WorkspaceCopy { .. } if !active_is_result => {
                     host_copy = true;

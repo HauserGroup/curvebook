@@ -552,7 +552,7 @@ fn propagate_auto_titles_on_rename(doc: &mut ProjectDocument, root_id: &SheetId,
 
     while let Some((src_id, cur_old, cur_new)) = queue.pop() {
         for gs in &mut doc.graph_sheets {
-            if gs.spec.primary_source_sheet_id != src_id {
+            if gs.spec.primary_source_sheet_id != src_id || gs.spec.custom_title {
                 continue;
             }
             let mut changed = false;
@@ -652,6 +652,7 @@ fn run_sheet_rename(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, 
                 .graph_sheet_mut(&id)
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("graph sheet `{}` not found", id.as_str())))?;
             gs.title.clone_from(&title);
+            gs.spec.custom_title = true;
         }
         SheetSection::Layouts => {
             let ls = ctx
@@ -2887,8 +2888,11 @@ mod tests {
         let auto_graph_id = session.document().graph_sheets[0].id.clone();
         assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().title, "Assay A");
 
-        // Second graph with a user-chosen custom title must NOT be overwritten on rename.
-        session.execute("graph.create", json!({ "data_sheet_id": "d1", "sheet_id": "g-custom", "title": "Figure 1A", "kind": "column" })).unwrap();
+        // Second graph with a user-chosen custom title (including one that embeds `: <source>` suffix)
+        // must NOT be overwritten on rename (`PR118-01`).
+        session
+            .execute("graph.create", json!({ "data_sheet_id": "d1", "sheet_id": "g-custom", "title": "Final figure: Assay A", "kind": "column" }))
+            .unwrap();
 
         // Two analyses: one auto-titled embedding the source title, one user-renamed with `custom_title`.
         session.execute("stats.run", json!({ "sheet_id": "r-auto", "source_sheet_id": "d1", "kind": "descriptive_stats" })).unwrap();
@@ -2908,7 +2912,8 @@ mod tests {
 
         assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().title, "Dose Response");
         assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().spec.title, "Dose Response");
-        assert_eq!(session.document().graph_sheet(&SheetId::new("g-custom")).unwrap().title, "Figure 1A");
+        assert_eq!(session.document().graph_sheet(&SheetId::new("g-custom")).unwrap().title, "Final figure: Assay A");
+        assert_eq!(session.document().graph_sheet(&SheetId::new("g-custom")).unwrap().spec.title, "Final figure: Assay A");
         assert_eq!(session.document().result_sheet(&SheetId::new("r-auto")).unwrap().title(), "Descriptive statistics of Dose Response");
         assert_eq!(session.document().result_sheet(&SheetId::new("r-custom")).unwrap().title(), "My Custom Stats");
         assert_eq!(session.document().graph_sheet(&SheetId::new("g-from-res")).unwrap().title, "Descriptive statistics of Dose Response");

@@ -136,6 +136,9 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
             label: i18n::tr("en", "menu.edit.copy"),
             localized_label: app.tr("menu.edit.copy"),
             shortcut: app.shortcuts.active_combo("edit.copy").unwrap_or("Cmd+C").to_owned(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            summary: "Copy the selected text, cells, result table, or slide-ready graph/layout figure (300 DPI PNG bitmap).",
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
             summary: "Copy the selected text, cells, result table, or slide-ready graph/layout figure (native vector + 300 DPI bitmap).",
             beginner: "Copy the active selection or figure to paste directly into spreadsheets, slides, or documents. Use Export Figure for explicit SVG files.",
             menu_path: "Edit/Copy",

@@ -685,9 +685,19 @@ fn render_row_statistics_design(
     }
     if rs.summary == RowSummaryKind::MedianPercentiles {
         ui.add_space(4.0);
-        let cur = rs.upper_percentile.unwrap_or(90.0).clamp_or_lo(55.0, 99.0);
-        let lo = (100.0 - cur).max(1.0);
-        let val_text = format!("{cur:.0}% ({lo:.0}%–{cur:.0}%)");
+        let raw_p = rs.upper_percentile.unwrap_or(90.0);
+        let cur = if raw_p.is_finite() && raw_p > 50.0 && raw_p < 100.0 { raw_p } else { 90.0 };
+        let lo = (100.0 - cur).max(0.0);
+        let fmt_pct = |v: f64| {
+            let rounded = (v * 10_000.0).round() / 10_000.0;
+            if (rounded - rounded.round()).abs() < 1e-6 {
+                format!("{:.0}", rounded.round())
+            } else {
+                let s = format!("{rounded:.4}");
+                s.trim_end_matches('0').trim_end_matches('.').to_owned()
+            }
+        };
+        let val_text = format!("{}% ({}%–{}%)", fmt_pct(cur), fmt_pct(lo), fmt_pct(cur));
         let step = render_stepper_row(
             ui,
             tokens,
@@ -702,7 +712,8 @@ fn render_row_statistics_design(
         if step != 0 {
             let mut next = spec.clone();
             if let AnalysisKind::RowStatistics(r) = &mut next.kind {
-                let next_p = (cur + f64::from(step)).clamp_or_lo(55.0, 99.0);
+                let stepped = ((cur + f64::from(step)) * 10_000.0).round() / 10_000.0;
+                let next_p = stepped.clamp_or_lo(50.1, 99.9);
                 r.upper_percentile = Some(next_p);
             }
             intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });

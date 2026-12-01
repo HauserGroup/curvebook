@@ -1100,6 +1100,7 @@ fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHandler> {
         }),
         "ui.embeddedTable.format.open" => Some(|app, p| map_ui_err(dispatch_ui_embedded_object_format_open(app, p, false))),
         "ui.image.format.open" => Some(|app, p| map_ui_err(dispatch_ui_embedded_object_format_open(app, p, true))),
+        "ui.clipboard.copyForSlides" => Some(dispatch_ui_copy_for_slides),
         _ => None,
     }
 }
@@ -3168,6 +3169,20 @@ fn dispatch_ui_pzfx_export_open(app: &mut UiApp, _params: &Value) -> Result<Valu
 
 fn dispatch_ui_archive_export_open(app: &mut UiApp, _params: &Value) -> Result<Value, String> {
     dispatch_ui_interchange_export_open(app, true)
+}
+
+/// Deprecated compatibility alias for ordinary figure Copy (`edit.copy`), retaining optional
+/// `sheet_id` and `dpi` parameters (`PR121-01`).
+fn dispatch_ui_copy_for_slides(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    require_params_object_or_null(params, "ui.clipboard.copyForSlides")?;
+    let sheet_id = resolve_renderable_sheet_id(app.document(), params).map_err(ControlCallError::from)?;
+    let dpi = opt_u16_bounded_param(params, "dpi", 72, 1200)?.unwrap_or(crate::os_integration::FIGURE_CLIPBOARD_DPI);
+    let outcome = crate::interaction::copy_figure_sheet_bundle_dpi(app, &sheet_id, dpi).map_err(ControlCallError::from)?;
+    let mut payload = outcome.command_result.unwrap_or_else(|| json!({ "sheet_id": sheet_id.as_str(), "dpi": dpi }));
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(String::from("deprecated_alias_for"), json!("edit.copy"));
+    }
+    Ok(payload)
 }
 
 fn dispatch_ui_print_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {

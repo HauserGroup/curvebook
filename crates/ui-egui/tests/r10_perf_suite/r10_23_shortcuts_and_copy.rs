@@ -323,10 +323,11 @@ fn r10_23_fontless_embedded_fallback_scenarios_pass_without_host_fonts() -> Test
 
 #[test]
 fn r10_42_ordinary_copy_uses_slide_bundle_and_retires_copy_for_slides() -> TestRes {
-    assert!(
-        !curvebook_ui_egui::menus::UI_COMMANDS.iter().any(|c| c.id == "ui.clipboard.copyForSlides"),
-        "ui.clipboard.copyForSlides must be retired from UI_COMMANDS"
-    );
+    let alias_spec = curvebook_ui_egui::menus::UI_COMMANDS
+        .iter()
+        .find(|c| c.id == "ui.clipboard.copyForSlides")
+        .expect("ui.clipboard.copyForSlides must remain registered as a deprecated alias (PR121-01)");
+    assert!(alias_spec.shortcut.is_empty(), "deprecated ui.clipboard.copyForSlides alias must not claim a shortcut");
 
     let mut app = build_r10_23_workspace()?;
     let res_out = app
@@ -400,9 +401,16 @@ fn r10_42_ordinary_copy_uses_slide_bundle_and_retires_copy_for_slides() -> TestR
     let result_text = clip_stub.last_text().ok_or("expected ResultSheet TSV copy")?;
     assert!(result_text != data_text && !result_text.contains("<svg"), "unexpected ResultSheet copy: {result_text:?}");
 
-    // 4. `ui.clipboard.copyForSlides` is no longer registered in `dispatch_ui_command`.
+    // 4. `ui.clipboard.copyForSlides` remains supported as a deprecated compatibility alias honoring `sheet_id` and `dpi` (`PR121-01`).
     let mut direct_app = build_r10_23_workspace()?;
-    let retired = dispatch_ui_command(&mut direct_app, "ui.clipboard.copyForSlides", &json!({})).map_err(|e| e.to_string())?;
-    assert!(retired.is_none(), "ui.clipboard.copyForSlides must be unregistered");
+    let direct_clip = Arc::new(StubPlatformClipboardAdapter::new());
+    direct_app.set_clipboard_adapter(direct_clip.clone());
+    let alias_res = dispatch_ui_command(&mut direct_app, "ui.clipboard.copyForSlides", &json!({ "sheet_id": "graph-1", "dpi": 150 }))
+        .map_err(|e| e.to_string())?
+        .ok_or("ui.clipboard.copyForSlides deprecated alias must remain dispatched")?;
+    assert_eq!(alias_res.get("sheet_id").and_then(serde_json::Value::as_str), Some("graph-1"));
+    assert_eq!(alias_res.get("dpi").and_then(serde_json::Value::as_u64), Some(150));
+    assert_eq!(alias_res.get("deprecated_alias_for").and_then(serde_json::Value::as_str), Some("edit.copy"));
+    assert_eq!(direct_clip.captured_bundles().last().map(|b| b.dpi), Some(150));
     Ok(())
 }

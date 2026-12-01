@@ -199,7 +199,7 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             app.interaction.text_field_buffers.insert(widget_id.clone(), crate::interaction::TextFieldEditState::new(text, false));
             Ok(UiIntentOutcome::Ui { command_id: format!("textbox.sync:{widget_id}"), result: None })
         }
-        UiIntent::OpenProjectFile => Ok(UiIntentOutcome::ShellUpdated),
+        UiIntent::OpenProjectFile { .. } => Ok(UiIntentOutcome::ShellUpdated),
         UiIntent::ClearRecentItems => {
             app.clear_recent_items();
             Ok(UiIntentOutcome::ShellUpdated)

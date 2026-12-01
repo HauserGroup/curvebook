@@ -205,6 +205,29 @@ pub(super) fn styled_button_with_tooltip(
     spec: StyledButtonSpec<'_>,
     tooltip_override: Option<TooltipSpec<'_>>,
 ) -> (Option<Response>, bool) {
+    styled_button_impl(ui, tokens, meta, spec, tooltip_override, None)
+}
+
+/// Render a token-styled button/pill/chip with an explicit accessible label override (e.g. full
+/// file path for disambiguated recent items, `PR118-05`).
+pub(super) fn styled_button_with_a11y_label(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: StyledButtonSpec<'_>,
+    a11y_label_override: Option<&str>,
+) -> (Option<Response>, bool) {
+    styled_button_impl(ui, tokens, meta, spec, None, a11y_label_override)
+}
+
+fn styled_button_impl(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: StyledButtonSpec<'_>,
+    tooltip_override: Option<TooltipSpec<'_>>,
+    a11y_label_override: Option<&str>,
+) -> (Option<Response>, bool) {
     let fg = if !spec.enabled {
         tokens.text_disabled
     } else if spec.primary {
@@ -288,7 +311,7 @@ pub(super) fn styled_button_with_tooltip(
         ui.painter().with_clip_rect(clip_inner).galley(text_pos, galley, fg);
     }
 
-    let a11y_label = spec.label.to_owned();
+    let a11y_label = a11y_label_override.unwrap_or(spec.label).to_owned();
     let enabled = spec.enabled;
     let selected = spec.selected;
     let a11y_role = spec.a11y_role;

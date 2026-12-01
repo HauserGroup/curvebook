@@ -815,9 +815,21 @@ fn decode_cp1252_for_observation(bytes: &[u8]) -> String {
 
 #[cfg(not(feature = "docs-site"))]
 fn decode_cp1252_for_observation(bytes: &[u8]) -> String {
-    // Structural-only observation inspects ASCII XML markup, tags, attributes, and numeric tokens;
-    // preserving single-byte code points keeps all ASCII offsets and non-ASCII flags identical.
-    bytes.iter().map(|&b| char::from(b)).collect()
+    // Match `curvebook_format::xml::decode_windows_1252_lossy` (`CP1252.TXT`, `PR110-04`)
+    // so structural-only scans classify Windows-1252 bytes identically with or without `docs-site`.
+    #[rustfmt::skip]
+    const CP1252_80_9F: [Option<char>; 32] = [
+        Some('\u{20AC}'), None, Some('\u{201A}'), Some('\u{0192}'), Some('\u{201E}'), Some('\u{2026}'), Some('\u{2020}'), Some('\u{2021}'),
+        Some('\u{02C6}'), Some('\u{2030}'), Some('\u{0160}'), Some('\u{2039}'), Some('\u{0152}'), None, Some('\u{017D}'), None,
+        None, Some('\u{2018}'), Some('\u{2019}'), Some('\u{201C}'), Some('\u{201D}'), Some('\u{2022}'), Some('\u{2013}'), Some('\u{2014}'),
+        Some('\u{02DC}'), Some('\u{2122}'), Some('\u{0161}'), Some('\u{203A}'), Some('\u{0153}'), None, Some('\u{017E}'), Some('\u{0178}'),
+    ];
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        let ch = if (0x80..=0x9F).contains(&b) { CP1252_80_9F[usize::from(b - 0x80)].unwrap_or_else(|| char::from(b)) } else { char::from(b) };
+        out.push(ch);
+    }
+    out
 }
 
 #[cfg(feature = "docs-site")]
@@ -6675,5 +6687,10 @@ mod tests {
         failures.clear();
         super::check_verified_design_gates(&map, std::slice::from_ref(vd), &mut failures);
         assert!(failures.iter().any(|f| f.contains("compared 0 scalar keys")), "{failures:?}");
+
+        // PR110-04: Windows-1252 ellipsis (0x85) must decode to U+2026 in both default and docs-site builds.
+        let decoded = super::decode_cp1252_for_observation(&[0x85]);
+        assert_eq!(decoded, "\u{2026}");
+        assert!(!decoded.trim().is_empty(), "0x85 must not decode to U+0085 NEXT LINE whitespace");
     }
 }

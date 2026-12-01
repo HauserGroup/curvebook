@@ -1485,6 +1485,10 @@ pub struct GraphSpec {
     pub paper_fill: Option<Rgba8>,
     /// Main figure title above the plot frame (supports inline `{{info:...}}` and `{{result:...}}` hooks).
     pub title: String,
+    /// When `true`, the graph's title was explicitly supplied or renamed by the user and must not
+    /// be rewritten automatically when an upstream source sheet is renamed (`PR118-01`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub custom_title: bool,
     /// Axis spine arrangement preset (`OpenL`, `OffsetRangeTufte`, `PlainBoxed`, `DualYSecondaryRight`, or `OriginCrossing`).
     pub frame_preset: FramePreset,
     /// Horizontal *X* axis specification (`1..=3` segments).
@@ -1681,6 +1685,7 @@ impl GraphSpec {
             heatmap_labels: HeatmapLabelSpec::default(),
             histogram: HistogramSpec::default(),
             estimation_paired_lines: false,
+            custom_title: false,
         }
     }
 
@@ -2130,6 +2135,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             canvas_size_pt: SizePt,
             paper_fill: Option<Rgba8>,
             title: String,
+            #[serde(default)]
+            custom_title: bool,
             frame_preset: FramePreset,
             x_axis: AxisSpec,
             y_axis: AxisSpec,
@@ -2172,6 +2179,7 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             canvas_size_pt: raw.canvas_size_pt,
             paper_fill: raw.paper_fill,
             title: raw.title,
+            custom_title: raw.custom_title,
             frame_preset: raw.frame_preset,
             x_axis: raw.x_axis,
             y_axis: raw.y_axis,

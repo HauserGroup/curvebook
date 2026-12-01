@@ -736,7 +736,11 @@ fn draw_single_km_cohort(scene: &mut ChartScene, cohort: &KmCurveData, x_axis: &
         return;
     }
 
-    let show_ci_band = cohort.show_greenwood_ci || matches!(cohort.error_display, Some(ErrorBarMetric::ConfidenceInterval95));
+    let show_ci_band = match cohort.error_display {
+        Some(ErrorBarMetric::ConfidenceInterval95) => true,
+        Some(_) => false,
+        None => cohort.show_greenwood_ci,
+    };
     if show_ci_band {
         draw_km_ci_band(scene, r, cohort, x_axis, y_axis, scale_pct);
     }
