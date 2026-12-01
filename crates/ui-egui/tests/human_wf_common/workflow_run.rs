@@ -519,8 +519,8 @@ impl WorkflowRun {
     }
 
     /// Sweep all 14 active Beta locales across `1440x600@1.0x` and `640x420@1.5x` §9.4 layout gates.
-    pub fn verify_14_locales(&mut self, label: &str) -> TestRes {
-        self.harness.verify_14_locales_section_9_4(label)?;
+    pub fn verify_beta_locales(&mut self, label: &str) -> TestRes {
+        self.harness.verify_beta_locales_section_9_4(label)?;
         self.assert_no_intent_errors(&format!("{label} post-locale"))?;
         self.assert_no_bg_panics(&format!("{label} post-locale"))
     }
@@ -1054,7 +1054,7 @@ impl WorkflowRun {
     }
 
     /// Finalize the workflow run, enforcing the complete five-stage contract, zero failures/panics/intent errors,
-    /// `assert_zero_shortcut_compliance`, `verify_14_locales_section_9_4`, and `assert_input_to_paint_budget(50.0)`.
+    /// `assert_zero_shortcut_compliance`, `verify_beta_locales_section_9_4`, and `assert_input_to_paint_budget(50.0)`.
     pub fn finish(mut self) -> TestRes {
         ensure(self.stages.created, format!("{}: incomplete workflow — Stage 1 (`Create`) never ran", self.wf_id))?;
         ensure(self.stages.entered, format!("{}: incomplete workflow — Stage 2 (`Enter`) never ran", self.wf_id))?;
@@ -1072,7 +1072,7 @@ impl WorkflowRun {
         self.assert_no_bg_panics("finish")?;
 
         assert_zero_shortcut_compliance(&mut self.harness)?;
-        self.harness.verify_14_locales_section_9_4(&self.wf_id)?;
+        self.harness.verify_beta_locales_section_9_4(&self.wf_id)?;
         assert_input_to_paint_budget(&self.harness, 50.0)?;
 
         self.assert_no_intent_errors("finish post-locale sweep")?;

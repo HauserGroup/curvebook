@@ -789,7 +789,7 @@ pub struct HorizontalLineDatasetDiagnostic {
     pub primary_ambiguous: bool,
     /// Fitted constant mean `Y = Mean` for this dataset under the same weighting scheme.
     pub horizontal_mean: f64,
-    /// Two-sided nested extra-SS *F* or Poisson deviance LRT *P* value (`None` when not nested).
+    /// Upper-tail nested extra-SS *F* or Poisson deviance LRT *P* value (`None` when not nested).
     pub p_value: Option<f64>,
     /// Nested *F* statistic when extra-SS *F*-test ran (`None` for Poisson LRT or non-nested DF).
     pub f_statistic: Option<f64>,

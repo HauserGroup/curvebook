@@ -3611,14 +3611,14 @@ mod tests {
     }
 
     #[test]
-    fn language_picker_labels_mark_15_non_english_locales_as_draft() {
+    fn language_picker_labels_mark_non_english_locales_as_draft() {
         use curvebook_ui_egui::LOCALES;
-        assert_eq!((LOCALES.len(), locale_picker_label("en").as_str()), (16, "English (en)"));
+        assert_eq!((LOCALES.len(), locale_picker_label("en").as_str()), (17, "English (en)"));
         for &loc in LOCALES.iter().skip(1) {
             let label = locale_picker_label(loc);
             assert!(label.ends_with(" [Draft]") && label.contains(&format!("({loc})")));
         }
-        assert_eq!((BETA_ACTIVE_LOCALES.len(), BETA_ACTIVE_LOCALES.first().copied()), (14, Some("en")));
+        assert_eq!((BETA_ACTIVE_LOCALES.len(), BETA_ACTIVE_LOCALES.first().copied()), (15, Some("en")));
         for &loc in BETA_ACTIVE_LOCALES.iter().skip(1) {
             assert!(!curvebook_ui_egui::i18n::is_rtl_locale(loc) && locale_picker_label(loc).ends_with(" [Draft]"));
         }

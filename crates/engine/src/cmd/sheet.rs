@@ -2881,32 +2881,23 @@ mod tests {
     #[test]
     fn sheet_rename_cascades_auto_titles_and_preserves_custom_titles() {
         let mut session = Session::new();
-        session
-            .execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Assay A", "archetype": "column", "auto_graph": true }))
-            .unwrap();
+        session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Assay A", "archetype": "column", "auto_graph": true })).unwrap();
         session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 })).unwrap();
         session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 1, "col": 0, "value": 12.0 })).unwrap();
         let auto_graph_id = session.document().graph_sheets[0].id.clone();
         assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().title, "Assay A");
 
         // Second graph with a user-chosen custom title must NOT be overwritten on rename.
-        session
-            .execute("graph.create", json!({ "data_sheet_id": "d1", "sheet_id": "g-custom", "title": "Figure 1A", "kind": "column" }))
-            .unwrap();
+        session.execute("graph.create", json!({ "data_sheet_id": "d1", "sheet_id": "g-custom", "title": "Figure 1A", "kind": "column" })).unwrap();
 
         // Two analyses: one auto-titled embedding the source title, one user-renamed with `custom_title`.
-        session
-            .execute("stats.run", json!({ "sheet_id": "r-auto", "source_sheet_id": "d1", "kind": "descriptive_stats" }))
-            .unwrap();
+        session.execute("stats.run", json!({ "sheet_id": "r-auto", "source_sheet_id": "d1", "kind": "descriptive_stats" })).unwrap();
         session
             .execute("stats.run", json!({ "sheet_id": "r-custom", "source_sheet_id": "d1", "kind": "descriptive_stats", "title": "My Custom Stats" }))
             .unwrap();
         // Give `r-auto` a source-embedding auto_title to verify cascading into ResultSheets + downstream GraphSheets.
-        session.doc.result_sheet_mut(&SheetId::new("r-auto")).unwrap().analysis.auto_title =
-            String::from("Descriptive statistics of Assay A");
-        session
-            .execute("graph.create", json!({ "data_sheet_id": "r-auto", "sheet_id": "g-from-res", "kind": "column" }))
-            .unwrap();
+        session.doc.result_sheet_mut(&SheetId::new("r-auto")).unwrap().analysis.auto_title = String::from("Descriptive statistics of Assay A");
+        session.execute("graph.create", json!({ "data_sheet_id": "r-auto", "sheet_id": "g-from-res", "kind": "column" })).unwrap();
         assert_eq!(session.document().graph_sheet(&SheetId::new("g-from-res")).unwrap().title, "Descriptive statistics of Assay A");
 
         let out = session.execute("sheet.rename", json!({ "sheet_id": "d1", "title": "Dose Response" })).unwrap();
@@ -2920,10 +2911,7 @@ mod tests {
         assert_eq!(session.document().graph_sheet(&SheetId::new("g-custom")).unwrap().title, "Figure 1A");
         assert_eq!(session.document().result_sheet(&SheetId::new("r-auto")).unwrap().title(), "Descriptive statistics of Dose Response");
         assert_eq!(session.document().result_sheet(&SheetId::new("r-custom")).unwrap().title(), "My Custom Stats");
-        assert_eq!(
-            session.document().graph_sheet(&SheetId::new("g-from-res")).unwrap().title,
-            "Descriptive statistics of Dose Response"
-        );
+        assert_eq!(session.document().graph_sheet(&SheetId::new("g-from-res")).unwrap().title, "Descriptive statistics of Dose Response");
 
         // Renaming a ResultSheet directly cascades to its auto-titled GraphSheet.
         session.execute("sheet.rename", json!({ "sheet_id": "r-auto", "title": "Summary Table" })).unwrap();

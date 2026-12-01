@@ -2382,10 +2382,7 @@ mod tests {
         // Relaunch hydrates persisted recents from `preferences.json`.
         let mut relaunched = UiApp::new();
         super::configure_window_preferences(&mut relaunched, &app_paths, &LaunchConfig::default(), false);
-        assert_eq!(
-            relaunched.recent_items().files,
-            vec![String::from("/lab/run2/kinetics.prism"), String::from("/lab/run1/assay.curvebook")]
-        );
+        assert_eq!(relaunched.recent_items().files, vec![String::from("/lab/run2/kinetics.prism"), String::from("/lab/run1/assay.curvebook")]);
         assert_eq!(relaunched.recent_items().folders, vec![String::from("/lab/run2"), String::from("/lab/run1")]);
 
         // Clearing recents omits `recent_items` from `preferences.json`.

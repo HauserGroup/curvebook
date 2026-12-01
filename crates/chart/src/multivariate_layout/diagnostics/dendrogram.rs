@@ -15,14 +15,13 @@ use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::multivariate::{DendrogramMerge, cut_dendrogram_at_height, hierarchical_clustering_with_metrics};
 use curvebook_text::RichText;
 
-use super::heatmap::{decode_dendro_leaf, dendrogram_leaf_order, extract_dendro_merges_from_tab};
+use super::heatmap::{cluster_linkage_label, decode_dendro_leaf, dendrogram_leaf_order, extract_dendro_merges_from_tab};
+use super::scatter_common::{apply_default_axis_titles, emit_empty_diagnostic, emit_horizontal_ref_line};
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor,
 };
-use crate::survival_cat::{
-    PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move, solid_stroke,
-};
+use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, layout_and_render_segmented_chrome, path_line, path_move, solid_stroke};
 use crate::xy::format_point_value;
 
 const MAX_AUTO_DENDRO_LEAVES: usize = 120;
@@ -40,23 +39,11 @@ fn is_clustering_result(res: &ResultSheet) -> bool {
         || res.tabs.iter().any(|t| t.id == "hierarchical-dendrogram" || t.id == "hierarchical-dendrogram-columns")
 }
 
-fn linkage_display_name(linkage: ClusterLinkage) -> &'static str {
-    match linkage {
-        ClusterLinkage::Ward => "Ward",
-        ClusterLinkage::Complete => "Complete",
-        ClusterLinkage::Single => "Single",
-        ClusterLinkage::Upgma => "UPGMA",
-        ClusterLinkage::Wpgma => "WPGMA",
-        ClusterLinkage::Centroid => "Centroid",
-        ClusterLinkage::Median => "Median",
-    }
-}
-
 fn extract_dendrogram_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<DendrogramExtracted> {
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, is_clustering_result) {
         let (direction, cut_height, linkage_label) = match &res.analysis.kind {
             AnalysisKind::Multivariate(MultivariateSpec::Clustering { cluster_direction, cut_height, linkage, .. }) => {
-                (*cluster_direction, *cut_height, String::from(linkage_display_name(*linkage)))
+                (*cluster_direction, *cut_height, String::from(cluster_linkage_label(*linkage)))
             }
             _ => (ClusterDirection::Rows, None, String::from("Hierarchical")),
         };
@@ -210,15 +197,11 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
     scene: &mut ChartScene,
 ) -> Result<(), ChartError> {
     let Some(extracted) = extract_dendrogram_data(graph, doc, &mut scene.warnings) else {
-        scene.warnings.push(ChartWarning::new("empty_dendrogram", "no hierarchical clustering merge schedule available for dendrogram"));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        return emit_empty_diagnostic(scene, "empty_dendrogram", "no hierarchical clustering merge schedule available for dendrogram");
     };
     let n_leaves = extracted.leaf_labels.len();
     if n_leaves < 2 || extracted.merges.is_empty() {
-        scene.warnings.push(ChartWarning::new("empty_dendrogram", "dendrogram requires at least 2 observations and 1 merge step"));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        return emit_empty_diagnostic(scene, "empty_dendrogram", "dendrogram requires at least 2 observations and 1 merge step");
     }
 
     let leaf_order = dendrogram_leaf_order(&extracted.merges, n_leaves);
@@ -227,13 +210,8 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
     let cut_h = extracted.cut_height.filter(|h| h.is_finite() && *h >= 0.0);
     let y_max = max_merge_dist.max(cut_h.unwrap_or(0.0)).max(1e-6) * 1.12;
 
-    let mut frame_graph = graph.clone();
-    if frame_graph.spec.x_axis.title.trim().is_empty() || frame_graph.spec.x_axis.title == "X" {
-        frame_graph.spec.x_axis.title = extracted.axis_subject_label.clone();
-    }
-    if frame_graph.spec.y_axis.title.trim().is_empty() || frame_graph.spec.y_axis.title == "Y" {
-        frame_graph.spec.y_axis.title = format!("Merge Distance ({})", extracted.linkage_label);
-    }
+    let frame_graph =
+        apply_default_axis_titles(graph, extracted.axis_subject_label.clone(), format!("Merge Distance ({})", extracted.linkage_label), true);
 
     // Build leaf tick labels (thin automatically when dense so ticks stay legible).
     let tick_stride = if n_leaves <= 24 { 1 } else { n_leaves.div_ceil(20) };
@@ -335,24 +313,18 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
     }
 
     // Optional cut-height dashed horizontal reference line.
-    if let Some(ch) = cut_h
-        && let Some((_, py_cut)) = y_axis.map_value(ch)
-    {
+    if let Some(ch) = cut_h {
         let accent = graph.spec.palette.color_at(1);
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(r.x, py_cut), PointPt::new(r.right(), py_cut)),
-            fill: None,
-            stroke: Some(solid_stroke(accent, 1.1, LineDashStyle::Dashed)),
-            clip: Some(r),
-        });
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(format!("Cut h = {}", format_point_value(ch))),
-            anchor_pt: PointPt::new(r.right() - 4.0, (py_cut - 4.0).max(r.y + 10.0)),
-            anchor: TextAnchor::End,
-            font_size_pt: 8.0,
-            rotation_deg: 0.0,
-            color: accent,
-        }));
+        if let Some(py_cut) = emit_horizontal_ref_line(scene, &y_axis, ch, solid_stroke(accent, 1.1, LineDashStyle::Dashed)) {
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: RichText::plain(format!("Cut h = {}", format_point_value(ch))),
+                anchor_pt: PointPt::new(r.right() - 4.0, (py_cut - 4.0).max(r.y + 10.0)),
+                anchor: TextAnchor::End,
+                font_size_pt: 8.0,
+                rotation_deg: 0.0,
+                color: accent,
+            }));
+        }
     }
 
     Ok(())

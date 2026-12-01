@@ -14,7 +14,8 @@ fn assert_rtl_and_non_latin_scripts() {
     for rtl_tag in ["ar", "he", "fa", "ur", "ar-EG", "AR_SA", "he-IL", "he_IL", "fa-IR", "ur-PK", " ar-EG "] {
         assert!(is_rtl_locale(rtl_tag), "expected RTL for `{rtl_tag}`");
     }
-    for ltr_tag in ["en", "en-US", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "", "  ", "ar2", "zz"] {
+    for ltr_tag in ["en", "en-US", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "", "  ", "ar2", "zz"]
+    {
         assert!(!is_rtl_locale(ltr_tag), "expected LTR for `{ltr_tag}`");
     }
 
@@ -54,11 +55,11 @@ fn assert_rtl_and_non_latin_scripts() {
 
 #[test]
 fn untranslated_report() {
-    let expected = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "ar", "he"];
+    let expected = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "ar", "he"];
     assert_eq!(LOCALES, &expected);
-    assert_eq!(LOCALES.len(), 16);
+    assert_eq!(LOCALES.len(), 17);
     assert_eq!(catalog_len(), 1291);
-    assert_eq!(LOCALES.len() * catalog_len(), 20_656);
+    assert_eq!(LOCALES.len() * catalog_len(), 21_947);
     assert!(!CATALOG.is_empty());
 
     let mut seen_keys = HashSet::new();
@@ -135,6 +136,7 @@ fn locale_normalization_and_presets_work_without_panics() {
     assert_eq!(normalize_locale("pl-PL"), "pl");
     assert_eq!(normalize_locale("ru_RU"), "ru");
     assert_eq!(normalize_locale("tr-TR"), "tr");
+    assert_eq!(normalize_locale("da-DK"), "da");
     assert_eq!(normalize_locale("ar-EG"), "ar");
     assert_eq!(normalize_locale("he_IL"), "he");
     assert_eq!(normalize_locale("iw"), "he");
@@ -414,11 +416,11 @@ fn shard_catalog_aggregation_searches_extra_slices_cleanly() {
     assert!(EXTRA_SHARD_CATALOGS.is_empty());
     let eu_slice = &[super::CatalogEntry {
         key: "shard.test.key",
-        translations: ["Test Key", "Testschlüssel", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
+        translations: ["Test Key", "Testschlüssel", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
     }];
     let cjk_slice = &[super::CatalogEntry {
         key: "shard.test.key",
-        translations: ["", "", "", "", "テストキー", "", "", "", "", "", "", "", "", "", "مفتاح اختبار", ""],
+        translations: ["", "", "", "", "テストキー", "", "", "", "", "", "", "", "", "", "", "مفتاح اختبار", ""],
     }];
     let slices: &[&[super::CatalogEntry]] = &[eu_slice, cjk_slice];
     assert_eq!(try_tr_in_slices(slices, "de", "shard.test.key"), Some("Testschlüssel"));
@@ -484,10 +486,10 @@ fn verify_tr_keys_exist_rejects_unregistered_key() {
 fn beta_active_locales_excludes_rtl_and_falls_back_saved_rtl_prefs_to_english() {
     use super::{BETA_ACTIVE_LOCALES, LOCALES, is_beta_active_locale, is_draft_translation_locale, is_rtl_locale, normalize_beta_gui_locale};
 
-    assert_eq!(BETA_ACTIVE_LOCALES.len(), 14);
-    assert_eq!(BETA_ACTIVE_LOCALES, &LOCALES[..14]);
+    assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
+    assert_eq!(BETA_ACTIVE_LOCALES, &LOCALES[..15]);
     assert!(BETA_ACTIVE_LOCALES.iter().all(|loc| !is_rtl_locale(loc)));
-    assert_eq!(BETA_ACTIVE_LOCALES.iter().filter(|loc| is_draft_translation_locale(loc)).count(), 13);
+    assert_eq!(BETA_ACTIVE_LOCALES.iter().filter(|loc| is_draft_translation_locale(loc)).count(), 14);
 
     for rtl_tag in ["ar", "ar-EG", "he", "he-IL", "iw", "iw-IL", "fa", "fa-IR", "ur", "ur-PK"] {
         assert!(!is_beta_active_locale(rtl_tag), "{rtl_tag} must not be Beta-active");

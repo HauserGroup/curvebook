@@ -68,7 +68,7 @@ pub struct RocResult {
     pub auc: f64,
     /// Standard error of `auc` via DeLong, DeLong & Clarke-Pearson (1988) or Hanley & McNeil (1982) as selected.
     pub se: f64,
-    /// Two-sided confidence interval `(lower, upper)` in `[0, 1]` at configured `ConfidenceLevel` (normal Wald on `auc` when `se > 0`, falling back to boundary-aware Wilson score on `min(n_controls, n_cases)` under separation).
+    /// Two-sided confidence interval `(lower, upper)` in `[0, 1]` at configured `ConfidenceLevel` (normal Wald on `auc` when `se > 0`, falling back to boundary-aware Wilson score on `min(n_controls, n_cases)` under complete separation or when a single-subject group is analyzed with `hanley_mc_neil`).
     pub ci: (f64, f64),
     /// Two-sided *P* value testing $H_0: \text{AUC} = 0.5$ (`norm_two_sided_p((auc - 0.5) / se)` when `se > 0`, else two-sided Mann–Whitney *U* / exact rank-sum tail under complete separation).
     pub p_value_vs_05: f64,

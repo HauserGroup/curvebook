@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Targeted `EguiHumanPathDriver` modal tests for `R18.1` (nonlinear fit params & 16-locale strings),
+//! Targeted `EguiHumanPathDriver` modal tests for `R18.1` (nonlinear fit params & all-locale strings),
 //! `R18.5` (linear standard addition, fixed point, Deming Model II), and `R18.6` (XY simple logistic).
 
 use curvebook_doc::{
@@ -40,7 +40,7 @@ fn seed_analysis_edit_modal(doc: ProjectDocument, source_id: &str, res_id: &str,
 }
 
 #[test]
-fn r18_1_all_new_fit_modal_keys_localized_across_16_locales() {
+fn r18_1_all_new_fit_modal_keys_localized_across_all_locales() {
     const KEYS: &[&str] = &[
         "fit.conv.default",
         "fit.conv.medium",
@@ -59,7 +59,7 @@ fn r18_1_all_new_fit_modal_keys_localized_across_16_locales() {
         "fit.wt.src.predicted",
         "fit.wt.src.title",
     ];
-    assert_eq!(LOCALES.len(), 16);
+    assert_eq!(LOCALES.len(), 17);
     for locale in LOCALES {
         for key in KEYS {
             let val = tr(locale, key);

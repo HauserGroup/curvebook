@@ -11,6 +11,7 @@ use curvebook_stats::roc::{RocCiMethod, roc_curve_analysis};
 use curvebook_text::{RichText, parse_markup};
 
 use super::super::multivariate::{cell_token, column_categorical_levels};
+use super::scatter_common::{apply_default_axis_titles, emit_empty_diagnostic, emit_vertical_ref_line, layout_diag_xy_frame};
 use super::{
     find_header_col, find_matching_result_where_checked, has_blocked_matching_result, raw_matching_results, resolve_source_data_sheet_checked,
     result_cell_num,
@@ -18,8 +19,8 @@ use super::{
 use crate::markers::emit_marker;
 use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, ScenePrimitive, TextAnchor};
 use crate::survival_cat::{
-    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, path_close, path_line, path_move,
-    polygon_path, solid_stroke, text_metrics,
+    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, layout_and_render_segmented_chrome, path_close, path_line, path_move, polygon_path,
+    solid_stroke, text_metrics,
 };
 use crate::xy::is_log_like;
 
@@ -27,32 +28,11 @@ use crate::xy::is_log_like;
 
 pub(in crate::multivariate_layout) fn compile_roc_curve(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
     let Some((points, auc)) = extract_roc_data(graph, doc, &mut scene.warnings) else {
-        scene.warnings.push(ChartWarning::new("empty_roc", "no ROC operating points or controls/cases columns available"));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        return emit_empty_diagnostic(scene, "empty_roc", "no ROC operating points or controls/cases columns available");
     };
 
-    let mut frame_graph = graph.clone();
-    if frame_graph.spec.x_axis.title == "X" {
-        frame_graph.spec.x_axis.title = String::from("1 - Specificity (FPR)");
-    }
-    if frame_graph.spec.y_axis.title == "Y" {
-        frame_graph.spec.y_axis.title = String::from("Sensitivity (TPR)");
-    }
-
-    let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
-        scene,
-        &frame_graph,
-        doc,
-        &SegmentedFrameSpec {
-            x_bounds: (0.0, 1.0),
-            y_bounds: (0.0, 1.0),
-            y2_bounds: None,
-            cat_x: None,
-            cat_y: None,
-            margins: PlotMarginConfig::default(),
-        },
-    );
+    let frame_graph = apply_default_axis_titles(graph, "1 - Specificity (FPR)", "Sensitivity (TPR)", false);
+    let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, 1.0), (0.0, 1.0), PlotMarginConfig::default());
     let r = scene.plot_rect_pt;
 
     if let (Some((_, x0)), Some((_, y0)), Some((_, x1)), Some((_, y1))) =
@@ -160,6 +140,11 @@ fn resolve_roc_auc_scalar(res: &ResultSheet, curve_ds_idx: usize, single_roc_cur
         .map(|s| s.value)
 }
 
+fn compute_roc_from_samples(controls: &[f64], cases: &[f64]) -> Option<(Vec<(f64, f64)>, f64)> {
+    let res = roc_curve_analysis(controls, cases, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).ok()?;
+    Some((res.points.into_iter().map(|p| (p.one_minus_specificity, p.sensitivity)).collect(), res.auc))
+}
+
 fn extract_roc_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<(Vec<(f64, f64)>, f64)> {
     let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
     let roc_res =
@@ -203,8 +188,7 @@ fn extract_roc_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Ve
         TableArchetype::Column(col) if col.data_sets.len() >= 2 => {
             let controls: Vec<f64> = col.data_sets.first()?.cells.iter().filter_map(|s| s.first().and_then(|c| c.active_number())).collect();
             let cases: Vec<f64> = col.data_sets.get(1)?.cells.iter().filter_map(|s| s.first().and_then(|c| c.active_number())).collect();
-            let res = roc_curve_analysis(&controls, &cases, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).ok()?;
-            Some((res.points.into_iter().map(|p| (p.one_minus_specificity, p.sensitivity)).collect(), res.auc))
+            compute_roc_from_samples(&controls, &cases)
         }
         TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 2 => {
             let xi = graph.spec.multivariate.as_ref().map_or(0, |m| m.x_column);
@@ -226,15 +210,13 @@ fn extract_roc_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Ve
                         }
                     }
                     if !controls.is_empty() && !cases.is_empty() {
-                        let res = roc_curve_analysis(&controls, &cases, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).ok()?;
-                        return Some((res.points.into_iter().map(|p| (p.one_minus_specificity, p.sensitivity)).collect(), res.auc));
+                        return compute_roc_from_samples(&controls, &cases);
                     }
                 }
             }
             let controls: Vec<f64> = c0.cells.iter().filter_map(|c| c.active_number()).collect();
             let cases: Vec<f64> = c1.cells.iter().filter_map(|c| c.active_number()).collect();
-            let res = roc_curve_analysis(&controls, &cases, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).ok()?;
-            Some((res.points.into_iter().map(|p| (p.one_minus_specificity, p.sensitivity)).collect(), res.auc))
+            compute_roc_from_samples(&controls, &cases)
         }
         TableArchetype::Xy(xy) => {
             let mut pts: Vec<(f64, f64)> = xy.active_xy_pairs(ds_idx).into_iter().filter(|(x, y)| x.is_finite() && y.is_finite()).collect();
@@ -293,9 +275,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let extracted = extract_forest_entries(graph, doc, &mut scene.warnings);
     let mut entries = extracted.entries;
     if entries.is_empty() {
-        scene.warnings.push(ChartWarning::new("empty_forest", "no effect estimates & confidence intervals for forest plot"));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        return emit_empty_diagnostic(scene, "empty_forest", "no effect estimates & confidence intervals for forest plot");
     }
 
     let x_scale = graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
@@ -401,13 +381,8 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let r = scene.plot_rect_pt;
     let user_has_ref_line = graph.spec.x_axis.additional_ticks.iter().any(|t| t.draw_gridline && (t.value - ref_x).abs() <= 1e-9)
         || graph.spec.x_axis.thresholds.iter().any(|t| (t.value - ref_x).abs() <= 1e-9);
-    if !user_has_ref_line && let Some((_, x_ref_pt)) = x_axis.map_value(ref_x) {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(x_ref_pt, r.y), PointPt::new(x_ref_pt, r.bottom())),
-            fill: None,
-            stroke: Some(solid_stroke(Rgba8::rgb(120, 126, 134), 1.0, LineDashStyle::Dashed)),
-            clip: Some(r),
-        });
+    if !user_has_ref_line {
+        emit_vertical_ref_line(scene, &x_axis, ref_x, solid_stroke(Rgba8::rgb(120, 126, 134), 1.0, LineDashStyle::Dashed));
     }
 
     let row_h = r.height / (entries.len() as f64);
@@ -434,23 +409,18 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             color: Rgba8::rgb(35, 35, 35),
         }));
 
-        let x_lo_opt = x_axis.map_value(entry.lower).map(|(_, p)| p);
-        let x_hi_opt = x_axis.map_value(entry.upper).map(|(_, p)| p);
+        let map_x_or_clamp = |v: f64| -> (f64, bool) {
+            x_axis.map_value(v).map_or_else(
+                || {
+                    let (_, p, c) = x_axis.map_clamped_to_nearest(v);
+                    (p, c)
+                },
+                |(_, p)| (p, false),
+            )
+        };
+        let (x_lo_pt, clip_lo) = map_x_or_clamp(entry.lower);
+        let (x_hi_pt, clip_hi) = map_x_or_clamp(entry.upper);
         let x_est_opt = x_axis.map_value(entry.estimate).map(|(_, p)| p);
-        let (x_lo_pt, clip_lo) = x_lo_opt.map_or_else(
-            || {
-                let (_, p, c) = x_axis.map_clamped_to_nearest(entry.lower);
-                (p, c)
-            },
-            |p| (p, false),
-        );
-        let (x_hi_pt, clip_hi) = x_hi_opt.map_or_else(
-            || {
-                let (_, p, c) = x_axis.map_clamped_to_nearest(entry.upper);
-                (p, c)
-            },
-            |p| (p, false),
-        );
         if (clip_lo && is_log && entry.lower <= 0.0)
             || (clip_hi && is_log && entry.upper <= 0.0)
             || (x_est_opt.is_none() && is_log && entry.estimate <= 0.0)

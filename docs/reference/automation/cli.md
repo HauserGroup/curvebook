@@ -8,9 +8,9 @@ If you have not installed `curvebook-cli` yet, see [Install CurveBook](../get-st
 
 ## Where `curvebook-cli` is installed {#install-locations}
 
-Every desktop installer includes `curvebook-cli`. It is not added to your shell `PATH` automatically.
+Every desktop installer includes `curvebook-cli`. The Homebrew cask on macOS symlinks `curvebook-cli` onto your `PATH` automatically; direct `.dmg`, `.msi`, and `.AppImage` installs do not.
 
-- **macOS:** Run `/Applications/CurveBook.app/Contents/MacOS/curvebook-cli`, or add its folder to your `PATH` in `~/.zshrc`:
+- **macOS:** If you installed with Homebrew (`brew install --cask hausergroup/tap/curvebook`), `curvebook-cli` is already on your `PATH`. For direct `.dmg` installs, run `/Applications/CurveBook.app/Contents/MacOS/curvebook-cli`, or add its folder to your `PATH` in `~/.zshrc`:
 
   ```zsh
   export PATH="/Applications/CurveBook.app/Contents/MacOS:$PATH"

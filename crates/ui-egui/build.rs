@@ -1,4 +1,4 @@
-//! Build-time env tracking and sorted 16-locale i18n catalog generation for `curvebook-ui-egui`.
+//! Build-time env tracking and sorted multi-locale i18n catalog generation for `curvebook-ui-egui`.
 #![forbid(unsafe_code)]
 
 use std::collections::HashSet;
@@ -8,8 +8,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const EXPECTED_HEADER: &str = "key\ten\tde\tes\tfr\tja\tko\tpt-BR\tzh-CN\tzh-TW\tit\tnl\tpl\tru\ttr\tar\the";
-const LOCALE_COUNT: usize = 16;
+const EXPECTED_HEADER: &str = "key\ten\tde\tes\tfr\tja\tko\tpt-BR\tzh-CN\tzh-TW\tit\tnl\tpl\tru\ttr\tda\tar\the";
+const LOCALE_COUNT: usize = 17;
 
 fn unescape_tsv_field(raw: &str, line_no: usize, col_idx: usize) -> Result<String, String> {
     if !raw.contains('\\') {
@@ -87,7 +87,7 @@ fn parse_catalog_tsv(src: &str) -> Result<Vec<(String, Vec<String>)>, String> {
 
 fn generate_catalog_rs(entries: &[(String, Vec<String>)]) -> String {
     let mut out = String::with_capacity(entries.len() * 512);
-    out.push_str("/// Complete sorted 16-locale interface translation catalog generated from `locales/catalog.tsv`.\n");
+    out.push_str("/// Complete sorted multi-locale interface translation catalog generated from `locales/catalog.tsv`.\n");
     out.push_str("pub const CATALOG: &[CatalogEntry] = &[\n");
     for (key, translations) in entries {
         let _ = writeln!(out, "    CatalogEntry {{");

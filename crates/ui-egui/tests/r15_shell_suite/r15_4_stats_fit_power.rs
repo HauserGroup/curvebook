@@ -2,7 +2,7 @@
 
 //! Wave 4 (`R15.4`) comprehensive test suite for unit spinners, `Analyze...`, statistical modals,
 //! 7-tab `Nonlinear Curve Fitting` + 3-branch `Hook Constant`, 4-stage `Power & Sample Size Studio`,
-//! and 14-locale modal backdrop/scrollbar parity.
+//! and Beta-locale modal backdrop/scrollbar parity.
 
 use std::sync::Arc;
 
@@ -486,8 +486,8 @@ fn power_and_sample_size_studio_four_stages_65_35_and_sensitivity_sidebar() -> B
 }
 
 #[test]
-fn all_14_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_1440x600() -> BoxRes {
-    assert_eq!(BETA_LOCALE_CODES.len(), 14);
+fn all_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_1440x600() -> BoxRes {
+    assert_eq!(BETA_LOCALE_CODES.len(), 15);
     let (mut template_app, col_id, xy_id, mv_id) = seed_rich_project_app()?;
 
     let mut doc = template_app.document().clone();
