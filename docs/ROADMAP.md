@@ -205,14 +205,14 @@ Owner: open · Status: todo · Was: U2 scoping 2026-12-01 · Depends on: [`R10.4
 - [ ] Add one-line hover help to each choice, worded from [`analyses.md`](reference/analyses.md) and [`fitting.md`](reference/fitting.md), with 16-locale strings; verify `i18n-report`.
 
 ### R10.50 Check manual menu paths against the app (usability U12, U9)
-Owner: open · Status: todo · Was: U12/U9 scoping 2026-12-01 (first inspection: both **Partly met**) · Depends on: none · Gate: none · Est. note: 6–10 h
+Owner: r10-50 · Status: done · Was: U12/U9 scoping 2026-12-01 (first inspection: both **Partly met**) · Depends on: none · Gate: none · Est. note: 6–10 h
 
 **Problem.** The manual drifted from the app unnoticed; the 2026-12-01 guide review found wrong menu paths, tabs, or shortcuts in every workflow guide.
 
 **Scope:** one test in the `ui-egui` shell suite plus the manual fixes it forces.
 
-- [ ] Add a test that extracts every bold menu path (**A › B › C**) from `docs/reference/**/*.md` and checks it against the headless-built curated menu tree, failing on paths that do not exist. No new `xtask` subcommand.
-- [ ] Fix the mismatches it finds, and record the U1–U12 ratings and U9 key-task action counts in a dated `docs/evidence/usability-review.md`.
+- [x] Add a test that extracts every bold menu path (**A › B › C**) from `docs/reference/**/*.md` and checks it against the headless-built curated menu tree, failing on paths that do not exist (`manual_bold_menu_paths_match_curated_menu_tree` in `crates/ui-egui/tests/r15_shell_suite/manual_menu_paths.rs`). No new `xtask` subcommand.
+- [x] Fix the mismatches it finds (40 bold menu-path mismatches across `docs/reference/**/*.md`), and record the U1–U12 ratings and U9 key-task action counts in a dated [`docs/evidence/usability-review.md`](evidence/usability-review.md).
 
 Not scheduled (each would sprawl or needs its own decision): changing statistical defaults (a `D1`-reviewed item under U5); remembering the last Welcome table setup (needs a `preferences.json` schema migration); a sweep adding `remediation` to every engine error or rerouting every discarded result in `egui_shell/` (handled incrementally by the U7 review rule in [`design-language.md` §8](design-language.md#8-usability-guidelines)); footers of non-analysis dialogs.
 

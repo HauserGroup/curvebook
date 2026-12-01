@@ -34,6 +34,7 @@ mod graph_presets;
 mod helpers;
 mod i18n_theme;
 mod interaction_hidpi_qol;
+mod manual_menu_paths;
 mod popup_matrix;
 mod r15_1_driver_and_i18n;
 mod r15_1_host_inspect_raster;
