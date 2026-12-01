@@ -104,6 +104,14 @@ The [User Manual](https://curvebook.org/manual/latest/index.html) lists every an
 
 **The easiest way:** go to **[curvebook.org](https://curvebook.org/#downloads)** and click **Download**.
 
+**On macOS with Homebrew:**
+
+```bash
+brew install --cask hausergroup/tap/curvebook
+```
+
+This installs **CurveBook.app** into **Applications** and symlinks `curvebook-cli` onto your `PATH`.
+
 **Want a specific file?** Every release is on the **[GitHub Releases](https://github.com/HauserGroup/curvebook/releases)** page. Look under **Assets** and pick the file for your computer. You can ignore the *Source code* archives.
 
 | Your computer | File to download | First launch |
