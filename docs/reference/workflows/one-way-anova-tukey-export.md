@@ -1,11 +1,13 @@
 # One-way ANOVA with Tukey, and exporting the results
 
-<!-- Audience: Tier 2 Technical Reference — step-by-step workflow guide with desktop app and CLI/MCP paths. -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_07_12::wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets, human_wf_07_12::wf11_human_kruskal_wallis_and_dunns_multiple_comparisons, human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba, human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv -->
 
 ## Goal {#goal}
 
-Compare three treatment groups in a Column table with ordinary one-way ANOVA, inspect normality and equal-variance diagnostics, compare Tukey, Dunnett, Welch, and Kruskal–Wallis options, add significance brackets and Compact Letter Display (CLD) to the linked graph, and export tables, JSON, a methods paragraph, and publication figures.
+Compare three treatment groups. By the end you will have an ordinary one-way ANOVA with Tukey comparisons, know how to switch to Dunnett, Welch, or Kruskal–Wallis when the data call for it, and have a graph with significance brackets or Compact Letter Display (CLD) letters, ready to export.
+
+**You need:** CurveBook installed and the basics from the [first curve-fit tutorial](../desktop-gui.md).
 
 ---
 
@@ -26,22 +28,55 @@ Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per grou
 
 ## Desktop app steps {#desktop-steps}
 
+### 1. Create the column table {#anova-create}
+
 <!-- Verified GUI path: human_wf_07_12::wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets -->
 
-1. **Create the Column table:** On **Welcome to CurveBook**, click **New Data Table**, choose **Column**, and enter or paste the `Vehicle`, `Low Dose`, and `High Dose` columns above.
-2. **Run one-way ANOVA with Tukey:** Click **Analyze** (`Cmd/Ctrl+Shift+A`), select **One-way ANOVA**, keep **Ordinary (equal variances)**, open the **Multiple Comparisons** tab, choose **Compare every mean with every other mean**, and select **Tukey**. Click **OK**.
-3. **Check diagnostics:** Inspect the assumption banner at the top of the result sheet. It reports residual normality (Shapiro–Wilk and D'Agostino–Pearson) and variance homogeneity (Brown–Forsythe and Bartlett) without automatically switching your test.
-4. **Switch test or post-hoc method when needed:**
-   - Press `Cmd/Ctrl+T` (**Change › Analysis Parameters…**) on the result sheet to switch between **Tukey** (all pairs) and **Dunnett** (each group vs. `Vehicle`).
-   - If group variances are unequal, press `Cmd/Ctrl+T` and switch to **Brown–Forsythe and Welch ANOVA** (with Games–Howell or Dunnett T3 post-hoc tests).
-   <!-- Verified GUI path: human_wf_07_12::wf11_human_kruskal_wallis_and_dunns_multiple_comparisons -->
-   - If residuals are strongly skewed or ordinal, run **Kruskal–Wallis** with **Dunn's** multiple comparisons.
-5. **Add significance brackets and Compact Letter Display (CLD):**
-   <!-- Verified GUI path: human_wf_19_24::wf24_human_significance_brackets_stars_and_axes -->
-   <!-- Verified GUI path: human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba -->
-   - Open the linked Column graph in the **Navigator**.
-   - Choose **Graph › Pairwise Comparisons…** (or click the **Pairwise** toolbar button), link the ANOVA result sheet, and turn on significance brackets (stars or numeric adjusted *P* values) and/or **Compact Letter Display (CLD)** (Piepho grouping letters `a`, `b`, `c`).
-   - Edit any value in the source table to confirm the ANOVA table, brackets, and CLD letters update live.
+1. On **Welcome to CurveBook**, click **New Data Table**, then **Column**, then **Create Table**.
+2. Name the columns `Vehicle`, `Low Dose`, and `High Dose`.
+3. Paste the dataset above into the grid.
+
+**You should see:** three filled columns, plus a linked column graph in the Navigator under **Graphs**.
+
+### 2. Run the one-way ANOVA {#anova-run}
+
+1. Click **Analyze** on the toolbar (`Cmd/Ctrl+Shift+A`).
+2. Type `anova` in the search box, choose **One-way ANOVA and nonparametric alternatives**, and click **OK**.
+
+**You should see:** a results sheet with an ordinary one-way ANOVA. No post-hoc test is applied yet.
+
+### 3. Add Tukey comparisons {#anova-tukey}
+
+<!-- Verified GUI path: human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba -->
+
+1. With the results sheet open, choose **Analyze › Change Analysis Parameters** (`Cmd/Ctrl+Shift+P`).
+2. On the **Multiple Comparisons** tab, choose **Tukey HSD (all-pairwise equal variance)**.
+3. Click **Update Analysis**.
+
+**You should see:** a multiple-comparisons table with the mean difference, 95% confidence interval, and adjusted *P* value for every pair.
+
+### 4. Check assumptions, and switch test if needed {#anova-switch}
+
+<!-- Verified GUI path: human_wf_07_12::wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets (Dunnett, Welch), human_wf_07_12::wf11_human_kruskal_wallis_and_dunns_multiple_comparisons (Kruskal–Wallis with Dunn) -->
+
+Read the assumption banner at the top of the results sheet. It reports normality and equal-variance checks but never switches the test for you. Open **Analyze › Change Analysis Parameters** again and pick the case that fits:
+
+- **Compare each dose with Vehicle only:** on **Multiple Comparisons**, choose **Dunnett (every group vs. control column)**.
+- **Group variances look unequal:** on **Experimental Design**, click **Welch**.
+- **Data are skewed or ordinal:** on **Experimental Design**, clear **Assume Gaussian (Parametric)**. Then, on **Multiple Comparisons**, choose **Dunn's rank-sum comparisons (nonparametric)**.
+
+Click **Update Analysis**. **You should see:** the results sheet recalculated with the new method.
+
+### 5. Add significance brackets or CLD letters {#anova-brackets}
+
+<!-- Verified GUI path: human_wf_07_12::wf11_human_kruskal_wallis_and_dunns_multiple_comparisons (Graph menu), human_wf_19_24::wf24_human_significance_brackets_stars_and_axes (Auto-Add), human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba (CLD Only, live update) -->
+
+1. Open the column graph from the Navigator.
+2. Choose **Graph › Pairwise Comparisons**.
+3. Click **Auto-Add Comparisons**.
+4. Under **Display Mode**, choose **Brackets Only**, **CLD Only**, or **Brackets + CLD**. Under **Labels**, choose **Stars** or **Numeric p/q**.
+
+**You should see:** brackets or letters (A, B, …) above the bars. Change a value in the table and they update by themselves.
 
 ---
 
@@ -179,9 +214,9 @@ In an MCP client, send the same command sequence through `command_run` (or `tabl
 
 ## Exporting {#exporting}
 
-<!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv -->
+<!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv (CSV Results), human_wf_19_24::wf24_human_significance_brackets_stars_and_axes (Export Figure, SVG) -->
 
-- **CSV results:** **File › Export › CSV Results…** exports the active tab or all tabs as tidy CSV/TSV (`analysis.exportCsv`).
-- **JSON results:** **File › Export › JSON Results…** writes the full tables, scalars, and assumption checks (`analysis.exportJson`).
-- **Methods paragraph:** **File › Export › Save Methods Report…** writes `.md`, `.txt`, or `.tex` (`result.generateReport`), or copy it directly with **Analyze › Copy Methods & Statistical Reporting**.
-- **Publication figures:** **File › Export › Export Figure** exports vector SVG and PDF (`export.svg`, `export.pdf`) with crisp brackets and CLD letters.
+- **Results tables:** open the results sheet and choose **File › Export › CSV Results**. Pick one tab or all tabs, the delimiter, and the decimal separator.
+- **Full results as JSON:** **File › Export › Export Result Sheet JSON**.
+- **Methods paragraph:** **File › Export › Save Methods Report** (`.md`, `.txt`, or `.tex`).
+- **Figure:** open the graph, choose **File › Export › Export Figure**, pick **SVG (Vector)** or **PDF (Vector)**, and click **Export**.

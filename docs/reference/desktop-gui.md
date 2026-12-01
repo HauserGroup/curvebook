@@ -1,78 +1,139 @@
-# Getting started with the desktop app (Beta)
+# Your first curve fit in the desktop app (Beta)
 
-<!-- Audience: Tier 1 Scientist Guide — keep sentences short and plain; put detailed options and schemas in tables.md, analyses.md, fitting.md, graphs.md, or files.md. -->
+<!-- Audience: Tier 1 Scientist Guide (tutorial) — one task, one dataset, one path; keep sentences short and plain; put detailed options and schemas in tables.md, analyses.md, fitting.md, graphs.md, or files.md. Tutorial rules: docs/extending.md "Writing a tutorial". -->
+<!-- Verified GUI path (steps 1–3): human_wf_01_06::r10_39_analyze_log_dose_response_workflow -->
+<!-- Expected values: log_agonist_vs_response_4pl fit of the dataset below through the engine that the verified path checks against; with the 98.5 replicate included LogEC50 = -7.2846, R squared = 0.95410, 21 points; with it excluded LogEC50 = -7.0031, R squared = 0.99980, EC50 = 9.930e-8 M, 20 points. -->
 
-Use CurveBook to enter lab data, run statistical tests and curve fits, and build multi-panel figures, all offline. To install CurveBook or check your download first, see [Getting started and installation](get-started.md).
+In this tutorial you will analyze one small experiment from start to finish. You will enter dose-response data, fit a curve, and read off the EC50. Along the way you will spot a bad data point and fix it. At the end you will export a figure ready for a manuscript.
 
-> [!NOTE]
-> **Want the full menu-by-menu guide?** This page is a quick tour. For workspace panes, sheet management, every menu and dialog, accessibility, and auto-generated keyboard shortcuts, see [Using the desktop application](using-the-app.md) and the [Keyboard shortcuts registry](registry/shortcuts.html).
+It takes about 15 minutes. You only need CurveBook installed ([Install CurveBook](get-started.md)).
 
----
-
-## 1. Launch CurveBook and start a project {#launch-and-welcome}
-
-When you open CurveBook without a project file, the **Welcome to CurveBook** screen puts four starting options first:
-
-- **Open:** Reopen a `.curvebook`, `.cbtemplate`, `.pzfx`, or `.prism` file.
-- **Import:** Bring in `.xlsx` workbooks, delimited text, clipboard data, plate maps, or `.pzfx` and `.prism` files.
-- **New Data Table:** Pick a core [table type](tables.md#table-archetypes): XY, Column, Grouped, Contingency, Survival, Multiple Variables, or Nested. Open **Additional table types** for **Parts of Whole**. Then choose the X-column format and raw replicates or pre-summarized values.
-- **Sample Data:** Load a built-in example dataset to try tables, analyses, and graphs.
-
-Below those four choices, **Reuse an Analysis** groups **New from Template** and **Clone Pipeline**. Start from a `.cbtemplate` file, or copy an existing sheet family onto new data. From any open project, save your workflow as a template with **File › Save Template**.
-
-The standard menus (**File**, **Edit**, **View**, **Insert**, **Data**, **Analyze**, **Graph**, **Help**) run along the top, above a toolbar that changes with the active sheet. Press `Cmd/Ctrl+K` to open the **Command Palette**. CurveBook remembers pane visibility and widths across launches. On first launch—and after **View › Reset Workspace**—the **Navigator** stays open and **Family** starts collapsed (`Cmd/Ctrl+Shift+L` expands it when you want to trace dependencies).
-
-From a terminal, `curvebook --help` lists the optional launch flags. For portable folders, see [settings and storage paths](settings.md#storage-paths).
+![The finished result: a dose-response table beside its fitted curve with a confidence band](../images/workspace-split-fit.png)
 
 ---
 
-## 2. Enter data, manage exclusions, and check quick statistics {#data-and-exclusions}
+## The experiment {#the-experiment}
 
-1. **Enter or paste data:** Type into the grid, or paste tabular text with `Cmd/Ctrl+V`. On Column tables, **View › Row Titles** shows or hides row titles.
-2. **Open or import files:** Use **File › Open…** or **File › Import › Import Data…** (`Cmd/Ctrl+I`), or drag `.curvebook`, `.csv`, `.tsv`, `.pzfx`, `.prism`, or `.xlsx` files onto the window.
-   - Spreadsheet files (`.xlsx`, `.csv`, `.tsv`) open in one preview to adjust worksheets, rows, headers, and warnings before import. Choose **Add to current project** or **Open as new project**.
-   - Minor import problems appear in **Import Warnings**, which you can reopen from the status bar or **File › Import › Import Warnings…**.
-3. **Check live summary numbers:** Select numeric cells to see their count, exclusions, mean, SD, SEM, median, and sum in the **Quick Statistics** bar at the bottom ([calculators and tools](qol.md#quick-statistics)).
-4. **Exclude points without deleting them:** Press `Cmd/Ctrl+E` to exclude or restore the selected cells. To record why, choose **Edit › Exclude Selection with Auditable Reason…** (`Shift+Cmd/Ctrl+E`). See [Cell exclusions](concepts.md#cell-exclusions).
-5. **Add derived columns:** In Multiple Variables tables, write [`=` Calculated Variables](tables.md#calculated-variables). Use **Manage Variables…** to rename, merge, or reorder variables, or to pin reference categories.
+You tested an agonist at seven concentrations, each in triplicate. The first column is the concentration as a log value: −7 means 10⁻⁷ M, or 100 nM. The next three columns are the responses, as a percentage of the maximum.
 
----
+```text
+-10	4.8	5.3	5.0
+-9	6.1	6.9	6.4
+-8	15.2	16.4	15.8
+-7	52.1	98.5	50.7
+-6	86.4	88.1	87.0
+-5	95.0	96.2	95.6
+-4	97.8	98.4	98.0
+```
 
-## 3. Run analyses, customize graphs, and compare side by side {#analysis-and-split-graph}
-
-Start a statistical test, curve fit, or table transform from **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`), the **Analyze** button on the toolbar, or the **Command Palette**.
-
-- **Linked results and diagnostics:** CurveBook creates a linked result sheet under **Analyses**, with tabbed tables, direct **View source data** and **View graph** links, an assumption-check banner, and a [methods report](qol.md#active-qol) you can produce in one click. Linked graphs update whenever your data or settings change.
-- **Graphs from transforms or in batches:** In **Transform / Normalize**, check **Create a new graph of the results** to plot the derived table straight away. To build one graph per dataset with a shared Y-axis title, use **Insert › New Graph…**.
-- **Browse thumbnails and reuse graph styles:** Choose **View › Gallery** to view sheet thumbnails. Click a thumbnail to open that graph directly. Hold `Shift` or `Cmd/Ctrl` to select several graphs, then choose **Graph › Apply Style From** to style them together.
-- **Embed live result tables:** Copy cells from any result sheet, right-click a graph, and choose **Paste Table**. Adjust its layout, typography, and borders in **Graph › Layout › Format Embedded Table…**.
-- **Customize plots and axes:** Click **Format** on the graph toolbar, press `Cmd/Ctrl+Shift+I`, or double-click an axis or series to open the Graph Inspector. Adjust series styling, error bars, axis scales, broken axes under **Advanced**, backgrounds, and legends live. See [Graphs and page layouts](graphs.md) for every plot option.
-- **Compare data and graphs side by side:** Choose **View › Toggle Split Data + Graph Workspace** (`Cmd/Ctrl+\`) to show a graph next to its table or results. Curves and bands redraw as you edit or exclude values, and clicking a point highlights its cell.
-
-![CurveBook light theme split workspace showing Project Navigator, Family tree, XY data table, live 4PL nonlinear dose-response curve fit with confidence bands, and Graph Inspector](../images/workspace-split-fit.png)
-
-![CurveBook light theme split workspace showing multi-tab One-Way ANOVA multiple comparisons, inline assumption diagnostic banner and Interpret inspector, and linked Column graph with Compact Letter Display and significance brackets](../images/workspace-anova-results.png)
+Keep this page open. You will copy these numbers in step 2.
 
 ---
 
-## 4. Compose multi-panel page layouts and insert images {#page-layouts}
+## Step 1: Create a table for the data {#launch-and-welcome}
 
-Open **Layouts** in the Project Navigator, or choose **Graph › Layout…**, to arrange graphs, result tables, and images on a page. A dashed marker flags any broken upstream link.
+An XY table holds one X value per row and several Y values beside it. That fits a dose-response experiment.
 
-- **Size and align panels:** Choose a [journal column-width preset](graphs.md#page-layouts): 88 mm (single), 130 mm (one and a half), or 180 mm (double column). **Graph › Layout › Align Plot Origins** lines up axes, and **Equalize Scaling…** matches scales. To restack overlapping panels, use **Bring Forward**, **Send Backward**, **Bring to Front**, and **Send to Back**.
-- **Insert and crop images:** Add PNG, JPEG, or TIFF images with **Insert › Image…** or by pasting with `Cmd/Ctrl+V`. Drag the handles to resize or rotate. Hold `Shift` to unlock the aspect ratio or to snap rotation to 15° steps. Adjust crops and borders in **Format Image…**, and show or hide guides with **View › Canvas Grid**.
-- **Check themes and color accessibility:** Switch between the **Light**, **Dark**, and **High Contrast** themes in [settings and languages](settings.md). Before you export, check your figures with the [color-vision deficiency and grayscale preview](graphs.md#palettes-and-cvd).
+1. Open CurveBook. The **Welcome to CurveBook** screen appears.
+2. Click **New Data Table**, then click **XY**.
+3. Next to **Data Sets**, click **−** until it shows 1. You have one agonist, so you need one data set.
+4. Under **Y Values & Error Format**, choose **Replicates**. Leave **Replicates (k)** at 3.
+5. In **Sheet Title**, type a name such as Agonist assay.
+6. Click **Create Table**.
 
-![CurveBook dark theme multi-panel Page Layout workspace with physical millimeter rulers, significance brackets, embedded summary table, and Page Layout Composer](../images/workspace-layout-dark.png)
+You should now see an empty grid with one X column and three Y columns. CurveBook also made a linked graph for this table. You will use it in step 5.
 
 ---
 
-## 5. Save projects and export publication figures {#saving-and-exporting}
+## Step 2: Paste the data {#enter-data}
 
-- **Save projects, templates, and checkpoints:** Use **File › Save** or **File › Save As…** to save a single `.curvebook` file or a `.curvebook.d/` folder that works well with Git. CurveBook will not overwrite a file saved by a newer version, and it keeps crash-recovery journals between saves ([files and interchange](files.md)). Save your workflow as a template with **File › Save Template**, or record a named snapshot with **File › Checkpoints › Create Checkpoint…**.
-- **Export figures and print:** Open **Export Figure** from **File › Export › Export Figure** or the graph and layout toolbars. Pick vector SVG, PDF, or Windows EMF, or high-DPI PNG and TIFF inside that dialog. Use **File › Print** to print, or copy a figure straight to the clipboard. See [Export capabilities](graphs.md#export-capabilities) for color spaces, text outlining, and compression.
-- **Export data tables:** Choose **File › Export › CSV Table…** for one table, or **Export All Data Tables…** for a whole folder. **File › Export › .pzfx file…** saves data only, without analyses or graphs. CSV exports use your locale's delimiter and decimal separator, and `.tsv` files always use tabs ([CSV rules](files.md#csv-rules)).
-- **Export results and methods reports:**
-  - **File › Export › CSV Results…** saves the active result tab, or all tabs, as tidy tables.
-  - **File › Export › JSON Results…** saves the analysis output as machine-readable JSON.
-  - **File › Export › Save Methods Report…** saves a methods summary as `.md`, `.txt`, or `.tex`. To copy it instead, use **Analyze › Copy Methods & Statistical Reporting**.
+1. Select all the numbers in [The experiment](#the-experiment) and copy them.
+2. In CurveBook, click the first cell of the X column.
+3. Press `Cmd/Ctrl+V`.
+
+You should see seven filled rows. If every number landed in one column, copy the block again. Make sure you copy the whole block, not part of a line.
+
+---
+
+## Step 3: Fit a dose-response curve {#analysis-and-split-graph}
+
+1. Click **Analyze** on the toolbar.
+2. Choose **Fit a dose–response curve**.
+3. Under **Concentration column scale**, choose **Log-transformed**. Your X values are already logs, so this tells CurveBook how to read them.
+4. Click **OK**. The **Parameters: Nonlinear Curve Fitting** dialog opens. The four-parameter model with a variable Hill slope is already chosen.
+5. Click **Fit Curve**.
+
+CurveBook adds a results sheet under **Results** in the Navigator on the left. Open it if it is not already showing.
+
+Check your numbers:
+
+- On the **Best-fit values & confidence intervals** tab, **LogEC50** is about −7.28.
+- On the **Goodness of Fit** tab, **R squared** is about 0.954.
+
+---
+
+## Step 4: Spot and exclude a bad point {#data-and-exclusions}
+
+<!-- Verified GUI path: human_wf_07_12::wf07_human_unpaired_student_and_welch_t_test_with_predicates (Cmd+E on one cell), human_wf_01_06::wf01_human_xy_dose_response_format_exclude_with_reason (4PL fit updates after a data edit) -->
+
+An R squared of 0.954 is low for a clean assay. Something in the data is off.
+
+Look at the row where X is −7. Two replicates read about 51, but one reads 98.5. That is most likely a pipetting error.
+
+1. In the Navigator, open your data table again.
+2. Click the cell that holds 98.5.
+3. Press `Cmd/Ctrl+E`.
+
+The value now shows struck through. It stays in your table, but analyses ignore it. You can include it again at any time with the same key.
+
+Now open the results sheet again. You did not need to rerun anything: the fit updated by itself.
+
+- **LogEC50** is now about −7.00.
+- **R squared** is now about 0.9998.
+- On the **Derived values & confidence intervals** tab, **EC50** is about 9.9 × 10⁻⁸ M, roughly 100 nM.
+
+In a real study, record why you excluded a value. See [Cell exclusions](concepts.md#cell-exclusions).
+
+---
+
+## Step 5: Show the curve on the graph {#show-the-curve}
+
+<!-- Verified GUI path: human_wf_import_export::human_export_figure_pending_fit_warning_omits_curve_and_clears_on_clean_export (Format > Data > Advanced > Regression Overlay attach) -->
+
+1. In the Navigator, under **Graphs**, click the graph CurveBook made in step 1.
+2. Click **Format** on the toolbar. The Graph Inspector opens on the right.
+3. On the **Data** tab, open **Advanced**.
+4. Under **Regression Overlay:**, click the button with the name of your fit.
+
+You should see the fitted curve and its confidence band drawn through your points.
+
+---
+
+## Step 6: Export the figure {#saving-and-exporting}
+
+<!-- Verified GUI path: human_wf_import_export::desktop_workflow_xlsx_import_live_4pl_fit_and_export_figure, human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes (File > Export > Export Figure, PDF) -->
+
+1. With the graph showing, choose **File › Export › Export Figure**.
+2. Under **Format**, choose **PDF (Vector)**. Vector files stay sharp at any size, which journals prefer.
+3. Click **Export** and choose where to save the file.
+
+Open the PDF to check it. You now have a figure of your fitted dose-response curve.
+
+---
+
+## What you learned {#what-you-learned}
+
+- An XY table with replicates holds a dose-response experiment.
+- **Analyze** turns a table into linked results. When the data change, the results update by themselves.
+- Excluding a value keeps it in the table but leaves it out of every analysis.
+- A fitted curve is added to a graph from the Graph Inspector.
+
+---
+
+## Where next {#where-next}
+
+- **Save your work:** [Files and sharing](files.md) explains project files and templates.
+- **Go deeper on dose-response:** [Fit a dose-response curve and find the EC50](workflows/dose-response-curve-ec50.md) adds outlier detection, interpolation, and model comparison.
+- **Build a multi-panel figure:** [Make a publication figure](workflows/make-a-publication-figure.md).
+- **Find any menu or shortcut:** [Using the desktop application](using-the-app.md) and the [Keyboard shortcuts registry](registry/shortcuts.html).
+- **Choose other analyses:** [Analyses](analyses.md) and [Curve fitting](fitting.md).

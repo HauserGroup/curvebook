@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference — complete preferences schema keys, storage paths, shortcut scopes, and locale rules belong here; keep get-started.md and desktop-gui.md concise for scientists. -->
 
-CurveBook stores interface preferences and custom keyboard bindings locally, in plain versioned JSON files. There are no cloud accounts and no remote syncing. This reference lists the exact JSON keys, operating-system storage paths, shortcut scopes, and locale rules. For installation or everyday workspace controls, start with [Install CurveBook](get-started.md) or the [Desktop GUI overview](desktop-gui.md).
+CurveBook stores interface preferences and custom keyboard bindings locally, in plain versioned JSON files. There are no cloud accounts and no remote syncing. This reference lists the exact JSON keys, operating-system storage paths, shortcut scopes, and locale rules. For installation or everyday workspace controls, start with [Install CurveBook](get-started.md) or the [first curve-fit tutorial](desktop-gui.md).
 
 ---
 
@@ -47,7 +47,7 @@ Optional desktop launch flags (see `curvebook --help`) include `--portable-dir <
 
 You can assign your own keyboard shortcuts to commands. Bindings follow these rules:
 
-- **Context scopes:** Each binding applies globally, only on results sheets, or only on other sheets. Shortcuts that depend on context can share a key without being reported as conflicts. For example, **Cmd/Ctrl+T** edits analysis parameters on a results sheet and creates a data table elsewhere.
+- **Context scopes:** Each binding applies globally, only on results sheets, or only on other sheets. Two custom bindings with different context scopes can share a key without being reported as conflicts. The default shortcuts do not rely on this: **Cmd/Ctrl+Shift+P** edits analysis parameters and **Cmd/Ctrl+Shift+T** creates a data table.
 - **Saving and conflict checks:** CurveBook saves custom bindings atomically to `preferences.json` (under `shortcuts`) and to `shortcuts.json`. It rejects a binding that conflicts with another binding in an overlapping scope. You can reset individual shortcuts or restore all defaults.
 
 ---

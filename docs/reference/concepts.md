@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference — exhaustive project schemas, limits, and reactive lifecycle rules belong here; link to Tier 1 guides (desktop-gui.md or get-started.md) for scientist walkthroughs. -->
 
-This technical reference describes how a CurveBook project is structured and how large it can grow. It also covers the dependency graph that keeps results up to date, non-destructive exclusions, the limits on undo history and checkpoints, and the analysis settings saved with each result. For a quick walkthrough of the workspace, start with the [Desktop GUI guide](desktop-gui.md) or [Get started & installation](get-started.md).
+This technical reference describes how a CurveBook project is structured and how large it can grow. It also covers the dependency graph that keeps results up to date, non-destructive exclusions, the limits on undo history and checkpoints, and the analysis settings saved with each result. For a hands-on start, try the [first curve-fit tutorial](desktop-gui.md) or [Get started & installation](get-started.md).
 
 A CurveBook project holds an entire statistical and graphing study, and the same inputs always produce the same results. The project's five workspace sections are linked through a directed acyclic graph (DAG) of dependencies, which tells CurveBook what to recalculate after a change. Non-destructive exclusions, limited undo/redo, and explicit schema versions protect your study at every step.
 

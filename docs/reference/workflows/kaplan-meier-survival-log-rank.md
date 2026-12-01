@@ -1,11 +1,13 @@
 # Kaplan–Meier survival with log-rank and number at risk
 
-<!-- Audience: Tier 2 Technical Reference — step-by-step workflow guide with desktop app and CLI/MCP paths. -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_19_24::wf21_human_kaplan_meier_survival_logistic_and_r4, human_wf_44_50::wf47_human_kaplan_meier_number_at_risk_and_pairwise, human_wf_51_58::wf53_human_kaplan_meier_display_modes_and_column_exclude_hr -->
 
 ## Goal {#goal}
 
-Build a three-arm Kaplan–Meier survival analysis, read median survival times, omnibus log-rank and Gehan–Breslow–Wilcoxon tests, Holm–Šídák pairwise comparisons, and two-arm hazard ratios, attach an X-axis-coupled number-at-risk table, and export the results and figure.
+Compare survival across three treatment arms. By the end you will have Kaplan–Meier curves with a number-at-risk table, median survival per arm, log-rank and Gehan–Breslow–Wilcoxon tests, adjusted pairwise comparisons, and a two-arm hazard ratio, ready to export.
+
+**You need:** CurveBook installed and the basics from the [first curve-fit tutorial](../desktop-gui.md).
 
 ---
 
@@ -38,19 +40,57 @@ Clean-room synthetic preclinical survival cohort (`Survival Cohort`, Survival ta
 
 ## Desktop app steps {#desktop-steps}
 
-<!-- Verified GUI path: human_wf_19_24::wf21_human_kaplan_meier_survival_logistic_and_r4 -->
-<!-- Verified GUI path: human_wf_44_50::wf47_human_kaplan_meier_number_at_risk_and_pairwise -->
+### 1. Create the survival table {#km-create}
 
-1. **Create a Survival table:** On **Welcome to CurveBook**, click **New Data Table**, choose **Survival**, and enter or paste the `Days` column and the three arm columns (`Control`, `Drug A`, `Combination`). Use `1` for events and `0` for censored observations.
-2. **Run Kaplan–Meier survival analysis:** Click **Analyze** (`Cmd/Ctrl+Shift+A`), select **Survival analysis (Kaplan–Meier)**, confirm `1` = death/event and `0` = censored, and enable **Pairwise comparisons** (Holm–Šídák) for three or more arms. Click **OK**.
-3. **Inspect the survival graph and add Number at Risk:**
-   - Open the linked Kaplan–Meier graph in the **Navigator**.
-   - Open the **Graph Inspector** (`Cmd/Ctrl+Shift+I`), enable **Number at Risk** (with censored counts in parentheses), **95% CI error bands**, and the **50% median survival reference line**.
-   - Change the X-axis major tick interval (for example every `20` days) and notice that the number-at-risk table re-bins automatically to match the axis ticks.
-4. **Switch display modes or compare two arms for a Hazard Ratio:**
-   <!-- Verified GUI path: human_wf_51_58::wf53_human_kaplan_meier_display_modes_and_column_exclude_hr -->
-   - In the **Graph Inspector**, toggle between **% Survival** and **% Cumulative Event** (or **Staircase** vs. **Point-to-Point**).
-   - Hazard ratios are defined for two-arm comparisons. To compute the two-arm Mantel–Haenszel and log-rank hazard ratios with 95% CI between `Control` and `Drug A` without deleting `Combination`, select the `Combination` column and press `Cmd/Ctrl+E` to exclude it temporarily (or select only two arms in **Analyze › Change Data Analyzed…**).
+<!-- Verified GUI path: human_wf_19_24::wf21_human_kaplan_meier_survival_logistic_and_r4, human_wf_44_50::wf47_human_kaplan_meier_number_at_risk_and_pairwise -->
+
+1. On **Welcome to CurveBook**, click **New Data Table**, then **Survival**, then **Create Table**.
+2. Name the three Y columns `Control`, `Drug A`, and `Combination`.
+3. Type or paste the dataset above. Each subject gets one row: its time in the X column and `1` (event) or `0` (censored) under its own arm.
+
+**You should see:** the filled table, plus a linked survival graph in the Navigator under **Graphs**.
+
+### 2. Run the Kaplan–Meier analysis {#km-run}
+
+1. Click **Analyze** on the toolbar, choose **Kaplan-Meier Survival Analysis**, and click **OK**.
+2. Choose **Analyze › Change Analysis Parameters** (`Cmd/Ctrl+Shift+P`).
+3. On the **Survival Tests** tab, tick **Gehan-Breslow-Wilcoxon test**. With three or more arms you can also tick **Log-rank test for trend**.
+4. On the **Pairwise Log-Rank** tab, choose **Holm-Sidak (step-down FWER)**, then click **OK**.
+
+**You should see:** a results sheet with the cohort summary (median survival per arm), the comparison of survival curves (log-rank and Gehan–Breslow–Wilcoxon), pairwise comparisons, and a number-at-risk table.
+
+### 3. Tune the survival graph {#km-graph}
+
+<!-- Verified GUI path: human_wf_44_50::wf47_human_kaplan_meier_number_at_risk_and_pairwise (Axes tab tick interval, extra Y tick) -->
+
+The number-at-risk table is shown under a survival graph by default.
+
+1. Open the survival graph from the Navigator and click **Format** on the toolbar.
+2. On the **Axes** tab, select **X** and set **Major tick interval** (for example `20` days).
+3. To mark median survival, select **Y**, open **Advanced**, and add an extra tick at `0.5` with a gridline and a label such as Median 50%.
+
+**You should see:** the X axis re-ticked and a labelled 50% reference line across the plot.
+
+### 4. Change how the curves are drawn {#km-display}
+
+<!-- Verified GUI path: human_wf_51_58::wf53_human_kaplan_meier_display_modes_and_column_exclude_hr -->
+
+1. With the graph showing, click **Graph Type** on the toolbar.
+2. Under **Survival Y**, choose **% Survival** or **% Event**. Under **Curve**, choose **Staircase** or **Point-to-point**. Under **Error**, choose **None**, **SEM**, or **95% CI**.
+3. Click **OK**.
+
+**You should see:** the curves redrawn in the new style. The analysis itself does not change.
+
+### 5. Get a hazard ratio for two arms {#km-hazard-ratio}
+
+<!-- Verified GUI path: human_wf_51_58::wf53_human_kaplan_meier_display_modes_and_column_exclude_hr (exclude an arm's cells with Cmd+E) -->
+
+A hazard ratio compares exactly two arms. To compare `Control` with `Drug A` without deleting `Combination`:
+
+1. In the data table, click the first `Combination` value, then Shift-click its last value.
+2. Press `Cmd/Ctrl+E` to exclude those cells.
+
+**You should see:** the excluded values struck through, and the results update by themselves with a **Hazard ratio** tab (Mantel–Haenszel and log-rank, each with a 95% CI). Press `Cmd/Ctrl+E` on the same cells to include them again.
 
 ---
 
@@ -162,6 +202,10 @@ In an MCP client, run the same steps via `command_run` and inspect survival medi
 
 ## Exporting {#exporting}
 
-- **Survival tables and test statistics:** **File › Export › CSV Results…** (`analysis.exportCsv`) and **File › Export › JSON Results…** (`analysis.exportJson`).
-- **Methods text:** **File › Export › Save Methods Report…** (`result.generateReport`).
-- **Kaplan–Meier figure with number-at-risk table:** **File › Export › Export Figure** (`export.svg`, `export.pdf`, `export.png`).
+<!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv (result exports, shown on an ANOVA result), human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes (Export Figure) -->
+
+Open the results sheet first, then:
+
+- **Survival tables and test statistics:** **File › Export › CSV Results** or **File › Export › Export Result Sheet JSON**.
+- **Methods text:** **File › Export › Save Methods Report** (`.md`, `.txt`, or `.tex`).
+- **Figure with the number-at-risk table:** open the graph, choose **File › Export › Export Figure**, pick **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**, and click **Export**.

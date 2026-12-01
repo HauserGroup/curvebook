@@ -298,7 +298,7 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
         ("get-started", get_started_stub.as_str()),
         (
             "desktop-gui",
-            "# Desktop GUI\n\n<!-- Audience: Tier 1 Scientist Guide -->\n\nSee [Using the app](using-the-app.md) and [Commands](../commands.md).\n",
+            "# Desktop GUI\n\n<!-- Audience: Tier 1 Scientist Guide -->\n\nSee [Using the app](using-the-app.md) and [Commands](../commands.md).\n\n## Show the curve {#show-the-curve}\n\nCurve.\n",
         ),
         ("using-the-app", "# Using the app\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Shortcuts](registry/shortcuts.html).\n"),
         ("concepts", "# Concepts\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Tables](tables.md).\n"),
