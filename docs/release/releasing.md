@@ -102,7 +102,7 @@ Before tagging or publishing a release, verify both source invariants and packag
 
 The macOS release job runs the [compatibility batch](../../apps/curvebook-cli/tests/fixtures/release_compatibility/batch.json) with the CLI inside the mounted DMG. It retains the archive, batch recipe, and `writer.txt` with the CLI version and DMG digest in the workflow artifact **compatibility-baseline-macos**. The archive contains synthetic measurements, an audited exclusion, a linked fit, and a live layout.
 
-When selecting the first Beta candidate, take both `release-compatibility.curvebook` and `batch.json` from that candidate's workflow artifact and replace the rehearsal files in `apps/curvebook-cli/tests/fixtures/release_compatibility/`. Record the writer version and release run in [ASSETS.md](../../ASSETS.md). Run `cargo test --locked -p curvebook-cli --test cli_suite release_compatibility` to check the frozen archive and batch against the current CLI. Keep the resulting Beta files as the baseline for later releases.
+The baseline in `apps/curvebook-cli/tests/fixtures/release_compatibility/` was captured from `v0.1.0-beta.1` (writer, DMG digest, and release run are recorded in [ASSETS.md](../../ASSETS.md)). Never regenerate it: later releases must keep opening it. Run `cargo test --locked -p curvebook-cli --test cli_suite release_compatibility` to check the frozen archive and batch against the current CLI. If you check a capture against the published release, use the run whose `writer.txt` DMG digest matches the release's `SHA256SUMS.txt`.
 
 ## 2. Shipped Beta Release Artefacts (`R0.28`)
 
