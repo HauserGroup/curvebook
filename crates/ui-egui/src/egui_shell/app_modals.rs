@@ -2466,9 +2466,6 @@ fn render_cite_modal(
                 );
                 ui.add_space(8.0);
 
-                if CURVEBOOK_CITATION.concept_doi.is_none() {
-                    ui.add(egui::Label::new(egui::RichText::new(tr(locale, "dialog.cite.doi_pending")).small().color(tokens.text_muted)).wrap());
-                }
                 let mut link_spec = ui_kit::LinkButtonSpec::new("dialog.cite.external_link", &citation_url, ZLayer::ModalDialog);
                 link_spec.font_size = tokens.metrics.font_ui_small_pt;
                 link_spec.max_width = Some(body_w);

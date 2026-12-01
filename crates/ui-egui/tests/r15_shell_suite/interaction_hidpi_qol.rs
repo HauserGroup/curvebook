@@ -477,3 +477,34 @@ fn g11_emf_clipboard_bundle_and_control_ui_event_dispatch() {
         (&Value::Bool(true), &Value::Bool(true), &json!("canvas.pinch_zoom"))
     );
 }
+
+/// Drag-select `needle`'s rendered text run, send the platform copy event, and return what was copied.
+fn drag_copy_rendered_text(
+    driver: &mut curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'static, crate::common::ShellTestState>,
+    needle: &str,
+) -> Result<Option<String>, String> {
+    let runs = curvebook_ui_egui::egui_shell::driver::extract_rendered_text_runs(driver.clipped_shapes());
+    let run = runs.iter().find(|r| r.full_text == needle).ok_or_else(|| format!("no rendered text run `{needle}`"))?;
+    let y = run.text_rect.center().y;
+    driver.clear_last_copied_text();
+    driver.drag(egui::pos2(run.text_rect.left() + 1.0, y), egui::pos2(run.text_rect.right() - 1.0, y))?;
+    driver.dispatch_events(vec![egui::Event::Copy]);
+    Ok(driver.last_copied_text().map(str::to_owned))
+}
+
+#[test]
+fn static_text_in_dialogs_and_hand_painted_captions_can_be_selected_and_copied() -> Result<(), String> {
+    let mut driver = crate::common::make_default_driver(UiApp::new());
+
+    // Hand-painted `ui_kit` caption on the Welcome hub.
+    let sheet_title = curvebook_ui_egui::i18n::tr("en", "welcome.field.title");
+    assert_eq!(drag_copy_rendered_text(&mut driver, sheet_title)?.as_deref(), Some(sheet_title));
+
+    // Plain labels inside a modal dialog.
+    driver.click_widget_id("menu.help")?;
+    driver.click_widget_id("menu.app.cite")?;
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::Cite);
+    let version_line = format!("{} {}", curvebook_doc::CURVEBOOK_CITATION.title, env!("CARGO_PKG_VERSION"));
+    assert_eq!(drag_copy_rendered_text(&mut driver, &version_line)?.as_deref(), Some(version_line.as_str()));
+    Ok(())
+}

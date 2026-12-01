@@ -32,6 +32,24 @@ pub(super) fn elided_galley(
     (galley, elided)
 }
 
+/// [`Sense`] for hand-painted static text: hover, plus drag-to-select when the style allows
+/// selectable labels (matching `egui::Label`, which never takes keyboard focus for selection).
+#[must_use]
+pub(crate) fn static_text_sense(ui: &Ui) -> Sense {
+    if ui.style().interaction.selectable_labels { Sense::click_and_drag() - Sense::FOCUSABLE } else { Sense::hover() }
+}
+
+/// Paint hand-laid-out static text so it can be selected and copied like an `egui::Label`.
+///
+/// `resp` must come from an allocation made with [`static_text_sense`].
+pub(crate) fn paint_static_text(ui: &Ui, resp: &Response, pos: Pos2, galley: Arc<Galley>, color: Color32) {
+    if ui.style().interaction.selectable_labels {
+        egui::text_selection::LabelSelectionState::label_text_selection(ui, resp, pos, galley, color, Stroke::NONE);
+    } else {
+        ui.painter().galley(pos, galley, color);
+    }
+}
+
 /// Check if an upcoming `size` slot intersects the visible clip rectangle.
 #[must_use]
 pub(super) fn slot_visible_in_clip(ui: &Ui, meta: Option<&FrameInspectMeta>, size: Vec2) -> bool {
@@ -44,7 +62,7 @@ pub(super) fn slot_visible_in_clip(ui: &Ui, meta: Option<&FrameInspectMeta>, siz
     rect.bottom() >= clip.top() && rect.top() <= clip.bottom() && rect.right() >= clip.left() && rect.left() <= clip.right()
 }
 
-/// Paint a single-line plain elided label without `FrameInspectMeta` registration.
+/// Paint a single-line plain elided, selectable label without `FrameInspectMeta` registration.
 pub(super) fn plain_clipped_label(ui: &mut Ui, text: &str, max_w: f32, min_h: f32, font: FontId, color: Color32, skip_offscreen: bool) {
     let (galley, elided) = elided_galley(ui.painter(), text, font, color, max_w.max(12.0), false);
     let h = galley.size().y.max(min_h);
@@ -54,12 +72,8 @@ pub(super) fn plain_clipped_label(ui: &mut Ui, text: &str, max_w: f32, min_h: f3
         ui.allocate_space(size);
         return;
     }
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(
-        Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5),
-        galley,
-        color,
-    );
+    let (rect, resp) = ui.allocate_exact_size(size, static_text_sense(ui));
+    paint_static_text(ui, &resp, Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5), galley, color);
     if elided {
         let tokens = Tokens::get(ui.ctx());
         let _ = show_tooltip_for_control(&resp, &tokens, text, elided, TooltipSpec::new(text));
@@ -83,7 +97,7 @@ pub(super) struct ClippedLabelSpec<'a> {
     pub skip_offscreen: bool,
 }
 
-/// Render a single-line elided label with AccessKit role, truncation tooltip, and optional `FrameInspectMeta`.
+/// Render a single-line elided, selectable label with AccessKit role, truncation tooltip, and optional `FrameInspectMeta`.
 pub(super) fn clipped_label(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ClippedLabelSpec<'_>) -> Option<Response> {
     let max_w = spec.max_w.max(16.0);
     let (galley, ellipsized) = elided_galley(ui.painter(), spec.text, spec.font, spec.color, max_w, false);
@@ -94,12 +108,8 @@ pub(super) fn clipped_label(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: Clip
         ui.allocate_space(size);
         return None;
     }
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(
-        Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5),
-        galley,
-        spec.color,
-    );
+    let (rect, resp) = ui.allocate_exact_size(size, static_text_sense(ui));
+    paint_static_text(ui, &resp, Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5), galley, spec.color);
     let full = spec.text.to_owned();
     let enabled = ui.is_enabled();
     resp.widget_info(move || WidgetInfo::labeled(Role::Label, enabled, full.clone()));
