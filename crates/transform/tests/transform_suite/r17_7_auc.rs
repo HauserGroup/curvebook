@@ -49,7 +49,7 @@ fn make_xy_mean_sd_n(id: &str, series: &[(&str, &[MeanSdNRow])]) -> Result<DataS
     DataSheet::new(id, id, TableArchetype::Xy(xy))
 }
 
-fn auc_spec(source_id: &str, spec: AreaUnderCurveSpec) -> Result<AnalysisSpec, curvebook_doc::DocError> {
+pub(crate) fn auc_spec(source_id: &str, spec: AreaUnderCurveSpec) -> Result<AnalysisSpec, curvebook_doc::DocError> {
     AnalysisSpec::new("auc-1", source_id, AnalysisKind::AreaUnderCurve(spec))
 }
 

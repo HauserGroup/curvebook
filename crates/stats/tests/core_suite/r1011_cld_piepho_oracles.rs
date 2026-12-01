@@ -21,7 +21,7 @@ use curvebook_stats::cld::{
 };
 use curvebook_stats::multiplicity::{GroupComparisonInput, compare_groups_pairwise};
 
-fn assert_cld_invariants(res: &CldResult, groups: &[CldGroupInput], is_sig: impl Fn(usize, usize) -> bool, ordering: CldOrdering) {
+pub(crate) fn assert_cld_invariants(res: &CldResult, groups: &[CldGroupInput], is_sig: impl Fn(usize, usize) -> bool, ordering: CldOrdering) {
     assert_eq!(res.sorted_assignments.len(), groups.len(), "group assignment count mismatch");
     assert_eq!(res.columns.len(), res.letter_count);
 

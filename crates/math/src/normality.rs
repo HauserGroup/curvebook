@@ -5,8 +5,9 @@
 //! - [`shapiro_wilk`]: Shapiro–Wilk `W` test (`3 <= n <= 5000`) via Royston (1992, 1995 AS R94),
 //! - [`dagostino_pearson`]: D'Agostino–Pearson omnibus `K^2` test (`n >= 8`) combining
 //!   D'Agostino (1970) skewness and Anscombe & Glynn (1983) kurtosis normalizations,
-//! - [`anderson_darling`]: Anderson–Darling `A^{*2}` test (`n >= 8`) with Stephens (1974) /
-//!   D'Agostino & Stephens (1986) Case 3 finite-sample correction and monotone tail p-value,
+//! - [`anderson_darling`]: Anderson–Darling `A^{*2}` test (`n >= 8`) computing `A^2` per
+//!   Stephens (1974, §3.1) with the D'Agostino & Stephens (1986, Table 4.9, Case 3) finite-sample
+//!   correction `1 + 0.75/n + 2.25/n^2` and monotone tail p-value,
 //! - [`average_ranks`]: 1-based mid-ranks with exact tie averaging (Zar 2010).
 //!
 //! # References
@@ -27,7 +28,7 @@
 //! - Anderson, T. W., & Darling, D. A. (1954). A test of goodness of fit. *Journal of the
 //!   American Statistical Association*, 49(268), 765–769.
 //! - Stephens, M. A. (1974). EDF statistics for goodness of fit and some comparisons. *Journal
-//!   of the American Statistical Association*, 69(347), 730–737.
+//!   of the American Statistical Association*, 69(347), 730–737. doi:10.1080/01621459.1974.10480196.
 //! - D'Agostino, R. B., & Stephens, M. A. (Eds.). (1986). *Goodness-of-Fit Techniques* (Table 4.9,
 //!   Case 3). Marcel Dekker.
 //! - Zar, J. H. (2010). *Biostatistical Analysis* (5th ed.). Pearson.
@@ -303,9 +304,10 @@ fn anderson_darling_p_value(a2_star: f64) -> f64 {
 
 /// Anderson–Darling normality test (`n >= 8`) with Stephens small-sample adjustment `A^{*2}`.
 ///
-/// Computes `A^2` (Anderson & Darling 1954) with estimated mean and sample standard deviation
-/// (`n - 1` denominator), applies the Stephens (1974) / D'Agostino & Stephens (1986) Case 3
-/// modification `A^{*2} = A^2 (1 + 0.75/n + 2.25/n^2)`, and evaluates the piecewise exponential
+/// Computes `A^2` (Anderson & Darling 1954; Stephens 1974, §3.1) with estimated mean and sample
+/// standard deviation (`n - 1` denominator), applies the D'Agostino & Stephens (1986, Table 4.9,
+/// Case 3) finite-sample modification `A^{*2} = A^2 (1 + 0.75/n + 2.25/n^2)` (which refines
+/// Stephens 1974 Table 1.3's earlier `1 + 4/n - 25/n^2`), and evaluates the piecewise exponential
 /// *p*-value approximation with quadratic-vertex clamping to preserve monotonicity for extreme
 /// `A^{*2}`.
 ///
@@ -317,7 +319,7 @@ fn anderson_darling_p_value(a2_star: f64) -> f64 {
 ///
 /// # References
 /// - Anderson, T. W., & Darling, D. A. (1954). *JASA*, 49(268), 765–769.
-/// - Stephens, M. A. (1974). *JASA*, 69(347), 730–737.
+/// - Stephens, M. A. (1974). *JASA*, 69(347), 730–737. doi:10.1080/01621459.1974.10480196.
 /// - D'Agostino, R. B., & Stephens, M. A. (Eds.). (1986). *Goodness-of-Fit Techniques* (Table 4.9,
 ///   Case 3). Marcel Dekker.
 pub fn anderson_darling(values: &[f64]) -> Result<NormalityResult, MathError> {
