@@ -4,6 +4,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod auc_published_oracles;
 mod audit_r1_s4a;
 mod audit_r1_s4b_transform;
 mod audit_r1_s4b_transform_s3;
