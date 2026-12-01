@@ -28,10 +28,11 @@ Claimable engineering roadmap for **CurveBook**. Verified capabilities, live cou
 | **R13**, **R15**, **R19**–**R22** GUI overhaul, `WF-51`–`WF-65`, `D1` breadth, LOC reduction & interop | Beta / post-Beta | done | All items archived ([`r13.md`](history/roadmap/r13.md), [`r15.md`](history/roadmap/r15.md), [`r19.md`](history/roadmap/r19.md)–[`r22.md`](history/roadmap/r22.md)). |
 | **R14** Releases & distribution | Beta / post-Beta | in progress | Open: [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta). Done: [`R14.4`](#r144-homebrew-tap-for-macos-post-beta). Archived: [`r14.md`](history/roadmap/r14.md). |
 | **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)); [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done). Open: [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host). |
-| **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open (external/hardware QA only): [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes). Archived: [`r17.md`](history/roadmap/r17.md). |
+| **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open: [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) (external QA), [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance). Archived: [`r17.md`](history/roadmap/r17.md). |
 | **R23** Analytical, statistical, regression & formula breadth | Optional before Beta | in progress | Open: [`R23.3`](#r233-data-reduction-curve-calculus-unwired-transforms--chained-monte-carlo-simulation)–[`R23.6`](#r236-nonlinear-regression-constraints-derived-ci-transforms-equation-catalog-dsl-depth--theoretical-plotting-62) (non-blocking). `R23.1`–`R23.2` archived ([`r23.md`](history/roadmap/r23.md)). |
 | **R24** Advanced graph formatting, layouts & visual audit | post-Beta (deferred) | todo | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta). |
 | **R25** Imported analysis live recompute & interop accuracy | Beta / post-Beta | in progress | `R25.1`–`R25.4` archived ([`r25.md`](history/roadmap/r25.md)). Open: [`R25.5`](#r255-probe-set-e-external-verification-for-data-only-archive-export-post-beta) (Probe Set E external check of the `.prism` writer), [`R25.6`](#r256-re-verify-the-fixed-imported-analysis-designs-against-the-corpus-post-beta) (corpus re-verification of the `#71`–`#79` fixes). |
+| **R26** Modern statistical methods | post-Beta (non-blocking) | todo | Open: [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests) (negative binomial GLM, TOST, RMST, Brunner–Munzel, bootstrap CIs, *t*-test Bayes factors); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) (bootstrap estimation plots). |
 
 **Gate summary:**
 - **Alpha:** Released 2026-11-17 as [`v0.1.0-alpha.1`](https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-alpha.1).
@@ -243,7 +244,7 @@ Owner: open · Status: todo · Was: Maintainability follow-up 2026-12-01 · Depe
 
 ## R17 Post-Beta adoption, interoperability & real-world polish
 
-Completed local items (`R17.1`, `R17.5`–`R17.7`) are archived in [`history/roadmap/r17.md`](history/roadmap/r17.md). Only external commercial-app, Windows/Linux hardware, and GUI-MCP-host QA checks remain open.
+Completed local items (`R17.1`, `R17.5`–`R17.7`) are archived in [`history/roadmap/r17.md`](history/roadmap/r17.md).
 
 ### R17.2 Downstream vector and document export interoperability
 Owner: open · Status: in progress · Was: post-Beta prioritization 2026-11-23 · Gate: post-Beta
@@ -262,6 +263,18 @@ Owner: open · Status: in progress · Was: post-Beta prioritization 2026-11-23 �
 
 - [x] Ran scripted live stdio JSON-RPC workflows, compacted MCP responses/schemas, refreshed MCP docs (`82d9243`), and added regression coverage (`a06addb`, [`evidence/r17-4-mcp-usability.md`](evidence/r17-4-mcp-usability.md)).
 - [ ] Run interactive live-LLM trials inside external GUI MCP client hosts (Claude Desktop, Cursor, Codex GUI integrations).
+
+### R17.8 Import OpenReadout plate reads with well provenance
+Owner: open · Status: todo · Depends on: [`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) (done) · Gate: none (post-Beta)
+
+Start with a single selected endpoint read from a 96- or 384-well plate. OpenReadout decodes the instrument export offline. CurveBook reviews the layout, imports the measurements, and owns the downstream analyses and figures. Each imported sheet represents one plate and read, and each measured cell can be traced to its well after reopening the project.
+
+- [ ] **Pin the handoff.** Verify versioned JSON from OpenReadout's [`info`](https://openreadout.github.io/openreadout/reference/commands/info.html) and [`table`](https://openreadout.github.io/openreadout/reference/commands/table.html) on two export families (one 96-well, one 384-well). Specify the supported envelope version, source fingerprint, plate/table and read selectors, geometry, well ID, raw value, units, optional layout labels, and warnings. Check reported row counts against the fetched rows so truncation cannot look like missing wells. Pass saved JSON into CurveBook and acquire any missing metadata explicitly at export or import.
+- [ ] **Map and preview.** Match by canonical well ID (`A1` → `A01`) within the selected plate/read. Preview the geometry, channel or wavelength, units, populated wells, and warnings. Enter or confirm geometry when the export is ambiguous. Reuse `.cbplate` for a reviewed layout with roles, groups, concentrations, and replicates. Show embedded labels alongside the chosen layout and surface conflicts for review. Keep missing or unreadable values empty, preserve measured zeroes, and reject duplicate or out-of-range wells and unsupported schema versions.
+- [ ] **Import through the engine.** Reuse the mapping behind `table.importPlateMap` for headless and desktop use. Make confirmation one undoable operation. Preserve raw values and use CurveBook's existing analyses for blank correction or aggregation when chosen. Reuse `PlateCellOrigin` for cell-to-well mapping and persist a sheet-level import record with the source label and fingerprint, OpenReadout tool/schema versions, plate/read selection, units, applied layout, and warnings. Show plate/read alongside the existing **Source well** tooltip. Follow the [format migration and schema rules](file-formats.md#3-adding-a-versionstep-migration--updating-schemas) for any new persisted fields.
+- [ ] **Prove the round trip.** With synthetic JSON fixtures derived from the public contract, verify exact values and source wells for shuffled, sparse 96- and 384-well reads, including the same well ID on different plates or reads. Check rejection before mutation, undo/redo, sorting, stale-origin removal after editing a value, and `.curvebook` save/reopen. Run a headless and a five-stage desktop workflow using the same expected mapping. Smoke-test the two real export families locally and record OpenReadout versions and any fields lost in transit.
+
+Kinetic and spectral reads can follow once the endpoint path is verified. Extend provenance to identify the acquisition point or explicitly selected reduction window before mapping those reads.
 
 ---
 
@@ -348,6 +361,74 @@ Run a final confirmation pass on the Beta `.prism` data-only writer's Set D wire
 
 ---
 
+## R26 Modern statistical methods (post-Beta; non-blocking)
+
+**Goal (proposed 2026-12-01):** Add widely cited modern methods that a 2026-12-01 gap review found missing from `crates/{math,stats,chart}`. Suggested order: [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts) → [`R26.2`](#r262-equivalence-testing-with-two-one-sided-tests) → [`R26.3`](#r263-restricted-mean-survival-time) → [`R26.4`](#r264-brunnermunzel-rank-test-for-unequal-variances) → [`R26.5`](#r265-bootstrap-confidence-intervals-percentile-and-bca) → [`R26.6`](#r266-bayes-factors-for-t-tests); [`R26.7`](#r267-bootstrap-estimation-plots-optional) is optional. Each item lands `L0`–`L5` first with `D1` citations, degenerate-input tests, and R `4.5.2` / SciPy / `mpmath` oracles. Copyleft R packages may serve only as black-box numeric oracles: compare outputs, never read or translate their source ([`clean-room.md`](clean-room.md)). Persisted spec changes follow [`file-formats.md`](file-formats.md) and regenerate `docs/commands.md` and `docs/schemas/*.schema.json`. Then add thin GUI controls, extend an existing five-stage `WorkflowRun` test, and add a short Tier 1 methods paragraph.
+
+### R26.1 Negative binomial regression for overdispersed counts
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 14–22 h
+
+Count outcomes in biology (cells, colonies, events) are usually overdispersed. `GlmFamily` stops at `Linear`, `Logistic`, and `Poisson`, and quasi-Poisson scaling ([`R23.5`](#r235-multivariable-glm-54--cox-ph-regression-completeness)) does not give a likelihood for model comparison.
+
+- [ ] Add `GlmFamily::NegativeBinomial` (NB2, log link) to `GlmSpec`. Estimate θ by maximum likelihood alternated with IRLS (Lawless 1987; Venables & Ripley 2002 §7.4; Hilbe 2011). Report θ with its SE, incidence-rate ratios with Wald and profile-likelihood CIs, deviance, AIC/AICc, and a Poisson-vs-NB likelihood-ratio test using the boundary ½χ²₀ + ½χ²₁ mixture (Self & Liang 1987).
+- [ ] Define degenerate cases: θ → ∞ (report the Poisson limit, not a failure), all-zero or constant outcomes, negative or non-integer counts (typed error), and separation or non-convergence (bounded iterations, typed error).
+- [ ] `D1` oracle: `MASS::glm.nb` and `stats::anova` on R `4.5.2` for coefficients, θ, SEs, and LRT, plus at least one overdispersed and one near-Poisson dataset.
+- [ ] GUI: family choice in the GLM dialog; extend the GLM human-path workflow.
+- [ ] Decide on and record whether zero-inflated or hurdle variants (Lambert 1992) join this item or stay parked.
+
+### R26.2 Equivalence testing with two one-sided tests
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 8–12 h
+
+- [ ] Add TOST (Schuirmann 1987; Lakens 2017) to one-sample, paired, and unpaired (Student and Welch) two-group comparisons, with lower and upper equivalence bounds in raw units or as a standardized effect. Report both one-sided *t*, df, and *p*, the overall TOST *p*, the 1 − 2α CI, and a plain-language decision. Standardized bounds use the pooled SD, and the result says so.
+- [ ] Define degenerate cases: bounds not strictly ordered or non-finite, zero variance, and *n* < 2 (typed errors).
+- [ ] `D1` oracle: R `4.5.2` `stats::t.test` with shifted `mu` and one-sided alternatives (both tests independently), cross-checked against Lakens 2017 worked examples.
+- [ ] GUI: an "Equivalence test" option with bound inputs on the two-group dialog; extend an existing two-group workflow.
+
+### R26.3 Restricted mean survival time
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 10–16 h
+
+- [ ] Add RMST up to a horizon τ to the Kaplan–Meier output (`crates/stats/src/survival.rs`): per-group RMST with SE and CI (Greenwood-type variance; Klein & Moeschberger 2003), and between-group difference and ratio with CIs and *p* (Royston & Parmar 2013; Uno et al. 2014). Default τ is the smallest of the groups' largest follow-up times, and the result states the τ used.
+- [ ] Define degenerate cases: τ ≤ 0 or beyond a group's last follow-up (typed error), groups with no events, all-censored data, tied times, and a single group (no comparison).
+- [ ] `D1` oracle: `survRM2::rmst2` and `survival::survfit` restricted means (`print(..., rmean = τ)`) on R `4.5.2`.
+- [ ] GUI: RMST horizon option in the survival dialog and a results tab; extend the survival human-path workflow.
+
+### R26.4 Brunner–Munzel rank test for unequal variances
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 6–10 h
+
+- [ ] Add the Brunner–Munzel test (Brunner & Munzel 2000) as an unpaired nonparametric option next to Mann–Whitney. Report the relative effect p̂ = P(X < Y) + ½P(X = Y) with its CI, the statistic, Satterthwaite-type df, and *p*. Add a seeded, bounded permutation version for small samples (Neubert & Brunner 2007).
+- [ ] Define degenerate cases: complete separation (zero estimated variance; follow Neubert & Brunner's documented handling and state it in the result), all values tied, and *n* < 2 per group.
+- [ ] `D1` oracle: `scipy.stats.brunnermunzel` plus R `4.5.2` `brunnermunzel::brunnermunzel.test` (black-box numbers).
+- [ ] GUI: test choice on the two-group dialog; extend the nonparametric two-group workflow.
+
+### R26.5 Bootstrap confidence intervals (percentile and BCa)
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 12–18 h
+
+- [ ] Add a shared seeded, bounded, `wasm32`-clean resampling helper (reusing `crates/math/src/rng.rs`) with percentile and bias-corrected and accelerated (BCa) intervals: bias correction z₀ and jackknife acceleration *a* (Efron 1987; Efron & Tibshirani 1993; DiCiccio & Efron 1996). Store the seed and resample count with the result so reruns reproduce it exactly.
+- [ ] Offer bootstrap CIs for mean and median differences, Hedges' *g*, and Cliff's δ in two-group comparisons, and for the median in descriptive statistics.
+- [ ] Define degenerate cases: *n* < 2, constant data (z₀ undefined, so fall back to a typed error rather than infinite limits), non-finite resample statistics, and resample counts outside the bounded budget.
+- [ ] `D1` verification: exact checks of z₀ and *a* on fixed resample sets against hand-computed and `mpmath` values; agreement with `boot::boot.ci` (R `4.5.2`) and `scipy.stats.bootstrap` within documented Monte Carlo tolerances; and a seeded coverage simulation on normal and skewed data.
+- [ ] GUI: "Bootstrap CI" option with resample count and seed on the two-group and descriptive-statistics dialogs.
+
+### R26.6 Bayes factors for t-tests
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 8–14 h
+
+- [ ] Add the default JZS Bayes factor (Rouder et al. 2009; Jeffreys 1961; Ly, Verhagen & Wagenmakers 2016) to one-sample, paired, and pooled two-sample *t* tests, computed from *t*, effective *N*, and df by one-dimensional adaptive quadrature in log space (`crates/math/src/quad.rs`). Report BF₁₀, BF₀₁, and log₁₀ BF with the Cauchy prior scale *r* (default √2/2, presets 1 and √2) always shown, plus a BF-vs-*r* robustness curve. Welch tests show the option disabled with a reason (no standard JZS form).
+- [ ] Define degenerate cases: *t* = 0, very large \|*t*\| (no overflow, via log space), df < 1, zero variance, and *r* ≤ 0 or non-finite (typed errors).
+- [ ] `D1` oracle: Rouder et al. 2009 worked values, `BayesFactor::ttestBF` on R `4.5.2` (black-box numbers only), and independent `mpmath` quadrature of the same integral.
+- [ ] GUI: "Bayes factor" option with prior-scale input on the *t*-test dialogs, and a short Tier 1 note on reading Bayes factors and why the prior scale matters.
+- [ ] Optional follow-up (separate PR): one-sided Bayes factors (Morey & Wagenmakers 2014) and the correlation Bayes factor (Ly et al. 2016). ANOVA and regression Bayes factors (Rouder et al. 2012) stay out of scope.
+
+### R26.7 Bootstrap estimation plots (optional)
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: [`R26.5`](#r265-bootstrap-confidence-intervals-percentile-and-bca) · Gate: optional, post-Beta (non-blocking) · Est. note: 16–26 h
+
+Extends the existing two-group Gardner–Altman builder (`crates/chart/src/multivariate_layout/diagnostics/estimation_plot.rs`) toward the estimation graphics of Ho et al. 2019, keeping CurveBook's own visual design.
+
+- [ ] Show the bootstrap sampling distribution of each effect as a half-violin with its BCa CI from `R26.5`, with effect size choices of mean difference, median difference, Hedges' *g*, and Cliff's δ.
+- [ ] Add Cumming-style multi-group plots: shared control, several independent two-group pairs, and paired or repeated-measures designs with slope lines, with raw data drawn as a swarm and effects on an aligned lower panel (Cumming 2012; Ho et al. 2019).
+- [ ] Verify through chart-suite layout invariants (axis alignment of zero difference with the control mean, CI endpoints matching `R26.5` results) and a GUI workflow; delta-delta and mini-meta-analysis stay out of scope.
+
+---
+
 ## Order and dependencies
 
 Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequencing) for completed work.
@@ -361,8 +442,10 @@ Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequenci
 | **Post-Beta distribution & citation** | [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) | Post-**Beta** |
 | **Post-Beta guides & search** | [`R12.2`](#r122-example-workflow-guides), [`R12.7`](#r127-desktop-application-user-guide) | `R12.1`, [`R12.3`](history/roadmap/r12.md#r123-functionality-and-methods-reference), **Beta** release | Post-**Beta** / **1.0** |
 | **Post-Beta polish & external QA** | [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) | Independent (external apps/hardware for `R17.2`–`R17.4`) | Post-**Beta** |
+| **Post-Beta plate-reader interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | [`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) (done); verify the OpenReadout JSON contract on two export families | None (post-Beta) |
 | **Post-Beta analytical & graphing backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | **Beta** release | Post-**Beta** |
 | **Post-Beta imported-analysis accuracy & interop** | [`R25.5`](#r255-probe-set-e-external-verification-for-data-only-archive-export-post-beta) (Probe Set E `.prism` export verification), [`R25.6`](#r256-re-verify-the-fixed-imported-analysis-designs-against-the-corpus-post-beta) (corpus promotion of fixed designs) | [`R25.1`](history/roadmap/r25.md#r251-promote-corpus-verified-imported-analyses-to-live-recompute-beta-gate)–[`R25.4`](history/roadmap/r25.md#r254-interop-follow-ups-saving-rebuilt-graphs--post-test-cost-post-beta) (done) | Post-**Beta** |
+| **Post-Beta modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | None (`R26.7` needs `R26.5`) | None (post-Beta) |
 | **1.0 desktop QA, signing & translations** | [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) | **1.0** |
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R14.1`, `R8.5`, `R10.13` | Store channel |
 
