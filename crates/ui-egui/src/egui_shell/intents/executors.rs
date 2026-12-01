@@ -415,6 +415,7 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         }
         UiIntent::DismissStatusBanner => {
             app.canvas_dialogs.status_banner = None;
+            app.canvas_dialogs.status_banner_remediation = None;
         }
         UiIntent::OpenCitationUrl => {
             app.open_citation_url().map_err(EngineError::new)?;

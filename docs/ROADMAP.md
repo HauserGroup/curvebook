@@ -188,14 +188,14 @@ Owner: open · Status: todo · Was: U5/U8 scoping 2026-12-01 (first inspection: 
 - [ ] Cover both with `WorkflowRun` tests, then drop the attach step from [`desktop-gui.md`](reference/desktop-gui.md) and the [dose-response guide](reference/workflows/dose-response-curve-ec50.md).
 
 ### R10.48 Show what to do when something fails (usability U7)
-Owner: open · Status: todo · Was: U7 scoping 2026-12-01 (first inspection: **Partly met**) · Depends on: none · Gate: none · Est. note: 4–6 h
+Owner: maintainers · Status: done · Was: U7 scoping 2026-12-01 (first inspection: **Partly met**) · Depends on: none · Gate: none · Est. note: 4–6 h
 
 **Problem.** A failed GUI action shows a red toast with the message only; the engine's `remediation` text never reaches the GUI, the toast's **Copy** and **×** strings are hard-coded English, and later errors in a batch are dropped.
 
 **Scope:** the status toast (`apps/curvebook/src/gui_window.rs`, `render_status_banner_toast`) and first-error collection in `egui_shell/intents/mod.rs`.
 
-- [ ] Carry `remediation` with the first error and show it under the message; add "and N more" when a batch had several failures; move the toast strings into `catalog.tsv`.
-- [ ] Verify with a host test and `i18n-report`.
+- [x] Carry `remediation` with the first error and show it under the message; add "and N more" when a batch had several failures; move the toast strings into `catalog.tsv`.
+- [x] Verify with a host test and `i18n-report`.
 
 ### R10.49 Explain multiple-comparison and confidence-interval choices (usability U2)
 Owner: open · Status: todo · Was: U2 scoping 2026-12-01 · Depends on: [`R10.46`](#r1046-consistent-labels-for-analyses-and-commands-usability-u3-u10) (final option labels) · Gate: none · Est. note: 4–8 h
