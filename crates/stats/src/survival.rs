@@ -3965,6 +3965,8 @@ fn resolve_survival_pairwise_plan(
             MultiplicityProcedure::Bonferroni
             | MultiplicityProcedure::Sidak
             | MultiplicityProcedure::HolmBonferroni
+            | MultiplicityProcedure::Hochberg
+            | MultiplicityProcedure::Hommel
             | MultiplicityProcedure::HolmSidak
             | MultiplicityProcedure::BenjaminiHochbergFdr
             | MultiplicityProcedure::BenjaminiYekutieliFdr
@@ -4009,6 +4011,8 @@ fn resolve_survival_pairwise_plan(
             MultiplicityProcedure::Bonferroni
             | MultiplicityProcedure::Sidak
             | MultiplicityProcedure::HolmBonferroni
+            | MultiplicityProcedure::Hochberg
+            | MultiplicityProcedure::Hommel
             | MultiplicityProcedure::HolmSidak
             | MultiplicityProcedure::BenjaminiHochbergFdr
             | MultiplicityProcedure::BenjaminiYekutieliFdr
@@ -4046,10 +4050,16 @@ fn resolve_survival_pairwise_plan(
         MultiplicityProcedure::Bonferroni
         | MultiplicityProcedure::Sidak
         | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
         | MultiplicityProcedure::HolmSidak
         | MultiplicityProcedure::BenjaminiHochbergFdr
         | MultiplicityProcedure::BenjaminiYekutieliFdr
-        | MultiplicityProcedure::TwoStageBkyFdr => Ok(SurvivalPairwisePlan { pair_indices: all_pairs(), procedure: requested, note: None }),
+        | MultiplicityProcedure::TwoStageBkyFdr => Ok(SurvivalPairwisePlan {
+            pair_indices: all_pairs(),
+            procedure: requested,
+            note: crate::multiplicity::positive_dependence_note(requested).map(str::to_owned),
+        }),
         other => {
             let name = match other {
                 MultiplicityProcedure::TukeyKramer => "Tukey-Kramer",

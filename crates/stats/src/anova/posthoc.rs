@@ -2026,6 +2026,8 @@ pub(in crate::anova) fn is_contrast_count_multiplicity_method(method: Multiplici
             | MultiplicityMethod::Sidak
             | MultiplicityMethod::HolmSidak
             | MultiplicityMethod::HolmBonferroni
+            | MultiplicityMethod::Hochberg
+            | MultiplicityMethod::Hommel
             | MultiplicityMethod::TamhaneT2
             | MultiplicityMethod::DunnettT3
             | MultiplicityMethod::BenjaminiHochbergFdr

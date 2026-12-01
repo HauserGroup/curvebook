@@ -30,8 +30,12 @@
 //!   and/or variances: a Monte Carlo study. *Journal of Educational Statistics*, 1(2), 113-125.
 //! - Holland, B. S., & Copenhaver, M. D. (1987). An improved sequentially rejective Bonferroni test
 //!   procedure. *Biometrics*, 43(2), 417-423. doi:10.2307/2531823.
+//! - Hochberg, Y. (1988). A sharper Bonferroni procedure for multiple tests of significance.
+//!   *Biometrika*, 75(4), 800-803. doi:10.2307/2336325.
 //! - Holm, S. (1979). A simple sequentially rejective multiple test procedure. *Scandinavian Journal
 //!   of Statistics*, 6(2), 65-70.
+//! - Hommel, G. (1988). A stagewise rejective multiple test procedure based on a modified Bonferroni
+//!   test. *Biometrika*, 75(2), 383-386. doi:10.2307/2336190.
 //! - Hsu, J. C. (1996). *Multiple Comparisons: Theory and Methods*. Chapman & Hall.
 //! - Keuls, M. (1952). The use of the "studentized range" in connection with an analysis of
 //!   variance. *Euphytica*, 1(2), 112-122. doi:10.1007/BF01908269.
@@ -42,8 +46,15 @@
 //! - Newman, D. (1939). The distribution of range in samples from a normal population, expressed in
 //!   terms of an independent estimate of standard deviation. *Biometrika*, 31(1-2), 20-30.
 //!   doi:10.1093/biomet/31.1-2.20.
+//! - Sarkar, S. K., & Chang, C. K. (1997). The Simes method for multiple hypothesis testing with
+//!   positively dependent test statistics. *Journal of the American Statistical Association*,
+//!   92(440), 1601-1608. doi:10.2307/2965431.
+//! - Sarkar, S. K. (1998). Some probability inequalities for ordered MTP2 random variables: a proof
+//!   of the Simes conjecture. *Annals of Statistics*, 26(2), 494-504. doi:10.1214/aos/1028144846.
 //! - Scheffé, H. (1953). A method for judging all contrasts in the analysis of variance.
 //!   *Biometrika*, 40(1/2), 87-104. `doi:10.1093/biomet/40.1-2.87`.
+//! - Shaffer, J. P. (1995). Multiple hypothesis testing. *Annual Review of Psychology*, 46,
+//!   561-584. doi:10.1146/annurev.ps.46.020195.003021.
 //! - Šidák, Z. (1967). Rectangular confidence regions for the means of multivariate normal
 //!   distributions. *Journal of the American Statistical Association*, 62(318), 626-633.
 //! - Tamhane, A. C. (1979). A comparison of procedures for multiple comparisons of means with
@@ -51,6 +62,8 @@
 //!   doi:10.1080/01621459.1979.10482541.
 //! - Tukey, J. W. (1953). *The Problem of Multiple Comparisons*. Unpublished manuscript, Princeton
 //!   University (reprinted in *The Collected Works of John W. Tukey*, Vol. VIII, 1994).
+//! - Wright, S. P. (1992). Adjusted P-values for simultaneous inference. *Biometrics*, 48(4),
+//!   1005-1013. doi:10.2307/2532694.
 //! - Zar, J. H. (2010). *Biostatistical Analysis* (5th ed.). Pearson Prentice Hall.
 
 use curvebook_math::SafeClamp;
@@ -83,6 +96,10 @@ pub enum MultiplicityProcedure {
     HolmSidak,
     /// Holm–Bonferroni step-down sequential FWER procedure (Holm 1979).
     HolmBonferroni,
+    /// Hochberg step-up sequential FWER procedure valid under independence or positive dependence (Hochberg 1988; Wright 1992; Sarkar & Chang 1997).
+    Hochberg,
+    /// Hommel closed-testing FWER procedure based on Simes' test, valid under independence or positive dependence (Hommel 1988; Wright 1992; Sarkar 1998).
+    Hommel,
     /// Dunnett many-to-one multivariate *t* comparison against `control_column` (FWER; Dunnett 1955).
     Dunnett {
         /// Zero-based group/dataset index designated as the shared control arm.
@@ -134,6 +151,8 @@ impl From<MultiplicityMethod> for MultiplicityProcedure {
             MultiplicityMethod::Bonferroni => Self::Bonferroni,
             MultiplicityMethod::HolmSidak => Self::HolmSidak,
             MultiplicityMethod::HolmBonferroni => Self::HolmBonferroni,
+            MultiplicityMethod::Hochberg => Self::Hochberg,
+            MultiplicityMethod::Hommel => Self::Hommel,
             MultiplicityMethod::FisherLsd => Self::FisherLsd,
             MultiplicityMethod::Scheffe => Self::Scheffe,
             MultiplicityMethod::DunnettT3 => Self::DunnettT3,
@@ -433,6 +452,127 @@ fn step_down_adjust_finite(raw_p: &[f64], sidak: bool) -> Vec<f64> {
     out
 }
 
+/// Step-up Hochberg adjusted *p*-values (monotone, `>= raw_p`, and `<= Holm`); Hochberg (1988);
+/// Wright (1992).
+///
+/// Sorted ascending, `p_adj_(i) = min(1, min_{j >= i} (m - j + 1) * p_(j))` (running minimum
+/// from the largest *p*-value down). Controls FWER under independent or positively dependent
+/// tests (Sarkar & Chang 1997; Sarkar 1998); use [`adjust_holm_bonferroni`] under arbitrary
+/// dependence. Non-finite entries (`NaN`, `±Inf`) remain `NaN` and are excluded from `m`.
+#[must_use]
+pub fn adjust_hochberg(raw_p: &[f64]) -> Vec<f64> {
+    with_finite_pvalues(raw_p, hochberg_adjust_finite)
+}
+
+fn hochberg_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
+    let m = raw_p.len();
+    if m == 0 {
+        return Vec::new();
+    }
+    let mut order: Vec<(usize, f64)> = raw_p.iter().copied().enumerate().map(|(i, p)| (i, p.clamp_or_lo(0.0, 1.0))).collect();
+    order.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+    let mut out = vec![1.0_f64; m];
+    let mut running_min = 1.0_f64;
+    for (rank, &(orig_idx, p)) in order.iter().enumerate().rev() {
+        let mult = (m - rank) as f64;
+        let cand = (p * mult).min(1.0);
+        running_min = running_min.min(cand);
+        if let Some(slot) = out.get_mut(orig_idx) {
+            *slot = running_min.max(p).min(1.0);
+        }
+    }
+    out
+}
+
+/// Closed-testing Hommel adjusted *p*-values based on Simes' intersection test (monotone,
+/// `>= raw_p`, and `<= Hochberg <= Holm`); Hommel (1988); Wright (1992).
+///
+/// For sorted ascending `p_(1) <= ... <= p_(m)`, the adjusted *p*-value for hypothesis `r` is
+/// the maximum Simes *p*-value over all index subsets `I` containing `r`. For subset size
+/// `j in 1..=m`, the maximizing subset containing `r` is `{m - j + 1, ..., m}` when
+/// `r >= m - j + 1` (yielding `c_j = min_{1 <= k <= j} j * p_(m - j + k) / k`) and
+/// `{r} U {m - j + 2, ..., m}` when `r < m - j + 1` (yielding `min(j * p_(r), d_j)` where
+/// `d_j = min_{2 <= k <= j} j * p_(m - j + k) / k`). Controls FWER under independent or
+/// positively dependent tests (Sarkar & Chang 1997; Sarkar 1998); use [`adjust_holm_bonferroni`]
+/// under arbitrary dependence. Non-finite entries (`NaN`, `±Inf`) remain `NaN` and are excluded
+/// from `m`.
+#[must_use]
+pub fn adjust_hommel(raw_p: &[f64]) -> Vec<f64> {
+    with_finite_pvalues(raw_p, hommel_adjust_finite)
+}
+
+fn hommel_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
+    let m = raw_p.len();
+    if m == 0 {
+        return Vec::new();
+    }
+    let mut order: Vec<(usize, f64)> = raw_p.iter().copied().enumerate().map(|(i, p)| (i, p.clamp_or_lo(0.0, 1.0))).collect();
+    order.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+    let mut sorted_adj: Vec<f64> = order.iter().map(|&(_, p)| p).collect();
+    let mut c_by_start = vec![0.0_f64; m];
+    if let Some(&(_, p_last)) = order.last()
+        && let Some(slot) = c_by_start.last_mut()
+    {
+        *slot = p_last;
+    }
+
+    for j in 2..=m {
+        let start = m - j;
+        let jf = j as f64;
+        let mut d_j = f64::INFINITY;
+        for k in 2..=j {
+            if let Some(&(_, pk)) = order.get(start + k - 1) {
+                d_j = d_j.min(jf * pk / (k as f64));
+            }
+        }
+        let c_j = order.get(start).map_or(d_j, |&(_, p_start)| (jf * p_start).min(d_j));
+        if let Some(slot) = c_by_start.get_mut(start) {
+            *slot = c_j;
+        }
+        for r in 0..start {
+            if let (Some(&(_, pr)), Some(adj_r)) = (order.get(r), sorted_adj.get_mut(r)) {
+                let cand = (jf * pr).min(d_j);
+                if cand > *adj_r {
+                    *adj_r = cand;
+                }
+            }
+        }
+    }
+
+    let mut prefix_max_c = 0.0_f64;
+    for (r, adj_r) in sorted_adj.iter_mut().enumerate() {
+        if let Some(&c_val) = c_by_start.get(r) {
+            prefix_max_c = prefix_max_c.max(c_val);
+        }
+        *adj_r = (*adj_r).max(prefix_max_c).clamp_or_lo(0.0, 1.0);
+    }
+
+    let mut out = vec![0.0_f64; m];
+    for (&(orig_idx, _), adj) in order.iter().zip(sorted_adj) {
+        if let Some(slot) = out.get_mut(orig_idx) {
+            *slot = adj;
+        }
+    }
+    out
+}
+
+/// Dependence-assumption note for Hochberg (1988) and Hommel (1988) step-up FWER procedures
+/// (Sarkar & Chang 1997; Sarkar 1998), directing users to Holm or Benjamini–Yekutieli otherwise.
+#[must_use]
+pub const fn positive_dependence_note(procedure: MultiplicityProcedure) -> Option<&'static str> {
+    match procedure {
+        MultiplicityProcedure::Hochberg => Some(
+            "Hochberg's step-up FWER procedure assumes independent or positively dependent tests (Sarkar & Chang 1997; Sarkar 1998); use Holm–Bonferroni (FWER) or Benjamini–Yekutieli (FDR) under arbitrary or negative dependence.",
+        ),
+        MultiplicityProcedure::Hommel => Some(
+            "Hommel's closed-testing FWER procedure assumes independent or positively dependent tests (Sarkar & Chang 1997; Sarkar 1998); use Holm–Bonferroni (FWER) or Benjamini–Yekutieli (FDR) under arbitrary or negative dependence.",
+        ),
+        _ => None,
+    }
+}
+
 /// Benjamini–Hochberg (BH) step-up FDR *q*-values (monotone and `>= raw_p`); Benjamini & Hochberg (1995).
 ///
 /// `q_(i) = min_{j >= i} min(1, m * p_(j) / j)` (running minimum from the largest *p*-value down).
@@ -543,6 +683,8 @@ pub fn adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, threshol
         | MultiplicityProcedure::LinearTrend => (adjust_bonferroni(raw_p), false),
         MultiplicityProcedure::Sidak | MultiplicityProcedure::TamhaneT2 => (adjust_sidak(raw_p), false),
         MultiplicityProcedure::HolmBonferroni => (adjust_holm_bonferroni(raw_p), false),
+        MultiplicityProcedure::Hochberg => (adjust_hochberg(raw_p), false),
+        MultiplicityProcedure::Hommel => (adjust_hommel(raw_p), false),
         MultiplicityProcedure::HolmSidak => (adjust_holm_sidak(raw_p), false),
         MultiplicityProcedure::BenjaminiHochbergFdr => (adjust_benjamini_hochberg(raw_p), true),
         MultiplicityProcedure::BenjaminiYekutieliFdr => (adjust_benjamini_yekutieli(raw_p), true),
@@ -568,7 +710,7 @@ pub fn try_adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, thre
         | MultiplicityProcedure::DunnRankSum
         | MultiplicityProcedure::LinearTrend
         | MultiplicityProcedure::TamhaneT2 => Err(StatsError::IncompatibleAnalysisSpec {
-            expected: "raw p-value multiplicity procedure (None, Bonferroni, Sidak, HolmBonferroni, HolmSidak, BenjaminiHochbergFdr, BenjaminiYekutieliFdr, or TwoStageBkyFdr)",
+            expected: "raw p-value multiplicity procedure (None, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, BenjaminiHochbergFdr, BenjaminiYekutieliFdr, or TwoStageBkyFdr)",
         }),
         _ => Ok(adjust_p_values(raw_p, procedure, threshold)),
     }
@@ -868,6 +1010,8 @@ fn compare_groups_impl(
         | MultiplicityProcedure::Bonferroni
         | MultiplicityProcedure::HolmSidak
         | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
         | MultiplicityProcedure::FisherLsd
         | MultiplicityProcedure::BenjaminiHochbergFdr
         | MultiplicityProcedure::BenjaminiYekutieliFdr
@@ -1530,6 +1674,8 @@ pub fn compare_dunn_ranks(
         MultiplicityProcedure::Bonferroni
         | MultiplicityProcedure::Sidak
         | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
         | MultiplicityProcedure::HolmSidak
         | MultiplicityProcedure::BenjaminiHochbergFdr
         | MultiplicityProcedure::BenjaminiYekutieliFdr

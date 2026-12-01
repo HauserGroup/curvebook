@@ -1765,6 +1765,8 @@ fn append_welch_multiplicity(
         MultiplicityProcedure::Bonferroni
         | MultiplicityProcedure::Sidak
         | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
         | MultiplicityProcedure::HolmSidak
         | MultiplicityProcedure::FisherLsd
         | MultiplicityProcedure::BenjaminiHochbergFdr
@@ -2102,6 +2104,8 @@ fn append_friedman_multiplicity(
         | MultiplicityProcedure::Bonferroni
         | MultiplicityProcedure::Sidak
         | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
         | MultiplicityProcedure::HolmSidak
         | MultiplicityProcedure::FisherLsd
         | MultiplicityProcedure::Dunnett { .. }

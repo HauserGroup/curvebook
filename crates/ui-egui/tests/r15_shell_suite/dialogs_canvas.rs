@@ -781,4 +781,24 @@ fn r10_10_pvalue_stack_catalog_analyze_and_edit_params_roundtrip() {
         AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::TwoStageBky, threshold: 0.10, column: Some(1) })
     );
     assert_eq!((result_scalar(updated, "TotalInputCount").unwrap(), result_scalar(updated, "TotalDiscoveries").unwrap()), (2.0, 2.0));
+
+    // Verify Hochberg (1988) and Hommel (1988) round-trip through Edit Parameters and emit the dependence note.
+    for method in [PValueStackMethod::Hochberg, PValueStackMethod::Hommel] {
+        let snap2 = app.document().clone();
+        assert!(app.canvas_dialogs.open_edit_parameters(&snap2, &res_id));
+        if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
+            && let AnalysisKind::PValueStack(ps) = &mut spec.kind
+        {
+            ps.method = method;
+            ps.threshold = 0.05;
+            ps.column = Some(0);
+        }
+        dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" })).unwrap();
+        let after = app.document().result_sheet(&res_id).unwrap();
+        assert_eq!(after.analysis.kind, AnalysisKind::PValueStack(PValueStackSpec { method, threshold: 0.05, column: Some(0) }));
+        assert!(
+            after.tabs.iter().flat_map(|t| t.footnotes.iter()).any(|f| f.contains("Sarkar & Chang 1997") && f.contains("Holm")),
+            "expected positive-dependence footnote for {method:?}"
+        );
+    }
 }

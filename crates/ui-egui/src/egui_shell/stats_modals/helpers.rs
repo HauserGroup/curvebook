@@ -498,6 +498,8 @@ pub(super) fn multiplicity_short_label(m: MultiplicityMethod) -> &'static str {
         MultiplicityMethod::Sidak => "Sidak",
         MultiplicityMethod::Bonferroni => "Bonferroni",
         MultiplicityMethod::HolmBonferroni => "Holm-Bonferroni",
+        MultiplicityMethod::Hochberg => "Hochberg",
+        MultiplicityMethod::Hommel => "Hommel",
         MultiplicityMethod::HolmSidak => "Holm-Sidak",
         MultiplicityMethod::DunnettT3 => "Dunnett T3",
         MultiplicityMethod::GamesHowell => "Games-Howell",

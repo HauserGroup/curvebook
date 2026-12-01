@@ -109,7 +109,7 @@ pub fn run_analysis(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<ResultShee
     ) {
         common::enforce_summary_mode_matrix(sheet, &spec.kind)?;
     }
-    match &spec.kind {
+    let mut out = match &spec.kind {
         AnalysisKind::DescriptiveStats(d) => column::run_descriptive_analysis(sheet, spec, d),
         AnalysisKind::OutlierDetection(o) => column::run_outlier_analysis(sheet, spec, *o),
         AnalysisKind::TwoGroupComparison(t) => two_group::run_two_group_analysis(sheet, spec, t),
@@ -149,6 +149,31 @@ pub fn run_analysis(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<ResultShee
         AnalysisKind::CochranMantelHaenszel(cmh) => categorical::run_cmh_analysis(sheet, spec, cmh),
         AnalysisKind::ImportedSnapshot(_) => {
             Err(StatsError::IncompatibleAnalysisSpec { expected: "computed statistical analysis (imported snapshot)" })
+        }
+    }?;
+    attach_positive_dependence_note(&mut out, &spec.kind);
+    Ok(out)
+}
+
+fn attach_positive_dependence_note(out: &mut ResultSheet, kind: &AnalysisKind) {
+    let procedure = match kind {
+        AnalysisKind::OneWayAnova(a) => Some(multiplicity::MultiplicityProcedure::from(a.multiplicity.method)),
+        AnalysisKind::FactorialAnova(f) => Some(multiplicity::MultiplicityProcedure::from(f.multiplicity.method)),
+        AnalysisKind::NestedComparison(n) => Some(multiplicity::MultiplicityProcedure::from(n.multiplicity.method)),
+        AnalysisKind::Ancova(a) => Some(multiplicity::MultiplicityProcedure::from(a.multiplicity.method)),
+        AnalysisKind::MultipleRowTTests(m) => Some(multiplicity::MultiplicityProcedure::from(m.multiplicity.method)),
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            Some(multiplicity::MultiplicityProcedure::from(multiplicity.method))
+        }
+        _ => None,
+    };
+    if let Some(proc) = procedure
+        && let Some(note) = multiplicity::positive_dependence_note(proc)
+    {
+        for tab in &mut out.tabs {
+            if tab.kind == curvebook_doc::ResultTabKind::MultipleComparisons && !tab.footnotes.iter().any(|f| f == note) {
+                tab.footnotes.push(String::from(note));
+            }
         }
     }
 }

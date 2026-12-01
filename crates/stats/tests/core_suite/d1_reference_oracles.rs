@@ -1299,6 +1299,179 @@ fn oracle_multiplicity_tukey_dunnett_sidak_holm_bky_fdr() {
     assert!(bky_q.iter().all(|&v| v.is_finite() && (0.0..=1.0).contains(&v)));
 }
 
+#[test]
+fn d1_oracle_standard_seven_procedures_match_r_4_5_2_and_papers() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, PValueStackMethod, PValueStackSpec, TableArchetype,
+    };
+    use curvebook_stats::multiplicity::{adjust_hochberg, adjust_hommel, adjust_p_values};
+    use curvebook_stats::pvalue_stack::analyze_pvalue_stack;
+    use curvebook_stats::run_analysis;
+
+    // D1 Provenance: black-box R 4.5.2 (2025-10-31) `stats::p.adjust(p, method = ...)` across all
+    // seven standard names (`holm`, `hochberg`, `hommel`, `bonferroni`, `BH`, `fdr`, `BY`), plus
+    // hand-computed Hochberg (1988), Hommel (1988), and Wright (1992) cases.
+    struct OracleCase {
+        name: &'static str,
+        raw: &'static [f64],
+        holm: &'static [f64],
+        hochberg: &'static [f64],
+        hommel: &'static [f64],
+        bonferroni: &'static [f64],
+        bh: &'static [f64],
+        by: &'static [f64],
+    }
+
+    let cases = [
+        OracleCase {
+            name: "hochberg_1988_step_up",
+            raw: &[0.01, 0.02, 0.04, 0.05],
+            holm: &[0.04, 0.06, 0.08, 0.08],
+            hochberg: &[0.04, 0.05, 0.05, 0.05],
+            hommel: &[0.04, 0.05, 0.05, 0.05],
+            bonferroni: &[0.04, 0.08, 0.16, 0.20],
+            bh: &[0.04, 0.04, 0.05, 0.05],
+            by: &[0.08333333333333333, 0.08333333333333333, 0.10416666666666666, 0.10416666666666666],
+        },
+        OracleCase {
+            name: "hommel_1988_strict_improvement_over_hochberg",
+            raw: &[0.01, 0.015, 0.05],
+            holm: &[0.03, 0.03, 0.05],
+            hochberg: &[0.03, 0.03, 0.05],
+            hommel: &[0.0225, 0.03, 0.05],
+            bonferroni: &[0.03, 0.045, 0.15],
+            bh: &[0.0225, 0.0225, 0.05],
+            by: &[0.04125, 0.04125, 0.09166666666666667],
+        },
+        OracleCase {
+            name: "wright_1992_seven_hypotheses",
+            raw: &[0.005, 0.011, 0.025, 0.030, 0.045, 0.20, 0.50],
+            holm: &[0.035, 0.066, 0.125, 0.125, 0.135, 0.40, 0.50],
+            hochberg: &[0.035, 0.066, 0.12, 0.12, 0.135, 0.40, 0.50],
+            hommel: &[0.035, 0.06, 0.09, 0.09, 0.135, 0.40, 0.50],
+            bonferroni: &[0.035, 0.077, 0.175, 0.21, 0.315, 1.0, 1.0],
+            bh: &[0.035, 0.0385, 0.0525, 0.0525, 0.063, 0.23333333333333336, 0.50],
+            by: &[0.09075, 0.099825, 0.136125, 0.136125, 0.16335, 0.605, 1.0],
+        },
+        OracleCase {
+            name: "tied_values",
+            raw: &[0.01, 0.01, 0.04, 0.04, 0.04, 0.25],
+            holm: &[0.06, 0.06, 0.16, 0.16, 0.16, 0.25],
+            hochberg: &[0.05, 0.05, 0.08, 0.08, 0.08, 0.25],
+            hommel: &[0.05, 0.05, 0.08, 0.08, 0.08, 0.25],
+            bonferroni: &[0.06, 0.06, 0.24, 0.24, 0.24, 1.0],
+            bh: &[0.03, 0.03, 0.048, 0.048, 0.048, 0.25],
+            by: &[0.0735, 0.0735, 0.1176, 0.1176, 0.1176, 0.6125],
+        },
+        OracleCase {
+            name: "boundary_zeros_and_ones",
+            raw: &[0.0, 0.0, 0.012, 0.5, 1.0, 1.0],
+            holm: &[0.0, 0.0, 0.048, 1.0, 1.0, 1.0],
+            hochberg: &[0.0, 0.0, 0.048, 1.0, 1.0, 1.0],
+            hommel: &[0.0, 0.0, 0.048, 1.0, 1.0, 1.0],
+            bonferroni: &[0.0, 0.0, 0.072, 1.0, 1.0, 1.0],
+            bh: &[0.0, 0.0, 0.024, 0.75, 1.0, 1.0],
+            by: &[0.0, 0.0, 0.0588, 1.0, 1.0, 1.0],
+        },
+        OracleCase {
+            name: "singleton",
+            raw: &[0.037],
+            holm: &[0.037],
+            hochberg: &[0.037],
+            hommel: &[0.037],
+            bonferroni: &[0.037],
+            bh: &[0.037],
+            by: &[0.037],
+        },
+        OracleCase {
+            name: "unsorted_random_with_ties",
+            raw: &[0.421, 0.0031, 0.019, 0.019, 0.87, 0.0004, 0.048, 0.132, 0.0082, 0.61],
+            holm: &[1.0, 0.0279, 0.133, 0.133, 1.0, 0.004, 0.24, 0.528, 0.0656, 1.0],
+            hochberg: &[0.87, 0.0279, 0.114, 0.114, 0.87, 0.004, 0.24, 0.528, 0.0656, 0.87],
+            hommel: &[0.87, 0.0279, 0.114, 0.114, 0.87, 0.004, 0.24, 0.528, 0.0574, 0.87],
+            bonferroni: &[1.0, 0.031, 0.19, 0.19, 1.0, 0.004, 0.48, 1.0, 0.082, 1.0],
+            bh: &[0.52625, 0.0155, 0.038, 0.038, 0.87, 0.004, 0.08, 0.18857142857142858, 0.027333333333333338, 0.6777777777777778],
+            by: &[
+                1.0,
+                0.04539900793650793,
+                0.11130079365079364,
+                0.11130079365079364,
+                1.0,
+                0.011715873015873016,
+                0.2343174603174603,
+                0.5523197278911565,
+                0.0800584656084656,
+                1.0,
+            ],
+        },
+    ];
+
+    for c in &cases {
+        let holm = adjust_holm_bonferroni(c.raw);
+        let hoch = adjust_hochberg(c.raw);
+        let homm = adjust_hommel(c.raw);
+        let bonf = adjust_bonferroni(c.raw);
+        let bh = adjust_benjamini_hochberg(c.raw);
+        let by = adjust_benjamini_yekutieli(c.raw);
+
+        for (i, &exp) in c.holm.iter().enumerate() {
+            assert_approx_eq(holm[i], exp, 1e-12, 1e-12, &format!("{} holm[{i}]", c.name));
+            assert_approx_eq(hoch[i], c.hochberg[i], 1e-12, 1e-12, &format!("{} hochberg[{i}]", c.name));
+            assert_approx_eq(homm[i], c.hommel[i], 1e-12, 1e-12, &format!("{} hommel[{i}]", c.name));
+            assert_approx_eq(bonf[i], c.bonferroni[i], 1e-12, 1e-12, &format!("{} bonferroni[{i}]", c.name));
+            assert_approx_eq(bh[i], c.bh[i], 1e-12, 1e-12, &format!("{} bh[{i}]", c.name));
+            assert_approx_eq(by[i], c.by[i], 1e-12, 1e-12, &format!("{} by[{i}]", c.name));
+            assert!(homm[i] >= c.raw[i] - 1e-15);
+            assert!(homm[i] <= hoch[i] + 1e-15);
+            assert!(hoch[i] <= holm[i] + 1e-15);
+            assert!(holm[i] <= bonf[i] + 1e-15);
+            assert!(bonf[i] <= 1.0);
+        }
+
+        let ps_hoch = analyze_pvalue_stack(c.raw, PValueStackMethod::Hochberg, 0.05).unwrap();
+        let ps_homm = analyze_pvalue_stack(c.raw, PValueStackMethod::Hommel, 0.05).unwrap();
+        for i in 0..c.raw.len() {
+            assert_approx_eq(ps_hoch.rows[i].adjusted_p_or_q, hoch[i], 1e-12, 1e-12, &format!("{} ps_hoch[{i}]", c.name));
+            assert_approx_eq(ps_homm.rows[i].adjusted_p_or_q, homm[i], 1e-12, 1e-12, &format!("{} ps_homm[{i}]", c.name));
+        }
+    }
+
+    for proc in [
+        MultiplicityProcedure::HolmBonferroni,
+        MultiplicityProcedure::Hochberg,
+        MultiplicityProcedure::Hommel,
+        MultiplicityProcedure::Bonferroni,
+        MultiplicityProcedure::BenjaminiHochbergFdr,
+        MultiplicityProcedure::BenjaminiYekutieliFdr,
+    ] {
+        assert!(adjust_p_values(&[], proc, 0.05).0.is_empty());
+        let with_nan = adjust_p_values(&[0.01, f64::NAN, 0.015, 0.05], proc, 0.05).0;
+        let finite_only = adjust_p_values(&[0.01, 0.015, 0.05], proc, 0.05).0;
+        assert!(with_nan[1].is_nan());
+        assert_approx_eq(with_nan[0], finite_only[0], 1e-12, 1e-12, "nan excluded [0]");
+        assert_approx_eq(with_nan[2], finite_only[1], 1e-12, 1e-12, "nan excluded [2]");
+        assert_approx_eq(with_nan[3], finite_only[2], 1e-12, 1e-12, "nan excluded [3]");
+    }
+
+    let mut col = ColumnTable::new(ColumnDesignHint::default(), 1, 3).unwrap();
+    for (r, p) in [0.01, 0.015, 0.05].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(p);
+    }
+    let sheet = DataSheet::new("ds-dep", "Dep", TableArchetype::Column(col)).unwrap();
+    for method in [PValueStackMethod::Hochberg, PValueStackMethod::Hommel] {
+        let spec =
+            AnalysisSpec::new("res-dep", "ds-dep", AnalysisKind::PValueStack(PValueStackSpec { method, threshold: 0.05, column: None })).unwrap();
+        let res = run_analysis(&sheet, &spec).unwrap();
+        let notes: Vec<&str> = res.tabs.iter().flat_map(|t| t.footnotes.iter().map(String::as_str)).collect();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("Sarkar & Chang 1997") && n.contains("Sarkar 1998") && n.contains("Holm") && n.contains("Benjamini–Yekutieli")),
+            "missing dependence note for {method:?}: {notes:?}"
+        );
+    }
+}
+
 // ============================================================================
 // 9. Contingency (Fisher, Chi2, McNemar, CA Trend, Ratios, Wilson/CP, Kappa) & ROC
 // ============================================================================

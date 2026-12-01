@@ -591,6 +591,10 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     } else if mr.nonparametric {
         cmp_tab.push_footnote("Unpaired nonparametric rows use the Mann-Whitney U test; df is omitted (not applicable) for rank tests.");
     }
+    let dep_note = crate::multiplicity::positive_dependence_note(mr.multiplicity.method.into());
+    if let Some(note) = dep_note {
+        cmp_tab.push_footnote(note);
+    }
     res.tabs.push(cmp_tab.build());
 
     push_scalar(&mut res, "RowsTested", None, entries.len() as f64);
@@ -602,7 +606,10 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         "Multiple row hypothesis testing",
         ChecklistStatus::Pass,
         Some(format!("{discoveries} / {} rows significant at threshold {threshold}", entries.len())),
-        "Per-row test statistics and multiplicity-adjusted P/q values are available for Volcano plotting.",
+        match dep_note {
+            Some(note) => format!("Per-row test statistics and multiplicity-adjusted P/q values are available for Volcano plotting. {note}"),
+            None => String::from("Per-row test statistics and multiplicity-adjusted P/q values are available for Volcano plotting."),
+        },
     ));
     if effective_paired {
         append_listwise_filtered_checklist_and_footnote(&mut res, "Multiple row paired t-tests", inputs.skipped_incomplete_pairs, inputs.kept_pairs);

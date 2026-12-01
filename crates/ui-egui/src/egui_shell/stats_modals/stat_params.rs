@@ -1129,6 +1129,8 @@ fn render_stat_multiplicity_tab(
         ("tukey", "Tukey HSD (all-pairs)", MultiplicityMethod::TukeyHsd),
         ("bonferroni", "Bonferroni (FWER)", MultiplicityMethod::Bonferroni),
         ("holm_bonferroni", tr(tokens.locale, "stat_params.post_hoc.holm_bonferroni_desc"), MultiplicityMethod::HolmBonferroni),
+        ("hochberg", tr(tokens.locale, "stat_params.post_hoc.hochberg_desc"), MultiplicityMethod::Hochberg),
+        ("hommel", tr(tokens.locale, "stat_params.post_hoc.hommel_desc"), MultiplicityMethod::Hommel),
         ("sidak", "Sidak (FWER)", MultiplicityMethod::Sidak),
         ("holm_sidak", "Holm-Sidak (step-down FWER)", MultiplicityMethod::HolmSidak),
         ("duncan", tr(tokens.locale, "stat_params.post_hoc.duncan_desc"), MultiplicityMethod::Duncan),
@@ -1143,7 +1145,9 @@ fn render_stat_multiplicity_tab(
                 m,
                 MultiplicityMethod::TukeyHsd | MultiplicityMethod::Duncan | MultiplicityMethod::Scheffe | MultiplicityMethod::Dunnett { .. }
             ) {
-            ControlEnablement::disabled("Multiple Row t-Tests support Bonferroni, Holm-Bonferroni, Sidak, Holm-Sidak, BH/BKY FDR, or None.")
+            ControlEnablement::disabled(
+                "Multiple Row t-Tests support Bonferroni, Holm-Bonferroni, Hochberg, Hommel, Sidak, Holm-Sidak, BH/BKY/BY FDR, or None.",
+            )
         } else {
             r1b_post_hoc_option_enabled(ep.assume_gaussian, reml_active, m)
         };

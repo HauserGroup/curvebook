@@ -502,7 +502,7 @@ pub fn fit_general_ancova(
                 | MultiplicityMethod::LinearTrend
         ) {
             return Err(StatsError::IncompatibleAnalysisSpec {
-                expected: "ANCOVA pooled-covariance pairwise multiplicity procedure (None, TukeyHsd, Dunnett, Bonferroni, Sidak, HolmBonferroni, HolmSidak, NewmanKeuls, Duncan, FisherLsd, or FDR)",
+                expected: "ANCOVA pooled-covariance pairwise multiplicity procedure (None, TukeyHsd, Dunnett, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, NewmanKeuls, Duncan, FisherLsd, or FDR)",
             });
         }
         let pairs = collect_factor_pairs(k, multiplicity, |a, b| {
@@ -1098,6 +1098,9 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         mc_tab.id = String::from("ancova-posthoc");
         if let Some(ref note) = res.pairwise_note {
             mc_tab.footnotes.push(note.clone());
+        }
+        if let Some(note) = crate::multiplicity::positive_dependence_note(ancova_spec.multiplicity.method.into()) {
+            mc_tab.footnotes.push(String::from(note));
         }
         out.tabs.push(mc_tab);
         for d in &res.pairwise_comparisons {

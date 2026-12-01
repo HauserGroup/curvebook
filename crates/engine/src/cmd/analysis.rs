@@ -184,8 +184,8 @@ static SPECS: &[CommandSpec] = &command_specs!(
         id: "stats.pvalueStack",
         label: "Analyze a Stack of P Values",
         menu_path: "Analyze/Column Analyses/Analyze a Stack of P Values",
-        summary: "Adjust a column stack of raw P values across 7 FWER/FDR multiplicity procedures and report discoveries.",
-        beginner: "Adjusts a column of P values using Bonferroni, Holm, Šídák, Holm-Šídák, Benjamini-Hochberg, BKY two-stage, or Benjamini-Yekutieli.",
+        summary: "Adjust a column stack of raw P values across 9 FWER/FDR multiplicity procedures and report discoveries.",
+        beginner: "Adjusts a column of P values using Bonferroni, Holm, Hochberg, Hommel, Šídák, Holm-Šídák, Benjamini-Hochberg, BKY two-stage, or Benjamini-Yekutieli (short aliases: `bonferroni`, `holm`, `hochberg`, `hommel`, `BH`, `fdr`, `BY`).",
         effects: Effects::MUTATES_DOCUMENT,
         input_schema: schema_stats_pvalue_stack,
         enabled: has_analyzable_data_sheet,
@@ -434,7 +434,7 @@ fn schema_analysis_base(summary: &str, include_fit_extras: bool, include_stats_e
     ];
     if include_stats_extras {
         props.extend([
-            ("multiplicity", n_str("Post-hoc multiplicity adjustment method")),
+            ("multiplicity", n_str("Post-hoc multiplicity adjustment method (including short aliases `holm`, `hochberg`, `hommel`, `bonferroni`, `BH`, `fdr`, `BY`)")),
             ("repeated_measures", n_str("Repeated-measures matching for factorial ANOVA (`none`, `row`, `column`, `both`)")),
             ("residual_covariance", n_str("REML residual covariance structure for repeated-measures ANOVA (`compound_symmetry`, `unstructured`)")),
             ("df_method", n_str("REML denominator degrees-of-freedom method (`kenward_roger`, `satterthwaite`)")),
@@ -579,7 +579,7 @@ fn schema_stats_pvalue_stack() -> Value {
             (
                 "method",
                 n_str(
-                    "Multiplicity procedure (`bonferroni`, `holm`, `sidak`, `holm_sidak`, `benjamini_hochberg`, `two_stage_bky`, `benjamini_yekutieli`)",
+                    "Multiplicity procedure (`bonferroni`, `holm`, `hochberg`, `hommel`, `sidak`, `holm_sidak`, `benjamini_hochberg` / `BH` / `fdr`, `two_stage_bky`, `benjamini_yekutieli` / `BY`)",
                 ),
             ),
             ("threshold", n_num("Significance alpha (FWER) or desired FDR Q strictly in (0, 1)", Some(0.0), Some(1.0))),
@@ -2511,7 +2511,7 @@ fn validate_multiplicity_spec_semantics(mult: &MultiplicitySpec, allow_selected_
         }
         if !MultiplicitySpec::supports_selected_pairs(mult.method) {
             return Err(bad_input(
-                "`selected_pairs` is only supported for Bonferroni, Sidak, HolmBonferroni, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
+                "`selected_pairs` is only supported for Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
             ));
         }
         validate_selected_pairs_list(pairs)?;
@@ -2524,7 +2524,7 @@ fn validate_multiplicity_spec_semantics(mult: &MultiplicitySpec, allow_selected_
         }
     } else if mult.control_column.is_some() && !MultiplicitySpec::supports_control_column(mult.method) {
         return Err(bad_input(
-            "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, HolmSidak, DunnRankSum, FisherLsd, DunnettT3, TamhaneT2, or FDR multiplicity methods",
+            "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, DunnettT3, TamhaneT2, or FDR multiplicity methods",
         ));
     }
     Ok(())
@@ -4222,6 +4222,10 @@ fn apply_multiplicity_override(
             mult.selected_pairs = None;
         } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "holm" | "holmbonferroni")) {
             mult.method = MultiplicityMethod::HolmBonferroni;
+        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hochberg" | "hochberg1988")) {
+            mult.method = MultiplicityMethod::Hochberg;
+        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hommel" | "hommel1988")) {
+            mult.method = MultiplicityMethod::Hommel;
         } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "duncan" | "duncanmrt" | "duncanmultiplerange")) {
             mult.method = MultiplicityMethod::Duncan;
             mult.control_column = None;
@@ -4257,7 +4261,7 @@ fn apply_multiplicity_override(
             mult.selected_pairs = None;
         } else {
             return Err(bad_input(
-                "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
+                "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
             ));
         }
     }
@@ -4272,7 +4276,7 @@ fn apply_multiplicity_override(
             mult.control_column = None;
         } else {
             return Err(bad_input(
-                "`selected_pairs` is only supported for Bonferroni, Sidak, HolmBonferroni, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
+                "`selected_pairs` is only supported for Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
             ));
         }
     }

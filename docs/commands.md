@@ -691,8 +691,8 @@ Registered commands: 121
 
 - **Effects:** `MUTATES_DOCUMENT`
 - **Menu:** `Analyze/Column Analyses/Analyze a Stack of P Values`
-- **Summary:** Adjust a column stack of raw P values across 7 FWER/FDR multiplicity procedures and report discoveries.
-- **Beginner note:** Adjusts a column of P values using Bonferroni, Holm, Šídák, Holm-Šídák, Benjamini-Hochberg, BKY two-stage, or Benjamini-Yekutieli.
+- **Summary:** Adjust a column stack of raw P values across 9 FWER/FDR multiplicity procedures and report discoveries.
+- **Beginner note:** Adjusts a column of P values using Bonferroni, Holm, Hochberg, Hommel, Šídák, Holm-Šídák, Benjamini-Hochberg, BKY two-stage, or Benjamini-Yekutieli (short aliases: `bonferroni`, `holm`, `hochberg`, `hommel`, `BH`, `fdr`, `BY`).
 - **Parameters:** `column` (any), `method` (any), `overwrite` (any), `p_value_format` (any), `selected_data_sets` (any), `sheet_id` (any), `source_sheet_id*` (string), `threshold` (any), `title` (any)
 
 ### `stats.run` — Run Statistical Test
