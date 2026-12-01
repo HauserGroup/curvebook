@@ -159,8 +159,12 @@ impl EguiWfHarness {
                             {
                                 host_commands.push((command_id.clone(), params.clone()));
                             }
-                            UiIntent::OpenProjectFile => {
-                                host_commands.push((String::from("project.open"), json!({})));
+                            UiIntent::OpenProjectFile { initial_directory } => {
+                                let params = match initial_directory {
+                                    Some(dir) if !dir.trim().is_empty() => json!({ "directory": dir }),
+                                    _ => json!({}),
+                                };
+                                host_commands.push((String::from("project.open"), params));
                             }
                             _ => remaining.push(intent),
                         }
@@ -628,6 +632,7 @@ fn execute_intercepted_spreadsheet_import_request(
             filter_label: String::from("Spreadsheets (.xlsx, .csv, .tsv)"),
             extensions: vec![String::from("xlsx"), String::from("csv"), String::from("tsv")],
             default_file_name: None,
+            initial_directory: None,
         };
         let Some(path) = adapter.pick(&dialog_req)? else {
             return Ok(());
@@ -847,6 +852,7 @@ fn execute_intercepted_host_file_command(
                 filter_label: String::from("CurveBook, .pzfx, .prism & Data files"),
                 extensions: ["curvebook", "cbtemplate", "prism", "pzfx", "xlsx", "csv", "tsv"].into_iter().map(str::to_owned).collect(),
                 default_file_name: None,
+                initial_directory: params.get("directory").and_then(Value::as_str).map(ToOwned::to_owned),
             };
             let Some(path) = adapter.pick(&req)? else {
                 return Ok(Vec::new());
@@ -885,6 +891,7 @@ fn execute_intercepted_host_file_command(
                     filter_label: tr(&app.locale, "w6.view.shell.filter_project").to_owned(),
                     extensions: vec![String::from("curvebook"), String::from("cbtemplate")],
                     default_file_name: None,
+                    initial_directory: None,
                 };
                 let Some(picked) = adapter.pick(&req)? else {
                     return Ok(Vec::new());
@@ -927,6 +934,7 @@ fn execute_intercepted_host_file_command(
                 filter_label,
                 extensions,
                 default_file_name: None,
+                initial_directory: None,
             };
             let Some(path) = adapter.pick(&req)? else {
                 return Ok(Vec::new());
@@ -967,6 +975,7 @@ fn execute_intercepted_host_file_command(
                 filter_label: String::from("Export All Data Tables"),
                 extensions: Vec::new(),
                 default_file_name: None,
+                initial_directory: None,
             };
             let Some(dir) = adapter.pick(&req)? else {
                 return Ok(Vec::new());
@@ -992,6 +1001,7 @@ fn execute_intercepted_host_file_command(
                 filter_label: tr(&app.locale, "w6.view.shell.filter_xml_project").to_owned(),
                 extensions: vec![String::from("pzfx")],
                 default_file_name: Some(String::from("export.pzfx")),
+                initial_directory: None,
             };
             let Some(path) = adapter.pick(&req)? else {
                 return Ok(Vec::new());
@@ -1015,6 +1025,7 @@ fn execute_intercepted_host_file_command(
                 filter_label: tr(&app.locale, "w6.view.shell.filter_archive").to_owned(),
                 extensions: vec![String::from("prism")],
                 default_file_name: Some(String::from("export.prism")),
+                initial_directory: None,
             };
             let Some(path) = adapter.pick(&req)? else {
                 return Ok(Vec::new());
@@ -1047,6 +1058,7 @@ fn execute_intercepted_host_file_command(
                 filter_label: filter_label.to_owned(),
                 extensions: extensions.iter().map(|s| (*s).to_owned()).collect(),
                 default_file_name: Some(resolved_default.to_owned()),
+                initial_directory: None,
             };
             let Some(path) = adapter.pick(&req)? else {
                 return Ok(Vec::new());

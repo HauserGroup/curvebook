@@ -75,6 +75,7 @@ Save the dataset above as `survival-cohort.csv` and run this `curvebook.batch.v1
         "sheet_id": "km-three-arm",
         "source_sheet_id": "data-1",
         "kind": "survival",
+        "multiplicity": "holm_sidak",
         "title": "Kaplan-Meier (3 Arms)"
       }
     },

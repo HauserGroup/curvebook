@@ -1761,15 +1761,75 @@ fn render_middle_clone_pipeline(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>
     }
 }
 
-fn recent_entry_display_label(raw_path: &str) -> String {
-    let trimmed = raw_path.trim_end_matches(['/', '\\']);
-    if let Some(idx) = trimmed.rfind(['/', '\\'])
-        && let Some(name) = trimmed.get(idx + 1..)
-        && !name.is_empty()
-    {
-        return name.to_owned();
+fn recent_entry_leaf_name(raw_path: &str) -> String {
+    let is_win = raw_path.starts_with(r"\\")
+        || (raw_path.len() >= 3
+            && raw_path.as_bytes()[0].is_ascii_alphabetic()
+            && raw_path.as_bytes()[1] == b':'
+            && matches!(raw_path.as_bytes()[2], b'\\' | b'/'));
+    if is_win {
+        let trimmed = raw_path.trim_end_matches(['\\', '/']);
+        if let Some(idx) = trimmed.rfind(['\\', '/'])
+            && let Some(name) = trimmed.get(idx + 1..)
+            && !name.is_empty()
+        {
+            return name.to_owned();
+        }
+        return raw_path.to_owned();
     }
-    raw_path.to_owned()
+    std::path::Path::new(raw_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .map_or_else(|| raw_path.to_owned(), str::to_owned)
+}
+
+fn recent_entry_parent_hint(raw_path: &str) -> Option<String> {
+    let is_win = raw_path.starts_with(r"\\")
+        || (raw_path.len() >= 3
+            && raw_path.as_bytes()[0].is_ascii_alphabetic()
+            && raw_path.as_bytes()[1] == b':'
+            && matches!(raw_path.as_bytes()[2], b'\\' | b'/'));
+    let parent = if is_win {
+        let trimmed = raw_path.trim_end_matches(['\\', '/']);
+        let idx = trimmed.rfind(['\\', '/'])?;
+        let p = trimmed.get(..idx)?;
+        if p.len() == 2 && p.as_bytes()[1] == b':' {
+            format!("{p}\\")
+        } else {
+            p.to_owned()
+        }
+    } else {
+        std::path::Path::new(raw_path).parent()?.to_str()?.to_owned()
+    };
+    if parent.is_empty() {
+        return None;
+    }
+    let leaf = recent_entry_leaf_name(&parent);
+    if leaf.is_empty() { Some(parent) } else { Some(leaf) }
+}
+
+/// Build display labels for visible recent entries, appending the parent folder name whenever
+/// two entries share the same basename (`PR118-05`).
+fn recent_entry_display_labels(paths: &[String]) -> Vec<String> {
+    let leaves: Vec<String> = paths.iter().map(|p| recent_entry_leaf_name(p)).collect();
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for leaf in &leaves {
+        *counts.entry(leaf.to_ascii_lowercase()).or_insert(0) += 1;
+    }
+    paths
+        .iter()
+        .zip(leaves)
+        .map(|(path, leaf)| {
+            if counts.get(&leaf.to_ascii_lowercase()).copied().unwrap_or(0) > 1
+                && let Some(parent) = recent_entry_parent_hint(path)
+            {
+                format!("{leaf} — {parent}")
+            } else {
+                leaf
+            }
+        })
+        .collect()
 }
 
 fn dispatch_open_file_path(app: &UiApp, state: &mut WelcomeHubEguiState, raw_path: &str, frame_nr: u64, intents: &mut PendingUiIntents) {
@@ -1851,10 +1911,12 @@ fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>,
             }
         });
         ui.add_space(4.0);
-        for (idx, path) in recents.files.iter().take(6).enumerate() {
+        let visible_files: Vec<String> = recents.files.iter().take(6).cloned().collect();
+        let file_labels = recent_entry_display_labels(&visible_files);
+        for (idx, (path, label)) in visible_files.iter().zip(file_labels.iter()).enumerate() {
             let wid = format!("welcome.open.recent_file.{idx}");
-            let label = recent_entry_display_label(path);
-            let clicked = render_pill_button(
+            let a11y_label = format!("{label} ({path})");
+            let clicked = render_recent_pill_button(
                 ui,
                 (content_w - 8.0).max(120.0),
                 tokens,
@@ -1863,13 +1925,15 @@ fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>,
                     widget_id: &wid,
                     role: "button",
                     a11y_role: egui::Role::Button,
-                    label: &label,
+                    label,
                     command_id: None,
                     selected: cx.state.open_file_path_draft.trim() == path,
                     enabled,
                     disabled_reason: None,
                     z_layer,
                 },
+                path,
+                &a11y_label,
             );
             if clicked && enabled {
                 chosen_file = Some(path.clone());
@@ -1890,10 +1954,12 @@ fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>,
             cx.meta,
         );
         ui.add_space(4.0);
-        for (idx, folder) in recents.folders.iter().take(4).enumerate() {
+        let visible_folders: Vec<String> = recents.folders.iter().take(4).cloned().collect();
+        let folder_labels = recent_entry_display_labels(&visible_folders);
+        for (idx, (folder, label)) in visible_folders.iter().zip(folder_labels.iter()).enumerate() {
             let wid = format!("welcome.open.recent_folder.{idx}");
-            let label = recent_entry_display_label(folder);
-            let clicked = render_pill_button(
+            let a11y_label = format!("{label} ({folder})");
+            let clicked = render_recent_pill_button(
                 ui,
                 (content_w - 8.0).max(120.0),
                 tokens,
@@ -1902,13 +1968,15 @@ fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>,
                     widget_id: &wid,
                     role: "button",
                     a11y_role: egui::Role::Button,
-                    label: &label,
+                    label,
                     command_id: None,
                     selected: cx.state.open_file_path_draft.trim() == folder,
                     enabled,
                     disabled_reason: None,
                     z_layer,
                 },
+                folder,
+                &a11y_label,
             );
             if clicked && enabled {
                 chosen_folder = Some(folder.clone());
@@ -1921,8 +1989,11 @@ fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>,
         cx.state.open_file_path_draft = path.clone();
         dispatch_open_file_path(cx.app, cx.state, &path, ui.ctx().cumulative_frame_nr(), cx.intents);
     } else if let Some(folder) = chosen_folder {
-        cx.state.open_file_path_draft = folder;
+        cx.state.open_file_path_draft = folder.clone();
         cx.state.open_file_error = None;
+        cx.state.open_file_request_count = cx.state.open_file_request_count.saturating_add(1);
+        begin_pending_open(cx.app, cx.state, ui.ctx().cumulative_frame_nr(), false);
+        cx.intents.push(UiIntent::OpenProjectFile { initial_directory: Some(folder) });
     }
 }
 
@@ -2235,11 +2306,14 @@ fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHubEguiState,
                 return;
             }
             let trimmed = state.open_file_path_draft.trim().to_owned();
-            if trimmed.is_empty() {
+            let is_ordinary_folder = !trimmed.is_empty()
+                && (app.recent_items().folders.iter().any(|f| f == &trimmed)
+                    || (std::path::Path::new(&trimmed).is_dir() && !std::path::Path::new(&trimmed).join("manifest.json").is_file()));
+            if trimmed.is_empty() || is_ordinary_folder {
                 state.open_file_error = None;
                 state.open_file_request_count = state.open_file_request_count.saturating_add(1);
                 begin_pending_open(app, state, frame_nr, false);
-                intents.push(UiIntent::OpenProjectFile);
+                intents.push(UiIntent::OpenProjectFile { initial_directory: (!trimmed.is_empty()).then_some(trimmed) });
             } else {
                 dispatch_open_file_path(app, state, &trimmed, frame_nr, intents);
             }
@@ -3473,6 +3547,50 @@ fn render_pill_button(ui: &mut egui::Ui, max_w: f32, tokens: &Tokens, meta: &mut
     clicked
 }
 
+fn render_recent_pill_button(
+    ui: &mut egui::Ui,
+    max_w: f32,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: LabelSpec<'_>,
+    full_path: &str,
+    a11y_label: &str,
+) -> bool {
+    let (_, clicked) = super::ui_kit::styled_button_with_a11y_label(
+        ui,
+        tokens,
+        meta,
+        super::ui_kit::StyledButtonSpec {
+            widget_id: spec.widget_id,
+            role: spec.role,
+            a11y_role: spec.a11y_role,
+            a11y_selectable: true,
+            label: spec.label,
+            tooltip: Some(full_path),
+            command_id: spec.command_id,
+            width: super::ui_kit::ButtonWidth::Fixed(max_w.max(28.0)),
+            height: tokens.metrics.min_hit_target_pt,
+            font_size: tokens.metrics.font_ui_small_pt,
+            radius: tokens.metrics.radius_md,
+            text_align: super::ui_kit::ButtonTextAlign::Left(6.0),
+            break_anywhere: false,
+            primary: false,
+            selected: spec.selected,
+            enabled: spec.enabled,
+            accent_text_when_selected: true,
+            border_override: None,
+            value: Some(json!({ "selected": spec.selected, "path": full_path })),
+            disabled_reason: spec.disabled_reason,
+            z_layer: spec.z_layer,
+            skip_offscreen: true,
+            clip_interact_to_viewport: false,
+            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+        },
+        Some(a11y_label),
+    );
+    clicked
+}
+
 fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ActionButtonSpec<'_>) -> bool {
     let (_, clicked) = super::ui_kit::styled_button(
         ui,
@@ -4094,11 +4212,24 @@ mod sample_error_tests {
         assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_folder.0").is_some());
         assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_folder.1").is_some());
 
-        // 3. Clicking a recent folder populates `open_file_path_draft` with that folder path.
+        // 3. Clicking a recent folder populates `open_file_path_draft` and requests the native picker
+        // starting in that directory (`PR118-03`).
+        let before_reqs = driver.state().egui_views.welcome_hub.open_file_request_count;
         driver.click_widget_id("welcome.open.recent_folder.0").unwrap();
         assert_eq!(driver.state().egui_views.welcome_hub.open_file_path_draft, "/lab/archive");
+        assert!(driver.state().egui_views.welcome_hub.open_file_request_count > before_reqs);
 
-        // 4. Clicking Clear clears both recent files and folders via `UiIntent::ClearRecentItems`.
+        // 4. Colliding recent file basenames include their parent folder in visible labels (`PR118-05`).
+        driver.state_mut().record_recent_file("/lab/run_a/Results.curvebook");
+        driver.state_mut().record_recent_file("/lab/run_b/Results.curvebook");
+        driver.run_settled();
+        let lbl0 = driver.frame_meta().find_by_widget_id("welcome.open.recent_file.0").unwrap().label.clone();
+        let lbl1 = driver.frame_meta().find_by_widget_id("welcome.open.recent_file.1").unwrap().label.clone();
+        assert_ne!(lbl0, lbl1, "colliding recent filenames must be disambiguated");
+        assert!(lbl0.contains("run_b"), "expected parent folder in `{lbl0}`");
+        assert!(lbl1.contains("run_a"), "expected parent folder in `{lbl1}`");
+
+        // 5. Clicking Clear clears both recent files and folders via `UiIntent::ClearRecentItems`.
         driver.click_widget_id("welcome.open.recent_clear").unwrap();
         assert!(driver.state().recent_items().is_empty());
         assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_empty").is_some());

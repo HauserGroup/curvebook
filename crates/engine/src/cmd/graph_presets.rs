@@ -147,6 +147,24 @@ impl GraphPresetOptions {
             params.insert(String::from("survival_error_display"), val);
         }
     }
+
+    /// Return the JSON pointer of the first explicit series-level override, if any.
+    #[must_use]
+    pub const fn first_series_override_pointer(&self) -> Option<&'static str> {
+        if self.summary_measure.is_some() {
+            Some("/summary_measure")
+        } else if self.error_bar_metric.is_some() {
+            Some("/error_bar_metric")
+        } else if self.survival_metric.is_some() {
+            Some("/survival_metric")
+        } else if self.survival_staircase.is_some() {
+            Some("/survival_staircase")
+        } else if self.survival_error_display.is_some() {
+            Some("/survival_error_display")
+        } else {
+            None
+        }
+    }
 }
 
 /// Named compile-time [`GraphPreset`] constants backing both [`GRAPH_PRESETS`] and desktop UI cards.
@@ -613,7 +631,7 @@ impl GraphPreset {
                     line_color: color,
                     stroke_width_pt: 1.5,
                     show_censored_ticks: true,
-                    show_greenwood_ci: error_display.is_some(),
+                    show_greenwood_ci: matches!(error_display, Some(ErrorBarMetric::ConfidenceInterval95)),
                     ci_dashed: true,
                     display_metric: options.survival_metric.unwrap_or_default(),
                     staircase: options.survival_staircase.unwrap_or(true),
@@ -731,12 +749,23 @@ pub fn validate_graph_preset_options(preset: &GraphPreset, resolved_kind: GraphK
         )
         .with_remediation("Remove `survival_staircase` or select `survival.km`."));
     }
-    if options.survival_error_display.is_some() && !preset.supports_survival_options {
-        return Err(bad_input_ptr(
-            "/survival_error_display",
-            format!("`survival_error_display` is only supported for survival graphs (preset `{}` resolved to `{resolved_kind:?}`)", preset.id),
-        )
-        .with_remediation("Remove `survival_error_display` or select `survival.km`."));
+    if let Some(err_opt) = options.survival_error_display {
+        if !preset.supports_survival_options {
+            return Err(bad_input_ptr(
+                "/survival_error_display",
+                format!("`survival_error_display` is only supported for survival graphs (preset `{}` resolved to `{resolved_kind:?}`)", preset.id),
+            )
+            .with_remediation("Remove `survival_error_display` or select `survival.km`."));
+        }
+        if let Some(metric) = err_opt
+            && !matches!(metric, ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95)
+        {
+            return Err(bad_input_ptr(
+                "/survival_error_display",
+                format!("unsupported `survival_error_display` metric `{metric:?}` for Kaplan-Meier survival curves"),
+            )
+            .with_remediation("Use `Sem`, `ConfidenceInterval95`, or `none` for `survival_error_display`."));
+        }
     }
     Ok(())
 }
@@ -752,9 +781,36 @@ pub fn apply_graph_preset(
     options: &GraphPresetOptions,
     reset_series_style: bool,
 ) {
+    apply_graph_preset_inner(spec, preset, resolved_kind, options, reset_series_style, true);
+}
+
+/// Apply a legacy kind-only `graph.setKind` (without an explicit `option_id`), preserving existing
+/// `grouped_arrangement` and `histogram` mode settings unless explicitly supplied in `options`.
+pub fn apply_graph_kind_only(
+    spec: &mut GraphSpec,
+    preset: &GraphPreset,
+    resolved_kind: GraphKind,
+    options: &GraphPresetOptions,
+    reset_series_style: bool,
+) {
+    apply_graph_preset_inner(spec, preset, resolved_kind, options, reset_series_style, false);
+}
+
+fn apply_graph_preset_inner(
+    spec: &mut GraphSpec,
+    preset: &GraphPreset,
+    resolved_kind: GraphKind,
+    options: &GraphPresetOptions,
+    reset_series_style: bool,
+    apply_preset_defaults: bool,
+) {
     spec.kind = resolved_kind;
 
-    let effective_arrangement = options.grouped_arrangement.or(preset.grouped_arrangement);
+    let effective_arrangement = if apply_preset_defaults {
+        options.grouped_arrangement.or(preset.grouped_arrangement)
+    } else {
+        options.grouped_arrangement
+    };
     if matches!(resolved_kind, GraphKind::Grouped | GraphKind::Contingency)
         && let Some(arr) = effective_arrangement
     {
@@ -762,10 +818,20 @@ pub fn apply_graph_preset(
     }
 
     if resolved_kind == GraphKind::Histogram {
-        if let Some(style) = options.histogram_display_style.or_else(|| preset.histogram.map(|h| h.display_style)) {
+        let style = if apply_preset_defaults {
+            options.histogram_display_style.or_else(|| preset.histogram.map(|h| h.display_style))
+        } else {
+            options.histogram_display_style
+        };
+        if let Some(style) = style {
             spec.histogram.display_style = style;
         }
-        if let Some(cum) = options.histogram_cumulative.or_else(|| preset.histogram.map(|h| h.cumulative)) {
+        let cum = if apply_preset_defaults {
+            options.histogram_cumulative.or_else(|| preset.histogram.map(|h| h.cumulative))
+        } else {
+            options.histogram_cumulative
+        };
+        if let Some(cum) = cum {
             spec.histogram.cumulative = cum;
         }
     }
@@ -774,7 +840,12 @@ pub fn apply_graph_preset(
         return;
     }
 
-    let supports_eb = preset.supports_error_bars_for(resolved_kind, effective_arrangement);
+    let arr_for_eb = if matches!(resolved_kind, GraphKind::Grouped | GraphKind::Contingency) {
+        Some(spec.grouped_arrangement)
+    } else {
+        effective_arrangement
+    };
+    let supports_eb = preset.supports_error_bars_for(resolved_kind, arr_for_eb);
     let resolved_y_error_bars = match options.error_bar_metric {
         Some(None) => None,
         Some(Some(metric)) if supports_eb => Some(ErrorBarSpec { metric, ..ErrorBarSpec::default() }),

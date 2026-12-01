@@ -57,15 +57,15 @@ impl ClipboardBundle {
             return Err(String::from("scene dimensions must be finite and positive"));
         }
 
-        let scale = f64::from(dpi) / 72.0;
-        let width_px = (scene.width_pt * scale).round().clamp_or_lo(1.0, 8192.0) as u32;
-        let height_px = (scene.height_pt * scale).round().clamp_or_lo(1.0, 8192.0) as u32;
+        let target = RenderTargetSpec::from_scene_capped(scene, None, None, dpi);
+        let width_px = target.width_px;
+        let height_px = target.height_px;
+        let effective_dpi = target.dpi;
 
         let pdf_opts = PdfExportOptions { title: Some(scene.title.clone()), ..PdfExportOptions::default() };
         let pdf_bytes = render_pdf(scene, &pdf_opts).map_err(|err| format!("clipboard PDF encode failed: {err}"))?;
         let svg = render_svg(scene, &SvgExportOptions::default()).map_err(|err| format!("clipboard SVG encode failed: {err}"))?;
-        let raster =
-            render_scene(scene, RenderTargetSpec { width_px, height_px, dpi }).map_err(|err| format!("clipboard raster render failed: {err}"))?;
+        let raster = render_scene(scene, target).map_err(|err| format!("clipboard raster render failed: {err}"))?;
         let png_bytes = encode_png(&raster).map_err(|err| format!("clipboard PNG encode failed: {err}"))?;
         let tiff_bytes = Some(encode_tiff(&raster, TiffCompression::Deflate).map_err(|err| format!("clipboard TIFF encode failed: {err}"))?);
         let html = build_html_clipboard_wrapper(&scene.title, &png_bytes, &svg, scene.width_pt, scene.height_pt);
@@ -82,7 +82,7 @@ impl ClipboardBundle {
             height_pt: scene.height_pt,
             width_px,
             height_px,
-            dpi,
+            dpi: effective_dpi,
         })
     }
 
@@ -606,6 +606,9 @@ pub struct NativeFileDialogRequest {
     pub filter_label: String,
     pub extensions: Vec<String>,
     pub default_file_name: Option<String>,
+    /// Optional starting directory for the native file picker (`PR118-03`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_directory: Option<String>,
 }
 
 /// Injectable OS file-dialog backend used by the desktop host and human-path tests (`R10.30`).
@@ -1196,14 +1199,17 @@ Write-Output $wrote
 }
 
 #[cfg(all(not(target_arch = "wasm32"), all(unix, not(target_os = "macos"))))]
-fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
+fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, _flavors: &[&str]) -> Result<OsAdapterStatus, String> {
     if os_pasteboard_write_candidates().is_empty() {
         return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
     }
 
-    let mime_payloads: [(&str, &[u8]); 3] =
-        [("image/png", &bundle.png_bytes), ("application/pdf", &bundle.pdf_bytes), ("image/svg+xml", bundle.svg.as_bytes())];
-    for (mime, bytes) in mime_payloads {
+    let mime_payloads: [(&str, &str, &[u8]); 3] = [
+        ("image/png", "png", &bundle.png_bytes),
+        ("application/pdf", "pdf", &bundle.pdf_bytes),
+        ("image/svg+xml", "svg", bundle.svg.as_bytes()),
+    ];
+    for (mime, flavor, bytes) in mime_payloads {
         if bytes.is_empty() {
             continue;
         }
@@ -1218,7 +1224,7 @@ fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]
             if let Ok(Some(_output)) = spawn_candidate_discard_output(candidate, Some(bytes)) {
                 return Ok(OsAdapterStatus::submitted(
                     candidate.program.clone(),
-                    format!("wrote {} bytes as {mime} (flavors: {})", bytes.len(), flavors.join(", ")),
+                    format!("wrote {} bytes as {mime} (flavor: {flavor})", bytes.len()),
                 ));
             }
         }
@@ -2415,6 +2421,14 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
         assert!(!status.available);
         assert_eq!(status.availability, super::OsAdapterAvailability::Unavailable);
         assert!(!status.detail.contains("curvebook-figure"));
+
+        // PR121-02: wide scene at 300 DPI scales uniformly via RenderTargetSpec::from_scene_capped
+        // and reports the effective DPI rather than distorting the aspect ratio.
+        let wide_scene = curvebook_chart::ChartScene::new("g-wide", "Wide", 2048.0, 144.0, None);
+        let wide_bundle = super::ClipboardBundle::from_scene(&wide_scene, 300)?;
+        assert_eq!(wide_bundle.width_px, 8192);
+        assert_eq!(wide_bundle.height_px, 576);
+        assert_eq!(wide_bundle.dpi, 288);
         Ok(())
     }
 }

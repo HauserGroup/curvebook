@@ -731,6 +731,52 @@ fn count_rm_active_cells(
     (observed, total)
 }
 
+/// Classify whether a [`curvebook_doc::GroupedTable`] has incomplete/partial repeated-measures
+/// subjects under the exact active-row, active-column, and active-subcolumn rules used by
+/// [`run_factorial_anova`] (`PR123-02`).
+#[must_use]
+pub fn grouped_rm_has_incomplete_subjects(
+    grouped: &curvebook_doc::GroupedTable,
+    selected_data_sets: &[usize],
+    repeated_measures: RepeatedMeasuresDesign,
+) -> bool {
+    if repeated_measures == RepeatedMeasuresDesign::None {
+        return false;
+    }
+    let SubcolumnMode::RawReplicates(n_subs) = grouped.subcolumn_mode else {
+        return false;
+    };
+    let selected_cols: Vec<usize> = if selected_data_sets.is_empty() {
+        (0..grouped.data_sets.len()).collect()
+    } else {
+        selected_data_sets.iter().copied().filter(|&i| i < grouped.data_sets.len()).collect()
+    };
+    if selected_cols.len() < 2 {
+        return false;
+    }
+    let active_rows = active_grouped_rows(grouped, &selected_cols);
+    if active_rows.is_empty() {
+        return false;
+    }
+    let active_cols = active_grouped_cols(grouped, &selected_cols, &active_rows);
+    if active_cols.len() < 2 {
+        return false;
+    }
+    let active_subs = active_grouped_subs(grouped, &active_rows, &active_cols, n_subs);
+    if active_subs.is_empty() {
+        return false;
+    }
+    let is_split_plot =
+        matches!(repeated_measures, RepeatedMeasuresDesign::RowFactorMatched | RepeatedMeasuresDesign::ColumnFactorMatched);
+    if is_split_plot {
+        let (_, has_partial, _, _) = extract_split_plot_groups(grouped, &active_rows, &active_cols, n_subs, repeated_measures);
+        has_partial
+    } else {
+        let (obs_cnt, tot_cnt) = count_rm_active_cells(grouped, &active_rows, &active_cols, &active_subs);
+        obs_cnt < tot_cnt
+    }
+}
+
 pub(in crate::anova) fn run_grouped_factorial(
     grouped: &curvebook_doc::GroupedTable,
     out: &mut ResultSheet,

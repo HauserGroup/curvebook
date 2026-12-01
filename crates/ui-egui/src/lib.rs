@@ -430,21 +430,55 @@ pub struct RecentItemsPreferences {
 }
 
 fn sanitize_recent_path(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_RECENT_PATH_BYTES || trimmed.contains('\0') {
+    if raw.trim().is_empty() || raw.len() > MAX_RECENT_PATH_BYTES || raw.contains('\0') {
         return None;
     }
-    Some(trimmed.to_owned())
+    Some(raw.to_owned())
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+fn is_windows_unc_path(path: &str) -> bool {
+    path.starts_with(r"\\")
 }
 
 fn extract_parent_folder(path: &str) -> Option<String> {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    let idx = trimmed.rfind(['/', '\\'])?;
-    let parent = trimmed.get(..idx)?;
-    if parent.is_empty() {
-        return path.starts_with('/').then(|| String::from("/"));
+    if is_windows_drive_path(path) {
+        let sep = path.as_bytes()[2] as char;
+        let trimmed = path.trim_end_matches(['\\', '/']);
+        if trimmed.len() <= 2 {
+            // Already at drive root (`C:\`).
+            return None;
+        }
+        let idx = trimmed.rfind(['\\', '/'])?;
+        let parent = trimmed.get(..idx)?;
+        if parent.len() == 2 && parent.as_bytes()[1] == b':' {
+            return sanitize_recent_path(&format!("{parent}{sep}"));
+        }
+        return sanitize_recent_path(parent);
     }
-    sanitize_recent_path(parent)
+    if is_windows_unc_path(path) {
+        let trimmed = path.trim_end_matches(['\\', '/']);
+        let idx = trimmed.rfind(['\\', '/'])?;
+        if idx <= 1 {
+            return None;
+        }
+        let parent = trimmed.get(..idx)?;
+        // Avoid returning bare `\\server` when only `\\server\share` was given.
+        if !parent.get(2..).is_some_and(|rest| rest.contains(['\\', '/'])) {
+            return None;
+        }
+        return sanitize_recent_path(parent);
+    }
+    let parent = std::path::Path::new(path).parent()?;
+    let parent_str = parent.to_str()?;
+    if parent_str.is_empty() {
+        return None;
+    }
+    sanitize_recent_path(parent_str)
 }
 
 fn push_mru(list: &mut Vec<String>, entry: String, cap: usize) {
@@ -2495,6 +2529,15 @@ mod tests {
         let data_sheet = app.document().data_sheets.first().ok_or("missing data sheet")?;
         let tsv = ClipboardBundle::tsv_from_datasheet(data_sheet, ',')?;
         assert!(tsv.contains('\t'));
+
+        // PR118-04: platform-aware parent derivation, Windows drive root, and significant whitespace.
+        let mut recents = super::RecentItemsPreferences::default();
+        recents.record_file(r"/lab/marker\set.curvebook");
+        assert_eq!(recents.folders.first().map(String::as_str), Some("/lab"));
+        recents.record_file(r"C:\assay.curvebook");
+        assert_eq!(recents.folders.first().map(String::as_str), Some(r"C:\"));
+        recents.record_file("/lab/ data /assay.curvebook");
+        assert_eq!(recents.folders.first().map(String::as_str), Some("/lab/ data "));
         let block = ClipboardBundle::tsv_from_datasheet_range(data_sheet, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)), '.');
         assert!(block.contains("10"));
 

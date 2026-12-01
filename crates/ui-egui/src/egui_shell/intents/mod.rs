@@ -144,7 +144,9 @@ pub enum UiIntent {
         widget_id: String,
         text: String,
     },
-    OpenProjectFile,
+    OpenProjectFile {
+        initial_directory: Option<String>,
+    },
     ClearRecentItems,
     CopyResultTable {
         sheet_id: SheetId,

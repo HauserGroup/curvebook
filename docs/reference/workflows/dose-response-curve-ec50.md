@@ -86,6 +86,7 @@ Save the dataset above as `dose-response.csv` and run this `curvebook.batch.v1` 
         "equation_id": "log_agonist_vs_response_4pl",
         "method": "rout",
         "identify_unstable_parameters": true,
+        "interpolate_unknowns": true,
         "title": "4PL Dose-Response (ROUT)"
       }
     },
@@ -152,10 +153,10 @@ In an MCP client, invoke the same commands with `command_run` and inspect the fi
 ## Reading the results {#reading-results}
 
 - **Best-fit parameters:** Check `Bottom`, `Top`, `LogEC50`, `HillSlope`, and the derived `EC50` ($10^{\text{LogEC}_{50}}$). Because $\log_{10}(\text{EC}_{50})$ has a more symmetric sampling distribution than $\text{EC}_{50}$, report the asymmetrical profile-likelihood 95% CI.
-- **Goodness of fit:** Review $R^2$, adjusted $R^2$, $S_{y.x}$ (RMSE), residual normality, and the replicates test for lack of fit.
+- **Goodness of fit:** Review $R^2$, adjusted $R^2$, residual standard deviation $S_{y.x}$ (scaled by residual degrees of freedom), RMSE (scaled by observation count), residual normality, and the replicates test for lack of fit.
 - **Outliers:** With ROUT (`Q = 1%`), CurveBook excludes flagged spikes from the final fit while keeping them visible with an outlier badge on the plot.
 - **Unstable parameters:** If a parameter is marked `(Unstable)` or the fit status is **Ambiguous**, the confidence interval is wide or unbounded. Collect more concentrations near the plateau or constrain `Bottom`/`Top` to physically justified bounds.
-- **Interpolated unknowns:** Check both **Interpolated Mean X** and **Interpolated Replicates** tabs; CurveBook warns if an interpolated value extrapolates outside the fitted concentration range.
+- **Interpolated unknowns:** Check the **Interpolated unknowns** tab (and **Interpolated Mean X** / **Interpolated Replicates** when Y replicates are stored as subcolumns); CurveBook warns if an interpolated value extrapolates outside the fitted concentration range.
 - For solver details, weighting, profile-likelihood CIs, model comparison, and interpolation, see [Curve fitting reference](../fitting.md).
 
 ---

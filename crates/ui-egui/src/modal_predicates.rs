@@ -5,7 +5,7 @@
 
 use curvebook_doc::{
     AnalysisKind, Cell, CellValue, ColumnDesignHint, ContingencySpec, MultiplicityMethod, OneWayMethod, PValueFormat, ProjectDocument,
-    RepeatedMeasuresDesign, ResidualCovariance, SheetId, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod, VariableRole,
+    RepeatedMeasuresDesign, ResidualCovariance, SheetId, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod, VariableRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -135,16 +135,7 @@ pub fn table_has_incomplete_rm_blocks(doc: &ProjectDocument, source_sheet_id: Op
             col.complete_paired_rows_with_report(&indices).skipped_incomplete_rows > 0
         }
         TableArchetype::Grouped(grouped) => {
-            let SubcolumnMode::RawReplicates(n_subs) = grouped.subcolumn_mode else {
-                return false;
-            };
-            let indices: Vec<usize> = if selected.is_empty() {
-                (0..grouped.data_sets.len()).collect()
-            } else {
-                selected.iter().copied().filter(|&i| i < grouped.data_sets.len()).collect()
-            };
-            (0..grouped.row_count())
-                .any(|r| indices.iter().any(|&c| (0..n_subs).any(|s| grouped.observation(r, c, s).and_then(Cell::active_number).is_none())))
+            curvebook_stats::anova::grouped_rm_has_incomplete_subjects(grouped, selected, RepeatedMeasuresDesign::BothFactorsMatched)
         }
         _ => false,
     }
@@ -164,11 +155,17 @@ pub fn is_reml_mixed_effects_active(edit: &EditAnalysisParametersState, doc: &Pr
                     || table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets))
         }
         AnalysisKind::FactorialAnova(f) => {
+            let has_incomplete_rm = match resolve_data_sheet(doc, spec.source_sheet_id.as_ref()).map(|ds| &ds.archetype) {
+                Some(TableArchetype::Grouped(grouped)) => {
+                    curvebook_stats::anova::grouped_rm_has_incomplete_subjects(grouped, &spec.selected_data_sets, f.repeated_measures)
+                }
+                _ => table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets),
+            };
             f.repeated_measures != RepeatedMeasuresDesign::None
                 && (f.mixed_effects_reml
                     || f.residual_covariance == ResidualCovariance::Unstructured
                     || f.three_way
-                    || (f.fit_reml_on_missing && table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets)))
+                    || (f.fit_reml_on_missing && has_incomplete_rm))
         }
         _ => false,
     }
