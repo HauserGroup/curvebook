@@ -362,9 +362,6 @@ pub enum UiIntent {
     WorkspaceCopy {
         dpi: u16,
     },
-    WorkspaceCopyForSlides {
-        dpi: u16,
-    },
     SyncResultSelection {
         sheet_id: SheetId,
         tab_index: usize,

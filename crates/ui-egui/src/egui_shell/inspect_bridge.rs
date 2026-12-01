@@ -3493,8 +3493,6 @@ fn handle_shell_global_shortcuts(
         .flatten();
 
     let label_has_selection = super::has_label_text_selection(ctx);
-    let has_renderable_figure = on_sheet_stage && (!doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty());
-    let mut slide_copy_triggered = false;
     let mut copy_handled = false;
     let mut paste_handled = false;
 
@@ -3517,7 +3515,7 @@ fn handle_shell_global_shortcuts(
             return false;
         }
         if app.host_draws_menu_bar
-            && !matches!(cmd, "edit.copy" | "edit.paste" | "edit.pasteImage" | "table.paste" | "table.pasteTranspose" | "ui.clipboard.copyForSlides")
+            && !matches!(cmd, "edit.copy" | "edit.paste" | "edit.pasteImage" | "table.paste" | "table.pasteTranspose")
             && (is_desktop_host_routed_command(cmd) || cmd == "app.preferences")
         {
             return false;
@@ -3525,7 +3523,6 @@ fn handle_shell_global_shortcuts(
         match cmd {
             "ui.editParams.open" => on_result_sheet,
             "ui.sheet.find" => on_searchable_sheet,
-            "ui.clipboard.copyForSlides" => has_renderable_figure,
             "edit.paste" | "edit.pasteImage" | "table.paste" => active_canvas_target.is_some(),
             "table.pasteTranspose" => {
                 app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| !ds.frozen)
@@ -3579,12 +3576,7 @@ fn handle_shell_global_shortcuts(
             }
             "edit.copy" => {
                 copy_handled = true;
-                let dpi = ViewportMetrics::new(1.0, 1.0, f64::from(ctx.pixels_per_point())).dpi_for_base(144);
-                intents.push(UiIntent::WorkspaceCopy { dpi });
-            }
-            "ui.clipboard.copyForSlides" => {
-                slide_copy_triggered = true;
-                intents.push(UiIntent::WorkspaceCopyForSlides { dpi: 300 });
+                intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI });
             }
             "edit.paste" | "edit.pasteImage" | "table.paste" => {
                 paste_handled = true;
@@ -3620,16 +3612,12 @@ fn handle_shell_global_shortcuts(
     }
 
     let copy_key_unbound = !label_has_selection
-        && !slide_copy_triggered
         && !copy_handled
         && app.shortcuts.active_combo("edit.copy").is_none_or(|c| c == "Cmd+C")
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::CTRL);
-    if !label_has_selection
-        && consume_clipboard_fallback(ctx, Key::C, copy_key_unbound, copy_key_unbound, copy_handled || slide_copy_triggered, false)
-    {
-        let dpi = ViewportMetrics::new(1.0, 1.0, f64::from(ctx.pixels_per_point())).dpi_for_base(144);
-        intents.push(UiIntent::WorkspaceCopy { dpi });
+    if !label_has_selection && consume_clipboard_fallback(ctx, Key::C, copy_key_unbound, copy_key_unbound, copy_handled, false) {
+        intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI });
     }
 
     if let Some(target_id) = active_canvas_target {

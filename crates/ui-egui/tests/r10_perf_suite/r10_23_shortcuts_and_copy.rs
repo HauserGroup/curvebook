@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! `R10.23` Beta desktop GUI human-path tests on native `egui`:
 //! undo/redo & pane-toggle shortcuts, vector clipboard bundles, language picker `[Draft]` labels,
-//! fontless embedded-fallback verification, and `R17.2` Copy for Slides.
+//! fontless embedded-fallback verification, and `R10.42` ordinary figure Copy.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -224,7 +224,7 @@ fn r10_23_graph_and_layout_cmd_ctrl_c_vector_clipboard_bundle_human_path() -> Te
     );
     assert_eq!(all[3].pdf_bytes, all[2].pdf_bytes);
 
-    // Custom PlatformClipboardAdapter at 2.0x HiDPI (288 DPI).
+    // Custom PlatformClipboardAdapter at 2.0x HiDPI uses the 300 DPI slide-friendly figure bundle (`R10.42`).
     let custom = Arc::new(CustomBundleCaptureAdapter::default());
     let mut custom_app = build_r10_23_workspace()?;
     custom_app.set_clipboard_adapter(Arc::clone(&custom) as Arc<dyn PlatformClipboardAdapter>);
@@ -233,8 +233,9 @@ fn r10_23_graph_and_layout_cmd_ctrl_c_vector_clipboard_bundle_human_path() -> Te
     ch.click("nav.sheet.layout-1")?;
     ch.driver.press_egui_key(Key::C, Modifiers::COMMAND);
     let cap = custom.captured.read_or_recover().map_err(|e| e.to_string())?;
-    assert_eq!((cap.len(), cap[0].dpi), (1, 288));
+    assert_eq!((cap.len(), cap[0].dpi), (1, 300));
     assert_valid_vector_bundle(&cap[0], "HiDPI 2.0x LayoutSheet Cmd+C")?;
+    assert_eq!(ch.app().interaction.last_clipboard_text, None);
     drop(cap);
     assert_input_to_paint_budget(&h, 50.0)
 }
@@ -321,27 +322,53 @@ fn r10_23_fontless_embedded_fallback_scenarios_pass_without_host_fonts() -> Test
 }
 
 #[test]
-fn r17_2_copy_for_slides_shortcut_context_menu_and_dispatch_ui_command() -> TestRes {
+fn r10_42_ordinary_copy_uses_slide_bundle_and_retires_copy_for_slides() -> TestRes {
+    assert!(
+        !curvebook_ui_egui::menus::UI_COMMANDS.iter().any(|c| c.id == "ui.clipboard.copyForSlides"),
+        "ui.clipboard.copyForSlides must be retired from UI_COMMANDS"
+    );
+
     let mut app = build_r10_23_workspace()?;
+    let res_out = app
+        .execute_command(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "xy-1",
+                "kind": {
+                    "DescriptiveStats": {
+                        "aggregation": "PerSubcolumn",
+                        "custom_upper_percentile": null,
+                        "run_normality_battery": false,
+                        "hypothetical_value": null
+                    }
+                }
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+    let rs_id = res_out.payload["sheet_id"].as_str().ok_or("missing result sheet_id")?.to_owned();
     let clip_stub = Arc::new(StubPlatformClipboardAdapter::new());
     app.set_clipboard_adapter(clip_stub.clone());
     let mut h = EguiWfHarness::from_app(app, default_viewport());
 
+    // 1. Ordinary Cmd+C / Ctrl+C on GraphSheet produces the 300 DPI slide-friendly bundle without plain-text SVG.
     h.select_nav_kind_filter("nav.chip.graphs")?;
     h.click("nav.sheet.graph-1")?;
     assert_input_to_paint_budget(&h, 50.0)?;
-    h.driver.press_egui_key(Key::C, Modifiers::COMMAND | Modifiers::SHIFT);
-    h.driver.press_egui_key(Key::C, Modifiers::CTRL | Modifiers::SHIFT);
-    let slides = clip_stub.captured_slide_bundles();
-    assert_eq!((slides.len(), slides[0].dpi), (2, 300));
-    assert!(slides[0].tiff_bytes.as_deref().is_some_and(|b| b.starts_with(b"II*\0")));
-    assert!(slides[0].html.contains("<img src=\"data:image/png;base64,"));
-    assert_valid_vector_bundle(&slides[0], "GraphSheet Cmd+Shift+C")?;
+    h.driver.press_egui_key(Key::C, Modifiers::COMMAND);
+    h.driver.press_egui_key(Key::C, Modifiers::CTRL);
+    let bundles = clip_stub.captured_bundles();
+    assert_eq!((bundles.len(), bundles[0].dpi), (2, 300));
+    assert!(bundles[0].tiff_bytes.as_deref().is_some_and(|b| b.starts_with(b"II*\0")));
+    assert!(bundles[0].html.contains("<img src=\"data:image/png;base64,"));
+    assert!(!bundles[0].html.contains("<svg "));
+    assert_valid_vector_bundle(&bundles[0], "GraphSheet ordinary Cmd+C")?;
     assert_eq!(h.app().interaction.last_clipboard_text, None);
+    assert!(clip_stub.captured_texts().is_empty());
 
-    for (chip, sheet, ctx_wid) in [
-        (None, None, "canvas.graph_ctx.copy_for_slides"),
-        (Some("nav.chip.layouts"), Some("nav.sheet.layout-1"), "canvas.layout_ctx.copy_for_slides"),
+    // 2. Canvas right-click menus expose ordinary Copy (`copy_image`) and no longer show `copy_for_slides`.
+    for (chip, sheet, copy_wid, retired_wid) in [
+        (None, None, "canvas.graph_ctx.copy_image", "canvas.graph_ctx.copy_for_slides"),
+        (Some("nav.chip.layouts"), Some("nav.sheet.layout-1"), "canvas.layout_ctx.copy_image", "canvas.layout_ctx.copy_for_slides"),
     ] {
         if let (Some(c), Some(s)) = (chip, sheet) {
             h.select_nav_kind_filter(c)?;
@@ -349,26 +376,33 @@ fn r17_2_copy_for_slides_shortcut_context_menu_and_dispatch_ui_command() -> Test
         }
         let rect = widget_rect(&h.driver, "canvas.viewport")?;
         h.driver.click_at_button(rect.center(), PointerButton::Secondary, KeyModifiers::default())?;
-        h.click(ctx_wid)?;
+        assert!(h.driver.frame_meta().find_by_widget_id(retired_wid).is_none(), "retired menu item `{retired_wid}` must not appear");
+        h.click(copy_wid)?;
     }
-    let slides_ctx = clip_stub.captured_slide_bundles();
-    assert_eq!((slides_ctx.len(), slides_ctx[3].dpi), (4, 300));
-    assert!(slides_ctx[3].svg.contains("Composite publication figure panel"));
+    let bundles_ctx = clip_stub.captured_bundles();
+    assert_eq!((bundles_ctx.len(), bundles_ctx[3].dpi), (4, 300));
+    assert!(bundles_ctx[3].tiff_bytes.as_deref().is_some_and(|b| b.starts_with(b"II*\0")));
+    assert!(bundles_ctx[3].html.contains("<img src=\"data:image/png;base64,"));
+    assert!(bundles_ctx[3].svg.contains("Composite publication figure panel"));
+    assert_eq!(h.app().interaction.last_clipboard_text, None);
 
-    // Programmatic `ui.clipboard.copyForSlides` with custom 600 DPI.
+    // 3. Ordinary Copy still works cleanly for DataSheet TSV and ResultSheet TSV.
+    h.select_nav_kind_filter("nav.chip.data")?;
+    h.click("nav.sheet.xy-1")?;
+    h.click("grid.cell.0.0.0")?;
+    h.driver.press_egui_key(Key::C, Modifiers::COMMAND);
+    let data_text = clip_stub.last_text().ok_or("expected DataSheet TSV copy")?;
+    assert!(!data_text.trim().is_empty() && !data_text.contains("<svg"), "unexpected DataSheet copy: {data_text:?}");
+
+    h.select_nav_kind_filter("nav.chip.results")?;
+    h.click(&format!("nav.sheet.{rs_id}"))?;
+    h.driver.press_egui_key(Key::C, Modifiers::COMMAND);
+    let result_text = clip_stub.last_text().ok_or("expected ResultSheet TSV copy")?;
+    assert!(result_text != data_text && !result_text.contains("<svg"), "unexpected ResultSheet copy: {result_text:?}");
+
+    // 4. `ui.clipboard.copyForSlides` is no longer registered in `dispatch_ui_command`.
     let mut direct_app = build_r10_23_workspace()?;
-    let direct_stub = Arc::new(StubPlatformClipboardAdapter::new());
-    direct_app.set_clipboard_adapter(direct_stub.clone());
-    let val = dispatch_ui_command(&mut direct_app, "ui.clipboard.copyForSlides", &json!({ "sheet_id": "layout-1", "dpi": 600 }))
-        .map_err(|e| e.to_string())?
-        .ok_or("ui.clipboard.copyForSlides not registered")?;
-    assert_eq!(
-        (val.get("dpi").and_then(serde_json::Value::as_u64), val.get("omits_plain_text_svg").and_then(serde_json::Value::as_bool)),
-        (Some(600), Some(true))
-    );
-    assert_eq!(
-        (direct_stub.captured_slide_bundles().len(), direct_stub.captured_slide_bundles()[0].dpi, direct_app.interaction.last_clipboard_text),
-        (1, 600, None)
-    );
+    let retired = dispatch_ui_command(&mut direct_app, "ui.clipboard.copyForSlides", &json!({})).map_err(|e| e.to_string())?;
+    assert!(retired.is_none(), "ui.clipboard.copyForSlides must be unregistered");
     Ok(())
 }

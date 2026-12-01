@@ -2034,19 +2034,11 @@ pub(crate) fn resolve_figure_sheet_for_shortcut(app: &UiApp) -> Option<SheetId> 
     doc.active_sheet_id.as_ref().filter(|id| is_figure(id)).cloned()
 }
 
-fn copy_figure_sheet_bundle(app: &mut UiApp, sheet_id: &SheetId, metrics: ViewportMetrics) -> Result<UiEventOutcome, String> {
-    copy_figure_sheet_bundle_dpi(app, sheet_id, metrics.dpi_for_base(144))
+fn copy_figure_sheet_bundle(app: &mut UiApp, sheet_id: &SheetId, _metrics: ViewportMetrics) -> Result<UiEventOutcome, String> {
+    copy_figure_sheet_bundle_dpi(app, sheet_id, crate::os_integration::FIGURE_CLIPBOARD_DPI)
 }
 
 pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, dpi: u16) -> Result<UiEventOutcome, String> {
-    copy_figure_sheet_bundle_inner(app, sheet_id, dpi, false)
-}
-
-pub(crate) fn copy_figure_sheet_slide_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, dpi: u16) -> Result<UiEventOutcome, String> {
-    copy_figure_sheet_bundle_inner(app, sheet_id, dpi, true)
-}
-
-fn copy_figure_sheet_bundle_inner(app: &mut UiApp, sheet_id: &SheetId, dpi: u16, for_slides: bool) -> Result<UiEventOutcome, String> {
     let effective_dpi = dpi.max(72);
     let bundle = crate::os_integration::ClipboardBundle::from_sheet(app.session(), sheet_id, effective_dpi)?;
     let flavors = bundle.available_flavors();
@@ -2057,8 +2049,8 @@ fn copy_figure_sheet_bundle_inner(app: &mut UiApp, sheet_id: &SheetId, dpi: u16,
     let emf_bytes = bundle.emf_bytes.as_ref().map_or(0, Vec::len);
     let width_px = bundle.width_px;
     let height_px = bundle.height_px;
-    let write_res = if for_slides { app.write_slide_clipboard_bundle(&bundle) } else { app.write_clipboard_bundle(&bundle) };
-    app.interaction.last_clipboard_text = if for_slides || bundle.svg.is_empty() { None } else { Some(bundle.svg.clone()) };
+    let write_res = app.write_clipboard_bundle(&bundle);
+    app.interaction.last_clipboard_text = None;
     app.interaction.last_clipboard_bundle = Some(bundle);
 
     let mut payload = json!({
@@ -2072,39 +2064,25 @@ fn copy_figure_sheet_bundle_inner(app: &mut UiApp, sheet_id: &SheetId, dpi: u16,
         "png_bytes": png_bytes,
         "tiff_bytes": tiff_bytes,
         "emf_bytes": emf_bytes,
+        "omits_plain_text_svg": true,
     });
-    if for_slides && let Some(obj) = payload.as_object_mut() {
-        obj.insert(String::from("profile"), json!("slides_and_documents"));
-        obj.insert(String::from("omits_plain_text_svg"), json!(true));
-    }
 
     match write_res {
         Ok(status) => {
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert(String::from("os_clipboard"), json!(status));
             }
-            let action = match (for_slides, status.available) {
-                (true, true) => "clipboard.copied_slide_bundle",
-                (true, false) => "clipboard.copied_slide_bundle_os_unavailable",
-                (false, true) => "clipboard.copied_bundle",
-                (false, false) => "clipboard.copied_bundle_os_unavailable",
-            };
-            Ok(UiEventOutcome {
-                handled: true,
-                action: String::from(action),
-                command_id: for_slides.then(|| String::from("ui.clipboard.copyForSlides")),
-                command_result: Some(payload),
-            })
+            let action = if status.available { "clipboard.copied_bundle" } else { "clipboard.copied_bundle_os_unavailable" };
+            Ok(UiEventOutcome { handled: true, action: String::from(action), command_id: None, command_result: Some(payload) })
         }
         Err(err) => {
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert(String::from("os_clipboard"), json!({ "available": false, "error": err }));
             }
-            let action = if for_slides { "clipboard.copied_slide_bundle_os_failed" } else { "clipboard.copied_bundle_os_failed" };
             Ok(UiEventOutcome {
                 handled: true,
-                action: String::from(action),
-                command_id: for_slides.then(|| String::from("ui.clipboard.copyForSlides")),
+                action: String::from("clipboard.copied_bundle_os_failed"),
+                command_id: None,
                 command_result: Some(payload),
             })
         }
