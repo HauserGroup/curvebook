@@ -19,6 +19,7 @@ pub mod analysis;
 pub mod edit;
 pub mod export;
 pub mod graph;
+pub mod graph_presets;
 pub mod image;
 pub mod info;
 pub mod layout;
