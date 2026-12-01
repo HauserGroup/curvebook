@@ -169,7 +169,7 @@ fn info_sheet_command_builders_and_floating_note_collapse_state() {
 
 #[test]
 fn locale_decimal_comma_parsing_and_formatting_preserve_formulas() {
-    for loc in ["de", "fr", "es", "pl", "ru"] {
+    for loc in ["de", "fr", "es", "pl", "ru", "da"] {
         let preset = LocalePreset::for_locale(loc);
         assert_eq!(preset.decimal_separator, ',', "{loc}");
         for (cell, expected) in [

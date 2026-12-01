@@ -191,10 +191,19 @@ fn docs_site_check_passes_and_output_is_deterministic() -> Result<(), String> {
         "support.html",
         "az-index.html",
         "analyses.html",
+        "section-workflows.html",
+        "workflows/convert-pzfx-files-to-csv.html",
+        "workflows/one-way-anova-tukey-export.html",
+        "workflows/dose-response-curve-ec50.html",
+        "workflows/kaplan-meier-survival-log-rank.html",
+        "workflows/make-a-publication-figure.html",
+        "using-the-app.html",
+        "section-using-the-app.html",
         "automation/mcp.html",
         "automation/cli.html",
         "automation/control-and-batch.html",
         "registry/commands.html",
+        "registry/shortcuts.html",
         "registry/mcp-tools.html",
         "registry/cli.html",
         "registry/equations.html",
@@ -225,6 +234,13 @@ fn docs_site_check_passes_and_output_is_deterministic() -> Result<(), String> {
     assert!(map_a["tables.html"].contains("<td><code>||</code>, <code>OR</code></td>"));
     assert!(map_a["glossary.html"].contains("<span class=\"math\">") && !map_a["glossary.html"].contains("$\\text{AIC}_c$"));
     assert!(map_a["desktop-gui.html"].contains("<figure class=\"doc-figure\">"));
+    assert!(map_a["desktop-gui.html"].contains("href=\"using-the-app.html\""));
+    assert!(map_a["using-the-app.html"].contains("id=\"workspace-layout\"") && map_a["using-the-app.html"].contains("id=\"capability-map\""));
+    assert!(
+        map_a["registry/shortcuts.html"].contains("id=\"desktop-ui-shortcuts\"")
+            && map_a["registry/shortcuts.html"].contains("id=\"shortcut-ui-palette-open\"")
+            && map_a["registry/shortcuts.html"].contains("id=\"all-ui-commands\"")
+    );
     let eq = &map_a["registry/equations.html"];
     assert!(
         eq.contains("<span class=\"math-frac\">")
@@ -280,7 +296,11 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
     );
     for (name, body) in [
         ("get-started", get_started_stub.as_str()),
-        ("desktop-gui", "# Desktop GUI\n\n<!-- Audience: Tier 1 Scientist Guide -->\n\nSee [Commands](../commands.md).\n"),
+        (
+            "desktop-gui",
+            "# Desktop GUI\n\n<!-- Audience: Tier 1 Scientist Guide -->\n\nSee [Using the app](using-the-app.md) and [Commands](../commands.md).\n",
+        ),
+        ("using-the-app", "# Using the app\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Shortcuts](registry/shortcuts.html).\n"),
         ("concepts", "# Concepts\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSee [Tables](tables.md).\n"),
         (
             "tables",

@@ -214,7 +214,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         id: "ui.locale.set",
         label: "Set UI Locale",
         shortcut: "",
-        params_doc: "{\"locale\":\"en|de|es|fr|ja|ko|pt-BR|zh-CN|zh-TW|it|nl|pl|ru|tr|ar|he\"}",
+        params_doc: "{\"locale\":\"en|de|es|fr|ja|ko|pt-BR|zh-CN|zh-TW|it|nl|pl|ru|tr|da|ar|he\"}",
         summary: "Switch interface language and regional number/CSV formatting.",
         beginner: "Updates UI labels, decimal separators, and RTL layout mirroring to one of the 16 supported locales.",
         rank: ActionRank::Overflow,

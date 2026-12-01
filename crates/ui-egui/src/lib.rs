@@ -410,6 +410,137 @@ pub fn write_workspace_layout_to_preferences_extra(extra: &mut serde_json::Map<S
     }
 }
 
+/// Maximum number of recently used project/data files retained in `preferences.json` (`R10.32`).
+pub const MAX_RECENT_FILES: usize = 10;
+
+/// Maximum number of recently used folders retained in `preferences.json` (`R10.32`).
+pub const MAX_RECENT_FOLDERS: usize = 6;
+
+const MAX_RECENT_PATH_BYTES: usize = 4_096;
+
+/// Persisted list of recently used files and folders shown in **Open a File** (`R10.32`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecentItemsPreferences {
+    /// Most-recently-used file paths (newest first, deduplicated, capped at [`MAX_RECENT_FILES`]).
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Most-recently-used folder paths (newest first, deduplicated, capped at [`MAX_RECENT_FOLDERS`]).
+    #[serde(default)]
+    pub folders: Vec<String>,
+}
+
+fn sanitize_recent_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_RECENT_PATH_BYTES || trimmed.contains('\0') {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn extract_parent_folder(path: &str) -> Option<String> {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let idx = trimmed.rfind(['/', '\\'])?;
+    let parent = trimmed.get(..idx)?;
+    if parent.is_empty() {
+        return path.starts_with('/').then(|| String::from("/"));
+    }
+    sanitize_recent_path(parent)
+}
+
+fn push_mru(list: &mut Vec<String>, entry: String, cap: usize) {
+    list.retain(|existing| existing != &entry);
+    list.insert(0, entry);
+    list.truncate(cap);
+}
+
+impl RecentItemsPreferences {
+    /// Returns `true` when neither recent files nor recent folders have any entries.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.folders.is_empty()
+    }
+
+    /// Return a deduplicated, length-bounded copy of the recent files and folders lists.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        let mut out = Self::default();
+        for raw in &self.files {
+            if let Some(clean) = sanitize_recent_path(raw)
+                && !out.files.contains(&clean)
+                && out.files.len() < MAX_RECENT_FILES
+            {
+                out.files.push(clean);
+            }
+        }
+        for raw in &self.folders {
+            if let Some(clean) = sanitize_recent_path(raw)
+                && !out.folders.contains(&clean)
+                && out.folders.len() < MAX_RECENT_FOLDERS
+            {
+                out.folders.push(clean);
+            }
+        }
+        out
+    }
+
+    /// Record a recently opened or saved file path (and its parent folder, when present).
+    pub fn record_file(&mut self, raw_path: &str) {
+        let Some(clean) = sanitize_recent_path(raw_path) else {
+            return;
+        };
+        if let Some(folder) = extract_parent_folder(&clean) {
+            push_mru(&mut self.folders, folder, MAX_RECENT_FOLDERS);
+        }
+        push_mru(&mut self.files, clean, MAX_RECENT_FILES);
+    }
+
+    /// Record a recently used folder path.
+    pub fn record_folder(&mut self, raw_path: &str) {
+        let Some(clean) = sanitize_recent_path(raw_path) else {
+            return;
+        };
+        push_mru(&mut self.folders, clean, MAX_RECENT_FOLDERS);
+    }
+
+    /// Clear all remembered recent files and folders.
+    pub fn clear(&mut self) {
+        self.files.clear();
+        self.folders.clear();
+    }
+}
+
+/// Extract persisted [`RecentItemsPreferences`] from a `PreferencesFile.extra` map (`R10.32`).
+///
+/// # Errors
+/// Returns an error if a present `"recent_items"` entry is malformed.
+pub fn extract_recent_items_from_preferences_extra(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<RecentItemsPreferences>, String> {
+    let Some(val) = extra.get("recent_items") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if !val.is_object() {
+        return Err(String::from("`recent_items` preference must be a JSON object"));
+    }
+    let parsed: RecentItemsPreferences = serde_json::from_value(val.clone()).map_err(|err| format!("`recent_items` preference is invalid: {err}"))?;
+    Ok(Some(parsed.normalized()))
+}
+
+/// Store or clear the user's persisted [`RecentItemsPreferences`] inside a `PreferencesFile.extra` map (`R10.32`).
+pub fn write_recent_items_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, prefs: &RecentItemsPreferences) {
+    let normalized = prefs.normalized();
+    if normalized.is_empty() {
+        extra.remove("recent_items");
+        return;
+    }
+    if let Ok(val) = serde_json::to_value(normalized) {
+        extra.insert(String::from("recent_items"), val);
+    }
+}
+
 /// Store or clear the user's persisted Descriptive Statistics default inside a `PreferencesFile.extra` map.
 pub fn write_descriptive_default_to_preferences_extra(
     extra: &mut serde_json::Map<String, serde_json::Value>,
@@ -715,6 +846,7 @@ pub struct UiApp {
     pub(crate) headless_egui: HeadlessEguiCtxSlot,
     pub(crate) batch_undo_log: Option<BatchUndoTracker>,
     pub(crate) mutation_seq: MutationCounter,
+    pub(crate) recent_items: RecentItemsPreferences,
 }
 
 impl Default for UiApp {
@@ -764,6 +896,7 @@ impl UiApp {
             headless_egui: HeadlessEguiCtxSlot::default(),
             batch_undo_log: None,
             mutation_seq: MutationCounter(0),
+            recent_items: RecentItemsPreferences::default(),
         };
         app.grid.apply_locale_preset(&app.locale_preset);
         app.sync_views();
@@ -1311,6 +1444,32 @@ impl UiApp {
         self.clipboard_adapter.adapter.read_image_bytes()
     }
 
+    /// Borrow the remembered recent files and folders list (`R10.32`).
+    #[must_use]
+    pub const fn recent_items(&self) -> &RecentItemsPreferences {
+        &self.recent_items
+    }
+
+    /// Replace the remembered recent files and folders list (hydrated from `preferences.json`; `R10.32`).
+    pub fn set_recent_items(&mut self, items: RecentItemsPreferences) {
+        self.recent_items = items.normalized();
+    }
+
+    /// Record a recently opened or saved file path (and its parent folder; `R10.32`).
+    pub fn record_recent_file(&mut self, path: &str) {
+        self.recent_items.record_file(path);
+    }
+
+    /// Record a recently used folder path (`R10.32`).
+    pub fn record_recent_folder(&mut self, path: &str) {
+        self.recent_items.record_folder(path);
+    }
+
+    /// Clear all remembered recent files and folders (`R10.32`).
+    pub fn clear_recent_items(&mut self) {
+        self.recent_items.clear();
+    }
+
     /// Capture the active workspace pane visibility and width settings for `preferences.json` (`R10.41`).
     #[must_use]
     pub fn workspace_layout_preferences(&self) -> WorkspaceLayoutPreferences {
@@ -1486,9 +1645,15 @@ impl UiApp {
 
     /// Execute an internal UI command (`Caller::Ui`) and refresh UI navigator and selection state.
     pub fn execute_command(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
+        let recorded_path = matches!(command_id, "project.open" | "project.save" | "project.instantiateTemplate")
+            .then(|| params.get("path").and_then(serde_json::Value::as_str).map(str::to_owned))
+            .flatten();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_as_ui(command_id, params)
         })?;
+        if let Some(path) = recorded_path {
+            self.record_recent_file(&path);
+        }
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);
         self.surface_analysis_failure_status(command_id, &outcome);
@@ -2232,7 +2397,7 @@ mod tests {
             assert!(UI_COMMANDS.iter().any(|spec| spec.id == required), "missing UI command {required}");
         }
         let locale_doc = UI_COMMANDS.iter().find(|spec| spec.id == "ui.locale.set").map(|spec| spec.params_doc).unwrap_or("");
-        for tag in ["it", "nl", "pl", "ru", "tr", "ar", "he"] {
+        for tag in ["it", "nl", "pl", "ru", "tr", "da", "ar", "he"] {
             assert!(locale_doc.contains(tag), "ui.locale.set params doc missing `{tag}`: {locale_doc}");
         }
     }

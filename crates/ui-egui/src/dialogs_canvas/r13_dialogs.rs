@@ -37,44 +37,34 @@ impl Default for CreateGraphDialogState {
 impl CreateGraphDialogState {
     /// Populate candidate upstream tables/analyzable results and select `preferred_source` or the first valid source.
     pub fn open_for_document(&mut self, doc: &ProjectDocument, preferred_source: Option<&SheetId>) {
-        self.source_candidates.clear();
-        for ds in &doc.data_sheets {
-            self.source_candidates.push((ds.id.clone(), ds.title.clone()));
-        }
-        for rs in &doc.result_sheets {
-            if rs.analyzable_data.is_some() {
-                self.source_candidates.push((rs.id.clone(), rs.title().to_owned()));
-            }
-        }
-        let chosen = preferred_source
-            .filter(|id| self.source_candidates.iter().any(|(cid, _)| cid == *id))
+        *self = Self::default();
+        self.source_candidates.extend(doc.data_sheets.iter().map(|ds| (ds.id.clone(), ds.title.clone())));
+        self.source_candidates
+            .extend(doc.result_sheets.iter().filter(|rs| rs.analyzable_data.is_some()).map(|rs| (rs.id.clone(), rs.title().to_owned())));
+        let has_cand = |id: &&SheetId| self.source_candidates.iter().any(|(cid, _)| cid == *id);
+        self.source_sheet_id = preferred_source
+            .filter(has_cand)
+            .or_else(|| doc.active_sheet_id.as_ref().filter(has_cand))
             .cloned()
-            .or_else(|| doc.active_sheet_id.as_ref().filter(|id| self.source_candidates.iter().any(|(cid, _)| cid == *id)).cloned())
             .or_else(|| self.source_candidates.first().map(|(id, _)| id.clone()));
-        self.source_sheet_id = chosen;
-        self.kind_slug = String::from("auto");
-        self.one_per_data_set = false;
-        self.y_axis_title.clear();
-        self.graph_title.clear();
     }
 
     /// Build the `graph.create` engine command intent on confirmation.
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
         let src = self.source_sheet_id.as_ref()?;
-        let mut obj = serde_json::Map::new();
-        obj.insert(String::from("data_sheet_id"), json!(src.as_str()));
+        let mut obj = serde_json::Map::from_iter([(String::from("data_sheet_id"), json!(src.as_str()))]);
         if !self.kind_slug.is_empty() && self.kind_slug != "auto" {
             obj.insert(String::from("kind"), json!(self.kind_slug));
         }
         if self.one_per_data_set {
             obj.insert(String::from("one_per_data_set"), json!(true));
         }
-        if !self.y_axis_title.trim().is_empty() {
-            obj.insert(String::from("y_axis_title"), json!(self.y_axis_title.trim()));
-        }
-        if !self.graph_title.trim().is_empty() {
-            obj.insert(String::from("title"), json!(self.graph_title.trim()));
+        for (key, raw) in [("y_axis_title", &self.y_axis_title), ("title", &self.graph_title)] {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                obj.insert(String::from(key), json!(trimmed));
+            }
         }
         Some(ToolCommandIntent::new("graph.create", Value::Object(obj)))
     }
@@ -105,11 +95,7 @@ impl Default for EqualizeScalingDialogState {
 impl EqualizeScalingDialogState {
     /// Populate available live graph panels on `layout` and reset mode defaults.
     pub fn open_for_layout(&mut self, doc: &ProjectDocument, layout: &LayoutSheet) {
-        self.layout_sheet_id = Some(layout.id.clone());
-        self.mode = String::from("match_smallest");
-        self.explicit_percent = 100.0;
-        self.selected_panel_ids.clear();
-        self.available_panels.clear();
+        *self = Self { layout_sheet_id: Some(layout.id.clone()), ..Self::default() };
         for (lg_idx, item) in layout.spec.items.iter().filter(|it| matches!(it, LayoutItem::LiveGraph { .. })).enumerate() {
             if let LayoutItem::LiveGraph { id, graph_sheet_id, badge_override, .. } = item {
                 let title = doc.graph_sheet(graph_sheet_id).map_or_else(|| graph_sheet_id.as_str().to_owned(), |g| g.title.clone());
@@ -130,9 +116,7 @@ impl EqualizeScalingDialogState {
         if self.available_panels.is_empty() {
             return None;
         }
-        let mut obj = serde_json::Map::new();
-        obj.insert(String::from("sheet_id"), json!(lid.as_str()));
-        obj.insert(String::from("mode"), json!(self.mode));
+        let mut obj = serde_json::Map::from_iter([(String::from("sheet_id"), json!(lid.as_str())), (String::from("mode"), json!(self.mode))]);
         if self.mode == "explicit_percent" {
             obj.insert(String::from("percent"), json!(self.explicit_percent));
         }
@@ -168,18 +152,30 @@ impl Default for FormatEmbeddedTableDialogState {
 }
 
 impl FormatEmbeddedTableDialogState {
+    fn populate(
+        &mut self,
+        sheet_id: SheetId,
+        target_index: usize,
+        is_layout: bool,
+        src_title: String,
+        tab_id: Option<&String>,
+        (bounds_pt, style): (RectPt, EmbeddedTableStyle),
+    ) {
+        self.sheet_id = Some(sheet_id);
+        self.target_index = target_index;
+        self.is_layout = is_layout;
+        self.source_label = tab_id.map_or(src_title.clone(), |t| format!("{src_title} · {t}"));
+        self.bounds_pt = bounds_pt;
+        self.style = style;
+    }
+
     /// Populate draft state from `gs.spec.annotations[ann_idx]`.
     pub fn open_for_graph(&mut self, doc: &ProjectDocument, gs: &GraphSheet, ann_idx: usize) -> bool {
         let Some(GraphAnnotation::EmbeddedResultTable { result_sheet_id, tab_id, bounds_pt, style, .. }) = gs.spec.annotations.get(ann_idx) else {
             return false;
         };
         let rs_title = doc.result_sheet(result_sheet_id).map_or_else(|| result_sheet_id.as_str().to_owned(), |r| r.title().to_owned());
-        self.sheet_id = Some(gs.id.clone());
-        self.target_index = ann_idx;
-        self.is_layout = false;
-        self.source_label = tab_id.as_ref().map_or(rs_title.clone(), |t| format!("{rs_title} · {t}"));
-        self.bounds_pt = *bounds_pt;
-        self.style = *style;
+        self.populate(gs.id.clone(), ann_idx, false, rs_title, tab_id.as_ref(), (*bounds_pt, *style));
         true
     }
 
@@ -194,12 +190,7 @@ impl FormatEmbeddedTableDialogState {
             .or_else(|| doc.data_sheet(source_sheet_id).map(|d| d.title.clone()))
             .or_else(|| doc.info_sheet(source_sheet_id).map(|i| i.title.clone()))
             .unwrap_or_else(|| source_sheet_id.as_str().to_owned());
-        self.sheet_id = Some(ls.id.clone());
-        self.target_index = item_idx;
-        self.is_layout = true;
-        self.source_label = tab_id.as_ref().map_or(src_title.clone(), |t| format!("{src_title} · {t}"));
-        self.bounds_pt = *bounds_pt;
-        self.style = *style;
+        self.populate(ls.id.clone(), item_idx, true, src_title, tab_id.as_ref(), (*bounds_pt, *style));
         true
     }
 
@@ -387,24 +378,23 @@ impl FormatImageDialogState {
         } else {
             Value::Null
         };
-        let idx_key = if self.is_layout { "item_index" } else { "annotation_index" };
-        let cmd_id = if self.is_layout { "layout.updateImage" } else { "graph.updateImage" };
-        let mut obj = serde_json::Map::new();
-        obj.insert(String::from("sheet_id"), json!(sid.as_str()));
-        obj.insert(String::from(idx_key), json!(self.target_index));
-        obj.insert(String::from("bounds_pt"), json!([self.bounds_pt.x, self.bounds_pt.y, self.bounds_pt.width, self.bounds_pt.height]));
-        obj.insert(String::from("rotation_deg"), json!(self.rotation_deg));
-        obj.insert(String::from("lock_aspect_ratio"), json!(self.lock_aspect_ratio));
-        obj.insert(
-            String::from("crop"),
-            json!({
+        let (cmd_id, idx_key) = if self.is_layout { ("layout.updateImage", "item_index") } else { ("graph.updateImage", "annotation_index") };
+        let mut payload = json!({
+            "sheet_id": sid.as_str(),
+            "bounds_pt": [self.bounds_pt.x, self.bounds_pt.y, self.bounds_pt.width, self.bounds_pt.height],
+            "rotation_deg": self.rotation_deg,
+            "lock_aspect_ratio": self.lock_aspect_ratio,
+            "crop": {
                 "left_pt": self.crop.left_pt,
                 "right_pt": self.crop.right_pt,
                 "top_pt": self.crop.top_pt,
                 "bottom_pt": self.crop.bottom_pt,
-            }),
-        );
-        obj.insert(String::from("border"), border_val);
-        Some(ToolCommandIntent::new(cmd_id, Value::Object(obj)))
+            },
+            "border": border_val,
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(String::from(idx_key), json!(self.target_index));
+        }
+        Some(ToolCommandIntent::new(cmd_id, payload))
     }
 }

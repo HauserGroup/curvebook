@@ -293,7 +293,7 @@ fn build_manual_into(
         "schema": "curvebook.docs.manifest.v1", "version": clean_ver, "minor_dir": minor_dir, "source": source_kind,
         "commit": commit, "release_date": release_date, "page_count": site.html_pages.len(),
         "registry_counts": {
-            "engine_commands": ec.engine_commands.len(), "ui_commands": ec.ui_commands.len(), "mcp_tools": ec.mcp_tools.len(),
+            "engine_commands": ec.engine_commands.len(), "ui_commands": ec.ui_commands.len(), "ui_shortcuts": ec.ui_shortcuts.len(), "mcp_tools": ec.mcp_tools.len(),
             "mcp_prompts": ec.mcp_prompts.len(), "cli_commands": ec.cli_commands.len(), "analysis_kinds": ec.analysis_kinds.len(),
             "fit_equations": ec.fit_equations.len(), "graph_kinds": ec.graph_kinds.len(), "graph_options": ec.graph_options.len(),
             "table_kinds": ec.table_kinds.len(), "formats": ec.formats.len(), "preference_keys": ec.preference_keys.len()

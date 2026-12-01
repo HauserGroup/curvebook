@@ -62,6 +62,9 @@
 //! - Haldane, J. B. S. (1930). *Enzymes*. London: Longmans, Green.
 //! - Segel, I. H. (1975). *Enzyme Kinetics: Behavior and Analysis of Rapid Equilibrium and
 //!   Steady-State Enzyme Systems*. New York: Wiley.
+//! - Cornish-Bowden, A. (1974). A simple graphical method for determining the inhibition constants
+//!   of mixed, uncompetitive and non-competitive inhibitors. *Biochemical Journal* 137(1):143–144.
+//!   doi:10.1042/bj1370143.
 //! - Morrison, J. F. (1969). Kinetics of the reversible inhibition of enzyme-catalysed reactions by
 //!   tight-binding inhibitors. *Biochimica et Biophysica Acta* 185:269–286.
 
@@ -2017,8 +2020,9 @@ enum EnzymeInhibMode {
 /// Rapid-equilibrium reversible inhibition at inhibitor concentration `I`:
 /// competitive (`Km_app = Km (1 + I/Ki)`), pure noncompetitive (`Vmax_app = Vmax / (1 + I/Ki)`),
 /// uncompetitive (`Vmax` and `Km` both divided by `1 + I/(alpha Ki)`), and mixed
-/// (`Vmax_app = Vmax / (1 + I/(alpha Ki))`, `Km_app = Km (1 + I/Ki) / (1 + I/(alpha Ki))`).
-/// Reference: Segel (1975).
+/// (`Vmax_app = Vmax / (1 + I/(alpha Ki))`, `Km_app = Km (1 + I/Ki) / (1 + I/(alpha Ki))`,
+/// equivalent to Cornish-Bowden 1974 with `K'_i = alpha * Ki`).
+/// Reference: Segel (1975); Cornish-Bowden (1974).
 struct EnzymeInhibition {
     meta: ModelMeta,
     mode: EnzymeInhibMode,

@@ -30,6 +30,12 @@ Go to [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases). U
 2. Drag **CurveBook** into the **Applications** folder.
 3. Open **CurveBook** from **Applications**.
 
+Or install with [Homebrew](https://brew.sh/), which also puts `curvebook-cli` on your `PATH`:
+
+```bash
+brew install --cask hausergroup/tap/curvebook
+```
+
 The Mac app is signed and checked by Apple, so it opens without warnings.
 
 ### Windows {#install-windows}
@@ -77,11 +83,11 @@ If a check fails, do not install the file. Download it again, and [report the pr
 
 ### Updating {#updating}
 
-CurveBook never connects to the internet, so it does not update itself. To update, download the new version from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) and install it over the old one. On Linux, replace the old AppImage. Your settings and projects are kept.
+CurveBook never connects to the internet, so it does not update itself. To update, download the new version from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) and install it over the old one (or run `brew upgrade --cask hausergroup/tap/curvebook` if you installed with Homebrew). On Linux, replace the old AppImage. Your settings and projects are kept.
 
 ### Uninstalling {#uninstalling}
 
-- **Mac:** Drag **CurveBook** from **Applications** to the Trash.
+- **Mac:** Drag **CurveBook** from **Applications** to the Trash (or run `brew uninstall --cask curvebook` if you installed with Homebrew; add `--zap` to remove saved settings too).
 - **Windows:** Open **Settings › Apps › Installed apps** and uninstall **CurveBook**.
 - **Linux:** Delete the AppImage file.
 
@@ -119,6 +125,12 @@ The DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273) alw
 ## Next steps {#next-steps}
 
 - Take the [desktop app overview](desktop-gui.md).
+- Follow a worked example:
+  - [Convert `.prism` and `.pzfx` files to CSV](workflows/convert-pzfx-files-to-csv.md)
+  - [One-way ANOVA with Tukey, and exporting the results](workflows/one-way-anova-tukey-export.md)
+  - [Fit a dose-response curve and find the EC50](workflows/dose-response-curve-ec50.md)
+  - [Kaplan–Meier survival with log-rank and number at risk](workflows/kaplan-meier-survival-log-rank.md)
+  - [Make a publication figure](workflows/make-a-publication-figure.md)
 - Open your [.pzfx and .prism files](../open-pzfx-files.html).
 - Connect an AI assistant with [MCP setup for beginners](../mcp-for-beginners.md).
 - Something not working? See [Troubleshooting](troubleshooting.md).

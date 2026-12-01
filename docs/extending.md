@@ -12,7 +12,7 @@ Follow the existing seams below whenever adding a capability. Every user-facing 
 ### UI command (`UiCommandSpec`)
 
 - **Where:** `crates/ui-egui/src/menus/ui_commands.rs` (`UI_COMMANDS`) + `crates/ui-egui/` menu/panel wiring + generated `crates/mcp/src/ui_catalog.rs`
-- **How:** Choose a `ui.*` (or `app.*`) ID per [docs/command-ids.md](command-ids.md). Add a `UiCommandSpec` entry using its named fields (`id`, `label`, `shortcut`, `params_doc`, `summary`, `beginner`, `rank: ActionRank`). Wire its UI handler in `crates/ui-egui`, and add localized entries across all `16` locales in `crates/ui-egui/locales/catalog.tsv`. Run `cargo xtask ui-commands` so `crates/mcp/src/ui_catalog.rs` regenerates cleanly, then verify `cargo xtask ui-commands --check` and `cargo xtask i18n-report`.
+- **How:** Choose a `ui.*` (or `app.*`) ID per [docs/command-ids.md](command-ids.md). Add a `UiCommandSpec` entry using its named fields (`id`, `label`, `shortcut`, `params_doc`, `summary`, `beginner`, `rank: ActionRank`). Wire its UI handler in `crates/ui-egui`, and add localized entries for every locale in `crates/ui-egui/locales/catalog.tsv`. Run `cargo xtask ui-commands` so `crates/mcp/src/ui_catalog.rs` regenerates cleanly, then verify `cargo xtask ui-commands --check` and `cargo xtask i18n-report`.
 
 ### Cursor
 
@@ -53,7 +53,7 @@ Follow the existing seams below whenever adding a capability. Every user-facing 
 ### Locale / UI string
 
 - **Where:** `crates/ui-egui/locales/catalog.tsv` (compiled via `crates/ui-egui/build.rs` and queried in `crates/ui-egui/src/i18n.rs`); [localization guide](localization.md)
-- **How:** Add a row in `crates/ui-egui/locales/catalog.tsv` with translations across all `16` locale columns without duplicating existing keys. Run `cargo xtask i18n-report` (runs `i18n::tests::untranslated_report` in `curvebook-ui-egui`) to verify `0` missing catalog or command keys, and `cargo test -p curvebook-ui-egui --lib i18n`.
+- **How:** Add a row in `crates/ui-egui/locales/catalog.tsv` with translations in every locale column without duplicating existing keys. Run `cargo xtask i18n-report` (runs `i18n::tests::untranslated_report` in `curvebook-ui-egui`) to verify `0` missing catalog or command keys, and `cargo test -p curvebook-ui-egui --lib i18n`.
 
 ### Checked shared-state lock (`curvebook_platform::sync`)
 
@@ -73,7 +73,7 @@ Follow the existing seams below whenever adding a capability. Every user-facing 
 ### Writing a workflow test
 
 - **Where:** [`crates/ui-egui/tests/human_wf_suite/human_wf_*.rs`](../crates/ui-egui/tests/human_wf_common/workflow_run.rs), shared clean-room fixtures in [`crates/testkit/src/wf_datasets.rs`](../crates/testkit/src/wf_datasets.rs), and [`docs/gui-workflows.md`](gui-workflows.md) §6.2
-- **How:** Start from an empty `UiApp` with `WorkflowRun::start("WF-NN")` (or `WorkflowRun::start_with_clipboard("WF-NN", clip)` for OS clipboard inputs). Drive all five ordered stages strictly through rendered widgets (`Create` via Welcome Hub / Power Studio / Import, `Enter` via grid/title/clipboard input, `Configure` via Analyze / `Cmd+T` / `FormatGraph` / `modal.ok`, `Verify` via `verify_reference(...)` comparing GUI scalars, tab cells, or `GraphSpec` against a fresh headless `curvebook_engine::Session` over a `curvebook-testkit::wf_datasets` fixture (`D1`), and `LiveEdit` via `live_edit(...)` asserting `ResultStatus::UpToDate` and expected change or invariance), then call `run.finish()?` (enforcing zero `intent_errors`, zero background-thread panics, `assert_zero_shortcut_compliance`, 14-locale §9.4 layout gates, and `< 50 ms` input-to-paint latency). Do not call `from_app`, `app_mut`, `state_mut`, `execute_command`, `Session::from_document`, `dispatch_gui_action`, or `if` / `if let` `find_by_widget_id(` guards (`cargo xtask status` enforces this statically; see [Pitfall #7](pitfalls.md#7-existence-only-assertions-and-seeded-workflow-tests)).
+- **How:** Start from an empty `UiApp` with `WorkflowRun::start("WF-NN")` (or `WorkflowRun::start_with_clipboard("WF-NN", clip)` for OS clipboard inputs). Drive all five ordered stages strictly through rendered widgets (`Create` via Welcome Hub / Power Studio / Import, `Enter` via grid/title/clipboard input, `Configure` via Analyze / `Cmd+T` / `FormatGraph` / `modal.ok`, `Verify` via `verify_reference(...)` comparing GUI scalars, tab cells, or `GraphSpec` against a fresh headless `curvebook_engine::Session` over a `curvebook-testkit::wf_datasets` fixture (`D1`), and `LiveEdit` via `live_edit(...)` asserting `ResultStatus::UpToDate` and expected change or invariance), then call `run.finish()?` (enforcing zero `intent_errors`, zero background-thread panics, `assert_zero_shortcut_compliance`, all-Beta-locale §9.4 layout gates, and `< 50 ms` input-to-paint latency). Do not call `from_app`, `app_mut`, `state_mut`, `execute_command`, `Session::from_document`, `dispatch_gui_action`, or `if` / `if let` `find_by_widget_id(` guards (`cargo xtask status` enforces this statically; see [Pitfall #7](pitfalls.md#7-existence-only-assertions-and-seeded-workflow-tests)).
 
 ---
 

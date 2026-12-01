@@ -59,22 +59,17 @@ impl ConvertArchetypeDialogState {
     /// Initialize conversion dialog state for `sheet`.
     pub fn open_for_sheet(&mut self, sheet: &DataSheet) {
         let current = sheet.kind();
-        self.sheet_id = Some(sheet.id.clone());
-        self.source_kind = Some(current);
-        self.target_kind = match current {
-            TableKind::Column => TableKind::Grouped,
-            TableKind::Grouped => TableKind::Column,
-            TableKind::Xy => TableKind::MultipleVariables,
-            _ => TableKind::Column,
+        *self = Self {
+            sheet_id: Some(sheet.id.clone()),
+            source_kind: Some(current),
+            target_kind: match current {
+                TableKind::Column => TableKind::Grouped,
+                TableKind::Grouped => TableKind::Column,
+                TableKind::Xy => TableKind::MultipleVariables,
+                _ => TableKind::Column,
+            },
+            ..Self::default()
         };
-        self.allow_lossy = false;
-        self.preview_only = false;
-        self.preview_ready = false;
-        self.preview_lossy = false;
-        self.preserved_cells = 0;
-        self.dropped_cells = 0;
-        self.preserved_exclusions = 0;
-        self.preview_warnings.clear();
     }
 
     /// Set a new target archetype, resetting stale preview state.
@@ -102,10 +97,11 @@ impl ConvertArchetypeDialogState {
     /// Populate preview impact fields from engine `table.convertArchetype` preview JSON output.
     pub fn apply_preview_payload(&mut self, payload: &Value) {
         let p = payload.get("preview").unwrap_or(payload);
+        let usize_field = |k: &str| p.get(k).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
         self.preview_lossy = p.get("lossy").and_then(Value::as_bool).unwrap_or(false);
-        self.preserved_cells = p.get("preserved_cells").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
-        self.dropped_cells = p.get("dropped_cells").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
-        self.preserved_exclusions = p.get("preserved_exclusions").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+        self.preserved_cells = usize_field("preserved_cells");
+        self.dropped_cells = usize_field("dropped_cells");
+        self.preserved_exclusions = usize_field("preserved_exclusions");
         self.preview_warnings = p
             .get("warnings")
             .and_then(Value::as_array)
@@ -417,6 +413,27 @@ pub struct AssumptionDiagnosticBanner {
     pub detail_tab_ids: Vec<String>,
 }
 
+const fn checklist_severity_rank(status: ChecklistStatus) -> u8 {
+    match status {
+        ChecklistStatus::Violated => 3,
+        ChecklistStatus::Warn => 2,
+        ChecklistStatus::Info => 1,
+        ChecklistStatus::Pass => 0,
+    }
+}
+
+fn is_flagged_checklist_item(item: &curvebook_doc::ChecklistItem) -> bool {
+    matches!(item.status, ChecklistStatus::Violated | ChecklistStatus::Warn) || is_inconclusive_info_item(item)
+}
+
+struct NlBannerInput<'a> {
+    headline: String,
+    primary: Option<&'a curvebook_doc::ChecklistItem>,
+    fallback_note: Option<String>,
+    extras: &'a [&'a curvebook_doc::ChecklistItem],
+    default_severity: ChecklistStatus,
+}
+
 impl AssumptionDiagnosticBanner {
     /// Derive a strictly diagnostics-only banner from `rs` (`Violated`, `Warn`,
     /// inconclusive/small-sample `Info`, or ambiguous/unbounded nonlinear-fit cells).
@@ -447,41 +464,26 @@ impl AssumptionDiagnosticBanner {
             detail_tab_ids = rs.tabs.iter().map(|tab| tab.id.clone()).collect();
         }
 
+        let flagged_items: Vec<&curvebook_doc::ChecklistItem> = rs.checklist.iter().filter(|c| is_flagged_checklist_item(c)).collect();
         if matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(_)) {
-            return Self::from_nonlinear_result_localized(rs, locale, detail_tab_ids);
+            return Self::from_nonlinear_result_localized(rs, locale, &flagged_items, detail_tab_ids);
         }
+        Self::build_standard(rs, &flagged_items, detail_tab_ids)
+    }
 
-        let rank = |status: ChecklistStatus| -> u8 {
-            match status {
-                ChecklistStatus::Violated => 3,
-                ChecklistStatus::Warn => 2,
-                ChecklistStatus::Info => 1,
-                ChecklistStatus::Pass => 0,
-            }
-        };
-        let flagged = rs
-            .checklist
-            .iter()
-            .filter(|c| matches!(c.status, ChecklistStatus::Violated | ChecklistStatus::Warn) || is_inconclusive_info_item(c))
-            .max_by_key(|c| rank(c.status))?;
-
+    fn build_standard(rs: &ResultSheet, flagged_items: &[&curvebook_doc::ChecklistItem], detail_tab_ids: Vec<String>) -> Option<Self> {
+        let flagged = flagged_items.iter().copied().max_by_key(|c| checklist_severity_rank(c.status))?;
         let status_label = match flagged.status {
             ChecklistStatus::Violated => "assumption violated",
             ChecklistStatus::Warn => "assumption warning",
             ChecklistStatus::Info => "inconclusive / sample-size limitation",
             ChecklistStatus::Pass => "checked",
         };
-        let checked_count = rs
-            .checklist
-            .iter()
-            .filter(|c| matches!(c.status, ChecklistStatus::Violated | ChecklistStatus::Warn) || is_inconclusive_info_item(c))
-            .count();
-        let summary = if checked_count > 1 {
-            format!("{} ({status_label}; {checked_count} checks flagged)", flagged.assumption)
+        let summary = if flagged_items.len() > 1 {
+            format!("{} ({status_label}; {} checks flagged)", flagged.assumption, flagged_items.len())
         } else {
             format!("{} ({status_label})", flagged.assumption)
         };
-
         Some(Self {
             source_result_id: rs.id.clone(),
             severity: flagged.status,
@@ -492,21 +494,52 @@ impl AssumptionDiagnosticBanner {
         })
     }
 
-    fn from_nonlinear_result_localized(rs: &ResultSheet, locale: &str, detail_tab_ids: Vec<String>) -> Option<Self> {
-        let rank = |status: ChecklistStatus| -> u8 {
-            match status {
-                ChecklistStatus::Violated => 3,
-                ChecklistStatus::Warn => 2,
-                ChecklistStatus::Info => 1,
-                ChecklistStatus::Pass => 0,
-            }
+    fn build_nl_banner(
+        rs: &ResultSheet,
+        locale: &str,
+        flagged_items: &[&curvebook_doc::ChecklistItem],
+        detail_tab_ids: Vec<String>,
+        input: NlBannerInput<'_>,
+    ) -> Self {
+        let summary = if input.extras.is_empty() {
+            input.headline
+        } else {
+            let extra_names: Vec<&str> = input.extras.iter().map(|c| c.assumption.as_str()).collect();
+            let also_lbl = crate::i18n::tr_or_fallback(locale, "results.banner.also_warning", "Also");
+            format!("{} {also_lbl}: {}.", input.headline, extra_names.join("; "))
         };
-        let flagged_items: Vec<&curvebook_doc::ChecklistItem> = rs
-            .checklist
+        let severity = flagged_items
             .iter()
-            .filter(|c| matches!(c.status, ChecklistStatus::Violated | ChecklistStatus::Warn) || is_inconclusive_info_item(c))
-            .collect();
+            .map(|c| c.status)
+            .max_by_key(|&s| checklist_severity_rank(s))
+            .filter(|s| matches!(s, ChecklistStatus::Violated | ChecklistStatus::Warn))
+            .unwrap_or(input.default_severity);
+        let diagnostic_metric =
+            input.primary.and_then(|c| c.diagnostic_metric.clone()).or_else(|| input.extras.iter().find_map(|c| c.diagnostic_metric.clone()));
+        let mut notes = Vec::new();
+        if let Some(item) = input.primary {
+            let note = sanitize_diagnostics_only_text(item);
+            if !note.is_empty() {
+                notes.push(note);
+            }
+        } else if let Some(note) = input.fallback_note {
+            notes.push(note);
+        }
+        for item in input.extras {
+            let note = sanitize_diagnostics_only_text(item);
+            if !note.is_empty() {
+                notes.push(format!("{}: {note}", item.assumption));
+            }
+        }
+        Self { source_result_id: rs.id.clone(), severity, summary, diagnostic_metric, limitation_note: notes.join(" "), detail_tab_ids }
+    }
 
+    fn from_nonlinear_result_localized(
+        rs: &ResultSheet,
+        locale: &str,
+        flagged_items: &[&curvebook_doc::ChecklistItem],
+        detail_tab_ids: Vec<String>,
+    ) -> Option<Self> {
         let conv_item = flagged_items.iter().copied().find(|c| c.assumption == "Solver convergence");
         let ident_item = flagged_items.iter().copied().find(|c| c.assumption.starts_with("Parameter identifiability"));
         let other_items: Vec<&curvebook_doc::ChecklistItem> = flagged_items
@@ -515,143 +548,55 @@ impl AssumptionDiagnosticBanner {
             .filter(|c| c.assumption != "Solver convergence" && !c.assumption.starts_with("Parameter identifiability"))
             .collect();
 
-        let has_unconverged_curves = rs.fitted_curves.iter().any(|c| !c.converged);
-        if conv_item.is_some() || has_unconverged_curves {
-            let conv_headline = format_nl_convergence_headline(rs, conv_item);
-            let mut summary = conv_headline;
-            let mut extra_names: Vec<&str> = Vec::new();
+        if conv_item.is_some() || rs.fitted_curves.iter().any(|c| !c.converged) {
+            let mut extras = Vec::new();
             if let Some(id_item) = ident_item {
-                extra_names.push(id_item.assumption.as_str());
+                extras.push(id_item);
             }
-            for item in &other_items {
-                extra_names.push(item.assumption.as_str());
-            }
-            if !extra_names.is_empty() {
-                let also_lbl = crate::i18n::tr_or_fallback(locale, "results.banner.also_warning", "Also");
-                summary = format!("{summary} {also_lbl}: {}.", extra_names.join("; "));
-            }
-            let severity = flagged_items
-                .iter()
-                .map(|c| c.status)
-                .max_by_key(|s| rank(*s))
-                .filter(|s| matches!(s, ChecklistStatus::Violated | ChecklistStatus::Warn))
-                .unwrap_or(ChecklistStatus::Violated);
-            let diagnostic_metric = conv_item
-                .and_then(|c| c.diagnostic_metric.clone())
-                .or_else(|| ident_item.and_then(|c| c.diagnostic_metric.clone()))
-                .or_else(|| other_items.first().and_then(|c| c.diagnostic_metric.clone()));
-            let mut notes = Vec::new();
-            if let Some(c_item) = conv_item {
-                let note = sanitize_diagnostics_only_text(c_item);
-                if !note.is_empty() {
-                    notes.push(note);
-                }
-            }
-            if let Some(id_item) = ident_item {
-                let note = sanitize_diagnostics_only_text(id_item);
-                if !note.is_empty() {
-                    notes.push(format!("{}: {note}", id_item.assumption));
-                }
-            }
-            for item in &other_items {
-                let note = sanitize_diagnostics_only_text(item);
-                if !note.is_empty() {
-                    notes.push(format!("{}: {note}", item.assumption));
-                }
-            }
-            return Some(Self {
-                source_result_id: rs.id.clone(),
-                severity,
-                summary,
-                diagnostic_metric,
-                limitation_note: notes.join(" "),
+            extras.extend(other_items.iter().copied());
+            return Some(Self::build_nl_banner(
+                rs,
+                locale,
+                flagged_items,
                 detail_tab_ids,
-            });
+                NlBannerInput {
+                    headline: format_nl_convergence_headline(rs, conv_item),
+                    primary: conv_item,
+                    fallback_note: None,
+                    extras: &extras,
+                    default_severity: ChecklistStatus::Violated,
+                },
+            ));
         }
 
-        let has_ambiguous_cells = result_sheet_has_ambiguous_nl_cells(rs);
         let ident_is_ambiguous = ident_item.is_some_and(|item| {
             item.assumption.contains("Ambiguous")
-                || item.explanation.to_ascii_lowercase().contains("ambiguous")
-                || item.explanation.to_ascii_lowercase().contains("unbounded")
-                || item.explanation.to_ascii_lowercase().contains("redundant")
-                || item.explanation.to_ascii_lowercase().contains("unstable")
+                || ["ambiguous", "unbounded", "redundant", "unstable"].iter().any(|kw| contains_ascii_ci(&item.explanation, kw))
         });
 
-        if ident_is_ambiguous || has_ambiguous_cells {
-            let ident_headline = format_nl_ambiguity_headline(rs, ident_item, locale);
-            let mut summary = ident_headline;
-            if !other_items.is_empty() {
-                let extra_names: Vec<&str> = other_items.iter().map(|c| c.assumption.as_str()).collect();
-                let also_lbl = crate::i18n::tr_or_fallback(locale, "results.banner.also_warning", "Also");
-                summary = format!("{summary} {also_lbl}: {}.", extra_names.join("; "));
-            }
-            let severity = flagged_items
-                .iter()
-                .map(|c| c.status)
-                .max_by_key(|s| rank(*s))
-                .filter(|s| matches!(s, ChecklistStatus::Violated | ChecklistStatus::Warn))
-                .unwrap_or(ChecklistStatus::Warn);
-            let diagnostic_metric =
-                ident_item.and_then(|c| c.diagnostic_metric.clone()).or_else(|| other_items.first().and_then(|c| c.diagnostic_metric.clone()));
-            let mut notes = Vec::new();
-            if let Some(id_item) = ident_item {
-                let note = sanitize_diagnostics_only_text(id_item);
-                if !note.is_empty() {
-                    notes.push(note);
-                }
-            } else {
-                notes.push(
-                    crate::i18n::tr_or_fallback(
-                        locale,
-                        "results.banner.ambiguous_summary",
-                        "Ambiguous / unbounded fit: profile-likelihood bounds did not close or parameters are unstable.",
-                    )
-                    .to_owned(),
-                );
-            }
-            for item in &other_items {
-                let note = sanitize_diagnostics_only_text(item);
-                if !note.is_empty() {
-                    notes.push(format!("{}: {note}", item.assumption));
-                }
-            }
-            return Some(Self {
-                source_result_id: rs.id.clone(),
-                severity,
-                summary,
-                diagnostic_metric,
-                limitation_note: notes.join(" "),
+        if ident_is_ambiguous || result_sheet_has_ambiguous_nl_cells(rs) {
+            let fallback_note = crate::i18n::tr_or_fallback(
+                locale,
+                "results.banner.ambiguous_summary",
+                "Ambiguous / unbounded fit: profile-likelihood bounds did not close or parameters are unstable.",
+            )
+            .to_owned();
+            return Some(Self::build_nl_banner(
+                rs,
+                locale,
+                flagged_items,
                 detail_tab_ids,
-            });
+                NlBannerInput {
+                    headline: format_nl_ambiguity_headline(rs, ident_item, locale),
+                    primary: ident_item,
+                    fallback_note: Some(fallback_note),
+                    extras: &other_items,
+                    default_severity: ChecklistStatus::Warn,
+                },
+            ));
         }
 
-        let flagged = flagged_items.into_iter().max_by_key(|c| rank(c.status))?;
-        let status_label = match flagged.status {
-            ChecklistStatus::Violated => "assumption violated",
-            ChecklistStatus::Warn => "assumption warning",
-            ChecklistStatus::Info => "inconclusive / sample-size limitation",
-            ChecklistStatus::Pass => "checked",
-        };
-        let checked_count = rs
-            .checklist
-            .iter()
-            .filter(|c| matches!(c.status, ChecklistStatus::Violated | ChecklistStatus::Warn) || is_inconclusive_info_item(c))
-            .count();
-        let summary = if checked_count > 1 {
-            format!("{} ({status_label}; {checked_count} checks flagged)", flagged.assumption)
-        } else {
-            format!("{} ({status_label})", flagged.assumption)
-        };
-
-        Some(Self {
-            source_result_id: rs.id.clone(),
-            severity: flagged.status,
-            summary,
-            diagnostic_metric: flagged.diagnostic_metric.clone(),
-            limitation_note: sanitize_diagnostics_only_text(flagged),
-            detail_tab_ids,
-        })
+        Self::build_standard(rs, flagged_items, detail_tab_ids)
     }
 
     /// Preferred same-sheet diagnostic detail tab ID (`Diagnostics`, `NormalQq`, `Residuals`, ...).
@@ -917,37 +862,19 @@ impl FormatSelectedPointsState {
         }
 
         let mut has_patch = false;
-        if let Some(ref c) = self.color {
-            payload.insert(String::from("color"), json!(c));
-            has_patch = true;
-        }
-        if let Some(ref fc) = self.fill_color {
-            payload.insert(String::from("fill_color"), json!(fc));
-            has_patch = true;
-        }
-        if let Some(ref sym) = self.symbol {
-            payload.insert(String::from("symbol"), json!(sym));
-            has_patch = true;
-        }
-        if let Some(sz) = self.size_pt {
-            payload.insert(String::from("size_pt"), json!(sz));
-            has_patch = true;
-        }
-        if let Some(bw) = self.border_width_pt {
-            payload.insert(String::from("border_width_pt"), json!(bw));
-            has_patch = true;
-        }
-        if let Some(ref fm) = self.fill_mode {
-            payload.insert(String::from("fill_mode"), json!(fm));
-            has_patch = true;
-        }
-        if let Some(h) = self.hidden {
-            payload.insert(String::from("hidden"), json!(h));
-            has_patch = true;
-        }
-        if !has_patch && !self.show_row_labels {
-            return None;
-        }
+        let mut insert_patch = |key: &str, val: Option<Value>| {
+            if let Some(v) = val {
+                payload.insert(String::from(key), v);
+                has_patch = true;
+            }
+        };
+        insert_patch("color", self.color.as_ref().map(|v| json!(v)));
+        insert_patch("fill_color", self.fill_color.as_ref().map(|v| json!(v)));
+        insert_patch("symbol", self.symbol.as_ref().map(|v| json!(v)));
+        insert_patch("size_pt", self.size_pt.map(|v| json!(v)));
+        insert_patch("border_width_pt", self.border_width_pt.map(|v| json!(v)));
+        insert_patch("fill_mode", self.fill_mode.as_ref().map(|v| json!(v)));
+        insert_patch("hidden", self.hidden.map(|v| json!(v)));
         if has_patch {
             payload.insert(String::from("mode"), json!("merge"));
             Some(ToolCommandIntent::new("graph.formatSelectedPoints", Value::Object(payload)))

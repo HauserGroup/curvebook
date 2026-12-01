@@ -210,7 +210,7 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> Resu
 }
 
 #[test]
-fn all_14_beta_locales_and_hybrid_screenshots_pass_at_640x420_and_1440x600() -> Result<(), Box<dyn std::error::Error>> {
+fn all_beta_locales_and_hybrid_screenshots_pass_at_640x420_and_1440x600() -> Result<(), Box<dyn std::error::Error>> {
     let (mut base_app, col_id) = seed_column_anova_app(true)?;
     let _ = base_app.execute_command(
         "analysis.run",
@@ -218,7 +218,7 @@ fn all_14_beta_locales_and_hybrid_screenshots_pass_at_640x420_and_1440x600() -> 
     )?;
     let rs_id = SheetId::try_new("res-locales")?;
 
-    assert_eq!(BETA_LOCALE_CODES.len(), 14);
+    assert_eq!(BETA_LOCALE_CODES.len(), 15);
     for locale in BETA_LOCALE_CODES {
         for [w_pt, h_pt] in [[640.0_f64, 420.0], [1440.0, 600.0]] {
             let mut app = base_app.clone();

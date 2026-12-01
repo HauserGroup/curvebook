@@ -358,7 +358,7 @@ fn w7_r36_3way_rm_and_nested_df_method_human_path_e2e() -> TestRes {
 }
 
 #[test]
-fn w7_r36_staged_i18n_16_locales_and_rtl_hidpi_parity() -> TestRes {
+fn w7_r36_staged_i18n_all_locales_and_rtl_hidpi_parity() -> TestRes {
     for &loc in LOCALES {
         for key in [
             "stat_params.rm.mixed_effects_reml",

@@ -20,18 +20,19 @@ Claimable engineering roadmap for **CurveBook**. Verified capabilities, live cou
 | Milestone | Target gate | Status | Open items / Archive |
 |---|---|---|---|
 | **R0**–**R7** Principles, math, tables, stats, fit, charts, MV, automation | Alpha / Beta / 1.0 | done | All items verified & archived ([`r0.md`](history/roadmap/r0.md)–[`r7.md`](history/roadmap/r7.md)). |
-| **R8** Desktop/WASM shell, localization & `1.0` hardening | 1.0 / Store | in progress | Open: [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely), [`R8.13`](#r813-older-macos-metal-device-lost-hardening--windows-console-suppression). Archived: [`r8.md`](history/roadmap/r8.md). |
+| **R8** Desktop/WASM shell, localization & `1.0` hardening | 1.0 / Store | in progress | Open: [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely), [`R8.14`](#r814-danish-da-interface-locale). Archived: [`r8.md`](history/roadmap/r8.md). |
 | **R9** Scientific quality-of-life suite | Deferred | done (active scope) | Active items archived ([`r9.md`](history/roadmap/r9.md)); `R9.10`–`R9.11` deferred, `R9.13`/`R9.15` dropped ([scope](planning/qol-enhancements.md)). |
 | **R10** Human-operable GUI & `65`-workflow completion | post-Beta / 1.0 | in progress | `65/65` automated workflows, `R10.29`–`R10.31`, `R10.34`–`R10.41` archived ([`r10.md`](history/roadmap/r10.md)); [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) (done). Open: [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) (**1.0**); [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) (post-Beta). |
 | **R11** Usable browser app | None | parked | Browser delivery and parity are unscheduled. See [scope](#r11-usable-browser-app) and [proposal](history/roadmap/r11.md). |
-| **R12** User documentation, Pages site & workflow guides | post-Beta / 1.0 | in progress | Open: [`R12.2`](#r122-example-workflow-guides), [`R12.3`](#r123-functionality-and-methods-reference), [`R12.7`](#r127-desktop-application-user-guide). Archived: [`r12.md`](history/roadmap/r12.md). |
+| **R12** User documentation, Pages site & workflow guides | post-Beta / 1.0 | done | All items archived ([`r12.md`](history/roadmap/r12.md)). |
 | **R13**, **R15**, **R19**–**R22** GUI overhaul, `WF-51`–`WF-65`, `D1` breadth, LOC reduction & interop | Beta / post-Beta | done | All items archived ([`r13.md`](history/roadmap/r13.md), [`r15.md`](history/roadmap/r15.md), [`r19.md`](history/roadmap/r19.md)–[`r22.md`](history/roadmap/r22.md)). |
-| **R14** Releases & distribution | Beta / post-Beta | in progress | Open: [`R14.4`](#r144-homebrew-tap-for-macos-post-beta)–[`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta). Archived: [`r14.md`](history/roadmap/r14.md). |
-| **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)). Open: [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path), [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors). |
-| **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open (external/hardware QA only): [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes). Archived: [`r17.md`](history/roadmap/r17.md). |
+| **R14** Releases & distribution | Beta / post-Beta | in progress | Open: [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta). Done: [`R14.4`](#r144-homebrew-tap-for-macos-post-beta). Archived: [`r14.md`](history/roadmap/r14.md). |
+| **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)); [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done). Open: [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host). |
+| **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open: [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) (external QA), [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance). Archived: [`r17.md`](history/roadmap/r17.md). |
 | **R23** Analytical, statistical, regression & formula breadth | Optional before Beta | in progress | Open: [`R23.3`](#r233-data-reduction-curve-calculus-unwired-transforms--chained-monte-carlo-simulation)–[`R23.6`](#r236-nonlinear-regression-constraints-derived-ci-transforms-equation-catalog-dsl-depth--theoretical-plotting-62) (non-blocking). `R23.1`–`R23.2` archived ([`r23.md`](history/roadmap/r23.md)). |
 | **R24** Advanced graph formatting, layouts & visual audit | post-Beta (deferred) | todo | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta). |
 | **R25** Imported analysis live recompute & interop accuracy | Beta / post-Beta | in progress | `R25.1`–`R25.4` archived ([`r25.md`](history/roadmap/r25.md)). Open: [`R25.5`](#r255-probe-set-e-external-verification-for-data-only-archive-export-post-beta) (Probe Set E external check of the `.prism` writer), [`R25.6`](#r256-re-verify-the-fixed-imported-analysis-designs-against-the-corpus-post-beta) (corpus re-verification of the `#71`–`#79` fixes). |
+| **R26** Modern statistical methods | post-Beta (non-blocking) | todo | Open: [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests) (negative binomial GLM, TOST, RMST, Brunner–Munzel, bootstrap CIs, *t*-test Bayes factors); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) (bootstrap estimation plots). |
 
 **Gate summary:**
 - **Alpha:** Released 2026-11-17 as [`v0.1.0-alpha.1`](https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-alpha.1).
@@ -79,14 +80,15 @@ Owner: open · Status: todo · Was: localization & GUI spec audit 2026-11-24; RT
 
 **RTL scope note (2026-11-27):** Arabic (`ar`) and Hebrew (`he`) desktop GUI mirroring (along with `fa`/`ur`) is **unlikely** and unscheduled; existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback in `normalize_beta_gui_locale`. The active **1.0** gate is native-speaker sign-off of the `13` shipped non-English LTR/CJK `[Draft]` locales.
 
-- [ ] Complete native-speaker review of the `13` shipped non-English LTR/CJK `[Draft]` locales in `catalog.tsv` (`de`, `es`, `fr`, `it`, `nl`, `pl`, `pt-BR`, `ru`, `tr`, `ja`, `ko`, `zh-CN`, `zh-TW`), apply terminology/scientific-register fixes, and remove `[Draft]` markers as each locale is signed off.
+- [ ] Complete native-speaker review of the `14` shipped non-English LTR/CJK `[Draft]` locales in `catalog.tsv` (`de`, `es`, `fr`, `it`, `nl`, `pl`, `pt-BR`, `ru`, `tr`, `da`, `ja`, `ko`, `zh-CN`, `zh-TW`), apply terminology/scientific-register fixes, and remove `[Draft]` markers as each locale is signed off.
 - [ ] Update [`docs/evidence/localization.md`](evidence/localization.md) and [`docs/reference/troubleshooting.md`](reference/troubleshooting.md) as each locale clears review (keeping the explicit note that `ar`/`he` RTL desktop GUI support is unlikely / unscheduled).
 
-### R8.13 Older-macOS Metal device-lost hardening & Windows console suppression
-Owner: open · Status: in progress · Was: platform & GPU compatibility audit 2026-11-24 · Depends on: none · Gate: post-Beta · Est. note: 4–8 h
+### R8.14 Danish (`da`) interface locale
+Owner: jsture · Status: in progress — claimed: jsture, branch `feature/R8.14-danish-locale` · Was: maintainer request 2026-12-01 · Depends on: none · Gate: none · Est. note: 1 day + native-speaker review under [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)
 
-- [x] Added `CREATE_NO_WINDOW` (`crates/platform/src/process.rs`), `gui_window.rs` init/surface/device-lost native error dialogs and stderr diagnostics, and documented older-macOS Metal / CPU-rasterizer fallback in [`troubleshooting.md#gpu-graphics`](reference/troubleshooting.md#gpu-graphics).
-- [ ] Track and adopt the upstream `wgpu-hal` Metal shader-version fix when updating `wgpu`.
+- [x] Added a machine-drafted `da` column for every `catalog.tsv` row, registered `da` in `LOCALES` and `BETA_ACTIVE_LOCALES` (ahead of the hidden `ar`/`he` columns) with `da`/`da-DK` normalization, the `Dansk` autonym, the comma-decimal/semicolon-CSV preset, the macOS app and Window menu labels, and `ui.locale.set`.
+- [x] Updated the pinned locale counts in tests and renamed count-named locale tests (for example `verify_beta_locales`) so later locales need no renames.
+- [ ] Native-speaker review of the `da` strings is tracked with the other `[Draft]` locales in [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate).
 
 ---
 
@@ -131,9 +133,9 @@ Owner: maintainers · Status: in progress · Was: Beta GUI scope review 2026-11-
 Owner: open · Status: in progress · Was: desktop workbench spec audit 2026-11-24 · Depends on: none · Gate: post-Beta · Est. note: 16–28 h
 
 - [x] **Slice 1:** inline `welcome.sample.error` handling, Floating Notes authoring commands/UI/tutorial notes (`sheet.{add,update,delete}FloatingNote`), one-click `Edit › Paste Transpose` (`table.pasteTranspose`) & interactive row sorting (`table.sortRows`), `Clone a Graph` `override_replicates`, synced `docs/commands.md`/`ui_catalog.rs`/16-locale strings, and `EguiHumanPathDriver` coverage.
-- [ ] **Sheet-lifecycle ergonomics (Slice 2):** add cascading auto-title rename propagation in `crates/engine/src/cmd/sheet.rs` (`run_sheet_rename` updates linked auto-titled `ResultSheet` and `GraphSheet` titles while preserving user-edited `custom_title`s), and replace hard `Conflict` rejection when deleting a `GraphSheet` embedded on a `LayoutSheet` with an unassigned placeholder frame on the layout.
-- [ ] **Recent files and folders (Slice 3):** add recently used files and folders to **Open a File** ([`R10.37`](history/roadmap/r10.md#r1037-simplify-the-core-desktop-workflow) owns Welcome entry points; extra clone-source tabs and curated portfolio projects are out of scope).
-- [ ] Add `EguiHumanPathDriver` regression coverage, `crates/mcp/src/ui_catalog.rs` updates, and `16`-locale catalog entries for Slice 2–3 additions.
+- [x] **Cascading auto-title rename propagation (Slice 2a):** `run_sheet_rename` (`crates/engine/src/cmd/sheet.rs`) propagates renames to linked auto-titled `ResultSheet` and `GraphSheet` titles while preserving user-edited `custom_title`s and custom graph titles, with atomic undo.
+- [ ] **Layout placeholder frame on graph delete (Slice 2b, deferred):** replace hard `Conflict` rejection when deleting a `GraphSheet` embedded on a `LayoutSheet` with an unassigned placeholder frame on the layout.
+- [x] **Recent files and folders (Slice 3):** persist recently used files and folders in `preferences.json` (`RecentItemsPreferences`), display and clear them in **Open a File** (`welcome_hub.rs`), sync across desktop windows, and cover with `EguiHumanPathDriver` + persistence tests and `16`-locale `catalog.tsv` entries (`R10.37` owns Welcome entry points; extra clone-source tabs and curated portfolio projects are out of scope).
 
 ### R10.33 Advanced Import/Paste Special live-link persistence & Export Figure options
 Owner: open · Status: in progress · Was: import/export spec audit 2026-11-24 · Depends on: [`R10.29`](history/roadmap/r10.md#r1029-desktop-import-and-export-gaps-beta-gate) (done) · Gate: post-Beta · Est. note: 14–22 h
@@ -164,39 +166,16 @@ See the [parked implementation and QA proposal](history/roadmap/r11.md) for `R11
 
 **Rules:** `cargo run -p xtask --features docs-site -- docs-site` renders `docs/reference/` and typed registries into a script-free static HTML manual staged purely in CI (gitignored `target/docs-manual/` -> `_site/manual/`; [`R12.10`](history/roadmap/r12.md#r1210-generate-manual-html-purely-in-ci), [`R21.4`](history/roadmap/r21.md#r214-reduce-documentation-footprint-audit-bloat-and-generated-files)). Document desktop GUI paths only once covered by a passing five-stage `WorkflowRun` or `R10.30` test ([pitfalls §6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)), and prefer lowercase `".pzfx files"` / `".prism files"` (`AGENTS.md` §1).
 
-### R12.3 Functionality and methods reference
-Owner: open · Status: in progress · Was: split from `R12.1` 2026-11-18 · Depends on: `R12.1`, [`R0.30`](history/roadmap/r0.md#r030-api-documentation-for-numerical-and-model-crates) · Gate: none
-
-- [x] Authored neutral clean-room reference guides under `docs/reference/` (`concepts.md`, `tables.md`, `analyses.md`, `fitting.md`, `graphs.md`, `qol.md`) verified by `docs-site --check`, `brands`, and `cleanroom` (2026-11-18..2026-11-23).
-- [ ] **One wording for reported values:** align each reported value description with its [`R0.30`](history/roadmap/r0.md#r030-api-documentation-for-numerical-and-model-crates) field doc (copy or generate; fix the field doc first where they disagree). *(from R0.30)*
-
-### R12.2 Example workflow guides
-Owner: open · Status: todo · Was: Maintainer request 2026-11-18; pilot scoped 2026-11-24 · Est. note: 35–55 h for pilot · Depends on: `R12.1`, `R12.3`, [`R12.4`](history/roadmap/r12.md#r124-automation-reference-mcp-cli-control-protocol-and-batch), **Beta** release · Gate: post-Beta
-
-- [ ] Write task-named step-by-step workflow guides with MCP/CLI paths and GUI paths citing passing [`R10.25`](history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate)/[`R10.30`](history/roadmap/r10.md#r1030-human-path-tests-for-import-and-export-beta-gate) human-path tests (omitting test-only guard steps).
-- [ ] **Pilot (5 guides):**
-  1. *Convert `.prism` and `.pzfx` files to CSV* (`curvebook-cli info`/`convert`, `--sheet`, TSV/decimal commas, `.curvebook` conversion; extend `r12_8_pzfx_landing_page.rs`, cite `human_wf_import_export.rs`).
-  2. *One-way ANOVA with Tukey, and exporting the results* (`WF-10`, `WF-24`, `WF-50` — diagnostics, Tukey/Dunnett, Welch, brackets/CLD, Kruskal–Wallis, CSV/JSON/methods/SVG/PDF export; cite `human_wf_import_export.rs`).
-  3. *Fit a dose-response curve and find the EC50* (`WF-17`, `WF-36`, `WF-51`, `WF-52` — log X, 4PL/5PL, EC50 CI, interpolation, outlier badge, unstable parameters).
-  4. *Kaplan–Meier survival with log-rank and number at risk* (`WF-21`, `WF-47`, `WF-53` — median survival, log-rank/pairwise tests, hazard ratio, number-at-risk table, caveats).
-  5. *Make a publication figure* (`WF-24`, `WF-25`, `WF-27`, `WF-28` — graph/error-bar choice, CVD-safe palettes, two-panel layout from guides 2 & 3, sized export).
-- [ ] **Pilot groundwork & executability:** define one page template (goal, seeded original datasets with `ASSETS.md`/`ATTRIBUTION.md` rows, steps, reading results linking `R12.3`, export), decide manual-section vs. top-level URLs, back every guide's MCP steps with a CI-run batch test, and link published guides from `README.md` and `get-started.md`.
-
-### R12.7 Desktop application user guide
-Owner: open · Status: todo · Was: Maintainer scope decision 2026-11-18 · Est. note: 32–56 h · Depends on: `R12.1`, `R12.3`, [`R10.25`](history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate), [`R10.30`](history/roadmap/r10.md#r1030-human-path-tests-for-import-and-export-beta-gate) · Gate: none
-
-- [ ] Add a **Using the app** section covering workspace layout, navigator/sheets, menus/dialogs and keyboard shortcuts (generated from `UI_COMMANDS`), accessibility/screen-reader support, and how each `R12.3` capability is reached in the GUI.
-- [ ] Cite a passing human-path test or recorded walkthrough in page source for every documented GUI path ([pitfalls §6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)), using clean-room screenshots (`cargo xtask screenshots`, attributed in `ASSETS.md`).
 
 ---
 
 ## R14 Releases & distribution
 
 ### R14.4 Homebrew tap for macOS (post-Beta)
-Owner: maintainers · Status: todo · Was: Maintainer request 2026-11-24 · Depends on: [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) · Gate: post-Beta · Est. note: 1–2 h
+Owner: maintainers · Status: done · Was: Maintainer request 2026-11-24 · Depends on: [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) · Gate: post-Beta · Est. note: 1–2 h
 
-- [ ] Create public repository `HauserGroup/homebrew-tap` with `Casks/curvebook.rb` pointing at the signed/notarized universal `.dmg` and `SHA256SUMS.txt`, installing `CurveBook.app`, symlinking `curvebook-cli` onto `PATH`, and declaring `zap trash` paths matching [`privacy.html`](privacy.html).
-- [ ] Document the per-release cask bump in [`releasing.md`](release/releasing.md) (keeping `curvebook`'s `release.yml` permissions/egress unchanged), add `brew install --cask hausergroup/tap/curvebook` to [`get-started.md`](reference/get-started.md) and [`README.md`](../README.md), and verify install/Gatekeeper/launch/CLI/uninstall on macOS *(submit to `Homebrew/homebrew-cask` after `1.0`)*.
+- [x] Create public repository `HauserGroup/homebrew-tap` with `Casks/curvebook.rb` pointing at the signed/notarized universal `.dmg` and `SHA256SUMS.txt`, installing `CurveBook.app`, symlinking `curvebook-cli` onto `PATH`, and declaring `zap trash` paths matching [`privacy.html`](privacy.html).
+- [x] Document the per-release cask bump in [`releasing.md`](release/releasing.md) (keeping `curvebook`'s `release.yml` permissions/egress unchanged), add `brew install --cask hausergroup/tap/curvebook` to [`get-started.md`](reference/get-started.md) and [`README.md`](../README.md), and verify install/Gatekeeper/launch/CLI/uninstall on macOS *(submit to `Homebrew/homebrew-cask` after `1.0`)*.
 
 ### R14.5 MCP Bundle (`.mcpb`) and MCP Registry listing (post-Beta)
 Owner: maintainers · Status: todo · Was: Maintainer request 2026-11-24 · Depends on: [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) · Gate: post-Beta · Est. note: 4–6 h
@@ -212,11 +191,11 @@ Owner: maintainers · Status: todo · Was: Maintainer request 2026-11-24 · Depe
 Completed maintainability items (`R16.1`–`R16.19`, including `R16.1` optional Tier 2 deferral notes) are archived in [`history/roadmap/r16.md`](history/roadmap/r16.md).
 
 ### R16.20 Apply graph presets through one engine path
-Owner: open · Status: todo · Was: Desktop simplification follow-up 2026-11-28 · Depends on: [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) · Gate: none
+Owner: open · Status: done · Was: Desktop simplification follow-up 2026-11-28 · Depends on: [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) · Gate: none
 
-- [ ] Give the engine one definition for each preset's graph kind, supported source types, arrangement, and series defaults (reused for graph creation and type changes; desktop supplies thumbnails and labels).
-- [ ] Extend `graph.setKind` so a preset change validates and applies kind, arrangement, and series options in one engine operation, removing duplicate desktop preset construction and follow-up `graph.setSpec`/`graph.setSeries` calls.
-- [ ] Verify equivalent preset results via desktop picker and headless commands for XY, grouped, histogram, and diagnostic graphs (one undo step on success; graph unchanged on rejection).
+- [x] Give the engine one definition for each preset's graph kind, supported source types, arrangement, and series defaults (reused for graph creation and type changes; desktop supplies thumbnails and labels).
+- [x] Extend `graph.setKind` so a preset change validates and applies kind, arrangement, and series options in one engine operation, removing duplicate desktop preset construction and follow-up `graph.setSpec`/`graph.setSeries` calls.
+- [x] Verify equivalent preset results via desktop picker and headless commands for XY, grouped, histogram, and diagnostic graphs (one undo step on success; graph unchanged on rejection).
 
 ### R16.21 Slice-based audits by trusted contributors
 Owner: open · Status: in progress — claimed: jsture, branch docs/R16.21-audit-slices · Was: maintainer request 2026-11-30 · Depends on: none · Gate: none
@@ -224,11 +203,31 @@ Owner: open · Status: in progress — claimed: jsture, branch docs/R16.21-audit
 - [x] Split the codebase into 20 fixed audit slices by folder ([CONTRIBUTING.md §4](../CONTRIBUTING.md#auditing-a-slice)).
 - [x] Add the **Audit report** issue form (`.github/ISSUE_TEMPLATE/audit_report.yml`) with a slice dropdown, commit, and a findings checklist marked verified or unverified.
 
+### R16.22 Typed engine command enum and in-process execution path
+Owner: open · Status: todo · Was: Maintainability follow-up 2026-12-01 ([#111](https://github.com/HauserGroup/curvebook/issues/111)) · Depends on: [`R16.4`](history/roadmap/r16.md#r164-typed-engine-command-parameters-wire-compatible), [`R16.5`](history/roadmap/r16.md#r165-retire-duplicate-parameter-spellings-after-the-egui-cutover), [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done) · Gate: none
+
+- [ ] Promote `curvebook-engine` command `*Params` structs to `pub`, define `pub enum EngineCommand`, and add `Session::execute_typed` while keeping `Session::execute(&str, Value)` as the thin wire decoder (preserving RFC-6901 pointer errors and `DeprecationScope` alias warnings for MCP, CLI, control, and replay).
+- [ ] Migrate the remaining hand-written `schema_*` functions in `crates/engine/src/cmd/{analysis,graph}.rs` onto `schemars::JsonSchema` derives while keeping `docs/commands.md` and MCP schemas in sync (`cargo xtask commands --check`, `cargo xtask schemas --check`).
+- [ ] Migrate in-process `crates/ui-egui` (`dialogs_canvas/`, `egui_shell/intents/executors.rs`, `execute_command` call sites) and `apps/curvebook` / `apps/curvebook-cli` callers onto `EngineCommand` / `Session::execute_typed`, folding pass-through `UiIntent` variants into `UiIntent::Exec(EngineCommand)` where clean and keeping `curvebook-tools` decoupled behind a thin boundary adapter.
+
+### R16.23 Unified self-recording widget kit and declarative form builders
+Owner: open · Status: todo · Was: Maintainability follow-up 2026-12-01 ([#112](https://github.com/HauserGroup/curvebook/issues/112)) · Depends on: [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done); Stage 3 coordinates with [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path) · Gate: none
+
+- [ ] Consolidate `stat_anova_modal::render_modal_*` and duplicated generic widget/inspection wrappers in `stats_modals/helpers.rs`, `graph_modals/helpers.rs`, and `trailing_studio/helpers.rs` into one self-recording `ui_kit` + `FormCtx` (with `.reborrow(sub_ui)`), and migrate the 5 manual `FrameInspectEntryInput` screens (`import_wizard.rs`, `plate_editor.rs`, `manage_vars_modal.rs`, `transform_modals.rs`, `import_preview.rs`) onto it.
+- [ ] Introduce scoped `AnalysisSpec` draft mutation (`edit_analysis_draft`) and typed declarative control builders (`radio_grid`, `segmented_row`, `check_list`, `stepper_row`) preserving `modal_predicates.rs` `ControlEnablement` tooltips and exact `widget_id`s, then migrate `egui_shell/stats_modals/*` and `stat_anova_modal.rs` onto them.
+- [ ] Apply `FormCtx` and declarative section/patch builders across `egui_shell/trailing_studio/*` (`graph_inspector/`, `page_layout.rs`, `mv_formula.rs`, `results_interpret.rs`), prune redundant pass-through `UiIntent` variants, and verify zero regressions across `r15_shell_suite`, `human_wf_suite` (`65/65`), `design-tokens`, and `i18n-report`.
+
+### R16.24 Unify live and headless control dispatch and decompose desktop host
+Owner: open · Status: todo · Was: Maintainability follow-up 2026-12-01 · Depends on: [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done) · Gate: none
+
+- [ ] Extract a shared `egui`-side GUI-action control bridge in `curvebook-ui-egui` (handling pointer gestures, text input, tab switching, screenshot limits, and pending-intent commit) used by both offscreen `inspect_bridge` and live `eframe`, moving the ~1,100 LOC of `--control-port` queue/channel glue out of `apps/curvebook/src/gui_window.rs` into `live_control.rs` while preserving zero-idle-repaint (`r17_3_idle_repaint`) and `control_loopback`.
+- [ ] Decompose `apps/curvebook/src/desktop_host.rs` (`4.1k` prod LOC) into focused submodules (`mod.rs`, `file_ops.rs`, `recovery.rs`, `routing.rs`), deduplicate `DesktopCommandRoute` / `DesktopDialogOpener` against `curvebook_ui_egui::control_io::host_routing`, and audit the four live-unused `DesktopHostEvent` variants (`WindowOpened`, `WindowFocused`, `AnimationTick`, `RedrawRequested`).
+
 ---
 
 ## R17 Post-Beta adoption, interoperability & real-world polish
 
-Completed local items (`R17.1`, `R17.5`–`R17.7`) are archived in [`history/roadmap/r17.md`](history/roadmap/r17.md). Only external commercial-app, Windows/Linux hardware, and GUI-MCP-host QA checks remain open.
+Completed local items (`R17.1`, `R17.5`–`R17.7`) are archived in [`history/roadmap/r17.md`](history/roadmap/r17.md).
 
 ### R17.2 Downstream vector and document export interoperability
 Owner: open · Status: in progress · Was: post-Beta prioritization 2026-11-23 · Gate: post-Beta
@@ -247,6 +246,18 @@ Owner: open · Status: in progress · Was: post-Beta prioritization 2026-11-23 �
 
 - [x] Ran scripted live stdio JSON-RPC workflows, compacted MCP responses/schemas, refreshed MCP docs (`82d9243`), and added regression coverage (`a06addb`, [`evidence/r17-4-mcp-usability.md`](evidence/r17-4-mcp-usability.md)).
 - [ ] Run interactive live-LLM trials inside external GUI MCP client hosts (Claude Desktop, Cursor, Codex GUI integrations).
+
+### R17.8 Import OpenReadout plate reads with well provenance
+Owner: open · Status: todo · Depends on: [`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) (done) · Gate: none (post-Beta)
+
+Start with a single selected endpoint read from a 96- or 384-well plate. OpenReadout decodes the instrument export offline. CurveBook reviews the layout, imports the measurements, and owns the downstream analyses and figures. Each imported sheet represents one plate and read, and each measured cell can be traced to its well after reopening the project.
+
+- [ ] **Pin the handoff.** Verify versioned JSON from OpenReadout's [`info`](https://openreadout.github.io/openreadout/reference/commands/info.html) and [`table`](https://openreadout.github.io/openreadout/reference/commands/table.html) on two export families (one 96-well, one 384-well). Specify the supported envelope version, source fingerprint, plate/table and read selectors, geometry, well ID, raw value, units, optional layout labels, and warnings. Check reported row counts against the fetched rows so truncation cannot look like missing wells. Pass saved JSON into CurveBook and acquire any missing metadata explicitly at export or import.
+- [ ] **Map and preview.** Match by canonical well ID (`A1` → `A01`) within the selected plate/read. Preview the geometry, channel or wavelength, units, populated wells, and warnings. Enter or confirm geometry when the export is ambiguous. Reuse `.cbplate` for a reviewed layout with roles, groups, concentrations, and replicates. Show embedded labels alongside the chosen layout and surface conflicts for review. Keep missing or unreadable values empty, preserve measured zeroes, and reject duplicate or out-of-range wells and unsupported schema versions.
+- [ ] **Import through the engine.** Reuse the mapping behind `table.importPlateMap` for headless and desktop use. Make confirmation one undoable operation. Preserve raw values and use CurveBook's existing analyses for blank correction or aggregation when chosen. Reuse `PlateCellOrigin` for cell-to-well mapping and persist a sheet-level import record with the source label and fingerprint, OpenReadout tool/schema versions, plate/read selection, units, applied layout, and warnings. Show plate/read alongside the existing **Source well** tooltip. Follow the [format migration and schema rules](file-formats.md#3-adding-a-versionstep-migration--updating-schemas) for any new persisted fields.
+- [ ] **Prove the round trip.** With synthetic JSON fixtures derived from the public contract, verify exact values and source wells for shuffled, sparse 96- and 384-well reads, including the same well ID on different plates or reads. Check rejection before mutation, undo/redo, sorting, stale-origin removal after editing a value, and `.curvebook` save/reopen. Run a headless and a five-stage desktop workflow using the same expected mapping. Smoke-test the two real export families locally and record OpenReadout versions and any fields lost in transit.
+
+Kinetic and spectral reads can follow once the endpoint path is verified. Extend provenance to identify the acquisition point or explicitly selected reduction window before mapping those reads.
 
 ---
 
@@ -333,6 +344,74 @@ Run a final confirmation pass on the Beta `.prism` data-only writer's Set D wire
 
 ---
 
+## R26 Modern statistical methods (post-Beta; non-blocking)
+
+**Goal (proposed 2026-12-01):** Add widely cited modern methods that a 2026-12-01 gap review found missing from `crates/{math,stats,chart}`. Suggested order: [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts) → [`R26.2`](#r262-equivalence-testing-with-two-one-sided-tests) → [`R26.3`](#r263-restricted-mean-survival-time) → [`R26.4`](#r264-brunnermunzel-rank-test-for-unequal-variances) → [`R26.5`](#r265-bootstrap-confidence-intervals-percentile-and-bca) → [`R26.6`](#r266-bayes-factors-for-t-tests); [`R26.7`](#r267-bootstrap-estimation-plots-optional) is optional. Each item lands `L0`–`L5` first with `D1` citations, degenerate-input tests, and R `4.5.2` / SciPy / `mpmath` oracles. Copyleft R packages may serve only as black-box numeric oracles: compare outputs, never read or translate their source ([`clean-room.md`](clean-room.md)). Persisted spec changes follow [`file-formats.md`](file-formats.md) and regenerate `docs/commands.md` and `docs/schemas/*.schema.json`. Then add thin GUI controls, extend an existing five-stage `WorkflowRun` test, and add a short Tier 1 methods paragraph.
+
+### R26.1 Negative binomial regression for overdispersed counts
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 14–22 h
+
+Count outcomes in biology (cells, colonies, events) are usually overdispersed. `GlmFamily` stops at `Linear`, `Logistic`, and `Poisson`, and quasi-Poisson scaling ([`R23.5`](#r235-multivariable-glm-54--cox-ph-regression-completeness)) does not give a likelihood for model comparison.
+
+- [ ] Add `GlmFamily::NegativeBinomial` (NB2, log link) to `GlmSpec`. Estimate θ by maximum likelihood alternated with IRLS (Lawless 1987; Venables & Ripley 2002 §7.4; Hilbe 2011). Report θ with its SE, incidence-rate ratios with Wald and profile-likelihood CIs, deviance, AIC/AICc, and a Poisson-vs-NB likelihood-ratio test using the boundary ½χ²₀ + ½χ²₁ mixture (Self & Liang 1987).
+- [ ] Define degenerate cases: θ → ∞ (report the Poisson limit, not a failure), all-zero or constant outcomes, negative or non-integer counts (typed error), and separation or non-convergence (bounded iterations, typed error).
+- [ ] `D1` oracle: `MASS::glm.nb` and `stats::anova` on R `4.5.2` for coefficients, θ, SEs, and LRT, plus at least one overdispersed and one near-Poisson dataset.
+- [ ] GUI: family choice in the GLM dialog; extend the GLM human-path workflow.
+- [ ] Decide on and record whether zero-inflated or hurdle variants (Lambert 1992) join this item or stay parked.
+
+### R26.2 Equivalence testing with two one-sided tests
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 8–12 h
+
+- [ ] Add TOST (Schuirmann 1987; Lakens 2017) to one-sample, paired, and unpaired (Student and Welch) two-group comparisons, with lower and upper equivalence bounds in raw units or as a standardized effect. Report both one-sided *t*, df, and *p*, the overall TOST *p*, the 1 − 2α CI, and a plain-language decision. Standardized bounds use the pooled SD, and the result says so.
+- [ ] Define degenerate cases: bounds not strictly ordered or non-finite, zero variance, and *n* < 2 (typed errors).
+- [ ] `D1` oracle: R `4.5.2` `stats::t.test` with shifted `mu` and one-sided alternatives (both tests independently), cross-checked against Lakens 2017 worked examples.
+- [ ] GUI: an "Equivalence test" option with bound inputs on the two-group dialog; extend an existing two-group workflow.
+
+### R26.3 Restricted mean survival time
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 10–16 h
+
+- [ ] Add RMST up to a horizon τ to the Kaplan–Meier output (`crates/stats/src/survival.rs`): per-group RMST with SE and CI (Greenwood-type variance; Klein & Moeschberger 2003), and between-group difference and ratio with CIs and *p* (Royston & Parmar 2013; Uno et al. 2014). Default τ is the smallest of the groups' largest follow-up times, and the result states the τ used.
+- [ ] Define degenerate cases: τ ≤ 0 or beyond a group's last follow-up (typed error), groups with no events, all-censored data, tied times, and a single group (no comparison).
+- [ ] `D1` oracle: `survRM2::rmst2` and `survival::survfit` restricted means (`print(..., rmean = τ)`) on R `4.5.2`.
+- [ ] GUI: RMST horizon option in the survival dialog and a results tab; extend the survival human-path workflow.
+
+### R26.4 Brunner–Munzel rank test for unequal variances
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 6–10 h
+
+- [ ] Add the Brunner–Munzel test (Brunner & Munzel 2000) as an unpaired nonparametric option next to Mann–Whitney. Report the relative effect p̂ = P(X < Y) + ½P(X = Y) with its CI, the statistic, Satterthwaite-type df, and *p*. Add a seeded, bounded permutation version for small samples (Neubert & Brunner 2007).
+- [ ] Define degenerate cases: complete separation (zero estimated variance; follow Neubert & Brunner's documented handling and state it in the result), all values tied, and *n* < 2 per group.
+- [ ] `D1` oracle: `scipy.stats.brunnermunzel` plus R `4.5.2` `brunnermunzel::brunnermunzel.test` (black-box numbers).
+- [ ] GUI: test choice on the two-group dialog; extend the nonparametric two-group workflow.
+
+### R26.5 Bootstrap confidence intervals (percentile and BCa)
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 12–18 h
+
+- [ ] Add a shared seeded, bounded, `wasm32`-clean resampling helper (reusing `crates/math/src/rng.rs`) with percentile and bias-corrected and accelerated (BCa) intervals: bias correction z₀ and jackknife acceleration *a* (Efron 1987; Efron & Tibshirani 1993; DiCiccio & Efron 1996). Store the seed and resample count with the result so reruns reproduce it exactly.
+- [ ] Offer bootstrap CIs for mean and median differences, Hedges' *g*, and Cliff's δ in two-group comparisons, and for the median in descriptive statistics.
+- [ ] Define degenerate cases: *n* < 2, constant data (z₀ undefined, so fall back to a typed error rather than infinite limits), non-finite resample statistics, and resample counts outside the bounded budget.
+- [ ] `D1` verification: exact checks of z₀ and *a* on fixed resample sets against hand-computed and `mpmath` values; agreement with `boot::boot.ci` (R `4.5.2`) and `scipy.stats.bootstrap` within documented Monte Carlo tolerances; and a seeded coverage simulation on normal and skewed data.
+- [ ] GUI: "Bootstrap CI" option with resample count and seed on the two-group and descriptive-statistics dialogs.
+
+### R26.6 Bayes factors for t-tests
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 8–14 h
+
+- [ ] Add the default JZS Bayes factor (Rouder et al. 2009; Jeffreys 1961; Ly, Verhagen & Wagenmakers 2016) to one-sample, paired, and pooled two-sample *t* tests, computed from *t*, effective *N*, and df by one-dimensional adaptive quadrature in log space (`crates/math/src/quad.rs`). Report BF₁₀, BF₀₁, and log₁₀ BF with the Cauchy prior scale *r* (default √2/2, presets 1 and √2) always shown, plus a BF-vs-*r* robustness curve. Welch tests show the option disabled with a reason (no standard JZS form).
+- [ ] Define degenerate cases: *t* = 0, very large \|*t*\| (no overflow, via log space), df < 1, zero variance, and *r* ≤ 0 or non-finite (typed errors).
+- [ ] `D1` oracle: Rouder et al. 2009 worked values, `BayesFactor::ttestBF` on R `4.5.2` (black-box numbers only), and independent `mpmath` quadrature of the same integral.
+- [ ] GUI: "Bayes factor" option with prior-scale input on the *t*-test dialogs, and a short Tier 1 note on reading Bayes factors and why the prior scale matters.
+- [ ] Optional follow-up (separate PR): one-sided Bayes factors (Morey & Wagenmakers 2014) and the correlation Bayes factor (Ly et al. 2016). ANOVA and regression Bayes factors (Rouder et al. 2012) stay out of scope.
+
+### R26.7 Bootstrap estimation plots (optional)
+Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: [`R26.5`](#r265-bootstrap-confidence-intervals-percentile-and-bca) · Gate: optional, post-Beta (non-blocking) · Est. note: 16–26 h
+
+Extends the existing two-group Gardner–Altman builder (`crates/chart/src/multivariate_layout/diagnostics/estimation_plot.rs`) toward the estimation graphics of Ho et al. 2019, keeping CurveBook's own visual design.
+
+- [ ] Show the bootstrap sampling distribution of each effect as a half-violin with its BCa CI from `R26.5`, with effect size choices of mean difference, median difference, Hedges' *g*, and Cliff's δ.
+- [ ] Add Cumming-style multi-group plots: shared control, several independent two-group pairs, and paired or repeated-measures designs with slope lines, with raw data drawn as a swarm and effects on an aligned lower panel (Cumming 2012; Ho et al. 2019).
+- [ ] Verify through chart-suite layout invariants (axis alignment of zero difference with the control mean, CI endpoints matching `R26.5` results) and a GUI workflow; delta-delta and mini-meta-analysis stay out of scope.
+
+---
+
 ## Order and dependencies
 
 Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequencing) for completed work.
@@ -342,12 +421,13 @@ Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequenci
 | **Beta hosted checks & rehearsal** | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline), [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages) (done) | Apple credentials (configured); all local Beta code complete | **Beta** |
 | **Optional pre-Beta analytical wave** | [`R23.3`](#r233-data-reduction-curve-calculus-unwired-transforms--chained-monte-carlo-simulation)–[`R23.6`](#r236-nonlinear-regression-constraints-derived-ci-transforms-equation-catalog-dsl-depth--theoretical-plotting-62) (headless core landed locally; GUI controls open) | Coordinates with [`R19.2`](history/roadmap/r19.md#r192-high-usage-statistical-analyses--graph-families) (done) | Optional before **Beta** |
 | **Contributor audits** | [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors) | None | None |
-| **Desktop & engine simplification follow-ups** | [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path), [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) (done) | [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) | None |
-| **Post-Beta distribution & citation** | [`R14.4`](#r144-homebrew-tap-for-macos-post-beta), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) | Post-**Beta** |
-| **Post-Beta guides & search** | [`R12.2`](#r122-example-workflow-guides), [`R12.3`](#r123-functionality-and-methods-reference), [`R12.7`](#r127-desktop-application-user-guide) | `R12.1`, **Beta** release | Post-**Beta** / **1.0** |
-| **Post-Beta polish & external QA** | [`R8.13`](#r813-older-macos-metal-device-lost-hardening--windows-console-suppression), [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) | Independent (external apps/hardware for `R17.2`–`R17.4`) | Post-**Beta** |
+| **Desktop & engine simplification follow-ups** | [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done), [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host), [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) (done) | [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) | None |
+| **Post-Beta distribution & citation** | [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) | Post-**Beta** |
+| **Post-Beta polish & external QA** | [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) | Independent (external apps/hardware for `R17.2`–`R17.4`) | Post-**Beta** |
+| **Post-Beta plate-reader interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | [`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) (done); verify the OpenReadout JSON contract on two export families | None (post-Beta) |
 | **Post-Beta analytical & graphing backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | **Beta** release | Post-**Beta** |
 | **Post-Beta imported-analysis accuracy & interop** | [`R25.5`](#r255-probe-set-e-external-verification-for-data-only-archive-export-post-beta) (Probe Set E `.prism` export verification), [`R25.6`](#r256-re-verify-the-fixed-imported-analysis-designs-against-the-corpus-post-beta) (corpus promotion of fixed designs) | [`R25.1`](history/roadmap/r25.md#r251-promote-corpus-verified-imported-analyses-to-live-recompute-beta-gate)–[`R25.4`](history/roadmap/r25.md#r254-interop-follow-ups-saving-rebuilt-graphs--post-test-cost-post-beta) (done) | Post-**Beta** |
+| **Post-Beta modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | None (`R26.7` needs `R26.5`) | None (post-Beta) |
 | **1.0 desktop QA, signing & translations** | [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) | **1.0** |
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R14.1`, `R8.5`, `R10.13` | Store channel |
 
@@ -394,10 +474,10 @@ Each milestone links to its archive file and verification records.
 | [R5 Publication graphing, vector export & Page Layouts](history/roadmap/r5.md#r5-publication-graphing-vector-export--page-layouts) | [`R5.1`](history/roadmap/r5.md#r51-scientific-scene-compiler-rich-typography-nonlinearbroken-axes--brackets)–[`R5.4`](history/roadmap/r5.md#r54-native-binary-os-vector-clipboard-interactive-print-dialogs--live-layout-drag-snap) |
 | [R6 Multiple Variables workflows, Calculated Variables & Multifactor ANOVA](history/roadmap/r6.md#r6-multiple-variables-workflows-calculated-variables--multifactor-anova) | [`R6.1`](history/roadmap/r6.md#r61--calculated-variables-role-locking--level-ordering)–[`R6.3`](history/roadmap/r6.md#r63-window-clauses-over-where-order-by-rows--conditional-aggregations) |
 | [R7 Headless automation, CLI, `--control`, MCP & performance budgets](history/roadmap/r7.md#r7-headless-automation-cli---control-mcp--performance-budgets) | [`R7.1`](history/roadmap/r7.md#r71-slice-0-headless-cli---control-tcp-jsonl--mcp-server)–[`R7.4`](history/roadmap/r7.md#r74-accessible-mcp-guide-and-minimal-readme) |
-| [R8 Desktop & WebAssembly live shell, localization & `1.0` hardening](history/roadmap/r8.md#r8-desktop--webassembly-live-shell-localization--10-hardening) | [`R8.1`](history/roadmap/r8.md#r81-pure-rust-uiapp-shell-software-rgba-compositor-hidpirtl-input--webworkspacehost)–[`R8.4`](history/roadmap/r8.md#r84-live-wasm32-unknown-unknown-trunk-webgpuwebgl2-browser-hosting), [`R8.6`](history/roadmap/r8.md#r86-semantic-ui-inspection-gui-mcp-toolset--strict---gui-only-lock)–[`R8.8`](history/roadmap/r8.md#r88-clean-room-28-workflow-gui_only-acceptance-suite), [`R8.10`](history/roadmap/r8.md#r810-signed-macos-installers--download-verification-beta-gate) *(merged)* |
+| [R8 Desktop & WebAssembly live shell, localization & `1.0` hardening](history/roadmap/r8.md#r8-desktop--webassembly-live-shell-localization--10-hardening) | [`R8.1`](history/roadmap/r8.md#r81-pure-rust-uiapp-shell-software-rgba-compositor-hidpirtl-input--webworkspacehost)–[`R8.4`](history/roadmap/r8.md#r84-live-wasm32-unknown-unknown-trunk-webgpuwebgl2-browser-hosting), [`R8.6`](history/roadmap/r8.md#r86-semantic-ui-inspection-gui-mcp-toolset--strict---gui-only-lock)–[`R8.8`](history/roadmap/r8.md#r88-clean-room-28-workflow-gui_only-acceptance-suite), [`R8.10`](history/roadmap/r8.md#r810-signed-macos-installers--download-verification-beta-gate) *(merged)*, [`R8.13`](history/roadmap/r8.md#r813-older-macos-metal-device-lost-hardening--windows-console-suppression) |
 | [R9 Post-parity scientific quality-of-life suite](history/roadmap/r9.md#r9-post-parity-scientific-quality-of-life-suite) | [`R9.1`](history/roadmap/r9.md#r91-non-destructive-table-archetype-conversion-qol-1)–[`R9.9`](history/roadmap/r9.md#r99-live-color-vision-deficiency--grayscale-canvas-preview-qol-9), [`R9.12`](history/roadmap/r9.md#r912-categorical--continuous-table-analysis-completions-qol-12), [`R9.14`](history/roadmap/r9.md#r914-experimental-subject-randomization--random-subset-sampling-qol-14), [`R9.16`](history/roadmap/r9.md#r916-live-best-fit-tex-equation-annotations-equations-only-qol-16)–[`R9.17`](history/roadmap/r9.md#r917-extended-multivariable-clustering-glm--statistical-graphing-gui_only-acceptance-suite-qol-17); dropped `R9.13`, `R9.15` |
 | [R10 Human-operable GUI & 50-workflow human completion](history/roadmap/r10.md#r10-human-operable-gui--50-workflow-human-completion) | [`R10.1`](history/roadmap/r10.md#r101-interactive-chrome-architecture-decision--spike)–[`R10.12`](history/roadmap/r10.md#r1012-import--paste-special-and-linked-region-provenance), [`R10.14`](history/roadmap/r10.md#r1014-external-branding-exclusion-sweep--gate)–[`R10.23`](history/roadmap/r10.md#r1023-close-the-remaining-desktop-gui-gaps-beta-gate), [`R10.25`](history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate)–[`R10.31`](history/roadmap/r10.md#r1031-desktop-graph-image-gallery--linked-region-ui-parity-fixes), [`R10.34`](history/roadmap/r10.md#r1034-main-gui-file-extension-naming-for-imported-project-files-beta-gate)–[`R10.41`](history/roadmap/r10.md#r1041-simplify-workspace-layout-and-result-navigation) |
-| [R12 User documentation](history/roadmap/r12.md#r12-user-documentation) | [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages), [`R12.4`](history/roadmap/r12.md#r124-automation-reference-mcp-cli-control-protocol-and-batch)–[`R12.5`](history/roadmap/r12.md#r125-getting-started-files-settings-and-support), [`R12.6`](history/roadmap/r12.md#r126-contributor-documentation-on-pages) *(dropped)*, [`R12.8`](history/roadmap/r12.md#r128-search-discoverability-for-the-pages-site), [`R12.9`](history/roadmap/r12.md#r129-publish-only-the-site-on-pages)–[`R12.14`](history/roadmap/r12.md#r1214-manual-rendering--layout-bug-fixes) |
+| [R12 User documentation](history/roadmap/r12.md#r12-user-documentation) | [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages)–[`R12.5`](history/roadmap/r12.md#r125-getting-started-files-settings-and-support), [`R12.6`](history/roadmap/r12.md#r126-contributor-documentation-on-pages) *(dropped)*, [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide)–[`R12.14`](history/roadmap/r12.md#r1214-manual-rendering--layout-bug-fixes) |
 | [R13 Advanced regression, composite graphing & layout objects](history/roadmap/r13.md#r13-advanced-regression-diagnostics-composite-graphing-layout-objects--65-workflow-human-completion) | [`R13.1`](history/roadmap/r13.md#r131-domain-restricted-regression-fit-identifiability-replicate-unknown-interpolation--outlier-overlays)–[`R13.10`](history/roadmap/r13.md#r1310-missing-format-graph-controls-and-65-workflow-control-gap-sweep) |
 | [R14 Releases & distribution](history/roadmap/r14.md#r14-releases--distribution) | [`R14.2`](history/roadmap/r14.md#r142-release-sbom-and-ci-runner-hardening), [`R14.3`](history/roadmap/r14.md#r143-retry-transient-release-verification-failures), [`R14.6`](history/roadmap/r14.md#r146-alpha-to-beta-project-upgrade-test), [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline), [`R14.7`](history/roadmap/r14.md#r147-software-citation-citationcff-zenodo-doi--versioned-methods-paragraph-post-beta), [`R14.8`](history/roadmap/r14.md#r148-capture-a-beta-compatibility-baseline) |
 | [R15 Modern egui desktop GUI overhaul (Beta gate)](history/roadmap/r15.md#r15-modern-egui-desktop-gui-overhaul-beta-gate) | [`R15.1`](history/roadmap/r15.md#r151-duplicate-menu-bar-suppression-backend-switch-accesskit-inspection-cpu-screenshot-fallback-driver-and-fontlocale-gates)–[`R15.10`](history/roadmap/r15.md#r1510-scientific-visual-design-language-derived-oklaboklch-tokens--structural-hierarchy-gates) |

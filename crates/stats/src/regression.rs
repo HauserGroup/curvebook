@@ -38,9 +38,10 @@ use crate::formula_design::{
     CategoricalCoding, FormulaPredictorColumn, collect_formula_columns, compile_formula_design, encode_binary_outcome_column, remap_formula_columns,
 };
 use crate::glm_ext::{
-    GlmRowDiagnostics, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins, compute_logistic_diagnostics, compute_poisson_diagnostics,
-    dense_cov_to_correlation_rows, multiple_linear_regression_weighted, predict_linear_oos, predict_logistic_oos, predict_poisson_oos,
-    profile_ci_logistic, profile_ci_poisson, resolve_glm_weights,
+    GlmRowDiagnostics, LinearTermsContext, accumulate_glm_grad_and_info, accumulate_weighted_xtx, build_linear_terms, compute_glm_sandwich_cov,
+    compute_hosmer_lemeshow_bins, compute_logistic_diagnostics, compute_poisson_diagnostics, compute_vifs, dense_cov_to_correlation_rows,
+    drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos, predict_logistic_oos, predict_poisson_oos, profile_ci_logistic,
+    profile_ci_poisson, resolve_glm_weights,
 };
 use crate::roc::{RocCiMethod, roc_curve_analysis};
 
@@ -108,7 +109,7 @@ pub struct MultipleLinearResult {
     pub f_statistic: f64,
     /// Upper-tail $F(\text{df\_model}, \text{df\_residual})$ *P* value testing zero slope for all non-intercept terms.
     pub f_p_value: f64,
-    /// Gaussian maximum-likelihood Akaike Information Criterion `n * ln(rss / n) + 2 * (rank + 1)` (includes constant/noise variance parameter; relative comparisons unaffected).
+    /// Gaussian maximum-likelihood Akaike Information Criterion `n * ln(rss / n) + n * (1 + ln(2 * pi)) + 2 * (rank + 1)` (includes constant/noise variance parameter; relative comparisons unaffected).
     pub aic: f64,
     /// Small-sample corrected $\text{AIC}_c$ (`f64::INFINITY` when `n - (rank + 1) - 1 <= 0`).
     pub aicc: f64,
@@ -136,15 +137,15 @@ pub struct GlmTermEstimate {
     pub name: String,
     /// Log-link or logit-link regression coefficient $\hat{\beta}_j$.
     pub beta: f64,
-    /// Asymptotic standard error $\sqrt{I(\hat{\beta})^{-1}_{jj}}$ from Fisher information (`McCullagh & Nelder 1989`).
+    /// Asymptotic standard error $\sqrt{I(\hat{\beta})^{-1}_{jj}}$ from Fisher information (`McCullagh & Nelder 1989`), scaled by $\sqrt{\hat{\phi}}$ under `quasi_poisson` or replaced by HC1 sandwich SE under `robust_sandwich`.
     pub se: f64,
-    /// Asymptotic Wald standard normal *z* statistic $\hat{\beta}_j / \mathrm{SE}(\hat{\beta}_j)$.
+    /// Term test statistic $\hat{\beta}_j / \mathrm{SE}(\hat{\beta}_j)$ (standard normal *z* for standard/sandwich GLMs, or Student-*t* on `df = n - p` under `quasi_poisson`).
     pub z_statistic: f64,
-    /// Two-sided Wald normal *P* value $2 \Phi(-|z|)$ testing $H_0: \beta_j = 0$.
+    /// Two-sided term *P* value testing $H_0: \beta_j = 0$ (normal $2 \Phi(-|z|)$ for standard/sandwich GLMs, or Student-*t* on `df = n - p` under `quasi_poisson`).
     pub p_value: f64,
     /// Exponentiated effect ratio $\exp(\hat{\beta}_j)$ (Odds Ratio for logistic regression; Incidence Rate Ratio for Poisson regression).
     pub exp_beta: f64,
-    /// Two-sided Wald confidence interval $\exp(\hat{\beta}_j \pm z_{\alpha/2}\mathrm{SE})$ for `exp_beta` at configured `ConfidenceLevel`.
+    /// Two-sided confidence interval for `exp_beta` at configured `ConfidenceLevel` (Wald using normal $z_{\alpha/2}$ or Student-$t_{\alpha/2, n-p}$ under `quasi_poisson`, or profile-likelihood when requested; `robust_sandwich` falls back to Wald).
     pub exp_beta_ci: (f64, f64),
     /// Variance Inflation Factor $1 / (1 - R_j^2)$ (`None` for the intercept, when `compute_vif == false`, or single-predictor fits).
     pub vif: Option<f64>,
@@ -224,17 +225,17 @@ pub struct MultiplePoissonResult {
     pub df_residual: f64,
     /// Pearson dispersion parameter $\hat{\phi} = \text{pearson\_chi2} / \text{df\_residual}$ (`> 1` indicates overdispersion relative to Poisson variance).
     pub dispersion_pearson: f64,
-    /// Omnibus Likelihood Ratio $\chi^2 = 2(\ell(\hat{\beta}) - \ell_0) \ge 0$.
+    /// Omnibus Likelihood Ratio $\chi^2 = 2(\ell(\hat{\beta}) - \ell_0) \ge 0$ (or dispersion-scaled deviance *F* statistic under `quasi_poisson`).
     pub lr_chi2: f64,
-    /// Degrees of freedom for the omnibus Likelihood Ratio test (`max(p - 1, 1)`).
+    /// Numerator degrees of freedom for the omnibus test (`max(p - 1, 1)`).
     pub lr_df: f64,
-    /// Upper-tail $\chi^2(\text{lr\_df})$ *P* value testing all non-intercept coefficients equal to zero.
+    /// Upper-tail omnibus *P* value testing all non-intercept coefficients equal to zero ($\chi^2(\text{lr\_df})$ for standard/sandwich Poisson, or $F(\text{lr\_df}, \text{df\_residual})$ under `quasi_poisson`).
     pub lr_p: f64,
-    /// Akaike Information Criterion `-2 * log_lik_model + 2 * p`.
+    /// Akaike Information Criterion `-2 * log_lik_model + 2 * p` (or quasi-likelihood `QAIC` with `K = p + 1` under `quasi_poisson`).
     pub aic: f64,
-    /// Small-sample corrected $\text{AIC}_c$ (`f64::INFINITY` when `n - p - 1 <= 0`).
+    /// Small-sample corrected $\text{AIC}_c$ (or `QAICc` with `K = p + 1` under `quasi_poisson`; `f64::INFINITY` when denominator `<= 0`).
     pub aicc: f64,
-    /// Schwarz Bayesian Information Criterion `-2 * log_lik_model + p * ln(n)`.
+    /// Schwarz Bayesian Information Criterion `-2 * log_lik_model + p * ln(n)` (or `QBIC` with `K = p + 1` under `quasi_poisson`).
     pub bic: f64,
     /// Fitted Poisson conditional means $\hat{\mu}_i = \exp(X_i \hat{\beta}) > 0$ aligned with complete-case rows (`len == n`).
     pub predicted_means: Vec<f64>,
@@ -378,75 +379,20 @@ pub fn multiple_linear_regression(
         }
     }
 
-    let vifs = if compute_vif { compute_vifs_from_matrix(x, has_intercept, &aliased_flags) } else { vec![None; p] };
+    let vifs = if compute_vif { compute_vifs(x, None, has_intercept, &aliased_flags) } else { vec![None; p] };
     let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid_f)?;
     let exact_fit = mse <= 0.0 || rss <= exact_fit_floor;
-
-    let mut terms = Vec::with_capacity(p);
-    for j in 0..p {
-        let is_aliased = aliased_flags[j];
-        if is_aliased {
-            terms.push(LinearTermEstimate {
-                name: term_names[j].clone(),
-                estimate: f64::NAN,
-                se: f64::NAN,
-                t_statistic: f64::NAN,
-                p_value: f64::NAN,
-                ci: (f64::NAN, f64::NAN),
-                vif: None,
-                type_iii_ss: None,
-                type_iii_f: None,
-                type_iii_p: None,
-            });
-            continue;
-        }
-
-        let est = sol.coefficients[j];
-        let raw_se = (mse * cov_unscaled.get(j, j).unwrap_or(0.0).max(0.0)).sqrt();
-        let se = if exact_fit && rss == 0.0 { 0.0 } else { raw_se };
-        let (t_stat, p_val, ci) = if se > 0.0 && !exact_fit {
-            let t_v = est / se;
-            let p_v = student_t_two_sided_p(t_v, df_resid_f)?;
-            (t_v, p_v, (est - t_crit * se, est + t_crit * se))
-        } else {
-            (f64::NAN, f64::NAN, (f64::NAN, f64::NAN))
-        };
-
-        let (ss_iii, f_iii, p_iii) = if p > 1 && !(has_intercept && j == 0) {
-            let x_red = drop_matrix_column(x, j)?;
-            if let Ok((red_sol, _)) = solve_linear_least_squares(&x_red, y) {
-                if red_sol.rank >= rank {
-                    (None, None, None)
-                } else {
-                    let ss_drop = (red_sol.rss - rss).max(0.0);
-                    if mse > 0.0 && !exact_fit {
-                        let f_drop = ss_drop / mse;
-                        let p_drop = f_sf(f_drop, 1.0, df_resid_f).unwrap_or(1.0);
-                        (Some(ss_drop), Some(f_drop), Some(p_drop))
-                    } else {
-                        (Some(ss_drop), None, None)
-                    }
-                }
-            } else {
-                (None, None, None)
-            }
-        } else {
-            (None, None, None)
-        };
-
-        terms.push(LinearTermEstimate {
-            name: term_names[j].clone(),
-            estimate: est,
-            se,
-            t_statistic: t_stat,
-            p_value: p_val,
-            ci,
-            vif: vifs[j],
-            type_iii_ss: ss_iii,
-            type_iii_f: f_iii,
-            type_iii_p: p_iii,
-        });
-    }
+    let raw_ses: Vec<f64> = (0..p).map(|j| (mse * cov_unscaled.get(j, j).unwrap_or(0.0).max(0.0)).sqrt()).collect();
+    let terms = build_linear_terms(
+        x,
+        y,
+        &sol.coefficients,
+        &raw_ses,
+        term_names,
+        &aliased_flags,
+        &vifs,
+        LinearTermsContext { has_intercept, rank, rss, mse, df_resid_f, t_crit, exact_fit },
+    )?;
 
     // Information criteria (AIC / AICc / BIC) with k_params = rank + 1 (including sigma^2).
     let nf = n as f64;
@@ -487,70 +433,6 @@ pub fn multiple_linear_regression(
         cooks_distance,
         cov_beta,
     })
-}
-
-fn drop_matrix_columns(x: &DenseMatrix, drop_start: usize, drop_end: usize) -> Result<DenseMatrix, StatsError> {
-    let nr = x.nrows();
-    let nc = x.ncols();
-    let drop_end = drop_end.min(nc);
-    let drop_start = drop_start.min(drop_end);
-    let kept = nc - (drop_end - drop_start);
-    let mut data = Vec::with_capacity(nr * kept);
-    for r in 0..nr {
-        for c in 0..nc {
-            if c < drop_start || c >= drop_end {
-                data.push(x.get(r, c).unwrap_or(0.0));
-            }
-        }
-    }
-    Ok(DenseMatrix::from_row_major(nr, kept, data)?)
-}
-
-fn drop_matrix_column(x: &DenseMatrix, drop_col: usize) -> Result<DenseMatrix, StatsError> {
-    drop_matrix_columns(x, drop_col, drop_col.saturating_add(1))
-}
-
-fn compute_vifs_from_matrix(x: &DenseMatrix, has_intercept: bool, aliased: &[bool]) -> Vec<Option<f64>> {
-    let n = x.nrows();
-    let p = x.ncols();
-    let mut vifs = vec![None; p];
-    let start = usize::from(has_intercept);
-    let active_preds = (start..p).filter(|&c| !aliased.get(c).copied().unwrap_or(false)).count();
-    if active_preds <= 1 {
-        return vifs;
-    }
-    for (j, slot) in vifs.iter_mut().enumerate().skip(start) {
-        if aliased.get(j).copied().unwrap_or(false) {
-            continue;
-        }
-        let mut target = Vec::with_capacity(n);
-        let retained_cols: Vec<usize> = (0..p).filter(|&c| c != j && !aliased.get(c).copied().unwrap_or(false)).collect();
-        if retained_cols.len() <= start {
-            continue;
-        }
-        let extra_intercept = usize::from(!has_intercept);
-        let xm_ncols = retained_cols.len() + extra_intercept;
-        let mut pred_cols = Vec::with_capacity(n * xm_ncols);
-        for r in 0..n {
-            target.push(x.get(r, j).unwrap_or(0.0));
-            if !has_intercept {
-                pred_cols.push(1.0);
-            }
-            for &c in &retained_cols {
-                pred_cols.push(x.get(r, c).unwrap_or(0.0));
-            }
-        }
-        let Ok(xm) = DenseMatrix::from_row_major(n, xm_ncols, pred_cols) else { continue };
-        let Ok(tm) = SummaryMoments::from_slice(&target) else { continue };
-        if tm.css <= 0.0 {
-            continue;
-        }
-        if let Ok((sol, _)) = solve_linear_least_squares(&xm, &target) {
-            let r2 = (1.0 - sol.rss / tm.css).clamp_or_lo(0.0, 0.999_999_999);
-            *slot = Some(1.0 / (1.0 - r2));
-        }
-    }
-    vifs
 }
 
 // ============================================================================
@@ -738,32 +620,8 @@ fn run_logistic_irls_solver(x: &DenseMatrix, y_binary: &[f64], beta: &mut [f64],
     let mut cholesky_failed = false;
 
     for _iter in 0..max_iters {
-        let mut grad = vec![0.0_f64; p];
-        let mut info = vec![0.0_f64; p * p];
-        for (r, (&yr, &pr)) in y_binary.iter().zip(probs.iter()).enumerate() {
-            let diff = yr - pr;
-            let wr = weights[r];
-            for j in 0..p {
-                let xrj = x.get(r, j).unwrap_or(0.0);
-                grad[j] += xrj * diff;
-                for k in j..p {
-                    info[j * p + k] += wr * xrj * x.get(r, k).unwrap_or(0.0);
-                }
-            }
-        }
-        if ridge > 0.0 {
-            for j in 1..p {
-                grad[j] -= ridge * beta[j];
-                info[j * p + j] += ridge;
-            }
-        }
-        for j in 0..p {
-            for k in 0..j {
-                info[j * p + k] = info[k * p + j];
-            }
-        }
-
-        let info_mat = DenseMatrix::from_row_major(p, p, info)?;
+        let ridge_opt = (ridge > 0.0).then_some((ridge, &*beta));
+        let (grad, info_mat) = accumulate_glm_grad_and_info(x, y_binary, &probs, &weights, ridge_opt)?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
             chol.solve(&grad)?
         } else {
@@ -942,22 +800,8 @@ fn multiple_logistic_regression_with_options(
     // in standardized coordinates (McCullagh & Nelder 1989, §2.5 & §4.3; Albert & Anderson 1984)
     // and back-transform Cov(beta) = J I_z^{-1} J^T so shifted predictors never fail conditioning.
     let (ll_unpen, probs_final, _weights_final) = eval_logistic_ll(&z_mat, y_binary, &beta_z, 0.0);
-    let mut info_z_final = vec![0.0_f64; p * p];
-    for (r, &pr) in probs_final.iter().enumerate() {
-        let wr = (pr * (1.0 - pr)).max(0.0);
-        for j in 0..p {
-            let zrj = z_mat.get(r, j).unwrap_or(0.0);
-            for k in j..p {
-                info_z_final[j * p + k] += wr * zrj * z_mat.get(r, k).unwrap_or(0.0);
-            }
-        }
-    }
-    for j in 0..p {
-        for k in 0..j {
-            info_z_final[j * p + k] = info_z_final[k * p + j];
-        }
-    }
-    let info_z_mat = DenseMatrix::from_row_major(p, p, info_z_final)?;
+    let info_weights: Vec<f64> = probs_final.iter().map(|&pr| (pr * (1.0 - pr)).max(0.0)).collect();
+    let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
     let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, 1e-8)?;
     let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
     let cov_effective = if dispersion_mode == GlmDispersionMode::RobustSandwich {
@@ -969,43 +813,18 @@ fn multiple_logistic_regression_with_options(
     };
 
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
-    let vifs = if compute_vif { compute_vifs_from_matrix(x, has_const_intercept, &vec![false; p]) } else { vec![None; p] };
+    let vifs = if compute_vif { compute_vifs(x, None, has_const_intercept, &vec![false; p]) } else { vec![None; p] };
     let se_effective: Vec<f64> = (0..p).map(|j| cov_effective.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
     let se_canonical: Vec<f64> = (0..p).map(|j| cov_canonical.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
 
-    let (beta_cis, used_profile_ci) =
-        if ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode == GlmDispersionMode::Canonical && converged && !separation_detected
-        {
-            let prof = profile_ci_logistic(x, y_binary, &beta, &se_canonical, ll_unpen, confidence)?;
-            if prof.iter().all(|&(lo, hi)| !lo.is_nan() && !hi.is_nan()) {
-                (prof, true)
-            } else {
-                let wald: Vec<(f64, f64)> = (0..p).map(|j| (beta[j] - z_crit * se_effective[j], beta[j] + z_crit * se_effective[j])).collect();
-                (wald, false)
-            }
-        } else {
-            let wald: Vec<(f64, f64)> = (0..p).map(|j| (beta[j] - z_crit * se_effective[j], beta[j] + z_crit * se_effective[j])).collect();
-            (wald, false)
-        };
-
-    let mut terms = Vec::with_capacity(p);
-    for j in 0..p {
-        let se = se_effective[j];
-        let z_stat = if se > 0.0 { beta[j] / se } else { 0.0 };
-        let p_val = norm_two_sided_p(z_stat);
-        let or = beta[j].exp();
-        let or_ci = (beta_cis[j].0.exp(), beta_cis[j].1.exp());
-        terms.push(GlmTermEstimate {
-            name: term_names[j].clone(),
-            beta: beta[j],
-            se,
-            z_statistic: z_stat,
-            p_value: p_val,
-            exp_beta: or,
-            exp_beta_ci: or_ci,
-            vif: vifs[j],
-        });
-    }
+    let (beta_cis, used_profile_ci) = resolve_glm_beta_cis(
+        &beta,
+        &se_effective,
+        z_crit,
+        ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode == GlmDispersionMode::Canonical && converged && !separation_detected,
+        || profile_ci_logistic(x, y_binary, &beta, &se_canonical, ll_unpen, confidence),
+    )?;
+    let terms = build_glm_term_estimates(term_names, &beta, &se_effective, &beta_cis, &vifs, None)?;
 
     let dev_resid = (-2.0 * ll_unpen).max(0.0);
     let lr_chi2 = (dev_null - dev_resid).max(0.0);
@@ -1060,74 +879,64 @@ fn multiple_logistic_regression_with_options(
     Ok(LogisticFitBundle { result, cov_canonical, cov_effective, beta_cis, used_profile_ci, cox_snell_r2: cox_snell })
 }
 
-fn hosmer_lemeshow_test(y: &[f64], probs: &[f64], g_groups: usize) -> Result<(f64, f64, f64), StatsError> {
-    let n = y.len();
-    let mut pairs: Vec<(f64, f64)> = probs.iter().copied().zip(y.iter().copied()).collect();
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-    // Group tied fitted probabilities before quantile binning so row input ordering can never
-    // split identical probabilities across neighboring deciles.
-    struct ProbBlock {
-        rep_p: f64,
-        sum_p: f64,
-        sum_y: f64,
-        count: usize,
-    }
-    let mut blocks: Vec<ProbBlock> = Vec::new();
-    for (p, yv) in pairs {
-        if let Some(last) = blocks.last_mut()
-            && (p - last.rep_p).abs() <= 1.0e-12 * (1.0 + last.rep_p.abs())
-        {
-            last.sum_p += p;
-            last.sum_y += yv;
-            last.count += 1;
-            continue;
+fn resolve_glm_beta_cis(
+    beta: &[f64],
+    se_effective: &[f64],
+    crit_val: f64,
+    try_profile: bool,
+    compute_profile: impl FnOnce() -> Result<Vec<(f64, f64)>, StatsError>,
+) -> Result<(Vec<(f64, f64)>, bool), StatsError> {
+    if try_profile {
+        let prof = compute_profile()?;
+        if prof.iter().all(|&(lo, hi)| !lo.is_nan() && !hi.is_nan()) {
+            return Ok((prof, true));
         }
-        blocks.push(ProbBlock { rep_p: p, sum_p: p, sum_y: yv, count: 1 });
     }
+    let wald: Vec<(f64, f64)> = beta.iter().zip(se_effective.iter()).map(|(&b, &se)| (b - crit_val * se, b + crit_val * se)).collect();
+    Ok((wald, false))
+}
 
-    if blocks.len() < 3 {
+fn build_glm_term_estimates(
+    term_names: &[String],
+    beta: &[f64],
+    se_effective: &[f64],
+    beta_cis: &[(f64, f64)],
+    vifs: &[Option<f64>],
+    student_t_df: Option<f64>,
+) -> Result<Vec<GlmTermEstimate>, StatsError> {
+    let mut terms = Vec::with_capacity(beta.len());
+    for j in 0..beta.len() {
+        let se = se_effective[j];
+        let stat = if se > 0.0 { beta[j] / se } else { 0.0 };
+        let p_val = match student_t_df {
+            Some(df) => student_t_two_sided_p(stat, df)?,
+            None => norm_two_sided_p(stat),
+        };
+        terms.push(GlmTermEstimate {
+            name: term_names[j].clone(),
+            beta: beta[j],
+            se,
+            z_statistic: stat,
+            p_value: p_val,
+            exp_beta: beta[j].exp(),
+            exp_beta_ci: (beta_cis[j].0.exp(), beta_cis[j].1.exp()),
+            vif: vifs[j],
+        });
+    }
+    Ok(terms)
+}
+
+fn hosmer_lemeshow_test(y: &[f64], probs: &[f64], g_groups: usize) -> Result<(f64, f64, f64), StatsError> {
+    let bins = compute_hosmer_lemeshow_bins(y, probs, g_groups);
+    if bins.len() < 3 {
         return Ok((f64::NAN, f64::NAN, f64::NAN));
     }
-
-    let g = g_groups.min(blocks.len()).max(2);
     let mut chi2 = 0.0_f64;
     let mut actual_bins = 0_usize;
-    let mut block_idx = 0_usize;
-    let mut cum_count = 0_usize;
-    for bin_idx in 0..g {
-        if block_idx >= blocks.len() {
-            break;
-        }
-        let target = ((bin_idx + 1) * n) as f64 / (g as f64);
-        let remaining_bins = g - bin_idx - 1;
-        let mut obs1 = NeumaierSum::new();
-        let mut exp1 = NeumaierSum::new();
-        let mut nb_usize = 0_usize;
-
-        while block_idx < blocks.len() {
-            let blk = &blocks[block_idx];
-            if nb_usize > 0 {
-                let remaining_after = blocks.len() - block_idx;
-                if remaining_after <= remaining_bins {
-                    break;
-                }
-                let curr_dist = ((cum_count as f64) - target).abs();
-                let next_dist = (((cum_count + blk.count) as f64) - target).abs();
-                if next_dist > curr_dist {
-                    break;
-                }
-            }
-            exp1.add(blk.sum_p);
-            obs1.add(blk.sum_y);
-            nb_usize += blk.count;
-            cum_count += blk.count;
-            block_idx += 1;
-        }
-
-        let nb = nb_usize as f64;
-        let e1 = exp1.total();
-        let o1 = obs1.total();
+    for bin in &bins {
+        let nb = bin.count as f64;
+        let e1 = bin.expected_events;
+        let o1 = bin.observed_events;
         let pi_bar = (e1 / nb).clamp_or_lo(1e-12, 1.0 - 1e-12);
         let denom = nb * pi_bar * (1.0 - pi_bar);
         if denom > 0.0 {
@@ -1258,25 +1067,8 @@ fn run_poisson_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], mut beta_z: Vec<
     let mut converged = false;
 
     for _iter in 0..80 {
-        let mut grad = vec![0.0_f64; p];
-        let mut info = vec![0.0_f64; p * p];
-        for r in 0..n {
-            let diff = y_counts[r] - mus[r];
-            let wr = mus[r].max(1e-12);
-            for j in 0..p {
-                let zrj = z_mat.get(r, j).unwrap_or(0.0);
-                grad[j] += zrj * diff;
-                for k in j..p {
-                    info[j * p + k] += wr * zrj * z_mat.get(r, k).unwrap_or(0.0);
-                }
-            }
-        }
-        for j in 0..p {
-            for k in 0..j {
-                info[j * p + k] = info[k * p + j];
-            }
-        }
-        let info_mat = DenseMatrix::from_row_major(p, p, info)?;
+        let weights: Vec<f64> = mus.iter().map(|&m| m.max(1e-12)).collect();
+        let (grad, info_mat) = accumulate_glm_grad_and_info(z_mat, y_counts, &mus, &weights, None)?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
             chol.solve(&grad)?
         } else {
@@ -1381,26 +1173,14 @@ fn multiple_poisson_regression_with_options(
     let dev_null = (2.0 * half_dev_null_acc.total()).max(0.0);
     let dev_resid = (2.0 * hd_curr).max(0.0);
 
-    let mut info_z_final = vec![0.0_f64; p * p];
+    let info_weights: Vec<f64> = mus.iter().map(|&mur| mur.max(0.0)).collect();
     let mut pearson_acc = NeumaierSum::new();
-    for (r, (&yr, &mur)) in y_counts.iter().zip(mus.iter()).enumerate() {
-        let wr_info = mur.max(0.0);
+    for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
         let wr_dev = mur.max(1e-12);
-        for j in 0..p {
-            let zrj = z_mat.get(r, j).unwrap_or(0.0);
-            for k in j..p {
-                info_z_final[j * p + k] += wr_info * zrj * z_mat.get(r, k).unwrap_or(0.0);
-            }
-        }
         pearson_acc.add((yr - wr_dev).powi(2) / wr_dev);
     }
     let pearson_chi2 = pearson_acc.total();
-    for j in 0..p {
-        for k in 0..j {
-            info_z_final[j * p + k] = info_z_final[k * p + j];
-        }
-    }
-    let info_z_mat = DenseMatrix::from_row_major(p, p, info_z_final)?;
+    let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
     let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, 1e-8)?;
     let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
 
@@ -1427,42 +1207,20 @@ fn multiple_poisson_regression_with_options(
         }
     };
 
-    let vifs = if compute_vif { compute_vifs_from_matrix(x, has_const_intercept, &vec![false; p]) } else { vec![None; p] };
+    let vifs = if compute_vif { compute_vifs(x, None, has_const_intercept, &vec![false; p]) } else { vec![None; p] };
     let se_effective: Vec<f64> = (0..p).map(|j| cov_effective.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
 
-    let (beta_cis, used_profile_ci) =
-        if ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode != GlmDispersionMode::RobustSandwich && converged {
+    let (beta_cis, used_profile_ci) = resolve_glm_beta_cis(
+        &beta,
+        &se_effective,
+        crit_val,
+        ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode != GlmDispersionMode::RobustSandwich && converged,
+        || {
             let quasi_disp = (dispersion_mode == GlmDispersionMode::QuasiPoisson).then_some((dispersion, df_resid));
-            let prof = profile_ci_poisson(x, y_counts, &beta, &se_effective, ll_curr, quasi_disp, confidence)?;
-            if prof.iter().all(|&(lo, hi)| !lo.is_nan() && !hi.is_nan()) {
-                (prof, true)
-            } else {
-                let wald: Vec<(f64, f64)> = (0..p).map(|j| (beta[j] - crit_val * se_effective[j], beta[j] + crit_val * se_effective[j])).collect();
-                (wald, false)
-            }
-        } else {
-            let wald: Vec<(f64, f64)> = (0..p).map(|j| (beta[j] - crit_val * se_effective[j], beta[j] + crit_val * se_effective[j])).collect();
-            (wald, false)
-        };
-
-    let mut terms = Vec::with_capacity(p);
-    for j in 0..p {
-        let se = se_effective[j];
-        let stat = if se > 0.0 { beta[j] / se } else { 0.0 };
-        let p_val = if use_student_t { student_t_two_sided_p(stat, df_resid.max(1.0))? } else { norm_two_sided_p(stat) };
-        let rr = beta[j].exp();
-        let rr_ci = (beta_cis[j].0.exp(), beta_cis[j].1.exp());
-        terms.push(GlmTermEstimate {
-            name: term_names[j].clone(),
-            beta: beta[j],
-            se,
-            z_statistic: stat,
-            p_value: p_val,
-            exp_beta: rr,
-            exp_beta_ci: rr_ci,
-            vif: vifs[j],
-        });
-    }
+            profile_ci_poisson(x, y_counts, &beta, &se_effective, ll_curr, quasi_disp, confidence)
+        },
+    )?;
+    let terms = build_glm_term_estimates(term_names, &beta, &se_effective, &beta_cis, &vifs, use_student_t.then_some(df_resid.max(1.0)))?;
 
     let raw_dev_diff = (dev_null - dev_resid).max(0.0);
     let lr_df = if has_const_intercept { (p - 1).max(1) as f64 } else { p as f64 };

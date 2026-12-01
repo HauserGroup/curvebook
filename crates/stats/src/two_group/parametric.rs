@@ -46,9 +46,9 @@ use crate::error::StatsError;
 /// Standardized effect sizes and exact noncentral-*t* confidence intervals for two-group tests.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TwoGroupEffectSizes {
-    /// Standardized mean difference `(mean_a - mean_b) / s_pooled` (or `s_welch` / unpooled as specified; Cohen 1988).
+    /// Standardized mean difference `(mean_a - mean_b) / s_pooled` (standardized by pooled SD for both Student *t* and Welch *t*; Cohen 1988).
     pub cohens_d: f64,
-    /// Exact noncentral-*t* confidence interval `(lower, upper)` for `cohens_d` at configured `ConfidenceLevel` (Steiger & Fouladi 1997; `None` if inversion fails or Welch summary lacks exact df).
+    /// Exact noncentral-*t* confidence interval `(lower, upper)` for `cohens_d` using pooled `df = n_a + n_b - 2` at configured `ConfidenceLevel` (Steiger & Fouladi 1997; `None` if inversion fails).
     pub cohens_d_ci: Option<(f64, f64)>,
     /// Small-sample bias-corrected standardized difference `J(df) * cohens_d` (Hedges 1981).
     pub hedges_g: f64,

@@ -17,7 +17,7 @@
 //! - Deterministic [`XmlWriter`] preserving caller-controlled attribute order, escaping
 //!   `& < > " '`, and rejecting characters outside the XML 1.0 `Char` production.
 
-mod encoding;
+pub mod encoding;
 mod entities;
 mod writer;
 
@@ -26,11 +26,11 @@ use std::collections::HashSet;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-pub use encoding::{XmlEncoding, detect_xml_encoding};
+pub use encoding::{XmlEncoding, decode_windows_1252_lossy, detect_xml_encoding, extract_xml_decl_encoding};
 pub use entities::{decode_xml_entities, is_valid_xml10_char, lookup_named_xml_entity};
 pub use writer::XmlWriter;
 
-use encoding::{SingleByteToUtf8Reader, Utf16ToUtf8Reader, tail_is_only_xml_whitespace, validate_str_declared_encoding};
+use encoding::{EncodedXmlReader, tail_is_only_xml_whitespace, validate_str_declared_encoding};
 use entities::decode_xml_entity_name;
 
 use crate::error::FormatError;
@@ -217,8 +217,88 @@ impl XmlElement {
     }
 }
 
-fn local_name_of(name: &str) -> &str {
+/// Strip any XML namespace prefix (`ns:Tag` -> `Tag`).
+#[must_use]
+pub fn local_name(name: &str) -> &str {
     name.rsplit_once(':').map_or(name, |(_, local)| local)
+}
+
+/// Find the byte index of the closing `>` of an XML tag or declaration, ignoring `>` inside
+/// single- or double-quoted attribute values.
+#[must_use]
+pub fn find_xml_tag_end(s: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, b) in s.bytes().enumerate() {
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'>' => return Some(idx),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Parse an XML start-tag interior (`Name k1="v1" k2='v2'`, without surrounding `<` / `>` / `/>`)
+/// into its raw tag name and ordered `(key, raw_value)` attribute pairs.
+#[must_use]
+pub fn parse_xml_tag_header(header: &str) -> (String, Vec<(String, String)>) {
+    let bytes = header.as_bytes();
+    let skip_ws = |idx: &mut usize| {
+        while bytes.get(*idx).is_some_and(u8::is_ascii_whitespace) {
+            *idx += 1;
+        }
+    };
+    let mut i = 0_usize;
+    skip_ws(&mut i);
+    let name_start = i;
+    while bytes.get(i).is_some_and(|&b| !b.is_ascii_whitespace() && b != b'/') {
+        i += 1;
+    }
+    let name = header.get(name_start..i).unwrap_or("").to_owned();
+    let mut attrs = Vec::new();
+    while i < bytes.len() {
+        skip_ws(&mut i);
+        if i >= bytes.len() {
+            break;
+        }
+        let k_start = i;
+        while bytes.get(i).is_some_and(|&b| !b.is_ascii_whitespace() && b != b'=') {
+            i += 1;
+        }
+        let key = header.get(k_start..i).unwrap_or("");
+        skip_ws(&mut i);
+        if bytes.get(i) != Some(&b'=') {
+            break;
+        }
+        i += 1;
+        skip_ws(&mut i);
+        let Some(&q) = bytes.get(i).filter(|&&b| b == b'"' || b == b'\'') else {
+            break;
+        };
+        i += 1;
+        let v_start = i;
+        while bytes.get(i).is_some_and(|&b| b != q) {
+            i += 1;
+        }
+        let val = header.get(v_start..i).unwrap_or("");
+        if i < bytes.len() {
+            i += 1;
+        }
+        if !key.is_empty() {
+            attrs.push((key.to_owned(), val.to_owned()));
+        }
+    }
+    (name, attrs)
+}
+
+fn local_name_of(name: &str) -> &str {
+    local_name(name)
 }
 
 fn collect_plain_text(el: &XmlElement, out: &mut String) {
@@ -262,9 +342,9 @@ pub fn parse_xml_bytes_with_options(bytes: &[u8], options: &XmlParseOptions) -> 
 
     let consumed_end = match encoding {
         XmlEncoding::Utf8 => builder.parse_utf8_slice(content, bom_len)?,
-        XmlEncoding::Utf16Le => builder.parse_utf16_slice(content, bom_len, false)?,
-        XmlEncoding::Utf16Be => builder.parse_utf16_slice(content, bom_len, true)?,
-        XmlEncoding::Iso8859_1 | XmlEncoding::Windows1252 | XmlEncoding::MacRoman => builder.parse_single_byte_slice(content, bom_len, encoding)?,
+        XmlEncoding::Utf16Le | XmlEncoding::Utf16Be | XmlEncoding::Iso8859_1 | XmlEncoding::Windows1252 | XmlEncoding::MacRoman => {
+            builder.parse_encoded_slice(content, bom_len, encoding)?
+        }
     };
 
     let trailing_bytes = compute_trailing_bytes(content, consumed_end, encoding, options.stop_after_root);
@@ -630,42 +710,8 @@ impl<'opts> XmlTreeBuilder<'opts> {
         (self.active_opaque.is_none() && !self.stack.is_empty()).then(|| (self.dom_bytes_cap.saturating_sub(self.dom_bytes_used), self.dom_bytes_cap))
     }
 
-    fn parse_utf16_slice(&mut self, src: &[u8], bom_len: usize, big_endian: bool) -> Result<usize, FormatError> {
-        let adapter = Utf16ToUtf8Reader::new(src, big_endian);
-        let mut reader = Reader::from_reader(adapter);
-        reader.config_mut().check_end_names = true;
-        reader.config_mut().trim_text(false);
-        let mut scratch = Vec::new();
-
-        loop {
-            scratch.clear();
-            let text_cap = self.non_opaque_text_event_cap();
-            reader.get_mut().begin_event(text_cap);
-            let pre_pos = reader.get_ref().raw_input_pos();
-            let diag_offset = bom_len.saturating_add(pre_pos);
-            let event = match reader.read_event_into(&mut scratch) {
-                Ok(ev) => ev,
-                Err(err) => {
-                    if let Some(mut decode_err) = reader.get_mut().take_error() {
-                        if let FormatError::XmlParse { ref mut offset, .. } = decode_err {
-                            *offset = offset.saturating_add(bom_len);
-                        }
-                        return Err(decode_err);
-                    }
-                    return Err(FormatError::XmlParse { offset: diag_offset, reason: format!("malformed XML: {err}") });
-                }
-            };
-            let tag_start = reader.get_ref().last_chunk_start_input_pos();
-            let after = reader.get_ref().raw_input_pos();
-            match self.handle_event(event, tag_start, after, diag_offset)? {
-                EventStep::Continue => {}
-                EventStep::StopAtRoot | EventStep::Eof => return Ok(after),
-            }
-        }
-    }
-
-    fn parse_single_byte_slice(&mut self, src: &[u8], bom_len: usize, encoding: XmlEncoding) -> Result<usize, FormatError> {
-        let adapter = SingleByteToUtf8Reader::new(src, encoding);
+    fn parse_encoded_slice(&mut self, src: &[u8], bom_len: usize, encoding: XmlEncoding) -> Result<usize, FormatError> {
+        let adapter = EncodedXmlReader::new(src, encoding);
         let mut reader = Reader::from_reader(adapter);
         reader.config_mut().check_end_names = true;
         reader.config_mut().trim_text(false);
@@ -710,7 +756,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
 }
 
 /// Normalize literal XML 1.0 end-of-line sequences (§2.11): `\r\n` and lone `\r` -> `\n`.
-fn normalize_xml10_line_endings(raw: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn normalize_xml10_line_endings(raw: &str) -> std::borrow::Cow<'_, str> {
     if !raw.contains('\r') {
         return std::borrow::Cow::Borrowed(raw);
     }
@@ -752,7 +798,7 @@ fn is_xml_whitespace_only(text: &str) -> bool {
     text.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
-fn validate_decoded_xml10_chars(text: &str, offset: usize) -> Result<(), FormatError> {
+pub(crate) fn validate_decoded_xml10_chars(text: &str, offset: usize) -> Result<(), FormatError> {
     for ch in text.chars() {
         if !is_valid_xml10_char(ch) {
             return Err(FormatError::XmlParse { offset, reason: format!("forbidden XML 1.0 character U+{:04X}", ch as u32) });
