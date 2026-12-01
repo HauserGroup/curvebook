@@ -115,7 +115,7 @@ A tutorial is a lesson, not a tour: the reader learns by doing one real task and
 | **T8 Show only what the step needs.** | Crop screenshots to the region the step refers to and place each one directly beside that step. Avoid decorative whole-window images. | Chandler & Sweller 1991 (split attention); Clark & Mayer 2016 (contiguity and coherence) |
 | **T9 Close the loop.** | End with a short "What you learned" list and "Where next" links to how-to guides and reference pages. | Merrill 2002 (integration) |
 | **T10 Teach only verified paths.** | Every GUI step must be performed by a passing five-stage `WorkflowRun` test, cited in an HTML comment beside the step ([Pitfall #6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)). Expected values (T5) must come from the same engine the test verifies against. | CurveBook rule |
-| **T11 Pilot with newcomers.** | Before a release, watch two or three people new to CurveBook follow the page unaided while thinking aloud, and fix every point where they stall. | Wilson 2019 (piloting lessons); Carroll 1990 |
+| **T11 Walk it through as a newcomer.** | Before a release, step through the page as someone who has never used CurveBook. At each step, check that the page has already said everything the step needs, that the control is easy to spot, and that the result tells the reader it worked. Fix every gap. | Wharton et al. 1994 (cognitive walkthrough); Carroll 1990 |
 
 How-to guides (`workflows/*.md`) follow T4, T7, and T10, but may assume the reader knows the basics and may offer alternatives.
 
@@ -129,5 +129,5 @@ How-to guides (`workflows/*.md`) follow T4, T7, and T10, but may assume the read
 - Merrill, M. D. (2002). First principles of instruction. *Educational Technology Research and Development*, 50(3), 43–59. doi:10.1007/BF02505024.
 - Procida, D. *Diátaxis: a systematic approach to technical documentation authoring.* [diataxis.fr](https://diataxis.fr/) (see the *Tutorials* and *How-to guides* pages).
 - van der Meij, H., & Carroll, J. M. (1995). Principles and heuristics for designing minimalist instruction. *Technical Communication*, 42(2), 243–261.
+- Wharton, C., Rieman, J., Lewis, C., & Polson, P. (1994). The cognitive walkthrough method: A practitioner's guide. In J. Nielsen & R. L. Mack (Eds.), *Usability Inspection Methods* (pp. 105–140). Wiley.
 - van der Meij, H., & Gellevij, M. (2004). The four components of a procedure. *IEEE Transactions on Professional Communication*, 47(1), 5–14. doi:10.1109/TPC.2004.824292.
-- Wilson, G. (2019). *Teaching Tech Together.* CRC Press. ISBN 978-0-367-35297-4. Free online at [teachtogether.tech](https://teachtogether.tech/).

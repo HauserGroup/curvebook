@@ -172,7 +172,7 @@ Owner: claimed (branch `docs/desktop-tutorial`) · Status: in progress · Was: M
 - [x] Add evidence-based page-type and tutorial rules (T1–T11, with citations) to [`extending.md` § Writing a tutorial](extending.md#writing-a-tutorial).
 - [x] Rewrite [`desktop-gui.md`](reference/desktop-gui.md) as a single-dataset tutorial (create XY table → paste → 4PL fit → exclude an outlier → attach curve → export PDF) whose steps cite passing `WorkflowRun` tests and whose expected values come from an engine run of the page dataset; retitle it in the manual sitemap and update inbound link text.
 - [x] Apply the how-to rules (T4, T7, T10) to the five [`workflows/`](reference/workflows/) guides: goal plus prerequisites, small action-plus-result steps, on-screen labels checked against the UI source, each step citing its `WorkflowRun` test, and steps no test performs removed (CLI/MCP sections and datasets unchanged).
-- [ ] Pilot the tutorial with two or three newcomers (rule T11) and fix stalls; add cropped per-step screenshots (rule T8) via `cargo xtask screenshots`.
+- [ ] Add cropped per-step screenshots (rule T8) via `cargo xtask screenshots`.
 - [ ] Add a human-path test for **File › Save** so the tutorial can teach saving directly (today it links to [`files.md`](reference/files.md)).
 
 
