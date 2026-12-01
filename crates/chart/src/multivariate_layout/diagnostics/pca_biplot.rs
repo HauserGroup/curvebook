@@ -10,18 +10,19 @@ use std::collections::BTreeMap;
 
 use curvebook_doc::{AnalysisKind, Cell, GraphSheet, MultivariateSpec, ProjectDocument, ResultSheet, TableArchetype, VariableRole};
 use curvebook_math::linalg::DenseMatrix;
-use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
+use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::multivariate::pca_analysis;
 use curvebook_text::RichText;
 
+use super::scatter_common::{
+    apply_default_axis_titles, diag_circle_marker, emit_empty_diagnostic, emit_horizontal_ref_line, emit_vertical_ref_line, layout_diag_xy_frame,
+};
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
 use crate::markers::emit_marker;
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor,
 };
-use crate::survival_cat::{
-    PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move, solid_stroke,
-};
+use crate::survival_cat::{PlotMarginConfig, path_line, path_move, solid_stroke};
 use crate::xy::format_point_value;
 
 struct BiplotScore {
@@ -52,6 +53,23 @@ fn is_pca_result(res: &ResultSheet) -> bool {
         || (res.tabs.iter().any(|t| t.id == "pca-loadings") && res.tabs.iter().any(|t| t.id == "pca-eigenvalues"))
 }
 
+fn select_mv_numeric_cols(mv: &curvebook_doc::MultipleVariablesTable, selected_cols: &[usize]) -> Vec<usize> {
+    if selected_cols.is_empty() {
+        mv.variables
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
+            .map(|(i, _)| i)
+            .collect()
+    } else {
+        selected_cols.iter().copied().filter(|&c| c < mv.variables.len()).collect()
+    }
+}
+
+fn build_group_index(group_names: &[String]) -> BTreeMap<&str, usize> {
+    group_names.iter().enumerate().map(|(idx, name)| (name.as_str(), idx)).collect()
+}
+
 fn extract_optional_mv_meta(
     doc: &ProjectDocument,
     source_sheet_id: Option<&curvebook_doc::SheetId>,
@@ -67,16 +85,7 @@ fn extract_optional_mv_meta(
     match &ds.archetype {
         TableArchetype::MultipleVariables(mv) => {
             let cat_col = mv.variables.iter().position(|v| v.role == VariableRole::Categorical);
-            let num_cols: Vec<usize> = if selected_cols.is_empty() {
-                mv.variables
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, v)| matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
-                    .map(|(i, _)| i)
-                    .collect()
-            } else {
-                selected_cols.iter().copied().filter(|&c| c < mv.variables.len()).collect()
-            };
+            let num_cols = select_mv_numeric_cols(mv, selected_cols);
             if num_cols.len() < 2 {
                 return (vec![None; expected_n], Vec::new(), None);
             }
@@ -151,16 +160,7 @@ fn extract_optional_mv_meta(
 fn compute_biplot_from_datasheet(ds: &curvebook_doc::DataSheet, selected: &[usize], standardize: bool) -> Option<PcaBiplotExtracted> {
     let (var_labels, obs_labels, rows, row_groups, group_names, row_sources) = match &ds.archetype {
         TableArchetype::MultipleVariables(mv) => {
-            let num_cols: Vec<usize> = if selected.is_empty() {
-                mv.variables
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, v)| matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
-                    .map(|(i, _)| i)
-                    .collect()
-            } else {
-                selected.iter().copied().filter(|&c| c < mv.variables.len()).collect()
-            };
+            let num_cols = select_mv_numeric_cols(mv, selected);
             if num_cols.len() < 2 {
                 return None;
             }
@@ -246,10 +246,7 @@ fn compute_biplot_from_datasheet(ds: &curvebook_doc::DataSheet, selected: &[usiz
     if pca.eigenvalues.len() < 2 {
         return None;
     }
-    let mut g_index: BTreeMap<&str, usize> = BTreeMap::new();
-    for (idx, name) in group_names.iter().enumerate() {
-        g_index.insert(name.as_str(), idx);
-    }
+    let g_index = build_group_index(&group_names);
     let scores = pca
         .scores
         .iter()
@@ -307,10 +304,7 @@ fn extract_pca_biplot_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
 
             let (row_groups, group_names, row_sources) =
                 extract_optional_mv_meta(doc, res.analysis.source_sheet_id.as_ref(), &res.analysis.selected_data_sets, st.rows.len());
-            let mut g_index: BTreeMap<&str, usize> = BTreeMap::new();
-            for (idx, name) in group_names.iter().enumerate() {
-                g_index.insert(name.as_str(), idx);
-            }
+            let g_index = build_group_index(&group_names);
 
             let scores: Vec<BiplotScore> = st
                 .rows
@@ -380,19 +374,16 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     scene: &mut ChartScene,
 ) -> Result<(), ChartError> {
     let Some(mut data) = extract_pca_biplot_data(graph, doc, &mut scene.warnings) else {
-        scene.warnings.push(ChartWarning::new(
+        return emit_empty_diagnostic(
+            scene,
             "empty_pca_biplot",
             "no PCA scores and loadings available for biplot (requires >= 2 variables and >= 3 observations)",
-        ));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        );
     };
     data.scores.retain(|s| s.pc1.is_finite() && s.pc2.is_finite());
     data.loadings.retain(|l| l.pc1.is_finite() && l.pc2.is_finite());
     if data.scores.is_empty() || data.loadings.is_empty() {
-        scene.warnings.push(ChartWarning::new("empty_pca_biplot", "no finite PC1/PC2 coordinates available for biplot"));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        return emit_empty_diagnostic(scene, "empty_pca_biplot", "no finite PC1/PC2 coordinates available for biplot");
     }
 
     // Gabriel biplot arrow scaling: scale unit-norm loading vectors to ~80% of the score radius.
@@ -421,53 +412,23 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     let x_pad = (x_max - x_min).max(1e-3) * 0.18;
     let y_pad = (y_max - y_min).max(1e-3) * 0.18;
 
-    let mut frame_graph = graph.clone();
-    if frame_graph.spec.x_axis.title.trim().is_empty() || frame_graph.spec.x_axis.title == "X" {
-        frame_graph.spec.x_axis.title = match data.pc1_var_pct {
-            Some(pct) if pct.is_finite() => format!("PC1 ({pct:.1}%)"),
-            _ => String::from("PC1"),
-        };
-    }
-    if frame_graph.spec.y_axis.title.trim().is_empty() || frame_graph.spec.y_axis.title == "Y" {
-        frame_graph.spec.y_axis.title = match data.pc2_var_pct {
-            Some(pct) if pct.is_finite() => format!("PC2 ({pct:.1}%)"),
-            _ => String::from("PC2"),
-        };
-    }
-
-    let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
-        scene,
-        &frame_graph,
-        doc,
-        &SegmentedFrameSpec {
-            x_bounds: (x_min - x_pad, x_max + x_pad),
-            y_bounds: (y_min - y_pad, y_max + y_pad),
-            y2_bounds: None,
-            cat_x: None,
-            cat_y: None,
-            margins: PlotMarginConfig::default(),
-        },
-    );
+    let default_pc1 = match data.pc1_var_pct {
+        Some(pct) if pct.is_finite() => format!("PC1 ({pct:.1}%)"),
+        _ => String::from("PC1"),
+    };
+    let default_pc2 = match data.pc2_var_pct {
+        Some(pct) if pct.is_finite() => format!("PC2 ({pct:.1}%)"),
+        _ => String::from("PC2"),
+    };
+    let frame_graph = apply_default_axis_titles(graph, default_pc1, default_pc2, true);
+    let (x_axis, y_axis) =
+        layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (y_min - y_pad, y_max + y_pad), PlotMarginConfig::default());
     let r = scene.plot_rect_pt;
 
     // 1. Subtle dashed origin crosshairs (PC1 = 0, PC2 = 0).
     let origin_stroke = solid_stroke(Rgba8::rgba(130, 138, 150, 140), 0.75, LineDashStyle::Dashed);
-    if let Some((_, x0)) = x_axis.map_value(0.0) {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(x0, r.y), PointPt::new(x0, r.bottom())),
-            fill: None,
-            stroke: Some(origin_stroke),
-            clip: Some(r),
-        });
-    }
-    if let Some((_, y0)) = y_axis.map_value(0.0) {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(r.x, y0), PointPt::new(r.right(), y0)),
-            fill: None,
-            stroke: Some(origin_stroke),
-            clip: Some(r),
-        });
-    }
+    emit_vertical_ref_line(scene, &x_axis, 0.0, origin_stroke);
+    emit_horizontal_ref_line(scene, &y_axis, 0.0, origin_stroke);
 
     // 2. Observation score scatter markers.
     let ungrouped_color = Rgba8::rgb(125, 132, 144);
@@ -481,14 +442,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         } else {
             sc.group_idx.map_or(ungrouped_color, |gi| graph.spec.palette.color_at(gi))
         };
-        let marker = MarkerStyle {
-            shape: MarkerShape::Circle,
-            fill_mode: MarkerFillMode::Filled,
-            size_pt: 5.2,
-            fill_color: col,
-            stroke_color: Rgba8::WHITE,
-            stroke_width_pt: 0.6,
-        };
+        let marker = diag_circle_marker(col, 5.2, 0.6);
         let center = PointPt::new(px, py);
         emit_marker(&mut scene.primitives, center, &marker, Some(r));
         if show_obs_labels {
@@ -581,14 +535,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         let mut ly = r.y + 10.0;
         let lx = r.right() - 6.0;
         for (col, gname) in legend_entries {
-            let m = MarkerStyle {
-                shape: MarkerShape::Circle,
-                fill_mode: MarkerFillMode::Filled,
-                size_pt: 4.6,
-                fill_color: col,
-                stroke_color: Rgba8::WHITE,
-                stroke_width_pt: 0.5,
-            };
+            let m = diag_circle_marker(col, 4.6, 0.5);
             emit_marker(&mut scene.primitives, PointPt::new(lx - 4.0, ly - 2.5), &m, Some(r));
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(gname),

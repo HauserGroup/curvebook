@@ -54,20 +54,19 @@ use curvebook_doc::{
     ResultCell, ResultSheet, ResultTab, ResultTabKind, SubcolumnAggregation, SubcolumnMode, SummarizedPoint, SummaryPointError, TableArchetype,
     VariableRole,
 };
-use curvebook_math::SafeClamp;
 use curvebook_math::dist::{
     chi2_isf, chi2_ppf, lilliefors_d_from_sorted, lilliefors_p_value, norm_cdf, norm_ppf, norm_sf, student_t_cdf, student_t_sf, student_t_two_sided_p,
 };
 use curvebook_math::noncentral_t_ci;
 use curvebook_math::special::{gamma::gamma, inc_beta::reg_beta};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, lag1_autocorrelation};
-use curvebook_math::{ConfidenceLevel, MathError};
+use curvebook_math::{ConfidenceLevel, MathError, SafeClamp, normalize_zero};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet,
-    is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, quantile_type6_sorted, quartiles_hinge,
-    rank_with_ties, sanitize_result_sheet_floats, select_kth_upper_triangle_half_sum, sorted_finite, t_crit_two_sided, text_cell,
+    is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_opt_scalar, push_scalar, quantile_type6_sorted,
+    quartiles_hinge, rank_with_ties, sanitize_result_sheet_floats, select_kth_upper_triangle_half_sum, sorted_finite, t_crit_two_sided, text_cell,
     try_resolve_selected_indices, unpaired_observation_accounting, validate_finite_slice,
 };
 use crate::error::StatsError;
@@ -665,126 +664,34 @@ pub fn extract_series_for_descriptive(
     Ok((raw_out, pooled_out))
 }
 
-fn extract_indexed_series_for_descriptive_mv(
-    t: &curvebook_doc::MultipleVariablesTable,
-    selected: &[usize],
-) -> Result<DescriptiveSeriesExtraction, StatsError> {
-    let mut indices = try_resolve_selected_indices(selected, t.variables.len())?;
-    if selected.is_empty() {
-        indices.retain(|&idx| !matches!(t.variables[idx].role, VariableRole::Categorical | VariableRole::Label));
-    }
-    let mut raw = Vec::new();
-    let mut ignored = Vec::new();
-    let mut total_excluded_cells = 0_usize;
-    for idx in indices {
-        let var = &t.variables[idx];
-        let mut vals = Vec::new();
-        let mut row_indices = Vec::new();
-        let mut ex = 0_usize;
-        let mut non_num = 0_usize;
-        for (r_idx, c) in var.cells.iter().enumerate() {
-            if c.excluded {
-                ex += 1;
-            } else if let Some(v) = c.active_number() {
-                vals.push(v);
-                row_indices.push(r_idx);
-            } else if is_ignored_non_numeric_cell(c) {
-                non_num += 1;
-            }
-        }
-        total_excluded_cells += ex;
-        if non_num > 0 {
-            ignored.push((var.title.clone(), non_num));
-        }
-        if !vals.is_empty() {
-            raw.push(IndexedRawSeries { data_set_index: idx, label: var.title.clone(), values: vals, excluded_count: ex, row_indices });
-        }
-    }
-    Ok(DescriptiveSeriesExtraction {
-        raw,
-        pooled: Vec::new(),
-        no_n_summary: Vec::new(),
-        interval_summary: Vec::new(),
-        ignored_non_numeric: ignored,
-        total_excluded_cells,
-    })
-}
-
-pub(crate) fn extract_indexed_series_for_descriptive(
-    sheet: &DataSheet,
-    selected: &[usize],
-    aggregation: SubcolumnAggregation,
-) -> Result<DescriptiveSeriesExtraction, StatsError> {
-    match &sheet.archetype {
-        TableArchetype::Column(t) => extract_column_table_for_desc(t, selected),
-        TableArchetype::Xy(t) => extract_xy_table_for_desc(t, selected, aggregation),
-        TableArchetype::Grouped(t) => extract_grouped_table_for_desc(t, selected, aggregation),
-        TableArchetype::MultipleVariables(t) => extract_indexed_series_for_descriptive_mv(t, selected),
-        other => Err(StatsError::IncompatibleTable { analysis: "descriptive statistics", actual: other.kind() }),
-    }
-}
-
-fn extract_column_table_for_desc(t: &curvebook_doc::ColumnTable, selected: &[usize]) -> Result<DescriptiveSeriesExtraction, StatsError> {
-    let indices = try_resolve_selected_indices(selected, t.data_sets.len())?;
-    if t.subcolumn_mode.supports_parametric_moments() {
-        let mut pooled = Vec::new();
-        for &idx in &indices {
-            let ds = &t.data_sets[idx];
-            let mut pts = Vec::new();
-            for r in 0..ds.row_count() {
-                if let Some(pt) = t.summarized_point(r, idx)? {
-                    pts.push(pt);
-                }
-            }
-            if !pts.is_empty() {
-                pooled.push(IndexedPooledSeries { data_set_index: idx, label: ds.title.clone(), points: pts });
-            }
-        }
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(&t.data_sets, &indices);
-        return Ok(DescriptiveSeriesExtraction {
+impl DescriptiveSeriesExtraction {
+    fn empty(total_excluded_cells: usize, ignored_non_numeric: Vec<(String, usize)>) -> Self {
+        Self {
             raw: Vec::new(),
-            pooled,
+            pooled: Vec::new(),
             no_n_summary: Vec::new(),
             interval_summary: Vec::new(),
             ignored_non_numeric,
             total_excluded_cells,
-        });
+        }
     }
-    if matches!(t.subcolumn_mode, SubcolumnMode::MeanSd | SubcolumnMode::MeanSem) {
-        let no_n_summary = extract_spread_only_series(&t.data_sets, &indices, t.subcolumn_mode)?;
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(&t.data_sets, &indices);
-        return Ok(DescriptiveSeriesExtraction {
-            raw: Vec::new(),
-            pooled: Vec::new(),
-            no_n_summary,
-            interval_summary: Vec::new(),
-            ignored_non_numeric,
-            total_excluded_cells,
-        });
-    }
-    if matches!(t.subcolumn_mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr) {
-        let interval_summary = extract_interval_summary_series(&t.data_sets, &indices, t.subcolumn_mode)?;
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(&t.data_sets, &indices);
-        return Ok(DescriptiveSeriesExtraction {
-            raw: Vec::new(),
-            pooled: Vec::new(),
-            no_n_summary: Vec::new(),
-            interval_summary,
-            ignored_non_numeric,
-            total_excluded_cells,
-        });
-    }
+}
+
+fn collect_single_cell_series<'a>(
+    indices: &[usize],
+    mut get_col: impl FnMut(usize) -> (&'a str, Box<dyn Iterator<Item = Option<&'a curvebook_doc::Cell>> + 'a>),
+) -> DescriptiveSeriesExtraction {
     let mut raw = Vec::new();
     let mut ignored = Vec::new();
     let mut total_excluded_cells = 0_usize;
-    for idx in indices {
-        let ds = &t.data_sets[idx];
+    for &idx in indices {
+        let (title, cells) = get_col(idx);
         let mut vals = Vec::new();
         let mut row_indices = Vec::new();
         let mut ex = 0_usize;
         let mut non_num = 0_usize;
-        for (r_idx, row) in ds.cells.iter().enumerate() {
-            if let Some(c) = row.first() {
+        for (r_idx, cell_opt) in cells.enumerate() {
+            if let Some(c) = cell_opt {
                 if c.excluded {
                     ex += 1;
                 } else if let Some(v) = c.active_number() {
@@ -797,35 +704,46 @@ fn extract_column_table_for_desc(t: &curvebook_doc::ColumnTable, selected: &[usi
         }
         total_excluded_cells += ex;
         if non_num > 0 {
-            ignored.push((ds.title.clone(), non_num));
+            ignored.push((title.to_owned(), non_num));
         }
         if !vals.is_empty() {
-            raw.push(IndexedRawSeries { data_set_index: idx, label: ds.title.clone(), values: vals, excluded_count: ex, row_indices });
+            raw.push(IndexedRawSeries { data_set_index: idx, label: title.to_owned(), values: vals, excluded_count: ex, row_indices });
         }
     }
-    Ok(DescriptiveSeriesExtraction {
-        raw,
-        pooled: Vec::new(),
-        no_n_summary: Vec::new(),
-        interval_summary: Vec::new(),
-        ignored_non_numeric: ignored,
-        total_excluded_cells,
-    })
+    let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored);
+    out.raw = raw;
+    out
 }
 
-fn extract_xy_table_for_desc(
-    t: &curvebook_doc::XyTable,
+fn extract_indexed_series_for_descriptive_mv(
+    t: &curvebook_doc::MultipleVariablesTable,
     selected: &[usize],
-    aggregation: SubcolumnAggregation,
 ) -> Result<DescriptiveSeriesExtraction, StatsError> {
-    let indices = try_resolve_selected_indices(selected, t.data_sets.len())?;
-    if t.y_subcolumn_mode.supports_parametric_moments() {
+    let mut indices = try_resolve_selected_indices(selected, t.variables.len())?;
+    if selected.is_empty() {
+        indices.retain(|&idx| !matches!(t.variables[idx].role, VariableRole::Categorical | VariableRole::Label));
+    }
+    Ok(collect_single_cell_series(&indices, |idx| {
+        let var = &t.variables[idx];
+        (var.title.as_str(), Box::new(var.cells.iter().map(Some)))
+    }))
+}
+
+fn extract_subcolumn_datasets_for_desc(
+    data_sets: &[curvebook_doc::DataSetColumn],
+    mode: SubcolumnMode,
+    selected: &[usize],
+    mut reconstruct_pooled: impl FnMut(usize, usize) -> Result<Option<SummarizedPoint>, SummaryPointError>,
+    extract_raw: impl FnOnce(&[usize]) -> DescriptiveSeriesExtraction,
+) -> Result<DescriptiveSeriesExtraction, StatsError> {
+    let indices = try_resolve_selected_indices(selected, data_sets.len())?;
+    if mode.supports_parametric_moments() {
         let mut pooled = Vec::new();
         for &idx in &indices {
-            let ds = &t.data_sets[idx];
+            let ds = &data_sets[idx];
             let mut pts = Vec::new();
             for r in 0..ds.row_count() {
-                if let Some(pt) = t.summarized_y_point(r, idx)? {
+                if let Some(pt) = reconstruct_pooled(r, idx)? {
                     pts.push(pt);
                 }
             }
@@ -833,114 +751,73 @@ fn extract_xy_table_for_desc(
                 pooled.push(IndexedPooledSeries { data_set_index: idx, label: ds.title.clone(), points: pts });
             }
         }
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(&t.data_sets, &indices);
-        return Ok(DescriptiveSeriesExtraction {
-            raw: Vec::new(),
-            pooled,
-            no_n_summary: Vec::new(),
-            interval_summary: Vec::new(),
-            ignored_non_numeric,
-            total_excluded_cells,
-        });
+        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(data_sets, &indices);
+        let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
+        out.pooled = pooled;
+        return Ok(out);
     }
-    if matches!(t.y_subcolumn_mode, SubcolumnMode::MeanSd | SubcolumnMode::MeanSem) {
-        let no_n_summary = extract_spread_only_series(&t.data_sets, &indices, t.y_subcolumn_mode)?;
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(&t.data_sets, &indices);
-        return Ok(DescriptiveSeriesExtraction {
-            raw: Vec::new(),
-            pooled: Vec::new(),
-            no_n_summary,
-            interval_summary: Vec::new(),
-            ignored_non_numeric,
-            total_excluded_cells,
-        });
+    if matches!(mode, SubcolumnMode::MeanSd | SubcolumnMode::MeanSem) {
+        let no_n_summary = extract_spread_only_series(data_sets, &indices, mode)?;
+        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(data_sets, &indices);
+        let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
+        out.no_n_summary = no_n_summary;
+        return Ok(out);
     }
-    if matches!(t.y_subcolumn_mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr) {
-        let interval_summary = extract_interval_summary_series(&t.data_sets, &indices, t.y_subcolumn_mode)?;
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(&t.data_sets, &indices);
-        return Ok(DescriptiveSeriesExtraction {
-            raw: Vec::new(),
-            pooled: Vec::new(),
-            no_n_summary: Vec::new(),
-            interval_summary,
-            ignored_non_numeric,
-            total_excluded_cells,
-        });
+    if matches!(mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr) {
+        let interval_summary = extract_interval_summary_series(data_sets, &indices, mode)?;
+        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(data_sets, &indices);
+        let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
+        out.interval_summary = interval_summary;
+        return Ok(out);
     }
-    let (raw, total_excluded_cells, ignored_non_numeric) = aggregate_replicate_datasets(&t.data_sets, &indices, aggregation);
-    Ok(DescriptiveSeriesExtraction {
-        raw,
-        pooled: Vec::new(),
-        no_n_summary: Vec::new(),
-        interval_summary: Vec::new(),
-        ignored_non_numeric,
-        total_excluded_cells,
-    })
+    Ok(extract_raw(&indices))
 }
 
-fn extract_grouped_table_for_desc(
-    t: &curvebook_doc::GroupedTable,
+pub(crate) fn extract_indexed_series_for_descriptive(
+    sheet: &DataSheet,
     selected: &[usize],
     aggregation: SubcolumnAggregation,
 ) -> Result<DescriptiveSeriesExtraction, StatsError> {
-    let indices = try_resolve_selected_indices(selected, t.data_sets.len())?;
-    if t.subcolumn_mode.supports_parametric_moments() {
-        let mut pooled = Vec::new();
-        for &idx in &indices {
-            let ds = &t.data_sets[idx];
-            let mut pts = Vec::new();
-            for row in &ds.cells {
-                if let Some(pt) = SummarizedPoint::reconstruct(t.subcolumn_mode, row)? {
-                    pts.push(pt);
-                }
-            }
-            if !pts.is_empty() {
-                pooled.push(IndexedPooledSeries { data_set_index: idx, label: ds.title.clone(), points: pts });
-            }
-        }
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(&t.data_sets, &indices);
-        return Ok(DescriptiveSeriesExtraction {
-            raw: Vec::new(),
-            pooled,
-            no_n_summary: Vec::new(),
-            interval_summary: Vec::new(),
-            ignored_non_numeric,
-            total_excluded_cells,
-        });
+    match &sheet.archetype {
+        TableArchetype::Column(t) => extract_subcolumn_datasets_for_desc(
+            &t.data_sets,
+            t.subcolumn_mode,
+            selected,
+            |r, idx| t.summarized_point(r, idx),
+            |indices| {
+                collect_single_cell_series(indices, |idx| {
+                    let ds = &t.data_sets[idx];
+                    (ds.title.as_str(), Box::new(ds.cells.iter().map(|row| row.first())))
+                })
+            },
+        ),
+        TableArchetype::Xy(t) => extract_subcolumn_datasets_for_desc(
+            &t.data_sets,
+            t.y_subcolumn_mode,
+            selected,
+            |r, idx| t.summarized_y_point(r, idx),
+            |indices| {
+                let (raw, total_excluded_cells, ignored_non_numeric) = aggregate_replicate_datasets(&t.data_sets, indices, aggregation);
+                let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
+                out.raw = raw;
+                out
+            },
+        ),
+        TableArchetype::Grouped(t) => extract_subcolumn_datasets_for_desc(
+            &t.data_sets,
+            t.subcolumn_mode,
+            selected,
+            |r, idx| SummarizedPoint::reconstruct(t.subcolumn_mode, &t.data_sets[idx].cells[r]),
+            |indices| {
+                let (raw, total_excluded_cells, ignored_non_numeric) = aggregate_replicate_datasets(&t.data_sets, indices, aggregation);
+                let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
+                out.raw = raw;
+                out
+            },
+        ),
+        TableArchetype::MultipleVariables(t) => extract_indexed_series_for_descriptive_mv(t, selected),
+        other => Err(StatsError::IncompatibleTable { analysis: "descriptive statistics", actual: other.kind() }),
     }
-    if matches!(t.subcolumn_mode, SubcolumnMode::MeanSd | SubcolumnMode::MeanSem) {
-        let no_n_summary = extract_spread_only_series(&t.data_sets, &indices, t.subcolumn_mode)?;
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(&t.data_sets, &indices);
-        return Ok(DescriptiveSeriesExtraction {
-            raw: Vec::new(),
-            pooled: Vec::new(),
-            no_n_summary,
-            interval_summary: Vec::new(),
-            ignored_non_numeric,
-            total_excluded_cells,
-        });
-    }
-    if matches!(t.subcolumn_mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr) {
-        let interval_summary = extract_interval_summary_series(&t.data_sets, &indices, t.subcolumn_mode)?;
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(&t.data_sets, &indices);
-        return Ok(DescriptiveSeriesExtraction {
-            raw: Vec::new(),
-            pooled: Vec::new(),
-            no_n_summary: Vec::new(),
-            interval_summary,
-            ignored_non_numeric,
-            total_excluded_cells,
-        });
-    }
-    let (raw, total_excluded_cells, ignored_non_numeric) = aggregate_replicate_datasets(&t.data_sets, &indices, aggregation);
-    Ok(DescriptiveSeriesExtraction {
-        raw,
-        pooled: Vec::new(),
-        no_n_summary: Vec::new(),
-        interval_summary: Vec::new(),
-        ignored_non_numeric,
-        total_excluded_cells,
-    })
 }
 
 fn aggregate_replicate_datasets(
@@ -1934,38 +1811,32 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
     let p_fmt = spec.p_value_format;
     let conf = spec.confidence_level;
     let ignored_total: usize = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+    let finalize = |mut res: ResultSheet, analyzed_rows: usize| -> Result<ResultSheet, StatsError> {
+        res.observation_accounting = Some(unpaired_observation_accounting(analyzed_rows, ignored_total, extracted.total_excluded_cells));
+        append_ignored_text_checklist_and_footnote(&mut res, "descriptive statistics", &extracted.ignored_non_numeric);
+        sanitize_result_sheet_floats(&mut res)?;
+        Ok(res)
+    };
     if !pooled_series.is_empty() {
         if desc.normality_only {
             return Err(StatsError::RequiresRawReplicates);
         }
         populate_pooled_descriptive_sheet(&mut res, &pooled_series, conf, desc, p_fmt)?;
-        let analyzed_rows: usize = pooled_series.iter().map(|p| p.points.len()).sum();
-        res.observation_accounting = Some(unpaired_observation_accounting(analyzed_rows, ignored_total, extracted.total_excluded_cells));
-        append_ignored_text_checklist_and_footnote(&mut res, "descriptive statistics", &extracted.ignored_non_numeric);
-        sanitize_result_sheet_floats(&mut res)?;
-        return Ok(res);
+        return finalize(res, pooled_series.iter().map(|p| p.points.len()).sum());
     }
     if !no_n_series.is_empty() {
         if desc.normality_only {
             return Err(StatsError::RequiresRawReplicates);
         }
         populate_spread_only_descriptive_sheet(&mut res, &no_n_series, desc)?;
-        let analyzed_rows: usize = no_n_series.iter().map(|s| s.rows.len()).sum();
-        res.observation_accounting = Some(unpaired_observation_accounting(analyzed_rows, ignored_total, extracted.total_excluded_cells));
-        append_ignored_text_checklist_and_footnote(&mut res, "descriptive statistics", &extracted.ignored_non_numeric);
-        sanitize_result_sheet_floats(&mut res)?;
-        return Ok(res);
+        return finalize(res, no_n_series.iter().map(|s| s.rows.len()).sum());
     }
     if !interval_series.is_empty() {
         if desc.normality_only {
             return Err(StatsError::RequiresRawReplicates);
         }
         populate_interval_summary_descriptive_sheet(&mut res, &interval_series, desc)?;
-        let analyzed_rows: usize = interval_series.iter().map(|s| s.rows.len()).sum();
-        res.observation_accounting = Some(unpaired_observation_accounting(analyzed_rows, ignored_total, extracted.total_excluded_cells));
-        append_ignored_text_checklist_and_footnote(&mut res, "descriptive statistics", &extracted.ignored_non_numeric);
-        sanitize_result_sheet_floats(&mut res)?;
-        return Ok(res);
+        return finalize(res, interval_series.iter().map(|s| s.rows.len()).sum());
     }
 
     let mut summaries = Vec::with_capacity(raw_series.len());
@@ -1982,12 +1853,8 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         if !desc.normality_only {
             push_scalar(&mut res, "Mean", ds_idx, s.mean);
             push_scalar(&mut res, "Median", ds_idx, s.median);
-            if let Some(sd) = s.sd {
-                push_scalar(&mut res, "SD", ds_idx, sd);
-            }
-            if let Some(sem) = s.sem {
-                push_scalar(&mut res, "SEM", ds_idx, sem);
-            }
+            push_opt_scalar(&mut res, "SD", ds_idx, s.sd);
+            push_opt_scalar(&mut res, "SEM", ds_idx, s.sem);
         }
     }
 
@@ -2040,12 +1907,7 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         ));
     }
 
-    let analyzed_total: usize = raw_series.iter().map(|s| s.values.len()).sum();
-    let excluded_total: usize = extracted.total_excluded_cells;
-    res.observation_accounting = Some(unpaired_observation_accounting(analyzed_total, ignored_total, excluded_total));
-    append_ignored_text_checklist_and_footnote(&mut res, "descriptive statistics", &extracted.ignored_non_numeric);
-    sanitize_result_sheet_floats(&mut res)?;
-    Ok(res)
+    finalize(res, raw_series.iter().map(|s| s.values.len()).sum())
 }
 
 /// Compute per-dataset linear trapezoidal area under curve (Yeh & Kwan 1978)
@@ -2065,7 +1927,7 @@ fn append_xy_trapezoidal_auc(res: &mut ResultSheet, sheet: &DataSheet, selected:
             if !x_raw.is_finite() {
                 continue;
             }
-            let x = if x_raw == 0.0 { 0.0 } else { x_raw };
+            let x = normalize_zero(x_raw);
             if xy.y_subcolumn_mode.supports_parametric_moments() {
                 if let Some(pt) = xy.summarized_y_point(r, ds_idx)?
                     && pt.mean.is_finite()
@@ -2556,44 +2418,15 @@ fn summarize_interval_series(res: &mut ResultSheet, s: &IndexedIntervalSummarySe
         (None, None, None, None, None, None)
     };
 
-    match mode {
-        SubcolumnMode::MedianIqr => {
-            push_scalar(res, "Median", ds_idx, single_center.unwrap_or(median_center));
-            if let Some(q1) = single_lower {
-                push_scalar(res, "Q1", ds_idx, q1);
-            }
-            if let Some(q3) = single_upper {
-                push_scalar(res, "Q3", ds_idx, q3);
-            }
-            if let Some(iqr) = single_width {
-                push_scalar(res, "IQR", ds_idx, iqr);
-            }
-        }
-        SubcolumnMode::UpperLowerLimits => {
-            push_scalar(res, "Mean", ds_idx, moments.mean);
-            if let Some(lo) = single_lower {
-                push_scalar(res, "LowerLimit", ds_idx, lo);
-            }
-            if let Some(hi) = single_upper {
-                push_scalar(res, "UpperLimit", ds_idx, hi);
-            }
-            if let Some(width) = single_width {
-                push_scalar(res, "IntervalWidth", ds_idx, width);
-            }
-        }
-        _ => {
-            push_scalar(res, "Mean", ds_idx, moments.mean);
-            if let Some(lo) = single_lower {
-                push_scalar(res, "LowerBound", ds_idx, lo);
-            }
-            if let Some(hi) = single_upper {
-                push_scalar(res, "UpperBound", ds_idx, hi);
-            }
-            if let Some(width) = single_width {
-                push_scalar(res, "IntervalWidth", ds_idx, width);
-            }
-        }
-    }
+    let (center_key, center_val, lo_key, hi_key, width_key) = match mode {
+        SubcolumnMode::MedianIqr => ("Median", single_center.unwrap_or(median_center), "Q1", "Q3", "IQR"),
+        SubcolumnMode::UpperLowerLimits => ("Mean", moments.mean, "LowerLimit", "UpperLimit", "IntervalWidth"),
+        _ => ("Mean", moments.mean, "LowerBound", "UpperBound", "IntervalWidth"),
+    };
+    push_scalar(res, center_key, ds_idx, center_val);
+    push_opt_scalar(res, lo_key, ds_idx, single_lower);
+    push_opt_scalar(res, hi_key, ds_idx, single_upper);
+    push_opt_scalar(res, width_key, ds_idx, single_width);
 
     Ok(IntervalSummaryRow {
         label: s.label.clone(),
@@ -2628,44 +2461,48 @@ fn populate_interval_summary_descriptive_sheet(
         summaries.push(summarize_interval_series(res, s, mode)?);
     }
 
+    let (tab_id, tab_title, entered_noun, footnote) = match mode {
+        SubcolumnMode::MedianIqr => (
+            "desc-summary-median-iqr",
+            "Descriptive Statistics (Median & IQR)",
+            "entered medians",
+            "MedianIqr subcolumns store nonparametric quartiles [Median, Q1, Q3] without sample size N; arithmetic mean, SD, SEM, confidence intervals, normality tests, and inferential hypothesis tests require raw replicates or parametric Mean/SD/N summaries.",
+        ),
+        SubcolumnMode::UpperLowerLimits => (
+            "desc-summary-limits",
+            "Descriptive Statistics (Upper / Lower Limits)",
+            "entered means",
+            "UpperLowerLimits subcolumns store explicit bounds [Mean, Lower, Upper] without sample size N or parametric SD; pooled variance, CIs, and inferential tests require N and SD/SEM/%CV or raw replicates.",
+        ),
+        _ => (
+            "desc-summary-interval",
+            "Descriptive Statistics (Asymmetric Error Bounds)",
+            "entered means",
+            "MeanLowHigh subcolumns store asymmetric offsets [Mean, -Error, +Error] without sample size N or parametric SD; pooled variance, CIs, and inferential tests require N and SD/SEM/%CV or raw replicates.",
+        ),
+    };
+    let mut tab = TabBuilder::new(tab_id, tab_title, ResultTabKind::DescriptiveSummary)
+        .headers(summaries.iter().map(|s| s.label.as_str()))
+        .row("Entered summary rows", summaries.iter().map(|s| count_cell(s.row_count)));
+    if visible.min_max_range {
+        tab.push_row(format!("Minimum ({entered_noun})"), summaries.iter().map(|s| num_cell(s.min_center)));
+    }
+    if visible.quartiles {
+        tab.push_row(format!("Median ({entered_noun})"), summaries.iter().map(|s| num_cell(s.median_center)));
+    }
+    if visible.min_max_range {
+        tab.push_row(format!("Maximum ({entered_noun})"), summaries.iter().map(|s| num_cell(s.max_center)));
+    }
     match mode {
         SubcolumnMode::MedianIqr => {
-            let mut tab = TabBuilder::new("desc-summary-median-iqr", "Descriptive Statistics (Median & IQR)", ResultTabKind::DescriptiveSummary)
-                .headers(summaries.iter().map(|s| s.label.as_str()))
-                .row("Entered summary rows", summaries.iter().map(|s| count_cell(s.row_count)));
-            if visible.min_max_range {
-                tab.push_row("Minimum (entered medians)", summaries.iter().map(|s| num_cell(s.min_center)));
-            }
-            if visible.quartiles {
-                tab.push_row("Median (entered medians)", summaries.iter().map(|s| num_cell(s.median_center)));
-            }
-            if visible.min_max_range {
-                tab.push_row("Maximum (entered medians)", summaries.iter().map(|s| num_cell(s.max_center)));
-            }
             if visible.quartiles {
                 tab.push_row("Entered Median (single row)", summaries.iter().map(|s| opt_num_cell(s.single_center)))
                     .push_row("Entered 25% Percentile / Q1 (single row)", summaries.iter().map(|s| opt_num_cell(s.single_lower)))
                     .push_row("Entered 75% Percentile / Q3 (single row)", summaries.iter().map(|s| opt_num_cell(s.single_upper)))
                     .push_row("Interquartile Range (IQR, single row)", summaries.iter().map(|s| opt_num_cell(s.single_width)));
             }
-            tab.push_footnote(
-                "MedianIqr subcolumns store nonparametric quartiles [Median, Q1, Q3] without sample size N; arithmetic mean, SD, SEM, confidence intervals, normality tests, and inferential hypothesis tests require raw replicates or parametric Mean/SD/N summaries.",
-            );
-            res.tabs.push(tab.build());
         }
         SubcolumnMode::UpperLowerLimits => {
-            let mut tab = TabBuilder::new("desc-summary-limits", "Descriptive Statistics (Upper / Lower Limits)", ResultTabKind::DescriptiveSummary)
-                .headers(summaries.iter().map(|s| s.label.as_str()))
-                .row("Entered summary rows", summaries.iter().map(|s| count_cell(s.row_count)));
-            if visible.min_max_range {
-                tab.push_row("Minimum (entered means)", summaries.iter().map(|s| num_cell(s.min_center)));
-            }
-            if visible.quartiles {
-                tab.push_row("Median (entered means)", summaries.iter().map(|s| num_cell(s.median_center)));
-            }
-            if visible.min_max_range {
-                tab.push_row("Maximum (entered means)", summaries.iter().map(|s| num_cell(s.max_center)));
-            }
             if visible.mean_sd_sem {
                 tab.push_row("Mean (entered / unweighted)", summaries.iter().map(|s| num_cell(s.mean_center)));
             }
@@ -2674,25 +2511,8 @@ fn populate_interval_summary_descriptive_sheet(
                     .push_row("Entered Upper limit (single row)", summaries.iter().map(|s| opt_num_cell(s.single_upper)))
                     .push_row("Interval width (single row)", summaries.iter().map(|s| opt_num_cell(s.single_width)));
             }
-            tab.push_footnote(
-                "UpperLowerLimits subcolumns store explicit bounds [Mean, Lower, Upper] without sample size N or parametric SD; pooled variance, CIs, and inferential tests require N and SD/SEM/%CV or raw replicates.",
-            );
-            res.tabs.push(tab.build());
         }
         _ => {
-            let mut tab =
-                TabBuilder::new("desc-summary-interval", "Descriptive Statistics (Asymmetric Error Bounds)", ResultTabKind::DescriptiveSummary)
-                    .headers(summaries.iter().map(|s| s.label.as_str()))
-                    .row("Entered summary rows", summaries.iter().map(|s| count_cell(s.row_count)));
-            if visible.min_max_range {
-                tab.push_row("Minimum (entered means)", summaries.iter().map(|s| num_cell(s.min_center)));
-            }
-            if visible.quartiles {
-                tab.push_row("Median (entered means)", summaries.iter().map(|s| num_cell(s.median_center)));
-            }
-            if visible.min_max_range {
-                tab.push_row("Maximum (entered means)", summaries.iter().map(|s| num_cell(s.max_center)));
-            }
             if visible.mean_sd_sem {
                 tab.push_row("Mean (entered / unweighted)", summaries.iter().map(|s| num_cell(s.mean_center)))
                     .push_row("Entered -Error (single row)", summaries.iter().map(|s| opt_num_cell(s.single_sub1)))
@@ -2703,12 +2523,10 @@ fn populate_interval_summary_descriptive_sheet(
                     .push_row("Upper bound (single row)", summaries.iter().map(|s| opt_num_cell(s.single_upper)))
                     .push_row("Interval width (single row)", summaries.iter().map(|s| opt_num_cell(s.single_width)));
             }
-            tab.push_footnote(
-                "MeanLowHigh subcolumns store asymmetric offsets [Mean, -Error, +Error] without sample size N or parametric SD; pooled variance, CIs, and inferential tests require N and SD/SEM/%CV or raw replicates.",
-            );
-            res.tabs.push(tab.build());
         }
     }
+    tab.push_footnote(footnote);
+    res.tabs.push(tab.build());
 
     res.checklist.push(checklist_item(
         "Pre-summarized interval/quartile input",
@@ -2883,44 +2701,31 @@ fn push_normality_battery_scalars(res: &mut ResultSheet, ds_idx: Option<usize>, 
         ("LognormalKolmogorovSmirnovD", "LognormalKolmogorovSmirnovP"),
         bat.lognormal_kolmogorov_smirnov.as_ref(),
     );
-    if let Some(log_lr) = bat.normal_vs_lognormal_log_lr {
-        push_scalar(res, "NormalVsLognormalLogLR", ds_idx, log_lr);
-    }
-    if let Some(p_n) = bat.prob_normal {
-        push_scalar(res, "PNormal", ds_idx, p_n);
-    }
-    if let Some(p_l) = bat.prob_lognormal {
-        push_scalar(res, "PLognormal", ds_idx, p_l);
-    }
+    push_opt_scalar(res, "NormalVsLognormalLogLR", ds_idx, bat.normal_vs_lognormal_log_lr);
+    push_opt_scalar(res, "PNormal", ds_idx, bat.prob_normal);
+    push_opt_scalar(res, "PLognormal", ds_idx, bat.prob_lognormal);
 }
 
 fn build_normality_tab(summaries: &[DescriptiveSummary], batteries: &[NormalityBatteryResult], p_fmt: PValueFormat, alpha: f64) -> ResultTab {
-    let stat_cells = |f: fn(&NormalityBatteryResult) -> Option<&NormalityTestOutcome>| {
-        batteries.iter().map(move |b| f(b).map_or(ResultCell::Empty, |o| num_cell(o.statistic)))
-    };
-    let p_cells = |f: fn(&NormalityBatteryResult) -> Option<&NormalityTestOutcome>| {
-        batteries.iter().map(move |b| f(b).map_or(ResultCell::Empty, |o| p_cell_at_alpha(o.p_value, p_fmt, alpha)))
-    };
-    TabBuilder::new("normality", "Normality & Lognormality Tests", ResultTabKind::Diagnostics)
+    type OutcomeAccessor = fn(&NormalityBatteryResult) -> Option<&NormalityTestOutcome>;
+    const TESTS: &[(&str, &str, OutcomeAccessor)] = &[
+        ("D'Agostino-Pearson K2", "D'Agostino-Pearson P", |b| b.dagostino_pearson.as_ref()),
+        ("Shapiro-Wilk W", "Shapiro-Wilk P", |b| b.shapiro_wilk.as_ref()),
+        ("Anderson-Darling A2*", "Anderson-Darling P", |b| b.anderson_darling.as_ref()),
+        ("Kolmogorov-Smirnov D", "Kolmogorov-Smirnov P", |b| b.kolmogorov_smirnov.as_ref()),
+        ("Lognormal D'Agostino-Pearson K2", "Lognormal D'Agostino-Pearson P", |b| b.lognormal_dagostino_pearson.as_ref()),
+        ("Lognormal Shapiro-Wilk W", "Lognormal Shapiro-Wilk P", |b| b.lognormal_shapiro_wilk.as_ref()),
+        ("Lognormal Anderson-Darling A2*", "Lognormal Anderson-Darling P", |b| b.lognormal_anderson_darling.as_ref()),
+        ("Lognormal Kolmogorov-Smirnov D", "Lognormal Kolmogorov-Smirnov P", |b| b.lognormal_kolmogorov_smirnov.as_ref()),
+    ];
+    let mut tab = TabBuilder::new("normality", "Normality & Lognormality Tests", ResultTabKind::Diagnostics)
         .headers(summaries.iter().map(|s| s.label.as_str()))
-        .row("Number of impossible (<=0)", batteries.iter().map(|b| count_cell(b.n_impossible_nonpositive)))
-        .row("D'Agostino-Pearson K2", stat_cells(|b| b.dagostino_pearson.as_ref()))
-        .row("D'Agostino-Pearson P", p_cells(|b| b.dagostino_pearson.as_ref()))
-        .row("Shapiro-Wilk W", stat_cells(|b| b.shapiro_wilk.as_ref()))
-        .row("Shapiro-Wilk P", p_cells(|b| b.shapiro_wilk.as_ref()))
-        .row("Anderson-Darling A2*", stat_cells(|b| b.anderson_darling.as_ref()))
-        .row("Anderson-Darling P", p_cells(|b| b.anderson_darling.as_ref()))
-        .row("Kolmogorov-Smirnov D", stat_cells(|b| b.kolmogorov_smirnov.as_ref()))
-        .row("Kolmogorov-Smirnov P", p_cells(|b| b.kolmogorov_smirnov.as_ref()))
-        .row("Lognormal D'Agostino-Pearson K2", stat_cells(|b| b.lognormal_dagostino_pearson.as_ref()))
-        .row("Lognormal D'Agostino-Pearson P", p_cells(|b| b.lognormal_dagostino_pearson.as_ref()))
-        .row("Lognormal Shapiro-Wilk W", stat_cells(|b| b.lognormal_shapiro_wilk.as_ref()))
-        .row("Lognormal Shapiro-Wilk P", p_cells(|b| b.lognormal_shapiro_wilk.as_ref()))
-        .row("Lognormal Anderson-Darling A2*", stat_cells(|b| b.lognormal_anderson_darling.as_ref()))
-        .row("Lognormal Anderson-Darling P", p_cells(|b| b.lognormal_anderson_darling.as_ref()))
-        .row("Lognormal Kolmogorov-Smirnov D", stat_cells(|b| b.lognormal_kolmogorov_smirnov.as_ref()))
-        .row("Lognormal Kolmogorov-Smirnov P", p_cells(|b| b.lognormal_kolmogorov_smirnov.as_ref()))
-        .row("Normal vs. Lognormal log-LR", batteries.iter().map(|b| opt_num_cell(b.normal_vs_lognormal_log_lr)))
+        .row("Number of impossible (<=0)", batteries.iter().map(|b| count_cell(b.n_impossible_nonpositive)));
+    for &(stat_lbl, p_lbl, get) in TESTS {
+        tab.push_row(stat_lbl, batteries.iter().map(|b| get(b).map_or(ResultCell::Empty, |o| num_cell(o.statistic))))
+            .push_row(p_lbl, batteries.iter().map(|b| get(b).map_or(ResultCell::Empty, |o| p_cell_at_alpha(o.p_value, p_fmt, alpha))));
+    }
+    tab.row("Normal vs. Lognormal log-LR", batteries.iter().map(|b| opt_num_cell(b.normal_vs_lognormal_log_lr)))
         .row("Likelihood ratio (Normal/Lognormal)", batteries.iter().map(|b| finite_ratio_cell(b.normal_vs_lognormal_lr)))
         .row("Likelihood ratio (Lognormal/Normal)", batteries.iter().map(|b| finite_ratio_cell(b.lognormal_vs_normal_lr)))
         .row("P(Normal)", batteries.iter().map(|b| opt_num_cell(b.prob_normal)))

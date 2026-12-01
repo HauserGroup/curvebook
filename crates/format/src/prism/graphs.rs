@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, HashSet};
 use curvebook_doc::graph::MAX_GRAPH_ANNOTATIONS;
 use curvebook_doc::{
     DataSheet, GraphAnnotation, GraphSheet, GraphSpec, GraphicalDataObject, MAX_DATA_SETS, MAX_TITLE_BYTES, ProjectDocument, RectPt,
-    SeriesOffsetSpec, SeriesSpec, SheetId, SizePt, TableKind,
+    SeriesOffsetSpec, SeriesSpec, SheetId, SizePt, TableKind, truncate_utf8_to_bytes,
 };
 use curvebook_palette::{MarkerShape, Rgba8};
 
@@ -444,7 +444,7 @@ fn import_graph_floating_notes(
         if normalized.is_empty() {
             continue;
         }
-        let markdown = clamp_utf8_bytes(&normalized, MAX_TITLE_BYTES);
+        let markdown = truncate_utf8_to_bytes(&normalized, MAX_TITLE_BYTES).to_owned();
         let bounds_pt = compute_note_annotation_bounds(&note_val, &markdown, canvas_size_pt, annotations.len());
         annotations.push(GraphAnnotation::TextBox { bounds_pt, markdown, bordered: true });
     }
@@ -453,17 +453,6 @@ fn import_graph_floating_notes(
 
 fn normalize_note_markdown(raw: &str) -> String {
     raw.replace("\r\n", "\n").replace('\r', "\n").trim().to_owned()
-}
-
-fn clamp_utf8_bytes(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.get(..end).unwrap_or_default().to_owned()
 }
 
 fn compute_note_annotation_bounds(note_val: &serde_json::Value, markdown: &str, canvas_size_pt: SizePt, note_idx: usize) -> RectPt {

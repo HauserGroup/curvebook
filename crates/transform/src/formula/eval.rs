@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use curvebook_doc::{Cell, CellValue, DataSheet, InfoSheet, MultipleVariablesTable, TableArchetype, VariableRole, default_column_label};
-use curvebook_math::{DeterministicRng, SafeClamp, dist, special, sum};
+use curvebook_math::{DeterministicRng, SafeClamp, dist, normalize_zero, special, sum};
 
 use crate::error::TransformError;
 use crate::formula::parser::{
@@ -16,10 +16,6 @@ use crate::formula::parser::{
 const MAX_MATERIALIZED_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// Default deterministic seed for formula `gauss(...)` and `rnd(...)` calls without an explicit seed.
 const DEFAULT_FORMULA_RNG_SEED: u64 = 0x4355_5256_4542_4F4B;
-
-fn normalize_zero(v: f64) -> f64 {
-    if v == 0.0 { 0.0 } else { v }
-}
 
 fn eq_text_case_insensitive(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() { a.eq_ignore_ascii_case(b) } else { a.to_lowercase() == b.to_lowercase() }

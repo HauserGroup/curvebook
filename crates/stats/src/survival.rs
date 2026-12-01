@@ -64,11 +64,10 @@ use curvebook_doc::{
     RegressionCiMethod, ResultCell, ResultSheet, ResultTabKind, SurvivalAnalysisSpec, SurvivalObservation, SurvivalOtherValuePolicy, SurvivalStatus,
     TableArchetype, VariableColumn, VariableRole,
 };
-use curvebook_math::ConfidenceLevel;
-use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, norm_two_sided_isf, norm_two_sided_p};
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, sym_eigen};
 use curvebook_math::sum::SummaryMoments;
+use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
@@ -285,11 +284,6 @@ pub struct CoxPhResult {
 // Kaplan–Meier, Brookmeyer–Crowley Median CI, Log-Rank & Wilcoxon
 // ============================================================================
 
-#[inline]
-fn normalize_zero_time(t: f64) -> f64 {
-    if t == 0.0 { 0.0 } else { t }
-}
-
 /// Compute Kaplan–Meier survival curve, Greenwood SE, pointwise CIs (asymmetrical log-log or linear),
 /// and Brookmeyer–Crowley median survival CI.
 ///
@@ -325,7 +319,7 @@ pub fn kaplan_meier_curve(
         .iter()
         .map(|o| {
             let mut copy = *o;
-            copy.time = normalize_zero_time(copy.time);
+            copy.time = normalize_zero(copy.time);
             copy
         })
         .collect();
@@ -680,10 +674,10 @@ fn log_scale_hr_ci(hr: f64, se_log: f64, z_crit: f64) -> Option<(f64, f64)> {
 fn mh_strata_sums(cohort_a: &[SurvivalObservation], cohort_b: &[SurvivalObservation]) -> (f64, f64, f64) {
     let mut recs: Vec<(f64, usize, SurvivalStatus)> = Vec::with_capacity(cohort_a.len() + cohort_b.len());
     for o in cohort_a {
-        recs.push((normalize_zero_time(o.time), 0, o.status));
+        recs.push((normalize_zero(o.time), 0, o.status));
     }
     for o in cohort_b {
-        recs.push((normalize_zero_time(o.time), 1, o.status));
+        recs.push((normalize_zero(o.time), 1, o.status));
     }
     recs.sort_by(|a, b| a.0.total_cmp(&b.0));
 
@@ -735,7 +729,7 @@ fn weighted_log_rank_stats(cohorts: &[&[SurvivalObservation]], weight_kind: Surv
             if !o.time.is_finite() || o.time < 0.0 {
                 return Err(StatsError::InvalidParameter { name: "survival_time", value: o.time });
             }
-            all_recs.push((normalize_zero_time(o.time), g, o.status));
+            all_recs.push((normalize_zero(o.time), g, o.status));
         }
     }
     all_recs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -847,7 +841,7 @@ fn standardize_cox_subjects(subjects: &[CoxSubject], p: usize) -> Result<(Vec<Or
         .enumerate()
         .map(|(orig_idx, s)| {
             let xs: Vec<f64> = (0..p).map(|j| (s.x[j] - x_means[j]) / x_sds[j]).collect();
-            (normalize_zero_time(s.time), s.event, xs, orig_idx)
+            (normalize_zero(s.time), s.event, xs, orig_idx)
         })
         .collect();
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
