@@ -21,7 +21,7 @@
 //! - Yin, X., Goudriaan, J., Lantinga, E. A., Vos, J., & Spiertz, H. J. (2003). A flexible sigmoid
 //!   function of determinate growth. *Annals of Botany* 91:361–371. doi:10.1093/aob/mcg029.
 //! - Fowler, J. F. (1989). The linear-quadratic formula and progress in fractionated radiotherapy.
-//!   *British Journal of Radiology* 62:679–694.
+//!   *British Journal of Radiology* 62(740):679–694. doi:10.1259/0007-1285-62-740-679.
 //! - Chadwick, K. H., & Leenhouts, H. P. (1973). A molecular theory of cell survival. *Physics in
 //!   Medicine and Biology* 18:78–87. doi:10.1088/0031-9155/18/1/007.
 //! - Brenner, D. J. (2008). The linear-quadratic model is an appropriate methodology for
