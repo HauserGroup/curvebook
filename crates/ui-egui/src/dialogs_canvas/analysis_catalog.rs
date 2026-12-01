@@ -4,9 +4,10 @@
 use curvebook_doc::{
     AnalysisKind, AnalysisKindDescriptor, AnalysisKindId, AnalysisUiCategory, AncovaSpec, AreaUnderCurveSpec, BaselineOperation, BlandAltmanSpec,
     CmhSpec, CompetingRisksSpec, ContingencySpec, CoxTieMethod, CurveCalculusSpec, DescriptiveSpec, ErrorPropagationMode, FactorialAnovaSpec,
-    FrequencyDistributionSpec, GlmFamily, GlmSpec, LeveneTestSpec, LinearRegressionSpec, ManovaSpec, MathTransformPreset, MultipleRowTestsSpec,
-    MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OutlierSpec, PValueStackSpec,
-    PassingBablokSpec, RocSpec, SimpleLogisticSpec, SplineLowessSpec, SurvivalAnalysisSpec, TableKind, TransformAnalysisSpec, TwoGroupSpec,
+    FractionOfTotalSpec, FrequencyDistributionSpec, GlmFamily, GlmSpec, LeveneTestSpec, LinearRegressionSpec, ManovaSpec, MathTransformPreset,
+    MultipleRowTestsSpec, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OutlierSpec,
+    PValueStackSpec, PassingBablokSpec, RocSpec, RowStatisticsSpec, SimpleLogisticSpec, SplineLowessSpec, SurvivalAnalysisSpec, TableKind,
+    TransformAnalysisSpec, TwoGroupSpec,
 };
 
 // ============================================================================
@@ -186,6 +187,20 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
         label: "Smooth, Differentiate, or Integrate Curve",
         keywords: "smooth savitzky golay moving average lowess derivative first second cumulative integral curve calculus dy/dx",
         summary: "Savitzky-Golay, moving-average, or LOWESS smoothing, numerical derivatives (dY/dX, d2Y/dX2), and cumulative integration.",
+    },
+    AnalysisCatalogItem {
+        id: "transform.row_statistics",
+        kind_id: AnalysisKindId::RowStatistics,
+        label: "Row Statistics (Replicate Summaries)",
+        keywords: "row statistics summary replicates mean sd sem cv ci median quartiles percentiles geometric total sum",
+        summary: "Compute per-row totals, means (SD/SEM/%CV/CI), medians (quartiles/percentiles), or geometric means across replicates.",
+    },
+    AnalysisCatalogItem {
+        id: "transform.fraction_of_total",
+        kind_id: AnalysisKindId::FractionOfTotal,
+        label: "Fraction of Total",
+        keywords: "fraction of total percent proportion normalize column row grand total wilson clopper pearson binomial ci",
+        summary: "Express each cell as a fraction or percentage of its column, row, or grand total with optional binomial CIs.",
     },
     AnalysisCatalogItem {
         id: "stats.descriptive",
@@ -488,6 +503,8 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         })),
         "transform.auc" => Some(AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec::default())),
         "transform.curve_calculus" => Some(AnalysisKind::CurveCalculus(CurveCalculusSpec::default())),
+        "transform.row_statistics" => Some(AnalysisKind::RowStatistics(RowStatisticsSpec::default())),
+        "transform.fraction_of_total" => Some(AnalysisKind::FractionOfTotal(FractionOfTotalSpec::default())),
         "stats.descriptive" => Some(AnalysisKind::DescriptiveStats(DescriptiveSpec::default())),
         "stats.normality" => Some(AnalysisKind::DescriptiveStats(DescriptiveSpec {
             run_normality_battery: true,

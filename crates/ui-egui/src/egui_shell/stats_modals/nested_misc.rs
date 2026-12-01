@@ -338,6 +338,8 @@ pub(super) fn render_misc_stats_design(
         }
         AnalysisKind::Ancova(anc) => render_ancova_design(ui, app, spec, anc, tokens, meta, intents),
         AnalysisKind::CurveCalculus(cc) => render_curve_calculus_design(ui, app, state, spec, cc, tokens, meta, intents),
+        AnalysisKind::RowStatistics(rs) => render_row_statistics_design(ui, doc, spec, rs, tokens, meta, intents),
+        AnalysisKind::FractionOfTotal(fot) => render_fraction_of_total_design(ui, doc, spec, fot, tokens, meta, intents),
         _ => render_dataset_checklist(ui, doc, spec, tokens, meta, intents),
     }
 }
@@ -639,6 +641,134 @@ fn render_curve_calculus_design(
         intents.push(UiIntent::StatParams(crate::egui_shell::StatParamsIntent::ToggleCurveCalculusGraph));
     }
 
+    ui.add_space(4.0);
+    render_dataset_checklist(ui, doc, spec, tokens, meta, intents);
+}
+
+fn render_row_statistics_design(
+    ui: &mut Ui,
+    doc: &ProjectDocument,
+    spec: &curvebook_doc::AnalysisSpec,
+    rs: &curvebook_doc::RowStatisticsSpec,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    use curvebook_doc::RowSummaryKind;
+    use curvebook_math::SafeClamp;
+    let locale = tokens.locale;
+    render_section_title(ui, tokens, tr(locale, "row_stats.section.summary"));
+    let choices: [(&str, &str, RowSummaryKind); 11] = [
+        ("edit.row_stats.summary.mean_sd", "row_stats.summary.mean_sd", RowSummaryKind::MeanSd),
+        ("edit.row_stats.summary.mean_sem", "row_stats.summary.mean_sem", RowSummaryKind::MeanSem),
+        ("edit.row_stats.summary.mean_cv", "row_stats.summary.mean_cv", RowSummaryKind::MeanCv),
+        ("edit.row_stats.summary.mean_ci", "row_stats.summary.mean_ci", RowSummaryKind::MeanCi),
+        ("edit.row_stats.summary.mean_min_max", "row_stats.summary.mean_min_max", RowSummaryKind::MeanMinMax),
+        ("edit.row_stats.summary.total", "row_stats.summary.total", RowSummaryKind::Total),
+        ("edit.row_stats.summary.median_quartiles", "row_stats.summary.median_quartiles", RowSummaryKind::MedianQuartiles),
+        ("edit.row_stats.summary.median_min_max", "row_stats.summary.median_min_max", RowSummaryKind::MedianMinMax),
+        ("edit.row_stats.summary.median_percentiles", "row_stats.summary.median_percentiles", RowSummaryKind::MedianPercentiles),
+        ("edit.row_stats.summary.geomean_sd", "row_stats.summary.geomean_sd", RowSummaryKind::GeometricMeanSd),
+        ("edit.row_stats.summary.geomean_ci", "row_stats.summary.geomean_ci", RowSummaryKind::GeometricMeanCi),
+    ];
+    for (wid, key, kind) in choices {
+        if render_modal_radio(ui, tokens, meta, wid, tr(locale, key), rs.summary == kind, &ControlEnablement::enabled()) {
+            let mut next = spec.clone();
+            if let AnalysisKind::RowStatistics(r) = &mut next.kind {
+                r.summary = kind;
+                if kind == RowSummaryKind::MedianPercentiles && r.upper_percentile.is_none() {
+                    r.upper_percentile = Some(90.0);
+                }
+            }
+            intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+        }
+    }
+    if rs.summary == RowSummaryKind::MedianPercentiles {
+        ui.add_space(4.0);
+        let cur = rs.upper_percentile.unwrap_or(90.0).clamp_or_lo(55.0, 99.0);
+        let lo = (100.0 - cur).max(1.0);
+        let val_text = format!("{cur:.0}% ({lo:.0}%–{cur:.0}%)");
+        let step = render_stepper_row(
+            ui,
+            tokens,
+            meta,
+            StepperSpec {
+                id_prefix: "edit.row_stats.upper_percentile",
+                label: tr(locale, "row_stats.upper_percentile"),
+                value_text: &val_text,
+                enablement: &ControlEnablement::enabled(),
+            },
+        );
+        if step != 0 {
+            let mut next = spec.clone();
+            if let AnalysisKind::RowStatistics(r) = &mut next.kind {
+                let next_p = (cur + f64::from(step)).clamp_or_lo(55.0, 99.0);
+                r.upper_percentile = Some(next_p);
+            }
+            intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+        }
+    }
+    ui.add_space(4.0);
+    render_dataset_checklist(ui, doc, spec, tokens, meta, intents);
+}
+
+fn render_fraction_of_total_design(
+    ui: &mut Ui,
+    doc: &ProjectDocument,
+    spec: &curvebook_doc::AnalysisSpec,
+    fot: &curvebook_doc::FractionOfTotalSpec,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    use curvebook_doc::{FractionDenominator, ProportionCiMethod};
+    let locale = tokens.locale;
+    render_section_title(ui, tokens, tr(locale, "fraction_total.section.denominator"));
+    for (wid, key, denom) in [
+        ("edit.fraction_total.denom.column", "fraction_total.denom.column", FractionDenominator::ColumnTotal),
+        ("edit.fraction_total.denom.row", "fraction_total.denom.row", FractionDenominator::RowTotal),
+        ("edit.fraction_total.denom.grand", "fraction_total.denom.grand", FractionDenominator::GrandTotal),
+        ("edit.fraction_total.denom.all_three", "fraction_total.denom.all_three", FractionDenominator::AllThree),
+    ] {
+        if render_modal_radio(ui, tokens, meta, wid, tr(locale, key), fot.denominator == denom, &ControlEnablement::enabled()) {
+            let mut next = spec.clone();
+            if let AnalysisKind::FractionOfTotal(f) = &mut next.kind {
+                f.denominator = denom;
+            }
+            intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+        }
+    }
+    ui.add_space(4.0);
+    render_section_title(ui, tokens, tr(locale, "fraction_total.section.scale"));
+    ui.horizontal_wrapped(|ui| {
+        for (wid, key, is_pct) in [
+            ("edit.fraction_total.scale.percent", "fraction_total.scale.percent", true),
+            ("edit.fraction_total.scale.fraction", "fraction_total.scale.fraction", false),
+        ] {
+            if render_modal_seg_btn(ui, tokens, meta, wid, tr(locale, key), fot.output_percent == is_pct, &ControlEnablement::enabled()) {
+                let mut next = spec.clone();
+                if let AnalysisKind::FractionOfTotal(f) = &mut next.kind {
+                    f.output_percent = is_pct;
+                }
+                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+            }
+        }
+    });
+    ui.add_space(4.0);
+    render_section_title(ui, tokens, tr(locale, "fraction_total.section.ci"));
+    for (wid, key, ci) in [
+        ("edit.fraction_total.ci.none", "fraction_total.ci.none", ProportionCiMethod::None),
+        ("edit.fraction_total.ci.wilson", "fraction_total.ci.wilson", ProportionCiMethod::Wilson),
+        ("edit.fraction_total.ci.clopper_pearson", "fraction_total.ci.clopper_pearson", ProportionCiMethod::ClopperPearson),
+    ] {
+        if render_modal_radio(ui, tokens, meta, wid, tr(locale, key), fot.ci_method == ci, &ControlEnablement::enabled()) {
+            let mut next = spec.clone();
+            if let AnalysisKind::FractionOfTotal(f) = &mut next.kind {
+                f.ci_method = ci;
+            }
+            intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+        }
+    }
     ui.add_space(4.0);
     render_dataset_checklist(ui, doc, spec, tokens, meta, intents);
 }
