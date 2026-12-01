@@ -1,6 +1,6 @@
 # Search discoverability: possible actions
 
-This is a catalogue of actions that could help people find CurveBook through search engines. It lists options, not commitments. Claimed work lives in [`ROADMAP.md`](../ROADMAP.md) (search work so far: [`R12.8`](../ROADMAP.md#r128-search-discoverability-for-the-pages-site) and [`R12.9`](../history/roadmap/r12.md#r129-publish-only-the-site-on-pages)); before starting an action here, add or claim a roadmap item for it. How the site is built, checked, and published is described in [`github-pages.md`](github-pages.md).
+This is a catalogue of actions that could help people find CurveBook through search engines. It lists options, not commitments. Claimed work lives in [`ROADMAP.md`](../ROADMAP.md) (search work so far: [`R12.8`](../history/roadmap/r12.md#r128-search-discoverability-for-the-pages-site) and [`R12.9`](../history/roadmap/r12.md#r129-publish-only-the-site-on-pages)); before starting an action here, add or claim a roadmap item for it. How the site is built, checked, and published is described in [`github-pages.md`](github-pages.md).
 
 Recorded 2026-11-24. Statuses below go stale; check the roadmap before relying on them.
 
@@ -65,7 +65,7 @@ Search volumes above are unmeasured. Check them in a keyword tool or Search Cons
 
 | Action | Status | Notes |
 |---|---|---|
-| Verify the site in Google Search Console and submit the sitemap | Account (`R12.8`) | Verification by an HTML file in the site or a meta tag on the home page; no DNS access needed |
+| Verify the site in Google Search Console and submit the sitemap | Done (`R12.8`, 2026-12-01) | Verification by an HTML file in the site or a meta tag on the home page; no DNS access needed |
 | Verify the site in Bing Webmaster Tools | Account | Bing can import a verified Search Console property. Bing also feeds several other search engines and some AI assistants |
 | Measure search volume per intent group before writing pages | Ready | Use a keyword tool or, after launch, the Search Console query report |
 | Review impressions and position per intent group after each new page | Account | If a group does not move, improve those pages before adding more |
@@ -137,7 +137,7 @@ Two actions in this catalogue conflict with current rules and must not start wit
 
 ## Suggested order
 
-1. Verify Google Search Console and Bing Webmaster Tools, and submit the published sitemap (`R12.9` and `R12.10` are complete).
+1. Verify Bing Webmaster Tools (Google Search Console is verified and the sitemap submitted, `R12.8`).
 2. Decide on accurate `<lastmod>` dates in the sitemap (other technical foundations—`404.html`, unique `<title>`/`<meta description>`, breadcrumbs, `robots.txt`, `llms.txt`—are done).
 3. Listings on alternative-software sites and bio.tools, and the GitHub topics decision.
 4. Offline/data-protection and verification pages (`linux.html` is done).
