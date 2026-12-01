@@ -15,7 +15,7 @@ pub struct AnovaEffectSizes {
     pub partial_eta_squared: f64,
     /// Noncentral-*F* two-sided confidence interval for $\eta_p^2$ at configured `ConfidenceLevel` (`None` when unavailable).
     pub partial_eta_squared_ci: Option<(f64, f64)>,
-    /// Hays bias-adjusted population variance-explained estimator $\omega^2 = (\mathrm{SS}_{\text{effect}} - \mathrm{df}_{\text{effect}} \mathrm{MS}_{\text{error}}) / (\mathrm{SS}_{\text{total}} + \mathrm{MS}_{\text{error}})$ (clamped `>= 0` or signed per Hays/Olejnik & Algina 2003).
+    /// Hays bias-adjusted population variance-explained estimator $\omega^2 = (\mathrm{SS}_{\text{effect}} - \mathrm{df}_{\text{effect}} \mathrm{MS}_{\text{error}}) / (\mathrm{SS}_{\text{total}} + \mathrm{MS}_{\text{error}})$ (clamped to `[0, 1]`; Hays 1963; Olejnik & Algina 2003).
     pub omega_squared: f64,
     /// Cohen's *f* standardized effect size $\sqrt{\eta_p^2 / (1 - \eta_p^2)}$ (`f64::INFINITY` if $\eta_p^2 = 1$).
     pub cohens_f: f64,
@@ -323,9 +323,9 @@ pub struct MixedRemlResult {
     pub reml_log_lik: f64,
     /// Likelihood-ratio chi-square $2(\ell_{\text{REML}} - \ell_{\text{REML,ols}}) \ge 0$ testing significance of the random intercept ($\sigma_{\text{random}}^2 > 0$).
     pub lrt_random_chi2: f64,
-    /// Boundary-adjusted / chi-square(1) *P* value testing zero random variance (`lrt_random_chi2`).
+    /// *P* value testing zero random variance (`lrt_random_chi2`): 50:50 boundary mixture `0.5 * chi2_sf(lrt_chi2, 1)` when `sigma2_random > 0` (and `1.0` at `0`) under non-negative variance policies, or unhalved `chi2_sf(lrt_chi2, 1)` under `Unbounded`.
     pub lrt_random_p: f64,
-    /// Fixed-effect ANOVA table (`*F*`-statistics and *P* values using Kenward–Roger denominator df).
+    /// Fixed-effect ANOVA table (`*F*`-statistics and *P* values using the configured `df_method`: Kenward–Roger or Satterthwaite).
     pub fixed_terms: Vec<FactorialAnovaTerm>,
     /// Satterthwaite (1946) / Fai & Cornelius (1996) denominator df aligned 1-to-1 with `fixed_terms`.
     pub satterthwaite_df: Vec<f64>,
@@ -395,7 +395,7 @@ pub struct UnstructuredRemlResult {
     pub mean_diagonal_variance: f64,
     /// Maximized restricted log-likelihood $\ell_{\text{REML}}$ under the unstructured positive-definite $\hat{\Sigma}$.
     pub reml_log_lik: f64,
-    /// Fixed-effect ANOVA *F*-terms with Kenward–Roger bias-adjusted *P* values and effect sizes.
+    /// Fixed-effect ANOVA *F*-terms with *P* values using the configured `df_method` (Kenward–Roger or Satterthwaite) and effect sizes.
     pub fixed_terms: Vec<FactorialAnovaTerm>,
     /// Fai–Cornelius Satterthwaite denominator df aligned with `fixed_terms`.
     pub satterthwaite_df: Vec<f64>,
@@ -422,7 +422,7 @@ pub struct NestedAnovaResult {
     pub df2_groups_satterthwaite: f64,
     /// Kenward & Roger (1997) bias-adjusted REML denominator degrees of freedom for top-level groups.
     pub df2_groups_kenward_roger: f64,
-    /// Upper-tail *F* *P* value testing equal top-level group means using Kenward–Roger denominator df.
+    /// Upper-tail *F* *P* value testing equal top-level group means using the configured `df_method` (Kenward–Roger or Satterthwaite).
     pub p_among_groups: f64,
     /// Nested *t*-statistic $\sqrt{F}$ signed by group difference when `k_groups == 2` (`None` when `k_groups > 2`).
     pub t_nested: Option<f64>,

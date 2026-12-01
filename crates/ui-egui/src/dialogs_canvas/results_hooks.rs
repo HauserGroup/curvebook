@@ -180,15 +180,11 @@ impl ResultSheetViewState {
 
     /// Select a [`ResultTab`] by its stable `id`.
     pub fn select_tab_by_id(&mut self, result: &ResultSheet, tab_id: &str) -> bool {
-        if let Some(pos) = result.tabs.iter().position(|t| t.id == tab_id) {
-            if pos != self.active_tab_index || self.bound_tab_idx.is_some_and(|idx| idx != pos) {
-                self.clear_cell_selection();
-            }
-            self.active_tab_index = pos;
-            true
-        } else {
-            false
-        }
+        let Some(pos) = result.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        self.select_tab(pos, result.tabs.len());
+        true
     }
 
     /// Active rectangular selection `(min_row, max_row, min_col, max_col)` if bound to `(sheet_id, tab_idx)`.
@@ -287,14 +283,7 @@ impl ResultSheetViewState {
         match cell {
             ResultCell::Empty => String::new(),
             ResultCell::Number { value, prefix, units } => {
-                let num = if value.is_finite() {
-                    match sig_figs {
-                        Some(d) => curvebook_doc::format_significant_digits(*value, d),
-                        None => format_compact_f64(*value),
-                    }
-                } else {
-                    String::from("—")
-                };
+                let num = if value.is_finite() { format_finite_f64(*value, sig_figs) } else { String::from("—") };
                 let pfx = prefix.as_deref().unwrap_or("");
                 match units.as_deref() {
                     Some(u) if !u.is_empty() => format!("{pfx}{num} {u}"),
@@ -329,12 +318,13 @@ impl ResultSheetViewState {
     }
 }
 
+fn format_finite_f64(v: f64, sig_figs: Option<u8>) -> String {
+    sig_figs.map_or_else(|| format_compact_f64(v), |d| curvebook_doc::format_significant_digits(v, d))
+}
+
 fn format_ci_bound(bound: CiBound, is_survival_summary: bool, sig_figs: Option<u8>) -> String {
     match bound {
-        CiBound::Finite(v) if v.is_finite() => match sig_figs {
-            Some(d) => curvebook_doc::format_significant_digits(v, d),
-            None => format_compact_f64(v),
-        },
+        CiBound::Finite(v) if v.is_finite() => format_finite_f64(v, sig_figs),
         CiBound::Finite(_) | CiBound::Open => String::from(if is_survival_summary { "Not reached" } else { "unbounded" }),
         CiBound::Unavailable => String::from("Unavailable"),
     }
@@ -489,20 +479,16 @@ impl ConstantHookPickerState {
                         }),
                     ))
                 }
-                AnalysisHookTarget::NormalizeZeroAnchor => Some(ToolCommandIntent::new(
-                    "analysis.updateParams",
-                    json!({
-                        "sheet_id": target.as_str(),
-                        "zero_anchor": curvebook_doc::NormalizeAnchor::Hooked(opt.source.clone()),
-                    }),
-                )),
-                AnalysisHookTarget::NormalizeHundredAnchor => Some(ToolCommandIntent::new(
-                    "analysis.updateParams",
-                    json!({
-                        "sheet_id": target.as_str(),
-                        "hundred_anchor": curvebook_doc::NormalizeAnchor::Hooked(opt.source.clone()),
-                    }),
-                )),
+                AnalysisHookTarget::NormalizeZeroAnchor | AnalysisHookTarget::NormalizeHundredAnchor => {
+                    let key = if self.analysis_hook_target == AnalysisHookTarget::NormalizeZeroAnchor { "zero_anchor" } else { "hundred_anchor" };
+                    Some(ToolCommandIntent::new(
+                        "analysis.updateParams",
+                        json!({
+                            "sheet_id": target.as_str(),
+                            key: curvebook_doc::NormalizeAnchor::Hooked(opt.source.clone()),
+                        }),
+                    ))
+                }
                 AnalysisHookTarget::Unsupported => None,
             },
             HookTargetKind::GraphTextBox => Some(ToolCommandIntent::new(

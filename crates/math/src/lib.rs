@@ -57,6 +57,14 @@ pub use quantile::quantile_type7_sorted;
 pub use rng::DeterministicRng;
 pub use rout::{RoutCoreResult, compute_rsdr, rout_detect_outliers_core};
 
+/// Canonicalize IEEE 754 negative zero (`-0.0`) to positive zero (`+0.0`), preserving `+0.0`,
+/// all non-zero finite and infinite values, and `NaN` bit-for-bit without epsilon snapping.
+#[inline]
+#[must_use]
+pub fn normalize_zero(v: f64) -> f64 {
+    if v == 0.0 { 0.0 } else { v }
+}
+
 /// Percentage vs unit-proportion domain for [`AxisScale::Logit`] (`docs/implementation/graphing-and-layouts.md` §3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum LogitDomain {
@@ -229,7 +237,26 @@ impl AxisScale {
 
 #[cfg(test)]
 mod tests {
-    use super::{AxisScale, LogitDomain};
+    use super::{AxisScale, LogitDomain, normalize_zero};
+
+    #[test]
+    fn normalize_zero_canonicalizes_negative_zero_only() {
+        let neg_zero = normalize_zero(-0.0);
+        assert_eq!(neg_zero, 0.0);
+        assert!(!neg_zero.is_sign_negative());
+
+        let pos_zero = normalize_zero(0.0);
+        assert_eq!(pos_zero, 0.0);
+        assert!(!pos_zero.is_sign_negative());
+
+        assert!(normalize_zero(f64::NAN).is_nan());
+        assert_eq!(normalize_zero(f64::INFINITY), f64::INFINITY);
+        assert_eq!(normalize_zero(f64::NEG_INFINITY), f64::NEG_INFINITY);
+        let tiny_neg = -f64::from_bits(1);
+        assert_eq!(normalize_zero(tiny_neg).to_bits(), tiny_neg.to_bits());
+        assert_eq!(normalize_zero(-42.5), -42.5);
+        assert_eq!(normalize_zero(42.5), 42.5);
+    }
 
     #[test]
     fn axis_scale_variants_are_distinct() {

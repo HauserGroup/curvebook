@@ -8,6 +8,7 @@ use curvebook_doc::MAX_ROWS;
 use curvebook_palette::Rgba8;
 
 use crate::error::FormatError;
+use crate::richtext::{escape_inline_markup_text, parse_hex_color, parse_iso8601_calendar_date};
 use crate::zip::ZipIndex;
 
 /// Maximum cumulative `(start, end)` row-index intervals accepted from `cellAttributes` within a
@@ -1153,91 +1154,6 @@ fn parse_rich_text_span(range_str: &str, char_len: usize) -> Option<(usize, usiz
     None
 }
 
-fn escape_inline_markup_text(text: &str, escape_stars: bool, escape_dollars: bool, has_following: bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    for (idx, ch) in text.char_indices() {
-        let rest = text.get(idx..).unwrap_or_default();
-        let after = text.get(idx + ch.len_utf8()..).unwrap_or_default();
-        let needs_escape = match ch {
-            '\\' => true,
-            '<' => starts_with_curvebook_markup_tag(rest),
-            '&' => starts_with_curvebook_markup_entity(rest),
-            '^' | '_' => is_script_trigger_after(after, has_following),
-            '*' => escape_stars && is_star_emphasis_trigger_after(after, has_following),
-            '$' => escape_dollars,
-            _ => false,
-        };
-        if needs_escape {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn starts_with_curvebook_markup_tag(rest: &str) -> bool {
-    let Some(after) = rest.strip_prefix('<') else {
-        return false;
-    };
-    let Some(close_idx) = after.as_bytes().iter().take(8).position(|&b| b == b'>') else {
-        return false;
-    };
-    let Some(inner) = after.get(..close_idx) else {
-        return false;
-    };
-    inner.eq_ignore_ascii_case("b")
-        || inner.eq_ignore_ascii_case("/b")
-        || inner.eq_ignore_ascii_case("i")
-        || inner.eq_ignore_ascii_case("/i")
-        || inner.eq_ignore_ascii_case("sup")
-        || inner.eq_ignore_ascii_case("/sup")
-        || inner.eq_ignore_ascii_case("sub")
-        || inner.eq_ignore_ascii_case("/sub")
-}
-
-fn starts_with_curvebook_markup_entity(rest: &str) -> bool {
-    let Some(after) = rest.strip_prefix('&') else {
-        return false;
-    };
-    let Some(semi_idx) = after.as_bytes().iter().take(17).position(|&b| b == b';') else {
-        return false;
-    };
-    if semi_idx == 0 || semi_idx > 16 {
-        return false;
-    }
-    let Some(name) = after.get(..semi_idx) else {
-        return false;
-    };
-    if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
-        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
-    } else if let Some(dec) = name.strip_prefix('#') {
-        !dec.is_empty() && dec.bytes().all(|b| b.is_ascii_digit())
-    } else {
-        name.bytes().all(|b| b.is_ascii_alphabetic())
-    }
-}
-
-fn is_script_trigger_after(after: &str, has_following: bool) -> bool {
-    let Some(first) = after.chars().next() else {
-        return has_following;
-    };
-    if first == '{' || first == '\\' || first.is_alphanumeric() {
-        return true;
-    }
-    if first == '-' || first == '\u{2212}' {
-        return after.get(first.len_utf8()..).and_then(|s| s.chars().next()).is_some_and(char::is_alphanumeric);
-    }
-    false
-}
-
-fn is_star_emphasis_trigger_after(after: &str, has_following: bool) -> bool {
-    let after_run = after.trim_start_matches('*');
-    match after_run.chars().next() {
-        Some(next) => !next.is_whitespace(),
-        None => has_following,
-    }
-}
-
 /// Strict ISO-8601 `YYYY-MM-DD` (or leading `YYYY-MM-DD` from an ISO-8601 timestamp) validator
 /// using static per-month day bounds (`Feb <= 29`) with zero `chrono` or calendar arithmetic.
 #[must_use]
@@ -1250,23 +1166,7 @@ pub fn parse_strict_iso8601_date(raw: &str) -> Option<String> {
     } else {
         return None;
     };
-    let bytes = date_part.as_bytes();
-    if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
-        return None;
-    }
-    let year: u16 = date_part.get(0..4)?.parse().ok()?;
-    let month: u8 = date_part.get(5..7)?.parse().ok()?;
-    let day: u8 = date_part.get(8..10)?.parse().ok()?;
-    if year == 0 || !(1..=12).contains(&month) || day == 0 {
-        return None;
-    }
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => 29,
-        _ => return None,
-    };
-    (day <= max_day).then(|| date_part.to_owned())
+    parse_iso8601_calendar_date(date_part)
 }
 
 pub(crate) const FLOATING_NOTE_COLORS: [(&str, Rgba8); 4] = [
@@ -1344,34 +1244,6 @@ pub fn parse_archive_color(raw: &str) -> Option<Rgba8> {
         "gray" | "grey" => Some(Rgba8::rgb(107, 114, 128)),
         "black" => Some(Rgba8::rgb(0, 0, 0)),
         "white" => Some(Rgba8::rgb(255, 255, 255)),
-        _ => None,
-    }
-}
-
-fn parse_hex_color(hex: &str) -> Option<Rgba8> {
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    match hex.len() {
-        3 => {
-            let r = u8::from_str_radix(hex.get(0..1)?, 16).ok()? * 17;
-            let g = u8::from_str_radix(hex.get(1..2)?, 16).ok()? * 17;
-            let b = u8::from_str_radix(hex.get(2..3)?, 16).ok()? * 17;
-            Some(Rgba8::rgb(r, g, b))
-        }
-        6 => {
-            let r = u8::from_str_radix(hex.get(0..2)?, 16).ok()?;
-            let g = u8::from_str_radix(hex.get(2..4)?, 16).ok()?;
-            let b = u8::from_str_radix(hex.get(4..6)?, 16).ok()?;
-            Some(Rgba8::rgb(r, g, b))
-        }
-        8 => {
-            let r = u8::from_str_radix(hex.get(0..2)?, 16).ok()?;
-            let g = u8::from_str_radix(hex.get(2..4)?, 16).ok()?;
-            let b = u8::from_str_radix(hex.get(4..6)?, 16).ok()?;
-            let a = u8::from_str_radix(hex.get(6..8)?, 16).ok()?;
-            Some(Rgba8::rgba(r, g, b, a))
-        }
         _ => None,
     }
 }

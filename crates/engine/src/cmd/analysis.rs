@@ -3,18 +3,18 @@
 use std::collections::HashSet;
 
 use curvebook_doc::{
-    AnalysisDomainKind, AnalysisKind, AnalysisSpec, AncovaSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, BaselineOperation,
-    BlandAltmanSpec, CellValue, ChecklistStatus, ClusterDirection, ClusterDistance, ClusterLinkage, CmhSpec, CompetingRisksSpec, ContingencyMethod,
-    ContingencySpec, CorrelationMethod, CoxTieMethod, CurveCalculusOp, CurveCalculusSpec, DataSheet, DerivedColumnFormula, DescriptiveSpec, DocError,
-    ErrorCode, ErrorPropagationMode, FactorialAnovaSpec, FitMethod, FractionOfTotalSpec, FrequencyBinningRule, FrequencyDistributionSpec, GlmFamily,
-    GlmSpec, GraphKind, GraphSheet, HistogramSpec, HookSource, KMeansAlgorithm, KappaWeighting, LeveneCenter, LeveneTestSpec, LinearRegressionSpec,
-    MAX_SHEETS_PER_PROJECT, ManovaSpec, MathTransformPreset, ModelComparisonSpec, MonteCarloHitOp, MonteCarloSpec, MultipleRowTestsSpec,
-    MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor,
-    OneWayAnovaSpec, OneWayMethod, OutlierSpec, PValueStackSpec, ParameterRule, ParameterScope, PassingBablokSpec, PcaRetentionRule,
-    PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerTailMode, ProjectDocument, RegressionCiMethod, RepeatedMeasuresDesign,
-    ResultSheet, ResultStatus, RocCiMethod, RocSpec, RowStatisticsSpec, SheetId, SimpleLogisticSpec, SimulationNoise, SplineLowessMethod,
-    SplineLowessSpec, SumOfSquaresType, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype, TableKind, TransformAnalysisSpec,
-    TwoGroupMethod, TwoGroupSpec, VariableColumn, VariableRole, XyTable,
+    ALL_ANALYSIS_DESCRIPTORS, AnalysisDomainKind, AnalysisKind, AnalysisSpec, AncovaSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy,
+    AucBaseline, BaselineOperation, BlandAltmanSpec, CellValue, ChecklistStatus, ClusterDirection, ClusterDistance, ClusterLinkage, CmhSpec,
+    CompetingRisksSpec, ContingencyMethod, ContingencySpec, CorrelationMethod, CoxTieMethod, CurveCalculusOp, CurveCalculusSpec, DataSheet,
+    DerivedColumnFormula, DescriptiveSpec, DocError, ErrorCode, ErrorPropagationMode, FactorialAnovaSpec, FitMethod, FractionOfTotalSpec,
+    FrequencyBinningRule, FrequencyDistributionSpec, GlmFamily, GlmSpec, GraphKind, GraphSheet, HistogramSpec, HookSource, KMeansAlgorithm,
+    KappaWeighting, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, MAX_SHEETS_PER_PROJECT, ManovaSpec, MathTransformPreset, ModelComparisonSpec,
+    MonteCarloHitOp, MonteCarloSpec, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, MultivariateSpec,
+    NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, OutlierSpec, PValueStackSpec, ParameterRule,
+    ParameterScope, PassingBablokSpec, PcaRetentionRule, PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerTailMode, ProjectDocument,
+    RegressionCiMethod, RepeatedMeasuresDesign, ResultSheet, ResultStatus, RocCiMethod, RocSpec, RowStatisticsSpec, SheetId, SimpleLogisticSpec,
+    SimulationNoise, SplineLowessMethod, SplineLowessSpec, SumOfSquaresType, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype,
+    TableKind, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableColumn, VariableRole, XyTable,
 };
 use curvebook_fit::{get_builtin_model, list_builtin_equations, resolve_model_from_spec, suggested_default_dose_response_equation};
 use curvebook_format::{CsvOptions, export_result_sheet_json, try_export_result_sheet_tidy_csv, try_export_result_tab_csv};
@@ -307,12 +307,12 @@ fn parse_u64_json_value(val: &Value, label: &str) -> Result<u64, EngineError> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         return Ok(f as u64);
     }
-    Err(EngineError::with_code(ErrorCode::BadInput, format!("`{label}` must be a non-negative integer")))
+    Err(bad_input(format!("`{label}` must be a non-negative integer")))
 }
 
 fn parse_usize_json_value(val: &Value, label: &str) -> Result<usize, EngineError> {
     let raw = parse_u64_json_value(val, label)?;
-    usize::try_from(raw).map_err(|_| EngineError::with_code(ErrorCode::BadInput, format!("`{label}` exceeds platform index bounds")))
+    usize::try_from(raw).map_err(|_| bad_input(format!("`{label}` exceeds platform index bounds")))
 }
 
 // ---------------------------------------------------------------------------
@@ -380,217 +380,156 @@ fn kind_schema(description: &str) -> Value {
     })
 }
 
+fn n_str(desc: &str) -> Value {
+    nullable_schema(str_schema(desc))
+}
+
+fn n_non_empty(desc: &str) -> Value {
+    nullable_schema(non_empty_str_schema(desc))
+}
+
+fn n_bool(desc: &str) -> Value {
+    nullable_schema(bool_schema(desc))
+}
+
+fn n_any(desc: &str) -> Value {
+    nullable_schema(any_json_schema(desc))
+}
+
+fn n_num(desc: &str, min: Option<f64>, max: Option<f64>) -> Value {
+    nullable_schema(num_schema(desc, min, max))
+}
+
+fn n_int(desc: &str, min: Option<i64>, max: Option<i64>) -> Value {
+    nullable_schema(int_schema(desc, min, max))
+}
+
+fn n_int_array(desc: &str, item_desc: &str) -> Value {
+    nullable_schema(array_schema(desc, int_schema(item_desc, Some(0), None), None, None))
+}
+
+fn n_obj_array(desc: &str) -> Value {
+    nullable_schema(array_schema(desc, json!({ "type": "object" }), None, None))
+}
+
+const CONFIG_DIR_DESC: &str = "Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR)";
+
 fn schema_analysis_base(summary: &str, include_fit_extras: bool, include_stats_extras: bool) -> Value {
     let mut props = vec![
-        ("sheet_id", nullable_schema(non_empty_str_schema("Optional target result sheet ID"))),
-        ("source_sheet_id", nullable_schema(non_empty_str_schema("Source data sheet ID"))),
+        ("sheet_id", n_non_empty("Optional target result sheet ID")),
+        ("source_sheet_id", n_non_empty("Source data sheet ID")),
         ("spec", nullable_schema(json!({ "type": "object", "description": "Full serialized AnalysisSpec payload" }))),
         ("kind", kind_schema(summary)),
-        ("overwrite", nullable_schema(bool_schema("Overwrite an existing result sheet with the same ID"))),
-        ("title", nullable_schema(str_schema("Optional custom title override"))),
-        ("confidence_percent", nullable_schema(num_schema("Confidence percentage in (0, 100)", Some(0.0), Some(100.0)))),
-        (
-            "selected_data_sets",
-            nullable_schema(array_schema(
-                "Subset of zero-based dataset column indices to analyze",
-                int_schema("Dataset column index", Some(0), None),
-                None,
-                None,
-            )),
-        ),
-        ("p_value_format", nullable_schema(any_json_schema("P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object)"))),
+        ("overwrite", n_bool("Overwrite an existing result sheet with the same ID")),
+        ("title", n_str("Optional custom title override")),
+        ("confidence_percent", n_num("Confidence percentage in (0, 100)", Some(0.0), Some(100.0))),
+        ("selected_data_sets", n_int_array("Subset of zero-based dataset column indices to analyze", "Dataset column index")),
+        ("p_value_format", n_any("P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object)")),
         (
             "allow_failed",
-            nullable_schema(bool_schema(
+            n_bool(
                 "When true, commit the ResultSheet in ResultStatus::Failed instead of rolling back on solver/compute failure and surface the failure notice as a non-blocking warning",
-            )),
+            ),
         ),
     ];
     if include_stats_extras {
-        props.push(("multiplicity", nullable_schema(str_schema("Post-hoc multiplicity adjustment method"))));
-        props.push((
-            "repeated_measures",
-            nullable_schema(str_schema("Repeated-measures matching for factorial ANOVA (`none`, `row`, `column`, `both`)")),
-        ));
-        props.push((
-            "residual_covariance",
-            nullable_schema(str_schema("REML residual covariance structure for repeated-measures ANOVA (`compound_symmetry`, `unstructured`)")),
-        ));
-        props.push(("df_method", nullable_schema(str_schema("REML denominator degrees-of-freedom method (`kenward_roger`, `satterthwaite`)"))));
-        props.push(("lognormal_mode", nullable_schema(str_schema("Row-wise lognormal mode (`none`, `lognormal`, `ratio_paired`)"))));
-        props.push(("normality_only", nullable_schema(bool_schema("Run normality/lognormality battery and relative likelihood only"))));
-        props.push(("emit_qq_tabs", nullable_schema(bool_schema("Emit normal and lognormal Q-Q coordinate tabs"))));
-        props.push((
-            "visible_metrics",
-            nullable_schema(any_json_schema(
-                "Per-metric visibility toggles for Descriptive Statistics (`min_max_range`, `quartiles`, `mean_sd_sem`, `ci_of_mean`, `ci_of_sd`, `ci_of_median`, `cv_percent`, `geometric_mean`, `harmonic_mean`, `quadratic_mean`, `skewness_kurtosis`, `sum`)",
-            )),
-        ));
-        props.push((
-            "significant_digits",
-            nullable_schema(int_schema("Displayed significant-digit precision (1..=15) for Descriptive Statistics tables", Some(1), Some(15))),
-        ));
-        props
-            .push(("save_as_default", nullable_schema(bool_schema("Mark Descriptive Statistics configuration to be persisted as the user default"))));
-        props.push((
-            "sphericity_correction",
-            nullable_schema(str_schema("RM ANOVA sphericity adjustment (`none`, `greenhouse_geisser`, `huynh_feldt`)")),
-        ));
-        props.push((
-            "reml_zero_variance_policy",
-            nullable_schema(str_schema("REML zero-variance handling (`bound_at_zero`, `drop_zero_random_term`, `unbounded`, `legacy_fallback`)")),
-        ));
-        props.push(("consensus_optimal_k", nullable_schema(bool_schema("Evaluate 17-index consensus optimal-k suite with Gap statistic"))));
-        props.push(("kmeans_algorithm", nullable_schema(str_schema("K-means algorithm (`lloyd`, `hartigan_wong`, `macqueen`)"))));
-        props.push(("cluster_direction", nullable_schema(str_schema("Hierarchical clustering direction (`rows`, `columns`, `both`)"))));
-        props.push(("retention_rule", nullable_schema(any_json_schema("PCA component retention rule"))));
-        props.push(("survival_method", nullable_schema(str_schema("Log-rank survival power formula (`schoenfeld`, `freedman`)"))));
-        props.push(("seed", nullable_schema(int_schema("Deterministic PRNG seed", Some(0), None))));
-        props.push((
-            "iterations",
-            nullable_schema(int_schema("Monte Carlo iteration count (1..=100000)", Some(1), Some(MonteCarloSpec::MAX_ITERATIONS as i64))),
-        ));
-        props.push((
-            "downstream_result_sheet_id",
-            nullable_schema(non_empty_str_schema("Downstream ResultSheet ID re-evaluated per Monte Carlo iteration")),
-        ));
-        props.push((
-            "tracked_scalars",
-            nullable_schema(array_schema("Tracked downstream scalars for Monte Carlo simulation", json!({ "type": "object" }), None, None)),
-        ));
-        props.push((
-            "hit_rules",
-            nullable_schema(array_schema("Conjunction hit predicates for Monte Carlo simulation", json!({ "type": "object" }), None, None)),
-        ));
-        props.push((
-            "exclude_flagged_fits",
-            nullable_schema(bool_schema("Exclude flagged, ambiguous, or non-converged fits from Monte Carlo summaries")),
-        ));
-        props.push(("group_column", nullable_schema(int_schema("Zero-based categorical grouping factor column index for ANCOVA", Some(0), None))));
-        props.push((
-            "covariate_columns",
-            nullable_schema(array_schema(
-                "Zero-based continuous covariate column indices for ANCOVA",
-                int_schema("Covariate column index", Some(0), None),
-                None,
-                None,
-            )),
-        ));
-        props.push((
-            "test_homogeneity_of_slopes",
-            nullable_schema(bool_schema("Run group-by-covariate interaction test for homogeneity of regression slopes in ANCOVA")),
-        ));
+        props.extend([
+            ("multiplicity", n_str("Post-hoc multiplicity adjustment method")),
+            ("repeated_measures", n_str("Repeated-measures matching for factorial ANOVA (`none`, `row`, `column`, `both`)")),
+            ("residual_covariance", n_str("REML residual covariance structure for repeated-measures ANOVA (`compound_symmetry`, `unstructured`)")),
+            ("df_method", n_str("REML denominator degrees-of-freedom method (`kenward_roger`, `satterthwaite`)")),
+            ("lognormal_mode", n_str("Row-wise lognormal mode (`none`, `lognormal`, `ratio_paired`)")),
+            ("normality_only", n_bool("Run normality/lognormality battery and relative likelihood only")),
+            ("emit_qq_tabs", n_bool("Emit normal and lognormal Q-Q coordinate tabs")),
+            (
+                "visible_metrics",
+                n_any(
+                    "Per-metric visibility toggles for Descriptive Statistics (`min_max_range`, `quartiles`, `mean_sd_sem`, `ci_of_mean`, `ci_of_sd`, `ci_of_median`, `cv_percent`, `geometric_mean`, `harmonic_mean`, `quadratic_mean`, `skewness_kurtosis`, `sum`)",
+                ),
+            ),
+            ("significant_digits", n_int("Displayed significant-digit precision (1..=15) for Descriptive Statistics tables", Some(1), Some(15))),
+            ("save_as_default", n_bool("Mark Descriptive Statistics configuration to be persisted as the user default")),
+            ("sphericity_correction", n_str("RM ANOVA sphericity adjustment (`none`, `greenhouse_geisser`, `huynh_feldt`)")),
+            ("reml_zero_variance_policy", n_str("REML zero-variance handling (`bound_at_zero`, `drop_zero_random_term`, `unbounded`, `legacy_fallback`)")),
+            ("consensus_optimal_k", n_bool("Evaluate 17-index consensus optimal-k suite with Gap statistic")),
+            ("kmeans_algorithm", n_str("K-means algorithm (`lloyd`, `hartigan_wong`, `macqueen`)")),
+            ("cluster_direction", n_str("Hierarchical clustering direction (`rows`, `columns`, `both`)")),
+            ("retention_rule", n_any("PCA component retention rule")),
+            ("survival_method", n_str("Log-rank survival power formula (`schoenfeld`, `freedman`)")),
+            ("seed", n_int("Deterministic PRNG seed", Some(0), None)),
+            ("iterations", n_int("Monte Carlo iteration count (1..=100000)", Some(1), Some(MonteCarloSpec::MAX_ITERATIONS as i64))),
+            ("downstream_result_sheet_id", n_non_empty("Downstream ResultSheet ID re-evaluated per Monte Carlo iteration")),
+            ("tracked_scalars", n_obj_array("Tracked downstream scalars for Monte Carlo simulation")),
+            ("hit_rules", n_obj_array("Conjunction hit predicates for Monte Carlo simulation")),
+            ("exclude_flagged_fits", n_bool("Exclude flagged, ambiguous, or non-converged fits from Monte Carlo summaries")),
+            ("group_column", n_int("Zero-based categorical grouping factor column index for ANCOVA", Some(0), None)),
+            ("covariate_columns", n_int_array("Zero-based continuous covariate column indices for ANCOVA", "Covariate column index")),
+            ("test_homogeneity_of_slopes", n_bool("Run group-by-covariate interaction test for homogeneity of regression slopes in ANCOVA")),
+        ]);
     }
     if include_fit_extras {
-        props.push(("equation_id", nullable_schema(non_empty_str_schema(
-            "Built-in equation ID (e.g. `log_inhibitor_vs_response_4pl`, `log_agonist_vs_response_4pl`, `log_agonist_vs_response_3pl`, `michaelis_menten`, `one_phase_decay`, `two_phase_decay`, `exponential_growth`, `one_site_specific_binding`, `gaussian`, `bell_shaped_dose_response`) or custom label with `custom_dsl`",
-        ))));
-        props.push((
-            "method",
-            nullable_schema(any_json_schema(
-                "Fitting/outlier method: `least_squares` (default), `robust` (Cauchy), `rout` (ROUT FDR 1% outlier elimination + OLS refit), or `{\"rout_outlier_elimination\": {\"fdr_q_percent\": 1.0}}`",
+        props.extend([
+            ("equation_id", n_non_empty(
+                "Built-in equation ID (e.g. `log_inhibitor_vs_response_4pl`, `log_agonist_vs_response_4pl`, `log_agonist_vs_response_3pl`, `michaelis_menten`, `one_phase_decay`, `two_phase_decay`, `exponential_growth`, `one_site_specific_binding`, `gaussian`, `bell_shaped_dose_response`) or custom label with `custom_dsl`",
             )),
-        ));
-        props.push(("weighting", nullable_schema(str_schema("Regression weighting scheme (`none`, `1/y`, `1/y2`, `1/x`, `1/x2`)"))));
-        props.push(("custom_dsl", nullable_schema(str_schema("Custom mathematical equation DSL string"))));
-        props.push((
-            "parameter_rules",
-            nullable_schema(array_schema("Parameter constraints and shared-global rules", json!({ "type": "object" }), None, None)),
-        ));
-        props.push(("comparison", nullable_schema(any_json_schema("Nested/non-nested model comparison specification"))));
-        props.push(("x_range_filter", nullable_schema(any_json_schema("Inclusive [min, max] X bounds for linear and nonlinear fits"))));
-        props.push(("plot_x_min", nullable_schema(num_schema("Override the fitted curve's starting X", None, None))));
-        props.push(("plot_x_max", nullable_schema(num_schema("Override the fitted curve's ending X", None, None))));
-        props.push((
-            "plot_segments",
-            nullable_schema(int_schema(
-                "Number of line segments in a linear fit overlay",
-                Some(1),
-                Some(LinearRegressionSpec::MAX_PLOT_SEGMENTS as i64),
-            )),
-        ));
-        props.push(("fixed_point", nullable_schema(any_json_schema("Optional fixed-point constraint [x0, y0] forcing Y - y0 = slope * (X - x0)"))));
-        props.push((
-            "standard_addition",
-            nullable_schema(bool_schema("Report standard-addition unknown concentration (-X-intercept) and negated Fieller CI")),
-        ));
-        props.push((
-            "extend_line_to_x_intercept",
-            nullable_schema(bool_schema("Extend fitted regression line plot range to include the X-intercept")),
-        ));
-        props.push((
-            "deming_error",
-            nullable_schema(any_json_schema("Model II Deming error model (`EqualError`, `StandardDeviations`, or `VarianceRatio`)")),
-        ));
-        props.push(("y_range_filter", nullable_schema(any_json_schema("Optional [min, max] Y inclusion filter"))));
-        props.push(("identify_unstable_parameters", nullable_schema(bool_schema("Assess nonlinear parameter identifiability"))));
-        props.push((
-            "identifiability_mode",
-            nullable_schema(any_json_schema(
-                "Three-way nonlinear identifiability mode (`IdentifyUnstableParameters`, `IdentifyAmbiguousFits`, or `ReportAll`)",
-            )),
-        ));
-        props.push((
-            "show_standard_errors",
-            nullable_schema(bool_schema(
-                "Explicitly show or omit nonlinear parameter Std. Error column (default: omitted under profile-likelihood CIs)",
-            )),
-        ));
-        props.push((
-            "flag_r_squared_below",
-            nullable_schema(num_schema("Warn when nonlinear R squared is below this threshold", Some(0.0), Some(1.0))),
-        ));
-        props.push((
-            "comparison_question",
-            nullable_schema(any_json_schema("4-question nonlinear model comparison hypothesis (`AlternativeEquation`, `ParameterInvarianceAcrossDatasets`, `SingleGlobalCurveVsSeparate`, or `ParameterEqualsTheoretical`)")),
-        ));
-        props.push((
-            "comparison_method",
-            nullable_schema(any_json_schema(
-                "Model comparison test (`ExtraSumOfSquaresF`, `Aicc`, or `LikelihoodRatioTest`) for `comparison_question`",
-            )),
-        ));
-        props.push((
-            "prefer_well_defined_fit",
-            nullable_schema(bool_schema(
-                "Select the clean candidate immediately without F/LRT/AICc when the competing fit is Ambiguous, Unstable, or Flagged",
-            )),
-        ));
-        props.push((
-            "summary_parameter",
-            nullable_schema(non_empty_str_schema("Parameter or derived scalar name to tabulate into an analyzable parameter summary tab")),
-        ));
-        props.push((
-            "create_summary_graph",
-            nullable_schema(bool_schema("When true with `summary_parameter`, create a linked secondary bar or XY GraphSheet")),
-        ));
-        props.push((
-            "output_significant_digits",
-            nullable_schema(int_schema("Displayed significant-digit precision (1..=15) on parameter and Embedded Result tables", Some(1), Some(15))),
-        ));
-        props.push((
-            "fit_flag_rules",
-            nullable_schema(any_json_schema("Automated 6-rule fit-quality flag criteria (`min_r_squared`, `min_observations`, `max_dependency`, `min_normality_p`, `min_runs_or_lof_p`, `max_rout_outliers`, `exclude_flagged_from_summary`)")),
-        ));
-        props.push((
-            "relational_constraints",
-            nullable_schema(array_schema(
-                "Relational parameter inequality constraints (e.g. `KFast > KSlow`)",
-                json!({ "type": "object" }),
-                None,
-                None,
-            )),
-        ));
-        props.push((
-            "plot_distribution",
-            nullable_schema(any_json_schema(
-                "Theoretical probability distribution plot specification (`Normal`, `StudentT`, `FisherF`, `ChiSquare`, `Binomial`, `Poisson`)",
-            )),
-        ));
-        props.push((
-            "emit_extra_gof",
-            nullable_schema(bool_schema("Emit extended goodness-of-fit metrics (Adjusted R^2, Weighted R^2, RMSE, Poisson GOF)")),
-        ));
+            (
+                "method",
+                n_any(
+                    "Fitting/outlier method: `least_squares` (default), `robust` (Cauchy), `rout` (ROUT FDR 1% outlier elimination + OLS refit), or `{\"rout_outlier_elimination\": {\"fdr_q_percent\": 1.0}}`",
+                ),
+            ),
+            ("weighting", n_str("Regression weighting scheme (`none`, `1/y`, `1/y2`, `1/x`, `1/x2`)")),
+            ("custom_dsl", n_str("Custom mathematical equation DSL string")),
+            ("parameter_rules", n_obj_array("Parameter constraints and shared-global rules")),
+            ("comparison", n_any("Nested/non-nested model comparison specification")),
+            ("x_range_filter", n_any("Inclusive [min, max] X bounds for linear and nonlinear fits")),
+            ("plot_x_min", n_num("Override the fitted curve's starting X", None, None)),
+            ("plot_x_max", n_num("Override the fitted curve's ending X", None, None)),
+            ("plot_segments", n_int("Number of line segments in a linear fit overlay", Some(1), Some(LinearRegressionSpec::MAX_PLOT_SEGMENTS as i64))),
+            ("fixed_point", n_any("Optional fixed-point constraint [x0, y0] forcing Y - y0 = slope * (X - x0)")),
+            ("standard_addition", n_bool("Report standard-addition unknown concentration (-X-intercept) and negated Fieller CI")),
+            ("extend_line_to_x_intercept", n_bool("Extend fitted regression line plot range to include the X-intercept")),
+            ("deming_error", n_any("Model II Deming error model (`EqualError`, `StandardDeviations`, or `VarianceRatio`)")),
+            ("y_range_filter", n_any("Optional [min, max] Y inclusion filter")),
+            ("identify_unstable_parameters", n_bool("Assess nonlinear parameter identifiability")),
+            (
+                "identifiability_mode",
+                n_any("Three-way nonlinear identifiability mode (`IdentifyUnstableParameters`, `IdentifyAmbiguousFits`, or `ReportAll`)"),
+            ),
+            (
+                "show_standard_errors",
+                n_bool("Explicitly show or omit nonlinear parameter Std. Error column (default: omitted under profile-likelihood CIs)"),
+            ),
+            ("flag_r_squared_below", n_num("Warn when nonlinear R squared is below this threshold", Some(0.0), Some(1.0))),
+            (
+                "comparison_question",
+                n_any("4-question nonlinear model comparison hypothesis (`AlternativeEquation`, `ParameterInvarianceAcrossDatasets`, `SingleGlobalCurveVsSeparate`, or `ParameterEqualsTheoretical`)"),
+            ),
+            (
+                "comparison_method",
+                n_any("Model comparison test (`ExtraSumOfSquaresF`, `Aicc`, or `LikelihoodRatioTest`) for `comparison_question`"),
+            ),
+            (
+                "prefer_well_defined_fit",
+                n_bool("Select the clean candidate immediately without F/LRT/AICc when the competing fit is Ambiguous, Unstable, or Flagged"),
+            ),
+            ("summary_parameter", n_non_empty("Parameter or derived scalar name to tabulate into an analyzable parameter summary tab")),
+            ("create_summary_graph", n_bool("When true with `summary_parameter`, create a linked secondary bar or XY GraphSheet")),
+            (
+                "output_significant_digits",
+                n_int("Displayed significant-digit precision (1..=15) on parameter and Embedded Result tables", Some(1), Some(15)),
+            ),
+            (
+                "fit_flag_rules",
+                n_any("Automated 6-rule fit-quality flag criteria (`min_r_squared`, `min_observations`, `max_dependency`, `min_normality_p`, `min_runs_or_lof_p`, `max_rout_outliers`, `exclude_flagged_from_summary`)"),
+            ),
+            ("relational_constraints", n_obj_array("Relational parameter inequality constraints (e.g. `KFast > KSlow`)")),
+            (
+                "plot_distribution",
+                n_any("Theoretical probability distribution plot specification (`Normal`, `StudentT`, `FisherF`, `ChiSquare`, `Binomial`, `Poisson`)"),
+            ),
+            ("emit_extra_gof", n_bool("Emit extended goodness-of-fit metrics (Adjusted R^2, Weighted R^2, RMSE, Poisson GOF)")),
+        ]);
     }
     obj_schema(props, &[], true)
 }
@@ -602,33 +541,24 @@ fn schema_transform_run() -> Value {
         false,
     );
     if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        props.insert(
-            String::from("create_graph"),
-            nullable_schema(bool_schema("When true, create a reactive GraphSheet bound to the transform output")),
-        );
-        props.insert(
-            String::from("graph_sheet_id"),
-            nullable_schema(non_empty_str_schema("Optional explicit GraphSheet ID created when `create_graph` is true")),
-        );
-        props.insert(
-            String::from("summary"),
-            nullable_schema(str_schema("RowStatistics summary kind (e.g. `mean_sd`, `mean_ci`, `median_quartiles`, `geometric_mean_sd`)")),
-        );
-        props.insert(
-            String::from("upper_percentile"),
-            nullable_schema(num_schema("Upper percentile in (50, 100) for `median_percentiles`", Some(50.0), Some(100.0))),
-        );
-        props.insert(
-            String::from("denominator"),
-            nullable_schema(str_schema("FractionOfTotal denominator (`column_total`, `row_total`, `grand_total`, `all_three`)")),
-        );
-        props.insert(String::from("output_percent"), nullable_schema(bool_schema("Output percentages (0..100) rather than unit fractions (0..1)")));
-        props.insert(String::from("ci_method"), nullable_schema(str_schema("Binomial proportion CI method (`none`, `wilson`, `clopper_pearson`)")));
-        props.insert(String::from("operation"), nullable_schema(any_json_schema("Baseline operation or CurveCalculusOp (`first_derivative`, `second_derivative`, `CumulativeIntegral`, `SmoothSavitzkyGolay`, `SmoothMovingAverage`, `SmoothLowess`)")));
-        props.insert(
-            String::from("simulation_mode"),
-            nullable_schema(any_json_schema("Simulation target mode (`XyCurve`, `Contingency2x2`, or `Column`)")),
-        );
+        for (k, v) in [
+            ("create_graph", n_bool("When true, create a reactive GraphSheet bound to the transform output")),
+            ("graph_sheet_id", n_non_empty("Optional explicit GraphSheet ID created when `create_graph` is true")),
+            ("summary", n_str("RowStatistics summary kind (e.g. `mean_sd`, `mean_ci`, `median_quartiles`, `geometric_mean_sd`)")),
+            ("upper_percentile", n_num("Upper percentile in (50, 100) for `median_percentiles`", Some(50.0), Some(100.0))),
+            ("denominator", n_str("FractionOfTotal denominator (`column_total`, `row_total`, `grand_total`, `all_three`)")),
+            ("output_percent", n_bool("Output percentages (0..100) rather than unit fractions (0..1)")),
+            ("ci_method", n_str("Binomial proportion CI method (`none`, `wilson`, `clopper_pearson`)")),
+            (
+                "operation",
+                n_any(
+                    "Baseline operation or CurveCalculusOp (`first_derivative`, `second_derivative`, `CumulativeIntegral`, `SmoothSavitzkyGolay`, `SmoothMovingAverage`, `SmoothLowess`)",
+                ),
+            ),
+            ("simulation_mode", n_any("Simulation target mode (`XyCurve`, `Contingency2x2`, or `Column`)")),
+        ] {
+            props.insert(String::from(k), v);
+        }
     }
     schema
 }
@@ -644,28 +574,20 @@ fn schema_stats_run() -> Value {
 fn schema_stats_pvalue_stack() -> Value {
     obj_schema(
         vec![
-            ("sheet_id", nullable_schema(non_empty_str_schema("Optional target result sheet ID"))),
+            ("sheet_id", n_non_empty("Optional target result sheet ID")),
             ("source_sheet_id", non_empty_str_schema("Source data sheet ID containing raw P-value column(s)")),
             (
                 "method",
-                nullable_schema(str_schema(
+                n_str(
                     "Multiplicity procedure (`bonferroni`, `holm`, `sidak`, `holm_sidak`, `benjamini_hochberg`, `two_stage_bky`, `benjamini_yekutieli`)",
-                )),
+                ),
             ),
-            ("threshold", nullable_schema(num_schema("Significance alpha (FWER) or desired FDR Q strictly in (0, 1)", Some(0.0), Some(1.0)))),
-            ("column", nullable_schema(int_schema("Optional zero-based column index override", Some(0), None))),
-            (
-                "selected_data_sets",
-                nullable_schema(array_schema(
-                    "Subset of zero-based column indices to analyze",
-                    int_schema("Dataset column index", Some(0), None),
-                    None,
-                    None,
-                )),
-            ),
-            ("overwrite", nullable_schema(bool_schema("Overwrite an existing result sheet with the same ID"))),
-            ("title", nullable_schema(str_schema("Optional custom title override"))),
-            ("p_value_format", nullable_schema(any_json_schema("P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object)"))),
+            ("threshold", n_num("Significance alpha (FWER) or desired FDR Q strictly in (0, 1)", Some(0.0), Some(1.0))),
+            ("column", n_int("Optional zero-based column index override", Some(0), None)),
+            ("selected_data_sets", n_int_array("Subset of zero-based column indices to analyze", "Dataset column index")),
+            ("overwrite", n_bool("Overwrite an existing result sheet with the same ID")),
+            ("title", n_str("Optional custom title override")),
+            ("p_value_format", n_any("P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object)")),
         ],
         &["source_sheet_id"],
         true,
@@ -710,19 +632,16 @@ fn schema_analysis_update_params() -> Value {
         vec![
             ("sheet_id", non_empty_str_schema("Existing result sheet ID to update")),
             ("kind", kind_schema("Optional replacement analysis kind")),
-            ("title", nullable_schema(str_schema("Optional custom title override"))),
-            ("confidence_percent", nullable_schema(num_schema("Confidence percentage", Some(0.0), Some(100.0)))),
-            (
-                "selected_data_sets",
-                nullable_schema(array_schema("Subset of dataset indices", int_schema("Dataset index", Some(0), None), None, None)),
-            ),
-            ("p_value_format", nullable_schema(any_json_schema("P-value format override"))),
+            ("title", n_str("Optional custom title override")),
+            ("confidence_percent", n_num("Confidence percentage", Some(0.0), Some(100.0))),
+            ("selected_data_sets", n_int_array("Subset of dataset indices", "Dataset index")),
+            ("p_value_format", n_any("P-value format override")),
             ("params", nullable_schema(json!({ "type": "object", "description": "Optional field patch object merged into current analysis kind" }))),
             (
                 "allow_failed",
-                nullable_schema(bool_schema(
+                n_bool(
                     "When true, commit updated parameters even if recalculation ends in ResultStatus::Failed and surface the failure notice as a non-blocking warning",
-                )),
+                ),
             ),
         ],
         &["sheet_id"],
@@ -747,16 +666,13 @@ fn schema_analysis_retarget_data() -> Value {
         vec![
             ("sheet_id", non_empty_str_schema("Existing result sheet ID to retarget")),
             ("source_sheet_id", non_empty_str_schema("Replacement compatible data sheet ID")),
-            (
-                "selected_data_sets",
-                nullable_schema(array_schema("Optional subset of dataset indices", int_schema("Dataset index", Some(0), None), None, None)),
-            ),
-            ("clear_selected_data_sets", nullable_schema(bool_schema("Clear dataset subset filter so all datasets are analyzed"))),
+            ("selected_data_sets", n_int_array("Optional subset of dataset indices", "Dataset index")),
+            ("clear_selected_data_sets", n_bool("Clear dataset subset filter so all datasets are analyzed")),
             (
                 "allow_failed",
-                nullable_schema(bool_schema(
+                n_bool(
                     "When true, keep the retargeted ResultSheet even if recalculation ends in ResultStatus::Failed and surface the failure notice as a non-blocking warning",
-                )),
+                ),
             ),
         ],
         &["sheet_id", "source_sheet_id"],
@@ -775,8 +691,8 @@ fn schema_analysis_export_json() -> Value {
     obj_schema(
         vec![
             ("sheet_id", non_empty_str_schema("Result sheet ID to export")),
-            ("pretty", nullable_schema(bool_schema("Pretty-print JSON output (default true)"))),
-            ("path", nullable_schema(non_empty_str_schema("Optional output `.json` file path"))),
+            ("pretty", n_bool("Pretty-print JSON output (default true)")),
+            ("path", n_non_empty("Optional output `.json` file path")),
         ],
         &["sheet_id"],
         false,
@@ -798,11 +714,11 @@ fn schema_analysis_export_csv() -> Value {
     obj_schema(
         vec![
             ("sheet_id", non_empty_str_schema("Result sheet ID to export")),
-            ("tab_id", nullable_schema(non_empty_str_schema("Optional specific result tab identifier"))),
-            ("tab_index", nullable_schema(int_schema("Optional zero-based result tab index", Some(0), None))),
-            ("delimiter", nullable_schema(non_empty_str_schema("Single-character CSV delimiter (default `,`)"))),
-            ("decimal_separator", nullable_schema(non_empty_str_schema("Single-character decimal separator (default `.`)"))),
-            ("path", nullable_schema(non_empty_str_schema("Optional output `.csv` file path"))),
+            ("tab_id", n_non_empty("Optional specific result tab identifier")),
+            ("tab_index", n_int("Optional zero-based result tab index", Some(0), None)),
+            ("delimiter", n_non_empty("Single-character CSV delimiter (default `,`)")),
+            ("decimal_separator", n_non_empty("Single-character decimal separator (default `.`)")),
+            ("path", n_non_empty("Optional output `.csv` file path")),
         ],
         &["sheet_id"],
         false,
@@ -821,9 +737,9 @@ fn schema_result_generate_report() -> Value {
     obj_schema(
         vec![
             ("result_sheet_id", non_empty_str_schema("Result sheet ID to document")),
-            ("format", nullable_schema(non_empty_str_schema("Report output format (`plain`, `markdown`, or `latex`)"))),
-            ("scope", nullable_schema(non_empty_str_schema("Report scope (`methods` manuscript prose or `full` ARRIVE/ICMJE audit report)"))),
-            ("path", nullable_schema(non_empty_str_schema("Optional output file path"))),
+            ("format", n_non_empty("Report output format (`plain`, `markdown`, or `latex`)")),
+            ("scope", n_non_empty("Report scope (`methods` manuscript prose or `full` ARRIVE/ICMJE audit report)")),
+            ("path", n_non_empty("Optional output file path")),
         ],
         &["result_sheet_id"],
         false,
@@ -838,11 +754,7 @@ struct UserEquationListParams {
 }
 
 fn schema_user_equation_list() -> Value {
-    obj_schema(
-        vec![("dir", nullable_schema(non_empty_str_schema("Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR)")))],
-        &[],
-        false,
-    )
+    obj_schema(vec![("dir", n_non_empty(CONFIG_DIR_DESC))], &[], false)
 }
 
 #[derive(Debug, Deserialize)]
@@ -854,14 +766,7 @@ struct UserEquationIdParams {
 }
 
 fn schema_user_equation_id_only() -> Value {
-    obj_schema(
-        vec![
-            ("id", non_empty_str_schema("User equation identifier slug")),
-            ("dir", nullable_schema(non_empty_str_schema("Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR)"))),
-        ],
-        &["id"],
-        false,
-    )
+    obj_schema(vec![("id", non_empty_str_schema("User equation identifier slug")), ("dir", n_non_empty(CONFIG_DIR_DESC))], &["id"], false)
 }
 
 #[derive(Debug, Deserialize)]
@@ -887,12 +792,12 @@ fn schema_user_equation_save() -> Value {
         vec![
             ("id", non_empty_str_schema("Canonical user equation identifier slug (letters, digits, `_`, `-`)")),
             ("name", non_empty_str_schema("Human-readable equation display name")),
-            ("category", nullable_schema(non_empty_str_schema("Optional equation category label"))),
-            ("description", nullable_schema(str_schema("Optional equation description or citation notes"))),
+            ("category", n_non_empty("Optional equation category label")),
+            ("description", n_str("Optional equation description or citation notes")),
             ("dsl_source", non_empty_str_schema("Custom equation DSL source (supports `[InitialValues]`, `[Constraints]`, `[Transforms]`)")),
-            ("cloned_from_builtin", nullable_schema(non_empty_str_schema("Optional source built-in equation ID"))),
-            ("overwrite", nullable_schema(bool_schema("Replace an existing user equation with the same ID (default false)"))),
-            ("dir", nullable_schema(non_empty_str_schema("Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR)"))),
+            ("cloned_from_builtin", n_non_empty("Optional source built-in equation ID")),
+            ("overwrite", n_bool("Replace an existing user equation with the same ID (default false)")),
+            ("dir", n_non_empty(CONFIG_DIR_DESC)),
         ],
         &["id", "name", "dsl_source"],
         false,
@@ -919,11 +824,11 @@ fn schema_user_equation_clone_builtin() -> Value {
     obj_schema(
         vec![
             ("builtin_id", non_empty_str_schema("Canonical built-in equation ID or alias to clone")),
-            ("new_id", nullable_schema(non_empty_str_schema("Optional custom equation ID (defaults to `<builtin_id>_custom`)"))),
-            ("new_name", nullable_schema(non_empty_str_schema("Optional display name (defaults to `<Built-in Name> (Custom)`)"))),
-            ("save", nullable_schema(bool_schema("Persist cloned equation into the user equation library immediately (default true)"))),
-            ("overwrite", nullable_schema(bool_schema("Overwrite existing user equation with the same ID when `save` is true (default false)"))),
-            ("dir", nullable_schema(non_empty_str_schema("Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR)"))),
+            ("new_id", n_non_empty("Optional custom equation ID (defaults to `<builtin_id>_custom`)")),
+            ("new_name", n_non_empty("Optional display name (defaults to `<Built-in Name> (Custom)`)")),
+            ("save", n_bool("Persist cloned equation into the user equation library immediately (default true)")),
+            ("overwrite", n_bool("Overwrite existing user equation with the same ID when `save` is true (default false)")),
+            ("dir", n_non_empty(CONFIG_DIR_DESC)),
         ],
         &["builtin_id"],
         false,
@@ -1095,6 +1000,29 @@ fn run_analysis_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Eng
     run_analysis_with_domain(ctx, "analysis.run", raw, &schema, AnalysisDomain::Any)
 }
 
+fn insert_common_metadata_into_map(
+    map: &mut Map<String, Value>,
+    title_key: &str,
+    confidence_key: &str,
+    title: Option<&Option<String>>,
+    confidence_percent: Option<f64>,
+    selected_data_sets: Option<&[Value]>,
+    p_value_format: Option<&Value>,
+) {
+    if let Some(t_opt) = title {
+        map.insert(String::from(title_key), t_opt.as_ref().map_or(Value::Null, |t| Value::String(t.clone())));
+    }
+    if let Some(c) = confidence_percent {
+        map.insert(String::from(confidence_key), json!(c));
+    }
+    if let Some(sel) = selected_data_sets {
+        map.insert(String::from("selected_data_sets"), Value::Array(sel.to_vec()));
+    }
+    if let Some(pv) = p_value_format {
+        map.insert(String::from("p_value_format"), pv.clone());
+    }
+}
+
 fn params_to_combined_value(parsed: &RunAnalysisParams) -> Value {
     let mut map = parsed.extra.clone();
     if let Some(ref s) = parsed.sheet_id {
@@ -1112,19 +1040,22 @@ fn params_to_combined_value(parsed: &RunAnalysisParams) -> Value {
     if let Some(b) = parsed.overwrite {
         map.insert(String::from("overwrite"), Value::Bool(b));
     }
-    if let Some(ref t_opt) = parsed.title {
-        map.insert(String::from("title"), t_opt.as_ref().map_or(Value::Null, |t| Value::String(t.clone())));
-    }
-    if let Some(c) = parsed.confidence_percent {
-        map.insert(String::from("confidence_percent"), json!(c));
-    }
-    if let Some(ref sel) = parsed.selected_data_sets {
-        map.insert(String::from("selected_data_sets"), Value::Array(sel.clone()));
-    }
-    if let Some(ref pv) = parsed.p_value_format {
-        map.insert(String::from("p_value_format"), pv.clone());
-    }
+    insert_common_metadata_into_map(
+        &mut map,
+        "title",
+        "confidence_percent",
+        parsed.title.as_ref(),
+        parsed.confidence_percent,
+        parsed.selected_data_sets.as_deref(),
+        parsed.p_value_format.as_ref(),
+    );
     Value::Object(map)
+}
+
+fn set_payload_str(payload: &mut Value, key: &str, value: &str) {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(String::from(key), Value::String(value.to_owned()));
+    }
 }
 
 fn has_creation_fields(parsed: &RunAnalysisParams) -> bool {
@@ -1151,26 +1082,39 @@ fn has_param_summary_analyzable_data(res: &ResultSheet) -> bool {
     res.analyzable_data.as_ref().is_some_and(|ad| ad.id.as_str().ends_with("_param_summary"))
 }
 
+fn create_linked_graph_for_result(
+    doc: &mut ProjectDocument,
+    result_id: &SheetId,
+    explicit_graph_id: Option<SheetId>,
+    title: String,
+    customize: impl FnOnce(&mut GraphSheet),
+) -> Result<SheetId, EngineError> {
+    let graph_id = match explicit_graph_id {
+        Some(gid) => gid,
+        None => next_unique_sheet_id(doc, "graph")?,
+    };
+    let (ds, _) = super::graph::resolve_graph_create_source_sheet(doc, result_id)?;
+    let mut graph = GraphSheet::new_uninitialized_for_data(graph_id.clone(), &ds)?;
+    graph.title.clone_from(&title);
+    graph.spec.title = title;
+    graph.initialized = true;
+    graph.spec.primary_source_sheet_id = result_id.clone();
+    for s in &mut graph.spec.series {
+        s.source_sheet_id = result_id.clone();
+    }
+    customize(&mut graph);
+    super::graph::validate_graph_spec_in_doc(doc, &graph_id, &graph.spec)?;
+    doc.add_graph_sheet(graph)?;
+    Ok(graph_id)
+}
+
 fn create_summary_graph_for_result(
     doc: &mut ProjectDocument,
     result_id: &SheetId,
     eff_title: &str,
     summary_param: &str,
 ) -> Result<SheetId, EngineError> {
-    let graph_id = next_unique_sheet_id(doc, "graph")?;
-    let (ds, _) = super::graph::resolve_graph_create_source_sheet(doc, result_id)?;
-    let mut graph = GraphSheet::new_uninitialized_for_data(graph_id.clone(), &ds)?;
-    let summary_title = format!("{eff_title} — {summary_param} summary");
-    graph.title.clone_from(&summary_title);
-    graph.spec.title = summary_title;
-    graph.initialized = true;
-    graph.spec.primary_source_sheet_id = result_id.clone();
-    for s in &mut graph.spec.series {
-        s.source_sheet_id = result_id.clone();
-    }
-    super::graph::validate_graph_spec_in_doc(doc, &graph_id, &graph.spec)?;
-    doc.add_graph_sheet(graph)?;
-    Ok(graph_id)
+    create_linked_graph_for_result(doc, result_id, None, format!("{eff_title} — {summary_param} summary"), |_| {})
 }
 
 fn create_histogram_graph_for_result(
@@ -1179,50 +1123,75 @@ fn create_histogram_graph_for_result(
     eff_title: &str,
     fd: &FrequencyDistributionSpec,
 ) -> Result<SheetId, EngineError> {
-    let graph_id = next_unique_sheet_id(doc, "graph")?;
-    let (ds, _) = super::graph::resolve_graph_create_source_sheet(doc, result_id)?;
-    let mut graph = GraphSheet::new_uninitialized_for_data(graph_id.clone(), &ds)?;
-    let hist_title = format!("{eff_title} — Histogram");
-    graph.title.clone_from(&hist_title);
-    graph.spec.title = hist_title;
-    graph.initialized = true;
-    graph.spec.kind = GraphKind::Histogram;
-    graph.spec.primary_source_sheet_id = result_id.clone();
-    graph.spec.x_axis.title = String::from("Bin center");
-    graph.spec.y_axis.title = fd.output_mode.label().to_owned();
-    graph.spec.histogram = HistogramSpec {
-        cumulative: fd.output_mode.is_cumulative(),
-        show_gaussian_overlay: fd.overlay_gaussian,
-        binning_rule: fd.binning_rule,
-        output_mode: fd.output_mode,
-        ..HistogramSpec::default()
-    };
-    for s in &mut graph.spec.series {
-        s.source_sheet_id = result_id.clone();
-    }
-    super::graph::validate_graph_spec_in_doc(doc, &graph_id, &graph.spec)?;
-    doc.add_graph_sheet(graph)?;
-    Ok(graph_id)
+    create_linked_graph_for_result(doc, result_id, None, format!("{eff_title} — Histogram"), |graph| {
+        graph.spec.kind = GraphKind::Histogram;
+        graph.spec.x_axis.title = String::from("Bin center");
+        graph.spec.y_axis.title = fd.output_mode.label().to_owned();
+        graph.spec.histogram = HistogramSpec {
+            cumulative: fd.output_mode.is_cumulative(),
+            show_gaussian_overlay: fd.overlay_gaussian,
+            binning_rule: fd.binning_rule,
+            output_mode: fd.output_mode,
+            ..HistogramSpec::default()
+        };
+    })
 }
 
-fn maybe_create_histogram_graph_for_result(
+fn sync_and_maybe_create_histogram_graph(
     doc: &mut ProjectDocument,
     result_id: &SheetId,
     eff_title: &str,
-    fd_opt: Option<&FrequencyDistributionSpec>,
+    prev_fd: Option<&FrequencyDistributionSpec>,
+    new_fd: Option<&FrequencyDistributionSpec>,
     payload: &mut Value,
 ) -> Result<(), EngineError> {
-    let Some(fd) = fd_opt else {
+    let Some(fd) = new_fd else {
         return Ok(());
     };
-    let has_existing_hist = doc.graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *result_id && g.spec.kind == GraphKind::Histogram);
-    if !has_existing_hist && doc.total_sheet_count() < MAX_SHEETS_PER_PROJECT {
-        let graph_id = create_histogram_graph_for_result(doc, result_id, eff_title, fd)?;
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert(String::from("histogram_graph_sheet_id"), Value::String(graph_id.as_str().to_owned()));
+    sync_histogram_graphs_for_result(doc, result_id, prev_fd, fd);
+    if fd.create_histogram_graph {
+        let has_existing_hist = doc.graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *result_id && g.spec.kind == GraphKind::Histogram);
+        if !has_existing_hist && doc.total_sheet_count() < MAX_SHEETS_PER_PROJECT {
+            let graph_id = create_histogram_graph_for_result(doc, result_id, eff_title, fd)?;
+            set_payload_str(payload, "histogram_graph_sheet_id", graph_id.as_str());
         }
     }
     Ok(())
+}
+
+struct RecalcSummary {
+    payload: Value,
+    warnings: Vec<String>,
+    failed: bool,
+    eff_title: String,
+    summary_graph_param: Option<String>,
+    new_fd: Option<FrequencyDistributionSpec>,
+}
+
+fn recalculate_and_summarize_result(
+    doc: &mut ProjectDocument,
+    sheet_id: &SheetId,
+    allow_failed: bool,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<RecalcSummary, EngineError> {
+    let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(sheet_id), Some(cancelled))?.total_updated();
+    let res = require_result_sheet(doc, sheet_id)?;
+    let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
+    let mut payload = result_summary_payload(res, recalculated);
+    let mut warnings = result_outcome_warnings(res);
+    attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
+    let failed = failure_notice.is_some();
+    let summary_graph_param = if !failed
+        && let AnalysisKind::NonlinearRegression(nl) = &res.analysis.kind
+        && nl.create_summary_graph
+        && has_param_summary_analyzable_data(res)
+    {
+        nl.summary_parameter.clone()
+    } else {
+        None
+    };
+    let new_fd = if !failed && let AnalysisKind::FrequencyDistribution(fd) = &res.analysis.kind { Some(fd.clone()) } else { None };
+    Ok(RecalcSummary { payload, warnings, failed, eff_title: res.analysis.effective_title().to_owned(), summary_graph_param, new_fd })
 }
 
 fn is_default_frequency_y_title(title: &str) -> bool {
@@ -1280,9 +1249,7 @@ fn maybe_create_summary_graph_for_update(
     let has_existing_summary_graph = doc.graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *result_id);
     if !prev_create_summary_graph || !has_existing_summary_graph {
         let graph_id = create_summary_graph_for_result(doc, result_id, eff_title, &summary_param)?;
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert(String::from("summary_graph_sheet_id"), Value::String(graph_id.as_str().to_owned()));
-        }
+        set_payload_str(payload, "summary_graph_sheet_id", graph_id.as_str());
     }
     Ok(())
 }
@@ -1354,69 +1321,19 @@ fn run_analysis_with_domain(
         doc.add_result_sheet(ResultSheet::new(spec)?)?;
     }
 
-    let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(&sheet_id), Some(ctx.cancelled))?.total_updated();
-    let res = require_result_sheet(doc, &sheet_id)?;
-    let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
-    let mut payload = result_summary_payload(res, recalculated);
-    let mut warnings = result_outcome_warnings(res);
-    attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
-    let eff_title = res.analysis.effective_title().to_owned();
-
-    let summary_graph_param = if failure_notice.is_none() {
-        match &res.analysis.kind {
-            AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph && has_param_summary_analyzable_data(res) => {
-                nl.summary_parameter.clone()
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let new_fd = if failure_notice.is_none() {
-        match &res.analysis.kind {
-            AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let freq_hist_spec = new_fd.as_ref().filter(|fd| fd.create_histogram_graph).cloned();
-
-    if wants_create_graph && failure_notice.is_none() {
-        let graph_id = match explicit_graph_id {
-            Some(gid) => gid,
-            None => next_unique_sheet_id(doc, "graph")?,
-        };
-        let (ds, _) = super::graph::resolve_graph_create_source_sheet(doc, &sheet_id)?;
-        let mut graph = GraphSheet::new_uninitialized_for_data(graph_id.clone(), &ds)?;
-        graph.title.clone_from(&eff_title);
-        graph.spec.title.clone_from(&eff_title);
-        graph.initialized = true;
-        graph.spec.primary_source_sheet_id = sheet_id.clone();
-        for s in &mut graph.spec.series {
-            s.source_sheet_id = sheet_id.clone();
-        }
-        super::graph::validate_graph_spec_in_doc(doc, &graph_id, &graph.spec)?;
-        doc.add_graph_sheet(graph)?;
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert(String::from("graph_sheet_id"), Value::String(graph_id.as_str().to_owned()));
-        }
+    let mut summary = recalculate_and_summarize_result(doc, &sheet_id, allow_failed, ctx.cancelled)?;
+    if wants_create_graph && !summary.failed {
+        let graph_id = create_linked_graph_for_result(doc, &sheet_id, explicit_graph_id, summary.eff_title.clone(), |_| {})?;
+        set_payload_str(&mut summary.payload, "graph_sheet_id", graph_id.as_str());
     }
-
-    if let Some(summary_param) = summary_graph_param {
-        let graph_id = create_summary_graph_for_result(doc, &sheet_id, &eff_title, &summary_param)?;
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert(String::from("summary_graph_sheet_id"), Value::String(graph_id.as_str().to_owned()));
-        }
+    if let Some(summary_param) = summary.summary_graph_param {
+        let graph_id = create_summary_graph_for_result(doc, &sheet_id, &summary.eff_title, &summary_param)?;
+        set_payload_str(&mut summary.payload, "summary_graph_sheet_id", graph_id.as_str());
     }
+    sync_and_maybe_create_histogram_graph(doc, &sheet_id, &summary.eff_title, prev_fd.as_ref(), summary.new_fd.as_ref(), &mut summary.payload)?;
 
-    if let Some(ref fd) = new_fd {
-        sync_histogram_graphs_for_result(doc, &sheet_id, prev_fd.as_ref(), fd);
-    }
-    maybe_create_histogram_graph_for_result(doc, &sheet_id, &eff_title, freq_hist_spec.as_ref(), &mut payload)?;
-
-    let mut outcome = CommandOutcome::mutated(command_id, format!("ran {eff_title}"), payload);
-    outcome.warnings = warnings;
+    let mut outcome = CommandOutcome::mutated(command_id, format!("ran {}", summary.eff_title), summary.payload);
+    outcome.warnings = summary.warnings;
     Ok(outcome)
 }
 
@@ -1437,14 +1354,9 @@ fn run_existing_or_project_analysis(
             .with_remediation("Supply `source_sheet_id` and `kind` to create a new result sheet, or verify the existing `sheet_id`.")
             .with_details(json!({ "sheet_id": id.as_str() })));
         }
-        let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(&id), Some(cancelled))?.total_updated();
-        let res = require_result_sheet(doc, &id)?;
-        let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
-        let mut payload = result_summary_payload(res, recalculated);
-        let mut warnings = result_outcome_warnings(res);
-        attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
-        let mut outcome = CommandOutcome::mutated(command_id, "recalculated result sheet", payload);
-        outcome.warnings = warnings;
+        let summary = recalculate_and_summarize_result(doc, &id, allow_failed, cancelled)?;
+        let mut outcome = CommandOutcome::mutated(command_id, "recalculated result sheet", summary.payload);
+        outcome.warnings = summary.warnings;
         return Ok(outcome);
     }
     let recalculated = dag::recalculate_project_with_report_cancellable(doc, Some(cancelled))?.total_updated();
@@ -1490,32 +1402,22 @@ fn run_analysis_update_params(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
         parsed.extra.contains_key("custom_dsl") || cleaned_patch_map.as_ref().is_some_and(|m| m.contains_key("custom_dsl"));
 
     let kind_replaced = parsed.kind.is_some();
-    if let Some(ref kind_val) = parsed.kind {
-        let mut new_kind = if kind_val.is_object() {
+    let mut next_kind = if let Some(ref kind_val) = parsed.kind {
+        if kind_val.is_object() {
             deserialize_strict(kind_val, "/kind")?
         } else {
-            let name = kind_val
-                .as_str()
-                .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`kind` must be string or object"))?
-                .trim()
-                .to_ascii_lowercase();
+            let name = kind_val.as_str().ok_or_else(|| bad_input("`kind` must be string or object"))?.trim().to_ascii_lowercase();
             resolve_kind_shorthand(&name, &combined, Some(source_ds_initial), &ctx.session.path_policy)?
-        };
-        apply_kind_patch_and_overrides(&mut new_kind, &combined)?;
-        if let Some(ref patch_val) = cleaned_patch_val {
-            apply_kind_patch_and_overrides(&mut new_kind, patch_val)?;
         }
-        reconcile_updated_nonlinear_equation_id(&mut new_kind, explicit_eq_id_patch, explicit_custom_dsl_patch, &ctx.session.path_policy);
-        updated.update_kind(new_kind);
     } else {
-        let mut kind_copy = updated.kind.clone();
-        apply_kind_patch_and_overrides(&mut kind_copy, &combined)?;
-        if let Some(ref patch_val) = cleaned_patch_val {
-            apply_kind_patch_and_overrides(&mut kind_copy, patch_val)?;
-        }
-        reconcile_updated_nonlinear_equation_id(&mut kind_copy, explicit_eq_id_patch, explicit_custom_dsl_patch, &ctx.session.path_policy);
-        updated.update_kind(kind_copy);
+        updated.kind.clone()
+    };
+    apply_kind_patch_and_overrides(&mut next_kind, &combined)?;
+    if let Some(ref patch_val) = cleaned_patch_val {
+        apply_kind_patch_and_overrides(&mut next_kind, patch_val)?;
     }
+    reconcile_updated_nonlinear_equation_id(&mut next_kind, explicit_eq_id_patch, explicit_custom_dsl_patch, &ctx.session.path_policy);
+    updated.update_kind(next_kind);
 
     validate_map_keys_for_kind(&updated.kind, &parsed.extra, KeyValidationMode::UpdateParamsTopLevel, "parameter")?;
     if let Some(ref patch_map) = cleaned_patch_map {
@@ -1532,10 +1434,10 @@ fn run_analysis_update_params(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
     }
 
     if !updated.kind.descriptor().user_creatable {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("analysis kind `{}` is reserved for imported snapshots and cannot be created or assigned", updated.kind.slug()),
-        ));
+        return Err(bad_input(format!(
+            "analysis kind `{}` is reserved for imported snapshots and cannot be created or assigned",
+            updated.kind.slug()
+        )));
     }
     if !updated.kind.is_compatible_with(source_kind) {
         return Err(EngineError::with_code(
@@ -1546,70 +1448,38 @@ fn run_analysis_update_params(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
     }
     let source_sheet_id = updated.source_sheet_id.clone().ok_or_else(|| bad_input(format!("result sheet `{id}` has no upstream source_sheet_id")))?;
     let source_ds = require_analyzable_data_sheet(doc, &source_sheet_id)?;
-    validate_selected_data_sets_for_sheet(source_ds, &updated)?;
-    if kind_replaced {
-        persist_default_mv_columns(source_ds, &mut updated, explicit_empty_selection);
-    }
-    resolve_xy_bland_altman_mode(source_ds, &mut updated);
-    validate_analysis_spec_semantics(&updated)?;
-    validate_xy_analysis_spec(source_ds, &updated)?;
-    validate_multiple_row_tests_spec(source_ds, &updated)?;
+    validate_and_resolve_spec_for_sheet(source_ds, &mut updated, kind_replaced.then_some(explicit_empty_selection))?;
 
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
     }
-    let allow_failed = parsed.allow_failed.unwrap_or(false);
-    let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(&id), Some(ctx.cancelled))?.total_updated();
-    let res = require_result_sheet(doc, &id)?;
-    let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
-    let mut payload = result_summary_payload(res, recalculated);
-    let mut warnings = result_outcome_warnings(res);
-    attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
-    let eff_title = res.analysis.effective_title().to_owned();
-    let summary_graph_param = if failure_notice.is_none() {
-        match &res.analysis.kind {
-            AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph && has_param_summary_analyzable_data(res) => {
-                nl.summary_parameter.clone()
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let new_fd = if failure_notice.is_none() {
-        match &res.analysis.kind {
-            AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    if let Some(ref fd) = new_fd {
-        sync_histogram_graphs_for_result(doc, &id, prev_fd.as_ref(), fd);
-    }
-    let freq_hist_spec = new_fd.filter(|fd| fd.create_histogram_graph);
-    maybe_create_summary_graph_for_update(doc, &id, &eff_title, summary_graph_param, prev_create_summary_graph, &mut payload)?;
-    maybe_create_histogram_graph_for_result(doc, &id, &eff_title, freq_hist_spec.as_ref(), &mut payload)?;
+    let mut summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled)?;
+    maybe_create_summary_graph_for_update(
+        doc,
+        &id,
+        &summary.eff_title,
+        summary.summary_graph_param,
+        prev_create_summary_graph,
+        &mut summary.payload,
+    )?;
+    sync_and_maybe_create_histogram_graph(doc, &id, &summary.eff_title, prev_fd.as_ref(), summary.new_fd.as_ref(), &mut summary.payload)?;
 
-    let mut outcome = CommandOutcome::mutated("analysis.updateParams", format!("updated analysis parameters on `{id}`"), payload);
-    outcome.warnings = warnings;
+    let mut outcome = CommandOutcome::mutated("analysis.updateParams", format!("updated analysis parameters on `{id}`"), summary.payload);
+    outcome.warnings = summary.warnings;
     Ok(outcome)
 }
 
 fn update_params_to_value(parsed: &AnalysisUpdateParams) -> Value {
     let mut map = parsed.extra.clone();
-    if let Some(ref t_opt) = parsed.title {
-        map.insert(String::from("title"), t_opt.as_ref().map_or(Value::Null, |t| Value::String(t.clone())));
-    }
-    if let Some(c) = parsed.confidence_percent {
-        map.insert(String::from("confidence_percent"), json!(c));
-    }
-    if let Some(ref sel) = parsed.selected_data_sets {
-        map.insert(String::from("selected_data_sets"), Value::Array(sel.clone()));
-    }
-    if let Some(ref pv) = parsed.p_value_format {
-        map.insert(String::from("p_value_format"), pv.clone());
-    }
+    insert_common_metadata_into_map(
+        &mut map,
+        "title",
+        "confidence_percent",
+        parsed.title.as_ref(),
+        parsed.confidence_percent,
+        parsed.selected_data_sets.as_deref(),
+        parsed.p_value_format.as_ref(),
+    );
     Value::Object(map)
 }
 
@@ -1633,11 +1503,7 @@ fn run_analysis_retarget_data(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
     let next_selected = if parsed.clear_selected_data_sets == Some(true) {
         Vec::new()
     } else if let Some(ref vals) = parsed.selected_data_sets {
-        let mut out = Vec::with_capacity(vals.len());
-        for v in vals {
-            out.push(parse_usize_json_value(v, "selected_data_sets")?);
-        }
-        out
+        vals.iter().map(|v| parse_usize_json_value(v, "selected_data_sets")).collect::<Result<Vec<_>, _>>()?
     } else {
         updated.selected_data_sets.clone()
     };
@@ -1647,23 +1513,13 @@ fn run_analysis_retarget_data(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
         ba.xy_compare_x_vs_y = None;
     }
     let new_source_ds = require_analyzable_data_sheet(doc, &new_source)?;
-    validate_selected_data_sets_for_sheet(new_source_ds, &updated)?;
-    resolve_xy_bland_altman_mode(new_source_ds, &mut updated);
-    validate_analysis_spec_semantics(&updated)?;
-    validate_xy_analysis_spec(new_source_ds, &updated)?;
-    validate_multiple_row_tests_spec(new_source_ds, &updated)?;
+    validate_and_resolve_spec_for_sheet(new_source_ds, &mut updated, None)?;
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
     }
-    let allow_failed = parsed.allow_failed.unwrap_or(false);
-    let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(&id), Some(ctx.cancelled))?.total_updated();
-    let res = require_result_sheet(doc, &id)?;
-    let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
-    let mut payload = result_summary_payload(res, recalculated);
-    let mut warnings = result_outcome_warnings(res);
-    attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
-    let mut outcome = CommandOutcome::mutated("analysis.retargetData", format!("retargeted analysis `{id}` to `{new_source}`"), payload);
-    outcome.warnings = warnings;
+    let summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled)?;
+    let mut outcome = CommandOutcome::mutated("analysis.retargetData", format!("retargeted analysis `{id}` to `{new_source}`"), summary.payload);
+    outcome.warnings = summary.warnings;
     Ok(outcome)
 }
 
@@ -2023,11 +1879,11 @@ fn try_raw_analysis_spec(
 ) -> Result<Option<AnalysisSpec>, EngineError> {
     if let Some(ref spec_val) = parsed.spec {
         if parsed.kind.is_some() {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "cannot specify both `spec` and `kind`"));
+            return Err(bad_input("cannot specify both `spec` and `kind`"));
         }
         if !parsed.extra.is_empty() {
             let extra_keys: Vec<&str> = parsed.extra.keys().map(String::as_str).collect();
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("unrecognized parameter(s) {} alongside `spec`", extra_keys.join(", "))));
+            return Err(bad_input(format!("unrecognized parameter(s) {} alongside `spec`", extra_keys.join(", "))));
         }
         let mut spec: AnalysisSpec = deserialize_strict(spec_val, "/spec")?;
         if !spec.kind.descriptor().user_creatable {
@@ -2072,18 +1928,15 @@ fn try_raw_analysis_spec(
         obj.insert(String::from("id"), Value::String(id_str.to_owned()));
         obj.insert(String::from("source_sheet_id"), Value::String(src_str.to_owned()));
         obj.insert(String::from("kind"), kind_val.clone());
-        if let Some(ref t_opt) = parsed.title {
-            obj.insert(String::from("custom_title"), t_opt.as_ref().map_or(Value::Null, |t| Value::String(t.clone())));
-        }
-        if let Some(c) = parsed.confidence_percent {
-            obj.insert(String::from("confidence_level"), json!(c));
-        }
-        if let Some(ref sel) = parsed.selected_data_sets {
-            obj.insert(String::from("selected_data_sets"), Value::Array(sel.clone()));
-        }
-        if let Some(ref pv) = parsed.p_value_format {
-            obj.insert(String::from("p_value_format"), pv.clone());
-        }
+        insert_common_metadata_into_map(
+            &mut obj,
+            "custom_title",
+            "confidence_level",
+            parsed.title.as_ref(),
+            parsed.confidence_percent,
+            parsed.selected_data_sets.as_deref(),
+            parsed.p_value_format.as_ref(),
+        );
         let spec: AnalysisSpec = deserialize_strict(&Value::Object(obj), "")?;
         if !spec.kind.descriptor().user_creatable {
             return Err(bad_input(format!("analysis kind `{}` is reserved for imported snapshots and cannot be created directly", spec.kind.slug())));
@@ -2108,7 +1961,7 @@ fn build_analysis_spec(
         spec
     } else {
         let raw_source = parsed.source_sheet_id.as_deref().ok_or_else(|| {
-            EngineError::with_code(ErrorCode::BadInput, "missing required parameter `source_sheet_id`")
+            bad_input("missing required parameter `source_sheet_id`")
                 .with_remediation("Supply `source_sheet_id` referencing an existing data sheet.")
                 .with_details(json!({ "pointer": "/source_sheet_id" }))
         })?;
@@ -2139,17 +1992,22 @@ fn build_analysis_spec(
     Ok(spec)
 }
 
+fn validate_and_resolve_spec_for_sheet(source_ds: &DataSheet, spec: &mut AnalysisSpec, persist_mv_defaults: Option<bool>) -> Result<(), EngineError> {
+    validate_selected_data_sets_for_sheet(source_ds, spec)?;
+    if let Some(explicit_empty_selection) = persist_mv_defaults {
+        persist_default_mv_columns(source_ds, spec, explicit_empty_selection);
+    }
+    resolve_xy_bland_altman_mode(source_ds, spec);
+    validate_analysis_spec_semantics(spec)?;
+    validate_xy_analysis_spec(source_ds, spec)?;
+    validate_multiple_row_tests_spec(source_ds, spec)
+}
+
 fn finalize_built_analysis_spec(doc: &ProjectDocument, spec: &mut AnalysisSpec, explicit_empty_selection: bool) -> Result<(), EngineError> {
     validate_confidence_percent(spec.confidence_level.percent())?;
     let spec_src = spec.source_sheet_id.as_ref().ok_or_else(|| bad_input("`source_sheet_id` is required when creating a computed analysis"))?;
     let source_ds = require_analyzable_data_sheet(doc, spec_src)?;
-    validate_selected_data_sets_for_sheet(source_ds, spec)?;
-    persist_default_mv_columns(source_ds, spec, explicit_empty_selection);
-    resolve_xy_bland_altman_mode(source_ds, spec);
-    validate_analysis_spec_semantics(spec)?;
-    validate_xy_analysis_spec(source_ds, spec)?;
-    validate_multiple_row_tests_spec(source_ds, spec)?;
-    Ok(())
+    validate_and_resolve_spec_for_sheet(source_ds, spec, Some(explicit_empty_selection))
 }
 
 fn default_multivariate_numeric_columns(mv: &curvebook_doc::MultipleVariablesTable) -> Vec<usize> {
@@ -2190,10 +2048,7 @@ fn domain_prefix(domain: AnalysisDomain) -> &'static str {
 
 fn validate_domain_and_compat(kind: &AnalysisKind, domain: AnalysisDomain, table_kind: TableKind) -> Result<(), EngineError> {
     if !kind.descriptor().user_creatable {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("analysis kind `{}` is reserved for imported snapshots and cannot be created directly", kind.slug()),
-        ));
+        return Err(bad_input(format!("analysis kind `{}` is reserved for imported snapshots and cannot be created directly", kind.slug())));
     }
     let actual_domain = kind.descriptor().domain;
     let domain_ok = match domain {
@@ -2203,7 +2058,7 @@ fn validate_domain_and_compat(kind: &AnalysisKind, domain: AnalysisDomain, table
         AnalysisDomain::StatsOnly => actual_domain == AnalysisDomainKind::Stats,
     };
     if !domain_ok {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "analysis kind does not match the requested command family"));
+        return Err(bad_input("analysis kind does not match the requested command family"));
     }
     if !kind.is_compatible_with(table_kind) {
         return Err(EngineError::with_code(
@@ -2231,37 +2086,26 @@ fn validate_xy_analysis_spec(ds: &DataSheet, spec: &AnalysisSpec) -> Result<(), 
 
 fn validate_xy_bland_altman_params(xy: &XyTable, ba: &BlandAltmanSpec) -> Result<(), EngineError> {
     if ba.column_a == ba.column_b {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("Bland-Altman requires two distinct columns (`column_a` = {}, `column_b` = {})", ba.column_a, ba.column_b),
-        ));
+        return Err(bad_input(format!("Bland-Altman requires two distinct columns (`column_a` = {}, `column_b` = {})", ba.column_a, ba.column_b)));
     }
     let compare_x_vs_y = ba.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1);
     if compare_x_vs_y {
         if ba.column_a != 0 || ba.column_b != 1 {
             let missing = if ba.column_a != 0 { ba.column_a } else { ba.column_b };
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("X-vs-Y XY Bland-Altman compares X (0) vs Y0 (1); invalid column index {missing}"),
-            ));
+            return Err(bad_input(format!("X-vs-Y XY Bland-Altman compares X (0) vs Y0 (1); invalid column index {missing}")));
         }
         return Ok(());
     }
     if ba.column_a >= xy.data_sets.len() || ba.column_b >= xy.data_sets.len() {
         let missing = if ba.column_a >= xy.data_sets.len() { ba.column_a } else { ba.column_b };
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("Bland-Altman column index {missing} out of range for XY table with {} Y data sets", xy.data_sets.len()),
-        ));
+        return Err(bad_input(format!("Bland-Altman column index {missing} out of range for XY table with {} Y data sets", xy.data_sets.len())));
     }
     Ok(())
 }
 
 fn validate_confidence_percent(pct: f64) -> Result<(), EngineError> {
     if !pct.is_finite() || pct <= 1.0 || pct > 99.99 {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!(
+        return Err(bad_input(format!(
                 "`confidence_percent` ({pct}) must be a percentage strictly greater than 1.0 in (1.0, 99.99], such as 95.0 for 95% confidence (not a decimal fraction like 0.95)"
             ),
         )
@@ -2274,11 +2118,8 @@ fn validate_confidence_percent(pct: f64) -> Result<(), EngineError> {
 fn reject_extra_keys_without_creation(parsed: &RunAnalysisParams) -> Result<(), EngineError> {
     if !parsed.extra.is_empty() {
         let keys: Vec<&str> = parsed.extra.keys().map(String::as_str).collect();
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("unrecognized parameter(s) {} for `analysis.run` without `source_sheet_id` and `kind`", keys.join(", ")),
-        )
-        .with_remediation("Supply `source_sheet_id` and `kind` to create an analysis, or pass only `sheet_id` to recalculate."));
+        return Err(bad_input(format!("unrecognized parameter(s) {} for `analysis.run` without `source_sheet_id` and `kind`", keys.join(", ")))
+            .with_remediation("Supply `source_sheet_id` and `kind` to create an analysis, or pass only `sheet_id` to recalculate."));
     }
     if parsed.overwrite.is_some()
         || parsed.title.is_some()
@@ -2288,8 +2129,7 @@ fn reject_extra_keys_without_creation(parsed: &RunAnalysisParams) -> Result<(), 
         || parsed.create_graph.is_some()
         || parsed.graph_sheet_id.is_some()
     {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
+        return Err(bad_input(
             "analysis configuration options require `source_sheet_id` and `kind` (use `analysis.updateParams` to modify an existing sheet)",
         ));
     }
@@ -2304,26 +2144,26 @@ fn extract_clean_patch_map(spec: &mut AnalysisSpec, params_val: Option<&Value>) 
         return Ok(None);
     }
     let Value::Object(map) = val else {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`params` must be a JSON object or null"));
+        return Err(bad_input("`params` must be a JSON object or null"));
     };
     let mut cleaned = map.clone();
     if let Some(conf_val) = cleaned.remove("confidence_percent") {
         let pct = conf_val
             .as_f64()
             .filter(|v| v.is_finite())
-            .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`confidence_percent` must be a finite percentage in (1.0, 99.99]"))?;
+            .ok_or_else(|| bad_input("`confidence_percent` must be a finite percentage in (1.0, 99.99]"))?;
         apply_metadata_updates(spec, None, Some(pct), None, None)?;
     }
     if let Some(title_val) = cleaned.remove("title") {
         match title_val {
             Value::Null => apply_metadata_updates(spec, Some(None), None, None, None)?,
             Value::String(ref s) => apply_metadata_updates(spec, Some(Some(s.as_str())), None, None, None)?,
-            _ => return Err(EngineError::with_code(ErrorCode::BadInput, "`title` must be a string or null")),
+            _ => return Err(bad_input("`title` must be a string or null")),
         }
     }
     if let Some(sel_val) = cleaned.remove("selected_data_sets") {
         let Value::Array(arr) = sel_val else {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`selected_data_sets` must be an array of dataset indices"));
+            return Err(bad_input("`selected_data_sets` must be an array of dataset indices"));
         };
         apply_metadata_updates(spec, None, None, Some(&arr), None)?;
     }
@@ -2352,7 +2192,7 @@ fn validate_selected_data_sets_for_sheet(source_ds: &DataSheet, spec: &AnalysisS
     let mut seen = HashSet::with_capacity(spec.selected_data_sets.len());
     for &idx in &spec.selected_data_sets {
         if !seen.insert(idx) {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("duplicate index {idx} in `selected_data_sets`")));
+            return Err(bad_input(format!("duplicate index {idx} in `selected_data_sets`")));
         }
     }
     if spec.selected_data_sets.is_empty() {
@@ -2368,10 +2208,10 @@ fn validate_selected_data_sets_for_sheet(source_ds: &DataSheet, spec: &AnalysisS
     let col_count = source_ds.archetype.column_count();
     for &idx in &spec.selected_data_sets {
         if idx >= col_count {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("selected dataset index {idx} out of range for `{}` table with {col_count} columns", source_ds.archetype.kind().label()),
-            ));
+            return Err(bad_input(format!(
+                "selected dataset index {idx} out of range for `{}` table with {col_count} columns",
+                source_ds.archetype.kind().label()
+            )));
         }
     }
     Ok(())
@@ -2386,18 +2226,18 @@ fn validate_nl_mv_group_selection(
     let n_vars = mv.variables.len();
     for &gc in &nl.mv_group_columns {
         if gc >= n_vars {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("`mv_group_columns` index {gc} out of range")));
+            return Err(bad_input(format!("`mv_group_columns` index {gc} out of range")));
         }
     }
     for &xc in &nl.mv_x_columns {
         if xc >= n_vars {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("`mv_x_columns` index {xc} out of range")));
+            return Err(bad_input(format!("`mv_x_columns` index {xc} out of range")));
         }
     }
     let effective_y_cols = nl.effective_mv_y_columns();
     for &yc in &effective_y_cols {
         if yc >= n_vars {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("`mv_y_columns` index {yc} out of range")));
+            return Err(bad_input(format!("`mv_y_columns` index {yc} out of range")));
         }
     }
     let has_cat_fallback = mv
@@ -2408,10 +2248,7 @@ fn validate_nl_mv_group_selection(
     if nl.mv_group_columns.is_empty() && !has_cat_fallback && effective_y_cols.len() <= 1 {
         for &idx in selected {
             if idx >= n_vars {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("selected dataset index {idx} out of range for Multivariate table with {n_vars} columns"),
-                ));
+                return Err(bad_input(format!("selected dataset index {idx} out of range for Multivariate table with {n_vars} columns")));
             }
         }
         return Ok(());
@@ -2420,24 +2257,16 @@ fn validate_nl_mv_group_selection(
         Ok(groups) => {
             for &idx in selected {
                 if idx >= groups.len() {
-                    return Err(EngineError::with_code(
-                        ErrorCode::BadInput,
-                        format!("selected group index {idx} out of range for Multivariate fit with {} groups", groups.len()),
-                    ));
+                    return Err(bad_input(format!("selected group index {idx} out of range for Multivariate fit with {} groups", groups.len())));
                 }
             }
             Ok(())
         }
-        Err(curvebook_fit::FitError::InvalidParameter { name, reason }) => {
-            Err(EngineError::with_code(ErrorCode::BadInput, format!("invalid `{name}`: {reason}")))
-        }
+        Err(curvebook_fit::FitError::InvalidParameter { name, reason }) => Err(bad_input(format!("invalid `{name}`: {reason}"))),
         Err(_) => {
             for &idx in selected {
                 if idx >= n_vars {
-                    return Err(EngineError::with_code(
-                        ErrorCode::BadInput,
-                        format!("selected dataset index {idx} out of range for Multivariate table with {n_vars} columns"),
-                    ));
+                    return Err(bad_input(format!("selected dataset index {idx} out of range for Multivariate table with {n_vars} columns")));
                 }
             }
             Ok(())
@@ -2455,10 +2284,7 @@ fn validate_multiple_row_tests_spec(source_ds: &DataSheet, spec: &AnalysisSpec) 
         TableArchetype::Column(col) => {
             let count = if spec.selected_data_sets.is_empty() { col.data_sets.len() } else { spec.selected_data_sets.len() };
             if mr.paired && !count.is_multiple_of(2) {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("paired row-wise tests on Column tables require an even number of selected columns (got {count})"),
-                ));
+                return Err(bad_input(format!("paired row-wise tests on Column tables require an even number of selected columns (got {count})")));
             }
             Ok(())
         }
@@ -2469,10 +2295,9 @@ fn validate_multiple_row_tests_spec(source_ds: &DataSheet, spec: &AnalysisSpec) 
                 spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(|v| v.role != VariableRole::Categorical)).count()
             };
             if mr.paired && !count.is_multiple_of(2) {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("paired row-wise tests on Multiple Variables tables require an even number of numeric columns (got {count})"),
-                ));
+                return Err(bad_input(format!(
+                    "paired row-wise tests on Multiple Variables tables require an even number of numeric columns (got {count})"
+                )));
             }
             Ok(())
         }
@@ -2483,16 +2308,12 @@ fn validate_multiple_row_tests_spec(source_ds: &DataSheet, spec: &AnalysisSpec) 
 fn validate_grouped_or_xy_row_tests(label: &str, total: usize, selected: &[usize], paired: bool) -> Result<(), EngineError> {
     let count = if selected.is_empty() { total } else { selected.len() };
     if paired && count != 2 {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("paired row-wise tests on {label} tables require exactly 2 data sets (`selected_data_sets`), got {count}"),
-        ));
+        return Err(bad_input(format!("paired row-wise tests on {label} tables require exactly 2 data sets (`selected_data_sets`), got {count}")));
     }
     if !selected.is_empty() && count != 2 {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("explicit `selected_data_sets` for multiple row tests on {label} tables must select 2 data sets, got {count}"),
-        ));
+        return Err(bad_input(format!(
+            "explicit `selected_data_sets` for multiple row tests on {label} tables must select 2 data sets, got {count}"
+        )));
     }
     Ok(())
 }
@@ -2501,112 +2322,98 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
     match &spec.kind {
         AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: Some(outcome_col), .. }) => {
             if spec.selected_data_sets.contains(outcome_col) {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("PCR `pcr_outcome_column` ({outcome_col}) cannot overlap `selected_data_sets` predictors (target leakage)"),
-                ));
+                return Err(bad_input(format!(
+                    "PCR `pcr_outcome_column` ({outcome_col}) cannot overlap `selected_data_sets` predictors (target leakage)"
+                )));
             }
         }
         AnalysisKind::OutlierDetection(OutlierSpec::Rout { fdr_q_percent }) => {
             if !fdr_q_percent.is_finite() || *fdr_q_percent <= 0.0 || *fdr_q_percent > 100.0 {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("ROUT `fdr_q_percent` ({fdr_q_percent}) must lie in (0, 100]")));
+                return Err(bad_input(format!("ROUT `fdr_q_percent` ({fdr_q_percent}) must lie in (0, 100]")));
             }
         }
         AnalysisKind::OutlierDetection(OutlierSpec::Grubbs { alpha, .. }) => {
             if !alpha.is_finite() || *alpha <= 0.0 || *alpha >= 1.0 {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("Grubbs `alpha` ({alpha}) must lie strictly in (0, 1)")));
+                return Err(bad_input(format!("Grubbs `alpha` ({alpha}) must lie strictly in (0, 1)")));
             }
         }
         AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { imputations_m, max_iters, .. }) => {
             if !(2..=50).contains(imputations_m) {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("multiple imputation `imputations_m` ({imputations_m}) must be in 2..=50"),
-                ));
+                return Err(bad_input(format!("multiple imputation `imputations_m` ({imputations_m}) must be in 2..=50")));
             }
             if !(1..=100).contains(max_iters) {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("multiple imputation `max_iters` ({max_iters}) must be in 1..=100")));
+                return Err(bad_input(format!("multiple imputation `max_iters` ({max_iters}) must be in 1..=100")));
             }
         }
         AnalysisKind::Multivariate(MultivariateSpec::Clustering { k_means_k, k_sweep_max, cut_height, .. }) => {
             if let Some(k) = k_means_k
                 && *k < 2
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`k_means_k` must be >= 2"));
+                return Err(bad_input("`k_means_k` must be >= 2"));
             }
             if let Some(k_max) = k_sweep_max
                 && *k_max < 2
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`k_sweep_max` must be >= 2"));
+                return Err(bad_input("`k_sweep_max` must be >= 2"));
             }
             if let Some(h) = cut_height
                 && (!h.is_finite() || *h < 0.0)
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`cut_height` must be finite and >= 0"));
+                return Err(bad_input("`cut_height` must be finite and >= 0"));
             }
         }
         AnalysisKind::GeneralizedLinearModel(glm) => {
             if let Some(c) = glm.classification_cutoff
                 && (!c.is_finite() || c <= 0.0 || c >= 1.0)
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("GLM `classification_cutoff` ({c}) must lie strictly in (0, 1)")));
+                return Err(bad_input(format!("GLM `classification_cutoff` ({c}) must lie strictly in (0, 1)")));
             }
         }
         AnalysisKind::RowStatistics(rs) => {
             if let Some(p) = rs.upper_percentile
                 && (!p.is_finite() || p <= 50.0 || p >= 100.0)
             {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("RowStatistics `upper_percentile` ({p}) must lie strictly in (50, 100)"),
-                ));
+                return Err(bad_input(format!("RowStatistics `upper_percentile` ({p}) must lie strictly in (50, 100)")));
             }
         }
         AnalysisKind::CurveCalculus(cc) => match cc.operation {
             CurveCalculusOp::FirstDerivative | CurveCalculusOp::SecondDerivative => {}
             CurveCalculusOp::CumulativeIntegral { baseline } => {
                 if !baseline.is_finite() {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, "CurveCalculus `baseline` must be finite"));
+                    return Err(bad_input("CurveCalculus `baseline` must be finite"));
                 }
             }
             CurveCalculusOp::SmoothSavitzkyGolay { window, order } => {
                 if window < 3 || window.is_multiple_of(2) || order >= window {
-                    return Err(EngineError::with_code(
-                        ErrorCode::BadInput,
-                        format!("Savitzky-Golay requires odd `window` >= 3 and `order` < `window` (got window={window}, order={order})"),
-                    ));
+                    return Err(bad_input(format!(
+                        "Savitzky-Golay requires odd `window` >= 3 and `order` < `window` (got window={window}, order={order})"
+                    )));
                 }
             }
             CurveCalculusOp::SmoothMovingAverage { window } => {
                 if window < 2 {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, "Moving-average smoothing requires `window` >= 2"));
+                    return Err(bad_input("Moving-average smoothing requires `window` >= 2"));
                 }
             }
             CurveCalculusOp::SmoothLowess { span, .. } => {
                 if !span.is_finite() || span <= 0.0 || span > 1.0 {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, format!("LOWESS `span` ({span}) must lie in (0, 1]")));
+                    return Err(bad_input(format!("LOWESS `span` ({span}) must lie in (0, 1]")));
                 }
             }
         },
         AnalysisKind::MonteCarloSimulation(mc) => {
             if mc.iterations == 0 || mc.iterations > MonteCarloSpec::MAX_ITERATIONS {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("Monte Carlo `iterations` ({}) must lie in 1..={}", mc.iterations, MonteCarloSpec::MAX_ITERATIONS),
-                ));
+                return Err(bad_input(format!("Monte Carlo `iterations` ({}) must lie in 1..={}", mc.iterations, MonteCarloSpec::MAX_ITERATIONS)));
             }
             for (idx, rule) in mc.hit_rules.iter().enumerate() {
                 if !rule.threshold.is_finite() {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, format!("`hit_rules[{idx}].threshold` must be finite")));
+                    return Err(bad_input(format!("`hit_rules[{idx}].threshold` must be finite")));
                 }
                 if rule.op == MonteCarloHitOp::Between {
                     match rule.upper_threshold {
                         Some(hi) if hi.is_finite() && hi >= rule.threshold => {}
                         _ => {
-                            return Err(EngineError::with_code(
-                                ErrorCode::BadInput,
-                                format!("`hit_rules[{idx}]` with `Between` requires finite `upper_threshold` >= `threshold`"),
-                            ));
+                            return Err(bad_input(format!("`hit_rules[{idx}]` with `Between` requires finite `upper_threshold` >= `threshold`")));
                         }
                     }
                 }
@@ -2616,54 +2423,45 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
             if let FrequencyBinningRule::ExplicitWidth { width } = fd.binning_rule
                 && (!width.is_finite() || width <= 0.0)
             {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("FrequencyDistribution `binning_rule.width` ({width}) must be finite and > 0"),
-                ));
+                return Err(bad_input(format!("FrequencyDistribution `binning_rule.width` ({width}) must be finite and > 0")));
             }
             if let Some(c0) = fd.first_bin_center
                 && !c0.is_finite()
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`first_bin_center` must be finite"));
+                return Err(bad_input("`first_bin_center` must be finite"));
             }
             if let Some(c1) = fd.last_bin_center
                 && !c1.is_finite()
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`last_bin_center` must be finite"));
+                return Err(bad_input("`last_bin_center` must be finite"));
             }
             if let (Some(c0), Some(c1)) = (fd.first_bin_center, fd.last_bin_center)
                 && c0 > c1
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("`first_bin_center` ({c0}) must be <= `last_bin_center` ({c1})")));
+                return Err(bad_input(format!("`first_bin_center` ({c0}) must be <= `last_bin_center` ({c1})")));
             }
         }
         AnalysisKind::NonlinearRegression(nl) => validate_nonlinear_spec_semantics(nl)?,
         AnalysisKind::SimpleLogisticRegression(sl) => {
             if !sl.classification_cutoff.is_finite() || sl.classification_cutoff <= 0.0 || sl.classification_cutoff >= 1.0 {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("simple logistic `classification_cutoff` ({}) must lie strictly in (0, 1)", sl.classification_cutoff),
-                ));
+                return Err(bad_input(format!("simple logistic `classification_cutoff` ({}) must lie strictly in (0, 1)", sl.classification_cutoff)));
             }
             if let (Some(lo), Some(hi)) = (sl.plot_x_min, sl.plot_x_max)
                 && hi <= lo
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`plot_x_max` must be strictly greater than `plot_x_min`"));
+                return Err(bad_input("`plot_x_max` must be strictly greater than `plot_x_min`"));
             }
             if let Some(seg) = sl.plot_segments
                 && !(1..=SimpleLogisticSpec::MAX_PLOT_SEGMENTS).contains(&seg)
             {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("`plot_segments` ({seg}) must be in 1..={}", SimpleLogisticSpec::MAX_PLOT_SEGMENTS),
-                ));
+                return Err(bad_input(format!("`plot_segments` ({seg}) must be in 1..={}", SimpleLogisticSpec::MAX_PLOT_SEGMENTS)));
             }
         }
         AnalysisKind::DescriptiveStats(desc) => {
             if let Some(d) = desc.significant_digits
                 && !(1..=15).contains(&d)
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("`significant_digits` ({d}) must lie in 1..=15")));
+                return Err(bad_input(format!("`significant_digits` ({d}) must lie in 1..=15")));
             }
         }
         AnalysisKind::FitSplineLowess(sp) => validate_spline_lowess_spec_semantics(sp)?,
@@ -2677,7 +2475,7 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
         }
         AnalysisKind::MultipleRowTTests(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, false, false)?,
         AnalysisKind::CompetingRisks(cr) if !cr.gray_rho.is_finite() || cr.gray_rho < 0.0 => {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`gray_rho` must be finite and >= 0"));
+            return Err(bad_input("`gray_rho` must be finite and >= 0"));
         }
         _ => {}
     }
@@ -2686,15 +2484,15 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
 
 fn validate_selected_pairs_list(pairs: &[(usize, usize)]) -> Result<(), EngineError> {
     if pairs.is_empty() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`selected_pairs` must contain at least one pair"));
+        return Err(bad_input("`selected_pairs` must contain at least one pair"));
     }
     let mut seen = std::collections::BTreeSet::new();
     for &(a, b) in pairs {
         if a == b {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("`selected_pairs` cannot contain self-pair [{a}, {b}]")));
+            return Err(bad_input(format!("`selected_pairs` cannot contain self-pair [{a}, {b}]")));
         }
         if !seen.insert((a.min(b), a.max(b))) {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("`selected_pairs` contains duplicate pair [{a}, {b}]")));
+            return Err(bad_input(format!("`selected_pairs` contains duplicate pair [{a}, {b}]")));
         }
     }
     Ok(())
@@ -2702,18 +2500,17 @@ fn validate_selected_pairs_list(pairs: &[(usize, usize)]) -> Result<(), EngineEr
 
 fn validate_multiplicity_spec_semantics(mult: &MultiplicitySpec, allow_selected_pairs: bool, allow_control_column: bool) -> Result<(), EngineError> {
     if !allow_control_column && (mult.control_column.is_some() || matches!(mult.method, MultiplicityMethod::Dunnett { .. })) {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`control_column` and `Dunnett` are not supported for this analysis kind"));
+        return Err(bad_input("`control_column` and `Dunnett` are not supported for this analysis kind"));
     }
     if let Some(pairs) = mult.selected_pairs.as_deref() {
         if !allow_selected_pairs {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`selected_pairs` is not supported for this analysis kind"));
+            return Err(bad_input("`selected_pairs` is not supported for this analysis kind"));
         }
         if mult.effective_control_column().is_some() {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`selected_pairs` cannot be combined with `control_column` or `Dunnett`"));
+            return Err(bad_input("`selected_pairs` cannot be combined with `control_column` or `Dunnett`"));
         }
         if !MultiplicitySpec::supports_selected_pairs(mult.method) {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
+            return Err(bad_input(
                 "`selected_pairs` is only supported for Bonferroni, Sidak, HolmBonferroni, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
             ));
         }
@@ -2723,11 +2520,10 @@ fn validate_multiplicity_spec_semantics(mult: &MultiplicitySpec, allow_selected_
         if let Some(extra) = mult.control_column
             && extra != control_column
         {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`control_column` disagrees with Dunnett control index"));
+            return Err(bad_input("`control_column` disagrees with Dunnett control index"));
         }
     } else if mult.control_column.is_some() && !MultiplicitySpec::supports_control_column(mult.method) {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
+        return Err(bad_input(
             "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, HolmSidak, DunnRankSum, FisherLsd, DunnettT3, TamhaneT2, or FDR multiplicity methods",
         ));
     }
@@ -2738,67 +2534,67 @@ fn validate_area_under_curve_spec_semantics(auc: &AreaUnderCurveSpec) -> Result<
     if let AucBaseline::Fixed { value } = auc.baseline
         && !value.is_finite()
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`baseline` value must be finite"));
+        return Err(bad_input("`baseline` value must be finite"));
     }
     if let Some(lo) = auc.x_min
         && !lo.is_finite()
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`x_min` must be finite"));
+        return Err(bad_input("`x_min` must be finite"));
     }
     if let Some(hi) = auc.x_max
         && !hi.is_finite()
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`x_max` must be finite"));
+        return Err(bad_input("`x_max` must be finite"));
     }
     if let (Some(lo), Some(hi)) = (auc.x_min, auc.x_max)
         && hi <= lo
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`x_min` ({lo}) must be strictly less than `x_max` ({hi})")));
+        return Err(bad_input(format!("`x_min` ({lo}) must be strictly less than `x_max` ({hi})")));
     }
     if !auc.min_peak_height.is_finite() || auc.min_peak_height < 0.0 {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`min_peak_height` ({}) must be finite and >= 0", auc.min_peak_height)));
+        return Err(bad_input(format!("`min_peak_height` ({}) must be finite and >= 0", auc.min_peak_height)));
     }
     if !auc.min_area_fraction.is_finite() || !(0.0..=1.0).contains(&auc.min_area_fraction) {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("`min_area_fraction` ({}) must be finite and in [0, 1]", auc.min_area_fraction),
-        ));
+        return Err(bad_input(format!("`min_area_fraction` ({}) must be finite and in [0, 1]", auc.min_area_fraction)));
     }
     Ok(())
 }
 
 fn validate_spline_lowess_spec_semantics(sp: &SplineLowessSpec) -> Result<(), EngineError> {
     if !(SplineLowessSpec::MIN_SEGMENTS..=SplineLowessSpec::MAX_SEGMENTS).contains(&sp.segment_count) {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("`segment_count` ({}) must lie in {}..={}", sp.segment_count, SplineLowessSpec::MIN_SEGMENTS, SplineLowessSpec::MAX_SEGMENTS),
-        ));
+        return Err(bad_input(format!(
+            "`segment_count` ({}) must lie in {}..={}",
+            sp.segment_count,
+            SplineLowessSpec::MIN_SEGMENTS,
+            SplineLowessSpec::MAX_SEGMENTS
+        )));
     }
     if let Some(knots) = sp.smoothing_knots
         && knots < 2
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`smoothing_knots` ({knots}) must be >= 2")));
+        return Err(bad_input(format!("`smoothing_knots` ({knots}) must be >= 2")));
     }
     if let Some(df) = sp.smoothing_df
         && (!df.is_finite() || df < 2.0)
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`smoothing_df` ({df}) must be finite and >= 2")));
+        return Err(bad_input(format!("`smoothing_df` ({df}) must be finite and >= 2")));
     }
     if let Some(frac) = sp.lowess_fraction
         && (!frac.is_finite() || frac <= 0.0 || frac > 1.0)
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`lowess_fraction` ({frac}) must be finite and in (0, 1]")));
+        return Err(bad_input(format!("`lowess_fraction` ({frac}) must be finite and in (0, 1]")));
     }
     if sp.lowess_robustness_iters > SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("`lowess_robustness_iters` ({}) must be <= {}", sp.lowess_robustness_iters, SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS),
-        ));
+        return Err(bad_input(format!(
+            "`lowess_robustness_iters` ({}) must be <= {}",
+            sp.lowess_robustness_iters,
+            SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS
+        )));
     }
     if let (Some(lo), Some(hi)) = (sp.plot_x_min, sp.plot_x_max)
         && hi <= lo
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`plot_x_min` ({lo}) must be strictly less than `plot_x_max` ({hi})")));
+        return Err(bad_input(format!("`plot_x_min` ({lo}) must be strictly less than `plot_x_max` ({hi})")));
     }
     Ok(())
 }
@@ -2807,69 +2603,61 @@ fn validate_nonlinear_spec_semantics(nl: &NonlinearFitSpec) -> Result<(), Engine
     if let FitMethod::RoutOutlierElimination { fdr_q_percent } = nl.method
         && (!fdr_q_percent.is_finite() || fdr_q_percent <= 0.0 || fdr_q_percent > 50.0)
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("nonlinear ROUT `fdr_q_percent` ({fdr_q_percent}) must lie in (0, 50]")));
+        return Err(bad_input(format!("nonlinear ROUT `fdr_q_percent` ({fdr_q_percent}) must lie in (0, 50]")));
     }
     if let Some(d) = nl.output_significant_digits
         && !(1..=15).contains(&d)
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`output_significant_digits` ({d}) must lie in 1..=15")));
+        return Err(bad_input(format!("`output_significant_digits` ({d}) must lie in 1..=15")));
     }
     if let Some(rules) = &nl.fit_flag_rules {
         if rules.min_r_squared.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`fit_flag_rules.min_r_squared` must lie in [0, 1]"));
+            return Err(bad_input("`fit_flag_rules.min_r_squared` must lie in [0, 1]"));
         }
         if rules.max_dependency.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`fit_flag_rules.max_dependency` must lie in [0, 1]"));
+            return Err(bad_input("`fit_flag_rules.max_dependency` must lie in [0, 1]"));
         }
         if rules.min_normality_p.is_some_and(|v| !v.is_finite() || v <= 0.0 || v >= 1.0) {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`fit_flag_rules.min_normality_p` must lie strictly in (0, 1)"));
+            return Err(bad_input("`fit_flag_rules.min_normality_p` must lie strictly in (0, 1)"));
         }
         if rules.min_runs_or_lof_p.is_some_and(|v| !v.is_finite() || v <= 0.0 || v >= 1.0) {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`fit_flag_rules.min_runs_or_lof_p` must lie strictly in (0, 1)"));
+            return Err(bad_input("`fit_flag_rules.min_runs_or_lof_p` must lie strictly in (0, 1)"));
         }
     }
     if nl.parameter_rules.is_empty() && nl.relational_constraints.is_empty() {
         return Ok(());
     }
-    let model = resolve_model_from_spec(nl)
-        .map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid nonlinear model `{}`: {err}", nl.equation_id)))?;
+    let model = resolve_model_from_spec(nl).map_err(|err| bad_input(format!("invalid nonlinear model `{}`: {err}", nl.equation_id)))?;
     let param_names = model.param_names();
     let mut seen: Vec<&str> = Vec::with_capacity(nl.parameter_rules.len());
     for rule in &nl.parameter_rules {
         if !param_names.iter().any(|p| p.eq_ignore_ascii_case(&rule.name)) {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("unknown parameter rule `{}` for `{}` (expected one of: {})", rule.name, nl.equation_id, param_names.join(", ")),
-            ));
+            return Err(bad_input(format!(
+                "unknown parameter rule `{}` for `{}` (expected one of: {})",
+                rule.name,
+                nl.equation_id,
+                param_names.join(", ")
+            )));
         }
         if seen.iter().any(|prev| prev.eq_ignore_ascii_case(&rule.name)) {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("duplicate `parameter_rules` entry for `{}`", rule.name)));
+            return Err(bad_input(format!("duplicate `parameter_rules` entry for `{}`", rule.name)));
         }
         seen.push(&rule.name);
     }
     for (idx, rel) in nl.relational_constraints.iter().enumerate() {
         if !rel.margin.is_finite() || rel.margin < 0.0 {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("`relational_constraints[{idx}].margin` ({}) must be finite and >= 0", rel.margin),
-            ));
+            return Err(bad_input(format!("`relational_constraints[{idx}].margin` ({}) must be finite and >= 0", rel.margin)));
         }
         if rel.lhs_param.eq_ignore_ascii_case(&rel.rhs_param) {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("`relational_constraints[{idx}]` cannot compare `{}` against itself", rel.lhs_param),
-            ));
+            return Err(bad_input(format!("`relational_constraints[{idx}]` cannot compare `{}` against itself", rel.lhs_param)));
         }
         for pname in [&rel.lhs_param, &rel.rhs_param] {
             if !param_names.iter().any(|p| p.eq_ignore_ascii_case(pname)) {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!(
-                        "unknown parameter `{pname}` in `relational_constraints[{idx}]` for `{}` (expected one of: {})",
-                        nl.equation_id,
-                        param_names.join(", ")
-                    ),
-                ));
+                return Err(bad_input(format!(
+                    "unknown parameter `{pname}` in `relational_constraints[{idx}]` for `{}` (expected one of: {})",
+                    nl.equation_id,
+                    param_names.join(", ")
+                )));
             }
         }
     }
@@ -2903,16 +2691,7 @@ fn persist_default_mv_columns(source_ds: &DataSheet, spec: &mut AnalysisSpec, ex
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_time_column, mv_status_column, mv_group_column, .. }) => {
             persist_mv_km_defaults(mv, &spec.selected_data_sets, mv_time_column, mv_status_column, mv_group_column);
         }
-        AnalysisKind::DescriptiveStats(_)
-        | AnalysisKind::OneWayAnova(_)
-        | AnalysisKind::MultipleRowTTests(_)
-        | AnalysisKind::OutlierDetection(_)
-        | AnalysisKind::RocCurve(_)
-        | AnalysisKind::PValueStack(_)
-        | AnalysisKind::LeveneTest(_)
-        | AnalysisKind::FrequencyDistribution(_)
-            if spec.selected_data_sets.is_empty() =>
-        {
+        other if other.descriptor().auto_selects_mv_numeric_columns && spec.selected_data_sets.is_empty() => {
             let numeric_cols: Vec<usize> = mv.variables.iter().enumerate().filter(|(_, v)| is_mv_numeric_var(v)).map(|(i, _)| i).collect();
             if !numeric_cols.is_empty() {
                 spec.selected_data_sets = numeric_cols;
@@ -3236,42 +3015,93 @@ fn validate_map_keys_for_kind(
     if invalid.is_empty() {
         return Ok(());
     }
-    Err(EngineError::with_code(
-        ErrorCode::BadInput,
-        format!("unrecognized or inapplicable {context_label}(s) {} for `{}`", invalid.join(", "), kind.derive_auto_title()),
-    )
-    .with_remediation("Remove parameters that do not apply to the resolved analysis kind or check field spelling.")
-    .with_details(json!({ "invalid_keys": invalid, "analysis": kind.derive_auto_title() })))
+    Err(bad_input(format!("unrecognized or inapplicable {context_label}(s) {} for `{}`", invalid.join(", "), kind.derive_auto_title()))
+        .with_remediation("Remove parameters that do not apply to the resolved analysis kind or check field spelling.")
+        .with_details(json!({ "invalid_keys": invalid, "analysis": kind.derive_auto_title() })))
 }
 
+const MULTIPLICITY_GATED_KEYS: &[&str] = &["multiplicity", "threshold", "report_confidence_intervals", "control_column", "selected_pairs"];
+
 fn is_key_allowed_for_kind(kind: &AnalysisKind, key: &str, mode: KeyValidationMode) -> bool {
+    let compat = mode.allow_ui_update_compat();
+    let desc_accepts = |k: &str| kind.descriptor().accepts_canonical_param_key(k);
     match kind {
+        AnalysisKind::ImportedSnapshot(_) => false,
         AnalysisKind::Transform(tr) => is_key_allowed_for_transform(tr, key),
-        AnalysisKind::FitSplineLowess(_) => matches!(
+        AnalysisKind::OutlierDetection(OutlierSpec::Rout { .. }) => matches!(key, "q_percent" | "fdr_q_percent"),
+        AnalysisKind::OutlierDetection(OutlierSpec::Grubbs { .. }) => matches!(key, "alpha" | "iterative"),
+        AnalysisKind::Multivariate(mv) => is_key_allowed_for_multivariate(mv, key, compat),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            matches!(
+                key,
+                "log_rank_mantel_cox"
+                    | "gehan_breslow_wilcoxon"
+                    | "trend_test"
+                    | "asymmetrical_greenwood_ci"
+                    | "mv_time_column"
+                    | "mv_status_column"
+                    | "mv_group_column"
+                    | "event_code"
+                    | "censored_code"
+                    | "treat_other_as"
+                    | "ratio_median_ci"
+                    | "mv_status_columns"
+                    | "mv_group_columns"
+            ) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
+        }
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => matches!(
             key,
-            "method"
-                | "segment_count"
-                | "smoothing_knots"
-                | "smoothing_df"
-                | "lowess_preset"
-                | "lowess_fraction"
-                | "lowess_robustness_iters"
-                | "plot_x_min"
-                | "plot_x_max"
-                | "emit_curve_coordinates_tab"
-                | "interpolate_unknowns"
+            "time_column"
+                | "status_column"
+                | "predictor_columns"
+                | "reference_levels"
+                | "tie_method"
+                | "formula"
+                | "covariate_profiles"
+                | "nested_comparison"
+                | "emit_cox_snell_residuals"
+                | "ci_method"
+                | "event_code"
+                | "censored_code"
+                | "treat_other_as"
         ),
-        AnalysisKind::AreaUnderCurve(_) => {
-            matches!(key, "baseline" | "x_min" | "x_max" | "independent_time_points" | "min_peak_height" | "min_area_fraction")
+        AnalysisKind::LinearRegression(_) => desc_accepts(key) || key == "deming" || (compat && key == "parameter_rules"),
+        AnalysisKind::PowerAnalysis(_) => desc_accepts(key) || matches!(key, "two_tailed" | "effect_size"),
+        AnalysisKind::FrequencyDistribution(_) => desc_accepts(key) || matches!(key, "binning" | "bin_width" | "output"),
+        AnalysisKind::NonlinearRegression(nl) => {
+            (!matches!(key, "fdr_q_percent" | "alternative_equation_id") && desc_accepts(key))
+                || key == "band_log_spacing"
+                || (matches!(nl.method, FitMethod::RoutOutlierElimination { .. }) && matches!(key, "q_percent" | "fdr_q_percent"))
+                || (nl.comparison.is_some() && key == "alternative_equation_id")
         }
-        AnalysisKind::RowStatistics(_) => matches!(key, "summary" | "upper_percentile"),
-        AnalysisKind::FractionOfTotal(_) => matches!(key, "denominator" | "output_percent" | "ci_method"),
-        AnalysisKind::CurveCalculus(_) => key == "operation",
-        AnalysisKind::MonteCarloSimulation(_) => {
-            matches!(key, "seed" | "iterations" | "downstream_result_sheet_id" | "tracked_scalars" | "hit_rules" | "exclude_flagged_fits")
+        AnalysisKind::TwoGroupComparison(tg) => {
+            (!matches!(key, "method" | "hypothetical") && desc_accepts(key))
+                || key == "one_tailed"
+                || (matches!(
+                    tg.method,
+                    TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. }
+                ) && key == "hypothetical")
         }
-        AnalysisKind::LinearRegression(_) | AnalysisKind::NonlinearRegression(_) => is_key_allowed_for_fit(kind, key, mode.allow_ui_update_compat()),
-        _ => is_key_allowed_for_stats(kind, key, mode.allow_ui_update_compat()),
+        AnalysisKind::Contingency(c) => {
+            (!matches!(key, "yates_continuity" | "weighting") && desc_accepts(key))
+                || (matches!(c.method, ContingencyMethod::PearsonChiSquare { .. }) && key == "yates_continuity")
+                || (matches!(c.method, ContingencyMethod::CohenKappa { .. }) && key == "weighting")
+        }
+        AnalysisKind::MultipleRowTTests(mr) => {
+            (!MULTIPLICITY_GATED_KEYS.contains(&key) && desc_accepts(key)) || is_key_allowed_for_multiplicity(&mr.multiplicity, key, false, false)
+        }
+        AnalysisKind::OneWayAnova(spec) => {
+            (!MULTIPLICITY_GATED_KEYS.contains(&key) && !matches!(key, "method" | "geisser_greenhouse") && desc_accepts(key))
+                || (matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
+                    && key == "geisser_greenhouse")
+                || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
+        }
+        AnalysisKind::Ancova(AncovaSpec { multiplicity, .. })
+        | AnalysisKind::FactorialAnova(FactorialAnovaSpec { multiplicity, .. })
+        | AnalysisKind::NestedComparison(NestedAnalysisSpec { multiplicity, .. }) => {
+            (!MULTIPLICITY_GATED_KEYS.contains(&key) && desc_accepts(key)) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
+        }
+        _ => desc_accepts(key),
     }
 }
 
@@ -3321,292 +3151,6 @@ fn is_key_allowed_for_multiplicity(mult: &MultiplicitySpec, key: &str, allow_sel
         || (allow_selected_pairs && MultiplicitySpec::supports_selected_pairs(mult.method) && key == "selected_pairs")
 }
 
-fn is_key_allowed_for_fit(kind: &AnalysisKind, key: &str, allow_ui_update_compat: bool) -> bool {
-    match kind {
-        AnalysisKind::LinearRegression(_) => {
-            (allow_ui_update_compat && key == "parameter_rules")
-                || matches!(
-                    key,
-                    "deming"
-                        | "deming_model_ii"
-                        | "force_through_origin"
-                        | "fixed_point"
-                        | "standard_addition"
-                        | "extend_line_to_x_intercept"
-                        | "deming_error"
-                        | "confidence_bands"
-                        | "prediction_bands"
-                        | "interpolate_unknowns"
-                        | "x_range_filter"
-                        | "plot_x_min"
-                        | "plot_x_max"
-                        | "plot_segments"
-                )
-        }
-        AnalysisKind::NonlinearRegression(nl) => {
-            matches!(
-                key,
-                "equation_id"
-                    | "custom_dsl"
-                    | "method"
-                    | "weighting"
-                    | "parameter_rules"
-                    | "profile_likelihood_ci"
-                    | "identify_unstable_parameters"
-                    | "flag_r_squared_below"
-                    | "comparison"
-                    | "confidence_bands"
-                    | "prediction_bands"
-                    | "interpolate_unknowns"
-                    | "replicates_lack_of_fit_test"
-                    | "normality_of_residuals"
-                    | "max_iters"
-                    | "x_range_filter"
-                    | "y_range_filter"
-                    | "plot_function_only"
-                    | "plot_x_min"
-                    | "plot_x_max"
-                    | "homoscedasticity_test"
-                    | "emit_residuals_tab"
-                    | "emit_covariance_tab"
-                    | "band_log_spacing"
-                    | "mv_group_columns"
-                    | "mv_x_columns"
-                    | "mv_y_column"
-                    | "mv_y_columns"
-                    | "weighting_source"
-                    | "outlier_handling"
-                    | "emit_cleaned_data_tab"
-                    | "replicate_fit_mode"
-                    | "convergence_strictness"
-                    | "identifiability_mode"
-                    | "show_standard_errors"
-                    | "comparison_question"
-                    | "comparison_method"
-                    | "prefer_well_defined_fit"
-                    | "summary_parameter"
-                    | "create_summary_graph"
-                    | "output_significant_digits"
-                    | "fit_flag_rules"
-                    | "relational_constraints"
-                    | "plot_distribution"
-                    | "emit_extra_gof"
-            ) || (matches!(nl.method, FitMethod::RoutOutlierElimination { .. }) && matches!(key, "q_percent" | "fdr_q_percent"))
-                || (nl.comparison.is_some() && key == "alternative_equation_id")
-        }
-        _ => false,
-    }
-}
-
-fn is_key_allowed_for_stats(kind: &AnalysisKind, key: &str, allow_ui_update_compat: bool) -> bool {
-    match kind {
-        AnalysisKind::DescriptiveStats(_) => {
-            matches!(
-                key,
-                "aggregation"
-                    | "custom_upper_percentile"
-                    | "run_normality_battery"
-                    | "hypothetical_value"
-                    | "normality_only"
-                    | "emit_qq_tabs"
-                    | "visible_metrics"
-                    | "significant_digits"
-                    | "save_as_default"
-            )
-        }
-        AnalysisKind::OutlierDetection(OutlierSpec::Rout { .. }) => matches!(key, "q_percent" | "fdr_q_percent"),
-        AnalysisKind::OutlierDetection(OutlierSpec::Grubbs { .. }) => matches!(key, "alpha" | "iterative"),
-        AnalysisKind::TwoGroupComparison(tg) => {
-            matches!(key, "two_tailed" | "one_tailed" | "compute_effect_sizes" | "mv_group_column" | "mv_response_column")
-                || (matches!(
-                    tg.method,
-                    TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. }
-                ) && key == "hypothetical")
-        }
-        AnalysisKind::BlandAltman(_) => matches!(key, "column_a" | "column_b" | "percent_difference" | "xy_compare_x_vs_y"),
-        AnalysisKind::PassingBablok(_) => matches!(key, "x_column" | "y_column"),
-        AnalysisKind::MultipleRowTTests(mr) => {
-            matches!(key, "paired" | "nonparametric" | "assume_equal_sd" | "lognormal_mode")
-                || is_key_allowed_for_multiplicity(&mr.multiplicity, key, false, false)
-        }
-        AnalysisKind::OneWayAnova(spec) => {
-            matches!(key, "mixed_effects_reml" | "df_method" | "residual_covariance" | "compute_effect_sizes")
-                || (matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
-                    && key == "geisser_greenhouse")
-                || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
-        }
-        AnalysisKind::Ancova(spec) => {
-            matches!(
-                key,
-                "response_column" | "group_column" | "covariate_columns" | "ss_type" | "test_homogeneity_of_slopes" | "compute_effect_sizes"
-            ) || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
-        }
-        AnalysisKind::FactorialAnova(spec) => {
-            matches!(
-                key,
-                "three_way"
-                    | "multifactor_columns"
-                    | "response_column"
-                    | "max_interaction_order"
-                    | "ss_type"
-                    | "repeated_measures"
-                    | "mixed_effects_reml"
-                    | "df_method"
-                    | "residual_covariance"
-                    | "fit_reml_on_missing"
-                    | "compute_effect_sizes"
-                    | "sphericity_correction"
-                    | "reml_zero_variance_policy"
-                    | "control_factor"
-                    | "comparison_family_mode"
-                    | "preselected_pairs"
-                    | "swap_direction"
-                    | "heteroscedasticity_test"
-                    | "formula"
-                    | "three_way_rm_factors"
-                    | "emit_consolidated_data_tab"
-            ) || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
-        }
-        AnalysisKind::NestedComparison(spec) => {
-            matches!(key, "two_group_t_test" | "df_method") || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
-        }
-        AnalysisKind::Contingency(c) => {
-            matches!(
-                key,
-                "method"
-                    | "compute_odds_and_risk_ratios"
-                    | "compute_sensitivity_specificity"
-                    | "compute_phi_and_cramers_v"
-                    | "expected_proportions"
-                    | "null_proportion"
-            ) || (matches!(c.method, ContingencyMethod::PearsonChiSquare { .. }) && key == "yates_continuity")
-                || (matches!(c.method, ContingencyMethod::CohenKappa { .. }) && key == "weighting")
-        }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
-            matches!(
-                key,
-                "log_rank_mantel_cox"
-                    | "gehan_breslow_wilcoxon"
-                    | "trend_test"
-                    | "asymmetrical_greenwood_ci"
-                    | "mv_time_column"
-                    | "mv_status_column"
-                    | "mv_group_column"
-                    | "event_code"
-                    | "censored_code"
-                    | "treat_other_as"
-                    | "ratio_median_ci"
-                    | "mv_status_columns"
-                    | "mv_group_columns"
-            ) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
-        }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => {
-            matches!(
-                key,
-                "time_column"
-                    | "status_column"
-                    | "predictor_columns"
-                    | "reference_levels"
-                    | "tie_method"
-                    | "formula"
-                    | "covariate_profiles"
-                    | "nested_comparison"
-                    | "emit_cox_snell_residuals"
-                    | "ci_method"
-                    | "event_code"
-                    | "censored_code"
-                    | "treat_other_as"
-            )
-        }
-        AnalysisKind::RocCurve(_) => key == "ci_method",
-        AnalysisKind::GeneralizedLinearModel(_) => {
-            matches!(
-                key,
-                "family"
-                    | "response_column"
-                    | "predictor_columns"
-                    | "reference_levels"
-                    | "compute_vif"
-                    | "formula"
-                    | "nested_comparison"
-                    | "weights"
-                    | "dispersion_mode"
-                    | "classification_cutoff"
-                    | "ci_method"
-                    | "emit_influence_diagnostics"
-            )
-        }
-        AnalysisKind::Multivariate(mv) => is_key_allowed_for_multivariate(mv, key, allow_ui_update_compat),
-        AnalysisKind::PValueStack(_) => matches!(key, "method" | "threshold" | "column"),
-        AnalysisKind::PowerAnalysis(_) => matches!(
-            key,
-            "family"
-                | "solve_target"
-                | "tail_mode"
-                | "two_tailed"
-                | "alpha"
-                | "target_power"
-                | "sample_size"
-                | "sample_size_group2"
-                | "allocation_ratio"
-                | "effect"
-                | "effect_size"
-                | "chi_square_df"
-                | "two_proportions_mode"
-                | "continuity_correction"
-                | "correlation_method"
-                | "info_sheet_id"
-                | "num_groups"
-                | "survival_method"
-                | "target_events"
-                | "event_prob_group1"
-                | "event_prob_group2"
-        ),
-        AnalysisKind::SimpleLogisticRegression(_) => {
-            matches!(key, "emit_row_classification" | "confidence_bands" | "classification_cutoff" | "plot_x_min" | "plot_x_max" | "plot_segments")
-        }
-        AnalysisKind::LeveneTest(_) => key == "center",
-        AnalysisKind::FrequencyDistribution(_) => matches!(
-            key,
-            "binning_rule"
-                | "binning"
-                | "bin_width"
-                | "first_bin_center"
-                | "last_bin_center"
-                | "output_mode"
-                | "output"
-                | "overlay_gaussian"
-                | "aggregation"
-                | "create_histogram_graph"
-        ),
-        AnalysisKind::Manova(_) => matches!(key, "group_column" | "response_columns"),
-        AnalysisKind::CompetingRisks(_) => matches!(
-            key,
-            "time_column"
-                | "status_column"
-                | "group_column"
-                | "censored_code"
-                | "primary_event_code"
-                | "competing_event_code"
-                | "gray_rho"
-                | "log_log_ci"
-        ),
-        AnalysisKind::CochranMantelHaenszel(_) => {
-            matches!(key, "continuity_correction" | "exposure_column" | "outcome_column" | "stratum_column" | "count_column")
-        }
-        AnalysisKind::Transform(_)
-        | AnalysisKind::FitSplineLowess(_)
-        | AnalysisKind::AreaUnderCurve(_)
-        | AnalysisKind::RowStatistics(_)
-        | AnalysisKind::FractionOfTotal(_)
-        | AnalysisKind::CurveCalculus(_)
-        | AnalysisKind::MonteCarloSimulation(_)
-        | AnalysisKind::LinearRegression(_)
-        | AnalysisKind::NonlinearRegression(_)
-        | AnalysisKind::ImportedSnapshot(_) => false,
-    }
-}
-
 fn is_key_allowed_for_multivariate(mv: &MultivariateSpec, key: &str, allow_ui_update_compat: bool) -> bool {
     match mv {
         MultivariateSpec::Pca { .. } => {
@@ -3637,39 +3181,28 @@ fn is_key_allowed_for_multivariate(mv: &MultivariateSpec, key: &str, allow_ui_up
 
 fn validate_xy_glm_params(xy: &XyTable, selected_data_sets: &[usize], glm: &GlmSpec) -> Result<(), EngineError> {
     if xy.y_subcolumn_mode.is_pre_summarized() {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            "XY GLM requires raw replicate or single-Y values rather than pre-summarized statistics",
-        ));
+        return Err(bad_input("XY GLM requires raw replicate or single-Y values rather than pre-summarized statistics"));
     }
     for &idx in selected_data_sets {
         if idx >= xy.data_sets.len() {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("selected dataset index {idx} out of range for XY table with {} Y data sets", xy.data_sets.len()),
-            ));
+            return Err(bad_input(format!("selected dataset index {idx} out of range for XY table with {} Y data sets", xy.data_sets.len())));
         }
     }
     if glm.response_column >= xy.data_sets.len() {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("GLM `response_column` {} out of range for XY table with {} Y data sets", glm.response_column, xy.data_sets.len()),
-        ));
+        return Err(bad_input(format!(
+            "GLM `response_column` {} out of range for XY table with {} Y data sets",
+            glm.response_column,
+            xy.data_sets.len()
+        )));
     }
     if let [only_ds] = selected_data_sets
         && glm.response_column != 0
         && glm.response_column != *only_ds
     {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("GLM `response_column` {} does not match selected XY dataset {}", glm.response_column, only_ds),
-        ));
+        return Err(bad_input(format!("GLM `response_column` {} does not match selected XY dataset {}", glm.response_column, only_ds)));
     }
     if selected_data_sets.len() > 1 && !selected_data_sets.contains(&glm.response_column) {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("GLM `response_column` {} must be included in `selected_data_sets`", glm.response_column),
-        ));
+        return Err(bad_input(format!("GLM `response_column` {} must be included in `selected_data_sets`", glm.response_column)));
     }
     if glm.predictor_columns.is_empty() {
         return Err(EngineError::with_code(ErrorCode::InsufficientData, "XY GLM requires one X predictor column in `predictor_columns`"));
@@ -3677,11 +3210,11 @@ fn validate_xy_glm_params(xy: &XyTable, selected_data_sets: &[usize], glm: &GlmS
     let max_pred_space = xy.data_sets.len().max(2);
     for &pc in &glm.predictor_columns {
         if pc >= max_pred_space {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("GLM predictor column {pc} out of range for XY table")));
+            return Err(bad_input(format!("GLM predictor column {pc} out of range for XY table")));
         }
     }
     if !matches!(glm.predictor_columns.as_slice(), &[pc] if pc < 2) {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "XY GLM supports a single X predictor (`predictor_columns: [0]` or `[1]`)"));
+        return Err(bad_input("XY GLM supports a single X predictor (`predictor_columns: [0]` or `[1]`)"));
     }
     Ok(())
 }
@@ -4097,7 +3630,7 @@ fn resolve_fit_shorthand(
                 if !suggestions.is_empty() {
                     remediation = format!("Did you mean: {}? {remediation}", suggestions.join(", "));
                 }
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown analysis kind or equation `{other}`"))
+                return Err(bad_input(format!("unknown analysis kind or equation `{other}`"))
                     .with_remediation(remediation)
                     .with_details(json!({ "pointer": "/kind", "kind": other, "suggestions": suggestions })));
             }
@@ -4117,97 +3650,8 @@ fn resolve_fit_shorthand(
 }
 
 fn suggest_analysis_kinds(raw: &str) -> Vec<String> {
-    const KNOWN_SHORTHANDS: &[&str] = &[
-        "unpaired_t",
-        "welch_t",
-        "paired_t",
-        "ratio_paired_t",
-        "one_sample_ratio_t",
-        "lognormal_t",
-        "lognormal_welch_t",
-        "mann_whitney",
-        "wilcoxon",
-        "paired_sign_test",
-        "kolmogorov_smirnov",
-        "one_sample_t",
-        "one_sample_wilcoxon",
-        "one_way_anova",
-        "welch_anova",
-        "rm_one_way_anova",
-        "lognormal_one_way_anova",
-        "lognormal_welch_anova",
-        "lognormal_rm_anova",
-        "kruskal_wallis",
-        "friedman",
-        "two_way_anova",
-        "three_way_anova",
-        "descriptive",
-        "normality",
-        "rout",
-        "grubbs",
-        "nested_t",
-        "nested_anova",
-        "multiple_row_t_tests",
-        "bland_altman",
-        "passing_bablok",
-        "pvalue_stack",
-        "power",
-        "monte_carlo",
-        "levene",
-        "levene_mean",
-        "contingency",
-        "chi_square",
-        "fisher_exact",
-        "barnard_exact",
-        "cohen_kappa",
-        "fleiss_kappa",
-        "kaplan_meier",
-        "cox_ph",
-        "roc",
-        "linear_glm",
-        "logistic_glm",
-        "poisson_glm",
-        "pca",
-        "correlation",
-        "kendall",
-        "kendall_tau_b",
-        "ancova",
-        "clustering",
-        "multiple_imputation",
-        "manova",
-        "competing_risks",
-        "cmh",
-        "cochran_mantel_haenszel",
-        "linear",
-        "deming",
-        "4pl",
-        "4pl_inhibitor",
-        "3pl",
-        "3pl_inhibitor",
-        "one_site_binding",
-        "math",
-        "normalize",
-        "remove_baseline",
-        "transpose",
-        "prune_rows",
-        "select_and_transform",
-        "simulate",
-        "random_sample",
-        "fit_spline_lowess",
-        "spline",
-        "akima",
-        "smoothing_spline",
-        "lowess",
-        "point_to_point",
-        "auc",
-        "area_under_curve",
-        "transform.auc",
-        "row_statistics",
-        "fraction_of_total",
-        "curve_calculus",
-    ];
     let eqs = list_builtin_equations();
-    let all_candidates = KNOWN_SHORTHANDS.iter().copied().chain(eqs.iter().map(|eq| eq.id.as_str()));
+    let all_candidates = ALL_ANALYSIS_DESCRIPTORS.iter().flat_map(|d| d.shorthands.iter().copied()).chain(eqs.iter().map(|eq| eq.id.as_str()));
     super::fuzzy_suggest(raw, '_', all_candidates, 3)
 }
 
@@ -4234,101 +3678,33 @@ fn map_canonical_kind_fields(params: &Value, kind: &AnalysisKind) -> Value {
     Value::Object(out)
 }
 
+/// Keys accepted for an analysis kind that live in custom override handlers rather than direct struct fields on the serialized variant.
+const NON_DIRECT_STRUCT_KEYS: &[&str] = &[
+    "one_tailed",
+    "hypothetical",
+    "as_fraction",
+    "geisser_greenhouse",
+    "yates_continuity",
+    "q_percent",
+    "fdr_q_percent",
+    "alternative_equation_id",
+    "band_log_spacing",
+    "two_tailed",
+    "effect_size",
+    "binning",
+    "bin_width",
+    "output",
+    "report_confidence_intervals",
+    "alpha",
+    "control_column",
+    "selected_pairs",
+    "deming",
+    "spearman",
+    "k_clusters",
+];
+
 fn is_omitted_optional_field(kind: &AnalysisKind, key: &str) -> bool {
-    match kind {
-        AnalysisKind::Transform(TransformAnalysisSpec::Math { .. }) => {
-            matches!(key, "pharmacology_preset" | "interchange_xy" | "zero_x_substitute" | "asymmetric_ci_policy")
-        }
-        AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { .. }) => {
-            matches!(key, "baseline_kind" | "retain_unselected_columns")
-        }
-        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { .. }) => matches!(
-            key,
-            "derived_columns"
-                | "complete_rows_only"
-                | "subject_column"
-                | "row_title_column"
-                | "contingency_count_column"
-                | "include_variable_name_prefixes"
-        ),
-        AnalysisKind::Transform(TransformAnalysisSpec::Simulate { .. }) => key == "simulation_mode",
-        AnalysisKind::DescriptiveStats(_) => {
-            matches!(key, "normality_only" | "emit_qq_tabs" | "visible_metrics" | "significant_digits" | "save_as_default")
-        }
-        AnalysisKind::MultipleRowTTests(_) => key == "lognormal_mode",
-        AnalysisKind::FactorialAnova(_) => matches!(
-            key,
-            "sphericity_correction"
-                | "reml_zero_variance_policy"
-                | "control_factor"
-                | "comparison_family_mode"
-                | "preselected_pairs"
-                | "swap_direction"
-                | "heteroscedasticity_test"
-                | "formula"
-                | "three_way_rm_factors"
-                | "emit_consolidated_data_tab"
-        ),
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. }) => {
-            matches!(key, "event_code" | "censored_code" | "treat_other_as" | "ratio_median_ci" | "mv_status_columns" | "mv_group_columns")
-        }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => matches!(
-            key,
-            "formula"
-                | "covariate_profiles"
-                | "nested_comparison"
-                | "emit_cox_snell_residuals"
-                | "ci_method"
-                | "event_code"
-                | "censored_code"
-                | "treat_other_as"
-        ),
-        AnalysisKind::GeneralizedLinearModel(_) => matches!(
-            key,
-            "formula" | "nested_comparison" | "weights" | "dispersion_mode" | "classification_cutoff" | "ci_method" | "emit_influence_diagnostics"
-        ),
-        AnalysisKind::BlandAltman(_) => key == "xy_compare_x_vs_y",
-        AnalysisKind::Contingency(_) => matches!(key, "expected_proportions" | "null_proportion"),
-        AnalysisKind::Multivariate(MultivariateSpec::Pca { .. }) => {
-            matches!(key, "pcr_outcome_column" | "retention_rule" | "emit_extra_matrices")
-        }
-        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. }) => key == "method",
-        AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. }) => {
-            matches!(key, "k_sweep_max" | "consensus_optimal_k" | "kmeans_algorithm" | "cluster_direction" | "cut_height" | "emit_anova_tab")
-        }
-        AnalysisKind::LinearRegression(_) => matches!(
-            key,
-            "fixed_point" | "plot_x_min" | "plot_x_max" | "plot_segments" | "standard_addition" | "extend_line_to_x_intercept" | "deming_error"
-        ),
-        AnalysisKind::FitSplineLowess(_) => matches!(key, "smoothing_knots" | "smoothing_df" | "lowess_fraction" | "plot_x_min" | "plot_x_max"),
-        AnalysisKind::AreaUnderCurve(_) => matches!(key, "x_min" | "x_max"),
-        AnalysisKind::RowStatistics(_) => key == "upper_percentile",
-        AnalysisKind::MonteCarloSimulation(_) => {
-            matches!(key, "downstream_result_sheet_id" | "tracked_scalars" | "hit_rules" | "exclude_flagged_fits")
-        }
-        AnalysisKind::NonlinearRegression(_) => matches!(
-            key,
-            "flag_r_squared_below"
-                | "identifiability_mode"
-                | "show_standard_errors"
-                | "comparison_question"
-                | "comparison_method"
-                | "summary_parameter"
-                | "output_significant_digits"
-                | "fit_flag_rules"
-                | "relational_constraints"
-                | "plot_distribution"
-                | "emit_extra_gof"
-        ),
-        AnalysisKind::PowerAnalysis(_) => {
-            matches!(key, "info_sheet_id" | "survival_method" | "target_events" | "event_prob_group1" | "event_prob_group2")
-        }
-        AnalysisKind::SimpleLogisticRegression(_) => matches!(key, "plot_x_min" | "plot_x_max" | "plot_segments"),
-        AnalysisKind::Manova(_) => matches!(key, "group_column" | "response_columns"),
-        AnalysisKind::CompetingRisks(_) => matches!(key, "time_column" | "status_column" | "group_column" | "competing_event_code"),
-        AnalysisKind::CochranMantelHaenszel(_) => matches!(key, "exposure_column" | "outcome_column" | "stratum_column" | "count_column"),
-        _ => false,
-    }
+    !NON_DIRECT_STRUCT_KEYS.contains(&key) && is_key_allowed_for_kind(kind, key, KeyValidationMode::Create)
 }
 
 const NULLABLE_KIND_FIELDS: &[&str] = &[
@@ -4473,7 +3849,6 @@ const INTEGER_OR_INT_VEC_FIELDS: &[&str] = &[
     "row_title_column",
     "contingency_count_column",
     "control_factor",
-    "group_column",
     "response_columns",
     "exposure_column",
     "outcome_column",
@@ -4535,13 +3910,10 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
             if let Some((x0, y0)) = spec.fixed_point
                 && (!x0.is_finite() || !y0.is_finite())
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`fixed_point` coordinates (x0, y0) must be finite numbers"));
+                return Err(bad_input("`fixed_point` coordinates (x0, y0) must be finite numbers"));
             }
             if spec.deming_error.resolved_lambda().is_none() {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    "`deming_error` standard deviations and variance ratio lambda must be finite and strictly positive",
-                ));
+                return Err(bad_input("`deming_error` standard deviations and variance ratio lambda must be finite and strictly positive"));
             }
         }
         AnalysisKind::TwoGroupComparison(spec) => {
@@ -4596,7 +3968,7 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
         AnalysisKind::PValueStack(spec) => {
             apply_enum_field(norm, "method", &mut spec.method, "P-value stack `method`")?;
             if !spec.threshold.is_finite() || spec.threshold <= 0.0 || spec.threshold >= 1.0 {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`threshold` (`alpha` / `Q`) must be a finite number strictly in (0, 1)"));
+                return Err(bad_input("`threshold` (`alpha` / `Q`) must be a finite number strictly in (0, 1)"));
             }
         }
         AnalysisKind::FitSplineLowess(spec) => {
@@ -4646,9 +4018,7 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
                 apply_multiplicity_override(multiplicity, norm, true, true)?;
             }
             SurvivalAnalysisSpec::CoxProportionalHazards { reference_levels, tie_method, ci_method, treat_other_as, .. } => {
-                if let Some(rl) = norm.get("reference_levels") {
-                    *reference_levels = if rl.is_null() { Vec::new() } else { parse_reference_levels(rl)? };
-                }
+                apply_reference_levels(norm, reference_levels)?;
                 apply_enum_field(norm, "tie_method", tie_method, "Cox `tie_method`")?;
                 apply_enum_field(norm, "ci_method", ci_method, "Cox `ci_method`")?;
                 apply_enum_field(norm, "treat_other_as", treat_other_as, "Cox `treat_other_as`")?;
@@ -4661,9 +4031,7 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
             apply_enum_field(norm, "family", &mut spec.family, "GLM `family`")?;
             apply_enum_field(norm, "dispersion_mode", &mut spec.dispersion_mode, "GLM `dispersion_mode`")?;
             apply_enum_field(norm, "ci_method", &mut spec.ci_method, "GLM `ci_method`")?;
-            if let Some(rl) = norm.get("reference_levels") {
-                spec.reference_levels = if rl.is_null() { Vec::new() } else { parse_reference_levels(rl)? };
-            }
+            apply_reference_levels(norm, &mut spec.reference_levels)?;
         }
         AnalysisKind::Multivariate(spec) => apply_multivariate_custom_overrides(spec, norm)?,
         AnalysisKind::NonlinearRegression(spec) => apply_nonlinear_custom_overrides(spec, norm)?,
@@ -4688,9 +4056,20 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
             apply_enum_field(norm, "aggregation", &mut spec.aggregation, "FrequencyDistribution `aggregation`")?;
         }
         AnalysisKind::CompetingRisks(spec) if !spec.gray_rho.is_finite() || spec.gray_rho < 0.0 => {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`gray_rho` must be finite and >= 0"));
+            return Err(bad_input("`gray_rho` must be finite and >= 0"));
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn norm_alnum_lower(raw: &str) -> String {
+    raw.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+fn apply_reference_levels(norm: &Value, target: &mut Vec<(usize, String)>) -> Result<(), EngineError> {
+    if let Some(rl) = norm.get("reference_levels") {
+        *target = if rl.is_null() { Vec::new() } else { parse_reference_levels(rl)? };
     }
     Ok(())
 }
@@ -4700,8 +4079,7 @@ fn parse_curve_calculus_op(val: &Value) -> Result<CurveCalculusOp, EngineError> 
         return deserialize_strict(val, "/operation");
     }
     if let Some(raw) = val.as_str() {
-        let norm: String = raw.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-        match norm.as_str() {
+        match norm_alnum_lower(raw).as_str() {
             "firstderivative" | "derivative" | "first" | "dydx" => return Ok(CurveCalculusOp::FirstDerivative),
             "secondderivative" | "second" | "d2ydx2" => return Ok(CurveCalculusOp::SecondDerivative),
             "cumulativeintegral" | "integral" => return Ok(CurveCalculusOp::CumulativeIntegral { baseline: 0.0 }),
@@ -4741,7 +4119,7 @@ fn apply_transform_custom_overrides(spec: &mut TransformAnalysisSpec, norm: &Val
         }
         TransformAnalysisSpec::PruneRows { every_k_rows, .. } => {
             if *every_k_rows == 0 {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`every_k_rows` must be >= 1"));
+                return Err(bad_input("`every_k_rows` must be >= 1"));
             }
         }
         TransformAnalysisSpec::SelectAndTransform { target_archetype, derived_columns, .. } => {
@@ -4754,17 +4132,15 @@ fn apply_transform_custom_overrides(spec: &mut TransformAnalysisSpec, norm: &Val
         }
         TransformAnalysisSpec::RandomSample { sample_size, .. } => {
             if *sample_size == 0 {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`sample_size` must be >= 1"));
+                return Err(bad_input("`sample_size` must be >= 1"));
             }
         }
         TransformAnalysisSpec::Simulate { row_count, replicates, parameters, .. } => {
             if *row_count == 0 {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`row_count` must be >= 1").with_details(json!({ "pointer": "/row_count" })));
+                return Err(bad_input("`row_count` must be >= 1").with_details(json!({ "pointer": "/row_count" })));
             }
             if *replicates == 0 {
-                return Err(
-                    EngineError::with_code(ErrorCode::BadInput, "`replicates` must be >= 1").with_details(json!({ "pointer": "/replicates" }))
-                );
+                return Err(bad_input("`replicates` must be >= 1").with_details(json!({ "pointer": "/replicates" })));
             }
             if let Some(p_val) = norm.get("parameters")
                 && !p_val.is_null()
@@ -4790,7 +4166,7 @@ fn apply_contingency_custom_overrides(spec: &mut ContingencySpec, norm: &Value) 
     if let Some(p0) = spec.null_proportion
         && (p0 <= 0.0 || p0 >= 1.0)
     {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`null_proportion` must lie strictly in (0, 1)"));
+        return Err(bad_input("`null_proportion` must lie strictly in (0, 1)"));
     }
     if let Some(ep_val) = norm.get("expected_proportions") {
         spec.expected_proportions = parse_opt_expected_proportions(ep_val)?;
@@ -4800,18 +4176,15 @@ fn apply_contingency_custom_overrides(spec: &mut ContingencySpec, norm: &Value) 
 
 fn parse_selected_pairs_json(val: &Value) -> Result<Vec<(usize, usize)>, EngineError> {
     let Some(arr) = val.as_array() else {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`selected_pairs` must be an array of [col_a, col_b] integer pairs"));
+        return Err(bad_input("`selected_pairs` must be an array of [col_a, col_b] integer pairs"));
     };
     let mut pairs = Vec::with_capacity(arr.len());
     for (idx, item) in arr.iter().enumerate() {
         let Some(pair) = item.as_array() else {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("`selected_pairs[{idx}]` must be a two-element array [col_a, col_b]")));
+            return Err(bad_input(format!("`selected_pairs[{idx}]` must be a two-element array [col_a, col_b]")));
         };
         let [first, second] = pair.as_slice() else {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("`selected_pairs[{idx}]` must contain exactly 2 indices, got {}", pair.len()),
-            ));
+            return Err(bad_input(format!("`selected_pairs[{idx}]` must contain exactly 2 indices, got {}", pair.len())));
         };
         let a = parse_usize_json_value(first, "selected_pairs")?;
         let b = parse_usize_json_value(second, "selected_pairs")?;
@@ -4842,20 +4215,14 @@ fn apply_multiplicity_override(
             *mult = parsed;
         } else if m_val.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("dunnett")) {
             if !allow_control_column {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`Dunnett` is not supported for this analysis kind"));
+                return Err(bad_input("`Dunnett` is not supported for this analysis kind"));
             }
             mult.method = MultiplicityMethod::Dunnett { control_column: 0 };
             mult.control_column = None;
             mult.selected_pairs = None;
-        } else if m_val.as_str().is_some_and(|s| {
-            let k: String = s.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-            matches!(k.as_str(), "holm" | "holmbonferroni")
-        }) {
+        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "holm" | "holmbonferroni")) {
             mult.method = MultiplicityMethod::HolmBonferroni;
-        } else if m_val.as_str().is_some_and(|s| {
-            let k: String = s.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-            matches!(k.as_str(), "duncan" | "duncanmrt" | "duncanmultiplerange")
-        }) {
+        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "duncan" | "duncanmrt" | "duncanmultiplerange")) {
             mult.method = MultiplicityMethod::Duncan;
             mult.control_column = None;
             mult.selected_pairs = None;
@@ -4870,12 +4237,12 @@ fn apply_multiplicity_override(
         }
     }
     if !allow_control_column && matches!(mult.method, MultiplicityMethod::Dunnett { .. }) {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`Dunnett` is not supported for this analysis kind"));
+        return Err(bad_input("`Dunnett` is not supported for this analysis kind"));
     }
     let has_non_null_ctrl = params.get("control_column").is_some_and(|v| !v.is_null());
     let has_non_null_pairs = params.get("selected_pairs").is_some_and(|v| !v.is_null());
     if has_non_null_ctrl && has_non_null_pairs {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`control_column` and `selected_pairs` are mutually exclusive"));
+        return Err(bad_input("`control_column` and `selected_pairs` are mutually exclusive"));
     }
     if let MultiplicityMethod::Dunnett { ref mut control_column } = mult.method {
         apply_usize_field(params, "control_column", control_column)?;
@@ -4884,13 +4251,12 @@ fn apply_multiplicity_override(
         if ctrl_val.is_null() {
             mult.control_column = None;
         } else if !allow_control_column {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`control_column` is not supported for this analysis kind"));
+            return Err(bad_input("`control_column` is not supported for this analysis kind"));
         } else if MultiplicitySpec::supports_control_column(mult.method) {
             mult.control_column = Some(parse_usize_json_value(ctrl_val, "control_column")?);
             mult.selected_pairs = None;
         } else {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
+            return Err(bad_input(
                 "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
             ));
         }
@@ -4899,14 +4265,13 @@ fn apply_multiplicity_override(
         if pairs_val.is_null() {
             mult.selected_pairs = None;
         } else if !allow_selected_pairs {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`selected_pairs` is not supported for this analysis kind"));
+            return Err(bad_input("`selected_pairs` is not supported for this analysis kind"));
         } else if MultiplicitySpec::supports_selected_pairs(mult.method) {
             let pairs = parse_selected_pairs_json(pairs_val)?;
             mult.selected_pairs = Some(pairs);
             mult.control_column = None;
         } else {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
+            return Err(bad_input(
                 "`selected_pairs` is only supported for Bonferroni, Sidak, HolmBonferroni, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
             ));
         }
@@ -4924,7 +4289,7 @@ fn apply_multivariate_custom_overrides(spec: &mut MultivariateSpec, norm: &Value
             if let Some(k) = *k_means_k
                 && k < 2
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`k_means_k` must be >= 2"));
+                return Err(bad_input("`k_means_k` must be >= 2"));
             }
             apply_enum_field(norm, "distance", distance, "cluster `distance`")?;
             apply_enum_field(norm, "linkage", linkage, "cluster `linkage`")?;
@@ -4933,15 +4298,15 @@ fn apply_multivariate_custom_overrides(spec: &mut MultivariateSpec, norm: &Value
             if let Some(k_max) = *k_sweep_max
                 && k_max < 2
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`k_sweep_max` must be >= 2"));
+                return Err(bad_input("`k_sweep_max` must be >= 2"));
             }
         }
         MultivariateSpec::MultipleImputation { imputations_m, max_iters, .. } => {
             if !(2..=50).contains(imputations_m) {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`imputations_m` must be in 2..=50"));
+                return Err(bad_input("`imputations_m` must be in 2..=50"));
             }
             if !(1..=100).contains(max_iters) {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "`max_iters` must be in 1..=100"));
+                return Err(bad_input("`max_iters` must be in 1..=100"));
             }
         }
         MultivariateSpec::Pca { retention_rule, .. } => {
@@ -4951,18 +4316,13 @@ fn apply_multivariate_custom_overrides(spec: &mut MultivariateSpec, norm: &Value
             if let Some(m_val) = norm.get("method") {
                 if m_val.is_null() {
                     *method = None;
-                } else if let Some(raw) = m_val.as_str() {
-                    let norm_str: String = raw.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-                    let parsed = match norm_str.as_str() {
-                        "pearson" | "r" => CorrelationMethod::Pearson,
-                        "spearman" | "spearmanrank" | "rho" => CorrelationMethod::Spearman,
-                        "kendall" | "kendalltaub" | "taub" => CorrelationMethod::KendallTauB,
+                } else {
+                    let parsed = match m_val.as_str().map(norm_alnum_lower).as_deref() {
+                        Some("pearson" | "r") => CorrelationMethod::Pearson,
+                        Some("spearman" | "spearmanrank" | "rho") => CorrelationMethod::Spearman,
+                        Some("kendall" | "kendalltaub" | "taub") => CorrelationMethod::KendallTauB,
                         _ => parse_serde_enum(m_val, "correlation `method`")?,
                     };
-                    *method = Some(parsed);
-                    *spearman_rank = parsed == CorrelationMethod::Spearman;
-                } else {
-                    let parsed: CorrelationMethod = parse_serde_enum(m_val, "correlation `method`")?;
                     *method = Some(parsed);
                     *spearman_rank = parsed == CorrelationMethod::Spearman;
                 }
@@ -4987,7 +4347,7 @@ fn apply_nonlinear_custom_overrides(spec: &mut NonlinearFitSpec, norm: &Value) -
     }
     let q_override = match (opt_f64_checked(norm, "q_percent")?, opt_f64_checked(norm, "fdr_q_percent")?) {
         (Some(q), Some(fdr_q)) if (q - fdr_q).abs() > 1e-12 => {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "conflicting `q_percent` and `fdr_q_percent` values supplied"));
+            return Err(bad_input("conflicting `q_percent` and `fdr_q_percent` values supplied"));
         }
         (Some(q), _) | (None, Some(q)) => Some(q),
         (None, None) => None,
@@ -4999,7 +4359,7 @@ fn apply_nonlinear_custom_overrides(spec: &mut NonlinearFitSpec, norm: &Value) -
     }
     let _ = opt_bool_checked(norm, "band_log_spacing")?;
     if spec.max_iters == 0 {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`max_iters` must be >= 1"));
+        return Err(bad_input("`max_iters` must be >= 1"));
     }
     if let Some(rules_val) = norm.get("parameter_rules") {
         spec.parameter_rules = parse_parameter_rules(rules_val)?;
@@ -5082,18 +4442,14 @@ const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
 fn parse_auc_baseline_value(val: &Value) -> Result<AucBaseline, EngineError> {
     if let Some(num) = val.as_f64() {
         if !num.is_finite() {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "AUC `baseline` value must be finite"));
+            return Err(bad_input("AUC `baseline` value must be finite"));
         }
         return Ok(AucBaseline::Fixed { value: num });
     }
     if let Some(raw) = val.as_str() {
-        let norm: String = raw.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-        return match norm.as_str() {
+        return match norm_alnum_lower(raw).as_str() {
             "firstpoint" => Ok(AucBaseline::FirstPoint),
-            _ => Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("unknown AUC `baseline` string `{raw}` (expected a finite number, `first_point`, or `{{mode, value?}}`)"),
-            )),
+            _ => Err(bad_input(format!("unknown AUC `baseline` string `{raw}` (expected a finite number, `first_point`, or `{{mode, value?}}`)"))),
         };
     }
     if let Some(obj) = val.as_object() {
@@ -5102,7 +4458,7 @@ fn parse_auc_baseline_value(val: &Value) -> Result<AucBaseline, EngineError> {
             if let AucBaseline::Fixed { value } = parsed
                 && !value.is_finite()
             {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "AUC `baseline` value must be finite"));
+                return Err(bad_input("AUC `baseline` value must be finite"));
             }
             return Ok(parsed);
         }
@@ -5116,7 +4472,7 @@ fn parse_auc_baseline_value(val: &Value) -> Result<AucBaseline, EngineError> {
             }
             let fixed: LegacyFixedBaseline = deserialize_strict(fixed_val, "/baseline/Fixed")?;
             if !fixed.value.is_finite() {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "AUC `baseline` value must be finite"));
+                return Err(bad_input("AUC `baseline` value must be finite"));
             }
             return Ok(AucBaseline::Fixed { value: fixed.value });
         }
@@ -5127,20 +4483,19 @@ fn parse_auc_baseline_value(val: &Value) -> Result<AucBaseline, EngineError> {
             return Ok(AucBaseline::FirstPoint);
         }
     }
-    Err(EngineError::with_code(
-        ErrorCode::BadInput,
+    Err(bad_input(
         "invalid AUC `baseline`: expected a finite number, `\"first_point\"`, `{\"mode\": \"fixed\", \"value\": <f64>}`, or `{\"mode\": \"first_point\"}`",
     ))
 }
 
 fn parse_derived_column_assignment(raw: &str) -> Result<DerivedColumnFormula, EngineError> {
     let Some((lhs, rhs)) = raw.split_once('=') else {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("derived column string `{raw}` must have `Title = formula` format")));
+        return Err(bad_input(format!("derived column string `{raw}` must have `Title = formula` format")));
     };
     let title = lhs.trim();
     let formula = rhs.trim();
     if title.is_empty() || formula.is_empty() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("derived column `{raw}` must specify non-empty title and formula")));
+        return Err(bad_input(format!("derived column `{raw}` must specify non-empty title and formula")));
     }
     Ok(DerivedColumnFormula::new(title, formula))
 }
@@ -5151,13 +4506,13 @@ fn parse_derived_column_object(map: &Map<String, Value>) -> Result<DerivedColumn
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "derived column entry requires non-empty string `title`"))?;
+        .ok_or_else(|| bad_input("derived column entry requires non-empty string `title`"))?;
     let formula = map
         .get("formula")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "derived column entry requires non-empty string `formula`"))?;
+        .ok_or_else(|| bad_input("derived column entry requires non-empty string `formula`"))?;
     Ok(DerivedColumnFormula::new(title, formula))
 }
 
@@ -5178,10 +4533,7 @@ fn parse_derived_columns_value(val: &Value) -> Result<Vec<DerivedColumnFormula>,
                     Value::String(s) => out.push(parse_derived_column_assignment(s)?),
                     Value::Object(map) => out.push(parse_derived_column_object(map)?),
                     _ => {
-                        return Err(EngineError::with_code(
-                            ErrorCode::BadInput,
-                            "`derived_columns` array entries must be `Title = formula` strings or `{title, formula}` objects",
-                        ));
+                        return Err(bad_input("`derived_columns` array entries must be `Title = formula` strings or `{title, formula}` objects"));
                     }
                 }
             }
@@ -5198,15 +4550,15 @@ fn parse_derived_columns_value(val: &Value) -> Result<Vec<DerivedColumnFormula>,
                     .as_str()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "derived column map values must be non-empty formula strings"))?;
+                    .ok_or_else(|| bad_input("derived column map values must be non-empty formula strings"))?;
                 if title.is_empty() {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, "derived column title cannot be empty"));
+                    return Err(bad_input("derived column title cannot be empty"));
                 }
                 out.push(DerivedColumnFormula::new(title, formula));
             }
             Ok(out)
         }
-        _ => Err(EngineError::with_code(ErrorCode::BadInput, "`derived_columns` must be an array, object, string, or null")),
+        _ => Err(bad_input("`derived_columns` must be an array, object, string, or null")),
     }
 }
 
@@ -5246,7 +4598,7 @@ fn patch_analysis_kind_fields(kind: &mut AnalysisKind, patch: &Value) -> Result<
             if v.is_null() {
                 if !is_nullable {
                     if STRICT_NON_NULL_USIZE_FIELDS.contains(&ks) {
-                        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`{ks}` must be a non-negative integer")));
+                        return Err(bad_input(format!("`{ks}` must be a non-negative integer")));
                     }
                     continue;
                 }
@@ -5264,8 +4616,8 @@ fn patch_analysis_kind_fields(kind: &mut AnalysisKind, patch: &Value) -> Result<
         }
     }
     if patched_any {
-        let updated: AnalysisKind = serde_json::from_value(current_json)
-            .map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid analysis parameter patch: {err}")))?;
+        let updated: AnalysisKind =
+            serde_json::from_value(current_json).map_err(|err| bad_input(format!("invalid analysis parameter patch: {err}")))?;
         *kind = updated;
     }
     Ok(())
@@ -5316,7 +4668,7 @@ fn parse_target_table_kind(val: &Value) -> Result<TableKind, EngineError> {
     if let Ok(parsed) = serde_json::from_value::<TableKind>(val.clone()) {
         return Ok(parsed);
     }
-    let raw = val.as_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`target_archetype` must be a valid TableKind"))?;
+    let raw = val.as_str().ok_or_else(|| bad_input("`target_archetype` must be a valid TableKind"))?;
     match raw.trim().to_ascii_lowercase().as_str() {
         "xy" => Ok(TableKind::Xy),
         "column" => Ok(TableKind::Column),
@@ -5326,44 +4678,37 @@ fn parse_target_table_kind(val: &Value) -> Result<TableKind, EngineError> {
         "parts_of_whole" | "partsofwhole" => Ok(TableKind::PartsOfWhole),
         "multiple_variables" | "multiplevariables" | "mv" => Ok(TableKind::MultipleVariables),
         "nested" => Ok(TableKind::Nested),
-        other => Err(EngineError::with_code(ErrorCode::BadInput, format!("invalid `target_archetype`: `{other}`"))),
+        other => Err(bad_input(format!("invalid `target_archetype`: `{other}`"))),
     }
 }
 
 fn parse_reference_levels(val: &Value) -> Result<Vec<(usize, String)>, EngineError> {
-    let arr = val
-        .as_array()
-        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`reference_levels` must be an array of `[column_index, level]` pairs"))?;
+    let arr = val.as_array().ok_or_else(|| bad_input("`reference_levels` must be an array of `[column_index, level]` pairs"))?;
     let mut out = Vec::with_capacity(arr.len());
     for (idx, item) in arr.iter().enumerate() {
         if let Some(pair) = item.as_array() {
             let [col_val, lvl_val] = pair.as_slice() else {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("`reference_levels[{idx}]` must be a `[column_index, level]` pair")));
+                return Err(bad_input(format!("`reference_levels[{idx}]` must be a `[column_index, level]` pair")));
             };
             let col = parse_usize_json_value(col_val, "reference_levels column")?;
             let lvl = lvl_val
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("`reference_levels[{idx}][1]` must be a non-empty string")))?;
+                .ok_or_else(|| bad_input(format!("`reference_levels[{idx}][1]` must be a non-empty string")))?;
             out.push((col, lvl.to_owned()));
         } else if let Some(obj) = item.as_object() {
-            let col_val = obj
-                .get("column")
-                .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("`reference_levels[{idx}]` missing `column` index")))?;
+            let col_val = obj.get("column").ok_or_else(|| bad_input(format!("`reference_levels[{idx}]` missing `column` index")))?;
             let col = parse_usize_json_value(col_val, "reference_levels column")?;
             let lvl = obj
                 .get("level")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("`reference_levels[{idx}]` missing non-empty `level`")))?;
+                .ok_or_else(|| bad_input(format!("`reference_levels[{idx}]` missing non-empty `level`")))?;
             out.push((col, lvl.to_owned()));
         } else {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("`reference_levels[{idx}]` must be `[column_index, level]` or `{{ column, level }}`"),
-            ));
+            return Err(bad_input(format!("`reference_levels[{idx}]` must be `[column_index, level]` or `{{ column, level }}`")));
         }
     }
     Ok(out)
@@ -5416,23 +4761,21 @@ fn parse_opt_expected_proportions(val: &Value) -> Result<Option<Vec<f64>>, Engin
     if val.is_null() {
         return Ok(None);
     }
-    let arr = val
-        .as_array()
-        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`expected_proportions` must be an array of non-negative numbers or null"))?;
+    let arr = val.as_array().ok_or_else(|| bad_input("`expected_proportions` must be an array of non-negative numbers or null"))?;
     if arr.is_empty() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`expected_proportions` must not be empty"));
+        return Err(bad_input("`expected_proportions` must not be empty"));
     }
     let mut out = Vec::with_capacity(arr.len());
     for (idx, item) in arr.iter().enumerate() {
         let num = item
             .as_f64()
             .filter(|x| x.is_finite() && *x >= 0.0)
-            .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("`expected_proportions[{idx}]` must be finite and >= 0")))?;
+            .ok_or_else(|| bad_input(format!("`expected_proportions[{idx}]` must be finite and >= 0")))?;
         out.push(num);
     }
     let sum: f64 = out.iter().sum();
     if !sum.is_finite() || sum <= 0.0 {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`expected_proportions` must have positive sum"));
+        return Err(bad_input("`expected_proportions` must have positive sum"));
     }
     Ok(Some(out))
 }
@@ -5446,15 +4789,15 @@ fn parse_p_value_format(val: &Value) -> Result<PValueFormat, EngineError> {
         Some("apa") => Ok(PValueFormat::Apa),
         Some("nejm") => Ok(PValueFormat::Nejm),
         Some("scientific") => Ok(PValueFormat::new_custom(4, Some(1.0))),
-        _ => Err(EngineError::with_code(ErrorCode::BadInput, "invalid `p_value_format`")),
+        _ => Err(bad_input("invalid `p_value_format`")),
     }
 }
 
 fn single_char(raw: &str, name: &str) -> Result<char, EngineError> {
     let mut chars = raw.chars();
-    let ch = chars.next().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("`{name}` cannot be empty")))?;
+    let ch = chars.next().ok_or_else(|| bad_input(format!("`{name}` cannot be empty")))?;
     if chars.next().is_some() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`{name}` must be a single character")));
+        return Err(bad_input(format!("`{name}` must be a single character")));
     }
     Ok(ch)
 }
@@ -5490,35 +4833,25 @@ fn parse_simulate_parameters_override(val: &Value) -> Result<Vec<(String, f64)>,
     if let Some(obj) = val.as_object() {
         let mut vec = Vec::with_capacity(obj.len());
         for (k, v) in obj {
-            let num = v
-                .as_f64()
-                .filter(|x| x.is_finite())
-                .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("parameter `{k}` must be numeric")))?;
+            let num = v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad_input(format!("parameter `{k}` must be numeric")))?;
             vec.push((k.clone(), num));
         }
         return Ok(vec);
     }
     if val.is_array() {
-        let pairs: Vec<(String, f64)> = serde_json::from_value(val.clone()).map_err(|_| {
-            EngineError::with_code(
-                ErrorCode::BadInput,
-                "`parameters` must be an object of numeric parameter overrides or an array of `[name, value]` pairs",
-            )
-        })?;
+        let pairs: Vec<(String, f64)> = serde_json::from_value(val.clone())
+            .map_err(|_| bad_input("`parameters` must be an object of numeric parameter overrides or an array of `[name, value]` pairs"))?;
         for (idx, (name, num)) in pairs.iter().enumerate() {
             if name.trim().is_empty() {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("`parameters[{idx}]` name must be non-empty")));
+                return Err(bad_input(format!("`parameters[{idx}]` name must be non-empty")));
             }
             if !num.is_finite() {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("parameter `{name}` must be finite")));
+                return Err(bad_input(format!("parameter `{name}` must be finite")));
             }
         }
         return Ok(pairs);
     }
-    Err(EngineError::with_code(
-        ErrorCode::BadInput,
-        "`parameters` must be an object of numeric parameter overrides or an array of `[name, value]` pairs",
-    ))
+    Err(bad_input("`parameters` must be an object of numeric parameter overrides or an array of `[name, value]` pairs"))
 }
 
 fn apply_bool_opt_checked(params: &Value, key: &str, target: &mut bool) -> Result<(), EngineError> {
@@ -5533,7 +4866,7 @@ fn apply_usize_field(params: &Value, key: &str, target: &mut usize) -> Result<()
         return Ok(());
     };
     if v.is_null() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`{key}` must be a non-negative integer")));
+        return Err(bad_input(format!("`{key}` must be a non-negative integer")));
     }
     *target = parse_usize_json_value(v, key)?;
     Ok(())
@@ -5543,10 +4876,7 @@ fn parse_nullable_finite_f64(val: &Value, key: &str) -> Result<Option<f64>, Engi
     if val.is_null() {
         return Ok(None);
     }
-    let num = val
-        .as_f64()
-        .filter(|x| x.is_finite())
-        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("`{key}` must be finite number or null")))?;
+    let num = val.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad_input(format!("`{key}` must be finite number or null")))?;
     Ok(Some(num))
 }
 
@@ -5556,7 +4886,7 @@ fn parse_opt_range_filter(val: &Value, key: &str) -> Result<Option<AxisRangeFilt
     }
     if let Some(arr) = val.as_array() {
         let [min_raw, max_raw] = arr.as_slice() else {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("`{key}` array must have [min, max] entries")));
+            return Err(bad_input(format!("`{key}` array must have [min, max] entries")));
         };
         let min_v = parse_nullable_finite_f64(min_raw, key)?;
         let max_v = parse_nullable_finite_f64(max_raw, key)?;
@@ -5565,14 +4895,14 @@ fn parse_opt_range_filter(val: &Value, key: &str) -> Result<Option<AxisRangeFilt
     if let Some(obj) = val.as_object() {
         for k in obj.keys() {
             if !matches!(k.as_str(), "min" | "max") {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown field `{k}` in `{key}`")));
+                return Err(bad_input(format!("unknown field `{k}` in `{key}`")));
             }
         }
         let min_v = val.get("min").map(|v| parse_nullable_finite_f64(v, key)).transpose()?.flatten();
         let max_v = val.get("max").map(|v| parse_nullable_finite_f64(v, key)).transpose()?.flatten();
         return Ok(Some((min_v, max_v)));
     }
-    Err(EngineError::with_code(ErrorCode::BadInput, format!("`{key}` must be null, [min, max], or {{ min?, max? }}")))
+    Err(bad_input(format!("`{key}` must be null, [min, max], or {{ min?, max? }}")))
 }
 
 fn parse_model_comparison(val: &Value, params: &Value) -> Result<Option<ModelComparisonSpec>, EngineError> {
@@ -5586,36 +4916,36 @@ fn parse_model_comparison(val: &Value, params: &Value) -> Result<Option<ModelCom
     }
     let (method_raw, alt_id) = if let Some(s) = val.as_str() {
         let alt = opt_str_checked(params, "alternative_equation_id")?
-            .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`comparison` shorthand string requires `alternative_equation_id`"))?;
+            .ok_or_else(|| bad_input("`comparison` shorthand string requires `alternative_equation_id`"))?;
         (s, alt.to_owned())
     } else if let Some(obj) = val.as_object() {
         for k in obj.keys() {
             if !matches!(k.as_str(), "method" | "alternative_equation_id") {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown field `{k}` in `comparison`")));
+                return Err(bad_input(format!("unknown field `{k}` in `comparison`")));
             }
         }
-        let m = opt_str_checked(val, "method")?.ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`comparison` object missing `method`"))?;
+        let m = opt_str_checked(val, "method")?.ok_or_else(|| bad_input("`comparison` object missing `method`"))?;
         let alt = match opt_str_checked(val, "alternative_equation_id")? {
             Some(s) => Some(s),
             None => opt_str_checked(params, "alternative_equation_id")?,
         }
-        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`comparison` object missing `alternative_equation_id`"))?;
+        .ok_or_else(|| bad_input("`comparison` object missing `alternative_equation_id`"))?;
         (m, alt.to_owned())
     } else {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "`comparison` must be null, string, or comparison object"));
+        return Err(bad_input("`comparison` must be null, string, or comparison object"));
     };
 
     let spec = match method_raw.trim().to_ascii_lowercase().as_str() {
         "extra_sum_of_squares_f" | "f_test" | "f" => ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alt_id },
         "aicc" | "aic" => ModelComparisonSpec::Aicc { alternative_equation_id: alt_id },
         "likelihood_ratio_test" | "lrt" | "likelihood_ratio" => ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: alt_id },
-        other => return Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown model comparison method `{other}`"))),
+        other => return Err(bad_input(format!("unknown model comparison method `{other}`"))),
     };
     Ok(Some(spec))
 }
 
 fn parse_parameter_rules(val: &Value) -> Result<Vec<ParameterRule>, EngineError> {
-    let arr = val.as_array().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`parameter_rules` must be an array"))?;
+    let arr = val.as_array().ok_or_else(|| bad_input("`parameter_rules` must be an array"))?;
     let mut rules = Vec::with_capacity(arr.len());
     for item in arr {
         rules.push(parse_parameter_rule(item)?);
@@ -5646,18 +4976,17 @@ fn is_shorthand_parameter_rule_obj(map: &Map<String, Value>) -> bool {
 
 fn parse_parameter_rule(item: &Value) -> Result<ParameterRule, EngineError> {
     let Value::Object(map) = item else {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "each `parameter_rules` item must be an object"));
+        return Err(bad_input("each `parameter_rules` item must be an object"));
     };
     for k in map.keys() {
         if !matches!(k.as_str(), "name" | "scope" | "initial_override" | "lower_bound" | "upper_bound" | "value" | "values" | "hook") {
-            return Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown field `{k}` in `parameter_rules` entry")));
+            return Err(bad_input(format!("unknown field `{k}` in `parameter_rules` entry")));
         }
     }
     if !is_shorthand_parameter_rule_obj(map) {
         return deserialize_strict(item, "/parameter_rules");
     }
-    let name =
-        opt_str_checked(item, "name")?.ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "parameter rule missing string `name`"))?.to_owned();
+    let name = opt_str_checked(item, "name")?.ok_or_else(|| bad_input("parameter rule missing string `name`"))?.to_owned();
     let scope = parse_parameter_scope(item)?;
     let initial_override = item.get("initial_override").map(|v| parse_nullable_finite_f64(v, "initial_override")).transpose()?.flatten();
     let lower_bound = item.get("lower_bound").map(|v| parse_nullable_finite_f64(v, "lower_bound")).transpose()?.flatten();
@@ -5676,7 +5005,7 @@ fn parse_parameter_scope(item: &Value) -> Result<ParameterScope, EngineError> {
         return Ok(parsed);
     }
     let Some(raw) = scope_val.as_str() else {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "invalid parameter rule `scope`"));
+        return Err(bad_input("invalid parameter rule `scope`"));
     };
     match raw.trim().to_ascii_lowercase().as_str() {
         "local" => Ok(ParameterScope::Local),
@@ -5687,43 +5016,34 @@ fn parse_parameter_scope(item: &Value) -> Result<ParameterScope, EngineError> {
                 .get("value")
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite())
-                .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`constant` scope requires finite numeric `value`"))?;
+                .ok_or_else(|| bad_input("`constant` scope requires finite numeric `value`"))?;
             Ok(ParameterScope::Constant(val))
         }
         "per_dataset_constant" | "per_dataset" => {
-            let src =
-                item.get("values").ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`per_dataset_constant` scope requires `values`"))?;
+            let src = item.get("values").ok_or_else(|| bad_input("`per_dataset_constant` scope requires `values`"))?;
             Ok(ParameterScope::PerDatasetConstant(parse_per_dataset_constants(src)?))
         }
         "hooked_constant" | "hooked" => {
-            let hook_val = item.get("hook").ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`hooked_constant` scope requires `hook`"))?;
+            let hook_val = item.get("hook").ok_or_else(|| bad_input("`hooked_constant` scope requires `hook`"))?;
             let hook: HookSource = deserialize_strict(hook_val, "/parameter_rules/hook")?;
             Ok(ParameterScope::HookedConstant(hook))
         }
-        other => Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown parameter scope `{other}`"))),
+        other => Err(bad_input(format!("unknown parameter scope `{other}`"))),
     }
 }
 
 fn parse_per_dataset_constants(val: &Value) -> Result<Vec<(usize, f64)>, EngineError> {
+    let finite_val = |v: &Value| v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad_input("per-dataset constant value must be finite number"));
     if let Some(pairs) = val.as_array() {
         let mut out = Vec::with_capacity(pairs.len());
         for (idx, entry) in pairs.iter().enumerate() {
             if let Some(pair) = entry.as_array() {
                 let [ds_raw, num_raw] = pair.as_slice() else {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, "per-dataset constant pair must have [dataset_index, value]"));
+                    return Err(bad_input("per-dataset constant pair must have [dataset_index, value]"));
                 };
-                let ds = parse_usize_json_value(ds_raw, "dataset_index")?;
-                let num = num_raw
-                    .as_f64()
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "per-dataset constant value must be finite number"))?;
-                out.push((ds, num));
+                out.push((parse_usize_json_value(ds_raw, "dataset_index")?, finite_val(num_raw)?));
             } else {
-                let num = entry
-                    .as_f64()
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "per-dataset constant value must be finite number"))?;
-                out.push((idx, num));
+                out.push((idx, finite_val(entry)?));
             }
         }
         return Ok(out);
@@ -5731,16 +5051,12 @@ fn parse_per_dataset_constants(val: &Value) -> Result<Vec<(usize, f64)>, EngineE
     if let Some(obj) = val.as_object() {
         let mut out = Vec::with_capacity(obj.len());
         for (k, v) in obj {
-            let ds = k.parse::<usize>().map_err(|_| EngineError::with_code(ErrorCode::BadInput, format!("invalid dataset index `{k}`")))?;
-            let num = v
-                .as_f64()
-                .filter(|x| x.is_finite())
-                .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "per-dataset constant value must be finite number"))?;
-            out.push((ds, num));
+            let ds = k.parse::<usize>().map_err(|_| bad_input(format!("invalid dataset index `{k}`")))?;
+            out.push((ds, finite_val(v)?));
         }
         return Ok(out);
     }
-    Err(EngineError::with_code(ErrorCode::BadInput, "`per_dataset_constant` values must be array or map"))
+    Err(bad_input("`per_dataset_constant` values must be array or map"))
 }
 
 #[cfg(test)]

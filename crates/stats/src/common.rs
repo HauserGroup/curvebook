@@ -8,6 +8,9 @@
 //! - Kruskal, W. H., & Wallis, W. A. (1952). Use of ranks in one-criterion variance analysis.
 //!   *Journal of the American Statistical Association*, 47(260), 583-621.
 //!   `doi:10.1080/01621459.1952.10483441`.
+//! - Streitberg, B., & Röhmel, J. (1986). Exact distributions for permutation and rank tests:
+//!   An introduction to some recently published algorithms. *Statistical Software Newsletter*,
+//!   12(1), 10-17.
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, DataSheet, ObservationAccounting, ObservationAccountingKind,
@@ -27,8 +30,8 @@ pub fn u64_count_cell(value: u64) -> ResultCell {
         Err(_) => num_cell(value as f64),
     }
 }
-use curvebook_math::ConfidenceLevel;
-use curvebook_math::SafeClamp;
+use curvebook_math::sum::NeumaierSum;
+use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 
 use crate::error::StatsError;
 
@@ -191,6 +194,13 @@ pub fn init_result_sheet(spec: &AnalysisSpec) -> Result<ResultSheet, StatsError>
 pub fn push_scalar(sheet: &mut ResultSheet, key: impl Into<String>, data_set_index: Option<usize>, value: f64) {
     if value.is_finite() {
         sheet.scalars.push(ResultScalarEntry { key: key.into(), data_set_index, value, units: None });
+    }
+}
+
+/// Push an optional named scalar into `ResultSheet` when `Some` and finite.
+pub(crate) fn push_opt_scalar(sheet: &mut ResultSheet, key: impl Into<String>, data_set_index: Option<usize>, value: Option<f64>) {
+    if let Some(v) = value {
+        push_scalar(sheet, key, data_set_index, v);
     }
 }
 
@@ -700,11 +710,6 @@ fn select_kth_monotone_matrix<F: Fn(usize, usize) -> f64>(init_left: &[usize], n
     Ok(*nth)
 }
 
-#[inline]
-fn normalize_zero(v: f64) -> f64 {
-    if v == 0.0 { 0.0 } else { v }
-}
-
 fn validate_sorted_ascending(name: &'static str, values: &[f64]) -> Result<(), StatsError> {
     if let Some(bad) = values.windows(2).find(|w| w[0].total_cmp(&w[1]).is_gt()) {
         return Err(StatsError::InvalidParameter { name, value: bad[1] });
@@ -753,6 +758,204 @@ pub fn select_kth_upper_triangle_half_sum(sorted_x: &[f64], k: u64) -> Result<f6
     let n = sorted_x.len();
     let init_left: Vec<usize> = (0..n).collect();
     select_kth_monotone_matrix(&init_left, n, k, |i, j| normalize_zero(0.5 * sorted_x[i] + 0.5 * sorted_x[j]))
+}
+
+/// Maximum combined sample size `n_a + n_b` for exact two-group rank-sum permutation DP.
+///
+/// At `N = 250`, `C(250, 125) ~= 1.15e74 << f64::MAX`, so non-negative `f64` permutation counts
+/// never overflow and relative rounding error stays bounded by `O(N * eps) < 1e-13`.
+pub(crate) const EXACT_TWO_GROUP_RANK_MAX_N: usize = 250;
+
+/// Maximum `f64` DP table cells `(k + 1) * (cap + 1)` allocated per tail pass (~32 MiB cap).
+pub(crate) const EXACT_TWO_GROUP_RANK_MAX_CELLS: usize = 4_000_000;
+
+/// Greatest common divisor of two `usize` integers via Euclid's algorithm.
+pub(crate) const fn gcd_usize(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Binomial coefficient `C(n, k)` accumulated stably in `f64`.
+pub(crate) fn binom_f64(n: usize, k: usize) -> f64 {
+    let k_eff = k.min(n.saturating_sub(k));
+    let mut acc = 1.0_f64;
+    for j in 1..=k_eff {
+        acc = acc * ((n - k_eff + j) as f64) / (j as f64);
+    }
+    acc
+}
+
+/// Count subsets of size `k` from non-negative integer `weights` whose sum is at most `cap`,
+/// using the Streitberg & Röhmel (1986) shift algorithm with GCD scaling and sorted suffix-minimum
+/// pruning. Returns `None` if the DP table exceeds `max_cells`.
+pub(crate) fn count_subsets_sum_le(weights: &[usize], k: usize, cap: usize, max_cells: usize) -> Option<f64> {
+    let n = weights.len();
+    if k == 0 {
+        return Some(1.0);
+    }
+    if k > n {
+        return Some(0.0);
+    }
+    let mut g = 0_usize;
+    for &w in weights {
+        if w > 0 {
+            g = gcd_usize(g, w);
+            if g == 1 {
+                break;
+            }
+        }
+    }
+    if g == 0 {
+        return Some(binom_f64(n, k));
+    }
+    let mut ws: Vec<usize> = if g > 1 { weights.iter().map(|&w| w / g).collect() } else { weights.to_vec() };
+    let scaled_cap = cap / g;
+    ws.sort_unstable();
+
+    let min_possible: usize = ws.iter().take(k).sum();
+    if scaled_cap < min_possible {
+        return Some(0.0);
+    }
+    let max_possible: usize = ws.iter().rev().take(k).sum();
+    if scaled_cap >= max_possible {
+        return Some(binom_f64(n, k));
+    }
+
+    let stride = scaled_cap.checked_add(1)?;
+    let cells = k.checked_add(1)?.checked_mul(stride)?;
+    if cells > max_cells {
+        return None;
+    }
+
+    let mut prefix = Vec::with_capacity(n + 1);
+    prefix.push(0_usize);
+    let mut acc_p = 0_usize;
+    for &w in &ws {
+        acc_p = acc_p.checked_add(w)?;
+        prefix.push(acc_p);
+    }
+
+    let mut dp = vec![0.0_f64; cells];
+    if let Some(first) = dp.first_mut() {
+        *first = 1.0;
+    }
+    let mut row_max: Vec<Option<usize>> = vec![None; k + 1];
+    if let Some(slot) = row_max.first_mut() {
+        *slot = Some(0);
+    }
+
+    for (idx, &w) in ws.iter().enumerate() {
+        let rem = n - 1 - idx;
+        let i_min = k.saturating_sub(rem).max(1);
+        let i_max = k.min(idx + 1);
+        for i in (i_min..=i_max).rev() {
+            let Some(prev_max) = row_max.get(i - 1).copied().flatten() else {
+                continue;
+            };
+            let need = k - i;
+            let suffix_min = prefix.get(idx + 1 + need).copied().unwrap_or(0).saturating_sub(prefix.get(idx + 1).copied().unwrap_or(0));
+            if suffix_min > scaled_cap {
+                continue;
+            }
+            let eff_cap = scaled_cap - suffix_min;
+            if w > eff_cap {
+                continue;
+            }
+            let hi = eff_cap.min(prev_max.saturating_add(w));
+            let split_at = i * stride;
+            let (before, after) = dp.split_at_mut(split_at);
+            let prev_start = (i - 1) * stride;
+            let prev_row = before.get(prev_start..split_at)?;
+            let cur_row = after.get_mut(..stride)?;
+            if let (Some(dst), Some(src)) = (cur_row.get_mut(w..=hi), prev_row.get(..=hi - w)) {
+                for (d, &s) in dst.iter_mut().zip(src.iter()) {
+                    *d += s;
+                }
+            }
+            if let Some(slot) = row_max.get_mut(i) {
+                *slot = Some(slot.map_or(hi, |m| m.max(hi)));
+            }
+        }
+    }
+
+    let Some(final_max) = row_max.get(k).copied().flatten() else {
+        return Some(0.0);
+    };
+    let mut tail_sum = NeumaierSum::new();
+    if let Some(final_row) = dp.get(k * stride..=k * stride + final_max) {
+        for &c in final_row {
+            tail_sum.add(c);
+        }
+    }
+    Some(tail_sum.total())
+}
+
+/// Exact conditional permutation *P* value for a two-group rank-sum test over doubled integer
+/// mid-ranks `two_ranks = [2 * r_1, ..., 2 * r_N]` (Streitberg & Röhmel 1986).
+///
+/// Two-sided *p*-values sum both disjoint tails `P(|S - E[S]| >= |S_obs - E[S]|)` (algebraically
+/// identical for Mann–Whitney with ties and `k == 2` Kruskal–Wallis, and invariant to group order
+/// even when ties break symmetry). One-sided *p*-values return the smaller observed-direction tail
+/// `min(P(S <= S_obs), P(S >= S_obs))`.
+pub(crate) fn exact_two_group_rank_sum_p(two_ranks: &[usize], na: usize, nb: usize, two_tailed: bool, max_n: usize, max_cells: usize) -> Option<f64> {
+    let n = two_ranks.len();
+    if n > max_n || na == 0 || nb == 0 || na.checked_add(nb)? != n {
+        return None;
+    }
+    let (k, obs_sum) = if na <= nb { (na, two_ranks.iter().take(na).sum::<usize>()) } else { (nb, two_ranks.iter().skip(na).sum::<usize>()) };
+    let min_r = two_ranks.iter().copied().min()?;
+    let max_r = two_ranks.iter().copied().max()?;
+    if min_r == max_r {
+        return Some(1.0);
+    }
+    let exp_sum = k.checked_mul(n.checked_add(1)?)?;
+    let obs_dev = obs_sum.abs_diff(exp_sum);
+    if two_tailed && obs_dev == 0 {
+        return Some(1.0);
+    }
+    let total_ways = binom_f64(n, k);
+    if !total_ways.is_finite() || total_ways <= 0.0 {
+        return None;
+    }
+
+    let k_min_r = k.checked_mul(min_r)?;
+    let k_max_r = k.checked_mul(max_r)?;
+    let count_lo = |cap: usize| -> Option<f64> {
+        let w_lo: Vec<usize> = two_ranks.iter().map(|&r| r - min_r).collect();
+        count_subsets_sum_le(&w_lo, k, cap, max_cells)
+    };
+    let count_hi = |cap: usize| -> Option<f64> {
+        let w_hi: Vec<usize> = two_ranks.iter().map(|&r| max_r - r).collect();
+        count_subsets_sum_le(&w_hi, k, cap, max_cells)
+    };
+
+    if two_tailed {
+        // Because `obs_dev >= 1`, `exp_sum - obs_dev < exp_sum + obs_dev`, so the lower and upper
+        // extreme-deviation tails are strictly disjoint.
+        let lo_cnt = if let Some(cap_lo) = exp_sum.checked_sub(obs_dev).and_then(|t| t.checked_sub(k_min_r)) { count_lo(cap_lo)? } else { 0.0 };
+        let hi_cnt = if let Some(cap_hi) = exp_sum.checked_add(obs_dev).and_then(|t| k_max_r.checked_sub(t)) { count_hi(cap_hi)? } else { 0.0 };
+        Some(((lo_cnt + hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
+    } else if obs_sum <= exp_sum {
+        let lo_cnt = count_lo(obs_sum.saturating_sub(k_min_r))?;
+        if 2.0 * lo_cnt <= total_ways {
+            Some((lo_cnt / total_ways).clamp_or_lo(0.0, 1.0))
+        } else {
+            let hi_cnt = count_hi(k_max_r.saturating_sub(obs_sum))?;
+            Some((lo_cnt.min(hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
+        }
+    } else {
+        let hi_cnt = count_hi(k_max_r.saturating_sub(obs_sum))?;
+        if 2.0 * hi_cnt <= total_ways {
+            Some((hi_cnt / total_ways).clamp_or_lo(0.0, 1.0))
+        } else {
+            let lo_cnt = count_lo(obs_sum.saturating_sub(k_min_r))?;
+            Some((lo_cnt.min(hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
+        }
+    }
 }
 
 #[cfg(test)]
