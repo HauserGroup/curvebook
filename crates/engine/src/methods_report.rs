@@ -212,16 +212,55 @@ fn code(s: impl Into<String>) -> TextRun {
     TextRun::Code(s.into())
 }
 
-fn math(plain_s: impl Into<String>, md_s: impl Into<String>, tex_s: impl Into<String>) -> TextRun {
-    TextRun::Math { plain: plain_s.into(), markdown: md_s.into(), latex: tex_s.into() }
+fn math_pm(plain_md: impl Into<String>, tex_s: impl Into<String>) -> TextRun {
+    let s = plain_md.into();
+    TextRun::Math { plain: s.clone(), markdown: s, latex: tex_s.into() }
+}
+
+fn math_same(s: impl Into<String>) -> TextRun {
+    let s = s.into();
+    TextRun::Math { plain: s.clone(), markdown: s.clone(), latex: s }
+}
+
+fn pct_math(pct: &str) -> TextRun {
+    math_pm(format!("{pct}%"), format!("{pct}\\%"))
+}
+
+fn para(runs: Vec<TextRun>) -> Vec<ReportBlock> {
+    vec![ReportBlock::Paragraph(runs)]
+}
+
+fn plain_para(s: impl Into<String>) -> Vec<ReportBlock> {
+    para(vec![plain(s)])
+}
+
+fn push_labeled_code(runs: &mut Vec<TextRun>, prefix: &str, value: impl Into<String>, suffix: &str) {
+    runs.push(plain(prefix));
+    runs.push(code(value));
+    if !suffix.is_empty() {
+        runs.push(plain(suffix));
+    }
+}
+
+fn push_selected_pairs_clause(runs: &mut Vec<TextRun>, lead: String, pairs: &[(usize, usize)], mut label_at: impl FnMut(usize) -> String) {
+    runs.push(plain(lead));
+    for (idx, &(a, b)) in pairs.iter().enumerate() {
+        if idx > 0 {
+            runs.push(plain(", "));
+        }
+        runs.push(code(label_at(a)));
+        runs.push(plain(" vs. "));
+        runs.push(code(label_at(b)));
+    }
+    runs.push(plain("."));
 }
 
 fn fwer_math(thresh: &str) -> TextRun {
-    math(format!("familywise alpha = {thresh}"), format!("familywise alpha = {thresh}"), format!("\\textrm{{familywise }}\\alpha = {thresh}"))
+    math_pm(format!("familywise alpha = {thresh}"), format!("\\textrm{{familywise }}\\alpha = {thresh}"))
 }
 
 fn fdr_math(thresh: &str) -> TextRun {
-    math(format!("Q = {thresh}"), format!("Q = {thresh}"), format!("Q = {thresh}"))
+    math_same(format!("Q = {thresh}"))
 }
 
 fn multiplicity_adjustment_clause(lead: impl Into<String>, is_fdr: bool, thresh: &str, suffix: impl Into<String>) -> [TextRun; 3] {
@@ -266,9 +305,9 @@ fn build_manuscript_methods_blocks(
         }
         _ => vec![
             plain(format!("Statistical analyses were performed in {software_tag} with ")),
-            math(format!("{conf_pct}%"), format!("{conf_pct}%"), format!("{conf_pct}\\%")),
+            pct_math(&conf_pct),
             plain(" confidence intervals and a nominal significance threshold of "),
-            math(format!("alpha = {alpha}"), format!("alpha = {alpha}"), format!("\\alpha = {alpha}")),
+            math_pm(format!("alpha = {alpha}"), format!("\\alpha = {alpha}")),
             plain("."),
         ],
     };
@@ -322,99 +361,72 @@ fn build_manuscript_sample_size_paragraph(res: &ResultSheet, source_ds: Option<&
     if sentences.is_empty() { None } else { Some(ReportBlock::Paragraph(vec![plain(sentences.join(" "))])) }
 }
 
+fn format_nonzero_reasons(items: &[(usize, &str)]) -> String {
+    items.iter().filter(|(n, _)| *n > 0).map(|(n, why)| format!("{n} {why}")).collect::<Vec<_>>().join(", ")
+}
+
+fn format_paired_omission_reasons(acc: &PairedObservationAccounting) -> String {
+    format_nonzero_reasons(&[
+        (acc.omitted_missing_partner, "missing a partner value"),
+        (acc.omitted_excluded, "containing an excluded cell"),
+        (acc.omitted_non_numeric, "containing a non-numeric cell"),
+    ])
+}
+
 fn paired_observations_sentence(acc: &PairedObservationAccounting) -> String {
     let pairs = acc.pairs_analyzed;
     let omitted = acc.rows_omitted();
     if omitted == 0 {
         format!("Complete-case pairing analyzed {pairs} complete pair(s) with no omitted rows.")
     } else {
-        let reasons: Vec<String> = [
-            (acc.omitted_missing_partner, "missing a partner value"),
-            (acc.omitted_excluded, "containing an excluded cell"),
-            (acc.omitted_non_numeric, "containing a non-numeric cell"),
-        ]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, why)| format!("{n} {why}"))
-        .collect();
-        format!("Complete-case pairing analyzed {pairs} complete pair(s); {omitted} row(s) were omitted ({}).", reasons.join(", "))
+        format!("Complete-case pairing analyzed {pairs} complete pair(s); {omitted} row(s) were omitted ({}).", format_paired_omission_reasons(acc))
     }
 }
 
-fn format_observation_omission_reasons(acc: &ObservationAccounting) -> Vec<String> {
-    [
+fn format_observation_omission_reasons(acc: &ObservationAccounting) -> String {
+    format_nonzero_reasons(&[
         (acc.omitted_missing, "missing a required value"),
         (acc.omitted_excluded, "containing an excluded cell"),
         (acc.omitted_non_numeric, "containing a non-numeric cell"),
         (acc.omitted_invalid, "with an excluded or invalid domain value"),
         (acc.omitted_out_of_range, "outside configured X/Y range bounds"),
-    ]
-    .into_iter()
-    .filter(|(n, _)| *n > 0)
-    .map(|(n, why)| format!("{n} {why}"))
-    .collect()
+    ])
 }
 
 fn observation_accounting_detail(acc: &ObservationAccounting) -> String {
     let analyzed = acc.analyzed;
     let omitted = acc.rows_omitted();
-    let reasons = format_observation_omission_reasons(acc);
     let non_num_suffix =
         if acc.ignored_non_numeric_cells > 0 { format!(" {} non-numeric cell(s) ignored.", acc.ignored_non_numeric_cells) } else { String::new() };
-    match acc.kind {
-        ObservationAccountingKind::Paired => {
-            if omitted == 0 {
-                format!("{analyzed} complete pair(s) analyzed; no rows omitted.{non_num_suffix}")
-            } else {
-                format!(
-                    "{analyzed} complete pair(s) analyzed; {omitted} row(s) omitted by complete-case pairing ({}).{non_num_suffix}",
-                    reasons.join(", ")
-                )
-            }
-        }
-        ObservationAccountingKind::ListwiseAnova => {
-            if omitted == 0 {
-                format!("{analyzed} complete row(s)/block(s) analyzed; no rows omitted.{non_num_suffix}")
-            } else {
-                format!(
-                    "{analyzed} complete row(s)/block(s) analyzed; {omitted} row(s) omitted by listwise filtering ({}).{non_num_suffix}",
-                    reasons.join(", ")
-                )
-            }
-        }
-        ObservationAccountingKind::MixedEffectsAnova => {
-            format!("{analyzed} active observation(s) analyzed by mixed-effects REML (no listwise subject deletion).{non_num_suffix}")
-        }
-        ObservationAccountingKind::Regression => {
-            if omitted == 0 {
-                format!("{analyzed} observation(s) analyzed; no rows omitted.{non_num_suffix}")
-            } else {
-                format!("{analyzed} observation(s) analyzed; {omitted} row(s)/observation(s) omitted ({}).{non_num_suffix}", reasons.join(", "))
-            }
-        }
-        ObservationAccountingKind::Survival => {
-            let subject_summary = if let (Some(ev), Some(cens)) = (acc.events, acc.censored) {
+    if acc.kind == ObservationAccountingKind::MixedEffectsAnova {
+        return format!("{analyzed} active observation(s) analyzed by mixed-effects REML (no listwise subject deletion).{non_num_suffix}");
+    }
+    if acc.kind == ObservationAccountingKind::Unpaired && omitted == 0 {
+        return if acc.ignored_non_numeric_cells == 0 {
+            format!("{analyzed} active numeric observation(s) analyzed; 0 non-numeric cells ignored.")
+        } else {
+            format!("{analyzed} active numeric observation(s) analyzed; {} non-numeric cell(s) ignored.", acc.ignored_non_numeric_cells)
+        };
+    }
+    let (head, omit_label) = match acc.kind {
+        ObservationAccountingKind::Paired => (format!("{analyzed} complete pair(s) analyzed"), "row(s) omitted by complete-case pairing"),
+        ObservationAccountingKind::ListwiseAnova => (format!("{analyzed} complete row(s)/block(s) analyzed"), "row(s) omitted by listwise filtering"),
+        ObservationAccountingKind::Regression => (format!("{analyzed} observation(s) analyzed"), "row(s)/observation(s) omitted"),
+        ObservationAccountingKind::Survival => (
+            if let (Some(ev), Some(cens)) = (acc.events, acc.censored) {
                 format!("{analyzed} subject(s) analyzed ({ev} event(s), {cens} censored)")
             } else {
                 format!("{analyzed} subject(s) analyzed")
-            };
-            if omitted == 0 {
-                format!("{subject_summary}; no rows omitted.{non_num_suffix}")
-            } else {
-                format!("{subject_summary}; {omitted} row(s) omitted ({}).{non_num_suffix}", reasons.join(", "))
-            }
-        }
-        ObservationAccountingKind::Unpaired => {
-            if omitted == 0 {
-                if acc.ignored_non_numeric_cells == 0 {
-                    format!("{analyzed} active numeric observation(s) analyzed; 0 non-numeric cells ignored.")
-                } else {
-                    format!("{analyzed} active numeric observation(s) analyzed; {} non-numeric cell(s) ignored.", acc.ignored_non_numeric_cells)
-                }
-            } else {
-                format!("{analyzed} active numeric observation(s) analyzed; {omitted} row(s) omitted ({}).{non_num_suffix}", reasons.join(", "))
-            }
-        }
+            },
+            "row(s) omitted",
+        ),
+        ObservationAccountingKind::Unpaired => (format!("{analyzed} active numeric observation(s) analyzed"), "row(s) omitted"),
+        ObservationAccountingKind::MixedEffectsAnova => (String::new(), ""),
+    };
+    if omitted == 0 {
+        format!("{head}; no rows omitted.{non_num_suffix}")
+    } else {
+        format!("{head}; {omitted} {omit_label} ({}).{non_num_suffix}", format_observation_omission_reasons(acc))
     }
 }
 
@@ -422,48 +434,24 @@ fn observation_accounting_sentence(acc: &ObservationAccounting) -> String {
     format!("Observation accounting: {}", observation_accounting_detail(acc))
 }
 
-fn count_column_observations(col: &DataSetColumn, mode: SubcolumnMode) -> usize {
+fn count_row_observations(row: &[Cell], mode: SubcolumnMode) -> usize {
     match mode {
         SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanCvN => {
-            let mut total = 0_usize;
-            for row in &col.cells {
-                let mean_ok = row.first().and_then(Cell::active_number).is_some();
-                if !mean_ok {
-                    continue;
-                }
-                let n_val = row.get(2).and_then(Cell::active_number).filter(|v| *v >= 1.0 && *v <= 1e9);
-                if let Some(n) = n_val {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let count = n.round() as usize;
-                    total = total.saturating_add(count);
-                } else {
-                    total = total.saturating_add(1);
-                }
+            if row.first().and_then(Cell::active_number).is_none() {
+                return 0;
             }
-            total
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            row.get(2).and_then(Cell::active_number).filter(|v| *v >= 1.0 && *v <= 1e9).map_or(1, |v| v.round() as usize)
         }
-        SubcolumnMode::Single
-        | SubcolumnMode::RawReplicates(_)
-        | SubcolumnMode::MeanSd
-        | SubcolumnMode::MeanSem
-        | SubcolumnMode::MeanLowHigh
-        | SubcolumnMode::UpperLowerLimits
-        | SubcolumnMode::MedianIqr => {
-            let count_sub0_only = matches!(
-                mode,
-                SubcolumnMode::MeanSd
-                    | SubcolumnMode::MeanSem
-                    | SubcolumnMode::MeanLowHigh
-                    | SubcolumnMode::UpperLowerLimits
-                    | SubcolumnMode::MedianIqr
-            );
-            if count_sub0_only {
-                col.cells.iter().filter(|row| row.first().and_then(Cell::active_number).is_some()).count()
-            } else {
-                col.cells.iter().flat_map(|row| row.iter()).filter(|cell| cell.active_number().is_some()).count()
-            }
+        SubcolumnMode::MeanSd | SubcolumnMode::MeanSem | SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr => {
+            usize::from(row.first().and_then(Cell::active_number).is_some())
         }
+        SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) => row.iter().filter(|c| c.active_number().is_some()).count(),
     }
+}
+
+fn count_column_observations(col: &DataSetColumn, mode: SubcolumnMode) -> usize {
+    col.cells.iter().fold(0_usize, |acc, row| acc.saturating_add(count_row_observations(row, mode)))
 }
 
 fn join_items_prose(parts: &[String]) -> String {
@@ -483,8 +471,7 @@ fn format_named_sample_counts(noun: &str, unit: &str, items: &[(String, usize)])
     }
     if items.len() <= 6 {
         let parts: Vec<String> = items.iter().map(|(label, n)| format!("{label} (n = {n})")).collect();
-        let joined = join_items_prose(&parts);
-        Some(format!("{noun} comprised {joined}."))
+        Some(format!("{noun} comprised {}.", join_items_prose(&parts)))
     } else {
         let min_n = items.iter().map(|(_, n)| *n).min().unwrap_or(0);
         let max_n = items.iter().map(|(_, n)| *n).max().unwrap_or(0);
@@ -501,55 +488,38 @@ fn describe_xy_sample_sizes(ds: &DataSheet, t: &curvebook_doc::XyTable, selected
         .into_iter()
         .filter_map(|idx| {
             let col = t.data_sets.get(idx)?;
-            let mut n = 0_usize;
-            for (r, row) in col.cells.iter().enumerate() {
-                if t.x_value_at(r).is_none() {
-                    continue;
-                }
-                match t.y_subcolumn_mode {
-                    SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanCvN => {
-                        if row.first().and_then(Cell::active_number).is_some() {
-                            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                            let row_n = row.get(2).and_then(Cell::active_number).filter(|v| *v >= 1.0 && *v <= 1e9).map_or(1, |v| v.round() as usize);
-                            n = n.saturating_add(row_n);
-                        }
-                    }
-                    SubcolumnMode::MeanSd
-                    | SubcolumnMode::MeanSem
-                    | SubcolumnMode::MeanLowHigh
-                    | SubcolumnMode::UpperLowerLimits
-                    | SubcolumnMode::MedianIqr => {
-                        if row.first().and_then(Cell::active_number).is_some() {
-                            n = n.saturating_add(1);
-                        }
-                    }
-                    SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) => {
-                        n = n.saturating_add(row.iter().filter(|c| c.active_number().is_some()).count());
-                    }
-                }
-            }
+            let n = col
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(r, _)| t.x_value_at(*r).is_some())
+                .fold(0_usize, |acc, (_, row)| acc.saturating_add(count_row_observations(row, t.y_subcolumn_mode)));
             Some((column_title_at(Some(ds), idx), n))
         })
         .collect();
     format_named_sample_counts("Sample sizes", "series", &items)
 }
 
+fn sum_non_negative_first_subcol(cols: &[DataSetColumn], indices: &[usize]) -> f64 {
+    indices
+        .iter()
+        .filter_map(|&idx| cols.get(idx))
+        .flat_map(|col| col.cells.iter())
+        .filter_map(|row| row.first().and_then(Cell::active_number).filter(|v| *v >= 0.0))
+        .sum()
+}
+
 fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Option<String> {
+    let column_counts = |cols: &[DataSetColumn], mode: SubcolumnMode| -> Option<String> {
+        let items: Vec<(String, usize)> = selected_indices(cols.len(), selected)
+            .into_iter()
+            .filter_map(|idx| cols.get(idx).map(|c| (column_title_at(Some(ds), idx), count_column_observations(c, mode))))
+            .collect();
+        format_named_sample_counts("Sample sizes", "groups", &items)
+    };
     match &ds.archetype {
-        TableArchetype::Column(t) => {
-            let items: Vec<(String, usize)> = selected_indices(t.data_sets.len(), selected)
-                .into_iter()
-                .filter_map(|idx| t.data_sets.get(idx).map(|c| (column_title_at(Some(ds), idx), count_column_observations(c, SubcolumnMode::Single))))
-                .collect();
-            format_named_sample_counts("Sample sizes", "groups", &items)
-        }
-        TableArchetype::Grouped(t) => {
-            let items: Vec<(String, usize)> = selected_indices(t.data_sets.len(), selected)
-                .into_iter()
-                .filter_map(|idx| t.data_sets.get(idx).map(|c| (column_title_at(Some(ds), idx), count_column_observations(c, t.subcolumn_mode))))
-                .collect();
-            format_named_sample_counts("Sample sizes", "groups", &items)
-        }
+        TableArchetype::Column(t) => column_counts(&t.data_sets, SubcolumnMode::Single),
+        TableArchetype::Grouped(t) => column_counts(&t.data_sets, t.subcolumn_mode),
         TableArchetype::Xy(t) => describe_xy_sample_sizes(ds, t, selected),
         TableArchetype::Survival(t) => {
             let items: Vec<(String, usize)> = selected_indices(t.cohorts.len(), selected)
@@ -570,10 +540,9 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
             format_named_sample_counts("Cohort sample sizes", "cohorts", &items)
         }
         TableArchetype::Nested(t) => {
-            let indices = selected_indices(t.groups.len(), selected);
             let mut parts = Vec::new();
             let mut total = 0_usize;
-            for idx in indices {
+            for idx in selected_indices(t.groups.len(), selected) {
                 if let Some(group) = t.groups.get(idx) {
                     let n_sub = group.cells.first().map_or(0, Vec::len);
                     let mut clusters = 0_usize;
@@ -592,24 +561,14 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
             if total == 0 {
                 None
             } else if parts.len() <= 6 {
-                let joined = join_items_prose(&parts);
-                Some(format!("Group sample sizes comprised {joined}."))
+                Some(format!("Group sample sizes comprised {}.", join_items_prose(&parts)))
             } else {
                 Some(format!("The nested design spanned {} groups (N = {total} replicate observations).", parts.len()))
             }
         }
         TableArchetype::Contingency(t) => {
             let indices = selected_indices(t.data_sets.len(), selected);
-            let mut total = 0.0_f64;
-            for idx in &indices {
-                if let Some(col) = t.data_sets.get(*idx) {
-                    for row in &col.cells {
-                        if let Some(v) = row.first().and_then(Cell::active_number).filter(|v| *v >= 0.0) {
-                            total += v;
-                        }
-                    }
-                }
-            }
+            let total = sum_non_negative_first_subcol(&t.data_sets, &indices);
             (total > 0.0).then(|| {
                 format!(
                     "The contingency table comprised {} x {} cells (total count N = {}).",
@@ -621,16 +580,7 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
         }
         TableArchetype::PartsOfWhole(t) => {
             let indices = selected_indices(t.data_sets.len(), selected);
-            let mut total = 0.0_f64;
-            for idx in &indices {
-                if let Some(col) = t.data_sets.get(*idx) {
-                    for row in &col.cells {
-                        if let Some(v) = row.first().and_then(Cell::active_number).filter(|v| *v >= 0.0) {
-                            total += v;
-                        }
-                    }
-                }
-            }
+            let total = sum_non_negative_first_subcol(&t.data_sets, &indices);
             (total > 0.0).then(|| format!("The dataset comprised {} categories (total N = {}).", t.row_count(), format_exact_float(total)))
         }
         TableArchetype::MultipleVariables(t) => {
@@ -724,16 +674,7 @@ fn paired_observations_bullet(acc: &PairedObservationAccounting) -> Vec<TextRun>
     let detail = if omitted == 0 {
         format!("{pairs} complete pair(s) analyzed; no rows omitted.")
     } else {
-        let reasons: Vec<String> = [
-            (acc.omitted_missing_partner, "missing a partner value"),
-            (acc.omitted_excluded, "containing an excluded cell"),
-            (acc.omitted_non_numeric, "containing a non-numeric cell"),
-        ]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, why)| format!("{n} {why}"))
-        .collect();
-        format!("{pairs} complete pair(s) analyzed; {omitted} row(s) omitted by complete-case pairing ({}).", reasons.join(", "))
+        format!("{pairs} complete pair(s) analyzed; {omitted} row(s) omitted by complete-case pairing ({}).", format_paired_omission_reasons(acc))
     };
     bullet_kv("Paired observations", [plain(detail)])
 }
@@ -837,15 +778,15 @@ fn append_methods_section(
     let software_tag = CURVEBOOK_CITATION.methods_software_tag_with_doi(software.version, software.concept_doi);
     blocks.push(ReportBlock::Paragraph(vec![
         plain(format!("Analyses were conducted in {software_tag} with ")),
-        math(format!("{conf_pct}%"), format!("{conf_pct}%"), format!("{conf_pct}\\%")),
+        pct_math(&conf_pct),
         plain(" confidence intervals and nominal significance threshold "),
-        math(format!("alpha = {alpha}"), format!("alpha = {alpha}"), format!("\\alpha = {alpha}")),
+        math_pm(format!("alpha = {alpha}"), format!("\\alpha = {alpha}")),
         plain(" ("),
-        math("p < alpha", "p < alpha", "p < \\alpha"),
+        math_pm("p < alpha", "p < \\alpha"),
         plain(" vs. "),
-        math("p >= alpha", "p >= alpha", "p \\ge \\alpha"),
+        math_pm("p >= alpha", "p \\ge \\alpha"),
         plain("; inclusive test-rejection and star boundary "),
-        math("p <= alpha", "p <= alpha", "p \\le \\alpha"),
+        math_pm("p <= alpha", "p \\le \\alpha"),
         plain(format!("; significance stars at alpha = {alpha}: {star_legend}), using stored P-value formatting rule ")),
         plain(p_format_label(spec.p_value_format)),
         plain(". Stored summary estimates use exact integer or short verbatim decimal formatting, or compact 6-decimal fixed/scientific formatting when representations exceed 10-12 characters."),
@@ -1596,20 +1537,14 @@ fn append_ancova_control_clause(runs: &mut Vec<TextRun>, s: &AncovaSpec, res: &R
     let levels = ancova_group_levels(s, res, source_ds);
     let level_at = |idx: usize| levels.get(idx).cloned().unwrap_or_else(|| format!("Group {}", idx + 1));
     if let Some(control_idx) = s.multiplicity.effective_control_column() {
-        runs.push(plain(" Control group level for post-hoc comparisons: "));
-        runs.push(code(level_at(control_idx)));
-        runs.push(plain("."));
+        push_labeled_code(runs, " Control group level for post-hoc comparisons: ", level_at(control_idx), ".");
     } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
-        runs.push(plain(format!(" Planned pairwise comparisons evaluated {} selected group pair(s): ", pairs.len())));
-        for (idx, &(a, b)) in pairs.iter().enumerate() {
-            if idx > 0 {
-                runs.push(plain(", "));
-            }
-            runs.push(code(level_at(a)));
-            runs.push(plain(" vs. "));
-            runs.push(code(level_at(b)));
-        }
-        runs.push(plain("."));
+        push_selected_pairs_clause(
+            runs,
+            format!(" Planned pairwise comparisons evaluated {} selected group pair(s): ", pairs.len()),
+            pairs,
+            level_at,
+        );
     }
 }
 
@@ -1670,21 +1605,11 @@ fn append_welch_posthoc_runs(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, r
 
 fn append_control_clause(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, source_ds: Option<&DataSheet>) {
     if let Some(control_column) = mult.effective_control_column() {
-        let ctrl_name = column_title_at(source_ds, control_column);
-        runs.push(plain(" Control column for post-hoc comparisons: "));
-        runs.push(code(ctrl_name));
-        runs.push(plain("."));
+        push_labeled_code(runs, " Control column for post-hoc comparisons: ", column_title_at(source_ds, control_column), ".");
     } else if let Some(pairs) = mult.selected_pairs.as_deref() {
-        runs.push(plain(format!(" Planned pairwise comparisons evaluated {} selected pair(s): ", pairs.len())));
-        for (idx, &(a, b)) in pairs.iter().enumerate() {
-            if idx > 0 {
-                runs.push(plain(", "));
-            }
-            runs.push(code(column_title_at(source_ds, a)));
-            runs.push(plain(" vs. "));
-            runs.push(code(column_title_at(source_ds, b)));
-        }
-        runs.push(plain("."));
+        push_selected_pairs_clause(runs, format!(" Planned pairwise comparisons evaluated {} selected pair(s): ", pairs.len()), pairs, |i| {
+            column_title_at(source_ds, i)
+        });
     }
 }
 
@@ -1699,28 +1624,18 @@ fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, sou
     if s.repeated_measures == RepeatedMeasuresDesign::None || !s.multifactor_columns.is_empty() {
         return RmEstimator::None;
     }
-    if res.tabs.iter().any(|t| t.id == "unstructured-reml-covariance" || t.id == "unstructured-reml-correlation")
-        || res
-            .checklist
+    let has_est_diag = |needle: &str| {
+        res.checklist
             .iter()
-            .any(|c| c.assumption == "Repeated-measures estimator" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Unstructured")))
-    {
+            .any(|c| c.assumption == "Repeated-measures estimator" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains(needle)))
+    };
+    if res.tabs.iter().any(|t| t.id == "unstructured-reml-covariance" || t.id == "unstructured-reml-correlation") || has_est_diag("Unstructured") {
         return RmEstimator::UnstructuredReml;
     }
-    if res.tabs.iter().any(|t| t.id == "mixed-reml")
-        || res
-            .checklist
-            .iter()
-            .any(|c| c.assumption == "Repeated-measures estimator" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Compound Symmetry")))
-    {
+    if res.tabs.iter().any(|t| t.id == "mixed-reml") || has_est_diag("Compound Symmetry") {
         return RmEstimator::CompoundSymmetryReml;
     }
-    if res.tabs.iter().any(|t| t.id == "rm-sphericity")
-        || res
-            .checklist
-            .iter()
-            .any(|c| c.assumption == "Repeated-measures estimator" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Classical")))
-    {
+    if res.tabs.iter().any(|t| t.id == "rm-sphericity") || has_est_diag("Classical") {
         return RmEstimator::ClassicalBalancedOls;
     }
     if s.residual_covariance == ResidualCovariance::Unstructured {
@@ -1730,8 +1645,7 @@ fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, sou
         return RmEstimator::CompoundSymmetryReml;
     }
     if s.fit_reml_on_missing
-        && let Some(ds) = source_ds
-        && let TableArchetype::Grouped(grouped) = &ds.archetype
+        && let Some(TableArchetype::Grouped(grouped)) = source_ds.map(|ds| &ds.archetype)
         && grouped.has_missing_replicates()
     {
         return RmEstimator::CompoundSymmetryReml;
@@ -1773,35 +1687,32 @@ fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds
     };
     let mut runs = vec![plain(format!("Factorial comparisons used {design_label} with {ss_label} sums of squares and {rm_label}.{reml_text}"))];
     if let Some(resp) = s.response_column {
-        let resp_lbl = column_title_at(source_ds, resp);
-        runs.push(plain(" Response variable: "));
-        runs.push(code(resp_lbl));
-        runs.push(plain("."));
+        push_labeled_code(&mut runs, " Response variable: ", column_title_at(source_ds, resp), ".");
     }
-    if rm_estimator == RmEstimator::ClassicalBalancedOls {
-        match s.sphericity_correction {
-            RmSphericityCorrection::None => {}
+    if rm_estimator == RmEstimator::ClassicalBalancedOls
+        && let Some(msg) = match s.sphericity_correction {
+            RmSphericityCorrection::None => None,
             RmSphericityCorrection::GreenhouseGeisser => {
-                runs.push(plain(" Repeated-measures F-test P values applied the Greenhouse-Geisser (1959) epsilon sphericity correction."));
+                Some(" Repeated-measures F-test P values applied the Greenhouse-Geisser (1959) epsilon sphericity correction.")
             }
             RmSphericityCorrection::HuynhFeldt => {
-                runs.push(plain(" Repeated-measures F-test P values applied the Huynh-Feldt / Lecoutre epsilon sphericity correction."));
+                Some(" Repeated-measures F-test P values applied the Huynh-Feldt / Lecoutre epsilon sphericity correction.")
             }
         }
+    {
+        runs.push(plain(msg));
     }
-    if matches!(rm_estimator, RmEstimator::CompoundSymmetryReml | RmEstimator::UnstructuredReml) {
-        match s.reml_zero_variance_policy {
-            RemlZeroVariancePolicy::BoundAtZero => {}
+    if matches!(rm_estimator, RmEstimator::CompoundSymmetryReml | RmEstimator::UnstructuredReml)
+        && let Some(msg) = match s.reml_zero_variance_policy {
+            RemlZeroVariancePolicy::BoundAtZero => None,
             RemlZeroVariancePolicy::DropZeroRandomTerm => {
-                runs.push(plain(" Zero random-effect variance components in REML were dropped and the reduced model was refitted."));
+                Some(" Zero random-effect variance components in REML were dropped and the reduced model was refitted.")
             }
-            RemlZeroVariancePolicy::Unbounded => {
-                runs.push(plain(" REML random-effect variance components were estimated without a lower zero bound."));
-            }
-            RemlZeroVariancePolicy::LegacyFallback => {
-                runs.push(plain(" REML zero-variance boundary fits fell back to classical moment-based ANOVA."));
-            }
+            RemlZeroVariancePolicy::Unbounded => Some(" REML random-effect variance components were estimated without a lower zero bound."),
+            RemlZeroVariancePolicy::LegacyFallback => Some(" REML zero-variance boundary fits fell back to classical moment-based ANOVA."),
         }
+    {
+        runs.push(plain(msg));
     }
     if let Some(flags) = s.three_way_rm_factors {
         runs.push(plain(format!(
@@ -1830,22 +1741,25 @@ fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds
             runs.push(plain(format!(" Post-hoc comparisons evaluated {} preselected cell pair(s).", s.preselected_pairs.len())));
         }
     }
-    if s.swap_direction {
-        runs.push(plain(" Pairwise contrast direction was reversed (B - A)."));
-    }
-    if s.heteroscedasticity_test {
-        runs.push(plain(" Residual heteroscedasticity was assessed via Spearman rank correlation of |residual| against predicted values."));
-    }
-    if s.emit_consolidated_data_tab {
-        runs.push(plain(" A consolidated tidy data tab was emitted."));
+    for (enabled, msg) in [
+        (s.swap_direction, " Pairwise contrast direction was reversed (B - A)."),
+        (
+            s.heteroscedasticity_test,
+            " Residual heteroscedasticity was assessed via Spearman rank correlation of |residual| against predicted values.",
+        ),
+        (s.emit_consolidated_data_tab, " A consolidated tidy data tab was emitted."),
+    ] {
+        if enabled {
+            runs.push(plain(msg));
+        }
     }
     if s.compute_effect_sizes {
         let is_reml = matches!(rm_estimator, RmEstimator::UnstructuredReml | RmEstimator::CompoundSymmetryReml);
-        if is_reml {
-            runs.push(plain(" Partial eta-squared effect sizes were calculated (total eta-squared is omitted for REML mixed-effects fits)."));
+        runs.push(plain(if is_reml {
+            " Partial eta-squared effect sizes were calculated (total eta-squared is omitted for REML mixed-effects fits)."
         } else {
-            runs.push(plain(" Partial eta-squared and eta-squared effect sizes were calculated."));
-        }
+            " Partial eta-squared and eta-squared effect sizes were calculated."
+        }));
     }
     runs.push(plain(" "));
     if s.multiplicity.method == MultiplicityMethod::None {
@@ -1865,19 +1779,12 @@ fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds
                         }
                         _ => format!("Level {}", ctrl_idx + 1),
                     };
-                    runs.push(plain(" Control row-factor level for post-hoc comparisons: "));
-                    runs.push(code(ctrl_lbl));
-                    runs.push(plain("."));
+                    push_labeled_code(&mut runs, " Control row-factor level for post-hoc comparisons: ", ctrl_lbl, ".");
                 }
                 Some(1) => {
-                    let ctrl_lbl = column_title_at(source_ds, ctrl_idx);
-                    runs.push(plain(" Control column-factor level for post-hoc comparisons: "));
-                    runs.push(code(ctrl_lbl));
-                    runs.push(plain("."));
+                    push_labeled_code(&mut runs, " Control column-factor level for post-hoc comparisons: ", column_title_at(source_ds, ctrl_idx), ".")
                 }
-                Some(f) => {
-                    runs.push(plain(format!(" Control level index {} targeted factor {}.", ctrl_idx, f + 1)));
-                }
+                Some(f) => runs.push(plain(format!(" Control level index {} targeted factor {}.", ctrl_idx, f + 1))),
                 None => {}
             }
         } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
@@ -1889,7 +1796,7 @@ fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds
             runs.push(plain(format!(" Planned pairwise comparisons evaluated {} selected {factor_desc} pair(s).", pairs.len())));
         }
     }
-    vec![ReportBlock::Paragraph(runs)]
+    para(runs)
 }
 
 fn append_mv_factorial_control_clause(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, mv: &curvebook_doc::MultipleVariablesTable) {
@@ -1915,9 +1822,7 @@ fn append_mv_factorial_control_clause(runs: &mut Vec<TextRun>, s: &FactorialAnov
         } else {
             (0, format!("Level {}", ctrl_idx + 1))
         };
-        runs.push(plain(format!(" Control factor-{} level for post-hoc comparisons: ", target_f + 1)));
-        runs.push(code(ctrl_lbl));
-        runs.push(plain("."));
+        push_labeled_code(runs, &format!(" Control factor-{} level for post-hoc comparisons: ", target_f + 1), ctrl_lbl, ".");
     } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
         let (target_f, levels) = if let Some(f) = s.control_factor {
             (Some(f), factor_levels.get(f))
@@ -1928,21 +1833,13 @@ fn append_mv_factorial_control_clause(runs: &mut Vec<TextRun>, s: &FactorialAnov
         } else {
             (None, None)
         };
-        let factor_desc = match target_f {
-            Some(f) => format!("factor-{}", f + 1),
-            None => String::from("factor"),
-        };
-        let level_at = |idx: usize| levels.and_then(|lv| lv.get(idx)).cloned().unwrap_or_else(|| format!("Level {}", idx + 1));
-        runs.push(plain(format!(" Planned pairwise comparisons evaluated {} selected {factor_desc} pair(s): ", pairs.len())));
-        for (idx, &(a, b)) in pairs.iter().enumerate() {
-            if idx > 0 {
-                runs.push(plain(", "));
-            }
-            runs.push(code(level_at(a)));
-            runs.push(plain(" vs. "));
-            runs.push(code(level_at(b)));
-        }
-        runs.push(plain("."));
+        let factor_desc = target_f.map_or_else(|| String::from("factor"), |f| format!("factor-{}", f + 1));
+        push_selected_pairs_clause(
+            runs,
+            format!(" Planned pairwise comparisons evaluated {} selected {factor_desc} pair(s): ", pairs.len()),
+            pairs,
+            |idx| levels.and_then(|lv| lv.get(idx)).cloned().unwrap_or_else(|| format!("Level {}", idx + 1)),
+        );
     }
 }
 
@@ -2052,16 +1949,14 @@ fn describe_manova(s: &ManovaSpec, source_ds: Option<&DataSheet>) -> Vec<ReportB
         "Joint differences in group mean vectors across multiple numeric responses were evaluated using one-way multivariate analysis of variance (MANOVA), computing Hypothesis (H) and Error (E) SSCP matrices and all four classical multivariate test criteria—Pillai's trace (Pillai 1955), Wilks' Lambda with Rao's F approximation (Wilks 1932; Rao 1951), Hotelling-Lawley trace, and Roy's largest root (Rencher 2002)—alongside follow-up univariate one-way ANOVA F tests for each response.",
     )];
     if let Some(g_col) = s.group_column {
-        runs.push(plain(" Grouping variable: "));
-        runs.push(code(column_title_at(source_ds, g_col)));
-        runs.push(plain("."));
+        push_labeled_code(&mut runs, " Grouping variable: ", column_title_at(source_ds, g_col), ".");
     }
     if !s.response_columns.is_empty() {
         runs.push(plain(" Response variables: "));
         push_code_list(&mut runs, s.response_columns.iter().map(|&c| column_title_at(source_ds, c)));
         runs.push(plain("."));
     }
-    vec![ReportBlock::Paragraph(runs)]
+    para(runs)
 }
 
 fn describe_competing_risks(s: &CompetingRisksSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
@@ -2084,22 +1979,12 @@ fn describe_competing_risks(s: &CompetingRisksSpec, res: &ResultSheet, source_ds
         format_exact_float(s.primary_event_code),
         s.competing_event_code.map_or_else(|| String::from("all other non-censored codes"), format_exact_float),
     ))];
-    if let Some(tc) = s.time_column {
-        runs.push(plain(" Time column: "));
-        runs.push(code(column_title_at(source_ds, tc)));
-        runs.push(plain("."));
+    for (label, col) in [(" Time column: ", s.time_column), (" Status column: ", s.status_column), (" Group column: ", s.group_column)] {
+        if let Some(c) = col {
+            push_labeled_code(&mut runs, label, column_title_at(source_ds, c), ".");
+        }
     }
-    if let Some(sc) = s.status_column {
-        runs.push(plain(" Status column: "));
-        runs.push(code(column_title_at(source_ds, sc)));
-        runs.push(plain("."));
-    }
-    if let Some(gc) = s.group_column {
-        runs.push(plain(" Group column: "));
-        runs.push(code(column_title_at(source_ds, gc)));
-        runs.push(plain("."));
-    }
-    vec![ReportBlock::Paragraph(runs)]
+    para(runs)
 }
 
 fn describe_cmh(s: &CmhSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
@@ -2112,33 +1997,27 @@ fn describe_cmh(s: &CmhSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> 
         "Stratified 2 x 2 x K contingency tables were analyzed using the Cochran-Mantel-Haenszel (CMH) conditional independence chi-square test {cc_desc} (Mantel & Haenszel 1959). The common Mantel-Haenszel odds ratio and its variance-stabilized confidence interval were estimated via the Robins-Breslow-Greenland (1986) variance estimator, and homogeneity of odds ratios across strata was assessed via the Breslow-Day test with Tarone's adjustment (Tarone 1985)."
     ))];
     if let (Some(ec), Some(oc), Some(sc)) = (s.exposure_column, s.outcome_column, s.stratum_column) {
-        runs.push(plain(" Columns: exposure "));
-        runs.push(code(column_title_at(source_ds, ec)));
-        runs.push(plain(", outcome "));
-        runs.push(code(column_title_at(source_ds, oc)));
-        runs.push(plain(", stratum "));
-        runs.push(code(column_title_at(source_ds, sc)));
+        push_labeled_code(&mut runs, " Columns: exposure ", column_title_at(source_ds, ec), "");
+        push_labeled_code(&mut runs, ", outcome ", column_title_at(source_ds, oc), "");
+        push_labeled_code(&mut runs, ", stratum ", column_title_at(source_ds, sc), "");
         if let Some(cc) = s.count_column {
-            runs.push(plain(", count "));
-            runs.push(code(column_title_at(source_ds, cc)));
+            push_labeled_code(&mut runs, ", count ", column_title_at(source_ds, cc), "");
         }
         runs.push(plain("."));
     }
-    vec![ReportBlock::Paragraph(runs)]
+    para(runs)
 }
 
 fn describe_passing_bablok(s: &PassingBablokSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let col_x = column_title_at(source_ds, s.x_column);
-    let col_y = column_title_at(source_ds, s.y_column);
-    vec![ReportBlock::Paragraph(vec![
+    para(vec![
         plain("Nonparametric Passing-Bablok method-comparison regression of "),
-        code(col_y),
+        code(column_title_at(source_ds, s.y_column)),
         plain(" against "),
-        code(col_x),
+        code(column_title_at(source_ds, s.x_column)),
         plain(
             " computed the shifted median of valid pairwise slopes and median intercept, with rank-based confidence intervals and CUSUM linearity testing against the fitted regression line.",
         ),
-    ])]
+    ])
 }
 
 fn contingency_table_is_2x2(spec: &AnalysisSpec, source_ds: Option<&DataSheet>, res: &ResultSheet) -> bool {
@@ -2158,6 +2037,14 @@ fn contingency_table_is_2x2(spec: &AnalysisSpec, source_ds: Option<&DataSheet>, 
     res.tabs.iter().any(|tab| tab.id == "contingency-effects")
 }
 
+fn append_chi_square_adequacy(runs: &mut Vec<TextRun>) {
+    runs.extend([
+        plain(" Asymptotic chi-square adequacy assumes expected cell counts "),
+        math_pm("E >= 5", "E \\ge 5"),
+        plain(" (verified in assumption diagnostics)."),
+    ]);
+}
+
 fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, source_ds: Option<&DataSheet>, res: &ResultSheet) -> Vec<ReportBlock> {
     if matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::PartsOfWhole(_)))
         && matches!(s.method, ContingencyMethod::PearsonChiSquare { .. })
@@ -2169,10 +2056,8 @@ fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, source_ds: Opt
         } else {
             runs.push(plain(" Uniform equal expected proportions were assumed across slices."));
         }
-        runs.push(plain(" Asymptotic chi-square adequacy assumes expected cell counts "));
-        runs.push(math("E >= 5", "E >= 5", "E \\ge 5"));
-        runs.push(plain(" (verified in assumption diagnostics)."));
-        return vec![ReportBlock::Paragraph(runs)];
+        append_chi_square_adequacy(&mut runs);
+        return para(runs);
     }
 
     let test_desc = match s.method {
@@ -2182,20 +2067,20 @@ fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, source_ds: Opt
                 KappaWeighting::Linear => "linear ordinal agreement weights (1 - |i - j| / (K - 1))",
                 KappaWeighting::Quadratic => "quadratic Fleiss-Cohen ordinal agreement weights (1 - ((i - j) / (K - 1))^2)",
             };
-            return vec![ReportBlock::Paragraph(vec![plain(format!(
+            return plain_para(format!(
                 "Inter-rater agreement across square K x K classifications was quantified using Cohen's kappa with {weight_desc}, reporting observed agreement P_o, chance-expected agreement P_e, asymptotic standard error, Wald confidence interval, and a normal Z-test against kappa = 0."
-            ))])];
+            ));
         }
         ContingencyMethod::FleissKappa => {
-            return vec![ReportBlock::Paragraph(vec![plain(
+            return plain_para(
                 "Multi-rater nominal agreement across fixed rater counts per subject was evaluated using Fleiss' chance-corrected kappa (reporting overall P_bar, chance-expected agreement P_e, asymptotic standard error, confidence interval, and Z-test against kappa = 0, alongside category-wise conditional kappa estimates).",
-            )])];
+            );
         }
         ContingencyMethod::ExactBinomial => {
             let p0 = format_exact_float(s.null_proportion.unwrap_or(0.5));
-            return vec![ReportBlock::Paragraph(vec![plain(format!(
+            return plain_para(format!(
                 "Binary successes versus total trials were compared against the null proportion p0 = {p0} using an exact one-sample binomial test (reporting Sterne and doubled-tail two-sided P values alongside one-sided lower/upper exact tail probabilities), with exact Clopper-Pearson, Wilson score, and Agresti-Coull binomial proportion confidence intervals."
-            ))])];
+            ));
         }
         ContingencyMethod::PearsonChiSquare { yates_continuity: true } => {
             "Pearson's chi-square contingency test with Yates' continuity correction for 2x2 tables"
@@ -2234,11 +2119,9 @@ fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, source_ds: Opt
     }
     if matches!(s.method, ContingencyMethod::PearsonChiSquare { .. } | ContingencyMethod::LikelihoodRatioG2 | ContingencyMethod::CochranArmitageTrend)
     {
-        runs.push(plain(" Asymptotic chi-square adequacy assumes expected cell counts "));
-        runs.push(math("E >= 5", "E >= 5", "E \\ge 5"));
-        runs.push(plain(" (verified in assumption diagnostics)."));
+        append_chi_square_adequacy(&mut runs);
     }
-    vec![ReportBlock::Paragraph(runs)]
+    para(runs)
 }
 
 fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
@@ -2252,80 +2135,63 @@ fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, source_ds: Opt
             mv_time_column,
             mv_status_column,
             mv_group_column,
-            ..
+            event_code,
+            censored_code,
+            treat_other_as,
+            ratio_median_ci,
+            mv_status_columns,
+            mv_group_columns,
         } => {
             let ci_mode = if *asymmetrical_greenwood_ci {
                 "asymmetrical log-log transformed Greenwood confidence intervals"
             } else {
                 "linear Greenwood standard-error confidence intervals"
             };
-            let mut tests = Vec::new();
-            if *log_rank_mantel_cox {
-                tests.push("Mantel-Cox log-rank test");
-            }
-            if *gehan_breslow_wilcoxon {
-                tests.push("Gehan-Breslow-Wilcoxon early-weighted test");
-            }
-            if *trend_test {
-                tests.push("log-rank test for trend");
-            }
+            let tests: Vec<&str> = [
+                (*log_rank_mantel_cox, "Mantel-Cox log-rank test"),
+                (*gehan_breslow_wilcoxon, "Gehan-Breslow-Wilcoxon early-weighted test"),
+                (*trend_test, "log-rank test for trend"),
+            ]
+            .into_iter()
+            .filter_map(|(on, lbl)| on.then_some(lbl))
+            .collect();
             let tests_text = if tests.is_empty() { String::from("no inter-cohort hypothesis test selected") } else { tests.join(", ") };
 
             let mut runs = vec![plain(format!(
                 "Time-to-event distributions with right-censoring were estimated by the Kaplan-Meier product-limit method using {ci_mode}. Survival curves were compared via {tests_text}, reporting median survival times, numbers at risk, and hazard ratios (log-rank and Mantel-Haenszel for two cohorts)."
             ))];
             if let (Some(tc), Some(sc)) = (mv_time_column, mv_status_column) {
-                let t_lbl = column_title_at(source_ds, *tc);
-                let s_lbl = column_title_at(source_ds, *sc);
                 let g_lbl = mv_group_column.map_or_else(|| String::from("none"), |gc| column_title_at(source_ds, gc));
-                runs.extend([
-                    plain(" Extracted from multivariable columns: time="),
-                    code(t_lbl),
-                    plain(", status="),
-                    code(s_lbl),
-                    plain(", group="),
-                    code(g_lbl),
-                    plain("."),
-                ]);
+                push_labeled_code(&mut runs, " Extracted from multivariable columns: time=", column_title_at(source_ds, *tc), "");
+                push_labeled_code(&mut runs, ", status=", column_title_at(source_ds, *sc), "");
+                push_labeled_code(&mut runs, ", group=", g_lbl, ".");
             }
-            if let SurvivalAnalysisSpec::KaplanMeier {
-                event_code,
-                censored_code,
-                treat_other_as,
-                ratio_median_ci,
-                mv_status_columns,
-                mv_group_columns,
-                ..
-            } = s
-            {
-                if event_code.is_some() || censored_code.is_some() || *treat_other_as != SurvivalOtherValuePolicy::Exclude {
-                    let ev = event_code.map_or_else(|| String::from("1"), format_exact_float);
-                    let cen = censored_code.map_or_else(|| String::from("0"), format_exact_float);
-                    let other_lbl = match treat_other_as {
-                        SurvivalOtherValuePolicy::Exclude => "excluded",
-                        SurvivalOtherValuePolicy::Censor => "treated as right-censored",
-                        SurvivalOtherValuePolicy::Event => "treated as events",
-                    };
-                    runs.push(plain(format!(" Custom status coding used event={ev}, censored={cen} (other values {other_lbl}).")));
-                }
-                if *ratio_median_ci {
-                    runs.push(plain(" Ratio of median survival times with confidence interval was computed."));
-                }
-                if !mv_status_columns.is_empty() || !mv_group_columns.is_empty() {
-                    runs.push(plain(format!(
-                        " Multi-endpoint/stratified multivariable extraction used {} status column(s) and {} grouping column(s).",
-                        mv_status_columns.len().max(usize::from(mv_status_column.is_some())),
-                        mv_group_columns.len().max(usize::from(mv_group_column.is_some()))
-                    )));
-                }
+            if event_code.is_some() || censored_code.is_some() || *treat_other_as != SurvivalOtherValuePolicy::Exclude {
+                let ev = event_code.map_or_else(|| String::from("1"), format_exact_float);
+                let cen = censored_code.map_or_else(|| String::from("0"), format_exact_float);
+                let other_lbl = match treat_other_as {
+                    SurvivalOtherValuePolicy::Exclude => "excluded",
+                    SurvivalOtherValuePolicy::Censor => "treated as right-censored",
+                    SurvivalOtherValuePolicy::Event => "treated as events",
+                };
+                runs.push(plain(format!(" Custom status coding used event={ev}, censored={cen} (other values {other_lbl}).")));
             }
-            let has_pairwise = res.tabs.iter().any(|t| t.id == "survival-pairwise");
-            if res.is_computed_up_to_date() && !has_pairwise {
+            if *ratio_median_ci {
+                runs.push(plain(" Ratio of median survival times with confidence interval was computed."));
+            }
+            if !mv_status_columns.is_empty() || !mv_group_columns.is_empty() {
+                runs.push(plain(format!(
+                    " Multi-endpoint/stratified multivariable extraction used {} status column(s) and {} grouping column(s).",
+                    mv_status_columns.len().max(usize::from(mv_status_column.is_some())),
+                    mv_group_columns.len().max(usize::from(mv_group_column.is_some()))
+                )));
+            }
+            if res.is_computed_up_to_date() && !res.tabs.iter().any(|t| t.id == "survival-pairwise") {
                 runs.push(plain(" Fewer than three active cohorts were analyzed, so pairwise log-rank post-hoc comparisons were not computed."));
             } else {
                 runs.extend(describe_survival_pairwise_runs(multiplicity, source_ds));
             }
-            vec![ReportBlock::Paragraph(runs)]
+            para(runs)
         }
         SurvivalAnalysisSpec::CoxProportionalHazards {
             time_column,
@@ -2347,97 +2213,76 @@ fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, source_ds: Opt
                 CoxTieMethod::Efron => "Efron",
                 CoxTieMethod::Exact => "Exact",
             };
-            let time_lbl = column_title_at(source_ds, *time_column);
-            let status_lbl = column_title_at(source_ds, *status_column);
             let mut runs = vec![
                 plain("Semi-parametric Cox proportional hazards regression modeled time "),
-                code(time_lbl),
+                code(column_title_at(source_ds, *time_column)),
                 plain(" and event status "),
-                code(status_lbl),
+                code(column_title_at(source_ds, *status_column)),
                 plain(" across predictors ("),
             ];
             push_code_list(&mut runs, predictor_columns.iter().map(|&c| column_title_at(source_ds, c)));
             runs.push(plain(format!(
                 ") using {tie_lbl} tie handling. Reported outputs include regression coefficients (beta), Wald z-statistics, hazard ratios with confidence intervals, Harrell's concordance index (C-index), likelihood-ratio omnibus test, and Schoenfeld residual proportional-hazards tests."
             )));
-            if *ci_method == RegressionCiMethod::ProfileLikelihood {
-                runs.push(plain(" Hazard-ratio and coefficient confidence intervals used asymmetrical profile partial likelihood."));
-            }
-            if formula.is_some() {
-                runs.push(plain(" An explicit model formula specified interaction/nonlinear covariate terms."));
-            }
-            if nested_comparison.is_some() {
-                runs.push(plain(" Nested model comparison evaluated a partial-likelihood ratio test against a reduced specification."));
+            for (on, msg) in [
+                (
+                    *ci_method == RegressionCiMethod::ProfileLikelihood,
+                    " Hazard-ratio and coefficient confidence intervals used asymmetrical profile partial likelihood.",
+                ),
+                (formula.is_some(), " An explicit model formula specified interaction/nonlinear covariate terms."),
+                (nested_comparison.is_some(), " Nested model comparison evaluated a partial-likelihood ratio test against a reduced specification."),
+                (*emit_cox_snell_residuals, " Cox-Snell and covariate residual diagnostics were emitted."),
+            ] {
+                if on {
+                    runs.push(plain(msg));
+                }
             }
             if !covariate_profiles.is_empty() {
                 runs.push(plain(format!(" Predicted survival curves were generated for {} covariate profile(s).", covariate_profiles.len())));
-            }
-            if *emit_cox_snell_residuals {
-                runs.push(plain(" Cox-Snell and covariate residual diagnostics were emitted."));
             }
             if event_code.is_some() || censored_code.is_some() || *treat_other_as != SurvivalOtherValuePolicy::Exclude {
                 let ev = event_code.map_or_else(|| String::from("1"), format_exact_float);
                 let cen = censored_code.map_or_else(|| String::from("0"), format_exact_float);
                 runs.push(plain(format!(" Custom status coding used event={ev}, censored={cen}.")));
             }
-            vec![ReportBlock::Paragraph(runs)]
+            para(runs)
+        }
+    }
+}
+
+fn append_survival_scoped_adjustment(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, thresh: &str, include_dunnett: bool) {
+    match mult.method {
+        MultiplicityMethod::FisherLsd => {
+            runs.push(plain(" reported unadjusted Fisher's LSD P values without familywise error control."));
+        }
+        MultiplicityMethod::DunnRankSum | MultiplicityMethod::DunnettT3 => {
+            runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, thresh, "."));
+        }
+        MultiplicityMethod::Dunnett { .. } if include_dunnett => {
+            runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, thresh, "."));
+        }
+        MultiplicityMethod::TamhaneT2 => {
+            runs.extend(multiplicity_adjustment_clause(" used Sidak FWER adjustment at ", false, thresh, "."));
+        }
+        _ => {
+            let eff_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
+            runs.push(plain(": "));
+            runs.extend(describe_multiplicity_runs(&eff_spec, false));
         }
     }
 }
 
 fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds: Option<&DataSheet>) -> Vec<TextRun> {
     let thresh = format_exact_float(mult.threshold);
-    let mut runs = vec![plain(" For "), math(">= 3", ">= 3", "\\ge 3"), plain(" cohorts, ")];
+    let mut runs = vec![plain(" For "), math_pm(">= 3", "\\ge 3"), plain(" cohorts, ")];
     if let Some(pairs) = mult.selected_pairs.as_deref() {
-        let m = pairs.len();
-        match mult.method {
-            MultiplicityMethod::FisherLsd => {
-                runs.push(plain(format!(
-                    "pairwise log-rank comparisons across {m} selected cohort pair(s) reported unadjusted Fisher's LSD P values without familywise error control."
-                )));
-            }
-            MultiplicityMethod::DunnRankSum | MultiplicityMethod::DunnettT3 => {
-                runs.push(plain(format!("pairwise log-rank comparisons across {m} selected cohort pair(s)")));
-                runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, &thresh, "."));
-            }
-            MultiplicityMethod::TamhaneT2 => {
-                runs.push(plain(format!("pairwise log-rank comparisons across {m} selected cohort pair(s)")));
-                runs.extend(multiplicity_adjustment_clause(" used Sidak FWER adjustment at ", false, &thresh, "."));
-            }
-            _ => {
-                let eff_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
-                runs.push(plain(format!("pairwise log-rank comparisons across {m} selected cohort pair(s): ")));
-                runs.extend(describe_multiplicity_runs(&eff_spec, false));
-            }
-        }
+        runs.push(plain(format!("pairwise log-rank comparisons across {} selected cohort pair(s)", pairs.len())));
+        append_survival_scoped_adjustment(&mut runs, mult, &thresh, false);
         return runs;
     }
     if let Some(control_column) = mult.effective_control_column() {
-        let ctrl_lbl = column_title_at(source_ds, control_column);
-        match mult.method {
-            MultiplicityMethod::FisherLsd => {
-                runs.push(plain("pairwise log-rank comparisons against control cohort "));
-                runs.push(code(ctrl_lbl));
-                runs.push(plain(" reported unadjusted Fisher's LSD P values without familywise error control."));
-            }
-            MultiplicityMethod::Dunnett { .. } | MultiplicityMethod::DunnRankSum | MultiplicityMethod::DunnettT3 => {
-                runs.push(plain("pairwise log-rank comparisons against control cohort "));
-                runs.push(code(ctrl_lbl));
-                runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, &thresh, "."));
-            }
-            MultiplicityMethod::TamhaneT2 => {
-                runs.push(plain("pairwise log-rank comparisons against control cohort "));
-                runs.push(code(ctrl_lbl));
-                runs.extend(multiplicity_adjustment_clause(" used Sidak FWER adjustment at ", false, &thresh, "."));
-            }
-            _ => {
-                let eff_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
-                runs.push(plain("pairwise log-rank comparisons against control cohort "));
-                runs.push(code(ctrl_lbl));
-                runs.push(plain(": "));
-                runs.extend(describe_multiplicity_runs(&eff_spec, false));
-            }
-        }
+        push_labeled_code(&mut runs, "pairwise log-rank comparisons against control cohort ", column_title_at(source_ds, control_column), "");
+        append_survival_scoped_adjustment(&mut runs, mult, &thresh, true);
         return runs;
     }
     match mult.method {
@@ -2448,12 +2293,6 @@ fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds: Option<&D
             runs.push(plain(
                 "pairwise log-rank comparisons across all cohort pairs reported unadjusted Fisher's LSD P values without familywise error control.",
             ));
-        }
-        MultiplicityMethod::Dunnett { control_column } => {
-            let ctrl_lbl = column_title_at(source_ds, control_column);
-            runs.push(plain("pairwise log-rank comparisons against control cohort "));
-            runs.push(code(ctrl_lbl));
-            runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, &thresh, "."));
         }
         MultiplicityMethod::Bonferroni
         | MultiplicityMethod::Sidak
@@ -2466,7 +2305,8 @@ fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds: Option<&D
             runs.push(plain("pairwise log-rank comparisons used "));
             runs.extend(describe_multiplicity_runs(&eff_spec, false));
         }
-        MultiplicityMethod::TukeyHsd
+        MultiplicityMethod::Dunnett { .. }
+        | MultiplicityMethod::TukeyHsd
         | MultiplicityMethod::NewmanKeuls
         | MultiplicityMethod::Duncan
         | MultiplicityMethod::Scheffe
@@ -2945,69 +2785,103 @@ fn partition_parameter_rules<'a>(rules: &'a [ParameterRule], known_params: &'a [
     PartitionedParameterRules { applied, ignored_unknown, ignored_duplicate }
 }
 
-fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
-    let mut blocks = Vec::new();
-    let (model_name, model_params, formula_plain, formula_latex) = resolve_equation_description(s);
-    let mut fit_runs = vec![
-        plain(format!("Data were fitted to the {model_name} model (")),
-        math(formula_plain.clone(), formula_plain, formula_latex),
-        plain(if model_params.is_empty() { String::from("). ") } else { format!("; parameters: {}). ", model_params.join(", ")) }),
-    ];
-
+fn append_nonlinear_method_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, manuscript: bool) {
     let outlier_handling = s.effective_outlier_handling();
+    let ls_fit_noun = if manuscript { "the fit" } else { "the least-squares fit" };
     match s.method {
         FitMethod::LeastSquares => {
-            fit_runs.push(plain("Parameters were estimated by trust-region Levenberg-Marquardt nonlinear regression"));
+            runs.push(plain(if manuscript {
+                "Parameters were estimated by trust-region Levenberg-Marquardt nonlinear regression"
+            } else {
+                "Parameters were estimated by trust-region Levenberg-Marquardt nonlinear regression (with Nelder-Mead simplex warm-start)"
+            }));
             if outlier_handling == OutlierHandling::IdentifyAndCountOnly {
-                fit_runs.push(plain("; ROUT outlier detection (Q = 1%) identified and counted outliers without excluding them from the fit"));
+                runs.push(plain(format!(
+                    "; ROUT outlier detection (Q = 1%) identified and counted outliers without excluding them from {ls_fit_noun}"
+                )));
             } else if outlier_handling == OutlierHandling::Eliminate {
-                fit_runs.push(plain("; ROUT outlier detection (Q = 1%) identified and excluded outliers prior to least-squares refitting"));
+                let prep = if manuscript { "prior to" } else { "before" };
+                runs.push(plain(format!("; ROUT outlier detection (Q = 1%) identified and excluded outliers {prep} least-squares refitting")));
             }
         }
         FitMethod::PoissonDeviance => {
-            fit_runs.push(plain("Parameters were estimated by maximum-likelihood Poisson deviance iteratively reweighted least squares (IRLS)"));
+            runs.push(plain("Parameters were estimated by maximum-likelihood Poisson deviance iteratively reweighted least squares (IRLS)"));
         }
         FitMethod::RobustCauchy => {
-            fit_runs.push(plain(
+            runs.push(plain(
                 "Parameters were estimated by robust nonlinear regression using Cauchy-loss IRLS weighting to down-weight extreme residuals",
             ));
         }
         FitMethod::RoutOutlierElimination { fdr_q_percent } => {
             let q_str = format_exact_float(fdr_q_percent);
-            if outlier_handling == OutlierHandling::IdentifyAndCountOnly {
-                fit_runs.push(plain(
-                    "Outliers were identified and counted (retained in the fit) using the ROUT method (robust Cauchy fit, RSDR scale, Benjamini-Hochberg FDR control at ",
-                ));
-                fit_runs.push(math(format!("Q = {q_str}%"), format!("Q = {q_str}%"), format!("Q = {q_str}\\%")));
-                fit_runs.push(plain(")"));
+            let (lead, tail) = if outlier_handling == OutlierHandling::IdentifyAndCountOnly {
+                (
+                    format!(
+                        "Outliers were identified and counted (retained in {ls_fit_noun}) using the ROUT method (robust Cauchy fit, RSDR scale, Benjamini-Hochberg FDR control at "
+                    ),
+                    ")",
+                )
             } else {
-                fit_runs.push(plain(
-                    "Outliers were identified and excluded using the ROUT method (robust Cauchy fit, RSDR scale, Benjamini-Hochberg FDR control at ",
-                ));
-                fit_runs.push(math(format!("Q = {q_str}%"), format!("Q = {q_str}%"), format!("Q = {q_str}\\%")));
-                fit_runs.push(plain("), followed by least-squares refitting on the retained observations"));
-            }
+                (
+                    String::from(
+                        "Outliers were identified and excluded using the ROUT method (robust Cauchy fit, RSDR scale, Benjamini-Hochberg FDR control at ",
+                    ),
+                    if manuscript {
+                        "), followed by least-squares refitting on the retained observations"
+                    } else {
+                        "), followed by ordinary/weighted least-squares refitting on the retained observations"
+                    },
+                )
+            };
+            runs.extend([plain(lead), math_pm(format!("Q = {q_str}%"), format!("Q = {q_str}\\%")), plain(tail)]);
         }
     }
+}
+
+fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, conf_percent: f64, manuscript: bool) {
+    if s.method == FitMethod::RobustCauchy {
+        runs.push(plain(if manuscript {
+            " Robust Cauchy regression reported best-fit parameter estimates, residuals, and RSDR without least-squares standard errors or confidence intervals."
+        } else {
+            " In Robust (Cauchy) regression mode, least-squares standard errors, parameter confidence intervals, covariance matrices, confidence/prediction bands, AICc/BIC, and Extra-SS F / AICc / LRT model comparisons are not applicable (NotApplicableInRobustMode); best-fit parameter estimates, residuals, and RSDR are reported."
+        }));
+        return;
+    }
+    let conf_pct = format_exact_float(conf_percent);
+    if s.profile_likelihood_ci {
+        runs.extend([
+            plain(" Asymmetrical "),
+            pct_math(&conf_pct),
+            plain(if manuscript {
+                " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding."
+            } else {
+                " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding (supporting open/unbounded bounds on flat likelihood plateaus)."
+            }),
+        ]);
+    } else {
+        runs.extend([
+            plain(" Symmetric asymptotic "),
+            pct_math(&conf_pct),
+            plain(" confidence intervals were computed from the Jacobian covariance matrix and Student's t critical value."),
+        ]);
+    }
+}
+
+fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    let mut blocks = Vec::new();
+    let (model_name, model_params, formula_plain, formula_latex) = resolve_equation_description(s);
+    let mut fit_runs = vec![
+        plain(format!("Data were fitted to the {model_name} model (")),
+        math_pm(formula_plain, formula_latex),
+        plain(if model_params.is_empty() { String::from("). ") } else { format!("; parameters: {}). ", model_params.join(", ")) }),
+    ];
+    append_nonlinear_method_runs(&mut fit_runs, s, true);
     fit_runs.push(plain(". "));
     fit_runs.extend(describe_weighting_runs(s.weighting, s.weighting_source));
     if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
         fit_runs.push(plain(" Replicates within each row were collapsed to unweighted row means (1 observation per row)."));
     }
-    if s.method == FitMethod::RobustCauchy {
-        fit_runs.push(plain(" Robust Cauchy regression reported best-fit parameter estimates, residuals, and RSDR without least-squares standard errors or confidence intervals."));
-    } else {
-        let conf_pct = format_exact_float(res.analysis.confidence_level.percent());
-        if s.profile_likelihood_ci {
-            fit_runs.push(plain(" Asymmetrical "));
-            fit_runs.push(math(format!("{conf_pct}%"), format!("{conf_pct}%"), format!("{conf_pct}\\%")));
-            fit_runs.push(plain(" confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding."));
-        } else {
-            fit_runs.push(plain(" Symmetric asymptotic "));
-            fit_runs.push(math(format!("{conf_pct}%"), format!("{conf_pct}%"), format!("{conf_pct}\\%")));
-            fit_runs.push(plain(" confidence intervals were computed from the Jacobian covariance matrix and Student's t critical value."));
-        }
-    }
+    append_nonlinear_ci_runs(&mut fit_runs, s, res.analysis.confidence_level.percent(), true);
     blocks.push(ReportBlock::Paragraph(fit_runs));
 
     let mut details = Vec::new();
@@ -3019,45 +2893,40 @@ fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s: &Nonlinear
                 if idx > 0 {
                     details.push(plain("; "));
                 }
-                details.extend(describe_parameter_rule_manuscript(doc, cname, rule));
+                details.extend(describe_parameter_rule_runs(Some(doc), cname, rule));
             }
             details.push(plain("."));
         }
     }
+    let push_sep = |dst: &mut Vec<TextRun>| {
+        if !dst.is_empty() {
+            dst.push(plain(" "));
+        }
+    };
     if let Some((method, question)) = s.effective_comparison()
         && s.method != FitMethod::RobustCauchy
     {
-        if !details.is_empty() {
-            details.push(plain(" "));
-        }
+        push_sep(&mut details);
         details.extend(describe_model_comparison_question_manuscript(method, &question));
     }
     if let Some((x_lo, x_hi)) = s.x_range_filter {
-        if !details.is_empty() {
-            details.push(plain(" "));
-        }
+        push_sep(&mut details);
         details.push(plain(format!("Observations were restricted to X in [{}, {}].", opt_bound_str(x_lo), opt_bound_str(x_hi))));
     }
     if let Some((y_lo, y_hi)) = s.y_range_filter {
-        if !details.is_empty() {
-            details.push(plain(" "));
-        }
+        push_sep(&mut details);
         details.push(plain(format!("Observations were restricted to Y in [{}, {}].", opt_bound_str(y_lo), opt_bound_str(y_hi))));
     }
-    let mut checks = Vec::new();
-    if s.replicates_lack_of_fit_test && s.method != FitMethod::RobustCauchy {
-        checks.push("replicates lack-of-fit F-test");
-    }
-    if s.normality_of_residuals {
-        checks.push("residual normality testing (D'Agostino-Pearson, Shapiro-Wilk, Anderson-Darling, Lilliefors KS)");
-    }
-    if s.homoscedasticity_test {
-        checks.push("Spearman homoscedasticity testing");
-    }
+    let checks: Vec<&str> = [
+        (s.replicates_lack_of_fit_test && s.method != FitMethod::RobustCauchy, "replicates lack-of-fit F-test"),
+        (s.normality_of_residuals, "residual normality testing (D'Agostino-Pearson, Shapiro-Wilk, Anderson-Darling, Lilliefors KS)"),
+        (s.homoscedasticity_test, "Spearman homoscedasticity testing"),
+    ]
+    .into_iter()
+    .filter_map(|(on, lbl)| on.then_some(lbl))
+    .collect();
     if !checks.is_empty() {
-        if !details.is_empty() {
-            details.push(plain(" "));
-        }
+        push_sep(&mut details);
         details.push(plain(format!("Model adequacy was evaluated with {}.", checks.join(", "))));
     }
     if !details.is_empty() {
@@ -3066,72 +2935,106 @@ fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s: &Nonlinear
     blocks
 }
 
-fn format_hook_source_manuscript(doc: &ProjectDocument, hook: &HookSource) -> String {
+fn format_hook_source_with_doc(doc: Option<&ProjectDocument>, hook: &HookSource) -> String {
     match hook {
-        HookSource::InfoConstant { info_sheet_id: Some(sheet_id), constant_name } => {
-            let label = doc.info_sheet(sheet_id).map_or("linked info sheet", |s| s.title.as_str());
-            format!("info constant '{constant_name}' from '{label}'")
-        }
+        HookSource::InfoConstant { info_sheet_id: Some(sheet_id), constant_name } => match doc {
+            Some(d) => format!("info constant '{constant_name}' from '{}'", d.info_sheet(sheet_id).map_or("linked info sheet", |s| s.title.as_str())),
+            None => format!("info constant '{constant_name}' on sheet '{}'", sheet_id.as_str()),
+        },
         HookSource::InfoConstant { info_sheet_id: None, constant_name } => {
-            format!("info constant '{constant_name}' from paired info sheet")
+            format!("info constant '{constant_name}' {} paired info sheet", if doc.is_some() { "from" } else { "on" })
         }
-        HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index: Some(idx) } => {
-            let label = doc.result_sheet(result_sheet_id).map_or("upstream analysis", ResultSheet::title);
-            format!("fitted scalar '{parameter_key}' (dataset {}) from '{label}'", idx + 1)
+        HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index } => {
+            let src = match doc {
+                Some(d) => d.result_sheet(result_sheet_id).map_or("upstream analysis", ResultSheet::title),
+                None => result_sheet_id.as_str(),
+            };
+            match data_set_index {
+                Some(idx) => format!("fitted scalar '{parameter_key}' (dataset {}) from '{src}'", idx + 1),
+                None => format!("fitted scalar '{parameter_key}' from '{src}'"),
+            }
         }
-        HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index: None } => {
-            let label = doc.result_sheet(result_sheet_id).map_or("upstream analysis", ResultSheet::title);
-            format!("fitted scalar '{parameter_key}' from '{label}'")
-        }
-        HookSource::ColumnTitleValue { data_sheet_id, data_set_index } => {
-            let label = doc.data_sheet(data_sheet_id).map_or("source table", |s| s.title.as_str());
-            format!("column {} title from '{label}'", data_set_index + 1)
-        }
+        HookSource::ColumnTitleValue { data_sheet_id, data_set_index } => match doc {
+            Some(d) => {
+                format!("column {} title from '{}'", data_set_index + 1, d.data_sheet(data_sheet_id).map_or("source table", |s| s.title.as_str()))
+            }
+            None => format!("column {} title on sheet '{}'", data_set_index + 1, data_sheet_id.as_str()),
+        },
     }
 }
 
-fn describe_parameter_rule_manuscript(doc: &ProjectDocument, canonical_name: &str, rule: &ParameterRule) -> Vec<TextRun> {
+fn describe_parameter_rule_runs(doc: Option<&ProjectDocument>, canonical_name: &str, rule: &ParameterRule) -> Vec<TextRun> {
+    let manuscript = doc.is_some();
+    let per_ds_str =
+        |pairs: &[(usize, f64)]| pairs.iter().map(|(ds, v)| format!("DS{} = {}", ds + 1, format_exact_float(*v))).collect::<Vec<_>>().join(", ");
     let scope_desc = match &rule.scope {
-        ParameterScope::Local => String::from("fitted independently per dataset"),
-        ParameterScope::SharedGlobal => String::from("shared globally across all datasets"),
-        ParameterScope::Constant(v) => format!("fixed at {}", format_exact_float(*v)),
-        ParameterScope::HookedConstant(hook) => format!("fixed to {}", format_hook_source_manuscript(doc, hook)),
-        ParameterScope::PerDatasetConstant(pairs) => {
-            let parts: Vec<String> = pairs.iter().map(|(ds, v)| format!("DS{} = {}", ds + 1, format_exact_float(*v))).collect();
-            format!("fixed per dataset ({})", parts.join(", "))
+        ParameterScope::Local => {
+            String::from(if manuscript { "fitted independently per dataset" } else { "fitted independently per dataset (local)" })
         }
-        ParameterScope::ColumnTitleConstant => String::from("fixed to the numeric dataset column title"),
+        ParameterScope::SharedGlobal => String::from("shared globally across all datasets"),
+        ParameterScope::Constant(v) => {
+            format!("{} {}", if manuscript { "fixed at" } else { "constrained to fixed constant" }, format_exact_float(*v))
+        }
+        ParameterScope::HookedConstant(hook) => {
+            let src = format_hook_source_with_doc(doc, hook);
+            if manuscript { format!("fixed to {src}") } else { format!("constrained to hooked constant ({src})") }
+        }
+        ParameterScope::PerDatasetConstant(pairs) => {
+            format!("{} ({})", if manuscript { "fixed per dataset" } else { "constrained per dataset" }, per_ds_str(pairs))
+        }
+        ParameterScope::ColumnTitleConstant => String::from(if manuscript {
+            "fixed to the numeric dataset column title"
+        } else {
+            "constrained to numeric value parsed from dataset column title"
+        }),
     };
-    let mut runs = vec![plain(format!("{canonical_name} {scope_desc}"))];
+    let mut runs =
+        if manuscript { vec![plain(format!("{canonical_name} {scope_desc}"))] } else { vec![code(canonical_name), plain(format!(": {scope_desc}"))] };
     if let Some(lo) = rule.lower_bound {
         let ls = format_exact_float(lo);
-        runs.push(plain(" with lower bound "));
-        runs.push(math(format!(">= {ls}"), format!(">= {ls}"), format!("\\ge {ls}")));
+        runs.extend([plain(if manuscript { " with lower bound " } else { "; lower bound " }), math_pm(format!(">= {ls}"), format!("\\ge {ls}"))]);
     }
     if let Some(hi) = rule.upper_bound {
         let hs = format_exact_float(hi);
-        runs.push(plain(if rule.lower_bound.is_some() { " and upper bound " } else { " with upper bound " }));
-        runs.push(math(format!("<= {hs}"), format!("<= {hs}"), format!("\\le {hs}")));
+        let sep = if !manuscript {
+            "; upper bound "
+        } else if rule.lower_bound.is_some() {
+            " and upper bound "
+        } else {
+            " with upper bound "
+        };
+        runs.extend([plain(sep), math_pm(format!("<= {hs}"), format!("\\le {hs}"))]);
+    }
+    if !manuscript && let Some(init) = rule.initial_override {
+        runs.push(plain(format!("; initial estimate override = {}", format_exact_float(init))));
     }
     runs
 }
 
-fn describe_model_comparison_question_manuscript(method: ModelComparisonMethod, question: &ModelComparisonQuestion) -> Vec<TextRun> {
-    let m_txt = match method {
+fn model_comparison_method_label(method: ModelComparisonMethod) -> &'static str {
+    match method {
         ModelComparisonMethod::ExtraSumOfSquaresF => "the extra-sum-of-squares F-test",
         ModelComparisonMethod::Aicc => "AICc",
         ModelComparisonMethod::LikelihoodRatioTest => "the likelihood-ratio test",
-    };
+    }
+}
+
+fn alt_equation_name(alternative_equation_id: &str) -> String {
+    get_builtin_model(alternative_equation_id).map_or_else(|| alternative_equation_id.to_owned(), |m| m.name().to_owned())
+}
+
+fn describe_model_comparison_question_manuscript(method: ModelComparisonMethod, question: &ModelComparisonQuestion) -> Vec<TextRun> {
+    let m_txt = model_comparison_method_label(method);
     match question {
         ModelComparisonQuestion::AlternativeEquation { alternative_equation_id } => {
-            let alt_name = get_builtin_model(alternative_equation_id).map_or_else(|| alternative_equation_id.clone(), |m| m.name().to_owned());
+            let alt_name = alt_equation_name(alternative_equation_id);
             match method {
                 ModelComparisonMethod::ExtraSumOfSquaresF => vec![plain(format!(
                     "Nested model selection compared the primary model against {alt_name} using the extra-sum-of-squares F-test."
                 ))],
                 ModelComparisonMethod::Aicc => vec![
                     plain(format!("Model selection compared the primary model against {alt_name} via ")),
-                    math("AICc", "AICc", "\\mathrm{AIC}_c"),
+                    math_pm("AICc", "\\mathrm{AIC}_c"),
                     plain(", Akaike weights, and evidence ratio."),
                 ],
                 ModelComparisonMethod::LikelihoodRatioTest => {
@@ -3181,10 +3084,10 @@ fn describe_theoretical_distribution_plot(dist: &TheoreticalDistributionSpec) ->
             format!(" Shaded central interval [{}, {}].", format_exact_float(lower), format_exact_float(upper))
         }
     };
-    vec![ReportBlock::Paragraph(vec![plain(format!(
+    plain_para(format!(
         "Theoretical {fam_lbl} {mode_lbl} was evaluated across a deterministic grid (parameters: [{}]), emitting an analyzable coordinate table and summary scalars.{shade_note}",
         params_str.join(", ")
-    ))])]
+    ))
 }
 
 fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
@@ -3201,57 +3104,19 @@ fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSheet) -> Vec
             plain(format!("{model_name} (")),
             code(&s.equation_id),
             plain("). Equation: "),
-            math(formula_plain.clone(), formula_plain, formula_latex),
+            math_pm(formula_plain, formula_latex),
             plain(if model_params.is_empty() { String::new() } else { format!("; parameters: {}.", model_params.join(", ")) }),
         ],
     )));
 
     // 2. Objective function, ROUT outlier settings, weighting, and iterations
     let mut obj_runs = Vec::new();
-    let outlier_handling = s.effective_outlier_handling();
-    match s.method {
-        FitMethod::LeastSquares => {
-            obj_runs.push(plain(
-                "Parameters were estimated by trust-region Levenberg-Marquardt nonlinear regression (with Nelder-Mead simplex warm-start)",
-            ));
-            if outlier_handling == OutlierHandling::IdentifyAndCountOnly {
-                obj_runs.push(plain(
-                    "; ROUT outlier detection (Q = 1%) identified and counted outliers without excluding them from the least-squares fit",
-                ));
-            } else if outlier_handling == OutlierHandling::Eliminate {
-                obj_runs.push(plain("; ROUT outlier detection (Q = 1%) identified and excluded outliers before least-squares refitting"));
-            }
-        }
-        FitMethod::PoissonDeviance => {
-            obj_runs.push(plain("Parameters were estimated by maximum-likelihood Poisson deviance iteratively reweighted least squares (IRLS)"));
-        }
-        FitMethod::RobustCauchy => {
-            obj_runs.push(plain(
-                "Parameters were estimated by robust nonlinear regression using Cauchy-loss IRLS weighting to down-weight extreme residuals",
-            ));
-        }
-        FitMethod::RoutOutlierElimination { fdr_q_percent } => {
-            let q_str = format_exact_float(fdr_q_percent);
-            if outlier_handling == OutlierHandling::IdentifyAndCountOnly {
-                obj_runs.push(plain(
-                    "Outliers were identified and counted (retained in the least-squares fit) using the ROUT method (robust Cauchy fit, RSDR scale, Benjamini-Hochberg FDR control at ",
-                ));
-                obj_runs.push(math(format!("Q = {q_str}%"), format!("Q = {q_str}%"), format!("Q = {q_str}\\%")));
-                obj_runs.push(plain(")"));
-            } else {
-                obj_runs.push(plain(
-                    "Outliers were identified and excluded using the ROUT method (robust Cauchy fit, RSDR scale, Benjamini-Hochberg FDR control at ",
-                ));
-                obj_runs.push(math(format!("Q = {q_str}%"), format!("Q = {q_str}%"), format!("Q = {q_str}\\%")));
-                obj_runs.push(plain("), followed by ordinary/weighted least-squares refitting on the retained observations"));
-            }
-        }
-    }
+    append_nonlinear_method_runs(&mut obj_runs, s, false);
     let strictness_note = match s.convergence_strictness {
-        ConvergenceStrictness::Default => String::new(),
-        ConvergenceStrictness::Quick => String::from(", convergence strictness = Quick (2 consecutive iterations < 0.01% SS change)"),
-        ConvergenceStrictness::Medium => String::from(", convergence strictness = Medium (5 consecutive iterations < 0.0001% SS change)"),
-        ConvergenceStrictness::Strict => String::from(", convergence strictness = Strict (5 consecutive iterations < 1e-8% SS change)"),
+        ConvergenceStrictness::Default => "",
+        ConvergenceStrictness::Quick => ", convergence strictness = Quick (2 consecutive iterations < 0.01% SS change)",
+        ConvergenceStrictness::Medium => ", convergence strictness = Medium (5 consecutive iterations < 0.0001% SS change)",
+        ConvergenceStrictness::Strict => ", convergence strictness = Strict (5 consecutive iterations < 1e-8% SS change)",
     };
     obj_runs.push(plain(format!(" (maximum iterations = {}{strictness_note}). ", s.clamped_max_iters())));
     obj_runs.extend(describe_weighting_runs(s.weighting, s.weighting_source));
@@ -3261,33 +3126,14 @@ fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSheet) -> Vec
     if s.emit_cleaned_data_tab {
         obj_runs.push(plain(" An analyzable Cleaned data table excluding ROUT-identified outliers was emitted."));
     }
-
-    // Confidence interval & parametric inference availability
-    if s.method == FitMethod::RobustCauchy {
-        obj_runs.push(plain(
-            " In Robust (Cauchy) regression mode, least-squares standard errors, parameter confidence intervals, covariance matrices, confidence/prediction bands, AICc/BIC, and Extra-SS F / AICc / LRT model comparisons are not applicable (NotApplicableInRobustMode); best-fit parameter estimates, residuals, and RSDR are reported.",
-        ));
-    } else {
-        let conf_pct = format_exact_float(res.analysis.confidence_level.percent());
-        if s.profile_likelihood_ci {
-            obj_runs.push(plain(" Asymmetrical "));
-            obj_runs.push(math(format!("{conf_pct}%"), format!("{conf_pct}%"), format!("{conf_pct}\\%")));
-            obj_runs.push(plain(
-                " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding (supporting open/unbounded bounds on flat likelihood plateaus).",
-            ));
-        } else {
-            obj_runs.push(plain(" Symmetric asymptotic "));
-            obj_runs.push(math(format!("{conf_pct}%"), format!("{conf_pct}%"), format!("{conf_pct}\\%")));
-            obj_runs.push(plain(" confidence intervals were computed from the Jacobian covariance matrix and Student's t critical value."));
-        }
-    }
+    append_nonlinear_ci_runs(&mut obj_runs, s, res.analysis.confidence_level.percent(), false);
     blocks.push(ReportBlock::Paragraph(obj_runs));
 
     // 3. Parameter constraints, bounds, and shared global parameters
     if !s.parameter_rules.is_empty() {
         let part = partition_parameter_rules(&s.parameter_rules, &model_params);
         if !part.applied.is_empty() {
-            let rule_bullets: Vec<Vec<TextRun>> = part.applied.iter().map(|&(cname, r)| describe_parameter_rule(cname, r)).collect();
+            let rule_bullets: Vec<Vec<TextRun>> = part.applied.iter().map(|&(cname, r)| describe_parameter_rule_runs(None, cname, r)).collect();
             blocks.push(ReportBlock::Paragraph(vec![bold("Parameter constraints and global sharing rules:")]));
             blocks.push(ReportBlock::Bullets(rule_bullets));
         }
@@ -3325,22 +3171,20 @@ fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSheet) -> Vec
     if let Some((y_lo, y_hi)) = s.y_range_filter {
         extras.push(vec![plain(format!("Y range filter: [{} , {}].", opt_bound_str(y_lo), opt_bound_str(y_hi)))]);
     }
-    let mut checks = Vec::new();
-    if s.replicates_lack_of_fit_test && s.method != FitMethod::RobustCauchy {
-        checks.push("replicates lack-of-fit F-test");
-    }
-    if s.normality_of_residuals {
-        checks.push("residual normality battery (D'Agostino-Pearson, Shapiro-Wilk, Anderson-Darling, Lilliefors KS)");
-    }
-    if s.homoscedasticity_test {
-        checks.push("Spearman homoscedasticity test");
-    }
+    let mut checks: Vec<&str> = [
+        (s.replicates_lack_of_fit_test && s.method != FitMethod::RobustCauchy, "replicates lack-of-fit F-test"),
+        (s.normality_of_residuals, "residual normality battery (D'Agostino-Pearson, Shapiro-Wilk, Anderson-Darling, Lilliefors KS)"),
+        (s.homoscedasticity_test, "Spearman homoscedasticity test"),
+    ]
+    .into_iter()
+    .filter_map(|(on, lbl)| on.then_some(lbl))
+    .collect();
     if s.interpolate_unknowns {
-        if s.method == FitMethod::RobustCauchy {
-            checks.push("unknown point interpolation via Brent root finding (confidence intervals not applicable in Robust mode)");
+        checks.push(if s.method == FitMethod::RobustCauchy {
+            "unknown point interpolation via Brent root finding (confidence intervals not applicable in Robust mode)"
         } else {
-            checks.push("unknown interpolation via Brent root finding");
-        }
+            "unknown interpolation via Brent root finding"
+        });
     }
     if !checks.is_empty() {
         extras.push(vec![plain(format!("Diagnostic checks enabled: {}.", checks.join("; ")))]);
@@ -3354,81 +3198,43 @@ fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSheet) -> Vec
 
 fn describe_weighting_runs(weighting: WeightingScheme, source: WeightingSource) -> Vec<TextRun> {
     let predicted = source == WeightingSource::PredictedY;
+    let weighted = |lead: &str, m: TextRun, tail: &str| vec![plain(lead), m, plain(tail)];
     match weighting {
         WeightingScheme::None => vec![plain("Equal weighting (unweighted, assuming uniform residual SD) was used.")],
-        WeightingScheme::RelativeSquare if predicted => vec![
-            plain("Observations were weighted by curve-predicted IRLS "),
-            math("1 / Y_curve^2", "1 / Y_curve^2", "1 / \\hat{Y}^2"),
-            plain(" (Carroll & Ruppert 1988; starting from an unweighted pass)."),
-        ],
-        WeightingScheme::RelativeSquare => vec![
-            plain("Observations were weighted by "),
-            math("1 / Y^2", "1 / Y^2", "1 / Y^2"),
-            plain(" (minimizing relative squared residuals for constant %CV scatter)."),
-        ],
-        WeightingScheme::Relative if predicted => vec![
-            plain("Observations were weighted by curve-predicted IRLS "),
-            math("1 / |Y_curve|", "1 / |Y_curve|", "1 / |\\hat{Y}|"),
-            plain(" (Carroll & Ruppert 1988; starting from an unweighted pass)."),
-        ],
-        WeightingScheme::Relative => vec![
-            plain("Observations were weighted by "),
-            math("1 / |Y|", "1 / |Y|", "1 / |Y|"),
-            plain(" (Poisson-like variance proportional to |Y|)."),
-        ],
+        WeightingScheme::RelativeSquare if predicted => weighted(
+            "Observations were weighted by curve-predicted IRLS ",
+            math_pm("1 / Y_curve^2", "1 / \\hat{Y}^2"),
+            " (Carroll & Ruppert 1988; starting from an unweighted pass).",
+        ),
+        WeightingScheme::RelativeSquare => {
+            weighted("Observations were weighted by ", math_same("1 / Y^2"), " (minimizing relative squared residuals for constant %CV scatter).")
+        }
+        WeightingScheme::Relative if predicted => weighted(
+            "Observations were weighted by curve-predicted IRLS ",
+            math_pm("1 / |Y_curve|", "1 / |\\hat{Y}|"),
+            " (Carroll & Ruppert 1988; starting from an unweighted pass).",
+        ),
+        WeightingScheme::Relative => {
+            weighted("Observations were weighted by ", math_same("1 / |Y|"), " (Poisson-like variance proportional to |Y|).")
+        }
         WeightingScheme::GeneralPowerY(k) if predicted => {
             let ks = format_exact_float(k);
-            vec![
-                plain("Observations were weighted by curve-predicted IRLS "),
-                math(format!("1 / |Y_curve|^{ks}"), format!("1 / |Y_curve|^{ks}"), format!("1 / |\\hat{{Y}}|^{{{ks}}}")),
-                plain(" (Carroll & Ruppert 1988)."),
-            ]
+            weighted(
+                "Observations were weighted by curve-predicted IRLS ",
+                math_pm(format!("1 / |Y_curve|^{ks}"), format!("1 / |\\hat{{Y}}|^{{{ks}}}")),
+                " (Carroll & Ruppert 1988).",
+            )
         }
         WeightingScheme::GeneralPowerY(k) => {
             let ks = format_exact_float(k);
-            vec![
-                plain("Observations were weighted by "),
-                math(format!("1 / |Y|^{ks}"), format!("1 / |Y|^{ks}"), format!("1 / |Y|^{{{ks}}}")),
-                plain("."),
-            ]
+            weighted("Observations were weighted by ", math_pm(format!("1 / |Y|^{ks}"), format!("1 / |Y|^{{{ks}}}")), ".")
         }
-        WeightingScheme::InverseX => vec![plain("Observations were weighted by "), math("1 / |X|", "1 / |X|", "1 / |X|"), plain(".")],
-        WeightingScheme::InverseX2 => vec![plain("Observations were weighted by "), math("1 / X^2", "1 / X^2", "1 / X^2"), plain(".")],
-        WeightingScheme::ObservedSd => vec![
-            plain("Observations were weighted by "),
-            math("1 / SD^2", "1 / SD^2", "1 / \\mathrm{SD}^2"),
-            plain(" from observed replicate scatter."),
-        ],
-    }
-}
-
-fn describe_parameter_rule(canonical_name: &str, rule: &ParameterRule) -> Vec<TextRun> {
-    let scope_desc = match &rule.scope {
-        ParameterScope::Local => String::from("fitted independently per dataset (local)"),
-        ParameterScope::SharedGlobal => String::from("shared globally across all datasets"),
-        ParameterScope::Constant(v) => format!("constrained to fixed constant {}", format_exact_float(*v)),
-        ParameterScope::HookedConstant(hook) => format!("constrained to hooked constant ({})", format_hook_source(hook)),
-        ParameterScope::PerDatasetConstant(pairs) => {
-            let parts: Vec<String> = pairs.iter().map(|(ds, v)| format!("DS{} = {}", ds + 1, format_exact_float(*v))).collect();
-            format!("constrained per dataset ({})", parts.join(", "))
+        WeightingScheme::InverseX => weighted("Observations were weighted by ", math_same("1 / |X|"), "."),
+        WeightingScheme::InverseX2 => weighted("Observations were weighted by ", math_same("1 / X^2"), "."),
+        WeightingScheme::ObservedSd => {
+            weighted("Observations were weighted by ", math_pm("1 / SD^2", "1 / \\mathrm{SD}^2"), " from observed replicate scatter.")
         }
-        ParameterScope::ColumnTitleConstant => String::from("constrained to numeric value parsed from dataset column title"),
-    };
-    let mut runs = vec![code(canonical_name), plain(format!(": {scope_desc}"))];
-    if let Some(lo) = rule.lower_bound {
-        let ls = format_exact_float(lo);
-        runs.push(plain("; lower bound "));
-        runs.push(math(format!(">= {ls}"), format!(">= {ls}"), format!("\\ge {ls}")));
     }
-    if let Some(hi) = rule.upper_bound {
-        let hs = format_exact_float(hi);
-        runs.push(plain("; upper bound "));
-        runs.push(math(format!("<= {hs}"), format!("<= {hs}"), format!("\\le {hs}")));
-    }
-    if let Some(init) = rule.initial_override {
-        runs.push(plain(format!("; initial estimate override = {}", format_exact_float(init))));
-    }
-    runs
 }
 
 fn append_nonlinear_identifiability_and_flags(s: &NonlinearFitSpec, extras: &mut Vec<Vec<TextRun>>) {
@@ -3507,6 +3313,7 @@ fn describe_model_comparison_question_runs(
     question: &ModelComparisonQuestion,
     prefer_well_defined_fit: bool,
 ) -> Vec<TextRun> {
+    let m_txt = model_comparison_method_label(method);
     let mut runs = match question {
         ModelComparisonQuestion::AlternativeEquation { alternative_equation_id } => {
             let legacy = match method {
@@ -3520,42 +3327,18 @@ fn describe_model_comparison_question_runs(
             };
             describe_model_comparison_runs(&legacy)
         }
-        ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => {
-            let m_txt = match method {
-                ModelComparisonMethod::ExtraSumOfSquaresF => "the extra-sum-of-squares F-test",
-                ModelComparisonMethod::Aicc => "AICc",
-                ModelComparisonMethod::LikelihoodRatioTest => "the likelihood-ratio test",
-            };
-            vec![plain(format!(
-                "Model comparison tested whether {} are invariant (shared globally) across datasets versus separate per dataset using {m_txt}.",
-                shared_params.join(", ")
-            ))]
-        }
-        ModelComparisonQuestion::SingleGlobalCurveVsSeparate => {
-            let m_txt = match method {
-                ModelComparisonMethod::ExtraSumOfSquaresF => "the extra-sum-of-squares F-test",
-                ModelComparisonMethod::Aicc => "AICc",
-                ModelComparisonMethod::LikelihoodRatioTest => "the likelihood-ratio test",
-            };
-            vec![plain(format!(
-                "Model comparison tested whether one global curve fits all datasets versus separate per-dataset curves using {m_txt}."
-            ))]
-        }
-        ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value } => {
-            let m_txt = match method {
-                ModelComparisonMethod::ExtraSumOfSquaresF => "the extra-sum-of-squares F-test",
-                ModelComparisonMethod::Aicc => "AICc",
-                ModelComparisonMethod::LikelihoodRatioTest => "the likelihood-ratio test",
-            };
-            vec![
-                plain("Model comparison tested whether "),
-                code(param),
-                plain(format!(
-                    " equals theoretical value {} versus an unconstrained estimate using {m_txt}.",
-                    format_exact_float(*theoretical_value)
-                )),
-            ]
-        }
+        ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => vec![plain(format!(
+            "Model comparison tested whether {} are invariant (shared globally) across datasets versus separate per dataset using {m_txt}.",
+            shared_params.join(", ")
+        ))],
+        ModelComparisonQuestion::SingleGlobalCurveVsSeparate => vec![plain(format!(
+            "Model comparison tested whether one global curve fits all datasets versus separate per-dataset curves using {m_txt}."
+        ))],
+        ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value } => vec![
+            plain("Model comparison tested whether "),
+            code(param),
+            plain(format!(" equals theoretical value {} versus an unconstrained estimate using {m_txt}.", format_exact_float(*theoretical_value))),
+        ],
     };
     if prefer_well_defined_fit {
         runs.push(plain(
@@ -3566,43 +3349,33 @@ fn describe_model_comparison_question_runs(
 }
 
 fn describe_model_comparison_runs(cmp: &ModelComparisonSpec) -> Vec<TextRun> {
-    match cmp {
-        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id } => {
-            let alt_name = get_builtin_model(alternative_equation_id).map_or_else(|| alternative_equation_id.clone(), |m| m.name().to_owned());
-            vec![
-                plain("Nested model selection compared the primary model against "),
-                code(alt_name),
-                plain(" ("),
-                code(alternative_equation_id),
-                plain(") using the extra-sum-of-squares F-test."),
-            ]
-        }
-        ModelComparisonSpec::Aicc { alternative_equation_id } => {
-            let alt_name = get_builtin_model(alternative_equation_id).map_or_else(|| alternative_equation_id.clone(), |m| m.name().to_owned());
-            vec![
-                plain("Model selection compared the primary model against "),
-                code(alt_name),
-                plain(" ("),
-                code(alternative_equation_id),
-                plain(") via "),
-                math("AICc", "AICc", "\\mathrm{AIC}_c"),
-                plain(", Akaike weights, and evidence ratio."),
-            ]
-        }
-        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id } => {
-            let alt_name = get_builtin_model(alternative_equation_id).map_or_else(|| alternative_equation_id.clone(), |m| m.name().to_owned());
-            vec![
-                plain("Nested model selection compared the primary model against "),
-                code(alt_name),
-                plain(" ("),
-                code(alternative_equation_id),
-                plain(") using the likelihood-ratio test (D = 2 * delta ln L)."),
-            ]
-        }
-    }
+    let (prefix, alt_id, suffix): (&str, &str, Vec<TextRun>) = match cmp {
+        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id } => (
+            "Nested model selection compared the primary model against ",
+            alternative_equation_id,
+            vec![plain(") using the extra-sum-of-squares F-test.")],
+        ),
+        ModelComparisonSpec::Aicc { alternative_equation_id } => (
+            "Model selection compared the primary model against ",
+            alternative_equation_id,
+            vec![plain(") via "), math_pm("AICc", "\\mathrm{AIC}_c"), plain(", Akaike weights, and evidence ratio.")],
+        ),
+        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id } => (
+            "Nested model selection compared the primary model against ",
+            alternative_equation_id,
+            vec![plain(") using the likelihood-ratio test (D = 2 * delta ln L).")],
+        ),
+    };
+    let mut runs = vec![plain(prefix), code(alt_equation_name(alt_id)), plain(" ("), code(alt_id)];
+    runs.extend(suffix);
+    runs
 }
 
 fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+    const POOLED_DESC: &str = "Pre-summarized descriptive statistics reconstructed pooled mean, pooled SD, pooled SEM, and confidence intervals of the mean from entered Mean, Spread, and N entries (raw quantiles, normality tests, Q-Q plots, and rank-based tests require raw replicates).";
+    const MEDIAN_IQR_DESC: &str = "Pre-summarized descriptive statistics reported entered medians and interquartile bounds (Q1, Q3, IQR) without fabricating arithmetic mean, SD, SEM, sample size N, confidence intervals, or normality tests.";
+    const NORM_DESC: &str = " Normality and lognormality were evaluated using D'Agostino-Pearson, Shapiro-Wilk, Kolmogorov-Smirnov (Lilliefors), and Anderson-Darling tests.";
+
     let summary_mode = source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode()).filter(|m| m.is_pre_summarized());
     let summary_tab_id = if res.is_computed_up_to_date() {
         res.tabs
@@ -3633,70 +3406,49 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
         if res.is_computed_up_to_date() { one_sample_tab.is_some() } else { !is_summary && !s.normality_only && s.hypothetical_value.is_some() };
 
     let qq_note = if has_qq { " Normal and lognormal Q-Q coordinate tables were emitted." } else { "" };
+    let norm = if has_normality { NORM_DESC } else { "" };
     let sig_note = s.significant_digits.map_or_else(String::new, |d| format!(" Results were formatted to {d} significant digits."));
 
     if is_summary {
         let base = match summary_tab_id {
-            Some("desc-pooled") => {
-                "Pre-summarized descriptive statistics reconstructed pooled mean, pooled SD, pooled SEM, and confidence intervals of the mean from entered Mean, Spread, and N entries (raw quantiles, normality tests, Q-Q plots, and rank-based tests require raw replicates)."
-            }
+            Some("desc-pooled") => POOLED_DESC,
             Some("desc-summary-no-n") => {
                 "Pre-summarized descriptive statistics reported entered means and single-row spread without fabricating sample size N (pooled variance, confidence intervals, quantiles, and normality tests require N or raw replicates)."
             }
-            Some("desc-summary-median-iqr") => {
-                "Pre-summarized descriptive statistics reported entered medians and interquartile bounds (Q1, Q3, IQR) without fabricating arithmetic mean, SD, SEM, sample size N, confidence intervals, or normality tests."
-            }
+            Some("desc-summary-median-iqr") => MEDIAN_IQR_DESC,
             Some("desc-summary-limits" | "desc-summary-interval") => {
                 "Pre-summarized descriptive statistics reported entered means and summary interval bounds without fabricating sample size N, SD, SEM, confidence intervals, quantiles, or normality tests."
             }
             _ => match summary_mode {
-                Some(SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanCvN) => {
-                    "Pre-summarized descriptive statistics reconstructed pooled mean, pooled SD, pooled SEM, and confidence intervals of the mean from entered Mean, Spread, and N entries (raw quantiles, normality tests, Q-Q plots, and rank-based tests require raw replicates)."
-                }
-                Some(SubcolumnMode::MedianIqr) => {
-                    "Pre-summarized descriptive statistics reported entered medians and interquartile bounds (Q1, Q3, IQR) without fabricating arithmetic mean, SD, SEM, sample size N, confidence intervals, or normality tests."
-                }
+                Some(SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanCvN) => POOLED_DESC,
+                Some(SubcolumnMode::MedianIqr) => MEDIAN_IQR_DESC,
                 _ => {
                     "Pre-summarized descriptive statistics reported entered summary values and bounds without fabricating missing sample size N, dispersion, quantiles, or normality tests."
                 }
             },
         };
-        let norm = if has_normality {
-            " Normality and lognormality were evaluated using D'Agostino-Pearson, Shapiro-Wilk, Kolmogorov-Smirnov (Lilliefors), and Anderson-Darling tests."
-        } else {
-            ""
-        };
-        let hypo = if has_one_sample {
-            if let Some(v) = s.hypothetical_value {
-                let has_wilcoxon = one_sample_tab.is_some_and(|t| t.row_labels.iter().any(|l| l.contains("Wilcoxon")));
-                if has_wilcoxon {
-                    format!(" One-sample t and Wilcoxon tests evaluated departures from hypothetical reference {}.", format_exact_float(v))
-                } else {
-                    format!(" One-sample t tests evaluated departures from hypothetical reference {}.", format_exact_float(v))
-                }
+        let hypo = if has_one_sample && let Some(v) = s.hypothetical_value {
+            let tests = if one_sample_tab.is_some_and(|t| t.row_labels.iter().any(|l| l.contains("Wilcoxon"))) {
+                "One-sample t and Wilcoxon tests"
             } else {
-                String::new()
-            }
+                "One-sample t tests"
+            };
+            format!(" {tests} evaluated departures from hypothetical reference {}.", format_exact_float(v))
         } else {
             String::new()
         };
-        return vec![ReportBlock::Paragraph(vec![plain(format!("{base}{norm}{qq_note}{hypo}{sig_note}"))])];
+        return plain_para(format!("{base}{norm}{qq_note}{hypo}{sig_note}"));
     }
 
     if s.normality_only {
-        return vec![ReportBlock::Paragraph(vec![plain(format!(
+        return plain_para(format!(
             "Normality and lognormality assessment ran the four-test battery (D'Agostino-Pearson, Shapiro-Wilk, Kolmogorov-Smirnov/Lilliefors, and Anderson-Darling) on both raw and natural-logarithm-transformed strictly positive observations, together with exact Jacobian-corrected AICc relative likelihood comparing Gaussian versus lognormal distributions.{qq_note}"
-        ))])];
+        ));
     }
     let agg = match s.aggregation {
         SubcolumnAggregation::RowMeans => "row replicate means",
         SubcolumnAggregation::PerSubcolumn => "individual replicate subcolumns",
         SubcolumnAggregation::PooledGrandSample => "pooled replicate observations",
-    };
-    let norm = if has_normality {
-        " Normality and lognormality were evaluated using D'Agostino-Pearson, Shapiro-Wilk, Kolmogorov-Smirnov (Lilliefors), and Anderson-Darling tests."
-    } else {
-        ""
     };
     let pct_note = s.custom_upper_percentile.map_or_else(String::new, |p_hi| {
         let p_lo = ((100.0 - p_hi) * 1e6).round() / 1e6;
@@ -3705,16 +3457,14 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
     let hidden_count = s.visible_metrics.hidden_count();
     let vis_note =
         if hidden_count > 0 { format!(" A customized metric subset was displayed ({hidden_count} metric group(s) hidden).") } else { String::new() };
-    let hypo = if has_one_sample {
-        s.hypothetical_value.map_or_else(String::new, |v| {
-            format!(" One-sample t and Wilcoxon tests evaluated departures from hypothetical reference {}.", format_exact_float(v))
-        })
+    let hypo = if has_one_sample && let Some(v) = s.hypothetical_value {
+        format!(" One-sample t and Wilcoxon tests evaluated departures from hypothetical reference {}.", format_exact_float(v))
     } else {
         String::new()
     };
-    vec![ReportBlock::Paragraph(vec![plain(format!(
+    plain_para(format!(
         "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{pct_note}{norm}{qq_note}{hypo}{sig_note}{vis_note}"
-    ))])]
+    ))
 }
 
 fn describe_outlier_detection(s: &OutlierSpec) -> Vec<ReportBlock> {
@@ -4005,73 +3755,31 @@ fn dunn_adjustment_desc(method: MultiplicityMethod) -> (&'static str, bool) {
 
 fn describe_dunn_multiplicity_runs(mult: &MultiplicitySpec, source_ds: Option<&DataSheet>, rank_scope: &str) -> Vec<TextRun> {
     let thresh = format_exact_float(mult.threshold);
-    if let Some(pairs) = mult.selected_pairs.as_deref() {
-        let mut runs = Vec::new();
-        if matches!(mult.method, MultiplicityMethod::None | MultiplicityMethod::FisherLsd) {
-            runs.push(plain(format!(
-                "Multiple comparisons used unadjusted Dunn's nonparametric {rank_scope} pairwise z-tests across {} selected pair(s) (no multiplicity correction applied).",
-                pairs.len()
-            )));
-            return runs;
-        }
+    let (mut runs, lead_prefix, scope_suffix) = if let Some(pairs) = mult.selected_pairs.as_deref() {
+        (Vec::new(), "", format!(" across {} selected pair(s)", pairs.len()))
+    } else if let Some(control_column) = mult.effective_control_column() {
+        (
+            vec![plain("Control column for post-hoc comparisons: "), code(column_title_at(source_ds, control_column))],
+            ". ",
+            String::from(" against the control group"),
+        )
+    } else {
+        (Vec::new(), "", String::new())
+    };
+    if matches!(mult.method, MultiplicityMethod::None | MultiplicityMethod::FisherLsd) {
+        runs.push(plain(format!(
+            "{lead_prefix}Multiple comparisons used unadjusted Dunn's nonparametric {rank_scope} pairwise z-tests{scope_suffix} (no multiplicity correction applied)."
+        )));
+    } else {
         let (adj_desc, is_fdr) = dunn_adjustment_desc(mult.method);
         runs.extend(multiplicity_adjustment_clause(
-            format!(
-                "Multiple comparisons used Dunn's nonparametric {rank_scope} pairwise z-tests across {} selected pair(s) with {adj_desc} at ",
-                pairs.len()
-            ),
+            format!("{lead_prefix}Multiple comparisons used Dunn's nonparametric {rank_scope} pairwise z-tests{scope_suffix} with {adj_desc} at "),
             is_fdr,
             &thresh,
             ".",
         ));
-        return runs;
     }
-    if let Some(control_column) = mult.effective_control_column() {
-        let ctrl_name = column_title_at(source_ds, control_column);
-        let mut runs = vec![plain("Control column for post-hoc comparisons: "), code(ctrl_name)];
-        if matches!(mult.method, MultiplicityMethod::None | MultiplicityMethod::FisherLsd) {
-            runs.push(plain(format!(
-                ". Multiple comparisons used unadjusted Dunn's nonparametric {rank_scope} pairwise z-tests against the control group (no multiplicity correction applied)."
-            )));
-            return runs;
-        }
-        let (adj_desc, is_fdr) = dunn_adjustment_desc(mult.method);
-        runs.extend(multiplicity_adjustment_clause(
-            format!(". Multiple comparisons used Dunn's nonparametric {rank_scope} pairwise z-tests against the control group with {adj_desc} at "),
-            is_fdr,
-            &thresh,
-            ".",
-        ));
-        return runs;
-    }
-    match mult.method {
-        MultiplicityMethod::None | MultiplicityMethod::FisherLsd => {
-            vec![plain(format!(
-                "Multiple comparisons used unadjusted Dunn's nonparametric {rank_scope} pairwise z-tests (no multiplicity correction applied)."
-            ))]
-        }
-        MultiplicityMethod::Dunnett { control_column } => {
-            let ctrl_name = column_title_at(source_ds, control_column);
-            let mut runs = vec![plain("Control column for post-hoc comparisons: "), code(ctrl_name)];
-            runs.extend(multiplicity_adjustment_clause(
-                format!(". Multiple comparisons used Dunn's nonparametric {rank_scope} pairwise z-tests against the control group with Bonferroni FWER adjustment at "),
-                false,
-                &thresh,
-                ".",
-            ));
-            runs
-        }
-        other => {
-            let (adj_desc, is_fdr) = dunn_adjustment_desc(other);
-            multiplicity_adjustment_clause(
-                format!("Multiple comparisons used Dunn's nonparametric {rank_scope} pairwise z-tests with {adj_desc} at "),
-                is_fdr,
-                &thresh,
-                ".",
-            )
-            .to_vec()
-        }
-    }
+    runs
 }
 
 // ---------------------------------------------------------------------------
@@ -4212,12 +3920,12 @@ fn format_result_cell(cell: &ResultCell, p_format: PValueFormat, alpha: f64) -> 
             }
             let lo = match lower {
                 CiBound::Finite(v) => plain(format_stat_value(*v)),
-                CiBound::Open => math("-inf", "-inf", "-\\infty"),
+                CiBound::Open => math_pm("-inf", "-\\infty"),
                 CiBound::Unavailable => plain("Unavailable"),
             };
             let hi = match upper {
                 CiBound::Finite(v) => plain(format_stat_value(*v)),
-                CiBound::Open => math("+inf", "+inf", "+\\infty"),
+                CiBound::Open => math_pm("+inf", "+\\infty"),
                 CiBound::Unavailable => plain("Unavailable"),
             };
             vec![plain("["), lo, plain(", "), hi, plain("]")]
@@ -4551,26 +4259,6 @@ fn format_math_preset(preset: MathTransformPreset, axis_symbol: &str) -> String 
     }
 }
 
-fn format_hook_source(hook: &HookSource) -> String {
-    match hook {
-        HookSource::InfoConstant { info_sheet_id: Some(sheet_id), constant_name } => {
-            format!("info constant '{constant_name}' on sheet '{}'", sheet_id.as_str())
-        }
-        HookSource::InfoConstant { info_sheet_id: None, constant_name } => {
-            format!("info constant '{constant_name}' on paired info sheet")
-        }
-        HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index: Some(idx) } => {
-            format!("fitted scalar '{parameter_key}' (dataset {}) from '{}'", idx + 1, result_sheet_id.as_str())
-        }
-        HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index: None } => {
-            format!("fitted scalar '{parameter_key}' from '{}'", result_sheet_id.as_str())
-        }
-        HookSource::ColumnTitleValue { data_sheet_id, data_set_index } => {
-            format!("column {} title on sheet '{}'", data_set_index + 1, data_sheet_id.as_str())
-        }
-    }
-}
-
 fn format_anchor(anchor: &NormalizeAnchor) -> String {
     match anchor {
         NormalizeAnchor::ColumnMin => String::from("column minimum"),
@@ -4580,7 +4268,7 @@ fn format_anchor(anchor: &NormalizeAnchor) -> String {
         NormalizeAnchor::LastRow => String::from("last row"),
         NormalizeAnchor::FixedValue(v) => format_exact_float(*v),
         NormalizeAnchor::ControlColumnMean { column } => format!("mean of control column {}", column + 1),
-        NormalizeAnchor::Hooked(h) => format!("hooked scalar ({})", format_hook_source(h)),
+        NormalizeAnchor::Hooked(h) => format!("hooked scalar ({})", format_hook_source_with_doc(None, h)),
     }
 }
 
@@ -4593,25 +4281,19 @@ fn format_exact_float(v: f64) -> String {
         return v.to_string();
     }
     let clean = if v == 0.0 { 0.0 } else { v };
-    if clean.fract() == 0.0 && clean.abs() < 1e12 {
-        return format!("{clean:.0}");
-    }
-    clean.to_string()
+    if clean.fract() == 0.0 && clean.abs() < 1e12 { format!("{clean:.0}") } else { clean.to_string() }
 }
 
 fn format_stat_value(v: f64) -> String {
-    if !v.is_finite() {
-        return v.to_string();
+    let exact = format_exact_float(v);
+    if !v.is_finite() || (v.fract() == 0.0 && v.abs() < 1e12) {
+        return exact;
     }
     let clean = if v == 0.0 { 0.0 } else { v };
-    if clean.fract() == 0.0 && clean.abs() < 1e12 {
-        return format!("{clean:.0}");
-    }
-    let verbatim = clean.to_string();
     if clean != 0.0 && (clean.abs() < 1e-4 || clean.abs() >= 1e7) {
-        if verbatim.len() <= 12 { verbatim } else { format!("{clean:.6e}") }
-    } else if verbatim.len() <= 10 {
-        verbatim
+        if exact.len() <= 12 { exact } else { format!("{clean:.6e}") }
+    } else if exact.len() <= 10 {
+        exact
     } else {
         format!("{clean:.6}")
     }
@@ -4807,72 +4489,6 @@ fn append_md_text(dst: &mut String, text: &str, escape_pipes: bool, at_line_star
 
     while let Some(&ch) = chars.get(i) {
         match ch {
-            '\\' | '`' => {
-                dst.push('\\');
-                dst.push(ch);
-                line_start = false;
-                i += 1;
-            }
-            '|' if escape_pipes => {
-                dst.push_str("\\|");
-                line_start = false;
-                i += 1;
-            }
-            '<' => {
-                if is_html_tag_start(chars.get(i + 1).copied()) {
-                    dst.push_str("\\<");
-                    in_html_tag = true;
-                } else {
-                    dst.push('<');
-                }
-                line_start = false;
-                i += 1;
-            }
-            '>' => {
-                if in_html_tag || line_start {
-                    dst.push_str("\\>");
-                    in_html_tag = false;
-                } else {
-                    dst.push('>');
-                }
-                line_start = false;
-                i += 1;
-            }
-            '&' => {
-                if is_html_entity_start(&chars, i) {
-                    dst.push_str("\\&");
-                } else {
-                    dst.push('&');
-                }
-                line_start = false;
-                i += 1;
-            }
-            '#' | '-' | '+' if line_start => {
-                dst.push('\\');
-                dst.push(ch);
-                line_start = false;
-                i += 1;
-            }
-            '[' => {
-                if let Some(close_idx) = find_link_bracket_close(&chars, i, line_start) {
-                    dst.push_str("\\[");
-                    pending_close_bracket = Some(close_idx);
-                } else {
-                    dst.push('[');
-                }
-                line_start = false;
-                i += 1;
-            }
-            ']' => {
-                if pending_close_bracket == Some(i) {
-                    dst.push_str("\\]");
-                    pending_close_bracket = None;
-                } else {
-                    dst.push(']');
-                }
-                line_start = false;
-                i += 1;
-            }
             '*' | '_' | '~' => {
                 let mut end = i + 1;
                 while chars.get(end) == Some(&ch) {
@@ -4890,6 +4506,33 @@ fn append_md_text(dst: &mut String, text: &str, escape_pipes: bool, at_line_star
                 push_md_run(dst, ch, end - i, escape);
                 line_start = false;
                 i = end;
+                continue;
+            }
+            '\\' | '`' => {
+                dst.push('\\');
+                dst.push(ch);
+            }
+            '|' if escape_pipes => dst.push_str("\\|"),
+            '<' if is_html_tag_start(chars.get(i + 1).copied()) => {
+                dst.push_str("\\<");
+                in_html_tag = true;
+            }
+            '>' if in_html_tag || line_start => {
+                dst.push_str("\\>");
+                in_html_tag = false;
+            }
+            '&' if is_html_entity_start(&chars, i) => dst.push_str("\\&"),
+            '#' | '-' | '+' if line_start => {
+                dst.push('\\');
+                dst.push(ch);
+            }
+            '[' if find_link_bracket_close(&chars, i, line_start).is_some() => {
+                dst.push_str("\\[");
+                pending_close_bracket = find_link_bracket_close(&chars, i, line_start);
+            }
+            ']' if pending_close_bracket == Some(i) => {
+                dst.push_str("\\]");
+                pending_close_bracket = None;
             }
             _ => {
                 dst.push(ch);
@@ -4897,8 +4540,11 @@ fn append_md_text(dst: &mut String, text: &str, escape_pipes: bool, at_line_star
                     line_start = false;
                 }
                 i += 1;
+                continue;
             }
         }
+        line_start = false;
+        i += 1;
     }
 }
 
@@ -4915,51 +4561,22 @@ fn append_md_code(dst: &mut String, text: &str, escape_pipes: bool) {
             cur_run = 0;
         }
     }
-    let fence_len = max_run + 1;
-    let needs_pad = body.starts_with('`') || body.ends_with('`');
-    for _ in 0..fence_len {
-        dst.push('`');
-    }
-    if needs_pad {
-        dst.push(' ');
-    }
-    dst.push_str(&body);
-    if needs_pad {
-        dst.push(' ');
-    }
-    for _ in 0..fence_len {
-        dst.push('`');
-    }
+    let fence = "`".repeat(max_run + 1);
+    let pad = if body.starts_with('`') || body.ends_with('`') { " " } else { "" };
+    let _ = write!(dst, "{fence}{pad}{body}{pad}{fence}");
 }
 
 fn render_runs_latex(runs: &[TextRun], single_line: bool) -> String {
+    let esc = |t: &str| escape_latex_with(t, false, single_line);
     let mut s = String::new();
     for run in runs {
         match run {
-            TextRun::Plain(t) => {
-                if single_line {
-                    s.push_str(&escape_latex_inline_text(t));
-                } else {
-                    s.push_str(&escape_latex_text(t));
-                }
-            }
+            TextRun::Plain(t) => s.push_str(&esc(t)),
             TextRun::Bold(t) => {
-                s.push_str("\\textbf{");
-                if single_line {
-                    s.push_str(&escape_latex_inline_text(t));
-                } else {
-                    s.push_str(&escape_latex_text(t));
-                }
-                s.push('}');
+                let _ = write!(s, "\\textbf{{{}}}", esc(t));
             }
             TextRun::Code(t) => {
-                s.push_str("\\texttt{");
-                if single_line {
-                    s.push_str(&escape_latex_inline_text(t));
-                } else {
-                    s.push_str(&escape_latex_text(t));
-                }
-                s.push('}');
+                let _ = write!(s, "\\texttt{{{}}}", esc(t));
             }
             TextRun::Math { latex, .. } => {
                 s.push('$');
@@ -4975,52 +4592,56 @@ fn render_runs_latex(runs: &[TextRun], single_line: bool) -> String {
     s
 }
 
+const UNICODE_LATEX_MATH_TOKENS: &[(char, &str)] = &[
+    ('∞', "\\infty"),
+    ('≥', "\\ge"),
+    ('≤', "\\le"),
+    ('≠', "\\ne"),
+    ('≈', "\\approx"),
+    ('±', "\\pm"),
+    ('×', "\\times"),
+    ('÷', "\\div"),
+    ('·', "\\cdot"),
+    ('−', "-"),
+    ('°', "^\\circ"),
+    ('√', "\\surd"),
+    ('α', "\\alpha"),
+    ('β', "\\beta"),
+    ('γ', "\\gamma"),
+    ('δ', "\\delta"),
+    ('ε', "\\varepsilon"),
+    ('ζ', "\\zeta"),
+    ('η', "\\eta"),
+    ('θ', "\\theta"),
+    ('κ', "\\kappa"),
+    ('λ', "\\lambda"),
+    ('μ', "\\mu"),
+    ('ν', "\\nu"),
+    ('ξ', "\\xi"),
+    ('π', "\\pi"),
+    ('ρ', "\\rho"),
+    ('σ', "\\sigma"),
+    ('τ', "\\tau"),
+    ('φ', "\\phi"),
+    ('χ', "\\chi"),
+    ('ψ', "\\psi"),
+    ('ω', "\\omega"),
+    ('Γ', "\\Gamma"),
+    ('Δ', "\\Delta"),
+    ('Θ', "\\Theta"),
+    ('Λ', "\\Lambda"),
+    ('Π', "\\Pi"),
+    ('Σ', "\\Sigma"),
+    ('Φ', "\\Phi"),
+    ('Ψ', "\\Psi"),
+    ('Ω', "\\Omega"),
+];
+
 fn unicode_latex_math_token(ch: char) -> Option<&'static str> {
-    match ch {
-        '∞' => Some("\\infty"),
-        '≥' => Some("\\ge"),
-        '≤' => Some("\\le"),
-        '≠' => Some("\\ne"),
-        '≈' => Some("\\approx"),
-        '±' => Some("\\pm"),
-        '×' => Some("\\times"),
-        '÷' => Some("\\div"),
-        '·' => Some("\\cdot"),
-        '−' => Some("-"),
-        '°' => Some("^\\circ"),
-        '√' => Some("\\surd"),
-        'α' => Some("\\alpha"),
-        'β' => Some("\\beta"),
-        'γ' => Some("\\gamma"),
-        'δ' => Some("\\delta"),
-        'ε' => Some("\\varepsilon"),
-        'ζ' => Some("\\zeta"),
-        'η' => Some("\\eta"),
-        'θ' => Some("\\theta"),
-        'κ' => Some("\\kappa"),
-        'λ' => Some("\\lambda"),
-        'μ' => Some("\\mu"),
-        'ν' => Some("\\nu"),
-        'ξ' => Some("\\xi"),
-        'π' => Some("\\pi"),
-        'ρ' => Some("\\rho"),
-        'σ' => Some("\\sigma"),
-        'τ' => Some("\\tau"),
-        'φ' => Some("\\phi"),
-        'χ' => Some("\\chi"),
-        'ψ' => Some("\\psi"),
-        'ω' => Some("\\omega"),
-        'Γ' => Some("\\Gamma"),
-        'Δ' => Some("\\Delta"),
-        'Θ' => Some("\\Theta"),
-        'Λ' => Some("\\Lambda"),
-        'Π' => Some("\\Pi"),
-        'Σ' => Some("\\Sigma"),
-        'Φ' => Some("\\Phi"),
-        'Ψ' => Some("\\Psi"),
-        'Ω' => Some("\\Omega"),
-        _ => None,
+    if ch.is_ascii() {
+        return None;
     }
+    UNICODE_LATEX_MATH_TOKENS.iter().find_map(|&(c, tok)| (c == ch).then_some(tok))
 }
 
 fn push_escaped_latex_char(ch: char, out: &mut String, math_mode: bool, single_line: bool) {
@@ -5063,30 +4684,27 @@ fn push_escaped_latex_char(ch: char, out: &mut String, math_mode: bool, single_l
     }
 }
 
-fn escape_latex_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
-    for ch in input.chars() {
-        push_escaped_latex_char(ch, &mut out, false, false);
+fn escape_latex_with(input: &str, math_mode: bool, single_line: bool) -> String {
+    let owned;
+    let src = if single_line {
+        owned = collapse_line_breaks_to_space(input);
+        owned.as_str()
+    } else {
+        input
+    };
+    let mut out = String::with_capacity(src.len() + 8);
+    for ch in src.chars() {
+        push_escaped_latex_char(ch, &mut out, math_mode, single_line);
     }
     out
 }
 
 fn escape_latex_inline_text(input: &str) -> String {
-    let clean = collapse_line_breaks_to_space(input);
-    let mut out = String::with_capacity(clean.len() + 8);
-    for ch in clean.chars() {
-        push_escaped_latex_char(ch, &mut out, false, true);
-    }
-    out
+    escape_latex_with(input, false, true)
 }
 
 fn escape_latex_math_mode(input: &str) -> String {
-    let clean = collapse_line_breaks_to_space(input);
-    let mut out = String::with_capacity(clean.len() + 8);
-    for ch in clean.chars() {
-        push_escaped_latex_char(ch, &mut out, true, true);
-    }
-    out
+    escape_latex_with(input, true, true)
 }
 
 fn guard_latex_leading_bracket(cell: &str) -> String {
@@ -5231,51 +4849,42 @@ fn power_summary_tab_number(res: &ResultSheet, row_label: &str) -> Option<f64> {
     tab.rows.get(idx)?.first()?.as_f64().filter(|v| v.is_finite())
 }
 
+fn apply_power_effect_override(base: &PowerAnalysisSpec, eff: &mut PowerAnalysisSpec, eff_sz: f64) {
+    let matches_rich_baseline = match &base.effect {
+        PowerEffectSpec::Standardized(_) | PowerEffectSpec::Unspecified => false,
+        _ => curvebook_stats::power::solve_power(&curvebook_stats::power::power_request_from_doc_spec(base))
+            .ok()
+            .is_some_and(|r| (eff_sz - r.effect_size).abs() <= 1e-12 * r.effect_size.abs().max(1.0)),
+    };
+    if !matches_rich_baseline {
+        eff.effect = PowerEffectSpec::Standardized(eff_sz);
+    }
+}
+
 fn resolve_effective_power_spec(doc: &ProjectDocument, res: &ResultSheet, base: &PowerAnalysisSpec) -> PowerAnalysisSpec {
     let mut eff = base.clone();
     if !res.scalars.is_empty() || !res.tabs.is_empty() {
-        if let Some(alpha) = res
-            .lookup_scalar("Alpha", None)
-            .or_else(|| power_summary_tab_number(res, "Significance level (alpha)"))
-            .filter(|v| v.is_finite() && *v > 0.0 && *v < 1.0)
-        {
+        let res_val = |scalar_key: &str, row_lbl: &str| {
+            res.lookup_scalar(scalar_key, None).or_else(|| power_summary_tab_number(res, row_lbl)).filter(|v| v.is_finite())
+        };
+        if let Some(alpha) = res_val("Alpha", "Significance level (alpha)").filter(|v| *v > 0.0 && *v < 1.0) {
             eff.alpha = alpha;
         }
         if base.solve_target != PowerSolveTarget::Power
-            && let Some(tp) = res
-                .lookup_scalar("TargetPower", None)
-                .or_else(|| power_summary_tab_number(res, "Target power (1 - beta)"))
-                .filter(|v| v.is_finite() && *v > 0.0 && *v < 1.0)
+            && let Some(tp) = res_val("TargetPower", "Target power (1 - beta)").filter(|v| *v > 0.0 && *v < 1.0)
         {
             eff.target_power = Some(tp);
         }
         if base.solve_target != PowerSolveTarget::DetectableEffect
-            && let Some(eff_sz) =
-                res.lookup_scalar("EffectSize", None).or_else(|| power_summary_tab_number(res, "Standardized effect size")).filter(|v| v.is_finite())
+            && let Some(eff_sz) = res_val("EffectSize", "Standardized effect size")
         {
-            let matches_rich_baseline = match &base.effect {
-                PowerEffectSpec::Standardized(_) | PowerEffectSpec::Unspecified => false,
-                _ => curvebook_stats::power::solve_power(&curvebook_stats::power::power_request_from_doc_spec(base))
-                    .ok()
-                    .is_some_and(|r| (eff_sz - r.effect_size).abs() <= 1e-12 * r.effect_size.abs().max(1.0)),
-            };
-            if !matches_rich_baseline {
-                eff.effect = PowerEffectSpec::Standardized(eff_sz);
-            }
+            apply_power_effect_override(base, &mut eff, eff_sz);
         }
         if base.solve_target != PowerSolveTarget::SampleSize {
-            if let Some(n1) = res
-                .lookup_scalar("NPerGroup", None)
-                .or_else(|| power_summary_tab_number(res, "Sample size (n1 / per group)"))
-                .filter(|v| v.is_finite() && *v > 0.0)
-            {
+            if let Some(n1) = res_val("NPerGroup", "Sample size (n1 / per group)").filter(|v| *v > 0.0) {
                 eff.sample_size = Some(n1);
             }
-            if let Some(n2) = res
-                .lookup_scalar("NGroup2", None)
-                .or_else(|| power_summary_tab_number(res, "Sample size (group 2)"))
-                .filter(|v| v.is_finite() && *v > 0.0)
-            {
+            if let Some(n2) = res_val("NGroup2", "Sample size (group 2)").filter(|v| *v > 0.0) {
                 eff.sample_size_group2 = Some(n2);
             }
         }
@@ -5285,8 +4894,7 @@ fn resolve_effective_power_spec(doc: &ProjectDocument, res: &ResultSheet, base: 
     if let Some(info_id) = &base.info_sheet_id
         && let Some(info) = doc.info_sheet(info_id)
     {
-        let info_f64 =
-            |names: &[&str]| -> Option<f64> { names.iter().find_map(|name| info.get_constant(name).and_then(|c| c.value.as_finite_f64())) };
+        let info_f64 = |names: &[&str]| names.iter().find_map(|name| info.get_constant(name).and_then(|c| c.value.as_finite_f64()));
         if let Some(alpha) = info_f64(&["Alpha", "alpha"]).filter(|v| *v > 0.0 && *v < 1.0) {
             eff.alpha = alpha;
         }
@@ -5298,15 +4906,7 @@ fn resolve_effective_power_spec(doc: &ProjectDocument, res: &ResultSheet, base: 
         if base.solve_target != PowerSolveTarget::DetectableEffect
             && let Some(eff_sz) = info_f64(&["Effect Size", "effect_size", "Effect size"])
         {
-            let matches_rich_baseline = match &base.effect {
-                PowerEffectSpec::Standardized(_) | PowerEffectSpec::Unspecified => false,
-                _ => curvebook_stats::power::solve_power(&curvebook_stats::power::power_request_from_doc_spec(base))
-                    .ok()
-                    .is_some_and(|r| (eff_sz - r.effect_size).abs() <= 1e-12 * r.effect_size.abs().max(1.0)),
-            };
-            if !matches_rich_baseline {
-                eff.effect = PowerEffectSpec::Standardized(eff_sz);
-            }
+            apply_power_effect_override(base, &mut eff, eff_sz);
         }
         if base.solve_target != PowerSolveTarget::SampleSize {
             if let Some(n1) = info_f64(&["N per group", "sample_size", "n1"]).filter(|v| *v > 0.0)

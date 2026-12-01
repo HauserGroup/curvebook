@@ -386,7 +386,7 @@ fn linked_data_region_border_readonly_guard_and_actions() -> TestRes {
 }
 
 #[test]
-fn cjk_ime_14_beta_locales_themes_ellipsis_and_kittest_scrollbar_non_overlap() -> TestRes {
+fn cjk_ime_beta_locales_themes_ellipsis_and_kittest_scrollbar_non_overlap() -> TestRes {
     let non_rtl: Vec<&'static str> = curvebook_ui_egui::i18n::LOCALES.iter().copied().filter(|l| !is_rtl_locale(l)).collect();
     assert_eq!(non_rtl.as_slice(), &BETA_LOCALE_CODES);
     let full_col_title = "Very Long Experimental Treatment Group Header Label That Must Ellipsize Cleanly";

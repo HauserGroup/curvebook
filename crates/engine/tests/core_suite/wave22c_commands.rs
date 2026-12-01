@@ -159,3 +159,202 @@ fn graph_set_kind_honors_option_id_and_preserves_kind_compat() {
     assert_eq!(gs(&session, "g-1").spec.kind, GraphKind::Xy);
     let _ = assert_bad_input(&mut session, "graph.setKind", json!({ "sheet_id": "g-1", "option_id": "diag.residual" }));
 }
+
+fn seed_r16_20_preset_session() -> Session {
+    let mut session = Session::new();
+    for (id, title, arch, cols, rows, reps) in [
+        ("xy-1", "XY", "xy", 2, 4, Some(2)),
+        ("grp-1", "Grouped", "grouped", 2, 3, Some(3)),
+        ("col-1", "Column", "column", 2, 5, None),
+        ("surv-1", "Survival", "survival", 2, 4, None),
+    ] {
+        let mut params = json!({ "sheet_id": id, "title": title, "archetype": arch, "cols": cols, "rows": rows });
+        if let Some(r) = reps {
+            params["replicates"] = json!(r);
+        }
+        ok_cmd(&mut session, "sheet.createData", params);
+    }
+    session
+}
+
+#[test]
+fn r16_20_graph_presets_unified_create_initialize_and_set_kind() {
+    let mut session = seed_r16_20_preset_session();
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-create-violin", "data_sheet_id": "col-1", "option_id": "col.violin" }));
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-init-violin", "data_sheet_id": "col-1", "initialized": false }));
+    ok_cmd(&mut session, "graph.initialize", json!({ "sheet_id": "g-init-violin", "option_id": "col.violin" }));
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-set-violin", "data_sheet_id": "col-1", "kind": "column" }));
+    ok_cmd(&mut session, "graph.setKind", json!({ "sheet_id": "g-set-violin", "kind": "column", "option_id": "col.violin" }));
+
+    assert_eq!(gs(&session, "g-create-violin").spec, gs(&session, "g-init-violin").spec);
+    assert_eq!(gs(&session, "g-create-violin").spec, gs(&session, "g-set-violin").spec);
+    assert!(matches!(gs(&session, "g-create-violin").spec.series[0].gdo, GraphicalDataObject::Violin { half_violin_with_points: false, .. }));
+    assert!(gs(&session, "g-create-violin").spec.series[0].y_error_bars.is_none());
+
+    let graphs_before = session.document().graph_sheets.len();
+    let undo_before = session.undo_depth();
+    let _ = assert_bad_input(&mut session, "graph.create", json!({ "sheet_id": "g-bad", "data_sheet_id": "col-1", "option_id": "parts.waffle" }));
+    let _ = assert_bad_input(&mut session, "graph.initialize", json!({ "sheet_id": "g-init-violin", "option_id": "parts.waffle" }));
+    assert_eq!(session.document().graph_sheets.len(), graphs_before);
+    assert_eq!(session.undo_depth(), undo_before);
+}
+
+#[test]
+fn r16_20_graph_set_kind_atomic_undo_across_families() {
+    use curvebook_doc::{ErrorBarMetric, HistogramDisplayStyle, SummaryMeasure, SurvivalDisplayMetric};
+
+    let mut session = seed_r16_20_preset_session();
+    for (gid, src, kind) in [
+        ("g-xy", "xy-1", "xy"),
+        ("g-grp", "grp-1", "grouped"),
+        ("g-hist", "col-1", "column"),
+        ("g-diag", "grp-1", "grouped"),
+        ("g-surv", "surv-1", "survival"),
+    ] {
+        ok_cmd(&mut session, "graph.create", json!({ "sheet_id": gid, "data_sheet_id": src, "kind": kind }));
+    }
+
+    let assert_single_undo = |sess: &mut Session, gid: &str, params: serde_json::Value, verify: &dyn Fn(&curvebook_doc::GraphSpec)| {
+        let orig = gs(sess, gid).spec.clone();
+        let undo_before = sess.undo_depth();
+        ok_cmd(sess, "graph.setKind", params);
+        assert_eq!(sess.undo_depth(), undo_before + 1);
+        verify(&gs(sess, gid).spec);
+        ok_cmd(sess, "edit.undo", json!({}));
+        assert_eq!(gs(sess, gid).spec, orig);
+    };
+
+    assert_single_undo(
+        &mut session,
+        "g-xy",
+        json!({ "sheet_id": "g-xy", "kind": "xy", "option_id": "xy.scatter", "error_bar_metric": "sem" }),
+        &|spec| {
+            assert!(matches!(spec.series[0].gdo, GraphicalDataObject::ScatterAndLine { marker: Some(_), line: None, .. }));
+            assert_eq!(spec.series[0].y_error_bars.map(|e| e.metric), Some(ErrorBarMetric::Sem));
+        },
+    );
+    assert_single_undo(
+        &mut session,
+        "g-xy",
+        json!({ "sheet_id": "g-xy", "kind": "xy", "option_id": "xy.scatter_line", "error_bar_metric": "none" }),
+        &|spec| {
+            assert!(matches!(spec.series[0].gdo, GraphicalDataObject::ScatterAndLine { marker: Some(_), line: Some(_), .. }));
+            assert!(spec.series[0].y_error_bars.is_none());
+        },
+    );
+    assert_single_undo(
+        &mut session,
+        "g-grp",
+        json!({
+            "sheet_id": "g-grp",
+            "kind": "grouped",
+            "option_id": "grouped.interleaved",
+            "summary_measure": "median",
+            "error_bar_metric": "ci95"
+        }),
+        &|spec| {
+            assert_eq!(spec.grouped_arrangement, GroupedArrangement::Interleaved);
+            assert!(matches!(spec.series[0].gdo, GraphicalDataObject::BarWithReplicates { summary: SummaryMeasure::Median, .. }));
+            assert_eq!(spec.series[0].y_error_bars.map(|e| e.metric), Some(ErrorBarMetric::ConfidenceInterval95));
+        },
+    );
+    assert_single_undo(
+        &mut session,
+        "g-grp",
+        json!({ "sheet_id": "g-grp", "kind": "grouped", "option_id": "grouped.stacked", "summary_measure": "geometric_mean" }),
+        &|spec| {
+            assert_eq!(spec.grouped_arrangement, GroupedArrangement::Stacked);
+            assert!(matches!(spec.series[0].gdo, GraphicalDataObject::BarWithReplicates { summary: SummaryMeasure::GeometricMean, .. }));
+            assert!(spec.series.iter().all(|s| s.y_error_bars.is_none()));
+        },
+    );
+    assert_single_undo(&mut session, "g-hist", json!({ "sheet_id": "g-hist", "kind": "histogram", "option_id": "hist.cumulative" }), &|spec| {
+        assert_eq!(spec.kind, GraphKind::Histogram);
+        assert_eq!(spec.histogram.display_style, HistogramDisplayStyle::XyCurve);
+        assert!(spec.histogram.cumulative);
+        assert!(spec.series.iter().all(|s| s.y_error_bars.is_none()));
+    });
+    assert_single_undo(
+        &mut session,
+        "g-hist",
+        json!({ "sheet_id": "g-hist", "kind": "histogram", "option_id": "hist.bars", "histogram_display_style": "step_outline", "histogram_cumulative": true }),
+        &|spec| {
+            assert_eq!(spec.histogram.display_style, HistogramDisplayStyle::StepOutline);
+            assert!(spec.histogram.cumulative);
+        },
+    );
+    assert_single_undo(&mut session, "g-diag", json!({ "sheet_id": "g-diag", "kind": "diagnostic", "option_id": "diag.forest" }), &|spec| {
+        assert_eq!(spec.kind, GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot));
+        assert!(spec.series.iter().all(|s| s.y_error_bars.is_none()));
+    });
+    assert_single_undo(
+        &mut session,
+        "g-surv",
+        json!({
+            "sheet_id": "g-surv",
+            "kind": "survival",
+            "option_id": "survival.km",
+            "survival_metric": "percent_cumulative_event",
+            "survival_staircase": false,
+            "survival_error_display": "sem"
+        }),
+        &|spec| {
+            assert!(matches!(
+                spec.series[0].gdo,
+                GraphicalDataObject::KaplanMeierStep {
+                    display_metric: SurvivalDisplayMetric::PercentCumulativeEvent,
+                    staircase: false,
+                    error_display: Some(ErrorBarMetric::Sem),
+                    show_greenwood_ci: true,
+                    ..
+                }
+            ));
+        },
+    );
+}
+
+#[test]
+fn r16_20_graph_set_kind_rejects_invalid_or_incompatible_options_without_mutation() {
+    let mut session = seed_r16_20_preset_session();
+    for (gid, src, kind) in [("g-xy", "xy-1", "xy"), ("g-grp", "grp-1", "grouped"), ("g-hist", "col-1", "column"), ("g-diag", "grp-1", "grouped")] {
+        ok_cmd(&mut session, "graph.create", json!({ "sheet_id": gid, "data_sheet_id": src, "kind": kind }));
+    }
+
+    let snaps = [
+        ("g-xy", gs(&session, "g-xy").spec.clone()),
+        ("g-grp", gs(&session, "g-grp").spec.clone()),
+        ("g-hist", gs(&session, "g-hist").spec.clone()),
+        ("g-diag", gs(&session, "g-diag").spec.clone()),
+    ];
+    let undo_snap = session.undo_depth();
+
+    for (params, expected_ptr) in [
+        (json!({ "sheet_id": "g-xy", "kind": "xy", "option_id": "unknown.preset" }), "/option_id"),
+        (json!({ "sheet_id": "g-xy", "kind": "not_a_kind" }), "/kind"),
+        (json!({ "sheet_id": "g-xy", "kind": "xy", "option_id": "xy.scatter", "grouped_arrangement": "stacked" }), "/grouped_arrangement"),
+        (json!({ "sheet_id": "g-xy", "kind": "xy", "option_id": "xy.scatter", "histogram_display_style": "bars" }), "/histogram_display_style"),
+        (json!({ "sheet_id": "g-xy", "kind": "xy", "option_id": "xy.scatter", "histogram_cumulative": true }), "/histogram_cumulative"),
+        (json!({ "sheet_id": "g-xy", "kind": "xy", "option_id": "xy.scatter", "summary_measure": "median" }), "/summary_measure"),
+        (json!({ "sheet_id": "g-xy", "kind": "xy", "option_id": "xy.scatter", "survival_metric": "fraction" }), "/survival_metric"),
+        (json!({ "sheet_id": "g-xy", "kind": "xy", "option_id": "xy.scatter", "error_bar_metric": "bogus" }), "/error_bar_metric"),
+        (json!({ "sheet_id": "g-grp", "kind": "grouped", "option_id": "grouped.stacked", "error_bar_metric": "sd" }), "/error_bar_metric"),
+        (
+            json!({ "sheet_id": "g-grp", "kind": "grouped", "option_id": "grouped.interleaved", "grouped_arrangement": "diagonal" }),
+            "/grouped_arrangement",
+        ),
+        (json!({ "sheet_id": "g-hist", "kind": "histogram", "option_id": "hist.bars", "error_bar_metric": "sem" }), "/error_bar_metric"),
+        (json!({ "sheet_id": "g-diag", "kind": "diagnostic", "option_id": "diag.forest", "error_bar_metric": "ci95" }), "/error_bar_metric"),
+    ] {
+        let err = assert_bad_input(&mut session, "graph.setKind", params.clone());
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d.get("pointer")).and_then(|v| v.as_str()),
+            Some(expected_ptr),
+            "expected pointer `{expected_ptr}` for {params}: {err:?}"
+        );
+    }
+
+    for (gid, before) in snaps {
+        assert_eq!(gs(&session, gid).spec, before);
+    }
+    assert_eq!(session.undo_depth(), undo_snap);
+}

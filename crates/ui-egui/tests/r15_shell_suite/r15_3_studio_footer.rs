@@ -478,7 +478,7 @@ fn quick_stats_50k_cells_under_half_ms_and_cached_steady_frames() -> BoxRes {
 }
 
 #[test]
-fn responsive_640x420_1440x600_scrollbar_non_overlap_themes_and_all_14_beta_locales() -> BoxRes {
+fn responsive_640x420_1440x600_scrollbar_non_overlap_themes_and_all_beta_locales() -> BoxRes {
     let base_app = seed_full_workspace_app()?;
     let long_title = "UltraLongAssayCalibrationConstantThatTriggersStudioEllipsisCorrectlyAcrossLocales";
 

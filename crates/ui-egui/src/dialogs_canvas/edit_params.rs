@@ -328,7 +328,79 @@ impl Default for EditAnalysisParametersState {
     }
 }
 
+fn multiplicity_mut(kind: &mut AnalysisKind) -> Option<&mut curvebook_doc::MultiplicitySpec> {
+    match kind {
+        AnalysisKind::OneWayAnova(a) => Some(&mut a.multiplicity),
+        AnalysisKind::Ancova(a) => Some(&mut a.multiplicity),
+        AnalysisKind::FactorialAnova(f) => Some(&mut f.multiplicity),
+        AnalysisKind::NestedComparison(n) => Some(&mut n.multiplicity),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity),
+        _ => None,
+    }
+}
+
+fn unique_sheet_id(doc: &ProjectDocument, base_id: &str) -> Option<String> {
+    let mut cand = base_id.to_owned();
+    let mut suffix = 2_usize;
+    while let Ok(sid) = SheetId::try_new(cand.as_str())
+        && doc.sheet_section(&sid).is_some()
+    {
+        cand = format!("{base_id}_{suffix}");
+        suffix += 1;
+    }
+    SheetId::try_new(cand.as_str()).is_ok().then_some(cand)
+}
+
+fn push_linked_graph_if_missing(intents: &mut Vec<ToolCommandIntent>, doc: Option<&ProjectDocument>, source_id: &SheetId, kind: GraphKind) {
+    let exists = doc.is_some_and(|d| d.graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *source_id && g.spec.kind == kind));
+    if !exists {
+        intents.push(ToolCommandIntent::new("graph.create", json!({ "data_sheet_id": source_id.as_str(), "kind": kind, "initialized": true })));
+    }
+}
+
+fn push_column_aux_graph(
+    intents: &mut Vec<ToolCommandIntent>,
+    doc: &ProjectDocument,
+    src_id: &SheetId,
+    base_id: &str,
+    title: String,
+    option_id: &str,
+) {
+    if let Some(cand) = unique_sheet_id(doc, base_id) {
+        intents.push(ToolCommandIntent::new(
+            "graph.create",
+            json!({
+                "sheet_id": cand,
+                "data_sheet_id": src_id.as_str(),
+                "kind": GraphKind::Column,
+                "title": title,
+                "initialized": true,
+            }),
+        ));
+        intents.push(ToolCommandIntent::new(
+            "graph.setKind",
+            json!({
+                "sheet_id": cand,
+                "option_id": option_id,
+                "kind": GraphKind::Column,
+                "reset_series_style": true,
+            }),
+        ));
+    }
+}
+
 impl EditAnalysisParametersState {
+    fn mutate_kind_remembering_submethods(&mut self, mutate: impl FnOnce(&mut Self, &mut AnalysisKind)) {
+        let Some(mut spec) = self.draft.take() else {
+            return;
+        };
+        self.remember_submethods_from_kind(&spec.kind);
+        let mut updated = spec.kind.clone();
+        mutate(self, &mut updated);
+        spec.update_kind(updated);
+        self.draft = Some(spec);
+        self.sync_rule_flags_from_kind();
+    }
     pub(super) fn try_update_draft_kind(&mut self, mutate: impl FnOnce(&mut AnalysisKind) -> Result<bool, String>) -> Result<bool, String> {
         let Some(spec) = &mut self.draft else {
             return Ok(false);
@@ -562,60 +634,48 @@ impl EditAnalysisParametersState {
     /// Toggle Gaussian / parametric assumption with sub-method quadrant memory.
     pub fn set_assume_gaussian(&mut self, assume_gaussian: bool) {
         self.assume_gaussian = assume_gaussian;
-        let matched = self.paired_or_matched;
-        let ctrl = self.control_column;
-        let Some(mut spec) = self.draft.take() else {
-            return;
-        };
-        self.remember_submethods_from_kind(&spec.kind);
-        let mut kind = spec.kind.clone();
-        crate::modal_predicates::apply_r2_gaussian_toggle(&mut kind, assume_gaussian, matched, ctrl);
-        match &mut kind {
-            AnalysisKind::OneWayAnova(a) if assume_gaussian => {
-                a.method = if matched {
-                    if self.saved_one_way_rm_lognormal {
-                        OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: self.saved_rm_geisser_greenhouse }
+        self.mutate_kind_remembering_submethods(|this, kind| {
+            let matched = this.paired_or_matched;
+            crate::modal_predicates::apply_r2_gaussian_toggle(kind, assume_gaussian, matched, this.control_column);
+            match kind {
+                AnalysisKind::OneWayAnova(a) if assume_gaussian => {
+                    a.method = if matched {
+                        if this.saved_one_way_rm_lognormal {
+                            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: this.saved_rm_geisser_greenhouse }
+                        } else {
+                            OneWayMethod::RepeatedMeasures { geisser_greenhouse: this.saved_rm_geisser_greenhouse }
+                        }
                     } else {
-                        OneWayMethod::RepeatedMeasures { geisser_greenhouse: self.saved_rm_geisser_greenhouse }
-                    }
-                } else {
-                    self.saved_one_way_param_unpaired
-                };
+                        this.saved_one_way_param_unpaired
+                    };
+                }
+                AnalysisKind::TwoGroupComparison(t) => {
+                    t.method = this.two_group_memory.resolve(assume_gaussian, matched, Some(t.method));
+                }
+                _ => {}
             }
-            AnalysisKind::TwoGroupComparison(t) => {
-                t.method = self.two_group_memory.resolve(assume_gaussian, matched, Some(t.method));
-            }
-            _ => {}
-        }
-        spec.update_kind(kind);
-        self.draft = Some(spec);
-        self.sync_rule_flags_from_kind();
+        });
     }
 
     /// Toggle paired / repeated-measures design with sub-method quadrant memory.
     pub fn set_paired_or_matched(&mut self, matched: bool) {
         self.paired_or_matched = matched;
-        let Some(mut spec) = self.draft.take() else {
-            return;
-        };
-        self.remember_submethods_from_kind(&spec.kind);
-        let mut updated = spec.kind.clone();
-        match &mut updated {
+        self.mutate_kind_remembering_submethods(|this, updated| match updated {
             AnalysisKind::OneWayAnova(a) => {
                 let was_lognormal = matches!(
                     a.method,
                     OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::LognormalRepeatedMeasures { .. }
                 );
                 let was_linear_rm = matches!(a.method, OneWayMethod::RepeatedMeasures { .. });
-                a.method = match (self.assume_gaussian, matched) {
+                a.method = match (this.assume_gaussian, matched) {
                     (true, true) => {
                         if was_lognormal {
-                            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: self.saved_rm_geisser_greenhouse }
+                            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: this.saved_rm_geisser_greenhouse }
                         } else {
-                            OneWayMethod::RepeatedMeasures { geisser_greenhouse: self.saved_rm_geisser_greenhouse }
+                            OneWayMethod::RepeatedMeasures { geisser_greenhouse: this.saved_rm_geisser_greenhouse }
                         }
                     }
-                    (true, false) => match (self.saved_one_way_param_unpaired, was_lognormal, was_linear_rm) {
+                    (true, false) => match (this.saved_one_way_param_unpaired, was_lognormal, was_linear_rm) {
                         (OneWayMethod::OrdinaryAnova, true, _) => OneWayMethod::LognormalOrdinary,
                         (OneWayMethod::BrownForsytheAndWelch, true, _) => OneWayMethod::LognormalWelchBf,
                         (OneWayMethod::LognormalOrdinary, false, true) => OneWayMethod::OrdinaryAnova,
@@ -627,16 +687,13 @@ impl EditAnalysisParametersState {
                 };
             }
             AnalysisKind::TwoGroupComparison(t) => {
-                t.method = self.two_group_memory.resolve(self.assume_gaussian, matched, Some(t.method));
+                t.method = this.two_group_memory.resolve(this.assume_gaussian, matched, Some(t.method));
             }
             AnalysisKind::FactorialAnova(f) => {
                 f.repeated_measures = if matched { RepeatedMeasuresDesign::RowFactorMatched } else { RepeatedMeasuresDesign::None };
             }
             _ => {}
-        }
-        spec.update_kind(updated);
-        self.draft = Some(spec);
-        self.sync_rule_flags_from_kind();
+        });
     }
 
     /// Enable or disable compare-against-control mode (switches post-hoc to Dunnett when enabled).
@@ -666,13 +723,8 @@ impl EditAnalysisParametersState {
             _ => (0, 1),
         };
         self.update_draft_kind(|updated| {
-            let mult = match updated {
-                AnalysisKind::OneWayAnova(a) => &mut a.multiplicity,
-                AnalysisKind::Ancova(a) => &mut a.multiplicity,
-                AnalysisKind::FactorialAnova(f) => &mut f.multiplicity,
-                AnalysisKind::NestedComparison(n) => &mut n.multiplicity,
-                AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity,
-                _ => return false,
+            let Some(mult) = multiplicity_mut(updated) else {
+                return false;
             };
             if enabled {
                 mult.control_column = None;
@@ -701,13 +753,8 @@ impl EditAnalysisParametersState {
         let assume_gaussian = self.assume_gaussian;
         self.compare_against_control = false;
         self.update_draft_kind(|updated| {
-            let mult = match updated {
-                AnalysisKind::OneWayAnova(spec) => &mut spec.multiplicity,
-                AnalysisKind::Ancova(spec) => &mut spec.multiplicity,
-                AnalysisKind::FactorialAnova(spec) => &mut spec.multiplicity,
-                AnalysisKind::NestedComparison(spec) => &mut spec.multiplicity,
-                AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity,
-                _ => return false,
+            let Some(mult) = multiplicity_mut(updated) else {
+                return false;
             };
             mult.control_column = None;
             if !curvebook_doc::MultiplicitySpec::supports_selected_pairs(mult.method) {
@@ -758,13 +805,8 @@ impl EditAnalysisParametersState {
 
     fn set_anova_multiplicity(&mut self, method: MultiplicityMethod) {
         self.update_draft_kind(|updated| {
-            let mult = match updated {
-                AnalysisKind::OneWayAnova(a) => &mut a.multiplicity,
-                AnalysisKind::Ancova(a) => &mut a.multiplicity,
-                AnalysisKind::FactorialAnova(f) => &mut f.multiplicity,
-                AnalysisKind::NestedComparison(n) => &mut n.multiplicity,
-                AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity,
-                _ => return false,
+            let Some(mult) = multiplicity_mut(updated) else {
+                return false;
             };
             mult.method = method;
             if matches!(method, MultiplicityMethod::Dunnett { .. }) || !curvebook_doc::MultiplicitySpec::supports_control_column(method) {
@@ -782,15 +824,11 @@ impl EditAnalysisParametersState {
 
     /// Update one-way ANOVA method while preserving sub-method memory and syncing rule flags.
     pub fn set_one_way_method(&mut self, method: OneWayMethod) {
-        if let Some(mut spec) = self.draft.take() {
-            self.remember_submethods_from_kind(&spec.kind);
-            if let AnalysisKind::OneWayAnova(mut a) = spec.kind.clone() {
+        self.mutate_kind_remembering_submethods(|_, kind| {
+            if let AnalysisKind::OneWayAnova(a) = kind {
                 a.method = method;
-                spec.update_kind(AnalysisKind::OneWayAnova(a));
             }
-            self.draft = Some(spec);
-            self.sync_rule_flags_from_kind();
-        }
+        });
     }
 
     /// Set Geisser-Greenhouse sphericity correction on repeated-measures one-way ANOVA.
@@ -818,58 +856,46 @@ impl EditAnalysisParametersState {
 
     /// Enable or disable mixed-effects REML on One-Way or Factorial ANOVA drafts.
     pub fn set_mixed_effects_reml(&mut self, enabled: bool) {
-        self.update_draft_kind(|k| match k {
-            AnalysisKind::OneWayAnova(a) => {
-                a.mixed_effects_reml = enabled;
-                if enabled && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(a.multiplicity.method) {
-                    a.multiplicity.method = MultiplicityMethod::Bonferroni;
-                }
-                true
+        self.update_draft_kind(|k| {
+            let (reml, mult) = match k {
+                AnalysisKind::OneWayAnova(a) => (&mut a.mixed_effects_reml, &mut a.multiplicity),
+                AnalysisKind::FactorialAnova(f) => (&mut f.mixed_effects_reml, &mut f.multiplicity),
+                _ => return false,
+            };
+            *reml = enabled;
+            if enabled && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(mult.method) {
+                mult.method = MultiplicityMethod::Bonferroni;
             }
-            AnalysisKind::FactorialAnova(f) => {
-                f.mixed_effects_reml = enabled;
-                if enabled && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(f.multiplicity.method) {
-                    f.multiplicity.method = MultiplicityMethod::Bonferroni;
-                }
-                true
-            }
-            _ => false,
+            true
         });
         self.sync_rule_flags_from_kind();
     }
 
     /// Set denominator degrees-of-freedom approximation for REML / nested models.
     pub fn set_df_method(&mut self, method: MixedModelDfMethod) {
-        self.update_draft_kind(|k| match k {
-            AnalysisKind::OneWayAnova(a) => {
-                a.df_method = method;
-                true
-            }
-            AnalysisKind::FactorialAnova(f) => {
-                f.df_method = method;
-                true
-            }
-            AnalysisKind::NestedComparison(n) => {
-                n.df_method = method;
-                true
-            }
-            _ => false,
+        self.update_draft_kind(|k| {
+            let slot = match k {
+                AnalysisKind::OneWayAnova(a) => &mut a.df_method,
+                AnalysisKind::FactorialAnova(f) => &mut f.df_method,
+                AnalysisKind::NestedComparison(n) => &mut n.df_method,
+                _ => return false,
+            };
+            *slot = method;
+            true
         });
         self.sync_rule_flags_from_kind();
     }
 
     /// Set residual covariance structure on One-Way or Factorial ANOVA drafts.
     pub fn set_residual_covariance(&mut self, cov: ResidualCovariance) {
-        self.update_draft_kind(|k| match k {
-            AnalysisKind::OneWayAnova(a) => {
-                a.residual_covariance = cov;
-                true
-            }
-            AnalysisKind::FactorialAnova(f) => {
-                f.residual_covariance = cov;
-                true
-            }
-            _ => false,
+        self.update_draft_kind(|k| {
+            let slot = match k {
+                AnalysisKind::OneWayAnova(a) => &mut a.residual_covariance,
+                AnalysisKind::FactorialAnova(f) => &mut f.residual_covariance,
+                _ => return false,
+            };
+            *slot = cov;
+            true
         });
         self.sync_rule_flags_from_kind();
     }
@@ -1018,39 +1044,28 @@ impl EditAnalysisParametersState {
             }
             _ => {}
         }
-        if self.pending_create {
-            let source_sheet_id = spec.source_sheet_id.as_ref()?;
-            let mut payload = json!({
-                "source_sheet_id": source_sheet_id.as_str(),
-                "kind": kind,
-                "confidence_percent": spec.confidence_level.percent(),
-                "selected_data_sets": spec.selected_data_sets,
-                "p_value_format": spec.p_value_format,
-            });
-            if let Some(title) = &spec.custom_title
-                && let Some(map) = payload.as_object_mut()
-            {
-                map.insert(String::from("title"), json!(title));
-            }
-            return Some(ToolCommandIntent::new("analysis.run", payload));
-        }
-        let id = self.result_sheet_id.as_ref()?;
         let mut payload = json!({
-            "sheet_id": id.as_str(),
             "kind": kind,
             "confidence_percent": spec.confidence_level.percent(),
             "selected_data_sets": spec.selected_data_sets,
             "p_value_format": spec.p_value_format,
-            "title": spec.custom_title,
         });
-        if let Some(map) = payload.as_object_mut() {
-            if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })) {
-                map.insert(String::from("correlation_all_pairs"), json!(self.correlation_all_pairs));
-                map.insert(String::from("correlation_heatmap"), json!(self.correlation_heatmap));
+        let map = payload.as_object_mut()?;
+        if self.pending_create {
+            map.insert(String::from("source_sheet_id"), json!(spec.source_sheet_id.as_ref()?.as_str()));
+            if let Some(title) = &spec.custom_title {
+                map.insert(String::from("title"), json!(title));
             }
-            if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. })) {
-                map.insert(String::from("pcr_outcome_column"), json!(self.pcr_outcome_column));
-            }
+            return Some(ToolCommandIntent::new("analysis.run", payload));
+        }
+        map.insert(String::from("sheet_id"), json!(self.result_sheet_id.as_ref()?.as_str()));
+        map.insert(String::from("title"), json!(spec.custom_title));
+        if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })) {
+            map.insert(String::from("correlation_all_pairs"), json!(self.correlation_all_pairs));
+            map.insert(String::from("correlation_heatmap"), json!(self.correlation_heatmap));
+        }
+        if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. })) {
+            map.insert(String::from("pcr_outcome_column"), json!(self.pcr_outcome_column));
         }
         Some(ToolCommandIntent::new("analysis.updateParams", payload))
     }
@@ -1066,173 +1081,54 @@ impl EditAnalysisParametersState {
         let mut intents = vec![primary];
         if !self.pending_create
             && let (Some(id), Some(spec)) = (&self.result_sheet_id, &self.draft)
-            && self.correlation_heatmap
-            && self.correlation_all_pairs
-            && matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. }))
         {
-            let already_has_heatmap = doc.is_some_and(|d| {
-                d.graph_sheets
-                    .iter()
-                    .any(|g| g.spec.primary_source_sheet_id == *id && g.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))
-            });
-            if !already_has_heatmap {
-                intents.push(ToolCommandIntent::new(
-                    "graph.create",
-                    json!({
-                        "data_sheet_id": id.as_str(),
-                        "kind": GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap),
-                        "initialized": true,
-                    }),
-                ));
-            }
-        }
-        if !self.pending_create
-            && let (Some(id), Some(spec)) = (&self.result_sheet_id, &self.draft)
-            && self.pca_biplot
-            && matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. }))
-        {
-            let already_has_biplot = doc.is_some_and(|d| {
-                d.graph_sheets
-                    .iter()
-                    .any(|g| g.spec.primary_source_sheet_id == *id && g.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot))
-            });
-            if !already_has_biplot {
-                intents.push(ToolCommandIntent::new(
-                    "graph.create",
-                    json!({
-                        "data_sheet_id": id.as_str(),
-                        "kind": GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot),
-                        "initialized": true,
-                    }),
-                ));
-            }
-        }
-        if !self.pending_create
-            && let (Some(id), Some(spec)) = (&self.result_sheet_id, &self.draft)
-            && self.clustering_dendrogram
-            && matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. }))
-        {
-            let already_has_dendrogram = doc.is_some_and(|d| {
-                d.graph_sheets
-                    .iter()
-                    .any(|g| g.spec.primary_source_sheet_id == *id && g.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram))
-            });
-            if !already_has_dendrogram {
-                intents.push(ToolCommandIntent::new(
-                    "graph.create",
-                    json!({
-                        "data_sheet_id": id.as_str(),
-                        "kind": GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram),
-                        "initialized": true,
-                    }),
-                ));
-            }
-        }
-        if !self.pending_create
-            && let (Some(id), Some(spec)) = (&self.result_sheet_id, &self.draft)
-            && self.curve_calculus_create_graph
-            && matches!(spec.kind, AnalysisKind::CurveCalculus(_))
-        {
-            let already_has_xy =
-                doc.is_some_and(|d| d.graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *id && g.spec.kind == GraphKind::Xy));
-            if !already_has_xy {
-                intents.push(ToolCommandIntent::new(
-                    "graph.create",
-                    json!({
-                        "data_sheet_id": id.as_str(),
-                        "kind": GraphKind::Xy,
-                        "initialized": true,
-                    }),
-                ));
+            let linked_kind = match &spec.kind {
+                AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. }) if self.correlation_heatmap && self.correlation_all_pairs => {
+                    Some(GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))
+                }
+                AnalysisKind::Multivariate(MultivariateSpec::Pca { .. }) if self.pca_biplot => {
+                    Some(GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot))
+                }
+                AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. }) if self.clustering_dendrogram => {
+                    Some(GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram))
+                }
+                AnalysisKind::CurveCalculus(_) if self.curve_calculus_create_graph => Some(GraphKind::Xy),
+                _ => None,
+            };
+            if let Some(kind) = linked_kind {
+                push_linked_graph_if_missing(&mut intents, doc, id, kind);
             }
         }
         if let (Some(spec), Some(d)) = (&self.draft, doc)
-            && self.graph_differences
             && let AnalysisKind::TwoGroupComparison(two) = &spec.kind
-            && crate::modal_predicates::r4_two_group_graph_differences(two.method).enabled
             && let Some(src_id) = spec.source_sheet_id.as_ref()
             && let Some(source_ds) = d.data_sheet(src_id)
             && matches!(source_ds.archetype, curvebook_doc::TableArchetype::Column(_))
         {
-            let already_has_before_after = d.graph_sheets.iter().any(|g| {
-                g.spec.primary_source_sheet_id == *src_id
-                    && g.spec.series.iter().any(|s| matches!(s.gdo, curvebook_doc::GraphicalDataObject::BeforeAfterLines { .. }))
-            });
-            if !already_has_before_after {
-                let base_id = format!("{}_diff", src_id.as_str());
-                let mut cand = base_id.clone();
-                let mut suffix = 2_usize;
-                while let Ok(sid) = SheetId::try_new(cand.as_str())
-                    && d.sheet_section(&sid).is_some()
-                {
-                    cand = format!("{base_id}_{suffix}");
-                    suffix += 1;
-                }
-                if SheetId::try_new(cand.as_str()).is_ok() {
-                    intents.push(ToolCommandIntent::new(
-                        "graph.create",
-                        json!({
-                            "sheet_id": cand,
-                            "data_sheet_id": src_id.as_str(),
-                            "kind": GraphKind::Column,
-                            "title": format!("{} (Before-After)", source_ds.title),
-                            "initialized": true,
-                        }),
-                    ));
-                    intents.push(ToolCommandIntent::new(
-                        "graph.setKind",
-                        json!({
-                            "sheet_id": cand,
-                            "option_id": "col.before_after",
-                            "kind": GraphKind::Column,
-                            "reset_series_style": true,
-                        }),
-                    ));
-                }
+            if self.graph_differences
+                && crate::modal_predicates::r4_two_group_graph_differences(two.method).enabled
+                && !d.graph_sheets.iter().any(|g| {
+                    g.spec.primary_source_sheet_id == *src_id
+                        && g.spec.series.iter().any(|s| matches!(s.gdo, curvebook_doc::GraphicalDataObject::BeforeAfterLines { .. }))
+                })
+            {
+                push_column_aux_graph(
+                    &mut intents,
+                    d,
+                    src_id,
+                    &format!("{}_diff", src_id.as_str()),
+                    format!("{} (Before-After)", source_ds.title),
+                    "col.before_after",
+                );
             }
-        }
-        if let (Some(spec), Some(d)) = (&self.draft, doc)
-            && self.graph_ranks
-            && let AnalysisKind::TwoGroupComparison(two) = &spec.kind
-            && crate::modal_predicates::r4_two_group_nonparametric_options(two.method).enabled
-            && let Some(src_id) = spec.source_sheet_id.as_ref()
-            && let Some(source_ds) = d.data_sheet(src_id)
-            && matches!(source_ds.archetype, curvebook_doc::TableArchetype::Column(_))
-        {
-            let rank_title = format!("{} (Ranks)", source_ds.title);
-            let base_id = format!("{}_ranks", src_id.as_str());
-            let already_has_rank_graph = d.graph_sheets.iter().any(|g| {
-                g.spec.primary_source_sheet_id == *src_id && (g.id.as_str() == base_id || g.title == rank_title || g.spec.title == rank_title)
-            });
-            if !already_has_rank_graph {
-                let mut cand = base_id.clone();
-                let mut suffix = 2_usize;
-                while let Ok(sid) = SheetId::try_new(cand.as_str())
-                    && d.sheet_section(&sid).is_some()
-                {
-                    cand = format!("{base_id}_{suffix}");
-                    suffix += 1;
-                }
-                if SheetId::try_new(cand.as_str()).is_ok() {
-                    intents.push(ToolCommandIntent::new(
-                        "graph.create",
-                        json!({
-                            "sheet_id": cand,
-                            "data_sheet_id": src_id.as_str(),
-                            "kind": GraphKind::Column,
-                            "title": rank_title,
-                            "initialized": true,
-                        }),
-                    ));
-                    intents.push(ToolCommandIntent::new(
-                        "graph.setKind",
-                        json!({
-                            "sheet_id": cand,
-                            "option_id": "col.aligned_dot",
-                            "kind": GraphKind::Column,
-                            "reset_series_style": true,
-                        }),
-                    ));
+            if self.graph_ranks && crate::modal_predicates::r4_two_group_nonparametric_options(two.method).enabled {
+                let rank_title = format!("{} (Ranks)", source_ds.title);
+                let base_id = format!("{}_ranks", src_id.as_str());
+                let exists = d.graph_sheets.iter().any(|g| {
+                    g.spec.primary_source_sheet_id == *src_id && (g.id.as_str() == base_id || g.title == rank_title || g.spec.title == rank_title)
+                });
+                if !exists {
+                    push_column_aux_graph(&mut intents, d, src_id, &base_id, rank_title, "col.aligned_dot");
                 }
             }
         }

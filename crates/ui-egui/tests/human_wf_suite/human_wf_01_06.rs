@@ -3,7 +3,7 @@
 
 //! Native `egui` five-stage `WorkflowRun` & `GWF-11` acceptance tests (`WF-01`–`WF-06`).
 //!
-//! `GWF-11` Column ANOVA 14-locale parity gate (`r15_4_phase_a_column_anova_layout_and_14_locale_gate`),
+//! `GWF-11` Column ANOVA Beta-locale parity gate (`r15_4_phase_a_column_anova_layout_and_beta_locale_gate`),
 //! XY 4PL dose-response + multi-row Format Selected Points + Cmd+Shift+E ExcludeWithReason (`WF-01`),
 //! Normalize -> ResultSheet chaining -> Transform Log10(X) multi-hop reactive propagation (`WF-02`),
 //! Column graph canvas brushing + Format Selected Points + Edit menu Undo/Redo (`WF-03`),
@@ -132,11 +132,11 @@ fn build_mv_missing_sheet(id: &str, title: &str, rows: &[[Option<f64>; 3]]) -> R
 }
 
 // ---------------------------------------------------------------------------
-// GWF-11: Strict GUI-only Phase A Column ANOVA + R3/R2 + 14-locale §9.4 Gate
+// GWF-11: Strict GUI-only Phase A Column ANOVA + R3/R2 + Beta-locale §9.4 Gate
 // ---------------------------------------------------------------------------
 
 #[test]
-fn r15_4_phase_a_column_anova_layout_and_14_locale_gate() -> TestRes {
+fn r15_4_phase_a_column_anova_layout_and_beta_locale_gate() -> TestRes {
     let mut h = EguiWfHarness::new(default_viewport());
     h.assert_parity_and_layout("Phase A Column ANOVA initial Welcome")?;
 
@@ -179,7 +179,7 @@ fn r15_4_phase_a_column_anova_layout_and_14_locale_gate() -> TestRes {
     h.assert_parity_and_layout("Phase A Column ANOVA ResultSheet 1440x600")?;
     h.select_sheet(&ds_id)?;
     assert_zero_shortcut_compliance(&mut h)?;
-    h.verify_14_locales_section_9_4("Phase A Column ANOVA")?;
+    h.verify_beta_locales_section_9_4("Phase A Column ANOVA")?;
     assert_input_to_paint_budget(&h, 50.0)
 }
 

@@ -394,7 +394,7 @@ fn egui_driver_cjk_rendering_and_ime_preedit_commit() -> Result<(), String> {
 }
 
 #[test]
-fn egui_driver_14_beta_locales_zero_bleed_and_ellipsis_tooltip_a11y() -> Result<(), String> {
+fn egui_driver_beta_locales_zero_bleed_and_ellipsis_tooltip_a11y() -> Result<(), String> {
     assert_eq!(LOCALES.iter().copied().filter(|loc| !is_rtl_locale(loc)).collect::<Vec<_>>().as_slice(), &BETA_LOCALE_CODES);
     assert_eq!((normalize_locale("pt"), normalize_locale("zh-Hans")), ("pt-BR", "zh-CN"));
 

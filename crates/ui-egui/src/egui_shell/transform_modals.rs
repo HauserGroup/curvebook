@@ -217,6 +217,134 @@ struct TransformModalCtx<'a> {
     intents: &'a mut PendingUiIntents,
 }
 
+fn modal_pill_with_val(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    wid: &str,
+    role: &str,
+    lbl: &str,
+    (active, record_val): (bool, bool),
+) -> bool {
+    let r = choice_pill(ui, tokens, lbl, active, true);
+    let val = record_val.then(|| active.to_string());
+    meta.record_modal_response(ui, &r, FrameInspectEntryInput::modal(wid, role, lbl, val, true));
+    r.clicked()
+}
+
+fn modal_radio_pill(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, wid: &str, lbl: &str, active: bool) -> bool {
+    modal_pill_with_val(ui, tokens, meta, wid, "radio", lbl, (active, true))
+}
+
+fn modal_text_field(
+    ui: &mut Ui,
+    meta: &mut FrameInspectMeta,
+    wid: &str,
+    lbl: &str,
+    text: &mut String,
+    hint: Option<&str>,
+    width: f32,
+) -> egui::Response {
+    let mut te = egui::TextEdit::singleline(text).desired_width(width);
+    if let Some(h) = hint {
+        te = te.hint_text(h);
+    }
+    let r = ui.add(te);
+    meta.record_modal_response(ui, &r, FrameInspectEntryInput::modal(wid, "textbox", lbl, Some(text.clone()), true));
+    r
+}
+
+fn modal_checkbox(
+    ui: &mut Ui,
+    meta: &mut FrameInspectMeta,
+    wid: &str,
+    inspect_lbl: &str,
+    box_lbl: &str,
+    checked: &mut bool,
+    enabled: bool,
+) -> egui::Response {
+    let r = if enabled { ui.checkbox(checked, box_lbl) } else { ui.add_enabled(false, egui::Checkbox::new(checked, box_lbl)) };
+    meta.record_modal_response(ui, &r, FrameInspectEntryInput::modal(wid, "checkbox", inspect_lbl, Some(checked.to_string()), enabled));
+    r
+}
+
+fn modal_secondary_btn(ui: &mut Ui, meta: &mut FrameInspectMeta, wid: &str, btn_lbl: &str, inspect_lbl: &str) -> bool {
+    let r = widgets::secondary_button(ui, btn_lbl);
+    meta.record_modal_response(ui, &r, FrameInspectEntryInput::modal(wid, "button", inspect_lbl, None, true));
+    r.clicked()
+}
+
+fn toggle_col_nonempty(cols: &mut Vec<usize>, col: usize) {
+    if let Some(pos) = cols.iter().position(|&x| x == col) {
+        if cols.len() > 1 {
+            cols.remove(pos);
+        }
+    } else {
+        cols.push(col);
+        cols.sort_unstable();
+    }
+}
+
+fn push_select_transform_draft(
+    draft_spec: &mut Option<AnalysisSpec>,
+    filter_formula: &str,
+    target_arch: TableKind,
+    derived: Vec<DerivedColumnFormula>,
+    intents: &mut PendingUiIntents,
+) {
+    if let Some(spec) = draft_spec.as_mut()
+        && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: ff, target_archetype: ta, derived_columns, ..
+        }) = &mut spec.kind
+    {
+        *ff = (!filter_formula.trim().is_empty()).then(|| filter_formula.to_owned());
+        *ta = target_arch;
+        *derived_columns = derived;
+        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
+    }
+}
+
+fn push_simulate_draft(app: &UiApp, mut tr_spec: TransformAnalysisSpec, intents: &mut PendingUiIntents) {
+    if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
+        if let (
+            AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: existing_mode, .. }),
+            TransformAnalysisSpec::Simulate { simulation_mode: next_mode, .. },
+        ) = (&spec.kind, &mut tr_spec)
+        {
+            *next_mode = existing_mode.clone();
+        }
+        spec.kind = AnalysisKind::Transform(tr_spec);
+        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
+    }
+}
+
+fn trigger_transform_ok(
+    app: &UiApp,
+    ds: Option<&DataSheet>,
+    from_edit: bool,
+    kind: TransformModalKind,
+    state: &mut TransformModalsEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    if from_edit {
+        if commit_edit_transform_draft_if_needed(app, ds, kind, state, intents) {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+        }
+    } else if let Some(sheet) = ds {
+        match build_standalone_transform_params(app, sheet, kind, state) {
+            Ok(cmd_params) => {
+                state.pending_standalone_transform_params = Some(cmd_params);
+                intents.push(UiIntent::DialogButtonAction { action: String::from("__transform_standalone_commit") });
+            }
+            Err(err) => {
+                state.validation_error = Some(err);
+            }
+        }
+    } else {
+        intents.push(UiIntent::CloseTransformModal);
+    }
+}
+
 /// Return `true` when `ActiveDialog::EditAnalysisParameters` edits a `Transform` analysis spec.
 #[must_use]
 pub fn is_transform_edit_dialog_active(app: &UiApp) -> bool {
@@ -329,23 +457,7 @@ pub fn render_transform_modal(
         && state.validation_error.is_none()
         && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
     {
-        if from_edit {
-            if commit_edit_transform_draft_if_needed(app, source_sheet, effective_kind, state, intents) {
-                intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-            }
-        } else if let Some(sheet) = source_sheet {
-            match build_standalone_transform_params(app, sheet, effective_kind, state) {
-                Ok(cmd_params) => {
-                    state.pending_standalone_transform_params = Some(cmd_params);
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("__transform_standalone_commit") });
-                }
-                Err(err) => {
-                    state.validation_error = Some(err);
-                }
-            }
-        } else {
-            intents.push(UiIntent::CloseTransformModal);
-        }
+        trigger_transform_ok(app, source_sheet, from_edit, effective_kind, state, intents);
     }
 
     let title_for_ak = title.to_owned();
@@ -412,56 +524,29 @@ fn resolve_source_sheet<'a>(app: &'a UiApp, state: &TransformModalsEguiState, fr
         .or_else(|| doc.data_sheets.first())
 }
 
+fn reset_transform_draft_fields(state: &mut TransformModalsEguiState) {
+    *state = TransformModalsEguiState {
+        open_kind: state.open_kind,
+        target_sheet_id: state.target_sheet_id.clone(),
+        synced_edit_sheet_id: state.synced_edit_sheet_id.clone(),
+        synced_standalone_key: state.synced_standalone_key.clone(),
+        exclude_reason_draft: state.exclude_reason_draft.clone(),
+        exclude_note_draft: state.exclude_note_draft.clone(),
+        synced_exclude_tag: state.synced_exclude_tag.clone(),
+        exclude_session_synced: state.exclude_session_synced,
+        pending_standalone_transform_params: state.pending_standalone_transform_params.clone(),
+        baseline_cols: vec![0],
+        ..TransformModalsEguiState::default()
+    };
+}
+
 fn sync_standalone_transform_state(kind: TransformModalKind, state: &mut TransformModalsEguiState) {
     let key = (kind, state.target_sheet_id.clone());
     if state.synced_standalone_key.as_ref() == Some(&key) {
         return;
     }
     state.synced_standalone_key = Some(key);
-    state.active_tab = 0;
-    state.formula_draft.clear();
-    state.filter_formula_draft.clear();
-    state.filter_rows.clear();
-    state.constant_k_draft.clear();
-    state.selected_k_op = None;
-    state.hook_picker_open = false;
-    state.standalone_x_preset = None;
-    state.standalone_y_preset = None;
-    state.standalone_error_propagation = ErrorPropagationMode::default();
-    state.pharmacology_mode = false;
-    state.standalone_pharmacology_preset = None;
-    state.baseline_cols = vec![0];
-    state.baseline_op = 0;
-    state.derived_title_draft.clear();
-    state.derived_cols.clear();
-    state.extract_target_kind = None;
-    state.extract_binding_x.clear();
-    state.extract_binding_y.clear();
-    state.extract_binding_grp.clear();
-    state.transpose_swap_titles = true;
-    state.prune_every_k_rows = 2;
-    state.prune_every_k_draft = String::from("2");
-    state.prune_average_window = false;
-    state.norm_zero_idx = 0;
-    state.norm_hundred_idx = 0;
-    state.norm_percent = true;
-    state.norm_per_dataset = true;
-    state.create_new_graph = false;
-    state.standalone_selected_cols.clear();
-    state.sim_seed_draft = String::from("42");
-    state.sim_row_count_draft = String::from("13");
-    state.sim_replicates_draft = String::from("3");
-    state.sim_x_min_draft = String::from("-9");
-    state.sim_x_max_draft = String::from("-3");
-    state.sim_equation_id_draft = String::from("hill_4pl");
-    state.sim_params_draft.clear();
-    state.sim_noise_kind = 0;
-    state.sim_noise_param_draft = String::from("5");
-    state.rand_sample_size_draft = String::from("5");
-    state.rand_seed_draft = String::from("42");
-    state.rand_stratify_col = None;
-    state.rand_proportional_allocation = true;
-    state.validation_error = None;
+    reset_transform_draft_fields(state);
 }
 
 fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) {
@@ -472,52 +557,15 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
         return;
     }
     state.synced_edit_sheet_id = Some(result_sheet_id.as_str().to_owned());
-    state.active_tab = 0;
-    state.validation_error = None;
+    reset_transform_draft_fields(state);
     let spec = app.canvas_dialogs.edit_params.draft.as_ref().or_else(|| app.document().result_sheet(result_sheet_id).map(|rs| &rs.analysis));
     state.standalone_selected_cols = spec.map(|s| s.selected_data_sets.clone()).unwrap_or_default();
-    state.selected_k_op = None;
-    state.constant_k_draft.clear();
-    state.hook_picker_open = false;
     let synced_pharm = spec.and_then(|s| match &s.kind {
         AnalysisKind::Transform(TransformAnalysisSpec::Math { pharmacology_preset, .. }) => *pharmacology_preset,
         _ => None,
     });
     state.pharmacology_mode = synced_pharm.is_some();
     state.standalone_pharmacology_preset = synced_pharm;
-    state.baseline_cols = vec![0];
-    state.baseline_op = 0;
-    state.derived_title_draft.clear();
-    state.formula_draft.clear();
-    state.filter_rows.clear();
-    state.transpose_swap_titles = true;
-    state.prune_every_k_rows = 2;
-    state.prune_every_k_draft = String::from("2");
-    state.prune_average_window = false;
-    state.norm_zero_idx = 0;
-    state.norm_hundred_idx = 0;
-    state.norm_percent = true;
-    state.norm_per_dataset = true;
-    state.create_new_graph = false;
-    state.filter_formula_draft.clear();
-    state.derived_cols.clear();
-    state.extract_target_kind = None;
-    state.extract_binding_x.clear();
-    state.extract_binding_y.clear();
-    state.extract_binding_grp.clear();
-    state.sim_seed_draft = String::from("42");
-    state.sim_row_count_draft = String::from("13");
-    state.sim_replicates_draft = String::from("3");
-    state.sim_x_min_draft = String::from("-9");
-    state.sim_x_max_draft = String::from("-3");
-    state.sim_equation_id_draft = String::from("hill_4pl");
-    state.sim_params_draft.clear();
-    state.sim_noise_kind = 0;
-    state.sim_noise_param_draft = String::from("5");
-    state.rand_sample_size_draft = String::from("5");
-    state.rand_seed_draft = String::from("42");
-    state.rand_stratify_col = None;
-    state.rand_proportional_allocation = true;
     match spec.map(|s| &s.kind) {
         Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { y_transform, .. })) => {
             if let Some((op, k)) = y_transform.and_then(ConstantKOp::infer_from_preset) {
@@ -683,13 +731,15 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     };
 
     ui.horizontal_wrapped(|row| {
-        let std_r = choice_pill(row, tokens, "Standard Functions", !state.pharmacology_mode && cur_pharm.is_none(), true);
-        meta.record_modal_response(
+        if modal_pill_with_val(
             row,
-            &std_r,
-            FrameInspectEntryInput::modal("edit.transform.mode.standard", "tab", "Standard Functions", None, true),
-        );
-        if std_r.clicked() {
+            tokens,
+            meta,
+            "edit.transform.mode.standard",
+            "tab",
+            "Standard Functions",
+            (!state.pharmacology_mode && cur_pharm.is_none(), false),
+        ) {
             state.pharmacology_mode = false;
             state.standalone_pharmacology_preset = None;
             if from_edit {
@@ -732,14 +782,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
                 ("scatchard", "Scatchard (Y vs Y/X)", Some(PharmacologyTransformPreset::Scatchard)),
             ];
             for (slug, lbl, preset) in pharm_choices {
-                let active = cur_pharm == preset;
-                let r = choice_pill(row, tokens, lbl, active, true);
-                meta.record_modal_response(
-                    row,
-                    &r,
-                    FrameInspectEntryInput::modal(&format!("edit.transform.pharmacology.{slug}"), "radio", lbl, Some(active.to_string()), true),
-                );
-                if r.clicked() {
+                if modal_radio_pill(row, tokens, meta, &format!("edit.transform.pharmacology.{slug}"), lbl, cur_pharm == preset) {
                     apply_standalone_pharmacology_preset(state, preset, from_edit);
                     if from_edit {
                         apply_math_pharmacology_patch(draft_spec.as_mut(), preset, intents);
@@ -760,7 +803,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     // Transform X choices (`edit.transform.x_transform`).
     ui.label(RichText::new("Transform X values:").strong().color(tokens.text_primary));
     ui.horizontal_wrapped(|row| {
-        let x_choices = [
+        const X_CHOICES: [(&str, &str, Option<MathTransformPreset>); 6] = [
             ("none", "None", None),
             ("log10", "log10(X)", Some(MathTransformPreset::Log10)),
             ("ln", "ln(X)", Some(MathTransformPreset::Ln)),
@@ -768,15 +811,8 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
             ("neg_log_m_um", "uM -> -log10[M]", Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 })),
             ("neg_log_m_nm", "nM -> -log10[M]", Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-9 })),
         ];
-        for (slug, lbl, preset_opt) in x_choices {
-            let active = cur_x == preset_opt;
-            let r = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(
-                row,
-                &r,
-                FrameInspectEntryInput::modal(&format!("edit.transform.x_transform.{slug}"), "radio", lbl, Some(active.to_string()), true),
-            );
-            if r.clicked() {
+        for (slug, lbl, preset_opt) in X_CHOICES {
+            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.x_transform.{slug}"), lbl, cur_x == preset_opt) {
                 if from_edit {
                     apply_math_patch(draft_spec.as_mut(), Some(preset_opt), None, None, intents);
                 } else {
@@ -784,9 +820,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
                 }
             }
         }
-        let legacy_x = widgets::secondary_button(row, "Cycle X Transform");
-        meta.record_modal_response(row, &legacy_x, FrameInspectEntryInput::modal("edit.transform.x_transform", "button", "Transform X", None, true));
-        if legacy_x.clicked() {
+        if modal_secondary_btn(row, meta, "edit.transform.x_transform", "Cycle X Transform", "Transform X") {
             let next = match cur_x {
                 None => Some(MathTransformPreset::Log10),
                 Some(MathTransformPreset::Log10) => Some(MathTransformPreset::Ln),
@@ -805,7 +839,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     // Transform Y choices (`edit.transform.y_transform`).
     ui.label(RichText::new("Transform Y values:").strong().color(tokens.text_primary));
     ui.horizontal_wrapped(|row| {
-        let y_choices = [
+        const Y_CHOICES: [(&str, &str, Option<MathTransformPreset>); 11] = [
             ("none", "None", None),
             ("log10", "log10(Y)", Some(MathTransformPreset::Log10)),
             ("ln", "ln(Y)", Some(MathTransformPreset::Ln)),
@@ -818,18 +852,12 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
             ("multiply_k", "Y * K", None),
             ("divide_k", "Y / K", None),
         ];
-        for (slug, lbl, preset_opt) in y_choices {
+        for (slug, lbl, preset_opt) in Y_CHOICES {
             let active = match ConstantKOp::from_slug(slug) {
                 Some(k_op) => active_k_op == Some(k_op),
                 None => active_k_op.is_none() && cur_y == preset_opt,
             };
-            let r = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(
-                row,
-                &r,
-                FrameInspectEntryInput::modal(&format!("edit.transform.y_transform.{slug}"), "radio", lbl, Some(active.to_string()), true),
-            );
-            if r.clicked() {
+            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.y_transform.{slug}"), lbl, active) {
                 if let Some(k_op) = ConstantKOp::from_slug(slug) {
                     state.selected_k_op = Some(k_op);
                     if from_edit {
@@ -849,9 +877,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
                 }
             }
         }
-        let legacy_y = widgets::secondary_button(row, "Cycle Y Transform");
-        meta.record_modal_response(row, &legacy_y, FrameInspectEntryInput::modal("edit.transform.y_transform", "button", "Transform Y", None, true));
-        if legacy_y.clicked() {
+        if modal_secondary_btn(row, meta, "edit.transform.y_transform", "Cycle Y Transform", "Transform Y") {
             let next = match cur_y {
                 Some(MathTransformPreset::Log10) => Some(MathTransformPreset::Ln),
                 Some(MathTransformPreset::Ln) => Some(MathTransformPreset::Sqrt),
@@ -871,12 +897,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     // Constant `K` & Hook Constant (`🔗`).
     ui.horizontal(|row| {
         row.label("Constant K:");
-        let kr = row.add(egui::TextEdit::singleline(&mut state.constant_k_draft).hint_text("0.0").desired_width(96.0));
-        meta.record_modal_response(
-            row,
-            &kr,
-            FrameInspectEntryInput::modal("edit.transform.constant_k", "textbox", "Constant K", Some(state.constant_k_draft.clone()), true),
-        );
+        let kr = modal_text_field(row, meta, "edit.transform.constant_k", "Constant K", &mut state.constant_k_draft, Some("0.0"), 96.0);
         if kr.changed()
             && from_edit
             && let Some(k_op) = state.selected_k_op
@@ -884,9 +905,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
         {
             apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
         }
-        let hr = widgets::secondary_button(row, "Hook Constant");
-        meta.record_modal_response(row, &hr, FrameInspectEntryInput::modal("edit.transform.hook_k", "button", "Hook Constant", None, true));
-        if hr.clicked() {
+        if modal_secondary_btn(row, meta, "edit.transform.hook_k", "Hook Constant", "Hook Constant") {
             state.hook_picker_open = !state.hook_picker_open;
         }
     });
@@ -898,14 +917,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
             (ErrorPropagationMode::ReplicateEndpoints, "asymmetric", "Asymmetric Endpoints"),
             (ErrorPropagationMode::FirstOrderDeltaMethod, "delta", "Delta Method SE"),
         ] {
-            let active = cur_ep == mode;
-            let r = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(
-                row,
-                &r,
-                FrameInspectEntryInput::modal(&format!("edit.transform.error_propagation.{slug}"), "radio", lbl, Some(active.to_string()), true),
-            );
-            if r.clicked() {
+            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.error_propagation.{slug}"), lbl, cur_ep == mode) {
                 if from_edit {
                     apply_math_patch(draft_spec.as_mut(), None, None, Some(mode), intents);
                 } else {
@@ -913,13 +925,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
                 }
             }
         }
-        let legacy_ep = widgets::secondary_button(row, "Toggle Error Prop");
-        meta.record_modal_response(
-            row,
-            &legacy_ep,
-            FrameInspectEntryInput::modal("edit.transform.error_propagation", "button", "Error Propagation", None, true),
-        );
-        if legacy_ep.clicked() {
+        if modal_secondary_btn(row, meta, "edit.transform.error_propagation", "Toggle Error Prop", "Error Propagation") {
             let next = if cur_ep == ErrorPropagationMode::ReplicateEndpoints {
                 ErrorPropagationMode::FirstOrderDeltaMethod
             } else {
@@ -1011,9 +1017,7 @@ fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     ui.horizontal_wrapped(|row| {
         row.label("0% Anchor:");
         for (idx, lbl) in [(0usize, "Smallest value"), (1, "First row"), (2, "Fixed 0.0")] {
-            let r = choice_pill(row, tokens, lbl, state.norm_zero_idx == idx, true);
-            meta.record_modal_response(row, &r, FrameInspectEntryInput::modal(&format!("edit.transform.norm_zero.{idx}"), "radio", lbl, None, true));
-            if r.clicked() {
+            if modal_pill_with_val(row, tokens, meta, &format!("edit.transform.norm_zero.{idx}"), "radio", lbl, (state.norm_zero_idx == idx, false)) {
                 state.norm_zero_idx = idx;
                 if from_edit {
                     push_normalize_edit_draft(app, state, Some(normalize_zero_anchor_from_idx(idx)), None, intents);
@@ -1024,13 +1028,15 @@ fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     ui.horizontal_wrapped(|row| {
         row.label("100% Anchor:");
         for (idx, lbl) in [(0usize, "Largest value"), (1, "Sum of column"), (2, "Last row")] {
-            let r = choice_pill(row, tokens, lbl, state.norm_hundred_idx == idx, true);
-            meta.record_modal_response(
+            if modal_pill_with_val(
                 row,
-                &r,
-                FrameInspectEntryInput::modal(&format!("edit.transform.norm_hundred.{idx}"), "radio", lbl, None, true),
-            );
-            if r.clicked() {
+                tokens,
+                meta,
+                &format!("edit.transform.norm_hundred.{idx}"),
+                "radio",
+                lbl,
+                (state.norm_hundred_idx == idx, false),
+            ) {
                 state.norm_hundred_idx = idx;
                 if from_edit {
                     push_normalize_edit_draft(app, state, None, Some(normalize_hundred_anchor_from_idx(idx)), intents);
@@ -1039,49 +1045,38 @@ fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
         }
     });
     ui.horizontal_wrapped(|row| {
-        let pct_resp = row.checkbox(&mut state.norm_percent, "Scale output to 0-100% (unchecked = 0-1 fraction)");
-        meta.record_modal_response(
+        let pct_resp = modal_checkbox(
             row,
-            &pct_resp,
-            FrameInspectEntryInput::modal(
-                "edit.transform.norm_percent",
-                "checkbox",
-                "Scale Output to 0-100%",
-                Some(state.norm_percent.to_string()),
-                true,
-            ),
+            meta,
+            "edit.transform.norm_percent",
+            "Scale Output to 0-100%",
+            "Scale output to 0-100% (unchecked = 0-1 fraction)",
+            &mut state.norm_percent,
+            true,
         );
         if pct_resp.changed() && from_edit {
             push_normalize_edit_draft(app, state, None, None, intents);
         }
-
-        let ds_resp = row.checkbox(&mut state.norm_per_dataset, "Normalize each data set independently");
-        meta.record_modal_response(
+        let ds_resp = modal_checkbox(
             row,
-            &ds_resp,
-            FrameInspectEntryInput::modal(
-                "edit.transform.norm_per_dataset",
-                "checkbox",
-                "Normalize Each Data Set",
-                Some(state.norm_per_dataset.to_string()),
-                true,
-            ),
+            meta,
+            "edit.transform.norm_per_dataset",
+            "Normalize Each Data Set",
+            "Normalize each data set independently",
+            &mut state.norm_per_dataset,
+            true,
         );
         if ds_resp.changed() && from_edit {
             push_normalize_edit_draft(app, state, None, None, intents);
         }
-
-        let cr = row.checkbox(&mut state.create_new_graph, "Create new graph of normalized results");
-        meta.record_modal_response(
+        let _ = modal_checkbox(
             row,
-            &cr,
-            FrameInspectEntryInput::modal(
-                "edit.transform.normalize.create_graph",
-                "checkbox",
-                "Create New Graph",
-                Some(state.create_new_graph.to_string()),
-                true,
-            ),
+            meta,
+            "edit.transform.normalize.create_graph",
+            "Create New Graph",
+            "Create new graph of normalized results",
+            &mut state.create_new_graph,
+            true,
         );
     });
 }
@@ -1114,33 +1109,24 @@ fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
 
     ui.label(RichText::new("Baseline Columns (row-wise mean when multiple selected):").strong().color(tokens.text_primary));
     let col_count = ds.map_or(2, |s| s.archetype.column_count());
+    let mut patch_rb = |update: &dyn Fn(&mut Vec<usize>, &mut BaselineOperation)| {
+        if from_edit
+            && let Some(spec) = draft_spec.as_mut()
+            && let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns, operation, .. }) = &mut spec.kind
+        {
+            update(baseline_columns, operation);
+            intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
+        }
+    };
     ui.horizontal_wrapped(|row| {
         for c in 0..col_count {
             let selected = cur_cols.contains(&c);
             let title = ds.map_or_else(|| format!("Col {}", c + 1), |s| s.title_at(c));
-            let r = choice_pill(row, tokens, &title, selected, true);
-            meta.record_modal_response(
-                row,
-                &r,
-                FrameInspectEntryInput::modal(&format!("edit.transform.baseline_col.{c}"), "checkbox", &title, Some(selected.to_string()), true),
-            );
-            if r.clicked() {
+            if modal_pill_with_val(row, tokens, meta, &format!("edit.transform.baseline_col.{c}"), "checkbox", &title, (selected, true)) {
                 let mut next_cols = cur_cols.clone();
-                if let Some(pos) = next_cols.iter().position(|x| *x == c) {
-                    if next_cols.len() > 1 {
-                        next_cols.remove(pos);
-                    }
-                } else {
-                    next_cols.push(c);
-                    next_cols.sort_unstable();
-                }
+                toggle_col_nonempty(&mut next_cols, c);
                 if from_edit {
-                    if let Some(spec) = draft_spec.as_mut()
-                        && let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns, .. }) = &mut spec.kind
-                    {
-                        *baseline_columns = next_cols;
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
-                    }
+                    patch_rb(&|cols, _| *cols = next_cols.clone());
                 } else {
                     state.baseline_cols = next_cols;
                 }
@@ -1157,46 +1143,24 @@ fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
             (2, BaselineOperation::PercentChange, "percent", "Percent Change 100*(Y-B)/B"),
             (3, BaselineOperation::FractionalChange, "fraction", "Fractional (Y-B)/B"),
         ] {
-            let active = cur_op == op;
-            let r = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(
-                row,
-                &r,
-                FrameInspectEntryInput::modal(&format!("edit.transform.baseline_operation.{slug}"), "radio", lbl, Some(active.to_string()), true),
-            );
-            if r.clicked() {
+            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.baseline_operation.{slug}"), lbl, cur_op == op) {
                 if from_edit {
-                    if let Some(spec) = draft_spec.as_mut()
-                        && let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { operation, .. }) = &mut spec.kind
-                    {
-                        *operation = op;
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
-                    }
+                    patch_rb(&|_, operation| *operation = op);
                 } else {
                     state.baseline_op = idx;
                 }
             }
         }
-        let legacy_op = widgets::secondary_button(row, "Cycle Operation");
-        meta.record_modal_response(
-            row,
-            &legacy_op,
-            FrameInspectEntryInput::modal("edit.transform.baseline_operation", "button", "Baseline Operation", None, true),
-        );
-        if legacy_op.clicked() {
+        if modal_secondary_btn(row, meta, "edit.transform.baseline_operation", "Cycle Operation", "Baseline Operation") {
             if from_edit {
-                if let Some(spec) = draft_spec.as_mut()
-                    && let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { operation, .. }) = &mut spec.kind
-                {
-                    *operation = match cur_op {
-                        BaselineOperation::Difference => BaselineOperation::Ratio,
-                        BaselineOperation::Ratio => BaselineOperation::PercentChange,
-                        BaselineOperation::PercentChange => BaselineOperation::FractionalChange,
-                        BaselineOperation::Add => BaselineOperation::Multiply,
-                        BaselineOperation::FractionalChange | BaselineOperation::Multiply => BaselineOperation::Difference,
-                    };
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
-                }
+                let next = match cur_op {
+                    BaselineOperation::Difference => BaselineOperation::Ratio,
+                    BaselineOperation::Ratio => BaselineOperation::PercentChange,
+                    BaselineOperation::PercentChange => BaselineOperation::FractionalChange,
+                    BaselineOperation::Add => BaselineOperation::Multiply,
+                    BaselineOperation::FractionalChange | BaselineOperation::Multiply => BaselineOperation::Difference,
+                };
+                patch_rb(&|_, operation| *operation = next);
             } else {
                 state.baseline_op = (state.baseline_op + 1) % 4;
             }
@@ -1233,9 +1197,7 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
             (2, "edit.tab.select_cols", "3. Select Columns"),
             (3, "edit.tab.target_format", "4. Target Format"),
         ] {
-            let r = choice_pill(tabs, tokens, lbl, state.active_tab == idx, true);
-            meta.record_modal_response(tabs, &r, FrameInspectEntryInput::modal(wid, "tab", lbl, Some((state.active_tab == idx).to_string()), true));
-            if r.clicked() {
+            if modal_pill_with_val(tabs, tokens, meta, wid, "tab", lbl, (state.active_tab == idx, true)) {
                 state.active_tab = idx;
             }
         }
@@ -1247,24 +1209,24 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
             ui.label(RichText::new("Derived Variable Formula:").strong().color(tokens.text_primary));
             ui.horizontal(|row| {
                 row.label("Name:");
-                let tr = row.add(egui::TextEdit::singleline(&mut state.derived_title_draft).hint_text("Derived1").desired_width(110.0));
-                meta.record_modal_response(
+                let _ = modal_text_field(
                     row,
-                    &tr,
-                    FrameInspectEntryInput::modal(
-                        "edit.transform.derived_title",
-                        "textbox",
-                        "Derived Name",
-                        Some(state.derived_title_draft.clone()),
-                        true,
-                    ),
+                    meta,
+                    "edit.transform.derived_title",
+                    "Derived Name",
+                    &mut state.derived_title_draft,
+                    Some("Derived1"),
+                    110.0,
                 );
                 row.label("Expr:");
-                let er = row.add(egui::TextEdit::singleline(&mut state.formula_draft).hint_text("= log10([Dose])").desired_width(210.0));
-                meta.record_modal_response(
+                let _ = modal_text_field(
                     row,
-                    &er,
-                    FrameInspectEntryInput::modal("edit.transform.formula", "textbox", "Derived Formula", Some(state.formula_draft.clone()), true),
+                    meta,
+                    "edit.transform.formula",
+                    "Derived Formula",
+                    &mut state.formula_draft,
+                    Some("= log10([Dose])"),
+                    210.0,
                 );
                 let can_add = !state.derived_title_draft.trim().is_empty() && !state.formula_draft.trim().is_empty();
                 let add_resp = row.add_enabled(can_add, egui::Button::new("Add Derived"));
@@ -1278,21 +1240,10 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
                     let f = state.formula_draft.trim().to_owned();
                     match parse_formula(&f) {
                         Ok(_) => {
-                            if from_edit
-                                && let Some(spec) = draft_spec.as_mut()
-                                && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-                                    filter_formula: ff,
-                                    target_archetype: ta,
-                                    derived_columns,
-                                    ..
-                                }) = &mut spec.kind
-                            {
+                            if from_edit {
                                 let mut next_d = derived.clone();
                                 next_d.push(DerivedColumnFormula::new(t, f));
-                                *ff = (!filter_formula.trim().is_empty()).then_some(filter_formula.clone());
-                                *ta = target_arch;
-                                *derived_columns = next_d;
-                                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
+                                push_select_transform_draft(&mut draft_spec, &filter_formula, target_arch, next_d, intents);
                             } else {
                                 state.derived_cols.push((t, f));
                             }
@@ -1324,23 +1275,12 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
                             ),
                         );
                         if rem.clicked() {
-                            if from_edit
-                                && let Some(spec) = draft_spec.as_mut()
-                                && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-                                    filter_formula: ff,
-                                    target_archetype: ta,
-                                    derived_columns,
-                                    ..
-                                }) = &mut spec.kind
-                            {
+                            if from_edit {
                                 let mut next_d = derived.clone();
                                 if idx < next_d.len() {
                                     next_d.remove(idx);
                                 }
-                                *ff = (!filter_formula.trim().is_empty()).then_some(filter_formula.clone());
-                                *ta = target_arch;
-                                *derived_columns = next_d;
-                                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
+                                push_select_transform_draft(&mut draft_spec, &filter_formula, target_arch, next_d, intents);
                             } else if idx < state.derived_cols.len() {
                                 state.derived_cols.remove(idx);
                             }
@@ -1352,27 +1292,19 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
         1 => {
             ui.label(RichText::new("Conjunctive Row Filter Formula:").strong().color(tokens.text_primary));
             let fw = (ui.available_width() - 16.0).clamp_or_lo(180.0, 420.0);
-            let fr = ui.add(egui::TextEdit::singleline(&mut filter_formula).hint_text("[Dose] > 0 && [Arm] == \"Drug\"").desired_width(fw));
-            meta.record_modal_response(
+            let fr = modal_text_field(
                 ui,
-                &fr,
-                FrameInspectEntryInput::modal("edit.transform.filter_formula", "textbox", "Filter Formula", Some(filter_formula.clone()), true),
+                meta,
+                "edit.transform.filter_formula",
+                "Filter Formula",
+                &mut filter_formula,
+                Some("[Dose] > 0 && [Arm] == \"Drug\""),
+                fw,
             );
             if fr.changed() {
                 state.filter_formula_draft = filter_formula.clone();
-                if from_edit
-                    && let Some(spec) = draft_spec.as_mut()
-                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-                        filter_formula: ff,
-                        target_archetype: ta,
-                        derived_columns,
-                        ..
-                    }) = &mut spec.kind
-                {
-                    *ff = (!filter_formula.trim().is_empty()).then_some(filter_formula.clone());
-                    *ta = target_arch;
-                    *derived_columns = derived.clone();
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
+                if from_edit {
+                    push_select_transform_draft(&mut draft_spec, &filter_formula, target_arch, derived.clone(), intents);
                 }
             }
             ui.horizontal(|row| {
@@ -1420,19 +1352,8 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
                     .join(" && ");
                 state.filter_formula_draft = synth.clone();
                 filter_formula = synth.clone();
-                if from_edit
-                    && let Some(spec) = draft_spec.as_mut()
-                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-                        filter_formula: ff,
-                        target_archetype: ta,
-                        derived_columns,
-                        ..
-                    }) = &mut spec.kind
-                {
-                    *ff = Some(synth);
-                    *ta = target_arch;
-                    *derived_columns = derived.clone();
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
+                if from_edit {
+                    push_select_transform_draft(&mut draft_spec, &synth, target_arch, derived.clone(), intents);
                 }
             }
         }
@@ -1452,21 +1373,8 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
                     for c in 0..s.archetype.column_count() {
                         let active = selected.contains(&c);
                         let cname = s.title_at(c);
-                        let r = choice_pill(row, tokens, &cname, active, true);
-                        meta.record_modal_response(
-                            row,
-                            &r,
-                            FrameInspectEntryInput::modal(&format!("edit.transform.col.{c}"), "checkbox", &cname, Some(active.to_string()), true),
-                        );
-                        if r.clicked() {
-                            if let Some(pos) = selected.iter().position(|x| *x == c) {
-                                if selected.len() > 1 {
-                                    selected.remove(pos);
-                                }
-                            } else {
-                                selected.push(c);
-                                selected.sort_unstable();
-                            }
+                        if modal_pill_with_val(row, tokens, meta, &format!("edit.transform.col.{c}"), "checkbox", &cname, (active, true)) {
+                            toggle_col_nonempty(&mut selected, c);
                             state.standalone_selected_cols = selected.clone();
                             if from_edit && let Some(spec) = draft_spec.as_mut() {
                                 spec.selected_data_sets = selected.clone();
@@ -1536,25 +1444,12 @@ fn render_target_archetype_selector(ui: &mut Ui, pcx: TargetArchetypePickerCtx<'
             (TableKind::MultipleVariables, "multiple_variables", "Multiple Variables"),
             (TableKind::Nested, "nested", "Nested"),
         ] {
-            let active = target_kind == tk;
-            let r = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(
-                row,
-                &r,
-                FrameInspectEntryInput::modal(&format!("edit.transform.target_archetype.{slug}"), "radio", lbl, Some(active.to_string()), true),
-            );
-            if r.clicked() {
+            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.target_archetype.{slug}"), lbl, target_kind == tk) {
                 apply_target(tk, state, draft_spec, intents);
             }
         }
     });
-    let legacy_ta = widgets::secondary_button(ui, "Cycle Target Format");
-    meta.record_modal_response(
-        ui,
-        &legacy_ta,
-        FrameInspectEntryInput::modal("edit.transform.target_archetype", "button", "Target Table Format", None, true),
-    );
-    if legacy_ta.clicked() {
+    if modal_secondary_btn(ui, meta, "edit.transform.target_archetype", "Cycle Target Format", "Target Table Format") {
         let next_tk = if target_kind == TableKind::Xy { TableKind::Column } else { TableKind::Xy };
         apply_target(next_tk, state, draft_spec, intents);
     }
@@ -1576,17 +1471,14 @@ fn render_transpose_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     ui.label(RichText::new("Transpose Orientation:").strong().color(tokens.text_primary));
     ui.label(RichText::new("Flip rows and columns into a transposed output table.").size(11.5).color(tokens.text_muted));
     ui.add_space(4.0);
-    let chk = ui.checkbox(&mut swap_titles, "Swap row and column titles");
-    meta.record_modal_response(
+    let chk = modal_checkbox(
         ui,
-        &chk,
-        FrameInspectEntryInput::modal(
-            "edit.transform.transpose.swap_titles",
-            "checkbox",
-            "Swap row and column titles",
-            Some(swap_titles.to_string()),
-            true,
-        ),
+        meta,
+        "edit.transform.transpose.swap_titles",
+        "Swap row and column titles",
+        "Swap row and column titles",
+        &mut swap_titles,
+        true,
     );
     if chk.changed() {
         state.transpose_swap_titles = swap_titles;
@@ -1631,21 +1523,10 @@ fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
             push_prune(next_k, avg_win, &mut draft_spec, intents);
         }
 
-        let k_edit = row.add(egui::TextEdit::singleline(&mut state.prune_every_k_draft).hint_text("2").desired_width(56.0));
-        meta.record_modal_response(
-            row,
-            &k_edit,
-            FrameInspectEntryInput::modal(
-                "edit.transform.prune.every_k_rows",
-                "textbox",
-                "Keep every K rows",
-                Some(state.prune_every_k_draft.clone()),
-                true,
-            ),
-        );
+        let k_edit =
+            modal_text_field(row, meta, "edit.transform.prune.every_k_rows", "Keep every K rows", &mut state.prune_every_k_draft, Some("2"), 56.0);
         if k_edit.changed() {
-            let trimmed = state.prune_every_k_draft.trim();
-            match trimmed.parse::<usize>() {
+            match state.prune_every_k_draft.trim().parse::<usize>() {
                 Ok(k) if (1..=1000).contains(&k) => {
                     state.prune_every_k_rows = k;
                     state.validation_error = None;
@@ -1670,12 +1551,8 @@ fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     });
 
     ui.add_space(4.0);
-    let avg_chk = ui.checkbox(&mut avg_win, "Average each K-row block");
-    meta.record_modal_response(
-        ui,
-        &avg_chk,
-        FrameInspectEntryInput::modal("edit.transform.prune.average_window", "checkbox", "Average each K-row block", Some(avg_win.to_string()), true),
-    );
+    let avg_chk =
+        modal_checkbox(ui, meta, "edit.transform.prune.average_window", "Average each K-row block", "Average each K-row block", &mut avg_win, true);
     if avg_chk.changed() {
         state.prune_average_window = avg_win;
         push_prune(state.prune_every_k_rows.max(1), avg_win, &mut draft_spec, intents);
@@ -1698,9 +1575,7 @@ fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
     ui.horizontal(|tabs| {
         for (idx, wid, lbl) in [(0usize, "edit.tab.target_format", "1. Target Table Format"), (1, "edit.tab.data_arrangement", "2. Data Arrangement")]
         {
-            let r = choice_pill(tabs, tokens, lbl, state.active_tab == idx, true);
-            meta.record_modal_response(tabs, &r, FrameInspectEntryInput::modal(wid, "tab", lbl, Some((state.active_tab == idx).to_string()), true));
-            if r.clicked() {
+            if modal_pill_with_val(tabs, tokens, meta, wid, "tab", lbl, (state.active_tab == idx, true)) {
                 state.active_tab = idx;
             }
         }
@@ -1722,48 +1597,35 @@ fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
             ui.add_space(2.0);
             ui.horizontal_wrapped(|row| {
                 row.label("Predictor / X:");
-                let rx = row.add(egui::TextEdit::singleline(&mut state.extract_binding_x).hint_text(sheet_cols[0].as_str()).desired_width(100.0));
-                meta.record_modal_response(
+                let _ = modal_text_field(
                     row,
-                    &rx,
-                    FrameInspectEntryInput::modal(
-                        "edit.transform.extract.binding_x",
-                        "textbox",
-                        "Predictor / X",
-                        Some(state.extract_binding_x.clone()),
-                        true,
-                    ),
+                    meta,
+                    "edit.transform.extract.binding_x",
+                    "Predictor / X",
+                    &mut state.extract_binding_x,
+                    Some(sheet_cols[0].as_str()),
+                    100.0,
                 );
                 row.label("Response / Y:");
-                let ry = row.add(
-                    egui::TextEdit::singleline(&mut state.extract_binding_y)
-                        .hint_text(sheet_cols.get(1).map_or("Y", String::as_str))
-                        .desired_width(100.0),
-                );
-                meta.record_modal_response(
+                let _ = modal_text_field(
                     row,
-                    &ry,
-                    FrameInspectEntryInput::modal(
-                        "edit.transform.extract.binding_y",
-                        "textbox",
-                        "Response / Y",
-                        Some(state.extract_binding_y.clone()),
-                        true,
-                    ),
+                    meta,
+                    "edit.transform.extract.binding_y",
+                    "Response / Y",
+                    &mut state.extract_binding_y,
+                    Some(sheet_cols.get(1).map_or("Y", String::as_str)),
+                    100.0,
                 );
                 if matches!(target_kind, TableKind::Grouped | TableKind::Nested | TableKind::Survival) {
                     row.label("Group / Factor:");
-                    let rgrp = row.add(egui::TextEdit::singleline(&mut state.extract_binding_grp).hint_text("Group").desired_width(90.0));
-                    meta.record_modal_response(
+                    let _ = modal_text_field(
                         row,
-                        &rgrp,
-                        FrameInspectEntryInput::modal(
-                            "edit.transform.extract.binding_grp",
-                            "textbox",
-                            "Group / Factor",
-                            Some(state.extract_binding_grp.clone()),
-                            true,
-                        ),
+                        meta,
+                        "edit.transform.extract.binding_grp",
+                        "Group / Factor",
+                        &mut state.extract_binding_grp,
+                        Some("Group"),
+                        90.0,
                     );
                 }
             });
@@ -1794,13 +1656,7 @@ fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
             ("sine", "Sine"),
         ] {
             let sel = state.sim_equation_id_draft.trim().eq_ignore_ascii_case(eq_id);
-            let r = choice_pill(row, tokens, lbl, sel, true);
-            meta.record_modal_response(
-                row,
-                &r,
-                FrameInspectEntryInput::modal(&format!("edit.transform.simulate.equation.{eq_id}"), "radio", lbl, Some(sel.to_string()), true),
-            );
-            if r.clicked() {
+            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.simulate.equation.{eq_id}"), lbl, sel) {
                 state.sim_equation_id_draft = eq_id.to_owned();
                 changed = true;
             }
@@ -1810,85 +1666,45 @@ fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     ui.add_space(4.0);
     ui.horizontal_wrapped(|row| {
         row.label("Equation ID / formula:");
-        let eq_r = row.add(egui::TextEdit::singleline(&mut state.sim_equation_id_draft).hint_text("hill_4pl").desired_width(180.0));
-        meta.record_modal_response(
+        changed |= modal_text_field(
             row,
-            &eq_r,
-            FrameInspectEntryInput::modal(
-                "edit.transform.simulate.equation_id",
-                "textbox",
-                "Equation ID",
-                Some(state.sim_equation_id_draft.clone()),
-                true,
-            ),
-        );
-        if eq_r.changed() {
-            changed = true;
-        }
+            meta,
+            "edit.transform.simulate.equation_id",
+            "Equation ID",
+            &mut state.sim_equation_id_draft,
+            Some("hill_4pl"),
+            180.0,
+        )
+        .changed();
     });
 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|row| {
-        row.label("X min:");
-        let xmin_r = row.add(egui::TextEdit::singleline(&mut state.sim_x_min_draft).desired_width(64.0));
-        meta.record_modal_response(
-            row,
-            &xmin_r,
-            FrameInspectEntryInput::modal("edit.transform.simulate.x_min", "textbox", "X Min", Some(state.sim_x_min_draft.clone()), true),
-        );
-        row.label("X max:");
-        let xmax_r = row.add(egui::TextEdit::singleline(&mut state.sim_x_max_draft).desired_width(64.0));
-        meta.record_modal_response(
-            row,
-            &xmax_r,
-            FrameInspectEntryInput::modal("edit.transform.simulate.x_max", "textbox", "X Max", Some(state.sim_x_max_draft.clone()), true),
-        );
-        row.label("Rows:");
-        let rows_r = row.add(egui::TextEdit::singleline(&mut state.sim_row_count_draft).desired_width(56.0));
-        meta.record_modal_response(
-            row,
-            &rows_r,
-            FrameInspectEntryInput::modal("edit.transform.simulate.row_count", "textbox", "Row Count", Some(state.sim_row_count_draft.clone()), true),
-        );
-        row.label("Replicates:");
-        let reps_r = row.add(egui::TextEdit::singleline(&mut state.sim_replicates_draft).desired_width(48.0));
-        meta.record_modal_response(
-            row,
-            &reps_r,
-            FrameInspectEntryInput::modal(
-                "edit.transform.simulate.replicates",
-                "textbox",
-                "Replicates",
-                Some(state.sim_replicates_draft.clone()),
-                true,
-            ),
-        );
-        row.label("Seed:");
-        let seed_r = row.add(egui::TextEdit::singleline(&mut state.sim_seed_draft).desired_width(64.0));
-        meta.record_modal_response(
-            row,
-            &seed_r,
-            FrameInspectEntryInput::modal("edit.transform.simulate.seed", "textbox", "RNG Seed", Some(state.sim_seed_draft.clone()), true),
-        );
-        if xmin_r.changed() || xmax_r.changed() || rows_r.changed() || reps_r.changed() || seed_r.changed() {
-            changed = true;
+        for (prefix, wid, lbl, buf, w) in [
+            ("X min:", "edit.transform.simulate.x_min", "X Min", &mut state.sim_x_min_draft, 64.0),
+            ("X max:", "edit.transform.simulate.x_max", "X Max", &mut state.sim_x_max_draft, 64.0),
+            ("Rows:", "edit.transform.simulate.row_count", "Row Count", &mut state.sim_row_count_draft, 56.0),
+            ("Replicates:", "edit.transform.simulate.replicates", "Replicates", &mut state.sim_replicates_draft, 48.0),
+            ("Seed:", "edit.transform.simulate.seed", "RNG Seed", &mut state.sim_seed_draft, 64.0),
+        ] {
+            row.label(prefix);
+            changed |= modal_text_field(row, meta, wid, lbl, buf, None, w).changed();
         }
     });
 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|row| {
         row.label("Parameters (name=val, ...):");
-        let pr = row.add(
-            egui::TextEdit::singleline(&mut state.sim_params_draft).hint_text("Bottom=0, Top=100, LogEC50=-6, HillSlope=1").desired_width(280.0),
-        );
-        meta.record_modal_response(
+        changed |= modal_text_field(
             row,
-            &pr,
-            FrameInspectEntryInput::modal("edit.transform.simulate.params", "textbox", "Parameters", Some(state.sim_params_draft.clone()), true),
-        );
-        if pr.changed() {
-            changed = true;
-        }
+            meta,
+            "edit.transform.simulate.params",
+            "Parameters",
+            &mut state.sim_params_draft,
+            Some("Bottom=0, Top=100, LogEC50=-6, HillSlope=1"),
+            280.0,
+        )
+        .changed();
     });
 
     ui.add_space(4.0);
@@ -1897,54 +1713,24 @@ fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
         for (idx, slug, lbl) in
             [(0usize, "none", "None"), (1, "gaussian", "Gaussian (SD)"), (2, "relative_cv", "Relative (%CV)"), (3, "poisson", "Poisson")]
         {
-            let sel = state.sim_noise_kind == idx;
-            let nr = choice_pill(row, tokens, lbl, sel, true);
-            meta.record_modal_response(
-                row,
-                &nr,
-                FrameInspectEntryInput::modal(&format!("edit.transform.simulate.noise.{slug}"), "radio", lbl, Some(sel.to_string()), true),
-            );
-            if nr.clicked() {
+            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.simulate.noise.{slug}"), lbl, state.sim_noise_kind == idx) {
                 state.sim_noise_kind = idx;
                 changed = true;
             }
         }
         if matches!(state.sim_noise_kind, 1 | 2) {
             row.label(if state.sim_noise_kind == 1 { "SD:" } else { "CV (%):" });
-            let npr = row.add(egui::TextEdit::singleline(&mut state.sim_noise_param_draft).desired_width(64.0));
-            meta.record_modal_response(
-                row,
-                &npr,
-                FrameInspectEntryInput::modal(
-                    "edit.transform.simulate.noise_param",
-                    "textbox",
-                    "Noise Level",
-                    Some(state.sim_noise_param_draft.clone()),
-                    true,
-                ),
-            );
-            if npr.changed() {
-                changed = true;
-            }
+            changed |=
+                modal_text_field(row, meta, "edit.transform.simulate.noise_param", "Noise Level", &mut state.sim_noise_param_draft, None, 64.0)
+                    .changed();
         }
     });
 
     match validate_and_build_simulate_spec(state, &app.locale_preset) {
-        Ok(mut tr_spec) => {
+        Ok(tr_spec) => {
             state.validation_error = None;
-            if from_edit
-                && changed
-                && let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone()
-            {
-                if let (
-                    AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: existing_mode, .. }),
-                    TransformAnalysisSpec::Simulate { simulation_mode: next_mode, .. },
-                ) = (&spec.kind, &mut tr_spec)
-                {
-                    *next_mode = existing_mode.clone();
-                }
-                spec.kind = AnalysisKind::Transform(tr_spec);
-                cx.intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
+            if from_edit && changed {
+                push_simulate_draft(app, tr_spec, cx.intents);
             }
         }
         Err(err) => {
@@ -1966,67 +1752,46 @@ fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
     ui.add_space(4.0);
     ui.horizontal_wrapped(|row| {
         row.label("Sample size (rows):");
-        let sr = row.add(egui::TextEdit::singleline(&mut state.rand_sample_size_draft).hint_text("5").desired_width(72.0));
-        meta.record_modal_response(
+        changed |= modal_text_field(
             row,
-            &sr,
-            FrameInspectEntryInput::modal(
-                "edit.transform.random_sample.sample_size",
-                "textbox",
-                "Sample Size",
-                Some(state.rand_sample_size_draft.clone()),
-                true,
-            ),
-        );
+            meta,
+            "edit.transform.random_sample.sample_size",
+            "Sample Size",
+            &mut state.rand_sample_size_draft,
+            Some("5"),
+            72.0,
+        )
+        .changed();
         row.label("RNG seed:");
-        let seed_r = row.add(egui::TextEdit::singleline(&mut state.rand_seed_draft).hint_text("42").desired_width(80.0));
-        meta.record_modal_response(
-            row,
-            &seed_r,
-            FrameInspectEntryInput::modal("edit.transform.random_sample.seed", "textbox", "RNG Seed", Some(state.rand_seed_draft.clone()), true),
-        );
-        if sr.changed() || seed_r.changed() {
-            changed = true;
-        }
+        changed |=
+            modal_text_field(row, meta, "edit.transform.random_sample.seed", "RNG Seed", &mut state.rand_seed_draft, Some("42"), 80.0).changed();
     });
 
     ui.add_space(6.0);
     ui.label("Stratification column:");
     ui.horizontal_wrapped(|row| {
-        let none_sel = state.rand_stratify_col.is_none();
-        let nr = choice_pill(row, tokens, "None (Simple Random)", none_sel, true);
-        meta.record_modal_response(
+        if modal_radio_pill(
             row,
-            &nr,
-            FrameInspectEntryInput::modal(
-                "edit.transform.random_sample.stratify.none",
-                "radio",
-                "None (Simple Random)",
-                Some(none_sel.to_string()),
-                true,
-            ),
-        );
-        if nr.clicked() {
+            tokens,
+            meta,
+            "edit.transform.random_sample.stratify.none",
+            "None (Simple Random)",
+            state.rand_stratify_col.is_none(),
+        ) {
             state.rand_stratify_col = None;
             changed = true;
         }
         if let Some(sheet) = ds {
             for col in 0..sheet.archetype.column_count() {
                 let lbl = sheet.title_at(col);
-                let sel = state.rand_stratify_col == Some(col);
-                let cr = choice_pill(row, tokens, &lbl, sel, true);
-                meta.record_modal_response(
+                if modal_radio_pill(
                     row,
-                    &cr,
-                    FrameInspectEntryInput::modal(
-                        &format!("edit.transform.random_sample.stratify.{col}"),
-                        "radio",
-                        &lbl,
-                        Some(sel.to_string()),
-                        true,
-                    ),
-                );
-                if cr.clicked() {
+                    tokens,
+                    meta,
+                    &format!("edit.transform.random_sample.stratify.{col}"),
+                    &lbl,
+                    state.rand_stratify_col == Some(col),
+                ) {
                     state.rand_stratify_col = Some(col);
                     changed = true;
                 }
@@ -2036,21 +1801,16 @@ fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
 
     ui.add_space(4.0);
     let has_strat = state.rand_stratify_col.is_some();
-    let pr = ui.add_enabled(has_strat, egui::Checkbox::new(&mut state.rand_proportional_allocation, "Proportional allocation across strata"));
-    meta.record_modal_response(
+    changed |= modal_checkbox(
         ui,
-        &pr,
-        FrameInspectEntryInput::modal(
-            "edit.transform.random_sample.proportional",
-            "checkbox",
-            "Proportional Allocation",
-            Some(state.rand_proportional_allocation.to_string()),
-            has_strat,
-        ),
-    );
-    if pr.changed() {
-        changed = true;
-    }
+        meta,
+        "edit.transform.random_sample.proportional",
+        "Proportional Allocation",
+        "Proportional allocation across strata",
+        &mut state.rand_proportional_allocation,
+        has_strat,
+    )
+    .changed();
 
     match validate_and_build_random_sample_spec(ds, state) {
         Ok(tr_spec) => {
@@ -2318,23 +2078,7 @@ fn render_transform_footer(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, kind: Tr
             let ok_resp = widgets::primary_button_enabled(rhs, ok_lbl, can_ok);
             meta.record_modal_response(rhs, &ok_resp, FrameInspectEntryInput::modal("modal.ok", "button", ok_lbl, None, can_ok));
             if ok_resp.clicked() {
-                if from_edit {
-                    if commit_edit_transform_draft_if_needed(app, ds, kind, state, intents) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                    }
-                } else if let Some(sheet) = ds {
-                    match build_standalone_transform_params(app, sheet, kind, state) {
-                        Ok(cmd_params) => {
-                            state.pending_standalone_transform_params = Some(cmd_params);
-                            intents.push(UiIntent::DialogButtonAction { action: String::from("__transform_standalone_commit") });
-                        }
-                        Err(err) => {
-                            state.validation_error = Some(err);
-                        }
-                    }
-                } else {
-                    intents.push(UiIntent::CloseTransformModal);
-                }
+                trigger_transform_ok(app, ds, from_edit, kind, state, intents);
             }
 
             if from_edit {
@@ -2374,18 +2118,8 @@ fn commit_edit_transform_draft_if_needed(
             }
         }
         TransformModalKind::Simulate => match validate_and_build_simulate_spec(state, &app.locale_preset) {
-            Ok(mut tr_spec) => {
-                if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
-                    if let (
-                        AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: existing_mode, .. }),
-                        TransformAnalysisSpec::Simulate { simulation_mode: next_mode, .. },
-                    ) = (&spec.kind, &mut tr_spec)
-                    {
-                        *next_mode = existing_mode.clone();
-                    }
-                    spec.kind = AnalysisKind::Transform(tr_spec);
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
-                }
+            Ok(tr_spec) => {
+                push_simulate_draft(app, tr_spec, intents);
                 true
             }
             Err(err) => {
@@ -2705,14 +2439,14 @@ pub fn render_exclude_with_reason_modal(
         let mut preset_clicked = false;
         ui.horizontal_wrapped(|row| {
             for (idx, tag) in ExcludeWithReasonDialogState::preset_reason_tags().iter().enumerate() {
-                let active = app.canvas_dialogs.exclude_with_reason.reason_tag == *tag;
-                let r = choice_pill(row, tokens, tag, active, true);
-                meta.record_modal_response(
+                if modal_radio_pill(
                     row,
-                    &r,
-                    FrameInspectEntryInput::modal(&format!("exclude.preset.{idx}"), "radio", tag, Some(active.to_string()), true),
-                );
-                if r.clicked() {
+                    tokens,
+                    meta,
+                    &format!("exclude.preset.{idx}"),
+                    tag,
+                    app.canvas_dialogs.exclude_with_reason.reason_tag == *tag,
+                ) {
                     preset_clicked = true;
                     state.exclude_reason_draft = (*tag).to_owned();
                     intents.push(UiIntent::SetExcludeWithReason { reason_tag: Some((*tag).to_owned()), note: None });

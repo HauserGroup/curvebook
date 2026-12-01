@@ -617,8 +617,14 @@ mod aud09_remediation_tests {
             selected_option_id: String::from("grouped.superimposed"),
             ..Default::default()
         };
-        assert_eq!(cgt.commit_intent().unwrap().params["grouped_arrangement"], json!(curvebook_doc::GroupedArrangement::Superimposed));
-        assert!(cgt.commit_intents(&doc).iter().any(|i| i.command_id == "graph.setSpec" && i.params["grouped_arrangement"] == json!(curvebook_doc::GroupedArrangement::Superimposed)));
+        let intent = cgt.commit_intent().unwrap();
+        assert_eq!(intent.command_id, "graph.setKind");
+        assert_eq!(intent.params["option_id"], json!("grouped.superimposed"));
+        assert_eq!(intent.params["grouped_arrangement"], json!(curvebook_doc::GroupedArrangement::Superimposed));
+        let intents = cgt.commit_intents(&doc);
+        assert_eq!(intents.len(), 1);
+        assert_eq!(intents[0].command_id, "graph.setKind");
+        assert_eq!(intents[0].params["grouped_arrangement"], json!(curvebook_doc::GroupedArrangement::Superimposed));
     }
 
     #[test]
@@ -1207,5 +1213,94 @@ mod aud09_remediation_tests {
         assert!(!pts_line.ends_with("1230"));
         let syx_line = copied_nl.lines().find(|l| l.starts_with("Sy.x\t")).unwrap();
         assert_eq!(syx_line, "Sy.x\t12.0");
+    }
+
+    #[test]
+    fn r16_20_graph_type_options_delegate_single_engine_preset_catalog() {
+        use curvebook_doc::{ErrorBarMetric, GroupedTable, SummaryMeasure, SurvivalDisplayMetric, SurvivalTable};
+        use curvebook_engine::{Session, find_graph_preset};
+
+        use crate::dialogs_canvas::GRAPH_TYPE_OPTIONS;
+
+        // 1. Every UI card is backed directly by one engine GraphPreset with matching kind & compatible tables.
+        for opt in GRAPH_TYPE_OPTIONS {
+            let preset = find_graph_preset(opt.id).unwrap_or_else(|| panic!("missing engine preset for `{}`", opt.id));
+            assert_eq!(opt.id, preset.id);
+            assert_eq!(opt.graph_kind, preset.graph_kind);
+            assert_eq!(opt.compatible_tables, preset.compatible_tables);
+        }
+
+        // 2. Preview `apply_to_spec` matches single-intent `graph.setKind` commit across every UI preset.
+        let mut doc = ProjectDocument::new("R16.20 Catalog Parity").unwrap();
+        let xy_ds =
+            DataSheet::new(SheetId::new("d-xy"), "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap())).unwrap();
+        let grp_ds = DataSheet::new(
+            SheetId::new("d-grp"),
+            "Grouped",
+            TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap()),
+        )
+        .unwrap();
+        let surv_ds = DataSheet::new(SheetId::new("d-surv"), "Surv", TableArchetype::Survival(SurvivalTable::new(2, 3).unwrap())).unwrap();
+        let g_xy = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy"), &xy_ds).unwrap();
+        let g_grp = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp"), &grp_ds).unwrap();
+        let g_surv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-surv"), &surv_ds).unwrap();
+        doc.data_sheets.extend([xy_ds, grp_ds, surv_ds]);
+        doc.graph_sheets.extend([g_xy, g_grp, g_surv]);
+
+        for (gid, option_id, summary, eb, surv_metric, surv_stair, surv_err) in [
+            ("g-xy", "xy.scatter_line", SummaryMeasure::Mean, ErrorBarMetric::Sem, SurvivalDisplayMetric::PercentSurvival, true, None),
+            (
+                "g-grp",
+                "grouped.interleaved",
+                SummaryMeasure::Median,
+                ErrorBarMetric::ConfidenceInterval95,
+                SurvivalDisplayMetric::PercentSurvival,
+                true,
+                None,
+            ),
+            (
+                "g-grp",
+                "grouped.stacked",
+                SummaryMeasure::GeometricMean,
+                ErrorBarMetric::ConfidenceInterval95,
+                SurvivalDisplayMetric::PercentSurvival,
+                true,
+                None,
+            ),
+            ("g-grp", "grouped.superimposed", SummaryMeasure::Mean, ErrorBarMetric::Range, SurvivalDisplayMetric::PercentSurvival, true, None),
+            ("g-xy", "hist.bars", SummaryMeasure::Median, ErrorBarMetric::Sd, SurvivalDisplayMetric::PercentSurvival, true, None),
+            ("g-xy", "hist.cumulative", SummaryMeasure::Median, ErrorBarMetric::Sd, SurvivalDisplayMetric::PercentSurvival, true, None),
+            ("g-grp", "diag.forest", SummaryMeasure::Median, ErrorBarMetric::Sem, SurvivalDisplayMetric::PercentSurvival, true, None),
+            ("g-xy", "diag.volcano", SummaryMeasure::Median, ErrorBarMetric::Sem, SurvivalDisplayMetric::PercentSurvival, true, None),
+            (
+                "g-surv",
+                "survival.km",
+                SummaryMeasure::Mean,
+                ErrorBarMetric::Sd,
+                SurvivalDisplayMetric::PercentCumulativeEvent,
+                false,
+                Some(ErrorBarMetric::ConfidenceInterval95),
+            ),
+        ] {
+            let mut sess = Session::from_document(doc.clone());
+            let mut cgt = ChangeGraphTypeState::default();
+            let sid = SheetId::new(gid);
+            cgt.open_for_graph(sess.document().graph_sheet(&sid).unwrap(), sess.document());
+            cgt.selected_option_id = option_id.to_owned();
+            cgt.summary_measure = summary;
+            cgt.error_bar_metric = eb;
+            cgt.survival_metric = surv_metric;
+            cgt.survival_staircase = surv_stair;
+            cgt.survival_error_display = surv_err;
+
+            let mut preview_spec = sess.document().graph_sheet(&sid).unwrap().spec.clone();
+            assert!(cgt.apply_to_spec(&mut preview_spec), "apply_to_spec failed for {option_id}");
+
+            let intents = cgt.commit_intents(sess.document());
+            assert_eq!(intents.len(), 1, "{option_id} must emit exactly one intent (no setSpec/setSeries follow-ups)");
+            assert_eq!(intents[0].command_id, "graph.setKind");
+            sess.execute(&intents[0].command_id, intents[0].params.clone()).unwrap();
+            assert_eq!(sess.document().graph_sheet(&sid).unwrap().spec, preview_spec, "preview vs engine mismatch for {option_id}");
+        }
     }
 }

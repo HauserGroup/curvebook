@@ -20,14 +20,14 @@ Claimable engineering roadmap for **CurveBook**. Verified capabilities, live cou
 | Milestone | Target gate | Status | Open items / Archive |
 |---|---|---|---|
 | **R0**–**R7** Principles, math, tables, stats, fit, charts, MV, automation | Alpha / Beta / 1.0 | done | All items verified & archived ([`r0.md`](history/roadmap/r0.md)–[`r7.md`](history/roadmap/r7.md)). |
-| **R8** Desktop/WASM shell, localization & `1.0` hardening | 1.0 / Store | in progress | Open: [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely), [`R8.13`](#r813-older-macos-metal-device-lost-hardening--windows-console-suppression). Archived: [`r8.md`](history/roadmap/r8.md). |
+| **R8** Desktop/WASM shell, localization & `1.0` hardening | 1.0 / Store | in progress | Open: [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely), [`R8.13`](#r813-older-macos-metal-device-lost-hardening--windows-console-suppression), [`R8.14`](#r814-danish-da-interface-locale). Archived: [`r8.md`](history/roadmap/r8.md). |
 | **R9** Scientific quality-of-life suite | Deferred | done (active scope) | Active items archived ([`r9.md`](history/roadmap/r9.md)); `R9.10`–`R9.11` deferred, `R9.13`/`R9.15` dropped ([scope](planning/qol-enhancements.md)). |
 | **R10** Human-operable GUI & `65`-workflow completion | post-Beta / 1.0 | in progress | `65/65` automated workflows, `R10.29`–`R10.31`, `R10.34`–`R10.41` archived ([`r10.md`](history/roadmap/r10.md)). Open: [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) (**1.0**); [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) (post-Beta / ungated). |
 | **R11** Usable browser app | None | parked | Browser delivery and parity are unscheduled. See [scope](#r11-usable-browser-app) and [proposal](history/roadmap/r11.md). |
 | **R12** User documentation, Pages site & workflow guides | post-Beta / 1.0 | in progress | Open: [`R12.2`](#r122-example-workflow-guides), [`R12.7`](#r127-desktop-application-user-guide). Archived: [`r12.md`](history/roadmap/r12.md). |
 | **R13**, **R15**, **R19**–**R22** GUI overhaul, `WF-51`–`WF-65`, `D1` breadth, LOC reduction & interop | Beta / post-Beta | done | All items archived ([`r13.md`](history/roadmap/r13.md), [`r15.md`](history/roadmap/r15.md), [`r19.md`](history/roadmap/r19.md)–[`r22.md`](history/roadmap/r22.md)). |
 | **R14** Releases & distribution | Beta / post-Beta | in progress | Open: [`R14.4`](#r144-homebrew-tap-for-macos-post-beta)–[`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta). Archived: [`r14.md`](history/roadmap/r14.md). |
-| **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)). Open: [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path), [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors). |
+| **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.19` archived ([`r16.md`](history/roadmap/r16.md)); [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done). Open: [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host). |
 | **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open (external/hardware QA only): [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes). Archived: [`r17.md`](history/roadmap/r17.md). |
 | **R23** Analytical, statistical, regression & formula breadth | Optional before Beta | in progress | Open: [`R23.3`](#r233-data-reduction-curve-calculus-unwired-transforms--chained-monte-carlo-simulation)–[`R23.6`](#r236-nonlinear-regression-constraints-derived-ci-transforms-equation-catalog-dsl-depth--theoretical-plotting-62) (non-blocking). `R23.1`–`R23.2` archived ([`r23.md`](history/roadmap/r23.md)). |
 | **R24** Advanced graph formatting, layouts & visual audit | post-Beta (deferred) | todo | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta). |
@@ -79,7 +79,7 @@ Owner: open · Status: todo · Was: localization & GUI spec audit 2026-11-24; RT
 
 **RTL scope note (2026-11-27):** Arabic (`ar`) and Hebrew (`he`) desktop GUI mirroring (along with `fa`/`ur`) is **unlikely** and unscheduled; existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback in `normalize_beta_gui_locale`. The active **1.0** gate is native-speaker sign-off of the `13` shipped non-English LTR/CJK `[Draft]` locales.
 
-- [ ] Complete native-speaker review of the `13` shipped non-English LTR/CJK `[Draft]` locales in `catalog.tsv` (`de`, `es`, `fr`, `it`, `nl`, `pl`, `pt-BR`, `ru`, `tr`, `ja`, `ko`, `zh-CN`, `zh-TW`), apply terminology/scientific-register fixes, and remove `[Draft]` markers as each locale is signed off.
+- [ ] Complete native-speaker review of the `14` shipped non-English LTR/CJK `[Draft]` locales in `catalog.tsv` (`de`, `es`, `fr`, `it`, `nl`, `pl`, `pt-BR`, `ru`, `tr`, `da`, `ja`, `ko`, `zh-CN`, `zh-TW`), apply terminology/scientific-register fixes, and remove `[Draft]` markers as each locale is signed off.
 - [ ] Update [`docs/evidence/localization.md`](evidence/localization.md) and [`docs/reference/troubleshooting.md`](reference/troubleshooting.md) as each locale clears review (keeping the explicit note that `ar`/`he` RTL desktop GUI support is unlikely / unscheduled).
 
 ### R8.13 Older-macOS Metal device-lost hardening & Windows console suppression
@@ -87,6 +87,13 @@ Owner: open · Status: in progress · Was: platform & GPU compatibility audit 20
 
 - [x] Added `CREATE_NO_WINDOW` (`crates/platform/src/process.rs`), `gui_window.rs` init/surface/device-lost native error dialogs and stderr diagnostics, and documented older-macOS Metal / CPU-rasterizer fallback in [`troubleshooting.md#gpu-graphics`](reference/troubleshooting.md#gpu-graphics).
 - [ ] Track and adopt the upstream `wgpu-hal` Metal shader-version fix when updating `wgpu`.
+
+### R8.14 Danish (`da`) interface locale
+Owner: jsture · Status: in progress — claimed: jsture, branch `feature/R8.14-danish-locale` · Was: maintainer request 2026-12-01 · Depends on: none · Gate: none · Est. note: 1 day + native-speaker review under [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)
+
+- [x] Added a machine-drafted `da` column for every `catalog.tsv` row, registered `da` in `LOCALES` and `BETA_ACTIVE_LOCALES` (ahead of the hidden `ar`/`he` columns) with `da`/`da-DK` normalization, the `Dansk` autonym, the comma-decimal/semicolon-CSV preset, the macOS app and Window menu labels, and `ui.locale.set`.
+- [x] Updated the pinned locale counts in tests and renamed count-named locale tests (for example `verify_beta_locales`) so later locales need no renames.
+- [ ] Native-speaker review of the `da` strings is tracked with the other `[Draft]` locales in [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate).
 
 ---
 
@@ -206,17 +213,37 @@ Owner: maintainers · Status: todo · Was: Maintainer request 2026-11-24 · Depe
 Completed maintainability items (`R16.1`–`R16.19`, including `R16.1` optional Tier 2 deferral notes) are archived in [`history/roadmap/r16.md`](history/roadmap/r16.md).
 
 ### R16.20 Apply graph presets through one engine path
-Owner: open · Status: todo · Was: Desktop simplification follow-up 2026-11-28 · Depends on: [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) · Gate: none
+Owner: open · Status: done · Was: Desktop simplification follow-up 2026-11-28 · Depends on: [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) · Gate: none
 
-- [ ] Give the engine one definition for each preset's graph kind, supported source types, arrangement, and series defaults (reused for graph creation and type changes; desktop supplies thumbnails and labels).
-- [ ] Extend `graph.setKind` so a preset change validates and applies kind, arrangement, and series options in one engine operation, removing duplicate desktop preset construction and follow-up `graph.setSpec`/`graph.setSeries` calls.
-- [ ] Verify equivalent preset results via desktop picker and headless commands for XY, grouped, histogram, and diagnostic graphs (one undo step on success; graph unchanged on rejection).
+- [x] Give the engine one definition for each preset's graph kind, supported source types, arrangement, and series defaults (reused for graph creation and type changes; desktop supplies thumbnails and labels).
+- [x] Extend `graph.setKind` so a preset change validates and applies kind, arrangement, and series options in one engine operation, removing duplicate desktop preset construction and follow-up `graph.setSpec`/`graph.setSeries` calls.
+- [x] Verify equivalent preset results via desktop picker and headless commands for XY, grouped, histogram, and diagnostic graphs (one undo step on success; graph unchanged on rejection).
 
 ### R16.21 Slice-based audits by trusted contributors
 Owner: open · Status: in progress — claimed: jsture, branch docs/R16.21-audit-slices · Was: maintainer request 2026-11-30 · Depends on: none · Gate: none
 
 - [x] Split the codebase into 20 fixed audit slices by folder ([CONTRIBUTING.md §4](../CONTRIBUTING.md#auditing-a-slice)).
 - [x] Add the **Audit report** issue form (`.github/ISSUE_TEMPLATE/audit_report.yml`) with a slice dropdown, commit, and a findings checklist marked verified or unverified.
+
+### R16.22 Typed engine command enum and in-process execution path
+Owner: open · Status: todo · Was: Maintainability follow-up 2026-12-01 ([#111](https://github.com/HauserGroup/curvebook/issues/111)) · Depends on: [`R16.4`](history/roadmap/r16.md#r164-typed-engine-command-parameters-wire-compatible), [`R16.5`](history/roadmap/r16.md#r165-retire-duplicate-parameter-spellings-after-the-egui-cutover), [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done) · Gate: none
+
+- [ ] Promote `curvebook-engine` command `*Params` structs to `pub`, define `pub enum EngineCommand`, and add `Session::execute_typed` while keeping `Session::execute(&str, Value)` as the thin wire decoder (preserving RFC-6901 pointer errors and `DeprecationScope` alias warnings for MCP, CLI, control, and replay).
+- [ ] Migrate the remaining hand-written `schema_*` functions in `crates/engine/src/cmd/{analysis,graph}.rs` onto `schemars::JsonSchema` derives while keeping `docs/commands.md` and MCP schemas in sync (`cargo xtask commands --check`, `cargo xtask schemas --check`).
+- [ ] Migrate in-process `crates/ui-egui` (`dialogs_canvas/`, `egui_shell/intents/executors.rs`, `execute_command` call sites) and `apps/curvebook` / `apps/curvebook-cli` callers onto `EngineCommand` / `Session::execute_typed`, folding pass-through `UiIntent` variants into `UiIntent::Exec(EngineCommand)` where clean and keeping `curvebook-tools` decoupled behind a thin boundary adapter.
+
+### R16.23 Unified self-recording widget kit and declarative form builders
+Owner: open · Status: todo · Was: Maintainability follow-up 2026-12-01 ([#112](https://github.com/HauserGroup/curvebook/issues/112)) · Depends on: [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done); Stage 3 coordinates with [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path) · Gate: none
+
+- [ ] Consolidate `stat_anova_modal::render_modal_*` and duplicated generic widget/inspection wrappers in `stats_modals/helpers.rs`, `graph_modals/helpers.rs`, and `trailing_studio/helpers.rs` into one self-recording `ui_kit` + `FormCtx` (with `.reborrow(sub_ui)`), and migrate the 5 manual `FrameInspectEntryInput` screens (`import_wizard.rs`, `plate_editor.rs`, `manage_vars_modal.rs`, `transform_modals.rs`, `import_preview.rs`) onto it.
+- [ ] Introduce scoped `AnalysisSpec` draft mutation (`edit_analysis_draft`) and typed declarative control builders (`radio_grid`, `segmented_row`, `check_list`, `stepper_row`) preserving `modal_predicates.rs` `ControlEnablement` tooltips and exact `widget_id`s, then migrate `egui_shell/stats_modals/*` and `stat_anova_modal.rs` onto them.
+- [ ] Apply `FormCtx` and declarative section/patch builders across `egui_shell/trailing_studio/*` (`graph_inspector/`, `page_layout.rs`, `mv_formula.rs`, `results_interpret.rs`), prune redundant pass-through `UiIntent` variants, and verify zero regressions across `r15_shell_suite`, `human_wf_suite` (`65/65`), `design-tokens`, and `i18n-report`.
+
+### R16.24 Unify live and headless control dispatch and decompose desktop host
+Owner: open · Status: todo · Was: Maintainability follow-up 2026-12-01 · Depends on: [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done) · Gate: none
+
+- [ ] Extract a shared `egui`-side GUI-action control bridge in `curvebook-ui-egui` (handling pointer gestures, text input, tab switching, screenshot limits, and pending-intent commit) used by both offscreen `inspect_bridge` and live `eframe`, moving the ~1,100 LOC of `--control-port` queue/channel glue out of `apps/curvebook/src/gui_window.rs` into `live_control.rs` while preserving zero-idle-repaint (`r17_3_idle_repaint`) and `control_loopback`.
+- [ ] Decompose `apps/curvebook/src/desktop_host.rs` (`4.1k` prod LOC) into focused submodules (`mod.rs`, `file_ops.rs`, `recovery.rs`, `routing.rs`), deduplicate `DesktopCommandRoute` / `DesktopDialogOpener` against `curvebook_ui_egui::control_io::host_routing`, and audit the four live-unused `DesktopHostEvent` variants (`WindowOpened`, `WindowFocused`, `AnimationTick`, `RedrawRequested`).
 
 ---
 
@@ -336,7 +363,7 @@ Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequenci
 | **Beta hosted checks & rehearsal** | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline), [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages) (done) | Apple credentials (configured); all local Beta code complete | **Beta** |
 | **Optional pre-Beta analytical wave** | [`R23.3`](#r233-data-reduction-curve-calculus-unwired-transforms--chained-monte-carlo-simulation)–[`R23.6`](#r236-nonlinear-regression-constraints-derived-ci-transforms-equation-catalog-dsl-depth--theoretical-plotting-62) (headless core landed locally; GUI controls open) | Coordinates with [`R19.2`](history/roadmap/r19.md#r192-high-usage-statistical-analyses--graph-families) (done) | Optional before **Beta** |
 | **Contributor audits** | [`R16.21`](#r1621-slice-based-audits-by-trusted-contributors) | None | None |
-| **Desktop & engine simplification follow-ups** | [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path), [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) | [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) | None |
+| **Desktop & engine simplification follow-ups** | [`R16.20`](#r1620-apply-graph-presets-through-one-engine-path) (done), [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host), [`R10.42`](#r1042-make-ordinary-copy-work-for-figures) | [`R10.40`](history/roadmap/r10.md#r1040-consolidate-graph-formatting-in-the-inspector) (done) | None |
 | **Post-Beta distribution & citation** | [`R14.4`](#r144-homebrew-tap-for-macos-post-beta), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) | Post-**Beta** |
 | **Post-Beta guides & search** | [`R12.2`](#r122-example-workflow-guides), [`R12.7`](#r127-desktop-application-user-guide) | `R12.1`, [`R12.3`](history/roadmap/r12.md#r123-functionality-and-methods-reference), **Beta** release | Post-**Beta** / **1.0** |
 | **Post-Beta polish & external QA** | [`R8.13`](#r813-older-macos-metal-device-lost-hardening--windows-console-suppression), [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.2`](#r172-downstream-vector-and-document-export-interoperability)–[`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) | Independent (external apps/hardware for `R17.2`–`R17.4`) | Post-**Beta** |

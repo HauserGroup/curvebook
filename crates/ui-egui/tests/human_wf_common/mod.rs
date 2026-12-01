@@ -506,7 +506,7 @@ impl EguiWfHarness {
     }
 
     /// Sweep all 14 active Beta locales across `1440x600@1.0x` and `640x420@1.5x` §9.4 layout gates.
-    pub fn verify_14_locales_section_9_4(&mut self, label: &str) -> TestRes {
+    pub fn verify_beta_locales_section_9_4(&mut self, label: &str) -> TestRes {
         let saved_locale = self.app().locale.clone();
         for &loc in &BETA_LOCALE_CODES {
             assert_eq!(self.app_mut().set_locale(loc), loc, "{label}: set_locale({loc}) fell back unexpectedly");

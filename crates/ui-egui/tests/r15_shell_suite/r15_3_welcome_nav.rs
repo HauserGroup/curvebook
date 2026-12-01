@@ -356,7 +356,7 @@ fn family_lineage_active_chain_navigation_and_hover_preview_450ms() -> BoxRes {
 }
 
 #[test]
-fn responsive_viewports_and_all_14_beta_locales_zero_bleed_and_rasterizer() -> BoxRes {
+fn responsive_viewports_and_all_beta_locales_zero_bleed_and_rasterizer() -> BoxRes {
     for &locale in &BETA_LOCALE_CODES {
         let mut empty_app = UiApp::new();
         empty_app.locale = locale.to_owned();

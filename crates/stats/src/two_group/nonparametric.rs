@@ -44,7 +44,10 @@ use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
 use crate::column::{exact_binomial_median_ci, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p, wilcoxon_exact_p};
-use crate::common::{quantile_type6_sorted, quartiles_hinge, rank_with_ties, select_kth_pairwise_sum, sorted_finite, validate_finite_slice};
+use crate::common::{
+    EXACT_TWO_GROUP_RANK_MAX_CELLS, EXACT_TWO_GROUP_RANK_MAX_N, binom_f64, exact_two_group_rank_sum_p, quantile_type6_sorted, quartiles_hinge,
+    rank_with_ties, select_kth_pairwise_sum, sorted_finite, validate_finite_slice,
+};
 use crate::error::StatsError;
 
 /// Method used to evaluate the Mann–Whitney *U* null *p*-value.
@@ -60,15 +63,6 @@ pub enum MannWhitneyPMethod {
     /// ch. 4), matching `R` `stats::wilcox.test(..., exact = FALSE, correct = TRUE)`.
     Asymptotic,
 }
-
-/// Maximum combined sample size `n_a + n_b` for exact Mann–Whitney permutation DP.
-///
-/// At `N = 250`, `C(250, 125) ~= 1.15e74 << f64::MAX`, so non-negative `f64` permutation counts
-/// never overflow and relative rounding error stays bounded by `O(N * eps) < 1e-13`.
-const MANN_WHITNEY_EXACT_MAX_N: usize = 250;
-
-/// Maximum `f64` DP table cells `(k + 1) * (cap + 1)` allocated per tail pass (~32 MiB cap).
-const MANN_WHITNEY_EXACT_MAX_CELLS: usize = 4_000_000;
 
 /// Result of a Mann–Whitney *U* test (Mann & Whitney 1947; Wilcoxon 1945; Streitberg & Röhmel 1986).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,33 +100,15 @@ pub struct MannWhitneyResult {
     pub rank_biserial_r: f64,
 }
 
-fn binom_f64(n: usize, k: usize) -> f64 {
-    let k_eff = k.min(n.saturating_sub(k));
-    let mut acc = 1.0_f64;
-    for j in 1..=k_eff {
-        acc = acc * ((n - k_eff + j) as f64) / (j as f64);
-    }
-    acc
-}
-
-const fn gcd_usize(mut a: usize, mut b: usize) -> usize {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    a
-}
-
 /// Exact DP distribution of untied Mann–Whitney `U` truncated at `u_min = min(u_obs, n1*n2 - u_obs)`.
 ///
 /// Counts arrangements by the Mann & Whitney (1947) recurrence `c(i, j; u) = c(i-1, j; u-j) + c(i, j-1; u)`
-/// for `n1 + n2 <= MANN_WHITNEY_EXACT_MAX_N` within `MANN_WHITNEY_EXACT_MAX_CELLS`. The untied null
+/// for `n1 + n2 <= EXACT_TWO_GROUP_RANK_MAX_N` within `EXACT_TWO_GROUP_RANK_MAX_CELLS`. The untied null
 /// distribution is symmetric around `n1 * n2 / 2`, so evaluating `P(U <= u_min)` suffices for both
 /// one-sided (observed-direction tail) and two-sided (`2 * P(U <= u_min)`) *p*-values.
 fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_obs: usize, two_tailed: bool) -> Option<f64> {
     let n = na.checked_add(nb)?;
-    if n > MANN_WHITNEY_EXACT_MAX_N || na == 0 || nb == 0 {
+    if n > EXACT_TWO_GROUP_RANK_MAX_N || na == 0 || nb == 0 {
         return None;
     }
     let (n1, n2) = if na <= nb { (na, nb) } else { (nb, na) };
@@ -147,7 +123,7 @@ fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_obs: usize, two_tailed: b
     }
     let stride = u_min.checked_add(1)?;
     let cells = n1.checked_add(1)?.checked_mul(stride)?;
-    if cells > MANN_WHITNEY_EXACT_MAX_CELLS {
+    if cells > EXACT_TWO_GROUP_RANK_MAX_CELLS {
         return None;
     }
 
@@ -186,180 +162,15 @@ fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_obs: usize, two_tailed: b
     Some(p.clamp_or_lo(0.0, 1.0))
 }
 
-/// Count subsets of size `k` from non-negative integer `weights` whose sum is at most `cap`,
-/// using the Streitberg & Röhmel (1986) shift algorithm with GCD scaling and sorted suffix-minimum
-/// pruning. Returns `None` if the DP table exceeds `MANN_WHITNEY_EXACT_MAX_CELLS`.
-fn count_subsets_sum_le(weights: &[usize], k: usize, cap: usize) -> Option<f64> {
-    let n = weights.len();
-    if k == 0 {
-        return Some(1.0);
-    }
-    if k > n {
-        return Some(0.0);
-    }
-    let mut g = 0_usize;
-    for &w in weights {
-        if w > 0 {
-            g = gcd_usize(g, w);
-            if g == 1 {
-                break;
-            }
-        }
-    }
-    if g == 0 {
-        return Some(binom_f64(n, k));
-    }
-    let mut ws: Vec<usize> = if g > 1 { weights.iter().map(|&w| w / g).collect() } else { weights.to_vec() };
-    let scaled_cap = cap / g;
-    ws.sort_unstable();
-
-    let min_possible: usize = ws.iter().take(k).sum();
-    if scaled_cap < min_possible {
-        return Some(0.0);
-    }
-    let max_possible: usize = ws.iter().rev().take(k).sum();
-    if scaled_cap >= max_possible {
-        return Some(binom_f64(n, k));
-    }
-
-    let stride = scaled_cap.checked_add(1)?;
-    let cells = k.checked_add(1)?.checked_mul(stride)?;
-    if cells > MANN_WHITNEY_EXACT_MAX_CELLS {
-        return None;
-    }
-
-    let mut prefix = Vec::with_capacity(n + 1);
-    prefix.push(0_usize);
-    let mut acc_p = 0_usize;
-    for &w in &ws {
-        acc_p = acc_p.checked_add(w)?;
-        prefix.push(acc_p);
-    }
-
-    let mut dp = vec![0.0_f64; cells];
-    if let Some(first) = dp.first_mut() {
-        *first = 1.0;
-    }
-    let mut row_max: Vec<Option<usize>> = vec![None; k + 1];
-    if let Some(slot) = row_max.first_mut() {
-        *slot = Some(0);
-    }
-
-    for (idx, &w) in ws.iter().enumerate() {
-        let rem = n - 1 - idx;
-        let i_min = k.saturating_sub(rem).max(1);
-        let i_max = k.min(idx + 1);
-        for i in (i_min..=i_max).rev() {
-            let Some(prev_max) = row_max.get(i - 1).copied().flatten() else {
-                continue;
-            };
-            let need = k - i;
-            let suffix_min = prefix.get(idx + 1 + need).copied().unwrap_or(0).saturating_sub(prefix.get(idx + 1).copied().unwrap_or(0));
-            if suffix_min > scaled_cap {
-                continue;
-            }
-            let eff_cap = scaled_cap - suffix_min;
-            if w > eff_cap {
-                continue;
-            }
-            let hi = eff_cap.min(prev_max.saturating_add(w));
-            let split_at = i * stride;
-            let (before, after) = dp.split_at_mut(split_at);
-            let prev_start = (i - 1) * stride;
-            let prev_row = before.get(prev_start..split_at)?;
-            let cur_row = after.get_mut(..stride)?;
-            if let (Some(dst), Some(src)) = (cur_row.get_mut(w..=hi), prev_row.get(..=hi - w)) {
-                for (d, &s) in dst.iter_mut().zip(src.iter()) {
-                    *d += s;
-                }
-            }
-            if let Some(slot) = row_max.get_mut(i) {
-                *slot = Some(slot.map_or(hi, |m| m.max(hi)));
-            }
-        }
-    }
-
-    let Some(final_max) = row_max.get(k).copied().flatten() else {
-        return Some(0.0);
-    };
-    let mut tail_sum = NeumaierSum::new();
-    if let Some(final_row) = dp.get(k * stride..=k * stride + final_max) {
-        for &c in final_row {
-            tail_sum.add(c);
-        }
-    }
-    Some(tail_sum.total())
-}
-
 /// Exact conditional permutation DP for Mann–Whitney with tied ranks via the Streitberg & Röhmel
 /// (1986) shift algorithm over doubled integer mid-ranks `2 * r_i`.
-///
-/// Two-sided *p*-values sum both disjoint tails `P(|S - E[S]| >= |S_obs - E[S]|)`, which is
-/// invariant to group order even when ties make the conditional distribution asymmetric. One-sided
-/// *p*-values return the smaller (observed-direction) tail `min(P(S <= S_obs), P(S >= S_obs))`.
 fn mann_whitney_exact_ties_p(ranks: &[f64], na: usize, two_tailed: bool) -> Option<f64> {
-    let n = ranks.len();
-    let nb = n.checked_sub(na)?;
-    if n > MANN_WHITNEY_EXACT_MAX_N || na == 0 || nb == 0 {
+    let nb = ranks.len().checked_sub(na)?;
+    if ranks.len() > EXACT_TWO_GROUP_RANK_MAX_N || na == 0 || nb == 0 {
         return None;
     }
     let two_ranks: Vec<usize> = ranks.iter().map(|&r| (2.0 * r).round() as usize).collect();
-    let (k, obs_sum) = if na <= nb { (na, two_ranks.iter().take(na).sum::<usize>()) } else { (nb, two_ranks.iter().skip(na).sum::<usize>()) };
-    let min_r = two_ranks.iter().copied().min()?;
-    let max_r = two_ranks.iter().copied().max()?;
-    if min_r == max_r {
-        return Some(1.0);
-    }
-    let exp_sum = k.checked_mul(n.checked_add(1)?)?;
-    let obs_dev = obs_sum.abs_diff(exp_sum);
-    if two_tailed && obs_dev == 0 {
-        return Some(1.0);
-    }
-    let total_ways = binom_f64(n, k);
-    if !total_ways.is_finite() || total_ways <= 0.0 {
-        return None;
-    }
-
-    let k_min_r = k.checked_mul(min_r)?;
-    let k_max_r = k.checked_mul(max_r)?;
-
-    if two_tailed {
-        // Because `obs_dev >= 1`, `exp_sum - obs_dev < exp_sum + obs_dev`, so the lower and upper
-        // extreme-deviation tails are strictly disjoint.
-        let lo_cnt = if let Some(cap_lo) = exp_sum.checked_sub(obs_dev).and_then(|t| t.checked_sub(k_min_r)) {
-            let w_lo: Vec<usize> = two_ranks.iter().map(|&r| r - min_r).collect();
-            count_subsets_sum_le(&w_lo, k, cap_lo)?
-        } else {
-            0.0
-        };
-        let hi_cnt = if let Some(cap_hi) = exp_sum.checked_add(obs_dev).and_then(|t| k_max_r.checked_sub(t)) {
-            let w_hi: Vec<usize> = two_ranks.iter().map(|&r| max_r - r).collect();
-            count_subsets_sum_le(&w_hi, k, cap_hi)?
-        } else {
-            0.0
-        };
-        Some(((lo_cnt + hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
-    } else if obs_sum <= exp_sum {
-        let w_lo: Vec<usize> = two_ranks.iter().map(|&r| r - min_r).collect();
-        let lo_cnt = count_subsets_sum_le(&w_lo, k, obs_sum.saturating_sub(k_min_r))?;
-        if 2.0 * lo_cnt <= total_ways {
-            Some((lo_cnt / total_ways).clamp_or_lo(0.0, 1.0))
-        } else {
-            let w_hi: Vec<usize> = two_ranks.iter().map(|&r| max_r - r).collect();
-            let hi_cnt = count_subsets_sum_le(&w_hi, k, k_max_r.saturating_sub(obs_sum))?;
-            Some((lo_cnt.min(hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
-        }
-    } else {
-        let w_hi: Vec<usize> = two_ranks.iter().map(|&r| max_r - r).collect();
-        let hi_cnt = count_subsets_sum_le(&w_hi, k, k_max_r.saturating_sub(obs_sum))?;
-        if 2.0 * hi_cnt <= total_ways {
-            Some((hi_cnt / total_ways).clamp_or_lo(0.0, 1.0))
-        } else {
-            let w_lo: Vec<usize> = two_ranks.iter().map(|&r| r - min_r).collect();
-            let lo_cnt = count_subsets_sum_le(&w_lo, k, obs_sum.saturating_sub(k_min_r))?;
-            Some((lo_cnt.min(hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
-        }
-    }
+    exact_two_group_rank_sum_p(&two_ranks, na, nb, two_tailed, EXACT_TWO_GROUP_RANK_MAX_N, EXACT_TWO_GROUP_RANK_MAX_CELLS)
 }
 
 /// Tie- and 0.5-continuity-corrected normal approximation to the Mann–Whitney *U* *p*-value

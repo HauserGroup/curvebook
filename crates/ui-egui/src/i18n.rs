@@ -1,7 +1,7 @@
 //! Interface localization catalog registry and regional number/delimiter presets for CurveBook.
 //!
 //! Supports English (`en`), eight Tier-1 scientific locales (`de`, `es`, `fr`, `ja`, `ko`,
-//! `pt-BR`, `zh-CN`, `zh-TW`), five Tier-2 European locales (`it`, `nl`, `pl`, `ru`, `tr`), and
+//! `pt-BR`, `zh-CN`, `zh-TW`), six Tier-2 European locales (`it`, `nl`, `pl`, `ru`, `tr`, `da`), and
 //! two right-to-left (RTL) locales (`ar`, `he`), integrating with
 //! [`curvebook_text::LocaleNumberPolicy`] and [`curvebook_format::CsvOptions`].
 
@@ -13,19 +13,19 @@ use curvebook_math::{AxisScale, PValueFormat};
 use curvebook_text::{LocaleNumberPolicy, format_axis_tick, format_pvalue_label};
 use serde::{Deserialize, Serialize};
 
-/// Supported BCP-47 interface locale identifiers (`en` + 8 Tier-1 + 5 Tier-2 European + 2 RTL).
-pub const LOCALES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "ar", "he"];
+/// Supported BCP-47 interface locale identifiers (`en` + 8 Tier-1 + 6 Tier-2 European + 2 RTL).
+pub const LOCALES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "ar", "he"];
 
 /// Beta-active LTR/CJK interface locale identifiers exposed in the Beta desktop GUI language
-/// picker (`R15.1`: 14 non-RTL registered locales, excluding RTL locales `ar`, `fa`, `he`, `ur`
+/// picker (`R15.1`: every non-RTL registered locale, excluding RTL locales `ar`, `fa`, `he`, `ur`
 /// which are deferred until CurveBook `1.0`).
-pub const BETA_ACTIVE_LOCALES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr"];
+pub const BETA_ACTIVE_LOCALES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da"];
 
-/// Single catalog entry containing translations for all 16 registered [`LOCALES`] in order.
+/// Single catalog entry containing translations for every registered [`LOCALES`] in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogEntry {
     pub key: &'static str,
-    pub translations: [&'static str; 16],
+    pub translations: [&'static str; 17],
 }
 
 /// Legacy shard-slice registry retained empty after consolidating all active entries into
@@ -81,13 +81,14 @@ pub fn normalize_locale(locale: &str) -> &'static str {
         "pl" => "pl",
         "ru" => "ru",
         "tr" => "tr",
+        "da" => "da",
         "ar" => "ar",
         "he" | "iw" => "he",
         _ => "en",
     }
 }
 
-/// Returns `true` when `locale` normalizes to one of the 14 non-RTL [`BETA_ACTIVE_LOCALES`]
+/// Returns `true` when `locale` normalizes to one of the non-RTL [`BETA_ACTIVE_LOCALES`]
 /// enabled for the Beta desktop GUI (`R15.1`).
 #[must_use]
 pub fn is_beta_active_locale(locale: &str) -> bool {
@@ -123,8 +124,9 @@ fn exact_locale_index(locale: &str) -> Option<usize> {
         "pl" => Some(11),
         "ru" => Some(12),
         "tr" => Some(13),
-        "ar" => Some(14),
-        "he" => Some(15),
+        "da" => Some(14),
+        "ar" => Some(15),
+        "he" => Some(16),
         _ => None,
     }
 }
@@ -146,6 +148,7 @@ pub fn locale_display_name(locale: &str) -> &'static str {
         "pl" => "Polski",
         "ru" => "Русский",
         "tr" => "Türkçe",
+        "da" => "Dansk",
         "ar" => "العربية",
         "he" => "עברית",
         _ => "English",
@@ -154,7 +157,7 @@ pub fn locale_display_name(locale: &str) -> &'static str {
 
 /// Returns `true` when `locale` uses machine-drafted UI strings pending native-speaker review (`R10.21` / `R10.23`).
 ///
-/// Only `"en"` is authored directly; all 15 non-English [`LOCALES`] are labelled as draft translations in the
+/// Only `"en"` is authored directly; all non-English [`LOCALES`] are labelled as draft translations in the
 /// language picker until native-speaker review completes.
 #[must_use]
 pub fn is_draft_translation_locale(locale: &str) -> bool {
@@ -163,7 +166,7 @@ pub fn is_draft_translation_locale(locale: &str) -> bool {
 
 /// Display caption for a locale row in the UI language picker (`R10.23`).
 ///
-/// Formats `"en"` as `"English (en)"` and appends `" [Draft]"` to all 15 non-English [`LOCALES`].
+/// Formats `"en"` as `"English (en)"` and appends `" [Draft]"` to all non-English [`LOCALES`].
 #[must_use]
 pub fn locale_picker_label(locale: &str) -> String {
     let norm = normalize_locale(locale);
@@ -363,13 +366,13 @@ impl Default for LocalePreset {
 
 impl LocalePreset {
     /// Construct the regional formatting preset for `locale` (`de`/`es`/`fr`/`pt-BR`/`it`/`nl`/
-    /// `pl`/`ru`/`tr` default to comma decimals and semicolon CSV delimiters;
+    /// `pl`/`ru`/`tr`/`da` default to comma decimals and semicolon CSV delimiters;
     /// `en`/`ja`/`ko`/`zh-CN`/`zh-TW`/`ar`/`he` use period decimals and comma CSV delimiters).
     #[must_use]
     pub fn for_locale(locale: &str) -> Self {
         let canonical = normalize_locale(locale);
         match canonical {
-            "de" | "es" | "fr" | "pt-BR" | "it" | "nl" | "pl" | "ru" | "tr" => Self::comma_semicolon(canonical),
+            "de" | "es" | "fr" | "pt-BR" | "it" | "nl" | "pl" | "ru" | "tr" | "da" => Self::comma_semicolon(canonical),
             _ => Self::period_comma(canonical),
         }
     }
