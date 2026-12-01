@@ -167,7 +167,7 @@ pub struct ExactBinomialResult {
     pub successes: u64,
     /// Total number of Bernoulli trials `n`.
     pub total: u64,
-    /// Hypothesized null proportion `p_0` in `(0, 1)` (or `[0, 1]`).
+    /// Hypothesized null proportion `p_0` in `(0, 1)`.
     pub null_proportion: f64,
     /// Observed sample proportion `k / n` in `[0, 1]`.
     pub proportion: f64,
@@ -220,7 +220,7 @@ pub struct BarnardExactResult {
 /// Inter-rater agreement metrics (Cohen's kappa or Fleiss' kappa; Cohen 1960/1968; Fleiss 1971).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KappaResult {
-    /// Chance-corrected inter-rater agreement $\kappa = (P_o - P_e) / (1 - P_e) \le 1$ (`1.0` if $P_o = P_e = 1.0$).
+    /// Chance-corrected inter-rater agreement $\kappa = (P_o - P_e) / (1 - P_e) \le 1$ (returns `Err(ZeroVariance)` when $|1 - P_e| \le 10^{-12}$).
     pub kappa: f64,
     /// Observed proportion (or weighted proportion) of agreement $P_o \in [0, 1]$.
     pub observed_agreement: f64,
@@ -228,7 +228,7 @@ pub struct KappaResult {
     pub expected_agreement: f64,
     /// Asymptotic standard error $\mathrm{SE}(\hat{\kappa})$ (Fleiss, Cohen & Everitt 1969 for Cohen's kappa; Fleiss et al. 2003 for Fleiss' kappa).
     pub se: f64,
-    /// Two-sided normal asymptotic confidence interval $\hat{\kappa} \pm z_{\alpha/2}\mathrm{SE}(\hat{\kappa})$ at configured `ConfidenceLevel`.
+    /// Two-sided normal asymptotic confidence interval $\hat{\kappa} \pm z_{\alpha/2}\mathrm{SE}(\hat{\kappa})$ clamped to `[-1, 1]` at configured `ConfidenceLevel`.
     pub ci: (f64, f64),
     /// Null-hypothesis test statistic $\hat{\kappa} / \mathrm{SE}_0$ testing $H_0: \kappa = 0$ (`0.0` when variance under null is zero).
     pub z_statistic: f64,

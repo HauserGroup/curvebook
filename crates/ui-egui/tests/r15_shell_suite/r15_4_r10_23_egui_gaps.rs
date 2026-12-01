@@ -300,8 +300,8 @@ fn r15_4_r10_23_egui_portfolio_gallery_f6_cycling_and_quick_stats_footer() -> Te
 }
 
 #[test]
-fn r15_4_r10_23_egui_14_beta_locales_themes_and_section_9_4_layout_gates() -> TestRes {
-    assert_eq!(BETA_LOCALE_CODES.len(), 14);
+fn r15_4_r10_23_egui_beta_locales_themes_and_section_9_4_layout_gates() -> TestRes {
+    assert_eq!(BETA_LOCALE_CODES.len(), 15);
     for &locale in &BETA_LOCALE_CODES {
         for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
             let mut app = build_r10_23_column_and_nav_app()?;
@@ -406,7 +406,7 @@ fn r15_4_r10_23_egui_drag_select_clipboard_bundle_language_draft_and_wave4_grids
 
     driver.click_widget_id("menu.view")?;
     driver.hover_at(widget_center(&driver, "menu.ui.locale.set")?)?;
-    assert_eq!(LOCALES.len(), 16);
+    assert_eq!(LOCALES.len(), 17);
     let mut seen = vec![false; LOCALES.len()];
     for step in 0..=4 {
         for (idx, &loc) in LOCALES.iter().enumerate() {

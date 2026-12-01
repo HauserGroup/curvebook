@@ -1,29 +1,28 @@
 //! Homoscedasticity diagnostic plot (`|residual|` vs predicted value / group spread)
 //! for ANOVA, Linear/Logistic/Poisson GLM diagnostics, nonlinear fits, and raw tables.
 
-use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
     AnalysisKind, DataSheet, FactorialAnovaSpec, GraphSheet, OneWayMethod, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind,
-    TableArchetype, VariableRole,
+    SheetId, TableArchetype, VariableRole,
 };
-use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
-use curvebook_text::RichText;
+use curvebook_math::SafeClamp;
+use curvebook_palette::{LineDashStyle, Rgba8};
 
 use super::super::multivariate::cell_token;
-use super::residuals_qq::ols_residuals;
+use super::scatter_common::{
+    DiagScatterStyle, apply_default_axis_titles, diag_circle_marker, diag_points_xy_extents, emit_diag_scatter_points, emit_diag_stat_badge,
+    emit_empty_diagnostic, layout_diag_xy_frame,
+};
 use super::{
-    DiagPoint, active_xy_pairs_with_sources, collect_ds_active_values_with_sources, extract_residuals_cols, extract_residuals_tab_points,
-    find_matching_result_where_checked, has_blocked_matching_result, is_ds_pre_summarized, resolve_analysis_source_data_sheet,
-    resolve_source_data_sheet_checked, result_cell_num,
+    DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, collect_ds_active_values_with_sources,
+    extract_residuals_cols, extract_residuals_tab_points, find_matching_result_where_checked, find_preferred_diag_tab, has_blocked_matching_result,
+    is_ds_pre_summarized, ols_diag_points, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked, result_cell_num,
+    warn_pre_summarized_summary_only,
 };
-use crate::markers::emit_marker;
-use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor,
-};
-use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, solid_stroke};
-use crate::xy::format_point_value;
+use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, RectPt, ScenePrimitive, SourceCellId};
+use crate::survival_cat::{PlotMarginConfig, solid_stroke};
 
 struct HomoscedasticityExtracted {
     points: Vec<DiagPoint>,
@@ -31,8 +30,6 @@ struct HomoscedasticityExtracted {
     y_label: String,
     stat_badge: Option<String>,
 }
-
-const GLM_DIAG_TAB_IDS: &[&str] = &["glm-linear-diagnostics", "glm-logistic-diagnostics", "glm-poisson-diagnostics"];
 
 fn is_tabular_homoscedasticity_tab(tab: &ResultTab) -> bool {
     if GLM_DIAG_TAB_IDS.contains(&tab.id.as_str()) {
@@ -62,14 +59,7 @@ fn is_tabular_homoscedasticity_tab(tab: &ResultTab) -> bool {
 }
 
 fn find_homoscedasticity_tab(res: &ResultSheet) -> Option<&ResultTab> {
-    if matches!(res.analysis.kind, AnalysisKind::BlandAltman(_)) {
-        return None;
-    }
-    res.tabs
-        .iter()
-        .find(|t| GLM_DIAG_TAB_IDS.contains(&t.id.as_str()))
-        .or_else(|| res.tabs.iter().find(|t| t.kind == ResultTabKind::Residuals && is_tabular_homoscedasticity_tab(t)))
-        .or_else(|| res.tabs.iter().find(|t| t.kind == ResultTabKind::Diagnostics && is_tabular_homoscedasticity_tab(t)))
+    find_preferred_diag_tab(res, |t| GLM_DIAG_TAB_IDS.contains(&t.id.as_str()), is_tabular_homoscedasticity_tab)
 }
 
 fn is_homoscedasticity_result(res: &ResultSheet) -> bool {
@@ -101,86 +91,39 @@ pub(in crate::multivariate_layout) fn compile_homoscedasticity_plot(
     let extracted = extract_homoscedasticity_points(graph, doc, &mut scene.warnings);
     let pts: Vec<DiagPoint> = extracted.points.into_iter().filter(|p| p.x.is_finite() && p.y.is_finite() && p.y >= 0.0).collect();
     if pts.is_empty() {
-        scene
-            .warnings
-            .push(ChartWarning::new("empty_homoscedasticity", "no predicted / absolute-residual observations available for homoscedasticity plot"));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        return emit_empty_diagnostic(
+            scene,
+            "empty_homoscedasticity",
+            "no predicted / absolute-residual observations available for homoscedasticity plot",
+        );
     }
 
-    let (x_min, x_max) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.x), b.max(p.x)));
-    let y_max = pts.iter().map(|p| p.y).fold(0.0_f64, f64::max);
+    let ((x_min, x_max), (_, raw_y_max)) = diag_points_xy_extents(&pts);
+    let y_max = raw_y_max.max(0.0);
     let x_pad = (x_max - x_min).max(1.0) * 0.08;
     let y_top = if y_max > 0.0 { y_max * 1.15 } else { 1.0 };
 
-    let mut frame_graph = graph.clone();
-    if frame_graph.spec.x_axis.title.trim().is_empty() || frame_graph.spec.x_axis.title == "X" {
-        frame_graph.spec.x_axis.title = extracted.x_label;
-    }
-    if frame_graph.spec.y_axis.title.trim().is_empty() || frame_graph.spec.y_axis.title == "Y" {
-        frame_graph.spec.y_axis.title = extracted.y_label;
-    }
-
-    let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
-        scene,
-        &frame_graph,
-        doc,
-        &SegmentedFrameSpec {
-            x_bounds: (x_min - x_pad, x_max + x_pad),
-            y_bounds: (0.0, y_top),
-            y2_bounds: None,
-            cat_x: None,
-            cat_y: None,
-            margins: PlotMarginConfig::default(),
-        },
-    );
+    let frame_graph = apply_default_axis_titles(graph, extracted.x_label, extracted.y_label, true);
+    let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (0.0, y_top), PlotMarginConfig::default());
     let r = scene.plot_rect_pt;
 
     emit_homoscedasticity_reference_line(scene, &pts, &x_axis, &y_axis, r);
 
-    let color = graph.spec.palette.color_at(0);
-    for pt in &pts {
-        if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.x), y_axis.map_value(pt.y)) {
-            let base_marker = MarkerStyle {
-                shape: MarkerShape::Circle,
-                fill_mode: MarkerFillMode::Filled,
-                size_pt: 4.8,
-                fill_color: color,
-                stroke_color: Rgba8::WHITE,
-                stroke_width_pt: 0.5,
-            };
-            if let Some(marker) = crate::resolve_overridden_marker_for_col(
-                &graph.spec,
-                &pt.source.sheet_id,
-                pt.source.col,
-                pt.source.row,
-                Some(pt.source.subcol),
-                base_marker,
-            ) {
-                let center_pt = PointPt::new(px, py);
-                emit_marker(&mut scene.primitives, center_pt, &marker, Some(r));
-                scene.plotted_points.push(PlottedPointMeta {
-                    center_pt,
-                    radius_pt: (marker.size_pt * 0.5).max(3.0),
-                    source_cell: pt.source.clone(),
-                    series_label: pt.series_label.clone(),
-                    value_summary: format!("Predicted={}, |Residual|={}", format_point_value(pt.x), format_point_value(pt.y)),
-                });
-            }
-        }
-    }
+    emit_diag_scatter_points(
+        scene,
+        &graph.spec,
+        &pts,
+        &x_axis,
+        &y_axis,
+        &DiagScatterStyle {
+            base_marker: diag_circle_marker(graph.spec.palette.color_at(0), 4.8, 0.5),
+            x_summary_label: "Predicted",
+            y_summary_label: "|Residual|",
+        },
+    );
 
-    if let Some(badge) = extracted.stat_badge
-        && r.width >= 130.0
-    {
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(badge),
-            anchor_pt: PointPt::new(r.right() - 6.0, r.y + 11.0),
-            anchor: TextAnchor::End,
-            font_size_pt: 7.5,
-            rotation_deg: 0.0,
-            color: Rgba8::rgb(45, 52, 64),
-        }));
+    if let Some(badge) = extracted.stat_badge {
+        emit_diag_stat_badge(scene, badge, r.y + 11.0);
     }
     Ok(())
 }
@@ -301,17 +244,9 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
         TableArchetype::Xy(xy) => {
             let pairs = active_xy_pairs_with_sources(&ds.id, xy, ds_idx);
             if !pairs.is_empty() && xy.y_subcolumn_mode.is_pre_summarized() {
-                warnings.push(ChartWarning::new(
-                    "pre_summarized_summary_only",
-                    "pre-summarized table uses only the primary summary value (subcolumn 0) without replicate dispersion",
-                ));
+                warn_pre_summarized_summary_only(warnings);
             }
-            let raw: Vec<(f64, f64)> = pairs.iter().map(|(x, y, _, _)| (*x, *y)).collect();
-            let pts = ols_residuals(&raw)
-                .into_iter()
-                .zip(pairs)
-                .map(|((fitted, resid), (_, _, source, series_label))| DiagPoint { x: fitted, y: resid.abs(), label: None, source, series_label })
-                .collect();
+            let pts = ols_diag_points(pairs, |_, fitted, resid, _| (fitted, resid.abs()));
             default_out(pts, "Predicted Value", "|Residual|", None)
         }
         TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 2 => {
@@ -323,67 +258,59 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
                 let pts = extract_mv_categorical_spread(&ds.id, mv, xi, yi, false);
                 return default_out(pts, "Predicted Group Mean", "|Residual|", None);
             }
-            let y_lbl = mv.variables.get(yi).map_or_else(|| String::from("Residual"), |v| v.title.clone());
-            let raw: Vec<(f64, f64, SourceCellId, String)> = (0..mv.row_count())
-                .filter_map(|r| {
-                    let x = mv.variables.get(xi)?.cells.get(r)?.active_number().filter(|v| v.is_finite())?;
-                    let y = mv.variables.get(yi)?.cells.get(r)?.active_number().filter(|v| v.is_finite())?;
-                    Some((x, y, SourceCellId { sheet_id: ds.id.clone(), row: r, col: yi, subcol: 0 }, y_lbl.clone()))
-                })
-                .collect();
+            let (raw, y_lbl) = active_mv_xy_pairs_with_sources(&ds.id, mv, xi, yi, "Residual");
             if y_lbl.to_ascii_lowercase().contains("resid") {
                 let pts =
                     raw.into_iter().map(|(x, y, source, series_label)| DiagPoint { x, y: y.abs(), label: None, source, series_label }).collect();
                 return default_out(pts, "Predicted Value", "|Residual|", None);
             }
-            let pairs: Vec<(f64, f64)> = raw.iter().map(|(x, y, _, _)| (*x, *y)).collect();
-            let pts = ols_residuals(&pairs)
-                .into_iter()
-                .zip(raw)
-                .map(|((fitted, resid), (_, _, source, series_label))| DiagPoint { x: fitted, y: resid.abs(), label: None, source, series_label })
-                .collect();
+            let pts = ols_diag_points(raw, |_, fitted, resid, _| (fitted, resid.abs()));
             default_out(pts, "Predicted Value", "|Residual|", None)
         }
         _ => default_out(Vec::new(), "Predicted Value", "|Residual|", None),
     }
 }
 
+fn push_group_abs_residuals<K>(
+    cells: BTreeMap<K, Vec<(f64, usize)>>,
+    sheet_id: &SheetId,
+    col: usize,
+    label_of: impl Fn(&K) -> String,
+) -> Vec<DiagPoint> {
+    let mut out = Vec::new();
+    for (key, items) in cells {
+        if items.is_empty() {
+            continue;
+        }
+        let mean = items.iter().map(|(v, _)| *v).sum::<f64>() / (items.len() as f64);
+        let lbl = label_of(&key);
+        for (y, row) in items {
+            out.push(DiagPoint {
+                x: mean,
+                y: (y - mean).abs(),
+                label: Some(lbl.clone()),
+                source: SourceCellId { sheet_id: sheet_id.clone(), row, col, subcol: 0 },
+                series_label: lbl.clone(),
+            });
+        }
+    }
+    out
+}
+
 fn extract_one_way_group_spread(ds: &DataSheet, selected: &[usize], lognormal: bool, warnings: &mut Vec<ChartWarning>) -> Vec<DiagPoint> {
-    match &ds.archetype {
+    let cols: Vec<usize> = match &ds.archetype {
         TableArchetype::Column(col) => {
             if is_ds_pre_summarized(ds) {
-                warnings.push(ChartWarning::new(
-                    "pre_summarized_summary_only",
-                    "pre-summarized table uses only the primary summary value (subcolumn 0) without replicate dispersion",
-                ));
+                warn_pre_summarized_summary_only(warnings);
             }
-            let cols: Vec<usize> = if selected.is_empty() {
+            if selected.is_empty() {
                 (0..col.data_sets.len()).collect()
             } else {
                 selected.iter().copied().filter(|&c| c < col.data_sets.len()).collect()
-            };
-            let mut out = Vec::new();
-            for c in cols {
-                let (vals, lbl) = collect_ds_active_values_with_sources(ds, c);
-                let transformed: Vec<(f64, SourceCellId)> = vals
-                    .into_iter()
-                    .filter_map(|(v, src)| {
-                        let y = if lognormal { (v > 0.0).then(|| v.ln())? } else { v };
-                        y.is_finite().then_some((y, src))
-                    })
-                    .collect();
-                if transformed.is_empty() {
-                    continue;
-                }
-                let mean = transformed.iter().map(|(v, _)| *v).sum::<f64>() / (transformed.len() as f64);
-                for (y, source) in transformed {
-                    out.push(DiagPoint { x: mean, y: (y - mean).abs(), label: Some(lbl.clone()), source, series_label: lbl.clone() });
-                }
             }
-            out
         }
         TableArchetype::MultipleVariables(mv) => {
-            let cols: Vec<usize> = if selected.is_empty() {
+            if selected.is_empty() {
                 mv.variables
                     .iter()
                     .enumerate()
@@ -392,33 +319,33 @@ fn extract_one_way_group_spread(ds: &DataSheet, selected: &[usize], lognormal: b
                     .collect()
             } else {
                 selected.iter().copied().filter(|&c| c < mv.variables.len()).collect()
-            };
-            let mut out = Vec::new();
-            for c in cols {
-                let (vals, lbl) = collect_ds_active_values_with_sources(ds, c);
-                let transformed: Vec<(f64, SourceCellId)> = vals
-                    .into_iter()
-                    .filter_map(|(v, src)| {
-                        let y = if lognormal { (v > 0.0).then(|| v.ln())? } else { v };
-                        y.is_finite().then_some((y, src))
-                    })
-                    .collect();
-                if transformed.is_empty() {
-                    continue;
-                }
-                let mean = transformed.iter().map(|(v, _)| *v).sum::<f64>() / (transformed.len() as f64);
-                for (y, source) in transformed {
-                    out.push(DiagPoint { x: mean, y: (y - mean).abs(), label: Some(lbl.clone()), source, series_label: lbl.clone() });
-                }
             }
-            out
         }
-        _ => Vec::new(),
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for c in cols {
+        let (vals, lbl) = collect_ds_active_values_with_sources(ds, c);
+        let transformed: Vec<(f64, SourceCellId)> = vals
+            .into_iter()
+            .filter_map(|(v, src)| {
+                let y = if lognormal { (v > 0.0).then(|| v.ln())? } else { v };
+                y.is_finite().then_some((y, src))
+            })
+            .collect();
+        if transformed.is_empty() {
+            continue;
+        }
+        let mean = transformed.iter().map(|(v, _)| *v).sum::<f64>() / (transformed.len() as f64);
+        for (y, source) in transformed {
+            out.push(DiagPoint { x: mean, y: (y - mean).abs(), label: Some(lbl.clone()), source, series_label: lbl.clone() });
+        }
     }
+    out
 }
 
 fn extract_mv_categorical_spread(
-    sheet_id: &curvebook_doc::SheetId,
+    sheet_id: &SheetId,
     mv: &curvebook_doc::MultipleVariablesTable,
     cat_col: usize,
     y_col: usize,
@@ -445,26 +372,10 @@ fn extract_mv_categorical_spread(
             groups.entry(tok).or_default().push((y, r));
         }
     }
-    let mut out = Vec::new();
-    for (grp, items) in groups {
-        if items.is_empty() {
-            continue;
-        }
-        let mean = items.iter().map(|(v, _)| *v).sum::<f64>() / (items.len() as f64);
-        for (y, r) in items {
-            out.push(DiagPoint {
-                x: mean,
-                y: (y - mean).abs(),
-                label: Some(grp.clone()),
-                source: SourceCellId { sheet_id: sheet_id.clone(), row: r, col: y_col, subcol: 0 },
-                series_label: grp.clone(),
-            });
-        }
-    }
-    out
+    push_group_abs_residuals(groups, sheet_id, y_col, Clone::clone)
 }
 
-fn extract_grouped_table_spread(sheet_id: &curvebook_doc::SheetId, g: &curvebook_doc::GroupedTable, selected: &[usize]) -> Vec<DiagPoint> {
+fn extract_grouped_table_spread(sheet_id: &SheetId, g: &curvebook_doc::GroupedTable, selected: &[usize]) -> Vec<DiagPoint> {
     let cols: Vec<usize> =
         if selected.is_empty() { (0..g.data_sets.len()).collect() } else { selected.iter().copied().filter(|&c| c < g.data_sets.len()).collect() };
     let mut out = Vec::new();
@@ -533,24 +444,7 @@ fn extract_factorial_group_spread(res: &ResultSheet, fac: &FactorialAnovaSpec, g
                                 cells.entry(key).or_default().push((y, r));
                             }
                         }
-                        let mut out = Vec::new();
-                        for (key, items) in cells {
-                            if items.is_empty() {
-                                continue;
-                            }
-                            let mean = items.iter().map(|(v, _)| *v).sum::<f64>() / (items.len() as f64);
-                            let lbl = key.join(" / ");
-                            for (y, r) in items {
-                                out.push(DiagPoint {
-                                    x: mean,
-                                    y: (y - mean).abs(),
-                                    label: Some(lbl.clone()),
-                                    source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: yi, subcol: 0 },
-                                    series_label: lbl.clone(),
-                                });
-                            }
-                        }
-                        out
+                        push_group_abs_residuals(cells, &ds.id, yi, |key| key.join(" / "))
                     }
                 } else {
                     Vec::new()
@@ -581,23 +475,7 @@ fn extract_factorial_group_spread(res: &ResultSheet, fac: &FactorialAnovaSpec, g
                 .collect();
             cells.entry(key).or_default().push((y, i));
         }
-        let mut out = Vec::new();
-        for (key, items) in cells {
-            if items.is_empty() {
-                continue;
-            }
-            let mean = items.iter().map(|(v, _)| *v).sum::<f64>() / (items.len() as f64);
-            let lbl = key.join(" / ");
-            for (y, row_idx) in items {
-                out.push(DiagPoint {
-                    x: mean,
-                    y: (y - mean).abs(),
-                    label: Some(lbl.clone()),
-                    source: SourceCellId { sheet_id: res.id.clone(), row: row_idx, col: val_col, subcol: 0 },
-                    series_label: lbl.clone(),
-                });
-            }
-        }
+        let out = push_group_abs_residuals(cells, &res.id, val_col, |key| key.join(" / "));
         if !out.is_empty() {
             return out;
         }

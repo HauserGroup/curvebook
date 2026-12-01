@@ -23,7 +23,7 @@
 //! - Lilliefors, H. W. (1967). On the Kolmogorov–Smirnov test for normality with mean and variance
 //!   unknown. *Journal of the American Statistical Association* 62(318), 399–402.
 //! - Stephens, M. A. (1974). EDF statistics for goodness of fit and some comparisons. *Journal of
-//!   the American Statistical Association* 69(347), 730–737.
+//!   the American Statistical Association* 69(347), 730–737. doi:10.1080/01621459.1974.10480196.
 //! - Dallal, G. E. & Wilkinson, L. (1986). An analytic approximation to the distribution of
 //!   Lilliefors's test statistic for normality. *The American Statistician* 40(4), 294–296.
 //! - Fritsch, F. N. & Carlson, R. E. (1980). Monotone piecewise cubic interpolation. *SIAM Journal

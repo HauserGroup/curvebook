@@ -83,6 +83,7 @@ impl Default for PairwiseComparisonsState {
 impl PairwiseComparisonsState {
     /// Synchronize brackets, CLD settings, and discover upstream [`curvebook_doc::ResultSheet`]s carrying pairwise comparisons.
     pub fn sync_from_graph(&mut self, graph: &GraphSheet, doc: &ProjectDocument) {
+        let defaults = Self::default();
         self.graph_sheet_id = Some(graph.id.clone());
         self.brackets = graph.spec.comparisons.clone();
         self.brackets_dirty = false;
@@ -93,9 +94,9 @@ impl PairwiseComparisonsState {
             self.label_mode = first.label_mode.clone();
             self.hide_non_significant = first.hide_if_non_significant;
         } else {
-            self.bracket_style = BracketStyle::Square;
-            self.label_mode = BracketLabelMode::SummaryStars;
-            self.hide_non_significant = true;
+            self.bracket_style = defaults.bracket_style;
+            self.label_mode = defaults.label_mode;
+            self.hide_non_significant = defaults.hide_non_significant;
         }
         self.available_result_ids = doc.result_sheets.iter().filter(|rs| !rs.pairwise_comparisons.is_empty()).map(|rs| rs.id.clone()).collect();
         self.display_mode = graph.spec.pairwise_display_mode;
@@ -114,12 +115,12 @@ impl PairwiseComparisonsState {
         } else {
             self.had_cld_on_graph = false;
             self.cld_enabled = false;
-            self.cld_ordering = CldOrdering::DescendingMean;
-            self.cld_uppercase = false;
-            self.cld_alpha_override = None;
-            self.cld_font_size_pt = 9.5;
-            self.cld_offset_pt = 6.0;
-            self.cld_color = Rgba8::BLACK;
+            self.cld_ordering = defaults.cld_ordering;
+            self.cld_uppercase = defaults.cld_uppercase;
+            self.cld_alpha_override = defaults.cld_alpha_override;
+            self.cld_font_size_pt = defaults.cld_font_size_pt;
+            self.cld_offset_pt = defaults.cld_offset_pt;
+            self.cld_color = defaults.cld_color;
             if let Some(first_bracket_res) = self.brackets.first().map(|b| &b.result_sheet_id)
                 && self.available_result_ids.contains(first_bracket_res)
             {
@@ -259,23 +260,23 @@ impl PairwiseComparisonsState {
                 BracketStyle::FlatLine => "flat_line",
                 BracketStyle::CurlyBrace => "curly_brace",
             };
-            let mut payload = json!({
-                "sheet_id": id.as_str(),
-                "result_sheet_id": res_id.as_str(),
-                "clear_existing": true,
-                "style": style_str,
-                "label_mode": self.label_mode,
-                "hide_if_non_significant": self.hide_non_significant,
-                "significant_only": self.hide_non_significant,
-                "stroke_width_pt": first.stroke_width_pt,
-                "font_size_pt": first.font_size_pt,
-                "bracket_step_pt": first.bracket_step_pt,
-            });
-            if let Some(map) = payload.as_object_mut() {
-                map.insert(String::from("group_a"), json!(first.group_a));
-                map.insert(String::from("group_b"), json!(first.group_b));
-            }
-            return Some(ToolCommandIntent::new("graph.addComparisonBrackets", payload));
+            return Some(ToolCommandIntent::new(
+                "graph.addComparisonBrackets",
+                json!({
+                    "sheet_id": id.as_str(),
+                    "result_sheet_id": res_id.as_str(),
+                    "clear_existing": true,
+                    "style": style_str,
+                    "label_mode": self.label_mode,
+                    "hide_if_non_significant": self.hide_non_significant,
+                    "significant_only": self.hide_non_significant,
+                    "stroke_width_pt": first.stroke_width_pt,
+                    "font_size_pt": first.font_size_pt,
+                    "bracket_step_pt": first.bracket_step_pt,
+                    "group_a": first.group_a,
+                    "group_b": first.group_b,
+                }),
+            ));
         }
         Some(ToolCommandIntent::new(
             "graph.setSpec",
@@ -404,9 +405,9 @@ impl Default for BubblePlotInspectorState {
 impl BubblePlotInspectorState {
     /// Load 5-channel encodings and typed source columns for `graph`.
     pub fn sync_from_graph(&mut self, graph: &GraphSheet, doc: &ProjectDocument) {
-        self.graph_sheet_id = Some(graph.id.clone());
-        self.available_columns =
+        let available_columns =
             resolve_primary_source_data_sheet(doc, &graph.spec.primary_source_sheet_id).map_or_else(Vec::new, collect_variable_candidates);
+        *self = Self { graph_sheet_id: Some(graph.id.clone()), available_columns, ..Self::default() };
         if let Some(mv) = &graph.spec.multivariate {
             self.plot_mode = mv.plot_mode.clone();
             self.x_column = mv.x_column;
@@ -417,17 +418,6 @@ impl BubblePlotInspectorState {
             self.show_convex_hulls = mv.show_convex_hulls;
             self.show_confidence_ellipses = mv.show_confidence_ellipses;
             self.x_level_order_override = mv.x_level_order_override.clone();
-        } else {
-            let defaults = Self::default();
-            self.plot_mode = defaults.plot_mode;
-            self.x_column = defaults.x_column;
-            self.y_column = defaults.y_column;
-            self.color_channel = defaults.color_channel;
-            self.size_channel = defaults.size_channel;
-            self.label_column = defaults.label_column;
-            self.show_convex_hulls = defaults.show_convex_hulls;
-            self.show_confidence_ellipses = defaults.show_confidence_ellipses;
-            self.x_level_order_override = None;
         }
     }
 
@@ -526,21 +516,13 @@ impl ApplyStyleFromState {
         self.clone_frame_and_axes = true;
         self.clone_error_bars_and_legend = true;
 
-        let primary_single = (self.target_graph_ids.len() == 1).then(|| self.target_graph_ids[0].clone());
-        let non_target_donors: Vec<(SheetId, String)> =
-            doc.graph_sheets.iter().filter(|g| !self.target_graph_ids.contains(&g.id)).map(|g| (g.id.clone(), g.title.clone())).collect();
-        self.donor_candidates = if let Some(ref single) = primary_single {
-            doc.graph_sheets.iter().filter(|g| &g.id != single).map(|g| (g.id.clone(), g.title.clone())).collect()
-        } else if !non_target_donors.is_empty() {
-            let mut list = non_target_donors;
-            for g in &doc.graph_sheets {
-                if !list.iter().any(|(id, _)| id == &g.id) {
-                    list.push((g.id.clone(), g.title.clone()));
-                }
-            }
-            list
+        self.donor_candidates = if let [single] = self.target_graph_ids.as_slice() {
+            self.target_candidates.iter().filter(|(id, _)| id != single).cloned().collect()
         } else {
-            doc.graph_sheets.iter().map(|g| (g.id.clone(), g.title.clone())).collect()
+            let (mut non_targets, in_targets): (Vec<_>, Vec<_>) =
+                self.target_candidates.iter().cloned().partition(|(id, _)| !self.target_graph_ids.contains(id));
+            non_targets.extend(in_targets);
+            non_targets
         };
         self.donor_graph_id = self.donor_candidates.first().map(|(id, _)| id.clone());
     }
@@ -548,10 +530,8 @@ impl ApplyStyleFromState {
     /// Preview the styled [`GraphSpec`] without mutating target data bindings.
     #[must_use]
     pub fn preview_applied_spec(&self, doc: &ProjectDocument) -> Option<GraphSpec> {
-        let target_id = self.target_graph_id.as_ref()?;
-        let donor_id = self.donor_graph_id.as_ref()?;
-        let target = doc.graph_sheet(target_id)?;
-        let donor = doc.graph_sheet(donor_id)?;
+        let target = doc.graph_sheet(self.target_graph_id.as_ref()?)?;
+        let donor = doc.graph_sheet(self.donor_graph_id.as_ref()?)?;
         let mut preview = target.spec.clone();
         preview.apply_style_from(&donor.spec);
         if !self.clone_palette {
@@ -572,29 +552,20 @@ impl ApplyStyleFromState {
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
         let donor = self.donor_graph_id.as_ref()?;
+        let mut payload = json!({
+            "donor_sheet_id": donor.as_str(),
+            "clone_palette": self.clone_palette,
+            "clone_frame_and_axes": self.clone_frame_and_axes,
+            "clone_error_bars_and_legend": self.clone_error_bars_and_legend,
+        });
+        let obj = payload.as_object_mut()?;
         if self.target_graph_ids.len() > 1 {
             let target_ids: Vec<&str> = self.target_graph_ids.iter().map(SheetId::as_str).collect();
-            return Some(ToolCommandIntent::new(
-                "graph.applyStyleFrom",
-                json!({
-                    "target_sheet_ids": target_ids,
-                    "donor_sheet_id": donor.as_str(),
-                    "clone_palette": self.clone_palette,
-                    "clone_frame_and_axes": self.clone_frame_and_axes,
-                    "clone_error_bars_and_legend": self.clone_error_bars_and_legend,
-                }),
-            ));
+            obj.insert(String::from("target_sheet_ids"), json!(target_ids));
+        } else {
+            let target = self.target_graph_ids.first().or(self.target_graph_id.as_ref())?;
+            obj.insert(String::from("sheet_id"), json!(target.as_str()));
         }
-        let target = self.target_graph_ids.first().or(self.target_graph_id.as_ref())?;
-        Some(ToolCommandIntent::new(
-            "graph.applyStyleFrom",
-            json!({
-                "sheet_id": target.as_str(),
-                "donor_sheet_id": donor.as_str(),
-                "clone_palette": self.clone_palette,
-                "clone_frame_and_axes": self.clone_frame_and_axes,
-                "clone_error_bars_and_legend": self.clone_error_bars_and_legend,
-            }),
-        ))
+        Some(ToolCommandIntent::new("graph.applyStyleFrom", payload))
     }
 }

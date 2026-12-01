@@ -377,6 +377,156 @@ struct LabelSpec<'a> {
     z_layer: ZLayer,
 }
 
+impl<'a> LabelSpec<'a> {
+    const fn tab(widget_id: &'a str, label: &'a str, selected: bool, enabled: bool, z_layer: ZLayer) -> Self {
+        Self { widget_id, role: "tab", a11y_role: egui::Role::Tab, label, command_id: None, selected, enabled, disabled_reason: None, z_layer }
+    }
+
+    const fn radio(widget_id: &'a str, label: &'a str, selected: bool, enabled: bool, z_layer: ZLayer) -> Self {
+        Self {
+            widget_id,
+            role: "radio",
+            a11y_role: egui::Role::RadioButton,
+            label,
+            command_id: None,
+            selected,
+            enabled,
+            disabled_reason: None,
+            z_layer,
+        }
+    }
+
+    const fn button(widget_id: &'a str, label: &'a str, selected: bool, enabled: bool, z_layer: ZLayer) -> Self {
+        Self { widget_id, role: "button", a11y_role: egui::Role::Button, label, command_id: None, selected, enabled, disabled_reason: None, z_layer }
+    }
+
+    const fn command(mut self, cmd: &'a str) -> Self {
+        self.command_id = Some(cmd);
+        self
+    }
+
+    const fn disabled_reason(mut self, reason: Option<&'a str>) -> Self {
+        self.disabled_reason = reason;
+        self
+    }
+}
+
+fn render_wrapped_status_text(
+    ui: &mut egui::Ui,
+    widget_id: &str,
+    text: &str,
+    color: Color32,
+    selectable: bool,
+    z_layer: ZLayer,
+    meta: &mut FrameInspectMeta,
+) {
+    let mut lbl = egui::Label::new(egui::RichText::new(text).small().color(color)).wrap();
+    if selectable {
+        lbl = lbl.selectable(true);
+    }
+    let resp = ui.add(lbl);
+    meta.record_response(
+        ui,
+        &resp,
+        FrameInspectEntryInput {
+            widget_id,
+            role: "text",
+            label: text,
+            command_id: None,
+            value: None,
+            enabled: true,
+            disabled_reason: None,
+            z_layer,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+}
+
+fn render_title_field(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, hint: &str) {
+    let locale = cx.app.locale.as_str();
+    let label = tr(locale, "welcome.field.title");
+    render_plain_clipped_label(ui, label, FontId::proportional(cx.tokens.metrics.font_ui_small_pt), cx.tokens.text_muted);
+    render_clipped_text_edit(
+        ui,
+        &mut cx.state.schema.title,
+        cx.tokens,
+        cx.meta,
+        TextEditSpec {
+            widget_id: "welcome.input.title",
+            label,
+            hint,
+            width: (cx.content_w - 8.0).max(80.0),
+            enabled: cx.enabled,
+            z_layer: cx.z_layer,
+        },
+    );
+}
+
+fn render_radio_list(
+    ui: &mut egui::Ui,
+    width: f32,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    options: &[(usize, &str, &str)],
+    current: usize,
+    (enabled, z_layer, spacing): (bool, ZLayer, f32),
+) -> Option<usize> {
+    let mut picked = None;
+    for &(idx, wid, lbl) in options {
+        if render_pill_button(ui, width, tokens, meta, LabelSpec::radio(wid, lbl, current == idx, enabled, z_layer)) && enabled {
+            picked = Some(idx);
+        }
+        ui.add_space(spacing);
+    }
+    picked
+}
+
+fn render_radio_grid_2col(
+    ui: &mut egui::Ui,
+    content_w: f32,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    options: &[(&str, &str)],
+    current: usize,
+    (enabled, z_layer): (bool, ZLayer),
+) -> Option<usize> {
+    let mut picked = None;
+    let chip_w = ((content_w - 6.0) * 0.5).max(56.0);
+    let row_h = tokens.metrics.min_hit_target_pt;
+    for (chunk_idx, pair) in options.chunks(2).enumerate() {
+        if rect_visible_in_clip(ui, Vec2::new(content_w, row_h)) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (offset, &(wid, lbl)) in pair.iter().enumerate() {
+                    let idx = chunk_idx * 2 + offset;
+                    if render_pill_button(ui, chip_w, tokens, meta, LabelSpec::radio(wid, lbl, current == idx, enabled, z_layer)) && enabled {
+                        picked = Some(idx);
+                    }
+                }
+            });
+        } else {
+            ui.allocate_space(Vec2::new(content_w, row_h));
+        }
+        ui.add_space(2.0);
+    }
+    picked
+}
+
+fn render_check_toggle_mut(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    checked: &mut bool,
+    (enabled, disabled_reason, z_layer): (bool, Option<&str>, ZLayer),
+) {
+    if render_check_toggle(ui, tokens, meta, CheckToggleSpec { widget_id, label, checked: *checked, enabled, disabled_reason, z_layer }) && enabled {
+        *checked = !*checked;
+    }
+}
+
 struct WelcomeMiddleCtx<'a> {
     app: &'a UiApp,
     state: &'a mut WelcomeHubEguiState,
@@ -610,20 +760,13 @@ fn source_sheet_replicate_count(ds: &DataSheet) -> Option<(usize, std::ops::Rang
 
 fn clone_override_replicates_capability(ds: &DataSheet, clear_y_values: bool) -> Result<std::ops::RangeInclusive<usize>, &'static str> {
     match &ds.archetype {
-        TableArchetype::Xy(t) => {
-            if t.y_subcolumn_mode.is_pre_summarized() && !clear_y_values {
-                Err("Enable Clear Y response cells to convert pre-summarized subcolumns into raw replicates")
-            } else {
-                Ok(1..=256)
-            }
+        TableArchetype::Xy(t) if t.y_subcolumn_mode.is_pre_summarized() && !clear_y_values => {
+            Err("Enable Clear Y response cells to convert pre-summarized subcolumns into raw replicates")
         }
-        TableArchetype::Grouped(t) => {
-            if t.subcolumn_mode.is_pre_summarized() && !clear_y_values {
-                Err("Enable Clear Y response cells to convert pre-summarized subcolumns into raw replicates")
-            } else {
-                Ok(1..=256)
-            }
+        TableArchetype::Grouped(t) if t.subcolumn_mode.is_pre_summarized() && !clear_y_values => {
+            Err("Enable Clear Y response cells to convert pre-summarized subcolumns into raw replicates")
         }
+        TableArchetype::Xy(_) | TableArchetype::Grouped(_) => Ok(1..=256),
         TableArchetype::Nested(_) => Ok(2..=64),
         TableArchetype::Column(_)
         | TableArchetype::Contingency(_)
@@ -771,17 +914,7 @@ fn render_left_rail(
             RailModeGlyph::Open,
             tokens,
             meta,
-            LabelSpec {
-                widget_id: "welcome.action.open_existing",
-                role: "tab",
-                a11y_role: egui::Role::Tab,
-                label: tr(locale, "menu.file.open"),
-                command_id: Some("project.open"),
-                selected: open_sel,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
+            LabelSpec::tab("welcome.action.open_existing", tr(locale, "menu.file.open"), open_sel, enabled, z_layer).command("project.open"),
         ) && enabled
         {
             clear_pending_open(state);
@@ -798,17 +931,7 @@ fn render_left_rail(
             RailModeGlyph::Import,
             tokens,
             meta,
-            LabelSpec {
-                widget_id: "welcome.mode.import",
-                role: "tab",
-                a11y_role: egui::Role::Tab,
-                label: tr(locale, "menu.file.import"),
-                command_id: None,
-                selected: import_sel,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
+            LabelSpec::tab("welcome.mode.import", tr(locale, "menu.file.import"), import_sel, enabled, z_layer),
         ) && enabled
         {
             clear_pending_open(state);
@@ -825,17 +948,7 @@ fn render_left_rail(
             RailModeGlyph::NewTable,
             tokens,
             meta,
-            LabelSpec {
-                widget_id: "welcome.mode.new_table",
-                role: "tab",
-                a11y_role: egui::Role::Tab,
-                label: tr(locale, "welcome.mode.new_table"),
-                command_id: None,
-                selected: new_table_sel,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
+            LabelSpec::tab("welcome.mode.new_table", tr(locale, "welcome.mode.new_table"), new_table_sel, enabled, z_layer),
         ) && enabled
         {
             apply_archetype_selection(state, state.schema.archetype);
@@ -850,17 +963,7 @@ fn render_left_rail(
             RailModeGlyph::SampleData,
             tokens,
             meta,
-            LabelSpec {
-                widget_id: "welcome.mode.sample_data",
-                role: "tab",
-                a11y_role: egui::Role::Tab,
-                label: tr(locale, "welcome.mode.sample_data"),
-                command_id: None,
-                selected: sample_sel,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
+            LabelSpec::tab("welcome.mode.sample_data", tr(locale, "welcome.mode.sample_data"), sample_sel, enabled, z_layer),
         ) && enabled
         {
             clear_pending_open(state);
@@ -880,17 +983,7 @@ fn render_left_rail(
             RailModeGlyph::Reuse,
             tokens,
             meta,
-            LabelSpec {
-                widget_id: "welcome.mode.reuse",
-                role: "tab",
-                a11y_role: egui::Role::Tab,
-                label: tr(locale, "welcome.mode.reuse"),
-                command_id: None,
-                selected: reuse_sel,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
+            LabelSpec::tab("welcome.mode.reuse", tr(locale, "welcome.mode.reuse"), reuse_sel, enabled, z_layer),
         ) && enabled
         {
             clear_pending_open(state);
@@ -1016,21 +1109,7 @@ fn render_middle_new_table(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, arc
     }
 
     ui.add_space(tokens.metrics.space_xs);
-    render_plain_clipped_label(ui, tr(locale, "welcome.field.title"), FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
-    render_clipped_text_edit(
-        ui,
-        &mut cx.state.schema.title,
-        tokens,
-        cx.meta,
-        TextEditSpec {
-            widget_id: "welcome.input.title",
-            label: tr(locale, "welcome.field.title"),
-            hint: arch.label(locale),
-            width: (content_w - 8.0).max(80.0),
-            enabled,
-            z_layer,
-        },
-    );
+    render_title_field(ui, cx, arch.label(locale));
     ui.add_space(tokens.metrics.space_xs);
 
     let active_arch = match cx.state.left_mode {
@@ -1071,23 +1150,8 @@ fn render_middle_import_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
 
     for src in WelcomeImportSource::ALL {
         let selected = cx.state.import_source == src;
-        if render_pill_button(
-            ui,
-            content_w,
-            tokens,
-            cx.meta,
-            LabelSpec {
-                widget_id: src.widget_id(),
-                role: "radio",
-                a11y_role: egui::Role::RadioButton,
-                label: src.label(locale),
-                command_id: None,
-                selected,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
-        ) && enabled
+        if render_pill_button(ui, content_w, tokens, cx.meta, LabelSpec::radio(src.widget_id(), src.label(locale), selected, enabled, z_layer))
+            && enabled
         {
             cx.state.import_source = src;
             cx.state.open_file_error = None;
@@ -1100,45 +1164,20 @@ fn render_middle_import_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
 
     if external_rejected && cx.state.import_source.requires_external_file() {
         ui.add_space(tokens.metrics.space_xs);
-        let notice = "External file access is disabled by host security policy.";
-        let resp = ui.add(egui::Label::new(egui::RichText::new(notice).small().color(tokens.text_muted)).wrap());
-        cx.meta.record_response(
+        render_wrapped_status_text(
             ui,
-            &resp,
-            FrameInspectEntryInput {
-                widget_id: "welcome.import.policy_notice",
-                role: "text",
-                label: notice,
-                command_id: None,
-                value: None,
-                enabled: true,
-                disabled_reason: None,
-                z_layer,
-                ellipsized: false,
-                full_label: None,
-            },
+            "welcome.import.policy_notice",
+            "External file access is disabled by host security policy.",
+            tokens.text_muted,
+            false,
+            z_layer,
+            cx.meta,
         );
     }
 
     if let Some(err_msg) = cx.state.open_file_error.as_deref() {
         ui.add_space(tokens.metrics.space_xs);
-        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap().selectable(true));
-        cx.meta.record_response(
-            ui,
-            &err_resp,
-            FrameInspectEntryInput {
-                widget_id: "welcome.import.error",
-                role: "text",
-                label: err_msg,
-                command_id: None,
-                value: None,
-                enabled: true,
-                disabled_reason: None,
-                z_layer,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
+        render_wrapped_status_text(ui, "welcome.import.error", err_msg, tokens.link_red, true, z_layer, cx.meta);
     }
 }
 
@@ -1173,24 +1212,7 @@ fn render_middle_sample_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
     let sel_idx = cx.state.schema.selected_sample_index.min(SAMPLE_FIXTURES.len().saturating_sub(1));
     for (idx, fx) in SAMPLE_FIXTURES.iter().enumerate() {
         let wid = format!("welcome.sample.{}", fx.id);
-        if render_pill_button(
-            ui,
-            content_w,
-            tokens,
-            cx.meta,
-            LabelSpec {
-                widget_id: &wid,
-                role: "radio",
-                a11y_role: egui::Role::RadioButton,
-                label: fx.title,
-                command_id: None,
-                selected: idx == sel_idx,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
-        ) && enabled
-        {
+        if render_pill_button(ui, content_w, tokens, cx.meta, LabelSpec::radio(&wid, fx.title, idx == sel_idx, enabled, z_layer)) && enabled {
             cx.state.schema.selected_sample_index = idx;
             cx.state.schema.archetype = WelcomeArchetypeChoice::from_table_kind(fx.kind);
             cx.state.sample_error = None;
@@ -1209,61 +1231,24 @@ fn render_middle_sample_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
 
     if !SAMPLE_FIXTURES.is_empty() {
         ui.add_space(tokens.metrics.space_xs);
-        if render_check_toggle(
+        render_check_toggle_mut(
             ui,
             tokens,
             cx.meta,
-            CheckToggleSpec {
-                widget_id: "welcome.toggle.sample_notes",
-                label: tr_or_fallback(locale, "welcome.toggle.sample_notes", "Include instructional note"),
-                checked: cx.state.schema.include_sample_notes,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
-        ) && enabled
-        {
-            cx.state.schema.include_sample_notes = !cx.state.schema.include_sample_notes;
-        }
+            "welcome.toggle.sample_notes",
+            tr_or_fallback(locale, "welcome.toggle.sample_notes", "Include instructional note"),
+            &mut cx.state.schema.include_sample_notes,
+            (enabled, None, z_layer),
+        );
     }
 
     if let Some(err_msg) = cx.state.sample_error.as_deref() {
         ui.add_space(tokens.metrics.space_xs);
-        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap().selectable(true));
-        cx.meta.record_response(
-            ui,
-            &err_resp,
-            FrameInspectEntryInput {
-                widget_id: "welcome.sample.error",
-                role: "text",
-                label: err_msg,
-                command_id: None,
-                value: None,
-                enabled: true,
-                disabled_reason: None,
-                z_layer,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
+        render_wrapped_status_text(ui, "welcome.sample.error", err_msg, tokens.link_red, true, z_layer, cx.meta);
     }
 
     ui.add_space(tokens.metrics.space_xs);
-    render_plain_clipped_label(ui, tr(locale, "welcome.field.title"), FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
-    render_clipped_text_edit(
-        ui,
-        &mut cx.state.schema.title,
-        tokens,
-        cx.meta,
-        TextEditSpec {
-            widget_id: "welcome.input.title",
-            label: tr(locale, "welcome.field.title"),
-            hint: chosen_hint,
-            width: (content_w - 8.0).max(80.0),
-            enabled,
-            z_layer,
-        },
-    );
+    render_title_field(ui, cx, chosen_hint);
 }
 
 fn render_middle_reuse_analysis(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
@@ -1308,17 +1293,7 @@ fn render_middle_reuse_analysis(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>
                 seg_w,
                 tokens,
                 cx.meta,
-                LabelSpec {
-                    widget_id: "welcome.mode.template",
-                    role: "tab",
-                    a11y_role: egui::Role::Tab,
-                    label: tr(locale, "welcome.reuse.new_from_template"),
-                    command_id: None,
-                    selected: tpl_sel,
-                    enabled,
-                    disabled_reason: None,
-                    z_layer,
-                },
+                LabelSpec::tab("welcome.mode.template", tr(locale, "welcome.reuse.new_from_template"), tpl_sel, enabled, z_layer),
             ) && enabled
             {
                 clear_pending_open(cx.state);
@@ -1331,17 +1306,8 @@ fn render_middle_reuse_analysis(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>
                 seg_w,
                 tokens,
                 cx.meta,
-                LabelSpec {
-                    widget_id: "welcome.mode.clone",
-                    role: "tab",
-                    a11y_role: egui::Role::Tab,
-                    label: tr(locale, "btn.clone_pipeline"),
-                    command_id: None,
-                    selected: clone_sel,
-                    enabled: clone_enabled,
-                    disabled_reason: (!has_data).then_some("Create or open a Data table before cloning a pipeline"),
-                    z_layer,
-                },
+                LabelSpec::tab("welcome.mode.clone", tr(locale, "btn.clone_pipeline"), clone_sel, clone_enabled, z_layer)
+                    .disabled_reason((!has_data).then_some("Create or open a Data table before cloning a pipeline")),
             ) && clone_enabled
             {
                 clear_pending_open(cx.state);
@@ -1379,47 +1345,15 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 z_layer,
                 cx.meta,
             );
-            let x_opts: [(&str, &str); 5] = [
+            let x_opts = [
                 ("welcome.x_mode.numbers", tr(locale, "welcome.x_mode.numbers")),
                 ("welcome.x_mode.numbers_error", "Numbers + X Error"),
                 ("welcome.x_mode.dates", tr(locale, "welcome.x_mode.dates")),
                 ("welcome.x_mode.elapsed", tr(locale, "welcome.x_mode.elapsed")),
                 ("welcome.x_mode.sequence", tr(locale, "welcome.x_mode.sequence")),
             ];
-            let chip_w = ((content_w - 6.0) * 0.5).max(56.0);
-            let row_h = tokens.metrics.min_hit_target_pt;
-            for chunk in [0usize..2, 2usize..4, 4usize..5] {
-                if rect_visible_in_clip(ui, Vec2::new(content_w, row_h)) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for idx in chunk {
-                            let (wid, lbl) = x_opts[idx];
-                            if render_pill_button(
-                                ui,
-                                chip_w,
-                                tokens,
-                                cx.meta,
-                                LabelSpec {
-                                    widget_id: wid,
-                                    role: "radio",
-                                    a11y_role: egui::Role::RadioButton,
-                                    label: lbl,
-                                    command_id: None,
-                                    selected: cx.state.schema.x_mode_kind == idx,
-                                    enabled,
-                                    disabled_reason: None,
-                                    z_layer,
-                                },
-                            ) && enabled
-                            {
-                                cx.state.schema.x_mode_kind = idx;
-                            }
-                        }
-                    });
-                } else {
-                    ui.allocate_space(Vec2::new(content_w, row_h));
-                }
-                ui.add_space(2.0);
+            if let Some(idx) = render_radio_grid_2col(ui, content_w, tokens, cx.meta, &x_opts, cx.state.schema.x_mode_kind, (enabled, z_layer)) {
+                cx.state.schema.x_mode_kind = idx;
             }
             ui.add_space(4.0);
             render_clipped_text_label(
@@ -1444,37 +1378,18 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 z_layer,
                 cx.meta,
             );
-            let col_opts: [(&str, &str); 3] = [
-                ("welcome.design.unpaired", tr(locale, "welcome.design.unpaired")),
-                ("welcome.design.paired", tr(locale, "welcome.design.paired")),
-                ("welcome.design.precomputed", tr(locale, "welcome.design.precomputed")),
+            let col_opts = [
+                (0, "welcome.design.unpaired", tr(locale, "welcome.design.unpaired")),
+                (1, "welcome.design.paired", tr(locale, "welcome.design.paired")),
+                (2, "welcome.design.precomputed", tr(locale, "welcome.design.precomputed")),
             ];
-            for (idx, (wid, lbl)) in col_opts.into_iter().enumerate() {
-                if render_pill_button(
-                    ui,
-                    content_w,
-                    tokens,
-                    cx.meta,
-                    LabelSpec {
-                        widget_id: wid,
-                        role: "radio",
-                        a11y_role: egui::Role::RadioButton,
-                        label: lbl,
-                        command_id: None,
-                        selected: cx.state.schema.col_design_kind == idx,
-                        enabled,
-                        disabled_reason: None,
-                        z_layer,
-                    },
-                ) && enabled
-                {
-                    cx.state.schema.col_design_kind = idx;
-                    cx.state.schema.paired_design = idx == 1;
-                    if idx == 2 {
-                        cx.state.schema.y_subcolumn_kind = normalize_summary_subcolumn_kind(cx.state.schema.y_subcolumn_kind);
-                    }
+            if let Some(idx) = render_radio_list(ui, content_w, tokens, cx.meta, &col_opts, cx.state.schema.col_design_kind, (enabled, z_layer, 2.0))
+            {
+                cx.state.schema.col_design_kind = idx;
+                cx.state.schema.paired_design = idx == 1;
+                if idx == 2 {
+                    cx.state.schema.y_subcolumn_kind = normalize_summary_subcolumn_kind(cx.state.schema.y_subcolumn_kind);
                 }
-                ui.add_space(2.0);
             }
             if cx.state.schema.col_design_kind == 2 {
                 ui.add_space(4.0);
@@ -1512,31 +1427,12 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
         }
         WelcomeArchetypeChoice::Survival => {
             let t_opts = [
-                ("welcome.survival.time_elapsed", tr(locale, "welcome.x_mode.elapsed")),
-                ("welcome.survival.time_date", tr(locale, "welcome.x_mode.dates")),
+                (0, "welcome.survival.time_elapsed", tr(locale, "welcome.x_mode.elapsed")),
+                (1, "welcome.survival.time_date", tr(locale, "welcome.x_mode.dates")),
             ];
-            for (idx, (wid, lbl)) in t_opts.into_iter().enumerate() {
-                if render_pill_button(
-                    ui,
-                    content_w,
-                    tokens,
-                    cx.meta,
-                    LabelSpec {
-                        widget_id: wid,
-                        role: "radio",
-                        a11y_role: egui::Role::RadioButton,
-                        label: lbl,
-                        command_id: None,
-                        selected: cx.state.schema.survival_time_kind == idx,
-                        enabled,
-                        disabled_reason: None,
-                        z_layer,
-                    },
-                ) && enabled
-                {
-                    cx.state.schema.survival_time_kind = idx;
-                }
-                ui.add_space(2.0);
+            if let Some(idx) = render_radio_list(ui, content_w, tokens, cx.meta, &t_opts, cx.state.schema.survival_time_kind, (enabled, z_layer, 2.0))
+            {
+                cx.state.schema.survival_time_kind = idx;
             }
             ui.add_space(4.0);
             cx.state.schema.survival_event_code = render_i64_stepper(
@@ -1571,18 +1467,9 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
             render_dimension_steppers(ui, cx, "Cohorts", tr(locale, "welcome.field.rows"), 1..=32);
         }
         WelcomeArchetypeChoice::PartsOfWhole => {
-            render_plain_clipped_label(
-                ui,
-                "One slice or proportion per category row.",
-                FontId::proportional(tokens.metrics.font_ui_small_pt),
-                tokens.text_muted,
-            );
-            render_plain_clipped_label(
-                ui,
-                "Analysis computes proportions against column sums automatically.",
-                FontId::proportional(tokens.metrics.font_ui_small_pt),
-                tokens.text_muted,
-            );
+            for line in ["One slice or proportion per category row.", "Analysis computes proportions against column sums automatically."] {
+                render_plain_clipped_label(ui, line, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
+            }
             render_dimension_steppers(ui, cx, "Series", "Categories", 1..=16);
         }
         WelcomeArchetypeChoice::MultipleVariables => {
@@ -1622,17 +1509,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                                 chip_w,
                                 tokens,
                                 cx.meta,
-                                LabelSpec {
-                                    widget_id: &wid,
-                                    role: "radio",
-                                    a11y_role: egui::Role::RadioButton,
-                                    label: short,
-                                    command_id: None,
-                                    selected: cx.state.schema.mv_role_kinds[v_idx] == r_idx,
-                                    enabled,
-                                    disabled_reason: None,
-                                    z_layer,
-                                },
+                                LabelSpec::radio(&wid, short, cx.state.schema.mv_role_kinds[v_idx] == r_idx, enabled, z_layer),
                             ) && enabled
                             {
                                 cx.state.schema.mv_role_kinds[v_idx] = r_idx;
@@ -1672,14 +1549,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
 
 fn render_subcolumn_selector(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
     let locale = cx.app.locale.as_str();
-    let tokens = cx.tokens;
-    let enabled = cx.enabled;
-    let z_layer = cx.z_layer;
-    let content_w = cx.content_w;
-    let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
-
-    let sub_opts: [(&str, &str); 8] = [
+    let sub_opts = [
         ("welcome.subcol.single", tr(locale, "welcome.subcol.single")),
         ("welcome.subcol.raw", tr(locale, "welcome.subcol.raw")),
         ("welcome.subcol.mean_sd_n", tr(locale, "welcome.subcol.mean_sd_n")),
@@ -1689,53 +1559,23 @@ fn render_subcolumn_selector(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
         ("welcome.subcol.upper_lower", tr(locale, "welcome.subcol.upper_lower")),
         ("welcome.subcol.median_iqr", tr(locale, "welcome.subcol.median_iqr")),
     ];
-    let chip_w = ((content_w - 6.0) * 0.5).max(56.0);
-    let row_h = tokens.metrics.min_hit_target_pt;
-    for pair in sub_opts.chunks(2) {
-        if rect_visible_in_clip(ui, Vec2::new(content_w, row_h)) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for &(wid, lbl) in pair {
-                    let idx = sub_opts.iter().position(|&(w, _)| w == wid).unwrap_or(0);
-                    if render_pill_button(
-                        ui,
-                        chip_w,
-                        tokens,
-                        meta,
-                        LabelSpec {
-                            widget_id: wid,
-                            role: "radio",
-                            a11y_role: egui::Role::RadioButton,
-                            label: lbl,
-                            command_id: None,
-                            selected: state.schema.y_subcolumn_kind == idx,
-                            enabled,
-                            disabled_reason: None,
-                            z_layer,
-                        },
-                    ) && enabled
-                    {
-                        state.schema.y_subcolumn_kind = idx;
-                    }
-                }
-            });
-        } else {
-            ui.allocate_space(Vec2::new(content_w, row_h));
-        }
-        ui.add_space(2.0);
+    if let Some(idx) =
+        render_radio_grid_2col(ui, cx.content_w, cx.tokens, cx.meta, &sub_opts, cx.state.schema.y_subcolumn_kind, (cx.enabled, cx.z_layer))
+    {
+        cx.state.schema.y_subcolumn_kind = idx;
     }
-    if state.schema.y_subcolumn_kind == 1 {
-        state.schema.subcols = render_usize_stepper(
+    if cx.state.schema.y_subcolumn_kind == 1 {
+        cx.state.schema.subcols = render_usize_stepper(
             ui,
-            tokens,
-            meta,
+            cx.tokens,
+            cx.meta,
             StepperSpec {
                 widget_id: "welcome.stepper.replicates",
                 label: tr(locale, "welcome.field.replicates"),
-                value: state.schema.subcols.max(2),
+                value: cx.state.schema.subcols.max(2),
                 range: 1..=256,
-                enabled,
-                z_layer,
+                enabled: cx.enabled,
+                z_layer: cx.z_layer,
             },
         );
     }
@@ -1750,41 +1590,15 @@ const fn normalize_summary_subcolumn_kind(kind: usize) -> usize {
 
 fn render_summary_subcolumn_selector(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
     let locale = cx.app.locale.as_str();
-    let tokens = cx.tokens;
-    let enabled = cx.enabled;
-    let z_layer = cx.z_layer;
-    let content_w = cx.content_w;
-    let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
-    state.schema.y_subcolumn_kind = normalize_summary_subcolumn_kind(state.schema.y_subcolumn_kind);
-
+    cx.state.schema.y_subcolumn_kind = normalize_summary_subcolumn_kind(cx.state.schema.y_subcolumn_kind);
     let opts = [
         (2usize, "welcome.subcol.mean_sd_n", tr(locale, "welcome.subcol.mean_sd_n")),
         (3usize, "welcome.subcol.mean_sem_n", tr(locale, "welcome.subcol.mean_sem_n")),
         (7usize, "welcome.subcol.median_iqr", tr(locale, "welcome.subcol.median_iqr")),
     ];
-    for (idx, wid, lbl) in opts {
-        if render_pill_button(
-            ui,
-            content_w,
-            tokens,
-            meta,
-            LabelSpec {
-                widget_id: wid,
-                role: "radio",
-                a11y_role: egui::Role::RadioButton,
-                label: lbl,
-                command_id: None,
-                selected: state.schema.y_subcolumn_kind == idx,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
-        ) && enabled
-        {
-            state.schema.y_subcolumn_kind = idx;
-        }
-        ui.add_space(2.0);
+    if let Some(idx) = render_radio_list(ui, cx.content_w, cx.tokens, cx.meta, &opts, cx.state.schema.y_subcolumn_kind, (cx.enabled, cx.z_layer, 2.0))
+    {
+        cx.state.schema.y_subcolumn_kind = idx;
     }
 }
 
@@ -1833,9 +1647,6 @@ fn render_middle_starter_templates(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<
     let z_layer = cx.z_layer;
     let content_w = cx.content_w;
     let external_rejected = matches!(app.session().path_policy(), curvebook_engine::ExternalPathPolicy::RejectExternal);
-    let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
-    let intents = &mut *cx.intents;
 
     render_clipped_text_label(
         ui,
@@ -1844,33 +1655,16 @@ fn render_middle_starter_templates(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<
         FontId::proportional(tokens.metrics.font_ui_small_pt),
         tokens.text_muted,
         z_layer,
-        meta,
+        cx.meta,
     );
     ui.add_space(4.0);
-    let sel = state.schema.selected_template_index.min(STARTER_TEMPLATES.len() - 1);
+    let sel = cx.state.schema.selected_template_index.min(STARTER_TEMPLATES.len() - 1);
     for (idx, tpl) in STARTER_TEMPLATES.iter().enumerate() {
         let wid = format!("welcome.template.{idx}");
-        if render_pill_button(
-            ui,
-            content_w,
-            tokens,
-            meta,
-            LabelSpec {
-                widget_id: &wid,
-                role: "radio",
-                a11y_role: egui::Role::RadioButton,
-                label: tpl.title,
-                command_id: None,
-                selected: idx == sel,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
-        ) && enabled
-        {
-            state.schema.selected_template_index = idx;
-            state.schema.archetype = tpl.archetype;
-            state.template_error = None;
+        if render_pill_button(ui, content_w, tokens, cx.meta, LabelSpec::radio(&wid, tpl.title, idx == sel, enabled, z_layer)) && enabled {
+            cx.state.schema.selected_template_index = idx;
+            cx.state.schema.archetype = tpl.archetype;
+            cx.state.template_error = None;
         }
         ui.add_space(2.0);
     }
@@ -1878,78 +1672,37 @@ fn render_middle_starter_templates(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<
         ui.add_space(4.0);
         render_plain_clipped_label(ui, chosen.summary, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
     }
-    if let Some(ref err_msg) = state.template_error {
+    if let Some(ref err_msg) = cx.state.template_error {
         ui.add_space(4.0);
-        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap().selectable(true));
-        meta.record_response(
-            ui,
-            &err_resp,
-            FrameInspectEntryInput {
-                widget_id: "welcome.template.error",
-                role: "text",
-                label: err_msg,
-                command_id: None,
-                value: None,
-                enabled: true,
-                disabled_reason: None,
-                z_layer,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
+        render_wrapped_status_text(ui, "welcome.template.error", err_msg, tokens.link_red, true, z_layer, cx.meta);
     }
     ui.add_space(6.0);
-    render_plain_clipped_label(ui, tr(locale, "welcome.field.title"), FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
-    render_clipped_text_edit(
-        ui,
-        &mut state.schema.title,
-        tokens,
-        meta,
-        TextEditSpec {
-            widget_id: "welcome.input.title",
-            label: tr(locale, "welcome.field.title"),
-            hint: "",
-            width: (content_w - 8.0).max(80.0),
-            enabled,
-            z_layer,
-        },
-    );
+    render_title_field(ui, cx, "");
     ui.add_space(6.0);
     let open_tpl_enabled = enabled && !external_rejected;
     if render_pill_button(
         ui,
         content_w.min(200.0),
         tokens,
-        meta,
-        LabelSpec {
-            widget_id: "welcome.btn.open_template_file",
-            role: "button",
-            a11y_role: egui::Role::Button,
-            label: tr(locale, "welcome.btn.open_template_file"),
-            command_id: None,
-            selected: false,
-            enabled: open_tpl_enabled,
-            disabled_reason: external_rejected.then_some("External file access is disabled by host security policy"),
-            z_layer,
-        },
+        cx.meta,
+        LabelSpec::button("welcome.btn.open_template_file", tr(locale, "welcome.btn.open_template_file"), false, open_tpl_enabled, z_layer)
+            .disabled_reason(external_rejected.then_some("External file access is disabled by host security policy")),
     ) && open_tpl_enabled
     {
-        state.template_error = None;
-        state.open_file_error = None;
-        begin_pending_open(app, state, ui.ctx().cumulative_frame_nr(), true);
-        intents.push_engine("project.instantiateTemplate", json!({}));
+        cx.state.template_error = None;
+        cx.state.open_file_error = None;
+        begin_pending_open(app, cx.state, ui.ctx().cumulative_frame_nr(), true);
+        cx.intents.push_engine("project.instantiateTemplate", json!({}));
     }
 }
 
 fn render_middle_clone_pipeline(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
     let app = cx.app;
-    let locale = &app.locale;
+    let locale = app.locale.as_str();
     let tokens = cx.tokens;
     let enabled = cx.enabled;
     let z_layer = cx.z_layer;
     let content_w = cx.content_w;
-    let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
 
     render_clipped_text_label(
         ui,
@@ -1958,7 +1711,7 @@ fn render_middle_clone_pipeline(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>
         FontId::proportional(tokens.metrics.font_ui_small_pt),
         tokens.text_muted,
         z_layer,
-        meta,
+        cx.meta,
     );
     ui.add_space(4.0);
 
@@ -1974,53 +1727,24 @@ fn render_middle_clone_pipeline(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>
 
     render_plain_clipped_label(ui, tr(locale, "welcome.clone.source"), FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
     for ds in &app.document().data_sheets {
-        let selected = state.schema.clone_source_sheet_id.as_ref() == Some(&ds.id);
+        let selected = cx.state.schema.clone_source_sheet_id.as_ref() == Some(&ds.id);
         let wid = format!("welcome.clone.source.{}", ds.id.as_str());
         let title = doc_sheet_title(app.document(), &ds.id).unwrap_or(ds.id.as_str()).to_owned();
-        if render_pill_button(
-            ui,
-            content_w,
-            tokens,
-            meta,
-            LabelSpec {
-                widget_id: &wid,
-                role: "radio",
-                a11y_role: egui::Role::RadioButton,
-                label: &title,
-                command_id: None,
-                selected,
-                enabled,
-                disabled_reason: None,
-                z_layer,
-            },
-        ) && enabled
-            && state.schema.clone_source_sheet_id.as_ref() != Some(&ds.id)
+        if render_pill_button(ui, content_w, tokens, cx.meta, LabelSpec::radio(&wid, &title, selected, enabled, z_layer))
+            && enabled
+            && cx.state.schema.clone_source_sheet_id.as_ref() != Some(&ds.id)
         {
-            state.schema.clone_source_sheet_id = Some(ds.id.clone());
-            sync_clone_replicates_for_source(&mut state.schema, ds);
+            cx.state.schema.clone_source_sheet_id = Some(ds.id.clone());
+            sync_clone_replicates_for_source(&mut cx.state.schema, ds);
         }
         ui.add_space(2.0);
     }
 
     ui.add_space(6.0);
-    render_plain_clipped_label(ui, tr(locale, "welcome.field.title"), FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
-    render_clipped_text_edit(
-        ui,
-        &mut state.schema.title,
-        tokens,
-        meta,
-        TextEditSpec {
-            widget_id: "welcome.input.title",
-            label: tr(locale, "welcome.field.title"),
-            hint: "Cloned Run",
-            width: (content_w - 8.0).max(80.0),
-            enabled,
-            z_layer,
-        },
-    );
+    render_title_field(ui, cx, "Cloned Run");
 
     ui.add_space(6.0);
-    let summary = format_clone_pipeline_summary(app.document(), &state.schema, locale);
+    let summary = format_clone_pipeline_summary(app.document(), &cx.state.schema, locale);
     render_plain_clipped_label(ui, &summary, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
     ui.add_space(4.0);
 
@@ -2028,22 +1752,177 @@ fn render_middle_clone_pipeline(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>
         ui,
         content_w.min(180.0),
         tokens,
-        meta,
-        LabelSpec {
-            widget_id: "welcome.btn.clone_options",
-            role: "button",
-            a11y_role: egui::Role::Button,
-            label: "Clone Options",
-            command_id: None,
-            selected: state.clone_options_open,
-            enabled,
-            disabled_reason: None,
-            z_layer,
-        },
+        cx.meta,
+        LabelSpec::button("welcome.btn.clone_options", "Clone Options", cx.state.clone_options_open, enabled, z_layer),
     ) && enabled
     {
-        state.clone_options_snapshot = Some(state.schema.clone());
-        state.clone_options_open = true;
+        cx.state.clone_options_snapshot = Some(cx.state.schema.clone());
+        cx.state.clone_options_open = true;
+    }
+}
+
+fn recent_entry_display_label(raw_path: &str) -> String {
+    let trimmed = raw_path.trim_end_matches(['/', '\\']);
+    if let Some(idx) = trimmed.rfind(['/', '\\'])
+        && let Some(name) = trimmed.get(idx + 1..)
+        && !name.is_empty()
+    {
+        return name.to_owned();
+    }
+    raw_path.to_owned()
+}
+
+fn dispatch_open_file_path(app: &UiApp, state: &mut WelcomeHubEguiState, raw_path: &str, frame_nr: u64, intents: &mut PendingUiIntents) {
+    let open_path = match app.session().path_policy() {
+        curvebook_engine::ExternalPathPolicy::Unconstrained => raw_path.to_owned(),
+        curvebook_engine::ExternalPathPolicy::RejectExternal => {
+            state.open_file_error = Some(String::from("External file access is disabled by host security policy."));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        curvebook_engine::ExternalPathPolicy::Workdir(guard) => match guard.resolve(raw_path) {
+            Ok(resolved) => resolved.to_string_lossy().into_owned(),
+            Err(err) => {
+                state.open_file_error = Some(err.to_string());
+                return;
+            }
+        },
+    };
+    state.open_file_error = None;
+    begin_pending_open(app, state, frame_nr, false);
+    intents.push_engine("project.open", json!({ "path": open_path }));
+}
+
+fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, enabled: bool) {
+    let locale = cx.app.locale.as_str();
+    let tokens = cx.tokens;
+    let z_layer = cx.z_layer;
+    let content_w = cx.content_w;
+    let recents = cx.app.recent_items();
+
+    ui.add_space(10.0);
+    if recents.is_empty() {
+        render_clipped_text_label(
+            ui,
+            "welcome.open.recent_empty",
+            tr(locale, "welcome.open.recent_empty"),
+            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            tokens.text_muted,
+            z_layer,
+            cx.meta,
+        );
+        return;
+    }
+
+    let mut chosen_file: Option<String> = None;
+    let mut chosen_folder: Option<String> = None;
+
+    if !recents.files.is_empty() {
+        ui.horizontal(|ui| {
+            render_clipped_text_label(
+                ui,
+                "welcome.open.recent_files.heading",
+                tr(locale, "welcome.open.recent_files"),
+                FontId::proportional(tokens.metrics.font_ui_small_pt),
+                tokens.text_strong,
+                z_layer,
+                cx.meta,
+            );
+            ui.add_space(8.0);
+            if render_pill_button(
+                ui,
+                64.0,
+                tokens,
+                cx.meta,
+                LabelSpec {
+                    widget_id: "welcome.open.recent_clear",
+                    role: "button",
+                    a11y_role: egui::Role::Button,
+                    label: tr(locale, "welcome.open.recent_clear"),
+                    command_id: None,
+                    selected: false,
+                    enabled: cx.enabled,
+                    disabled_reason: None,
+                    z_layer,
+                },
+            ) && cx.enabled
+            {
+                cx.intents.push(UiIntent::ClearRecentItems);
+            }
+        });
+        ui.add_space(4.0);
+        for (idx, path) in recents.files.iter().take(6).enumerate() {
+            let wid = format!("welcome.open.recent_file.{idx}");
+            let label = recent_entry_display_label(path);
+            let clicked = render_pill_button(
+                ui,
+                (content_w - 8.0).max(120.0),
+                tokens,
+                cx.meta,
+                LabelSpec {
+                    widget_id: &wid,
+                    role: "button",
+                    a11y_role: egui::Role::Button,
+                    label: &label,
+                    command_id: None,
+                    selected: cx.state.open_file_path_draft.trim() == path,
+                    enabled,
+                    disabled_reason: None,
+                    z_layer,
+                },
+            );
+            if clicked && enabled {
+                chosen_file = Some(path.clone());
+            }
+            ui.add_space(2.0);
+        }
+    }
+
+    if !recents.folders.is_empty() {
+        ui.add_space(6.0);
+        render_clipped_text_label(
+            ui,
+            "welcome.open.recent_folders.heading",
+            tr(locale, "welcome.open.recent_folders"),
+            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            tokens.text_strong,
+            z_layer,
+            cx.meta,
+        );
+        ui.add_space(4.0);
+        for (idx, folder) in recents.folders.iter().take(4).enumerate() {
+            let wid = format!("welcome.open.recent_folder.{idx}");
+            let label = recent_entry_display_label(folder);
+            let clicked = render_pill_button(
+                ui,
+                (content_w - 8.0).max(120.0),
+                tokens,
+                cx.meta,
+                LabelSpec {
+                    widget_id: &wid,
+                    role: "button",
+                    a11y_role: egui::Role::Button,
+                    label: &label,
+                    command_id: None,
+                    selected: cx.state.open_file_path_draft.trim() == folder,
+                    enabled,
+                    disabled_reason: None,
+                    z_layer,
+                },
+            );
+            if clicked && enabled {
+                chosen_folder = Some(folder.clone());
+            }
+            ui.add_space(2.0);
+        }
+    }
+
+    if let Some(path) = chosen_file {
+        cx.state.open_file_path_draft = path.clone();
+        dispatch_open_file_path(cx.app, cx.state, &path, ui.ctx().cumulative_frame_nr(), cx.intents);
+    } else if let Some(folder) = chosen_folder {
+        cx.state.open_file_path_draft = folder;
+        cx.state.open_file_error = None;
     }
 }
 
@@ -2097,45 +1976,21 @@ fn render_middle_open_file(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
     }
     if external_rejected {
         ui.add_space(4.0);
-        let notice = "External file access is disabled by host security policy.";
-        let resp = ui.add(egui::Label::new(egui::RichText::new(notice).small().color(tokens.text_muted)).wrap());
-        meta.record_response(
+        render_wrapped_status_text(
             ui,
-            &resp,
-            FrameInspectEntryInput {
-                widget_id: "welcome.open.policy_notice",
-                role: "text",
-                label: notice,
-                command_id: None,
-                value: None,
-                enabled: true,
-                disabled_reason: None,
-                z_layer,
-                ellipsized: false,
-                full_label: None,
-            },
+            "welcome.open.policy_notice",
+            "External file access is disabled by host security policy.",
+            tokens.text_muted,
+            false,
+            z_layer,
+            meta,
         );
     }
     if let Some(err_msg) = state.open_file_error.as_deref() {
         ui.add_space(4.0);
-        let err_resp = ui.add(egui::Label::new(egui::RichText::new(err_msg).small().color(tokens.link_red)).wrap().selectable(true));
-        meta.record_response(
-            ui,
-            &err_resp,
-            FrameInspectEntryInput {
-                widget_id: "welcome.open.error",
-                role: "text",
-                label: err_msg,
-                command_id: None,
-                value: None,
-                enabled: true,
-                disabled_reason: None,
-                z_layer,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
+        render_wrapped_status_text(ui, "welcome.open.error", err_msg, tokens.link_red, true, z_layer, meta);
     }
+    render_recent_items_section(ui, cx, enabled);
 }
 
 fn render_right_pane(
@@ -2223,38 +2078,24 @@ fn render_right_pane(
                 z_layer,
                 meta,
             );
-            if render_check_toggle(
+            render_check_toggle_mut(
                 ui,
                 tokens,
                 meta,
-                CheckToggleSpec {
-                    widget_id: "welcome.toggle.auto_graph",
-                    label: tr(locale, "welcome.toggle.auto_graph"),
-                    checked: state.schema.auto_graph,
-                    enabled,
-                    disabled_reason: None,
-                    z_layer,
-                },
-            ) && enabled
-            {
-                state.schema.auto_graph = !state.schema.auto_graph;
-            }
-            if render_check_toggle(
+                "welcome.toggle.auto_graph",
+                tr(locale, "welcome.toggle.auto_graph"),
+                &mut state.schema.auto_graph,
+                (enabled, None, z_layer),
+            );
+            render_check_toggle_mut(
                 ui,
                 tokens,
                 meta,
-                CheckToggleSpec {
-                    widget_id: "welcome.toggle.auto_info",
-                    label: tr(locale, "welcome.toggle.auto_info"),
-                    checked: state.schema.auto_info,
-                    enabled,
-                    disabled_reason: None,
-                    z_layer,
-                },
-            ) && enabled
-            {
-                state.schema.auto_info = !state.schema.auto_info;
-            }
+                "welcome.toggle.auto_info",
+                tr(locale, "welcome.toggle.auto_info"),
+                &mut state.schema.auto_info,
+                (enabled, None, z_layer),
+            );
         }
     });
     schematic_rect
@@ -2393,31 +2234,14 @@ fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHubEguiState,
                 state.open_file_error = Some(String::from("External file access is disabled by host security policy."));
                 return;
             }
-            let trimmed = state.open_file_path_draft.trim();
+            let trimmed = state.open_file_path_draft.trim().to_owned();
             if trimmed.is_empty() {
                 state.open_file_error = None;
                 state.open_file_request_count = state.open_file_request_count.saturating_add(1);
                 begin_pending_open(app, state, frame_nr, false);
                 intents.push(UiIntent::OpenProjectFile);
             } else {
-                let open_path = match app.session().path_policy() {
-                    curvebook_engine::ExternalPathPolicy::Unconstrained => trimmed.to_owned(),
-                    curvebook_engine::ExternalPathPolicy::RejectExternal => {
-                        state.open_file_error = Some(String::from("External file access is disabled by host security policy."));
-                        return;
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    curvebook_engine::ExternalPathPolicy::Workdir(guard) => match guard.resolve(trimmed) {
-                        Ok(resolved) => resolved.to_string_lossy().into_owned(),
-                        Err(err) => {
-                            state.open_file_error = Some(err.to_string());
-                            return;
-                        }
-                    },
-                };
-                state.open_file_error = None;
-                begin_pending_open(app, state, frame_nr, false);
-                intents.push_engine("project.open", json!({ "path": open_path }));
+                dispatch_open_file_path(app, state, &trimmed, frame_nr, intents);
             }
         }
         WelcomeLeftMode::ImportData => {
@@ -2575,138 +2399,66 @@ fn render_clone_options_submodal(
                     .max_height((modal_h - 86.0).max(96.0))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        if render_check_toggle(
+                        let downstream_en = enabled && state.schema.clone_include_downstream;
+                        render_check_toggle_mut(
                             ui,
                             tokens,
                             meta,
-                            CheckToggleSpec {
-                                widget_id: "welcome.clone.preserve_links",
-                                label: tr(locale, "welcome.clone.analyses"),
-                                checked: state.schema.clone_include_downstream,
-                                enabled,
-                                disabled_reason: None,
-                                z_layer: z,
-                            },
-                        ) && enabled
-                        {
-                            state.schema.clone_include_downstream = !state.schema.clone_include_downstream;
-                        }
-
-                        if render_check_toggle(
+                            "welcome.clone.preserve_links",
+                            tr(locale, "welcome.clone.analyses"),
+                            &mut state.schema.clone_include_downstream,
+                            (enabled, None, z),
+                        );
+                        render_check_toggle_mut(
                             ui,
                             tokens,
                             meta,
-                            CheckToggleSpec {
-                                widget_id: "welcome.clone.graphs",
-                                label: tr(locale, "welcome.clone.graphs"),
-                                checked: state.schema.clone_graphs,
-                                enabled: enabled && state.schema.clone_include_downstream,
-                                disabled_reason: None,
-                                z_layer: z,
-                            },
-                        ) && enabled
-                            && state.schema.clone_include_downstream
-                        {
-                            state.schema.clone_graphs = !state.schema.clone_graphs;
-                        }
-
-                        if render_check_toggle(
+                            "welcome.clone.graphs",
+                            tr(locale, "welcome.clone.graphs"),
+                            &mut state.schema.clone_graphs,
+                            (downstream_en, None, z),
+                        );
+                        render_check_toggle_mut(
                             ui,
                             tokens,
                             meta,
-                            CheckToggleSpec {
-                                widget_id: "welcome.clone.layouts",
-                                label: tr(locale, "welcome.clone.layouts"),
-                                checked: state.schema.clone_layouts,
-                                enabled: enabled && state.schema.clone_include_downstream,
-                                disabled_reason: None,
-                                z_layer: z,
-                            },
-                        ) && enabled
-                            && state.schema.clone_include_downstream
-                        {
-                            state.schema.clone_layouts = !state.schema.clone_layouts;
-                        }
+                            "welcome.clone.layouts",
+                            tr(locale, "welcome.clone.layouts"),
+                            &mut state.schema.clone_layouts,
+                            (downstream_en, None, z),
+                        );
 
                         ui.add_space(6.0);
                         let row_w = (ui.available_width() - 8.0).max(120.0);
-                        if render_pill_button(
-                            ui,
-                            row_w,
-                            tokens,
-                            meta,
-                            LabelSpec {
-                                widget_id: "welcome.clone.copy_data",
-                                role: "radio",
-                                a11y_role: egui::Role::RadioButton,
-                                label: "Copy existing data",
-                                command_id: None,
-                                selected: !state.schema.clone_clear_values,
-                                enabled,
-                                disabled_reason: None,
-                                z_layer: z,
-                            },
-                        ) && enabled
+                        let data_opts = [
+                            (0, "welcome.clone.copy_data", "Copy existing data"),
+                            (1, "welcome.clone.clear_data", tr(locale, "welcome.clone.clear_y")),
+                        ];
+                        if let Some(choice) =
+                            render_radio_list(ui, row_w, tokens, meta, &data_opts, usize::from(state.schema.clone_clear_values), (enabled, z, 2.0))
                         {
-                            state.schema.clone_clear_values = false;
+                            state.schema.clone_clear_values = choice == 1;
                         }
+
                         ui.add_space(2.0);
-                        if render_pill_button(
-                            ui,
-                            row_w,
-                            tokens,
-                            meta,
-                            LabelSpec {
-                                widget_id: "welcome.clone.clear_data",
-                                role: "radio",
-                                a11y_role: egui::Role::RadioButton,
-                                label: tr(locale, "welcome.clone.clear_y"),
-                                command_id: None,
-                                selected: state.schema.clone_clear_values,
-                                enabled,
-                                disabled_reason: None,
-                                z_layer: z,
-                            },
-                        ) && enabled
-                        {
-                            state.schema.clone_clear_values = true;
-                        }
-
-                        ui.add_space(4.0);
-                        if render_check_toggle(
+                        render_check_toggle_mut(
                             ui,
                             tokens,
                             meta,
-                            CheckToggleSpec {
-                                widget_id: "welcome.clone.keep_x",
-                                label: tr(locale, "welcome.clone.keep_x"),
-                                checked: state.schema.clone_keep_x,
-                                enabled,
-                                disabled_reason: None,
-                                z_layer: z,
-                            },
-                        ) && enabled
-                        {
-                            state.schema.clone_keep_x = !state.schema.clone_keep_x;
-                        }
-
-                        if render_check_toggle(
+                            "welcome.clone.keep_x",
+                            tr(locale, "welcome.clone.keep_x"),
+                            &mut state.schema.clone_keep_x,
+                            (enabled, None, z),
+                        );
+                        render_check_toggle_mut(
                             ui,
                             tokens,
                             meta,
-                            CheckToggleSpec {
-                                widget_id: "welcome.clone.rerun_analyses",
-                                label: "Re-run analyses immediately",
-                                checked: state.schema.clone_rerun_analyses,
-                                enabled: enabled && state.schema.clone_include_downstream,
-                                disabled_reason: None,
-                                z_layer: z,
-                            },
-                        ) && enabled
-                            && state.schema.clone_include_downstream
-                        {
-                            state.schema.clone_rerun_analyses = !state.schema.clone_rerun_analyses;
-                        }
+                            "welcome.clone.rerun_analyses",
+                            "Re-run analyses immediately",
+                            &mut state.schema.clone_rerun_analyses,
+                            (enabled && state.schema.clone_include_downstream, None, z),
+                        );
 
                         let override_cap = match state.schema.clone_source_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)) {
                             Some(ds) => clone_override_replicates_capability(ds, state.schema.clone_clear_values),
@@ -2720,22 +2472,15 @@ fn render_clone_options_submodal(
                             }
                         };
                         let override_checkbox_enabled = enabled && override_allowed;
-                        if render_check_toggle(
+                        render_check_toggle_mut(
                             ui,
                             tokens,
                             meta,
-                            CheckToggleSpec {
-                                widget_id: "welcome.clone.override_replicates",
-                                label: tr_or_fallback(locale, "welcome.clone.override_replicates", "Override replicate subcolumns"),
-                                checked: state.schema.clone_override_replicates,
-                                enabled: override_checkbox_enabled,
-                                disabled_reason: override_disabled_reason,
-                                z_layer: z,
-                            },
-                        ) && override_checkbox_enabled
-                        {
-                            state.schema.clone_override_replicates = !state.schema.clone_override_replicates;
-                        }
+                            "welcome.clone.override_replicates",
+                            tr_or_fallback(locale, "welcome.clone.override_replicates", "Override replicate subcolumns"),
+                            &mut state.schema.clone_override_replicates,
+                            (override_checkbox_enabled, override_disabled_reason, z),
+                        );
 
                         let stepper_enabled = override_checkbox_enabled && state.schema.clone_override_replicates;
                         state.schema.clone_override_replicates_count = render_usize_stepper(
@@ -3439,13 +3184,14 @@ fn render_plain_clipped_label_w(ui: &mut egui::Ui, text: &str, max_w: f32, font:
     super::ui_kit::plain_clipped_label(ui, text, max_w, 15.0, font, color, true);
 }
 
-fn render_rail_mode_button(
+fn render_glyph_row_button(
     ui: &mut egui::Ui,
     width: f32,
-    glyph: RailModeGlyph,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     spec: LabelSpec<'_>,
+    bordered_idle: bool,
+    paint_glyph: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> bool {
     let row_h = tokens.metrics.min_hit_target_pt;
     let Some((rect, mut resp)) = allocate_visible_slot(ui, Vec2::new(width, row_h), if spec.enabled { Sense::click() } else { Sense::hover() })
@@ -3467,21 +3213,34 @@ fn render_rail_mode_button(
         tokens.active_bg
     } else if resp.hovered() && spec.enabled {
         tokens.hover_bg
+    } else if bordered_idle {
+        tokens.button_bg
     } else {
         Color32::TRANSPARENT
     };
     let radius = CornerRadius::same(tokens.metrics.radius_md);
-    if bg != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, radius, bg);
-    }
-    if spec.selected {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.accent), StrokeKind::Inside);
+    if bordered_idle {
+        let border = if !spec.enabled {
+            tokens.divider
+        } else if spec.selected {
+            tokens.accent
+        } else if resp.hovered() {
+            tokens.hover_border
+        } else {
+            tokens.button_border
+        };
+        ui.painter().rect(rect, radius, bg, Stroke::new(1.0, border), StrokeKind::Inside);
+    } else {
+        if bg != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, radius, bg);
+        }
+        if spec.selected {
+            ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.accent), StrokeKind::Inside);
+        }
     }
 
-    let glyph_w = 12.0;
-    let glyph_h = 10.0;
-    let glyph_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.center().y - glyph_h * 0.5), Vec2::new(glyph_w, glyph_h));
-    draw_rail_mode_glyph(ui.painter(), glyph_rect, glyph, fg);
+    let glyph_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.center().y - 5.0), Vec2::new(12.0, 10.0));
+    paint_glyph(ui.painter(), glyph_rect, fg);
 
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 22.0, rect.top() + 2.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0));
     ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
@@ -3494,9 +3253,7 @@ fn render_rail_mode_button(
         resp = resp.on_hover_text(spec.label);
     }
     let a11y_label = spec.label.to_owned();
-    let enabled = spec.enabled;
-    let selected = spec.selected;
-    let a11y_role = spec.a11y_role;
+    let (enabled, selected, a11y_role) = (spec.enabled, spec.selected, spec.a11y_role);
     resp.widget_info(move || egui::WidgetInfo::selected(a11y_role, enabled, selected, a11y_label.clone()));
     meta.record_response(
         ui,
@@ -3515,6 +3272,17 @@ fn render_rail_mode_button(
         },
     );
     enabled && resp.clicked()
+}
+
+fn render_rail_mode_button(
+    ui: &mut egui::Ui,
+    width: f32,
+    glyph: RailModeGlyph,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: LabelSpec<'_>,
+) -> bool {
+    render_glyph_row_button(ui, width, tokens, meta, spec, false, |painter, rect, fg| draw_rail_mode_glyph(painter, rect, glyph, fg))
 }
 
 fn draw_rail_mode_glyph(painter: &egui::Painter, rect: Rect, glyph: RailModeGlyph, color: Color32) {
@@ -3637,75 +3405,8 @@ fn render_disclosure_button(
 
 fn render_arch_rail_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ArchRailButtonSpec<'_>) -> bool {
     let ArchRailButtonSpec { arch, width, selected, enabled, locale, z_layer } = spec;
-    let row_h = tokens.metrics.min_hit_target_pt;
-    let Some((rect, mut resp)) = allocate_visible_slot(ui, Vec2::new(width, row_h), if enabled { Sense::click() } else { Sense::hover() }) else {
-        return false;
-    };
-    let label = arch.label(locale);
-    let fg = if !enabled {
-        tokens.text_disabled
-    } else if selected {
-        tokens.selected_accent_text()
-    } else {
-        tokens.text_primary
-    };
-    let text_max_w = (width - 28.0).max(16.0);
-    let (galley, ellipsized) =
-        super::ui_kit::elided_galley(ui.painter(), label, FontId::proportional(tokens.metrics.font_ui_small_pt), fg, text_max_w, false);
-
-    let bg = if selected {
-        tokens.active_bg
-    } else if resp.hovered() && enabled {
-        tokens.hover_bg
-    } else {
-        tokens.button_bg
-    };
-    let border = if !enabled {
-        tokens.divider
-    } else if selected {
-        tokens.accent
-    } else if resp.hovered() {
-        tokens.hover_border
-    } else {
-        tokens.button_border
-    };
-    let radius = CornerRadius::same(tokens.metrics.radius_md);
-    ui.painter().rect(rect, radius, bg, Stroke::new(1.0, border), StrokeKind::Inside);
-
-    let glyph_w = 12.0;
-    let glyph_h = 10.0;
-    let glyph_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.center().y - glyph_h * 0.5), Vec2::new(glyph_w, glyph_h));
-    draw_tiny_arch_glyph(ui.painter(), glyph_rect, arch, fg);
-
-    let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 22.0, rect.top() + 2.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0));
-    ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
-        Pos2::new(text_rect.left(), rect.center().y - galley.size().y * 0.5),
-        galley,
-        fg,
-    );
-
-    if ellipsized {
-        resp = resp.on_hover_text(label);
-    }
-    let a11y_label = label.to_owned();
-    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, selected, a11y_label.clone()));
-    meta.record_response(
-        ui,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id: arch.widget_id(),
-            role: "radio",
-            label,
-            command_id: None,
-            value: Some(json!({ "selected": selected })),
-            enabled,
-            disabled_reason: None,
-            z_layer,
-            ellipsized,
-            full_label: ellipsized.then_some(label),
-        },
-    );
-    enabled && resp.clicked()
+    let label_spec = LabelSpec::radio(arch.widget_id(), arch.label(locale), selected, enabled, z_layer);
+    render_glyph_row_button(ui, width, tokens, meta, label_spec, true, |painter, rect, fg| draw_tiny_arch_glyph(painter, rect, arch, fg))
 }
 
 fn draw_tiny_arch_glyph(painter: &egui::Painter, rect: Rect, arch: WelcomeArchetypeChoice, color: Color32) {
@@ -4363,5 +4064,43 @@ mod sample_error_tests {
         assert_eq!(st_tpl.template_error.as_deref(), Some("Template file is corrupted"));
         assert!(st_tpl.open_file_error.is_none());
         assert!(meta_tpl.find_by_widget_id("welcome.template.error").is_some(), "template error must be rendered visibly");
+    }
+
+    #[test]
+    fn welcome_open_file_renders_and_dispatches_recent_files_and_folders() {
+        let mut app = UiApp::new();
+        app.egui_views.welcome_hub.left_mode = WelcomeLeftMode::OpenFile;
+        let tokens = Tokens::for_mode(crate::UiThemeMode::Light);
+        let mut driver = crate::egui_shell::driver::EguiHumanPathDriver::new(app, crate::ViewportMetrics::default(), move |ui, meta, app| {
+            let mut intents = PendingUiIntents::default();
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut hub = std::mem::take(&mut app.egui_views.welcome_hub);
+                let _ = render_welcome_hub(ui, app, &mut hub, &tokens, true, meta, &mut intents);
+                app.egui_views.welcome_hub = hub;
+            });
+            let _ = intents.commit_all_if_settled(app, ui.ctx().will_discard());
+        });
+
+        // 1. Empty state renders the empty-recents hint.
+        let ids: Vec<&str> = driver.frame_meta().entries.iter().map(|e| e.widget_id.as_str()).collect();
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_empty").is_some(), "missing recent_empty; widgets={ids:?}");
+
+        // 2. Populated recents render both recent files and recent folders.
+        driver.state_mut().record_recent_file("/lab/experiments/assay_a.curvebook");
+        driver.state_mut().record_recent_file("/lab/archive/dose_response.prism");
+        driver.run_settled();
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_file.0").is_some());
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_file.1").is_some());
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_folder.0").is_some());
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_folder.1").is_some());
+
+        // 3. Clicking a recent folder populates `open_file_path_draft` with that folder path.
+        driver.click_widget_id("welcome.open.recent_folder.0").unwrap();
+        assert_eq!(driver.state().egui_views.welcome_hub.open_file_path_draft, "/lab/archive");
+
+        // 4. Clicking Clear clears both recent files and folders via `UiIntent::ClearRecentItems`.
+        driver.click_widget_id("welcome.open.recent_clear").unwrap();
+        assert!(driver.state().recent_items().is_empty());
+        assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_empty").is_some());
     }
 }

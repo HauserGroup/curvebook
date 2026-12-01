@@ -66,12 +66,12 @@ This analysis summarizes the distribution of each column, tests for Gaussian or 
 - **Reported outputs:**
   - **Descriptive Summary** (`desc-summary` or `desc-pooled`):
     - $N$, Minimum, 25% Percentile, Median, 75% Percentile, Maximum, Interquartile Range (IQR), Range, Sum, Mean, Std. Deviation, Std. Error of Mean, and %CV.
-    - The `conf%` CI of the mean, the `conf%` CI of the SD ($\chi^2$ normal-theory interval), and an exact or interpolated binomial CI of the median.
+    - The `conf%` CI of the mean, the `conf%` CI of the SD ($\chi^2$ normal-theory interval), and an exact discrete binomial order-statistic CI of the median (for $n \ge 3$), alongside its achieved coverage percentage (which can be below `conf%` for very small $n$).
     - Geometric Mean, Geometric SD Factor, and the CI of the geometric mean (when all values are $> 0$); Harmonic Mean and its CI (when valid); Quadratic Mean (RMS) and its CI.
-    - Skewness ($G_1$), excess kurtosis ($G_2$), and lag-1 autocorrelation ($r_1$).
+    - Skewness ($G_1$) and excess kurtosis ($G_2$).
   - **Diagnostics** (`normality`): The Shapiro–Wilk $W$ ($3 \le n \le 5000$), D'Agostino–Pearson $K^2$ ($n \ge 8$), Anderson–Darling $A^{2*}$ ($n \ge 8$), and Lilliefors Kolmogorov–Smirnov $D$ ($n \ge 5$) tests, applied to the raw data and, when all values are strictly positive, to $\ln(Y)$. The tab also reports the normal-versus-lognormal log-likelihood ratio and the relative likelihood.
-  - **Normal & Lognormal Q–Q** (`normal-qq`, `lognormal-qq`): Blom (1958) plotting positions $p_i = (i - 3/8)/(n + 1/4)$ and the expected normal or lognormal $z$ quantiles used by `NormalQqPlot` and `LognormalQqPlot`.
-  - **Summary** (`one-sample`): When `hypothetical_value` is set, this tab reports the one-sample *t* test ($t, \text{df}, P$) and the Wilcoxon signed-rank test ($W, P$), with Pratt (1959) handling of zero differences and the Hodges–Lehmann pseudomedian and its CI.
+  - **Normal & Lognormal Q–Q** (`normal-qq`, `lognormal-qq`): Blom (1958) plotting positions $p_i = (i - 3/8)/(n + 1/4)$ and expected normal values ($\bar{x} + s \cdot z_i$) and lognormal values on both the $\ln(Y)$ and original scales, used by `NormalQqPlot` and `LognormalQqPlot`.
+  - **Summary** (`one-sample`): When `hypothetical_value` is set, this tab reports the one-sample *t* test ($t, \text{df}, P$) and the Wilcoxon signed-rank test ($W = W^+ - W^-, P$), omitting zero differences ($y_i = \mu_0$).
   - **Scalars:** Per-data-set `N`, plus `Mean`, `Median`, `SD`, and `SEM` (omitted when `normality_only` is set). When the normality battery runs, CurveBook emits per-data-set `DAgostinoPearsonK2`, `DAgostinoPearsonP`, `ShapiroWilkW`, `ShapiroWilkP`, `AndersonDarlingA2` (unadjusted $A^2$), `AndersonDarlingA2Star` (Stephens-modified $A^{2*}$), `AndersonDarlingP`, `KolmogorovSmirnovD`, and `KolmogorovSmirnovP`. Strictly positive columns also emit matching `Lognormal*` keys, along with `ImpossibleNonPositiveCount`, `NormalVsLognormalLogLR`, `PNormal`, and `PLognormal`.
 - **Diagnostic checks:** For each column, the checklist reports the Shapiro–Wilk result (pass if $P > \alpha$, warning if $P \le \alpha$) and lists any non-numeric text cells that were ignored.
 - **Edge cases and limits:**
@@ -93,9 +93,9 @@ This analysis screens each column on its own for one or more univariate outliers
   - ROUT (`kind: "rout"`, default): `fdr_q_percent` lies in $(0.0, 100.0]$, with a default of `1.0` ($Q = 1\%$). Column ROUT accepts $Q \in (0, 100]$, whereas ROUT in curve fitting is limited to $Q \in (0, 50]$.
   - Grubbs (`kind: "grubbs"`): `alpha` lies in $(0.0, 1.0)$ (default `0.05`). The boolean `iterative` is `false` by default, which tests for a single outlier; `true` runs the sequential ESD procedure.
 - **Reported outputs:**
-  - **Summary** (`outliers`, titled "Identified Outliers"): for each flagged value, the column, the 1-based row index, the observed value, the test statistic ($G$, or $t_i = |y_i - M| / \text{RSDR}$ for ROUT), and the threshold or *P* value (the Grubbs $G_{\text{crit}}$ or the Benjamini–Hochberg $q$ value).
+  - **Summary** (`outliers`, titled "Identified Outliers"): for each flagged value, the column, the 1-based row index, the observed value, the test statistic ($G$, or $t_i = |y_i - M| / \text{RSDR}$ for ROUT), and the threshold or *P* value (the Grubbs $G_{\text{crit}}$, or the raw two-sided Student-*t* *P* value for ROUT, which flags observations using the Benjamini–Hochberg step-up rule at $Q$).
   - Scalars: `OutlierCount` for each column, plus `RobustCenter` and `RSDR` for ROUT.
-- **Diagnostic checks:** The checklist notes the normality assumption behind Grubbs and describes the ROUT screen, which uses the median and the 68.27th-percentile RSDR and examines the furthest 30% of observations. It also reports how many outliers were found. Whether a flagged cell should be excluded is a decision for the experimenter, based on how the data were collected.
+- **Diagnostic checks:** The checklist notes the normality assumption behind Grubbs and describes the ROUT screen, which estimates the robust center via Cauchy/Lorentzian IRLS initialized at the median, uses the 68.27th-percentile RSDR, and examines the furthest 30% of observations. It also reports how many outliers were found. Whether a flagged cell should be excluded is a decision for the experimenter, based on how the data were collected.
 - **Edge cases and limits:**
   - Both methods need at least $n \ge 3$ active values. Grubbs reports zero outliers when $\text{SD} = 0$.
   - ROUT resists masking when several extreme outliers are present. When the clean core of the data has zero spread, ROUT avoids division by zero and still flags points that lie off the constant value. Non-numeric cells are ignored and noted in the checklist.
@@ -113,7 +113,7 @@ This analysis compares two independent groups, two matched sets of values, or on
 - **Options and defaults:**
   - Variant selection: choose the test via one of the `kind` shorthands above (default `unpaired_t`) or a typed `AnalysisKind` object (`method` is not an accepted option key).
   - `two_tailed`: boolean (default `true`). A one-tailed rank test always evaluates the tail in the direction the sample points.
-  - `compute_effect_sizes`: boolean (default `true`). The analysis reports Cohen's $d$, Hedges' $g$, and Glass's $\Delta$ with noncentral-*t* CIs, and $R^2$ ($\eta^2$). For `mann_whitney` and `wilcoxon_signed_rank` it reports the rank-biserial correlation and Cliff's $\delta$.
+  - `compute_effect_sizes`: boolean (default `true`). Unpaired parametric tests report Cohen's $d$ (standardized by pooled SD), Hedges' $g$, Glass's $\Delta$ (standardized by group A's SD) with noncentral-*t* CIs, and $R^2$ ($\eta^2$). Paired *t*-tests report $d_z$ and $g_z$ with noncentral-*t* CIs. Mann–Whitney reports both rank-biserial $r$ and Cliff's $\delta$; Wilcoxon matched-pairs reports rank-biserial $r$ only.
   - `mv_group_column` and `mv_response_column` (Multiple Variables tables), and `hypothetical` (one-sample tests).
 - **Reported outputs:**
   - **Summary** (`two-group`, `paired-t`, `mann-whitney`, and similar): the group means or medians; the difference or ratio of means, or the Hodges–Lehmann shift, with its CI; the test statistic ($t, U, W, D_{\text{KS}}, S$); $\text{df}$; and the *P* value.
@@ -141,10 +141,10 @@ This analysis measures agreement between two quantitative assays applied to the 
   - `percent_difference`: boolean. `false` (the default) plots `A - B`; `true` plots the percentage difference.
   - `xy_compare_x_vs_y`: optional boolean for XY tables. `true` compares $X$ with $Y_0$; `false` compares `Y[column_a]` with `Y[column_b]`. When it is unset, CurveBook compares $X$ with $Y_0$ if the table has one $Y$ dataset, and compares two $Y$ datasets otherwise.
 - **Reported outputs:**
-  - **Summary** (`bland-altman`): the number of pairs $n$; the mean bias with its SE and `conf%` *t*-based CI; and the SD of the differences. It also reports the lower and upper limits of agreement with their Bland–Altman (1999) standard errors $\text{SD}\sqrt{1/n + z^2 / (2(n - 1))}$ and *t*-based CIs, and an OLS slope, intercept, and *P* value that test for proportional bias.
-  - **Residuals:** the (average, difference) scatter coordinates for each pair.
-- **Diagnostic checks:** The checklist tests the differences for normality (Shapiro–Wilk, for $3 \le n \le 5000$), checks for proportional bias using the *P* value of the slope of difference against mean, and records how many incomplete pairs were filtered out.
-- **Edge cases and limits:** With `percent_difference: true`, the analysis fails if any pair has an average $(A + B)/2 = 0$. Incomplete rows are skipped. Pre-summarized tables are rejected, because the method needs matched pairs from individual subjects.
+  - **Summary** (`bland-altman-summary`): the number of pairs $n$; the mean bias with its SE and `conf%` *t*-based CI; the SD of the differences; and the lower and upper limits of agreement with their Bland–Altman (1999) *t*-based CIs.
+  - **Residuals** (`bland-altman-coordinates`): the (average, difference) scatter coordinates for each pair.
+- **Diagnostic checks:** The checklist checks whether $n \ge 10$ (passing when $n \ge 10$, warning otherwise) with a note on the normality and constant-variance assumptions, and records how many incomplete pairs or ignored text cells were filtered out.
+- **Edge cases and limits:** With `percent_difference: true`, the analysis requires strictly positive measurements ($A > 0$ and $B > 0$) and rejects any non-positive pair. Incomplete rows are skipped. Pre-summarized tables are rejected, because the method needs matched pairs from individual subjects.
 - **References and verification:**
   - References: Bland & Altman (1986, 1999).
   - Verified against: `R 4.5.2` and Bland & Altman (1986) Table 1 ([statistics evidence](../evidence/statistics.md)).
@@ -161,9 +161,9 @@ This analysis runs a separate independent or paired two-group comparison on ever
   - `nonparametric`: boolean (default `false`). When `true`, each row is tested with the Mann–Whitney $U$ test or the Wilcoxon signed-rank test.
   - `lognormal_mode`: `none` (default), `lognormal` (unpaired or Welch *t* tests on log-transformed values in each row), or `ratio_paired` (paired *t* tests on log ratios in each row). The lognormal modes require strictly positive data and report back-transformed geometric mean ratios.
   - `assume_equal_sd`: boolean. `true` (the default) uses Student's pooled variance; `false` uses Welch–Satterthwaite. It applies only to unpaired parametric tests.
-  - `multiplicity` (`benjamini_hochberg_fdr`, `two_stage_bky_fdr`, `benjamini_yekutieli_fdr`, `holm_sidak`, `bonferroni`, `sidak`, or `none`), `threshold` (default `0.05`), `report_confidence_intervals`, and `control_column`.
+  - `multiplicity` (`benjamini_hochberg_fdr`, `two_stage_bky_fdr`, `benjamini_yekutieli_fdr`, `holm_bonferroni`, `holm_sidak`, `bonferroni`, `sidak`, `fisher_lsd`, or `none`), `threshold` (default `0.05`), `report_confidence_intervals`, and `control_column`.
 - **Reported outputs:**
-  - **Summary** and **Multiple Comparisons** (`multiple-row-comparisons`): for each row, $n_A$ and $n_B$, the mean or median difference, $\text{SE}$, the test statistic, the raw *P* value, the adjusted *P* value or FDR *q* value, the volcano coordinate $-\log_{10}(P)$, a `Discovery?` flag, and optionally the CI of the difference.
+  - **Summary** and **Multiple Comparisons** (`multiple-row-comparisons`): for each row in standard mode, `Mean (A)`, `Mean (B)`, `Difference (A - B)`, `Statistic`, `df`, `Raw P`, `Adjusted P / q`, and `Significant`. In `lognormal` and `ratio_paired` modes, the table reports the geometric means, geometric mean ratio, `conf% CI of Ratio`, and log difference alongside the test statistic, `df`, raw and adjusted *P* or *q* values, and `Significant`.
 - **Diagnostic checks:** The checklist reports how many rows were tested and how many were skipped (too few replicates, or zero variance). It also states which error-rate family the chosen method controls (`FWER` or `FDR`).
 - **Edge cases and limits:** [Pre-summarized subcolumns](tables.md#subcolumn-modes) are always rejected with `insufficient_data`, because each row needs raw replicates. When a Column table is split into groups, at least 4 columns must be selected, and the count must be even when `paired: true`.
 - **References and verification:**
@@ -181,10 +181,10 @@ This analysis fits the Passing & Bablok (1983) nonparametric errors-in-variables
   - `x_column`: 0-based index of the reference assay *X* (default `0`).
   - `y_column`: 0-based index of the candidate assay *Y* (default `1`).
 - **Reported outputs:**
-  - **Summary** and **Parameters and CIs**: The slope $\hat{\beta}$ is the shifted median of the valid pairwise slopes $S_{ij} = (y_i - y_j)/(x_i - x_j) \ne -1$, using the offset $K = \text{count}(S_{ij} < -1)$, with exact rank-based CIs. The intercept is $\hat{\alpha} = \text{median}(y_i - \hat{\beta}x_i)$, also with CIs.
+  - **Summary** and **Parameters and CIs**: The slope $\hat{\beta}$ is the shifted median of the valid pairwise slopes $S_{ij} = (y_i - y_j)/(x_i - x_j) \ne -1$, using the offset $K = \text{count}(S_{ij} < -1)$, with Passing–Bablok rank-based CIs (clamped to extreme observed slopes for small samples). The intercept is $\hat{\alpha} = \text{median}(y_i - \hat{\beta}x_i)$, also with CIs.
   - Scalars: `Slope`, `Slope CI lower/upper`, `Intercept`, `Intercept CI lower/upper`, `CUSUM H`, `CUSUM statistic`, `CUSUM P value`, `N`, `Valid slopes`, and `K offset`.
-  - **Residuals:** fitted values and perpendicular and vertical residuals.
-- **Diagnostic checks:** The analysis runs the Passing & Bablok Kolmogorov-type CUSUM test for linearity ($H$, the statistic, and the *P* value). The checklist notes whether the 95% CI of the slope excludes 1 (proportional bias) and whether the CI of the intercept excludes 0 (systematic bias).
+  - **Residuals** (`pb-residuals`): `X`, `Y`, fitted values, and vertical residuals ($Y - \hat{\alpha} - \hat{\beta}X$).
+- **Diagnostic checks:** The analysis runs the Passing & Bablok Kolmogorov-type CUSUM test for linearity ($H$, the statistic, and the *P* value). The checklist notes whether the confidence interval of the slope excludes 1 (proportional bias) and whether the confidence interval of the intercept excludes 0 (systematic bias).
 - **Edge cases and limits:** At least $n \ge 3$ complete pairs are required. Exact duplicate points $(x_i, y_i) = (x_j, y_j)$ and slopes $S_{ij} = -1$ are dropped symmetrically. The analysis fails if no valid slopes remain or if only vertical ties remain. Pre-summarized XY subcolumns are rejected.
 - **References and verification:**
   - References: Passing & Bablok (1983).
@@ -203,7 +203,7 @@ This analysis compares $k \ge 2$ groups. Groups in independent columns are compa
   - `mixed_effects_reml`: boolean (default `false`). REML is used automatically when repeated-measures subjects have missing cells; setting this option also requests it for complete tables.
   - `df_method`: `kenward_roger` (default) or `satterthwaite`.
   - `residual_covariance`: `compound_symmetry` (default) or `unstructured`. The unstructured model uses the Pinheiro–Bates log-Cholesky REML parameterization and falls back automatically to compound symmetry when it is under-identified.
-  - `compute_effect_sizes`: boolean. Reports $\eta^2$, $\omega^2$, and Cohen's $f$ with noncentral-*F* CIs, or $\varepsilon^2$ and Kendall's $W$ for rank tests.
+  - `compute_effect_sizes`: boolean. Reports $\eta^2$ with its noncentral-*F* CI, $\omega^2$ (clamped to $\ge 0$), and Cohen's $f$, or $\varepsilon^2$ and Kendall's $W$ for rank tests.
   - `multiplicity`, `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, and `selected_pairs`.
 - **Reported outputs:**
   - **ANOVA Table** (`anova-table`, `unequal-var-anova`, `rm-one-way-anova`, `kruskal-wallis`, `friedman`): treatment, residual, and total SS, df, and MS; the test statistic ($F$, Welch's $W$, Brown–Forsythe $F^*$, Kruskal–Wallis $H$, or Friedman's $\chi^2_F$); and the *P* value.
@@ -263,10 +263,10 @@ This analysis fits fixed-effects or repeated-measures factorial linear models, a
     - `reml_zero_variance_policy`: `bound_at_zero` (default), `drop_zero_random_term`, `unbounded`, or `legacy_fallback`.
     - `df_method`: `kenward_roger` (default) or `satterthwaite`.
     - `residual_covariance`: `compound_symmetry` (default) or `unstructured`.
-    - The optional `heteroscedasticity_test` adds a tab of Spearman $|r|$ against predicted values for `HomoscedasticityPlot`. `emit_consolidated_data_tab` exports the reshaped data.
+    - The optional `heteroscedasticity_test` adds a tab reporting the Spearman rank correlation between fitted cell means and absolute residuals $|y - \hat{y}|$ for `HomoscedasticityPlot`. `emit_consolidated_data_tab` exports the reshaped data.
   - `compute_effect_sizes`, `multiplicity`, `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, `selected_pairs`, `control_factor` (`0` = row factor, `1` = column factor for two-way control-versus-all or selected-pairs families), and `comparison_family_mode` (`standard`, `per_slice_families`, `two_factor_families`, `cells_differing_by_one_factor`, `single_grand_family`, or `preselected_pairs`).
 - **Reported outputs:**
-  - **ANOVA Table** (`factorial-anova`): main effects, interactions, and subject and residual terms, with SS, df, MS, $F$ (or the Kenward–Roger $F^*$), *P*, and partial $\eta^2$ or $\omega^2$.
+  - **ANOVA Table** (`factorial-anova`): main effects, interactions, and subject and residual terms, with SS, df, MS, $F$ (or the Kenward–Roger $F^*$), *P*, and partial $\eta^2$ and $\eta^2$.
   - **Diagnostics** (`rm-sphericity`): the Greenhouse–Geisser and Huynh–Feldt $\varepsilon$ for each repeated-measures factor.
   - **Parameters and CIs** and **Covariance Matrix**: REML variance components and the estimated unstructured covariance.
   - **Multiple Comparisons:** simple-effect and main-effect pairwise, control-versus-all, or selected-pairs comparisons (targeting `control_factor` with `control_column` or `selected_pairs` when specified).
@@ -293,9 +293,10 @@ This analysis fits a hierarchical mixed-effects model that separates the fixed t
   - `df_method`: `kenward_roger` (default) or `satterthwaite`.
   - `multiplicity`, `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, and `selected_pairs` (for $k \ge 3$).
 - **Reported outputs:**
-  - **ANOVA Table** (`nested-anova`): SS for groups, for subclusters within groups, and for the technical residual, with df (Kenward–Roger or Satterthwaite), MS, $F$ (or, for `nested_t`, the signed $t$ and its CI), and *P* values.
-  - **Parameters and CIs** (`variance-components`): the REML variance components $\hat{\sigma}^2_{\text{subcluster}}$ and $\hat{\sigma}^2_{\text{error}}$, their SDs, each as a percentage of the total variance, $\text{ICC}_{\text{subclusters}}$, and the denominator df by both the Kenward–Roger and Satterthwaite methods.
-  - **Multiple Comparisons:** comparisons between groups that account for the hierarchy, using the variance $\hat{\sigma}_u^2 (n_{g1}^2 + \dots + n_{gm}^2) / N_g^2 + \hat{\sigma}_e^2 / N_g$ for each group mean.
+  - **ANOVA Table** (`nested-anova`): SS, numerator df ($k - 1$, subcluster df, and technical error df), MS, $F$, and *P* values for groups, subclusters within groups, and the technical residual.
+  - **Nested *t*-Test Summary** (`nested-t-summary`, for `nested_t`): mean difference, SE, signed $t$, Kenward–Roger or Satterthwaite denominator df, *P* value, and `conf%` CI of the mean difference.
+  - **Parameters and CIs** (`variance-components`): the REML variance components $\hat{\sigma}^2_{\text{subcluster}}$ and $\hat{\sigma}^2_{\text{error}}$, their SDs, each as a percentage of the total variance, and the denominator df by both the Kenward–Roger and Satterthwaite methods. `ICC (subcluster)` is reported as a linkable scalar and in the diagnostic checklist.
+  - **Multiple Comparisons:** pairwise group comparisons using REML GLS group means, REML covariance contrast SEs, and per-contrast Kenward–Roger or Satterthwaite df.
 - **Diagnostic checks:** The checklist reports the ICC that measures clustering of biological relative to technical variation (it passes when $\text{ICC} > 0.05$) and whether a REML variance estimate reached a boundary (zero or the search limit).
 - **Edge cases and limits:** REML models unequal numbers of technical replicates per subcluster, and unequal numbers of subclusters per group, directly rather than pooling them without weights. Non-numeric and excluded replicates are ignored.
 - **References and verification:**
@@ -309,7 +310,7 @@ This analysis fits a hierarchical mixed-effects model that separates the fixed t
 This analysis evaluates tables of categorical counts. It tests independence, exact association in $2 \times 2$ tables, trends across ordered proportions, and discordance between paired observations. It also measures agreement between raters and tests proportions for goodness of fit. Which methods are available depends on the table type:
 
 - Contingency tables support every method.
-- Parts of Whole tables support `pearson_chi_square` and `exact_binomial`.
+- Parts of Whole tables support `pearson_chi_square` (without Yates continuity correction), `likelihood_ratio_g2`, and `exact_binomial`.
 - Column tables support `exact_binomial` only.
 
 See [Analysis Registry: `contingency`](registry/tables.html#analysis-kind-contingency).
@@ -319,16 +320,16 @@ See [Analysis Registry: `contingency`](registry/tables.html#analysis-kind-contin
   - `method` selects the test:
     - `pearson_chi_square` (with the boolean `yates_continuity` for $2 \times 2$ tables) or `likelihood_ratio_g2`.
     - `fisher_exact`: exact for $2 \times 2$ tables; for $R \times C$ tables, the Freeman–Halton test by network algorithm or by reproducible Monte Carlo.
-    - `barnard_exact`: the unconditional $2 \times 2$ test, taking the CSM/Boschloo supremum over $\pi \in (0, 1)$.
+    - `barnard_exact`: the unconditional $2 \times 2$ test using Suissa–Shuster pooled-variance score ordering, maximized over $\pi \in [0, 1]$.
     - `cochran_armitage_trend` ($2 \times C$ or $R \times 2$) or `mcnemar_paired` ($2 \times 2$).
     - `cohen_kappa` (square $k \times k$ tables; `weighting` is `unweighted`, `linear`, or `quadratic`) or `fleiss_kappa` ($N \times k$).
     - `exact_binomial` (`null_proportion` $p_0 \in (0, 1)$, default `0.5`).
   - `compute_odds_and_risk_ratios`: the Baptista–Pike CI of the odds ratio, the Koopman score CI of the relative risk, the Newcombe Wilson-score CI of the risk difference, and Altman's NNT.
-  - `compute_sensitivity_specificity`: sensitivity, specificity, PPV, NPV, and LR+ with Wilson CIs.
+  - `compute_sensitivity_specificity`: sensitivity, specificity, PPV, and NPV with Wilson CIs.
   - `compute_phi_and_cramers_v`: $\phi$ and Cramér's $V$ with noncentral-$\chi^2$ CIs.
   - `expected_proportions`: optional non-negative weights for a goodness-of-fit test on a Parts of Whole table. The weights are normalized internally; when unset, each category is expected with proportion $1/k$.
 - **Reported outputs:**
-  - **Summary** (`contingency-main`, `parts-gof`), **Parameters and CIs** (`contingency-ratios`, `contingency-mcnemar`, `kappa-agreement`, and others), and **Diagnostics**. Together these report the test statistics ($\chi^2, G^2, z, \kappa, \phi, V$); exact or asymptotic *P* values; the OR, RR, RD, and NNT and the accuracy measures with their CIs; and the Clopper–Pearson, Wilson, and Agresti–Coull binomial intervals.
+  - **Summary** (`contingency-main`, `parts-gof`, `contingency-kappa`), **Parameters and CIs** (`contingency-ratios`, `contingency-mcnemar`, and others), and **Diagnostics**. Together these report the test statistics ($\chi^2, G^2, z, \kappa, \phi, V$); exact or asymptotic *P* values; the OR, RR, RD, and NNT and the accuracy measures with their CIs; and the Clopper–Pearson, Wilson, and Agresti–Coull binomial intervals.
 - **Diagnostic checks:** The checklist applies Cochran's rule for expected counts (flagging expected counts $< 5$ or $< 1$), warns when rows or columns with all-zero margins are removed, checks for a degenerate kappa ($p_e = 1$), and notes sparse cells.
 - **Edge cases and limits:**
   - Rows and columns that are entirely zero are removed before the association tests. If the remaining table is smaller than $2 \times 2$, the analysis fails with an error.
@@ -367,7 +368,7 @@ See [Analysis Registry: `survival`](registry/tables.html#analysis-kind-survival)
     - **Summary** (`km-summary`): median survival with Brookmeyer–Crowley (1982) CIs, and the numbers of subjects, events, and censored observations. When `ratio_median_ci` is `true` across two cohorts, **Median Ratio** (`km-median-ratio`) reports the ratio of median survival times and its CI.
     - **Number at Risk**.
     - **Model Comparison**: $\chi^2$, $\text{df}$, and $P$ for the log-rank, Gehan–Breslow–Wilcoxon, and trend tests.
-    - **Parameters and CIs**: Mantel–Haenszel and O/E hazard ratios.
+    - **Parameters and CIs** (`hazard-ratio`): Log-rank (O/E), Mantel–Haenszel, and Peto one-step hazard ratios with CIs.
     - **Multiple Comparisons** (`survival-pairwise`, for $\ge 3$ cohorts), and step-curve overlays.
   - Cox PH:
     - **Parameters and CIs** (`cox-ph`): $\hat{\beta}_j$, SE, Wald $z$ and $P$, the hazard ratio $\exp(\hat{\beta}_j)$ with its delta-method SE and its Wald or profile-likelihood CI, and the likelihood-ratio omnibus $\chi^2$.
@@ -395,10 +396,10 @@ This analysis builds an empirical receiver operating characteristic (ROC) curve 
 - **Options and defaults:**
   - `ci_method`: `de_long` (default; the nonparametric structural-components variance of DeLong et al. 1988) or `hanley_mc_neil` (the exponential approximation of Hanley & McNeil 1982).
 - **Reported outputs:**
-  - **Summary** (`roc-summary`): AUC, SE, the `conf%` CI of the AUC, the *P* value for $\text{AUC} = 0.5$, the sample sizes $n_{\text{controls}}$ and $n_{\text{cases}}$, and the optimal cutoff with its sensitivity, specificity, and maximum Youden's $J = \text{Sens} + \text{Spec} - 1$.
+  - **Summary** (`roc-summary`): AUC, SE, the `conf%` CI of the AUC, the *P* value for $\text{AUC} = 0.5$, and the optimal cutoff with its sensitivity, specificity, and maximum Youden's $J = \text{Sens} + \text{Spec} - 1$.
   - **Curve Coordinates** (`roc-coordinates`): a threshold table (Cutoff, Sensitivity, Specificity, 1 - Specificity, Youden J, PPV, NPV, LR+) and the curve points for plotting.
-- **Diagnostic checks:** The checklist flags $\text{AUC} < 0.5$; the analysis assumes that higher values indicate cases. It warns when $n_{\text{controls}} < 2$ or $n_{\text{cases}} < 2$. In that situation CurveBook replaces the DeLong variance with the Hanley–McNeil SE, a Wilson score CI, and an exact Mann–Whitney $U$ *P* value.
-- **Edge cases and limits:** Ties at a threshold are handled with midpoint ranks. LR+ is left blank when $\text{Specificity} = 1$. Both the controls and the cases need at least one finite value.
+- **Diagnostic checks:** The checklist reports the sample sizes ($n_{\text{controls}}$ and $n_{\text{cases}}$) and flags $\text{AUC} < 0.5$ (the analysis assumes higher values indicate cases). It warns when $n_{\text{controls}} < 2$ or $n_{\text{cases}} < 2$ (under `hanley_mc_neil`) or when complete separation yields $\text{SE} = 0$; in those cases CurveBook reports a boundary-aware Wilson score CI on $\min(n_{\text{controls}}, n_{\text{cases}})$ and a Mann–Whitney $U$ *P* value.
+- **Edge cases and limits:** Ties at a threshold are handled with midpoint ranks. LR+ is left blank when $\text{Specificity} = 1$. Default `de_long` requires at least 2 observations in each group (`n_controls >= 2` and `n_cases >= 2`); `hanley_mc_neil` accepts single-subject groups ($n \ge 1$).
 - **References and verification:**
   - References: DeLong, DeLong & Clarke-Pearson (1988); Hanley & McNeil (1982); Youden (1950).
   - Verified against: `R 4.5.2` and published DeLong and Hanley–McNeil benchmarks ([statistics evidence](../evidence/statistics.md)).
@@ -430,11 +431,11 @@ This analysis fits multivariable generalized linear models from three families: 
     - Predictions with CIs and PIs, computed automatically for rows whose $Y$ is blank.
   - `logistic`:
     - Log-odds coefficients $\hat{\beta}_j$, SE, Wald $z$ and $P$, and odds ratios $\exp(\hat{\beta}_j)$ with delta-method SEs and Wald or profile-likelihood CIs.
-    - Fit statistics: the likelihood-ratio $\chi^2$ and $P$, McFadden, Nagelkerke, and Tjur pseudo-$R^2$, AIC, AICc, and the Hosmer–Lemeshow $\chi^2$, *P*, and calibration bins (`glm-logistic-calibration`).
+    - Fit statistics: the likelihood-ratio $\chi^2$ and $P$, McFadden, Nagelkerke, and Tjur pseudo-$R^2$, AIC, AICc, BIC, and the Hosmer–Lemeshow $\chi^2$, *P*, and calibration bins (`glm-logistic-calibration`).
     - The ROC curve (`glm-logistic-roc`) and AUC, the parameter correlation matrix (`glm-logistic-correlation`), influence diagnostics (`glm-logistic-diagnostics`), predicted probabilities for new rows, and a classification table at `classification_cutoff`.
   - `poisson`:
-    - Log-rate coefficients $\hat{\beta}_j$, SE, Wald $z$ and $P$, and incidence rate ratios $\exp(\hat{\beta}_j)$ with delta-method SEs and Wald or profile-likelihood CIs (optionally scaled for quasi-Poisson dispersion).
-    - Fit statistics: residual deviance, the Pearson dispersion $\chi^2 / \text{df}$, the likelihood-ratio $\chi^2$ and $P$, McFadden pseudo-$R^2$, AIC, and AICc.
+    - Log-rate coefficients $\hat{\beta}_j$, SE, Wald $z$ and $P$, and incidence rate ratios $\exp(\hat{\beta}_j)$ with delta-method SEs and Wald or profile-likelihood CIs. Under `quasi_poisson`, SEs scale by $\sqrt{\hat{\phi}}$ and term tests switch from normal $z$ to Student-$t$ ($\text{df} = n - p$); under `robust_sandwich`, HC1 sandwich SEs are used and profile-likelihood CIs fall back to Wald.
+    - Fit statistics: residual deviance, the Pearson dispersion $\chi^2 / \text{df}$, the likelihood-ratio $\chi^2$ and $P$ (or dispersion-scaled deviance *F* test under `quasi_poisson`), McFadden pseudo-$R^2$, and AIC, AICc, and BIC (reported as QAIC, QAICc, and QBIC with $K = p + 1$ under `quasi_poisson`).
     - The parameter correlation matrix (`glm-poisson-correlation`), influence and deviance diagnostics (`glm-poisson-diagnostics`), and predicted rates for new rows.
 - **Diagnostic checks:** The checklist flags rank-deficient or aliased (collinear) columns found by SVD, high multicollinearity (`VIF > 5` and `VIF > 10`), and non-normal residuals in Gaussian models (Shapiro–Wilk). It also reports Albert–Anderson separation during logistic IRLS, overdispersion or convergence problems in Poisson models, and rows omitted because they were incomplete.
 - **Edge cases and limits:**
@@ -471,7 +472,7 @@ This analysis groups several multivariate methods: exploratory principal compone
   - Clustering: **Summary** and **Parameters and CIs** report cluster centroids, cluster assignments, the within-cluster sum of squares (WCSS), and the mean silhouette. **Diagnostics** reports the linkage merge schedule, the silhouettes at each cut, and the cophenetic $r$. **Covariance Matrix** holds the full distance and cophenetic matrices when $n$ is small enough to display.
   - Multiple imputation: pooled means and, optionally, pooled OLS coefficients with pooled SE, *t*, *P*, `conf%` Barnard–Rubin CIs, and the fraction of missing information (FMI).
 - **Diagnostic checks:** The checklist notes when the full matrices are omitted for a large clustering table (the cophenetic $r$ and the linkage tree are kept). It also reports cluster separation quality (`silhouette >= 0.25`), how many components the Kaiser or parallel-analysis rule retained, and whether the imputation converged.
-- **Edge cases and limits:** Correlation matrices use pairwise complete cases. A pair with $n < 3$ or zero variance gets `NaN` and is left out of the Benjamini–Hochberg family. PCA, clustering, and MICE need complete, finite cases and reject pre-summarized subcolumns.
+- **Edge cases and limits:** Correlation matrices use pairwise complete cases. A pair with $n < 3$ or zero variance gets `NaN` and is left out of the Benjamini–Hochberg family. PCA and clustering require complete, finite cases; MICE imputes missing cells across incomplete rows. All three reject pre-summarized subcolumns.
 - **References and verification:**
   - References: Hotelling (1933) & Jolliffe (2002); Horn (1965); Pearson (1896); Fisher (1921); Spearman (1904); Kendall (1938, 1945); Lloyd (1982); Arthur & Vassilvitskii (2007); Rousseeuw (1987); Lance & Williams (1967); Ward (1963); Murtagh & Legendre (2014); Rubin (1987); Barnard & Rubin (1999); van Buuren & Groothuis-Oudshoorn (2011).
   - Verified against: `R 4.5.2` (`prcomp`, `hclust`, and `pt`/`qt` for Rubin pooling) ([statistics evidence](../evidence/statistics.md)).
@@ -484,7 +485,7 @@ Simple linear regression fits the ordinary least-squares line $Y = \beta_0 + \be
 
 - **Commands and aliases:** Run [`analysis.run`](../commands.md) or `fit.run` with `linear` (the preferred name), `simple_linear`, `linear_regression`, `deming`, or `deming_regression`.
 - **Options and defaults:**
-  - `deming_model_ii`: boolean (default `false`). `deming_error` sets the Model II error-variance model: `EqualError` (orthogonal regression, $\lambda = 1.0$), `{"StandardDeviations": {"sd_x": ..., "sd_y": ...}}`, or `{"VarianceRatio": {"lambda": ...}}`. Deming SEs come from the leave-one-out jackknife.
+  - `deming_model_ii`: boolean (default `false`). `deming_error` sets the Model II error-variance model: `EqualError` (orthogonal regression, $\lambda = \sigma_x^2 / \sigma_y^2 = 1.0$), `{"StandardDeviations": {"sd_x": ..., "sd_y": ...}}`, or `{"VarianceRatio": {"lambda": ...}}` ($\lambda = \sigma_x^2 / \sigma_y^2$). Deming SEs come from the leave-one-out jackknife.
   - `force_through_origin`: boolean (default `false`). When `true`, $\beta_0 = 0$ and $\text{df} = n - 1$. The more general `fixed_point` takes an optional `[x0, y0]` and constrains the line to $Y - y_0 = \beta_1 (X - x_0)$.
   - `standard_addition`: boolean (default `false`). When `true`, the analysis reports the unknown concentration $-\hat{X}_{\text{int}}$ with negated Fieller limits.
   - `extend_line_to_x_intercept`: boolean (default `false`). When `true`, the plotted regression line is extended to $Y = 0$.
@@ -492,13 +493,13 @@ Simple linear regression fits the ordinary least-squares line $Y = \beta_0 + \be
   - `interpolate_unknowns`: boolean that turns on forward prediction ($X$ to $Y$) and exact Fieller inverse calibration ($Y$ to $X$).
   - `x_range_filter`: an optional inclusive `[x_min, x_max]` filter on the predictor. Related plot settings are `plot_x_min`, `plot_x_max`, and `plot_segments` (default `100`, maximum `10,000`).
 - **Reported outputs:**
-  - **Summary:** slope, intercept, $1/\text{slope}$, $X$-intercept, their SEs and `conf%` CIs, $R^2$, Pearson $r$, $S_{y.x}$, $\text{RSS}$, $F$, *P*, a Wald–Wolfowitz runs test along $X$, and a lack-of-fit *F* test based on replicates.
-  - **Model Comparison:** ANCOVA tests of equal slopes and of equal elevations across datasets.
+  - **Summary:** slope and intercept with their SEs and `conf%` *t*-based CIs, $X$-intercept with its exact Fieller confidence set (no SE), $1/\text{slope}$ (point estimate only), $R^2$, Pearson $r$, $S_{y.x}$, $\text{RSS}$, $F$, *P*, a Wald–Wolfowitz runs test along $X$, and a lack-of-fit *F* test based on replicates.
+  - **Model Comparison:** ANCOVA tests of equal slopes and of equal elevations across datasets (the equal-elevations test is omitted when the equal-slopes test is significant at $P < 0.05$).
   - **Interpolated Unknowns:** `Interpolated X` and `Interpolated Y` predictions, and the curve bands.
 - **Diagnostic checks:** The checklist notes the error-variance ratio ($\lambda$) assumed by Deming regression, nonlinearity detected by the runs test, the replicate lack-of-fit result, and points excluded by the range filter.
 - **Edge cases and limits:**
   - The analysis fails with insufficient data when $n \le 2$, or when $n \le 1$ if the line is forced through the origin.
-  - It rejects non-finite points, zero variance in $X$, and pre-summarized inputs, because it needs raw pairs.
+  - It rejects non-finite points and zero variance in $X$. Simple linear regression accepts pre-summarized `(Mean, SD/SEM, N)` inputs; Deming regression rejects pre-summarized inputs because it needs raw pairs.
   - When `slope == 0` or the Deming jackknife variance collapses, the $X$-intercept and $1/\text{slope}$ are omitted.
 - **References and verification:**
   - References: Deming (1943); Linnet (1990); Fieller (1954); Zar (2010) ANCOVA.
@@ -531,11 +532,11 @@ This analysis fits built-in models ([Parametric Equations Registry](registry/equ
   - Uncertainty, output, and diagnostics:
     - `profile_likelihood_ci` (default `true`), `show_standard_errors`, `identify_unstable_parameters`, and `identifiability_mode` (`IdentifyUnstableParameters`, `IdentifyAmbiguousFits`, or `ReportAll`).
     - Quality alerts and summaries: `flag_r_squared_below`, `fit_flag_rules`, `summary_parameter`, `create_summary_graph`, and `output_significant_digits`.
-    - Optional outputs and tests: `confidence_bands`, `prediction_bands`, `interpolate_unknowns`, `replicates_lack_of_fit_test`, `normality_of_residuals`, `homoscedasticity_test`, `emit_residuals_tab`, and `emit_covariance_tab`.
+    - Optional outputs and tests: `confidence_bands`, `prediction_bands`, `interpolate_unknowns`, `replicates_lack_of_fit_test`, `normality_of_residuals`, `homoscedasticity_test`, `emit_extra_gof` (default `false`), `emit_residuals_tab`, and `emit_covariance_tab`.
   - Model comparison: `comparison` (`extra_sum_of_squares_f`, `aicc`, or `likelihood_ratio_test`), `comparison_question` (`AlternativeEquation`, `ParameterInvarianceAcrossDatasets`, `SingleGlobalCurveVsSeparate`, or `ParameterEqualsTheoretical`), `comparison_method`, `prefer_well_defined_fit`, `alternative_equation_id`, and `shared_parameter_comparison`.
 - **Reported outputs:**
   - **Parameters and CIs:** estimates, SEs, Venzon–Moolgavkar profile-likelihood or Wald CIs (including open bounds), the dependency $R^2_j$, Hougaard's $|g_1|$, and notes on each parameter. Derived quantities (`EC50`, `KB`, `t_half`, `Span`, and analytical inflection points) are reported with SEs and CIs propagated by monotone transformation or by the delta method.
-  - **Summary:** $N$, $K_{\text{free}}$, df, unweighted $R^2$, adjusted $R^2$, the Willett–Singer weighted $R^2$, `rss`, `weighted_ss`, `RMSE`, and $S_{y.x}$ (or `RSDR`). Under `poisson_deviance` it adds the Poisson negative log-likelihood, deviance, pseudo-$R^2$, and dispersion. It also reports $\text{AIC}_c$, $\text{BIC}$, the runs test, the replicate lack-of-fit test, residual normality tests, and the Spearman test of homoscedasticity.
+  - **Summary:** $N$, $K_{\text{free}}$, df, unweighted $R^2$, `rss`, `weighted_ss`, and $S_{y.x}$ (or `RSDR`). Enabling `emit_extra_gof` (off by default) adds adjusted $R^2$, `RMSE`, and the Willett–Singer weighted goodness-of-fit rows to the table (`AdjR2`, `RMSE`, and `WeightedR2` remain available as linkable scalars). Under `poisson_deviance` it adds the Poisson negative log-likelihood, deviance, pseudo-$R^2$, and dispersion. It also reports $\text{AIC}_c$, $\text{BIC}$, the runs test (one-sided for too few runs, dropping zero residuals, exact for small samples and continuity-corrected normal for large samples), the replicate lack-of-fit test, residual normality tests, and the Spearman test of homoscedasticity.
   - Additional tabs: **Residuals**, **Covariance Matrix**, **Model Comparison**, **Interpolated Unknowns** (`Interpolated Mean X` and `Interpolated Replicates`, with `Extrapolated` flags), and **Diagnostics** (`fit_auc`; see [Uncertainty and diagnostics](fitting.md#uncertainty-and-diagnostics)).
 - **Diagnostic checks:** Under `robust_cauchy`, the parametric covariance, CIs, and bands are deliberately omitted. A fit is flagged as ambiguous or unstable when the Jacobian is rank-deficient, when a dependency exceeds `0.9999`, or when a profile-likelihood bound reaches a plateau. The checklist also warns when `Dependency > 0.99`, when $|g_1| > 1.0$, and when $R^2$ falls below the chosen threshold.
 - **Edge cases and limits:** On [pre-summarized XY subcolumns](tables.md#subcolumn-modes) (Mean/SD/N, Mean/SEM/N, Mean/%CV/N), the fit uses the exact sufficient statistics. Custom equations have strict limits: `4,096` AST nodes and `50,000` ODE steps per point (see [Custom DSL and ODE caps](fitting.md#custom-dsl-and-ode)).
@@ -551,13 +552,13 @@ This analysis treats one or more numeric columns of raw *P* values $p \in [0.0, 
 
 - **Commands and aliases:** Run [`analysis.run`](../commands.md) or `stats.pvalueStack` with `pvalue_stack` (the preferred name), `stats.pvalue_stack`, `p_value_stack`, `pvalues`, `pvaluestack`, or `stats.pvaluestack`.
 - **Options and defaults:**
-  - `method`: `benjamini_hochberg_fdr` (default), `bonferroni`, `holm_bonferroni`, `sidak`, `holm_sidak`, `two_stage_bky_fdr` (or `bky`, `benjamini_krieger_yekutieli`), or `benjamini_yekutieli_fdr`.
+  - `method`: `benjamini_hochberg_fdr` (default), `bonferroni`, `holm_bonferroni`, `sidak`, `holm_sidak`, `two_stage_bky_fdr` (or `bky`, `benjamini_krieger_yekutieli`), or `benjamini_yekutieli_fdr`. Methods `sidak`, `holm_sidak`, BH, and BKY assume independent (or positively dependent) tests; `bonferroni`, `holm_bonferroni`, and BY allow arbitrary dependence.
   - `threshold`: the error-rate threshold ($\alpha$ for FWER methods, $Q$ for FDR methods), strictly inside $(0.0, 1.0)$ (default `0.05`).
   - `column`: an optional 0-based column index, used when `selected_data_sets` is omitted.
 - **Reported outputs:**
   - **Summary** (`pvalue-stack-summary`): the method, the error-rate family (`FWER` or `FDR`), the threshold, the number of valid *P* values $m$, the numbers of discoveries and non-discoveries, the fraction of discoveries, the number of skipped cells, the smallest raw *P* value, and the smallest adjusted *P* or *q* value. Scalars that other analyses can link to are `InputCount`, `Discoveries`, `MinRawP`, `MinAdjustedP`, `Threshold`, `TotalInputCount`, and `TotalDiscoveries`.
   - **Multiple Comparisons** (`pvalue-stack-adjusted`): for each value, the row label, the 1-based row index, the competition rank, the raw *P* value, the adjusted *P* or *q* value, and `Discovery?`.
-- **Diagnostic checks:** The checklist states whether the chosen method assumes independent tests (`sidak`, `holm_sidak`, BH, BKY) or allows arbitrary dependence (`bonferroni`, `holm_bonferroni`, BY). It also lists text cells that were ignored.
+- **Diagnostic checks:** The checklist confirms that all included *P* values lie in $[0, 1]$, reports the discovery count at the chosen threshold and method, and lists any non-numeric text cells that were ignored.
 - **Edge cases and limits:** The analysis rejects values outside $[0.0, 1.0]$, non-finite numbers, and pre-summarized subcolumns, and it requires `threshold` to lie strictly inside $(0.0, 1.0)$. Blank and excluded cells are skipped. Exact ties keep equal ranks, and the adjusted values stay monotone.
 - **References and verification:**
   - References: Bonferroni (1936) & Dunn (1961); Holm (1979); Šídák (1967); Holland & Copenhaver (1987); Benjamini & Hochberg (1995); Benjamini & Yekutieli (2001); Benjamini, Krieger & Yekutieli (2006).
@@ -575,16 +576,16 @@ Power analysis plans sample sizes ($n_1$, $n_2$, $N$) before a study, computes t
   - `solve_target`: `sample_size` (default), `power`, or `detectable_effect`.
   - `tail_mode`: `two_sided`, `one_sided_greater`, or `one_sided_less`. One-sided tests are not allowed for `one_way_anova` and `chi_square`, which have no direction.
   - `alpha` lies in $(0, 1)$ (default `0.05`). `target_power` lies in $(0, 1)$ and is used when solving for `sample_size` or `detectable_effect`. Further options are `sample_size`, `sample_size_group2`, and `allocation_ratio` ($k = n_2 / n_1 > 0$).
-  - `effect`: either a standardized effect (`d`, `d_z`, `f`, `h`, `w`, `r`, `r_squared`, or `f_squared`) or raw inputs (means and SD; proportions $p_1$ and $p_2$; or a regression slope with $\sigma_x$ and $\sigma_\varepsilon$).
+  - `effect`: either a standardized effect (`d`, `d_z`, `f`, `h`, `w`, `r`, `r_squared`, `f_squared`, or hazard ratio `HR` for `log_rank_survival`) or raw inputs (means and SD; proportions $p_1$ and $p_2$; or a regression slope with $\sigma_x$ and $\sigma_\varepsilon$).
   - Options for particular families:
     - `num_groups` ($\ge 2$, for ANOVA) and `chi_square_df`.
     - `two_proportions_mode`: `PooledNullUnpooledAlt`, `Unpooled`, or `CohensH`, with `continuity_correction`.
     - `correlation_method`: `FisherZ`, `FisherZWithTCrit`, `ExactTTransform`, or `ConditionalSlopeT`.
     - The optional `info_sheet_id`.
 - **Reported outputs:**
-  - **Summary** (`power-summary`): the family, solve target, tail mode, $\alpha$, target power, the standardized and raw effects, the integer sample sizes $n_1$, $n_2$, and $N_{\text{total}}$, and `achieved_power`. It also reports `continuous_n`, `power_at_continuous_n`, the denominator df, the critical value, the noncentrality $\lambda$, and implied quantities ($p_2$, Cohen's $h$, $R^2$).
+  - **Summary** (`power-summary`): the family, solve target, tail mode, $\alpha$, target power, the standardized and raw effects, the integer sample sizes $n_1$, $n_2$, and $N_{\text{total}}$, and `achieved_power`. It also reports `continuous_n`, `power_at_continuous_n`, the denominator df (when applicable), the critical value, the noncentrality $\lambda$, implied quantities ($p_2$, Cohen's $h$, $R^2$), and for `log_rank_survival`, the survival power method, required events ($D$), and pooled event probability.
   - **Multiple Comparisons** (`power-sensitivity`): a sensitivity grid over $(\alpha, 1 - \beta, \text{effect})$.
-  - **Curve Coordinates** (`power-curve`): coordinates of power against $N$, a curve overlay, and a table that other analyses can use as input.
+  - **Curve Coordinates** (`power-curve`): coordinates of power against $N$, and an analyzable XY table that other analyses can use as input.
 - **Diagnostic checks:** The checklist notes how much rounding `continuous_n` up to the integer `n_per_group` raises the power, whether the result rests on an exact or an asymptotic distribution, and any effect size outside its valid range.
 - **Edge cases and limits:** The calculations use noncentral $t$, $F$, and $\chi^2$ distribution functions that stay accurate in the tails, with Brent–Dekker root finding. Solving for sample size fails when the effect is zero or when $p_1 = p_2$. `r_squared` must lie in $[0, 1)$, and proportions must lie in $[0, 1]$.
 - **References and verification:**
@@ -604,7 +605,7 @@ This analysis fits a binary logistic regression with one predictor, $\ln\!\left(
   - `classification_cutoff`: a threshold in $(0, 1)$ (default `0.5`).
   - `plot_x_min`, `plot_x_max`, and `plot_segments` (default `100`, maximum `10,000`).
 - **Reported outputs:**
-  - **Parameters and CIs** (`parameter-estimates`): $\hat{\beta}_0$, $\hat{\beta}_1$, the odds ratios $e^{\hat{\beta}_0}$ and $e^{\hat{\beta}_1}$, and $X_{50} = -\hat{\beta}_0 / \hat{\beta}_1$, each with an asymptotic SE, an asymmetric profile-likelihood CI, and a Wald $Z$ test.
+  - **Parameters and CIs** (`parameter-estimates`): $\hat{\beta}_0$ and $\hat{\beta}_1$ each with an asymptotic SE, an asymmetric profile-likelihood CI, and a Wald $Z$ and *P* value; plus the odds ratios $e^{\hat{\beta}_0}$ and $e^{\hat{\beta}_1}$ and $X_{50} = -\hat{\beta}_0 / \hat{\beta}_1$ with their estimates and profile-likelihood CIs (SE and Wald cells are left blank for odds ratios and $X_{50}$).
   - **Summary** (`goodness-of-fit`): $N$; the numbers of events and non-events; the separation status; the deviances $D_0$ and $D_1$; the likelihood-ratio statistic $G^2 = D_0 - D_1 \sim \chi^2_1$; $\text{AIC}$, $\text{AIC}_c$, and $\text{BIC}$; the Tjur, Cox–Snell, Nagelkerke, and McFadden $R^2$; the ROC AUC with its DeLong SE and CI; and the classification accuracy, sensitivity, and specificity.
   - **Curve Coordinates** (`roc-curve`), the optional **Interpolated Unknowns** tab (`row-classification`), and the sigmoid curve overlay.
 - **Diagnostic checks:** The analysis detects collinearity (constant $X$), complete separation, and quasi-complete separation and reports them explicitly instead of returning diverging estimates. It warns when the less frequent outcome has fewer than 10 events.
@@ -622,18 +623,18 @@ This analysis draws a smooth curve through XY data without assuming a parametric
 - **Commands and aliases:** Run [`analysis.run`](../commands.md) or `transform.run` with `fit_spline_lowess` (the preferred name), `spline_lowess`, `spline`, `cubic_spline`, `natural_cubic_spline`, `akima`, `akima_subspline`, `smoothing_spline`, `lowess`, `point_to_point`, or `fit.spline_lowess`.
 - **Options and defaults:**
   - `method`: `natural_cubic_spline` (default), `akima_subspline`, `smoothing_spline`, `lowess`, or `point_to_point`.
-  - `segment_count`: the number of polyline vertices, in `[2, 10000]` (default `200`). LOWESS automatically uses at least $4N$ segments.
+  - `segment_count`: the number of polyline vertices, in `[2, 10000]` (default `200`). LOWESS automatically uses at least $4N$ vertices, capped at `10,000`.
   - `smoothing_knots` or `smoothing_df`: for Reinsch smoothing splines, either the number of knots ($\ge 2$) or the effective degrees of freedom ($\text{df} = \text{tr}(S_\lambda) \in [2, G]$).
   - `lowess_preset` (`coarse` = `0.75`, `medium` = `0.50` (the default), or `fine` = `0.25`), the optional `lowess_fraction` in `(0, 1]`, and `lowess_robustness_iters` (default `3`, maximum `20`).
   - `plot_x_min` and `plot_x_max`: optional explicit bounds for evaluating the curve.
   - `emit_curve_coordinates_tab`: boolean (default `false`). Adds a tab of the sampled `(X, Y)` vertices.
   - `interpolate_unknowns`: boolean (default `false`). Predicts $Y$ from $X$, and finds $X$ from $Y$ by solving $S(x) = y_{\text{unk}}$.
 - **Reported outputs:**
-  - **Summary** (`summary`): the method, the number of active points $N$, the number of distinct $X$ knots $G$, the vertex count, the domain bounds, RSS, and RMSE. For a smoothing spline it adds the effective $\text{df}$ and $\lambda$; for LOWESS, the span $f$ and the number of robustness passes. Scalars that other analyses can link to are `n_points`, `distinct_x`, `segments`, `rss`, `rmse`, `effective_df`, `smoothing_lambda`, and `lowess_span`.
+  - **Summary** (`summary`): the method, the number of active points $N$, the number of distinct $X$ knots $G$, the vertex count, the domain bounds, RSS, and RMSE ($\sqrt{\text{RSS} / N}$ over all $N$ active points). For a smoothing spline it adds the effective $\text{df}$ and $\lambda$ (at the linear limit $\text{df} = 2$, the table shows `Infinity (linear limit)` and the `smoothing_lambda` scalar is omitted); for LOWESS, the span $f$ and the number of robustness passes. Scalars that other analyses can link to are `n_points`, `distinct_x`, `segments`, `rss`, `rmse`, `effective_df`, `smoothing_lambda`, and `lowess_span`.
   - **Curve Coordinates** (`curve-coordinates`, optional): the sampled `(X, Y)` vertices of the curve for each dataset.
-  - **Interpolated Unknowns** (`interpolated-unknowns`, optional): forward and inverse predictions, with a note when a non-monotonic curve crosses the target value more than once.
+  - **Interpolated Unknowns** (`interpolated-unknowns`, optional): forward predictions (out-of-domain $X$ values are left blank as `Out of domain` without extrapolating) and inverse predictions (when a non-monotonic curve crosses the target value more than once, the smallest $X$ root is placed in the value cell and all crossings are listed in Status).
 - **Diagnostic checks:** The checklist warns when `lowess` runs on fewer than 20 active points and mentions the spline methods as alternatives for small samples.
-- **Edge cases and limits:** For splines, Akima curves, and point-to-point curves, tied $X$ values are collapsed to `(x_g, mean y_g)`. For Reinsch smoothing splines, they are collapsed to means weighted by multiplicity. The analysis rejects non-finite inputs, fewer than 2 distinct $X$ values, spans or df outside their valid ranges, and tables that are not XY.
+- **Edge cases and limits:** For splines, Akima curves, and point-to-point curves, tied $X$ values are collapsed to `(x_g, mean y_g)`. For Reinsch smoothing splines, they are collapsed to means weighted by multiplicity. On pre-summarized XY tables, only the row means are used. The analysis rejects non-finite inputs, fewer than 2 distinct $X$ values, spans or df outside their valid ranges, and tables that are not XY.
 - **References and verification:**
   - References: de Boor (1978); Akima (1970); Reinsch (1967); Hutchinson & de Hoog (1985); Cleveland (1979); Brent (1973).
   - Verified against: `R 4.5.2` (`stats::splinefun(..., method="natural")`, `stats::smooth.spline`, `stats::lowess`) and analytical benchmarks for Akima overshoot at a step ([curve-fitting evidence](../evidence/curve-fitting.md)).
@@ -683,7 +684,7 @@ The `X` values must be finite numbers in the units you want the area expressed i
   - `NetAreaSe` applies only to the signed `Net Area`. It is computed only when `independent_time_points` is `true` and every contributing knot has a finite SE (from $n \ge 2$ replicates or from parametric summary subcolumns). Otherwise `NetAreaSe` stays blank, and a diagnostic note either explains the independence assumption or names the knots with $n = 1$.
   - Peak detection runs on the clipped curve over `[Start X, End X]`, relative to the resolved baseline. Every peak therefore lies inside `[Start X, End X]`, and peaks are filtered by `min_peak_height` and `min_area_fraction`.
 - **Reported outputs:**
-  - **Summary** (`auc-summary`): Start X, End X, Span, N Points, Baseline, Positive Area, Negative Area, Net Area, Total Area, Net Area SE (Bailer, indep.), Peak Count, Peak X, Peak Y, and Status.
+  - **Summary** (`auc-summary`): Start X, End X, Span, N Points, Baseline, Positive Area, Negative Area, Net Area, Total Area, Net Area SE (Bailer, indep.), Peak Count, Peak X, Peak Y (for the tallest qualifying peak, breaking ties by largest area and then earliest $X$), and Status.
   - **Descriptive Summary** (`auc-peaks`, when any peak qualifies): Series, Peak #, Peak X, Peak Y, Height Above Baseline, Start X, End X, Area, and Area Fraction.
   - Scalars (keyed by dataset index): `PositiveArea`, `NegativeArea`, `NetArea`, `TotalArea`, and `NetAreaSe` (when computed).
   - Analyzable table: a Multiple Variables sheet (Series, Start X, End X, Span, N Points, Baseline, Positive Area, Negative Area, Net Area, Total Area, Net Area SE) that can feed further analyses or `table.importPlateMap` (`source.value_column`).
@@ -706,10 +707,10 @@ Row statistics collapse the active replicates in each row into a total, a mean (
 - **Commands and aliases:** Run [`analysis.run`](../commands.md) or `transform.run` with `row_statistics` (the preferred name), `row_stats`, or `transform.row_statistics`.
 - **Options and defaults:**
   - `summary`: `mean_sd`, `mean_sem`, `mean_cv`, `mean_ci`, `mean_min_max`, `median_quartiles`, `median_min_max`, `median_percentiles`, `geometric_mean_sd`, `geometric_mean_ci`, or `total`.
-  - `upper_percentile`: with `summary: "median_percentiles"`, a custom upper quantile $p_{\text{hi}} \in (50.0, 100.0)$, paired with the symmetric lower quantile $100 - p_{\text{hi}}$.
+  - `upper_percentile`: with `summary: "median_percentiles"`, a custom upper quantile $p_{\text{hi}} \in (50.0, 100.0)$ (default `90`), paired with the symmetric lower quantile $100 - p_{\text{hi}}$ (`10` by default).
 - **Reported outputs:**
-  - **Summary** and an **Analyzable Data** table that other analyses can use. The table keeps the row labels and $X$ coordinates and adds the row summaries and the number of active replicates $N$.
-- **Diagnostic checks:** Excluded and blank replicate cells are skipped. In rows that contain non-positive values, the geometric summaries are left blank and a diagnostic note explains why.
+  - **Summary** and an **Analyzable Data** table that other analyses can use. The table keeps the row labels and $X$ coordinates and adds the row summaries and the number of active replicates $N$. `mean_ci` and `geometric_mean_ci` report two-sided Student-$t$ CIs ($\text{df} = N - 1$) at the analysis confidence level (blank for $N < 2$). `median_quartiles` uses Hyndman–Fan Type-6 quartiles, whereas `median_percentiles` uses Type-7 quantiles. `mean_min_max` and `median_min_max` also emit `Range`.
+- **Diagnostic checks:** Excluded and blank replicate cells are skipped. In rows that contain non-positive values, the geometric summaries are left blank and a diagnostic note explains why. On pre-summarized subcolumns, min/max/range, custom-percentile, and geometric summaries are left blank.
 - **References and verification:**
   - References: Hyndman & Fan (1996) Type-6 and Type-7 quantile estimators; Kirkwood (1979) geometric SD factor.
   - Verified against: `R 4.5.2` offline transform oracles ([statistics evidence](../evidence/statistics.md)).
@@ -726,8 +727,8 @@ This analysis expresses each active cell as a fraction or percentage of its row 
   - `output_percent`: boolean. `true` (the default) reports percentages from $0$ to $100\%$; `false` reports fractions in $[0, 1]$.
   - `ci_method`: `none` (default), `wilson`, or `clopper_pearson`.
 - **Reported outputs:**
-  - A **Summary** tab for each selected denominator (with columns for the lower and upper binomial CI limits when CIs are turned on), and an **Analyzable Data** table that can feed further statistical analyses or graphs.
-- **Diagnostic checks:** A denominator that sums to zero is handled without producing `NaN`. When binomial CIs are requested, all counts must be non-negative.
+  - A **Summary** tab for each selected denominator (with columns for the lower and upper two-sided Wilson score — without continuity correction — or exact Clopper–Pearson CI limits at the analysis confidence level, scaled to $0\text{–}100\%$ when `output_percent` is `true`), and an **Analyzable Data** table that can feed further statistical analyses or graphs.
+- **Diagnostic checks:** A denominator that sums to zero is handled without producing `NaN`. Binomial CIs require unaveraged non-negative integer counts across the denominator basis ($0 \le k \le n, n \ge 1$); fractional, negative, pre-summarized, or multi-replicate averaged cells leave the CI columns blank with an explanatory footnote rather than failing.
 - **References and verification:**
   - References: Wilson (1927); Clopper & Pearson (1934).
   - Verified against: `R 4.5.2` offline transform oracles ([statistics evidence](../evidence/statistics.md)).
@@ -745,10 +746,11 @@ This analysis computes the numerical first or second derivative of a curve, its 
     - `{"CumulativeIntegral": {"baseline": 0.0}}`.
     - `{"SmoothSavitzkyGolay": {"window": 5, "order": 2}}`.
     - `{"SmoothMovingAverage": {"window": 3}}`.
-    - `{"SmoothLowess": {"span": 0.5}}`.
+    - `{"SmoothLowess": {"span": 0.5, "robustness_iters": 3}}` (`robustness_iters` defaults to `3`, maximum `20`).
 - **Reported outputs:**
-  - **Summary** and an **Analyzable Data** XY sheet that holds the differentiated, integrated, or smoothed curves. You can graph the sheet directly or pass it on to a regression or an AUC analysis.
-- **Diagnostic checks:** Numerical differentiation rejects duplicate $X$ values. The analysis also checks that a Savitzky–Golay window is odd and larger than the polynomial order ($w > \text{order}$), and that a LOWESS span lies in $(0, 1]$.
+  - **Summary** (`curve-calculus-summary`): `Operation`, `N Points`, `Start X`, `End X`, `Min Y`, `Max Y`, and `End Y`, plus linkable scalars `PointCount`, `MinY`, `MaxY`, and `EndY`.
+  - **Curve Values** (`curve-calculus-values`, preview capped at the first `10,000` rows) and an **Analyzable Data** XY sheet holding the full differentiated, integrated, or smoothed curves. You can graph the sheet directly or pass it on to a regression or an AUC analysis.
+- **Diagnostic checks:** Replicate and pre-summarized rows are collapsed to row means before computing the operation. Numerical differentiation rejects duplicate $X$ values, whereas cumulative integration starts at $(x_0, 0.0)$ and collapses tied $X$ values. The analysis also checks that a Savitzky–Golay window is odd and larger than the polynomial order ($w > \text{order}$), and that a LOWESS span lies in $(0, 1]$.
 - **References and verification:**
   - References: Savitzky & Golay (1964); Gorry (1990); Cleveland (1979); Burden & Faires (2011) shifted Lagrange differentiation.
   - Verified against: `R 4.5.2` offline transform oracles ([statistics evidence](../evidence/statistics.md)).
@@ -775,8 +777,9 @@ Fits that are flagged or did not converge can be excluded. The results are summa
   - `hit_rules`: threshold rules that classify each retained iteration as a hit or not a hit (for example, $P < 0.05$ for empirical power, or a rule that checks CI coverage).
   - `exclude_flagged_fits`: boolean. When set, CurveBook applies `fit_flag_rules.exclude_flagged_from_summary` and leaves ambiguous or non-converged nonlinear fits out of the summary distributions.
 - **Reported outputs:**
-  - Summary tabs (`mc-summary-all`, `mc-summary-hits`, `mc-summary-not-hits`): the numbers of retained, flagged, hit, and non-hit iterations; the hit rate as a percentage; and, for each tracked scalar, the mean, SD, median, IQR, minimum, and maximum.
-  - Per-iteration table and **Analyzable Data**: the tracked scalar values and hit status of every iteration, available for histograms, normality checks, or distribution plots.
+  - **Overview** (`mc-overview`): the numbers of retained, flagged, hit, and non-hit iterations; the hit rate as both a proportion and a percentage; and a two-sided Wilson score confidence interval for the hit rate (%) at the analysis confidence level.
+  - Summary tabs (`mc-summary-all`, `mc-summary-hits`, `mc-summary-not-hits`): for each tracked scalar, `N`, `Mean`, `SD`, `SEM`, `Median`, `Q1`, `Q3`, `IQR`, `Min`, `Max`, `2.5%`, and `97.5%` (computed with Hyndman–Fan Type-6 quantiles).
+  - Per-iteration preview tabs (`mc-iterations-all`, `mc-iterations-hits`, `mc-iterations-not-hits`) and **Analyzable Data**: the tracked scalar values and hit status of each iteration, available for histograms, normality checks, or distribution plots.
 - **Diagnostic checks:** The analysis checks that `downstream_result_sheet_id` and `tracked_scalars` are actually linked to the upstream simulated table. It stops promptly when you cancel it, and it records iterations that were excluded as flagged or that failed, without stopping the study.
 - **References and verification:**
   - References: Robert & Casella (2004) *Monte Carlo Statistical Methods*; Motulsky & Christopoulos (2004).
@@ -828,12 +831,12 @@ One-way multivariate analysis of variance (MANOVA) tests whether the vector of m
   - `response_columns`: optional list of two or more zero-based numeric response column indices; when empty, CurveBook includes every continuous/calculated column other than `group_column`.
 - **Reported outputs:**
   - **Multivariate Tests** (`manova-multivariate`): **Pillai's trace** $V = \sum_{i=1}^{s} \lambda_i / (1 + \lambda_i)$, **Wilks' $\Lambda$** $= \prod_{i=1}^{s} (1 + \lambda_i)^{-1}$ with Rao's $F$ approximation (exact whenever $s \le 2$), **Hotelling–Lawley trace** $U = \sum_{i=1}^{s} \lambda_i$, and **Roy's largest root** $\lambda_1$ (upper bound on $F$ for $s > 1$), each with approximate or exact $F$, numerator and denominator degrees of freedom, and $P$ value.
-  - **Univariate ANOVAs** (`manova-univariate`): per-response between-group SS, within-group SS, $F$, $P$ value, and $\eta^2$.
+  - **Univariate ANOVAs** (`manova-univariate`): per-response between-group and within-group SS, df, and MS, alongside $F$, $P$ value, and $\eta^2$.
   - **Hypothesis SSCP Matrix (H)** (`manova-sscp-h`), **Error SSCP Matrix (E)** (`manova-sscp-e`), and **Group Mean Vectors** (`manova-group-means`).
   - **Scalars:** `Pillai's trace`, `Pillai F`, `Pillai num df`, `Pillai den df`, `Pillai P`, `Wilks' Lambda`, `Wilks F`, `Wilks num df`, `Wilks den df`, `Wilks P`, `Hotelling-Lawley trace`, `Hotelling-Lawley F`, `Hotelling-Lawley num df`, `Hotelling-Lawley den df`, `Hotelling-Lawley P`, `Roy's largest root`, `Roy F`, `Roy num df`, `Roy den df`, `Roy P`, `Observations`, `Groups`, `Response variables`, `Hypothesis df`, `Error df`, and per-response `Univariate F` and `Univariate P`.
 - **Diagnostic checks:** Complete-case listwise row alignment drops incomplete or excluded rows and reports the retained and omitted counts. The checklist notes the Pillai's trace omnibus decision and warns when total sample size is small relative to $g \times p$.
 - **Edge cases and limits:**
-  - Requires at least $g \ge 2$ groups, $p \ge 2$ response columns, and error degrees of freedom $\nu_e = N - g \ge p$ so that $E$ is strictly positive definite.
+  - Requires at least $g \ge 2$ groups, $p \ge 2$ response columns, and error degrees of freedom $\nu_e = N - g \ge p$ so that $E$ is strictly positive definite. When $s > 1$ and $\nu_e \le p + 1$, Hotelling–Lawley's $F$ approximation is undefined, so its `Approx. F`, `Den df`, and `P value` cells are left blank and the corresponding scalars are omitted.
   - Perfectly collinear responses or zero within-group error variance produce a clear zero-variance error instead of `NaN`.
 - **References and verification:**
   - References: Wilks (1932); Rao (1951); Pillai (1955); Rencher (2002) *Methods of Multivariate Analysis* (2nd ed., Ch. 6).
@@ -879,8 +882,8 @@ The Cochran–Mantel–Haenszel (CMH) analysis evaluates conditional independenc
   - **Scalars:** `CMH chi-square`, `CMH P`, `CMH chi-square (continuity-corrected)`, `CMH P (continuity-corrected)`, `CMH chi-square (uncorrected)`, `CMH P (uncorrected)`, `Common OR (Mantel-Haenszel)`, `SE(ln Common OR)`, `Common OR CI lower`, `Common OR CI upper`, `Breslow-Day chi-square`, `Breslow-Day-Tarone chi-square`, `Breslow-Day df`, `Breslow-Day P`, `Breslow-Day-Tarone P`, `Strata`, and `Total N`.
 - **Diagnostic checks:** The checklist flags significant heterogeneity of odds ratios across strata ($P_{\text{Tarone}} < \alpha$) as a warning so users do not over-interpret a pooled common odds ratio when effect modification is present.
 - **Edge cases and limits:**
-  - Non-integer or negative cell counts are rejected. Empty or degenerate zero-margin strata are retained in the stratum table as non-informative without dividing by zero; if pooled hypergeometric variance across all strata equals zero, the analysis returns a clear zero-variance error.
-  - When only one informative stratum is available, Breslow–Day homogeneity is omitted because $\text{df} = 0$.
+  - Non-integer or negative cell counts are rejected. Completely empty strata (total count 0) are skipped; non-empty zero-margin strata are retained in the stratum table as non-informative without dividing by zero. If pooled hypergeometric variance across all strata equals zero, the analysis returns a clear zero-variance error.
+  - Breslow–Day and Tarone homogeneity tests are omitted when fewer than two strata have strictly positive fitted cells (including when only one informative stratum is available) or when the pooled common odds ratio is 0 or undefined.
 - **References and verification:**
   - References: Mantel & Haenszel (1959); Breslow & Day (1980); Tarone (1985); Robins, Breslow & Greenland (1986).
   - Verified against: `R 4.5.2` `mantelhaen.test(..., correct = TRUE/FALSE)` reference oracles ([statistics evidence](../evidence/statistics.md)).

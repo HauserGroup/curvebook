@@ -73,7 +73,7 @@ fn apply_mv_formula(run: &mut WorkflowRun, col_idx: usize, formula: &str) -> Tes
 // ============================================================================
 
 #[test]
-fn r15_4_phase_a_mv_layout_and_14_locale_gate() -> TestRes {
+fn r15_4_phase_a_mv_layout_and_beta_locale_gate() -> TestRes {
     let mut h = EguiWfHarness::new(ViewportMetrics::new(1280.0, 800.0, 1.0));
     h.assert_parity_and_layout("Phase A MV/Layout initial Welcome")?;
 
@@ -107,7 +107,7 @@ fn r15_4_phase_a_mv_layout_and_14_locale_gate() -> TestRes {
     h.driver.set_viewport(ViewportMetrics::new(1440.0, 600.0, 1.0));
     h.assert_parity_and_layout("Phase A MV/Layout 1440x600")?;
     h.select_sheet(&ds_id)?;
-    h.verify_14_locales_section_9_4("Phase A MV/Layout")?;
+    h.verify_beta_locales_section_9_4("Phase A MV/Layout")?;
     Ok(())
 }
 

@@ -507,6 +507,7 @@ fn check_registry_coverage(facts: &BTreeMap<String, PageFacts>, site: &Generated
     for (page, ids, label) in [
         ("registry/commands.html", &e.engine_commands, "engine command"),
         ("registry/commands.html", &e.ui_commands, "UI command"),
+        ("registry/shortcuts.html", &e.ui_shortcuts, "keyboard shortcut"),
         ("registry/mcp-tools.html", &e.mcp_tools, "MCP tool"),
         ("registry/mcp-tools.html", &e.mcp_prompts, "MCP prompt"),
         ("registry/cli.html", &e.cli_commands, "CLI subcommand"),

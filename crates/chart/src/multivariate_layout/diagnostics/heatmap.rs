@@ -1,89 +1,26 @@
 //! Clustered heatmap diagnostic plot with perceptual colorbar and optional hierarchical dendrogram.
 
 use curvebook_doc::{
-    AnalysisKind, ClusterDistance, ClusterLinkage, ColorChannelMapping, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode,
-    HeatmapRowLabelMode, MultivariateSpec, ProjectDocument, ResultSheet, ResultStatus, ResultTab, ResultTabKind, TableArchetype, VariableRole,
+    AnalysisKind, ClusterDistance, ClusterLinkage, DataSetColumn, GraphSheet, MultivariateSpec, ProjectDocument, ResultSheet, ResultStatus,
+    ResultTab, ResultTabKind, TableArchetype, VariableRole,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, Rgba8};
 use curvebook_stats::multivariate::{DendrogramMerge, hierarchical_clustering_pairwise_complete, hierarchical_clustering_with_metrics};
-use curvebook_text::{RichText, parse_markup};
+use curvebook_text::RichText;
 
 use super::super::multivariate::cell_token;
-use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
-use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
-use crate::survival_cat::{
-    PlotMarginConfig, draw_colorbar, draw_empty_open_frame, path_line, path_move, sanitize_range, solid_stroke, text_metrics,
-    update_plot_rect_for_labels,
+use super::heatmap_grid::{
+    HeatmapCellTextStyle, HeatmapColorbarSpec, HeatmapGridSpec, cap_heatmap_dimensions, cap_matrix_dimensions, draw_heatmap_border_and_colorbar,
+    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_ramp,
 };
+use super::scatter_common::emit_empty_diagnostic;
+use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
+use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
+use crate::survival_cat::{PlotMarginConfig, draw_empty_open_frame, path_line, path_move, sanitize_range, solid_stroke, update_plot_rect_for_labels};
 
-/// Maximum vector heatmap tiles emitted per compiled scene (`GAP-02-13` OOM DoS guard).
-const MAX_HEATMAP_RENDER_CELLS: usize = 25_000;
-const MAX_HEATMAP_RENDER_ROWS: usize = 1_000;
-const MAX_HEATMAP_RENDER_COLS: usize = 250;
 /// Maximum cells for which per-cell text value annotations are rendered.
 const MAX_HEATMAP_ANNOTATED_CELLS: usize = 2_500;
-
-pub(super) fn cap_heatmap_dimensions(orig_rows: usize, orig_cols: usize, warnings: &mut Vec<ChartWarning>) -> (usize, usize, bool) {
-    if orig_rows == 0 || orig_cols == 0 {
-        return (orig_rows, orig_cols, false);
-    }
-    let mut rows = orig_rows.min(MAX_HEATMAP_RENDER_ROWS);
-    let mut cols = orig_cols.min(MAX_HEATMAP_RENDER_COLS);
-    if rows.saturating_mul(cols) > MAX_HEATMAP_RENDER_CELLS {
-        if orig_cols <= MAX_HEATMAP_RENDER_COLS && MAX_HEATMAP_RENDER_CELLS / cols >= 1 {
-            rows = (MAX_HEATMAP_RENDER_CELLS / cols).clamp_or_lo(1, MAX_HEATMAP_RENDER_ROWS);
-        } else if orig_rows <= MAX_HEATMAP_RENDER_ROWS && MAX_HEATMAP_RENDER_CELLS / rows >= 1 {
-            cols = (MAX_HEATMAP_RENDER_CELLS / rows).clamp_or_lo(1, MAX_HEATMAP_RENDER_COLS);
-        } else {
-            let scale = ((MAX_HEATMAP_RENDER_CELLS as f64) / ((rows as f64) * (cols as f64))).sqrt();
-            rows = ((rows as f64) * scale).floor().max(1.0) as usize;
-            cols = (MAX_HEATMAP_RENDER_CELLS / rows).max(1).min(cols);
-            while rows.saturating_mul(cols) > MAX_HEATMAP_RENDER_CELLS && rows > 1 {
-                rows -= 1;
-            }
-        }
-    }
-    let truncated = rows < orig_rows || cols < orig_cols;
-    if truncated {
-        warnings.push(ChartWarning::new(
-            "heatmap_cell_budget_exceeded",
-            format!(
-                "heatmap matrix ({orig_rows}x{orig_cols} = {} cells) exceeded rendering budget ({MAX_HEATMAP_RENDER_CELLS} cells); truncated to {rows}x{cols}",
-                orig_rows.saturating_mul(orig_cols),
-            ),
-        ));
-    }
-    (rows, cols, truncated)
-}
-
-/// Largest `k` with `k * k <= MAX_HEATMAP_RENDER_CELLS` and `k <= MAX_HEATMAP_RENDER_COLS` (158 for the current budget).
-fn max_square_heatmap_side() -> usize {
-    let mut k = MAX_HEATMAP_RENDER_COLS.min(MAX_HEATMAP_RENDER_ROWS);
-    while k > 1 && k.saturating_mul(k) > MAX_HEATMAP_RENDER_CELLS {
-        k -= 1;
-    }
-    k
-}
-
-/// Caps a symmetric `n x n` matrix (correlation matrix) to its leading `k x k` principal submatrix.
-///
-/// Unlike [`cap_heatmap_dimensions`], rows and columns are truncated together so cell `(i, j)`
-/// keeps meaning `r(variable i, variable j)` and the unit diagonal stays on the diagonal.
-pub(super) fn cap_symmetric_heatmap_dimension(n: usize, warnings: &mut Vec<ChartWarning>) -> (usize, bool) {
-    let k = n.min(max_square_heatmap_side());
-    let truncated = k < n;
-    if truncated {
-        warnings.push(ChartWarning::new(
-            "heatmap_cell_budget_exceeded",
-            format!(
-                "symmetric heatmap matrix ({n}x{n} = {} cells) exceeded rendering budget ({MAX_HEATMAP_RENDER_CELLS} cells); truncated to the leading {k}x{k} submatrix",
-                n.saturating_mul(n),
-            ),
-        ));
-    }
-    (k, truncated)
-}
 
 // 2a. Heatmap (+ Perceptual Colorbar + Optional Hierarchical Dendrogram)
 
@@ -119,14 +56,8 @@ impl HeatmapData {
     }
 }
 
-fn cluster_metric_labels(distance: ClusterDistance, linkage: ClusterLinkage) -> (&'static str, &'static str) {
-    let d = match distance {
-        ClusterDistance::Euclidean => "Euclidean",
-        ClusterDistance::Manhattan => "Manhattan",
-        ClusterDistance::Pearson => "Pearson",
-        ClusterDistance::Cosine => "Cosine",
-    };
-    let l = match linkage {
+pub(super) fn cluster_linkage_label(linkage: ClusterLinkage) -> &'static str {
+    match linkage {
         ClusterLinkage::Ward => "Ward",
         ClusterLinkage::Complete => "Complete",
         ClusterLinkage::Single => "Single",
@@ -134,15 +65,22 @@ fn cluster_metric_labels(distance: ClusterDistance, linkage: ClusterLinkage) -> 
         ClusterLinkage::Wpgma => "WPGMA",
         ClusterLinkage::Centroid => "Centroid",
         ClusterLinkage::Median => "Median",
+    }
+}
+
+fn cluster_metric_labels(distance: ClusterDistance, linkage: ClusterLinkage) -> (&'static str, &'static str) {
+    let d = match distance {
+        ClusterDistance::Euclidean => "Euclidean",
+        ClusterDistance::Manhattan => "Manhattan",
+        ClusterDistance::Pearson => "Pearson",
+        ClusterDistance::Cosine => "Cosine",
     };
-    (d, l)
+    (d, cluster_linkage_label(linkage))
 }
 
 pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
     let Some(mut hm) = extract_heatmap_data(graph, doc, &mut scene.warnings) else {
-        scene.warnings.push(ChartWarning::new("empty_heatmap", "no numeric matrix available for heatmap"));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        return emit_empty_diagnostic(scene, "empty_heatmap", "no numeric matrix available for heatmap");
     };
 
     let n_rows = hm.values.len();
@@ -153,9 +91,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
     }
 
     if !hm.values.iter().flatten().any(|v| v.is_some_and(f64::is_finite)) {
-        scene.warnings.push(ChartWarning::new("empty_heatmap", "no finite numeric values available for heatmap"));
-        draw_empty_open_frame(scene);
-        return Ok(());
+        return emit_empty_diagnostic(scene, "empty_heatmap", "no finite numeric values available for heatmap");
     }
 
     // Default row clustering of raw data matrices only: a symmetric correlation matrix keeps the
@@ -172,17 +108,14 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
 
     let (min_v, max_v) = heatmap_min_max(&hm.values);
     let has_neg_and_pos = min_v < 0.0 && max_v > 0.0;
-    let (ramp, dom_lo, dom_hi) = match graph.spec.multivariate.as_ref().map(|m| &m.color) {
-        Some(ColorChannelMapping::Continuous { ramp, domain_clamp, .. }) => {
-            let (lo, hi) = domain_clamp.map_or((min_v, max_v), |(a, b)| sanitize_range(a, b, (min_v, max_v)));
-            (ramp.clone(), lo, hi)
-        }
-        _ if has_neg_and_pos => {
+    let (ramp, dom_lo, dom_hi) = resolve_heatmap_ramp(graph, (min_v, max_v), || {
+        if has_neg_and_pos {
             let m = min_v.abs().max(max_v.abs()).max(1e-6);
             (ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, -m, m)
+        } else {
+            (ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, min_v, max_v)
         }
-        _ => (ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, min_v, max_v),
-    };
+    });
 
     let lbl_spec = graph.spec.heatmap_labels;
     let total_cells = n_rows.saturating_mul(n_cols);
@@ -193,35 +126,18 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
             format!("heatmap cell text annotations suppressed for {total_cells} cells (limit {MAX_HEATMAP_ANNOTATED_CELLS})"),
         ));
     }
-    let max_row_lbl_w = match lbl_spec.row_labels {
-        HeatmapRowLabelMode::RowTitles => hm.row_labels.iter().map(|l| text_metrics(l, 7.5).width_pt).fold(0.0_f64, f64::max),
-        HeatmapRowLabelMode::RowNumbers => text_metrics(&format!("{n_rows}"), 7.5).width_pt,
-        HeatmapRowLabelMode::None => 0.0,
-    };
-    let resolved_col_labels: Vec<String> = match lbl_spec.column_labels {
-        HeatmapColumnLabelMode::ColumnTitles => hm.col_labels.clone(),
-        HeatmapColumnLabelMode::ColumnLetters => (0..n_cols).map(spreadsheet_column_letters).collect(),
-        HeatmapColumnLabelMode::None => Vec::new(),
-    };
-    let max_col_lbl_w = resolved_col_labels.iter().map(|l| text_metrics(l, 7.5).width_pt).fold(0.0_f64, f64::max);
-    let col_lbl_proj_h = if lbl_spec.column_labels == HeatmapColumnLabelMode::None || resolved_col_labels.is_empty() {
-        0.0
-    } else {
-        match lbl_spec.column_angle {
-            HeatmapColumnLabelAngle::Horizontal0 => 14.0,
-            HeatmapColumnLabelAngle::Angled45 => (max_col_lbl_w * std::f64::consts::FRAC_1_SQRT_2 + 10.0).max(16.0),
-            HeatmapColumnLabelAngle::Vertical90 => (max_col_lbl_w + 10.0).max(16.0),
-        }
-    };
+
+    let label_metrics = measure_heatmap_labels(lbl_spec, &hm.row_labels, &hm.col_labels, n_rows, n_cols, 14.0, 16.0);
     let cue_extra = if has_dendro && hm.clustering_cue.is_some() { 13.0 } else { 0.0 };
-    let desired_bottom_extra = (col_lbl_proj_h + cue_extra - 10.0).max(if has_dendro && hm.clustering_cue.is_some() { 26.0 } else { 18.0 });
+    let desired_bottom_extra =
+        (label_metrics.col_lbl_proj_h + cue_extra - 10.0).max(if has_dendro && hm.clustering_cue.is_some() { 26.0 } else { 18.0 });
     let _ = update_plot_rect_for_labels(
         scene,
         &graph.spec,
         &[],
         PlotMarginConfig {
             extra_bottom_pt: desired_bottom_extra.min(scene.height_pt * 0.35),
-            extra_left_pt: crate::clamp_f64_safe(max_row_lbl_w + if has_dendro { 34.0 } else { 8.0 }, 12.0, 90.0),
+            extra_left_pt: crate::clamp_f64_safe(label_metrics.max_row_lbl_w + if has_dendro { 34.0 } else { 8.0 }, 12.0, 90.0),
             has_colorbar: true,
             suppress_y_axis_labels: true,
             ..PlotMarginConfig::default()
@@ -231,98 +147,36 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
     let r = scene.plot_rect_pt;
     let dendro_w = if has_dendro { crate::clamp_f64_safe(r.width * 0.16, 20.0, 48.0) } else { 0.0 };
     let grid = RectPt::new(r.x + dendro_w, r.y, (r.width - dendro_w).max(20.0), r.height);
-    let cell_w = grid.width / (n_cols as f64);
-    let cell_h = grid.height / (n_rows as f64);
-    let gap = if lbl_spec.cell_gap_pt.is_finite() { lbl_spec.cell_gap_pt.clamp_or_lo(0.0, (cell_w.min(cell_h) * 0.4).max(0.0)) } else { 0.0 };
-    let half_gap = gap * 0.5;
-    let cell_border = solid_stroke(Rgba8::rgba(255, 255, 255, 160), 0.5, LineDashStyle::Solid);
-    let missing_border = solid_stroke(Rgba8::rgba(170, 176, 186, 180), 0.5, LineDashStyle::Solid);
-    let missing_hatch = solid_stroke(Rgba8::rgba(150, 156, 166, 175), 0.65, LineDashStyle::Solid);
-    let denom = (dom_hi - dom_lo).abs().max(1e-12);
 
-    for (vis_row, &orig_row) in row_order.iter().enumerate() {
-        let Some(row_vals) = hm.values.get(orig_row) else { continue };
-        let y = grid.y + (vis_row as f64) * cell_h;
-        for (vis_col, &c) in col_order.iter().enumerate() {
-            let x = grid.x + (vis_col as f64) * cell_w;
-            let tile_rect = RectPt::new(x + half_gap, y + half_gap, (cell_w - gap).max(1.0), (cell_h - gap).max(1.0));
-            if let Some(val) = row_vals.get(c).copied().flatten().filter(|v| v.is_finite()) {
-                let t = crate::clamp_f64_safe((val - dom_lo) / denom, 0.0, 1.0);
-                let fill_color = ramp.sample(t);
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::rect(tile_rect),
-                    fill: Some(FillPaint::solid(fill_color)),
-                    stroke: Some(cell_border),
-                    clip: None,
-                });
-                if annotate_cells {
-                    let font_pt = crate::clamp_f64_safe(tile_rect.width.min(tile_rect.height) * 0.36, 5.5, 9.0);
-                    let ink =
-                        if Rgba8::WHITE.contrast_ratio(fill_color) >= Rgba8::BLACK.contrast_ratio(fill_color) { Rgba8::WHITE } else { Rgba8::BLACK };
-                    scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich: RichText::plain(crate::scales::format_scalar_clean(val)),
-                        anchor_pt: PointPt::new(tile_rect.x + tile_rect.width * 0.5, tile_rect.y + tile_rect.height * 0.5 + font_pt * 0.35),
-                        anchor: TextAnchor::Middle,
-                        font_size_pt: font_pt,
-                        rotation_deg: 0.0,
-                        color: ink,
-                    }));
-                }
-            } else {
-                scene.primitives.push(ScenePrimitive::Path { path: Path2D::rect(tile_rect), fill: None, stroke: Some(missing_border), clip: None });
-                let mut slash = Path2D::new();
-                path_move(&mut slash, PointPt::new(tile_rect.x, tile_rect.y + tile_rect.height));
-                path_line(&mut slash, PointPt::new(tile_rect.x + tile_rect.width, tile_rect.y));
-                scene.primitives.push(ScenePrimitive::Path { path: slash, fill: None, stroke: Some(missing_hatch), clip: None });
-            }
-        }
-        match lbl_spec.row_labels {
-            HeatmapRowLabelMode::RowTitles => {
-                let lbl = hm.row_labels.get(orig_row).map(String::as_str).unwrap_or("");
-                scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                    rich: parse_markup(lbl),
-                    anchor_pt: PointPt::new(r.x - 5.0, y + cell_h * 0.5 + 3.0),
-                    anchor: TextAnchor::End,
-                    font_size_pt: 7.5,
-                    rotation_deg: 0.0,
-                    color: Rgba8::BLACK,
-                }));
-            }
-            HeatmapRowLabelMode::RowNumbers => {
-                scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                    rich: RichText::plain(format!("{}", orig_row + 1)),
-                    anchor_pt: PointPt::new(r.x - 5.0, y + cell_h * 0.5 + 3.0),
-                    anchor: TextAnchor::End,
-                    font_size_pt: 7.5,
-                    rotation_deg: 0.0,
-                    color: Rgba8::BLACK,
-                }));
-            }
-            HeatmapRowLabelMode::None => {}
-        }
-    }
-
-    for (vis_col, lbl) in col_order.iter().filter_map(|&c| resolved_col_labels.get(c)).enumerate() {
-        let cx = grid.x + ((vis_col as f64) + 0.5) * cell_w;
-        let (anchor_pt, anchor, rotation_deg) = match lbl_spec.column_angle {
-            HeatmapColumnLabelAngle::Horizontal0 => (PointPt::new(cx, grid.bottom() + 11.0), TextAnchor::Middle, 0.0),
-            HeatmapColumnLabelAngle::Angled45 => (PointPt::new(cx + 2.0, grid.bottom() + 6.0), TextAnchor::End, -45.0),
-            HeatmapColumnLabelAngle::Vertical90 => (PointPt::new(cx + 2.5, grid.bottom() + 6.0), TextAnchor::End, -90.0),
-        };
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: parse_markup(lbl),
-            anchor_pt,
-            anchor,
-            font_size_pt: 7.5,
-            rotation_deg,
-            color: Rgba8::BLACK,
-        }));
-    }
+    let cell_h = draw_heatmap_tiles_and_labels(
+        scene,
+        &HeatmapGridSpec {
+            grid,
+            row_label_x: r.x - 5.0,
+            values: &hm.values,
+            row_labels: &hm.row_labels,
+            resolved_col_labels: &label_metrics.resolved_col_labels,
+            row_order: &row_order,
+            col_order: &col_order,
+            ramp: &ramp,
+            dom_lo,
+            dom_hi,
+            lbl_spec,
+            max_gap_frac: 0.4,
+            cell_border_alpha: 160,
+            cell_text: HeatmapCellTextStyle {
+                enabled: annotate_cells,
+                min_tile_size: None,
+                font_scale: 0.36,
+                format_val: crate::scales::format_scalar_clean,
+            },
+        },
+    );
 
     if has_dendro {
         draw_left_dendrogram(scene, RectPt::new(r.x, r.y, dendro_w - 3.0, grid.height), &hm.merges, &row_order, cell_h);
         if let Some(cue) = &hm.clustering_cue {
-            let cue_y = (grid.bottom() + col_lbl_proj_h.max(14.0) + 7.5).min(scene.height_pt - 4.0);
+            let cue_y = (grid.bottom() + label_metrics.col_lbl_proj_h.max(14.0) + 7.5).min(scene.height_pt - 4.0);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(cue.clone()),
                 anchor_pt: PointPt::new(grid.x + grid.width * 0.5, cue_y),
@@ -334,40 +188,18 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
         }
     }
 
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::rect(grid),
-        fill: None,
-        stroke: Some(solid_stroke(Rgba8::BLACK, 0.85, LineDashStyle::Solid)),
-        clip: None,
-    });
-    draw_colorbar(scene, &ramp, dom_lo, dom_hi, "", RectPt::new(grid.right() + 10.0, grid.y + 4.0, 12.0, (grid.height - 8.0).max(24.0)));
+    draw_heatmap_border_and_colorbar(
+        scene,
+        grid,
+        &HeatmapColorbarSpec { ramp: &ramp, dom_lo, dom_hi, title: "", y_inset_pt: 4.0, height_inset_pt: 8.0 },
+    );
     Ok(())
 }
 
-pub(super) fn spreadsheet_column_letters(mut index: usize) -> String {
-    let mut chars = Vec::new();
-    loop {
-        chars.push((b'A' + (index % 26) as u8) as char);
-        if index < 26 {
-            break;
-        }
-        index = index / 26 - 1;
-    }
-    chars.into_iter().rev().collect()
-}
-
 fn correlation_heatmap_data(res: &ResultSheet, tab: &ResultTab, warnings: &mut Vec<ChartWarning>) -> HeatmapData {
-    let orig_rows = tab.rows.len();
-    let orig_cols = tab.column_headers.len();
     // A correlation matrix is square with the same variables on both axes; keep it square when
     // capping so the leading principal submatrix (not a row-major slab) is shown.
-    let symmetric = orig_rows == orig_cols && orig_rows > 0;
-    let (n_rows, n_cols, truncated) = if symmetric {
-        let (k, truncated) = cap_symmetric_heatmap_dimension(orig_rows, warnings);
-        (k, k, truncated)
-    } else {
-        cap_heatmap_dimensions(orig_rows, orig_cols, warnings)
-    };
+    let (n_rows, n_cols, truncated, symmetric) = cap_matrix_dimensions(tab.rows.len(), tab.column_headers.len(), warnings);
     let mut matrix = Vec::with_capacity(n_rows);
     for row in tab.rows.iter().take(n_rows) {
         let vals: Vec<Option<f64>> = row.iter().take(n_cols).map(|c| c.as_f64().filter(|v| v.is_finite())).collect();
@@ -395,6 +227,28 @@ fn resolve_selected_heatmap_cols(selected: &[usize], len: usize) -> Vec<usize> {
         }
     }
     out
+}
+
+fn extract_grid_table_heatmap(
+    data_sets: &[DataSetColumn],
+    row_titles: &[String],
+    orig_rows: usize,
+    selected_cols: &[usize],
+    warnings: &mut Vec<ChartWarning>,
+    cell_value: impl Fn(usize, usize) -> Option<f64>,
+) -> Option<(HeatmapData, HeatmapDims)> {
+    let mut col_indices: Vec<usize> =
+        if selected_cols.is_empty() { (0..data_sets.len()).collect() } else { resolve_selected_heatmap_cols(selected_cols, data_sets.len()) };
+    if col_indices.is_empty() {
+        return None;
+    }
+    let orig_cols = col_indices.len();
+    let (nrows, ncols, _) = cap_heatmap_dimensions(orig_rows, orig_cols, warnings);
+    col_indices.truncate(ncols);
+    let col_labels: Vec<String> = col_indices.iter().filter_map(|&c| data_sets.get(c).map(|d| d.title.clone())).collect();
+    let row_labels = (0..nrows).map(|r| row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("R{}", r + 1))).collect();
+    let values = (0..nrows).map(|r| col_indices.iter().map(|&c| cell_value(r, c)).collect()).collect();
+    Some((HeatmapData::new(row_labels, col_labels, values), HeatmapDims { rows: nrows, cols: ncols, orig_rows, orig_cols }))
 }
 
 fn extract_heatmap_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<HeatmapData> {
@@ -486,74 +340,23 @@ fn extract_heatmap_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
             )
         }
         TableArchetype::Column(col) => {
-            let mut col_indices: Vec<usize> = if selected_cols.is_empty() {
-                (0..col.data_sets.len()).collect()
-            } else {
-                resolve_selected_heatmap_cols(selected_cols, col.data_sets.len())
-            };
-            if col_indices.is_empty() {
-                return None;
-            }
-            let (orig_rows, orig_cols) = (col.row_count(), col_indices.len());
-            let (nrows, ncols, _) = cap_heatmap_dimensions(orig_rows, orig_cols, warnings);
-            col_indices.truncate(ncols);
-            let col_labels: Vec<String> = col_indices.iter().filter_map(|&c| col.data_sets.get(c).map(|d| d.title.clone())).collect();
-            let row_labels =
-                (0..nrows).map(|r| col.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("R{}", r + 1))).collect();
-            let values = (0..nrows)
-                .map(|r| {
-                    col_indices
-                        .iter()
-                        .map(|&c| {
-                            col.data_sets
-                                .get(c)
-                                .and_then(|d| d.cells.get(r))
-                                .and_then(|s| s.first())
-                                .and_then(|c| c.active_number())
-                                .filter(|x| x.is_finite())
-                        })
-                        .collect()
-                })
-                .collect();
-            (HeatmapData::new(row_labels, col_labels, values), HeatmapDims { rows: nrows, cols: ncols, orig_rows, orig_cols })
+            extract_grid_table_heatmap(&col.data_sets, &col.row_titles, col.row_count(), selected_cols, warnings, |r, c| {
+                col.data_sets.get(c).and_then(|d| d.cells.get(r)).and_then(|s| s.first()).and_then(|c| c.active_number()).filter(|x| x.is_finite())
+            })?
         }
-        TableArchetype::Grouped(g) => {
-            let mut col_indices: Vec<usize> = if selected_cols.is_empty() {
-                (0..g.data_sets.len()).collect()
+        TableArchetype::Grouped(g) => extract_grid_table_heatmap(&g.data_sets, &g.row_titles, g.row_count(), selected_cols, warnings, |r, c| {
+            if g.subcolumn_mode.is_pre_summarized() {
+                g.observation(r, c, 0).and_then(curvebook_doc::Cell::active_number).filter(|x| x.is_finite())
             } else {
-                resolve_selected_heatmap_cols(selected_cols, g.data_sets.len())
-            };
-            if col_indices.is_empty() {
-                return None;
+                let reps: Vec<f64> = g.active_replicates(r, c).into_iter().filter(|x| x.is_finite()).collect();
+                if reps.is_empty() {
+                    None
+                } else {
+                    let mean = reps.iter().sum::<f64>() / (reps.len() as f64);
+                    mean.is_finite().then_some(mean)
+                }
             }
-            let (orig_rows, orig_cols) = (g.row_count(), col_indices.len());
-            let (nrows, ncols, _) = cap_heatmap_dimensions(orig_rows, orig_cols, warnings);
-            col_indices.truncate(ncols);
-            let col_labels: Vec<String> = col_indices.iter().filter_map(|&c| g.data_sets.get(c).map(|d| d.title.clone())).collect();
-            let row_labels =
-                (0..nrows).map(|r| g.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("R{}", r + 1))).collect();
-            let values = (0..nrows)
-                .map(|r| {
-                    col_indices
-                        .iter()
-                        .map(|&c| {
-                            if g.subcolumn_mode.is_pre_summarized() {
-                                g.observation(r, c, 0).and_then(curvebook_doc::Cell::active_number).filter(|x| x.is_finite())
-                            } else {
-                                let reps: Vec<f64> = g.active_replicates(r, c).into_iter().filter(|x| x.is_finite()).collect();
-                                if reps.is_empty() {
-                                    None
-                                } else {
-                                    let mean = reps.iter().sum::<f64>() / (reps.len() as f64);
-                                    mean.is_finite().then_some(mean)
-                                }
-                            }
-                        })
-                        .collect()
-                })
-                .collect();
-            (HeatmapData::new(row_labels, col_labels, values), HeatmapDims { rows: nrows, cols: ncols, orig_rows, orig_cols })
-        }
+        })?,
         _ => return None,
     };
 
@@ -796,42 +599,6 @@ pub(super) fn draw_left_dendrogram(scene: &mut ChartScene, box_rect: RectPt, mer
 #[cfg(test)]
 mod tests {
     use crate::scene::{ChartScene, ScenePrimitive};
-
-    #[test]
-    fn cap_dimensions_cover_every_budget_branch() {
-        use super::{cap_heatmap_dimensions, cap_symmetric_heatmap_dimension};
-
-        let cap = |rows: usize, cols: usize| {
-            let mut warnings = Vec::new();
-            let out = cap_heatmap_dimensions(rows, cols, &mut warnings);
-            assert_eq!(out.2, !warnings.is_empty(), "truncation must warn exactly when it truncates ({rows}x{cols})");
-            out
-        };
-        // Exactly on the 25_000-cell budget with 250 columns: untouched, no warning.
-        assert_eq!(cap(100, 250), (100, 250, false));
-        // Columns over the 250 limit only: 10 x 250 = 2_500 cells fits, so only columns shrink.
-        assert_eq!(cap(10, 300), (10, 250, true));
-        // Columns over the limit and the capped 200 x 250 = 50_000 still over budget: rows kept,
-        // columns = floor(25_000 / 200) = 125.
-        assert_eq!(cap(200, 300), (200, 125, true));
-        // Rows within limit, columns within limit, product over budget: 130 x 200 -> rows = 25_000 / 200 = 125.
-        assert_eq!(cap(130, 200), (125, 200, true));
-        // Both axes over their limits: 1_000 x 250 = 250_000 cells, scale = sqrt(25_000 / 250_000) = 0.3162,
-        // rows = floor(1_000 * 0.3162) = 316, cols = floor(25_000 / 316) = 79 (316 * 79 = 24_964).
-        assert_eq!(cap(2_000, 400), (316, 79, true));
-
-        // Symmetric matrices keep a square leading block: floor(sqrt(25_000)) = 158 (158^2 = 24_964, 159^2 = 25_281).
-        let sym = |n: usize| {
-            let mut warnings = Vec::new();
-            let out = cap_symmetric_heatmap_dimension(n, &mut warnings);
-            assert_eq!(out.1, !warnings.is_empty());
-            out
-        };
-        assert_eq!(sym(158), (158, false));
-        assert_eq!(sym(159), (158, true));
-        assert_eq!(sym(300), (158, true));
-        assert_eq!(sym(4), (4, false));
-    }
 
     #[test]
     fn dendrogram_node_conversion_guards_extreme_and_malformed_ids() {

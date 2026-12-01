@@ -145,6 +145,7 @@ pub enum UiIntent {
         text: String,
     },
     OpenProjectFile,
+    ClearRecentItems,
     CopyResultTable {
         sheet_id: SheetId,
         force_full: bool,

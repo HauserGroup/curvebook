@@ -755,6 +755,13 @@ fn load_optional_subcol_titles(
     }
 }
 
+/// Return `true` when an external `.prism` data sheet table uses a supported table archetype and
+/// subcolumn/dataFormat combination accepted by the `.prism` importer.
+#[must_use]
+pub fn is_supported_external_table_plan(sheet_meta: &ExternalDataSheetJson, y_sets: &[ExternalDataSetJson]) -> bool {
+    resolve_external_table_plan(sheet_meta, y_sets, "", &mut Vec::new()).is_some()
+}
+
 fn resolve_external_table_plan(
     sheet_meta: &ExternalDataSheetJson,
     y_sets: &[ExternalDataSetJson],
