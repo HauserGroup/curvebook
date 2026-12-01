@@ -102,7 +102,7 @@ pub struct MannWhitneyResult {
     pub ci_actual_confidence_percent: Option<f64>,
     /// Cliff's dominance effect size `delta = (u_a - u_b) / (n_a * n_b)` in `[-1, 1]` (Cliff 1993).
     pub cliffs_delta: f64,
-    /// Rank-biserial correlation `r = 1 - 2 * u_min / (n_a * n_b)` / Kerby (2014) signed rank effect size in `[-1, 1]`.
+    /// Kerby (2014) signed rank-biserial correlation `r = (u_a - u_b) / (n_a * n_b)` in `[-1, 1]` (numerically equal to `cliffs_delta`).
     pub rank_biserial_r: f64,
 }
 
@@ -622,7 +622,7 @@ pub struct WilcoxonMatchedResult {
     pub w_plus: f64,
     /// Sum of signed ranks for negative differences `a_i < b_i` (`W-`).
     pub w_minus: f64,
-    /// Wilcoxon test statistic (`W+ - W-` or `min(W+, W-)` depending on mode/tail reporting).
+    /// Signed-rank sum difference `W = W+ - W-`.
     pub w_stat: f64,
     /// *P* value testing symmetric median difference around zero (`two_tailed` vs observed-direction one-tailed; exact DP when `(!use_pratt_zeros || n_zeros == 0)` with `n_effective <= 25` and no ties, else tie-/continuity-corrected normal).
     pub p_value: f64,
@@ -767,7 +767,7 @@ pub struct PairedSignTestResult {
     pub median_difference: f64,
     /// Exact binomial order-statistic confidence interval `(lower, upper)` for the median difference (`None` when `n_total < 3`).
     pub ci: Option<(f64, f64)>,
-    /// Actual discrete achieved coverage percentage `>= nominal` for `ci` (`None` when `ci` is `None`).
+    /// Actual discrete achieved coverage percentage for `ci` (`>= nominal` when `1 - 2^{1-n} >= target`, otherwise `100 * (1 - 2^{1-n}) < nominal` at `[x_{(1)}, x_{(n)}]`; `None` when `ci` is `None`).
     pub ci_actual_confidence_percent: Option<f64>,
     /// Exact `Binomial(n_nonzero, 0.5)` sign-test *P* value (`two_tailed` doubles smaller tail vs observed-direction smaller tail).
     pub p_value: f64,

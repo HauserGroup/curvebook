@@ -150,7 +150,7 @@ pub struct AucResult {
     pub net_area: f64,
     /// Sum of `area` across all retained [`Self::peaks`] passing `min_peak_height` and `min_area_fraction`.
     pub total_peak_area: f64,
-    /// Analytical Bailer (1988) standard error `sqrt(sum_i w_i^2 SE_i^2)` of `net_area` assuming independent point estimates; `None` when point SEs were not supplied (`compute_auc` or single-replicate series).
+    /// Analytical Bailer (1988) standard error `sqrt(sum_i w_i^2 SE_i^2)` of `net_area` assuming independent point estimates; `None` when point SEs were not supplied (`compute_auc` or single-replicate series) or when `compute_bailer_se` is `false`.
     pub standard_error: Option<f64>,
     /// Chronologically ordered (`start_x` ascending) positive excursions above `baseline` meeting height and area-fraction filters.
     pub peaks: Vec<PeakSummary>,

@@ -89,7 +89,7 @@ pub struct MedianCi {
     pub upper_rank_1based: usize,
     /// Requested nominal coverage percentage (e.g. `95.0` for a 95% confidence interval).
     pub target_confidence_percent: f64,
-    /// Exact discrete binomial achieved coverage percentage `>= target_confidence_percent` (`100 * (1 - 2 * P(Bin(n, 0.5) <= r))`).
+    /// Exact discrete binomial achieved coverage percentage (`>= target_confidence_percent` when `1 - 2^{1-n} >= target`, otherwise `100 * (1 - 2^{1-n}) < target_confidence_percent` at `[x_{(1)}, x_{(n)}]`).
     pub actual_confidence_percent: f64,
 }
 
@@ -1619,7 +1619,7 @@ pub struct OneSampleWilcoxonResult {
     pub w_plus: f64,
     /// Sum of negative signed ranks `W-`.
     pub w_minus: f64,
-    /// Signed-rank summary statistic (`W+` vs `W-` directional/minimum per exact DP or normal approximation).
+    /// Signed-rank sum difference `W = W+ - W-`.
     pub w_stat: f64,
     /// *P* value testing $H_0: \text{median} = \mu_0$ (two-sided when `two_tailed == true`, else directional one-tailed via exact DP for `n_nonzero <= 25` without ties or tie-/continuity-corrected normal).
     pub p_value: f64,

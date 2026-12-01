@@ -159,11 +159,11 @@ $$R_j^2 = 1 - \frac{1}{(J^T J)_{jj} \cdot [(J^T J)^{-1}]_{jj}}$$
 
 - **Predictor range filter (`x_range_filter`):** This filter restricts the fit to active rows with $X \in [x_{\text{min}}, x_{\text{max}}]$, where an omitted side is unbounded. CurveBook counts the excluded points. Curve overlays can optionally be drawn over a separate `[plot_x_min, plot_x_max]` range.
 - **Unweighted $R^2$ alert (`flag_r_squared_below`):** This optional threshold lies in $[0, 1]$. CurveBook adds a checklist warning whenever the unweighted $R^2$ falls below it.
-- **Internally studentized residuals:** CurveBook computes $e_i = r_{w,i} / (s_w \sqrt{1 - h_{ii}})$ from the tangent-plane leverage $h_{ii} = J_i (J^T J)^{-1} J_i^T$ (Cook & Weisberg 1982). It does so only when the fit is identifiable and $K_{\text{free}} \le 64$.
+- **Internally studentized residuals:** CurveBook computes $e_i = r_{w,i} / (s_w \sqrt{1 - h_{ii}})$ from the tangent-plane leverage $h_{ii} = J_i (J^T J)^{-1} J_i^T$ (Cook & Weisberg 1982) when the fit is identifiable and $K_{\text{free}} \le 64$. Otherwise it sets $h_{ii} = 0$ and reports plain standardized residuals $r_{w,i} / s_w$.
 - **Replicates lack-of-fit test:** This test splits the residual variance (or deviance) at replicated $X$ values into pure error and lack of fit, and reports an $F$ statistic and $P$ value. It accounts for weighting, Poisson deviance, and summary moments.
-- **Runs test:** CurveBook runs a Wald–Wolfowitz runs test along ascending $X$ and combines the datasets in global fits.
-- **Normality and homoscedasticity tests:** CurveBook tests the weighted or Pearson residuals with Shapiro–Wilk, Anderson–Darling, and Lilliefors Kolmogorov–Smirnov tests. Outside the range where Shapiro–Wilk applies, it uses D'Agostino–Pearson $K^2$ instead. It also computes the Spearman rank correlation of $|r_{w,i}|$ with $\hat{y}_i$ when $n \ge 4$.
-- **Goodness-of-fit metrics:** Least-squares fits report the unweighted $R^2$, `rss`, `weighted_ss`, adjusted $R^2$, Willett & Singer (1988) weighted $R^2$, `RMSE`, and the residual standard deviation ($S_{y.x}$). Under `poisson_deviance`, CurveBook also reports the Poisson negative log-likelihood, residual deviance, pseudo-$R^2$, Pearson $\chi^2$, and dispersion ratio.
+- **Runs test:** CurveBook runs a Wald–Wolfowitz runs test along ascending $X$ (combining datasets in global fits) after dropping zero residuals. The reported runs-test $P$ value is one-sided for too few runs ($P(R \le r_{\text{obs}})$), using exact probabilities for small samples and a continuity-corrected normal approximation for large samples.
+- **Normality and homoscedasticity tests:** CurveBook tests the weighted or Pearson residuals with Shapiro–Wilk ($3 \le n \le 5000$), Anderson–Darling, and Lilliefors Kolmogorov–Smirnov tests. Outside the range where Shapiro–Wilk applies ($n > 5000$), it uses D'Agostino–Pearson $K^2$ instead. It also computes the Spearman rank correlation of $|r_{w,i}|$ with $\hat{y}_i$ when $n \ge 3$ (two-sided $t$ test on $\text{df} = n - 2$).
+- **Goodness-of-fit metrics:** Least-squares fits report unweighted $R^2$, `rss`, `weighted_ss`, and residual standard deviation ($S_{y.x}$) in the Goodness of Fit table; enabling `emit_extra_gof` (off by default) adds adjusted $R^2$, `RMSE`, and the Willett & Singer (1988) weighted goodness-of-fit rows (`Weighted R²`, weighted adjusted $R^2$, weighted RMSE, and weighted $S_{y.x}$). Under `poisson_deviance`, CurveBook also reports the Poisson negative log-likelihood, residual deviance, pseudo-$R^2$, Pearson $\chi^2$, and dispersion ratio.
 - **Bands and AUC:** CurveBook samples delta-method confidence bands for the mean and prediction bands for single observations over `curve_overlay_segments` segments (default 256; see the [Graphs Reference](graphs.md)). It also computes the trapezoidal area under the curve (`fit_auc`) for the fitted curve and for the empirical data.
 
 > [!NOTE]
@@ -179,13 +179,13 @@ Use the extra-sum-of-squares $F$-test (or the deviance likelihood ratio test) wh
 
 $$F = \frac{(SS_{\text{null}} - SS_{\text{alt}}) / (\text{df}_{\text{null}} - \text{df}_{\text{alt}})}{SS_{\text{alt}} / \text{df}_{\text{alt}}}$$
 
-Under `poisson_deviance` or `likelihood_ratio_test`, CurveBook instead runs an asymptotic likelihood ratio test that compares the deviance difference $\Delta D$ with $\chi^2_{\Delta \text{df}}$. The model comparison tab reports $F$ or $\chi^2$, $\text{df}$, the $P$ value, the preferred model, and the percentage difference in residual SD.
+Under `poisson_deviance` or `likelihood_ratio_test`, CurveBook instead runs an asymptotic likelihood ratio test that compares the deviance difference $\Delta D$ with $\chi^2_{\Delta \text{df}}$. When weighting by predicted $Y$ (`PredictedY`), the extra-sum-of-squares $F$-test is disallowed; use the likelihood ratio test or $\text{AIC}_c$ instead. The model comparison tab reports $F$ or $\chi^2$, $\text{df}$, the $P$ value, and the preferred model.
 
 2. **Corrected Akaike Information Criterion (`aicc`):** This is the small-sample corrected AIC, which requires identical active data and weights for both models (Burnham & Anderson 2002):
 
 $$\text{AIC}_c = N \ln\left(\frac{SS_w}{N}\right) + 2 (K + 1) + \frac{2 (K + 1)(K + 2)}{N - K - 2}$$
 
-For the exact Poisson log-likelihood $\ln L$, $\text{AIC}_c = -2 \ln L + 2K + \frac{2K(K+1)}{N - K - 1}$, where $K$ excludes fixed constants. CurveBook also reports $\Delta \text{AIC}_c$, the normalized Akaike weights $w_{\text{alt}}$ and $w_{\text{null}}$, and the evidence ratio. $\text{AIC}_c$ is not available in `robust_cauchy` mode.
+Under `PredictedY` weighting, $\text{AIC}_c$ and the likelihood ratio test include the heteroscedastic log-weight normalizing term $-\sum_i n_i \ln w_i$. For the exact Poisson log-likelihood $\ln L$, $\text{AIC}_c = -2 \ln L + 2K + \frac{2K(K+1)}{N - K - 1}$, where $K$ excludes fixed constants. CurveBook also reports $\Delta \text{AIC}_c$, the normalized Akaike weights $w_{\text{alt}}$ and $w_{\text{null}}$, and the evidence ratio. $\text{AIC}_c$ is not available in `robust_cauchy` mode.
 
 ### Forward prediction and inverse interpolation (`interpolate_unknowns`)
 

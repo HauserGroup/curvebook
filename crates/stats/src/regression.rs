@@ -108,7 +108,7 @@ pub struct MultipleLinearResult {
     pub f_statistic: f64,
     /// Upper-tail $F(\text{df\_model}, \text{df\_residual})$ *P* value testing zero slope for all non-intercept terms.
     pub f_p_value: f64,
-    /// Gaussian maximum-likelihood Akaike Information Criterion `n * ln(rss / n) + 2 * (rank + 1)` (includes constant/noise variance parameter; relative comparisons unaffected).
+    /// Gaussian maximum-likelihood Akaike Information Criterion `n * ln(rss / n) + n * (1 + ln(2 * pi)) + 2 * (rank + 1)` (includes constant/noise variance parameter; relative comparisons unaffected).
     pub aic: f64,
     /// Small-sample corrected $\text{AIC}_c$ (`f64::INFINITY` when `n - (rank + 1) - 1 <= 0`).
     pub aicc: f64,
@@ -136,15 +136,15 @@ pub struct GlmTermEstimate {
     pub name: String,
     /// Log-link or logit-link regression coefficient $\hat{\beta}_j$.
     pub beta: f64,
-    /// Asymptotic standard error $\sqrt{I(\hat{\beta})^{-1}_{jj}}$ from Fisher information (`McCullagh & Nelder 1989`).
+    /// Asymptotic standard error $\sqrt{I(\hat{\beta})^{-1}_{jj}}$ from Fisher information (`McCullagh & Nelder 1989`), scaled by $\sqrt{\hat{\phi}}$ under `quasi_poisson` or replaced by HC1 sandwich SE under `robust_sandwich`.
     pub se: f64,
-    /// Asymptotic Wald standard normal *z* statistic $\hat{\beta}_j / \mathrm{SE}(\hat{\beta}_j)$.
+    /// Term test statistic $\hat{\beta}_j / \mathrm{SE}(\hat{\beta}_j)$ (standard normal *z* for standard/sandwich GLMs, or Student-*t* on `df = n - p` under `quasi_poisson`).
     pub z_statistic: f64,
-    /// Two-sided Wald normal *P* value $2 \Phi(-|z|)$ testing $H_0: \beta_j = 0$.
+    /// Two-sided term *P* value testing $H_0: \beta_j = 0$ (normal $2 \Phi(-|z|)$ for standard/sandwich GLMs, or Student-*t* on `df = n - p` under `quasi_poisson`).
     pub p_value: f64,
     /// Exponentiated effect ratio $\exp(\hat{\beta}_j)$ (Odds Ratio for logistic regression; Incidence Rate Ratio for Poisson regression).
     pub exp_beta: f64,
-    /// Two-sided Wald confidence interval $\exp(\hat{\beta}_j \pm z_{\alpha/2}\mathrm{SE})$ for `exp_beta` at configured `ConfidenceLevel`.
+    /// Two-sided confidence interval for `exp_beta` at configured `ConfidenceLevel` (Wald using normal $z_{\alpha/2}$ or Student-$t_{\alpha/2, n-p}$ under `quasi_poisson`, or profile-likelihood when requested; `robust_sandwich` falls back to Wald).
     pub exp_beta_ci: (f64, f64),
     /// Variance Inflation Factor $1 / (1 - R_j^2)$ (`None` for the intercept, when `compute_vif == false`, or single-predictor fits).
     pub vif: Option<f64>,
@@ -224,17 +224,17 @@ pub struct MultiplePoissonResult {
     pub df_residual: f64,
     /// Pearson dispersion parameter $\hat{\phi} = \text{pearson\_chi2} / \text{df\_residual}$ (`> 1` indicates overdispersion relative to Poisson variance).
     pub dispersion_pearson: f64,
-    /// Omnibus Likelihood Ratio $\chi^2 = 2(\ell(\hat{\beta}) - \ell_0) \ge 0$.
+    /// Omnibus Likelihood Ratio $\chi^2 = 2(\ell(\hat{\beta}) - \ell_0) \ge 0$ (or dispersion-scaled deviance *F* statistic under `quasi_poisson`).
     pub lr_chi2: f64,
-    /// Degrees of freedom for the omnibus Likelihood Ratio test (`max(p - 1, 1)`).
+    /// Numerator degrees of freedom for the omnibus test (`max(p - 1, 1)`).
     pub lr_df: f64,
-    /// Upper-tail $\chi^2(\text{lr\_df})$ *P* value testing all non-intercept coefficients equal to zero.
+    /// Upper-tail omnibus *P* value testing all non-intercept coefficients equal to zero ($\chi^2(\text{lr\_df})$ for standard/sandwich Poisson, or $F(\text{lr\_df}, \text{df\_residual})$ under `quasi_poisson`).
     pub lr_p: f64,
-    /// Akaike Information Criterion `-2 * log_lik_model + 2 * p`.
+    /// Akaike Information Criterion `-2 * log_lik_model + 2 * p` (or quasi-likelihood `QAIC` with `K = p + 1` under `quasi_poisson`).
     pub aic: f64,
-    /// Small-sample corrected $\text{AIC}_c$ (`f64::INFINITY` when `n - p - 1 <= 0`).
+    /// Small-sample corrected $\text{AIC}_c$ (or `QAICc` with `K = p + 1` under `quasi_poisson`; `f64::INFINITY` when denominator `<= 0`).
     pub aicc: f64,
-    /// Schwarz Bayesian Information Criterion `-2 * log_lik_model + p * ln(n)`.
+    /// Schwarz Bayesian Information Criterion `-2 * log_lik_model + p * ln(n)` (or `QBIC` with `K = p + 1` under `quasi_poisson`).
     pub bic: f64,
     /// Fitted Poisson conditional means $\hat{\mu}_i = \exp(X_i \hat{\beta}) > 0$ aligned with complete-case rows (`len == n`).
     pub predicted_means: Vec<f64>,
