@@ -9,6 +9,7 @@ mod audit_cat_roc_pow_fixes;
 mod audit_contracts_and_guards;
 mod audit_reg_surv_mv_fixes;
 mod audit_twogroup_col_fixes;
+mod cld_published_oracles;
 mod d1_ancova_duncan_oracles;
 mod d1_edge_matrix;
 mod d1_extended_stats_oracles;
