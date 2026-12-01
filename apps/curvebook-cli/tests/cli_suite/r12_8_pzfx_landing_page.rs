@@ -20,7 +20,7 @@ use curvebook_format::ZipWriter;
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Two tables (XY with replicate Y subcolumns and an excluded value, plus a column table) and a graph node.
-const SAMPLE_PZFX: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+pub(crate) const SAMPLE_PZFX: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <PrismFile>
   <TableSequence>
     <Table ID="dose" TableType="XY" XFormat="numbers" YFormat="replicates" Replicates="2">
@@ -56,7 +56,7 @@ impl Drop for TempDir {
     }
 }
 
-fn run_cli(dir: &Path, args: &[&str]) -> Output {
+pub(crate) fn run_cli(dir: &Path, args: &[&str]) -> Output {
     let out = Command::new(env!("CARGO_BIN_EXE_curvebook-cli")).current_dir(dir).args(args).output().unwrap();
     assert!(
         out.status.success(),
@@ -67,7 +67,7 @@ fn run_cli(dir: &Path, args: &[&str]) -> Output {
     out
 }
 
-fn csv_rows(path: &Path) -> Vec<String> {
+pub(crate) fn csv_rows(path: &Path) -> Vec<String> {
     fs::read_to_string(path).unwrap().lines().map(str::to_owned).collect()
 }
 

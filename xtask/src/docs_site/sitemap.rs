@@ -79,6 +79,12 @@ const BETA_SECTIONS: &[SectionDef] = &[
         "Installing CurveBook, checking your download, fonts, a first tour of the desktop app, and connecting an AI assistant.",
     ),
     sec(
+        "workflows",
+        "Example workflows",
+        GS,
+        "Step-by-step lab workflows covering file conversion, one-way ANOVA, dose-response EC50 fitting, Kaplan–Meier survival, and publication figures.",
+    ),
+    sec(
         "using-the-app",
         "Using the app",
         RF,
@@ -235,6 +241,41 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
         "Connect an AI assistant to CurveBook through MCP and check that the connection works.",
         "get-started",
         "docs/mcp-for-beginners.md",
+    ),
+    guide(
+        "workflows/convert-pzfx-files-to-csv.html",
+        "Convert .prism and .pzfx files to CSV",
+        "Inspect .prism and .pzfx workbooks, export tables to CSV, TSV, or decimal-comma CSV, and convert to .curvebook projects.",
+        "workflows",
+        "docs/reference/workflows/convert-pzfx-files-to-csv.md",
+    ),
+    guide(
+        "workflows/one-way-anova-tukey-export.html",
+        "One-way ANOVA with Tukey, and exporting the results",
+        "Run one-way ANOVA with assumption checks, Tukey/Dunnett, Welch, and Kruskal–Wallis options, add brackets and CLD, and export results.",
+        "workflows",
+        "docs/reference/workflows/one-way-anova-tukey-export.md",
+    ),
+    guide(
+        "workflows/dose-response-curve-ec50.html",
+        "Fit a dose-response curve and find the EC50",
+        "Transform concentrations to log10(X), fit 4PL and 5PL curves, find EC50 with 95% CI, interpolate unknowns, and handle ROUT outliers.",
+        "workflows",
+        "docs/reference/workflows/dose-response-curve-ec50.md",
+    ),
+    guide(
+        "workflows/kaplan-meier-survival-log-rank.html",
+        "Kaplan–Meier survival with log-rank and number at risk",
+        "Estimate Kaplan–Meier survival medians, log-rank and pairwise tests, two-arm hazard ratios, and an X-axis-coupled number-at-risk table.",
+        "workflows",
+        "docs/reference/workflows/kaplan-meier-survival-log-rank.md",
+    ),
+    guide(
+        "workflows/make-a-publication-figure.html",
+        "Make a publication figure",
+        "Choose error bars and colorblind-safe palettes, compose a two-panel journal layout with aligned origins, run preflight, and export.",
+        "workflows",
+        "docs/reference/workflows/make-a-publication-figure.md",
     ),
     guide(
         "using-the-app.html",
@@ -529,7 +570,7 @@ pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, Strin
             None,
             "Complete static reference manual for CurveBook scientific tables, statistical methods, nonlinear regression, publication graphics, MCP/CLI automation, and contributor guides on GitHub.",
             &[
-                ("group-start-here", "Start Here", &["get-started", "using-the-app", "concepts"]),
+                ("group-start-here", "Start Here", &["get-started", "workflows", "using-the-app", "concepts"]),
                 ("group-scientific-reference", "Scientific & Graphing Reference", &["tables", "analyses", "fitting", "graphs", "qol"]),
                 ("group-files-automation-settings", "Files, Automation & Settings", &["files", "automation", "settings"]),
                 ("group-support-contribute", "Support & Contribute", &["privacy-security", "troubleshooting", "glossary", "contribute"]),
