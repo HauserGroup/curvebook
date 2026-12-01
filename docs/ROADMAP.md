@@ -157,22 +157,77 @@ Owner: claimed (branch `docs/usability-guidelines`) · Status: in progress · Wa
 
 - [x] Add usability guidelines U1–U12 (inspection checks, rating method, key-task step counts, review rule, citations) as [`design-language.md` §8](design-language.md#8-usability-guidelines).
 
-### R10.44 One analysis flow, one button vocabulary, one name per concept (usability U3)
-Owner: open · Status: todo · Was: U3 consistency scoping 2026-12-01 (first inspection rated U3 **Not met**) · Depends on: [`R10.43`](#r1043-inspection-based-usability-guidelines); coordinate with [`R16.23`](#r1623-unified-self-recording-widget-kit-and-declarative-form-builders) (this item owns the footer contract; R16.23 later migrates dialog bodies onto the same kit) · Gate: none · Est. note: 30–50 h
+### R10.44 Settings-first Analyze flow (usability U3)
+Owner: open · Status: todo · Was: U3 scoping 2026-12-01 (first inspection: U3 **Not met**) · Depends on: [`R10.43`](#r1043-inspection-based-usability-guidelines) · Gate: none · Est. note: 8–12 h
 
-**Problem (inventory 2026-12-01).** Only **Fit a dose–response curve** opens its parameters before creating a result (`should_defer_nonlinear_create`, `dialog_actions.rs`); every other Analyze entry runs immediately on catalog defaults (for example one-way ANOVA and Kaplan–Meier with no post-hoc or pairwise correction, GLM and Cox with placeholder columns). Four parameter dialogs build their own footers with six labels for two jobs: create = **Fit Curve** / **Run Analysis** / **OK**; edit = **OK** + **Update Fit**, **Update Analysis** + **Apply** (ANOVA), **OK** + **Update Analysis** (`stat_params.rs`, swapped relative to ANOVA), **OK** + **Apply** (transforms). The same concept also carries several names (see stage 4).
+**Decision (maintainer, 2026-12-01): settings-first.** Every Analyze entry opens its pre-filled parameters dialog, and nothing is created until the user commits it. Today only **Fit a dose–response curve** works this way (`should_defer_nonlinear_create`); every other entry runs immediately on catalog defaults. Run-first was rejected.
 
-**Decision (maintainer, 2026-12-01): settings-first.** Every Analyze entry opens its pre-filled parameters dialog, and nothing is created until **Run Analysis**, so the choices that matter (post-hoc test, model columns) are visible before the first result. The nonlinear flow already works this way. Run-first (create immediately, change parameters afterwards) was rejected.
+**Scope:** `egui_shell/dialog_actions.rs` (`should_defer_nonlinear_create`, `stage_pending_nonlinear_create`), `dialogs_canvas/edit_params.rs` (`commit_intent`), the control-API copy in `control_io/host_routing.rs`, and the tests they affect.
 
-- [ ] **Stage 0: write the contract** into [`design-language.md`](design-language.md) §4 and §8 (U3): the settings-first flow; the footer order `Cancel · [Save as Default] · [Method Reference] · … · [Apply] · Primary`; one vocabulary (create: **Run Analysis**; edit: **Apply** keeps the dialog open, **OK** commits and closes); Title Case for menu items, commands, buttons, and Analyze entries; Analyze entries as noun phrases; one dash rule for eponyms (Kaplan–Meier, Brown–Forsythe, Passing–Bablok, Holm–Šídák) in UI and docs alike.
-- [ ] **Stage 1: one flow.** Generalise the nonlinear pending-create path (`should_defer_nonlinear_create` → all analysis and transform kinds, `stage_pending_nonlinear_create`, `edit_params.rs` `commit_intent`) and its control-API copy (`control_io/host_routing.rs`), keeping atomic undo and duplicate-analysis prompts. `run_analyze_entry` already handles pending-create generically; fix tests and `inspect_bridge.rs` / `transform_modals.rs` unit tests that count result sheets right after the picker's **OK**.
-- [ ] **Stage 2: one footer.** Add a single footer builder to `ui_kit` (create/edit mode, optional Save as Default and Method Reference, compact and wide layouts) and move `fit_modal.rs`, `stat_anova_modal.rs` (`render_footer_button`), `stats_modals/stat_params.rs`, `transform_modals.rs`, and the Power & Sample Size edit footer onto it, keeping `modal.ok` / `modal.apply` / `modal.cancel` widget IDs. Retire `fit.commit.create`, `fit.commit.update`, `anova.update_analysis` and their 16-locale strings.
-- [ ] **Stage 3: rename the Analyze entries.** Apply the stage 0 casing and phrasing to all catalog labels in `dialogs_canvas/analysis_catalog.rs` (for example **Fit a dose–response curve** → **Nonlinear Regression (Curve Fit)**, keeping dose-response search keywords; **Linear regression** → **Linear Regression**; **Kaplan-Meier Survival Analysis** → **Kaplan–Meier Survival Analysis**), and align `catalog.tsv` keys that restate them (`analysis.kaplan_meier`).
-- [ ] **Stage 4: one name per concept.** **Change Analysis Parameters** everywhere (dialog and inspector strings saying "Edit Analysis Parameters", `design-language.md` §7, `gui-layout-spec.md`; replace the stale `Cmd+T` fallback in `results_view.rs` and remediation text in `control_io.rs`); **Format Inspector** (not "Graph Inspector" in user-visible text); one label for **Align Plot/Panel Origins**; one **File › Export** pattern ("Export <object> <format>", covering CSV Table, CSV Results, Result Sheet JSON, Figure, `.pzfx`/`.prism` file, and Methods Report vs **Generate Methods Report**); one term for the results sheet kind; **Change Data Analyzed** in the manual. Regenerate `ui_catalog.rs` and `docs/commands.md`, update `menus/tooltips.rs`, 16-locale strings, and the published manual pages that quote these labels.
-- [ ] **Stage 5: keep it consistent.** Extend `r15_shell_suite/r15_8_curated_menus.rs` (where the no-ellipsis rule already lives) with tests that check Title Case on `menu.*`, `cmd.*`, `btn.*` and Analyze labels, restrict parameter-dialog footers to the stage 0 vocabulary, and assert same-concept pairs share one English label. No new `xtask` subcommand.
-- [ ] Verify with `ci quick`, `human_wf_suite` (`65/65`), `ui-commands --check`, `commands --check`, `i18n-report`, and `docs-site --check`, then re-rate U3 in a review note.
+- [ ] Generalise the pending-create path from nonlinear fits to every Analyze entry, keeping atomic undo and the duplicate-analysis prompt.
+- [ ] Update tests that count result sheets right after the picker's **OK** (`run_analyze_entry` already handles pending-create) and the `inspect_bridge.rs` / `transform_modals.rs` unit tests; verify `human_wf_suite` (`65/65`) and `ci quick`.
 
-Out of scope: changing statistical defaults (for example a default post-hoc test), which affects results and belongs in a separate `D1`-reviewed item under U5; footers of non-analysis dialogs (import, export, welcome), which follow once the builder exists.
+### R10.45 One footer for analysis parameter dialogs (usability U3)
+Owner: open · Status: todo · Was: U3 scoping 2026-12-01 · Depends on: [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3) · Gate: none · Est. note: 6–10 h
+
+**Problem.** Four dialogs build their own footers with six labels for two jobs (**Fit Curve**, **Run Analysis**, **OK**; **Update Fit**, **Update Analysis**, **Apply**), and `stat_params.rs` and `stat_anova_modal.rs` swap which button says **Update Analysis**.
+
+**Scope:** one footer builder in `ui_kit`, used by `fit_modal.rs`, `stat_anova_modal.rs`, `stats_modals/stat_params.rs`, and `transform_modals.rs`. Other dialogs and the dialog bodies are untouched ([`R16.23`](#r1623-unified-self-recording-widget-kit-and-declarative-form-builders) later migrates bodies onto the same kit).
+
+- [ ] Record the rule in [`design-language.md`](design-language.md) §4: footer order `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`; create = **Run Analysis**; edit = **Apply** (keeps the dialog open) and **OK** (commits and closes).
+- [ ] Add the builder (compact and wide layouts, keeping `modal.ok` / `modal.apply` / `modal.cancel` widget IDs), move the four dialogs onto it, and retire `fit.commit.create`, `fit.commit.update`, and `anova.update_analysis` with their locale strings.
+- [ ] Add one test that restricts these four footers to the agreed labels; verify `ci quick` and `i18n-report`.
+
+### R10.46 Consistent labels for analyses and commands (usability U3, U10)
+Owner: open · Status: todo · Was: U3/U10 scoping 2026-12-01 · Depends on: none · Gate: none · Est. note: 10–16 h
+
+**Scope:** label text only, no behaviour: `dialogs_canvas/analysis_catalog.rs` labels, `menus/ui_commands.rs` and engine command labels, `catalog.tsv` (16 locales, one translation pass), `menus/tooltips.rs`, regenerated `ui_catalog.rs` and `docs/commands.md`, and the manual pages that quote changed labels.
+
+- [ ] Record the rule in [`design-language.md`](design-language.md) §4: Title Case for menu items, commands, buttons, and Analyze entries; Analyze entries as noun phrases (method lists in parentheses stay, since they help people find entries); one dash rule for eponyms (Kaplan–Meier, Brown–Forsythe, Passing–Bablok, Holm–Šídák).
+- [ ] Apply it to the Analyze entries (for example **Fit a dose–response curve** → **Nonlinear Regression (Curve Fit)** with dose-response search keywords kept; **Linear regression** → **Linear Regression**).
+- [ ] One name per concept: **Change Analysis Parameters** (replacing "Edit Analysis Parameters" and the stale `Cmd+T` fallback and remediation text), **Format Inspector**, one label for **Align Plot/Panel Origins**, one **Methods Report** verb, and one **File › Export** naming pattern.
+- [ ] Shorten command labels longer than four words where meaning survives (for example **Color Vision Preview**, **Change Graph Type**, **Canvas Preset**), and move the hard-coded option labels in `stat_anova_modal.rs` into `catalog.tsv`, one label per method.
+- [ ] Extend `r15_shell_suite/r15_8_curated_menus.rs` with a Title Case check; verify `ui-commands --check`, `commands --check`, `i18n-report`, and `docs-site --check`.
+
+### R10.47 Draw fits on their linked graph (usability U5, U8)
+Owner: open · Status: todo · Was: U5/U8 scoping 2026-12-01 (first inspection: U5 **Not met**) · Depends on: [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3) · Gate: none · Est. note: 6–10 h
+
+**Problem.** A fitted curve is never drawn on its linked graph; the only route is **Format › Data › Advanced › Regression Overlay**, four extra actions on the most common task. The survival number-at-risk table has no control in the Format Inspector.
+
+**Scope:** the Analyze commit in `egui_shell/dialog_actions.rs` and the Data tab in `trailing_studio/graph_inspector/data_tab.rs`.
+
+- [ ] When an overlay-compatible fit is committed and its source table has a linked XY graph without an overlay, add `graph.setRegressionOverlay` (with confidence band) to the same atomic batch, so one **Undo** removes both. GUI path only.
+- [ ] Show **Regression Overlay** on the main **Data** tab instead of under **Advanced**, and add a **Number at Risk** toggle there for survival graphs (existing `survival_number_at_risk`).
+- [ ] Cover both with `WorkflowRun` tests, then drop the attach step from [`desktop-gui.md`](reference/desktop-gui.md) and the [dose-response guide](reference/workflows/dose-response-curve-ec50.md).
+
+### R10.48 Show what to do when something fails (usability U7)
+Owner: open · Status: todo · Was: U7 scoping 2026-12-01 (first inspection: **Partly met**) · Depends on: none · Gate: none · Est. note: 4–6 h
+
+**Problem.** A failed GUI action shows a red toast with the message only; the engine's `remediation` text never reaches the GUI, the toast's **Copy** and **×** strings are hard-coded English, and later errors in a batch are dropped.
+
+**Scope:** the status toast (`apps/curvebook/src/gui_window.rs`, `render_status_banner_toast`) and first-error collection in `egui_shell/intents/mod.rs`.
+
+- [ ] Carry `remediation` with the first error and show it under the message; add "and N more" when a batch had several failures; move the toast strings into `catalog.tsv`.
+- [ ] Verify with a host test and `i18n-report`.
+
+### R10.49 Explain multiple-comparison and confidence-interval choices (usability U2)
+Owner: open · Status: todo · Was: U2 scoping 2026-12-01 · Depends on: [`R10.46`](#r1046-consistent-labels-for-analyses-and-commands-usability-u3-u10) (final option labels) · Gate: none · Est. note: 4–8 h
+
+**Scope:** the **Multiple Comparisons** tab of `stat_anova_modal.rs` and the confidence-interval choices on the **Output** tab of `fit_modal.rs`.
+
+- [ ] Add one-line hover help to each choice, worded from [`analyses.md`](reference/analyses.md) and [`fitting.md`](reference/fitting.md), with 16-locale strings; verify `i18n-report`.
+
+### R10.50 Check manual menu paths against the app (usability U12, U9)
+Owner: open · Status: todo · Was: U12/U9 scoping 2026-12-01 (first inspection: both **Partly met**) · Depends on: none · Gate: none · Est. note: 6–10 h
+
+**Problem.** The manual drifted from the app unnoticed; the 2026-12-01 guide review found wrong menu paths, tabs, or shortcuts in every workflow guide.
+
+**Scope:** one test in the `ui-egui` shell suite plus the manual fixes it forces.
+
+- [ ] Add a test that extracts every bold menu path (**A › B › C**) from `docs/reference/**/*.md` and checks it against the headless-built curated menu tree, failing on paths that do not exist. No new `xtask` subcommand.
+- [ ] Fix the mismatches it finds, and record the U1–U12 ratings and U9 key-task action counts in a dated `docs/evidence/usability-review.md`.
+
+Not scheduled (each would sprawl or needs its own decision): changing statistical defaults (a `D1`-reviewed item under U5); remembering the last Welcome table setup (needs a `preferences.json` schema migration); a sweep adding `remediation` to every engine error or rerouting every discarded result in `egui_shell/` (handled incrementally by the U7 review rule in [`design-language.md` §8](design-language.md#8-usability-guidelines)); footers of non-analysis dialogs.
 
 ---
 
