@@ -40,7 +40,8 @@
 //! - Maxwell, S. E., & Delaney, H. D. (2004). *Designing Experiments and Analyzing Data: A Model
 //!   Comparison Perspective* (2nd ed.). Lawrence Erlbaum Associates.
 //! - Newman, D. (1939). The distribution of range in samples from a normal population, expressed in
-//!   terms of an independent estimate of standard deviation. *Biometrika*, 31(1/2), 20-30.
+//!   terms of an independent estimate of standard deviation. *Biometrika*, 31(1-2), 20-30.
+//!   doi:10.1093/biomet/31.1-2.20.
 //! - Scheffé, H. (1953). A method for judging all contrasts in the analysis of variance.
 //!   *Biometrika*, 40(1/2), 87-104. `doi:10.1093/biomet/40.1-2.87`.
 //! - Šidák, Z. (1967). Rectangular confidence regions for the means of multivariate normal
