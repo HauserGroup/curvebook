@@ -412,11 +412,7 @@ fn r15_4_r10_23_egui_drag_select_clipboard_bundle_language_draft_and_wave4_grids
         for (idx, &loc) in LOCALES.iter().enumerate() {
             if let Some(entry) = driver.frame_meta().find_by_widget_id(&format!("popup.menu.ui.locale.set.opt.{idx}")) {
                 assert_eq!(entry.label, locale_picker_label(loc));
-                if is_draft_translation_locale(loc) {
-                    assert!(entry.label.contains("[Draft]"));
-                } else {
-                    assert!(!entry.label.contains("[Draft]"));
-                }
+                assert_eq!(entry.label.contains("[Draft]"), is_draft_translation_locale(loc));
                 seen[idx] = true;
             }
         }

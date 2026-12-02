@@ -34,21 +34,15 @@ fn assert_rtl_and_non_latin_scripts() {
     assert!(has_cyrillic(locale_display_name("ru")));
     assert!(has_arabic(locale_display_name("ar")));
     assert!(has_hebrew(locale_display_name("he")));
-    assert!(!is_draft_translation_locale("en"));
-    assert!(!is_draft_translation_locale("en-US"));
-    assert!(!is_draft_translation_locale("es"));
-    assert!(!is_draft_translation_locale("es-ES"));
-    assert_eq!(locale_picker_label("en"), "English (en)");
-    assert_eq!(locale_picker_label("es"), "Español (es)");
+    for tag in ["en", "en-US", "es", "es-ES"] {
+        assert!(!is_draft_translation_locale(tag));
+    }
+    assert_eq!((locale_picker_label("en").as_str(), locale_picker_label("es").as_str()), ("English (en)", "Español (es)"));
     for &loc in &LOCALES[1..] {
-        let picker_lbl = locale_picker_label(loc);
-        if loc == "es" {
-            assert!(!is_draft_translation_locale(loc), "expected `{loc}` to be marked as reviewed");
-            assert_eq!(picker_lbl, format!("{} ({loc})", locale_display_name(loc)));
-        } else {
-            assert!(is_draft_translation_locale(loc), "expected `{loc}` to be marked as draft translation");
-            assert_eq!(picker_lbl, format!("{} ({loc}) [Draft]", locale_display_name(loc)));
-        }
+        let expect_draft = loc != "es";
+        assert_eq!(is_draft_translation_locale(loc), expect_draft, "unexpected draft status for `{loc}`");
+        let suffix = if expect_draft { " [Draft]" } else { "" };
+        assert_eq!(locale_picker_label(loc), format!("{} ({loc}){suffix}", locale_display_name(loc)));
     }
 
     for key in all_keys() {
