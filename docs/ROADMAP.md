@@ -244,11 +244,28 @@ Owner: open · Status: in progress (tutorial, writing rules, and workflow guides
 Completed release and distribution items (`R14.1`–`R14.4`, `R14.6`–`R14.8`) are archived in [`history/roadmap/r14.md`](history/roadmap/r14.md).
 
 ### R14.5 MCP Bundle (`.mcpb`) and MCP Registry listing (post-Beta)
-Owner: maintainers · Status: todo · Was: Maintainer request 2026-11-24 · Depends on: [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) · Gate: post-Beta · Est. note: 4–6 h
+Owner: maintainers · Status: in progress (packaging, release-scan, and registry metadata landed; post-release publish & client verification open) · Was: Maintainer request 2026-11-24 · Depends on: [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) · Gate: post-Beta · Est. note: 4–6 h
 
-- [ ] Add an `.mcpb` packaging template (`manifest.json` with `server.type: "binary"`, `args: ["mcp", "--workdir", "${user_config.workdir}"]`, `user_config` directory picker, attributed icon) and build per-platform `.mcpb` archives in `release.yml` reusing signed platform CLI binaries.
-- [ ] Extend `cargo xtask release-scan`, `SHA256SUMS.txt`, and Sigstore attestations to unpack, verify, and attest `.mcpb` ZIPs.
-- [ ] Add `server.json` discovery metadata, publish to the official MCP Registry, document one-click install in [`mcp-for-beginners.md`](mcp-for-beginners.md), and verify end-to-end in a desktop MCP client on macOS, Windows, and Linux.
+- [x] Add an `.mcpb` packaging template (`manifest.json` with `server.type: "binary"`, `args: ["mcp", "--workdir", "${user_config.workdir}"]`, `user_config` directory picker, attributed icon) and build per-platform `.mcpb` archives in `release.yml` reusing signed platform CLI binaries.
+- [x] Extend `cargo xtask release-scan`, `SHA256SUMS.txt`, and Sigstore attestations to unpack, verify, and attest `.mcpb` ZIPs.
+- [x] Add `server.json` discovery metadata (`packaging/mcpb/server.json.in`, rendered from a release's `SHA256SUMS.txt`) and document one-click install in [`mcp-for-beginners.md`](mcp-for-beginners.md).
+- [ ] After the next public release, publish to the official MCP Registry and verify end-to-end in a desktop MCP client on macOS, Windows, and Linux.
+  - Publish only once the GitHub Release is public, never a draft (procedure also in [`releasing.md`](release/releasing.md)):
+    ```sh
+    brew install mcp-publisher
+    # Download SHA256SUMS.txt from the published GitHub Release, then render server.json:
+    python3 packaging/mcpb/render-server-json.py \
+      --version <version> \
+      --checksums SHA256SUMS.txt \
+      --output server.json
+    mcp-publisher validate
+    mcp-publisher login github
+    mcp-publisher publish
+    # Verify live listing:
+    curl -s "https://registry.modelcontextprotocol.io/v0.1/servers?search=curvebook"
+    ```
+  - To use the `org.curvebook/curvebook` namespace instead of the default `io.github.HauserGroup/curvebook`, pass `--namespace org.curvebook/curvebook` and authenticate with `mcp-publisher login dns` or `mcp-publisher login http`.
+  - Tick this box and mark `R14.5` done once end-to-end client verification and the registry listing are live.
 
 ---
 

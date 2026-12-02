@@ -250,6 +250,21 @@ gh api repos/HauserGroup/curvebook/rulesets --jq '.[] | select(.target == "tag")
      brew audit --cask --strict --online hausergroup/tap/curvebook
      ```
   4. Commit and push to `HauserGroup/homebrew-tap` `main`. (Submitting to official `Homebrew/homebrew-cask` is deferred until `1.0`.)
+- **MCP Bundles (`.mcpb`) & MCP Registry (`R14.5`):** `release.yml` packages per-platform `.mcpb` archives (`packaging/mcpb/package.py`, reusing the signed/notarized `curvebook-cli` binaries), verifies them via `cargo xtask release-scan`, and attests them alongside the installers. After publishing a non-Alpha GitHub Release (never for unpublished drafts, because MCP Registry versions are immutable and the registry verifies the live download URL and SHA-256), publish `server.json` manually without adding registry egress or tokens to `release.yml`:
+  1. Download the published release's `SHA256SUMS.txt` and render `server.json`:
+     ```sh
+     python3 packaging/mcpb/render-server-json.py \
+       --version <version> \
+       --checksums SHA256SUMS.txt \
+       --output server.json
+     ```
+  2. Validate, authenticate, and publish with `mcp-publisher`:
+     ```sh
+     mcp-publisher validate
+     mcp-publisher login github
+     mcp-publisher publish
+     ```
+  3. Confirm the live listing at `https://registry.modelcontextprotocol.io/v0.1/servers?search=curvebook` and remove the untracked local `server.json` (or keep only the template in `packaging/mcpb/server.json.in`).
 - **Linux specifics:** `packaging/linux/package.sh` builds `.AppImage` (`x86_64`, `aarch64`) embedding `.desktop`, AppStream metainfo, hicolor icons, and MIME definitions (`org.curvebook.CurveBook`), verified via `desktop-file-validate`, `appstreamcli validate`, and `packaging/linux/apprun-test.sh`.
 - **Windows specifics:** WiX v5 dual-scope MSI supports unprivileged per-user installation by default and elevated per-machine deployment ([packaging/windows/INSTALLATION.md](../../packaging/windows/INSTALLATION.md)) on `x64` and `arm64`, linking the static CRT to avoid external redistributable prompts.
 - **Windows signing and Store distribution:** [`windows-signing.md`](windows-signing.md) explains why Beta `.msi` downloads ship unsigned until `R8.11`, self-signing for trusted test machines without Azure, and the unsigned x64 MSIX route built by the separate **Windows Store package** workflow (`R8.9`).
