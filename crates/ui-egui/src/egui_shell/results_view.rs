@@ -495,7 +495,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
     let hdr_inner = Rect::from_min_max(pos2(hdr_rect.left() + pad_h, hdr_rect.top()), pos2(hdr_rect.right() - pad_h, hdr_rect.bottom()));
 
     let edit_lbl = tr_or_fallback(&app.locale, "results.parameters", "Parameters");
-    let edit_shortcut = crate::menus::format_shortcut_for_platform(app.shortcuts.active_combo("ui.editParams.open").unwrap_or("Cmd+T"));
+    let edit_shortcut = crate::menus::format_shortcut_for_platform(app.shortcuts.active_combo("ui.editParams.open").unwrap_or("Cmd+Shift+P"));
     let edit_summary = crate::menus::command_tooltip(app, "ui.editParams.open").map(|t| t.summary).unwrap_or("");
     let copy_lbl = tr_or_fallback(&app.locale, "results.methods_copy", "Copy");
     let copy_tip = tr_or_fallback(&app.locale, "results.copy_selection_tooltip", "Copy selected cells (TSV)");

@@ -198,7 +198,7 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> Resu
 
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Ordinary one-way ANOVA"));
     driver.click_widget_id("edit.assume_gaussian")?;
-    assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Kruskal-Wallis"));
+    assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Kruskal\u{2013}Wallis"));
     assert!(!driver.frame_meta().find_by_widget_id("edit.post_hoc.tukey").ok_or("missing tukey")?.enabled);
     driver.hover_widget_id("edit.post_hoc.tukey")?;
     assert!(driver.visible_tooltip_texts().iter().any(|t| t.to_ascii_lowercase().contains("nonparametric") || t.contains("Dunn")));
@@ -306,7 +306,7 @@ fn one_way_anova_lognormal_toggle_ordinary_welch_rm_and_reml_round_trip() -> Res
 
     driver.click_widget_id("edit.anova.welch")?;
     assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalWelchBf);
-    assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Lognormal Brown-Forsythe and Welch ANOVA"));
+    assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Lognormal Brown\u{2013}Forsythe and Welch ANOVA"));
 
     driver.click_widget_id("edit.anova.rm")?;
     assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true });

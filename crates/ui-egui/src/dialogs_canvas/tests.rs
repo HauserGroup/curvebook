@@ -836,15 +836,23 @@ mod aud09_remediation_tests {
 
         // 2. Exact renamed labels + curated short lists across every TableKind (no duplicates, full union with compatible).
         let label_for = |id: &str| ANALYSIS_CATALOG.iter().find(|i| i.id == id).map(|i| i.label);
-        assert_eq!(label_for("fit.linear"), Some("Linear regression"));
-        assert_eq!(label_for("fit.nonlinear"), Some("Fit a dose\u{2013}response curve"));
-        assert_eq!(label_for("transform.auc"), Some("Area under the curve"));
-        assert_eq!(label_for("stats.descriptive"), Some("Descriptive statistics"));
-        assert_eq!(label_for("stats.two_group"), Some("Two-group and one-sample tests"));
-        assert_eq!(label_for("stats.one_way_anova"), Some("One-way ANOVA and nonparametric alternatives"));
-        assert_eq!(label_for("stats.multiple_row_t_tests"), Some("Compare two groups row by row"));
-        assert_eq!(label_for("stats.pvalue_stack"), Some("Adjust p-values for multiple testing"));
-        assert_eq!(label_for("stats.competing_risks"), Some("Cumulative incidence with competing risks"));
+        assert_eq!(label_for("fit.linear"), Some("Linear Regression"));
+        assert_eq!(label_for("fit.nonlinear"), Some("Nonlinear Regression (Curve Fit)"));
+        assert_eq!(label_for("transform.auc"), Some("Area Under the Curve"));
+        assert_eq!(label_for("stats.descriptive"), Some("Descriptive Statistics"));
+        assert_eq!(label_for("stats.two_group"), Some("Two-Group and One-Sample Tests"));
+        assert_eq!(label_for("stats.one_way_anova"), Some("One-Way ANOVA and Nonparametric Alternatives"));
+        assert_eq!(label_for("stats.multiple_row_t_tests"), Some("Multiple Row t-Tests"));
+        assert_eq!(label_for("stats.pvalue_stack"), Some("Multiple Testing p-Value Adjustment"));
+        assert_eq!(label_for("stats.competing_risks"), Some("Cumulative Incidence (Competing Risks)"));
+        assert_eq!(label_for("stats.nested"), Some("Nested t-Test / Nested One-Way ANOVA"));
+        assert_eq!(label_for("stats.factorial_anova"), Some("Two-Way / Three-Way / Multifactor ANOVA"));
+        assert_eq!(label_for("stats.survival_km"), Some("Kaplan\u{2013}Meier Survival Analysis"));
+        assert_eq!(label_for("stats.bland_altman"), Some("Bland\u{2013}Altman Method Comparison"));
+        assert_eq!(label_for("stats.passing_bablok"), Some("Passing\u{2013}Bablok Regression"));
+        assert_eq!(label_for("stats.levene"), Some("Levene / Brown\u{2013}Forsythe Variance Test"));
+        assert_eq!(label_for("stats.cmh"), Some("Stratified 2x2xK (Cochran\u{2013}Mantel\u{2013}Haenszel)"));
+        assert_eq!(label_for("transform.math"), Some("Transform Math (Log / Exp / Scale / Lineweaver\u{2013}Burk)"));
 
         assert_eq!(curated_entry_ids_for_table_kind(TableKind::Xy), &["fit.linear", "fit.nonlinear", "transform.auc"]);
         assert_eq!(curated_entry_ids_for_table_kind(TableKind::Column), &["stats.descriptive", "stats.two_group", "stats.one_way_anova"]);

@@ -66,7 +66,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
     },
     {
         id: "layout.alignOrigins",
-        label: "Align Panel Origins",
+        label: "Align Plot Origins",
         menu_path: "Arrange/Align Plot Origins",
         summary: "Enable or disable plot-area origin alignment across layout panels and optionally normalize live graph bounds.",
         beginner: "Lines up the X and Y axis origins of neighboring panels so multi-panel figures align cleanly.",

@@ -722,7 +722,7 @@ fn portfolio_gallery_and_active_pane_focus_indicator_render_distinctly() {
 #[test]
 fn r10_10_pvalue_stack_catalog_analyze_and_edit_params_roundtrip() {
     let entry = ANALYSIS_CATALOG.iter().find(|i| i.id == "stats.pvalue_stack").expect("pvalue_stack entry");
-    assert_eq!(entry.label, "Adjust p-values for multiple testing");
+    assert_eq!(entry.label, "Multiple Testing p-Value Adjustment");
     let def = default_analysis_kind_for_id("stats.pvalue_stack").unwrap();
     assert!(matches!(def, AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::BenjaminiHochberg, .. })));
     for tk in [TableKind::Column, TableKind::Xy, TableKind::Grouped, TableKind::MultipleVariables] {

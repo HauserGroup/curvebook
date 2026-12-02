@@ -41,7 +41,7 @@ Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per grou
 ### 2. Run the one-way ANOVA {#anova-run}
 
 1. Click **Analyze** on the toolbar (`Cmd/Ctrl+Shift+A`).
-2. Type `anova` in the search box, choose **One-way ANOVA and nonparametric alternatives**, and click **OK**.
+2. Type `anova` in the search box, choose **One-Way ANOVA and Nonparametric Alternatives**, and click **OK**.
 
 **You should see:** a results sheet with an ordinary one-way ANOVA. No post-hoc test is applied yet.
 
@@ -216,7 +216,7 @@ In an MCP client, send the same command sequence through `command_run` (or `tabl
 
 <!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv (CSV Results), human_wf_19_24::wf24_human_significance_brackets_stars_and_axes (Export Figure, SVG) -->
 
-- **Results tables:** open the results sheet and choose **File › Export › CSV Results**. Pick one tab or all tabs, the delimiter, and the decimal separator.
-- **Full results as JSON:** **File › Export › Export Result Sheet JSON**.
-- **Methods paragraph:** **File › Export › Save Methods Report** (`.md`, `.txt`, or `.tex`).
-- **Figure:** open the graph, choose **File › Export › Export Figure**, pick **SVG (Vector)** or **PDF (Vector)**, and click **Export**.
+- **Results tables:** open the results sheet and choose **File › Export › Results (CSV)**. Pick one tab or all tabs, the delimiter, and the decimal separator.
+- **Full results as JSON:** **File › Export › Results (JSON)**.
+- **Methods paragraph:** **File › Export › Methods Report** (`.md`, `.txt`, or `.tex`).
+- **Figure:** open the graph, choose **File › Export › Figure**, pick **SVG (Vector)** or **PDF (Vector)**, and click **Export**.

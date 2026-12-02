@@ -2543,7 +2543,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
     },
     {
         id: "sheet.extractResultTab",
-        label: "Extract Result Tab to Data Table",
+        label: "Extract Result Tab",
         menu_path: "Insert/Extract Result Tab",
         summary: "Create a reactive linked DataSheet from a ResultSheet sub-tab (such as PC scores, residuals, or cleaned data).",
         beginner: "Copies a computed result table tab into a new linked data table so you can analyze or graph it.",

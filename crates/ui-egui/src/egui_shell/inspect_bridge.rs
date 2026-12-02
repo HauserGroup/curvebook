@@ -278,7 +278,7 @@ impl HybridCoexistenceArbiter {
         }
     }
 
-    /// Return `true` when `Cmd/Ctrl+T` is eligible to open `EditAnalysisParameters` on an active `ResultSheet`.
+    /// Return `true` when `Cmd/Ctrl+Shift+P` is eligible to open `EditAnalysisParameters` on an active `ResultSheet`.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn allows_cmd_t_edit_params(app: &UiApp, decision: &HybridCoexistenceDecision, egui_wants_keyboard: bool) -> bool {
@@ -585,7 +585,7 @@ const FALLBACK_DIALOG_TITLES: &[(&str, &str)] = &[
     ("transform_modal", "Transform"),
     ("power_and_sample_size", "Power & Sample Size"),
     ("analyze_sheet", "Analyze Data"),
-    ("edit_analysis_parameters", "Edit Analysis Parameters"),
+    ("edit_analysis_parameters", "Change Analysis Parameters"),
     ("change_data_analyzed", "Change Data Analyzed"),
     ("format_selected_points", "Format Selected Points"),
     ("change_graph_type", "Change Graph Type"),

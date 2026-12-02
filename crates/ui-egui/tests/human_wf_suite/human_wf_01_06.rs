@@ -166,7 +166,7 @@ fn r15_4_phase_a_column_anova_layout_and_beta_locale_gate() -> TestRes {
     ensure(ctrl_after, "R3 unlocks control_column")?;
     h.click("edit.tab.experimental_design")?;
     h.click("edit.assume_gaussian")?;
-    ensure(resolve_one_way_anova_banner(h.app()).contains("Kruskal-Wallis"), "R2 banner")?;
+    ensure(resolve_one_way_anova_banner(h.app()).contains("Kruskal\u{2013}Wallis"), "R2 banner")?;
     h.click("modal.ok")?;
 
     let rs = h.app().document().result_sheet(&rs_id).ok_or_else(|| String::from("missing updated ResultSheet"))?;
@@ -1125,16 +1125,16 @@ fn r10_39_analyze_short_list_search_and_raw_dose_response_workflow() -> TestRes 
     run.click("toolbar.analyze")?;
     ensure(run.frame_meta().find_by_widget_id("analyze.cat.all").is_none(), "R10.39 must omit category pill strip")?;
     ensure(
-        run.frame_meta().find_by_widget_id("analyze.entry.fit.linear").map(|e| e.label.as_str()) == Some("Linear regression"),
-        "XY short list must show Linear regression immediately",
+        run.frame_meta().find_by_widget_id("analyze.entry.fit.linear").map(|e| e.label.as_str()) == Some("Linear Regression"),
+        "XY short list must show Linear Regression immediately",
     )?;
     ensure(
-        run.frame_meta().find_by_widget_id("analyze.entry.fit.nonlinear").map(|e| e.label.as_str()) == Some("Fit a dose\u{2013}response curve"),
-        "XY short list must show Fit a dose-response curve immediately",
+        run.frame_meta().find_by_widget_id("analyze.entry.fit.nonlinear").map(|e| e.label.as_str()) == Some("Nonlinear Regression (Curve Fit)"),
+        "XY short list must show Nonlinear Regression (Curve Fit) immediately",
     )?;
     ensure(
-        run.frame_meta().find_by_widget_id("analyze.entry.transform.auc").map(|e| e.label.as_str()) == Some("Area under the curve"),
-        "XY short list must show Area under the curve immediately",
+        run.frame_meta().find_by_widget_id("analyze.entry.transform.auc").map(|e| e.label.as_str()) == Some("Area Under the Curve"),
+        "XY short list must show Area Under the Curve immediately",
     )?;
     ensure(
         run.frame_meta().find_by_widget_id("analyze.entry.fit.spline_lowess").is_none(),

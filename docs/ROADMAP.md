@@ -166,15 +166,15 @@ Owner: open · Status: todo · Was: U3 scoping 2026-12-01 · Depends on: [`R10.4
 - [ ] Add one test that restricts these four footers to the agreed labels; verify `ci quick` and `i18n-report`.
 
 ### R10.46 Consistent labels for analyses and commands (usability U3, U10)
-Owner: open · Status: todo · Was: U3/U10 scoping 2026-12-01 · Depends on: none · Gate: none · Est. note: 10–16 h
+Owner: maintainers · Status: done · Was: U3/U10 scoping 2026-12-01 · Depends on: none · Gate: none · Est. note: 10–16 h
 
 **Scope:** label text only, no behaviour: `dialogs_canvas/analysis_catalog.rs` labels, `menus/ui_commands.rs` and engine command labels, `catalog.tsv` (16 locales, one translation pass), `menus/tooltips.rs`, regenerated `ui_catalog.rs` and `docs/commands.md`, and the manual pages that quote changed labels.
 
-- [ ] Record the rule in [`design-language.md`](design-language.md) §4: Title Case for menu items, commands, buttons, and Analyze entries; Analyze entries as noun phrases (method lists in parentheses stay, since they help people find entries); one dash rule for eponyms (Kaplan–Meier, Brown–Forsythe, Passing–Bablok, Holm–Šídák).
-- [ ] Apply it to the Analyze entries (for example **Fit a dose–response curve** → **Nonlinear Regression (Curve Fit)** with dose-response search keywords kept; **Linear regression** → **Linear Regression**).
-- [ ] One name per concept: **Change Analysis Parameters** (replacing "Edit Analysis Parameters" and the stale `Cmd+T` fallback and remediation text), **Format Inspector**, one label for **Align Plot/Panel Origins**, one **Methods Report** verb, and one **File › Export** naming pattern.
-- [ ] Shorten command labels longer than four words where meaning survives (for example **Color Vision Preview**, **Change Graph Type**, **Canvas Preset**), and move the hard-coded option labels in `stat_anova_modal.rs` into `catalog.tsv`, one label per method.
-- [ ] Extend `r15_shell_suite/r15_8_curated_menus.rs` with a Title Case check; verify `ui-commands --check`, `commands --check`, `i18n-report`, and `docs-site --check`.
+- [x] Record the rule in [`design-language.md`](design-language.md) §4: Title Case for menu items, commands, buttons, and Analyze entries; Analyze entries as noun phrases (method lists in parentheses stay, since they help people find entries); one dash rule for eponyms (Kaplan–Meier, Brown–Forsythe, Passing–Bablok, Holm–Šídák).
+- [x] Apply it to the Analyze entries (for example **Fit a dose–response curve** → **Nonlinear Regression (Curve Fit)** with dose-response search keywords kept; **Linear regression** → **Linear Regression**).
+- [x] One name per concept: **Change Analysis Parameters** (replacing "Edit Analysis Parameters" and the stale `Cmd+T` fallback and remediation text), **Format Inspector**, one label for **Align Plot/Panel Origins**, one **Methods Report** verb, and one **File › Export** naming pattern.
+- [x] Shorten command labels longer than four words where meaning survives (for example **Color Vision Preview**, **Change Graph Type**, **Canvas Preset**), and move the hard-coded option labels in `stat_anova_modal.rs` into `catalog.tsv`, one label per method.
+- [x] Extend `r15_shell_suite/r15_8_curated_menus.rs` with a Title Case check; verify `ui-commands --check`, `commands --check`, `i18n-report`, and `docs-site --check`.
 
 ### R10.47 Draw fits on their linked graph (usability U5, U8)
 Owner: open · Status: todo · Was: U5/U8 scoping 2026-12-01 (first inspection: U5 **Not met**) · Depends on: [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3) · Gate: none · Est. note: 6–10 h

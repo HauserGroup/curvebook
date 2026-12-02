@@ -11,7 +11,7 @@ use curvebook_doc::{
 };
 
 // ============================================================================
-// Analyze... Catalog, Search, Variable Roles, Duplicate Prompt, Cmd+T, Retarget
+// Analyze... Catalog, Search, Variable Roles, Duplicate Prompt, Cmd+Shift+P, Retarget
 // ============================================================================
 
 /// High-level grouping in the searchable `Analyze...` dialog, backed directly by
@@ -121,7 +121,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "transform.math",
         kind_id: AnalysisKindId::Transform,
-        label: "Transform Math (Log / Exp / Scale / Lineweaver-Burk)",
+        label: "Transform Math (Log / Exp / Scale / Lineweaver\u{2013}Burk)",
         keywords: "transform log ln log10 log2 concentration logit probit lineweaver burk double reciprocal 1/x 1/y enzyme kinetics",
         summary: "Create a linked derived table via scalar mathematical or enzyme-kinetics reciprocal functions.",
     },
@@ -177,7 +177,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "transform.auc",
         kind_id: AnalysisKindId::AreaUnderCurve,
-        label: "Area under the curve",
+        label: "Area Under the Curve",
         keywords: "auc area under curve trapezoid baseline peak kinetic partial bailer integral",
         summary: "Trapezoidal positive, negative, net, and total area under XY curves with peak detection.",
     },
@@ -205,7 +205,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "stats.descriptive",
         kind_id: AnalysisKindId::DescriptiveStats,
-        label: "Descriptive statistics",
+        label: "Descriptive Statistics",
         keywords: "column statistics descriptive mean sd sem median iqr percentile shapiro-wilk d'agostino normality",
         summary: "Quantiles, parametric/nonparametric moments, CIs, and normality battery.",
     },
@@ -219,21 +219,21 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "stats.two_group",
         kind_id: AnalysisKindId::TwoGroupComparison,
-        label: "Two-group and one-sample tests",
+        label: "Two-Group and One-Sample Tests",
         keywords: "t-test t test t tests one-sample one sample two-group unpaired welch paired mann-whitney u wilcoxon signed-rank kolmogorov smirnov lognormal effect size",
         summary: "Compare two groups or test a sample against a reference value with parametric and nonparametric methods.",
     },
     AnalysisCatalogItem {
         id: "stats.one_way_anova",
         kind_id: AnalysisKindId::OneWayAnova,
-        label: "One-way ANOVA and nonparametric alternatives",
+        label: "One-Way ANOVA and Nonparametric Alternatives",
         keywords: "one-way anova multi-group brown-forsythe welch repeated measures kruskal-wallis friedman tukey dunnett fdr",
         summary: "Compare three or more groups with multiplicity-adjusted comparisons.",
     },
     AnalysisCatalogItem {
         id: "stats.nested",
         kind_id: AnalysisKindId::NestedComparison,
-        label: "Nested t test / Nested One-way ANOVA",
+        label: "Nested t-Test / Nested One-Way ANOVA",
         keywords: "nested hierarchical mixed reml biological technical replicates t-test t test anova",
         summary: "Account for biological units nested inside experimental groups.",
     },
@@ -247,14 +247,14 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "stats.factorial_anova",
         kind_id: AnalysisKindId::FactorialAnova,
-        label: "Two-way / Three-way / Multifactor ANOVA",
+        label: "Two-Way / Three-Way / Multifactor ANOVA",
         keywords: "two-way three-way factorial anova mixed reml interaction",
         summary: "Multi-factor variance decomposition with interaction and RM tests.",
     },
     AnalysisCatalogItem {
         id: "fit.linear",
         kind_id: AnalysisKindId::LinearRegression,
-        label: "Linear regression",
+        label: "Linear Regression",
         keywords: "simple linear regression slope intercept r2 deming interpolate unknowns",
         summary: "Ordinary or Model II Deming regression with confidence/prediction bands.",
     },
@@ -268,14 +268,14 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "fit.nonlinear",
         kind_id: AnalysisKindId::NonlinearRegression,
-        label: "Fit a dose\u{2013}response curve",
+        label: "Nonlinear Regression (Curve Fit)",
         keywords: "nonlinear regression curve fit dose-response dose response ec50 ic50 4pl 5pl michaelis menten hill exponential aicc",
         summary: "Fit 4PL/5PL dose\u{2013}response curves, enzyme kinetics, exponential, or custom nonlinear models.",
     },
     AnalysisCatalogItem {
         id: "stats.survival_km",
         kind_id: AnalysisKindId::Survival,
-        label: "Kaplan-Meier Survival Analysis",
+        label: "Kaplan\u{2013}Meier Survival Analysis",
         keywords: "survival kaplan-meier kaplan meier log-rank mantel-cox gehan breslow greenwood median",
         summary: "Product-limit survival curves, log-rank tests, and number-at-risk table.",
     },
@@ -289,7 +289,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "stats.contingency",
         kind_id: AnalysisKindId::Contingency,
-        label: "Contingency Table (Chi-square / Fisher's Exact)",
+        label: "Contingency Table (Chi-Square / Fisher's Exact)",
         keywords: "contingency chi-square fisher exact odds ratio relative risk mcnemar trend",
         summary: "Exact and asymptotic contingency tests plus diagnostic accuracy metrics.",
     },
@@ -331,30 +331,30 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "stats.clustering",
         kind_id: AnalysisKindId::Multivariate,
-        label: "Cluster Analysis (K-means / Hierarchical)",
+        label: "Cluster Analysis (K-Means / Hierarchical)",
         keywords: "cluster kmeans hierarchical dendrogram",
         summary: "Unsupervised observation clustering on standardized numeric variables.",
     },
     AnalysisCatalogItem {
         id: "stats.multiple_row_t_tests",
         kind_id: AnalysisKindId::MultipleRowTTests,
-        label: "Compare two groups row by row",
+        label: "Multiple Row t-Tests",
         keywords: "multiple row t-test t test t tests row by row mann-whitney u wilcoxon fdr holm sidak row-wise",
         summary: "Row-wise two-group parametric or rank comparisons with multiplicity control.",
     },
     AnalysisCatalogItem {
         id: "stats.bland_altman",
         kind_id: AnalysisKindId::BlandAltman,
-        label: "Bland-Altman Method Comparison",
+        label: "Bland\u{2013}Altman Method Comparison",
         keywords: "bland altman bias limits of agreement method comparison agreement",
         summary: "Paired bias and 95% limits of agreement across two measurement methods.",
     },
     AnalysisCatalogItem {
         id: "stats.levene",
         kind_id: AnalysisKindId::LeveneTest,
-        label: "Levene / Brown-Forsythe Variance Test",
+        label: "Levene / Brown\u{2013}Forsythe Variance Test",
         keywords: "levene brown forsythe homogeneity equal variances variance test homoscedasticity spread median mean deviation",
-        summary: "Test whether the selected columns have equal variances (median-centered Brown-Forsythe or mean-centered Levene).",
+        summary: "Test whether the selected columns have equal variances (median-centered Brown\u{2013}Forsythe or mean-centered Levene).",
     },
     AnalysisCatalogItem {
         id: "stats.frequency_distribution",
@@ -366,9 +366,9 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "stats.passing_bablok",
         kind_id: AnalysisKindId::PassingBablok,
-        label: "Passing-Bablok Regression",
+        label: "Passing\u{2013}Bablok Regression",
         keywords: "passing bablok nonparametric method comparison slope intercept cusum",
-        summary: "Rank-based Passing-Bablok regression with exact/bootstrap CIs and CUSUM check.",
+        summary: "Rank-based Passing\u{2013}Bablok regression with exact/bootstrap CIs and CUSUM check.",
     },
     AnalysisCatalogItem {
         id: "stats.multiple_imputation",
@@ -380,7 +380,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "stats.pvalue_stack",
         kind_id: AnalysisKindId::PValueStack,
-        label: "Adjust p-values for multiple testing",
+        label: "Multiple Testing p-Value Adjustment",
         keywords: "p-value p value p-values p values stack multiplicity fdr bonferroni holm sidak benjamini hochberg bky yekutieli q-value discovery",
         summary: "Adjust a column stack of raw p-values across 7 FWER/FDR procedures and flag discoveries.",
     },
@@ -401,14 +401,14 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "stats.competing_risks",
         kind_id: AnalysisKindId::CompetingRisks,
-        label: "Cumulative incidence with competing risks",
+        label: "Cumulative Incidence (Competing Risks)",
         keywords: "competing risks cif cumulative incidence aalen-johansen aalen johansen gray subdistribution survival",
-        summary: "Aalen-Johansen cumulative incidence curves with Greenwood CIs and Gray's K-sample test.",
+        summary: "Aalen\u{2013}Johansen cumulative incidence curves with Greenwood CIs and Gray's K-sample test.",
     },
     AnalysisCatalogItem {
         id: "stats.cmh",
         kind_id: AnalysisKindId::CochranMantelHaenszel,
-        label: "Stratified 2x2xK (Cochran-Mantel-Haenszel)",
+        label: "Stratified 2x2xK (Cochran\u{2013}Mantel\u{2013}Haenszel)",
         keywords: "cmh cochran mantel haenszel stratified 2x2xk common odds ratio breslow day tarone homogeneity",
         summary: "Stratified 2x2xK CMH chi-square test, common Mantel-Haenszel OR CI, and Breslow-Day/Tarone homogeneity.",
     },

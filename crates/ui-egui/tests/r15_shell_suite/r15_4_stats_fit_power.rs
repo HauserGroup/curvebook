@@ -821,13 +821,13 @@ fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes
     dc.click_widget_id("analyze.dataset.0")?;
     assert_eq!(dc.state().app.canvas_dialogs.analyze.selected_data_sets, vec![1, 2]);
     set_textbox(&mut dc, "analyze.search", "t-test")?;
-    assert_eq!(dc.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").map(|e| e.label.as_str()), Some("Two-group and one-sample tests"));
+    assert_eq!(dc.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").map(|e| e.label.as_str()), Some("Two-Group and One-Sample Tests"));
     dc.click_widget_id("analyze.search.clear")?;
     assert!(dc.state().app.canvas_dialogs.analyze.search_query.is_empty());
     set_textbox(&mut dc, "analyze.search", "stack")?;
     assert_eq!(
         dc.frame_meta().find_by_widget_id("analyze.entry.stats.pvalue_stack").map(|e| e.label.as_str()),
-        Some("Adjust p-values for multiple testing")
+        Some("Multiple Testing p-Value Adjustment")
     );
     dc.click_widget_id("analyze.entry.stats.pvalue_stack")?;
     let m0 = dc.state().app.canvas_dialogs.analyze.pvalue_stack_method;
@@ -1650,14 +1650,14 @@ mod analyze_picker_and_fit_defer_tests {
         assert!(col_app.canvas_dialogs.open_analyze_dialog(&col_app.document().clone(), &col_id));
         let mut d_col = make_commit_driver(col_app);
         assert!(d_col.frame_meta().find_by_widget_id("analyze.cat.all").is_none());
-        assert_eq!(d_col.frame_meta().find_by_widget_id("analyze.entry.stats.descriptive").map(|e| e.label.as_str()), Some("Descriptive statistics"));
+        assert_eq!(d_col.frame_meta().find_by_widget_id("analyze.entry.stats.descriptive").map(|e| e.label.as_str()), Some("Descriptive Statistics"));
         assert_eq!(
             d_col.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").map(|e| e.label.as_str()),
-            Some("Two-group and one-sample tests")
+            Some("Two-Group and One-Sample Tests")
         );
         assert_eq!(
             d_col.frame_meta().find_by_widget_id("analyze.entry.stats.one_way_anova").map(|e| e.label.as_str()),
-            Some("One-way ANOVA and nonparametric alternatives")
+            Some("One-Way ANOVA and Nonparametric Alternatives")
         );
         assert!(
             d_col.frame_meta().find_by_widget_id("analyze.entry.transform.math").is_none(),
@@ -1682,20 +1682,20 @@ mod analyze_picker_and_fit_defer_tests {
             set_textbox(&mut d_col, "analyze.search", q).unwrap();
             assert_eq!(
                 d_col.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").map(|e| e.label.as_str()),
-                Some("Two-group and one-sample tests"),
-                "query `{q}` must find Two-group and one-sample tests"
+                Some("Two-Group and One-Sample Tests"),
+                "query `{q}` must find Two-Group and One-Sample Tests"
             );
             assert!(d_col.frame_meta().find_by_widget_id("analyze.entry.stats.normality").is_none(), "`{q}` must not match normality");
         }
         set_textbox(&mut d_col, "analyze.search", "ANOVA").unwrap();
         assert_eq!(
             d_col.frame_meta().find_by_widget_id("analyze.entry.stats.one_way_anova").map(|e| e.label.as_str()),
-            Some("One-way ANOVA and nonparametric alternatives")
+            Some("One-Way ANOVA and Nonparametric Alternatives")
         );
         set_textbox(&mut d_col, "analyze.search", "p-values").unwrap();
         assert_eq!(
             d_col.frame_meta().find_by_widget_id("analyze.entry.stats.pvalue_stack").map(|e| e.label.as_str()),
-            Some("Adjust p-values for multiple testing")
+            Some("Multiple Testing p-Value Adjustment")
         );
 
         // 2. Grouped & Survival tables: verify renamed labels for row-by-row comparison & competing risks.
@@ -1713,14 +1713,14 @@ mod analyze_picker_and_fit_defer_tests {
         let mut d_gs = make_commit_driver(gs_app);
         assert_eq!(
             d_gs.frame_meta().find_by_widget_id("analyze.entry.stats.multiple_row_t_tests").map(|e| e.label.as_str()),
-            Some("Compare two groups row by row")
+            Some("Multiple Row t-Tests")
         );
         let s_snap = d_gs.state().app.document().clone();
         assert!(d_gs.state_mut().app.canvas_dialogs.open_analyze_dialog(&s_snap, &surv_id));
         sync_app_to_driver(&mut d_gs);
         assert_eq!(
             d_gs.frame_meta().find_by_widget_id("analyze.entry.stats.competing_risks").map(|e| e.label.as_str()),
-            Some("Cumulative incidence with competing risks")
+            Some("Cumulative Incidence (Competing Risks)")
         );
 
         // 3. MultipleVariables: verify advertised `PCA` search example works on rendered controls.
@@ -1757,12 +1757,12 @@ mod analyze_picker_and_fit_defer_tests {
         xy_app.sync_views();
         assert!(xy_app.canvas_dialogs.open_analyze_dialog(&xy_app.document().clone(), &xy_id));
         let mut d_xy = make_commit_driver(xy_app);
-        assert_eq!(d_xy.frame_meta().find_by_widget_id("analyze.entry.fit.linear").map(|e| e.label.as_str()), Some("Linear regression"));
+        assert_eq!(d_xy.frame_meta().find_by_widget_id("analyze.entry.fit.linear").map(|e| e.label.as_str()), Some("Linear Regression"));
         assert_eq!(
             d_xy.frame_meta().find_by_widget_id("analyze.entry.fit.nonlinear").map(|e| e.label.as_str()),
-            Some("Fit a dose\u{2013}response curve")
+            Some("Nonlinear Regression (Curve Fit)")
         );
-        assert_eq!(d_xy.frame_meta().find_by_widget_id("analyze.entry.transform.auc").map(|e| e.label.as_str()), Some("Area under the curve"));
+        assert_eq!(d_xy.frame_meta().find_by_widget_id("analyze.entry.transform.auc").map(|e| e.label.as_str()), Some("Area Under the Curve"));
         assert!(d_xy.frame_meta().find_by_widget_id("analyze.column_roles_summary").is_some());
 
         set_textbox(&mut d_xy, "analyze.search", "nonlinear").unwrap();

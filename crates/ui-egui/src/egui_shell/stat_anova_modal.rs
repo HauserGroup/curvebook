@@ -1,4 +1,4 @@
-//! Standardized `Parameters: One-Way ANOVA` (`Cmd/Ctrl+T` / `EditAnalysisParameters`) modal
+//! Standardized `Parameters: One-Way ANOVA` (`Cmd/Ctrl+Shift+P` / `EditAnalysisParameters`) modal
 //! view in `egui 0.37` (`R15.2`, `gui-layout-spec.md` §8.8).
 //!
 //! Displays the live Dynamic Resolved-Test Banner, 5-tab keyboard-navigable parameter tabs with
@@ -146,30 +146,34 @@ pub fn is_one_way_anova_dialog_active(app: &UiApp) -> bool {
     app.document().result_sheet(result_sheet_id).is_some_and(|rs| matches!(rs.analysis.kind, AnalysisKind::OneWayAnova(_)))
 }
 
-fn post_hoc_banner_name(method: MultiplicityMethod) -> &'static str {
+fn post_hoc_method_key(method: MultiplicityMethod) -> &'static str {
     match method {
-        MultiplicityMethod::None => "No post-hoc correction",
-        MultiplicityMethod::TukeyHsd => "Tukey",
-        MultiplicityMethod::Dunnett { .. } => "Dunnett",
-        MultiplicityMethod::Sidak => "Sidak",
-        MultiplicityMethod::Bonferroni => "Bonferroni",
-        MultiplicityMethod::HolmBonferroni => "Holm-Bonferroni",
-        MultiplicityMethod::Hochberg => "Hochberg",
-        MultiplicityMethod::Hommel => "Hommel",
-        MultiplicityMethod::HolmSidak => "Holm-Sidak",
-        MultiplicityMethod::DunnettT3 => "Dunnett T3",
-        MultiplicityMethod::GamesHowell => "Games-Howell",
-        MultiplicityMethod::TamhaneT2 => "Tamhane T2",
-        MultiplicityMethod::DunnRankSum => "Dunn",
-        MultiplicityMethod::LinearTrend => "Linear Trend",
-        MultiplicityMethod::BenjaminiHochbergFdr => "BH (FDR)",
-        MultiplicityMethod::BenjaminiYekutieliFdr => "BY (FDR)",
-        MultiplicityMethod::TwoStageBkyFdr => "BKY (FDR)",
-        MultiplicityMethod::NewmanKeuls => "Newman-Keuls",
-        MultiplicityMethod::Duncan => "Duncan",
-        MultiplicityMethod::FisherLsd => "Fisher's LSD",
-        MultiplicityMethod::Scheffe => "Scheff\u{00e9}",
+        MultiplicityMethod::None => "stat_params.post_hoc.none",
+        MultiplicityMethod::TukeyHsd => "stat_params.post_hoc.tukey",
+        MultiplicityMethod::Dunnett { .. } => "stat_params.post_hoc.dunnett",
+        MultiplicityMethod::Sidak => "stat_params.post_hoc.sidak",
+        MultiplicityMethod::Bonferroni => "stat_params.post_hoc.bonferroni",
+        MultiplicityMethod::HolmBonferroni => "stat_params.post_hoc.holm_bonferroni",
+        MultiplicityMethod::Hochberg => "stat_params.post_hoc.hochberg",
+        MultiplicityMethod::Hommel => "stat_params.post_hoc.hommel",
+        MultiplicityMethod::HolmSidak => "stat_params.post_hoc.holm_sidak",
+        MultiplicityMethod::DunnettT3 => "stat_params.post_hoc.dunnett_t3",
+        MultiplicityMethod::GamesHowell => "stat_params.post_hoc.games_howell",
+        MultiplicityMethod::TamhaneT2 => "stat_params.post_hoc.tamhane_t2",
+        MultiplicityMethod::DunnRankSum => "stat_params.post_hoc.dunn",
+        MultiplicityMethod::LinearTrend => "stat_params.post_hoc.linear_trend",
+        MultiplicityMethod::BenjaminiHochbergFdr => "stat_params.post_hoc.bh",
+        MultiplicityMethod::BenjaminiYekutieliFdr => "stat_params.post_hoc.by",
+        MultiplicityMethod::TwoStageBkyFdr => "stat_params.post_hoc.bky",
+        MultiplicityMethod::NewmanKeuls => "stat_params.post_hoc.newman_keuls",
+        MultiplicityMethod::Duncan => "stat_params.post_hoc.duncan",
+        MultiplicityMethod::FisherLsd => "stat_params.post_hoc.fisher_lsd",
+        MultiplicityMethod::Scheffe => "stat_params.post_hoc.scheffe",
     }
+}
+
+fn post_hoc_banner_name(locale: &str, method: MultiplicityMethod) -> &'static str {
+    tr(locale, post_hoc_method_key(method))
 }
 
 /// Compute the live Dynamic Resolved-Test Banner text for the active One-Way ANOVA parameters.
@@ -177,38 +181,42 @@ fn post_hoc_banner_name(method: MultiplicityMethod) -> &'static str {
 pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
     let ep = &app.canvas_dialogs.edit_params;
     let reml_active = is_reml_mixed_effects_active(ep, app.document());
+    let locale = normalize_locale(&app.locale);
     if let Some(AnalysisKind::OneWayAnova(a)) = ep.draft.as_ref().map(|d| &d.kind) {
-        let post_hoc = post_hoc_banner_name(a.multiplicity.method);
+        let post_hoc = post_hoc_banner_name(locale, a.multiplicity.method);
         let omnibus = match a.method {
             OneWayMethod::OrdinaryAnova => "Ordinary one-way ANOVA",
-            OneWayMethod::BrownForsytheAndWelch => "Brown-Forsythe and Welch ANOVA",
+            OneWayMethod::BrownForsytheAndWelch => "Brown\u{2013}Forsythe and Welch ANOVA",
             OneWayMethod::RepeatedMeasures { .. } if reml_active => match a.df_method {
-                MixedModelDfMethod::KenwardRoger => "Mixed-effects REML (Kenward-Roger)",
+                MixedModelDfMethod::KenwardRoger => "Mixed-effects REML (Kenward\u{2013}Roger)",
                 MixedModelDfMethod::Satterthwaite => "Mixed-effects REML (Satterthwaite)",
             },
-            OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } => "Repeated-measures one-way ANOVA + Geisser-Greenhouse",
+            OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } => "Repeated-measures one-way ANOVA + Geisser\u{2013}Greenhouse",
             OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } => "Repeated-measures one-way ANOVA (Sphericity assumed)",
-            OneWayMethod::KruskalWallis => "Kruskal-Wallis test",
+            OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis test",
             OneWayMethod::Friedman => "Friedman test",
             OneWayMethod::LognormalOrdinary => "Lognormal ordinary one-way ANOVA",
-            OneWayMethod::LognormalWelchBf => "Lognormal Brown-Forsythe and Welch ANOVA",
+            OneWayMethod::LognormalWelchBf => "Lognormal Brown\u{2013}Forsythe and Welch ANOVA",
             OneWayMethod::LognormalRepeatedMeasures { .. } if reml_active => match a.df_method {
-                MixedModelDfMethod::KenwardRoger => "Lognormal mixed-effects REML (Kenward-Roger)",
+                MixedModelDfMethod::KenwardRoger => "Lognormal mixed-effects REML (Kenward\u{2013}Roger)",
                 MixedModelDfMethod::Satterthwaite => "Lognormal mixed-effects REML (Satterthwaite)",
             },
-            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => "Lognormal RM one-way ANOVA + Geisser-Greenhouse",
+            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => "Lognormal RM one-way ANOVA + Geisser\u{2013}Greenhouse",
             OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false } => "Lognormal RM one-way ANOVA (Sphericity assumed)",
         };
-        if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }) && !reml_active && post_hoc == "Tukey" {
+        if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+            && !reml_active
+            && a.multiplicity.method == MultiplicityMethod::TukeyHsd
+        {
             return String::from(omnibus);
         }
         return format!("{omnibus} + {post_hoc}");
     }
     match (ep.assume_gaussian, ep.paired_or_matched) {
-        (true, false) if ep.welch_correction => String::from("Brown-Forsythe and Welch ANOVA + Games-Howell"),
-        (true, false) => String::from("Ordinary one-way ANOVA + Tukey"),
-        (true, true) => String::from("Repeated-measures one-way ANOVA + Geisser-Greenhouse"),
-        (false, false) => String::from("Kruskal-Wallis test + Dunn"),
+        (true, false) if ep.welch_correction => String::from("Brown\u{2013}Forsythe and Welch ANOVA + Games\u{2013}Howell"),
+        (true, false) => String::from("Ordinary one-way ANOVA + Tukey HSD"),
+        (true, true) => String::from("Repeated-measures one-way ANOVA + Geisser\u{2013}Greenhouse"),
+        (false, false) => String::from("Kruskal\u{2013}Wallis test + Dunn"),
         (false, true) => String::from("Friedman test + Dunn"),
     }
 }
@@ -859,7 +867,7 @@ fn render_design_controls_left(
             rc.tokens,
             meta,
             "edit.anova.kruskal",
-            "Kruskal-Wallis",
+            "Kruskal\u{2013}Wallis",
             rc.anova.method == OneWayMethod::KruskalWallis,
             assume_en,
         ) {
@@ -881,7 +889,7 @@ fn render_design_controls_left(
         rc.tokens,
         meta,
         "edit.post_hoc.tukey",
-        "Tukey HSD (all-pairs)",
+        post_hoc_banner_name(rc.locale, MultiplicityMethod::TukeyHsd),
         rc.anova.multiplicity.method == MultiplicityMethod::TukeyHsd,
         &tukey_en,
     ) {
@@ -894,7 +902,7 @@ fn render_design_controls_left(
         rc.tokens,
         meta,
         "edit.post_hoc.dunn",
-        "Dunn's rank-sum comparisons",
+        post_hoc_banner_name(rc.locale, MultiplicityMethod::DunnRankSum),
         rc.anova.multiplicity.method == MultiplicityMethod::DunnRankSum,
         &dunn_en,
     ) {
@@ -1030,7 +1038,7 @@ fn render_tab_repeated_measures(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut Fr
         rc.tokens,
         meta,
         "edit.sphericity.geisser_greenhouse",
-        "Apply Geisser-Greenhouse sphericity correction (epsilon)",
+        "Apply Geisser\u{2013}Greenhouse sphericity correction (epsilon)",
         gg_checked,
         &sph_en,
     ) {
@@ -1109,7 +1117,7 @@ fn render_tab_repeated_measures(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut Fr
     let (rows, cols, _) = source_table_shape(rc.doc, Some(rc.result_sheet_id));
     let info = if reml_active {
         format!(
-            "Mixed-Effects REML active ({:?}): {rows} rows x {cols} groups (classical sphericity & Tukey/Dunnett/Games-Howell disabled)",
+            "Mixed-Effects REML active ({:?}): {rows} rows x {cols} groups (classical sphericity & Tukey/Dunnett/Games\u{2013}Howell disabled)",
             rc.anova.df_method
         )
     } else {
@@ -1150,7 +1158,7 @@ fn render_tab_multiple_comparisons(
         rc.tokens,
         meta,
         "edit.post_hoc.tukey",
-        "Tukey HSD (all-pairwise equal variance)",
+        post_hoc_banner_name(rc.locale, MultiplicityMethod::TukeyHsd),
         mult.method == MultiplicityMethod::TukeyHsd,
         &gate(MultiplicityMethod::TukeyHsd),
     ) {
@@ -1161,7 +1169,7 @@ fn render_tab_multiple_comparisons(
         rc.tokens,
         meta,
         "edit.post_hoc.dunnett",
-        "Dunnett (every group vs. control column)",
+        post_hoc_banner_name(rc.locale, MultiplicityMethod::Dunnett { control_column: rc.ep.control_column }),
         matches!(mult.method, MultiplicityMethod::Dunnett { .. }),
         &gate(MultiplicityMethod::Dunnett { control_column: rc.ep.control_column }),
     ) {
@@ -1172,7 +1180,7 @@ fn render_tab_multiple_comparisons(
         rc.tokens,
         meta,
         "edit.post_hoc.dunn",
-        "Dunn's rank-sum comparisons (nonparametric)",
+        post_hoc_banner_name(rc.locale, MultiplicityMethod::DunnRankSum),
         mult.method == MultiplicityMethod::DunnRankSum,
         &gate(MultiplicityMethod::DunnRankSum),
     ) {
@@ -1180,30 +1188,26 @@ fn render_tab_multiple_comparisons(
     }
 
     ui.add_space(4.0);
-    let seg_methods: [(&str, &str, &str, MultiplicityMethod); 14] = [
-        ("edit.post_hoc.bonferroni", "bonferroni", "Bonferroni", MultiplicityMethod::Bonferroni),
-        (
-            "edit.post_hoc.holm_bonferroni",
-            "holm_bonferroni",
-            tr(rc.locale, "stat_params.post_hoc.holm_bonferroni"),
-            MultiplicityMethod::HolmBonferroni,
-        ),
-        ("edit.post_hoc.hochberg", "hochberg", tr(rc.locale, "stat_params.post_hoc.hochberg"), MultiplicityMethod::Hochberg),
-        ("edit.post_hoc.hommel", "hommel", tr(rc.locale, "stat_params.post_hoc.hommel"), MultiplicityMethod::Hommel),
-        ("edit.post_hoc.sidak", "sidak", tr(rc.locale, "stat_params.post_hoc.sidak"), MultiplicityMethod::Sidak),
-        ("edit.post_hoc.holm_sidak", "holm_sidak", "Holm-Sidak", MultiplicityMethod::HolmSidak),
-        ("edit.post_hoc.duncan", "duncan", tr(rc.locale, "stat_params.post_hoc.duncan"), MultiplicityMethod::Duncan),
-        ("edit.post_hoc.scheffe", "scheffe", tr(rc.locale, "stat_params.post_hoc.scheffe"), MultiplicityMethod::Scheffe),
-        ("edit.post_hoc.fisher_lsd", "fisher_lsd", tr(rc.locale, "stat_params.post_hoc.fisher_lsd"), MultiplicityMethod::FisherLsd),
-        ("edit.post_hoc.games_howell", "games_howell", "Games-Howell", MultiplicityMethod::GamesHowell),
-        ("edit.post_hoc.none", "none", "None", MultiplicityMethod::None),
-        ("edit.post_hoc.bh", "bh", "BH (FDR)", MultiplicityMethod::BenjaminiHochbergFdr),
-        ("edit.post_hoc.bky", "bky", "BKY (FDR)", MultiplicityMethod::TwoStageBkyFdr),
-        ("edit.post_hoc.by", "by", "BY (FDR)", MultiplicityMethod::BenjaminiYekutieliFdr),
+    let seg_methods: [(&str, &str, MultiplicityMethod); 14] = [
+        ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
+        ("edit.post_hoc.holm_bonferroni", "holm_bonferroni", MultiplicityMethod::HolmBonferroni),
+        ("edit.post_hoc.hochberg", "hochberg", MultiplicityMethod::Hochberg),
+        ("edit.post_hoc.hommel", "hommel", MultiplicityMethod::Hommel),
+        ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
+        ("edit.post_hoc.holm_sidak", "holm_sidak", MultiplicityMethod::HolmSidak),
+        ("edit.post_hoc.duncan", "duncan", MultiplicityMethod::Duncan),
+        ("edit.post_hoc.scheffe", "scheffe", MultiplicityMethod::Scheffe),
+        ("edit.post_hoc.fisher_lsd", "fisher_lsd", MultiplicityMethod::FisherLsd),
+        ("edit.post_hoc.games_howell", "games_howell", MultiplicityMethod::GamesHowell),
+        ("edit.post_hoc.none", "none", MultiplicityMethod::None),
+        ("edit.post_hoc.bh", "bh", MultiplicityMethod::BenjaminiHochbergFdr),
+        ("edit.post_hoc.bky", "bky", MultiplicityMethod::TwoStageBkyFdr),
+        ("edit.post_hoc.by", "by", MultiplicityMethod::BenjaminiYekutieliFdr),
     ];
     ui.horizontal_wrapped(|ui| {
-        for (wid, slug, lbl, m) in seg_methods {
+        for (wid, slug, m) in seg_methods {
             let en = gate(m);
+            let lbl = post_hoc_banner_name(rc.locale, m);
             if render_modal_seg_btn(ui, rc.tokens, meta, wid, lbl, mult.method == m, &en) {
                 intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
             }
@@ -1460,7 +1464,7 @@ fn render_tab_options(
         rc.tokens,
         meta,
         "edit.sphericity.geisser_greenhouse",
-        "Geisser-Greenhouse sphericity correction",
+        "Geisser\u{2013}Greenhouse sphericity correction",
         gg_checked,
         &sph_en,
     ) {
@@ -1517,7 +1521,7 @@ fn render_tab_residuals(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut FrameInspe
         (
             "edit.diag.homoscedasticity",
             super::DiagToggleFlag::Homoscedasticity,
-            "Test homogeneity of variances (Brown-Forsythe / Bartlett)",
+            "Test homogeneity of variances (Brown\u{2013}Forsythe / Bartlett)",
             st.diag_homoscedasticity,
         ),
         (
@@ -1619,14 +1623,14 @@ fn render_method_reference_card(
         });
         let summary = match anova.method {
             OneWayMethod::OrdinaryAnova => "Ordinary ANOVA partitions total SS = SS_between + SS_within under Gaussian equal-variance assumptions.",
-            OneWayMethod::BrownForsytheAndWelch => "Welch / Brown-Forsythe ANOVA adjusts denominator df for unequal group variances without pooling SD.",
+            OneWayMethod::BrownForsytheAndWelch => "Welch / Brown\u{2013}Forsythe ANOVA adjusts denominator df for unequal group variances without pooling SD.",
             OneWayMethod::RepeatedMeasures { .. } => {
-                "Repeated-Measures ANOVA removes between-subject variability; Geisser-Greenhouse corrects for sphericity violations, or REML fits incomplete blocks."
+                "Repeated-Measures ANOVA removes between-subject variability; Geisser\u{2013}Greenhouse corrects for sphericity violations, or REML fits incomplete blocks."
             }
-            OneWayMethod::KruskalWallis => "Kruskal-Wallis compares rank sums across independent columns; pair with Dunn's test + Bonferroni/Sidak multiplicity.",
+            OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis compares rank sums across independent columns; pair with Dunn's test + Bonferroni/\u{0160}\u{00ed}d\u{00e1}k multiplicity.",
             OneWayMethod::Friedman => "Friedman's test ranks observations within matched subject rows across >= 2 treatments.",
             OneWayMethod::LognormalOrdinary => "Lognormal ordinary ANOVA analyzes natural-log-transformed positive data and back-transforms geometric mean ratios.",
-            OneWayMethod::LognormalWelchBf => "Lognormal Welch / Brown-Forsythe ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances.",
+            OneWayMethod::LognormalWelchBf => "Lognormal Welch / Brown\u{2013}Forsythe ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances.",
             OneWayMethod::LognormalRepeatedMeasures { .. } => {
                 "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
             }
@@ -1847,29 +1851,30 @@ fn render_multiplicity_dropdown(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let selected_text = post_hoc_banner_name(rc.anova.multiplicity.method);
-    let options: [(&str, &str, MultiplicityMethod); 17] = [
-        ("tukey", "Tukey HSD", MultiplicityMethod::TukeyHsd),
-        ("dunnett", "Dunnett", MultiplicityMethod::Dunnett { control_column: rc.ep.control_column }),
-        ("dunn", "Dunn", MultiplicityMethod::DunnRankSum),
-        ("bonferroni", "Bonferroni", MultiplicityMethod::Bonferroni),
-        ("holm_bonferroni", tr(rc.locale, "stat_params.post_hoc.holm_bonferroni"), MultiplicityMethod::HolmBonferroni),
-        ("hochberg", tr(rc.locale, "stat_params.post_hoc.hochberg"), MultiplicityMethod::Hochberg),
-        ("hommel", tr(rc.locale, "stat_params.post_hoc.hommel"), MultiplicityMethod::Hommel),
-        ("sidak", "Sidak", MultiplicityMethod::Sidak),
-        ("holm_sidak", "Holm-Sidak", MultiplicityMethod::HolmSidak),
-        ("duncan", tr(rc.locale, "stat_params.post_hoc.duncan"), MultiplicityMethod::Duncan),
-        ("scheffe", "Scheff\u{00e9}", MultiplicityMethod::Scheffe),
-        ("fisher_lsd", "Fisher's LSD", MultiplicityMethod::FisherLsd),
-        ("games_howell", "Games-Howell", MultiplicityMethod::GamesHowell),
-        ("bh", "BH (FDR)", MultiplicityMethod::BenjaminiHochbergFdr),
-        ("bky", "BKY (FDR)", MultiplicityMethod::TwoStageBkyFdr),
-        ("by", "BY (FDR)", MultiplicityMethod::BenjaminiYekutieliFdr),
-        ("none", "None", MultiplicityMethod::None),
+    let selected_text = post_hoc_banner_name(rc.locale, rc.anova.multiplicity.method);
+    let options: [(&str, MultiplicityMethod); 17] = [
+        ("tukey", MultiplicityMethod::TukeyHsd),
+        ("dunnett", MultiplicityMethod::Dunnett { control_column: rc.ep.control_column }),
+        ("dunn", MultiplicityMethod::DunnRankSum),
+        ("bonferroni", MultiplicityMethod::Bonferroni),
+        ("holm_bonferroni", MultiplicityMethod::HolmBonferroni),
+        ("hochberg", MultiplicityMethod::Hochberg),
+        ("hommel", MultiplicityMethod::Hommel),
+        ("sidak", MultiplicityMethod::Sidak),
+        ("holm_sidak", MultiplicityMethod::HolmSidak),
+        ("duncan", MultiplicityMethod::Duncan),
+        ("scheffe", MultiplicityMethod::Scheffe),
+        ("fisher_lsd", MultiplicityMethod::FisherLsd),
+        ("games_howell", MultiplicityMethod::GamesHowell),
+        ("bh", MultiplicityMethod::BenjaminiHochbergFdr),
+        ("bky", MultiplicityMethod::TwoStageBkyFdr),
+        ("by", MultiplicityMethod::BenjaminiYekutieliFdr),
+        ("none", MultiplicityMethod::None),
     ];
 
     let cb = dropdown(salt, selected_text).width((ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).show_ui(ui, |ui| {
-        for (slug, lbl, method) in options {
+        for (slug, method) in options {
+            let lbl = post_hoc_banner_name(rc.locale, method);
             let en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method);
             let resp = ui.add_enabled(en.enabled, egui::Button::selectable(rc.anova.multiplicity.method == method, lbl));
             if !ui.clip_rect().intersects(resp.rect) {

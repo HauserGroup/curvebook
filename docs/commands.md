@@ -53,7 +53,7 @@ Registered commands: 121
 - **Beginner note:** Returns a structured read-only summary of all sheets, constants, checkpoints, and optional single-sheet dependencies.
 - **Parameters:** `sheet_id` (string|null)
 
-### `project.instantiateTemplate` — New Project From Template
+### `project.instantiateTemplate` — New Project from Template
 
 - **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
 - **Menu:** `File/New From Template`
@@ -230,7 +230,7 @@ Registered commands: 121
 - **Beginner note:** Clones a complete linked family of sheets so all formulas, analyses, and figures remain wired to the copied table.
 - **Parameters:** `clear_data` (boolean|null), `new_sheet_id` (string|null), `prefix` (string|null), `sheet_id*` (string), `title` (string|null)
 
-### `sheet.extractResultTab` — Extract Result Tab to Data Table
+### `sheet.extractResultTab` — Extract Result Tab
 
 - **Effects:** `MUTATES_DOCUMENT`
 - **Menu:** `Insert/Extract Result Tab`
@@ -313,7 +313,7 @@ Registered commands: 121
 - **Beginner note:** Exclude or include selected values so analyses ignore them without deleting data.
 - **Parameters:** `cells` (array|null), `col` (integer|null), `col_end` (integer|null), `col_start` (integer|null), `coord` (any), `excluded` (boolean|null), `range` (any), `row` (integer|null), `row_end` (integer|null), `row_start` (integer|null), `sheet_id*` (string), `subcol` (integer|null), `subcol_end` (integer|null), `subcol_start` (integer|null), `target` (string|null)
 
-### `table.excludeCellsWithReason` — Exclude Cells With Reason
+### `table.excludeCellsWithReason` — Exclude Cells with Reason
 
 - **Effects:** `MUTATES_DOCUMENT`
 - **Menu:** `Change/Exclude Values With Reason`
@@ -582,18 +582,18 @@ Registered commands: 121
 - **Beginner note:** Adds a new live analysis sheet linked to an input table and computes its initial results.
 - **Parameters:** `allow_failed` (any), `cluster_direction` (any), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (any), `consensus_optimal_k` (any), `covariate_columns` (any), `create_summary_graph` (any), `custom_dsl` (any), `deming_error` (any), `df_method` (any), `downstream_result_sheet_id` (any), `emit_extra_gof` (any), `emit_qq_tabs` (any), `equation_id` (any), `exclude_flagged_fits` (any), `extend_line_to_x_intercept` (any), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (any), `group_column` (any), `hit_rules` (any), `identifiability_mode` (any), `identify_unstable_parameters` (any), `iterations` (any), `kind` (any), `kmeans_algorithm` (any), `lognormal_mode` (any), `method` (any), `multiplicity` (any), `normality_only` (any), `output_significant_digits` (any), `overwrite` (any), `p_value_format` (any), `parameter_rules` (any), `plot_distribution` (any), `plot_segments` (any), `plot_x_max` (any), `plot_x_min` (any), `prefer_well_defined_fit` (any), `relational_constraints` (any), `reml_zero_variance_policy` (any), `repeated_measures` (any), `residual_covariance` (any), `retention_rule` (any), `save_as_default` (any), `seed` (any), `selected_data_sets` (any), `sheet_id` (any), `show_standard_errors` (any), `significant_digits` (any), `source_sheet_id` (any), `spec` (any), `sphericity_correction` (any), `standard_addition` (any), `summary_parameter` (any), `survival_method` (any), `test_homogeneity_of_slopes` (any), `title` (any), `tracked_scalars` (any), `visible_metrics` (any), `weighting` (any), `x_range_filter` (any), `y_range_filter` (any)
 
-### `analysis.exportCsv` — Export Result Sheet CSV
+### `analysis.exportCsv` — Export Results (CSV)
 
 - **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
-- **Menu:** `File/Export/Results CSV`
+- **Menu:** `File/Export/Results (CSV)`
 - **Summary:** Export a specific tab or tidy combined CSV representation of a result sheet and optionally save it atomically.
 - **Beginner note:** Exports result tables to CSV/TSV text with configurable delimiter and decimal separator.
 - **Parameters:** `decimal_separator` (any), `delimiter` (any), `path` (any), `sheet_id*` (string), `tab_id` (any), `tab_index` (any)
 
-### `analysis.exportJson` — Export Result Sheet JSON
+### `analysis.exportJson` — Export Results (JSON)
 
 - **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
-- **Menu:** `File/Export/Results JSON`
+- **Menu:** `File/Export/Results (JSON)`
 - **Summary:** Serialize a result sheet (tables, scalars, parameters, checklist) to JSON and optionally save it atomically.
 - **Beginner note:** Exports an analysis result sheet as structured JSON text or saves it to a `.json` file.
 - **Parameters:** `path` (any), `pretty` (any), `sheet_id*` (string)
@@ -679,7 +679,7 @@ Registered commands: 121
 - **Beginner note:** Compiles and saves a custom curve-fitting equation for reuse across projects.
 - **Parameters:** `category` (any), `cloned_from_builtin` (any), `description` (any), `dir` (any), `dsl_source*` (string), `id*` (string), `name*` (string), `overwrite` (any)
 
-### `result.generateReport` — Generate Methods Report
+### `result.generateReport` — Save Methods Report
 
 - **Effects:** `WRITES_FILESYSTEM | IDEMPOTENT`
 - **Menu:** `File/Export/Methods Report`
@@ -687,10 +687,10 @@ Registered commands: 121
 - **Beginner note:** Creates a narrative methods paragraph describing the statistical test, sample sizes, and options used.
 - **Parameters:** `format` (any), `path` (any), `result_sheet_id*` (string), `scope` (any)
 
-### `stats.pvalueStack` — Analyze a Stack of P Values
+### `stats.pvalueStack` — Multiple Testing p-Value Adjustment
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Analyze/Column Analyses/Analyze a Stack of P Values`
+- **Menu:** `Analyze/Multiple Testing p-Value Adjustment`
 - **Summary:** Adjust a column stack of raw P values across 9 FWER/FDR multiplicity procedures and report discoveries.
 - **Beginner note:** Adjusts a column of P values using Bonferroni, Holm, Hochberg, Hommel, Šídák, Holm-Šídák, Benjamini-Hochberg, BKY two-stage, or Benjamini-Yekutieli (short aliases: `bonferroni`, `holm`, `hochberg`, `hommel`, `BH`, `fdr`, `BY`).
 - **Parameters:** `column` (any), `method` (any), `overwrite` (any), `p_value_format` (any), `selected_data_sets` (any), `sheet_id` (any), `source_sheet_id*` (string), `threshold` (any), `title` (any)
@@ -859,7 +859,7 @@ Registered commands: 121
 - **Beginner note:** Adds a graph, data or result table, or label callout to an explicit rectangle or grid slot on a layout.
 - **Parameters:** `badge_override` (string|null), `bounds_pt` (any), `col` (integer|null), `font_size_pt` (number|null), `graph_sheet_id` (string|null), `gutter_pt` (number|null), `kind` (string|null), `margin_pt` (number|null), `markdown` (string|null), `panel_id` (string|null), `row` (integer|null), `scale_percent` (number|null), `sheet_id*` (string), `source_sheet_id` (string|null), `tab_id` (string|null)
 
-### `layout.alignOrigins` — Align Panel Origins
+### `layout.alignOrigins` — Align Plot Origins
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
 - **Menu:** `Arrange/Align Plot Origins`

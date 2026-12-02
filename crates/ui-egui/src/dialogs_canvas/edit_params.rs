@@ -1,4 +1,4 @@
-//! `Edit Analysis Parameters...` (`Cmd+T`) dialog state machine and live preview diffing.
+//! `Change Analysis Parameters...` (`Cmd+Shift+P`) dialog state machine and live preview diffing.
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, DiagnosticPlotKind, GraphKind, MixedModelDfMethod, MultiplicityMethod, MultivariateSpec, OneWayMethod, OutlierSpec,
@@ -174,7 +174,7 @@ fn default_edit_tab() -> String {
     String::from("experimental_design")
 }
 
-/// `Cmd+T` parameter re-entry draft editing an existing [`AnalysisSpec`].
+/// `Cmd+Shift+P` parameter re-entry draft editing an existing [`AnalysisSpec`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EditAnalysisParametersState {
     pub result_sheet_id: Option<SheetId>,
@@ -443,7 +443,7 @@ impl EditAnalysisParametersState {
         Ok(())
     }
 
-    /// Reset dialog state and open Edit Analysis Parameters for an existing `ResultSheet` (`RV-79`).
+    /// Reset dialog state and open Change Analysis Parameters for an existing `ResultSheet` (`RV-79`).
     pub fn open_for_result(&mut self, result: &ResultSheet) {
         self.open_from_spec(result.id.clone(), result.analysis.clone(), false, None);
     }

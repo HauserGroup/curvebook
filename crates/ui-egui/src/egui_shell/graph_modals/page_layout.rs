@@ -112,8 +112,8 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
 
     ui.add_space(4.0);
     let mut align_origins = draft.align_plot_origins;
-    let chk = ui.checkbox(&mut align_origins, "Align Plot Origins Across Grid");
-    record_checkbox(ui, &chk, gctx.meta, "layout.align_plot_origins", "Align Plot Origins Across Grid", align_origins);
+    let chk = ui.checkbox(&mut align_origins, "Align Plot Origins");
+    record_checkbox(ui, &chk, gctx.meta, "layout.align_plot_origins", "Align Plot Origins", align_origins);
     if chk.changed() {
         draft.align_plot_origins = align_origins;
         dirty = true;
