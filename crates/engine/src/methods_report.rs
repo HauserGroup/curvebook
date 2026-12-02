@@ -4137,119 +4137,6 @@ fn column_title_at(source_ds: Option<&DataSheet>, col_idx: usize) -> String {
     }
 }
 
-fn analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize> {
-    let total = ds.archetype.column_count();
-    let mut cols: Vec<usize> = if !spec.selected_data_sets.is_empty() {
-        selected_indices(total, &spec.selected_data_sets)
-    } else {
-        match &spec.kind {
-            AnalysisKind::TwoGroupComparison(s) => {
-                if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) && (s.mv_group_column.is_some() || s.mv_response_column.is_some()) {
-                    [s.mv_group_column, s.mv_response_column].into_iter().flatten().filter(|&i| i < total).collect()
-                } else if matches!(ds.archetype, TableArchetype::Column(_) | TableArchetype::Grouped(_)) && total >= 2 {
-                    vec![0, 1]
-                } else {
-                    (0..total).collect()
-                }
-            }
-            AnalysisKind::Ancova(s) if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) => std::iter::once(s.response_column)
-                .chain(std::iter::once(s.group_column))
-                .chain(s.covariate_columns.iter().copied())
-                .filter(|&i| i < total)
-                .collect(),
-            AnalysisKind::GeneralizedLinearModel(s) => std::iter::once(s.response_column)
-                .chain(s.predictor_columns.iter().copied())
-                .chain(match s.weights {
-                    GlmWeightSpec::Column(c) => Some(c),
-                    GlmWeightSpec::None | GlmWeightSpec::Scheme(_) => None,
-                })
-                .filter(|&i| i < total)
-                .collect(),
-            AnalysisKind::PassingBablok(s) => {
-                if matches!(ds.archetype, TableArchetype::Xy(_)) {
-                    (s.y_column < total).then_some(s.y_column).into_iter().collect()
-                } else {
-                    [s.x_column, s.y_column].into_iter().filter(|&i| i < total).collect()
-                }
-            }
-            AnalysisKind::CompetingRisks(s) if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) => {
-                let explicit: Vec<usize> = [s.time_column, s.status_column, s.group_column].into_iter().flatten().filter(|&i| i < total).collect();
-                if explicit.is_empty() { (0..total).collect() } else { explicit }
-            }
-            AnalysisKind::CochranMantelHaenszel(s) if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) => {
-                let explicit: Vec<usize> =
-                    [s.exposure_column, s.outcome_column, s.stratum_column, s.count_column].into_iter().flatten().filter(|&i| i < total).collect();
-                if explicit.is_empty() { (0..total).collect() } else { explicit }
-            }
-            AnalysisKind::Manova(s) if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) => {
-                if s.group_column.is_none() && s.response_columns.is_empty() {
-                    (0..total).collect()
-                } else {
-                    s.group_column.into_iter().chain(s.response_columns.iter().copied()).filter(|&i| i < total).collect()
-                }
-            }
-            AnalysisKind::FactorialAnova(s) if !s.multifactor_columns.is_empty() && matches!(ds.archetype, TableArchetype::MultipleVariables(_)) => {
-                s.response_column.into_iter().chain(s.multifactor_columns.iter().copied()).filter(|&i| i < total).collect()
-            }
-            _ => (0..total).collect(),
-        }
-    };
-    cols.sort_unstable();
-    cols.dedup();
-    cols
-}
-
-const fn analysis_uses_xy_x(kind: &AnalysisKind) -> bool {
-    matches!(
-        kind,
-        AnalysisKind::LinearRegression(_)
-            | AnalysisKind::NonlinearRegression(_)
-            | AnalysisKind::FitSplineLowess(_)
-            | AnalysisKind::AreaUnderCurve(_)
-            | AnalysisKind::CurveCalculus(_)
-            | AnalysisKind::SimpleLogisticRegression(_)
-            | AnalysisKind::PassingBablok(_)
-            | AnalysisKind::GeneralizedLinearModel(_)
-            | AnalysisKind::Ancova(_)
-    )
-}
-
-fn count_excluded_cells_scoped(ds: &DataSheet, spec: &AnalysisSpec, analyzed_cols: &[usize]) -> usize {
-    let cols_excluded = |cols: &[curvebook_doc::DataSetColumn]| -> usize {
-        analyzed_cols
-            .iter()
-            .filter_map(|&idx| cols.get(idx))
-            .flat_map(|c| c.cells.iter())
-            .flat_map(|row| row.iter())
-            .filter(|cell| cell.excluded)
-            .count()
-    };
-    match &ds.archetype {
-        TableArchetype::Xy(t) => {
-            let x_ex = if analysis_uses_xy_x(&spec.kind) { t.x_cells.iter().flat_map(|r| r.iter()).filter(|c| c.excluded).count() } else { 0 };
-            x_ex + cols_excluded(&t.data_sets)
-        }
-        TableArchetype::Column(t) => cols_excluded(&t.data_sets),
-        TableArchetype::Grouped(t) => cols_excluded(&t.data_sets),
-        TableArchetype::Contingency(t) => cols_excluded(&t.data_sets),
-        TableArchetype::Survival(t) => {
-            let t_ex = t.times.iter().filter(|c| c.excluded).count();
-            t_ex + cols_excluded(&t.cohorts)
-        }
-        TableArchetype::PartsOfWhole(t) => cols_excluded(&t.data_sets),
-        TableArchetype::MultipleVariables(t) => {
-            analyzed_cols.iter().filter_map(|&idx| t.variables.get(idx)).flat_map(|v| v.cells.iter()).filter(|c| c.excluded).count()
-        }
-        TableArchetype::Nested(t) => analyzed_cols
-            .iter()
-            .filter_map(|&idx| t.groups.get(idx))
-            .flat_map(|g| g.cells.iter())
-            .flat_map(|r| r.iter())
-            .filter(|c| c.excluded)
-            .count(),
-    }
-}
-
 fn count_active_exclusion_notes_scoped(ds: &DataSheet, analyzed_cols: &[usize]) -> usize {
     ds.exclusion_notes
         .iter()
@@ -4258,14 +4145,8 @@ fn count_active_exclusion_notes_scoped(ds: &DataSheet, analyzed_cols: &[usize]) 
 }
 
 fn resolve_exclusion_counts(ds: &DataSheet, res: &ResultSheet) -> (usize, usize) {
-    let analyzed_cols = analyzed_column_indices(ds, &res.analysis);
-    let excluded_count = if res.is_computed_up_to_date()
-        && let Some(acc) = res.observation_accounting()
-    {
-        acc.excluded_cells
-    } else {
-        count_excluded_cells_scoped(ds, &res.analysis, &analyzed_cols)
-    };
+    let analyzed_cols = curvebook_doc::analyzed_column_indices(ds, &res.analysis);
+    let excluded_count = curvebook_doc::resolve_result_excluded_cell_count(ds, res);
     let documented_count = count_active_exclusion_notes_scoped(ds, &analyzed_cols).min(excluded_count);
     (excluded_count, documented_count)
 }

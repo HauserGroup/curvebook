@@ -2124,6 +2124,25 @@ impl TableArchetype {
         }
     }
 
+    /// Total number of cells currently marked `excluded == true` across all buffers of this table
+    /// (including `XyTable::x_cells` and `SurvivalTable::times`).
+    #[must_use]
+    pub fn excluded_cell_count(&self) -> usize {
+        fn dataset_excluded(cols: &[DataSetColumn]) -> usize {
+            cols.iter().flat_map(|c| c.cells.iter()).flat_map(|row| row.iter()).filter(|cell| cell.excluded).count()
+        }
+        match self {
+            Self::Xy(t) => t.x_cells.iter().flat_map(|r| r.iter()).filter(|c| c.excluded).count() + dataset_excluded(&t.data_sets),
+            Self::Column(t) => dataset_excluded(&t.data_sets),
+            Self::Grouped(t) => dataset_excluded(&t.data_sets),
+            Self::Contingency(t) => dataset_excluded(&t.data_sets),
+            Self::Survival(t) => t.times.iter().filter(|c| c.excluded).count() + dataset_excluded(&t.cohorts),
+            Self::PartsOfWhole(t) => dataset_excluded(&t.data_sets),
+            Self::MultipleVariables(t) => t.variables.iter().flat_map(|v| v.cells.iter()).filter(|c| c.excluded).count(),
+            Self::Nested(t) => t.groups.iter().flat_map(|g| g.cells.iter()).flat_map(|r| r.iter()).filter(|c| c.excluded).count(),
+        }
+    }
+
     /// Shift existing rows in `start_row..existing_rows` downward by `insert_rows` inside
     /// pre-grown row storage so newly inserted rows occupy `start_row..start_row + insert_rows`.
     ///

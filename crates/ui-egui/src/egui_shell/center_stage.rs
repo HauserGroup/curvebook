@@ -1522,8 +1522,19 @@ fn render_single_pane_mode(ui: &mut egui::Ui, app: &UiApp, target: SinglePaneTar
                 SplitPaneSlot::Primary => &mut views.results_view,
                 SplitPaneSlot::Secondary => &mut views.center_stage.secondary_results_view,
             };
-            let res_rep =
-                render_results_view_for_sheet_with_options(ui, app, sheet_id, res_state, ctx_in.tokens, enabled, pane_focused, true, meta, intents);
+            let res_rep = render_results_view_for_sheet_with_options(
+                ui,
+                app,
+                sheet_id,
+                res_state,
+                Some(&mut views.excluded_cell_counts),
+                ctx_in.tokens,
+                enabled,
+                pane_focused,
+                true,
+                meta,
+                intents,
+            );
             if report.scrollbar_rect_pt.is_none() {
                 report.scrollbar_rect_pt = res_rep.scrollbar_rect_pt;
             }

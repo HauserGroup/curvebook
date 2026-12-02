@@ -53,6 +53,34 @@ pub use intents::{
 pub use layout::{LayoutMetrics, ResponsiveShellLayout, ShellLayoutInput, SplitOrientation, ViewportTier};
 pub use tokens::{BLUE_WHITE_VERMILION_STOPS, OKABE_ITO_SERIES_PALETTE, ScientificPaletteTokens, Tokens, color32_to_rgba8, rgba8_to_color32};
 
+/// Shared lazy per-sheet excluded-cell count cache keyed by [`UiApp::mutation_seq`](crate::UiApp::mutation_seq) (`R10.54`).
+///
+/// Shared by `results_view.rs` and `trailing_studio/table_selection.rs` so mutations and Undo/Redo
+/// invalidate stale counts once without duplicate project-wide scans.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExcludedCellCountCache {
+    pub mutation_seq: u64,
+    pub per_sheet: std::collections::BTreeMap<SheetId, usize>,
+}
+
+impl ExcludedCellCountCache {
+    /// Return the whole-table excluded cell count for `sheet_id` at `mutation_seq`,
+    /// populating lazily on miss and clearing stale entries whenever `mutation_seq` changes.
+    #[must_use]
+    pub fn data_sheet_excluded_count(&mut self, doc: &curvebook_doc::ProjectDocument, mutation_seq: u64, sheet_id: &SheetId) -> usize {
+        if self.mutation_seq != mutation_seq {
+            self.mutation_seq = mutation_seq;
+            self.per_sheet.clear();
+        }
+        if let Some(&cached) = self.per_sheet.get(sheet_id) {
+            return cached;
+        }
+        let count = doc.data_sheet(sheet_id).map_or(0, curvebook_doc::DataSheet::excluded_cell_count);
+        self.per_sheet.insert(sheet_id.clone(), count);
+        count
+    }
+}
+
 /// Persistent pure-UI `egui_shell` view states owned alongside [`UiApp`](crate::UiApp) (`R15.2+`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EguiShellViewState {
@@ -89,6 +117,7 @@ pub struct EguiShellViewState {
     pub active_sheet_history: Vec<SheetId>,
     pub history_cursor: usize,
     pub quick_stats_cache: status_footer::QuickStatsCache,
+    pub excluded_cell_counts: ExcludedCellCountCache,
     pub progress_modal: Option<center_stage::ProgressModalState>,
     pub last_shell_layout: Option<ResponsiveShellLayout>,
 }

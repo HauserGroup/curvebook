@@ -630,6 +630,12 @@ impl DataSheet {
         Ok(())
     }
 
+    /// Total number of cells currently marked `excluded == true` across all buffers of this data sheet.
+    #[must_use]
+    pub fn excluded_cell_count(&self) -> usize {
+        self.archetype.excluded_cell_count()
+    }
+
     /// Shift rows in `[start_row .. existing_rows)` down by `insert_rows` across both the table
     /// archetype and sheet-level row-indexed metadata (`exclusion_notes` and `linked_regions`).
     ///

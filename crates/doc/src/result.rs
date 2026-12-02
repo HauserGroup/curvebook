@@ -887,6 +887,147 @@ impl ResultSheet {
     }
 }
 
+/// Return sorted, deduplicated zero-based column indices analyzed by `spec` on `ds`.
+#[must_use]
+pub fn analyzed_column_indices(ds: &crate::DataSheet, spec: &AnalysisSpec) -> Vec<usize> {
+    let total = ds.archetype.column_count();
+    let mut cols: Vec<usize> = if !spec.selected_data_sets.is_empty() {
+        spec.selected_data_sets.iter().copied().filter(|&i| i < total).collect()
+    } else {
+        match &spec.kind {
+            crate::AnalysisKind::TwoGroupComparison(s) => {
+                if matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_))
+                    && (s.mv_group_column.is_some() || s.mv_response_column.is_some())
+                {
+                    [s.mv_group_column, s.mv_response_column].into_iter().flatten().filter(|&i| i < total).collect()
+                } else if matches!(ds.archetype, crate::TableArchetype::Column(_) | crate::TableArchetype::Grouped(_)) && total >= 2 {
+                    vec![0, 1]
+                } else {
+                    (0..total).collect()
+                }
+            }
+            crate::AnalysisKind::Ancova(s) if matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_)) => {
+                std::iter::once(s.response_column)
+                    .chain(std::iter::once(s.group_column))
+                    .chain(s.covariate_columns.iter().copied())
+                    .filter(|&i| i < total)
+                    .collect()
+            }
+            crate::AnalysisKind::GeneralizedLinearModel(s) => std::iter::once(s.response_column)
+                .chain(s.predictor_columns.iter().copied())
+                .chain(match s.weights {
+                    crate::GlmWeightSpec::Column(c) => Some(c),
+                    crate::GlmWeightSpec::None | crate::GlmWeightSpec::Scheme(_) => None,
+                })
+                .filter(|&i| i < total)
+                .collect(),
+            crate::AnalysisKind::PassingBablok(s) => {
+                if matches!(ds.archetype, crate::TableArchetype::Xy(_)) {
+                    (s.y_column < total).then_some(s.y_column).into_iter().collect()
+                } else {
+                    [s.x_column, s.y_column].into_iter().filter(|&i| i < total).collect()
+                }
+            }
+            crate::AnalysisKind::CompetingRisks(s) if matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_)) => {
+                let explicit: Vec<usize> = [s.time_column, s.status_column, s.group_column].into_iter().flatten().filter(|&i| i < total).collect();
+                if explicit.is_empty() { (0..total).collect() } else { explicit }
+            }
+            crate::AnalysisKind::CochranMantelHaenszel(s) if matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_)) => {
+                let explicit: Vec<usize> =
+                    [s.exposure_column, s.outcome_column, s.stratum_column, s.count_column].into_iter().flatten().filter(|&i| i < total).collect();
+                if explicit.is_empty() { (0..total).collect() } else { explicit }
+            }
+            crate::AnalysisKind::Manova(s) if matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_)) => {
+                if s.group_column.is_none() && s.response_columns.is_empty() {
+                    (0..total).collect()
+                } else {
+                    s.group_column.into_iter().chain(s.response_columns.iter().copied()).filter(|&i| i < total).collect()
+                }
+            }
+            crate::AnalysisKind::FactorialAnova(s)
+                if !s.multifactor_columns.is_empty() && matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_)) =>
+            {
+                s.response_column.into_iter().chain(s.multifactor_columns.iter().copied()).filter(|&i| i < total).collect()
+            }
+            _ => (0..total).collect(),
+        }
+    };
+    cols.sort_unstable();
+    cols.dedup();
+    cols
+}
+
+/// Return `true` when `kind` consumes the independent *X* column on an [`crate::XyTable`].
+#[must_use]
+pub const fn analysis_uses_xy_x(kind: &crate::AnalysisKind) -> bool {
+    matches!(
+        kind,
+        crate::AnalysisKind::LinearRegression(_)
+            | crate::AnalysisKind::NonlinearRegression(_)
+            | crate::AnalysisKind::FitSplineLowess(_)
+            | crate::AnalysisKind::AreaUnderCurve(_)
+            | crate::AnalysisKind::CurveCalculus(_)
+            | crate::AnalysisKind::SimpleLogisticRegression(_)
+            | crate::AnalysisKind::PassingBablok(_)
+            | crate::AnalysisKind::GeneralizedLinearModel(_)
+            | crate::AnalysisKind::Ancova(_)
+    )
+}
+
+/// Count cells marked `excluded == true` in `ds` that fall within the columns analyzed by `spec`
+/// (including `XyTable::x_cells` when [`analysis_uses_xy_x`] is true and `SurvivalTable::times`).
+#[must_use]
+pub fn count_excluded_cells_scoped(ds: &crate::DataSheet, spec: &AnalysisSpec, analyzed_cols: &[usize]) -> usize {
+    let cols_excluded = |cols: &[crate::DataSetColumn]| -> usize {
+        analyzed_cols
+            .iter()
+            .filter_map(|&idx| cols.get(idx))
+            .flat_map(|c| c.cells.iter())
+            .flat_map(|row| row.iter())
+            .filter(|cell| cell.excluded)
+            .count()
+    };
+    match &ds.archetype {
+        crate::TableArchetype::Xy(t) => {
+            let x_ex = if analysis_uses_xy_x(&spec.kind) { t.x_cells.iter().flat_map(|r| r.iter()).filter(|c| c.excluded).count() } else { 0 };
+            x_ex + cols_excluded(&t.data_sets)
+        }
+        crate::TableArchetype::Column(t) => cols_excluded(&t.data_sets),
+        crate::TableArchetype::Grouped(t) => cols_excluded(&t.data_sets),
+        crate::TableArchetype::Contingency(t) => cols_excluded(&t.data_sets),
+        crate::TableArchetype::Survival(t) => {
+            let t_ex = t.times.iter().filter(|c| c.excluded).count();
+            t_ex + cols_excluded(&t.cohorts)
+        }
+        crate::TableArchetype::PartsOfWhole(t) => cols_excluded(&t.data_sets),
+        crate::TableArchetype::MultipleVariables(t) => {
+            analyzed_cols.iter().filter_map(|&idx| t.variables.get(idx)).flat_map(|v| v.cells.iter()).filter(|c| c.excluded).count()
+        }
+        crate::TableArchetype::Nested(t) => analyzed_cols
+            .iter()
+            .filter_map(|&idx| t.groups.get(idx))
+            .flat_map(|g| g.cells.iter())
+            .flat_map(|r| r.iter())
+            .filter(|c| c.excluded)
+            .count(),
+    }
+}
+
+/// Resolve the analysis-scoped excluded cell count for `res` against its primary `DataSheet` `ds`.
+///
+/// Uses `res.observation_accounting().excluded_cells` when `res.is_computed_up_to_date()`,
+/// otherwise falls back to [`count_excluded_cells_scoped`].
+#[must_use]
+pub fn resolve_result_excluded_cell_count(ds: &crate::DataSheet, res: &ResultSheet) -> usize {
+    if res.is_computed_up_to_date()
+        && let Some(acc) = res.observation_accounting()
+    {
+        return acc.excluded_cells;
+    }
+    let analyzed_cols = analyzed_column_indices(ds, &res.analysis);
+    count_excluded_cells_scoped(ds, &res.analysis, &analyzed_cols)
+}
+
 /// Analysis category controlling observation-accounting units and methods-report phrasing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

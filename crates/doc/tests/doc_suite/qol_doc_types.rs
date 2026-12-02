@@ -226,3 +226,91 @@ fn generated_sequence_x_exclusion_and_nested_clone_and_thousands_grouping() -> T
     assert_eq!(infer_number_separators(["1,234.56", "2,000.00"].into_iter(), ';'), ('.', Some(',')));
     Ok(())
 }
+
+#[test]
+fn excluded_cell_count_all_archetypes_and_analysis_scoped_resolution() -> Result<(), curvebook_doc::DocError> {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, ContingencyTable, DescriptiveSpec, GroupedTable, LinearRegressionSpec,
+        MultipleVariablesTable, ObservationAccounting, ObservationAccountingKind, PartsOfWholeTable, ResultSheet, ResultStatus, SurvivalTable,
+        TwoGroupSpec, analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped, resolve_result_excluded_cell_count,
+    };
+
+    // 1. Exhaustive table-wide excluded_cell_count across all 8 archetypes.
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 3)?;
+    xy.x_cells[0][0] = Cell::excluded_number(1.0);
+    xy.data_sets[0].cells[1][1] = Cell::excluded_number(10.0);
+    xy.data_sets[1].cells[2][0] = Cell::excluded_number(20.0);
+    let xy_ds = DataSheet::new("xy-ex", "XY", TableArchetype::Xy(xy))?;
+    assert_eq!(xy_ds.excluded_cell_count(), 3);
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 3)?;
+    col.data_sets[0].cells[0][0] = Cell::excluded_number(5.0);
+    col.data_sets[2].cells[1][0] = Cell::excluded_number(9.0);
+    let col_ds = DataSheet::new("col-ex", "Col", TableArchetype::Column(col))?;
+    assert_eq!(col_ds.excluded_cell_count(), 2);
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2)?;
+    grp.data_sets[1].cells[0][1] = Cell::excluded_number(4.0);
+    assert_eq!(TableArchetype::Grouped(grp).excluded_cell_count(), 1);
+
+    let mut cont = ContingencyTable::new(2, 2)?;
+    cont.data_sets[0].cells[1][0] = Cell::excluded_number(7.0);
+    assert_eq!(TableArchetype::Contingency(cont).excluded_cell_count(), 1);
+
+    let mut surv = SurvivalTable::new(2, 3)?;
+    surv.times[0] = Cell::excluded_number(12.0);
+    surv.cohorts[1].cells[2][0] = Cell::excluded_number(1.0);
+    assert_eq!(TableArchetype::Survival(surv).excluded_cell_count(), 2);
+
+    let mut pow = PartsOfWholeTable::new(1, 3)?;
+    pow.data_sets[0].cells[0][0] = Cell::excluded_number(30.0);
+    assert_eq!(TableArchetype::PartsOfWhole(pow).excluded_cell_count(), 1);
+
+    let mut mv = MultipleVariablesTable::new(2, 3)?;
+    mv.variables[1].cells[2] = Cell::excluded_number(99.0);
+    assert_eq!(TableArchetype::MultipleVariables(mv).excluded_cell_count(), 1);
+
+    let mut nested = NestedTable::new(2, 2, 2)?;
+    nested.groups[0].cells[1][0] = Cell::excluded_number(3.0);
+    nested.groups[1].cells[0][1] = Cell::excluded_number(6.0);
+    assert_eq!(TableArchetype::Nested(nested).excluded_cell_count(), 2);
+
+    // 2. Analysis-scoped exclusion counts respect analyzed columns and X-column usage.
+    let mut xy_lin_spec = AnalysisSpec::new("res-lin", "xy-ex", AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?;
+    xy_lin_spec.selected_data_sets = vec![0];
+    assert!(analysis_uses_xy_x(&xy_lin_spec.kind));
+    assert_eq!(analyzed_column_indices(&xy_ds, &xy_lin_spec), vec![0]);
+    assert_eq!(count_excluded_cells_scoped(&xy_ds, &xy_lin_spec, &[0]), 2); // x_cells[0][0] + data_sets[0]
+
+    let mut xy_desc_spec = AnalysisSpec::new("res-desc", "xy-ex", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?;
+    xy_desc_spec.selected_data_sets = vec![0];
+    assert!(!analysis_uses_xy_x(&xy_desc_spec.kind));
+    assert_eq!(count_excluded_cells_scoped(&xy_ds, &xy_desc_spec, &[0]), 1); // data_sets[0] only, X excluded ignored
+
+    // 3. resolve_result_excluded_cell_count uses observation_accounting when UpToDate, else falls back to scoped count.
+    let two_group_spec = AnalysisSpec::new("res-2g", "col-ex", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()))?;
+    let mut rs = ResultSheet::new(two_group_spec)?;
+    // Default TwoGroupComparison on ColumnTable analyzes [0, 1]; col 2's excluded cell is outside scope.
+    assert_eq!(analyzed_column_indices(&col_ds, &rs.analysis), vec![0, 1]);
+    assert_eq!(resolve_result_excluded_cell_count(&col_ds, &rs), 1);
+
+    rs.status = ResultStatus::UpToDate;
+    rs.observation_accounting = Some(ObservationAccounting {
+        kind: ObservationAccountingKind::Unpaired,
+        analyzed: 4,
+        events: None,
+        censored: None,
+        excluded_cells: 7,
+        omitted_excluded: 1,
+        omitted_non_numeric: 0,
+        omitted_invalid: 0,
+        omitted_missing: 0,
+        omitted_out_of_range: 0,
+        ignored_non_numeric_cells: 0,
+    });
+    assert_eq!(resolve_result_excluded_cell_count(&col_ds, &rs), 7);
+    rs.status = ResultStatus::Dirty;
+    assert_eq!(resolve_result_excluded_cell_count(&col_ds, &rs), 1);
+
+    Ok(())
+}
