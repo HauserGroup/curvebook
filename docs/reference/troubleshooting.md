@@ -2,27 +2,57 @@
 
 <!-- Audience: Tier 2 Technical Reference — OS security workarounds, GPU/MCP diagnostics, error code tables, and Beta known issues belong here; keep get-started.md and faq.html concise for scientists. -->
 
-This page explains how to get past installer security prompts, missing fonts, GPU startup errors, MCP connection failures, and crash-recovery warnings. It also lists the structured error codes and the known issues in the Beta release. For a standard installation or a first-time MCP setup, start with [Install CurveBook](get-started.md) or [MCP setup for beginners](../mcp-for-beginners.md).
+<!-- Entry pattern (adapted from The Good Docs Project troubleshooting template, MIT-0): a heading that names what the reader sees, then **Cause:** in one or two sentences, then **Fix:** as numbered steps. Keep every existing {#anchor}; other pages link to them. -->
+
+Find the heading that matches what you see. Each entry names the likely cause and then the fix. The page also lists the structured error codes and the known issues in the Beta release. For a standard installation or a first-time MCP setup, start with [Install CurveBook](get-started.md) or [MCP setup for beginners](../mcp-for-beginners.md).
 
 ---
 
 ## Installation and OS security prompts {#install-issues}
 
-### macOS Gatekeeper and quarantine {#macos-gatekeeper}
+### macOS warns that CurveBook cannot be opened {#macos-gatekeeper}
 
-- Beta universal `.dmg` releases are signed with an Apple Developer ID and notarized.
-- If Gatekeeper warns about a copy that you moved from unsigned local media, first verify its checksum and build attestation ([Verifying downloads](privacy-security.md#verify-download-steps)). Then move **CurveBook.app** into `/Applications`.
-- If Terminal reports `command not found` for `curvebook-cli`, add `/Applications/CurveBook.app/Contents/MacOS` to your `PATH` ([where curvebook-cli is installed](automation/cli.md#install-locations)).
+**Cause:** Beta universal `.dmg` releases are signed with an Apple Developer ID and notarized. Gatekeeper usually warns only about a copy that reached your Mac another way, such as from unsigned local media.
 
-### Windows SmartScreen and Smart App Control {#windows-smartscreen}
+**Fix:**
 
-- Defender SmartScreen ("Windows protected your PC"): The Beta Windows `.msi` installers (x64 and ARM64) are currently unsigned. Before you continue, verify the installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads](privacy-security.md#verify-download-steps)). Then click **More info** and **Run anyway**.
-- Windows 11 Smart App Control: In enforcement mode, Smart App Control blocks unsigned installers and offers no override. Signed Windows installers or a signed Microsoft Store MSIX package will address this after Beta.
-- Duplicate installer scope error: You cannot mix a per-user install with a machine-wide (`ALLUSERS=1`) install. Uninstall the existing copy before you switch scopes ([Windows install scopes](automation/cli.md#install-locations)).
+1. Verify the file's checksum and build attestation ([Verifying downloads](privacy-security.md#verify-download-steps)).
+2. Move **CurveBook.app** into `/Applications`.
 
-### Linux AppImage and missing FUSE v2 (`libfuse2`) {#linux-fuse}
+### Terminal reports `command not found` for `curvebook-cli` on macOS {#macos-cli-path}
 
-Running the `.AppImage` can fail with `dlopen(): error loading libfuse.so.2` or `AppImages require FUSE to run`. First make sure the `.AppImage` is marked executable (`chmod +x`). Then use one of these workarounds:
+**Cause:** `curvebook-cli` is installed inside the app bundle, which is not on your `PATH`.
+
+**Fix:** Add `/Applications/CurveBook.app/Contents/MacOS` to your `PATH` ([where curvebook-cli is installed](automation/cli.md#install-locations)).
+
+### Windows shows "Windows protected your PC" {#windows-smartscreen}
+
+**Cause:** Defender SmartScreen warns about the Beta Windows `.msi` installers (x64 and ARM64) because they are currently unsigned.
+
+**Fix:**
+
+1. Verify the installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads](privacy-security.md#verify-download-steps)).
+2. Click **More info**, then **Run anyway**.
+
+### Smart App Control blocks the installer {#windows-smart-app-control}
+
+**Cause:** In enforcement mode, Windows 11 Smart App Control blocks unsigned installers and offers no override.
+
+**Fix:** There is no workaround during Beta. Signed Windows installers or a signed Microsoft Store MSIX package will address this after Beta.
+
+### The installer reports a duplicate installer scope {#windows-install-scope}
+
+**Cause:** You cannot mix a per-user install with a machine-wide (`ALLUSERS=1`) install.
+
+**Fix:** Uninstall the existing copy before you switch scopes ([Windows install scopes](automation/cli.md#install-locations)).
+
+### The AppImage fails with a FUSE error {#linux-fuse}
+
+You see `dlopen(): error loading libfuse.so.2` or `AppImages require FUSE to run`.
+
+**Cause:** Your system does not have FUSE version 2 (`libfuse2`), which the AppImage runtime needs.
+
+**Fix:** First make sure the `.AppImage` is marked executable (`chmod +x`). Then use one of these workarounds:
 
 1. Extract the AppImage once and run the extracted copy, which does not need FUSE:
 
@@ -37,14 +67,33 @@ Running the `.AppImage` can fail with `dlopen(): error loading libfuse.so.2` or 
 
 ## Fonts and rendering issues {#fonts-and-rendering}
 
-- Missing CJK, RTL, or mathematical glyphs: CurveBook bundles no binary fonts and uses the TrueType and OpenType fonts installed on your system. On minimal Linux or FreeBSD systems without Noto Sans CJK or DejaVu Sans, install system fonts. Alternatively, set `CURVEBOOK_FONTS_DIR` to a folder of `.ttf` or `.otf` files, or pass `--ttf-font <path>` to `curvebook`. Fonts in `CURVEBOOK_FONTS_DIR` load before system fonts. If no matching font is found, built-in fallback metrics keep canvas text and PDF export working.
-- Preflight warnings (`min_font_size`, `hairline_stroke`, `text_outside_canvas`): When you shrink figures for narrow journal columns, run `graph.preflightCheck`, or set the [page-layout resize mode](graphs.md#page-layouts) to `KeepTypographyPt`. That mode keeps labels at 5.0 pt or larger and strokes at 0.25 pt or thicker.
+### CJK, right-to-left, or mathematical characters are missing {#missing-glyphs}
 
-### GPU and graphics initialization {#gpu-graphics}
+**Cause:** CurveBook bundles no binary fonts and uses the TrueType and OpenType fonts installed on your system. Minimal Linux or FreeBSD systems often lack Noto Sans CJK or DejaVu Sans.
 
-The CurveBook desktop window uses native GPU acceleration. It uses Metal only on macOS; DirectX 12, Vulkan, or OpenGL on Windows; and Vulkan or OpenGL on Linux. Older Macs without full Metal support, virtualized desktops, and outdated GPU drivers can cause errors at startup or when you resize the window. Typical messages are `RequestAdapterError`, `RequestDeviceError`, `CreateSurfaceError`, `NoSurfaceFormatsAvailable`, and `GPU device lost`.
+**Fix:** Use one of these options:
 
-Try these steps in order:
+1. Install system fonts that cover the characters.
+2. Set `CURVEBOOK_FONTS_DIR` to a folder of `.ttf` or `.otf` files. Fonts in this folder load before system fonts.
+3. Pass `--ttf-font <path>` to `curvebook`.
+
+If no matching font is found, built-in fallback metrics keep canvas text and PDF export working.
+
+### Preflight warns about small text or thin lines {#preflight-warnings}
+
+You see `min_font_size`, `hairline_stroke`, or `text_outside_canvas` warnings.
+
+**Cause:** Shrinking a figure for a narrow journal column also shrinks its labels and strokes.
+
+**Fix:** Run `graph.preflightCheck` to find the problems, or set the [page-layout resize mode](graphs.md#page-layouts) to `KeepTypographyPt`. That mode keeps labels at 5.0 pt or larger and strokes at 0.25 pt or thicker.
+
+### The desktop window fails with a GPU error {#gpu-graphics}
+
+The error appears at startup or when you resize the window. Typical messages are `RequestAdapterError`, `RequestDeviceError`, `CreateSurfaceError`, `NoSurfaceFormatsAvailable`, and `GPU device lost`.
+
+**Cause:** The desktop window uses native GPU acceleration: Metal only on macOS; DirectX 12, Vulkan, or OpenGL on Windows; and Vulkan or OpenGL on Linux. Older Macs without full Metal support, virtualized desktops, and outdated GPU drivers can fail to provide it.
+
+**Fix:** Try these steps in order:
 
 1. Update your operating system or graphics drivers. On macOS, use a supported macOS release with native Metal acceleration; in a virtual machine, enable host 3D acceleration in the VM settings. On Windows and Linux, install current Vulkan, DirectX 12, or OpenGL drivers.
 2. From a terminal, try another graphics backend that your platform supports, or override the adapter check:
@@ -71,13 +120,29 @@ Note that `curvebook --headless-once` is a startup diagnostic, not a general hea
 
 ## MCP, CLI, and `--control` automation {#mcp-and-cli}
 
-- Paths blocked by `--workdir` (`path_escape`): Every file argument (`path`, `out`, `image_path`, and linked import paths) must stay inside `--workdir`. Arguments may not use `..` traversal or follow symlinks to locations outside it. Use paths relative to `--workdir`, such as `study.curvebook` or `exports/figure.pdf`.
-- Noisy shell wrappers break MCP: `curvebook-cli mcp` reserves `stdout` strictly for JSON-RPC 2.0 messages and writes diagnostics to `stderr`. Never launch it through a shell profile that prints banners to `stdout` ([MCP reference](automation/mcp.md)).
-- `--control` binding errors: `--control <port>` accepts ports `1` through `65535` and rejects port `0`. It listens only on `127.0.0.1`. Pass the authentication token in `CURVEBOOK_CONTROL_TOKEN` rather than on the command line.
+### A file argument fails with `path_escape` {#path-escape}
+
+**Cause:** Every file argument (`path`, `out`, `image_path`, and linked import paths) must stay inside `--workdir`. Arguments may not use `..` traversal or follow symlinks to locations outside it.
+
+**Fix:** Use paths relative to `--workdir`, such as `study.curvebook` or `exports/figure.pdf`. Move the file inside `--workdir`, or choose a wider `--workdir`.
+
+### MCP fails when started through a shell wrapper {#mcp-wrapper-stdout}
+
+**Cause:** `curvebook-cli mcp` reserves `stdout` strictly for JSON-RPC 2.0 messages and writes diagnostics to `stderr`. A shell profile or wrapper script that prints banners to `stdout` corrupts the message stream.
+
+**Fix:** Run the compiled binary directly. If you must use a wrapper, send its banners and logs to `stderr` ([MCP reference](automation/mcp.md)).
+
+### `--control` refuses to start {#control-binding}
+
+**Cause:** `--control <port>` accepts ports `1` through `65535` and rejects port `0`.
+
+**Fix:** Choose a port in that range. The listener binds only to `127.0.0.1`, so connect from the same machine. Pass the authentication token in `CURVEBOOK_CONTROL_TOKEN` rather than on the command line.
 
 ### MCP client cannot connect {#mcp-connection}
 
-First check that your AI client can launch `curvebook-cli`. Then verify the JSON-RPC handshake.
+**Cause:** Usually the client cannot find or start `curvebook-cli`, the `--workdir` folder is missing, the client expects an explicit transport, or something writes non-JSON output to `stdout`.
+
+**Fix:** First check that your AI client can launch `curvebook-cli`. Then verify the JSON-RPC handshake.
 
 1. Use absolute paths for both `"command"` and `--workdir`. Set `"command"` to the full path of `curvebook-cli`, such as `/Applications/CurveBook.app/Contents/MacOS/curvebook-cli` on macOS. Make sure the `--workdir` folder already exists (`mkdir -p /path/to/your/data-folder`). If the folder is missing or unreadable, the server exits immediately with status `2` and prints `usage error: --workdir ... is inaccessible`.
 2. Do not rely on `PATH`. This fixes `command not found` and `ENOENT` errors. Desktop apps launched from the macOS Dock, the Finder, or a desktop menu rarely inherit the `PATH` from your terminal. Always write the full binary path rather than a bare `curvebook-cli` or a wrapper such as `cargo run`.
@@ -109,7 +174,7 @@ First check that your AI client can launch `curvebook-cli`. Then verify the JSON
 5. Keep `stdout` clean. Any wrapper script must send startup banners and logs to `stderr`. Where possible, run the compiled binary directly.
 6. A source build fails on older Rust versions. Inside the repository, check `rustc --version` and `cargo --version`. Both must report `1.99.1` or newer ([development prerequisites](../development.md#prerequisites)).
 
-Common errors after the client connects:
+### Errors after the client connects {#mcp-errors-after-connect}
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -128,10 +193,28 @@ Connection notes:
 
 ## Crash recovery and file loading {#recovery-and-files}
 
-- Recovery journal warnings: After an unexpected exit, CurveBook replays `snapshot.curvebook` and the valid lines of `ops.journal`, up to the last intact CRC-32 record. If the final line is incomplete, CurveBook skips it and shows a recovery warning.
-- Multiple windows and lock files: When a `curvebook.lock` lease is already active, CurveBook automatically gives each new window its own recovery folder. It safely reclaims stale leases left by local processes that are no longer running. To start CurveBook without reading or modifying preferences or recovery state, set `CURVEBOOK_NO_PREFS=1`.
-- `unsupported_version` on open or save: A newer CurveBook schema version saved the file. To protect your data, CurveBook refuses to overwrite newer files. Open the file with the newer release, or save to a different path.
-- `corrupt_data` or a CRC mismatch: Either the `.curvebook` ZIP archive is truncated, or someone edited `.curvebook.d/document.json` by hand without updating the checksums in `manifest.json`.
+### CurveBook shows a recovery warning after an unexpected exit {#recovery-warning}
+
+**Cause:** After an unexpected exit, CurveBook replays `snapshot.curvebook` and the valid lines of `ops.journal`, up to the last intact CRC-32 record. If the final line is incomplete, CurveBook skips it and shows this warning.
+
+**Fix:** Check that your most recent edits are present, redo any that are missing, and save the project.
+
+### Opening or saving fails with `unsupported_version` {#unsupported-version}
+
+**Cause:** A newer CurveBook schema version saved the file. To protect your data, CurveBook refuses to overwrite newer files.
+
+**Fix:** Open the file with the newer release, or save to a different path.
+
+### Opening fails with `corrupt_data` or a CRC mismatch {#corrupt-data}
+
+**Cause:** Either the `.curvebook` ZIP archive is truncated, or someone edited `.curvebook.d/document.json` by hand without updating the checksums in `manifest.json`.
+
+**Fix:** Copy the file again from its source, or restore it from a backup. If you edited `document.json` by hand, undo that edit.
+
+Related behaviour:
+
+- Multiple windows and lock files: When a `curvebook.lock` lease is already active, CurveBook automatically gives each new window its own recovery folder. It safely reclaims stale leases left by local processes that are no longer running.
+- To start CurveBook without reading or modifying preferences or recovery state, set `CURVEBOOK_NO_PREFS=1`.
 
 ---
 
