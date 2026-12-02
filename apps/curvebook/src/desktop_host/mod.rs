@@ -3178,7 +3178,7 @@ mod desktop_host_tests {
         let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
         let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
         let _ = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("table.pasteLink") })?;
-        let wiz = &rt.window(wid)?.app.grid.import_wizard;
+        let wiz = &rt.window(wid)?.app.grid.import;
         assert!(wiz.open && wiz.is_live_link);
         assert_eq!(wiz.target_sheet_id, Some(SheetId::new("ds-a")));
         assert_eq!(wiz.source_sheet_id, None, "desktop opener must not overwrite source_sheet_id with target");
@@ -3186,7 +3186,7 @@ mod desktop_host_tests {
         // When a Graph is active, opening Paste Link must leave target_sheet_id = None (never defaulting to source A).
         rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "g-1" })).map_err(|e| e.to_string())?;
         let _ = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("table.pasteLink") })?;
-        let wiz2 = &rt.window(wid)?.app.grid.import_wizard;
+        let wiz2 = &rt.window(wid)?.app.grid.import;
         assert_eq!(wiz2.target_sheet_id, None, "graph-active opener must not silently target primary source sheet");
         Ok(())
     }

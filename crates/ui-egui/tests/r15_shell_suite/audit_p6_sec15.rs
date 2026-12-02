@@ -15,7 +15,7 @@ use curvebook_tools::GridCellCoord;
 use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent};
 use curvebook_ui_egui::grid_view::handle_grid_key_down;
 use curvebook_ui_egui::i18n::{EXTRA_SHARD_CATALOGS, LOCALES, all_keys, catalog_len, missing_translations, tr};
-use curvebook_ui_egui::import_paste::commit_import_paste_dialog;
+use curvebook_ui_egui::import_state::{ImportOriginKind, commit_import_paste_dialog};
 use curvebook_ui_egui::interaction::TextFieldEditState;
 use curvebook_ui_egui::{ImportReshapeMode, KeyModifiers, UiApp};
 use serde_json::json;
@@ -113,10 +113,10 @@ fn fa_sec15_03_import_paste_row_titles_new_and_existing_sheet() -> TestRes {
     app.grid.import_reshape.tidy_delimiter = '\t';
     app.grid.import_reshape.target_kind = TableKind::Column;
     app.grid.import_reshape.title = String::from("Assay With Row Titles");
-    app.grid.import_paste.source_origin = String::from("csv_text");
-    app.grid.import_paste.has_header_row = true;
-    app.grid.import_paste.has_row_titles = true;
-    app.grid.import_paste.target_mode = String::from("new_sheet");
+    app.grid.import.origin_kind = ImportOriginKind::Clipboard;
+    app.grid.import.header_rows = 1;
+    app.grid.import.has_row_titles = true;
+    app.grid.import.target_existing_sheet = false;
     set_buffer(&mut app, "import_paste.input.csv", "RowLabel\tDose\tResponse\nR1\t10\t100\nR2\t20\t200");
 
     let new_sid =
@@ -128,10 +128,10 @@ fn fa_sec15_03_import_paste_row_titles_new_and_existing_sheet() -> TestRes {
     assert_eq!(col_new.row_titles, vec!["R1", "R2"]);
 
     exec(&mut app, "sheet.createData", json!({ "sheet_id": "dst-col", "kind": "column", "cols": 2, "rows": 4 }))?;
-    app.grid.import_paste.target_mode = String::from("existing_sheet");
-    app.grid.import_paste.target_sheet_id = Some(String::from("dst-col"));
-    app.grid.import_paste.anchor_row = 1;
-    app.grid.import_paste.placement_mode = String::from("overwrite");
+    app.grid.import.target_existing_sheet = true;
+    app.grid.import.target_sheet_id = Some(SheetId::new("dst-col"));
+    app.grid.import.placement.anchor.row = 1;
+    app.grid.import.placement.mode = curvebook_doc::PlacementMode::Overwrite;
     commit_import_paste_dialog(&mut app)?;
 
     let dst_ds = app.document().data_sheet(&SheetId::from("dst-col")).ok_or("missing dst-col")?;
@@ -151,9 +151,9 @@ fn run_tidy_pivot(csv: &str, group_col: &str, value_col: &str, has_header: bool,
     app.grid.import_reshape.group_col = group_col.to_owned();
     app.grid.import_reshape.value_col = value_col.to_owned();
     app.grid.import_reshape.tidy_csv = csv.to_owned();
-    app.grid.import_paste.source_origin = String::from("reshape");
-    app.grid.import_paste.has_header_row = has_header;
-    app.grid.import_paste.parse_asterisk_exclusions = parse_asterisk;
+    app.grid.import.origin_kind = ImportOriginKind::Reshape;
+    app.grid.import.header_rows = usize::from(has_header);
+    app.grid.import.filter.parse_asterisk_exclusions = parse_asterisk;
     set_buffer(&mut app, "import_paste.input.csv", csv);
     set_buffer(&mut app, "import_paste.input.group_col", group_col);
     set_buffer(&mut app, "import_paste.input.value_col", value_col);
@@ -171,9 +171,9 @@ fn fa_sec15_04_external_csv_path_non_live_and_tidy_pivot_flags() -> TestRes {
     app.session_mut().set_path_policy(ExternalPathPolicy::Workdir(WorkdirGuard::new(dir.path()).map_err(|e| e.to_string())?));
     app.grid.import_reshape.tidy_delimiter = ',';
     app.grid.import_reshape.target_kind = TableKind::Column;
-    app.grid.import_paste.source_origin = String::from("external_csv");
-    app.grid.import_paste.paste_as_live_link = false;
-    app.grid.import_paste.target_mode = String::from("new_sheet");
+    app.grid.import.origin_kind = ImportOriginKind::ExternalDelimitedFile;
+    app.grid.import.is_live_link = false;
+    app.grid.import.target_existing_sheet = false;
     set_buffer(&mut app, "import_paste.input.path", &csv_file.to_string_lossy());
     let ext_sid =
         SheetId::try_new(commit_import_paste_dialog(&mut app)?["sheet_id"].as_str().ok_or("missing sheet_id")?).map_err(|e| e.to_string())?;

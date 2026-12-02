@@ -2380,18 +2380,18 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         json!({ "format": a.canvas_dialogs.export_figure.format })
     }),
     SheetDialogSpec::custom("ui.import.data.open", "ImportDataPreview", SheetDialogTarget::None, |a, _, _, params| {
-        let req = crate::import_preview_state::SpreadsheetImportRequest::from_command_params(
+        let req = crate::import_state::SpreadsheetImportRequest::from_command_params(
             params,
-            crate::import_preview_state::SpreadsheetImportTrigger::MenuOrCommand,
+            crate::import_state::SpreadsheetImportTrigger::MenuOrCommand,
         );
         a.open_spreadsheet_import_request(&req)
     })
     .extra(|a| {
         json!({
             "open": true,
-            "path": a.grid.import_preview.file_path,
-            "file_kind": format!("{:?}", a.grid.import_preview.file_kind),
-            "sheets": a.grid.import_preview.xlsx_sheets.len(),
+            "path": a.grid.import.file_path,
+            "file_kind": format!("{:?}", a.grid.import.file_kind),
+            "sheets": a.grid.import.xlsx_sheets.len(),
         })
     }),
     SheetDialogSpec::custom("ui.import.warnings.open", "ImportWarnings", SheetDialogTarget::None, |a, _, _, _| {

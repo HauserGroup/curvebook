@@ -229,7 +229,7 @@ impl HybridCoexistenceArbiter {
             HybridModalSurface::EguiFindReplace
         } else if app.grid.variables_dialog.open {
             HybridModalSurface::EguiManageVariables
-        } else if app.grid.import_wizard.open {
+        } else if app.grid.import.open {
             HybridModalSurface::EguiImportWizard
         } else if views.transform_modals.open_kind.is_some() {
             HybridModalSurface::EguiTransformModal
@@ -510,7 +510,7 @@ fn resolve_dialog_stage(app: &UiApp) -> Option<String> {
             let src_id = app.canvas_dialogs.analyze.source_sheet_id.as_ref().or(doc.active_sheet_id.as_ref())?;
             doc.result_sheet(src_id).and_then(|rs| rs.tabs.get(app.canvas_dialogs.result_view.active_tab_index)).map(|t| t.id.clone())
         }
-        _ if app.grid.import_wizard.open => Some(format!("{:?}", app.grid.import_wizard.stage)),
+        _ if app.grid.import.open => Some(format!("{:?}", app.grid.import.stage)),
         _ => None,
     }
 }

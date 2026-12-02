@@ -447,7 +447,7 @@ fn open_dialog_by_index(app: &mut UiApp, doc: &ProjectDocument, idx: usize) -> (
         }
         23 => {
             let policy = app.session().path_policy().clone();
-            app.grid.import_preview.open_empty(&policy, true);
+            app.grid.import.open_empty(&policy, true);
             ("ImportDataPreview", ActiveDialog::ImportDataPreview)
         }
         24 => ("Cite", ActiveDialog::Cite),
@@ -551,14 +551,14 @@ fn r10_2_and_r10_16_and_r10_20_full_sheets_26_dialogs_tabs_and_7_inspectors_pari
         verify_modal_tab_sweep(&app, metrics, tabs, scope)?;
     }
     app.canvas_dialogs.active_dialog = ActiveDialog::None;
-    app.grid.import_wizard.open = true;
+    app.grid.import.open = true;
     verify_modal_tab_sweep(
         &app,
         metrics,
         &["import_paste.tab.source", "import_paste.tab.view", "import_paste.tab.filter", "import_paste.tab.placement", "import_paste.tab.notes"],
         "import_reshape",
     )?;
-    app.grid.import_wizard.open = false;
+    app.grid.import.open = false;
 
     app.canvas_dialogs.open_power_wizard();
     app.canvas_dialogs.active_dialog = ActiveDialog::PowerAndSampleSize;
@@ -665,9 +665,9 @@ fn r10_13_b2_visual_screenshot_baselines_5_sheets_and_modal_tabs() -> TestRes {
     }
 
     app.canvas_dialogs.active_dialog = ActiveDialog::None;
-    app.grid.import_wizard.open = true;
+    app.grid.import.open = true;
     verify_distinct_tab_baselines(&app, metrics, target, &["import_paste.tab.source", "import_paste.tab.filter"], false)?;
-    app.grid.import_wizard.open = false;
+    app.grid.import.open = false;
 
     app.canvas_dialogs.open_power_wizard();
     app.canvas_dialogs.active_dialog = ActiveDialog::PowerAndSampleSize;

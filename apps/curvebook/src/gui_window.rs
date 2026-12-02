@@ -1559,7 +1559,7 @@ impl CurveBookNativeApp {
                 let dialog_ok = !self.close_dialog_open
                     && app.canvas_dialogs.active_dialog == ActiveDialog::None
                     && !app.nav.welcome.open
-                    && !app.grid.import_wizard.open
+                    && !app.grid.import.open
                     && !app.grid.variables_dialog.open;
                 if !dialog_ok {
                     return (false, app.inline_editor.active, None, false);

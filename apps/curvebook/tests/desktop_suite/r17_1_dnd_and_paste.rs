@@ -265,10 +265,10 @@ fn verify_r10_38_preview_edit_commit_and_cancel(
         egui::Event::Text(String::from("1")),
     ]);
     h_drop.settle(2);
-    let live = h_drop.app.runtime().window(w_drop)?.app().grid.import_preview.compute_preview().table.ok_or("missing live table")?;
+    let live = h_drop.app.runtime().window(w_drop)?.app().grid.import.compute_preview().table.ok_or("missing live table")?;
     assert_eq!(live.headers, vec!["Conc", "Lum"]);
     assert_eq!(live.rows, vec![vec!["0.1", "15.5"], vec!["1", "82.25"]]);
-    assert_eq!(h_drop.app.runtime().window(w_drop)?.app().grid.import_preview.destination, SpreadsheetImportDestination::AddToCurrentProject);
+    assert_eq!(h_drop.app.runtime().window(w_drop)?.app().grid.import.destination, SpreadsheetImportDestination::AddToCurrentProject);
     let _ = h_drop.click_widget("modal.ok")?;
 
     let doc = h_drop.app.runtime().window(w_drop)?.app().document();
@@ -348,8 +348,8 @@ fn r10_38_desktop_host_unified_request_menu_shortcut_palette_drop_parity() -> Re
     let drop_out = h_drop.app.runtime_mut().dispatch(DesktopHostEvent::FileDropped { window_id: w_drop, path: xlsx_path.clone() })?;
     assert!(drop_out.handled && drop_out.command_id.as_deref() == Some("ui.import.data.open"));
     assert_eq!(ad_drop.requests().len(), 0, "dropped path must not invoke file chooser");
-    let drop_snap = h_drop.app.runtime().window(w_drop)?.app().grid.import_preview.compute_preview();
-    let drop_sheets = h_drop.app.runtime().window(w_drop)?.app().grid.import_preview.xlsx_sheets.clone();
+    let drop_snap = h_drop.app.runtime().window(w_drop)?.app().grid.import.compute_preview();
+    let drop_sheets = h_drop.app.runtime().window(w_drop)?.app().grid.import.xlsx_sheets.clone();
     assert_eq!(h_drop.app.runtime().window(w_drop)?.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
 
     // 2. Native MenuAction (`ui.import.data.open`) invokes chooser ONCE and reaches the exact same preview.
@@ -360,15 +360,15 @@ fn r10_38_desktop_host_unified_request_menu_shortcut_palette_drop_parity() -> Re
     assert_eq!(ad_native.requests()[0].kind, NativeFileDialogKind::OpenFile);
     assert_eq!(ad_native.requests()[0].extensions, vec!["xlsx", "csv", "tsv"]);
     assert_eq!(h_native.app.runtime().window(w_native)?.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
-    assert_eq!(h_native.app.runtime().window(w_native)?.app().grid.import_preview.compute_preview(), drop_snap);
-    assert_eq!(h_native.app.runtime().window(w_native)?.app().grid.import_preview.xlsx_sheets, drop_sheets);
+    assert_eq!(h_native.app.runtime().window(w_native)?.app().grid.import.compute_preview(), drop_snap);
+    assert_eq!(h_native.app.runtime().window(w_native)?.app().grid.import.xlsx_sheets, drop_sheets);
 
     // 3. In-window menu (`File > Import > Import Data`) invokes chooser ONCE and reaches the exact same preview.
     let (mut h_menu, w_menu, ad_menu) = make_harness(true)?;
     h_menu.open_menu_item("menu.file", Some("menu.file.import"), "menu.ui.import.data.open")?;
     assert_eq!(ad_menu.requests().len(), 1);
     assert_eq!(h_menu.app.runtime().window(w_menu)?.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
-    assert_eq!(h_menu.app.runtime().window(w_menu)?.app().grid.import_preview.compute_preview(), drop_snap);
+    assert_eq!(h_menu.app.runtime().window(w_menu)?.app().grid.import.compute_preview(), drop_snap);
 
     // 4. Keyboard shortcut (`Cmd+I`) invokes chooser ONCE and reaches the exact same preview.
     let (mut h_key, w_key, ad_key) = make_harness(true)?;
@@ -376,7 +376,7 @@ fn r10_38_desktop_host_unified_request_menu_shortcut_palette_drop_parity() -> Re
     let _ = h_key.key_down(egui::Key::I, cmd_mods);
     assert_eq!(ad_key.requests().len(), 1);
     assert_eq!(h_key.app.runtime().window(w_key)?.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
-    assert_eq!(h_key.app.runtime().window(w_key)?.app().grid.import_preview.compute_preview(), drop_snap);
+    assert_eq!(h_key.app.runtime().window(w_key)?.app().grid.import.compute_preview(), drop_snap);
 
     // 5. Command Palette (`Import Data`) invokes chooser ONCE and reaches the exact same preview.
     let (mut h_pal, w_pal, ad_pal) = make_harness(true)?;
@@ -385,7 +385,7 @@ fn r10_38_desktop_host_unified_request_menu_shortcut_palette_drop_parity() -> Re
     let _ = h_pal.key_down(egui::Key::Enter, egui::Modifiers::NONE);
     assert_eq!(ad_pal.requests().len(), 1);
     assert_eq!(h_pal.app.runtime().window(w_pal)?.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
-    assert_eq!(h_pal.app.runtime().window(w_pal)?.app().grid.import_preview.compute_preview(), drop_snap);
+    assert_eq!(h_pal.app.runtime().window(w_pal)?.app().grid.import.compute_preview(), drop_snap);
 
     // 6. Welcome Hub (`Import > Import Data`) invokes chooser ONCE and reaches the exact same preview.
     let (mut h_wel, w_wel, ad_wel) = make_harness(true)?;
@@ -395,7 +395,7 @@ fn r10_38_desktop_host_unified_request_menu_shortcut_palette_drop_parity() -> Re
     let _ = h_wel.click_widget("welcome.btn.import")?;
     assert_eq!(ad_wel.requests().len(), 1);
     assert_eq!(h_wel.app.runtime().window(w_wel)?.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
-    assert_eq!(h_wel.app.runtime().window(w_wel)?.app().grid.import_preview.compute_preview(), drop_snap);
+    assert_eq!(h_wel.app.runtime().window(w_wel)?.app().grid.import.compute_preview(), drop_snap);
 
     // 7 & 8. On the dropped-workbook preview: select worksheet 2 ("Titration"), skip 1 title row, confirm
     //        default Add to current project, commit, and verify .csv drop + cancel.

@@ -15,7 +15,7 @@ use egui::{Align, Context, CornerRadius, Key, Layout, Modifiers, RichText, Strok
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 use crate::i18n::{normalize_locale, table_kind_label, tr};
-use crate::import_preview_state::{
+use crate::import_state::{
     SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportPreviewState, SpreadsheetImportRequest, SpreadsheetImportTrigger,
     SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetRowFilterMode,
 };
@@ -62,7 +62,7 @@ impl ImportPreviewEguiState {
         self.col_end_draft = st.row_filter.col_end.map_or_else(String::new, |v| v.to_string());
         self.decimate_draft = st.row_filter.decimate_every_k.map_or_else(String::new, |v| v.to_string());
         self.values_per_row_draft = st.reshape.values_per_row.to_string();
-        self.link_id_draft = st.source_link.link_id.clone();
+        self.link_id_draft = st.link_id.clone();
         self.numeric_errors.clear();
     }
 
@@ -145,7 +145,7 @@ pub fn render_import_data_preview_modal(
 
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "import_preview.title");
-    let st = app.grid.import_preview.clone();
+    let st = app.grid.import.clone();
     if !ui_state.initialized_for_open || ui_state.synced_revision != st.revision {
         ui_state.sync_drafts_from_state(&st);
         ui_state.initialized_for_open = true;
@@ -1004,7 +1004,7 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
 
     if sh.st.file_kind.is_delimited() {
         let link_supported = sh.st.supports_live_link();
-        let mut link_on = sh.st.source_link.link_to_source_file && link_supported;
+        let mut link_on = sh.st.is_live_link && link_supported;
         let link_lbl = tr(locale, "import_preview.opt.link_source");
         let link_r = ui.add_enabled(link_supported, egui::Checkbox::new(&mut link_on, link_lbl));
         record_modal_checkbox_enabled(
@@ -1018,7 +1018,7 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
             (!link_supported).then_some(tr(locale, "import_preview.link_source_disabled")),
         );
         if link_r.changed() {
-            sh.st.source_link.link_to_source_file = link_on;
+            sh.st.is_live_link = link_on;
             sh.dirty = true;
         }
         if link_on {
@@ -1032,19 +1032,19 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
                 );
                 record_modal_input(row, &lr, meta, "import_preview.input.link_id", link_id_lbl, &sh.ui_state.link_id_draft, true);
                 if lr.changed() {
-                    sh.st.source_link.link_id = sh.ui_state.link_id_draft.clone();
+                    sh.st.link_id = sh.ui_state.link_id_draft.clone();
                     sh.dirty = true;
                 }
             });
         }
     }
 
-    let mut extract = sh.st.source_link.extract_preamble_info;
+    let mut extract = sh.st.extract_preamble_info;
     let ext_lbl = tr(locale, "import_preview.opt.extract_preamble");
     let ext_r = ui.checkbox(&mut extract, ext_lbl);
     record_modal_checkbox(ui, &ext_r, meta, "import_preview.opt.extract_preamble", ext_lbl, extract);
     if ext_r.changed() {
-        sh.st.source_link.extract_preamble_info = extract;
+        sh.st.extract_preamble_info = extract;
         sh.dirty = true;
     }
 }

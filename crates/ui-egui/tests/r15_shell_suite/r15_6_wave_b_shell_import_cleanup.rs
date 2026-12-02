@@ -101,20 +101,20 @@ fn b6_r15_gui_20_paste_link_explicit_target_and_graph_active_no_self_link() -> R
             target_sheet_id: target.map(SheetId::new),
         });
         commit_shell_intents(&mut driver)?;
-        assert_eq!(driver.state().app.grid.import_wizard.target_sheet_id, target.map(SheetId::new));
-        assert_eq!(driver.state().app.grid.import_wizard.source_sheet_id, None);
+        assert_eq!(driver.state().app.grid.import.target_sheet_id, target.map(SheetId::new));
+        assert_eq!(driver.state().app.grid.import.source_sheet_id, None);
 
         driver.click_widget_id("import_paste.source_sheet.ds-a")?;
         driver.click_widget_id("modal.ok")?;
         let ds_a = driver.state().app.document().data_sheet(&SheetId::new("ds-a")).ok_or("missing ds-a")?;
         assert!(ds_a.linked_regions.is_empty());
         if expect_ok {
-            assert!(driver.state().last_intent_error.is_none() && !driver.state().app.grid.import_wizard.open);
+            assert!(driver.state().last_intent_error.is_none() && !driver.state().app.grid.import.open);
             let ds_b = driver.state().app.document().data_sheet(&SheetId::new("ds-b")).ok_or("missing ds-b")?;
             assert_eq!((ds_b.linked_regions.len(), cell_number(ds_b, 0, 0)), (1, Some(10.0)));
         } else {
             let err = driver.state().last_intent_error.as_deref().unwrap_or("");
-            assert!(driver.state().last_intent_error.is_some() && err.contains(err_sub) && driver.state().app.grid.import_wizard.open);
+            assert!(driver.state().last_intent_error.is_some() && err.contains(err_sub) && driver.state().app.grid.import.open);
             assert_eq!(cell_number(ds_a, 0, 0), Some(10.0));
         }
     }

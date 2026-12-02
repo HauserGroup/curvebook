@@ -56,7 +56,7 @@ fn human_path_import_wizard_handles_messy_paste_quoted_newlines_thousands_and_mu
 
     driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().last_intent_error, None);
-    assert!(!driver.state().app.grid.import_wizard.open);
+    assert!(!driver.state().app.grid.import.open);
 
     let ds = driver.state().app.document().data_sheet(&SheetId::new("col-1")).unwrap();
     // With `header_rows == 2` (`propagate_title_header = true`), collapsed multi-row headers are
@@ -115,7 +115,7 @@ fn human_path_import_wizard_loads_and_selects_multiple_xlsx_worksheets() -> Resu
     set_textbox(&mut driver, "import_preview.input.path", &xlsx_path.to_string_lossy())?;
     driver.click_widget_id("import_preview.btn.load_path")?;
 
-    assert_eq!(driver.state().app.grid.import_preview.xlsx_sheets.len(), 3);
+    assert_eq!(driver.state().app.grid.import.xlsx_sheets.len(), 3);
     // Toggle multi-sheet selection mode and uncheck "Beta" (index 1) so only "Alpha" & "Gamma" import.
     driver.click_widget_id("import_preview.sheets.multi_toggle")?;
     driver.click_widget_id("import_preview.sheet.1")?;
@@ -191,7 +191,7 @@ fn r10_38_unified_import_preview_xlsx_csv_tsv_warnings_unsaved_guard_and_cancel(
     )));
     commit_shell_intents(&mut driver)?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
-    assert_eq!(driver.state().app.grid.import_preview.destination, SpreadsheetImportDestination::AddToCurrentProject);
+    assert_eq!(driver.state().app.grid.import.destination, SpreadsheetImportDestination::AddToCurrentProject);
     // Inline import warnings (chartsheet skipped) surface directly on preview before commit.
     assert!(driver.frame_meta().find_by_widget_id("import_preview.warnings_banner").is_some());
     assert!(driver.frame_meta().find_by_widget_id("import_preview.warning.0").is_some());
@@ -309,7 +309,7 @@ fn verify_r10_38_delimited_cancel_and_unsaved_guard(
     driver.click_widget_id("dialog.button.cancel")?;
     assert!(!driver.state().views.app_modals.unsaved_changes_open);
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
-    assert_eq!(driver.state().app.grid.import_preview.destination, SpreadsheetImportDestination::OpenAsNewProject);
+    assert_eq!(driver.state().app.grid.import.destination, SpreadsheetImportDestination::OpenAsNewProject);
     assert_eq!(driver.state().app.document().data_sheets.len(), count_before_cancel);
 
     // Confirming Don't Save commits Open as new project cleanly.
@@ -359,18 +359,18 @@ fn aud_07_01_and_13_02_xlsx_wizard_enforces_external_path_policy() -> Result<(),
     let mut sess = Session::new();
     sess.set_path_policy(ExternalPathPolicy::RejectExternal);
     let mut app_rej = UiApp::from_session(sess);
-    app_rej.grid.import_wizard.external_file_path = inside_xlsx.to_string_lossy().into_owned();
-    assert!(app_rej.grid.import_wizard.load_xlsx_from_path_str().is_err());
+    app_rej.grid.import.file_path = inside_xlsx.to_string_lossy().into_owned();
+    assert!(app_rej.grid.import.load_xlsx_from_path_str().is_err());
 
     let mut sess2 = Session::new();
     sess2.set_path_policy(ExternalPathPolicy::workdir(&workdir)?);
     let mut app_wd = UiApp::from_session(sess2);
-    app_wd.grid.import_wizard.external_file_path = outside_xlsx.to_string_lossy().into_owned();
-    assert!(app_wd.grid.import_wizard.load_xlsx_from_path_str().is_err());
+    app_wd.grid.import.file_path = outside_xlsx.to_string_lossy().into_owned();
+    assert!(app_wd.grid.import.load_xlsx_from_path_str().is_err());
 
-    app_wd.grid.import_wizard.external_file_path = inside_xlsx.to_string_lossy().into_owned();
-    assert_eq!(app_wd.grid.import_wizard.load_xlsx_from_path_str()?, 1);
-    let params = app_wd.grid.import_wizard.build_xlsx_import_params().ok_or("missing params")?;
+    app_wd.grid.import.file_path = inside_xlsx.to_string_lossy().into_owned();
+    assert_eq!(app_wd.grid.import.load_xlsx_from_path_str()?, 1);
+    let params = app_wd.grid.import.build_xlsx_import_params().ok_or("missing params")?;
     assert!(params.get("path").is_some() && params.get("bytes_base64").is_none());
 
     let mut wiz = ImportPasteWizardState::default();

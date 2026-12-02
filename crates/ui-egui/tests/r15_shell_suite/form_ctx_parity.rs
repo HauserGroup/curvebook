@@ -59,8 +59,8 @@ fn r16_23_pilot_import_wizard_settled_meta_and_accesskit_parity() -> TestRes {
     let mut driver = make_doc_driver(make_parity_doc(), 1280.0, 800.0);
     {
         let app = &mut driver.state_mut().app;
-        app.grid.import_wizard.open = true;
-        app.grid.import_wizard.raw_clipboard_text = String::from("GroupA\tGroupB\n1.0\t2.0\n3.0\t4.0\n");
+        app.grid.import.open = true;
+        app.grid.import.raw_text = String::from("GroupA\tGroupB\n1.0\t2.0\n3.0\t4.0\n");
     }
     driver.run_settled();
 
@@ -147,9 +147,9 @@ fn r16_23_import_preview_settled_meta_and_accesskit_parity() -> TestRes {
     let mut driver = make_doc_driver(make_parity_doc(), 1280.0, 800.0);
     {
         let app = &mut driver.state_mut().app;
-        app.grid.import_preview.open_empty(&ExternalPathPolicy::RejectExternal, true);
-        app.grid.import_preview.file_name = String::from("sample.csv");
-        app.grid.import_preview.raw_text_cache = String::from("Control,Treated\n1.0,2.0\n3.0,4.0\n");
+        app.grid.import.open_empty(&ExternalPathPolicy::RejectExternal, true);
+        app.grid.import.file_name = String::from("sample.csv");
+        app.grid.import.raw_text = String::from("Control,Treated\n1.0,2.0\n3.0,4.0\n");
         app.canvas_dialogs.active_dialog = ActiveDialog::ImportDataPreview;
     }
     driver.run_settled();

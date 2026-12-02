@@ -499,8 +499,8 @@ fn fa_sec18_13_import_wizard_internal_result_sheet_tabular_preview_and_import() 
         UiIntent::OpenImportWizard { origin: ImportOriginKind::Clipboard, is_live_link: false, target_sheet_id: Some(col_id.clone()) },
     );
     driver.click_widget_id("import_paste.source.internal_result")?;
-    assert_eq!(driver.state().app.grid.import_wizard.origin_kind, ImportOriginKind::InternalResultSheet);
-    assert_eq!(driver.state().app.grid.import_wizard.source_sheet_id.as_ref().map(SheetId::as_str), Some("res-term-13"));
+    assert_eq!(driver.state().app.grid.import.origin_kind, ImportOriginKind::InternalResultSheet);
+    assert_eq!(driver.state().app.grid.import.source_sheet_id.as_ref().map(SheetId::as_str), Some("res-term-13"));
     assert!(has_widget(&driver, "import_paste.source_sheet.res-term-13") && !has_widget(&driver, "import_paste.source_sheet.ds-col"));
 
     driver.click_widget_id("modal.ok")?;
@@ -548,9 +548,9 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
         &mut driver,
         UiIntent::OpenImportWizard { origin: ImportOriginKind::Clipboard, is_live_link: false, target_sheet_id: Some(col_id) },
     );
-    assert!(driver.state().app.grid.import_wizard.open);
+    assert!(driver.state().app.grid.import.open);
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    assert!(!driver.state().app.grid.import_wizard.open);
+    assert!(!driver.state().app.grid.import.open);
 
     // Nested sub-modal Escape unwinds inner popup first, then outer dialog.
     push_and_commit(&mut driver, UiIntent::OpenTransformModal { sheet_id: mv_id, kind: TransformModalKind::MvFilterAndTransform });

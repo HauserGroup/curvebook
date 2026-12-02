@@ -84,14 +84,14 @@ fn r10_28_wf04_import_reshape_tidy_long_clipboard_and_empty_doc_import_wizard() 
     let clip2 = Arc::new(StubPlatformClipboardAdapter::new());
     clip2.write_text("10\t20\n30\t40\n")?;
     app_empty.set_clipboard_adapter(clip2);
-    app_empty.grid.import_wizard.open = true;
-    app_empty.grid.import_wizard.origin_kind = ImportOriginKind::Clipboard;
+    app_empty.grid.import.open = true;
+    app_empty.grid.import.origin_kind = ImportOriginKind::Clipboard;
 
     let mut driver2 = make_modal_driver(app_empty, 820.0);
     driver2.click_widget_id("import_paste.btn.paste_clipboard")?;
-    assert!(driver2.state().app.grid.import_wizard.raw_clipboard_text.contains("30\t40"));
+    assert!(driver2.state().app.grid.import.raw_text.contains("30\t40"));
     driver2.click_widget_id("modal.ok")?;
-    assert!(driver2.state().last_intent_error.is_none() && !driver2.state().app.grid.import_wizard.open);
+    assert!(driver2.state().last_intent_error.is_none() && !driver2.state().app.grid.import.open);
     assert_eq!(driver2.state().app.document().data_sheets.len(), 1);
     let created = &driver2.state().app.document().data_sheets[0];
     assert_eq!((cell_number(created, 0, 0), cell_number(created, 1, 1)), (Some(10.0), Some(40.0)));

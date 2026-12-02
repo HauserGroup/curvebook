@@ -517,19 +517,19 @@ fn multivar_variables_formula_bar_import_wizard_and_quick_stats() {
     );
     assert_eq!(grid.formula_bar.commit_intent(&ds.id).expect("formula").command_id, "table.setCalculatedVariable");
 
-    grid.import_wizard.stage = ImportWizardStage::Source;
-    grid.import_wizard.origin_kind = ImportOriginKind::Clipboard;
-    grid.import_wizard.raw_clipboard_text = "12,5*;18,5\n25,0;30,0".into();
-    grid.import_wizard.delimiter = ';';
-    grid.import_wizard.decimal_separator = ',';
-    grid.import_wizard.next_stage();
-    assert_eq!(grid.import_wizard.stage, ImportWizardStage::Filter);
-    grid.import_wizard.next_stage();
-    assert_eq!(grid.import_wizard.stage, ImportWizardStage::Placement);
-    grid.import_wizard.placement.transpose = true;
-    grid.import_wizard.next_stage();
-    assert_eq!(grid.import_wizard.stage, ImportWizardStage::Provenance);
-    let preview = grid.import_wizard.preview_grid(Some(&doc));
+    grid.import.stage = ImportWizardStage::Source;
+    grid.import.origin_kind = ImportOriginKind::Clipboard;
+    grid.import.raw_text = "12,5*;18,5\n25,0;30,0".into();
+    grid.import.delimiter = ';';
+    grid.import.decimal_separator = ',';
+    grid.import.next_stage();
+    assert_eq!(grid.import.stage, ImportWizardStage::Filter);
+    grid.import.next_stage();
+    assert_eq!(grid.import.stage, ImportWizardStage::Placement);
+    grid.import.placement.transpose = true;
+    grid.import.next_stage();
+    assert_eq!(grid.import.stage, ImportWizardStage::Provenance);
+    let preview = grid.import.preview_grid(Some(&doc));
     assert!(
         preview.len() == 2
             && preview[0][0].excluded
@@ -537,11 +537,11 @@ fn multivar_variables_formula_bar_import_wizard_and_quick_stats() {
             && preview[0][1].value.finite_f64() == Some(25.0)
     );
 
-    grid.import_wizard.is_live_link = true;
-    grid.import_wizard.origin_kind = ImportOriginKind::InternalResultSheet;
-    grid.import_wizard.source_sheet_id = Some(SheetId::from("r-norm"));
-    assert_eq!(grid.import_wizard.preview_border_color(Some(&doc)), Some(LinkBorderColor::Red));
-    assert_eq!(grid.import_wizard.build_command_intent(&ds.id, Some(&doc)).command_id, "table.pasteLink");
+    grid.import.is_live_link = true;
+    grid.import.origin_kind = ImportOriginKind::InternalResultSheet;
+    grid.import.source_sheet_id = Some(SheetId::from("r-norm"));
+    assert_eq!(grid.import.preview_border_color(Some(&doc)), Some(LinkBorderColor::Red));
+    assert_eq!(grid.import.build_command_intent(&ds.id, Some(&doc)).command_id, "table.pasteLink");
 
     let stats = GridQuickStats::from_data_sheet(ds, GridCellCoord::new(0, 1, 0), GridCellCoord::new(5, 1, 0));
     assert_eq!((stats.n, stats.excluded), (5, 1));
@@ -595,13 +595,13 @@ fn emitted_intents_round_trip_through_ui_app_execute_command() {
 
     // 3-4. table.paste (semicolon + comma decimals + '*' exclusion + transpose) & table.pasteLink (Blue link).
     let (paste_id, linked_id) = (SheetId::from("col-paste"), SheetId::from("col-linked"));
-    grid.import_wizard.origin_kind = ImportOriginKind::Clipboard;
-    grid.import_wizard.raw_clipboard_text = "GroupA;10,5*;20,0\nGroupB;30,5;40,5".into();
-    grid.import_wizard.delimiter = ';';
-    grid.import_wizard.decimal_separator = ',';
-    grid.import_wizard.placement.transpose = true;
-    grid.import_wizard.placement.propagate_title_header = true;
-    let paste_intent = grid.import_wizard.build_command_intent(&paste_id, Some(app.document()));
+    grid.import.origin_kind = ImportOriginKind::Clipboard;
+    grid.import.raw_text = "GroupA;10,5*;20,0\nGroupB;30,5;40,5".into();
+    grid.import.delimiter = ';';
+    grid.import.decimal_separator = ',';
+    grid.import.placement.transpose = true;
+    grid.import.placement.propagate_title_header = true;
+    let paste_intent = grid.import.build_command_intent(&paste_id, Some(app.document()));
     assert_eq!(paste_intent.command_id, "table.paste");
     exec_intent(&mut app, paste_intent);
     let pasted = app.document().data_sheet(&paste_id).expect("col-paste");
@@ -620,13 +620,13 @@ fn emitted_intents_round_trip_through_ui_app_execute_command() {
         (Some(20.0), Some(30.5))
     );
 
-    grid.import_wizard = Default::default();
-    grid.import_wizard.is_live_link = true;
-    grid.import_wizard.origin_kind = ImportOriginKind::InternalDataSheet;
-    grid.import_wizard.source_sheet_id = Some(paste_id);
-    grid.import_wizard.source_range = SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0));
-    grid.import_wizard.provenance_note = "Linked from Paired Cohort".into();
-    let link_intent = grid.import_wizard.build_command_intent(&linked_id, Some(app.document()));
+    grid.import = Default::default();
+    grid.import.is_live_link = true;
+    grid.import.origin_kind = ImportOriginKind::InternalDataSheet;
+    grid.import.source_sheet_id = Some(paste_id);
+    grid.import.source_range = SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0));
+    grid.import.provenance_note = "Linked from Paired Cohort".into();
+    let link_intent = grid.import.build_command_intent(&linked_id, Some(app.document()));
     assert_eq!(link_intent.command_id, "table.pasteLink");
     exec_intent(&mut app, link_intent);
     let linked = app.document().data_sheet(&linked_id).expect("col-linked");

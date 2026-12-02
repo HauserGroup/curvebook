@@ -425,7 +425,7 @@ fn localized_failed_fit_banners_and_import_preview_render_non_english_strings() 
         let copy_btn = meta.find_by_widget_id("result.failed.copy").expect("failed result copy button");
         assert_eq!(copy_btn.label, expected_copy);
 
-        app.grid.import_preview.open_empty(&ExternalPathPolicy::RejectExternal, false);
+        app.grid.import.open_empty(&ExternalPathPolicy::RejectExternal, false);
         app.canvas_dialogs.active_dialog = ActiveDialog::ImportDataPreview;
         let mut preview_meta = curvebook_ui_egui::egui_shell::FrameInspectMeta::default();
         for _ in 0..2 {

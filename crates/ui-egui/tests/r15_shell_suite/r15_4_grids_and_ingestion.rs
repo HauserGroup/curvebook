@@ -362,7 +362,7 @@ fn five_stage_import_wizard_reshape_and_convert_archetype_single_commit() -> Tes
 
     let undo_before = driver.state().app.session().undo_depth();
     driver.click_widget_id("modal.ok")?;
-    assert!(!driver.state().app.grid.import_wizard.open && driver.state().app.session().undo_depth() == undo_before + 1);
+    assert!(!driver.state().app.grid.import.open && driver.state().app.session().undo_depth() == undo_before + 1);
 
     driver.state_mut().intents.push_ui("ui.import.reshape.open", json!({ "mode": "plate_96" }));
     let _ = commit_shell_intents(&mut driver);
@@ -586,8 +586,8 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
     doc.result_sheets.push(rs);
     doc.active_sheet_id = Some(SheetId::new("big-col"));
     let mut app = UiApp::from_session(Session::from_document(doc));
-    app.grid.import_paste.source_origin = "internal_sheet".into();
-    app.grid.import_paste.target_mode = "new_sheet".into();
+    app.grid.import.origin_kind = ImportOriginKind::InternalDataSheet;
+    app.grid.import.target_existing_sheet = false;
     for (src, kind, check_tab) in [
         ("big-col", TableKind::Column, false),
         ("surv-1", TableKind::Survival, false),
@@ -597,7 +597,7 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
         if check_tab {
             (app.canvas_dialogs.result_view.result_sheet_id, app.canvas_dialogs.result_view.active_tab_index) = (Some(SheetId::new("res-1")), 1);
         }
-        app.grid.import_paste.internal_source_sheet_id = Some(src.into());
+        app.grid.import.source_sheet_id = Some(SheetId::new(src));
         app.grid.import_reshape.target_kind = kind;
         let out = commit_import_paste_dialog(&mut app).unwrap();
         let ds = app.document().data_sheet(&SheetId::new(out["sheet_id"].as_str().unwrap())).unwrap();
@@ -620,12 +620,12 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
     gdoc.active_sheet_id = Some(SheetId::new("grp-1"));
     let mut gapp = UiApp::from_session(Session::from_document(gdoc));
     let u0 = gapp.session().undo_depth();
-    gapp.grid.import_paste.source_origin = "clipboard".into();
-    gapp.grid.import_paste.raw_source_text = "A1\tA2\tB1\tB2\n1\t*litA2\t3\t*litB2".into();
-    gapp.grid.import_paste.has_header_row = true;
-    gapp.grid.import_paste.parse_asterisk_exclusions = false;
-    gapp.grid.import_paste.target_mode = "existing_sheet".into();
-    gapp.grid.import_paste.target_sheet_id = Some("grp-1".into());
+    gapp.grid.import.origin_kind = ImportOriginKind::Clipboard;
+    gapp.grid.import.raw_text = "A1\tA2\tB1\tB2\n1\t*litA2\t3\t*litB2".into();
+    gapp.grid.import.header_rows = 1;
+    gapp.grid.import.filter.parse_asterisk_exclusions = false;
+    gapp.grid.import.target_existing_sheet = true;
+    gapp.grid.import.target_sheet_id = Some(SheetId::new("grp-1"));
     gapp.grid.import_reshape.tidy_delimiter = '\t';
     commit_import_paste_dialog(&mut gapp).unwrap();
     let gds = gapp.document().data_sheet(&SheetId::new("grp-1")).unwrap();
@@ -635,35 +635,35 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
         assert!(!c.excluded && matches!(&c.value, curvebook_doc::CellValue::Text(s) if s.starts_with("*lit")));
     }
     for kind in [TableKind::PartsOfWhole, TableKind::Nested] {
-        gapp.grid.import_paste.target_mode = "new_sheet".into();
-        gapp.grid.import_paste.parse_asterisk_exclusions = true;
-        gapp.grid.import_paste.raw_source_text = "G1\tG2\n10\t20\n30\t40".into();
+        gapp.grid.import.target_existing_sheet = false;
+        gapp.grid.import.filter.parse_asterisk_exclusions = true;
+        gapp.grid.import.raw_text = "G1\tG2\n10\t20\n30\t40".into();
         gapp.grid.import_reshape.target_kind = kind;
         let sid = commit_import_paste_dialog(&mut gapp).unwrap()["sheet_id"].as_str().unwrap().to_owned();
         assert_eq!(gapp.document().data_sheet(&SheetId::new(sid)).unwrap().kind(), kind);
     }
 
     let (mut bapp, bsid) = seed_column_app(&[("A", &[1.0, 2.0]), ("B", &[3.0, 4.0])], ColumnDesignHint::UnpairedReplicates);
-    bapp.grid.import_paste.source_origin = "clipboard".into();
-    bapp.grid.import_paste.target_mode = "new_sheet".into();
+    bapp.grid.import.origin_kind = ImportOriginKind::Clipboard;
+    bapp.grid.import.target_existing_sheet = false;
     bapp.grid.import_reshape.tidy_delimiter = '\t';
-    bapp.grid.import_paste.raw_source_text = "A\tB\n1\t2".into();
-    bapp.grid.import_paste.row_wrap_width = curvebook_doc::MAX_DATA_SETS + 1;
+    bapp.grid.import.raw_text = "A\tB\n1\t2".into();
+    bapp.grid.import.row_wrap_width = curvebook_doc::MAX_DATA_SETS + 1;
     assert!(commit_import_paste_dialog(&mut bapp).is_err());
-    bapp.grid.import_paste.row_wrap_width = 0;
+    bapp.grid.import.row_wrap_width = 0;
     let mut huge = String::from("Group\tVal\n");
     for i in 0..=(curvebook_doc::MAX_DATA_SETS + 2) {
         huge.push_str(&format!("G{i}\t{i}\n"));
     }
-    (bapp.grid.import_paste.raw_source_text, bapp.grid.import_paste.unstack_enabled, bapp.grid.import_paste.unstack_group_col) = (huge, true, 0);
+    (bapp.grid.import.raw_text, bapp.grid.import.filter.unstack_group_column) = (huge, Some(0));
     assert!(commit_import_paste_dialog(&mut bapp).is_err());
-    bapp.grid.import_paste.unstack_enabled = false;
+    bapp.grid.import.filter.unstack_group_column = None;
     (
-        bapp.grid.import_paste.raw_source_text,
-        bapp.grid.import_paste.skip_contiguous_blanks,
-        bapp.grid.import_paste.target_mode,
-        bapp.grid.import_paste.target_sheet_id,
-    ) = ("Val\n10\n\n\n20\n\n30".into(), true, "existing_sheet".into(), Some(bsid.as_str().into()));
+        bapp.grid.import.raw_text,
+        bapp.grid.import.placement.skip_contiguous_blanks,
+        bapp.grid.import.target_existing_sheet,
+        bapp.grid.import.target_sheet_id,
+    ) = ("Val\n10\n\n\n20\n\n30".into(), true, true, Some(bsid.clone()));
     commit_import_paste_dialog(&mut bapp).unwrap();
     let dsb = bapp.document().data_sheet(&bsid).unwrap();
     assert_eq!(
@@ -676,23 +676,22 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
         (Some(10.0), true, Some(20.0), Some(30.0))
     );
     (
-        bapp.grid.import_paste.skip_contiguous_blanks,
-        bapp.grid.import_paste.target_mode,
-        bapp.grid.import_paste.raw_source_text,
-        bapp.grid.import_paste.exclude_predicate,
-    ) = (false, "new_sheet".into(), "Dose\tResp\n1\t100\n10\t200".into(), "Dose < 5".into());
+        bapp.grid.import.placement.skip_contiguous_blanks,
+        bapp.grid.import.target_existing_sheet,
+        bapp.grid.import.raw_text,
+        bapp.grid.import.exclude_predicate,
+    ) = (false, false, "Dose\tResp\n1\t100\n10\t200".into(), "Dose < 5".into());
     let psid = commit_import_paste_dialog(&mut bapp).unwrap()["sheet_id"].as_str().unwrap().to_owned();
     let dsp = bapp.document().data_sheet(&SheetId::new(psid)).unwrap();
     assert!(dsp.cell(CellCoord::new(0, 0, 0)).is_some_and(|c| c.excluded) && dsp.cell(CellCoord::new(1, 0, 0)).is_some_and(|c| !c.excluded));
     for bad in ["NonExistent > 0", "not a predicate"] {
-        bapp.grid.import_paste.exclude_predicate = bad.into();
+        bapp.grid.import.exclude_predicate = bad.into();
         assert!(commit_import_paste_dialog(&mut bapp).is_err());
     }
 
     // AUD-08-12: Failed import-wizard commit rolls back created sheet.
     let n_before = bapp.document().data_sheets.len();
-    (bapp.grid.import_wizard.origin_kind, bapp.grid.import_wizard.target_sheet_id, bapp.grid.import_wizard.raw_clipboard_text) =
-        (ImportOriginKind::Clipboard, None, String::new());
+    (bapp.grid.import.origin_kind, bapp.grid.import.target_sheet_id, bapp.grid.import.raw_text) = (ImportOriginKind::Clipboard, None, String::new());
     let mut pw = PendingUiIntents::new();
     pw.push(UiIntent::DialogButtonAction { action: String::from("__import_wizard_commit") });
     let _ = pw.commit_if_settled(&mut bapp, false);
@@ -711,7 +710,7 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
 
     // 2. AUD-10-03/05/20/21 & AUD-13-02: ImportWizard UI policy, atomic empty/frozen InfoSheet, unstack cap & 1-row header, XY replicate subcols.
     let mut app_rej = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
-    (app_rej.grid.import_wizard.open, app_rej.grid.import_wizard.origin_kind, app_rej.grid.import_wizard.external_file_path) =
+    (app_rej.grid.import.open, app_rej.grid.import.origin_kind, app_rej.grid.import.file_path) =
         (true, ImportOriginKind::XlsxWorkbook, "/etc/passwd".into());
     let dr_rej = make_commit_driver(app_rej);
     for wid in ["import_paste.input.path", "import_wizard.xlsx.load_path", "import_wizard.xlsx.select_all", "import_wizard.xlsx.select_none"] {
@@ -719,40 +718,36 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     }
     let wdir = temp_dir("cb-aud10-20")?;
     let mut app_wd = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::workdir(wdir.path()).unwrap()));
-    (app_wd.grid.import_wizard.open, app_wd.grid.import_wizard.origin_kind, app_wd.grid.import_wizard.external_file_path) =
+    (app_wd.grid.import.open, app_wd.grid.import.origin_kind, app_wd.grid.import.file_path) =
         (true, ImportOriginKind::XlsxWorkbook, "../out.xlsx".into());
     let mut dr_wd = make_commit_driver(app_wd);
     dr_wd.click_widget_id("import_wizard.xlsx.load_path")?;
-    assert!(dr_wd.state().app.grid.import_wizard.xlsx_error.as_deref().is_some_and(|e| e.contains("workdir policy")));
+    assert!(dr_wd.state().app.grid.import.load_error.as_deref().is_some_and(|e| e.contains("workdir policy")));
 
     // Unified Import Data preview also enforces RejectExternal & Workdir path policies in rendered UI.
     let mut app_prev_rej = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
-    app_prev_rej.grid.import_preview.open_empty(&ExternalPathPolicy::RejectExternal, false);
+    app_prev_rej.grid.import.open_empty(&ExternalPathPolicy::RejectExternal, false);
     app_prev_rej.canvas_dialogs.open_import_data_preview();
     let dr_prev_rej = make_commit_driver(app_prev_rej);
     for wid in ["import_preview.input.path", "import_preview.btn.load_path"] {
         assert!(!dr_prev_rej.frame_meta().find_by_widget_id(wid).unwrap().enabled, "`{wid}` must be disabled under RejectExternal");
     }
     let mut app_prev_wd = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::workdir(wdir.path()).unwrap()));
-    app_prev_wd.grid.import_preview.open_empty(&ExternalPathPolicy::workdir(wdir.path()).unwrap(), false);
-    app_prev_wd.grid.import_preview.file_path = "../out.xlsx".into();
+    app_prev_wd.grid.import.open_empty(&ExternalPathPolicy::workdir(wdir.path()).unwrap(), false);
+    app_prev_wd.grid.import.file_path = "../out.xlsx".into();
     app_prev_wd.canvas_dialogs.open_import_data_preview();
     let mut dr_prev_wd = make_commit_driver(app_prev_wd);
     dr_prev_wd.click_widget_id("import_preview.btn.load_path")?;
-    assert!(dr_prev_wd.state().app.grid.import_preview.load_error.as_deref().is_some_and(|e| e.contains("workdir policy")));
+    assert!(dr_prev_wd.state().app.grid.import.load_error.as_deref().is_some_and(|e| e.contains("workdir policy")));
 
     let mut app_emp = UiApp::new();
-    (
-        app_emp.grid.import_wizard.open,
-        app_emp.grid.import_wizard.origin_kind,
-        app_emp.grid.import_wizard.delimiter,
-        app_emp.grid.import_wizard.raw_clipboard_text,
-    ) = (true, ImportOriginKind::Clipboard, ',', "Instrument: PlateReader\nA,B\n1,2\n3,4".into());
+    (app_emp.grid.import.open, app_emp.grid.import.origin_kind, app_emp.grid.import.delimiter, app_emp.grid.import.raw_text) =
+        (true, ImportOriginKind::Clipboard, ',', "Instrument: PlateReader\nA,B\n1,2\n3,4".into());
     let mut dr_emp = make_commit_driver(app_emp);
     for wid in ["import_paste.tab.notes", "import_paste.opt.extract_info_metadata", "import_paste.opt.add_floating_note", "modal.ok"] {
         dr_emp.click_widget_id(wid)?;
     }
-    assert!(!dr_emp.state().app.grid.import_wizard.open && dr_emp.state().app.session().undo_depth() == 1);
+    assert!(!dr_emp.state().app.grid.import.open && dr_emp.state().app.session().undo_depth() == 1);
     let info = dr_emp.state().app.document().info_sheets.first().unwrap();
     assert!(info.constants.iter().any(|c| c.name == "Instrument") && info.notes_markdown.contains("[Import Summary]"));
 
@@ -768,15 +763,13 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     fdoc.active_sheet_id = Some(SheetId::new("col-f"));
     let mut app_f = UiApp::from_session(Session::from_document(fdoc));
     app_f.execute_command("sheet.freeze", json!({ "sheet_id": "col-f" })).unwrap();
-    (app_f.grid.import_wizard.open, app_f.grid.import_wizard.target_sheet_id, app_f.grid.import_wizard.raw_clipboard_text) =
+    (app_f.grid.import.open, app_f.grid.import.target_sheet_id, app_f.grid.import.raw_text) =
         (true, Some(SheetId::new("col-f")), "Batch: B99\n10\t20".into());
     let mut dr_f = make_commit_driver(app_f);
     for wid in ["import_paste.tab.notes", "import_paste.opt.extract_info_metadata", "import_paste.opt.add_floating_note", "modal.ok"] {
         dr_f.click_widget_id(wid)?;
     }
-    assert!(
-        dr_f.state().app.grid.import_wizard.open && dr_f.state().app.document().info_sheet(&SheetId::new("info-f")).unwrap().constants.is_empty()
-    );
+    assert!(dr_f.state().app.grid.import.open && dr_f.state().app.document().info_sheet(&SheetId::new("info-f")).unwrap().constants.is_empty());
 
     let mut big_u = String::from("Grp,Val\n");
     for i in 0..250 {
@@ -787,11 +780,11 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     }
     let mut app_u = UiApp::new();
     (
-        app_u.grid.import_wizard.open,
-        app_u.grid.import_wizard.delimiter,
-        app_u.grid.import_wizard.header_rows,
-        app_u.grid.import_wizard.filter.unstack_group_column,
-        app_u.grid.import_wizard.raw_clipboard_text,
+        app_u.grid.import.open,
+        app_u.grid.import.delimiter,
+        app_u.grid.import.header_rows,
+        app_u.grid.import.filter.unstack_group_column,
+        app_u.grid.import.raw_text,
     ) = (true, ',', 1, Some(0), big_u);
     let mut dr_u = make_commit_driver(app_u);
     dr_u.click_widget_id("import_paste.tab.filter")?;
@@ -799,11 +792,11 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
 
     let mut app_u1 = UiApp::new();
     (
-        app_u1.grid.import_wizard.open,
-        app_u1.grid.import_wizard.delimiter,
-        app_u1.grid.import_wizard.header_rows,
-        app_u1.grid.import_wizard.filter.unstack_group_column,
-        app_u1.grid.import_wizard.raw_clipboard_text,
+        app_u1.grid.import.open,
+        app_u1.grid.import.delimiter,
+        app_u1.grid.import.header_rows,
+        app_u1.grid.import.filter.unstack_group_column,
+        app_u1.grid.import.raw_text,
     ) = (true, ',', 1, Some(0), "Grp,Val".into());
     let mut dr_u1 = make_commit_driver(app_u1);
     for wid in ["import_paste.tab.filter", "modal.ok"] {
@@ -820,12 +813,8 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
         .data_sheets
         .push(DataSheet::new("col-d", "D", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2).unwrap())).unwrap());
     let mut app_xy = UiApp::from_session(Session::from_document(doc_xy));
-    (
-        app_xy.grid.import_wizard.open,
-        app_xy.grid.import_wizard.origin_kind,
-        app_xy.grid.import_wizard.source_sheet_id,
-        app_xy.grid.import_wizard.target_sheet_id,
-    ) = (true, ImportOriginKind::InternalDataSheet, Some(SheetId::new("xy-s")), Some(SheetId::new("col-d")));
+    (app_xy.grid.import.open, app_xy.grid.import.origin_kind, app_xy.grid.import.source_sheet_id, app_xy.grid.import.target_sheet_id) =
+        (true, ImportOriginKind::InternalDataSheet, Some(SheetId::new("xy-s")), Some(SheetId::new("col-d")));
     let mut dr_xy = make_commit_driver(app_xy);
     dr_xy.click_widget_id("modal.ok")?;
     let dxy = dr_xy.state().app.document().data_sheet(&SheetId::new("col-d")).unwrap();

@@ -217,7 +217,7 @@ fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
                 }
                 DialogOp::ImportDataPreview => {
                     let policy = app.session().path_policy().clone();
-                    app.grid.import_preview.open_empty(&policy, true);
+                    app.grid.import.open_empty(&policy, true);
                     app.canvas_dialogs.open_import_data_preview();
                 }
             }

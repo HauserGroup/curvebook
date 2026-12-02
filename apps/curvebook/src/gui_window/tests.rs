@@ -328,7 +328,7 @@ fn r2_s11_02_cmd_s_writes_archive_and_unpacked_dir_and_respects_all_modals() -> 
         if is_vars {
             g.variables_dialog.open = true;
         } else {
-            g.import_wizard.open = true;
+            g.import.open = true;
         }
         h.app.dispatch_egui_events(&h.ctx, h.win_id, std::slice::from_ref(&cmd_s));
         assert!(h.app.runtime.window(h.win_id)?.has_unsaved_changes());
@@ -336,7 +336,7 @@ fn r2_s11_02_cmd_s_writes_archive_and_unpacked_dir_and_respects_all_modals() -> 
         if is_vars {
             g.variables_dialog.open = false;
         } else {
-            g.import_wizard.open = false;
+            g.import.open = false;
         }
     }
 

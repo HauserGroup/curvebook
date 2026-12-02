@@ -486,7 +486,7 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
             app.import_warnings.panel_open = false;
             app.canvas_dialogs.close_dialog();
             app.grid.variables_dialog.open = false;
-            app.grid.import_wizard.open = false;
+            app.grid.import.open = false;
             app.egui_views.transform_modals.open_kind = None;
             app.egui_views.app_modals.close_all();
             Ok(UiIntentOutcome::ShellUpdated)
@@ -871,17 +871,14 @@ fn apply_wave4_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::OpenImportWizard { origin, is_live_link, target_sheet_id } => {
-            app.grid.import_wizard.open = true;
-            app.grid.import_wizard.origin_kind = origin;
-            app.grid.import_wizard.is_live_link = is_live_link;
-            app.grid.import_wizard.target_sheet_id = target_sheet_id
+            let target = target_sheet_id
                 .or_else(|| app.session.document().active_sheet_id.as_ref().filter(|id| app.session.document().data_sheet(id).is_some()).cloned());
-            app.grid.import_wizard.path_policy = app.session.path_policy().clone();
+            app.grid.import.open_wizard(origin, is_live_link, target, app.session.path_policy().clone());
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::UpdateImportWizard(wizard) => {
-            app.grid.import_wizard = *wizard;
-            app.grid.import_wizard.path_policy = app.session.path_policy().clone();
+            app.grid.import = *wizard;
+            app.grid.import.path_policy = app.session.path_policy().clone();
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::PasteClipboardIntoImportReshape => {
@@ -921,14 +918,14 @@ fn apply_wave4_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
                         .collect::<Vec<_>>()
                         .join(", ");
                 }
-            } else if app.grid.import_wizard.open {
-                app.grid.import_wizard.raw_clipboard_text = clip.clone();
+            } else if app.grid.import.open {
+                app.grid.import.raw_text = clip.clone();
                 app.egui_views.import_wizard.raw_source_draft = clip;
             }
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::CloseImportWizard => {
-            app.grid.import_wizard.open = false;
+            app.grid.import.close_wizard();
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::RequestSpreadsheetImport(request) => {
@@ -938,37 +935,35 @@ fn apply_wave4_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
         UiIntent::UpdateImportDataPreview(state) => {
             let mut next = *state;
             next.path_policy = app.session.path_policy().clone();
-            app.grid.import_preview = next;
+            app.grid.import = next;
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::LoadImportDataPreviewPath { path } => {
             let policy = app.session.path_policy().clone();
             let has_content = app.document().total_sheet_count() > 0 || app.session.is_dirty();
-            match app.grid.import_preview.load_from_path(&path, &policy, has_content) {
+            match app.grid.import.load_from_path(&path, &policy, has_content) {
                 Ok(()) => {
-                    app.grid.import_preview.load_error = None;
+                    app.grid.import.load_error = None;
                 }
                 Err(err) => {
-                    app.grid.import_preview.file_path = path;
-                    app.grid.import_preview.load_error = Some(err);
-                    app.grid.import_preview.touch();
+                    app.grid.import.file_path = path;
+                    app.grid.import.load_error = Some(err);
+                    app.grid.import.touch();
                 }
             }
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::CommitImportDataPreview => {
-            if app.grid.import_preview.destination == crate::import_preview_state::SpreadsheetImportDestination::OpenAsNewProject
-                && app.session.is_dirty()
-            {
+            if app.grid.import.destination == crate::import_state::SpreadsheetImportDestination::OpenAsNewProject && app.session.is_dirty() {
                 app.egui_views.app_modals.unsaved_changes_context =
                     crate::egui_shell::app_modals::UnsavedChangesPromptContext::ImportDataOpenAsNewProject;
                 app.egui_views.app_modals.unsaved_changes_open = true;
                 return Ok(UiIntentOutcome::ShellUpdated);
             }
-            crate::import_preview_state::commit_spreadsheet_import_preview(app)
+            crate::import_state::commit_spreadsheet_import_preview(app)
         }
         UiIntent::OpenPlateMapFromImportPreview => {
-            crate::import_preview_state::open_plate_map_editor_from_import_preview(app);
+            crate::import_state::open_plate_map_editor_from_import_preview(app);
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::CloseImportDataPreview => {

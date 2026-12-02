@@ -1881,7 +1881,7 @@ fn sync_modal_text_field(app: &mut UiApp, fid: &str, text: &str) -> bool {
 fn sync_focused_text_field(app: &mut UiApp, fid: &str) {
     let text = app.interaction.text_field_buffers.get(fid).map(|b| b.text.clone()).unwrap_or_default();
     if fid.starts_with("import_paste.input.") {
-        crate::import_paste::on_text_field_changed(app, fid, &text);
+        crate::import_state::on_text_field_changed(app, fid, &text);
         return;
     }
     if fid.starts_with("power.pilot.") && fid.ends_with(".input") {

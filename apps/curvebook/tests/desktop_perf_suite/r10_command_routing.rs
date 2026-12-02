@@ -236,7 +236,7 @@ fn parameterized_commands_open_expected_dialogs_and_wizards() -> Result<(), Box<
         ("data-xy", &["table.convertArchetype"], |a| matches!(a.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. })),
         ("data-mv", &["table.setCalculatedVariable"], |a| a.grid.formula_bar.active),
         ("data-mv", &["table.setVariableRole", "table.recodeLevels", "table.setCategoricalOrder"], |a| a.grid.variables_dialog.open),
-        ("data-xy", &["table.pasteLink"], |a| a.grid.import_wizard.open && a.grid.import_wizard.is_live_link),
+        ("data-xy", &["table.pasteLink"], |a| a.grid.import.open && a.grid.import.is_live_link),
         ("layout-1", &["layout.setSpec", "layout.addPanel"], |a| {
             matches!(a.canvas_dialogs.active_dialog, ActiveDialog::PageLayoutComposer { .. })
                 || a.canvas_dialogs.active_inspector == ActiveInspector::PageLayout

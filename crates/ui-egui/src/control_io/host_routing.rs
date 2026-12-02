@@ -12,9 +12,8 @@ use serde_json::{Map, Value, json};
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 use crate::dialogs_canvas::ExportFigureFormat;
-use crate::grid_view::ImportOriginKind;
 use crate::i18n::{BETA_ACTIVE_LOCALES, LOCALES, normalize_locale};
-use crate::import_paste::commit_import_paste_dialog;
+use crate::import_state::{ImportCommitMode, ImportOriginKind, SpreadsheetImportDestination, commit_import};
 use crate::interaction::{
     InlineEditorTarget, KeyModifiers, UiEventOutcome, build_shortcut_candidates, clear_modal_text_buffers, sync_edit_params_text_buffers,
 };
@@ -827,19 +826,17 @@ where
         }
         ActiveDialog::ExportFigure { sheet_id } => commit_export_figure_dialog(app, &sheet_id),
         ActiveDialog::ImportReshape => {
-            let payload = commit_import_paste_dialog(app)?;
+            let payload = commit_import(app, ImportCommitMode::Reshape).map_err(|e| e.to_string())?;
             Ok(finish_modal_commit(app, "dialog.import_reshape_committed", Some(String::from("ui.importReshape.commit")), Some(payload)))
         }
         ActiveDialog::ImportDataPreview => {
-            if app.grid.import_preview.destination == crate::import_preview_state::SpreadsheetImportDestination::OpenAsNewProject
-                && app.session.is_dirty()
-            {
+            if app.grid.import.destination == SpreadsheetImportDestination::OpenAsNewProject && app.session.is_dirty() {
                 app.egui_views.app_modals.unsaved_changes_context =
                     crate::egui_shell::app_modals::UnsavedChangesPromptContext::ImportDataOpenAsNewProject;
                 app.egui_views.app_modals.unsaved_changes_open = true;
                 return Ok(UiEventOutcome { handled: true, action: String::from("dialog.import_data_preview_unsaved_guard"), ..Default::default() });
             }
-            let out = crate::import_preview_state::commit_spreadsheet_import_preview(app).map_err(|e| e.to_string())?;
+            let out = crate::import_state::commit_spreadsheet_import_preview(app).map_err(|e| e.to_string())?;
             let (cmd_id, payload) = match out {
                 crate::egui_shell::UiIntentOutcome::Engine { command_id, outcome } => (Some(command_id), Some(outcome.payload)),
                 _ => (Some(String::from("ui.import.data.open")), None),
@@ -1800,16 +1797,16 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
         HostDialogOpener::WelcomeOpenProject => open_welcome(app, WelcomeMode::TutorialSample, "TutorialSample"),
         HostDialogOpener::WelcomeFromTemplate => open_welcome(app, WelcomeMode::FromTemplate, "FromTemplate"),
         HostDialogOpener::ImportWizardPaste => {
-            app.grid.import_wizard.open = true;
-            app.grid.import_wizard.is_live_link = false;
-            app.grid.import_wizard.origin_kind = ImportOriginKind::Clipboard;
-            app.grid.import_wizard.target_sheet_id = parsed_target.or_else(|| active_data_sheet_id(&doc));
+            app.grid.import.open = true;
+            app.grid.import.is_live_link = false;
+            app.grid.import.origin_kind = ImportOriginKind::Clipboard;
+            app.grid.import.target_sheet_id = parsed_target.or_else(|| active_data_sheet_id(&doc));
             Ok(json!({ "dialog": "ImportPasteWizard", "is_live_link": false }))
         }
         HostDialogOpener::ImportWizardPasteLink => {
-            app.grid.import_wizard.open = true;
-            app.grid.import_wizard.is_live_link = true;
-            app.grid.import_wizard.target_sheet_id = parsed_target.or_else(|| active_data_sheet_id(&doc));
+            app.grid.import.open = true;
+            app.grid.import.is_live_link = true;
+            app.grid.import.target_sheet_id = parsed_target.or_else(|| active_data_sheet_id(&doc));
             Ok(json!({ "dialog": "ImportPasteWizard", "is_live_link": true }))
         }
         HostDialogOpener::ImportDataPreview => {

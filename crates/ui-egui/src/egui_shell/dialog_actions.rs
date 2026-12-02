@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 use crate::UiApp;
 use crate::control_io::dispatch_ui_command_as_ui;
 use crate::dialogs_canvas::{ActiveDialog, AnalyzeDialogState, AnalyzeDuplicateChoice};
-use crate::grid_view::ImportOriginKind;
 use crate::interaction::{clear_modal_text_buffers, close_active_modal, sync_edit_params_text_buffers};
 use crate::modal_predicates::{
     evaluate_dialog_button_for_app, is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control,
@@ -68,7 +67,7 @@ fn try_execute_internal_modal_action(app: &mut UiApp, action: &str) -> Result<Op
     match action {
         "__manage_vars_ok" => commit_manage_vars_ok_action(app).map(Some),
         "__transform_standalone_commit" => commit_transform_standalone_action(app).map(Some),
-        "__import_wizard_commit" => commit_import_wizard_action(app).map(Some),
+        "__import_wizard_commit" => crate::import_state::commit_import(app, crate::import_state::ImportCommitMode::Wizard).map(Some),
         "__import_project_mode_replace" => commit_import_project_mode_action(app, false).map(Some),
         "__import_project_mode_merge" => commit_import_project_mode_action(app, true).map(Some),
         "__save_edit_params_default" => Ok(Some(commit_save_edit_params_default_action(app))),
@@ -143,150 +142,6 @@ fn commit_save_edit_params_default_action(app: &mut UiApp) -> Value {
         app.egui_views.stats_modals.method_saved_as_default = true;
     }
     json!({ "action": "save_default", "saved": true })
-}
-
-fn commit_import_wizard_action(app: &mut UiApp) -> Result<Value, EngineError> {
-    if app.grid.import_wizard.origin_kind == ImportOriginKind::XlsxWorkbook {
-        if !app.grid.import_wizard.xlsx_sheets.is_empty() && app.grid.import_wizard.selected_xlsx_sheet_names().is_empty() {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "select at least one worksheet before importing the .xlsx workbook"));
-        }
-        let Some(params) = app.grid.import_wizard.build_xlsx_import_params() else {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "choose an .xlsx file path or load workbook bytes before importing"));
-        };
-        let outcome = app.execute_command("table.importXlsx", params)?;
-        app.egui_views.import_wizard.pending_commit = None;
-        app.grid.import_wizard.open = false;
-        return Ok(
-            json!({ "action": "ok", "command_id": "table.importXlsx", "closed": true, "mutated": outcome.mutated, "payload": outcome.payload }),
-        );
-    }
-    if matches!(app.grid.import_wizard.origin_kind, ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile)
-        && !app.grid.import_wizard.is_live_link
-        && app.grid.import_wizard.split_by_column.is_some()
-    {
-        let Some(params) = app.grid.import_wizard.build_csv_import_params("Imported Data") else {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "enter delimited text or a CSV file path before splitting by column"));
-        };
-        let outcome = app.execute_command("table.importCsv", params)?;
-        app.egui_views.import_wizard.pending_commit = None;
-        app.grid.import_wizard.open = false;
-        return Ok(
-            json!({ "action": "ok", "command_id": "table.importCsv", "closed": true, "mutated": outcome.mutated, "payload": outcome.payload }),
-        );
-    }
-
-    let pending_meta = app.egui_views.import_wizard.pending_commit.clone().unwrap_or_default();
-    let result = app.execute_atomic_group(|app| {
-        let (target_id, primary_cmd, primary_outcome) = {
-            let doc = app.document();
-            let existing_target = app
-                .grid
-                .import_wizard
-                .target_sheet_id
-                .as_ref()
-                .filter(|id| doc.data_sheet(id).is_some())
-                .cloned()
-                .or_else(|| doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()).cloned());
-            if let Some(id) = existing_target {
-                validate_import_wizard_internal_source(app, &id)?;
-                let tool_intent = app.grid.import_wizard.build_command_intent(&id, Some(app.document()));
-                let outcome = app.execute_command(&tool_intent.command_id, tool_intent.params)?;
-                (id, tool_intent.command_id, outcome)
-            } else if doc.data_sheets.is_empty()
-                && matches!(app.grid.import_wizard.origin_kind, ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile)
-            {
-                if app.grid.import_wizard.origin_kind == ImportOriginKind::ExternalDelimitedFile
-                    && !app.grid.import_wizard.is_live_link
-                    && app.grid.import_wizard.raw_clipboard_text.trim().is_empty()
-                    && !app.grid.import_wizard.external_file_path.trim().is_empty()
-                {
-                    let Some(params) = app.grid.import_wizard.build_csv_import_params("Imported Data") else {
-                        return Err(EngineError::with_code(ErrorCode::BadInput, "choose a CSV file path before importing"));
-                    };
-                    let outcome = app.execute_command("table.importCsv", params)?;
-                    let created_id = outcome
-                        .payload
-                        .get("sheet_id")
-                        .and_then(Value::as_str)
-                        .and_then(|s| SheetId::try_new(s).ok())
-                        .or_else(|| app.document().data_sheets.last().map(|s| s.id.clone()))
-                        .ok_or_else(|| EngineError::with_code(ErrorCode::Conflict, "failed to resolve imported data sheet"))?;
-                    (created_id, String::from("table.importCsv"), outcome)
-                } else {
-                    let created =
-                        app.execute_typed(curvebook_engine::EngineCommand::SheetCreateData(curvebook_engine::cmd::sheet::CreateDataParams {
-                            kind: Some(String::from("Column")),
-                            title: Some(String::from("Imported Data")),
-                            auto_info: Some(true),
-                            ..Default::default()
-                        }))?;
-                    let created_id = created
-                        .payload
-                        .get("sheet_id")
-                        .and_then(Value::as_str)
-                        .and_then(|s| SheetId::try_new(s).ok())
-                        .or_else(|| app.document().data_sheets.last().map(|s| s.id.clone()))
-                        .ok_or_else(|| EngineError::with_code(ErrorCode::Conflict, "failed to create target data sheet for import wizard"))?;
-                    let tool_intent = app.grid.import_wizard.build_command_intent(&created_id, Some(app.document()));
-                    let outcome = app.execute_command(&tool_intent.command_id, tool_intent.params)?;
-                    (created_id, tool_intent.command_id, outcome)
-                }
-            } else {
-                return Err(EngineError::with_code(
-                    ErrorCode::Conflict,
-                    "no target data sheet available for import wizard; activate or select a target data sheet first",
-                ));
-            }
-        };
-
-        let info_target_id = app
-            .document()
-            .data_sheet(&target_id)
-            .and_then(|d| d.info_sheet_id.clone())
-            .filter(|iid| app.document().info_sheet(iid).is_some())
-            .or_else(|| app.document().info_sheets.first().map(|i| i.id.clone()));
-
-        if let Some(info_id) = info_target_id {
-            for (key, val_json) in &pending_meta.extracted_kv_json {
-                if let Ok(val) = serde_json::from_str::<Value>(val_json) {
-                    let _ = app.execute_typed(curvebook_engine::EngineCommand::InfoSetConstant(curvebook_engine::cmd::info::SetConstantParams {
-                        sheet_id: info_id.as_str().to_owned(),
-                        name: key.clone(),
-                        value: val,
-                        units: None,
-                        kind: None,
-                    }))?;
-                }
-            }
-            if let Some(note_text) = &pending_meta.info_note_text {
-                let _ = app.execute_typed(curvebook_engine::EngineCommand::InfoSetNote(curvebook_engine::cmd::info::SetNoteParams {
-                    sheet_id: info_id.as_str().to_owned(),
-                    text: note_text.clone(),
-                    append: Some(true),
-                }))?;
-            }
-        }
-        Ok::<(String, curvebook_engine::CommandOutcome), EngineError>((primary_cmd, primary_outcome))
-    })?;
-
-    app.egui_views.import_wizard.pending_commit = None;
-    app.grid.import_wizard.open = false;
-    Ok(json!({ "action": "ok", "command_id": result.0, "closed": true, "mutated": result.1.mutated, "payload": result.1.payload }))
-}
-
-fn validate_import_wizard_internal_source(app: &UiApp, target_id: &SheetId) -> Result<(), EngineError> {
-    if matches!(app.grid.import_wizard.origin_kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
-        let Some(src_id) = app.grid.import_wizard.source_sheet_id.as_ref() else {
-            return Err(EngineError::with_code(ErrorCode::Conflict, "select a source sheet before committing an internal link or import"));
-        };
-        if src_id == target_id {
-            return Err(EngineError::with_code(
-                ErrorCode::Conflict,
-                format!("cannot link or import sheet `{}` onto itself; choose a different source or target sheet", target_id.as_str()),
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn button_not_found(action: &str) -> EngineError {
@@ -424,24 +279,18 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     Ok(res)
                 }
                 ActiveDialog::ImportReshape => {
-                    let payload = crate::import_paste::commit_import_paste_dialog(app).map_err(bad_input)?;
+                    let payload = crate::import_state::commit_import(app, crate::import_state::ImportCommitMode::Reshape)?;
                     app.canvas_dialogs.close_dialog();
                     Ok(json!({ "action": act, "mutated": true, "payload": payload }))
                 }
                 ActiveDialog::ImportDataPreview => {
-                    if app.grid.import_preview.destination == crate::import_preview_state::SpreadsheetImportDestination::OpenAsNewProject
-                        && app.session.is_dirty()
-                    {
+                    if app.grid.import.destination == crate::import_state::SpreadsheetImportDestination::OpenAsNewProject && app.session.is_dirty() {
                         app.egui_views.app_modals.unsaved_changes_context =
                             crate::egui_shell::app_modals::UnsavedChangesPromptContext::ImportDataOpenAsNewProject;
                         app.egui_views.app_modals.unsaved_changes_open = true;
                         return Ok(json!({ "action": act, "prompted_unsaved": true }));
                     }
-                    let outcome = crate::import_preview_state::commit_spreadsheet_import_preview(app)?;
-                    let payload = match outcome {
-                        super::UiIntentOutcome::Engine { outcome, .. } => outcome.payload,
-                        _ => json!({ "mutated": true }),
-                    };
+                    let payload = crate::import_state::commit_import(app, crate::import_state::ImportCommitMode::DataPreview)?;
                     Ok(json!({ "action": act, "mutated": true, "payload": payload }))
                 }
                 ActiveDialog::ExcludeWithReason { .. } => {

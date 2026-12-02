@@ -306,7 +306,7 @@ fn check_all_dialogs_and_inspectors(app: &mut UiApp, hits: &mut Vec<BrandHit>) {
     for dlg in dialogs {
         if matches!(dlg, ActiveDialog::ImportDataPreview) {
             let policy = app.session().path_policy().clone();
-            app.grid.import_preview.open_empty(&policy, true);
+            app.grid.import.open_empty(&policy, true);
         }
         app.canvas_dialogs.active_dialog = dlg.clone();
         let snap = inspect_ui_tree(app, None, true);
@@ -713,7 +713,7 @@ pub fn check_live_egui_shell_surfaces() -> Result<Vec<BrandHit>, String> {
         for dlg in &dialogs {
             if matches!(dlg, ActiveDialog::ImportDataPreview) {
                 let policy = app.session().path_policy().clone();
-                app.grid.import_preview.open_empty(&policy, true);
+                app.grid.import.open_empty(&policy, true);
             }
             app.canvas_dialogs.active_dialog = dlg.clone();
             if matches!(dlg, ActiveDialog::CommandPalette) {
@@ -1105,7 +1105,7 @@ fn r021_live_egui_shell_and_a11y_clean_across_all_locales_and_5_sheets() -> Resu
         for dlg in &dialogs {
             if matches!(dlg, ActiveDialog::ImportDataPreview) {
                 let policy = app.session().path_policy().clone();
-                app.grid.import_preview.open_empty(&policy, true);
+                app.grid.import.open_empty(&policy, true);
             }
             app.canvas_dialogs.active_dialog = dlg.clone();
             if matches!(dlg, ActiveDialog::CommandPalette) {

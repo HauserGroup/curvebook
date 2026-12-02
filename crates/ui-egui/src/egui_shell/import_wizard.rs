@@ -17,6 +17,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, SUMMARY_SUBCOLUMN_MODES, subcolumn_mode_label, subcolumn_mode_slug};
 use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, ImportReshapeMode, ImportReshapeState, ImportWizardStage, format_cell_display};
 use crate::i18n::tr;
+use crate::import_state::SpreadsheetImportDestination;
 use crate::inspect::ZLayer;
 
 use super::form_ctx::FormCtx;
@@ -246,7 +247,7 @@ struct ImportModalCtx<'a> {
     intents: &'a mut PendingUiIntents,
 }
 
-/// Render `Import & Paste Special` (`app.grid.import_wizard.open`), `ImportReshape`, or `ConvertArchetype`.
+/// Render `Import & Paste Special` (`app.grid.import.open`), `ImportReshape`, or `ConvertArchetype`.
 pub fn render_import_or_convert_modal(
     ctx: &Context,
     app: &UiApp,
@@ -255,7 +256,7 @@ pub fn render_import_or_convert_modal(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> ImportWizardFrameReport {
-    let is_wizard = app.grid.import_wizard.open;
+    let is_wizard = app.grid.import.open;
     let is_reshape = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape);
     let is_convert = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. });
     if !is_wizard && !is_reshape && !is_convert {
@@ -277,7 +278,7 @@ pub fn render_import_or_convert_modal(
         state.initialized_for_open = true;
         res
     } else {
-        (app.grid.import_wizard.clone(), false)
+        (app.grid.import.clone(), false)
     };
 
     let (widget_id, title) = if is_convert {
@@ -352,15 +353,11 @@ pub fn render_import_or_convert_modal(
 }
 
 fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (ImportPasteWizardState, bool) {
-    let mut wiz = app.grid.import_wizard.clone();
+    let mut wiz = app.grid.import.clone();
     let mut wiz_dirty = false;
     state.active_step = ImportWizardStep::from_backend_stage(wiz.stage);
     state.preset_saved_feedback = false;
-    state.raw_source_draft = if wiz.raw_clipboard_text.is_empty() && !app.grid.import_paste.raw_source_text.is_empty() {
-        app.grid.import_paste.raw_source_text.clone()
-    } else {
-        wiz.raw_clipboard_text.clone()
-    };
+    state.raw_source_draft = wiz.raw_text.clone();
     state.row_start_draft = wiz.filter.row_window.map_or_else(String::new, |(a, _)| a.to_string());
     state.row_end_draft = wiz.filter.row_window.and_then(|(_, b)| (b < usize::MAX / 4).then(|| b.to_string())).unwrap_or_default();
     state.col_start_draft = wiz.filter.col_window.map_or_else(String::new, |(a, _)| a.to_string());
@@ -390,8 +387,8 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         wiz.placement.skip_contiguous_blanks = preset.skip_contiguous_blanks;
         wiz.record_in_info_sheet = preset.record_in_info_sheet;
         wiz.extract_preamble_info = preset.extract_info_metadata;
-        wiz.xlsx_skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
-        wiz.xlsx_fill_merged_cells = preset.xlsx_fill_merged_cells;
+        wiz.skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
+        wiz.reshape.fill_merged_cells = preset.xlsx_fill_merged_cells;
         sync_column_split_from_drafts(&mut wiz, state);
         wiz_dirty = true;
     } else {
@@ -403,7 +400,7 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         state.block_reshape = WizardBlockReshape::None;
         state.extract_info_metadata = wiz.extract_preamble_info;
         state.add_floating_note = false;
-        state.xlsx_skip_rows_draft = if wiz.xlsx_skip_rows > 0 { wiz.xlsx_skip_rows.to_string() } else { String::new() };
+        state.xlsx_skip_rows_draft = if wiz.skip_rows > 0 { wiz.skip_rows.to_string() } else { String::new() };
         if let Some(col) = wiz.split_by_column {
             state.split_filter_mode = WizardColumnSplitMode::SplitByColumn;
             state.split_filter_col_draft = col.to_string();
@@ -567,14 +564,14 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             row.label("File Path:");
             let pr = row.add_enabled(
                 external_paths_allowed,
-                egui::TextEdit::singleline(&mut wiz.external_file_path).hint_text("/path/to/data.csv").desired_width((avail_w - 90.0).max(160.0)),
+                egui::TextEdit::singleline(&mut wiz.file_path).hint_text("/path/to/data.csv").desired_width((avail_w - 90.0).max(160.0)),
             );
             FormCtx::modal(row, tokens, meta).record_modal(
                 &pr,
                 "import_paste.input.path",
                 "textbox",
                 "External File Path",
-                Some(wiz.external_file_path.clone()),
+                Some(wiz.file_path.clone()),
                 external_paths_allowed,
             );
             if pr.changed() {
@@ -682,7 +679,7 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             true,
         );
         if tr_edit.changed() {
-            wiz.raw_clipboard_text = state.raw_source_draft.clone();
+            wiz.raw_text = state.raw_source_draft.clone();
             dirty = true;
         }
 
@@ -809,35 +806,35 @@ fn render_header_rows_selector(row: &mut Ui, wiz: &mut ImportPasteWizardState, t
 const MAX_XLSX_INSPECT_BYTES: u64 = 64 * 1024 * 1024;
 
 fn validate_and_load_xlsx_path(wiz: &mut ImportPasteWizardState, path_policy: &curvebook_engine::ExternalPathPolicy) {
-    let trimmed = wiz.external_file_path.trim().to_owned();
+    let trimmed = wiz.file_path.trim().to_owned();
     if trimmed.is_empty() {
-        wiz.xlsx_error = Some(String::from("Enter an `.xlsx` file path before loading worksheets."));
+        wiz.load_error = Some(String::from("Enter an `.xlsx` file path before loading worksheets."));
         return;
     }
     match path_policy {
         curvebook_engine::ExternalPathPolicy::RejectExternal => {
             wiz.xlsx_sheets.clear();
-            wiz.xlsx_error = Some(String::from("External host file access is disabled by the active security policy."));
+            wiz.load_error = Some(String::from("External host file access is disabled by the active security policy."));
         }
         curvebook_engine::ExternalPathPolicy::Workdir(guard) => match guard.resolve(&trimmed) {
             Ok(resolved) => {
                 if let Err(msg) = validate_regular_xlsx_file(&resolved) {
                     wiz.xlsx_sheets.clear();
-                    wiz.xlsx_error = Some(msg);
+                    wiz.load_error = Some(msg);
                     return;
                 }
-                wiz.external_file_path = resolved.to_string_lossy().into_owned();
+                wiz.file_path = resolved.to_string_lossy().into_owned();
                 let _ = wiz.load_xlsx_from_path_str();
             }
             Err(err) => {
                 wiz.xlsx_sheets.clear();
-                wiz.xlsx_error = Some(format!("Workbook path blocked by workdir policy: {err}"));
+                wiz.load_error = Some(format!("Workbook path blocked by workdir policy: {err}"));
             }
         },
         curvebook_engine::ExternalPathPolicy::Unconstrained => {
             if let Err(msg) = validate_regular_xlsx_file(std::path::Path::new(&trimmed)) {
                 wiz.xlsx_sheets.clear();
-                wiz.xlsx_error = Some(msg);
+                wiz.load_error = Some(msg);
                 return;
             }
             let _ = wiz.load_xlsx_from_path_str();
@@ -872,21 +869,21 @@ fn render_source_xlsx_controls(
         row.label("Workbook Path:");
         let pr = row.add_enabled(
             external_paths_allowed,
-            egui::TextEdit::singleline(&mut wiz.external_file_path).hint_text("/path/to/workbook.xlsx").desired_width((avail_w - 200.0).max(160.0)),
+            egui::TextEdit::singleline(&mut wiz.file_path).hint_text("/path/to/workbook.xlsx").desired_width((avail_w - 200.0).max(160.0)),
         );
         FormCtx::modal(row, tokens, meta).record_modal(
             &pr,
             "import_paste.input.path",
             "textbox",
             "XLSX Workbook Path",
-            Some(wiz.external_file_path.clone()),
+            Some(wiz.file_path.clone()),
             external_paths_allowed,
         );
         if pr.changed() {
-            wiz.xlsx_error = None;
+            wiz.load_error = None;
             dirty = true;
         }
-        let load_enabled = external_paths_allowed && !wiz.external_file_path.trim().is_empty();
+        let load_enabled = external_paths_allowed && !wiz.file_path.trim().is_empty();
         let load_btn = row.add_enabled(load_enabled, egui::Button::new("Load Sheets"));
         FormCtx::modal(row, tokens, meta).record_modal(&load_btn, "import_wizard.xlsx.load_path", "button", "Load Sheets", None, load_enabled);
         if load_btn.clicked() && load_enabled {
@@ -898,7 +895,7 @@ fn render_source_xlsx_controls(
         ui.label(RichText::new("External host file paths are disabled by the active security policy.").color(tokens.error).small());
     }
 
-    if let Some(err) = &wiz.xlsx_error {
+    if let Some(err) = &wiz.load_error {
         ui.label(RichText::new(err).color(tokens.error).small());
     }
 
@@ -907,45 +904,47 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
         row.separator();
-        let r_titles = row.checkbox(&mut wiz.xlsx_has_row_titles, "First col is row titles");
+        let r_titles = row.checkbox(&mut wiz.has_row_titles, "First col is row titles");
         FormCtx::modal(row, tokens, meta).record_modal(
             &r_titles,
             "import_wizard.xlsx.row_titles",
             "checkbox",
             "XLSX First Column Row Titles",
-            Some(wiz.xlsx_has_row_titles.to_string()),
+            Some(wiz.has_row_titles.to_string()),
             true,
         );
         if r_titles.changed() {
             dirty = true;
         }
-        let r_merge = row.checkbox(&mut wiz.xlsx_merge, "Merge into current project");
+        let mut merge = wiz.destination == SpreadsheetImportDestination::AddToCurrentProject;
+        let r_merge = row.checkbox(&mut merge, "Merge into current project");
         FormCtx::modal(row, tokens, meta).record_modal(
             &r_merge,
             "import_wizard.xlsx.merge",
             "checkbox",
             "Merge XLSX Worksheets",
-            Some(wiz.xlsx_merge.to_string()),
+            Some(merge.to_string()),
             true,
         );
         if r_merge.changed() {
+            wiz.destination = if merge { SpreadsheetImportDestination::AddToCurrentProject } else { SpreadsheetImportDestination::OpenAsNewProject };
             dirty = true;
         }
     });
 
     ui.horizontal_wrapped(|row| {
         row.label(tr(locale, "import.xlsx.cell_range"));
-        let cr = row.add(egui::TextEdit::singleline(&mut wiz.xlsx_cell_range).hint_text("B4:M11").desired_width(104.0));
+        let cr = row.add(egui::TextEdit::singleline(&mut wiz.cell_range).hint_text("B4:M11").desired_width(104.0));
         FormCtx::modal(row, tokens, meta).record_modal(
             &cr,
             "import_wizard.xlsx.cell_range",
             "textbox",
             tr(locale, "import.xlsx.cell_range"),
-            Some(wiz.xlsx_cell_range.clone()),
+            Some(wiz.cell_range.clone()),
             true,
         );
         if cr.changed() {
-            wiz.xlsx_error = None;
+            wiz.load_error = None;
             dirty = true;
         }
 
@@ -960,17 +959,17 @@ fn render_source_xlsx_controls(
             true,
         );
         if sr.changed() {
-            wiz.xlsx_skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
+            wiz.skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
             dirty = true;
         }
 
-        let fm = row.checkbox(&mut wiz.xlsx_fill_merged_cells, tr(locale, "import.xlsx.fill_merged"));
+        let fm = row.checkbox(&mut wiz.reshape.fill_merged_cells, tr(locale, "import.xlsx.fill_merged"));
         FormCtx::modal(row, tokens, meta).record_modal(
             &fm,
             "import_wizard.xlsx.fill_merged_cells",
             "checkbox",
             tr(locale, "import.xlsx.fill_merged"),
-            Some(wiz.xlsx_fill_merged_cells.to_string()),
+            Some(wiz.reshape.fill_merged_cells.to_string()),
             true,
         );
         if fm.changed() {
@@ -2039,7 +2038,7 @@ fn save_wizard_preset(state: &mut ImportWizardEguiState, wiz: &ImportPasteWizard
         extract_info_metadata: state.extract_info_metadata,
         add_floating_note: state.add_floating_note,
         xlsx_skip_rows_draft: state.xlsx_skip_rows_draft.clone(),
-        xlsx_fill_merged_cells: wiz.xlsx_fill_merged_cells,
+        xlsx_fill_merged_cells: wiz.reshape.fill_merged_cells,
         split_filter_mode: state.split_filter_mode,
         split_filter_col_draft: state.split_filter_col_draft.clone(),
         row_match_equals_draft: state.row_match_equals_draft.clone(),
@@ -2075,7 +2074,7 @@ fn reset_wizard_defaults(state: &mut ImportWizardEguiState, wiz: &mut ImportPast
     *wiz = ImportPasteWizardState {
         open: true,
         stage: state.active_step.sync_backend_stage(),
-        raw_clipboard_text: wiz.raw_clipboard_text.clone(),
+        raw_text: wiz.raw_text.clone(),
         target_sheet_id: wiz.target_sheet_id.clone(),
         ..ImportPasteWizardState::default()
     };
@@ -2107,11 +2106,11 @@ fn sync_wizard_filter_from_drafts(wiz: &mut ImportPasteWizardState, state: &Impo
         wiz.filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);
     }
     wiz.filter.decimate_every_k = state.decimate_draft.trim().parse::<usize>().ok().filter(|&k| k >= 1);
-    wiz.xlsx_skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
+    wiz.skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
     wiz.extract_preamble_info = state.extract_info_metadata;
     sync_column_split_from_drafts(wiz, state);
     if !state.raw_source_draft.is_empty() {
-        wiz.raw_clipboard_text = state.raw_source_draft.clone();
+        wiz.raw_text = state.raw_source_draft.clone();
     }
 }
 
@@ -2132,11 +2131,11 @@ fn commit_wizard_import(cx: &mut ImportModalCtx<'_>) {
         && cx.wiz.split_by_column.is_some();
     if is_split_csv {
         let mut commit_wiz = cx.wiz.clone();
-        if !commit_wiz.raw_clipboard_text.is_empty() {
-            commit_wiz.raw_clipboard_text = normalize_source_text(&commit_wiz.raw_clipboard_text, &cx.state.encoding_name);
+        if !commit_wiz.raw_text.is_empty() {
+            commit_wiz.raw_text = normalize_source_text(&commit_wiz.raw_text, &cx.state.encoding_name);
             if commit_wiz.extract_preamble_info && commit_wiz.filter.row_window.is_none() {
                 let delim = if commit_wiz.delimiter == '\0' { '\t' } else { commit_wiz.delimiter };
-                let leading = count_leading_preamble_rows(&commit_wiz.raw_clipboard_text, delim, commit_wiz.decimal_separator);
+                let leading = count_leading_preamble_rows(&commit_wiz.raw_text, delim, commit_wiz.decimal_separator);
                 if leading > 0 {
                     commit_wiz.filter.row_window = Some((leading, usize::MAX / 2));
                 }
@@ -2162,12 +2161,12 @@ fn commit_wizard_import(cx: &mut ImportModalCtx<'_>) {
     let is_empty_file_import = doc.data_sheets.is_empty()
         && cx.wiz.origin_kind == ImportOriginKind::ExternalDelimitedFile
         && !cx.wiz.is_live_link
-        && cx.wiz.raw_clipboard_text.trim().is_empty()
-        && !cx.wiz.external_file_path.trim().is_empty();
+        && cx.wiz.raw_text.trim().is_empty()
+        && !cx.wiz.file_path.trim().is_empty();
 
     let mut commit_wiz = cx.wiz.clone();
     if !is_live_link && !is_empty_file_import {
-        commit_wiz.raw_clipboard_text = serialize_grid_for_import(
+        commit_wiz.raw_text = serialize_grid_for_import(
             &prepared.grid,
             commit_wiz.delimiter,
             commit_wiz.decimal_separator,
@@ -2353,8 +2352,8 @@ fn prepare_wizard_import_data(app: &UiApp, wiz: &ImportPasteWizardState, state: 
         return PreparedWizardImport { grid, extracted_kv, extracted_notes, split_blocks, unstack_warning: None, unstack_error: None };
     }
     let mut grid = match wiz.origin_kind {
-        ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile => {
-            let src_raw = if !state.raw_source_draft.is_empty() { state.raw_source_draft.as_str() } else { wiz.raw_clipboard_text.as_str() };
+        ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile | ImportOriginKind::Reshape => {
+            let src_raw = if !state.raw_source_draft.is_empty() { state.raw_source_draft.as_str() } else { wiz.raw_text.as_str() };
             let normalized = normalize_source_text(src_raw, &state.encoding_name);
             let delim = if wiz.delimiter == '\0' { '\t' } else { wiz.delimiter };
             let mut records = parse_raw_delimited_records(&normalized, delim, wiz.decimal_separator);

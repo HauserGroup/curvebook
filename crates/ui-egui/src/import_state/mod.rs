@@ -1,43 +1,92 @@
-//! Unified desktop spreadsheet import preview state, live preview evaluation, and commit pipeline
-//! for `.xlsx`, `.csv`, and `.tsv` files (`R10.38`).
+//! Unified import, Paste Special, Paste Link, and spreadsheet preview state model (`R16.33`).
 //!
-//! Designed so both **Import Data** (File menu, Welcome Hub, host command) and desktop spreadsheet
-//! drag-and-drop populate the exact same [`SpreadsheetImportPreviewState`], render one unified
-//! preview modal with a collapsible **More options** section, and commit through canonical engine
-//! commands (`table.importXlsx`, `table.importCsv`, `table.pasteLink`, `project.new`) with full
-//! preview-to-commit cell parity.
-//!
-//! The nested option groups ([`SpreadsheetRowFilterOptions`], [`SpreadsheetReshapeOptions`], and
-//! [`SpreadsheetSourceLinkOptions`]) provide explicit extension seams for `R10.33` file-import
-//! options under **More options**.
+//! Consolidates the former `ImportPasteState`, `ImportPasteWizardState`, and
+//! `SpreadsheetImportPreviewState` into one [`ImportState`] model with one unified commit pipeline
+//! ([`commit_import`]) and shared file-loading, preview-extraction, and reshaping helpers.
+
+pub mod commit;
+pub mod reshape;
 
 use std::path::Path;
 
 use curvebook_doc::{
-    Cell, CellValue, ColumnEqualsFilter, DataSheet, ImportFilterSpec, SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode,
+    Cell, CellCoord, CellValue, ColumnEqualsFilter, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InternalLinkKind,
+    LinkBorderColor, LinkSource, ProjectDocument, SheetCellRange, SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode,
+    default_column_label, infer_number_separators,
 };
-use curvebook_doc::{ErrorCode, ImportLinkSpec, ImportPlacementSpec, LinkSource, PlacementMode};
-use curvebook_engine::EngineError;
 use curvebook_engine::ExternalPathPolicy;
 use curvebook_format::{
-    CsvOptions, ImportWarning, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, XlsxImportOptions, decode_delimited_text_bytes,
-    import_csv_sheets_with_filter, import_xlsx_bytes_with_options, list_xlsx_sheets, parse_delimited_records, write_delimited_records,
+    CsvOptions, ImportWarning, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, XlsxImportOptions, collapse_merged_header_rows,
+    decode_delimited_text_bytes, import_csv_sheets_with_filter, import_xlsx_bytes_with_options, list_xlsx_sheets, parse_delimited_records,
+    write_delimited_records,
 };
+use curvebook_tools::ToolCommandIntent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::UiApp;
-use crate::dialogs_canvas::ActiveDialog;
-use crate::egui_shell::UiIntentOutcome;
-use crate::grid_view::ImportReshapeMode;
-use crate::grid_view::format_cell_display;
+use crate::grid_view::{format_cell_display, parse_localized_number_input, total_flat_data_subcolumns};
 use crate::i18n::LocalePreset;
+
+pub use commit::{ImportCommitMode, commit_import, commit_import_paste_dialog, commit_spreadsheet_import_preview};
+pub use reshape::{
+    ImportReshapeMode, ImportReshapeState, PlateLayoutSourceMode, PlateMatchWellsKind, PlateSourceReducerKind, PlateValuesSourceMode,
+    open_plate_map_editor_from_import_preview,
+};
 
 /// Maximum data rows materialized in the live preview table to keep per-frame layout bounded.
 pub const MAX_PREVIEW_ROWS: usize = 40;
 
 /// Maximum columns materialized in the live preview table to keep horizontal scrolling responsive.
 pub const MAX_PREVIEW_COLS: usize = 24;
+
+/// Backwards-compatible alias for the unified [`ImportState`].
+pub type ImportPasteWizardState = ImportState;
+
+/// Backwards-compatible alias for the unified [`ImportState`].
+pub type SpreadsheetImportPreviewState = ImportState;
+
+/// Backwards-compatible alias for [`XlsxSheetInfo`].
+pub type XlsxSheetSelection = XlsxSheetInfo;
+
+/// Backwards-compatible alias for [`XlsxSheetInfo`].
+pub type PreviewXlsxSheetInfo = XlsxSheetInfo;
+
+/// Active stage of the `Import & Paste Special` / `Paste Link` pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ImportWizardStage {
+    #[default]
+    Source,
+    Filter,
+    Placement,
+    Provenance,
+}
+
+/// Origin type for an import or paste operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ImportOriginKind {
+    #[default]
+    Clipboard,
+    InternalDataSheet,
+    InternalResultSheet,
+    ExternalDelimitedFile,
+    XlsxWorkbook,
+    Reshape,
+}
+
+/// Worksheet metadata and selection state for one worksheet inside an `.xlsx` workbook.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct XlsxSheetInfo {
+    pub index: usize,
+    pub name: String,
+    #[serde(default)]
+    pub rows: usize,
+    #[serde(default)]
+    pub cols: usize,
+    #[serde(default)]
+    pub hidden: bool,
+    pub selected: bool,
+}
 
 /// Entry point that initiated a [`SpreadsheetImportRequest`] (`R10.38`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -52,11 +101,6 @@ pub enum SpreadsheetImportTrigger {
 
 /// Single typed spreadsheet-import request shared across native and in-window menus, keyboard
 /// shortcut (`Cmd+I`), Command Palette, Welcome Hub, and desktop file drop (`R10.38`).
-///
-/// - When `path` is `None` (`needs_file() == true`), the desktop host supplies the native file
-///   chooser (`xlsx`, `csv`, `tsv`) and re-enters the same request with `path: Some(chosen)`.
-/// - When `path` is `Some(...)`, the host skips the chooser and opens the unified preview directly
-///   for that file.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SpreadsheetImportRequest {
     pub path: Option<String>,
@@ -148,10 +192,7 @@ pub enum SpreadsheetRowFilterMode {
     MatchColumnValue,
 }
 
-/// Extensible row-filtering options under **More options** (`R10.38`; extension seam for `R10.33`).
-///
-/// Future `R10.33` rules (`skip_rows_until`, `skip_rows_after`, `skip_every_row_where`,
-/// `decimate_cols`) attach directly to this struct.
+/// Extensible row-filtering options under **More options** (`R10.38`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpreadsheetRowFilterOptions {
     pub mode: SpreadsheetRowFilterMode,
@@ -203,7 +244,7 @@ impl SpreadsheetRowFilterOptions {
     }
 }
 
-/// Block or plate reshaping mode under **More options › Reshaping** (`R10.38`; extension seam for `R10.33`).
+/// Block or plate reshaping mode under **More options › Reshaping** (`R10.38`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum SpreadsheetReshapeKind {
     #[default]
@@ -212,7 +253,7 @@ pub enum SpreadsheetReshapeKind {
     RowWrapBlock,
 }
 
-/// Extensible reshaping options under **More options** (`R10.38`; extension seam for `R10.33`).
+/// Extensible reshaping options under **More options** (`R10.38`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpreadsheetReshapeOptions {
     pub kind: SpreadsheetReshapeKind,
@@ -227,9 +268,7 @@ impl Default for SpreadsheetReshapeOptions {
     }
 }
 
-/// Extensible source-linking and metadata options under **More options** (`R10.38`; extension seam for `R10.33`).
-///
-/// Future `R10.33` rules (`auto_update_on_change`, `rename_table_mode`) attach directly to this struct.
+/// Source-linking and metadata options (`R10.38`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SpreadsheetSourceLinkOptions {
     /// Maintain a live `ExternalDelimitedFile` link on the imported table (supported for `.csv`/`.tsv`).
@@ -265,103 +304,196 @@ pub struct SpreadsheetPreviewSnapshot {
     pub error: Option<String>,
 }
 
-/// Worksheet metadata row displayed in the unified `.xlsx` import preview (`R10.38`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PreviewXlsxSheetInfo {
-    pub index: usize,
-    pub name: String,
-    pub hidden: bool,
-    pub selected: bool,
+/// Prepared delimited import specification shared between preview evaluation and engine commit.
+#[derive(Debug, Clone)]
+pub struct PreparedDelimitedImport {
+    pub csv_text: String,
+    pub use_disk_path: bool,
+    pub csv_opts: CsvOptions,
+    pub filter: ImportFilterSpec,
+    pub raw_filter: ImportFilterSpec,
+    pub resolved_kind: TableKind,
+    pub split_by_column: Option<usize>,
+    pub extract_preamble_info: bool,
+    pub skipped_notices: Vec<String>,
 }
 
-/// Unified state for importing `.xlsx`, `.csv`, and `.tsv` spreadsheets (`R10.38`).
+fn default_header_rows() -> usize {
+    1
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_delimiter() -> char {
+    '\t'
+}
+
+fn default_decimal_separator() -> char {
+    '.'
+}
+
+fn default_link_id() -> String {
+    String::from("link-1")
+}
+
+fn default_encoding() -> String {
+    String::from("utf-8")
+}
+
+/// Single unified import state model powering File › Import preview, Paste Special / Paste Link
+/// wizard, and Reshape / programmatic paste commits (`R16.33`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpreadsheetImportPreviewState {
+#[serde(default)]
+pub struct ImportState {
+    // --- Lifecycle & Stage ---
+    pub open: bool,
+    pub stage: ImportWizardStage,
+    pub revision: u64,
+
+    // --- Source & File Payloads ---
+    pub origin_kind: ImportOriginKind,
+    pub file_kind: SpreadsheetFileKind,
     pub file_path: String,
     pub file_name: String,
-    pub file_kind: SpreadsheetFileKind,
+    pub raw_text: String,
     #[serde(skip)]
     pub raw_bytes_cache: Vec<u8>,
     #[serde(skip)]
-    pub raw_text_cache: String,
+    pub xlsx_loaded_from_path: bool,
     #[serde(skip)]
     pub path_policy: ExternalPathPolicy,
     pub load_error: Option<String>,
-    /// Available worksheets in a loaded `.xlsx` workbook.
-    pub xlsx_sheets: Vec<PreviewXlsxSheetInfo>,
-    /// Zero-based index into `xlsx_sheets` currently displayed in the live preview.
-    pub active_preview_sheet_index: usize,
-    /// When true, clicking a worksheet pill toggles its inclusion instead of single-selecting it.
-    #[serde(default)]
-    pub multi_select_sheets: bool,
-    /// Whether hidden worksheets are eligible when importing all sheets.
-    pub include_hidden_sheets: bool,
-    /// Leading rows skipped before column headers (works for `.xlsx`, `.csv`, and `.tsv`).
-    pub skip_rows: usize,
-    /// Optional A1 range (`B4:M11`) for single-worksheet `.xlsx` import.
-    pub cell_range: String,
-    /// Delimiter for `.csv` / `.tsv` (auto-detected on load).
+    #[serde(default = "default_encoding")]
+    pub encoding: String,
+
+    // --- Internal Sheet Source ---
+    pub source_sheet_id: Option<SheetId>,
+    pub source_tab_id: Option<String>,
+    pub source_range: SheetCellRange,
+
+    // --- Delimited & Header Parsing ---
+    #[serde(default = "default_delimiter")]
     pub delimiter: char,
-    /// Decimal separator for `.csv` / `.tsv` (`.` or `,`, auto-detected on load).
+    #[serde(default = "default_decimal_separator")]
     pub decimal_separator: char,
-    /// Number of header rows merged into column titles (`0`..=`3`; auto-detected on load).
+    #[serde(default = "default_header_rows")]
     pub header_rows: usize,
-    /// Detected default header rows on load (displayed for transparency).
+    #[serde(default = "default_header_rows")]
     pub detected_header_rows: usize,
-    /// Treat first column as row titles.
     pub has_row_titles: bool,
-    /// Target table archetype (`None` = Auto-detect per table).
-    pub target_kind: Option<TableKind>,
-    /// Destination mode (`AddToCurrentProject` by default in an open project).
-    pub destination: SpreadsheetImportDestination,
-    /// Whether the active project already has sheets or unsaved changes when opened.
-    pub project_has_content: bool,
-    /// Whether the collapsible **More options** disclosure is currently expanded.
-    pub more_options_expanded: bool,
+
+    // --- XLSX Workbook Options ---
+    pub xlsx_sheets: Vec<XlsxSheetInfo>,
+    pub active_preview_sheet_index: usize,
+    pub multi_select_sheets: bool,
+    pub include_hidden_sheets: bool,
+    pub skip_rows: usize,
+    pub cell_range: String,
+
+    // --- Filtering & Reshaping ---
+    pub filter: ImportFilterSpec,
     pub row_filter: SpreadsheetRowFilterOptions,
     pub reshape: SpreadsheetReshapeOptions,
-    pub source_link: SpreadsheetSourceLinkOptions,
-    /// Monotonic revision bumped whenever options or source bytes change for preview memoization.
-    pub revision: u64,
+    pub split_by_column: Option<usize>,
+    pub filter_pattern: String,
+    pub exclude_predicate: String,
+    pub row_wrap_width: usize,
+
+    // --- Destination & Placement ---
+    pub target_sheet_id: Option<SheetId>,
+    pub target_kind: Option<TableKind>,
+    pub target_existing_sheet: bool,
+    pub destination: SpreadsheetImportDestination,
+    pub project_has_content: bool,
+    pub placement: ImportPlacementSpec,
+
+    // --- Live Link & Provenance ---
+    pub is_live_link: bool,
+    #[serde(default = "default_link_id")]
+    pub link_id: String,
+    pub provenance_note: String,
+    #[serde(default = "default_true")]
+    pub record_in_info_sheet: bool,
+    pub extract_preamble_info: bool,
+
+    // --- Disclosure UI ---
+    pub more_options_expanded: bool,
 }
 
-impl Default for SpreadsheetImportPreviewState {
+impl Default for ImportState {
     fn default() -> Self {
         Self {
+            open: false,
+            stage: ImportWizardStage::Source,
+            revision: 0,
+            origin_kind: ImportOriginKind::Clipboard,
+            file_kind: SpreadsheetFileKind::Csv,
             file_path: String::new(),
             file_name: String::new(),
-            file_kind: SpreadsheetFileKind::Csv,
+            raw_text: String::new(),
             raw_bytes_cache: Vec::new(),
-            raw_text_cache: String::new(),
+            xlsx_loaded_from_path: false,
             path_policy: ExternalPathPolicy::Unconstrained,
             load_error: None,
+            encoding: default_encoding(),
+            source_sheet_id: None,
+            source_tab_id: None,
+            source_range: SheetCellRange::default(),
+            delimiter: default_delimiter(),
+            decimal_separator: default_decimal_separator(),
+            header_rows: default_header_rows(),
+            detected_header_rows: default_header_rows(),
+            has_row_titles: false,
             xlsx_sheets: Vec::new(),
             active_preview_sheet_index: 0,
             multi_select_sheets: false,
             include_hidden_sheets: false,
             skip_rows: 0,
             cell_range: String::new(),
-            delimiter: ',',
-            decimal_separator: '.',
-            header_rows: 1,
-            detected_header_rows: 1,
-            has_row_titles: false,
-            target_kind: None,
-            destination: SpreadsheetImportDestination::AddToCurrentProject,
-            project_has_content: false,
-            more_options_expanded: false,
+            filter: ImportFilterSpec::default(),
             row_filter: SpreadsheetRowFilterOptions::default(),
             reshape: SpreadsheetReshapeOptions::default(),
-            source_link: SpreadsheetSourceLinkOptions::default(),
-            revision: 0,
+            split_by_column: None,
+            filter_pattern: String::new(),
+            exclude_predicate: String::new(),
+            row_wrap_width: 0,
+            target_sheet_id: None,
+            target_kind: None,
+            target_existing_sheet: false,
+            destination: SpreadsheetImportDestination::AddToCurrentProject,
+            project_has_content: false,
+            placement: ImportPlacementSpec::default(),
+            is_live_link: false,
+            link_id: default_link_id(),
+            provenance_note: String::new(),
+            record_in_info_sheet: true,
+            extract_preamble_info: false,
+            more_options_expanded: false,
         }
     }
 }
 
-impl SpreadsheetImportPreviewState {
+impl ImportState {
     /// Bump revision after any state edit so cached preview snapshots refresh cleanly.
     pub fn touch(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Open the 5-stage Import & Paste Special / Paste Link wizard.
+    pub fn open_wizard(&mut self, origin: ImportOriginKind, is_live_link: bool, target_sheet_id: Option<SheetId>, policy: ExternalPathPolicy) {
+        self.open = true;
+        self.origin_kind = origin;
+        self.is_live_link = is_live_link;
+        self.target_sheet_id = target_sheet_id;
+        self.path_policy = policy;
+        self.touch();
+    }
+
+    /// Close the 5-stage Import & Paste Special / Paste Link wizard.
+    pub fn close_wizard(&mut self) {
+        self.open = false;
     }
 
     /// Return `true` when spreadsheet bytes or delimited text are loaded and ready to preview.
@@ -369,17 +501,19 @@ impl SpreadsheetImportPreviewState {
     pub fn has_loaded_source(&self) -> bool {
         match self.file_kind {
             SpreadsheetFileKind::Xlsx => !self.raw_bytes_cache.is_empty(),
-            SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => !self.raw_text_cache.is_empty(),
+            SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => !self.raw_text.is_empty(),
         }
     }
 
-    /// Reset to an empty preview waiting for the user to choose or enter a spreadsheet file path.
+    /// Reset to an empty file preview waiting for the user to choose or enter a spreadsheet path.
     pub fn open_empty(&mut self, policy: &ExternalPathPolicy, project_has_content: bool) {
         let next_rev = self.revision.wrapping_add(1);
         *self = Self {
+            delimiter: ',',
             path_policy: policy.clone(),
             project_has_content,
             destination: SpreadsheetImportDestination::AddToCurrentProject,
+            link_id: String::new(),
             revision: next_rev,
             ..Self::default()
         };
@@ -403,17 +537,20 @@ impl SpreadsheetImportPreviewState {
             SpreadsheetFileKind::Xlsx => MAX_ARCHIVE_FILE_BYTES,
             SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => MAX_CSV_FILE_BYTES,
         };
-        let bytes = read_spreadsheet_bytes_with_policy(trimmed, policy, max_bytes)?;
+        let bytes = read_file_bytes_with_policy(trimmed, policy, max_bytes, "spreadsheet")?;
         let file_name = path_ref.file_name().and_then(|n| n.to_str()).unwrap_or(trimmed).to_owned();
 
         let next_rev = self.revision.wrapping_add(1);
         let mut next = Self {
+            origin_kind: if kind == SpreadsheetFileKind::Xlsx { ImportOriginKind::XlsxWorkbook } else { ImportOriginKind::ExternalDelimitedFile },
             file_path: trimmed.to_owned(),
             file_name,
             file_kind: kind,
+            delimiter: ',',
             path_policy: policy.clone(),
             project_has_content,
             destination: SpreadsheetImportDestination::AddToCurrentProject,
+            link_id: String::new(),
             revision: next_rev,
             ..Self::default()
         };
@@ -426,11 +563,12 @@ impl SpreadsheetImportPreviewState {
                     .into_iter()
                     .map(|s| {
                         let hidden = matches!(s.state.as_deref(), Some("hidden" | "veryHidden"));
-                        PreviewXlsxSheetInfo { index: s.index, name: s.name, hidden, selected: if any_visible { !hidden } else { true } }
+                        XlsxSheetInfo { index: s.index, name: s.name, rows: 0, cols: 0, hidden, selected: if any_visible { !hidden } else { true } }
                     })
                     .collect();
                 next.active_preview_sheet_index = next.xlsx_sheets.iter().position(|s| s.selected).unwrap_or(0);
                 next.raw_bytes_cache = bytes;
+                next.xlsx_loaded_from_path = true;
                 let detected_hdr = detect_xlsx_header_rows(&next.raw_bytes_cache, next.active_preview_sheet_index);
                 next.header_rows = detected_hdr;
                 next.detected_header_rows = detected_hdr;
@@ -444,12 +582,88 @@ impl SpreadsheetImportPreviewState {
                 let detected_hdr = detect_delimited_header_rows(&text, &detected);
                 next.header_rows = detected_hdr;
                 next.detected_header_rows = detected_hdr;
-                next.raw_text_cache = text;
+                next.raw_text = text;
             }
         }
 
         *self = next;
         Ok(())
+    }
+
+    /// Load `.xlsx` workbook bytes into the state, enumerating worksheets and selecting visible
+    /// sheets by default (`R17.1`).
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when the payload exceeds archive limits or fails to parse.
+    pub fn load_xlsx_bytes(&mut self, bytes: &[u8]) -> Result<usize, String> {
+        if bytes.len() > MAX_ARCHIVE_FILE_BYTES {
+            let msg = format!("workbook payload ({} bytes) exceeds {MAX_ARCHIVE_FILE_BYTES} byte limit", bytes.len());
+            self.load_error = Some(msg.clone());
+            return Err(msg);
+        }
+        let infos = list_xlsx_sheets(bytes).map_err(|err| {
+            let msg = err.to_string();
+            self.load_error = Some(msg.clone());
+            msg
+        })?;
+        let preview_report = import_xlsx_bytes_with_options(
+            bytes,
+            &XlsxImportOptions { include_hidden: true, has_header: true, header_rows: self.header_rows.max(1), ..XlsxImportOptions::default() },
+        )
+        .ok();
+        let any_visible = infos.iter().any(|s| s.state.as_deref() != Some("hidden") && s.state.as_deref() != Some("veryHidden"));
+        let sheets: Vec<XlsxSheetInfo> = infos
+            .into_iter()
+            .enumerate()
+            .map(|(pos, info)| {
+                let hidden = matches!(info.state.as_deref(), Some("hidden" | "veryHidden"));
+                let (rows, cols) = preview_report
+                    .as_ref()
+                    .and_then(|rep| rep.document.data_sheets.iter().find(|ds| ds.title == info.name).or_else(|| rep.document.data_sheets.get(pos)))
+                    .map_or((0, 0), |ds| (ds.archetype.row_count(), total_flat_data_subcolumns(&ds.archetype)));
+                XlsxSheetInfo { index: info.index, name: info.name, rows, cols, hidden, selected: !any_visible || !hidden }
+            })
+            .collect();
+        let count = sheets.len();
+        self.raw_bytes_cache = bytes.to_vec();
+        self.xlsx_loaded_from_path = false;
+        self.xlsx_sheets = sheets;
+        self.active_preview_sheet_index = self.xlsx_sheets.iter().position(|s| s.selected).unwrap_or(0);
+        self.load_error = None;
+        self.file_kind = SpreadsheetFileKind::Xlsx;
+        self.origin_kind = ImportOriginKind::XlsxWorkbook;
+        self.touch();
+        Ok(count)
+    }
+
+    /// Read `.xlsx` workbook bytes from [`Self::file_path`] under an explicit [`ExternalPathPolicy`].
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when the path is empty, disallowed by `policy`,
+    /// or unreadable.
+    pub fn load_xlsx_from_path_str_with_policy(&mut self, policy: &ExternalPathPolicy) -> Result<usize, String> {
+        let raw_path = self.file_path.trim().to_owned();
+        if raw_path.is_empty() {
+            let msg = String::from("enter an .xlsx file path first");
+            self.load_error = Some(msg.clone());
+            return Err(msg);
+        }
+        let bytes = read_file_bytes_with_policy(&raw_path, policy, MAX_ARCHIVE_FILE_BYTES, "workbook").inspect_err(|msg| {
+            self.load_error = Some(msg.clone());
+        })?;
+        let count = self.load_xlsx_bytes(&bytes)?;
+        self.xlsx_loaded_from_path = true;
+        Ok(count)
+    }
+
+    /// Read `.xlsx` workbook bytes from [`Self::file_path`] under [`Self::path_policy`].
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when the path is empty, invalid, disallowed by
+    /// [`Self::path_policy`], or unreadable.
+    pub fn load_xlsx_from_path_str(&mut self) -> Result<usize, String> {
+        let policy = self.path_policy.clone();
+        self.load_xlsx_from_path_str_with_policy(&policy)
     }
 
     /// Return the list of currently selected `.xlsx` worksheet names.
@@ -518,8 +732,404 @@ impl SpreadsheetImportPreviewState {
         Path::new(src).file_stem().and_then(|s| s.to_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Imported Data").to_owned()
     }
 
+    /// Advance to the next wizard stage (`Source -> Filter -> Placement -> Provenance`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn next_stage(&mut self) {
+        self.stage = match self.stage {
+            ImportWizardStage::Source => ImportWizardStage::Filter,
+            ImportWizardStage::Filter => ImportWizardStage::Placement,
+            ImportWizardStage::Placement | ImportWizardStage::Provenance => ImportWizardStage::Provenance,
+        };
+    }
+
+    /// Build the [`LinkSource`] corresponding to Stage 1 settings.
+    #[must_use]
+    pub fn build_link_source(&self, doc: Option<&ProjectDocument>) -> LinkSource {
+        match self.origin_kind {
+            ImportOriginKind::Clipboard | ImportOriginKind::XlsxWorkbook | ImportOriginKind::Reshape => LinkSource::Clipboard,
+            ImportOriginKind::InternalDataSheet => LinkSource::InternalSheet {
+                sheet_id: self.source_sheet_id.clone().unwrap_or_else(|| SheetId::new("data-1")),
+                kind: InternalLinkKind::DataSheet,
+                tab_id: None,
+                range: self.source_range,
+            },
+            ImportOriginKind::InternalResultSheet => {
+                let sheet_id = self.source_sheet_id.clone().unwrap_or_else(|| SheetId::new("res-1"));
+                let kind = doc.and_then(|d| d.result_sheet(&sheet_id)).map_or(InternalLinkKind::TerminalResultSheet, |rs| {
+                    if rs.analyzable_data.is_some() { InternalLinkKind::AnalyzableResultSheet } else { InternalLinkKind::TerminalResultSheet }
+                });
+                LinkSource::InternalSheet { sheet_id, kind, tab_id: self.source_tab_id.clone(), range: self.source_range }
+            }
+            ImportOriginKind::ExternalDelimitedFile => LinkSource::ExternalDelimitedFile {
+                path: self.file_path.clone(),
+                delimiter: self.delimiter,
+                decimal_separator: self.decimal_separator,
+            },
+        }
+    }
+
+    /// Assemble the full [`ImportLinkSpec`] across Stages 1–3.
+    #[must_use]
+    pub fn to_link_spec(&self, doc: Option<&ProjectDocument>) -> ImportLinkSpec {
+        ImportLinkSpec { source: self.build_link_source(doc), filter: self.filter.clone(), placement: self.placement.clone() }
+    }
+
+    /// Determine the provenance border badge color that will surround the placed region.
+    #[must_use]
+    pub fn preview_border_color(&self, doc: Option<&ProjectDocument>) -> Option<LinkBorderColor> {
+        if !self.is_live_link {
+            return None;
+        }
+        self.build_link_source(doc).border_color()
+    }
+
+    /// Effective discriminator column for split-by-column across both wizard and preview modes.
+    #[must_use]
+    pub fn effective_split_by_column(&self) -> Option<usize> {
+        self.split_by_column.or_else(|| self.row_filter.split_by_column())
+    }
+
+    /// Effective column-equals row match filter across both wizard and preview modes.
+    #[must_use]
+    pub fn effective_row_match(&self) -> Option<ColumnEqualsFilter> {
+        self.filter.row_match.clone().or_else(|| self.row_filter.row_match())
+    }
+
+    /// Build exact JSON parameters for `table.importXlsx`.
+    #[must_use]
+    pub fn build_xlsx_import_params(&self) -> Option<Value> {
+        let mut obj = serde_json::Map::new();
+        let trimmed_path = self.file_path.trim();
+        if self.xlsx_loaded_from_path && !trimmed_path.is_empty() {
+            obj.insert(String::from("path"), json!(trimmed_path));
+        } else if !self.raw_bytes_cache.is_empty() {
+            obj.insert(String::from("bytes_base64"), json!(curvebook_platform::base64::encode(&self.raw_bytes_cache)));
+        } else if !trimmed_path.is_empty() {
+            obj.insert(String::from("path"), json!(trimmed_path));
+        } else {
+            return None;
+        }
+
+        let selected = self.selected_xlsx_sheet_names();
+        if self.open {
+            if !self.xlsx_sheets.is_empty() {
+                obj.insert(String::from("sheets"), json!(selected));
+            }
+        } else {
+            let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+            if use_explicit_sheets && !selected.is_empty() {
+                obj.insert(String::from("sheets"), json!(selected));
+            }
+        }
+
+        let merge = self.destination == SpreadsheetImportDestination::AddToCurrentProject;
+        obj.insert(String::from("merge"), json!(merge));
+        obj.insert(String::from("has_header"), json!(self.header_rows > 0 || self.placement.propagate_title_header));
+        obj.insert(String::from("header_rows"), json!(self.header_rows));
+        obj.insert(String::from("has_row_titles"), json!(self.has_row_titles));
+        obj.insert(String::from("include_hidden"), json!(if self.open { true } else { self.include_hidden_sheets }));
+        if let Some(kind) = self.target_kind {
+            obj.insert(String::from("archetype"), json!(table_kind_param_name(kind)));
+        }
+        let range_trim = self.cell_range.trim();
+        if !range_trim.is_empty() && (self.open || selected.len() <= 1) {
+            obj.insert(String::from("cell_range"), json!(range_trim));
+        }
+        if self.skip_rows > 0 {
+            obj.insert(String::from("skip_rows"), json!(self.skip_rows));
+        }
+        if self.reshape.fill_merged_cells {
+            obj.insert(String::from("fill_merged_cells"), json!(true));
+        }
+        if let Some(col) = self.effective_split_by_column() {
+            obj.insert(String::from("split_by_column"), json!(col));
+        } else if let Some(rm) = self.effective_row_match() {
+            obj.insert(String::from("row_match"), json!({ "column": rm.column, "equals": rm.equals, "drop_column": rm.drop_column }));
+        }
+        if self.extract_preamble_info {
+            obj.insert(String::from("extract_preamble_info"), json!(true));
+        }
+        Some(Value::Object(obj))
+    }
+
+    /// Build `table.importCsv` engine parameters for multi-block `split_by_column` or new-sheet delimited imports.
+    #[must_use]
+    pub fn build_csv_import_params(&self, default_title: &str) -> Option<Value> {
+        let mut map = serde_json::Map::new();
+        if !self.raw_text.trim().is_empty() {
+            map.insert(String::from("csv"), json!(self.raw_text));
+        } else {
+            let path = self.file_path.trim();
+            if path.is_empty() {
+                return None;
+            }
+            map.insert(String::from("path"), json!(path));
+        }
+        let delim = if self.delimiter == '\0' { String::from("\t") } else { self.delimiter.to_string() };
+        let dec = if self.decimal_separator == ',' { "," } else { "." };
+        let header_rows = self.header_rows;
+        map.insert(String::from("title"), json!(default_title));
+        map.insert(String::from("delimiter"), json!(delim));
+        map.insert(String::from("decimal_separator"), json!(dec));
+        map.insert(String::from("has_header"), json!(header_rows > 0 || self.placement.propagate_title_header));
+        map.insert(String::from("header_rows"), json!(header_rows));
+        map.insert(String::from("filter"), json!(self.filter));
+        if let Some(col) = self.effective_split_by_column() {
+            map.insert(String::from("split_by_column"), json!(col));
+        }
+        if self.extract_preamble_info {
+            map.insert(String::from("extract_preamble_info"), json!(true));
+        }
+        Some(Value::Object(map))
+    }
+
+    /// Emit `"table.pasteLink"` (for live links) or `"table.paste"` (for static pastes).
+    #[must_use]
+    pub fn build_command_intent(&self, target_sheet_id: &SheetId, doc: Option<&ProjectDocument>) -> ToolCommandIntent {
+        let spec = self.to_link_spec(doc);
+        if self.is_live_link && !matches!(spec.source, LinkSource::Clipboard) {
+            let link_id = (!self.link_id.trim().is_empty()).then_some(self.link_id.as_str());
+            let provenance = (!self.provenance_note.trim().is_empty()).then_some(self.provenance_note.as_str());
+            return ToolCommandIntent {
+                command_id: String::from("table.pasteLink"),
+                params: json!({
+                    "target_sheet_id": target_sheet_id.as_str(),
+                    "link_id": link_id,
+                    "link_spec": spec,
+                    "provenance": provenance,
+                }),
+            };
+        }
+
+        let delimiter = if self.delimiter == '\0' { String::from("\t") } else { self.delimiter.to_string() };
+        let decimal_separator = if self.decimal_separator == ',' { "," } else { "." };
+        ToolCommandIntent {
+            command_id: String::from("table.paste"),
+            params: json!({
+                "sheet_id": target_sheet_id.as_str(),
+                "text": self.raw_text,
+                "delimiter": delimiter,
+                "decimal_separator": decimal_separator,
+                "anchor": self.placement.anchor,
+                "mode": self.placement.mode,
+                "transpose": self.placement.transpose,
+                "propagate_title_header": self.placement.propagate_title_header,
+                "skip_contiguous_blanks": self.placement.skip_contiguous_blanks,
+                "filter": self.filter,
+            }),
+        }
+    }
+
+    fn build_xlsx_preview_options(&self) -> Option<XlsxImportOptions> {
+        if self.raw_bytes_cache.is_empty() {
+            return None;
+        }
+        let selected = (!self.xlsx_sheets.is_empty()).then(|| self.selected_xlsx_sheet_names());
+        if selected.as_ref().is_some_and(Vec::is_empty) {
+            return None;
+        }
+        let header_rows = self.header_rows;
+        let cell_range = (!self.cell_range.trim().is_empty()).then(|| self.cell_range.trim().to_owned());
+        let split_col = self.effective_split_by_column();
+        let row_match = if split_col.is_some() { None } else { self.effective_row_match() };
+        Some(XlsxImportOptions {
+            sheet_names: selected,
+            has_header: header_rows > 0 || self.placement.propagate_title_header,
+            header_rows,
+            has_row_titles: self.has_row_titles,
+            include_hidden: true,
+            cell_range,
+            skip_rows: self.skip_rows,
+            fill_merged_cells: self.reshape.fill_merged_cells,
+            split_by_column: split_col,
+            row_match,
+            extract_preamble_info: self.extract_preamble_info,
+            ..XlsxImportOptions::default()
+        })
+    }
+
+    /// Return emitted worksheet/block titles for `.xlsx` live preview feedback.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when workbook parsing fails.
+    pub fn preview_xlsx_sheet_titles(&self) -> Result<Vec<String>, String> {
+        let Some(opts) = self.build_xlsx_preview_options() else {
+            return Ok(Vec::new());
+        };
+        let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).map_err(|e| e.to_string())?;
+        Ok(report.document.data_sheets.iter().map(|ds| ds.title.clone()).collect())
+    }
+
+    fn preview_xlsx_grid(&self) -> Vec<Vec<Cell>> {
+        let Some(opts) = self.build_xlsx_preview_options() else {
+            return Vec::new();
+        };
+        let Ok(report) = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts) else {
+            return Vec::new();
+        };
+        let Some(ds) = report.document.data_sheets.first() else {
+            return Vec::new();
+        };
+        let row_count = ds.archetype.row_count().min(128);
+        let flat_cols = total_flat_data_subcolumns(&ds.archetype).min(32);
+        let mut grid = Vec::with_capacity(row_count + 1);
+        let headers: Vec<Cell> = (0..flat_cols)
+            .map(|flat| {
+                let title = match &ds.archetype {
+                    TableArchetype::Xy(xy) => {
+                        if flat == 0 {
+                            xy.x_title.clone()
+                        } else {
+                            let subs = xy.y_subcolumn_mode.subcolumn_count().max(1);
+                            let y_idx = (flat - 1) / subs;
+                            xy.data_sets.get(y_idx).map(|c| c.title.clone()).unwrap_or_default()
+                        }
+                    }
+                    TableArchetype::Column(col) => col.data_sets.get(flat).map(|c| c.title.clone()).unwrap_or_default(),
+                    TableArchetype::Grouped(grp) => {
+                        let subs = grp.subcolumn_mode.subcolumn_count().max(1);
+                        grp.data_sets.get(flat / subs).map(|c| c.title.clone()).unwrap_or_default()
+                    }
+                    TableArchetype::MultipleVariables(mv) => mv.variables.get(flat).map(|v| v.title.clone()).unwrap_or_default(),
+                    TableArchetype::Contingency(ct) => ct.data_sets.get(flat).map(|c| c.title.clone()).unwrap_or_default(),
+                    _ => String::new(),
+                };
+                if title.trim().is_empty() { Cell::text(default_column_label(flat)) } else { Cell::text(title) }
+            })
+            .collect();
+        if !headers.is_empty() {
+            grid.push(headers);
+        }
+        if row_count > 0 && ds.archetype.column_count() > 0 {
+            let body = ds.extract_cell_grid(SheetCellRange::new(
+                CellCoord::default(),
+                CellCoord::new(row_count.saturating_sub(1), ds.archetype.column_count().saturating_sub(1), 8),
+            ));
+            grid.extend(body);
+        }
+        grid
+    }
+
+    /// Preview Stage 1–3 cells cleanly (honoring delimiter, decimal separator, `*` exclusion, and
+    /// `transpose`) without mutating the document.
+    #[must_use]
+    pub fn preview_grid(&self, doc: Option<&ProjectDocument>) -> Vec<Vec<Cell>> {
+        let mut grid = match self.origin_kind {
+            ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile | ImportOriginKind::Reshape => {
+                let delim = if self.delimiter == '\0' { '\t' } else { self.delimiter };
+                let opts = CsvOptions {
+                    delimiter: delim,
+                    quote_char: '"',
+                    decimal_separator: self.decimal_separator,
+                    thousands_separator: None,
+                    header_rows: self.header_rows,
+                    has_row_titles: false,
+                    parse_asterisk_exclusions: self.filter.parse_asterisk_exclusions,
+                    missing_sentinels: Vec::new(),
+                };
+                let mut records = parse_delimited_records(&self.raw_text, &opts).unwrap_or_else(|_| {
+                    self.raw_text.lines().filter(|line| !line.is_empty()).map(|line| line.split(delim).map(str::to_owned).collect()).collect()
+                });
+                records.retain(|row| row.iter().any(|cell| !cell.trim().is_empty()));
+                let hdr_n = if self.header_rows > 1 && records.len() >= self.header_rows { self.header_rows } else { 0 };
+                let collapsed_header = records.get(..hdr_n).filter(|_| hdr_n > 1).map(collapse_merged_header_rows);
+                let body_rows = records.get(hdr_n..).unwrap_or(&[]);
+                let (_, detected_thousands) = infer_number_separators(body_rows.iter().flatten().map(String::as_str), delim);
+                let thousands_sep = detected_thousands.filter(|&t| t != self.decimal_separator);
+                let mut out_rows = Vec::with_capacity(body_rows.len() + usize::from(collapsed_header.is_some()));
+                if let Some(hdr) = collapsed_header {
+                    out_rows.push(hdr.into_iter().map(Cell::text).collect());
+                }
+                for row in body_rows {
+                    out_rows.push(
+                        row.iter()
+                            .map(|tok| {
+                                Cell::parse_import_token_with_thousands(
+                                    tok,
+                                    self.decimal_separator,
+                                    thousands_sep,
+                                    self.filter.parse_asterisk_exclusions,
+                                )
+                            })
+                            .collect(),
+                    );
+                }
+                out_rows
+            }
+            ImportOriginKind::XlsxWorkbook => {
+                let mut xgrid = self.preview_xlsx_grid();
+                if self.placement.transpose {
+                    xgrid = curvebook_doc::transpose_cell_grid(&xgrid);
+                }
+                return xgrid;
+            }
+            ImportOriginKind::InternalDataSheet => doc
+                .and_then(|d| self.source_sheet_id.as_ref().and_then(|id| d.data_sheet(id)))
+                .map(|ds| ds.extract_cell_grid(self.source_range))
+                .unwrap_or_default(),
+            ImportOriginKind::InternalResultSheet => Vec::new(),
+        };
+
+        if let Some((r0, r1)) = self.filter.row_window {
+            if r0 <= r1 && r0 < grid.len() {
+                let end = r1.min(grid.len() - 1);
+                grid = grid[r0..=end].to_vec();
+            } else {
+                grid.clear();
+            }
+        }
+        if let Some(rm) = &self.filter.row_match {
+            let target = rm.equals.trim();
+            let header_n = self.header_rows.min(grid.len());
+            let mut filtered = Vec::with_capacity(grid.len());
+            for (r_idx, mut row) in grid.into_iter().enumerate() {
+                if r_idx < header_n {
+                    if rm.drop_column && rm.column < row.len() {
+                        row.remove(rm.column);
+                    }
+                    filtered.push(row);
+                    continue;
+                }
+                let matched = row.get(rm.column).is_some_and(|cell| {
+                    let s = match &cell.value {
+                        CellValue::Empty => String::new(),
+                        CellValue::Number(v) => format!("{v}"),
+                        CellValue::Text(t) => t.clone(),
+                    };
+                    s.trim() == target
+                });
+                if matched {
+                    if rm.drop_column && rm.column < row.len() {
+                        row.remove(rm.column);
+                    }
+                    filtered.push(row);
+                }
+            }
+            grid = filtered;
+        }
+        if let Some((c0, c1)) = self.filter.col_window {
+            for row in &mut grid {
+                if c0 <= c1 && c0 < row.len() {
+                    let end = c1.min(row.len() - 1);
+                    *row = row[c0..=end].to_vec();
+                } else {
+                    row.clear();
+                }
+            }
+        }
+        if let Some(k) = self.filter.decimate_every_k
+            && k >= 1
+        {
+            grid = grid.into_iter().step_by(k).collect();
+        }
+        if self.placement.transpose {
+            grid = curvebook_doc::transpose_cell_grid(&grid);
+        }
+        grid
+    }
+
     /// Evaluate the live preview table, warnings, and skipped-input summary using the exact same
-    /// parsers that `commit_spreadsheet_import_preview` executes.
+    /// parsers that [`commit_spreadsheet_import_preview`] executes.
     #[must_use]
     pub fn compute_preview(&self) -> SpreadsheetPreviewSnapshot {
         if let Some(ref err) = self.load_error {
@@ -562,7 +1172,7 @@ impl SpreadsheetImportPreviewState {
             fill_merged_cells: self.reshape.fill_merged_cells,
             split_by_column: self.row_filter.split_by_column(),
             row_match: self.row_filter.row_match(),
-            extract_preamble_info: self.source_link.extract_preamble_info,
+            extract_preamble_info: self.extract_preamble_info,
         };
 
         let report = match import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts) {
@@ -597,7 +1207,6 @@ impl SpreadsheetImportPreviewState {
 
         let warnings: Vec<String> = report.warnings.iter().map(format_import_warning_line).collect();
 
-        // Pick the previewed worksheet matching `active_preview_sheet_index` when possible.
         let active_sheet_name = self.xlsx_sheets.get(self.active_preview_sheet_index).map(|s| s.name.as_str());
         let preview_ds = active_sheet_name
             .and_then(|name| report.document.data_sheets.iter().find(|ds| ds.title == name || ds.title.starts_with(&format!("{name} —"))))
@@ -666,11 +1275,6 @@ impl SpreadsheetImportPreviewState {
         SpreadsheetPreviewSnapshot { table, warnings, skipped_notices, error: None }
     }
 
-    /// Prepare delimited CSV/TSV text, filter spec, options, and resolved archetype used identically
-    /// by both [`Self::compute_preview`] and `commit_spreadsheet_import_preview`.
-    ///
-    /// # Errors
-    /// Returns an error if options are contradictory (e.g. invalid row/column window or reshape).
     /// Whether the current delimited configuration matches [`ImportLinkSpec`] semantics cleanly
     /// (preview == unlinked == live-linked without silent divergence).
     #[must_use]
@@ -690,9 +1294,14 @@ impl SpreadsheetImportPreviewState {
             && !row_match_and_decimate
             && self.header_rows <= 1
             && !self.has_row_titles
-            && !self.source_link.extract_preamble_info
+            && !self.extract_preamble_info
     }
 
+    /// Prepare delimited CSV/TSV text, filter spec, options, and resolved archetype used identically
+    /// by both [`Self::compute_preview`] and [`commit_spreadsheet_import_preview`].
+    ///
+    /// # Errors
+    /// Returns an error if options are contradictory (e.g. invalid row/column window or reshape).
     pub fn prepare_delimited_for_import(&self) -> Result<PreparedDelimitedImport, String> {
         let delim = if self.delimiter == '\0' { '\t' } else { self.delimiter };
         let dec = if self.decimal_separator == ',' { ',' } else { '.' };
@@ -722,10 +1331,8 @@ impl SpreadsheetImportPreviewState {
         let needs_text_transform = self.reshape.skip_blank_rows || self.reshape.kind != SpreadsheetReshapeKind::StandardGrid;
 
         let (effective_text, row_window) = if needs_text_transform {
-            let mut records = parse_delimited_records(&self.raw_text_cache, &csv_opts).map_err(|err| err.to_string())?;
+            let mut records = parse_delimited_records(&self.raw_text, &csv_opts).map_err(|err| err.to_string())?;
             let total_before = records.len();
-            // Slice the raw source row window [skip_rows..=row_end] BEFORE blank-row dropping,
-            // transpose, or wrapping so preview, unlinked commit, and notices share identical rows.
             if let Some(end) = self.row_filter.row_end {
                 records.truncate(end.saturating_add(1));
             }
@@ -760,7 +1367,7 @@ impl SpreadsheetImportPreviewState {
             if self.skip_rows > 0 {
                 skipped_notices.push(format!("Skipping {} leading row(s) before headers.", self.skip_rows));
             }
-            (self.raw_text_cache.clone(), raw_row_window)
+            (self.raw_text.clone(), raw_row_window)
         };
 
         if let Some(end) = self.row_filter.row_end {
@@ -820,57 +1427,9 @@ impl SpreadsheetImportPreviewState {
             raw_filter,
             resolved_kind,
             split_by_column: self.row_filter.split_by_column(),
-            extract_preamble_info: self.source_link.extract_preamble_info && !needs_text_transform,
+            extract_preamble_info: self.extract_preamble_info && !needs_text_transform,
             skipped_notices,
         })
-    }
-
-    /// Build exact JSON parameters for `table.importXlsx`.
-    #[must_use]
-    pub fn build_xlsx_import_params(&self) -> Option<Value> {
-        let mut obj = serde_json::Map::new();
-        if !self.file_path.trim().is_empty() {
-            obj.insert(String::from("path"), json!(self.file_path.trim()));
-        } else if !self.raw_bytes_cache.is_empty() {
-            obj.insert(String::from("bytes_base64"), json!(curvebook_platform::base64::encode(&self.raw_bytes_cache)));
-        } else {
-            return None;
-        }
-
-        let selected = self.selected_xlsx_sheet_names();
-        let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
-        if use_explicit_sheets && !selected.is_empty() {
-            obj.insert(String::from("sheets"), json!(selected));
-        }
-
-        let merge = self.destination == SpreadsheetImportDestination::AddToCurrentProject;
-        obj.insert(String::from("merge"), json!(merge));
-        obj.insert(String::from("has_header"), json!(self.header_rows > 0));
-        obj.insert(String::from("header_rows"), json!(self.header_rows));
-        obj.insert(String::from("has_row_titles"), json!(self.has_row_titles));
-        obj.insert(String::from("include_hidden"), json!(self.include_hidden_sheets));
-        if let Some(kind) = self.target_kind {
-            obj.insert(String::from("archetype"), json!(table_kind_param_name(kind)));
-        }
-        let range_trim = self.cell_range.trim();
-        if !range_trim.is_empty() && selected.len() <= 1 {
-            obj.insert(String::from("cell_range"), json!(range_trim));
-        }
-        if self.skip_rows > 0 {
-            obj.insert(String::from("skip_rows"), json!(self.skip_rows));
-        }
-        if self.reshape.fill_merged_cells {
-            obj.insert(String::from("fill_merged_cells"), json!(true));
-        }
-        if let Some(col) = self.row_filter.split_by_column() {
-            obj.insert(String::from("split_by_column"), json!(col));
-        } else if let Some(rm) = self.row_filter.row_match() {
-            obj.insert(String::from("row_match"), json!({ "column": rm.column, "equals": rm.equals, "drop_column": rm.drop_column }));
-        }
-        if self.source_link.extract_preamble_info {
-            obj.insert(String::from("extract_preamble_info"), json!(true));
-        }
-        Some(Value::Object(obj))
     }
 
     /// Extract a numeric plate matrix (up to 96 or 384 wells) from the un-truncated parsed
@@ -906,7 +1465,7 @@ impl SpreadsheetImportPreviewState {
                     fill_merged_cells: self.reshape.fill_merged_cells,
                     split_by_column: self.row_filter.split_by_column(),
                     row_match: self.row_filter.row_match(),
-                    extract_preamble_info: self.source_link.extract_preamble_info,
+                    extract_preamble_info: self.extract_preamble_info,
                 };
                 let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).ok()?;
                 let active_sheet_name = self.xlsx_sheets.get(self.active_preview_sheet_index).map(|s| s.name.as_str());
@@ -963,193 +1522,92 @@ impl SpreadsheetImportPreviewState {
     }
 }
 
+/// Synchronize live `text_field_buffers` edits for `import_paste.input.*` into unified `app.grid.import`
+/// and `app.grid.import_reshape`.
+pub fn on_text_field_changed(app: &mut UiApp, field_id: &str, text: &str) {
+    if !field_id.starts_with("import_paste.input.") {
+        return;
+    }
+    apply_single_text_field(app, field_id, text);
+    app.grid.import.touch();
+}
+
+pub(crate) fn sync_text_buffers_into_state(app: &mut UiApp) {
+    let entries: Vec<(String, String)> = app
+        .interaction
+        .text_field_buffers
+        .iter()
+        .filter(|(k, _)| k.starts_with("import_paste.input."))
+        .map(|(k, v)| (k.clone(), v.text.clone()))
+        .collect();
+    for (wid, text) in entries {
+        apply_single_text_field(app, &wid, &text);
+    }
+}
+
+fn apply_single_text_field(app: &mut UiApp, wid: &str, text: &str) {
+    match wid {
+        "import_paste.input.title" => app.grid.import_reshape.title = text.to_owned(),
+        "import_paste.input.x_title" => app.grid.import_reshape.x_title = text.to_owned(),
+        "import_paste.input.csv" => {
+            app.grid.import.raw_text = text.to_owned();
+            app.grid.import_reshape.tidy_csv = text.to_owned();
+        }
+        "import_paste.input.path" => {
+            app.grid.import.file_path = text.to_owned();
+        }
+        "import_paste.input.plate_values" => {
+            if text.trim().is_empty() {
+                app.grid.import_reshape.plate_values.clear();
+            } else {
+                let mut preset = LocalePreset::period_comma("en-US");
+                preset.decimal_separator = app.grid.import_reshape.decimal_separator;
+                if let Ok(vals) = reshape::parse_plate_values_text_with_locale(text, &preset) {
+                    app.grid.import_reshape.plate_values = vals;
+                }
+            }
+        }
+        "import_paste.input.group_col" => app.grid.import_reshape.group_col = text.to_owned(),
+        "import_paste.input.value_col" => app.grid.import_reshape.value_col = text.to_owned(),
+        "import_paste.input.x_col" => app.grid.import_reshape.x_col = (!text.trim().is_empty()).then(|| text.trim().to_owned()),
+        "import_paste.input.replicate_col" => app.grid.import_reshape.replicate_col = (!text.trim().is_empty()).then(|| text.trim().to_owned()),
+        "import_paste.input.excluded_col" => app.grid.import_reshape.excluded_col = (!text.trim().is_empty()).then(|| text.trim().to_owned()),
+        "import_paste.input.filter_pattern" => app.grid.import.filter_pattern = text.to_owned(),
+        "import_paste.input.exclude_predicate" => app.grid.import.exclude_predicate = text.to_owned(),
+        "import_paste.input.link_id" => app.grid.import.link_id = text.to_owned(),
+        "import_paste.input.notes" => app.grid.import.provenance_note = text.to_owned(),
+        _ => {}
+    }
+}
+
+/// Shared bounded file reader enforcing [`ExternalPathPolicy`] across all import entrypoints.
+pub(crate) fn read_file_bytes_with_policy(
+    raw_path: &str,
+    policy: &ExternalPathPolicy,
+    max_bytes: usize,
+    kind_label: &str,
+) -> Result<Vec<u8>, String> {
+    if raw_path.contains('\0') {
+        return Err(format!("{kind_label} path contains an invalid NUL byte"));
+    }
+    let resolved = match policy {
+        ExternalPathPolicy::Unconstrained => std::path::PathBuf::from(raw_path),
+        ExternalPathPolicy::RejectExternal => {
+            return Err(format!("external filesystem reads are disabled by path policy for `{raw_path}`"));
+        }
+        ExternalPathPolicy::Workdir(guard) => {
+            guard.resolve(raw_path).map_err(|err| format!("{kind_label} `{raw_path}` blocked by workdir policy: {err}"))?
+        }
+    };
+    curvebook_platform::fs::read_regular_file_bytes(&resolved, max_bytes).map_err(|err| format!("failed to read {kind_label} `{raw_path}`: {err}"))
+}
+
 fn parse_plate_cell_opt(raw: &str, preset: &LocalePreset) -> Option<f64> {
     let t = raw.trim();
     if t.is_empty() {
         return None;
     }
-    crate::grid_view::parse_localized_number_input(t, preset)
-        .filter(|v| v.is_finite())
-        .or_else(|| t.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite()))
-}
-
-/// Prepared delimited import specification shared between preview evaluation and engine commit.
-#[derive(Debug, Clone)]
-pub struct PreparedDelimitedImport {
-    pub csv_text: String,
-    pub use_disk_path: bool,
-    pub csv_opts: CsvOptions,
-    pub filter: ImportFilterSpec,
-    pub raw_filter: ImportFilterSpec,
-    pub resolved_kind: TableKind,
-    pub split_by_column: Option<usize>,
-    pub extract_preamble_info: bool,
-    pub skipped_notices: Vec<String>,
-}
-
-/// Execute the configured unified spreadsheet import preview against `app.session` (`R10.38`).
-///
-/// Guarantees cells and headers match the live preview, preserves existing sheets under
-/// [`SpreadsheetImportDestination::AddToCurrentProject`], replaces the workspace cleanly under
-/// [`SpreadsheetImportDestination::OpenAsNewProject`], and records warnings on `app.import_warnings`
-/// without popping up a redundant post-import warning dialog.
-///
-/// # Errors
-/// Returns an [`EngineError`] if no file is loaded, worksheet/filter validation fails, or the
-/// underlying engine command returns an error.
-pub(crate) fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutcome, EngineError> {
-    let st = app.grid.import_preview.clone();
-    if !st.has_loaded_source() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "choose a .xlsx, .csv, or .tsv file before importing"));
-    }
-    let merge = st.destination == SpreadsheetImportDestination::AddToCurrentProject;
-    let source_label = if !st.file_name.trim().is_empty() { st.file_name.clone() } else { st.file_path.clone() };
-
-    let (command_id, outcome) = match st.file_kind {
-        SpreadsheetFileKind::Xlsx => {
-            if !st.xlsx_sheets.is_empty() && st.selected_xlsx_sheet_names().is_empty() {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "select at least one worksheet before importing"));
-            }
-            let Some(params) = st.build_xlsx_import_params() else {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "choose a valid .xlsx workbook before importing"));
-            };
-            let out = app.execute_session_ui_cmd("table.importXlsx", params)?;
-            if !merge {
-                app.session_mut().set_file_path(None, false);
-            }
-            if let Some(first_id) =
-                out.payload.get("imported_sheet_ids").and_then(Value::as_array).and_then(|arr| arr.first()).and_then(Value::as_str)
-            {
-                let _ = app.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
-                    sheet_id: first_id.to_owned(),
-                    mode: None,
-                }));
-            }
-            (String::from("table.importXlsx"), out)
-        }
-        SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => {
-            let prepared = st.prepare_delimited_for_import().map_err(|msg| EngineError::with_code(ErrorCode::BadInput, msg))?;
-            let title = st.default_title_stem();
-            let archetype_str = table_kind_param_name(prepared.resolved_kind);
-            let delim_str = prepared.csv_opts.delimiter.to_string();
-            let dec_str = prepared.csv_opts.decimal_separator.to_string();
-            let use_live_link = st.source_link.link_to_source_file && st.supports_live_link();
-
-            app.execute_atomic_group(|a| {
-                if !merge {
-                    a.execute_session_typed_cmd(curvebook_engine::EngineCommand::ProjectNew(curvebook_engine::cmd::project::NewProjectParams {
-                        title: Some(title.clone()),
-                    }))?;
-                }
-                let (cmd_id, out) = if use_live_link {
-                    let created = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetCreateData(
-                        curvebook_engine::cmd::sheet::CreateDataParams {
-                            kind: Some(archetype_str.to_owned()),
-                            title: Some(title.clone()),
-                            auto_graph: Some(false),
-                            ..Default::default()
-                        },
-                    ))?;
-                    let target_id = created
-                        .payload
-                        .get("sheet_id")
-                        .and_then(Value::as_str)
-                        .and_then(|s| SheetId::try_new(s).ok())
-                        .or_else(|| a.session().document().data_sheets.last().map(|s| s.id.clone()))
-                        .ok_or_else(|| EngineError::with_code(ErrorCode::Conflict, "failed to create target data sheet for linked import"))?;
-                    let link_spec = ImportLinkSpec {
-                        source: LinkSource::ExternalDelimitedFile {
-                            path: st.file_path.trim().to_owned(),
-                            delimiter: prepared.csv_opts.delimiter,
-                            decimal_separator: prepared.csv_opts.decimal_separator,
-                        },
-                        filter: prepared.raw_filter.clone(),
-                        placement: ImportPlacementSpec {
-                            mode: PlacementMode::Overwrite,
-                            transpose: st.reshape.kind == SpreadsheetReshapeKind::Transpose,
-                            propagate_title_header: st.header_rows > 0,
-                            skip_contiguous_blanks: st.reshape.skip_blank_rows,
-                            ..ImportPlacementSpec::default()
-                        },
-                    };
-                    let link_id = (!st.source_link.link_id.trim().is_empty()).then(|| st.source_link.link_id.trim().to_owned());
-                    let out = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::TablePasteLink(
-                        curvebook_engine::cmd::table::PasteLinkParams {
-                            target_sheet_id: target_id.as_str().to_owned(),
-                            link_id,
-                            link_spec: Some(json!(link_spec)),
-                            ..Default::default()
-                        },
-                    ))?;
-                    let _ = a.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
-                        sheet_id: target_id.as_str().to_owned(),
-                        mode: None,
-                    }));
-                    (String::from("table.pasteLink"), out)
-                } else {
-                    let mut csv_params = curvebook_engine::cmd::table::ImportCsvParams {
-                        title: Some(title.clone()),
-                        archetype: Some(archetype_str.to_owned()),
-                        delimiter: Some(delim_str.clone()),
-                        decimal_separator: Some(dec_str.clone()),
-                        has_header: Some(st.header_rows > 0),
-                        header_rows: Some(st.header_rows),
-                        has_row_titles: Some(st.has_row_titles),
-                        split_by_column: prepared.split_by_column,
-                        extract_preamble_info: prepared.extract_preamble_info.then_some(true),
-                        ..Default::default()
-                    };
-                    if prepared.use_disk_path {
-                        csv_params.path = Some(st.file_path.trim().to_owned());
-                    } else {
-                        csv_params.csv = Some(prepared.csv_text.clone());
-                    }
-                    if prepared.filter != ImportFilterSpec::default() {
-                        csv_params.filter = Some(json!(prepared.filter));
-                    }
-                    let out = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::TableImportCsv(csv_params))?;
-                    if let Some(first_id) = out.payload.get("sheet_id").and_then(Value::as_str).or_else(|| {
-                        out.payload.get("imported_sheet_ids").and_then(Value::as_array).and_then(|arr| arr.first()).and_then(Value::as_str)
-                    }) {
-                        let _ = a.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
-                            sheet_id: first_id.to_owned(),
-                            mode: None,
-                        }));
-                    }
-                    (String::from("table.importCsv"), out)
-                };
-                Ok::<_, EngineError>((cmd_id, out))
-            })?
-        }
-    };
-
-    // Warnings were already surfaced directly on the preview before commit; persist them to
-    // `app.import_warnings` so the status footer pill & File > Import > Import Warnings stay accurate
-    // without blocking the workspace with a duplicate popup.
-    app.record_import_warnings_with_modal(&command_id, &source_label, &outcome, false);
-    app.canvas_dialogs.active_dialog = ActiveDialog::None;
-    app.nav.welcome.open = false;
-    app.sync_views();
-    Ok(UiIntentOutcome::Engine { command_id, outcome })
-}
-
-/// Hand off from the unified spreadsheet preview into the interactive Plate Map Editor (`R10.38`).
-pub(crate) fn open_plate_map_editor_from_import_preview(app: &mut UiApp) {
-    if let Some((vals, is_384)) = app.grid.import_preview.extract_plate_values_for_editor() {
-        app.grid.import_reshape.mode = if is_384 { ImportReshapeMode::Plate384 } else { ImportReshapeMode::Plate96 };
-        app.grid.import_reshape.plate_values = vals;
-        let expected = if is_384 { 384 } else { 96 };
-        if app.grid.import_reshape.plate_roles.len() != expected {
-            app.grid.import_reshape.plate_roles =
-                crate::egui_shell::import_wizard::default_plate_roles(is_384, app.grid.import_reshape.subtract_blank_mean);
-        }
-        let stem = app.grid.import_preview.default_title_stem();
-        if !stem.is_empty() {
-            app.grid.import_reshape.title = stem;
-        }
-    }
-    app.canvas_dialogs.open_import_reshape();
-    app.sync_views();
+    parse_localized_number_input(t, preset).filter(|v| v.is_finite()).or_else(|| t.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite()))
 }
 
 /// Canonical parameter string accepted by `table.importXlsx`, `table.importCsv`, and `sheet.createData`.
@@ -1377,22 +1835,6 @@ fn subcolumn_suffix(mode: SubcolumnMode, explicit_titles: &[String], sub_idx: us
     }
 }
 
-fn read_spreadsheet_bytes_with_policy(raw_path: &str, policy: &ExternalPathPolicy, max_bytes: usize) -> Result<Vec<u8>, String> {
-    if raw_path.contains('\0') {
-        return Err(String::from("spreadsheet path contains an invalid NUL byte"));
-    }
-    let resolved = match policy {
-        ExternalPathPolicy::Unconstrained => std::path::PathBuf::from(raw_path),
-        ExternalPathPolicy::RejectExternal => {
-            return Err(format!("external filesystem reads are disabled by path policy for `{raw_path}`"));
-        }
-        ExternalPathPolicy::Workdir(guard) => {
-            guard.resolve(raw_path).map_err(|err| format!("spreadsheet `{raw_path}` blocked by workdir policy: {err}"))?
-        }
-    };
-    curvebook_platform::fs::read_regular_file_bytes(&resolved, max_bytes).map_err(|err| format!("failed to read spreadsheet `{raw_path}`: {err}"))
-}
-
 fn format_import_warning_line(w: &ImportWarning) -> String {
     if w.source.trim().is_empty() { w.message.clone() } else { format!("{}: {}", w.source, w.message) }
 }
@@ -1501,6 +1943,7 @@ fn transpose_string_matrix(rows: &[Vec<String>]) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::egui_shell::UiIntentOutcome;
 
     #[test]
     fn delta_ui_1_2_7_import_preview_plate_window_and_raw_filter() {
@@ -1508,12 +1951,13 @@ mod tests {
         for i in 0..110 {
             csv.push_str(&format!("Row{i},{i},{}\n", i * 2));
         }
-        let mut st = SpreadsheetImportPreviewState {
+        let mut st = ImportState {
             file_kind: SpreadsheetFileKind::Csv,
-            raw_text_cache: csv,
+            delimiter: ',',
+            raw_text: csv,
             header_rows: 1,
             has_row_titles: false,
-            ..SpreadsheetImportPreviewState::default()
+            ..ImportState::default()
         };
         let (vals, is_384) = st.extract_plate_values_for_editor().expect("plate extraction should succeed");
         assert!(is_384);
@@ -1532,29 +1976,27 @@ mod tests {
 
     #[test]
     fn preview_and_unlinked_commit_slice_raw_window_before_blank_drop_and_gate_live_link() {
-        use curvebook_doc::CellCoord;
-
         let dir = std::env::temp_dir().join(format!("cb_t1e3_blank_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let csv_path = dir.join("sample.csv");
-        // Raw rows (0-based): 0..1 preamble, 2 header, 3 blank, 4..5 kept data, 6..7 outside row_end=5.
         let raw_csv = "Preamble1\nPreamble2\nA,B\n,\n10,20\n30,40\n50,60\n70,80\n";
         std::fs::write(&csv_path, raw_csv).expect("write csv");
 
-        let mut st = SpreadsheetImportPreviewState {
+        let mut st = ImportState {
             file_path: csv_path.to_string_lossy().into_owned(),
             file_name: String::from("sample.csv"),
             file_kind: SpreadsheetFileKind::Csv,
-            raw_text_cache: raw_csv.to_owned(),
+            delimiter: ',',
+            raw_text: raw_csv.to_owned(),
             skip_rows: 2,
             header_rows: 1,
             has_row_titles: false,
             target_kind: Some(TableKind::Column),
-            ..SpreadsheetImportPreviewState::default()
+            is_live_link: true,
+            ..ImportState::default()
         };
         st.row_filter.row_end = Some(5);
         st.reshape.skip_blank_rows = true;
-        st.source_link.link_to_source_file = true;
 
         assert!(!st.supports_live_link(), "skip_blank_rows differs from ImportLinkSpec::skip_contiguous_blanks and must gate live-link");
         let prep = st.prepare_delimited_for_import().expect("prepare delimited");
@@ -1569,7 +2011,7 @@ mod tests {
         assert_eq!(ptable.rows, vec![vec!["10", "20"], vec!["30", "40"]]);
 
         let mut app = UiApp::new();
-        app.grid.import_preview = st;
+        app.grid.import = st;
         let outcome = commit_spreadsheet_import_preview(&mut app).expect("unlinked commit must succeed");
         match outcome {
             UiIntentOutcome::Engine { command_id, .. } => {
@@ -1588,25 +2030,23 @@ mod tests {
 
     #[test]
     fn transpose_with_row_window_matches_across_preview_unlinked_and_live_link() {
-        use curvebook_doc::CellCoord;
-
         let dir = std::env::temp_dir().join(format!("cb_t1e3_transpose_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let csv_path = dir.join("transposed.csv");
-        // Raw rows: 0 preamble, 1..=3 three groups, 4 extra group outside row_end=3.
         let raw_csv = "Instrument Export\nGroupA,10,20\nGroupB,30,40\nGroupC,50,60\nGroupD,70,80\n";
         std::fs::write(&csv_path, raw_csv).expect("write csv");
 
-        let mut st = SpreadsheetImportPreviewState {
+        let mut st = ImportState {
             file_path: csv_path.to_string_lossy().into_owned(),
             file_name: String::from("transposed.csv"),
             file_kind: SpreadsheetFileKind::Csv,
-            raw_text_cache: raw_csv.to_owned(),
+            delimiter: ',',
+            raw_text: raw_csv.to_owned(),
             skip_rows: 1,
             header_rows: 1,
             has_row_titles: false,
             target_kind: Some(TableKind::Column),
-            ..SpreadsheetImportPreviewState::default()
+            ..ImportState::default()
         };
         st.row_filter.row_end = Some(3);
         st.reshape.kind = SpreadsheetReshapeKind::Transpose;
@@ -1622,16 +2062,14 @@ mod tests {
         assert_eq!(ptable.headers, vec!["GroupA", "GroupB", "GroupC"]);
         assert_eq!(ptable.rows, vec![vec!["10", "30", "50"], vec!["20", "40", "60"]]);
 
-        // Unlinked commit
         let mut unlinked_app = UiApp::new();
-        unlinked_app.grid.import_preview = st.clone();
+        unlinked_app.grid.import = st.clone();
         commit_spreadsheet_import_preview(&mut unlinked_app).expect("unlinked transpose commit");
         let unlinked_ds = unlinked_app.document().data_sheets.last().expect("unlinked sheet");
 
-        // Live-linked commit
-        st.source_link.link_to_source_file = true;
+        st.is_live_link = true;
         let mut linked_app = UiApp::new();
-        linked_app.grid.import_preview = st;
+        linked_app.grid.import = st;
         let linked_out = commit_spreadsheet_import_preview(&mut linked_app).expect("linked transpose commit");
         match linked_out {
             UiIntentOutcome::Engine { command_id, .. } => {
@@ -1672,12 +2110,13 @@ mod tests {
 
     #[test]
     fn transpose_with_col_window_row_match_or_decimate_gates_live_link_for_parity() {
-        let mut base = SpreadsheetImportPreviewState {
+        let mut base = ImportState {
             file_path: String::from("example.csv"),
             file_kind: SpreadsheetFileKind::Csv,
-            raw_text_cache: String::from("Group,A,B\nG1,1,2\nG2,3,4\n"),
+            delimiter: ',',
+            raw_text: String::from("Group,A,B\nG1,1,2\nG2,3,4\n"),
             header_rows: 1,
-            ..SpreadsheetImportPreviewState::default()
+            ..ImportState::default()
         };
         base.reshape.kind = SpreadsheetReshapeKind::Transpose;
         assert!(base.supports_live_link());

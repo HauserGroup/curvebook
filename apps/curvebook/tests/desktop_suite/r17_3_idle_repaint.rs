@@ -367,7 +367,7 @@ fn idle_dialogs_and_progress_modal_schedule_zero_ongoing_repaints() -> Result<()
                 ui_app.egui_views.command_palette.just_opened = true;
             } else if name == "import_data_preview" {
                 let policy = ui_app.session().path_policy().clone();
-                ui_app.grid.import_preview.open_empty(&policy, true);
+                ui_app.grid.import.open_empty(&policy, true);
             }
             ui_app.canvas_dialogs.active_dialog = match dlg {
                 ActiveDialog::PzfxExportConfirm { .. } => {

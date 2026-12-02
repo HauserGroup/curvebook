@@ -169,7 +169,7 @@ fn r17_1_drop_interchange_onto_non_empty_project_opens_import_mode_prompt() -> R
         assert!(out.handled && out.command_id.as_deref() == Some("ui.import.data.open") && out.opened_window_id.is_none() && rt.window_count() == 1);
         let win = rt.window(wid)?;
         assert_eq!(win.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
-        assert_eq!(win.app().grid.import_preview.destination, curvebook_ui_egui::SpreadsheetImportDestination::AddToCurrentProject);
+        assert_eq!(win.app().grid.import.destination, curvebook_ui_egui::SpreadsheetImportDestination::AddToCurrentProject);
         assert_eq!(sheet_titles(&rt, wid)?, vec![base_title.to_owned()]);
         assert!(win.app().session().file_path() == Some(saved.as_path()) && !win.has_unsaved_changes());
     }

@@ -14,8 +14,9 @@ pub mod dialogs_r9;
 pub mod egui_shell;
 pub mod grid_view;
 pub mod i18n;
-pub mod import_paste;
-pub mod import_preview_state;
+pub mod import_state;
+pub use import_state as import_paste;
+pub use import_state as import_preview_state;
 pub mod inspect;
 pub mod interaction;
 pub mod menus;
@@ -49,15 +50,16 @@ pub use dialogs_canvas::{
     ExcludeWithReasonDialogState, PrintDialogState, RemediationKind, SplitWorkspaceState,
 };
 pub use dialogs_r9::{InsertModelEquationDialogState, RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState};
-pub use grid_view::{GridViewState, ImportReshapeMode, ImportReshapeState};
+pub use grid_view::GridViewState;
 pub use i18n::{
     BETA_ACTIVE_LOCALES, LOCALES, LocalePreset, is_beta_active_locale, is_draft_translation_locale, locale_display_name, locale_picker_label,
     normalize_beta_gui_locale, normalize_locale, tr, tr_or_fallback,
 };
-pub use import_preview_state::{
-    SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportPreviewState, SpreadsheetImportRequest, SpreadsheetImportTrigger,
-    SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetReshapeOptions, SpreadsheetRowFilterMode,
-    SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions,
+pub use import_state::{
+    ImportCommitMode, ImportOriginKind, ImportPasteWizardState, ImportReshapeMode, ImportReshapeState, ImportState, ImportWizardStage,
+    PreviewXlsxSheetInfo, SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportPreviewState, SpreadsheetImportRequest,
+    SpreadsheetImportTrigger, SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetReshapeOptions,
+    SpreadsheetRowFilterMode, SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions, XlsxSheetInfo, XlsxSheetSelection,
 };
 pub use inspect::{ImportWarningsSnapshot, ParityReport, ParityViolation, ScreenshotRegionTarget, UiTreeSnapshot, ZLayer};
 pub use inspect::{inspect_ui_tree, inspect_ui_tree_for_metrics};
@@ -1356,9 +1358,9 @@ impl UiApp {
         let policy = self.session.path_policy().clone();
         let project_has_content = self.document().total_sheet_count() > 0 || self.session.is_dirty();
         if let Some(ref path) = request.path {
-            self.grid.import_preview.load_from_path(path, &policy, project_has_content)?;
+            self.grid.import.load_from_path(path, &policy, project_has_content)?;
         } else {
-            self.grid.import_preview.open_empty(&policy, project_has_content);
+            self.grid.import.open_empty(&policy, project_has_content);
         }
         self.canvas_dialogs.open_import_data_preview();
         self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
@@ -1374,7 +1376,7 @@ impl UiApp {
             || self.egui_views.transform_modals.open_kind.is_some()
             || self.egui_views.leading_dock.delete_confirm.is_some()
             || self.egui_views.progress_modal.is_some();
-        self.canvas_dialogs.active_dialog != ActiveDialog::None || self.grid.variables_dialog.open || self.grid.import_wizard.open || shell_modal
+        self.canvas_dialogs.active_dialog != ActiveDialog::None || self.grid.variables_dialog.open || self.grid.import.open || shell_modal
     }
 
     /// Open the replace-or-merge confirmation modal before importing a multi-sheet file (`R10.29`).
@@ -2036,7 +2038,7 @@ impl UiApp {
         self.nav = WorkspaceNavState::default();
         self.grid = GridViewState::default();
         self.grid.apply_locale_preset(&self.locale_preset);
-        self.grid.import_wizard.path_policy = self.session.path_policy().clone();
+        self.grid.import.path_policy = self.session.path_policy().clone();
         self.canvas_dialogs = CanvasDialogState { rulers_visible, ..CanvasDialogState::default() };
         self.import_warnings = ImportWarningsState::default();
         self.split = SplitWorkspaceState::default();
@@ -2092,7 +2094,7 @@ impl UiApp {
 
     /// Synchronize navigator entries, family pane links, and status-bar statistics from `Session`.
     pub fn sync_views(&mut self) {
-        self.grid.import_wizard.path_policy = self.session.path_policy().clone();
+        self.grid.import.path_policy = self.session.path_policy().clone();
         self.nav.sync_from_document(self.session.document());
         self.grid.refresh_selection_stats(self.session.document());
     }

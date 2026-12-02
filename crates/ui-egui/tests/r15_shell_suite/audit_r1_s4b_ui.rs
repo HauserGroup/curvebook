@@ -36,7 +36,7 @@ fn r1_s10_07_locale_set_syncs_all_grid_parsing_and_compositor() -> TestRes {
             ("preset", a.locale_preset.decimal_separator),
             ("grid", a.grid.decimal_separator),
             ("tool", a.grid.tool.decimal_separator),
-            ("wizard", a.grid.import_wizard.decimal_separator),
+            ("wizard", a.grid.import.decimal_separator),
             ("reshape", a.grid.import_reshape.decimal_separator),
         ] {
             ensure(got == sep, format!("{name} separator expected `{sep}`, got `{got}`"))?;

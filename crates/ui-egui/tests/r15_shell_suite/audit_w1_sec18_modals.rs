@@ -122,7 +122,7 @@ fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() 
     let mut driver = make_human_driver(build_import_doc()?);
     open_import_wizard(&mut driver);
     assert_eq!(
-        (driver.state().views.import_wizard.active_step, driver.state().app.grid.import_wizard.stage),
+        (driver.state().views.import_wizard.active_step, driver.state().app.grid.import.stage),
         (ImportWizardStep::Source, ImportWizardStage::Source)
     );
 
@@ -135,7 +135,7 @@ fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() 
         ("modal.back", ImportWizardStep::FilterAndUnstack, ImportWizardStage::Filter),
     ] {
         driver.click_widget_id(btn)?;
-        assert_eq!((driver.state().views.import_wizard.active_step, driver.state().app.grid.import_wizard.stage), (step, stage));
+        assert_eq!((driver.state().views.import_wizard.active_step, driver.state().app.grid.import.stage), (step, stage));
     }
 
     for wid in ["import_paste.tab.source", "import_paste.delim.comma", "import_paste.encoding.utf16"] {
@@ -160,7 +160,7 @@ fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() 
     assert_clean_parity(&driver, "ImportWizard Stage 5")?;
     driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().last_intent_error, None);
-    assert!(!driver.state().app.grid.import_wizard.open);
+    assert!(!driver.state().app.grid.import.open);
 
     let doc = driver.state().app.document();
     let ds = doc.data_sheet(&SheetId::new("ds-col")).ok_or("ds-col")?;
@@ -198,12 +198,12 @@ fn fa_sec18_02_save_preset_persists_across_reopen_and_reset_defaults_clears() ->
     assert!(driver.state().views.import_wizard.saved_preset.is_some() && driver.state().views.import_wizard.preset_saved_feedback);
 
     driver.click_widget_id("modal.cancel")?;
-    assert!(!driver.state().app.grid.import_wizard.open);
+    assert!(!driver.state().app.grid.import.open);
     open_import_wizard(&mut driver);
     let iw = &driver.state().views.import_wizard;
     assert_eq!(
         (
-            driver.state().app.grid.import_wizard.delimiter,
+            driver.state().app.grid.import.delimiter,
             iw.encoding_name.as_str(),
             iw.missing_tokens_draft.as_str(),
             iw.filter_predicate_draft.as_str(),
@@ -219,7 +219,7 @@ fn fa_sec18_02_save_preset_persists_across_reopen_and_reset_defaults_clears() ->
     assert!(iw.saved_preset.is_none());
     assert_eq!(
         (
-            driver.state().app.grid.import_wizard.delimiter,
+            driver.state().app.grid.import.delimiter,
             iw.encoding_name.as_str(),
             iw.missing_tokens_draft.as_str(),
             iw.filter_predicate_draft.as_str(),

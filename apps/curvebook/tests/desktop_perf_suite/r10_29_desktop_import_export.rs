@@ -344,7 +344,7 @@ fn assert_file_open_xlsx_opens_unified_preview(
     assert!(out.opened_window_id.is_none() && rt.window_count() == 1);
     let win = rt.window(wid)?;
     assert_eq!(win.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
-    assert!(!win.app().grid.import_preview.compute_preview().warnings.is_empty());
+    assert!(!win.app().grid.import.compute_preview().warnings.is_empty());
 
     let _ =
         rt.dispatch_native_file_command_with_params(wid, "table.importXlsx", &json!({ "path": incoming_xlsx.to_string_lossy(), "merge": true }))?;
@@ -436,7 +436,7 @@ fn file_open_interchange_on_occupied_project_prompts_replace_or_merge() -> Resul
         assert_eq!(out.command_id.as_deref(), Some("ui.import.data.open"));
         let win = rt.window(wid)?;
         assert_eq!(win.app().canvas_dialogs.active_dialog, ActiveDialog::ImportDataPreview);
-        assert!(!win.app().grid.import_preview.compute_preview().warnings.is_empty());
+        assert!(!win.app().grid.import.compute_preview().warnings.is_empty());
         assert_eq!(win.app().session().file_path(), None);
     }
 
