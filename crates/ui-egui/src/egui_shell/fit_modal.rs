@@ -214,7 +214,8 @@ pub fn render_fit_modal(
     };
     let commit_en = blocking_error.as_deref().map_or_else(ControlEnablement::enabled, ControlEnablement::disabled);
     let locale = normalize_locale(&app.locale);
-    let is_create = doc.result_sheet(result_sheet_id).is_none();
+    let is_create = app.canvas_dialogs.edit_params.pending_create || doc.result_sheet(result_sheet_id).is_none();
+    let compact_footer = (ctx.content_rect().width() - 48.0).min(796.0) < 640.0;
     let wants_kb_before = ctx.egui_wants_keyboard_input();
 
     let capture = show_wave4_modal(
@@ -231,7 +232,7 @@ pub fn render_fit_modal(
             max_width_pt: 820.0,
             max_height_pt: 580.0,
             use_body_scroll: false,
-            footer_reserve_pt: 42.0,
+            footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
         },
         |ui, state, meta, intents| {
             ui.add_space(4.0);
@@ -366,48 +367,33 @@ pub fn render_fit_modal(
                 });
         },
         |ui, footer_state, meta, intents| {
-            ui.horizontal(|ui| {
-                let save_lbl =
-                    if footer_state.method_saved_as_default { tr(locale, "anova.saved_default") } else { tr(locale, "anova.save_default") };
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    "dialog.button.save_default",
-                    save_lbl,
-                    false,
-                    footer_state.method_saved_as_default,
-                    &ControlEnablement::enabled(),
-                ) {
+            let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
+                locale,
+                is_create_mode: is_create,
+                show_save_default: true,
+                saved_as_default: footer_state.method_saved_as_default,
+                show_method_reference: false,
+                method_reference_open: false,
+                ok_enablement: commit_en.clone(),
+                apply_enablement: commit_en.clone(),
+            };
+            match super::ui_kit::render_analysis_param_footer(ui, tokens, meta, &footer_spec) {
+                super::ui_kit::AnalysisParamFooterAction::None | super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {}
+                super::ui_kit::AnalysisParamFooterAction::Cancel => {
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+                }
+                super::ui_kit::AnalysisParamFooterAction::SaveDefault => {
                     footer_state.saved_default_spec = Some(spec.clone());
                     footer_state.method_saved_as_default = true;
                     intents.push(UiIntent::SaveEditParamsAsDefault);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let ok_lbl = if is_create { tr(locale, "fit.commit.create") } else { tr(locale, "btn.ok") };
-                    if render_modal_action_button(ui, tokens, meta, "modal.ok", ok_lbl, true, false, &commit_en) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                    }
-                    if !is_create
-                        && doc.result_sheet(result_sheet_id).is_some()
-                        && render_modal_action_button(ui, tokens, meta, "modal.apply", tr(locale, "fit.commit.update"), false, false, &commit_en)
-                    {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
-                    }
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        "modal.cancel",
-                        tr(locale, "btn.cancel"),
-                        false,
-                        false,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                    }
-                });
-            });
+                super::ui_kit::AnalysisParamFooterAction::Apply => {
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
+                }
+                super::ui_kit::AnalysisParamFooterAction::Commit => {
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+                }
+            }
         },
     );
 

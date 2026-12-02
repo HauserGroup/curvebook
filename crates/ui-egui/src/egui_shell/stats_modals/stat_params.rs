@@ -24,7 +24,7 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::factorial_mv::{MultivariateDesignCtx, render_factorial_anova_design, render_multivariate_design_controls};
 use super::helpers::{
     Wave4ModalShell, contingency_method_label, df_method_label, method_reference_text, multiplicity_short_label, render_cov_structure_picker,
-    render_df_method_picker, render_formula_bar, render_modal_action_button, resolve_source_data_sheet, show_wave4_modal,
+    render_df_method_picker, render_formula_bar, resolve_source_data_sheet, show_wave4_modal,
 };
 use super::model_formula::{build_live_symbolic_formula, render_stat_mv_data_tab, render_survival_design};
 use super::nested_misc::{ContingencyDesignCtx, render_contingency_design, render_misc_stats_design};
@@ -600,8 +600,7 @@ pub fn render_stat_params_modal(
         }
     }
 
-    let is_create_mode = doc.result_sheet(result_sheet_id).is_none();
-    let ok_lbl = if is_create_mode { tr(locale, "anova.run_analysis") } else { tr(locale, "btn.ok") };
+    let is_create_mode = ep.pending_create || doc.result_sheet(result_sheet_id).is_none();
     let base_ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let base_apply_en = evaluate_dialog_button_for_app(app, "apply").unwrap_or_else(|| base_ok_en.clone());
     let wants_kb_before = ctx.egui_wants_keyboard_input();
@@ -679,7 +678,6 @@ pub fn render_stat_params_modal(
             render_stat_params_tab_body(ui, state, StatTabBodyCtx { app, ep, spec, tab_slug: &tab_slug }, tokens, meta, intents);
         },
         |ui, state, meta, intents| {
-            let save_lbl = if state.method_saved_as_default { tr(locale, "anova.saved_default") } else { tr(locale, "anova.save_default") };
             let first_num_err = state.numeric_field_errors.values().next().cloned();
             let ok_en = if !base_ok_en.enabled {
                 base_ok_en.clone()
@@ -695,120 +693,37 @@ pub fn render_stat_params_modal(
             } else {
                 ControlEnablement::enabled()
             };
-            let show_apply = !is_create_mode && doc.result_sheet(result_sheet_id).is_some();
-            if ui.available_width() < 640.0 {
-                ui.horizontal_wrapped(|ui| {
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        "dialog.button.method_ref",
-                        tr(locale, "anova.method_ref"),
-                        false,
-                        state.show_method_reference,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        state.show_method_reference = !state.show_method_reference;
-                    }
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        "dialog.button.save_default",
-                        save_lbl,
-                        false,
-                        state.method_saved_as_default,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let key = super::saved_default_kind_key(&spec.kind);
-                        state.saved_defaults.retain(|d| super::saved_default_kind_key(&d.kind) != key);
-                        state.saved_defaults.push(spec.clone());
-                        state.method_saved_as_default = true;
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("__save_edit_params_default") });
-                    }
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        "modal.cancel",
-                        tr(locale, "btn.cancel"),
-                        false,
-                        false,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                    }
-                    if show_apply
-                        && render_modal_action_button(ui, tokens, meta, "modal.apply", tr(locale, "anova.update_analysis"), false, false, &apply_en)
-                    {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
-                    }
-                    if render_modal_action_button(ui, tokens, meta, "modal.ok", ok_lbl, true, false, &ok_en) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                    }
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        "dialog.button.method_ref",
-                        tr(locale, "anova.method_ref"),
-                        false,
-                        state.show_method_reference,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        state.show_method_reference = !state.show_method_reference;
-                    }
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        "dialog.button.save_default",
-                        save_lbl,
-                        false,
-                        state.method_saved_as_default,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let key = super::saved_default_kind_key(&spec.kind);
-                        state.saved_defaults.retain(|d| super::saved_default_kind_key(&d.kind) != key);
-                        state.saved_defaults.push(spec.clone());
-                        state.method_saved_as_default = true;
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("__save_edit_params_default") });
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if render_modal_action_button(ui, tokens, meta, "modal.ok", ok_lbl, true, false, &ok_en) {
-                            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                        }
-                        if show_apply
-                            && render_modal_action_button(
-                                ui,
-                                tokens,
-                                meta,
-                                "modal.apply",
-                                tr(locale, "anova.update_analysis"),
-                                false,
-                                false,
-                                &apply_en,
-                            )
-                        {
-                            intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
-                        }
-                        if render_modal_action_button(
-                            ui,
-                            tokens,
-                            meta,
-                            "modal.cancel",
-                            tr(locale, "btn.cancel"),
-                            false,
-                            false,
-                            &ControlEnablement::enabled(),
-                        ) {
-                            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                        }
-                    });
-                });
+            let footer_spec = crate::egui_shell::ui_kit::AnalysisParamFooterSpec {
+                locale,
+                is_create_mode,
+                show_save_default: true,
+                saved_as_default: state.method_saved_as_default,
+                show_method_reference: true,
+                method_reference_open: state.show_method_reference,
+                ok_enablement: ok_en,
+                apply_enablement: apply_en,
+            };
+            match crate::egui_shell::ui_kit::render_analysis_param_footer(ui, tokens, meta, &footer_spec) {
+                crate::egui_shell::ui_kit::AnalysisParamFooterAction::None => {}
+                crate::egui_shell::ui_kit::AnalysisParamFooterAction::Cancel => {
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+                }
+                crate::egui_shell::ui_kit::AnalysisParamFooterAction::SaveDefault => {
+                    let key = super::saved_default_kind_key(&spec.kind);
+                    state.saved_defaults.retain(|d| super::saved_default_kind_key(&d.kind) != key);
+                    state.saved_defaults.push(spec.clone());
+                    state.method_saved_as_default = true;
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("__save_edit_params_default") });
+                }
+                crate::egui_shell::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {
+                    state.show_method_reference = !state.show_method_reference;
+                }
+                crate::egui_shell::ui_kit::AnalysisParamFooterAction::Apply => {
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
+                }
+                crate::egui_shell::ui_kit::AnalysisParamFooterAction::Commit => {
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+                }
             }
         },
     ));

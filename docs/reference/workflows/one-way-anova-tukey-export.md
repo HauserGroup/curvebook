@@ -51,7 +51,7 @@ Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per grou
 
 1. With the results sheet open, choose **Analyze › Change Analysis Parameters** (`Cmd/Ctrl+Shift+P`).
 2. On the **Multiple Comparisons** tab, choose **Tukey HSD (all-pairwise equal variance)**.
-3. Click **Update Analysis**.
+3. Click **OK**.
 
 **You should see:** a multiple-comparisons table with the mean difference, 95% confidence interval, and adjusted *P* value for every pair.
 
@@ -65,7 +65,7 @@ Read the assumption banner at the top of the results sheet. It reports normality
 - **Group variances look unequal:** on **Experimental Design**, click **Welch**.
 - **Data are skewed or ordinal:** on **Experimental Design**, clear **Assume Gaussian (Parametric)**. Then, on **Multiple Comparisons**, choose **Dunn's rank-sum comparisons (nonparametric)**.
 
-Click **Update Analysis**. **You should see:** the results sheet recalculated with the new method.
+Click **OK**. **You should see:** the results sheet recalculated with the new method.
 
 ### 5. Add significance brackets or CLD letters {#anova-brackets}
 

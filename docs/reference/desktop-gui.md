@@ -61,7 +61,7 @@ You should see seven filled rows. If every number landed in one column, copy the
 2. Choose **Fit a dose–response curve**.
 3. Under **Concentration column scale**, choose **Log-transformed**. Your X values are already logs, so this tells CurveBook how to read them.
 4. Click **OK**. The **Parameters: Nonlinear Curve Fitting** dialog opens. The four-parameter model with a variable Hill slope is already chosen.
-5. Click **Fit Curve**.
+5. Click **Run Analysis**.
 
 CurveBook adds a results sheet under **Results** in the Navigator on the left. Open it if it is not already showing.
 

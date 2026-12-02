@@ -85,6 +85,15 @@ Every interactive role maps to one recognizable visual control type instead of s
 - **Unambiguous state markers:** reserve the bullet glyph (`•`) exclusively for unsaved document dirty state (never for active toolbar toggles such as `Split`).
 - **Clear micro-copy & stable IDs:** write boolean checkboxes as affirmative noun phrases (`Data points`, `Fitted curve overlay`), never put `…` or `...` on buttons, menus, or text-input placeholders (reserve `…` strictly for runtime text truncation and active progress copy such as `"Listening…"` / `"Solving…"`, and `⋯` for overflow triggers per `R20.15`), prefer `".pzfx files"` and `".prism files"` naming where appropriate for imported project files (specifically allowed over clean-room and branding principles by `AGENTS.md` §1 and `cargo xtask brands`), and decouple concise visible labels (`Gallery`, `Annotations`) from longer Command Palette descriptions (`Toggle Portfolio Gallery`) without renaming stable `UI_COMMANDS` or `FrameInspectMeta` IDs.
 
+### Analysis Parameter Dialog Footers
+
+All analysis parameter dialogs (`fit_modal`, `stat_anova_modal`, `stat_params`, and `transform_modals`) share one `ui_kit::render_analysis_param_footer` builder with a fixed button order and two-mode label contract:
+
+- **Canonical left-to-right order:** `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`. On wide viewports (`>= 640 pt`), `Cancel · [Save as Default] · [Method Reference]` sit left-aligned and `[Apply] · Primary` sit right-aligned; on compact viewports (`< 640 pt`), all buttons flow in `horizontal_wrapped` in the exact same order.
+- **Create mode** (pending create or standalone transform creation): Primary button is **Run Analysis** (`anova.run_analysis`); **Apply** is omitted.
+- **Edit mode** (modifying an existing `ResultSheet`): **Apply** (`btn.apply`, commits without closing) precedes Primary **OK** (`btn.ok`, commits and closes).
+- **Stable inspection IDs:** `modal.cancel`, `dialog.button.save_default`, `dialog.button.method_ref`, `modal.apply`, and `modal.ok`.
+
 ---
 
 ## 5. Action Hierarchy, Single-Owner Navigation & Three-Way Split Targeting

@@ -7,6 +7,7 @@ mod common;
 mod human_wf_common;
 
 mod advanced_stats_ui;
+mod analysis_param_footers;
 mod ancova_multivariate_ui;
 mod audit_da_06_hosts;
 mod audit_p6_atomic_undo;

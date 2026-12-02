@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 
 use crate::egui_shell::inspect_bridge::{ModalCaptureReport, ModalCaptureSpec, finalize_egui_modal_response};
 use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, Tokens};
+use crate::i18n::tr;
 use crate::inspect::ZLayer;
+use crate::modal_predicates::ControlEnablement;
 
 /// Single-line elided [`Galley`] builder (`max_rows: 1`, `…` overflow).
 #[must_use]
@@ -2192,6 +2194,172 @@ pub(crate) fn link_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectM
     }
 
     resp
+}
+
+/// Configuration for [`render_analysis_param_footer`] (`R10.45`).
+pub(in crate::egui_shell) struct AnalysisParamFooterSpec<'a> {
+    pub locale: &'a str,
+    pub is_create_mode: bool,
+    pub show_save_default: bool,
+    pub saved_as_default: bool,
+    pub show_method_reference: bool,
+    pub method_reference_open: bool,
+    pub ok_enablement: ControlEnablement,
+    pub apply_enablement: ControlEnablement,
+}
+
+/// Action emitted by [`render_analysis_param_footer`] (`R10.45`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::egui_shell) enum AnalysisParamFooterAction {
+    None,
+    Cancel,
+    SaveDefault,
+    ToggleMethodReference,
+    Apply,
+    Commit,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_analysis_footer_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    primary: bool,
+    selected: bool,
+    enablement: &ControlEnablement,
+) -> bool {
+    let min_w: f32 = if primary { 92.0 } else { 66.0 };
+    let max_w = (ui.available_width() - 4.0).max(48.0);
+    let (_, clicked) = styled_button(
+        ui,
+        tokens,
+        meta,
+        StyledButtonSpec {
+            widget_id,
+            role: "button",
+            a11y_role: Role::Button,
+            a11y_selectable: false,
+            label,
+            tooltip: None,
+            command_id: None,
+            width: ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
+            height: 25.0,
+            font_size: tokens.metrics.font_ui_small_pt,
+            radius: tokens.metrics.radius_md,
+            text_align: ButtonTextAlign::Center,
+            break_anywhere: false,
+            primary,
+            selected,
+            enabled: enablement.enabled,
+            accent_text_when_selected: false,
+            border_override: None,
+            value: None,
+            disabled_reason: enablement.disabled_reason.as_deref(),
+            z_layer: ZLayer::ModalDialog,
+            skip_offscreen: true,
+            clip_interact_to_viewport: false,
+            tooltip_mode: TooltipMode::Standard,
+        },
+    );
+    clicked
+}
+
+/// Render the unified analysis parameter dialog footer (`R10.45`).
+///
+/// Canonical left-to-right order:
+/// `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`
+///
+/// - Create mode (`is_create_mode == true`): Primary = **Run Analysis**, Apply omitted.
+/// - Edit mode (`is_create_mode == false`): Apply (**Apply**) + Primary (**OK**).
+/// - Wide (`>= 640 pt`): leading `Cancel · [Save as Default] · [Method Reference]`, trailing `[Apply] · Primary`.
+/// - Compact (`< 640 pt`): `horizontal_wrapped` in the exact same order.
+pub(in crate::egui_shell) fn render_analysis_param_footer(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &AnalysisParamFooterSpec<'_>,
+) -> AnalysisParamFooterAction {
+    let enabled = ControlEnablement::enabled();
+    let cancel_lbl = tr(spec.locale, "btn.cancel");
+    let save_lbl = tr(spec.locale, if spec.saved_as_default { "anova.saved_default" } else { "anova.save_default" });
+    let method_ref_lbl = tr(spec.locale, "anova.method_ref");
+    let apply_lbl = tr(spec.locale, "btn.apply");
+    let primary_lbl = tr(spec.locale, if spec.is_create_mode { "anova.run_analysis" } else { "btn.ok" });
+
+    let mut action = AnalysisParamFooterAction::None;
+
+    if ui.available_width() < 640.0 {
+        ui.horizontal_wrapped(|ui| {
+            if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, false, false, &enabled) {
+                action = AnalysisParamFooterAction::Cancel;
+            }
+            if spec.show_save_default
+                && render_analysis_footer_button(ui, tokens, meta, "dialog.button.save_default", save_lbl, false, spec.saved_as_default, &enabled)
+            {
+                action = AnalysisParamFooterAction::SaveDefault;
+            }
+            if spec.show_method_reference
+                && render_analysis_footer_button(
+                    ui,
+                    tokens,
+                    meta,
+                    "dialog.button.method_ref",
+                    method_ref_lbl,
+                    false,
+                    spec.method_reference_open,
+                    &enabled,
+                )
+            {
+                action = AnalysisParamFooterAction::ToggleMethodReference;
+            }
+            if !spec.is_create_mode && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, false, false, &spec.apply_enablement)
+            {
+                action = AnalysisParamFooterAction::Apply;
+            }
+            if render_analysis_footer_button(ui, tokens, meta, "modal.ok", primary_lbl, true, false, &spec.ok_enablement) {
+                action = AnalysisParamFooterAction::Commit;
+            }
+        });
+    } else {
+        ui.horizontal(|ui| {
+            if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, false, false, &enabled) {
+                action = AnalysisParamFooterAction::Cancel;
+            }
+            if spec.show_save_default
+                && render_analysis_footer_button(ui, tokens, meta, "dialog.button.save_default", save_lbl, false, spec.saved_as_default, &enabled)
+            {
+                action = AnalysisParamFooterAction::SaveDefault;
+            }
+            if spec.show_method_reference
+                && render_analysis_footer_button(
+                    ui,
+                    tokens,
+                    meta,
+                    "dialog.button.method_ref",
+                    method_ref_lbl,
+                    false,
+                    spec.method_reference_open,
+                    &enabled,
+                )
+            {
+                action = AnalysisParamFooterAction::ToggleMethodReference;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if render_analysis_footer_button(ui, tokens, meta, "modal.ok", primary_lbl, true, false, &spec.ok_enablement) {
+                    action = AnalysisParamFooterAction::Commit;
+                }
+                if !spec.is_create_mode
+                    && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, false, false, &spec.apply_enablement)
+                {
+                    action = AnalysisParamFooterAction::Apply;
+                }
+            });
+        });
+    }
+
+    action
 }
 
 #[cfg(test)]

@@ -20,9 +20,9 @@ use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
 use crate::i18n::{normalize_locale, tr};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::{
-    ControlEnablement, is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_repeated_measures_tab, r1_sphericity_or_reml_control,
-    r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed, r3_control_column_picker,
-    r9_pvalue_precision_spinner, source_table_shape,
+    ControlEnablement, evaluate_dialog_button_for_app, is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_repeated_measures_tab,
+    r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed,
+    r3_control_column_picker, r9_pvalue_precision_spinner, source_table_shape,
 };
 
 use super::widgets::{dropdown, paint_icon_button_named};
@@ -260,7 +260,9 @@ pub fn render_one_way_anova_modal(
 
     let ep = &app.canvas_dialogs.edit_params;
     let doc = app.document();
-    let is_create_mode = doc.result_sheet(result_sheet_id).is_none();
+    let is_create_mode = ep.pending_create || doc.result_sheet(result_sheet_id).is_none();
+    let ok_enablement = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
+    let apply_enablement = evaluate_dialog_button_for_app(app, "apply").unwrap_or_else(|| ok_enablement.clone());
     let (modal_w, modal_h) = compute_modal_dimensions(screen_rect);
     let dialog_rect = Rect::from_center_size(screen_rect.center(), Vec2::new(modal_w, modal_h)).intersect(screen_rect);
     let inner_w = (dialog_rect.width() - 24.0).max(240.0);
@@ -349,7 +351,14 @@ pub fn render_one_way_anova_modal(
                         ui.add_space(6.0);
                         render_modal_footer(
                             ui,
-                            ModalFooterCtx { locale, tokens, spec, apply_enabled: !is_create_mode && doc.result_sheet(result_sheet_id).is_some() },
+                            ModalFooterCtx {
+                                locale,
+                                tokens,
+                                spec,
+                                is_create_mode,
+                                ok_enablement: &ok_enablement,
+                                apply_enablement: &apply_enablement,
+                            },
                             state,
                             meta,
                             intents,
@@ -1652,15 +1661,9 @@ struct ModalFooterCtx<'a> {
     locale: &'a str,
     tokens: &'a Tokens,
     spec: &'a AnalysisSpec,
-    apply_enabled: bool,
-}
-
-pub(super) struct FooterBtnSpec<'a> {
-    pub(super) widget_id: &'a str,
-    pub(super) label: &'a str,
-    pub(super) primary: bool,
-    pub(super) selected: bool,
-    pub(super) enabled: bool,
+    is_create_mode: bool,
+    ok_enablement: &'a ControlEnablement,
+    apply_enablement: &'a ControlEnablement,
 }
 
 fn render_modal_footer(
@@ -1672,171 +1675,36 @@ fn render_modal_footer(
 ) {
     ui.separator();
     ui.add_space(4.0);
-    let is_create_mode = !fc.apply_enabled;
-    let primary_label = if is_create_mode { tr(fc.locale, "anova.run_analysis") } else { tr(fc.locale, "anova.update_analysis") };
-    let method_ref_label = tr(fc.locale, "anova.method_ref");
-    let save_default_label = if state.method_saved_as_default { tr(fc.locale, "anova.saved_default") } else { tr(fc.locale, "anova.save_default") };
-    let cancel_label = tr(fc.locale, "btn.cancel");
-
-    let compact = ui.available_width() < 640.0;
-    if compact {
-        ui.horizontal_wrapped(|ui| {
-            if render_footer_button(
-                ui,
-                fc.tokens,
-                meta,
-                FooterBtnSpec {
-                    widget_id: "dialog.button.method_ref",
-                    label: method_ref_label,
-                    primary: false,
-                    selected: state.show_method_reference,
-                    enabled: true,
-                },
-            ) {
-                state.show_method_reference = !state.show_method_reference;
-            }
-            if render_footer_button(
-                ui,
-                fc.tokens,
-                meta,
-                FooterBtnSpec {
-                    widget_id: "dialog.button.save_default",
-                    label: save_default_label,
-                    primary: false,
-                    selected: state.method_saved_as_default,
-                    enabled: true,
-                },
-            ) {
-                state.saved_default_spec = Some(fc.spec.clone());
-                state.method_saved_as_default = true;
-                intents.push(UiIntent::SaveEditParamsAsDefault);
-            }
-            if render_footer_button(
-                ui,
-                fc.tokens,
-                meta,
-                FooterBtnSpec { widget_id: "modal.cancel", label: cancel_label, primary: false, selected: false, enabled: true },
-            ) {
-                intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-            }
-            if fc.apply_enabled
-                && render_footer_button(
-                    ui,
-                    fc.tokens,
-                    meta,
-                    FooterBtnSpec { widget_id: "modal.apply", label: tr(fc.locale, "btn.apply"), primary: false, selected: false, enabled: true },
-                )
-            {
-                intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
-            }
-            if render_footer_button(
-                ui,
-                fc.tokens,
-                meta,
-                FooterBtnSpec { widget_id: "modal.ok", label: primary_label, primary: true, selected: false, enabled: true },
-            ) {
-                intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-            }
-        });
-    } else {
-        ui.horizontal(|ui| {
-            if render_footer_button(
-                ui,
-                fc.tokens,
-                meta,
-                FooterBtnSpec {
-                    widget_id: "dialog.button.method_ref",
-                    label: method_ref_label,
-                    primary: false,
-                    selected: state.show_method_reference,
-                    enabled: true,
-                },
-            ) {
-                state.show_method_reference = !state.show_method_reference;
-            }
-            if render_footer_button(
-                ui,
-                fc.tokens,
-                meta,
-                FooterBtnSpec {
-                    widget_id: "dialog.button.save_default",
-                    label: save_default_label,
-                    primary: false,
-                    selected: state.method_saved_as_default,
-                    enabled: true,
-                },
-            ) {
-                state.saved_default_spec = Some(fc.spec.clone());
-                state.method_saved_as_default = true;
-                intents.push(UiIntent::SaveEditParamsAsDefault);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_footer_button(
-                    ui,
-                    fc.tokens,
-                    meta,
-                    FooterBtnSpec { widget_id: "modal.ok", label: primary_label, primary: true, selected: false, enabled: true },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-                if fc.apply_enabled
-                    && render_footer_button(
-                        ui,
-                        fc.tokens,
-                        meta,
-                        FooterBtnSpec { widget_id: "modal.apply", label: tr(fc.locale, "btn.apply"), primary: false, selected: false, enabled: true },
-                    )
-                {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
-                }
-                if render_footer_button(
-                    ui,
-                    fc.tokens,
-                    meta,
-                    FooterBtnSpec { widget_id: "modal.cancel", label: cancel_label, primary: false, selected: false, enabled: true },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
-        });
+    let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
+        locale: fc.locale,
+        is_create_mode: fc.is_create_mode,
+        show_save_default: true,
+        saved_as_default: state.method_saved_as_default,
+        show_method_reference: true,
+        method_reference_open: state.show_method_reference,
+        ok_enablement: fc.ok_enablement.clone(),
+        apply_enablement: fc.apply_enablement.clone(),
+    };
+    match super::ui_kit::render_analysis_param_footer(ui, fc.tokens, meta, &footer_spec) {
+        super::ui_kit::AnalysisParamFooterAction::None => {}
+        super::ui_kit::AnalysisParamFooterAction::Cancel => {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        }
+        super::ui_kit::AnalysisParamFooterAction::SaveDefault => {
+            state.saved_default_spec = Some(fc.spec.clone());
+            state.method_saved_as_default = true;
+            intents.push(UiIntent::SaveEditParamsAsDefault);
+        }
+        super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {
+            state.show_method_reference = !state.show_method_reference;
+        }
+        super::ui_kit::AnalysisParamFooterAction::Apply => {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
+        }
+        super::ui_kit::AnalysisParamFooterAction::Commit => {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+        }
     }
-}
-
-pub(super) fn render_footer_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: FooterBtnSpec<'_>) -> bool {
-    let min_w: f32 = if spec.primary { 96.0 } else { 68.0 };
-    let max_w = (ui.available_width() - 4.0).max(48.0);
-    let (_, clicked) = crate::egui_shell::ui_kit::styled_button(
-        ui,
-        tokens,
-        meta,
-        crate::egui_shell::ui_kit::StyledButtonSpec {
-            widget_id: spec.widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
-            a11y_selectable: false,
-            label: spec.label,
-            tooltip: None,
-            command_id: None,
-            width: crate::egui_shell::ui_kit::ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
-            height: 26.0,
-            font_size: 12.0,
-            radius: tokens.metrics.radius_md,
-            text_align: crate::egui_shell::ui_kit::ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary: spec.primary,
-            selected: spec.selected,
-            enabled: spec.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
-            value: None,
-            disabled_reason: None,
-            z_layer: ZLayer::ModalDialog,
-            skip_offscreen: false,
-            clip_interact_to_viewport: false,
-            tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
-        },
-    );
-    clicked
 }
 
 fn render_multiplicity_dropdown(
