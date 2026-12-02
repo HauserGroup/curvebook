@@ -20,9 +20,12 @@ mod page_layout;
 mod results_interpret;
 mod table_selection;
 
-use curvebook_doc::{SheetId, TableArchetype, VariableSource};
+use curvebook_doc::{
+    AxisSpec, GraphAxisScale, HeatmapLabelSpec, LayoutItem, LayoutSheet, MultivariateGraphEncoding, ProjectDocument, RectPt, SheetId,
+    SizeChannelMapping, TableArchetype, VariableSource,
+};
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::UiApp;
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent};
@@ -145,10 +148,58 @@ pub struct InfoDownstreamRef {
     pub binding_summary: String,
 }
 
-/// Live-preview draft held while dragging or typing Panel Width/Height in Page Layout Studio (`GAP-07-06`).
+/// Pause duration (seconds) before a buffered small-edit burst auto-commits as one undo step (`R17.10`, `#125`).
+pub const BUFFERED_EDIT_COMMIT_PAUSE_SECS: f64 = 0.5;
+
+/// Flat, data-driven buffered small-edit operation (one variant per engine command, `R17.10`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PendingStudioEditOp {
+    GraphSeries { sheet_id: SheetId, series_index: usize, apply_all: bool, field: &'static str, value: f64, anchor: f64 },
+    GraphAxis { sheet_id: SheetId, axis_target: u8, segment_index: usize, field: &'static str, value: f64, anchor: f64 },
+    GraphSpec { sheet_id: SheetId, field: &'static str, value: f64, anchor: f64 },
+    LayoutMargin { sheet_id: SheetId, margin_mm: u16, anchor_margin_mm: u16 },
+}
+
+impl PendingStudioEditOp {
+    /// Return `true` when the buffered value equals its starting anchor (net no-op, e.g. `+ + - -`).
+    #[must_use]
+    pub fn is_noop(&self) -> bool {
+        match self {
+            Self::GraphSeries { value, anchor, .. } | Self::GraphAxis { value, anchor, .. } | Self::GraphSpec { value, anchor, .. } => {
+                (*value - *anchor).abs() <= 1e-9
+            }
+            Self::LayoutMargin { margin_mm, anchor_margin_mm, .. } => margin_mm == anchor_margin_mm,
+        }
+    }
+}
+
+/// Active inspector context snapshot used to detect sheet/tab/series/axis switches and auto-flush.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StudioEditContextKey {
+    pub target_sheet_id: Option<SheetId>,
+    pub surface: StudioContextSurface,
+    pub graph_tab: GraphStudioTab,
+    pub series_index: usize,
+    pub apply_all_series: bool,
+    pub axis_target: u8,
+    pub axis_segment: usize,
+}
+
+/// Sole timer owner for buffered small-edit bursts in the Trailing Studio (`R17.10`, `#125`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingStudioEdit {
+    pub control_id: &'static str,
+    pub context: StudioEditContextKey,
+    pub op: PendingStudioEditOp,
+    pub last_input_time: f64,
+    pub is_stepper: bool,
+}
+
+/// Live-preview draft held while dragging or typing Panel Width/Height in Page Layout Studio (`GAP-07-06`, `R17.10`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutPanelSizeDraft {
     pub sheet_id: SheetId,
+    pub item_id: String,
     pub panel_index: usize,
     pub width_pt: f64,
     pub height_pt: f64,
@@ -203,6 +254,7 @@ pub struct TrailingStudioEguiState {
     pub layout_dpi: u16,
     pub snap_enabled: bool,
     pub panel_size_draft: Option<LayoutPanelSizeDraft>,
+    pub pending_edit: Option<PendingStudioEdit>,
 }
 
 impl Default for TrailingStudioEguiState {
@@ -250,6 +302,375 @@ impl Default for TrailingStudioEguiState {
             layout_dpi: 300,
             snap_enabled: true,
             panel_size_draft: None,
+            pending_edit: None,
+        }
+    }
+}
+
+fn layout_item_bounds_ref(item: &LayoutItem) -> Option<RectPt> {
+    match item {
+        LayoutItem::LiveGraph { bounds_pt, .. } | LayoutItem::LiveTable { bounds_pt, .. } | LayoutItem::EmbeddedImage { bounds_pt, .. } => {
+            Some(*bounds_pt)
+        }
+        _ => None,
+    }
+}
+
+fn layout_item_bounds_mut_ref(item: &mut LayoutItem) -> Option<&mut RectPt> {
+    match item {
+        LayoutItem::LiveGraph { bounds_pt, .. } | LayoutItem::LiveTable { bounds_pt, .. } | LayoutItem::EmbeddedImage { bounds_pt, .. } => {
+            Some(bounds_pt)
+        }
+        _ => None,
+    }
+}
+
+fn clamp_mv_max_radius_pt_shared(min_radius_pt: f64, max_val: f64) -> (f64, f64) {
+    let lo = if min_radius_pt.is_finite() { min_radius_pt.max(1.0) } else { 2.5 };
+    let hi_cap = lo.max(36.0);
+    let hi = if max_val.is_finite() { max_val.clamp_or_lo(lo, hi_cap) } else { hi_cap };
+    (lo, hi)
+}
+
+/// Overlay any matching pending axis edit onto a cloned [`AxisSpec`] so sibling controls
+/// building whole-struct `graph.setAxes` payloads never overwrite a buffered edit.
+#[must_use]
+pub(super) fn overlay_pending_axis(gs_id: &SheetId, target: u8, axis: &AxisSpec, pending: Option<&PendingStudioEdit>) -> AxisSpec {
+    let mut out = axis.clone();
+    if let Some(p) = pending
+        && let PendingStudioEditOp::GraphAxis { sheet_id, axis_target, segment_index, field, value, .. } = &p.op
+        && sheet_id == gs_id
+        && *axis_target == target
+    {
+        match *field {
+            "gap_width_pt" => out.gap_width_pt = *value,
+            "stroke_width_pt" => out.stroke_width_pt = *value,
+            "minor_ticks" => {
+                let next_v = value.round().clamp_or_lo(0.0, 10.0) as u8;
+                if let Some(seg) = out.segments.get_mut(*segment_index) {
+                    seg.minor_ticks_per_interval = next_v;
+                    if seg.scale == GraphAxisScale::Log10 && next_v == 0 {
+                        seg.auto_log_minor_ticks = false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Overlay any matching pending multivariate size edit onto a cloned [`MultivariateGraphEncoding`].
+#[must_use]
+pub(super) fn overlay_pending_multivariate(
+    gs_id: &SheetId,
+    mv: &MultivariateGraphEncoding,
+    pending: Option<&PendingStudioEdit>,
+) -> MultivariateGraphEncoding {
+    let mut out = mv.clone();
+    if let Some(p) = pending
+        && let PendingStudioEditOp::GraphSpec { sheet_id, field, value, .. } = &p.op
+        && sheet_id == gs_id
+    {
+        match (*field, out.size) {
+            ("mv_constant_radius", SizeChannelMapping::Constant { .. }) => {
+                out.size = SizeChannelMapping::Constant { radius_pt: value.clamp_or_lo(1.0, 24.0) };
+            }
+            ("mv_min_radius", SizeChannelMapping::Variable { column, max_radius_pt, .. }) => {
+                let active_min = if value.is_finite() { value.clamp_or_lo(1.0, 24.0) } else { 2.5 };
+                let active_max = if max_radius_pt.is_finite() { max_radius_pt.max(active_min) } else { active_min.max(14.0) };
+                out.size = SizeChannelMapping::Variable { column, min_radius_pt: active_min, max_radius_pt: active_max };
+            }
+            ("mv_max_radius", SizeChannelMapping::Variable { column, min_radius_pt, .. }) => {
+                let (lo, hi) = clamp_mv_max_radius_pt_shared(min_radius_pt, *value);
+                out.size = SizeChannelMapping::Variable { column, min_radius_pt: lo, max_radius_pt: hi };
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Overlay any matching pending heatmap cell-gap edit onto [`HeatmapLabelSpec`].
+#[must_use]
+pub(super) fn overlay_pending_heatmap_labels(gs_id: &SheetId, hm: HeatmapLabelSpec, pending: Option<&PendingStudioEdit>) -> HeatmapLabelSpec {
+    let mut out = hm;
+    if let Some(p) = pending
+        && let PendingStudioEditOp::GraphSpec { sheet_id, field: "heatmap_cell_gap", value, .. } = &p.op
+        && sheet_id == gs_id
+    {
+        out.cell_gap_pt = value.clamp_or_lo(0.0, 12.0);
+    }
+    out
+}
+
+/// Overlay any matching pending layout-margin rearrangement onto [`LayoutSheet`] items.
+#[must_use]
+pub(super) fn overlay_pending_layout_items(ls: &LayoutSheet, pending: Option<&PendingStudioEdit>) -> Vec<LayoutItem> {
+    if let Some(p) = pending
+        && let PendingStudioEditOp::LayoutMargin { sheet_id, margin_mm, .. } = &p.op
+        && sheet_id == &ls.id
+        && !ls.spec.items.is_empty()
+    {
+        let (rows_u8, cols_u8) = ls.spec.grid_template.unwrap_or((2, 2));
+        return arrange_layout_grid_items(&ls.spec, rows_u8, cols_u8, *margin_mm);
+    }
+    ls.spec.items.clone()
+}
+
+fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> Option<(&'static str, Value)> {
+    if op.is_noop() {
+        return None;
+    }
+    match op {
+        PendingStudioEditOp::GraphSeries { sheet_id, series_index, apply_all, field, value, .. } => {
+            let gs = doc.graph_sheet(sheet_id)?;
+            if *field == "error_bar_stroke_pt" {
+                let eb_patch = json!({ "stroke_width_pt": value });
+                if *apply_all {
+                    let all_enabled = gs.spec.series.iter().all(|s| s.y_error_bars.is_some());
+                    if all_enabled {
+                        return Some(("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "all_series": true, "y_error_bars": eb_patch })));
+                    }
+                    let patches: Vec<Value> = gs
+                        .spec
+                        .series
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| s.y_error_bars.is_some())
+                        .map(|(idx, _)| json!({ "series_index": idx, "y_error_bars": eb_patch }))
+                        .collect();
+                    if patches.is_empty() {
+                        return None;
+                    }
+                    return Some(("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "series": patches })));
+                }
+                return Some(("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "series_index": series_index, "y_error_bars": eb_patch })));
+            }
+            let mut fields = Map::new();
+            match *field {
+                "symbol_size_pt" => {
+                    fields.insert(String::from("marker"), json!({ "size_pt": value }));
+                }
+                "line_width_pt" => {
+                    fields.insert(String::from("connecting_line"), json!({ "stroke_width_pt": value }));
+                }
+                "bar_width_pt" => {
+                    fields.insert(String::from("bar_width_pt"), json!(value));
+                }
+                "bar_border_width_pt" => {
+                    fields.insert(String::from("border_width_pt"), json!(value));
+                }
+                "series_offset_x" => {
+                    fields.insert(String::from("offset"), json!({ "x_data": value }));
+                }
+                _ => return None,
+            }
+            fields.insert(String::from("sheet_id"), json!(gs.id.as_str()));
+            if *apply_all {
+                fields.insert(String::from("all_series"), json!(true));
+            } else {
+                fields.insert(String::from("series_index"), json!(series_index));
+            }
+            Some(("graph.setSeries", Value::Object(fields)))
+        }
+        PendingStudioEditOp::GraphAxis { sheet_id, axis_target, segment_index, field, value, .. } => {
+            let gs = doc.graph_sheet(sheet_id)?;
+            let base_axis = match axis_target {
+                0 => &gs.spec.x_axis,
+                2 => gs.spec.y2_axis.as_ref()?,
+                _ => &gs.spec.y_axis,
+            };
+            let mut next_axis = base_axis.clone();
+            match *field {
+                "gap_width_pt" => next_axis.gap_width_pt = *value,
+                "stroke_width_pt" => next_axis.stroke_width_pt = *value,
+                "minor_ticks" => {
+                    let next_v = value.round().clamp_or_lo(0.0, 10.0) as u8;
+                    let seg = next_axis.segments.get_mut(*segment_index)?;
+                    seg.minor_ticks_per_interval = next_v;
+                    if seg.scale == GraphAxisScale::Log10 && next_v == 0 {
+                        seg.auto_log_minor_ticks = false;
+                    }
+                }
+                _ => return None,
+            }
+            if next_axis == *base_axis {
+                return None;
+            }
+            let axis_key = match axis_target {
+                0 => "x_axis",
+                2 => "y2_axis",
+                _ => "y_axis",
+            };
+            let mut payload = Map::new();
+            payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
+            payload.insert(String::from(axis_key), json!(next_axis));
+            Some(("graph.setAxes", Value::Object(payload)))
+        }
+        PendingStudioEditOp::GraphSpec { sheet_id, field, value, .. } => {
+            let gs = doc.graph_sheet(sheet_id)?;
+            match *field {
+                "heatmap_cell_gap" => {
+                    let mut next = gs.spec.heatmap_labels;
+                    next.cell_gap_pt = value.clamp_or_lo(0.0, 12.0);
+                    if next == gs.spec.heatmap_labels {
+                        return None;
+                    }
+                    Some(("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": next })))
+                }
+                "mv_constant_radius" | "mv_min_radius" | "mv_max_radius" => {
+                    let base = gs.spec.multivariate.as_ref()?;
+                    let dummy = PendingStudioEdit {
+                        control_id: "",
+                        context: StudioEditContextKey {
+                            target_sheet_id: None,
+                            surface: StudioContextSurface::GraphInspector,
+                            graph_tab: GraphStudioTab::Data,
+                            series_index: 0,
+                            apply_all_series: false,
+                            axis_target: 1,
+                            axis_segment: 0,
+                        },
+                        op: op.clone(),
+                        last_input_time: 0.0,
+                        is_stepper: false,
+                    };
+                    let next = overlay_pending_multivariate(&gs.id, base, Some(&dummy));
+                    if next == *base {
+                        return None;
+                    }
+                    Some(("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": next })))
+                }
+                _ => None,
+            }
+        }
+        PendingStudioEditOp::LayoutMargin { sheet_id, margin_mm, .. } => {
+            let ls = doc.layout_sheet(sheet_id)?;
+            if ls.spec.items.is_empty() {
+                return None;
+            }
+            let (rows_u8, cols_u8) = ls.spec.grid_template.unwrap_or((2, 2));
+            let next_items = arrange_layout_grid_items(&ls.spec, rows_u8, cols_u8, *margin_mm);
+            if next_items == ls.spec.items {
+                return None;
+            }
+            Some(("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": next_items } })))
+        }
+    }
+}
+
+pub(super) fn build_panel_size_draft_command(doc: &ProjectDocument, draft: &LayoutPanelSizeDraft) -> Option<(&'static str, Value)> {
+    let ls = doc.layout_sheet(&draft.sheet_id)?;
+    let idx = ls.spec.items.iter().position(|it| it.id() == draft.item_id)?;
+    let cur = layout_item_bounds_ref(ls.spec.items.get(idx)?)?;
+    if (draft.width_pt - cur.width).abs() <= 1e-6 && (draft.height_pt - cur.height).abs() <= 1e-6 {
+        return None;
+    }
+    let mut next_items = ls.spec.items.clone();
+    if let Some(it) = next_items.get_mut(idx)
+        && let Some(b) = layout_item_bounds_mut_ref(it)
+    {
+        b.width = draft.width_pt;
+        b.height = draft.height_pt;
+    }
+    Some(("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": next_items } })))
+}
+
+impl TrailingStudioEguiState {
+    /// Snapshot the current inspector context key for context-change flush detection.
+    #[must_use]
+    pub(super) fn current_edit_context(&self, app: &UiApp, surface: StudioContextSurface) -> StudioEditContextKey {
+        StudioEditContextKey {
+            target_sheet_id: app.split.effective_inspector_target(app.document()).cloned(),
+            surface,
+            graph_tab: self.graph_tab,
+            series_index: self.graph_series_index,
+            apply_all_series: self.graph_inspector.apply_all_series,
+            axis_target: self.graph_axis_target,
+            axis_segment: self.graph_inspector.axes_selected_segment,
+        }
+    }
+
+    /// Returns `true` when there is a buffered studio edit or dirty layout panel size draft
+    /// that would emit a non-no-op engine mutation against `doc`.
+    #[must_use]
+    pub fn has_effective_pending_edit(&self, doc: &ProjectDocument) -> bool {
+        if let Some(ref pending) = self.pending_edit
+            && build_pending_op_command(doc, &pending.op).is_some()
+        {
+            return true;
+        }
+        if let Some(ref draft) = self.panel_size_draft
+            && build_panel_size_draft_command(doc, draft).is_some()
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Take and build the engine command for any buffered studio edit (or dirty layout panel
+    /// size draft) against the live `doc`, clearing studio spinner `stepping` flags.
+    pub fn take_pending_buffered_command(&mut self, doc: &ProjectDocument) -> Option<(&'static str, Value)> {
+        self.graph_inspector.clear_all_stepping();
+        if let Some(pending) = self.pending_edit.take()
+            && let Some(cmd) = build_pending_op_command(doc, &pending.op)
+        {
+            return Some(cmd);
+        }
+        if let Some(draft) = self.panel_size_draft.take()
+            && let Some(cmd) = build_panel_size_draft_command(doc, &draft)
+        {
+            return Some(cmd);
+        }
+        None
+    }
+
+    /// Stage or update a buffered small edit, preserving the original anchor across repeated
+    /// inputs on the same `(control_id, context)`. Returning to anchor clears `pending_edit`
+    /// with 0 commits.
+    pub(super) fn stage_pending_edit(
+        &mut self,
+        ui: &egui::Ui,
+        app: &UiApp,
+        control_id: &'static str,
+        mut op: PendingStudioEditOp,
+        is_stepper: bool,
+        intents: &mut PendingUiIntents,
+    ) {
+        let surface = resolve_studio_surface(app);
+        let context = self.current_edit_context(app, surface);
+        let now = ui.input(|i| i.time);
+        if let Some(existing) = self.pending_edit.take() {
+            if existing.control_id == control_id && existing.context == context {
+                // Preserve the original starting anchor across repeated presses/clicks.
+                match (&mut op, &existing.op) {
+                    (PendingStudioEditOp::GraphSeries { anchor, .. }, PendingStudioEditOp::GraphSeries { anchor: old, .. })
+                    | (PendingStudioEditOp::GraphAxis { anchor, .. }, PendingStudioEditOp::GraphAxis { anchor: old, .. })
+                    | (PendingStudioEditOp::GraphSpec { anchor, .. }, PendingStudioEditOp::GraphSpec { anchor: old, .. }) => {
+                        *anchor = *old;
+                    }
+                    (PendingStudioEditOp::LayoutMargin { anchor_margin_mm, .. }, PendingStudioEditOp::LayoutMargin { anchor_margin_mm: old, .. }) => {
+                        *anchor_margin_mm = *old;
+                    }
+                    _ => {}
+                }
+            } else if let Some((cmd_id, params)) = build_pending_op_command(app.document(), &existing.op) {
+                intents.push_engine(cmd_id, params);
+            }
+        }
+        if op.is_noop() {
+            self.pending_edit = None;
+            return;
+        }
+        self.pending_edit = Some(PendingStudioEdit { control_id, context, op, last_input_time: now, is_stepper });
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(BUFFERED_EDIT_COMMIT_PAUSE_SECS));
+    }
+
+    /// Clear `pending_edit` if it belongs to `control_id` (used on direct commit or Escape cancel).
+    pub(super) fn clear_pending_for_control(&mut self, control_id: &str) {
+        if self.pending_edit.as_ref().is_some_and(|p| p.control_id == control_id) {
+            self.pending_edit = None;
         }
     }
 }
@@ -352,12 +773,58 @@ pub fn render_trailing_studio(
     set_studio_snap_enabled(ui.ctx(), state.snap_enabled);
     set_studio_table_decimals(ui.ctx(), state.table_decimals);
     let surface = resolve_studio_surface(app);
-    if surface != StudioContextSurface::PageLayoutComposer {
+    let doc = app.document();
+    let now = ui.input(|i| i.time);
+    let window_focused = ui.ctx().input(|i| i.focused && !i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))));
+    let current_ctx = state.current_edit_context(app, surface);
+    let panel_hidden =
+        !ctx_in.enabled || !ctx_in.layout.trailing_visible || ctx_in.layout.trailing_dock_w_pt <= 0.5 || ctx_in.layout.trailing_collapsed_to_rail;
+
+    // Flush dirty `panel_size_draft` on surface/sheet/panel switch, collapse, disable, or OS focus loss
+    // instead of silently dropping it (`R17.10`).
+    if let Some(ref draft) = state.panel_size_draft {
+        let active_sheet_matches = current_ctx.target_sheet_id.as_ref() == Some(&draft.sheet_id);
+        let switched_away = surface != StudioContextSurface::PageLayoutComposer || !active_sheet_matches;
+        let selected_item_changed = if surface == StudioContextSurface::PageLayoutComposer && active_sheet_matches {
+            doc.layout_sheet(&draft.sheet_id)
+                .and_then(|ls| {
+                    let idx = ctx_in.selected_panel_index.unwrap_or(0).min(ls.spec.items.len().saturating_sub(1));
+                    ls.spec.items.get(idx)
+                })
+                .is_none_or(|it| it.id() != draft.item_id)
+        } else {
+            false
+        };
+        if panel_hidden || !window_focused || switched_away || selected_item_changed {
+            set_studio_panel_size_preview(ui.ctx(), None);
+            if !ui.ctx().will_discard()
+                && let Some(draft) = state.panel_size_draft.take()
+                && let Some((cmd_id, params)) = build_panel_size_draft_command(doc, &draft)
+            {
+                intents.push_engine(cmd_id, params);
+            }
+        }
+    } else if surface != StudioContextSurface::PageLayoutComposer {
         set_studio_panel_size_preview(ui.ctx(), None);
-        if !ui.ctx().will_discard() {
-            state.panel_size_draft = None;
+    }
+
+    // Sole timer owner & context/visibility/OS-focus flush for buffered small edits (`R17.10`, `#125`).
+    if let Some(ref pending) = state.pending_edit {
+        let context_changed = pending.context != current_ctx;
+        let elapsed = (now - pending.last_input_time).max(0.0);
+        let pause_expired = elapsed >= BUFFERED_EDIT_COMMIT_PAUSE_SECS;
+        let stepper_enter =
+            pending.is_stepper && !ui.ctx().egui_wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        if panel_hidden || !window_focused || context_changed || pause_expired || stepper_enter {
+            if let Some((cmd_id, params)) = state.take_pending_buffered_command(doc) {
+                intents.push_engine(cmd_id, params);
+            }
+        } else {
+            let remaining = (BUFFERED_EDIT_COMMIT_PAUSE_SECS - elapsed).max(0.016);
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(remaining));
         }
     }
+
     let mut report = TrailingStudioFrameReport {
         dock_rect_pt: None,
         surface,
@@ -384,7 +851,6 @@ pub fn render_trailing_studio(
         .stroke(Stroke::new(1.0, if ctx_in.focused { ctx_in.tokens.focus_ring } else { ctx_in.tokens.divider }))
         .inner_margin(if ctx_in.layout.trailing_collapsed_to_rail { egui::Margin::same(4) } else { egui::Margin::ZERO });
 
-    let doc = app.document();
     let active_id = app.split.effective_inspector_target(doc);
 
     let panel_builder =
@@ -618,6 +1084,15 @@ pub fn render_trailing_studio(
         })
         .response
         .rect;
+
+    // If a tab/series/axis switch occurred inside the studio body this frame, flush any
+    // buffered edit belonging to the previous context immediately on this frame.
+    let post_ctx = state.current_edit_context(app, surface);
+    if state.pending_edit.as_ref().is_some_and(|p| p.context != post_ctx)
+        && let Some((cmd_id, params)) = state.take_pending_buffered_command(doc)
+    {
+        intents.push_engine(cmd_id, params);
+    }
 
     report.dock_rect_pt = Some(resp);
     if !ctx_in.layout.trailing_collapsed_to_rail && ctx_in.layout.trailing_visible && ctx_in.layout.trailing_splitter_w_pt > 0.5 {

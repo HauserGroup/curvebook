@@ -101,7 +101,7 @@ Owner: open · Status: in progress (tutorial, writing rules, and workflow guides
 - [ ] Add a human-path test for **File › Save** so the tutorial can teach saving directly (today it links to [`files.md`](reference/files.md)).
 
 ### R17.10 Group repeated small edits into one undo step
-Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: none (post-Beta) · Est. note: 4–8 h
+Owner: in-progress (feature/R17.10-group-small-edits-undo) · Status: in progress · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: none (post-Beta) · Est. note: 4–8 h
 
 Drags and typed values already save once per gesture, and multi-step commands collapse through `Session::execute_atomic_group`. The gap is controls that save on every key press or click, so a burst of small nudges leaves one undo step per press.
 

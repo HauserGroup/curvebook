@@ -538,9 +538,9 @@ fn recent_action_is_enabled(app: &UiApp, action: &UnifiedSearchAction) -> bool {
             if *is_ui_command {
                 crate::menus::ui_command_enabled_for_doc(doc, command_id)
             } else if command_id == "edit.undo" {
-                app.session().undo_depth() > 0
+                app.session().undo_depth() > 0 || app.egui_views.trailing_studio.has_effective_pending_edit(doc)
             } else if command_id == "edit.redo" {
-                app.session().redo_depth() > 0
+                !app.egui_views.trailing_studio.has_effective_pending_edit(doc) && app.session().redo_depth() > 0
             } else if let Some(spec) = curvebook_engine::cmd::registry().get(command_id.as_str()) {
                 (spec.enabled)(app.session())
             } else {

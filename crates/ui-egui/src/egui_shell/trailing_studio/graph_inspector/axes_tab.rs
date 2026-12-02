@@ -20,10 +20,10 @@ use crate::i18n::{LocalePreset, tr};
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    StudioButtonSpec, StudioChipSpec, StudioLengthSpinnerSpec, StudioTextInputSpec, format_localized_draft_f64, record_studio_error_label,
-    studio_chip, studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_text_input,
+    StudioButtonSpec, StudioChipSpec, StudioLengthSpinnerSpec, StudioSpinnerOutcome, StudioTextInputSpec, format_localized_draft_f64,
+    record_studio_error_label, studio_chip, studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_text_input,
 };
-use super::super::{TrailingStudioContext, TrailingStudioEguiState};
+use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, overlay_pending_axis};
 use super::push_axis_update;
 
 fn parse_optional_bound(raw: &str, label: &str, preset: &LocalePreset) -> Result<Option<f64>, String> {
@@ -200,11 +200,13 @@ pub(super) fn render_axes_tab(
     }
 
     let default_y2 = AxisSpec::linear("Right Y");
-    let target_axis: &AxisSpec = match target {
+    let raw_target_axis: &AxisSpec = match target {
         0 => &gs.spec.x_axis,
         2 => gs.spec.y2_axis.as_ref().unwrap_or(&default_y2),
         _ => &gs.spec.y_axis,
     };
+    let effective_axis = overlay_pending_axis(&gs.id, target, raw_target_axis, state.pending_edit.as_ref());
+    let target_axis: &AxisSpec = &effective_axis;
     let seg_count = target_axis.segments.len().max(1);
     let seg_idx = state.graph_inspector.axes_selected_segment.min(seg_count - 1);
     state.graph_inspector.axes_selected_segment = seg_idx;
@@ -523,6 +525,7 @@ pub(super) fn render_axes_tab(
             gs,
             target,
             seg_idx,
+            raw_target_axis,
             target_axis,
             share_id,
             minor_id,
@@ -657,6 +660,7 @@ fn render_axes_advanced_section(
     gs: &GraphSheet,
     target: u8,
     seg_idx: usize,
+    raw_target_axis: &AxisSpec,
     target_axis: &AxisSpec,
     share_id: Id,
     minor_id: Id,
@@ -957,7 +961,7 @@ fn render_axes_advanced_section(
             }
         });
         ui.add_space(gap);
-        if let Some(gap_w) = studio_length_spinner_pt(
+        match studio_length_spinner_pt(
             ui,
             tokens,
             meta,
@@ -965,7 +969,7 @@ fn render_axes_advanced_section(
                 widget_id: "inspector.graph.axes.gap_width_pt",
                 label: tr(locale, "axes.break_gap_width"),
                 command_id: Some("graph.setAxes"),
-                value_pt: target_axis.gap_width_pt,
+                value_pt: raw_target_axis.gap_width_pt,
                 min_pt: 2.0,
                 max_pt: 48.0,
                 step_pt: 0.5,
@@ -974,9 +978,33 @@ fn render_axes_advanced_section(
             },
             &mut state.graph_inspector.axis_gap_spinner,
         ) {
-            let mut next_axis = target_axis.clone();
-            next_axis.gap_width_pt = gap_w;
-            push_axis_update(gs, target, &next_axis, intents);
+            StudioSpinnerOutcome::Pending(gap_w) => {
+                state.stage_pending_edit(
+                    ui,
+                    app,
+                    "inspector.graph.axes.gap_width_pt",
+                    PendingStudioEditOp::GraphAxis {
+                        sheet_id: gs.id.clone(),
+                        axis_target: target,
+                        segment_index: seg_idx,
+                        field: "gap_width_pt",
+                        value: gap_w,
+                        anchor: raw_target_axis.gap_width_pt,
+                    },
+                    false,
+                    intents,
+                );
+            }
+            StudioSpinnerOutcome::Committed(gap_w) => {
+                state.clear_pending_for_control("inspector.graph.axes.gap_width_pt");
+                let mut next_axis = overlay_pending_axis(&gs.id, target, raw_target_axis, state.pending_edit.as_ref());
+                next_axis.gap_width_pt = gap_w;
+                push_axis_update(gs, target, &next_axis, intents);
+            }
+            StudioSpinnerOutcome::Cancelled => {
+                state.clear_pending_for_control("inspector.graph.axes.gap_width_pt");
+            }
+            StudioSpinnerOutcome::Idle => {}
         }
     }
 
@@ -1085,8 +1113,16 @@ fn render_axes_advanced_section(
     // Minor Ticks per Interval
     ui.add_space(gap);
     widgets::dim_label(ui, "Minor Ticks per Interval");
-    let commit_minor_ticks = |next_val: u8, intents: &mut PendingUiIntents| {
-        let mut next_axis = target_axis.clone();
+    let raw_minor_ticks = raw_target_axis.segments.get(seg_idx).map_or(0, |s| {
+        if s.scale == GraphAxisScale::Log10 && s.minor_ticks_per_interval == 0 && s.auto_log_minor_ticks {
+            8
+        } else {
+            s.minor_ticks_per_interval.min(10)
+        }
+    });
+    let commit_minor_ticks = |next_val: u8, state: &mut TrailingStudioEguiState, intents: &mut PendingUiIntents| {
+        state.clear_pending_for_control("inspector.graph.axes.minor_ticks");
+        let mut next_axis = overlay_pending_axis(&gs.id, target, raw_target_axis, state.pending_edit.as_ref());
         if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
             seg.minor_ticks_per_interval = next_val;
             if seg.scale == GraphAxisScale::Log10 && next_val == 0 {
@@ -1095,6 +1131,7 @@ fn render_axes_advanced_section(
         }
         push_axis_update(gs, target, &next_axis, intents);
     };
+    let mut staged_minor_ticks: Option<u8> = None;
     ui.horizontal(|row| {
         row.spacing_mut().item_spacing.x = gap;
         if studio_chip(
@@ -1118,7 +1155,7 @@ fn render_axes_advanced_section(
             state.graph_inspector.axis_minor_ticks_draft = next_v;
             state.graph_inspector.axis_minor_ticks_text = next_v.to_string();
             state.graph_inspector.axis_minor_ticks_error = None;
-            commit_minor_ticks(next_v, intents);
+            staged_minor_ticks = Some(next_v);
         }
         let m_resp = studio_text_input(
             row,
@@ -1142,7 +1179,7 @@ fn render_axes_advanced_section(
                     state.graph_inspector.axis_minor_ticks_draft = 0;
                     state.graph_inspector.axis_minor_ticks_text = String::from("0");
                     state.graph_inspector.axis_minor_ticks_error = None;
-                    commit_minor_ticks(0, intents);
+                    commit_minor_ticks(0, state, intents);
                 } else {
                     state.graph_inspector.axis_minor_ticks_error = Some(String::from("Enter integer 0..=10"));
                 }
@@ -1152,7 +1189,7 @@ fn render_axes_advanced_section(
                     state.graph_inspector.axis_minor_ticks_draft = v;
                     state.graph_inspector.axis_minor_ticks_error = None;
                     if m_commit {
-                        commit_minor_ticks(v, intents);
+                        commit_minor_ticks(v, state, intents);
                     }
                 } else {
                     state.graph_inspector.axis_minor_ticks_error = Some(format!("Minor ticks `{trimmed}` exceeds maximum 10."));
@@ -1182,16 +1219,33 @@ fn render_axes_advanced_section(
             state.graph_inspector.axis_minor_ticks_draft = next_v;
             state.graph_inspector.axis_minor_ticks_text = next_v.to_string();
             state.graph_inspector.axis_minor_ticks_error = None;
-            commit_minor_ticks(next_v, intents);
+            staged_minor_ticks = Some(next_v);
         }
     });
+    if let Some(next_v) = staged_minor_ticks {
+        state.stage_pending_edit(
+            ui,
+            app,
+            "inspector.graph.axes.minor_ticks",
+            PendingStudioEditOp::GraphAxis {
+                sheet_id: gs.id.clone(),
+                axis_target: target,
+                segment_index: seg_idx,
+                field: "minor_ticks",
+                value: f64::from(next_v),
+                anchor: f64::from(raw_minor_ticks),
+            },
+            true,
+            intents,
+        );
+    }
     if let Some(err) = state.graph_inspector.axis_minor_ticks_error.clone() {
         record_studio_error_label(ui, tokens, meta, "inspector.graph.axes.minor_ticks_error", &err);
     }
 
     // Axis Spine Width & Tick Angle
     ui.add_space(gap);
-    if let Some(sw) = studio_length_spinner_pt(
+    match studio_length_spinner_pt(
         ui,
         tokens,
         meta,
@@ -1199,7 +1253,7 @@ fn render_axes_advanced_section(
             widget_id: "inspector.graph.axes.stroke_width_pt",
             label: "Axis Spine Width",
             command_id: Some("graph.setAxes"),
-            value_pt: target_axis.stroke_width_pt,
+            value_pt: raw_target_axis.stroke_width_pt,
             min_pt: 0.25,
             max_pt: 6.0,
             step_pt: 0.25,
@@ -1208,9 +1262,33 @@ fn render_axes_advanced_section(
         },
         &mut state.graph_inspector.axis_stroke_spinner,
     ) {
-        let mut next_axis = target_axis.clone();
-        next_axis.stroke_width_pt = sw;
-        push_axis_update(gs, target, &next_axis, intents);
+        StudioSpinnerOutcome::Pending(sw) => {
+            state.stage_pending_edit(
+                ui,
+                app,
+                "inspector.graph.axes.stroke_width_pt",
+                PendingStudioEditOp::GraphAxis {
+                    sheet_id: gs.id.clone(),
+                    axis_target: target,
+                    segment_index: seg_idx,
+                    field: "stroke_width_pt",
+                    value: sw,
+                    anchor: raw_target_axis.stroke_width_pt,
+                },
+                false,
+                intents,
+            );
+        }
+        StudioSpinnerOutcome::Committed(sw) => {
+            state.clear_pending_for_control("inspector.graph.axes.stroke_width_pt");
+            let mut next_axis = overlay_pending_axis(&gs.id, target, raw_target_axis, state.pending_edit.as_ref());
+            next_axis.stroke_width_pt = sw;
+            push_axis_update(gs, target, &next_axis, intents);
+        }
+        StudioSpinnerOutcome::Cancelled => {
+            state.clear_pending_for_control("inspector.graph.axes.stroke_width_pt");
+        }
+        StudioSpinnerOutcome::Idle => {}
     }
 
     ui.add_space(gap);

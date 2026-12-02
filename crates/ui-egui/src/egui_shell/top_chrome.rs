@@ -197,6 +197,7 @@ pub struct TopChromeContext<'a> {
     pub host_draws_menu_bar: bool,
     pub project_title: &'a str,
     pub dirty: bool,
+    pub has_pending_edit: bool,
     pub search_recents: &'a SearchRecents,
 }
 
@@ -449,7 +450,34 @@ fn render_tier1_menu_bar(
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         state.active_in_window_menu = None;
-        let sections = collect_in_window_menu_sections(app);
+        let mut sections = collect_in_window_menu_sections(app);
+        if ctx_in.has_pending_edit {
+            fn override_pending_undo_redo(nodes: &mut [InWindowMenuNode]) {
+                for node in nodes {
+                    match node {
+                        InWindowMenuNode::Action(item) => {
+                            if item.command_id == "edit.undo" {
+                                item.enabled = true;
+                            } else if item.command_id == "edit.redo" {
+                                item.enabled = false;
+                            }
+                        }
+                        InWindowMenuNode::Submenu { children, .. } => override_pending_undo_redo(children),
+                        InWindowMenuNode::Separator => {}
+                    }
+                }
+            }
+            for sec in &mut sections {
+                for item in &mut sec.items {
+                    if item.command_id == "edit.undo" {
+                        item.enabled = true;
+                    } else if item.command_id == "edit.redo" {
+                        item.enabled = false;
+                    }
+                }
+                override_pending_undo_redo(&mut sec.nodes);
+            }
+        }
         let title = if ctx_in.dirty { format!("{} •", ctx_in.project_title) } else { ctx_in.project_title.to_owned() };
         let (title_galley, _) = layout_single_line_job(ui.painter(), &title, 220.0, tokens.text_strong, 12.0);
         let desired_title_w = (title_galley.size().x + 12.0).clamp_or_lo(48.0, 220.0);
@@ -1561,7 +1589,7 @@ fn render_unified_toolbar(
     let tokens = ctx_in.tokens;
     let gap = tokens.metrics.space_xs;
     let icon_pt = tokens.metrics.min_toolbar_target_pt;
-    let actions = collect_tier2_actions(app, enabled);
+    let actions = collect_tier2_actions(app, enabled, ctx_in.has_pending_edit);
 
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
@@ -1755,12 +1783,13 @@ fn make_overflow_analyze_action(app: &UiApp, enabled: bool, reason: Option<&str>
     act
 }
 
-fn collect_tier2_actions(app: &UiApp, modal_enabled: bool) -> Vec<Tier2ActionSpec> {
+fn collect_tier2_actions(app: &UiApp, modal_enabled: bool, has_pending_edit: bool) -> Vec<Tier2ActionSpec> {
     let doc = app.document();
     let locale = app.locale.as_str();
     let context = detect_tier2_context(app);
-    let can_undo = app.session().undo_depth() > 0;
-    let can_redo = app.session().redo_depth() > 0;
+    let has_pending = has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(doc);
+    let can_undo = app.session().undo_depth() > 0 || has_pending;
+    let can_redo = !has_pending && app.session().redo_depth() > 0;
     let reason_if = |cond: bool, msg: &'static str| (!cond).then_some(if modal_enabled { msg } else { "modal dialog is active" });
 
     // Fixed universal left anchors (`+ New`, `Undo`, `Redo`).

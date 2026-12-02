@@ -1707,6 +1707,18 @@ impl<'a, State> EguiHumanPathDriver<'a, State> {
         self.last_dispatch_menu_rects.iter().filter_map(|frame| frame.get(widget_id).copied()).collect()
     }
 
+    /// Advance simulated time by `dt_sec` seconds and settle any follow-up repaint frames (`R17.10`).
+    pub fn advance_time(&mut self, dt_sec: f64) {
+        self.last_dispatch_menu_rects.clear();
+        self.step_events(Vec::new(), dt_sec.max(0.0));
+        for _ in 0..MAX_SETTLE_FRAMES {
+            if !self.last_immediate_repaint {
+                break;
+            }
+            self.step_events(Vec::new(), 1.0 / 60.0);
+        }
+    }
+
     /// Run a single `egui` frame with `events`, advancing simulation time by `1/60s`, and settle follow-ups.
     pub fn dispatch_events(&mut self, events: Vec<Event>) {
         let t0 = std::time::Instant::now();

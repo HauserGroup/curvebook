@@ -24,6 +24,7 @@ mod audit_r2_s10;
 mod audit_w1_sec13_01;
 mod audit_w1_sec18_01_export;
 mod audit_w1_sec18_modals;
+mod buffered_studio_edits;
 mod cjk_rtl_hidpi_desktop_qa;
 mod control_auth_and_panic;
 mod descriptive_custom_percentile_ui;

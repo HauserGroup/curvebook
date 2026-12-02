@@ -7,6 +7,7 @@ mod common;
 mod audit_p8_sec19;
 mod audit_r2_desktop_host;
 mod audit_w1_sec19_s1;
+mod buffered_studio_edits;
 mod cli_startup_flags;
 mod gap_desktop_fixes;
 mod r15_1_host_backend;

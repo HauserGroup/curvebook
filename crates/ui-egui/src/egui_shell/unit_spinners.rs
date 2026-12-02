@@ -108,6 +108,9 @@ pub struct ScrubUnitFieldState {
     pub editing: bool,
     pub draft_text: String,
     pub dragging: bool,
+    /// `true` while buffered keyboard arrow stepping is active (`R17.10`, `#125`).
+    /// The widget owns no timer; callers own pause timing and boundary flushes.
+    pub stepping: bool,
     pub drag_anchor_value: f64,
     pub drag_current_value: f64,
     pub drag_accum_dx_pt: f32,
@@ -129,6 +132,7 @@ impl ScrubUnitFieldState {
             editing: false,
             draft_text: String::new(),
             dragging: false,
+            stepping: false,
             drag_anchor_value: 0.0,
             drag_current_value: 0.0,
             drag_accum_dx_pt: 0.0,
@@ -136,9 +140,14 @@ impl ScrubUnitFieldState {
         }
     }
 
-    /// Reset transient draft when an external model value changes outside active drag/text editing.
+    /// Clear buffered keyboard stepping state after an external flush or cancel.
+    pub const fn clear_stepping(&mut self) {
+        self.stepping = false;
+    }
+
+    /// Reset transient draft when an external model value changes outside active drag/text/step editing.
     pub fn sync_external(&mut self, value: f64) {
-        if !self.editing && !self.dragging {
+        if !self.editing && !self.dragging && !self.stepping {
             self.drag_anchor_value = value;
             self.drag_current_value = value;
         }
@@ -158,6 +167,9 @@ pub struct ScrubUnitFieldConfig<'a> {
     pub enabled: bool,
     pub disabled_reason: Option<&'a str>,
     pub allow_unit_switch: bool,
+    /// Opt-in buffered keyboard arrow stepping (`R17.10`, `#125`). Defaults to `false` so
+    /// non-live modal/preferences spinners keep immediate local stepping.
+    pub buffer_keyboard_steps: bool,
     pub z_layer: ZLayer,
 }
 
@@ -176,6 +188,7 @@ impl<'a> ScrubUnitFieldConfig<'a> {
             enabled: true,
             disabled_reason: None,
             allow_unit_switch: true,
+            buffer_keyboard_steps: false,
             z_layer: ZLayer::ModalDialog,
         }
     }
@@ -187,9 +200,14 @@ pub struct ScrubUnitFieldOutput {
     pub response: egui::Response,
     pub display_value: f64,
     pub display_unit: ScrubUnitKind,
-    /// `Some(value)` strictly once on drag release, `Enter`, focus-loss, or discrete arrow step
-    /// (never during active pointer drag).
+    /// `Some(value)` strictly once on drag release, `Enter`/`Space`, focus-loss, or unbuffered
+    /// discrete arrow step (never during active pointer drag or buffered arrow stepping).
     pub committed_value: Option<f64>,
+    /// `Some(value)` when `buffer_keyboard_steps` is enabled and an arrow step updated the
+    /// live display value this frame without committing yet.
+    pub pending_step_value: Option<f64>,
+    /// `true` when `Escape` cancelled an active buffered keyboard step burst this frame.
+    pub step_cancelled: bool,
 }
 
 /// Render a clean-room horizontal drag-to-scrub & text-editable unit spinner with single-commit buffering.
@@ -205,6 +223,7 @@ struct ScrubChipBounds {
     chip_w: f32,
     unit_w: f32,
     focus_edit_flag: Id,
+    focus_chip_flag: Id,
 }
 
 fn render_scrub_text_editor(
@@ -238,6 +257,8 @@ fn render_scrub_text_editor(
     if escape_pressed {
         state.editing = false;
         state.draft_text.clear();
+        ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_chip_flag, true));
+        ui.ctx().request_repaint();
     } else if enter_pressed || edit.lost_focus() {
         if let Some((parsed_val, typed_unit)) = parse_scrub_text_input(&state.draft_text, state.unit, preset) {
             let converted = match typed_unit {
@@ -252,9 +273,14 @@ fn render_scrub_text_editor(
             }
         }
         state.editing = false;
+        if enter_pressed {
+            ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_chip_flag, true));
+            ui.ctx().request_repaint();
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_scrub_value_chip(
     ui: &mut Ui,
     bounds: &ScrubChipBounds,
@@ -263,10 +289,17 @@ fn render_scrub_value_chip(
     tokens: &Tokens,
     state: &mut ScrubUnitFieldState,
     committed_value: &mut Option<f64>,
+    pending_step_value: &mut Option<f64>,
+    step_cancelled: &mut bool,
 ) {
     let m = tokens.metrics;
     let formatted = format_display_number(bounds.active_display, bounds.decimals, preset);
     let (chip_rect, val_btn) = ui.allocate_exact_size(Vec2::new(bounds.chip_w, m.min_hit_target_pt), Sense::click_and_drag());
+    let just_focused = cfg.enabled && ui.ctx().data(|d| d.get_temp::<bool>(bounds.focus_chip_flag)).unwrap_or(false);
+    if just_focused {
+        val_btn.request_focus();
+        ui.ctx().data_mut(|d| d.remove::<bool>(bounds.focus_chip_flag));
+    }
     let chip_bg = if !cfg.enabled {
         tokens.panel_bg
     } else if state.dragging {
@@ -278,14 +311,14 @@ fn render_scrub_value_chip(
     };
     let chip_border = if !cfg.enabled {
         tokens.divider
-    } else if state.dragging || val_btn.has_focus() {
+    } else if state.dragging || state.stepping || val_btn.has_focus() {
         tokens.focus_ring
     } else if val_btn.hovered() {
         tokens.text_muted
     } else {
         tokens.input_border
     };
-    let stroke_w = if cfg.enabled && (state.dragging || val_btn.has_focus()) { m.stroke_focus_pt } else { m.stroke_thin_pt };
+    let stroke_w = if cfg.enabled && (state.dragging || state.stepping || val_btn.has_focus()) { m.stroke_focus_pt } else { m.stroke_thin_pt };
     let r_md = CornerRadius::same(m.radius_md);
     ui.painter().rect_filled(chip_rect, r_md, chip_bg);
     ui.painter().rect_stroke(chip_rect, r_md, Stroke::new(stroke_w, chip_border), egui::StrokeKind::Inside);
@@ -314,18 +347,45 @@ fn render_scrub_value_chip(
         }
         apply_drag_interaction(&val_btn, ui, cfg, bounds, state, committed_value);
 
-        if val_btn.clicked() && !state.dragging {
+        let has_chip_focus = val_btn.has_focus() || just_focused;
+        let kb_activate = has_chip_focus && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
+        if val_btn.clicked() && !kb_activate && !state.dragging {
+            state.stepping = false;
             state.editing = true;
             state.draft_text = formatted;
             ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
-        } else if val_btn.has_focus() {
-            handle_chip_keyboard(ui, bounds, &cfg, preset, state, committed_value);
+        } else if has_chip_focus && !val_btn.lost_focus() {
+            handle_chip_keyboard(ui, bounds, &cfg, preset, state, committed_value, pending_step_value, step_cancelled);
+        } else if state.stepping {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                state.drag_current_value = state.drag_anchor_value;
+                state.stepping = false;
+                *step_cancelled = true;
+            } else {
+                state.stepping = false;
+                let finalized = state.drag_current_value.clamp_or_lo(bounds.min_val, bounds.max_val);
+                if (finalized - bounds.clamped_in).abs() > 1e-9 {
+                    state.last_committed_value = Some(finalized);
+                    *committed_value = Some(finalized);
+                }
+            }
+        }
+        if has_chip_focus && !val_btn.lost_focus() && !state.editing {
+            // Lock arrow keys (and Escape while stepping) onto this chip for the next frame so
+            // egui's directional focus navigation does not steal focus mid-burst (`R17.10`, `#125`).
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    val_btn.id,
+                    egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: state.stepping },
+                );
+            });
         }
     } else if let Some(reason) = cfg.disabled_reason {
         val_btn.on_hover_text(reason);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_chip_keyboard(
     ui: &Ui,
     bounds: &ScrubChipBounds,
@@ -333,27 +393,78 @@ fn handle_chip_keyboard(
     preset: &LocalePreset,
     state: &mut ScrubUnitFieldState,
     committed_value: &mut Option<f64>,
+    pending_step_value: &mut Option<f64>,
+    step_cancelled: &mut bool,
 ) {
-    let step_dir = if ui.input(|i| i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::ArrowRight)) {
-        1.0
-    } else if ui.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowLeft)) {
-        -1.0
-    } else {
-        0.0
-    };
-    if step_dir != 0.0 {
-        let factor = if ui.input(|i| i.modifiers.shift) { 0.2 } else { 2.0 };
-        let next = (bounds.clamped_in + step_dir * cfg.step_per_pt.max(1e-6) * factor).clamp_or_lo(bounds.min_val, bounds.max_val);
+    let mut total_step = 0.0_f64;
+    let mut had_arrow = false;
+    ui.input_mut(|i| {
+        i.events.retain(|ev| {
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev
+                && !modifiers.ctrl
+                && !modifiers.command
+                && !modifiers.mac_cmd
+                && !modifiers.alt
+            {
+                let dir = match key {
+                    Key::ArrowUp | Key::ArrowRight => 1.0,
+                    Key::ArrowDown | Key::ArrowLeft => -1.0,
+                    _ => 0.0,
+                };
+                if dir != 0.0 {
+                    had_arrow = true;
+                    total_step += dir * if modifiers.shift { 0.2 } else { 2.0 };
+                    return false;
+                }
+            }
+            true
+        });
+    });
+
+    if !cfg.buffer_keyboard_steps {
+        if had_arrow {
+            let next = (bounds.clamped_in + total_step * cfg.step_per_pt.max(1e-6)).clamp_or_lo(bounds.min_val, bounds.max_val);
+            state.drag_current_value = next;
+            state.last_committed_value = Some(next);
+            *committed_value = Some(next);
+        } else if ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)) {
+            state.editing = true;
+            state.draft_text = format_display_number(bounds.clamped_in, bounds.decimals, preset);
+            ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
+        }
+        return;
+    }
+
+    if had_arrow {
+        if !state.stepping {
+            state.drag_anchor_value = bounds.clamped_in;
+            state.drag_current_value = bounds.clamped_in;
+            state.stepping = true;
+        }
+        let next = (state.drag_current_value + total_step * cfg.step_per_pt.max(1e-6)).clamp_or_lo(bounds.min_val, bounds.max_val);
         state.drag_current_value = next;
-        state.last_committed_value = Some(next);
-        *committed_value = Some(next);
-    } else if ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)) {
+        *pending_step_value = Some(next);
+    } else if state.stepping {
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            state.drag_current_value = state.drag_anchor_value;
+            state.stepping = false;
+            *step_cancelled = true;
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::Space)) {
+            state.stepping = false;
+            let finalized = state.drag_current_value.clamp_or_lo(bounds.min_val, bounds.max_val);
+            if (finalized - bounds.clamped_in).abs() > 1e-9 {
+                state.last_committed_value = Some(finalized);
+                *committed_value = Some(finalized);
+            }
+        }
+    } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::Space)) {
         state.editing = true;
         state.draft_text = format_display_number(bounds.clamped_in, bounds.decimals, preset);
         ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_scrub_unit_badge(
     ui: &mut Ui,
     bounds: &ScrubChipBounds,
@@ -362,6 +473,7 @@ fn render_scrub_unit_badge(
     tokens: &Tokens,
     state: &mut ScrubUnitFieldState,
     committed_value: &mut Option<f64>,
+    pending_step_value: &mut Option<f64>,
 ) -> bool {
     let m = tokens.metrics;
     let mut converted = false;
@@ -403,6 +515,9 @@ fn render_scrub_unit_badge(
             if let Some(prev_commit) = *committed_value {
                 *committed_value = Some(prev.convert(prev_commit, next));
             }
+            if let Some(prev_pending) = *pending_step_value {
+                *pending_step_value = Some(prev.convert(prev_pending, next));
+            }
             state.unit = next;
             converted = true;
             if state.editing {
@@ -440,16 +555,44 @@ pub fn render_scrub_unit_field(
     let preset = LocalePreset::for_locale(tokens.locale);
     let decimals = cfg.decimals.min(6);
     let mut committed_value: Option<f64> = None;
+    let mut pending_step_value: Option<f64> = None;
+    let mut step_cancelled = false;
     let mut unit_switched_conversion = false;
-    let active_display = if state.dragging { state.drag_current_value } else { clamped_in };
+
+    if !cfg.enabled && state.stepping {
+        state.stepping = false;
+        let finalized = state.drag_current_value.clamp_or_lo(min_val, max_val);
+        if (finalized - clamped_in).abs() > 1e-9 {
+            state.last_committed_value = Some(finalized);
+            committed_value = Some(finalized);
+        }
+    }
+
+    let active_display = if state.dragging || state.stepping { state.drag_current_value } else { committed_value.unwrap_or(clamped_in) };
 
     let focus_edit_flag = Id::unique(("scrub_unit_request_focus", cfg.widget_id));
+    let focus_chip_flag = Id::unique(("scrub_unit_request_chip_focus", cfg.widget_id));
     let avail_w = ui.available_width().max(110.0);
     let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
     let row_top = ui.cursor().top();
     if !state.editing && !state.dragging && (row_top >= vis_clip.bottom() || row_top + row_h <= vis_clip.top()) {
+        if state.stepping {
+            state.stepping = false;
+            let finalized = state.drag_current_value.clamp_or_lo(min_val, max_val);
+            if (finalized - clamped_in).abs() > 1e-9 {
+                state.last_committed_value = Some(finalized);
+                committed_value = Some(finalized);
+            }
+        }
         let (_, resp) = ui.allocate_exact_size(Vec2::new(avail_w, row_h), Sense::hover());
-        return ScrubUnitFieldOutput { response: resp, display_value: clamped_in, display_unit: state.unit, committed_value: None };
+        return ScrubUnitFieldOutput {
+            response: resp,
+            display_value: committed_value.unwrap_or(clamped_in),
+            display_unit: state.unit,
+            committed_value,
+            pending_step_value: None,
+            step_cancelled: false,
+        };
     }
     let has_unit_widget = (state.unit.is_length() && cfg.allow_unit_switch) || !state.unit.suffix().is_empty();
     let unit_w = if state.unit.is_length() && cfg.allow_unit_switch {
@@ -477,7 +620,7 @@ pub fn render_scrub_unit_field(
         let chosen_chip = (avail_w - chosen_label - m.space_sm - unit_slot).max(min_chip);
         (chosen_label, chosen_chip)
     };
-    let bounds = ScrubChipBounds { min_val, max_val, active_display, clamped_in, decimals, chip_w, unit_w, focus_edit_flag };
+    let bounds = ScrubChipBounds { min_val, max_val, active_display, clamped_in, decimals, chip_w, unit_w, focus_edit_flag, focus_chip_flag };
 
     let resp = ui
         .allocate_ui_with_layout(Vec2::new(avail_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -500,6 +643,7 @@ pub fn render_scrub_unit_field(
                 }
                 apply_drag_interaction(&label_btn, ui, cfg, &bounds, state, &mut committed_value);
                 if cfg.enabled && label_btn.clicked() && !state.dragging {
+                    state.stepping = false;
                     state.editing = true;
                     state.draft_text = format_display_number(bounds.active_display, bounds.decimals, &preset);
                     ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
@@ -510,22 +654,25 @@ pub fn render_scrub_unit_field(
             if state.editing && cfg.enabled {
                 render_scrub_text_editor(ui, &bounds, &cfg, &preset, tokens, state, &mut committed_value);
             } else {
-                render_scrub_value_chip(ui, &bounds, cfg, &preset, tokens, state, &mut committed_value);
+                render_scrub_value_chip(ui, &bounds, cfg, &preset, tokens, state, &mut committed_value, &mut pending_step_value, &mut step_cancelled);
             }
 
             if has_unit_widget {
                 ui.add_space(gap);
-                unit_switched_conversion = render_scrub_unit_badge(ui, &bounds, &cfg, &preset, tokens, state, &mut committed_value);
+                unit_switched_conversion =
+                    render_scrub_unit_badge(ui, &bounds, &cfg, &preset, tokens, state, &mut committed_value, &mut pending_step_value);
             }
         })
         .response;
 
-    let display_after = if state.dragging || unit_switched_conversion { state.drag_current_value } else { committed_value.unwrap_or(clamped_in) };
+    let display_after =
+        if state.dragging || state.stepping || unit_switched_conversion { state.drag_current_value } else { committed_value.unwrap_or(clamped_in) };
     let val_json = json!({
         "value": display_after,
         "unit": state.unit.suffix(),
         "dragging": state.dragging,
         "editing": state.editing,
+        "stepping": state.stepping,
     });
     let mut final_resp = resp;
     if !cfg.enabled {
@@ -557,14 +704,22 @@ pub fn render_scrub_unit_field(
         );
     }
 
-    ScrubUnitFieldOutput { response: final_resp, display_value: display_after, display_unit: state.unit, committed_value }
+    ScrubUnitFieldOutput {
+        response: final_resp,
+        display_value: display_after,
+        display_unit: state.unit,
+        committed_value,
+        pending_step_value,
+        step_cancelled,
+    }
 }
 
 /// Convenience wrapper over [`render_scrub_unit_field`] when the underlying model value and
 /// `[min_pt, max_pt]` bounds are stored canonically in typographic points (`pt`).
 ///
 /// Displays and edits values in `state.unit` (`pt` / `mm` / `in`) and converts any finalized
-/// `committed_value` back into points (`pt`) for single-commit `PendingUiIntents` updates.
+/// `committed_value` and `pending_step_value` back into points (`pt`) for single-commit
+/// `PendingUiIntents` updates.
 pub fn render_scrub_length_pt_field(
     ui: &mut Ui,
     value_pt: f64,
@@ -588,6 +743,10 @@ pub fn render_scrub_length_pt_field(
     if let Some(committed_in_unit) = out.committed_value {
         let clamped_pt = out.display_unit.to_points(committed_in_unit).clamp_or_lo(min_pt, max_pt);
         out.committed_value = Some(clamped_pt);
+    }
+    if let Some(pending_in_unit) = out.pending_step_value {
+        let clamped_pt = out.display_unit.to_points(pending_in_unit).clamp_or_lo(min_pt, max_pt);
+        out.pending_step_value = Some(clamped_pt);
     }
     out
 }
@@ -615,10 +774,12 @@ fn apply_drag_interaction(
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
     if resp.drag_started() {
+        let start_val = if state.stepping { state.drag_current_value.clamp_or_lo(min_val, max_val) } else { clamped_in };
+        state.stepping = false;
         state.dragging = true;
         state.editing = false;
-        state.drag_anchor_value = clamped_in;
-        state.drag_current_value = clamped_in;
+        state.drag_anchor_value = start_val;
+        state.drag_current_value = start_val;
         state.drag_accum_dx_pt = 0.0;
     }
     if state.dragging && resp.dragged() {
@@ -726,6 +887,7 @@ mod tests {
             enabled: true,
             disabled_reason: None,
             allow_unit_switch: true,
+            buffer_keyboard_steps: false,
             z_layer: ZLayer::Workspace,
         };
 
@@ -777,5 +939,120 @@ mod tests {
         if let Some(pt_val) = committed_pt {
             assert!((pt_val - 72.0).abs() < 1e-6, "committed pt must preserve 72.0 pt, got {pt_val}");
         }
+    }
+
+    #[test]
+    fn buffered_keyboard_steps_count_multi_press_shift_enter_space_escape_and_focus_loss() {
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
+        let cfg = ScrubUnitFieldConfig {
+            command_id: Some("graph.setSeries"),
+            step_per_pt: 0.5,
+            decimals: 1,
+            allow_unit_switch: false,
+            buffer_keyboard_steps: true,
+            z_layer: ZLayer::Workspace,
+            ..ScrubUnitFieldConfig::new("test.buffered_size", "Size", 1.0, 24.0)
+        };
+
+        let run_frame = |ctx: &egui::Context, val: f64, st: &mut ScrubUnitFieldState, c: ScrubUnitFieldConfig<'_>, events: Vec<egui::Event>| {
+            let mut meta = FrameInspectMeta::default();
+            let mut out_opt = None;
+            let mut leftover_keys = Vec::new();
+            ctx.run_ui(
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 80.0))), events, ..Default::default() },
+                |ui| {
+                    // Add a dummy focusable button at the end so Tab can move focus away.
+                    out_opt = Some(render_scrub_unit_field(ui, val, st, c, &tokens, &mut meta));
+                    let _ = ui.button("After");
+                    leftover_keys = ui.input(|i| {
+                        i.events
+                            .iter()
+                            .filter_map(|e| match e {
+                                egui::Event::Key { key, pressed: true, .. } => Some(*key),
+                                _ => None,
+                            })
+                            .collect()
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+            (out_opt.expect("output"), leftover_keys)
+        };
+
+        let key_press = |key: Key, modifiers: egui::Modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+
+        // Focus the value chip via Tab (label_btn then val_btn).
+        let _ = run_frame(&ctx, 6.0, &mut state, cfg, Vec::new());
+        let _ = run_frame(&ctx, 6.0, &mut state, cfg, vec![key_press(Key::Tab, egui::Modifiers::NONE)]);
+        let _ = run_frame(&ctx, 6.0, &mut state, cfg, vec![key_press(Key::Tab, egui::Modifiers::NONE)]);
+
+        // Multi-event in one frame: 2x ArrowUp (2.0 each) + 1x Shift+ArrowUp (0.2) = 4.2 * 0.5 = +2.1 -> 8.1.
+        let (out1, leftover1) = run_frame(
+            &ctx,
+            6.0,
+            &mut state,
+            cfg,
+            vec![
+                key_press(Key::ArrowUp, egui::Modifiers::NONE),
+                key_press(Key::ArrowUp, egui::Modifiers::NONE),
+                key_press(Key::ArrowUp, egui::Modifiers::SHIFT),
+            ],
+        );
+        assert!(state.stepping, "buffered arrow burst must set stepping=true");
+        assert!(out1.committed_value.is_none(), "buffered arrow burst must not commit yet");
+        assert!((out1.pending_step_value.expect("pending step") - 8.1).abs() < 1e-6);
+        assert!((out1.display_value - 8.1).abs() < 1e-6);
+        assert!(leftover1.is_empty(), "arrow keys must be consumed");
+
+        // Enter mid-burst consumes Key::Enter, commits once, and does not open text edit.
+        let (out2, leftover2) = run_frame(&ctx, 6.0, &mut state, cfg, vec![key_press(Key::Enter, egui::Modifiers::NONE)]);
+        assert!(!state.stepping && !state.editing);
+        assert!((out2.committed_value.expect("commit on Enter") - 8.1).abs() < 1e-6);
+        assert!(leftover2.is_empty(), "Enter must be consumed mid-burst");
+
+        // Space mid-burst also consumes Key::Space and commits once without entering text edit.
+        let (out3, _) = run_frame(&ctx, 8.1, &mut state, cfg, vec![key_press(Key::ArrowUp, egui::Modifiers::NONE)]);
+        assert!(state.stepping && out3.committed_value.is_none());
+        let (out4, leftover4) = run_frame(&ctx, 8.1, &mut state, cfg, vec![key_press(Key::Space, egui::Modifiers::NONE)]);
+        assert!(!state.stepping && !state.editing);
+        assert!((out4.committed_value.expect("commit on Space") - 9.1).abs() < 1e-6);
+        assert!(leftover4.is_empty(), "Space must be consumed mid-burst");
+
+        // Escape mid-burst consumes Key::Escape, reverts display to anchor, sets step_cancelled=true, 0 commits.
+        let _ = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::ArrowUp, egui::Modifiers::NONE)]);
+        assert!(state.stepping);
+        let (out5, leftover5) = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::Escape, egui::Modifiers::NONE)]);
+        assert!(!state.stepping);
+        assert!(out5.step_cancelled);
+        assert!(out5.committed_value.is_none());
+        assert!((out5.display_value - 9.1).abs() < 1e-6);
+        assert!(leftover5.is_empty(), "Escape must be consumed mid-burst");
+
+        // Stepping back to anchor + Enter commits nothing (no-op).
+        // Focus stays on value chip after Escape because focus lock captured Escape mid-burst.
+        let _ = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::ArrowUp, egui::Modifiers::NONE)]);
+        let _ = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::ArrowDown, egui::Modifiers::NONE)]);
+        let (out6, _) = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::Enter, egui::Modifiers::NONE)]);
+        assert!(!state.stepping && out6.committed_value.is_none());
+
+        // Focus loss (Tab away) mid-burst commits once.
+        let _ = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::ArrowUp, egui::Modifiers::NONE)]);
+        assert!(state.stepping);
+        let (out7, _) = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::Tab, egui::Modifiers::NONE)]);
+        assert!(!state.stepping);
+        assert!((out7.committed_value.expect("commit on focus loss") - 10.1).abs() < 1e-6);
+
+        // Unbuffered default (`buffer_keyboard_steps: false`) commits immediately on arrow press.
+        let mut unbuf_state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
+        let unbuf_cfg = ScrubUnitFieldConfig { buffer_keyboard_steps: false, ..cfg };
+        let ctx2 = egui::Context::default();
+        let _ = run_frame(&ctx2, 5.0, &mut unbuf_state, unbuf_cfg, Vec::new());
+        let _ = run_frame(&ctx2, 5.0, &mut unbuf_state, unbuf_cfg, vec![key_press(Key::Tab, egui::Modifiers::NONE)]);
+        let _ = run_frame(&ctx2, 5.0, &mut unbuf_state, unbuf_cfg, vec![key_press(Key::Tab, egui::Modifiers::NONE)]);
+        let (out_unbuf, _) = run_frame(&ctx2, 5.0, &mut unbuf_state, unbuf_cfg, vec![key_press(Key::ArrowUp, egui::Modifiers::NONE)]);
+        assert!(!unbuf_state.stepping);
+        assert!((out_unbuf.committed_value.expect("immediate commit when unbuffered") - 6.0).abs() < 1e-6);
     }
 }

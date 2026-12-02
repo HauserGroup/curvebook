@@ -70,6 +70,7 @@ fn gwf_18_format_axes_major_tick_interval_and_minor_ticks() -> TestRes {
     scroll_inspector_to(&mut driver, "inspector.graph.axes.minor_ticks_per_interval")?;
     set_textbox_and_commit(&mut driver, "inspector.graph.axes.minor_ticks_per_interval", "8")?;
     click_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    driver.advance_time(0.6);
 
     let gs = driver.state().app.document().graph_sheet(&gid).ok_or("missing graph after commit")?;
     assert_eq!((gs.spec.y_axis.segments[0].major_tick_interval, gs.spec.y_axis.segments[0].minor_ticks_per_interval), (Some(5.0), 9));
