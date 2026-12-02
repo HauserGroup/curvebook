@@ -80,26 +80,7 @@ impl Drop for TempDirGuard {
     }
 }
 
-/// Assert that finite `actual` and `expected` agree within absolute tolerance `tol`.
-#[track_caller]
-#[allow(clippy::panic)]
-pub fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
-    let diff = (actual - expected).abs();
-    if !actual.is_finite() || !expected.is_finite() || diff > tol {
-        panic!("{label}: expected {expected:.15e} +/- {tol:.2e}, got {actual:.15e} (diff={diff:.3e})");
-    }
-}
-
-/// Assert that finite `actual` and `expected` agree within relative tolerance `rel_tol * |expected|`.
-#[track_caller]
-#[allow(clippy::panic)]
-pub fn assert_rel_close(actual: f64, expected: f64, rel_tol: f64, label: &str) {
-    let diff = (actual - expected).abs();
-    let limit = rel_tol * expected.abs();
-    if !actual.is_finite() || !expected.is_finite() || diff > limit {
-        panic!("{label}: expected {expected:.15e} (rel_tol={rel_tol:.2e}), got {actual:.15e} (diff={diff:.3e})");
-    }
-}
+pub use crate::metrics::{assert_close, assert_rel_close};
 
 /// Locate an external CLI tool on `PATH` (with a macOS `/Library/TeX/texbin` fallback for TeX engines).
 #[must_use]

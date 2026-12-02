@@ -1,35 +1,27 @@
-//! Consolidated regression, security/DoS overflow guard, and D1 reference-oracle tests for
-//! categorical/contingency/parts-of-whole, kappa, ROC, and power analyses.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! Contingency tables, Fisher/Boschloo/CSM/Barnard exact tests, McNemar, Cohen's kappa,
+//! Altman NNT, exact binomial, and parts-of-whole regression & overflow-guard tests.
 
-use curvebook_math::SafeClamp;
-use std::f64::consts::PI;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
-
+use crate::common::{
+    assert_all_sheet_numbers_finite, assert_close, cell_num, cell_p, col_sheet, contingency_sheet, parts_multi_sheet, parts_sheet, row_cell,
+    run_kind, run_kind_sel, scalar, scalar_ds, scalar_opt, tab_by_id,
+};
 use curvebook_doc::{
-    AnalysisKind, ChecklistStatus, ContingencyMethod, ContingencySpec, KappaWeighting, PowerAnalysisSpec, ResultCell, RocCiMethod, RocSpec, TableKind,
+    AnalysisKind, AnalysisSpec, ChecklistStatus, CiBound, ContingencyMethod, ContingencySpec, KappaWeighting, ResultCell, ResultTabKind, SheetId,
+    TableKind,
 };
 use curvebook_math::dist::norm_sf;
 use curvebook_math::rng::DeterministicRng;
-use curvebook_math::{ConfidenceLevel, MathError};
+use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
 use curvebook_stats::StatsError;
 use curvebook_stats::categorical::{
-    BarnardOrdering, analyze_2x2_ratios, analyze_contingency, baptista_pike_or_ci, barnard_exact_2x2_with_ordering, clopper_pearson_ci,
-    cochran_armitage_trend, cohens_kappa, exact_binomial_test, fisher_exact_2x2, fisher_exact_rxc, fleiss_kappa, mcnemar_detailed, mcnemar_test,
+    BarnardOrdering, NntKind, agresti_coull_ci, altman_nnt_from_rd, analyze_2x2_ratios, analyze_contingency, baptista_pike_or_ci,
+    barnard_exact_2x2_with_ordering, clopper_pearson_ci, cochran_armitage_trend, cohens_kappa, exact_binomial_test, fisher_exact_2x2,
+    fisher_exact_rxc, fleiss_kappa, mcnemar_detailed, mcnemar_test, wilson_score_ci,
 };
-use curvebook_stats::power::{
-    CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily, TailMode,
-    TwoProportionsMethod, compute_power_curve, compute_sensitivity_table, solve_power,
-};
-use curvebook_stats::roc::{compare_roc_delong_paired, roc_curve_analysis};
 use curvebook_testkit::assert_rel_close;
-
-use crate::common::{
-    assert_all_sheet_numbers_finite, assert_close, cell_num, cell_p, col_sheet, contingency_sheet, parts_multi_sheet, parts_sheet, run_kind,
-    run_kind_sel, scalar, scalar_ds, scalar_opt, tab_by_id,
-};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 fn run_with_timeout<F, R>(timeout: Duration, f: F) -> R
 where
@@ -42,11 +34,9 @@ where
     });
     rx.recv_timeout(timeout).expect("operation exceeded timeout (possible hang)")
 }
-
 fn ct_kind(method: ContingencyMethod) -> AnalysisKind {
     AnalysisKind::Contingency(ContingencySpec { method, ..Default::default() })
 }
-
 #[test]
 fn audit_security_categorical_overflow_hang_and_dos_guards() {
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -93,7 +83,6 @@ fn audit_security_categorical_overflow_hang_and_dos_guards() {
     assert!(matches!(fisher_exact_rxc(&[vec![1, 2], vec![3]]), Err(StatsError::Math(MathError::DimensionMismatch { expected: 2, actual: 1 }))));
     assert!((0.0..=0.01).contains(&fisher_exact_rxc(&[vec![10, 2, 1], vec![2, 10, 2], vec![1, 2, 10]]).unwrap()));
 }
-
 #[test]
 fn audit_security_mcnemar_contingency_and_proportion_overflow_guards() {
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -113,7 +102,6 @@ fn audit_security_mcnemar_contingency_and_proportion_overflow_guards() {
     assert_close(mc_chi2, 144.0 / 23.0, 1e-12, "McNemar chi2");
     assert_close(mc_p, 89_104.0 / 8_388_608.0, 1e-12, "McNemar exact p");
 }
-
 #[test]
 fn audit_security_contingency_ratios_kappa_and_binomial_overflow_guards() {
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -175,7 +163,6 @@ fn audit_security_contingency_ratios_kappa_and_binomial_overflow_guards() {
         Err(StatsError::Math(MathError::DimensionMismatch { expected: 2, actual: 1 }))
     ));
 }
-
 #[test]
 fn audit_17_18_22_88_89_contingency_parts_boschloo_csm_and_baptista_pike() {
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -235,7 +222,6 @@ fn audit_17_18_22_88_89_contingency_parts_boschloo_csm_and_baptista_pike() {
     .unwrap();
     assert_all_sheet_numbers_finite(&bp_sh, "BP zero cell");
 }
-
 #[test]
 fn audit_22_contingency_method_df_yates_label_and_no_silent_fallback() {
     // 3. Method-specific df, Yates label (#22), & no silent chi-square fallback (R1-S02-02).
@@ -272,7 +258,6 @@ fn audit_22_contingency_method_df_yates_label_and_no_silent_fallback() {
     assert_eq!(f7.tabs[0].row_labels[0], "Fisher's exact test (Monte Carlo)");
     assert_eq!(scalar_opt(&f7, "Fisher's exact Monte Carlo draws", None), Some(10_000.0));
 }
-
 #[test]
 fn audit_88_89_parts_of_whole_and_extreme_tail_boschloo_csm() {
     // 4. PartsOfWhole method compatibility, G2 dispatch, G^2 clamp, structural zero df, integer & multi-series (#88/#89/FA-SEC05-01/R2-S02-12).
@@ -368,7 +353,6 @@ fn audit_88_89_parts_of_whole_and_extreme_tail_boschloo_csm() {
     assert!(bp.statistic > 0.0 && bn.statistic < 0.0);
     assert_close(bp.statistic, -bn.statistic, 1e-12, "Barnard signed Z");
 }
-
 #[test]
 fn audit_90_kappa_se_coverage_pe_one_and_erfc_tail() {
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -505,344 +489,6 @@ fn audit_90_kappa_se_coverage_pe_one_and_erfc_tail() {
     assert!((se_sum / 3_000.0 - emp_sd).abs() < 0.1 * emp_sd);
     assert!((0.925..=0.975).contains(&(cov as f64 / 3_000.0)) && (cov0 as f64 / 3_000.0) < 0.88);
 }
-
-#[test]
-fn audit_38_roc_single_subject_separation_and_paired_delong() {
-    let conf = ConfidenceLevel::DEFAULT_95;
-    let c10: Vec<f64> = (1..=10).map(f64::from).collect();
-    assert!(matches!(
-        roc_curve_analysis(&c10, &[9.5], RocCiMethod::DeLong, conf),
-        Err(StatsError::InsufficientSampleSize { required: 2, actual: 1, .. })
-    ));
-    assert!(matches!(
-        roc_curve_analysis(&[9.5], &c10, RocCiMethod::DeLong, conf),
-        Err(StatsError::InsufficientSampleSize { required: 2, actual: 1, .. })
-    ));
-    let roc_sh = col_sheet("roc1", &[("Ctrl", &c10), ("Case", &[9.5])]);
-    assert!(matches!(
-        run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec::default())),
-        Err(StatsError::InsufficientSampleSize { required: 2, actual: 1, .. })
-    ));
-
-    let hm = roc_curve_analysis(&c10, &[9.5], RocCiMethod::HanleyMcNeil, conf).unwrap();
-    assert_close(hm.auc, 0.9, 1e-12, "HM single-case AUC");
-    assert_close(hm.p_value_vs_05, 4.0 / 11.0, 1e-12, "HM exact MW P");
-    assert!(hm.se > 0.2 && hm.ci.0 < 0.5 && hm.ci.1 > 0.5);
-    assert!(roc_curve_analysis(&[10.0], &c10, RocCiMethod::HanleyMcNeil, conf).unwrap().p_value_vs_05 >= 0.05);
-    // With n0 = 100 and 1 case, Hanley-McNeil delegates to exact Mann-Whitney U (uniform over
-    // 101 ranks: 4/101 at rank 100, 8/101 >= 0.05 at rank 98) rather than invalid Wald Z (~3.7e-12 / ~8.6e-5).
-    let c100: Vec<f64> = (1..=100).map(f64::from).collect();
-    assert_close(
-        roc_curve_analysis(&c100, &[99.5], RocCiMethod::HanleyMcNeil, conf).unwrap().p_value_vs_05,
-        4.0 / 101.0,
-        1e-12,
-        "HM exact MW P (n0=100, n1=1, rank 100)",
-    );
-    let hm_100_98 = roc_curve_analysis(&c100, &[97.5], RocCiMethod::HanleyMcNeil, conf).unwrap();
-    assert_close(hm_100_98.p_value_vs_05, 8.0 / 101.0, 1e-12, "HM exact MW P (n0=100, n1=1, rank 98)");
-    assert!(hm_100_98.p_value_vs_05 >= 0.05);
-    let hm_out = run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil })).unwrap();
-    assert!(scalar(&hm_out, "P value (vs. 0.5)") >= 0.05);
-    assert!(hm_out.checklist.iter().any(|c| c.assumption == "ROC small-sample inference" && c.status == ChecklistStatus::Warn));
-
-    // Perfect, reverse, and all-tied separation (R1-S02-03).
-    let (ctrl, case) = ([1.0, 2.0, 3.0, 4.0, 5.0], [10.0, 20.0, 30.0, 40.0, 50.0]);
-    for method in [RocCiMethod::DeLong, RocCiMethod::HanleyMcNeil] {
-        let sep = roc_curve_analysis(&ctrl, &case, method, conf).unwrap();
-        assert_close(sep.auc, 1.0, 1e-12, "sep AUC");
-        assert_close(sep.p_value_vs_05, 2.0 / 252.0, 1e-12, "sep MW P");
-        assert!(sep.ci.0 > 0.3 && sep.ci.0 < 1.0 && sep.ci.1 <= 1.0);
-        let rev = roc_curve_analysis(&case, &ctrl, method, conf).unwrap();
-        assert_close(rev.auc, 0.0, 1e-12, "rev AUC");
-        assert_close(rev.p_value_vs_05, 2.0 / 252.0, 1e-12, "rev MW P");
-        assert!(rev.ci.0 >= 0.0 && rev.ci.1 > 0.0 && rev.ci.1 < 0.7);
-    }
-    let tied = roc_curve_analysis(&[5.0; 5], &[5.0; 5], RocCiMethod::DeLong, conf).unwrap();
-    assert_close(tied.auc, 0.5, 1e-12, "tied AUC");
-    assert_close(tied.p_value_vs_05, 1.0, 1e-12, "tied P");
-    assert!(tied.ci.0 < 0.5 && tied.ci.1 > 0.5);
-
-    // Paired DeLong v10/v01 validation (RV-35).
-    let ra = roc_curve_analysis(&[1.0, 1.5, 2.0, 2.4, 3.0], &[2.2, 3.1, 3.8, 4.5, 5.2], RocCiMethod::DeLong, conf).unwrap();
-    let rb = roc_curve_analysis(&[1.0, 1.5, 2.0, 2.4, 3.0], &[2.0, 2.9, 3.9, 4.1, 5.5], RocCiMethod::DeLong, conf).unwrap();
-    assert!(compare_roc_delong_paired(&ra, &rb).is_ok());
-    let mut bad = rb.clone();
-    bad.delong_v10.pop();
-    assert!(matches!(compare_roc_delong_paired(&ra, &bad), Err(StatsError::DimensionMismatch { expected: 5, actual: 4 })));
-    let mut bad2 = ra.clone();
-    bad2.delong_v01.pop();
-    assert!(matches!(compare_roc_delong_paired(&bad2, &rb), Err(StatsError::DimensionMismatch { expected: 5, actual: 4 })));
-    let mut bad3 = rb.clone();
-    bad3.delong_v01.push(0.5);
-    assert!(matches!(compare_roc_delong_paired(&ra, &bad3), Err(StatsError::DimensionMismatch { expected: 5, actual: 6 })));
-    let mut bad4 = rb;
-    bad4.delong_v10[2] = f64::NAN;
-    assert!(matches!(compare_roc_delong_paired(&ra, &bad4), Err(StatsError::Math(MathError::DomainError { .. }))));
-}
-
-#[test]
-fn audit_41_power_cohens_h_welch_allocation_bounds_and_mde() {
-    // 1. Cohen's |h| <= pi & unreachable DetectableEffect (#41).
-    for bad_h in [5.0, -5.0, PI + 1e-6, -PI - 1e-6] {
-        let req = PowerAnalysisRequest::new(PowerTestFamily::TwoProportions)
-            .with_two_proportions_mode(TwoProportionsMethod::CohensH)
-            .with_effect(PowerEffectSpec::Standardized(bad_h));
-        assert!(matches!(solve_power(&req), Err(StatsError::InvalidParameter { name: "cohens_h", .. })));
-        assert!(matches!(
-            solve_power(&req.with_target(PowerSolveTarget::Power).with_sample_size(20.0)),
-            Err(StatsError::InvalidParameter { name: "cohens_h", .. })
-        ));
-    }
-    assert_close(
-        solve_power(
-            &PowerAnalysisRequest::new(PowerTestFamily::TwoProportions)
-                .with_two_proportions_mode(TwoProportionsMethod::CohensH)
-                .with_effect(PowerEffectSpec::Standardized(PI)),
-        )
-        .unwrap()
-        .effect_size,
-        PI,
-        1e-12,
-        "h=pi",
-    );
-    let unr = PowerAnalysisRequest::new(PowerTestFamily::TwoProportions)
-        .with_target(PowerSolveTarget::DetectableEffect)
-        .with_two_proportions_mode(TwoProportionsMethod::CohensH)
-        .with_sample_size(2.0)
-        .with_alpha(0.05)
-        .with_target_power(0.90);
-    assert!(matches!(solve_power(&unr), Err(StatsError::InvalidParameter { name: "target_power", .. })));
-    for dir in [OneSidedDirection::Greater, OneSidedDirection::Less] {
-        assert!(matches!(
-            solve_power(&unr.clone().with_tail(TailMode::OneSided(dir)).with_target_power(0.99)),
-            Err(StatsError::InvalidParameter { name: "target_power", .. })
-        ));
-    }
-    let ok_h = solve_power(&unr.with_sample_size(10.0)).unwrap();
-    assert!(ok_h.effect_size.abs() <= PI && ok_h.achieved_power >= 0.90 - 1e-9);
-
-    // 2. Welch unpaired t power R oracle & MDE round-trip (R2-S02-03).
-    let welch = solve_power(
-        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
-            .with_target(PowerSolveTarget::Power)
-            .with_sample_size(5.0)
-            .with_sample_size_group2(25.0)
-            .with_alpha(0.05)
-            .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 10.0, sd: 10.0, sd_group2: Some(1.0), within_pair_correlation: None }),
-    )
-    .unwrap();
-    assert_close(welch.actual_df.unwrap(), 4.016_013_322_658_279, 1e-10, "Welch df");
-    assert_close(welch.noncentrality_param, 2.233_835_258_044_689, 1e-10, "Welch ncp");
-    assert_close(welch.critical_value, 2.772_084_483_361_45, 1e-10, "Welch crit");
-    assert_close(welch.achieved_power, 0.401_502_1, 1e-6, "Welch power");
-    let wmde = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
-        .with_target(PowerSolveTarget::DetectableEffect)
-        .with_sample_size(8.0)
-        .with_sample_size_group2(20.0)
-        .with_alpha(0.05)
-        .with_target_power(0.80)
-        .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 0.0, sd: 8.0, sd_group2: Some(2.0), within_pair_correlation: None });
-    let wr = solve_power(&wmde).unwrap();
-    assert_close(
-        solve_power(&wmde.with_target(PowerSolveTarget::Power).with_effect(PowerEffectSpec::MeanDiffAndSd {
-            mean_diff: wr.raw_effect_size.unwrap(),
-            sd: 8.0,
-            sd_group2: Some(2.0),
-            within_pair_correlation: None,
-        }))
-        .unwrap()
-        .achieved_power,
-        0.80,
-        1e-9,
-        "Welch MDE",
-    );
-}
-
-#[test]
-fn audit_fa_sec05_08_power_one_sided_mde_and_bounds() {
-    // 3. One-sided MDE with target_power <= alpha (FA-SEC05-08) & SampleSize power <= alpha rejection (R2-S02-11).
-    for tp in [0.02, 0.05] {
-        for tail in [TailMode::OneSided(OneSidedDirection::Greater), TailMode::OneSided(OneSidedDirection::Less)] {
-            for fam in [
-                PowerTestFamily::OneSampleT,
-                PowerTestFamily::TwoSamplePairedT,
-                PowerTestFamily::TwoSampleUnpairedT,
-                PowerTestFamily::SimpleLinearRegression,
-            ] {
-                let r = solve_power(
-                    &PowerAnalysisRequest::new(fam)
-                        .with_target(PowerSolveTarget::DetectableEffect)
-                        .with_tail(tail)
-                        .with_alpha(0.05)
-                        .with_target_power(tp)
-                        .with_sample_size(20.0),
-                )
-                .unwrap();
-                assert_close(r.achieved_power, tp, 1e-7, "1-sided MDE tp<=alpha");
-            }
-            for cm in [
-                CorrelationPowerMethod::FisherZ,
-                CorrelationPowerMethod::FisherZWithTCrit,
-                CorrelationPowerMethod::ExactTTransform,
-                CorrelationPowerMethod::ConditionalSlopeT,
-            ] {
-                let r = solve_power(
-                    &PowerAnalysisRequest::new(PowerTestFamily::Correlation)
-                        .with_correlation_method(cm)
-                        .with_target(PowerSolveTarget::DetectableEffect)
-                        .with_tail(tail)
-                        .with_alpha(0.05)
-                        .with_target_power(tp)
-                        .with_sample_size(25.0),
-                )
-                .unwrap();
-                assert_close(r.achieved_power, tp, 1e-6, "Corr 1-sided MDE");
-            }
-            let rp1 = solve_power(
-                &PowerAnalysisRequest::new(PowerTestFamily::TwoProportions)
-                    .with_two_proportions_mode(TwoProportionsMethod::CohensH)
-                    .with_target(PowerSolveTarget::DetectableEffect)
-                    .with_tail(tail)
-                    .with_alpha(0.05)
-                    .with_target_power(tp)
-                    .with_sample_size(50.0),
-            )
-            .unwrap();
-            let rp2 = solve_power(
-                &PowerAnalysisRequest::new(PowerTestFamily::TwoProportions)
-                    .with_two_proportions_mode(TwoProportionsMethod::PooledNullUnpooledAlt)
-                    .with_effect(PowerEffectSpec::BaselineProportion { p1: 0.5 })
-                    .with_target(PowerSolveTarget::DetectableEffect)
-                    .with_tail(tail)
-                    .with_alpha(0.05)
-                    .with_target_power(tp)
-                    .with_sample_size(50.0),
-            )
-            .unwrap();
-            assert_close(rp1.achieved_power, tp, 1e-7, "2P h MDE");
-            assert_close(rp2.achieved_power, tp, 1e-7, "2P base MDE");
-        }
-    }
-    for fam in [PowerTestFamily::OneSampleT, PowerTestFamily::Correlation] {
-        assert!(matches!(
-            solve_power(
-                &PowerAnalysisRequest::new(fam)
-                    .with_target(PowerSolveTarget::DetectableEffect)
-                    .with_alpha(0.05)
-                    .with_target_power(0.02)
-                    .with_sample_size(20.0)
-            ),
-            Err(StatsError::InvalidParameter { name: "target_power", .. })
-        ));
-    }
-    for (tail, sign) in [(TailMode::OneSided(OneSidedDirection::Greater), 1.0), (TailMode::OneSided(OneSidedDirection::Less), -1.0)] {
-        for tp in [0.05, 0.10] {
-            assert!(matches!(
-                solve_power(&PowerAnalysisRequest::unpaired_t(2.0 * sign, 0.10, tp).with_tail(tail)),
-                Err(StatsError::InvalidParameter { name: "target_power", .. })
-            ));
-        }
-    }
-
-    // 4. Allocation ratio, small k, non-monotone (51,3) R oracle, checked bounds, Regression Less MDE, & RV-74 fixed/ULP n2.
-    assert!(solve_power(&PowerAnalysisRequest::two_proportions(0.6, 0.3, 0.05, 0.80).with_allocation_ratio(0.5)).unwrap().achieved_power >= 0.80);
-    assert!(solve_power(&PowerAnalysisRequest::unpaired_t(0.8, 0.05, 0.80).with_allocation_ratio(0.25)).unwrap().achieved_power >= 0.80);
-    let trap = solve_power(
-        &PowerAnalysisRequest::two_proportions(0.001, 0.20, 0.05, 0.70)
-            .with_two_proportions_mode(TwoProportionsMethod::PooledNullUnpooledAlt)
-            .with_allocation_ratio(0.05),
-    )
-    .unwrap();
-    assert_eq!((trap.n_per_group, trap.n_group2), (51, Some(3)));
-    assert_close(trap.achieved_power, 0.701_269, 1e-5, "(51,3) R power");
-
-    assert!(matches!(
-        solve_power(
-            &PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80).with_target(PowerSolveTarget::Power).with_sample_size(1e8).with_allocation_ratio(1e12)
-        ),
-        Err(StatsError::InvalidParameter { name: "allocation_ratio", .. })
-    ));
-    assert!(matches!(
-        solve_power(
-            &PowerAnalysisRequest::one_way_anova(usize::MAX / 2, 0.3, 0.05, 0.80).with_target(PowerSolveTarget::Power).with_sample_size(10.0)
-        ),
-        Err(StatsError::InvalidParameter { name: "num_groups", .. })
-    ));
-    assert!(matches!(
-        compute_power_curve(&PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80).with_allocation_ratio(1e9), 10, 100, 10),
-        Err(StatsError::InvalidParameter { .. })
-    ));
-
-    let reg_less = solve_power(
-        &PowerAnalysisRequest::new(PowerTestFamily::SimpleLinearRegression)
-            .with_target(PowerSolveTarget::DetectableEffect)
-            .with_tail(TailMode::OneSided(OneSidedDirection::Less))
-            .with_sample_size(40.0)
-            .with_alpha(0.05)
-            .with_target_power(0.80),
-    )
-    .unwrap();
-    assert!(reg_less.effect_size > 0.0 && !reg_less.power_curve.is_empty());
-    let reg_sl = solve_power(
-        &PowerAnalysisRequest::new(PowerTestFamily::SimpleLinearRegression)
-            .with_target(PowerSolveTarget::DetectableEffect)
-            .with_tail(TailMode::OneSided(OneSidedDirection::Less))
-            .with_sample_size(40.0)
-            .with_alpha(0.05)
-            .with_target_power(0.80)
-            .with_effect(PowerEffectSpec::RegressionSlope { beta1: 0.0, sigma_x: 2.0, sigma_eps: 3.0 }),
-    )
-    .unwrap();
-    assert!(reg_sl.raw_effect_size.unwrap() < 0.0);
-    assert_eq!(
-        solve_power(
-            &PowerAnalysisRequest::new(PowerTestFamily::OneWayAnova)
-                .with_target(PowerSolveTarget::DetectableEffect)
-                .with_sample_size(20.0)
-                .with_alpha(0.05)
-                .with_target_power(0.80)
-                .with_effect(PowerEffectSpec::GroupMeansAndSd { means: vec![0.0, 1.0, 2.0], within_sd: 1.0 })
-        )
-        .unwrap()
-        .total_n,
-        60
-    );
-
-    // Fixed n2=60/80 + explicit (11, 25) IEEE-754 1-ULP overshoot guard + k=2.5 curve propagation (RV-74 + R2-S02-04).
-    let fixed60 = compute_power_curve(&PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80).with_sample_size_group2(60.0), 10, 50, 5).unwrap();
-    assert!(fixed60.iter().all(|pt| (pt.total_n - (pt.n + 60.0)).abs() < 1e-12));
-    let solved80 = solve_power(&PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80).with_sample_size_group2(80.0)).unwrap();
-    assert_eq!((solved80.n_group2, solved80.total_n), (Some(80), solved80.n_per_group + 80));
-
-    let pair_req = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
-        .with_target(PowerSolveTarget::Power)
-        .with_sample_size(11.0)
-        .with_sample_size_group2(25.0)
-        .with_allocation_ratio(1.0)
-        .with_alpha(0.05)
-        .with_effect(PowerEffectSpec::Standardized(0.7));
-    let pr = solve_power(&pair_req).unwrap();
-    assert_eq!((pr.n_per_group, pr.n_group2, pr.total_n), (11, Some(25), 36));
-    let p11 = pr.power_curve.iter().find(|pt| (pt.n - 11.0).abs() < 0.5).unwrap();
-    assert_close(p11.total_n, 36.0, 1e-12, "ULP curve total_n=36");
-    assert_close(compute_power_curve(&pair_req, 11, 22, 12).unwrap()[0].total_n, 36.0, 1e-12, "direct curve total_n=36");
-    let mde11 = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
-        .with_target(PowerSolveTarget::DetectableEffect)
-        .with_sample_size(11.0)
-        .with_sample_size_group2(25.0)
-        .with_allocation_ratio(1.0)
-        .with_alpha(0.05)
-        .with_target_power(0.80);
-    assert!(solve_power(&mde11).unwrap().sensitivity_table.iter().all(|c| (c.sample_size, c.total_n) == (11, 36)));
-    assert!(compute_sensitivity_table(&mde11, &[0.05, 0.01], &[0.80, 0.90]).unwrap().iter().all(|c| (c.sample_size, c.total_n) == (11, 36)));
-    let p25 = PowerAnalysisRequest::unpaired_t(0.6, 0.05, 0.80)
-        .with_target(PowerSolveTarget::Power)
-        .with_sample_size(20.0)
-        .with_sample_size_group2(50.0)
-        .with_allocation_ratio(1.0);
-    assert_close(compute_power_curve(&p25, 10, 30, 5).unwrap()[0].total_n, 35.0, 1e-12, "k=2.5 curve");
-}
-
 #[test]
 fn audit_aud05_categorical_kappa_mcnemar_ca_barnard_fisher_and_nnt() {
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -939,128 +585,193 @@ fn audit_aud05_categorical_kappa_mcnemar_ca_barnard_fisher_and_nnt() {
     assert!(r_harm.nnt.unwrap() < 0.0);
     assert_close(r_harm.nnt.unwrap().abs(), r_harm.nnt_value.unwrap(), 1e-12, "signed NNT magnitude");
 }
-
 #[test]
-fn audit_aud05_power_min_n_asinh_partial_sensitivity_and_chisquare_cap() {
-    // AUD-05-11: Contextual min integer n for Correlation (n=3) & homoscedastic UnpairedT (n1=1, n2=10).
-    let cp = solve_power(
-        &PowerAnalysisRequest::correlation(0.99, 0.05, 0.80)
-            .with_correlation_method(CorrelationPowerMethod::ConditionalSlopeT)
-            .with_target(PowerSolveTarget::Power)
-            .with_sample_size(3.0),
-    )
-    .unwrap();
-    assert_eq!((cp.n_per_group, cp.total_n, cp.actual_df, cp.power_curve[0].n), (3, 3, Some(1.0), 3.0));
-    assert_close(cp.achieved_power, cp.power_at_continuous_n, 1e-12, "Corr n=3 power");
-    assert!(cp.achieved_power < 0.70);
-    let cn =
-        solve_power(&PowerAnalysisRequest::correlation(0.999, 0.05, 0.80).with_correlation_method(CorrelationPowerMethod::ExactTTransform)).unwrap();
-    assert!((cn.n_per_group, cn.total_n, cn.actual_df) == (3, 3, Some(1.0)) && cn.achieved_power >= 0.80);
-    let cmde = solve_power(
-        &PowerAnalysisRequest::new(PowerTestFamily::Correlation)
-            .with_correlation_method(CorrelationPowerMethod::ConditionalSlopeT)
-            .with_target(PowerSolveTarget::DetectableEffect)
-            .with_sample_size(3.0)
-            .with_alpha(0.05)
-            .with_target_power(0.80),
-    )
-    .unwrap();
-    assert_eq!((cmde.n_per_group, cmde.actual_df), (3, Some(1.0)));
-    assert_close(cmde.achieved_power, 0.80, 1e-9, "Corr n=3 MDE");
-    assert!(
-        solve_power(
-            &PowerAnalysisRequest::correlation(0.99, 0.05, 0.80)
-                .with_correlation_method(CorrelationPowerMethod::FisherZ)
-                .with_target(PowerSolveTarget::Power)
-                .with_sample_size(3.0)
-        )
-        .is_err()
-    );
+fn pillar2_kappa_wiring_tabs_and_scalars() {
+    let matrix = [vec![20_u64, 2, 1], vec![3, 18, 2], vec![0, 1, 25]];
+    let sheet = contingency_sheet("ct-1", &[&[20, 2, 1], &[3, 18, 2], &[0, 1, 25]]);
 
-    let tp = solve_power(
-        &PowerAnalysisRequest::unpaired_t(1.0, 0.05, 0.80).with_target(PowerSolveTarget::Power).with_sample_size(1.0).with_sample_size_group2(10.0),
-    )
-    .unwrap();
-    assert_eq!((tp.n_per_group, tp.n_group2, tp.total_n, tp.actual_df, tp.power_curve[0].n), (1, Some(10), 11, Some(9.0), 1.0));
-    assert_close(tp.achieved_power, tp.power_at_continuous_n, 1e-12, "UnpairedT (1,10)");
-    let tn = solve_power(&PowerAnalysisRequest::unpaired_t(6.0, 0.05, 0.80).with_sample_size_group2(10.0)).unwrap();
-    assert!((tn.n_per_group, tn.n_group2, tn.total_n, tn.actual_df) == (1, Some(10), 11, Some(9.0)) && tn.achieved_power >= 0.80);
-    assert!(
-        solve_power(
-            &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
-                .with_target(PowerSolveTarget::Power)
-                .with_sample_size(1.0)
-                .with_sample_size_group2(10.0)
-                .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 1.0, sd: 1.0, sd_group2: Some(2.0), within_pair_correlation: None })
+    for weighting in [KappaWeighting::Unweighted, KappaWeighting::Linear, KappaWeighting::Quadratic] {
+        let direct = cohens_kappa(&matrix, weighting, ConfidenceLevel::DEFAULT_95).unwrap();
+        let res = run_kind(
+            &sheet,
+            AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::CohenKappa { weighting }, ..Default::default() }),
         )
-        .is_err()
-    );
-    assert_eq!((PowerTestFamily::Correlation.min_integer_n(), PowerTestFamily::TwoSampleUnpairedT.min_integer_n()), (4, 2));
+        .unwrap();
+        for (k, exp) in [
+            ("kappa", direct.kappa),
+            ("se", direct.se),
+            ("z", direct.z_statistic),
+            ("p_value", direct.p_value),
+            ("ci_lower", direct.ci.0),
+            ("ci_upper", direct.ci.1),
+        ] {
+            assert_close(scalar(&res, k), exp, 1e-12, k);
+        }
+        assert_eq!(tab_by_id(&res, "contingency-kappa").kind, ResultTabKind::MainSummary);
+        assert_eq!(tab_by_id(&res, "contingency-kappa-diagnostics").kind, ResultTabKind::Diagnostics);
+        assert!(res.checklist.iter().all(|c| c.remediation.is_none()));
+    }
 
-    // AUD-05-35: Correlation power asinh(t / sqrt(df)) avoids atanh(1.0) saturation at tiny alpha/df.
-    let r_sa = solve_power(
-        &PowerAnalysisRequest::correlation(0.999_999_999, 1e-9, 0.80)
-            .with_correlation_method(CorrelationPowerMethod::ExactTTransform)
-            .with_target(PowerSolveTarget::Power)
-            .with_sample_size(3.0),
+    let fleiss_counts = [vec![3_u64, 0, 0], vec![0, 3, 0], vec![2, 1, 0], vec![0, 0, 3], vec![1, 1, 1]];
+    let f_sheet = contingency_sheet("ct-f", &[&[3, 0, 0], &[0, 3, 0], &[2, 1, 0], &[0, 0, 3], &[1, 1, 1]]);
+    let f_direct = fleiss_kappa(&fleiss_counts, ConfidenceLevel::DEFAULT_95).unwrap();
+    let f_res =
+        run_kind(&f_sheet, AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FleissKappa, ..Default::default() })).unwrap();
+    for (k, exp) in [
+        ("kappa", f_direct.kappa),
+        ("se", f_direct.se),
+        ("z", f_direct.z_statistic),
+        ("p_value", f_direct.p_value),
+        ("ci_lower", f_direct.ci.0),
+        ("ci_upper", f_direct.ci.1),
+    ] {
+        assert_close(scalar(&f_res, k), exp, 1e-12, k);
+    }
+    assert_eq!(tab_by_id(&f_res, "contingency-kappa").kind, ResultTabKind::MainSummary);
+    assert_eq!(tab_by_id(&f_res, "contingency-kappa-diagnostics").kind, ResultTabKind::Diagnostics);
+}
+#[test]
+fn pillar2_altman_nnt_all_branches() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let r_ben = analyze_2x2_ratios(40, 10, 10, 40, conf).unwrap();
+    assert_eq!((r_ben.nnt_kind, r_ben.nnt_point_label.as_str()), (NntKind::Benefit, "NNTB 1.67"));
+    assert_close(r_ben.nnt_value.unwrap(), 1.0 / 0.6, 1e-12, "NNTB point");
+    let (lo, hi) = r_ben.nnt_ci_bounds.unwrap();
+    assert!(lo < r_ben.nnt_value.unwrap() && r_ben.nnt_value.unwrap() < hi && r_ben.nnt_ci_label.starts_with("NNTB "));
+
+    let out = run_kind(
+        &contingency_sheet("ct-1", &[&[40, 10], &[10, 40]]),
+        AnalysisKind::Contingency(ContingencySpec { compute_odds_and_risk_ratios: true, ..Default::default() }),
     )
     .unwrap();
-    assert!(r_sa.achieved_power.is_finite() && r_sa.achieved_power > 0.0);
-    let r_df =
-        solve_power(&PowerAnalysisRequest::correlation(0.99, 0.001, 0.80).with_correlation_method(CorrelationPowerMethod::ExactTTransform)).unwrap();
-    assert!(r_df.n_per_group >= 3 && (0.80..=1.0).contains(&r_df.achieved_power));
-    let r_fz = solve_power(
-        &PowerAnalysisRequest::correlation(0.99999, 1e-12, 0.80)
-            .with_correlation_method(CorrelationPowerMethod::FisherZWithTCrit)
-            .with_target(PowerSolveTarget::Power)
-            .with_sample_size(3.005),
+    let ratios_tab = tab_by_id(&out, "contingency-ratios");
+    for pat in ["Baptista-Pike", "Koopman", "Newcombe"] {
+        assert!(ratios_tab.row_labels.iter().any(|l| l.contains(pat)));
+    }
+    assert_eq!(*row_cell(ratios_tab, "Number needed to treat (NNT)", 0), ResultCell::Text(String::from("NNTB 1.67")));
+    assert!(matches!(row_cell(ratios_tab, "Number needed to treat (NNT)", 1), ResultCell::Text(s) if s.starts_with("NNTB ")));
+
+    let r_harm = analyze_2x2_ratios(10, 40, 40, 10, conf).unwrap();
+    assert_eq!((r_harm.nnt_kind, r_harm.nnt_point_label.as_str()), (NntKind::Harm, "NNTH 1.67"));
+    assert_close(r_harm.nnt_value.unwrap(), 1.0 / 0.6, 1e-12, "NNTH point");
+    assert!(r_harm.nnt_ci_label.starts_with("NNTH "));
+
+    let r_zero = analyze_2x2_ratios(10, 10, 10, 10, conf).unwrap();
+    assert_eq!((r_zero.nnt_kind, r_zero.nnt_value, r_zero.nnt_point_label.as_str(), r_zero.nnt_ci_bounds), (NntKind::Infinite, None, "∞", None));
+    assert!(r_zero.nnt_ci_label.starts_with("NNTH ") && r_zero.nnt_ci_label.contains(" to ∞ to NNTB "));
+
+    let r_cross = analyze_2x2_ratios(12, 8, 10, 10, conf).unwrap();
+    assert_eq!((r_cross.nnt_kind, r_cross.nnt_ci_bounds), (NntKind::Benefit, None));
+    assert!(r_cross.nnt_ci_label.contains(" to ∞ to NNTB "));
+
+    for (rd, l, h, exp_lbl) in [(0.2, 0.0, 0.4, "NNTH ∞ to ∞ to NNTB 2.50"), (-0.2, -0.4, 0.0, "NNTH 2.50 to ∞ to NNTB ∞")] {
+        let (_, _, _, lbl, bounds) = altman_nnt_from_rd(rd, l, h);
+        assert!(bounds.is_none() && lbl == exp_lbl);
+    }
+}
+#[test]
+fn pillar2_mcnemar_discordant_or_and_clopper_pearson_ci() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let mc = mcnemar_detailed(18, 5, conf).unwrap();
+    assert_close(mc.discordant_odds_ratio.unwrap(), 18.0 / 5.0, 1e-12, "McNemar OR");
+    let (p_lo, p_hi) = clopper_pearson_ci(18, 23, conf).unwrap();
+    let (or_lo, or_hi) = mc.discordant_or_ci.unwrap();
+    assert_close(or_lo, p_lo / (1.0 - p_lo), 1e-12, "McNemar OR CI lo");
+    assert_close(or_hi, p_hi / (1.0 - p_hi), 1e-12, "McNemar OR CI hi");
+
+    let res_inf = run_kind(
+        &contingency_sheet("ct-1", &[&[20, 8], &[0, 15]]),
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::McNemarPaired, ..Default::default() }),
     )
     .unwrap();
-    assert!(
-        r_fz.power_at_continuous_n.is_finite() && r_fz.power_at_continuous_n > 0.0 && r_fz.achieved_power.is_finite() && r_fz.achieved_power > 0.0
-    );
+    let mc_tab = tab_by_id(&res_inf, "contingency-mcnemar");
+    assert_eq!(mc_tab.rows[1][0], ResultCell::Text(String::from("∞")));
+    assert!(matches!(mc_tab.rows[1][1], ResultCell::ConfidenceInterval { lower: CiBound::Finite(l), upper: CiBound::Open, .. } if l > 0.0));
 
-    // AUD-05-49: Sensitivity table keeps achievable cells & notes omitted ones; AUD-05-50: ChiSquare MAX_CONTINUOUS_N cap.
-    let req49 = PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80).with_sample_size_group2(50.0);
-    let res49 = solve_power(&req49).unwrap();
-    assert!(res49.n_per_group == 88 && res49.achieved_power >= 0.80);
-    assert!(
-        solve_power(
-            &PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80)
-                .with_target(PowerSolveTarget::Power)
-                .with_sample_size(87.0)
-                .with_sample_size_group2(50.0)
-        )
-        .unwrap()
-        .achieved_power
-            < 0.80
-    );
-    assert!(!res49.sensitivity_table.is_empty() && res49.sensitivity_table.len() < 16);
-    assert!(res49.sensitivity_table.iter().any(|c| (c.alpha - 0.05).abs() < 1e-12 && (c.target_power - 0.80).abs() < 1e-12));
-    assert!(res49.notes.iter().any(|n| n.contains("Sensitivity table omitted")));
-    let sh_pow = col_sheet("pow-src", &[("A", &[1.0, 2.0])]);
-    let rs_pow = run_kind(
-        &sh_pow,
-        AnalysisKind::PowerAnalysis(PowerAnalysisSpec {
-            family: curvebook_doc::PowerTestFamily::TwoSampleUnpairedT,
-            solve_target: curvebook_doc::PowerSolveTarget::SampleSize,
-            alpha: 0.05,
-            target_power: Some(0.80),
-            sample_size_group2: Some(50.0),
-            effect: curvebook_doc::PowerEffectSpec::Standardized(0.5),
+    let mc_zero = mcnemar_detailed(0, 8, conf).unwrap();
+    assert_eq!(mc_zero.discordant_odds_ratio, Some(0.0));
+    let (z_lo, z_hi) = mc_zero.discordant_or_ci.unwrap();
+    assert!(z_lo == 0.0 && z_hi.is_finite() && z_hi > 0.0);
+
+    let mc_none = mcnemar_detailed(0, 0, conf).unwrap();
+    assert_eq!((mc_none.discordant_odds_ratio, mc_none.exact_p_value), (None, 1.0));
+}
+#[test]
+fn pillar2_parts_of_whole_custom_expected_proportions_and_validation() {
+    let sheet = parts_sheet("pow-1", &[("Yellow Round", 315.0), ("Yellow Wrinkled", 101.0), ("Green Round", 108.0), ("Green Wrinkled", 32.0)]);
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::PearsonChiSquare { yates_continuity: false },
+            expected_proportions: Some(vec![9.0, 3.0, 3.0, 1.0]),
             ..Default::default()
         }),
     )
     .unwrap();
-    assert!(rs_pow.tabs.iter().any(|t| t.id == "power-sensitivity"));
-    assert!(compute_sensitivity_table(&req49, &[1.5], &[0.80]).is_err());
-    assert!(compute_sensitivity_table(&req49, &[0.001], &[0.95]).is_err());
+    assert_close(scalar(&res, "Goodness-of-fit chi-square"), 0.470_023_980_815_347_7, 1e-10, "Mendel GOF chi2");
+    assert_close(scalar(&res, "Likelihood-ratio G-squared"), 0.475_445_238_998_232_4, 1e-10, "Mendel GOF G2");
+    assert_eq!(tab_by_id(&res, "parts-gof-categories").rows.len(), 4);
 
-    for tiny_w in [1e-8_f64, 1e-200_f64] {
-        assert!(matches!(
-            solve_power(&PowerAnalysisRequest::chi_square(tiny_w, 1.0, 0.05, 0.80)),
-            Err(StatsError::NotConverged { algorithm: "solve_continuous_n" })
-        ));
+    for bad in [vec![0.5, 0.5], vec![0.3, 0.3, 0.4, -0.1], vec![0.0, 0.0, 0.0, 0.0], vec![1.0, 1.0, 1.0, 0.0]] {
+        assert!(run_kind(&sheet, AnalysisKind::Contingency(ContingencySpec { expected_proportions: Some(bad), ..Default::default() })).is_err());
     }
-    assert_eq!(solve_power(&PowerAnalysisRequest::chi_square(0.30, 1.0, 0.05, 0.80)).unwrap().total_n, 88);
+}
+#[test]
+fn pillar2_exact_binomial_all_table_inputs_p_methods_and_cis() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let asym = exact_binomial_test(0, 10, 0.2, conf).unwrap();
+    assert_close(asym.p_value_lower, 0.8_f64.powi(10), 1e-12, "lower P(X<=0)");
+    assert_close(asym.p_value_sterne, 0.228_248_064, 1e-12, "Sterne P");
+    assert_close(asym.p_value_doubled_tail, 2.0 * 0.8_f64.powi(10), 1e-12, "doubled tail P");
+
+    let kind =
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::ExactBinomial, null_proportion: Some(0.3), ..Default::default() });
+    let pow_sheet = parts_sheet("src", &[("Success", 7.0), ("Failure", 3.0)]);
+    let ct_1x2 = contingency_sheet("src", &[&[7, 3]]);
+    let ct_2x1 = contingency_sheet("src", &[&[7], &[3]]);
+    let col_bin = col_sheet("src", &[("Outcome", &[1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0])]);
+
+    let direct = exact_binomial_test(7, 10, 0.3, conf).unwrap();
+    let (cp, ws, ac) = (clopper_pearson_ci(7, 10, conf).unwrap(), wilson_score_ci(7, 10, conf), agresti_coull_ci(7, 10, conf));
+    for sh in [&pow_sheet, &ct_1x2, &ct_2x1, &col_bin] {
+        let res = run_kind(sh, kind.clone()).unwrap();
+        for (k, exp) in [
+            ("proportion", 0.7),
+            ("p_value", direct.p_value_sterne),
+            ("p_value_doubled_tail", direct.p_value_doubled_tail),
+            ("clopper_pearson_lower", cp.0),
+            ("clopper_pearson_upper", cp.1),
+            ("wilson_lower", ws.0),
+            ("wilson_upper", ws.1),
+            ("agresti_coull_lower", ac.0),
+            ("agresti_coull_upper", ac.1),
+        ] {
+            assert_close(scalar(&res, k), exp, 1e-12, k);
+        }
+        assert_eq!(tab_by_id(&res, "exact-binomial-main").kind, ResultTabKind::MainSummary);
+        assert_eq!(tab_by_id(&res, "exact-binomial-cis").kind, ResultTabKind::ParametersAndConfidenceIntervals);
+        assert_eq!(tab_by_id(&res, "exact-binomial-diagnostics").kind, ResultTabKind::Diagnostics);
+    }
+
+    assert!(matches!(run_kind(&col_sheet("src", &[("Outcome", &[0.0, 1.0, 2.0])]), kind), Err(StatsError::InvalidParameter { .. })));
+    for bad_p in [0.0, 1.0, -0.2, 1.5] {
+        let bad_k = AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::ExactBinomial,
+            null_proportion: Some(bad_p),
+            ..Default::default()
+        });
+        assert!(matches!(run_kind(&pow_sheet, bad_k), Err(StatsError::InvalidParameter { .. })));
+    }
+    assert!(
+        AnalysisSpec::new(
+            SheetId::new("r-badp-nan"),
+            SheetId::new("src"),
+            AnalysisKind::Contingency(ContingencySpec {
+                method: ContingencyMethod::ExactBinomial,
+                null_proportion: Some(f64::NAN),
+                ..Default::default()
+            }),
+        )
+        .is_err()
+    );
 }

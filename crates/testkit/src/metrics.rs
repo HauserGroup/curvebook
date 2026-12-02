@@ -85,6 +85,27 @@ pub fn assert_lre_at_least(actual: f64, certified: f64, min_digits: f64, label: 
     }
 }
 
+/// Assert that finite `actual` and `expected` agree within absolute tolerance `tol`.
+#[track_caller]
+#[allow(clippy::panic)]
+pub fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
+    let diff = (actual - expected).abs();
+    if !actual.is_finite() || !expected.is_finite() || diff > tol {
+        panic!("{label}: expected {expected:.15e} +/- {tol:.2e}, got {actual:.15e} (diff={diff:.3e})");
+    }
+}
+
+/// Assert that finite `actual` and `expected` agree within relative tolerance `rel_tol * |expected|`.
+#[track_caller]
+#[allow(clippy::panic)]
+pub fn assert_rel_close(actual: f64, expected: f64, rel_tol: f64, label: &str) {
+    let diff = (actual - expected).abs();
+    let limit = rel_tol * expected.abs();
+    if !actual.is_finite() || !expected.is_finite() || diff > limit {
+        panic!("{label}: expected {expected:.15e} (rel_tol={rel_tol:.2e}), got {actual:.15e} (diff={diff:.3e})");
+    }
+}
+
 /// Assert that two finite `f64` values lie within `max_ulps` ULPs of each other.
 #[track_caller]
 #[allow(clippy::panic)]
@@ -94,5 +115,42 @@ pub fn assert_ulp_le(actual: f64, expected: f64, max_ulps: u64, label: &str) {
     };
     if dist > max_ulps {
         panic!("{label}: ULP distance {dist} exceeds limit {max_ulps} (actual={actual:.17e}, expected={expected:.17e})");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{assert_close, assert_rel_close};
+
+    #[test]
+    fn assert_close_and_rel_close_accept_within_tolerance() {
+        assert_close(1.000_000_5, 1.0, 1e-6, "abs boundary");
+        assert_close(-0.0, 0.0, 0.0, "signed zero");
+        assert_rel_close(100.05, 100.0, 1e-3, "rel within limit");
+        assert_rel_close(0.0, 0.0, 0.0, "rel exact zero");
+    }
+
+    #[test]
+    #[should_panic(expected = "abs fail")]
+    fn assert_close_panics_when_exceeding_tolerance() {
+        assert_close(1.01, 1.0, 1e-3, "abs fail");
+    }
+
+    #[test]
+    #[should_panic(expected = "abs nan")]
+    fn assert_close_panics_on_non_finite() {
+        assert_close(f64::NAN, 1.0, 1e-3, "abs nan");
+    }
+
+    #[test]
+    #[should_panic(expected = "rel fail")]
+    fn assert_rel_close_panics_when_exceeding_tolerance() {
+        assert_rel_close(101.0, 100.0, 1e-3, "rel fail");
+    }
+
+    #[test]
+    #[should_panic(expected = "rel inf")]
+    fn assert_rel_close_panics_on_non_finite() {
+        assert_rel_close(f64::INFINITY, 100.0, 1e-3, "rel inf");
     }
 }

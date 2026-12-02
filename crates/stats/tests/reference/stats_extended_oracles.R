@@ -845,7 +845,7 @@ cat(sprintf("GEAR Levene(mean): W=%.12f df1=%d df2=%d p=%.12e\n",
 cat(sprintf("GEAR One-way ANOVA: F=%.12f df1=%d df2=%d p=%.12e\n",
             aov_gear$`F value`[1], aov_gear$Df[1], aov_gear$Df[2], aov_gear$`Pr(>F)`[1]))
 
-cat("\n=== 22. Bron-Kerbosch Piepho 20-variety CLD benchmark (r1011_cld_piepho_oracles.rs) ===\n")
+cat("\n=== 22. Bron-Kerbosch Piepho 20-variety CLD benchmark (multiplicity.rs) ===\n")
 sig_piepho <- list(c(0,10),c(0,11),c(0,12),c(0,14),c(0,15),c(0,16),c(0,17),c(0,18),c(0,19),
                    c(1,15),c(1,16),c(1,17),c(1,18),c(1,19), c(2,19), c(4,19), c(5,19), c(6,19))
 adj_p <- matrix(TRUE, 20, 20); diag(adj_p) <- FALSE

@@ -7,7 +7,7 @@
 
 use curvebook_stats::cld::{CldGroupInput, CldOptions, CldOrdering, compute_cld_from_matrix};
 
-use crate::r1011_cld_piepho_oracles::assert_cld_invariants;
+use crate::multiplicity::assert_cld_invariants;
 
 #[test]
 fn piepho_2004_table1_verbatim_twenty_variety_wheat_cld() {

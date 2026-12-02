@@ -1,42 +1,35 @@
-//! Consolidated regression & D1 oracle tests for ANOVA (one-way, Welch/BF, RM, Kruskal-Wallis,
-//! Friedman, factorial, nested, REML), sphericity, and multiplicity adjustment procedures.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! One-way, two-way, three-way, factorial, nested, repeated-measures ANOVA, Levene/Brown-Forsythe,
+//! sphericity, effect-size, and boundary regression tests.
 
-use curvebook_math::SafeClamp;
-use std::collections::BTreeMap;
-
+use crate::common::{
+    assert_close, cell_bool, cell_ci_finite, cell_num, cell_p, col_sheet, col_sheet_hint, col_sheet_opts, contingency_sheet, group_input,
+    group_input_slice, grouped_sheet, grouped_sheet_fill, mv_cells_sheet, nested_sheet, nested_table, presum_col_sheet, run_kind, run_kind_conf,
+    run_kind_sel, scalar, spec_for, tab_by_id,
+};
 use curvebook_doc::{
-    AnalysisKind, Cell, CellValue, ChecklistStatus, ColumnDesignHint, ContingencySpec, DataSheet, FactorialAnovaSpec, GroupedTable,
-    MixedModelDfMethod, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec,
-    OneWayMethod, PValueStackMethod, RepeatedMeasuresDesign, ResidualCovariance, ResultCell, ResultStatus, SubcolumnMode, SumOfSquaresType,
-    TableArchetype, ThreeWayColumnGrouping, VariableRole,
+    AnalysisKind, Cell, CellValue, ChecklistStatus, ColumnDesignHint, ColumnTable, ContingencySpec, DataSheet, FactorialAnovaSpec, GroupedTable,
+    LeveneCenter, LeveneTestSpec, MixedModelDfMethod, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec,
+    OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, ResidualCovariance, ResultCell, ResultStatus, ResultTabKind, SubcolumnMode,
+    SumOfSquaresType, TableArchetype, TableKind, ThreeWayColumnGrouping, VariableRole,
 };
 use curvebook_math::dist::{
     dunnett_two_sided_p_loadings, f_sf, max_studentized_range_isf, max_studentized_range_sf, student_t_two_sided_isf, student_t_two_sided_p,
 };
 use curvebook_math::linalg::DenseMatrix;
-use curvebook_math::{ConfidenceLevel, MathError};
+use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
 use curvebook_stats::StatsError;
 use curvebook_stats::anova::{
     FactorialObservations, RmSphericityCorrection, compute_anova_effect_sizes_for_n, fit_factorial_anova, fit_multi_vc_reml,
     fit_multi_vc_reml_with_df_method, fit_random_intercept_reml, fit_random_intercept_reml_with_df_method, fit_rm_two_way_anova,
     fit_rm_two_way_anova_with_sphericity, fit_unstructured_rm_reml, fit_unstructured_rm_reml_with_df_method, nested_one_way_anova,
     nested_one_way_anova_with_df_method, ordinary_one_way_anova, ordinary_one_way_from_summary, rm_one_way_anova, run_factorial_anova,
-    run_nested_analysis, run_one_way_anova, unequal_variance_one_way_anova,
+    unequal_variance_one_way_anova,
 };
-use curvebook_stats::multiplicity::{
-    MultiplicityProcedure, adjust_benjamini_hochberg, adjust_benjamini_yekutieli, adjust_bonferroni, adjust_holm_bonferroni, adjust_holm_sidak,
-    adjust_p_values, adjust_sidak, adjust_two_stage_bky, compare_dunn_ranks, compare_groups_with_procedure, linear_trend_test, try_adjust_p_values,
-};
-use curvebook_stats::pvalue_stack::analyze_pvalue_stack;
-use curvebook_stats::two_group::multiple_row_t_tests;
+use curvebook_stats::multiplicity::linear_trend_test;
+use curvebook_stats::two_group::levene_variance_test;
+use curvebook_stats::variance_homogeneity::levene_test_groups;
 use curvebook_testkit::assert_approx_eq;
-
-use crate::common::{
-    assert_close, cell_bool, cell_ci_finite, cell_num, cell_p, col_sheet, col_sheet_hint, col_sheet_opts, contingency_sheet, group_input,
-    group_input_slice, grouped_sheet_fill, mv_cells_sheet, nested_sheet, nested_table, presum_col_sheet, run_kind, run_kind_conf, run_kind_sel,
-    scalar, scalar_ds, spec_for, tab_by_id,
-};
+use std::collections::BTreeMap;
 
 fn build_grouped_grid(id: &str, n_rows: usize, n_cols: usize, n_rep: usize) -> DataSheet {
     let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(n_rep), n_cols, n_rows).unwrap();
@@ -53,7 +46,6 @@ fn build_grouped_grid(id: &str, n_rows: usize, n_cols: usize, n_rep: usize) -> D
     }
     DataSheet::new(id, id, TableArchetype::Grouped(g)).unwrap()
 }
-
 #[test]
 fn audit_30_31_unobserved_levels_and_one_way_ci_confidence() {
     // 1. Finding #30: unobserved/excluded levels dropped cleanly in 2-way, RM 2-way, 3-way, and MV factorial.
@@ -187,7 +179,6 @@ fn audit_30_31_unobserved_levels_and_one_way_ci_confidence() {
         .collect();
     assert!(widths[0] < widths[1] && widths[1] < widths[2]);
 }
-
 #[test]
 fn audit_33_34_35_n1_group_welch_rm_and_friedman_posthoc() {
     // 3. n == 1 group keeps F = 27 and marks variance homogeneity unavailable; all-n1 KW H = 2 (#33).
@@ -310,7 +301,6 @@ fn audit_33_34_35_n1_group_welch_rm_and_friedman_posthoc() {
 
     // 5. Summary ANOVA: fractional/non-finite n (#36), homogeneity not computable (R1-S02-08), RM/Friedman reject pre-summarized (FA-SEC06-01).
 }
-
 #[test]
 fn audit_36_summary_anova_malformed_factorial_and_three_way_guards() {
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -338,7 +328,6 @@ fn audit_36_summary_anova_malformed_factorial_and_three_way_guards() {
         }
     }
 }
-
 #[test]
 fn audit_fa_sec06_03_malformed_factorial_three_way_and_zero_residual_rm() {
     // 6. Malformed FactorialObservations (FA-SEC06-03), ragged MV (R1-S05-01), three_way column counts (RV-91), linear-trend R^2 (RV-92), zero-residual RM (R1-S02-07), selected_data_sets (R1-X2-05).
@@ -528,7 +517,6 @@ fn audit_fa_sec06_03_malformed_factorial_three_way_and_zero_residual_rm() {
         Err(StatsError::DimensionMismatch { expected: 4, actual: 3 })
     ));
 }
-
 #[test]
 fn audit_37_109_reml_boundaries_collinearity_sphericity_and_nested() {
     // 1. RI REML large tau (eps=0.01, 0.001) + zero/ceiling boundary flags (#37).
@@ -649,7 +637,6 @@ fn audit_37_109_reml_boundaries_collinearity_sphericity_and_nested() {
         );
     }
 }
-
 #[test]
 fn audit_rv29_30_sphericity_and_nested_reml_guards() {
     // 4. Lecoutre (1991) split-plot HF (RV-29) & n=2 rank-1 1/(k-1) lower bound (RV-30).
@@ -704,7 +691,6 @@ fn audit_rv29_30_sphericity_and_nested_reml_guards() {
     assert_eq!(r_nt2.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["nested-anova", "variance-components"]);
     assert!(r_nt2.checklist.iter().any(|c| c.assumption == "Numeric input validation" && c.status == ChecklistStatus::Warn));
 }
-
 #[test]
 fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
     // 1. Unbalanced 2x2 Type III LS-means & Games-Howell R oracle (R2-S02-01).
@@ -1088,297 +1074,6 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
     assert!(smm_c > student_t_two_sided_isf(0.05, df_nf).unwrap());
     assert_approx_eq(0.5 * (ci_hi - ci_lo), smm_c * se_nf, 1e-12, 1e-10, "SMM CI half-width");
 }
-
-#[test]
-fn audit_40_81_multiplicity_bky_anova_rejection_domains_and_nan_guards() {
-    // 1. BKY (2006) Def. 6 10 discoveries = 0.021 (#40).
-    let raw_bky = [0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008, 0.009, 0.2];
-    let bky = adjust_two_stage_bky(&raw_bky, 0.05);
-    assert_eq!(bky.iter().filter(|&&q| q <= 0.05).count(), 10);
-    assert_close(bky[9], 0.021, 1e-12, "BKY Def.6");
-    assert_eq!(try_adjust_p_values(&raw_bky, MultiplicityProcedure::TwoStageBkyFdr, 0.05).unwrap(), (bky, true));
-    let ps = analyze_pvalue_stack(&raw_bky, PValueStackMethod::TwoStageBky, 0.05).unwrap();
-    assert_eq!(ps.discovery_count, 10);
-    assert_close(ps.rows[9].adjusted_p_or_q, 0.021, 1e-12, "pvalue_stack BKY");
-
-    // 2. ANOVA-only procedure rejection in try_adjust_p_values & MultipleRowTTests (#81), legacy adjust_p_values fallback, Dunn FWER (R1-S02-04).
-    let raw3 = [0.01, 0.02, 0.04];
-    let anova_procs = [
-        MultiplicityProcedure::TukeyKramer,
-        MultiplicityProcedure::NewmanKeuls,
-        MultiplicityProcedure::Dunnett { control_column: 0 },
-        MultiplicityProcedure::DunnettT3,
-        MultiplicityProcedure::GamesHowell,
-        MultiplicityProcedure::DunnRankSum,
-        MultiplicityProcedure::LinearTrend,
-        MultiplicityProcedure::TamhaneT2,
-    ];
-    let (ra, rb) = (vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]], vec![vec![2.0, 3.0, 4.0], vec![8.0, 9.0, 10.0]]);
-    for proc in anova_procs {
-        assert!(matches!(try_adjust_p_values(&raw3, proc, 0.05), Err(StatsError::IncompatibleAnalysisSpec { .. })));
-        assert!(matches!(
-            multiple_row_t_tests(&["R1".into(), "R2".into()], &ra, &rb, false, proc, 0.05),
-            Err(StatsError::IncompatibleAnalysisSpec { .. })
-        ));
-    }
-    let mr_sh = grouped_sheet_fill("mr81", 2, 2, 3, |c, r, s| Some((c * 5 + r * 2) as f64 + 0.1 * (s as f64)));
-    for bad_m in [
-        MultiplicityMethod::TukeyHsd,
-        MultiplicityMethod::NewmanKeuls,
-        MultiplicityMethod::Dunnett { control_column: 0 },
-        MultiplicityMethod::DunnettT3,
-        MultiplicityMethod::GamesHowell,
-        MultiplicityMethod::DunnRankSum,
-        MultiplicityMethod::LinearTrend,
-        MultiplicityMethod::TamhaneT2,
-    ] {
-        assert!(matches!(
-            run_kind(
-                &mr_sh,
-                AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
-                    multiplicity: MultiplicitySpec {
-                        method: bad_m,
-                        threshold: 0.05,
-                        report_confidence_intervals: true,
-                        control_column: None,
-                        selected_pairs: None
-                    },
-                    ..Default::default()
-                })
-            ),
-            Err(StatsError::IncompatibleAnalysisSpec { .. })
-        ));
-    }
-    for ok_m in [
-        MultiplicityMethod::None,
-        MultiplicityMethod::FisherLsd,
-        MultiplicityMethod::Bonferroni,
-        MultiplicityMethod::Sidak,
-        MultiplicityMethod::HolmSidak,
-        MultiplicityMethod::BenjaminiHochbergFdr,
-        MultiplicityMethod::BenjaminiYekutieliFdr,
-        MultiplicityMethod::TwoStageBkyFdr,
-    ] {
-        assert!(
-            run_kind(
-                &mr_sh,
-                AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
-                    multiplicity: MultiplicitySpec {
-                        method: ok_m,
-                        threshold: 0.05,
-                        report_confidence_intervals: true,
-                        control_column: None,
-                        selected_pairs: None
-                    },
-                    ..Default::default()
-                })
-            )
-            .is_ok()
-        );
-    }
-    assert_close(adjust_p_values(&raw3, MultiplicityProcedure::TukeyKramer, 0.05).0[0], 0.03, 1e-12, "adjust_p_values Tukey->Bonf");
-    assert_close(adjust_p_values(&raw3, MultiplicityProcedure::TamhaneT2, 0.05).0[0], 1.0 - 0.99_f64.powi(3), 1e-12, "adjust_p_values T2->Sidak");
-
-    let d_lbl = [(0, "G1".into()), (1, "G2".into()), (2, "G3".into())];
-    let d_tuk = compare_dunn_ranks(
-        &d_lbl,
-        &[5, 5, 5],
-        &[3.0, 8.0, 13.0],
-        15,
-        0.0,
-        &MultiplicitySpec {
-            method: MultiplicityMethod::TukeyHsd,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: None,
-        },
-    )
-    .unwrap();
-    assert!(d_tuk.iter().any(|d| d.raw_p < 0.99 && d.adjusted_p_or_q > d.raw_p));
-    let d_dun = compare_dunn_ranks(
-        &d_lbl,
-        &[5, 5, 5],
-        &[3.0, 8.0, 13.0],
-        15,
-        0.0,
-        &MultiplicitySpec {
-            method: MultiplicityMethod::Dunnett { control_column: 0 },
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(d_dun.len(), 2);
-    assert!(matches!(
-        compare_dunn_ranks(
-            &d_lbl,
-            &[5, 5, 5],
-            &[3.0, 8.0, 13.0],
-            15,
-            0.0,
-            &MultiplicitySpec {
-                method: MultiplicityMethod::Dunnett { control_column: 3 },
-                threshold: 0.05,
-                report_confidence_intervals: false,
-                control_column: None,
-                selected_pairs: None
-            }
-        ),
-        Err(StatsError::InvalidParameter { .. })
-    ));
-
-    // Selected datasets excluding Dunnett control_column returns InvalidParameter (S3 #1).
-    let d_sh = col_sheet("d-ctrl", &[("0", &[1.0, 2.0, 3.0, 4.0]), ("1", &[5.0, 6.0, 7.0, 8.0]), ("2", &[9.0, 10.0, 11.0, 12.0])]);
-    assert!(matches!(
-        run_kind_sel(
-            &d_sh,
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                multiplicity: MultiplicitySpec {
-                    method: MultiplicityMethod::Dunnett { control_column: 2 },
-                    threshold: 0.05,
-                    report_confidence_intervals: true,
-                    control_column: None,
-                    selected_pairs: None,
-                },
-                ..Default::default()
-            }),
-            vec![0, 1]
-        ),
-        Err(StatsError::InvalidParameter { name: "control_column", .. })
-    ));
-
-    // 3. Domain validation (FA-SEC05-10) & zero-variance post-hoc infinity (R1-S02-07).
-}
-
-#[test]
-fn audit_fa_sec05_10_multiplicity_domain_validation_and_zero_variance() {
-    let vg = vec![group_input(0, "A", 5.0, 10.0, 1.5), group_input(1, "B", 5.0, 12.0, 1.5), group_input(2, "C", 5.0, 15.0, 1.5)];
-    for bad_mse in [-1.0, f64::NAN, f64::INFINITY] {
-        for proc in [
-            MultiplicityProcedure::Bonferroni,
-            MultiplicityProcedure::TukeyKramer,
-            MultiplicityProcedure::NewmanKeuls,
-            MultiplicityProcedure::Dunnett { control_column: 0 },
-        ] {
-            assert!(matches!(
-                compare_groups_with_procedure(&vg, bad_mse, 12.0, proc, 0.05, true),
-                Err(StatsError::InvalidParameter { name: "mse", .. })
-            ));
-        }
-    }
-    for bad_df in [0.0, -2.0, f64::NAN, f64::INFINITY] {
-        assert!(matches!(
-            compare_groups_with_procedure(&vg, 0.0, bad_df, MultiplicityProcedure::TukeyKramer, 0.05, true),
-            Err(StatsError::InvalidParameter { name: "df_error", .. })
-        ));
-    }
-    for wp in [MultiplicityProcedure::GamesHowell, MultiplicityProcedure::TamhaneT2, MultiplicityProcedure::DunnettT3] {
-        assert!(compare_groups_with_procedure(&vg, 0.0, 0.0, wp, 0.05, true).is_ok());
-    }
-    for (bad_g, field) in [
-        (vec![group_input(0, "A", 0.0, 10.0, 1.5), vg[1].clone()], "group_n"),
-        (vec![group_input(0, "A", 5.0, f64::NAN, 1.5), vg[1].clone()], "group_mean"),
-        (vec![group_input(0, "A", 5.0, 10.0, -1.0), vg[1].clone()], "group_sd"),
-        (vec![group_input(0, "A", 5.0, 10.0, f64::NAN), vg[1].clone()], "group_sd"),
-    ] {
-        assert!(
-            matches!(compare_groups_with_procedure(&bad_g, 2.0, 8.0, MultiplicityProcedure::Bonferroni, 0.05, true), Err(StatsError::InvalidParameter { name, .. }) if name == field)
-        );
-    }
-    assert!(matches!(
-        compare_groups_with_procedure(&vg, 1.0, 12.0, MultiplicityProcedure::DunnRankSum, 0.05, true),
-        Err(StatsError::InvalidParameter { .. })
-    ));
-    assert!(matches!(
-        compare_dunn_ranks(&[(0, "A".into()), (1, "B".into())], &[0, 5], &[3.0, 8.0], 5, 0.0, &MultiplicitySpec::default()),
-        Err(StatsError::InvalidParameter { name: "group_n", .. })
-    ));
-    assert!(matches!(
-        linear_trend_test(&[group_input(0, "A", 5.0, f64::NAN, 1.5), vg[1].clone()], 2.0, 8.0),
-        Err(StatsError::InvalidParameter { name: "group_mean", .. })
-    ));
-}
-
-#[test]
-fn audit_r1_s02_07_zero_variance_posthoc_and_bky_edge() {
-    let zg = vec![group_input(0, "G0", 4.0, 10.0, 0.0), group_input(1, "G1", 4.0, 12.0, 0.0), group_input(2, "G2", 4.0, 12.0, 0.0)];
-    for proc in [
-        MultiplicityProcedure::None,
-        MultiplicityProcedure::TukeyKramer,
-        MultiplicityProcedure::Sidak,
-        MultiplicityProcedure::Bonferroni,
-        MultiplicityProcedure::HolmSidak,
-        MultiplicityProcedure::HolmBonferroni,
-        MultiplicityProcedure::Dunnett { control_column: 0 },
-        MultiplicityProcedure::DunnettT3,
-        MultiplicityProcedure::GamesHowell,
-        MultiplicityProcedure::TamhaneT2,
-        MultiplicityProcedure::FisherLsd,
-        MultiplicityProcedure::NewmanKeuls,
-        MultiplicityProcedure::BenjaminiHochbergFdr,
-        MultiplicityProcedure::BenjaminiYekutieliFdr,
-        MultiplicityProcedure::TwoStageBkyFdr,
-    ] {
-        for r in compare_groups_with_procedure(&zg, 0.0, 9.0, proc, 0.05, true).unwrap() {
-            if r.mean_diff.abs() > 0.0 {
-                assert!(r.statistic.is_infinite() && r.raw_p == 0.0 && r.adjusted_p_or_q == 0.0 && r.significant);
-            } else {
-                assert_eq!((r.statistic, r.raw_p, r.significant), (0.0, 1.0, false));
-                if matches!(proc, MultiplicityProcedure::TwoStageBkyFdr) {
-                    assert_close(r.adjusted_p_or_q, 0.35, 1e-12, "BKY zero-var equal");
-                }
-            }
-        }
-    }
-
-    // 4. NaN / Inf preservation & family exclusion (RV-02).
-    let mixed = [0.01, f64::NAN, 0.04, f64::INFINITY, f64::NEG_INFINITY];
-    let fin = [0.01, 0.04];
-    for (got, want) in [
-        (adjust_bonferroni(&mixed), adjust_bonferroni(&fin)),
-        (adjust_sidak(&mixed), adjust_sidak(&fin)),
-        (adjust_holm_bonferroni(&mixed), adjust_holm_bonferroni(&fin)),
-        (adjust_holm_sidak(&mixed), adjust_holm_sidak(&fin)),
-        (adjust_benjamini_hochberg(&mixed), adjust_benjamini_hochberg(&fin)),
-        (adjust_benjamini_yekutieli(&mixed), adjust_benjamini_yekutieli(&fin)),
-        (adjust_two_stage_bky(&mixed, 0.05), adjust_two_stage_bky(&fin, 0.05)),
-    ] {
-        assert_approx_eq(got[0], want[0], 1e-15, 1e-12, "RV-02[0]");
-        assert_approx_eq(got[2], want[1], 1e-15, 1e-12, "RV-02[2]");
-        assert!(got[1].is_nan() && got[3].is_nan() && got[4].is_nan());
-    }
-    assert!(adjust_p_values(&[f64::NAN, f64::NAN], MultiplicityProcedure::HolmSidak, 0.05).0.iter().all(|v| v.is_nan()));
-    assert!(
-        scalar_ds(
-            &run_kind(
-                &col_sheet(
-                    "kw-t",
-                    &[("G1", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("G2", &[6.0, 7.0, 8.0, 9.0, 10.0]), ("G3", &[20.0, 21.0, 22.0, 23.0, 24.0])]
-                ),
-                AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                    method: OneWayMethod::KruskalWallis,
-                    multiplicity: MultiplicitySpec {
-                        method: MultiplicityMethod::TukeyHsd,
-                        threshold: 0.05,
-                        report_confidence_intervals: false,
-                        control_column: None,
-                        selected_pairs: None
-                    },
-                    ..Default::default()
-                })
-            )
-            .unwrap(),
-            "Kruskal-Wallis H",
-            None
-        )
-        .is_finite()
-    );
-    let _ = (run_one_way_anova, run_nested_analysis);
-}
-
 fn sum_contrast_two_way(a_ids: &[usize], b_ids: &[usize], a_lvls: usize, b_lvls: usize) -> DenseMatrix {
     let (da, db) = (a_lvls - 1, b_lvls - 1);
     let mut raw = Vec::with_capacity(a_ids.len() * (1 + da + db + da * db));
@@ -1412,7 +1107,6 @@ fn sum_contrast_two_way(a_ids: &[usize], b_ids: &[usize], a_lvls: usize, b_lvls:
     }
     DenseMatrix::from_row_major(a_ids.len(), 1 + da + db + da * db, raw).unwrap()
 }
-
 fn cluster_g_matrix(cluster_ids: &[usize]) -> (DenseMatrix, usize) {
     let mut remap = BTreeMap::<usize, usize>::new();
     let mapped: Vec<usize> = cluster_ids
@@ -1426,7 +1120,6 @@ fn cluster_g_matrix(cluster_ids: &[usize]) -> (DenseMatrix, usize) {
     let g: Vec<f64> = ms.iter().flat_map(|&ci| ms.iter().map(move |&cj| if ci == cj { 1.0 } else { 0.0 })).collect();
     (DenseMatrix::from_row_major(ms.len(), ms.len(), g).unwrap(), remap.len())
 }
-
 #[test]
 fn anova_aud05_capacity_dense_allocation_and_mv_factorial_guards() {
     // AUD-05-13: Factorial interaction expansion & REML design column caps.
@@ -1513,7 +1206,6 @@ fn anova_aud05_capacity_dense_allocation_and_mv_factorial_guards() {
     }
     assert!(scalar(&run_kind(&mv_sh, AnalysisKind::FactorialAnova(base)).unwrap(), "A: F") > 0.0);
 }
-
 #[test]
 fn anova_aud05_reml_empty_cells_stationarity_and_picomolar_scale() {
     // AUD-05-17 (Searle 1987): 3x3 pure-interaction empty cell (2,2) Type III df & relabeling invariance across all 3 REML solvers.
@@ -1682,7 +1374,6 @@ fn anova_aud05_reml_empty_cells_stationarity_and_picomolar_scale() {
     assert_approx_eq(scalar(&n_p, "ICC (subcluster)"), scalar(&n_u, "ICC (subcluster)"), 1e-5, 1e-5, "picomolar nested ICC");
     assert_approx_eq(tab_by_id(&n_p, "variance-components").rows.iter().map(|r| cell_num(&r[2])).sum(), 100.0, 1e-4, 1e-4, "picomolar nested %");
 }
-
 #[test]
 fn anova_aud05_nested_gls_posthoc_t_summary_and_lazy_p() {
     // AUD-05-19 & AUD-05-20: Simpson-reversal unbalanced nested table uses REML GLS (not raw pooled means).
@@ -1803,7 +1494,6 @@ fn anova_aud05_nested_gls_posthoc_t_summary_and_lazy_p() {
         assert_approx_eq(r.p_among_groups, f_sf(r.f_among_groups, r.df1_groups, adf2).unwrap(), 1e-10, 1e-10, "nested f_sf");
     }
 }
-
 fn run_ow_rm(sh: &DataSheet, gg: bool, mult: MultiplicityMethod, cov: ResidualCovariance) -> curvebook_doc::ResultSheet {
     run_kind(
         sh,
@@ -1822,7 +1512,6 @@ fn run_ow_rm(sh: &DataSheet, gg: bool, mult: MultiplicityMethod, cov: ResidualCo
     )
     .unwrap()
 }
-
 #[test]
 fn anova_aud05_rm_posthoc_and_effect_sizes() {
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -1919,7 +1608,6 @@ fn anova_aud05_rm_posthoc_and_effect_sizes() {
     assert_approx_eq(p_01, raw_01.max(exp_02), 1e-10, 1e-10, "NK A0-A1 span 2");
     assert!((p_01 - wrong_01).abs() > 1e-4);
 }
-
 #[test]
 fn anova_aud05_rm_sphericity_missing_and_summary_guards() {
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -2012,55 +1700,6 @@ fn anova_aud05_rm_sphericity_missing_and_summary_guards() {
     let b2 = ordinary_one_way_anova(&[("A", &[5.0; 3]), ("B", &[8.0; 3])], conf).unwrap();
     assert_eq!((b2.variance_tests.bartlett_chi2, b2.variance_tests.bartlett_p), (0.0, 1.0));
 }
-
-#[test]
-fn multiplicity_aud05_08_09_bky_sub_1e6_and_welch_posthoc_scaling() {
-    // AUD-05-08 (Benjamini, Krieger & Yekutieli 2006 Def. 6): sub-1e-6 fdr_q oracle & invalid q -> NaN.
-    let (q, mut raw_p, mut strong) = (1e-7_f64, vec![9.5e-8; 9], vec![1e-9; 5]);
-    raw_p.push(0.5);
-    strong.extend([0.5; 5]);
-    let exp_first = (10.0 * 9.5e-8 / 9.0) * (1.0 + q);
-    for &v in &adjust_two_stage_bky(&raw_p, q)[..9] {
-        assert_close(v, exp_first, 1e-18, "BKY q=1e-7");
-        assert!(v > q);
-    }
-    assert_eq!(analyze_pvalue_stack(&raw_p, PValueStackMethod::TwoStageBky, q).unwrap().discovery_count, 0);
-    for &v in &adjust_two_stage_bky(&strong, q)[..5] {
-        assert_close(v, 1e-9 * (1.0 + q), 1e-20, "BKY strong q=1e-7");
-        assert!(v <= q);
-    }
-    for bad_q in [0.0, -0.05, 1.0, 1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let out = adjust_two_stage_bky(&raw_p, bad_q);
-        assert!(out.len() == raw_p.len() && out.iter().all(|v| v.is_nan()));
-    }
-
-    // AUD-05-09 (Games & Howell 1976; Welch 1947): unequal-variance post-hoc n>=2 guard & scaled Welch df.
-    let n1 = [group_input(0, "G1", 1.0, 10.0, 0.0), group_input(1, "G2", 1.0, 11.0, 0.0), group_input(2, "G3", 5.0, 12.0, 1.0)];
-    let huge = [group_input(0, "A", 20.0, 0.0, 1e100), group_input(1, "B", 20.0, 1e100, 1e100)];
-    let tiny = [group_input(0, "A", 20.0, 0.0, 1e-100), group_input(1, "B", 20.0, 1e-100, 1e-102)];
-    let (exp_se, exp_df) = (1e100 * (2.0_f64 / 20.0).sqrt(), (1.0 + 1e-4_f64).powi(2) / (1.0 / 19.0 + 1e-8_f64 / 19.0));
-    for proc in [MultiplicityProcedure::GamesHowell, MultiplicityProcedure::TamhaneT2, MultiplicityProcedure::DunnettT3] {
-        assert!(matches!(
-            compare_groups_with_procedure(&n1, 1.0, 4.0, proc, 0.05, true),
-            Err(StatsError::InsufficientSampleSize { required: 2, actual: 1, .. })
-        ));
-        let rh = compare_groups_with_procedure(&huge, 0.0, 1.0, proc, 0.05, true).unwrap();
-        assert!(rh[0].df == 38.0 && (rh[0].se_diff - exp_se).abs() / exp_se < 1e-12);
-        assert_close(compare_groups_with_procedure(&tiny, 0.0, 1.0, proc, 0.05, true).unwrap()[0].df, exp_df, 1e-10, "tiny Welch df");
-    }
-    assert!(matches!(
-        compare_groups_with_procedure(
-            &[group_input(0, "A", 1.5, 1.0, 0.5), group_input(1, "B", 5.0, 2.0, 0.5)],
-            1.0,
-            4.0,
-            MultiplicityProcedure::GamesHowell,
-            0.05,
-            false
-        ),
-        Err(StatsError::InsufficientSampleSize { required: 2, .. })
-    ));
-}
-
 #[test]
 fn one_way_all_data_skips_empty_data_sets_but_explicit_empty_selection_fails() {
     let blank: [Option<f64>; 5] = [None; 5];
@@ -2104,76 +1743,6 @@ fn one_way_all_data_skips_empty_data_sets_but_explicit_empty_selection_fails() {
         }
     }
 }
-
-#[test]
-fn issue_82_posttest_families_match_scalar_studentized_range_sf() {
-    // Verify batched post-test family evaluation across one-way (Tukey, Games-Howell, Dunnett T3)
-    // and two-way (Standard marginal + simple effects, TwoFactorFamilies, PerSliceFamilies) agrees
-    // with scalar `max_studentized_range_sf` / `studentized_range_sf` within tight D1 tolerances.
-    let g = vec![
-        group_input(0, "G1", 10.0, 1.1, 6.0),
-        group_input(1, "G2", 11.4, 1.8, 7.0),
-        group_input(2, "G3", 13.9, 0.9, 5.0),
-        group_input(3, "G4", 18.2, 2.3, 8.0),
-        group_input(4, "G5", 22.5, 1.4, 6.0),
-    ];
-    let df_pool = 27.0;
-    let mse = 2.4;
-
-    let tukey = compare_groups_with_procedure(&g, mse, df_pool, MultiplicityProcedure::TukeyKramer, 0.05, true).unwrap();
-    assert_eq!(tukey.len(), 10);
-    for row in &tukey {
-        let scalar_p = curvebook_math::dist::studentized_range_sf(row.statistic, g.len(), row.df).unwrap();
-        assert_approx_eq(row.adjusted_p_or_q, scalar_p, 1e-14, 1e-11, "one-way Tukey vs scalar");
-    }
-
-    let gh = compare_groups_with_procedure(&g, 0.0, 1.0, MultiplicityProcedure::GamesHowell, 0.05, true).unwrap();
-    for row in &gh {
-        let scalar_p = curvebook_math::dist::studentized_range_sf(row.statistic, g.len(), row.df).unwrap();
-        assert_approx_eq(row.adjusted_p_or_q, scalar_p, 1e-14, 1e-11, "Games-Howell vs scalar");
-    }
-
-    let dt3 = compare_groups_with_procedure(&g, 0.0, 1.0, MultiplicityProcedure::DunnettT3, 0.05, true).unwrap();
-    let m = g.len() * (g.len() - 1) / 2;
-    for row in &dt3 {
-        let scalar_p = max_studentized_range_sf(std::f64::consts::SQRT_2 * row.statistic.abs(), m, 2, row.df).unwrap();
-        assert_approx_eq(row.adjusted_p_or_q, scalar_p, 1e-14, 1e-11, "Dunnett T3 vs scalar");
-    }
-
-    let sh_6x2 = grouped_sheet_fill("g62_i82", 2, 6, 3, |c, r, s| Some(10.0 + 1.1 * (r as f64) + 2.4 * (c as f64) + [-0.5, 0.1, 0.4][s]));
-    let res_std = run_kind(
-        &sh_6x2,
-        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
-            multiplicity: MultiplicitySpec {
-                method: MultiplicityMethod::TukeyHsd,
-                threshold: 0.05,
-                report_confidence_intervals: true,
-                ..MultiplicitySpec::default()
-            },
-            ..Default::default()
-        }),
-    )
-    .unwrap();
-    let tab_simple = tab_by_id(&res_std, "multiple-comparisons-simple-a-within-b");
-    assert_eq!(tab_simple.rows.len(), 30);
-    for row in &tab_simple.rows {
-        let q = cell_num(&row[2]);
-        let df = cell_num(&row[3]);
-        let p = cell_p(&row[5]);
-        let scalar_p = max_studentized_range_sf(q, 2, 6, df).unwrap();
-        assert_approx_eq(p, scalar_p, 1e-14, 1e-11, "two-way simple A within B vs scalar");
-    }
-    let tab_marg = tab_by_id(&res_std, "multiple-comparisons-factor-a");
-    assert_eq!(tab_marg.rows.len(), 15);
-    for row in &tab_marg.rows {
-        let q = cell_num(&row[2]);
-        let df = cell_num(&row[3]);
-        let p = cell_p(&row[5]);
-        let scalar_p = max_studentized_range_sf(q, 1, 6, df).unwrap();
-        assert_approx_eq(p, scalar_p, 1e-14, 1e-11, "two-way marginal A vs scalar");
-    }
-}
-
 #[test]
 fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_oracles() {
     use curvebook_doc::{FactorialComparisonFamilyMode, ThreeWayColumnGrouping};
@@ -2486,4 +2055,98 @@ fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_o
         ),
         Err(StatsError::InvalidParameter { name: "preselected_pairs", .. })
     ));
+}
+fn groups<'a>(gs: &'a [&'a [f64]]) -> Vec<(usize, &'a str, &'a [f64])> {
+    gs.iter().enumerate().map(|(i, g)| (i, "g", *g)).collect()
+}
+#[test]
+fn levene_slice_api_rejects_degenerate_inputs_with_typed_errors() {
+    for center in LeveneCenter::ALL {
+        assert!(matches!(
+            levene_test_groups(&groups(&[&[1.0, 2.0, 3.0]]), center),
+            Err(StatsError::InsufficientSampleSize { context: "Levene test", required: 2, actual: 1 })
+        ));
+        assert!(matches!(levene_test_groups(&[], center), Err(StatsError::InsufficientSampleSize { actual: 0, .. })));
+        assert!(matches!(
+            levene_test_groups(&groups(&[&[1.0, 2.0, 3.0], &[4.0]]), center),
+            Err(StatsError::InsufficientSampleSize { context: "Levene group", required: 2, actual: 1 })
+        ));
+        assert!(matches!(levene_test_groups(&groups(&[&[1.0, 2.0, 3.0], &[]]), center), Err(StatsError::EmptyInput)));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(levene_test_groups(&groups(&[&[1.0, 2.0, 3.0], &[4.0, bad, 6.0]]), center), Err(StatsError::Math(_))));
+        }
+        for zero_spread in
+            [&[&[5.0, 5.0, 5.0][..], &[7.0, 7.0]][..], &[&[1.0, 3.0], &[2.0, 8.0], &[4.0, 4.5]], &[&[0.1, 0.3], &[1e6 + 0.1, 1e6 + 0.3]]]
+        {
+            assert!(matches!(levene_test_groups(&groups(zero_spread), center), Err(StatsError::ZeroVariance { .. })));
+        }
+    }
+}
+#[test]
+fn levene_slice_api_matches_legacy_routine_on_regular_data() {
+    let a = [23.1, 25.4, 21.8, 24.0, 26.2, 22.7];
+    let b = [18.5, 20.1, 17.9, 21.3, 19.2, 18.8, 20.6];
+    for (center, use_median) in [(LeveneCenter::Median, true), (LeveneCenter::Mean, false)] {
+        let new = levene_test_groups(&groups(&[&a, &b]), center).unwrap();
+        let old = levene_variance_test(&[&a, &b], use_median).unwrap();
+        assert_eq!((new.test, new.groups.len(), new.groups[1].n), (old, 2, 7));
+    }
+    let legacy = levene_variance_test(&[&[5.0, 5.0, 5.0], &[7.0, 7.0]], true).unwrap();
+    assert_eq!((legacy.f_statistic, legacy.p_value), (0.0, 1.0));
+}
+#[test]
+fn levene_sheet_api_rejects_incompatible_and_invalid_inputs() {
+    let kind = AnalysisKind::LeveneTest(LeveneTestSpec::default());
+    let het = col_sheet("src", &[("A", &[1.0, 2.0, 4.0]), ("B", &[2.0, 5.0, 9.0, 1.0]), ("C", &[3.0, 3.5, 2.5])]);
+    assert!(run_kind_sel(&het, kind.clone(), Vec::new()).is_ok());
+    assert!(matches!(run_kind_sel(&het, kind.clone(), vec![1]), Err(StatsError::InsufficientSampleSize { actual: 1, .. })));
+    assert!(matches!(run_kind_sel(&het, kind.clone(), vec![0, 7]), Err(StatsError::MissingColumn { index: 7 })));
+    assert!(matches!(run_kind_sel(&het, kind.clone(), vec![0, 0]), Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })));
+
+    let grouped = DataSheet::new("src", "src", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap())).unwrap();
+    assert!(matches!(run_kind_sel(&grouped, kind.clone(), Vec::new()), Err(StatsError::IncompatibleTable { actual: TableKind::Grouped, .. })));
+
+    let summary_sheet =
+        DataSheet::new("src", "src", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::PrecomputedError, 2, 2).unwrap())).unwrap();
+    assert!(matches!(run_kind_sel(&summary_sheet, kind, Vec::new()), Err(StatsError::RequiresRawReplicates)));
+}
+#[test]
+fn pillar2_factorial_anova_multiplicity_wiring() {
+    let sheet = grouped_sheet(
+        "g-1",
+        SubcolumnMode::RawReplicates(3),
+        &["Low", "High"],
+        &[
+            ("Placebo", &[&[10.0, 11.0, 12.0], &[12.0, 13.0, 14.0]]),
+            ("DrugA", &[&[20.0, 21.0, 22.0], &[35.0, 36.0, 37.0]]),
+            ("DrugB", &[&[30.0, 31.0, 32.0], &[45.0, 46.0, 47.0]]),
+        ],
+    );
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::TukeyHsd,
+                threshold: 0.05,
+                report_confidence_intervals: true,
+                control_column: None,
+                selected_pairs: None,
+            },
+            ss_type: SumOfSquaresType::TypeIII,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(res.pairwise_comparisons.len(), 13);
+    for id in [
+        "multiple-comparisons-factor-a",
+        "multiple-comparisons-factor-b",
+        "multiple-comparisons-simple-a-within-b",
+        "multiple-comparisons-simple-b-within-a",
+    ] {
+        assert_eq!(tab_by_id(&res, id).kind, ResultTabKind::MultipleComparisons);
+    }
+
+    let res_none = run_kind(&sheet, AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).unwrap();
+    assert!(res_none.pairwise_comparisons.is_empty() && !res_none.tabs.iter().any(|t| t.kind == ResultTabKind::MultipleComparisons));
 }

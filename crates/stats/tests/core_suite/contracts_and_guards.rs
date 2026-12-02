@@ -1,11 +1,12 @@
-//! Cross-cutting engine contracts across all statistical analyses:
-//! - Unified `selected_data_sets` OOB / duplicate / arity validation matrix (`#32`, `FA-SEC05-02/03/11`)
-//! - `MultipleVariables` `Label` / `Categorical` role isolation (`#66`, `FA-SEC05-03/11`)
-//! - Alpha-aware `ResultCell::PValue` significance stars (`#82`, `FA-SEC05-12`, `FA-SEC06-09`)
-//! - Ignored-text warnings, listwise-deletion notices, and finite-sheet invariants (`R1-S02-13`, `R1-X2-08/09`, `FA-SEC06-11`)
-//! - Diagnostics-only assumption checklist policy (`remediation: None`, zero forbidden phrases)
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! Cross-family statistical contracts: unified selected_data_sets validation, MultipleVariables
+//! role isolation, alpha-aware p-value stars, listwise/finite, and diagnostics-only invariants.
 
+use crate::common::{
+    assert_all_sheet_numbers_finite, assert_bad_selections, assert_close, assert_diagnostics_only, assert_p_stars_ns, cell_num, cell_p_stars,
+    col_sheet, col_sheet_cells, contingency_sheet, group_input, grouped_sheet_fill, has_ignored_text_warn, has_listwise_info, mv_cells_sheet,
+    mv_num_sheet, nested_sheet, parts_sheet, presum_col_sheet, row_cell, run_kind, run_kind_conf, run_kind_sel, scalar, scalar_ds, survival_sheet,
+    tab_by_id, xy_multi_sheet,
+};
 use curvebook_doc::{
     AnalysisKind, BlandAltmanSpec, Cell, ClusterDistance, ClusterLinkage, ColumnDesignHint, ColumnTable, ContingencyMethod, ContingencySpec,
     CoxTieMethod, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GlmFamily, GlmSpec, KappaWeighting, MultipleRowTestsSpec, MultiplicityMethod,
@@ -18,13 +19,6 @@ use curvebook_stats::StatsError;
 use curvebook_stats::common::{p_cell_at_alpha, resolve_selected_indices, try_resolve_selected_indices};
 use curvebook_stats::multiplicity::{MultiplicityProcedure, build_multiplicity_tab, compare_groups_with_procedure};
 use curvebook_stats::two_group::unpaired_t_test;
-
-use crate::common::{
-    assert_all_sheet_numbers_finite, assert_bad_selections, assert_close, assert_diagnostics_only, assert_p_stars_ns, cell_num, cell_p_stars,
-    col_sheet, col_sheet_cells, contingency_sheet, group_input, grouped_sheet_fill, has_ignored_text_warn, has_listwise_info, mv_cells_sheet,
-    mv_num_sheet, nested_sheet, parts_sheet, presum_col_sheet, row_cell, run_kind, run_kind_conf, run_kind_sel, scalar, scalar_ds, survival_sheet,
-    tab_by_id, xy_multi_sheet,
-};
 
 #[test]
 fn audit_32_unified_selected_data_sets_validation_matrix() {
@@ -242,7 +236,6 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
         ));
     }
 }
-
 #[test]
 fn audit_66_mv_label_and_categorical_role_isolation() {
     // 1. Default MV selections exclude Label & Categorical from Descriptive, Outliers, OneSample, Unpaired, Paired (#66).
@@ -384,7 +377,6 @@ fn audit_66_mv_label_and_categorical_role_isolation() {
         Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })
     ));
 }
-
 #[test]
 fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
     // 1. Direct p_cell_at_alpha boundary checks.
@@ -572,7 +564,6 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
     .unwrap();
     assert_p_stars_ns(&tab_by_id(&r_sv, "curve-comparison").rows[0][2], "Survival 99%");
 }
-
 #[test]
 fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
     // 1. Excluded non-numeric text does NOT warn; unexcluded text warns across Column, Grouped, MV, ROC, MultipleRow, GLM, PB.

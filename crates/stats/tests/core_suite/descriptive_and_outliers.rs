@@ -1,0 +1,606 @@
+//! Descriptive statistics, column SD/mean CIs, row descriptive stats, normality (Lilliefors,
+//! Dallal-Wilkinson), and outlier detection (ROUT, Grubbs, zero-RSDR guards) tests.
+
+use crate::common::{
+    assert_close, assert_close as assert_approx, cell_ci_finite, cell_num, col_sheet, grouped_sheet, mv_cells_sheet, presum_col_sheet, row_cell,
+    run_kind, scalar_ds, scalar_opt, spec_for, tab_by_id, tab_by_kind, xy_sheet,
+};
+use curvebook_doc::{
+    AnalysisKind, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, MultipleVariablesTable, OutlierSpec, ResultCell,
+    ResultTabKind, SheetId, SubcolumnAggregation, SubcolumnMode, SummarizedPoint, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableColumn,
+    VariableRole, XyTable,
+};
+use curvebook_math::dist::{lilliefors_d_from_sorted, lilliefors_p_value, norm_cdf};
+use curvebook_math::sum::SummaryMoments;
+use curvebook_math::{ConfidenceLevel, DeterministicRng};
+use curvebook_stats::StatsError;
+use curvebook_stats::column::{
+    anderson_darling, lilliefors_ks, normality_battery, one_sample_ks_normal, one_sample_ks_normal_at_alpha, one_sample_wilcoxon, rout_outliers,
+    run_descriptive_analysis, run_outlier_analysis, shapiro_wilk, summarize_column, summarize_pre_summarized_points,
+};
+use curvebook_stats::common::{select_kth_pairwise_sum, select_kth_upper_triangle_half_sum};
+use curvebook_stats::multiplicity::MultiplicityProcedure;
+use curvebook_stats::two_group::{
+    levene_variance_test, mann_whitney_u, multiple_row_t_tests, unpaired_t_test, welch_t_test, welch_t_test_from_summary,
+};
+
+#[test]
+fn audit_67_68_69_93_100_descriptive_normality_outliers_and_empty_guards() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // 1. Lognormal unpaired t log-scale labels (#67).
+    let ln_sh = col_sheet("ln", &[("Ctrl", &[2.0, 4.0, 8.0, 16.0]), ("Trt", &[4.0, 8.0, 16.0, 32.0])]);
+    let ln_res =
+        run_kind(&ln_sh, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::LognormalUnpairedT, ..Default::default() }))
+            .unwrap();
+    let ln_tab = tab_by_id(&ln_res, "two-group");
+    for label in [
+        "Mean of ln(Ctrl)",
+        "Mean of ln(Trt)",
+        "Difference of ln means (ln A - ln B)",
+        "SE of ln difference",
+        "95% CI of ln difference",
+        "F-test to compare ln variances (F)",
+        "F-test P value (ln scale)",
+        "Geometric mean ratio (A / B)",
+        "95% CI of geometric ratio",
+        "Cohen's d (ln scale)",
+        "Hedges' g (ln scale)",
+        "Glass's Delta (ln scale)",
+        "Glass's Delta standardizing group",
+        "R squared (ln scale)",
+    ] {
+        assert!(ln_tab.row_labels.iter().any(|l| l == label), "missing `{label}`");
+    }
+    assert_close(cell_num(row_cell(ln_tab, "Geometric mean ratio (A / B)", 0)), 0.5, 1e-12, "geo ratio");
+    assert_eq!(row_cell(ln_tab, "Glass's Delta standardizing group", 0), &ResultCell::Text(String::from("ln(Ctrl)")));
+
+    // 2. Custom percentiles Type 6 (aligned with quartiles, R 4.5.2 `quantile(..., type = 6)`) & Glass's Delta zero-SD-A no fallback (#69).
+    let vals = [2.0, 4.0, 4.0, 8.0, 16.0, 32.0];
+    let direct = summarize_column("X", &vals, 0, conf, Some(90.0)).unwrap();
+    assert_eq!((direct.custom_lower_percentile, direct.custom_upper_percentile), (Some((10.0, 2.0)), Some((90.0, 32.0))));
+    let vals10 = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0];
+    let p_sh = col_sheet("pct", &[("X", &vals10)]);
+    let r90 = run_kind(
+        &p_sh,
+        AnalysisKind::DescriptiveStats(DescriptiveSpec { custom_upper_percentile: Some(90.0), run_normality_battery: false, ..Default::default() }),
+    )
+    .unwrap();
+    assert_close(cell_num(row_cell(tab_by_id(&r90, "desc-summary"), "10% Percentile (Type 6)", 0)), 2.2, 1e-12, "p10");
+    assert_close(cell_num(row_cell(tab_by_id(&r90, "desc-summary"), "90% Percentile (Type 6)", 0)), 19.8, 1e-12, "p90");
+    let r75 = run_kind(
+        &p_sh,
+        AnalysisKind::DescriptiveStats(DescriptiveSpec { custom_upper_percentile: Some(75.0), run_normality_battery: false, ..Default::default() }),
+    )
+    .unwrap();
+    let t75 = tab_by_id(&r75, "desc-summary");
+    for lbl in ["25% Percentile", "75% Percentile", "25% Percentile (Type 6)", "75% Percentile (Type 6)"] {
+        assert!(t75.row_labels.iter().any(|l| l == lbl), "missing `{lbl}`");
+    }
+    assert_close(
+        cell_num(row_cell(t75, "25% Percentile", 0)),
+        cell_num(row_cell(t75, "25% Percentile (Type 6)", 0)),
+        1e-12,
+        "custom 25% matches Q1 Type 6",
+    );
+    assert_close(
+        cell_num(row_cell(t75, "75% Percentile", 0)),
+        cell_num(row_cell(t75, "75% Percentile (Type 6)", 0)),
+        1e-12,
+        "custom 75% matches Q3 Type 6",
+    );
+
+    let (z_a, v_b) = ([5.0, 5.0, 5.0], [1.0, 2.0, 3.0]);
+    assert_eq!(unpaired_t_test(&z_a, &v_b, true, conf).unwrap().effect_sizes.glass_delta, None);
+    assert_eq!(welch_t_test(&z_a, &v_b, true, conf).unwrap().effect_sizes.glass_delta, None);
+    assert_close(unpaired_t_test(&v_b, &z_a, true, conf).unwrap().effect_sizes.glass_delta.unwrap(), -3.0, 1e-12, "rev Glass");
+    let gl_res = run_kind(&col_sheet("gl", &[("Placebo", &z_a), ("Drug", &v_b)]), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    assert_eq!(row_cell(tab_by_id(&gl_res, "two-group"), "Glass's Delta", 0), &ResultCell::Empty);
+    assert_eq!(row_cell(tab_by_id(&gl_res, "two-group"), "Glass's Delta standardizing group", 0), &ResultCell::Text(String::from("Placebo")));
+
+    // 3. MV persisted columns stable under Calculated column (#93) & row-descriptive Label exclusion (R2-S02-07).
+    let mut mv = MultipleVariablesTable::new(3, 6).unwrap();
+    mv.variables[0].title = String::from("Group");
+    mv.variables[1].title = String::from("Baseline");
+    mv.variables[2].title = String::from("Followup");
+    for r in 0..6 {
+        mv.variables[0].cells[r] = Cell::text(if r < 3 { "Ctrl" } else { "Trt" });
+        mv.variables[1].cells[r] = Cell::number(if r < 3 { 10.0 + r as f64 } else { 20.0 + (r - 3) as f64 });
+        mv.variables[2].cells[r] = Cell::number(100.0 + (r % 3) as f64);
+    }
+    mv.variables[0].refresh_inferred_role();
+    let k_unp = AnalysisKind::TwoGroupComparison(TwoGroupSpec { mv_group_column: Some(0), mv_response_column: Some(1), ..Default::default() });
+    let k_one = AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+        method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 },
+        mv_response_column: Some(1),
+        compute_effect_sizes: false,
+        ..Default::default()
+    });
+    let sh_b = DataSheet::new("mv93", "MV93", TableArchetype::MultipleVariables(mv.clone())).unwrap();
+    let (u_b, o_b) = (run_kind(&sh_b, k_unp.clone()).unwrap(), run_kind(&sh_b, k_one.clone()).unwrap());
+    let mut delta = VariableColumn::new("Delta", 6).unwrap();
+    delta.set_calculated_formula("=[Followup]-[Baseline]");
+    delta.cells = vec![Cell::number(90.0), Cell::number(90.0), Cell::number(90.0), Cell::number(80.0), Cell::number(80.0), Cell::number(80.0)];
+    mv.variables.push(delta);
+    let sh_a = DataSheet::new("mv93", "MV93", TableArchetype::MultipleVariables(mv)).unwrap();
+    let (u_a, o_a) = (run_kind(&sh_a, k_unp).unwrap(), run_kind(&sh_a, k_one).unwrap());
+    assert_close(scalar_ds(&u_a, "t", None), scalar_ds(&u_b, "t", None), 1e-12, "persisted MV t");
+    assert_close(cell_num(row_cell(tab_by_id(&o_a, "one-sample-t"), "Sample mean", 0)), 16.0, 1e-12, "persisted MV 1s");
+    assert_eq!(tab_by_id(&o_a, "one-sample-t").column_headers, tab_by_id(&o_b, "one-sample-t").column_headers);
+
+    let mv_row = mv_cells_sheet(
+        "mv-rdesc",
+        &[
+            ("SubjectID", Some(VariableRole::Label), &[Cell::number(1001.0), Cell::number(1002.0)]),
+            ("SysBP", None, &[Cell::number(120.0), Cell::number(130.0)]),
+            ("DiaBP", None, &[Cell::number(80.0), Cell::number(90.0)]),
+        ],
+    );
+    let r_rd = run_kind(&mv_row, AnalysisKind::DescriptiveStats(DescriptiveSpec { run_normality_battery: false, ..Default::default() })).unwrap();
+    let t_rd = tab_by_id(&r_rd, "row-descriptive-stats");
+    assert_close(cell_num(&t_rd.rows[0][0]), 2.0, 1e-12, "row desc N excludes Label");
+    assert_close(cell_num(&t_rd.rows[0][1]), 100.0, 1e-12, "row desc mean");
+}
+#[test]
+fn audit_100_normality_and_xy_tied_x_auc() {
+    // 4. Normality: Anderson-Darling monotone past 153.5 (#100), KS alpha, Shapiro-Wilk strict >, XY tied-X AUC (R2-S02-06).
+    let mut prev_p = 1.0;
+    for n in [30_usize, 100, 300, 1000, 3000] {
+        let mut skew = vec![0.0; n - 1];
+        skew.push(if n == 1000 { 1.0 } else { 10.0 });
+        let ad = anderson_darling(&skew, 0.05).unwrap();
+        if n == 1000 {
+            assert!(ad.statistic > 153.5);
+        }
+        assert!(ad.p_value <= prev_p + 1e-15 && ad.p_value < 1e-6 && !ad.passed);
+        prev_p = ad.p_value;
+    }
+    let shifted = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0];
+    let ks_05 = one_sample_ks_normal(&shifted, 0.0, 1.0).unwrap();
+    let ks_001 = one_sample_ks_normal_at_alpha(&shifted, 0.0, 1.0, 0.001).unwrap();
+    assert_close(ks_05.p_value, ks_001.p_value, 1e-15, "KS p alpha-invariant");
+    assert!(ks_001.passed && !one_sample_ks_normal_at_alpha(&shifted, 0.0, 1.0, 0.50).unwrap().passed);
+    assert!(matches!(one_sample_ks_normal_at_alpha(&shifted, 0.0, 1.0, 0.0), Err(StatsError::InvalidParameter { name: "alpha", .. })));
+    assert!(matches!(one_sample_ks_normal_at_alpha(&shifted, f64::NAN, 1.0, 0.05), Err(StatsError::InvalidParameter { name: "mean", .. })));
+    assert!(!shapiro_wilk(&[1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 5.0], 0.99).unwrap().passed);
+    assert!(shapiro_wilk(&[1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 5.0], 1e-12).unwrap().passed);
+
+    let xy_tie = xy_sheet("xy-tie", &[0.0, 1.0, 0.0, 1.0], &[0.0, 40.0, 10.0, 20.0]);
+    assert_close(
+        scalar_ds(&run_kind(&xy_tie, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap(), "Trapezoidal AUC", Some(0)),
+        17.5,
+        1e-12,
+        "tied-X AUC",
+    );
+    let mut xy_pre = XyTable::new(SubcolumnMode::MeanSdN, 1, 3).unwrap();
+    for (r, &(x, m, n)) in [(0.0, 4.0, 1.0), (0.0, 10.0, 2.0), (2.0, 12.0, 1.0)].iter().enumerate() {
+        xy_pre.x_cells[r][0] = Cell::number(x);
+        xy_pre.data_sets[0].cells[r] = vec![Cell::number(m), Cell::number(1.0), Cell::number(n)];
+    }
+    let r_xyp =
+        run_kind(&DataSheet::new("xy-pt", "XYPT", TableArchetype::Xy(xy_pre)).unwrap(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))
+            .unwrap();
+    assert_close(scalar_ds(&r_xyp, "Trapezoidal AUC", Some(0)), 20.0, 1e-12, "MeanSdN tied-X AUC");
+}
+#[test]
+fn audit_r1_s02_10_outliers_zero_rsdr_and_empty_input_guards() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    // 5. Outliers: 1-based row & dataset scalar indices (R1-S02-10), ROUT zero-RSDR (R1-S02-11), empty guards (RV-03).
+    let mut tab = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 8).unwrap();
+    tab.data_sets[0].title = String::from("AllEmpty");
+    tab.data_sets[1].title = String::from("TreatA");
+    tab.data_sets[2].title = String::from("TreatB");
+    tab.data_sets[1].cells[1][0] = Cell::excluded_number(10.0);
+    for (r, v) in [(2, 10.1), (3, 10.2), (5, 9.9), (6, 500.0), (7, 10.0)] {
+        tab.data_sets[1].cells[r][0] = Cell::number(v);
+    }
+    for (r, v) in [1.0, 1.1, 0.9, 1.05, 0.95].into_iter().enumerate() {
+        tab.data_sets[2].cells[r + 2][0] = Cell::number(v);
+    }
+    let idx_sh = DataSheet::new("col-idx", "Idx", TableArchetype::Column(tab)).unwrap();
+    for out_spec in [OutlierSpec::Rout { fdr_q_percent: 1.0 }, OutlierSpec::Grubbs { alpha: 0.05, iterative: true }] {
+        let res = run_kind(&idx_sh, AnalysisKind::OutlierDetection(out_spec)).unwrap();
+        assert_eq!(
+            (scalar_opt(&res, "OutlierCount", Some(0)), scalar_opt(&res, "OutlierCount", Some(1)), scalar_opt(&res, "OutlierCount", Some(2))),
+            (None, Some(1.0), Some(0.0))
+        );
+        assert_eq!(res.tabs[0].rows[0][0], ResultCell::Text(String::from("TreatA")));
+        assert_close(cell_num(&res.tabs[0].rows[0][1]), 7.0, 1e-12, "1-based outlier row");
+    }
+    let desc_idx = run_kind(
+        &idx_sh,
+        AnalysisKind::DescriptiveStats(DescriptiveSpec {
+            aggregation: SubcolumnAggregation::PooledGrandSample,
+            run_normality_battery: false,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        (scalar_opt(&desc_idx, "N", Some(0)), scalar_opt(&desc_idx, "N", Some(1)), scalar_opt(&desc_idx, "N", Some(2))),
+        (None, Some(5.0), Some(5.0))
+    );
+    let sum_sh = presum_col_sheet("sum-idx", SubcolumnMode::MeanSdN, &[("E0", &[]), ("E1", &[]), ("Val", &[&[42.0, 2.0, 6.0]])]);
+    let sum_r = run_kind(&sum_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    assert_eq!((scalar_opt(&sum_r, "Mean", Some(0)), scalar_opt(&sum_r, "Mean", Some(2))), (None, Some(42.0)));
+
+    let mut ties = vec![5.0; 8];
+    ties.push(100.0);
+    let rout = rout_outliers(&ties, 1.0).unwrap();
+    assert_eq!((rout.rsdr, rout.outliers.len(), rout.outliers[0].index, rout.outliers[0].threshold_or_p), (0.0, 1, 8, 0.0));
+    assert!(rout.outliers[0].score.is_infinite());
+    assert!(rout_outliers(&[5.0; 10], 1.0).unwrap().outliers.is_empty());
+    let rt_r = run_kind(&col_sheet("rt", &[("X", &ties)]), AnalysisKind::OutlierDetection(OutlierSpec::Rout { fdr_q_percent: 1.0 })).unwrap();
+    assert_eq!(rt_r.tabs[0].rows[0][3], ResultCell::Text(String::from("∞")));
+
+    assert!(matches!(mann_whitney_u(&[], &[1.0, 2.0, 3.0], true, conf), Err(StatsError::EmptyInput)));
+    assert!(matches!(mann_whitney_u(&[1.0, 2.0, 3.0], &[], true, conf), Err(StatsError::EmptyInput)));
+    assert!(matches!(levene_variance_test(&[&[], &[1.0, 2.0, 3.0]], true), Err(StatsError::EmptyInput)));
+    assert!(matches!(rout_outliers(&[], 1.0), Err(StatsError::EmptyInput)));
+    assert!(matches!(one_sample_wilcoxon(&[], 0.0, true, conf), Err(StatsError::EmptyInput)));
+}
+#[test]
+fn descriptive_tab_emits_geometric_harmonic_quadratic_mean_cis() {
+    let (pos, non_pos, single) = ([10.0, 12.0, 14.0, 16.0, 18.0], [-2.0, 0.0, 3.0, 5.0, 7.0], [42.0]);
+    let direct_pos = summarize_column("Pos", &pos, 0, ConfidenceLevel::DEFAULT_95, None).unwrap();
+    let direct_np = summarize_column("NonPos", &non_pos, 0, ConfidenceLevel::DEFAULT_95, None).unwrap();
+    let sheet = col_sheet("gen-ci", &[("Pos", &pos), ("NonPos", &non_pos), ("Single", &single)]);
+    let res = run_kind(&sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let tab = tab_by_id(&res, "desc-summary");
+
+    for (row_lbl, expected) in [
+        ("95% CI of Geometric mean", direct_pos.geometric_mean_ci.unwrap()),
+        ("95% CI of Harmonic mean", direct_pos.harmonic_mean_ci.unwrap()),
+        ("95% CI of Quadratic mean (RMS)", direct_pos.quadratic_mean_ci.unwrap()),
+    ] {
+        let (lo, hi) = cell_ci_finite(row_cell(tab, row_lbl, 0));
+        assert_close(lo, expected.0, 1e-12, row_lbl);
+        assert_close(hi, expected.1, 1e-12, row_lbl);
+        assert_eq!(row_cell(tab, row_lbl, 2), &ResultCell::Empty);
+    }
+    assert_eq!(row_cell(tab, "95% CI of Geometric mean", 1), &ResultCell::Empty);
+    assert_eq!(row_cell(tab, "95% CI of Harmonic mean", 1), &ResultCell::Empty);
+    let (np_lo, np_hi) = cell_ci_finite(row_cell(tab, "95% CI of Quadratic mean (RMS)", 1));
+    let exp_np = direct_np.quadratic_mean_ci.unwrap();
+    assert_close(np_lo, exp_np.0, 1e-12, "NonPos RMS CI lo");
+    assert_close(np_hi, exp_np.1, 1e-12, "NonPos RMS CI hi");
+}
+#[test]
+fn audit_aud05_descriptive_checklist_kth_selection_welch_scale_and_zero_cis() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // AUD-05-36: Descriptive analysis rejects non-finite hypothetical_value at stats-crate boundary.
+    let d_sh = col_sheet("d-mu0", &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0])]);
+    let d_sp = spec_for("r-mu0", "d-mu0", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()));
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let bad_desc = DescriptiveSpec { hypothetical_value: Some(bad), ..Default::default() };
+        assert!(matches!(run_descriptive_analysis(&d_sh, &d_sp, &bad_desc), Err(StatsError::InvalidParameter { name: "hypothetical_value", .. })));
+    }
+
+    // AUD-05-37 (Brown & Forsythe 1974): Lognormal & Levene(median) variance checklist flags.
+    let tight: Vec<f64> = [-0.02, -0.01, 0.0, 0.01, 0.02, -0.015, 0.015, 0.005].into_iter().map(f64::exp).collect();
+    let wide: Vec<f64> = [-2.5, -1.8, -1.0, -0.3, 0.3, 1.0, 1.8, 2.5].into_iter().map(f64::exp).collect();
+    let var_status = |sh: &DataSheet, method: TwoGroupMethod| {
+        run_kind(sh, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }))
+            .unwrap()
+            .checklist
+            .into_iter()
+            .find(|c| c.assumption == "Homogeneity of variances" || c.assumption == "Variance homogeneity check")
+            .unwrap()
+            .status
+    };
+    assert_eq!(
+        var_status(&col_sheet("ln-het", &[("Tight", &tight), ("Wide", &wide)]), TwoGroupMethod::LognormalUnpairedT),
+        ChecklistStatus::Violated
+    );
+    let mut bimodal = vec![-1.0; 10];
+    bimodal.extend(std::iter::repeat_n(1.0, 10));
+    let mut heavy = vec![0.0; 18];
+    heavy.extend([-10.0_f64.sqrt(), 10.0_f64.sqrt()]);
+    let lev_sh = col_sheet("lev-f", &[("Bimodal", &bimodal), ("HeavyTail", &heavy)]);
+    assert_eq!(var_status(&lev_sh, TwoGroupMethod::UnpairedT), ChecklistStatus::Violated);
+    assert_eq!(var_status(&lev_sh, TwoGroupMethod::WelchT), ChecklistStatus::Info);
+
+    // AUD-05-44 (Johnson & Mizoguchi 1978): Monotone kth-selection validates ascending order & matches brute force.
+    let asc: Vec<f64> = (1..=25).map(f64::from).collect();
+    let desc: Vec<f64> = (1..=25).rev().map(f64::from).collect();
+    assert!(matches!(select_kth_pairwise_sum(&desc, &asc, 300), Err(StatsError::InvalidParameter { name: "sorted_xs", .. })));
+    assert!(matches!(select_kth_pairwise_sum(&asc, &desc, 300), Err(StatsError::InvalidParameter { name: "sorted_ys", .. })));
+    assert!(matches!(select_kth_upper_triangle_half_sum(&desc, 150), Err(StatsError::InvalidParameter { name: "sorted_x", .. })));
+    let mut b_sum: Vec<f64> = asc.iter().flat_map(|&x| asc.iter().map(move |&y| x + y)).collect();
+    b_sum.sort_by(f64::total_cmp);
+    assert_close(select_kth_pairwise_sum(&asc, &asc, 312).unwrap(), b_sum[312], 1e-14, "pairwise kth");
+    let asc_s = asc.as_slice();
+    let mut b_walsh: Vec<f64> = (0..asc_s.len()).flat_map(|i| (i..asc_s.len()).map(move |j| 0.5 * (asc_s[i] + asc_s[j]))).collect();
+    b_walsh.sort_by(f64::total_cmp);
+    assert_close(select_kth_upper_triangle_half_sum(&asc, 162).unwrap(), b_walsh[162], 1e-14, "upper-tri kth");
+
+    // AUD-05-46 (Welch 1947; Satterthwaite 1946): Extreme-scale Welch df & multiple_row_t_tests threshold check.
+    let base_w = welch_t_test(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0], true, conf).unwrap();
+    for sc in [1e100_f64, 1e-100] {
+        let a: Vec<f64> = [1.0, 2.0, 3.0].iter().map(|&v| v * sc).collect();
+        let b: Vec<f64> = [4.0, 5.0, 6.0].iter().map(|&v| v * sc).collect();
+        let out = welch_t_test(&a, &b, true, conf).unwrap();
+        assert_close(out.df, base_w.df, 1e-12, "welch raw df");
+        assert_close(out.t_statistic, base_w.t_statistic, 1e-12, "welch raw t");
+        assert_close(out.p_value, base_w.p_value, 1e-12, "welch raw p");
+    }
+    let base_ws = welch_t_test_from_summary((1.0, 1.0, 10.0), (2.0, 2.0, 15.0), true, conf).unwrap();
+    for sc in [1e100_f64, 1e-100, 1e200, 1e-200] {
+        let out = welch_t_test_from_summary((sc, sc, 10.0), (2.0 * sc, 2.0 * sc, 15.0), true, conf).unwrap();
+        assert_close(out.df, base_ws.df, 1e-12, "welch sum df");
+        assert_close(out.t_statistic, base_ws.t_statistic, 1e-12, "welch sum t");
+        assert_close(out.p_value, base_ws.p_value, 1e-12, "welch sum p");
+    }
+    for bad_t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.05, 1.0, 1.5] {
+        assert!(matches!(
+            multiple_row_t_tests(&["G1".into()], &[vec![1.0, 2.0, 3.0]], &[vec![4.0, 5.0, 6.0]], true, MultiplicityProcedure::TwoStageBkyFdr, bad_t),
+            Err(StatsError::InvalidParameter { name: "threshold", .. })
+        ));
+    }
+
+    // AUD-05-54: Zero-variance sd_ci/quadratic_mean_ci are None; outlier analysis distinguishes populated vs empty MeanSdN.
+    let c_sum = summarize_column("C", &[5.0; 4], 0, conf, None).unwrap();
+    assert_eq!((c_sum.sd, c_sum.sd_ci), (Some(0.0), None));
+    let z_sum = summarize_column("Z", &[0.0; 4], 0, conf, None).unwrap();
+    assert_eq!((z_sum.quadratic_mean, z_sum.quadratic_mean_ci, z_sum.sd_ci), (0.0, None, None));
+    let p_sum =
+        summarize_pre_summarized_points("P", &[SummarizedPoint { mean: 10.0, sd: 0.0, n: 5.0, ss_within: 0.0, df_within: 4.0 }], conf).unwrap();
+    assert_eq!((p_sum.sd, p_sum.sd_ci), (Some(0.0), None));
+    let outlier = OutlierSpec::Grubbs { alpha: 0.05, iterative: false };
+    let out_k = AnalysisKind::OutlierDetection(outlier);
+    let pop_pre = presum_col_sheet("po", SubcolumnMode::MeanSdN, &[("G", &[&[10.0, 1.5, 6.0], &[12.0, 2.0, 6.0]])]);
+    assert!(matches!(run_kind(&pop_pre, out_k.clone()), Err(StatsError::RequiresRawReplicates)));
+    let emp_pre = DataSheet::new(
+        "eo",
+        "EO",
+        TableArchetype::Column(ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 1, 2).unwrap()),
+    )
+    .unwrap();
+    assert!(matches!(run_kind(&emp_pre, out_k.clone()), Err(StatsError::RequiresRawReplicates)));
+    assert!(matches!(run_outlier_analysis(&emp_pre, &spec_for("res-eo", emp_pre.id.as_str(), out_k), outlier), Err(StatsError::EmptyInput)));
+}
+fn lilliefors_d_stat_direct(sample: &mut [f64]) -> Result<f64, curvebook_math::MathError> {
+    sample.sort_by(f64::total_cmp);
+    let n = sample.len() as f64;
+    let m = SummaryMoments::from_slice(sample)?;
+    let sd = m.sample_sd()?;
+    let mut d_max = 0.0_f64;
+    for (i, &x) in sample.iter().enumerate() {
+        let fz = norm_cdf((x - m.mean) / sd);
+        d_max = d_max.max(((i + 1) as f64) / n - fz).max(fz - (i as f64) / n);
+    }
+    Ok(d_max)
+}
+#[test]
+fn r017_lilliefors_edge_cases_invariance_and_math_primitive_parity() {
+    // Insufficient sample size (< 5) and zero variance / non-finite errors
+    assert!(matches!(lilliefors_ks(&[], 0.05), Err(StatsError::EmptyInput)));
+    assert!(matches!(lilliefors_ks(&[1.0, 2.0, 3.0, 4.0], 0.05), Err(StatsError::InsufficientSampleSize { required: 5, actual: 4, .. })));
+    assert!(matches!(lilliefors_ks(&[7.5; 10], 0.05), Err(StatsError::ZeroVariance { .. })));
+    assert!(lilliefors_ks(&[1.0, 2.0, f64::NAN, 4.0, 5.0], 0.05).is_err());
+    assert!(lilliefors_ks(&[1.0, 2.0, f64::INFINITY, 4.0, 5.0], 0.05).is_err());
+
+    // Exact agreement with curvebook_math::dist::lilliefors_* + affine invariance
+    let mut rng = DeterministicRng::from_seed(0x0170_C0DE_0000_0001);
+    for &n in &[5_usize, 12, 50, 150, 500] {
+        let raw: Vec<f64> = (0..n).map(|_| rng.standard_normal()).collect();
+        let res = lilliefors_ks(&raw, 0.05).unwrap();
+        let mut sorted = raw.clone();
+        sorted.sort_by(f64::total_cmp);
+        let d_math = lilliefors_d_from_sorted(&sorted).unwrap();
+        let p_math = lilliefors_p_value(d_math, n).unwrap();
+        assert!((res.statistic - d_math).abs() < 1e-15, "n={n}: stat mismatch {} vs {}", res.statistic, d_math);
+        assert!((res.p_value - p_math).abs() < 1e-15, "n={n}: p mismatch {} vs {}", res.p_value, p_math);
+        assert_eq!(res.passed, res.p_value > 0.05);
+
+        let transformed: Vec<f64> = raw.iter().map(|&x| 100.0 + 3.5 * x).collect();
+        let res_aff = lilliefors_ks(&transformed, 0.05).unwrap();
+        assert!((res_aff.statistic - res.statistic).abs() < 1e-12, "affine invariance D at n={n}");
+        assert!((res_aff.p_value - res.p_value).abs() < 1e-11, "affine invariance p at n={n}");
+
+        let stiff: Vec<f64> = raw.iter().map(|&x| 1.25e5 + 3.5e-3 * x).collect();
+        let res_stiff = lilliefors_ks(&stiff, 0.05).unwrap();
+        assert!((res_stiff.statistic - res.statistic).abs() < 1e-7, "stiff affine D at n={n}");
+        assert!((res_stiff.p_value - res.p_value).abs() < 1e-6, "stiff affine p at n={n}");
+    }
+}
+#[test]
+fn r017_lilliefors_dallal_wilkinson_1986_and_lilliefors_1967_table1_oracles() {
+    // Published Dallal & Wilkinson (1986) Table 1 critical values at alpha = 0.05 (1M MC trials)
+    // and alpha = 0.10, 0.01 at n = 5, 10, 20, 30, 50, 100.
+    // Tolerance: <= 0.0015 absolute at alpha = 0.05 (3-digit table rounding accounts for ~0.001).
+    let dw_table1_alpha05: &[(usize, f64)] = &[(5, 0.343), (10, 0.262), (20, 0.192), (30, 0.159), (50, 0.1246), (100, 0.0889)];
+    for &(n, d_crit) in dw_table1_alpha05 {
+        let p = lilliefors_p_value(d_crit, n).unwrap();
+        assert!((p - 0.05).abs() < 0.0015, "D&W 1986 Table 1 alpha=0.05 at n={n} (D={d_crit}): got p={p}");
+    }
+
+    // Published Lilliefors (1967) Table 1 critical values (1,000-sample MC table has ~0.015 p tolerance
+    // at small n; verify p_value sits close to the nominal alpha).
+    let lilliefors_1967_table1: &[(usize, f64, f64, f64)] = &[
+        (5, 0.315, 0.10, 0.015),
+        (5, 0.405, 0.01, 0.005),
+        (10, 0.239, 0.10, 0.012),
+        (10, 0.304, 0.01, 0.003),
+        (20, 0.174, 0.10, 0.012),
+        (20, 0.226, 0.01, 0.003),
+        (30, 0.144, 0.10, 0.012),
+        (30, 0.187, 0.01, 0.003),
+    ];
+    for &(n, d_crit, alpha, tol) in lilliefors_1967_table1 {
+        let p = lilliefors_p_value(d_crit, n).unwrap();
+        assert!((p - alpha).abs() <= tol, "Lilliefors 1967 Table 1 n={n} alpha={alpha} D={d_crit}: got p={p}");
+    }
+
+    // Dallal & Wilkinson (1986) eq. (1) analytic formula check inside its valid region (5 <= n <= 100, p <= 0.10).
+    for &(n, d_crit) in dw_table1_alpha05 {
+        let nf = n as f64;
+        let s = (nf + 2.78019).sqrt();
+        let p_dw = (-7.01256 * d_crit * d_crit * (nf + 2.78019) + 2.99587 * d_crit * s - 0.122_119 + 0.974_598 / nf.sqrt() + 1.67997 / nf).exp();
+        let p_clean = lilliefors_p_value(d_crit, n).unwrap();
+        assert!((p_clean - p_dw).abs() < 0.005, "n={n}: clean={p_clean} vs D&W eq(1)={p_dw}");
+    }
+
+    // Stephens (1974) / D'Agostino & Stephens (1986) Table 4.2 asymptotic Case 3 critical points
+    // T* = D * (sqrt(n) - 0.01 + 0.85 / sqrt(n)) across large n > 100.
+    // Note: Stephens's 1974 table (0.775, 0.819, 0.895, 0.955, 1.035) reflects n~50..100 fits
+    // while true n -> inf asymptotic D*sqrt(n) is ~0.008-0.015 higher (e.g. 0.783 vs 0.775 at p=0.15).
+    for &n in &[100_usize, 250, 1000, 5000] {
+        let nf = n as f64;
+        let stephens_scale = nf.sqrt() - 0.01 + 0.85 / nf.sqrt();
+        for &(t_star, alpha, tol) in &[(0.775, 0.15, 0.015), (0.819, 0.10, 0.015), (0.895, 0.05, 0.008), (1.035, 0.01, 0.003)] {
+            let d = t_star / stephens_scale;
+            let p = lilliefors_p_value(d, n).unwrap();
+            assert!((p - alpha).abs() <= tol, "Stephens Case 3 n={n} T*={t_star} alpha={alpha}: got p={p}");
+        }
+    }
+}
+#[test]
+fn r017_lilliefors_independent_seeded_mc_calibration_including_large_n() {
+    // Independent validation seed (distinct from table training seed 0x4C49_4C4C_4945_464F).
+    // Includes n = 150 and n = 500 to verify absence of the old ad-hoc n > 100 bias.
+    let mut rng = DeterministicRng::from_seed(0xA117_0107_CEAD_BEEF);
+    let trials = 25_000_usize;
+
+    for &n in &[5_usize, 11, 25, 75, 150, 500] {
+        let mut buf = vec![0.0_f64; n];
+        let mut rej_20 = 0_usize;
+        let mut rej_10 = 0_usize;
+        let mut rej_05 = 0_usize;
+        let mut rej_01 = 0_usize;
+        for _ in 0..trials {
+            for slot in &mut buf {
+                *slot = rng.standard_normal();
+            }
+            let d = lilliefors_d_stat_direct(&mut buf).unwrap();
+            let p = lilliefors_p_value(d, n).unwrap();
+            if p < 0.20 {
+                rej_20 += 1;
+            }
+            if p < 0.10 {
+                rej_10 += 1;
+            }
+            if p < 0.05 {
+                rej_05 += 1;
+            }
+            if p < 0.01 {
+                rej_01 += 1;
+            }
+        }
+        let tf = trials as f64;
+        for &(count, alpha, tol) in &[(rej_20, 0.20, 0.012), (rej_10, 0.10, 0.009), (rej_05, 0.05, 0.007), (rej_01, 0.01, 0.0035)] {
+            let rate = (count as f64) / tf;
+            assert!((rate - alpha).abs() <= tol, "MC null calibration failed at n={n}, alpha={alpha}: observed rate={rate:.5}");
+        }
+    }
+
+    // Power / discrimination check for n > 100 on skewed lognormal & heavy-tailed Laplace vs normal
+    let mut norm_x = vec![0.0_f64; 250];
+    let mut exp_x = vec![0.0_f64; 250];
+    for i in 0..250 {
+        norm_x[i] = rng.standard_normal();
+        let u = rng.next_open_f64();
+        exp_x[i] = -u.ln();
+    }
+    let ks_norm = lilliefors_ks(&norm_x, 0.05).unwrap();
+    let ks_exp = lilliefors_ks(&exp_x, 0.05).unwrap();
+    assert!(ks_norm.p_value > 0.05 && ks_norm.passed, "normal n=250 passed: p={}", ks_norm.p_value);
+    assert!(ks_exp.p_value < 1e-6 && !ks_exp.passed, "exponential n=250 rejected: p={}", ks_exp.p_value);
+
+    // Full normality_battery keeps lognormal KS passing on exponential-of-normal data
+    let lognorm_x: Vec<f64> = norm_x.iter().map(|&z| z.exp()).collect();
+    let bat = normality_battery(&lognorm_x, 0.05).unwrap();
+    assert!(!bat.kolmogorov_smirnov.as_ref().unwrap().passed);
+    assert!(bat.lognormal_kolmogorov_smirnov.as_ref().unwrap().passed);
+}
+#[test]
+fn pillar2_column_sd_confidence_interval() {
+    let vals = [10.0, 12.0, 14.0, 16.0, 18.0];
+    let s = summarize_column("Sample", &vals, 0, ConfidenceLevel::DEFAULT_95, None).unwrap();
+    let sd = s.sd.unwrap();
+    let (lo, hi) = s.sd_ci.unwrap();
+    assert_close(lo, sd * (4.0_f64 / 11.143_286_781_5).sqrt(), 1e-6, "SD CI lower");
+    assert_close(hi, sd * (4.0_f64 / 0.484_418_557_1).sqrt(), 1e-6, "SD CI upper");
+    assert!(summarize_column("One", &[42.0], 0, ConfidenceLevel::DEFAULT_95, None).unwrap().sd_ci.is_none());
+
+    let out = run_kind(&col_sheet("col-1", &[("Sample", &vals)]), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let (l, u) = cell_ci_finite(row_cell(tab_by_kind(&out, ResultTabKind::DescriptiveSummary), "CI of SD", 0));
+    assert_close(l, lo, 1e-6, "SD CI cell lo");
+    assert_close(u, hi, 1e-6, "SD CI cell hi");
+}
+#[test]
+fn wf29_row_descriptive_stats_across_archetypes() {
+    let desc_fast = AnalysisKind::DescriptiveStats(DescriptiveSpec { run_normality_battery: false, ..Default::default() });
+
+    // 1. MultipleVariablesTable: categorical ID column + 3 numeric columns + excluded cell.
+    let mut mv = MultipleVariablesTable::new(4, 3).unwrap();
+    mv.row_titles = vec!["Subj-A".into(), "Subj-B".into(), "Subj-C".into()];
+    for (c, t) in ["SubjectID", "Rep1", "Rep2", "Rep3"].into_iter().enumerate() {
+        mv.variables[c].title = t.into();
+    }
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    let rows = [
+        [Cell::text("S1"), Cell::number(10.0), Cell::number(12.0), Cell::number(14.0)],
+        [Cell::text("S2"), Cell::number(20.0), Cell::number(30.0), Cell::excluded_number(999.0)],
+        [Cell::text("S3"), Cell::number(5.0), Cell::empty(), Cell::empty()],
+    ];
+    for (r, cells) in rows.into_iter().enumerate() {
+        for (c, cell) in cells.into_iter().enumerate() {
+            mv.variables[c].cells[r] = cell;
+        }
+    }
+    let mv_sheet = DataSheet::new(SheetId::new("mv-row"), "MV Row", TableArchetype::MultipleVariables(mv)).unwrap();
+    let mv_res = run_kind(&mv_sheet, desc_fast.clone()).unwrap();
+    let mv_tab = tab_by_id(&mv_res, "row-descriptive-stats");
+    assert_eq!(mv_tab.kind, ResultTabKind::Diagnostics);
+    assert_eq!(mv_tab.column_headers, vec!["N", "Mean", "SD", "Min", "Max"]);
+    assert_eq!(mv_tab.row_labels, vec!["Subj-A", "Subj-B", "Subj-C"]);
+    for (c, (exp, lbl)) in [(3.0, "N"), (12.0, "Mean"), (2.0, "SD"), (10.0, "Min"), (14.0, "Max")].into_iter().enumerate() {
+        assert_approx(cell_num(&mv_tab.rows[0][c]), exp, 1e-12, lbl);
+    }
+    assert_approx(cell_num(&mv_tab.rows[1][0]), 2.0, 1e-12, "Row 1 N (excluded skipped)");
+    assert_approx(cell_num(&mv_tab.rows[1][1]), 25.0, 1e-12, "Row 1 Mean");
+    assert_approx(cell_num(&mv_tab.rows[1][2]), 50.0_f64.sqrt(), 1e-12, "Row 1 SD");
+    assert_approx(cell_num(&mv_tab.rows[2][0]), 1.0, 1e-12, "Row 2 N=1");
+    assert_eq!(mv_tab.rows[2][2], ResultCell::Empty);
+
+    // 2. ColumnTable with 3 numeric columns -> emits row-descriptive-stats.
+    let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 2).unwrap();
+    col.row_titles = vec!["Mouse 1".into(), "Mouse 2".into()];
+    for (c, vals) in [[2.0, 1.0], [4.0, 3.0], [6.0, 5.0]].into_iter().enumerate() {
+        col.data_sets[c].cells[0][0] = Cell::number(vals[0]);
+        col.data_sets[c].cells[1][0] = Cell::number(vals[1]);
+    }
+    let col_res = run_kind(&DataSheet::new(SheetId::new("col-row"), "Col Row", TableArchetype::Column(col)).unwrap(), desc_fast.clone()).unwrap();
+    let col_tab = tab_by_id(&col_res, "row-descriptive-stats");
+    assert_eq!(col_tab.row_labels, vec!["Mouse 1", "Mouse 2"]);
+    assert_approx(cell_num(&col_tab.rows[0][1]), 4.0, 1e-12, "Col Row 0 Mean");
+    assert_approx(cell_num(&col_tab.rows[1][1]), 3.0, 1e-12, "Col Row 1 Mean");
+
+    // 3. Single active numeric ColumnTable does NOT emit row-descriptive-stats.
+    let single_res = run_kind(&col_sheet("col-1", &[("C", &[1.0, 2.0, 3.0])]), desc_fast).unwrap();
+    assert!(!single_res.tabs.iter().any(|t| t.id == "row-descriptive-stats"));
+
+    // 4. GroupedTable with 2 datasets x 2 replicates -> emits row-descriptive-stats.
+    let grp_sheet = grouped_sheet(
+        "grp-row",
+        SubcolumnMode::RawReplicates(2),
+        &["Day 1", "Day 2"],
+        &[("A", &[&[1.0, 3.0], &[10.0]]), ("B", &[&[5.0, 7.0], &[20.0]])],
+    );
+    let grp_res = run_kind(
+        &grp_sheet,
+        AnalysisKind::DescriptiveStats(DescriptiveSpec {
+            aggregation: SubcolumnAggregation::RowMeans,
+            run_normality_battery: false,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let grp_tab = tab_by_id(&grp_res, "row-descriptive-stats");
+    assert_eq!(grp_tab.row_labels, vec!["Day 1", "Day 2"]);
+    assert_approx(cell_num(&grp_tab.rows[0][0]), 2.0, 1e-12, "Grouped Day 1 N");
+    assert_approx(cell_num(&grp_tab.rows[0][1]), 4.0, 1e-12, "Grouped Day 1 Mean");
+    assert_approx(cell_num(&grp_tab.rows[1][1]), 15.0, 1e-12, "Grouped Day 2 Mean");
+}

@@ -1,33 +1,27 @@
-//! Consolidated regression & D1 oracle tests for two-group, column, descriptive,
-//! normality, outlier, Bland-Altman, and multiple-row analyses.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-use curvebook_doc::{
-    AnalysisKind, BlandAltmanSpec, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, MultipleRowTestsSpec,
-    MultipleVariablesTable, MultiplicitySpec, OutlierSpec, ResultCell, ResultTabKind, SequenceProgression, SubcolumnAggregation, SubcolumnMode,
-    SummarizedPoint, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableColumn, VariableRole, XColumnMode, XyTable,
-};
-use curvebook_math::SafeClamp;
-use curvebook_math::dist::norm_sf;
-use curvebook_math::{ConfidenceLevel, MathError};
-use curvebook_stats::column::{
-    anderson_darling, one_sample_ks_normal, one_sample_ks_normal_at_alpha, one_sample_t_test, one_sample_wilcoxon, rout_outliers,
-    run_descriptive_analysis, run_outlier_analysis, shapiro_wilk, summarize_column, summarize_pre_summarized_points,
-};
-use curvebook_stats::common::{select_kth_pairwise_sum, select_kth_upper_triangle_half_sum};
-use curvebook_stats::error::StatsError;
-use curvebook_stats::multiplicity::MultiplicityProcedure;
-use curvebook_stats::two_group::{
-    bland_altman, levene_variance_test, mann_whitney_u, multiple_row_t_tests, one_sample_t_test_from_summary, paired_sign_test, paired_t_test,
-    ratio_paired_t_test, unpaired_t_test, welch_t_test, welch_t_test_from_summary, wilcoxon_matched_pairs,
-};
-use curvebook_testkit::assert_approx_eq;
+//! Two-group parametric and nonparametric tests (Student/Welch/paired/ratio/one-sample/multiple-row,
+//! pre-summarized t-tests, Bland-Altman, Wilcoxon/Pratt, Hodges-Lehmann, paired sign test).
 
 use crate::common::{
-    assert_all_sheet_numbers_finite, assert_close, cell_ci_finite, cell_num, cell_p_stars, col_sheet, col_sheet_hint, grouped_sheet_fill,
-    mv_cells_sheet, mv_num_sheet, presum_col_sheet, row_cell, run_kind, run_kind_sel, scalar, scalar_ds, scalar_opt, spec_for, tab_by_id,
-    tab_by_kind, xy_multi_sheet, xy_sheet,
+    assert_all_sheet_numbers_finite, assert_close, cell_num, cell_p_stars, col_sheet, col_sheet_hint, grouped_sheet_fill, mv_cells_sheet,
+    mv_num_sheet, presum_col_sheet, row_cell, run_kind, run_kind_sel, scalar, scalar_ds, scalar_opt, tab_by_id, tab_by_kind, xy_multi_sheet,
 };
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, ConfidenceLevel, DataSheet,
+    MultipleRowTestsSpec, MultiplicitySpec, ResultCell, ResultTabKind, SequenceProgression, SheetId, SubcolumnMode, TableArchetype, TwoGroupMethod,
+    TwoGroupSpec, VariableRole, XColumnMode, XyTable,
+};
+use curvebook_math::dist::norm_sf;
+use curvebook_math::{MathError, SafeClamp};
+use curvebook_stats::StatsError;
+use curvebook_stats::column::{one_sample_t_test, one_sample_wilcoxon};
+use curvebook_stats::multiplicity::MultiplicityProcedure;
+use curvebook_stats::run_analysis;
+use curvebook_stats::two_group::{
+    MannWhitneyPMethod, bland_altman, f_test_variances, mann_whitney_u, mann_whitney_u_with_method, multiple_row_t_tests,
+    one_sample_t_test_from_summary, paired_sign_test, paired_t_test, ratio_paired_t_test, unpaired_t_test, unpaired_t_test_from_summary,
+    welch_t_test, welch_t_test_from_summary, wilcoxon_matched_pairs,
+};
+use curvebook_testkit::assert_approx_eq;
 
 #[test]
 fn audit_04_104_bland_altman_xy_modes_replicates_percent_and_scale() {
@@ -163,7 +157,6 @@ fn audit_04_104_bland_altman_xy_modes_replicates_percent_and_scale() {
     let res_big = run_kind(&col_sheet("ba-1e300", &[("A", &big_a), ("B", &big_b)]), AnalysisKind::BlandAltman(BlandAltmanSpec::default())).unwrap();
     assert_all_sheet_numbers_finite(&res_big, "BA 1e300");
 }
-
 #[test]
 fn audit_07_08_multiple_row_parity_nonparametric_df_and_df1_t_tests() {
     let paired = AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
@@ -255,7 +248,6 @@ fn audit_07_08_multiple_row_parity_nonparametric_df_and_df1_t_tests() {
     let res_gap = run_kind(&grp_gap, paired).unwrap();
     assert_close(cell_num(row_cell(tab_by_id(&res_gap, "multiple-row-comparisons"), "Row 1", 2)), -2.5, 1e-12, "gap alignment");
 }
-
 #[test]
 fn audit_multiple_row_nonparametric_empty_df_and_underpopulated_skip() {
     let unpaired = AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
@@ -292,7 +284,6 @@ fn audit_multiple_row_nonparametric_empty_df_and_underpopulated_skip() {
     assert_eq!(mr_skip.len(), 2);
     assert!(mr_skip.iter().all(|r| r.adjusted_p_or_q.is_finite()));
 }
-
 #[test]
 fn audit_08_df1_paired_ratio_one_sample_and_multiple_row_t_tests() {
     // Audit #08: df = 1 paired, ratio paired, one-sample, summary, sheet, and MultipleRowTTests succeed with Hedges' g None.
@@ -333,7 +324,6 @@ fn audit_08_df1_paired_ratio_one_sample_and_multiple_row_t_tests() {
     .unwrap();
     assert_eq!(tab_by_kind(&row_res, ResultTabKind::MultipleComparisons).row_labels, vec![String::from("TwoPairRow")]);
 }
-
 #[test]
 fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -495,344 +485,249 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
         run_kind(&ovf_sh, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedSignTest, ..Default::default() })).is_err()
     );
 }
-
-#[test]
-fn audit_67_68_69_93_100_descriptive_normality_outliers_and_empty_guards() {
-    let conf = ConfidenceLevel::DEFAULT_95;
-
-    // 1. Lognormal unpaired t log-scale labels (#67).
-    let ln_sh = col_sheet("ln", &[("Ctrl", &[2.0, 4.0, 8.0, 16.0]), ("Trt", &[4.0, 8.0, 16.0, 32.0])]);
-    let ln_res =
-        run_kind(&ln_sh, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::LognormalUnpairedT, ..Default::default() }))
-            .unwrap();
-    let ln_tab = tab_by_id(&ln_res, "two-group");
-    for label in [
-        "Mean of ln(Ctrl)",
-        "Mean of ln(Trt)",
-        "Difference of ln means (ln A - ln B)",
-        "SE of ln difference",
-        "95% CI of ln difference",
-        "F-test to compare ln variances (F)",
-        "F-test P value (ln scale)",
-        "Geometric mean ratio (A / B)",
-        "95% CI of geometric ratio",
-        "Cohen's d (ln scale)",
-        "Hedges' g (ln scale)",
-        "Glass's Delta (ln scale)",
-        "Glass's Delta standardizing group",
-        "R squared (ln scale)",
-    ] {
-        assert!(ln_tab.row_labels.iter().any(|l| l == label), "missing `{label}`");
-    }
-    assert_close(cell_num(row_cell(ln_tab, "Geometric mean ratio (A / B)", 0)), 0.5, 1e-12, "geo ratio");
-    assert_eq!(row_cell(ln_tab, "Glass's Delta standardizing group", 0), &ResultCell::Text(String::from("ln(Ctrl)")));
-
-    // 2. Custom percentiles Type 6 (aligned with quartiles, R 4.5.2 `quantile(..., type = 6)`) & Glass's Delta zero-SD-A no fallback (#69).
-    let vals = [2.0, 4.0, 4.0, 8.0, 16.0, 32.0];
-    let direct = summarize_column("X", &vals, 0, conf, Some(90.0)).unwrap();
-    assert_eq!((direct.custom_lower_percentile, direct.custom_upper_percentile), (Some((10.0, 2.0)), Some((90.0, 32.0))));
-    let vals10 = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0];
-    let p_sh = col_sheet("pct", &[("X", &vals10)]);
-    let r90 = run_kind(
-        &p_sh,
-        AnalysisKind::DescriptiveStats(DescriptiveSpec { custom_upper_percentile: Some(90.0), run_normality_battery: false, ..Default::default() }),
-    )
-    .unwrap();
-    assert_close(cell_num(row_cell(tab_by_id(&r90, "desc-summary"), "10% Percentile (Type 6)", 0)), 2.2, 1e-12, "p10");
-    assert_close(cell_num(row_cell(tab_by_id(&r90, "desc-summary"), "90% Percentile (Type 6)", 0)), 19.8, 1e-12, "p90");
-    let r75 = run_kind(
-        &p_sh,
-        AnalysisKind::DescriptiveStats(DescriptiveSpec { custom_upper_percentile: Some(75.0), run_normality_battery: false, ..Default::default() }),
-    )
-    .unwrap();
-    let t75 = tab_by_id(&r75, "desc-summary");
-    for lbl in ["25% Percentile", "75% Percentile", "25% Percentile (Type 6)", "75% Percentile (Type 6)"] {
-        assert!(t75.row_labels.iter().any(|l| l == lbl), "missing `{lbl}`");
-    }
-    assert_close(
-        cell_num(row_cell(t75, "25% Percentile", 0)),
-        cell_num(row_cell(t75, "25% Percentile (Type 6)", 0)),
-        1e-12,
-        "custom 25% matches Q1 Type 6",
-    );
-    assert_close(
-        cell_num(row_cell(t75, "75% Percentile", 0)),
-        cell_num(row_cell(t75, "75% Percentile (Type 6)", 0)),
-        1e-12,
-        "custom 75% matches Q3 Type 6",
-    );
-
-    let (z_a, v_b) = ([5.0, 5.0, 5.0], [1.0, 2.0, 3.0]);
-    assert_eq!(unpaired_t_test(&z_a, &v_b, true, conf).unwrap().effect_sizes.glass_delta, None);
-    assert_eq!(welch_t_test(&z_a, &v_b, true, conf).unwrap().effect_sizes.glass_delta, None);
-    assert_close(unpaired_t_test(&v_b, &z_a, true, conf).unwrap().effect_sizes.glass_delta.unwrap(), -3.0, 1e-12, "rev Glass");
-    let gl_res = run_kind(&col_sheet("gl", &[("Placebo", &z_a), ("Drug", &v_b)]), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
-    assert_eq!(row_cell(tab_by_id(&gl_res, "two-group"), "Glass's Delta", 0), &ResultCell::Empty);
-    assert_eq!(row_cell(tab_by_id(&gl_res, "two-group"), "Glass's Delta standardizing group", 0), &ResultCell::Text(String::from("Placebo")));
-
-    // 3. MV persisted columns stable under Calculated column (#93) & row-descriptive Label exclusion (R2-S02-07).
-    let mut mv = MultipleVariablesTable::new(3, 6).unwrap();
-    mv.variables[0].title = String::from("Group");
-    mv.variables[1].title = String::from("Baseline");
-    mv.variables[2].title = String::from("Followup");
-    for r in 0..6 {
-        mv.variables[0].cells[r] = Cell::text(if r < 3 { "Ctrl" } else { "Trt" });
-        mv.variables[1].cells[r] = Cell::number(if r < 3 { 10.0 + r as f64 } else { 20.0 + (r - 3) as f64 });
-        mv.variables[2].cells[r] = Cell::number(100.0 + (r % 3) as f64);
-    }
-    mv.variables[0].refresh_inferred_role();
-    let k_unp = AnalysisKind::TwoGroupComparison(TwoGroupSpec { mv_group_column: Some(0), mv_response_column: Some(1), ..Default::default() });
-    let k_one = AnalysisKind::TwoGroupComparison(TwoGroupSpec {
-        method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 },
-        mv_response_column: Some(1),
-        compute_effect_sizes: false,
-        ..Default::default()
-    });
-    let sh_b = DataSheet::new("mv93", "MV93", TableArchetype::MultipleVariables(mv.clone())).unwrap();
-    let (u_b, o_b) = (run_kind(&sh_b, k_unp.clone()).unwrap(), run_kind(&sh_b, k_one.clone()).unwrap());
-    let mut delta = VariableColumn::new("Delta", 6).unwrap();
-    delta.set_calculated_formula("=[Followup]-[Baseline]");
-    delta.cells = vec![Cell::number(90.0), Cell::number(90.0), Cell::number(90.0), Cell::number(80.0), Cell::number(80.0), Cell::number(80.0)];
-    mv.variables.push(delta);
-    let sh_a = DataSheet::new("mv93", "MV93", TableArchetype::MultipleVariables(mv)).unwrap();
-    let (u_a, o_a) = (run_kind(&sh_a, k_unp).unwrap(), run_kind(&sh_a, k_one).unwrap());
-    assert_close(scalar_ds(&u_a, "t", None), scalar_ds(&u_b, "t", None), 1e-12, "persisted MV t");
-    assert_close(cell_num(row_cell(tab_by_id(&o_a, "one-sample-t"), "Sample mean", 0)), 16.0, 1e-12, "persisted MV 1s");
-    assert_eq!(tab_by_id(&o_a, "one-sample-t").column_headers, tab_by_id(&o_b, "one-sample-t").column_headers);
-
-    let mv_row = mv_cells_sheet(
-        "mv-rdesc",
-        &[
-            ("SubjectID", Some(VariableRole::Label), &[Cell::number(1001.0), Cell::number(1002.0)]),
-            ("SysBP", None, &[Cell::number(120.0), Cell::number(130.0)]),
-            ("DiaBP", None, &[Cell::number(80.0), Cell::number(90.0)]),
-        ],
-    );
-    let r_rd = run_kind(&mv_row, AnalysisKind::DescriptiveStats(DescriptiveSpec { run_normality_battery: false, ..Default::default() })).unwrap();
-    let t_rd = tab_by_id(&r_rd, "row-descriptive-stats");
-    assert_close(cell_num(&t_rd.rows[0][0]), 2.0, 1e-12, "row desc N excludes Label");
-    assert_close(cell_num(&t_rd.rows[0][1]), 100.0, 1e-12, "row desc mean");
+fn conf(percent: f64) -> ConfidenceLevel {
+    ConfidenceLevel::new(percent).unwrap()
 }
-
-#[test]
-fn audit_100_normality_and_xy_tied_x_auc() {
-    // 4. Normality: Anderson-Darling monotone past 153.5 (#100), KS alpha, Shapiro-Wilk strict >, XY tied-X AUC (R2-S02-06).
-    let mut prev_p = 1.0;
-    for n in [30_usize, 100, 300, 1000, 3000] {
-        let mut skew = vec![0.0; n - 1];
-        skew.push(if n == 1000 { 1.0 } else { 10.0 });
-        let ad = anderson_darling(&skew, 0.05).unwrap();
-        if n == 1000 {
-            assert!(ad.statistic > 153.5);
+fn raw_col_sheet(cols: &[(&str, &[f64])]) -> curvebook_doc::DataSheet {
+    let max_len = cols.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
+    let mut tab = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols.len(), max_len).unwrap();
+    for (c, (title, vals)) in cols.iter().enumerate() {
+        tab.data_sets[c].title = (*title).to_owned();
+        for (r, &v) in vals.iter().enumerate() {
+            tab.data_sets[c].cells[r][0] = Cell::number(v);
         }
-        assert!(ad.p_value <= prev_p + 1e-15 && ad.p_value < 1e-6 && !ad.passed);
-        prev_p = ad.p_value;
     }
-    let shifted = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0];
-    let ks_05 = one_sample_ks_normal(&shifted, 0.0, 1.0).unwrap();
-    let ks_001 = one_sample_ks_normal_at_alpha(&shifted, 0.0, 1.0, 0.001).unwrap();
-    assert_close(ks_05.p_value, ks_001.p_value, 1e-15, "KS p alpha-invariant");
-    assert!(ks_001.passed && !one_sample_ks_normal_at_alpha(&shifted, 0.0, 1.0, 0.50).unwrap().passed);
-    assert!(matches!(one_sample_ks_normal_at_alpha(&shifted, 0.0, 1.0, 0.0), Err(StatsError::InvalidParameter { name: "alpha", .. })));
-    assert!(matches!(one_sample_ks_normal_at_alpha(&shifted, f64::NAN, 1.0, 0.05), Err(StatsError::InvalidParameter { name: "mean", .. })));
-    assert!(!shapiro_wilk(&[1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 5.0], 0.99).unwrap().passed);
-    assert!(shapiro_wilk(&[1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 5.0], 1e-12).unwrap().passed);
-
-    let xy_tie = xy_sheet("xy-tie", &[0.0, 1.0, 0.0, 1.0], &[0.0, 40.0, 10.0, 20.0]);
-    assert_close(
-        scalar_ds(&run_kind(&xy_tie, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap(), "Trapezoidal AUC", Some(0)),
-        17.5,
-        1e-12,
-        "tied-X AUC",
-    );
-    let mut xy_pre = XyTable::new(SubcolumnMode::MeanSdN, 1, 3).unwrap();
-    for (r, &(x, m, n)) in [(0.0, 4.0, 1.0), (0.0, 10.0, 2.0), (2.0, 12.0, 1.0)].iter().enumerate() {
-        xy_pre.x_cells[r][0] = Cell::number(x);
-        xy_pre.data_sets[0].cells[r] = vec![Cell::number(m), Cell::number(1.0), Cell::number(n)];
-    }
-    let r_xyp =
-        run_kind(&DataSheet::new("xy-pt", "XYPT", TableArchetype::Xy(xy_pre)).unwrap(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))
-            .unwrap();
-    assert_close(scalar_ds(&r_xyp, "Trapezoidal AUC", Some(0)), 20.0, 1e-12, "MeanSdN tied-X AUC");
+    curvebook_doc::DataSheet::new(SheetId::new("r35-raw"), "Raw", TableArchetype::Column(tab)).unwrap()
 }
-
+fn summary_mean_sd_n_sheet(cols: &[(&str, (f64, f64, f64))]) -> curvebook_doc::DataSheet {
+    let mut tab = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, cols.len(), 1).unwrap();
+    for (c, &(title, (mean, sd, n))) in cols.iter().enumerate() {
+        tab.data_sets[c].title = title.to_owned();
+        tab.data_sets[c].cells[0][0] = Cell::number(mean);
+        tab.data_sets[c].cells[0][1] = Cell::number(sd);
+        tab.data_sets[c].cells[0][2] = Cell::number(n);
+    }
+    curvebook_doc::DataSheet::new(SheetId::new("r35-sum"), "Summary", TableArchetype::Column(tab)).unwrap()
+}
 #[test]
-fn audit_r1_s02_10_outliers_zero_rsdr_and_empty_input_guards() {
-    let conf = ConfidenceLevel::DEFAULT_95;
-    // 5. Outliers: 1-based row & dataset scalar indices (R1-S02-10), ROUT zero-RSDR (R1-S02-11), empty guards (RV-03).
-    let mut tab = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 8).unwrap();
-    tab.data_sets[0].title = String::from("AllEmpty");
-    tab.data_sets[1].title = String::from("TreatA");
-    tab.data_sets[2].title = String::from("TreatB");
-    tab.data_sets[1].cells[1][0] = Cell::excluded_number(10.0);
-    for (r, v) in [(2, 10.1), (3, 10.2), (5, 9.9), (6, 500.0), (7, 10.0)] {
-        tab.data_sets[1].cells[r][0] = Cell::number(v);
-    }
-    for (r, v) in [1.0, 1.1, 0.9, 1.05, 0.95].into_iter().enumerate() {
-        tab.data_sets[2].cells[r + 2][0] = Cell::number(v);
-    }
-    let idx_sh = DataSheet::new("col-idx", "Idx", TableArchetype::Column(tab)).unwrap();
-    for out_spec in [OutlierSpec::Rout { fdr_q_percent: 1.0 }, OutlierSpec::Grubbs { alpha: 0.05, iterative: true }] {
-        let res = run_kind(&idx_sh, AnalysisKind::OutlierDetection(out_spec)).unwrap();
-        assert_eq!(
-            (scalar_opt(&res, "OutlierCount", Some(0)), scalar_opt(&res, "OutlierCount", Some(1)), scalar_opt(&res, "OutlierCount", Some(2))),
-            (None, Some(1.0), Some(0.0))
-        );
-        assert_eq!(res.tabs[0].rows[0][0], ResultCell::Text(String::from("TreatA")));
-        assert_close(cell_num(&res.tabs[0].rows[0][1]), 7.0, 1e-12, "1-based outlier row");
-    }
-    let desc_idx = run_kind(
-        &idx_sh,
-        AnalysisKind::DescriptiveStats(DescriptiveSpec {
-            aggregation: SubcolumnAggregation::PooledGrandSample,
-            run_normality_battery: false,
-            ..Default::default()
-        }),
+fn r35_tg_welch_noncentral_t_ci_pooled_df_oracle() {
+    // D1 Provenance: R 4.5.2 uniroot on stats::pt(..., df = n_a + n_b - 2, ncp = delta), 2026-11-16.
+    let a = [10.0, 12.0, 14.0, 16.0, 18.0];
+    let b = [25.0, 35.0, 45.0, 55.0, 65.0, 75.0];
+
+    let w_raw = welch_t_test(&a, &b, true, conf(95.0)).unwrap();
+    assert_approx_eq(w_raw.df, 5.340_886_860_124, 1e-9, 1e-9, "Welch df");
+    assert_approx_eq(w_raw.effect_sizes.cohens_d, -2.552_685_079_934, 1e-10, 1e-10, "Welch Cohen d");
+    assert_approx_eq(w_raw.effect_sizes.hedges_g, -2.332_834_801_205, 1e-10, 1e-10, "Welch Hedges g");
+    let d_ci = w_raw.effect_sizes.cohens_d_ci.unwrap();
+    let g_ci = w_raw.effect_sizes.hedges_g_ci.unwrap();
+    assert_approx_eq(d_ci.0, -4.177_853_838_570, 1e-6, 1e-6, "Welch d CI lo (df_pool=9)");
+    assert_approx_eq(d_ci.1, -0.857_701_561_587, 1e-6, 1e-6, "Welch d CI hi (df_pool=9)");
+    assert_approx_eq(g_ci.0, -3.818_035_724_648, 1e-6, 1e-6, "Welch g CI lo (df_pool=9)");
+    assert_approx_eq(g_ci.1, -0.783_831_921_786, 1e-6, 1e-6, "Welch g CI hi (df_pool=9)");
+    assert_approx_eq(w_raw.effect_sizes.r_squared, 0.800_873_294_374, 1e-10, 1e-10, "Welch R^2 (t_w^2/(t_w^2+df_w))");
+
+    // Pre-summarized Welch must produce the exact same pooled-df CIs:
+    let sdb = (1750.0_f64 / 5.0).sqrt();
+    let sda = 10.0_f64.sqrt();
+    let w_sum = welch_t_test_from_summary((14.0, sda, 5.0), (50.0, sdb, 6.0), true, conf(95.0)).unwrap();
+    let d_ci_sum = w_sum.effect_sizes.cohens_d_ci.unwrap();
+    assert_approx_eq(d_ci_sum.0, -4.177_853_838_570, 1e-6, 1e-6, "Summary Welch d CI lo");
+    assert_approx_eq(d_ci_sum.1, -0.857_701_561_587, 1e-6, 1e-6, "Summary Welch d CI hi");
+}
+#[test]
+fn r35_tg_pratt_wilcoxon_oracle_no_zero_double_counting() {
+    // D1 Provenance: R 4.5.2 exact Pratt (1959) variance without zero-group tie double-counting.
+    // d = [0, 0, 0, 1, 1, 2, 2, 2, -1, 3, 4, 5, 6, 7, 8]
+    let a = [10.0, 20.0, 30.0, 11.0, 21.0, 12.0, 22.0, 32.0, 9.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0];
+    let b = [10.0, 20.0, 30.0, 10.0, 20.0, 10.0, 20.0, 30.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0];
+
+    let w_two = wilcoxon_matched_pairs(&a, &b, true, conf(95.0), true).unwrap();
+    assert_approx_eq(w_two.w_plus, 109.0, 1e-12, 0.0, "Pratt W+");
+    assert_approx_eq(w_two.w_minus, 5.0, 1e-12, 0.0, "Pratt W-");
+    assert_approx_eq(w_two.p_value, 0.003_214_264_298_464_38, 1e-11, 1e-11, "Pratt two-sided p");
+
+    let w_one = wilcoxon_matched_pairs(&a, &b, false, conf(95.0), true).unwrap();
+    assert_approx_eq(w_one.p_value, 0.001_607_132_149_232_19, 1e-11, 1e-11, "Pratt one-sided p");
+}
+#[test]
+fn r35_tg_hodges_lehmann_large_n_oracle() {
+    // D1 Provenance: Exact O(mn) sorted pairwise difference distribution + R 4.5.2 stats::wilcox.test
+    // on m = 210, n = 210 (m * n = 44_100 > 40_000 cutoff).
+    let la: Vec<f64> = (0..210).map(|i| 10.0 + ((i * 37) % 101) as f64 * 0.13 + (i as f64) * 0.01).collect();
+    let lb: Vec<f64> = (0..210).map(|j| 7.0 + ((j * 53) % 97) as f64 * 0.11 + (j as f64) * 0.012).collect();
+
+    let mw = mann_whitney_u(&la, &lb, true, conf(95.0)).unwrap();
+    // Exact median of 44_100 pairwise diffs is 4.038 (naive median(la)-median(lb) is 4.042);
+    // R wilcox.test(conf.int=TRUE) gives 4.03802026581186, CI = (3.30199503540664, 4.77395041182155).
+    assert_approx_eq(mw.hodges_lehmann_diff, 4.038, 1e-11, 0.0, "HL 210x210 exact pairwise median");
+    assert_approx_eq(mw.hodges_lehmann_diff, 4.038_020_265_811_86, 1e-4, 0.0, "HL 210x210 vs R wilcox.test");
+    let (ci_lo, ci_hi) = mw.hodges_lehmann_ci.expect("large-sample HL CI must be Some");
+    assert_approx_eq(ci_lo, 3.302, 1e-11, 0.0, "HL 210x210 exact Moses CI lo");
+    assert_approx_eq(ci_hi, 4.774, 1e-11, 0.0, "HL 210x210 exact Moses CI hi");
+}
+#[test]
+fn r35_tg_pairing_correlation_two_sided_and_boundaries() {
+    // D1 Provenance: R 4.5.2 stats::cor.test(x, y, alternative = "two.sided").
+    // Negative correlation: r = -0.961937978939, two-sided p = 0.008862912526 (n = 5, df = 3).
+    let x = [1.0, 2.0, 4.0, 7.0, 11.0];
+    let y = [10.0, 8.0, 5.0, 3.0, 1.0];
+    let res_neg = paired_t_test(&x, &y, true, conf(95.0)).unwrap();
+    assert_approx_eq(res_neg.pairing_r.unwrap(), -0.961_937_978_939, 1e-10, 1e-10, "neg pairing r");
+    assert_approx_eq(res_neg.pairing_p.unwrap(), 0.008_862_912_526, 1e-10, 1e-10, "neg pairing two-sided p");
+
+    // Positive correlation of identical magnitude yields the identical two-sided p:
+    let y_pos = [0.0, 2.0, 5.0, 7.0, 9.0];
+    let res_pos = paired_t_test(&x, &y_pos, true, conf(95.0)).unwrap();
+    assert_approx_eq(res_pos.pairing_r.unwrap(), 0.961_937_978_939, 1e-10, 1e-10, "pos pairing r");
+    assert_approx_eq(res_pos.pairing_p.unwrap(), 0.008_862_912_526, 1e-10, 1e-10, "pos pairing two-sided p");
+
+    // Degenerate boundaries r = -1.0, r = +1.0, r = 0.0 (with non-zero difference variance, n >= 3):
+    let a = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let b_neg1 = [10.0, 8.0, 6.0, 4.0, 2.0];
+    let res_m1 = paired_t_test(&a, &b_neg1, true, conf(95.0)).unwrap();
+    assert_approx_eq(res_m1.pairing_r.unwrap(), -1.0, 1e-12, 0.0, "exact r = -1");
+    assert_approx_eq(res_m1.pairing_p.unwrap(), 0.0, 1e-12, 0.0, "r = -1 two-sided p = 0");
+
+    let b_pos1 = [2.0, 4.0, 6.0, 8.0, 10.0];
+    let res_p1 = paired_t_test(&a, &b_pos1, true, conf(95.0)).unwrap();
+    assert_approx_eq(res_p1.pairing_r.unwrap(), 1.0, 1e-12, 0.0, "exact r = +1");
+    assert_approx_eq(res_p1.pairing_p.unwrap(), 0.0, 1e-12, 0.0, "r = +1 two-sided p = 0");
+
+    let a_zero = [-2.0, -1.0, 0.0, 1.0, 2.0];
+    let b_zero = [2.0, -1.0, -2.0, -1.0, 2.0];
+    let res_zero = paired_t_test(&a_zero, &b_zero, true, conf(95.0)).unwrap();
+    assert_approx_eq(res_zero.pairing_r.unwrap(), 0.0, 1e-12, 0.0, "exact r = 0");
+    assert_approx_eq(res_zero.pairing_p.unwrap(), 1.0, 1e-12, 0.0, "r = 0 two-sided p = 1");
+
+    // Checklist: negative correlation must warn rather than pass "Pairing effectiveness"
+    let sheet_neg = raw_col_sheet(&[("X", &x), ("Y", &y)]);
+    let spec = AnalysisSpec::new(
+        SheetId::new("r-neg-pair"),
+        sheet_neg.id.clone(),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }),
     )
     .unwrap();
-    assert_eq!(
-        (scalar_opt(&desc_idx, "N", Some(0)), scalar_opt(&desc_idx, "N", Some(1)), scalar_opt(&desc_idx, "N", Some(2))),
-        (None, Some(5.0), Some(5.0))
-    );
-    let sum_sh = presum_col_sheet("sum-idx", SubcolumnMode::MeanSdN, &[("E0", &[]), ("E1", &[]), ("Val", &[&[42.0, 2.0, 6.0]])]);
-    let sum_r = run_kind(&sum_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
-    assert_eq!((scalar_opt(&sum_r, "Mean", Some(0)), scalar_opt(&sum_r, "Mean", Some(2))), (None, Some(42.0)));
-
-    let mut ties = vec![5.0; 8];
-    ties.push(100.0);
-    let rout = rout_outliers(&ties, 1.0).unwrap();
-    assert_eq!((rout.rsdr, rout.outliers.len(), rout.outliers[0].index, rout.outliers[0].threshold_or_p), (0.0, 1, 8, 0.0));
-    assert!(rout.outliers[0].score.is_infinite());
-    assert!(rout_outliers(&[5.0; 10], 1.0).unwrap().outliers.is_empty());
-    let rt_r = run_kind(&col_sheet("rt", &[("X", &ties)]), AnalysisKind::OutlierDetection(OutlierSpec::Rout { fdr_q_percent: 1.0 })).unwrap();
-    assert_eq!(rt_r.tabs[0].rows[0][3], ResultCell::Text(String::from("∞")));
-
-    assert!(matches!(mann_whitney_u(&[], &[1.0, 2.0, 3.0], true, conf), Err(StatsError::EmptyInput)));
-    assert!(matches!(mann_whitney_u(&[1.0, 2.0, 3.0], &[], true, conf), Err(StatsError::EmptyInput)));
-    assert!(matches!(levene_variance_test(&[&[], &[1.0, 2.0, 3.0]], true), Err(StatsError::EmptyInput)));
-    assert!(matches!(rout_outliers(&[], 1.0), Err(StatsError::EmptyInput)));
-    assert!(matches!(one_sample_wilcoxon(&[], 0.0, true, conf), Err(StatsError::EmptyInput)));
+    let rs = run_analysis(&sheet_neg, &spec).unwrap();
+    let pairing_item = rs.checklist.iter().find(|c| c.assumption == "Pairing effectiveness").unwrap();
+    assert_eq!(pairing_item.status, ChecklistStatus::Warn);
 }
-
 #[test]
-fn descriptive_tab_emits_geometric_harmonic_quadratic_mean_cis() {
-    let (pos, non_pos, single) = ([10.0, 12.0, 14.0, 16.0, 18.0], [-2.0, 0.0, 3.0, 5.0, 7.0], [42.0]);
-    let direct_pos = summarize_column("Pos", &pos, 0, ConfidenceLevel::DEFAULT_95, None).unwrap();
-    let direct_np = summarize_column("NonPos", &non_pos, 0, ConfidenceLevel::DEFAULT_95, None).unwrap();
-    let sheet = col_sheet("gen-ci", &[("Pos", &pos), ("NonPos", &non_pos), ("Single", &single)]);
-    let res = run_kind(&sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
-    let tab = tab_by_id(&res, "desc-summary");
+fn r35_tg_summary_t_tests_no_placeholder_levene_and_exact_f() {
+    let raw_a = [10.0, 12.0, 14.0, 16.0, 18.0];
+    let raw_b = [20.0, 24.0, 28.0, 32.0];
+    let f_raw = f_test_variances(&raw_a, &raw_b).unwrap();
+    let raw_st = unpaired_t_test(&raw_a, &raw_b, true, conf(95.0)).unwrap();
+    assert!(raw_st.levene_median.is_some(), "raw Student t must include Brown-Forsythe Levene result");
 
-    for (row_lbl, expected) in [
-        ("95% CI of Geometric mean", direct_pos.geometric_mean_ci.unwrap()),
-        ("95% CI of Harmonic mean", direct_pos.harmonic_mean_ci.unwrap()),
-        ("95% CI of Quadratic mean (RMS)", direct_pos.quadratic_mean_ci.unwrap()),
-    ] {
-        let (lo, hi) = cell_ci_finite(row_cell(tab, row_lbl, 0));
-        assert_close(lo, expected.0, 1e-12, row_lbl);
-        assert_close(hi, expected.1, 1e-12, row_lbl);
-        assert_eq!(row_cell(tab, row_lbl, 2), &ResultCell::Empty);
+    let sda = 10.0_f64.sqrt();
+    let sdb = (80.0_f64 / 3.0).sqrt();
+    let sum_st = unpaired_t_test_from_summary((14.0, sda, 5.0), (26.0, sdb, 4.0), true, conf(95.0)).unwrap();
+    let sum_w = welch_t_test_from_summary((14.0, sda, 5.0), (26.0, sdb, 4.0), true, conf(95.0)).unwrap();
+
+    assert_approx_eq(sum_st.f_test.f_statistic, f_raw.f_statistic, 1e-12, 1e-12, "summary F stat");
+    assert_approx_eq(sum_st.f_test.p_value, f_raw.p_value, 1e-12, 1e-12, "summary F p");
+    assert_approx_eq(sum_w.f_test.f_statistic, f_raw.f_statistic, 1e-12, 1e-12, "summary Welch F stat");
+    assert_approx_eq(sum_st.t_statistic, raw_st.t_statistic, 1e-12, 1e-12, "summary Student t");
+    assert!(sum_st.levene_median.is_none(), "summary Student t must not fabricate a Levene result");
+    assert!(sum_w.levene_median.is_none(), "summary Welch t must not fabricate a Levene result");
+
+    // End-to-end ResultSheet checklist on pre-summarized MeanSdN input must emit exact F-test +
+    // "Pre-summarized input mode", never fake "Levene(median) F = 0.000, p = 1.0000":
+    let sum_sheet = summary_mean_sd_n_sheet(&[("A", (14.0, sda, 5.0)), ("B", (26.0, 20.0, 4.0))]);
+    for method in [TwoGroupMethod::UnpairedT, TwoGroupMethod::WelchT] {
+        let spec = AnalysisSpec::new(
+            SheetId::new("r-sum"),
+            sum_sheet.id.clone(),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }),
+        )
+        .unwrap();
+        let rs = run_analysis(&sum_sheet, &spec).unwrap();
+        assert!(
+            !rs.checklist.iter().any(|c| c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Levene"))),
+            "pre-summarized checklist must not report placeholder Levene metric"
+        );
+        assert!(
+            rs.checklist.iter().any(|c| c.assumption == "Pre-summarized input mode" && c.status == ChecklistStatus::Info),
+            "pre-summarized checklist must include Pre-summarized input mode Info item"
+        );
     }
-    assert_eq!(row_cell(tab, "95% CI of Geometric mean", 1), &ResultCell::Empty);
-    assert_eq!(row_cell(tab, "95% CI of Harmonic mean", 1), &ResultCell::Empty);
-    let (np_lo, np_hi) = cell_ci_finite(row_cell(tab, "95% CI of Quadratic mean (RMS)", 1));
-    let exp_np = direct_np.quadratic_mean_ci.unwrap();
-    assert_close(np_lo, exp_np.0, 1e-12, "NonPos RMS CI lo");
-    assert_close(np_hi, exp_np.1, 1e-12, "NonPos RMS CI hi");
 }
-
 #[test]
-fn audit_aud05_descriptive_checklist_kth_selection_welch_scale_and_zero_cis() {
-    let conf = ConfidenceLevel::DEFAULT_95;
+fn r35_tg_one_tailed_conventions_consistent() {
+    // D1 Provenance: R 4.5.2 stats::binom.test & stats::wilcox.test exact tails.
+    let ma = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let mb = [6.0, 7.0, 8.0, 9.0, 10.5];
+    let mw_ab = mann_whitney_u(&ma, &mb, false, conf(95.0)).unwrap();
+    let mw_ba = mann_whitney_u(&mb, &ma, false, conf(95.0)).unwrap();
+    assert_approx_eq(mw_ab.p_value, 1.0 / 252.0, 1e-12, 0.0, "MW exact one-tailed a < b");
+    assert_approx_eq(mw_ba.p_value, 1.0 / 252.0, 1e-12, 0.0, "MW exact one-tailed b > a");
 
-    // AUD-05-36: Descriptive analysis rejects non-finite hypothetical_value at stats-crate boundary.
-    let d_sh = col_sheet("d-mu0", &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0])]);
-    let d_sp = spec_for("r-mu0", "d-mu0", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()));
-    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let bad_desc = DescriptiveSpec { hypothetical_value: Some(bad), ..Default::default() };
-        assert!(matches!(run_descriptive_analysis(&d_sh, &d_sp, &bad_desc), Err(StatsError::InvalidParameter { name: "hypothetical_value", .. })));
-    }
+    let s_ab = paired_sign_test(&ma, &mb, false, conf(95.0)).unwrap();
+    let s_ba = paired_sign_test(&mb, &ma, false, conf(95.0)).unwrap();
+    assert_approx_eq(s_ab.p_value, 1.0 / 32.0, 1e-12, 0.0, "Sign test exact one-tailed a < b");
+    assert_approx_eq(s_ba.p_value, 1.0 / 32.0, 1e-12, 0.0, "Sign test exact one-tailed b > a");
 
-    // AUD-05-37 (Brown & Forsythe 1974): Lognormal & Levene(median) variance checklist flags.
-    let tight: Vec<f64> = [-0.02, -0.01, 0.0, 0.01, 0.02, -0.015, 0.015, 0.005].into_iter().map(f64::exp).collect();
-    let wide: Vec<f64> = [-2.5, -1.8, -1.0, -0.3, 0.3, 1.0, 1.8, 2.5].into_iter().map(f64::exp).collect();
-    let var_status = |sh: &DataSheet, method: TwoGroupMethod| {
-        run_kind(sh, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }))
-            .unwrap()
-            .checklist
-            .into_iter()
-            .find(|c| c.assumption == "Homogeneity of variances" || c.assumption == "Variance homogeneity check")
-            .unwrap()
-            .status
-    };
-    assert_eq!(
-        var_status(&col_sheet("ln-het", &[("Tight", &tight), ("Wide", &wide)]), TwoGroupMethod::LognormalUnpairedT),
-        ChecklistStatus::Violated
+    let mb_untied_diff = [6.0, 8.0, 11.0, 15.0, 20.5];
+    let w_ab = wilcoxon_matched_pairs(&ma, &mb_untied_diff, false, conf(95.0), false).unwrap();
+    let w_ba = wilcoxon_matched_pairs(&mb_untied_diff, &ma, false, conf(95.0), false).unwrap();
+    assert!(w_ab.exact_p_used && w_ba.exact_p_used);
+    assert_approx_eq(w_ab.p_value, 1.0 / 32.0, 1e-12, 0.0, "Wilcoxon exact one-tailed a < b");
+    assert_approx_eq(w_ba.p_value, 1.0 / 32.0, 1e-12, 0.0, "Wilcoxon exact one-tailed b > a");
+
+    // Tied paired sample + asymptotic MW: observed-direction one-tailed p == 0.5 * two_tailed p
+    let w_tied_1 = wilcoxon_matched_pairs(&ma, &mb, false, conf(95.0), false).unwrap();
+    let w_tied_2 = wilcoxon_matched_pairs(&ma, &mb, true, conf(95.0), false).unwrap();
+    assert_approx_eq(w_tied_1.p_value, 0.5 * w_tied_2.p_value, 1e-12, 0.0, "Tied Wilcoxon one-tailed = half two-tailed");
+
+    let lg_a: Vec<f64> = (0..30).map(|i| i as f64).collect();
+    let lg_b: Vec<f64> = (0..30).map(|i| i as f64 + 10.0).collect();
+    let mw_asymp_1 = mann_whitney_u_with_method(&lg_a, &lg_b, false, conf(95.0), MannWhitneyPMethod::Asymptotic).unwrap();
+    let mw_asymp_1_rev = mann_whitney_u_with_method(&lg_b, &lg_a, false, conf(95.0), MannWhitneyPMethod::Asymptotic).unwrap();
+    let mw_asymp_2 = mann_whitney_u_with_method(&lg_a, &lg_b, true, conf(95.0), MannWhitneyPMethod::Asymptotic).unwrap();
+    assert!(!mw_asymp_1.exact_p_used);
+    assert_approx_eq(mw_asymp_1.p_value, mw_asymp_1_rev.p_value, 1e-12, 0.0, "Asymp MW one-tailed direction symmetry");
+    assert_approx_eq(mw_asymp_1.p_value, 0.5 * mw_asymp_2.p_value, 1e-12, 0.0, "Asymp MW one-tailed = half two-tailed");
+    // Exact conditional permutation DP at N = 60 also preserves one-tailed direction symmetry.
+    let mw_exact_1 = mann_whitney_u(&lg_a, &lg_b, false, conf(95.0)).unwrap();
+    let mw_exact_1_rev = mann_whitney_u(&lg_b, &lg_a, false, conf(95.0)).unwrap();
+    assert!(mw_exact_1.exact_p_used);
+    assert_approx_eq(mw_exact_1.p_value, mw_exact_1_rev.p_value, 1e-12, 0.0, "Exact MW N=60 one-tailed direction symmetry");
+}
+#[test]
+fn pillar2_paired_sign_test_and_presummarized_t_tests() {
+    let sheet = col_sheet(
+        "col-1",
+        &[("After", &[12.0, 14.0, 15.0, 13.0, 11.0, 16.0, 18.0, 19.0, 15.0]), ("Before", &[10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 20.0, 15.0])],
     );
-    let mut bimodal = vec![-1.0; 10];
-    bimodal.extend(std::iter::repeat_n(1.0, 10));
-    let mut heavy = vec![0.0; 18];
-    heavy.extend([-10.0_f64.sqrt(), 10.0_f64.sqrt()]);
-    let lev_sh = col_sheet("lev-f", &[("Bimodal", &bimodal), ("HeavyTail", &heavy)]);
-    assert_eq!(var_status(&lev_sh, TwoGroupMethod::UnpairedT), ChecklistStatus::Violated);
-    assert_eq!(var_status(&lev_sh, TwoGroupMethod::WelchT), ChecklistStatus::Info);
-
-    // AUD-05-44 (Johnson & Mizoguchi 1978): Monotone kth-selection validates ascending order & matches brute force.
-    let asc: Vec<f64> = (1..=25).map(f64::from).collect();
-    let desc: Vec<f64> = (1..=25).rev().map(f64::from).collect();
-    assert!(matches!(select_kth_pairwise_sum(&desc, &asc, 300), Err(StatsError::InvalidParameter { name: "sorted_xs", .. })));
-    assert!(matches!(select_kth_pairwise_sum(&asc, &desc, 300), Err(StatsError::InvalidParameter { name: "sorted_ys", .. })));
-    assert!(matches!(select_kth_upper_triangle_half_sum(&desc, 150), Err(StatsError::InvalidParameter { name: "sorted_x", .. })));
-    let mut b_sum: Vec<f64> = asc.iter().flat_map(|&x| asc.iter().map(move |&y| x + y)).collect();
-    b_sum.sort_by(f64::total_cmp);
-    assert_close(select_kth_pairwise_sum(&asc, &asc, 312).unwrap(), b_sum[312], 1e-14, "pairwise kth");
-    let asc_s = asc.as_slice();
-    let mut b_walsh: Vec<f64> = (0..asc_s.len()).flat_map(|i| (i..asc_s.len()).map(move |j| 0.5 * (asc_s[i] + asc_s[j]))).collect();
-    b_walsh.sort_by(f64::total_cmp);
-    assert_close(select_kth_upper_triangle_half_sum(&asc, 162).unwrap(), b_walsh[162], 1e-14, "upper-tri kth");
-
-    // AUD-05-46 (Welch 1947; Satterthwaite 1946): Extreme-scale Welch df & multiple_row_t_tests threshold check.
-    let base_w = welch_t_test(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0], true, conf).unwrap();
-    for sc in [1e100_f64, 1e-100] {
-        let a: Vec<f64> = [1.0, 2.0, 3.0].iter().map(|&v| v * sc).collect();
-        let b: Vec<f64> = [4.0, 5.0, 6.0].iter().map(|&v| v * sc).collect();
-        let out = welch_t_test(&a, &b, true, conf).unwrap();
-        assert_close(out.df, base_w.df, 1e-12, "welch raw df");
-        assert_close(out.t_statistic, base_w.t_statistic, 1e-12, "welch raw t");
-        assert_close(out.p_value, base_w.p_value, 1e-12, "welch raw p");
+    let res =
+        run_kind(&sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedSignTest, ..Default::default() })).unwrap();
+    for (k, exp) in [("p_value", 9.0 / 128.0), ("n_positive", 7.0), ("n_negative", 1.0), ("n_ties", 1.0), ("median_difference", 3.0)] {
+        assert_close(scalar(&res, k), exp, 1e-12, k);
     }
-    let base_ws = welch_t_test_from_summary((1.0, 1.0, 10.0), (2.0, 2.0, 15.0), true, conf).unwrap();
-    for sc in [1e100_f64, 1e-100, 1e200, 1e-200] {
-        let out = welch_t_test_from_summary((sc, sc, 10.0), (2.0 * sc, 2.0 * sc, 15.0), true, conf).unwrap();
-        assert_close(out.df, base_ws.df, 1e-12, "welch sum df");
-        assert_close(out.t_statistic, base_ws.t_statistic, 1e-12, "welch sum t");
-        assert_close(out.p_value, base_ws.p_value, 1e-12, "welch sum p");
+    assert!(res.tabs.iter().any(|t| t.kind == ResultTabKind::MainSummary) && res.tabs.iter().any(|t| t.kind == ResultTabKind::Diagnostics));
+
+    let (sd1, sd2) = (10.0_f64.sqrt(), (20.0_f64 / 3.0).sqrt());
+    let raw_sheet = col_sheet("raw", &[("A", &[10.0, 12.0, 14.0, 16.0, 18.0]), ("B", &[20.0, 22.0, 24.0, 26.0])]);
+    let sum_sd = presum_col_sheet("sd", SubcolumnMode::MeanSdN, &[("A", &[&[14.0, sd1, 5.0]]), ("B", &[&[23.0, sd2, 4.0]])]);
+    let sum_sem =
+        presum_col_sheet("sem", SubcolumnMode::MeanSemN, &[("A", &[&[14.0, sd1 / 5.0_f64.sqrt(), 5.0]]), ("B", &[&[23.0, sd2 / 2.0, 4.0]])]);
+    let sum_cv =
+        presum_col_sheet("cv", SubcolumnMode::MeanCvN, &[("A", &[&[14.0, 100.0 * sd1 / 14.0, 5.0]]), ("B", &[&[23.0, 100.0 * sd2 / 23.0, 4.0]])]);
+
+    for method in [TwoGroupMethod::UnpairedT, TwoGroupMethod::WelchT, TwoGroupMethod::OneSampleT { hypothetical: 10.0 }] {
+        let k = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() });
+        let raw_out = run_kind(&raw_sheet, k.clone()).unwrap();
+        for s_sheet in [&sum_sd, &sum_sem, &sum_cv] {
+            let s_out = run_kind(s_sheet, k.clone()).unwrap();
+            assert_close(scalar(&s_out, "t"), scalar(&raw_out, "t"), 1e-10, "pre-summarized t equivalence");
+            assert_close(scalar(&s_out, "PValue"), scalar(&raw_out, "PValue"), 1e-10, "pre-summarized P equivalence");
+        }
     }
-    for bad_t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.05, 1.0, 1.5] {
+    for bad_method in [TwoGroupMethod::PairedT, TwoGroupMethod::MannWhitneyU, TwoGroupMethod::WilcoxonSignedRank, TwoGroupMethod::PairedSignTest] {
         assert!(matches!(
-            multiple_row_t_tests(&["G1".into()], &[vec![1.0, 2.0, 3.0]], &[vec![4.0, 5.0, 6.0]], true, MultiplicityProcedure::TwoStageBkyFdr, bad_t),
-            Err(StatsError::InvalidParameter { name: "threshold", .. })
+            run_kind(&sum_sd, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: bad_method, ..Default::default() })),
+            Err(StatsError::RequiresRawReplicates)
         ));
     }
-
-    // AUD-05-54: Zero-variance sd_ci/quadratic_mean_ci are None; outlier analysis distinguishes populated vs empty MeanSdN.
-    let c_sum = summarize_column("C", &[5.0; 4], 0, conf, None).unwrap();
-    assert_eq!((c_sum.sd, c_sum.sd_ci), (Some(0.0), None));
-    let z_sum = summarize_column("Z", &[0.0; 4], 0, conf, None).unwrap();
-    assert_eq!((z_sum.quadratic_mean, z_sum.quadratic_mean_ci, z_sum.sd_ci), (0.0, None, None));
-    let p_sum =
-        summarize_pre_summarized_points("P", &[SummarizedPoint { mean: 10.0, sd: 0.0, n: 5.0, ss_within: 0.0, df_within: 4.0 }], conf).unwrap();
-    assert_eq!((p_sum.sd, p_sum.sd_ci), (Some(0.0), None));
-    let outlier = OutlierSpec::Grubbs { alpha: 0.05, iterative: false };
-    let out_k = AnalysisKind::OutlierDetection(outlier);
-    let pop_pre = presum_col_sheet("po", SubcolumnMode::MeanSdN, &[("G", &[&[10.0, 1.5, 6.0], &[12.0, 2.0, 6.0]])]);
-    assert!(matches!(run_kind(&pop_pre, out_k.clone()), Err(StatsError::RequiresRawReplicates)));
-    let emp_pre = DataSheet::new(
-        "eo",
-        "EO",
-        TableArchetype::Column(ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 1, 2).unwrap()),
-    )
-    .unwrap();
-    assert!(matches!(run_kind(&emp_pre, out_k.clone()), Err(StatsError::RequiresRawReplicates)));
-    assert!(matches!(run_outlier_analysis(&emp_pre, &spec_for("res-eo", emp_pre.id.as_str(), out_k), outlier), Err(StatsError::EmptyInput)));
 }

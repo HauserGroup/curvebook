@@ -17,14 +17,7 @@ use curvebook_stats::competing_risks::{CompetingRiskObservation, CompetingRiskSt
 use curvebook_stats::manova::one_way_manova;
 use curvebook_stats::multiplicity::{GroupComparisonInput, compare_groups_pairwise_with_confidence};
 use curvebook_stats::{StatsError, run_analysis};
-
-fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
-    assert!(
-        actual.is_finite() && (actual - expected).abs() <= tol,
-        "{label}: actual={actual:.15e}, expected={expected:.15e}, diff={:.3e} > tol={tol:.3e}",
-        (actual - expected).abs()
-    );
-}
+use curvebook_testkit::assert_close;
 
 // ============================================================================
 // 1. One-Way MANOVA — R 4.5.2 `summary(manova(Y ~ g), test = ...)` oracles

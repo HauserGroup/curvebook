@@ -10,10 +10,7 @@ use curvebook_stats::frequency::{
     MAX_HISTOGRAM_BINS, compute_frequency_distribution, compute_histogram, nclass_freedman_diaconis, nclass_scott, nclass_sturges,
 };
 use curvebook_stats::{StatsError, run_analysis};
-
-fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
-    assert!((actual - expected).abs() <= tol, "{label}: actual={actual:.16}, expected={expected:.16}, diff={:.3e}", (actual - expected).abs());
-}
+use curvebook_testkit::assert_close;
 
 #[test]
 fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {

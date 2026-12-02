@@ -17,17 +17,9 @@ use curvebook_doc::{
 use curvebook_math::ConfidenceLevel;
 use curvebook_stats::simple_logistic::{SimpleLogisticSeparation, run_simple_logistic_analysis, simple_logistic_regression};
 use curvebook_stats::{StatsError, run_analysis};
-use curvebook_testkit::assert_rel_close;
+use curvebook_testkit::{assert_close, assert_rel_close};
 
 use crate::common::{run_kind, xy_multi_sheet};
-
-fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
-    assert!(
-        (actual - expected).abs() <= tol,
-        "{label}: actual={actual:.15}, expected={expected:.15}, diff={:.3e} > tol={tol:.3e}",
-        (actual - expected).abs()
-    );
-}
 
 #[test]
 fn d1_oracle_dose_response_positive_slope_matches_r_4_5_2() {
