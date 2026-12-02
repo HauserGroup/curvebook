@@ -14,7 +14,7 @@ use curvebook_doc::{
 use curvebook_palette::Rgba8;
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::graph::parse_rgba8;
@@ -54,64 +54,85 @@ fn next_unique_sheet_id_hyphen(doc: &ProjectDocument, prefix: &str) -> Result<Sh
     next_unique_id_with_reserved(doc, prefix, &HashSet::new())
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum VariableInitInput {
+pub enum VariableInitInput {
     Name(String),
     Object { title: Option<String>, role: Option<String> },
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct CreateDataParams {
+pub struct CreateDataParams {
     /// Optional explicit DataSheet ID (auto-generated if omitted).
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Optional human-readable table title.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Table archetype (`xy`, `column`, `grouped`, `contingency`, `survival`, `parts_of_whole`, `multiple_variables`, `nested`).
-    kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// Initial row count.
     #[schemars(range(min = 1))]
-    rows: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<usize>,
     /// Initial column / data-set count.
     #[schemars(range(min = 1))]
-    cols: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cols: Option<usize>,
     /// Raw replicate subcolumns (or biological units for nested).
     #[schemars(range(min = 1))]
-    replicates: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicates: Option<usize>,
     /// Replicate subcolumn mode string or structured SubcolumnMode object.
-    subcolumn_mode: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcolumn_mode: Option<Value>,
     /// Optional X-column mode string or structured XColumnMode object.
-    x_mode: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_mode: Option<Value>,
     /// Optional X-axis column title for XY tables.
-    x_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_title: Option<String>,
     /// Column table design hint (`unpaired`, `paired`, `precomputed`).
-    design_hint: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_hint: Option<Value>,
     /// Row factor title for Grouped/Contingency tables.
-    row_factor_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_factor_title: Option<String>,
     /// Column factor title for Grouped/Contingency tables.
-    column_factor_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_factor_title: Option<String>,
     /// Elapsed time title for Survival tables.
-    time_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_title: Option<String>,
     /// Numeric status code denoting Event rows on Survival tables.
-    event_code: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_code: Option<i64>,
     /// Numeric status code denoting Censored rows on Survival tables.
-    censored_code: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub censored_code: Option<i64>,
     /// Variable definitions for MultipleVariables tables.
-    variables: Option<Vec<VariableInitInput>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variables: Option<Vec<VariableInitInput>>,
     /// Auto-create both linked InfoSheet and uninitialized GraphSheet.
-    auto_family: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_family: Option<bool>,
     /// Auto-create or attach paired InfoSheet.
-    auto_info: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_info: Option<bool>,
     /// Auto-create uninitialized GraphSheet for this table.
-    auto_graph: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_graph: Option<bool>,
     /// Optional explicit InfoSheet ID to link or create.
     #[schemars(length(min = 1))]
-    info_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info_sheet_id: Option<String>,
     /// Optional explicit GraphSheet ID to create.
     #[schemars(length(min = 1))]
-    graph_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_sheet_id: Option<String>,
 }
 
 fn create_data_schema() -> Value {
@@ -426,6 +447,10 @@ fn provision_paired_info_sheet(
 
 fn run_sheet_create_data(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: CreateDataParams = parse_params(&create_data_schema(), params)?;
+    exec_sheet_create_data(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_create_data(ctx: &mut Ctx<'_>, parsed: CreateDataParams) -> Result<CommandOutcome, EngineError> {
     let id = match parsed.sheet_id.as_deref() {
         Some(raw) => {
             let sid = parse_sheet_id(raw)?;
@@ -508,15 +533,15 @@ fn run_sheet_create_data(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutc
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RenameSheetParams {
+pub struct RenameSheetParams {
     /// ID of sheet to rename.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// New title for the sheet.
     #[schemars(length(min = 1))]
-    title: String,
+    pub title: String,
 }
 
 fn rename_sheet_schema() -> Value {
@@ -598,6 +623,10 @@ fn propagate_auto_titles_on_rename(doc: &mut ProjectDocument, root_id: &SheetId,
 
 fn run_sheet_rename(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: RenameSheetParams = parse_params(&rename_sheet_schema(), params)?;
+    exec_sheet_rename(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let title = parsed.title.trim().to_owned();
     if title.is_empty() {
@@ -676,14 +705,15 @@ fn run_sheet_rename(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, 
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct DeleteSheetParams {
+pub struct DeleteSheetParams {
     /// ID of the sheet to delete.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Delete downstream dependents (true) or refuse when dependents exist (false).
-    cascade: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cascade: Option<bool>,
 }
 
 fn has_live_dependents(doc: &ProjectDocument, id: &SheetId, section: SheetSection) -> Result<(), EngineError> {
@@ -829,6 +859,10 @@ fn collect_downstream_for_delete(doc: &ProjectDocument, root_id: &SheetId, inclu
 
 fn run_sheet_delete(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: DeleteSheetParams = parse_params(&command_schema::<DeleteSheetParams>(), params)?;
+    exec_sheet_delete(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let section = ctx
         .session
@@ -952,19 +986,22 @@ fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>)
     deleted_ids
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct DuplicateSheetParams {
+pub struct DuplicateSheetParams {
     /// Source sheet ID to duplicate.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional explicit ID for the duplicated sheet.
     #[schemars(length(min = 1))]
-    new_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_sheet_id: Option<String>,
     /// Optional title override for the duplicate.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Preserve or set frozen flag on duplicated DataSheet (defaults to false).
-    frozen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<bool>,
 }
 
 fn allocate_new_sheet_id(doc: &ProjectDocument, explicit: Option<&str>, fallback_prefix: &str) -> Result<SheetId, EngineError> {
@@ -982,6 +1019,10 @@ fn allocate_new_sheet_id(doc: &ProjectDocument, explicit: Option<&str>, fallback
 
 fn run_sheet_duplicate(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: DuplicateSheetParams = parse_params(&command_schema::<DuplicateSheetParams>(), params)?;
+    exec_sheet_duplicate(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let section = ctx
         .session
@@ -1089,59 +1130,76 @@ fn run_sheet_duplicate(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcom
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct DuplicateFamilyParams {
+pub struct DuplicateFamilyParams {
     /// Root sheet ID whose family should be duplicated.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// ID prefix for duplicated sheets.
     #[schemars(length(min = 1))]
-    prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
     /// Clear Y data and reset results when true (defaults to false).
-    clear_data: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_data: Option<bool>,
     /// Optional explicit ID for duplicated DataSheet.
     #[schemars(length(min = 1))]
-    new_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_sheet_id: Option<String>,
     /// Optional title override for duplicated DataSheet.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ClonePipelineParams {
+pub struct ClonePipelineParams {
     /// Source root DataSheet (or family member) ID to clone.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional explicit ID for the cloned DataSheet.
     #[schemars(length(min = 1))]
-    new_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_sheet_id: Option<String>,
     /// Optional ID prefix for cloned sheets.
     #[schemars(length(min = 1))]
-    prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
     /// Optional title for cloned DataSheet.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Convenience flag overriding keep_x_values / clear_y_values.
-    clear_data: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_data: Option<bool>,
     /// Preserve X values when cloning (defaults to true).
-    keep_x_values: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_x_values: Option<bool>,
     /// Clear Y values when cloning pipeline (defaults to true).
-    clear_y_values: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_y_values: Option<bool>,
     /// Clear dataset column titles (defaults to false).
-    clear_column_titles: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_column_titles: Option<bool>,
     /// Clear row titles (defaults to false).
-    clear_row_titles: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_row_titles: Option<bool>,
     /// Optional new replicate subcolumn count.
     #[schemars(range(min = 1))]
-    override_replicates: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_replicates: Option<usize>,
     /// Clone downstream ResultSheets (defaults to true).
-    clone_analyses: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_analyses: Option<bool>,
     /// Clone downstream GraphSheets (defaults to true).
-    clone_graphs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_graphs: Option<bool>,
     /// Clone downstream LayoutSheets (defaults to true).
-    clone_layouts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_layouts: Option<bool>,
     /// Skip immediate recalculation and leave cloned ResultSheets stale.
-    clear_results: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_results: Option<bool>,
 }
 
 struct FamilyCloneOptions<'a> {
@@ -1576,6 +1634,10 @@ fn clone_downstream_layouts(
 
 fn run_sheet_duplicate_family(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: DuplicateFamilyParams = parse_params(&command_schema::<DuplicateFamilyParams>(), params)?;
+    exec_sheet_duplicate_family(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_duplicate_family(ctx: &mut Ctx<'_>, parsed: DuplicateFamilyParams) -> Result<CommandOutcome, EngineError> {
     let clear_data = parsed.clear_data.unwrap_or(false);
     let req = FamilyCloneOptions {
         command_id: "sheet.duplicateFamily",
@@ -1599,6 +1661,10 @@ fn run_sheet_duplicate_family(ctx: &mut Ctx<'_>, params: Value) -> Result<Comman
 
 fn run_sheet_clone_pipeline(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: ClonePipelineParams = parse_params(&command_schema::<ClonePipelineParams>(), params)?;
+    exec_sheet_clone_pipeline(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipelineParams) -> Result<CommandOutcome, EngineError> {
     let (keep_x, clear_y) = match parsed.clear_data {
         Some(clear_all) => (!clear_all, clear_all),
         None => (parsed.keep_x_values.unwrap_or(true), parsed.clear_y_values.unwrap_or(true)),
@@ -1623,24 +1689,33 @@ fn run_sheet_clone_pipeline(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandO
     clone_family_into_doc(&mut ctx.session.doc, &req, ctx.cancelled)
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SheetIdParams {
+pub struct SheetIdParams {
     /// Target DataSheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
 }
 
 fn run_sheet_freeze(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    set_sheet_frozen(ctx, "sheet.freeze", params, true)
+    let parsed: SheetIdParams = parse_params(&command_schema::<SheetIdParams>(), params)?;
+    exec_sheet_freeze(ctx, parsed)
 }
 
 fn run_sheet_unfreeze(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    set_sheet_frozen(ctx, "sheet.unfreeze", params, false)
+    let parsed: SheetIdParams = parse_params(&command_schema::<SheetIdParams>(), params)?;
+    exec_sheet_unfreeze(ctx, parsed)
 }
 
-fn set_sheet_frozen(ctx: &mut Ctx<'_>, command_id: &str, params: Value, frozen: bool) -> Result<CommandOutcome, EngineError> {
-    let parsed: SheetIdParams = parse_params(&command_schema::<SheetIdParams>(), params)?;
+pub(crate) fn exec_sheet_freeze(ctx: &mut Ctx<'_>, parsed: SheetIdParams) -> Result<CommandOutcome, EngineError> {
+    set_sheet_frozen_typed(ctx, "sheet.freeze", parsed, true)
+}
+
+pub(crate) fn exec_sheet_unfreeze(ctx: &mut Ctx<'_>, parsed: SheetIdParams) -> Result<CommandOutcome, EngineError> {
+    set_sheet_frozen_typed(ctx, "sheet.unfreeze", parsed, false)
+}
+
+fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdParams, frozen: bool) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
     {
         let ds = require_data_sheet_mut(&mut ctx.session.doc, &id)?;
@@ -1665,25 +1740,32 @@ fn set_sheet_frozen(ctx: &mut Ctx<'_>, command_id: &str, params: Value, frozen: 
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ReorderSheetParams {
+pub struct ReorderSheetParams {
     /// Sheet folder (`data`, `info`, `results`, `graphs`, `layouts`).
-    folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// Navigator section name (`data`, `info`, `results`, `analyses`, `graphs`, `layouts`).
-    section: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
     /// Source zero-based index for index swap/move.
-    from_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_index: Option<usize>,
     /// Destination zero-based index.
-    to_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_index: Option<usize>,
     /// Target sheet ID to move to `index`.
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Target zero-based index when reordering by `sheet_id`.
-    index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     /// Complete ordered list of sheet IDs for `section`.
     #[schemars(with = "Option<Vec<NonEmptyStrSchema>>")]
-    order: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
 }
 
 fn parse_sheet_folder_str(raw: &str) -> Result<SheetFolderKind, EngineError> {
@@ -1755,6 +1837,10 @@ fn move_item_to_index<T>(items: &mut Vec<T>, id: &SheetId, target_index: usize, 
 
 fn run_sheet_reorder(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: ReorderSheetParams = parse_params(&command_schema::<ReorderSheetParams>(), params)?;
+    exec_sheet_reorder(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_reorder(ctx: &mut Ctx<'_>, parsed: ReorderSheetParams) -> Result<CommandOutcome, EngineError> {
     let section_raw = parsed.folder.as_deref().or(parsed.section.as_deref());
 
     if let Some(ref order_strs) = parsed.order {
@@ -1808,18 +1894,23 @@ fn run_sheet_reorder(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome,
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SelectSheetParams {
+pub struct SelectSheetParams {
     /// Sheet ID to select.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Selection pane (`navigator` or `family`, defaults to `navigator`).
-    mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 fn run_sheet_select(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: SelectSheetParams = parse_params(&command_schema::<SelectSheetParams>(), params)?;
+    exec_sheet_select(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_select(ctx: &mut Ctx<'_>, parsed: SelectSheetParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let mode = parsed.mode.as_deref().unwrap_or("navigator").trim();
     if mode.eq_ignore_ascii_case("family") {
@@ -1851,25 +1942,29 @@ fn extract_archetype_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::S
     })
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExtractResultTabParams {
+pub struct ExtractResultTabParams {
     /// Source ResultSheet ID whose tab should be extracted.
     #[schemars(length(min = 1))]
-    result_sheet_id: String,
+    pub result_sheet_id: String,
     /// ResultTab ID or exact title (defaults to first tab).
-    tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
     /// Optional destination DataSheet ID (auto-generated when omitted).
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Optional title for the extracted linked DataSheet.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Target table archetype: auto (default), column, multiple_variables, or grouped.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "extract_archetype_schema")]
-    archetype: Option<String>,
+    pub archetype: Option<String>,
     /// When true, also create an uninitialized GraphSheet linked to the extracted DataSheet.
-    auto_graph: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_graph: Option<bool>,
 }
 
 fn tab_has_non_numeric_cells(tab: &ResultTab) -> bool {
@@ -1896,6 +1991,10 @@ fn resolve_extracted_table_kind(tab: &ResultTab, raw: Option<&str>) -> Result<Ta
 
 fn run_sheet_extract_result_tab(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: ExtractResultTabParams = parse_params(&command_schema::<ExtractResultTabParams>(), params)?;
+    exec_sheet_extract_result_tab(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractResultTabParams) -> Result<CommandOutcome, EngineError> {
     let res_id = parse_sheet_id(&parsed.result_sheet_id)?;
 
     let (res, tab) = {
@@ -1997,17 +2096,20 @@ fn run_sheet_extract_result_tab(ctx: &mut Ctx<'_>, params: Value) -> Result<Comm
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ClearOriginParams {
+pub struct ClearOriginParams {
     /// Target sheet ID whose origin badge should be cleared (mutually exclusive with `source_label`).
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// When true alongside `sheet_id`, clear origin badges on every sheet sharing that sheet's `source_label` (default false).
-    all_from_same_source: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_from_same_source: Option<bool>,
     /// Clear origin badges on every sheet whose `origin.source_label` equals this filename (mutually exclusive with `sheet_id`).
     #[schemars(length(min = 1))]
-    source_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
 }
 
 fn find_sheet_origin_label(doc: &ProjectDocument, id: &SheetId) -> Option<String> {
@@ -2076,6 +2178,10 @@ fn clear_all_origins_matching_source(doc: &mut ProjectDocument, label: &str) -> 
 
 fn run_sheet_clear_origin(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: ClearOriginParams = parse_params(&command_schema::<ClearOriginParams>(), params)?;
+    exec_sheet_clear_origin(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_clear_origin(ctx: &mut Ctx<'_>, parsed: ClearOriginParams) -> Result<CommandOutcome, EngineError> {
     let all_from_same_source = parsed.all_from_same_source.unwrap_or(false);
 
     if parsed.sheet_id.is_some() && parsed.source_label.is_some() {
@@ -2132,19 +2238,19 @@ fn run_sheet_clear_origin(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOut
 // Floating Note Commands (`sheet.addFloatingNote`, `sheet.updateFloatingNote`, `sheet.deleteFloatingNote`)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RectPtInput {
+pub struct RectPtInput {
     /// Left origin coordinate in typographic points.
-    x: f64,
+    pub x: f64,
     /// Top origin coordinate in typographic points.
-    y: f64,
+    pub y: f64,
     /// Horizontal width in typographic points (>= 0).
     #[schemars(range(min = 0.0))]
-    width: f64,
+    pub width: f64,
     /// Vertical height in typographic points (>= 0).
     #[schemars(range(min = 0.0))]
-    height: f64,
+    pub height: f64,
 }
 
 impl RectPtInput {
@@ -2159,53 +2265,62 @@ impl RectPtInput {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct AddFloatingNoteParams {
+pub struct AddFloatingNoteParams {
     /// Target sheet ID in Data, Info, Analyses, Graphs, or Layouts.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional explicit note identifier unique within the sheet (auto-generates `note-N` when omitted).
     #[schemars(length(min = 1))]
-    note_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     /// Markdown body text of the floating note (defaults to empty string).
-    body_markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_markdown: Option<String>,
     /// Optional explicit placement rectangle `{ x, y, width, height }` in typographic points.
-    bounds_pt: Option<RectPtInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_pt: Option<RectPtInput>,
     /// Fill color preset (`"yellow"`, `"blue"`, `"green"`, `"red"`, `"gray"`), `#RRGGBB` hex, or `Rgba8` object/array.
-    fill_color: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<Value>,
     /// Start collapsed as a compact badge when true (defaults to false).
-    minimized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimized: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UpdateFloatingNoteParams {
+pub struct UpdateFloatingNoteParams {
     /// Target sheet ID in Data, Info, Analyses, Graphs, or Layouts.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Identifier of the floating note to update.
     #[schemars(length(min = 1))]
-    note_id: String,
+    pub note_id: String,
     /// Updated Markdown body text.
-    body_markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_markdown: Option<String>,
     /// Updated placement rectangle `{ x, y, width, height }` in typographic points.
-    bounds_pt: Option<RectPtInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_pt: Option<RectPtInput>,
     /// Updated fill color preset (`"yellow"`, `"blue"`, `"green"`, `"red"`, `"gray"`), `#RRGGBB` hex, or `Rgba8` object/array.
-    fill_color: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<Value>,
     /// Updated collapsed state.
-    minimized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimized: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct DeleteFloatingNoteParams {
+pub struct DeleteFloatingNoteParams {
     /// Target sheet ID in Data, Info, Analyses, Graphs, or Layouts.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Identifier of the floating note to delete.
     #[schemars(length(min = 1))]
-    note_id: String,
+    pub note_id: String,
 }
 
 fn parse_floating_note_fill(val: &Value) -> Result<Rgba8, EngineError> {
@@ -2294,6 +2409,10 @@ fn default_floating_note_bounds(existing_count: usize) -> RectPt {
 
 fn run_sheet_add_floating_note(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: AddFloatingNoteParams = parse_params(&command_schema::<AddFloatingNoteParams>(), params)?;
+    exec_sheet_add_floating_note(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_add_floating_note(ctx: &mut Ctx<'_>, parsed: AddFloatingNoteParams) -> Result<CommandOutcome, EngineError> {
     let sheet_id = parse_sheet_id(&parsed.sheet_id)?;
     let body_markdown = parsed.body_markdown.unwrap_or_default();
     validate_floating_note_body(&body_markdown)?;
@@ -2359,6 +2478,10 @@ fn run_sheet_add_floating_note(ctx: &mut Ctx<'_>, params: Value) -> Result<Comma
 
 fn run_sheet_update_floating_note(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: UpdateFloatingNoteParams = parse_params(&command_schema::<UpdateFloatingNoteParams>(), params)?;
+    exec_sheet_update_floating_note(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_update_floating_note(ctx: &mut Ctx<'_>, parsed: UpdateFloatingNoteParams) -> Result<CommandOutcome, EngineError> {
     let sheet_id = parse_sheet_id(&parsed.sheet_id)?;
     if parsed.body_markdown.is_none() && parsed.bounds_pt.is_none() && parsed.fill_color.is_none() && parsed.minimized.is_none() {
         return Err(bad_input("sheet.updateFloatingNote requires at least one of `body_markdown`, `bounds_pt`, `fill_color`, or `minimized`")
@@ -2406,6 +2529,10 @@ fn run_sheet_update_floating_note(ctx: &mut Ctx<'_>, params: Value) -> Result<Co
 
 fn run_sheet_delete_floating_note(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: DeleteFloatingNoteParams = parse_params(&command_schema::<DeleteFloatingNoteParams>(), params)?;
+    exec_sheet_delete_floating_note(ctx, parsed)
+}
+
+pub(crate) fn exec_sheet_delete_floating_note(ctx: &mut Ctx<'_>, parsed: DeleteFloatingNoteParams) -> Result<CommandOutcome, EngineError> {
     let sheet_id = parse_sheet_id(&parsed.sheet_id)?;
 
     let (section, notes) = sheet_floating_notes_mut(&mut ctx.session.doc, &sheet_id)?;

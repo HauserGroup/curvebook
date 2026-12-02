@@ -19,6 +19,7 @@ use curvebook_doc::{
 use curvebook_fit::{get_builtin_model, list_builtin_equations, resolve_model_from_spec, suggested_default_dose_response_equation};
 use curvebook_format::{CsvOptions, export_result_sheet_json, try_export_result_sheet_tidy_csv, try_export_result_tab_csv};
 use curvebook_math::PValueFormat;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -27,10 +28,7 @@ use super::helpers::{
     always_enabled, bad_input, has_analyzable_data_sheet, has_result_sheet, next_unique_sheet_id, parse_serde_enum, parse_sheet_id,
     require_analyzable_data_sheet, require_result_sheet, sheet_id_exists, write_output_file,
 };
-use super::params::{
-    any_json_schema, array_schema, bool_schema, deserialize_strict, int_schema, non_empty_str_schema, nullable_schema, num_schema, obj_schema,
-    parse_params, str_schema,
-};
+use super::params::{command_schema, deserialize_strict, parse_params};
 use super::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
 use crate::dag;
 use crate::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
@@ -66,7 +64,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Recalculate all dirty or upstream-dependent analysis result sheets across the project DAG.",
         beginner: "Refreshes every analysis sheet so all tables, stats, and curve fits match the latest data.",
         effects: MUTATE_AND_IDEMPOTENT,
-        input_schema: schema_analyze_run,
+        input_schema: command_schema::<AnalyzeRunParams>,
         enabled: always_enabled,
         run: run_analyze_run,
     },
@@ -77,7 +75,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Create and execute a mathematical, normalization, baseline, transpose, prune, select, or simulation transformation sheet.",
         beginner: "Runs a reproducible data transformation pipeline on a data sheet and writes the output to a linked result sheet.",
         effects: Effects::MUTATES_DOCUMENT,
-        input_schema: schema_transform_run,
+        input_schema: command_schema::<TransformRunSchema>,
         enabled: has_analyzable_data_sheet,
         run: run_transform_run,
     },
@@ -88,7 +86,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Create and execute a hypothesis test, ANOVA, contingency, survival, ROC, GLM, or multivariate analysis.",
         beginner: "Runs a statistical test on a compatible data sheet and stores tables, P values, and assumption checks.",
         effects: Effects::MUTATES_DOCUMENT,
-        input_schema: schema_stats_run,
+        input_schema: command_schema::<StatsRunSchema>,
         enabled: has_analyzable_data_sheet,
         run: run_stats_run,
     },
@@ -99,7 +97,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Create and execute linear, Deming, built-in nonlinear, global shared-parameter, or custom DSL regression.",
         beginner: "Fits a linear or nonlinear dose-response/kinetic curve with confidence bands and model comparisons.",
         effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: schema_fit_run,
+        input_schema: command_schema::<FitRunSchema>,
         enabled: has_analyzable_data_sheet,
         run: run_fit_run,
     },
@@ -110,7 +108,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Attach and compute a new analysis of any domain (transform, stats, or regression) for a data sheet.",
         beginner: "Adds a new live analysis sheet linked to an input table and computes its initial results.",
         effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: schema_analysis_run,
+        input_schema: command_schema::<AnalysisRunSchema>,
         enabled: has_analyzable_data_sheet,
         run: run_analysis_add,
     },
@@ -121,7 +119,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Create and run a new analysis sheet, recalculate an existing result sheet by ID, or recalculate the project when empty.",
         beginner: "Runs a new analysis when source and kind are provided, or refreshes an existing analysis sheet.",
         effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: schema_analysis_run,
+        input_schema: command_schema::<AnalysisRunSchema>,
         enabled: always_enabled,
         run: run_analysis_run,
     },
@@ -132,7 +130,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Update analysis kind, confidence level, dataset selection, P-value formatting, or parameter rules and recalculate.",
         beginner: "Modifies settings on an existing result sheet without recreating it and refreshes downstream sheets.",
         effects: MUTATE_AND_IDEMPOTENT.with(Effects::READS_FILESYSTEM),
-        input_schema: schema_analysis_update_params,
+        input_schema: command_schema::<AnalysisUpdateParams>,
         enabled: has_result_sheet,
         run: run_analysis_update_params,
     },
@@ -143,7 +141,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Rebind an existing analysis result sheet to a different compatible data sheet or subset of datasets.",
         beginner: "Points an existing analysis at a different data table and recalculates it immediately.",
         effects: MUTATE_AND_IDEMPOTENT,
-        input_schema: schema_analysis_retarget_data,
+        input_schema: command_schema::<RetargetDataParams>,
         enabled: has_result_sheet,
         run: run_analysis_retarget_data,
     },
@@ -154,7 +152,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Serialize a result sheet (tables, scalars, parameters, checklist) to JSON and optionally save it atomically.",
         beginner: "Exports an analysis result sheet as structured JSON text or saves it to a `.json` file.",
         effects: EXPORT_EFFECTS,
-        input_schema: schema_analysis_export_json,
+        input_schema: command_schema::<ExportResultJsonParams>,
         enabled: has_result_sheet,
         run: run_analysis_export_json,
     },
@@ -165,7 +163,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Export a specific tab or tidy combined CSV representation of a result sheet and optionally save it atomically.",
         beginner: "Exports result tables to CSV/TSV text with configurable delimiter and decimal separator.",
         effects: EXPORT_EFFECTS,
-        input_schema: schema_analysis_export_csv,
+        input_schema: command_schema::<ExportResultCsvParams>,
         enabled: has_result_sheet,
         run: run_analysis_export_csv,
     },
@@ -176,7 +174,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Generate a publication-ready statistical methods prose report in `plain`, `markdown`, or `latex`, optionally saving to disk.",
         beginner: "Creates a narrative methods paragraph describing the statistical test, sample sizes, and options used.",
         effects: EXPORT_EFFECTS,
-        input_schema: schema_result_generate_report,
+        input_schema: command_schema::<GenerateReportParams>,
         enabled: has_result_sheet,
         run: run_result_generate_report,
     },
@@ -187,7 +185,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Adjust a column stack of raw P values across 9 FWER/FDR multiplicity procedures and report discoveries.",
         beginner: "Adjusts a column of P values using Bonferroni, Holm, Hochberg, Hommel, Šídák, Holm-Šídák, Benjamini-Hochberg, BKY two-stage, or Benjamini-Yekutieli (short aliases: `bonferroni`, `holm`, `hochberg`, `hommel`, `BH`, `fdr`, `BY`).",
         effects: Effects::MUTATES_DOCUMENT,
-        input_schema: schema_stats_pvalue_stack,
+        input_schema: command_schema::<StatsPvalueStackParams>,
         enabled: has_analyzable_data_sheet,
         run: run_stats_pvalue_stack,
     },
@@ -198,7 +196,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "List saved custom DSL equations.",
         beginner: "Lists all custom curve-fitting equations saved in the local user equation library.",
         effects: Effects::READS_FILESYSTEM.with(Effects::IDEMPOTENT),
-        input_schema: schema_user_equation_list,
+        input_schema: command_schema::<UserEquationListParams>,
         enabled: always_enabled,
         run: run_fit_list_user_equations,
     },
@@ -209,7 +207,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Get a saved custom DSL equation by ID.",
         beginner: "Fetches the DSL source, parameter names, and metadata for one saved user equation.",
         effects: Effects::READS_FILESYSTEM.with(Effects::IDEMPOTENT),
-        input_schema: schema_user_equation_id_only,
+        input_schema: command_schema::<UserEquationIdParams>,
         enabled: always_enabled,
         run: run_fit_get_user_equation,
     },
@@ -220,7 +218,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Validate and atomically save a custom DSL equation.",
         beginner: "Compiles and saves a custom curve-fitting equation for reuse across projects.",
         effects: EXPORT_EFFECTS,
-        input_schema: schema_user_equation_save,
+        input_schema: command_schema::<UserEquationSaveParams>,
         enabled: always_enabled,
         run: run_fit_save_user_equation,
     },
@@ -231,7 +229,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Delete a saved custom equation by ID.",
         beginner: "Deletes a custom equation from the local user equation library.",
         effects: EXPORT_EFFECTS,
-        input_schema: schema_user_equation_id_only,
+        input_schema: command_schema::<UserEquationIdParams>,
         enabled: always_enabled,
         run: run_fit_delete_user_equation,
     },
@@ -242,7 +240,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
         summary: "Clone a built-in equation into an editable DSL template.",
         beginner: "Generates editable DSL source (with constraints and transforms) from any built-in curve-fitting equation.",
         effects: EXPORT_EFFECTS,
-        input_schema: schema_user_equation_clone_builtin,
+        input_schema: command_schema::<UserEquationCloneBuiltinParams>,
         enabled: always_enabled,
         run: run_fit_clone_builtin_equation,
     },
@@ -328,50 +326,8 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
-#[derive(Debug, Deserialize)]
-struct AnalyzeRunParams {}
-
-fn schema_analyze_run() -> Value {
-    json!({
-        "type": "object",
-        "properties": {},
-        "additionalProperties": true
-    })
-}
-
-#[derive(Debug, Deserialize)]
-struct RunAnalysisParams {
-    #[serde(default)]
-    sheet_id: Option<String>,
-    #[serde(default)]
-    source_sheet_id: Option<String>,
-    #[serde(default)]
-    spec: Option<Value>,
-    #[serde(default)]
-    kind: Option<Value>,
-    #[serde(default)]
-    overwrite: Option<bool>,
-    #[serde(default, deserialize_with = "de_present_opt")]
-    title: Option<Option<String>>,
-    #[serde(default)]
-    confidence_percent: Option<f64>,
-    #[serde(default)]
-    selected_data_sets: Option<Vec<Value>>,
-    #[serde(default)]
-    p_value_format: Option<Value>,
-    #[serde(default)]
-    create_graph: Option<bool>,
-    #[serde(default)]
-    graph_sheet_id: Option<String>,
-    #[serde(default)]
-    allow_failed: Option<bool>,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
-}
-
-fn kind_schema(description: &str) -> Value {
-    json!({
-        "description": description,
+fn analysis_kind_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
         "anyOf": [
             { "type": "string", "minLength": 1 },
             { "type": "object" },
@@ -380,459 +336,511 @@ fn kind_schema(description: &str) -> Value {
     })
 }
 
-fn n_str(desc: &str) -> Value {
-    nullable_schema(str_schema(desc))
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AnalyzeRunParams {
+    #[allow(dead_code)]
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
-fn n_non_empty(desc: &str) -> Value {
-    nullable_schema(non_empty_str_schema(desc))
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RunAnalysisParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub title: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_data_sets: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_value_format: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_graph: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_failed: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
-fn n_bool(desc: &str) -> Value {
-    nullable_schema(bool_schema(desc))
-}
-
-fn n_any(desc: &str) -> Value {
-    nullable_schema(any_json_schema(desc))
-}
-
-fn n_num(desc: &str, min: Option<f64>, max: Option<f64>) -> Value {
-    nullable_schema(num_schema(desc, min, max))
-}
-
-fn n_int(desc: &str, min: Option<i64>, max: Option<i64>) -> Value {
-    nullable_schema(int_schema(desc, min, max))
-}
-
-fn n_int_array(desc: &str, item_desc: &str) -> Value {
-    nullable_schema(array_schema(desc, int_schema(item_desc, Some(0), None), None, None))
-}
-
-fn n_obj_array(desc: &str) -> Value {
-    nullable_schema(array_schema(desc, json!({ "type": "object" }), None, None))
-}
-
-const CONFIG_DIR_DESC: &str = "Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR)";
-
-fn schema_analysis_base(summary: &str, include_fit_extras: bool, include_stats_extras: bool) -> Value {
-    let mut props = vec![
-        ("sheet_id", n_non_empty("Optional target result sheet ID")),
-        ("source_sheet_id", n_non_empty("Source data sheet ID")),
-        ("spec", nullable_schema(json!({ "type": "object", "description": "Full serialized AnalysisSpec payload" }))),
-        ("kind", kind_schema(summary)),
-        ("overwrite", n_bool("Overwrite an existing result sheet with the same ID")),
-        ("title", n_str("Optional custom title override")),
-        ("confidence_percent", n_num("Confidence percentage in (0, 100)", Some(0.0), Some(100.0))),
-        ("selected_data_sets", n_int_array("Subset of zero-based dataset column indices to analyze", "Dataset column index")),
-        ("p_value_format", n_any("P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object)")),
-        (
-            "allow_failed",
-            n_bool(
-                "When true, commit the ResultSheet in ResultStatus::Failed instead of rolling back on solver/compute failure and surface the failure notice as a non-blocking warning",
-            ),
-        ),
-    ];
-    if include_stats_extras {
-        props.extend([
-            ("multiplicity", n_str("Post-hoc multiplicity adjustment method (including short aliases `holm`, `hochberg`, `hommel`, `bonferroni`, `BH`, `fdr`, `BY`)")),
-            ("repeated_measures", n_str("Repeated-measures matching for factorial ANOVA (`none`, `row`, `column`, `both`)")),
-            ("residual_covariance", n_str("REML residual covariance structure for repeated-measures ANOVA (`compound_symmetry`, `unstructured`)")),
-            ("df_method", n_str("REML denominator degrees-of-freedom method (`kenward_roger`, `satterthwaite`)")),
-            ("lognormal_mode", n_str("Row-wise lognormal mode (`none`, `lognormal`, `ratio_paired`)")),
-            ("normality_only", n_bool("Run normality/lognormality battery and relative likelihood only")),
-            ("emit_qq_tabs", n_bool("Emit normal and lognormal Q-Q coordinate tabs")),
-            (
-                "visible_metrics",
-                n_any(
-                    "Per-metric visibility toggles for Descriptive Statistics (`min_max_range`, `quartiles`, `mean_sd_sem`, `ci_of_mean`, `ci_of_sd`, `ci_of_median`, `cv_percent`, `geometric_mean`, `harmonic_mean`, `quadratic_mean`, `skewness_kurtosis`, `sum`)",
-                ),
-            ),
-            ("significant_digits", n_int("Displayed significant-digit precision (1..=15) for Descriptive Statistics tables", Some(1), Some(15))),
-            ("save_as_default", n_bool("Mark Descriptive Statistics configuration to be persisted as the user default")),
-            ("sphericity_correction", n_str("RM ANOVA sphericity adjustment (`none`, `greenhouse_geisser`, `huynh_feldt`)")),
-            ("reml_zero_variance_policy", n_str("REML zero-variance handling (`bound_at_zero`, `drop_zero_random_term`, `unbounded`, `legacy_fallback`)")),
-            ("consensus_optimal_k", n_bool("Evaluate 17-index consensus optimal-k suite with Gap statistic")),
-            ("kmeans_algorithm", n_str("K-means algorithm (`lloyd`, `hartigan_wong`, `macqueen`)")),
-            ("cluster_direction", n_str("Hierarchical clustering direction (`rows`, `columns`, `both`)")),
-            ("retention_rule", n_any("PCA component retention rule")),
-            ("survival_method", n_str("Log-rank survival power formula (`schoenfeld`, `freedman`)")),
-            ("seed", n_int("Deterministic PRNG seed", Some(0), None)),
-            ("iterations", n_int("Monte Carlo iteration count (1..=100000)", Some(1), Some(MonteCarloSpec::MAX_ITERATIONS as i64))),
-            ("downstream_result_sheet_id", n_non_empty("Downstream ResultSheet ID re-evaluated per Monte Carlo iteration")),
-            ("tracked_scalars", n_obj_array("Tracked downstream scalars for Monte Carlo simulation")),
-            ("hit_rules", n_obj_array("Conjunction hit predicates for Monte Carlo simulation")),
-            ("exclude_flagged_fits", n_bool("Exclude flagged, ambiguous, or non-converged fits from Monte Carlo summaries")),
-            ("group_column", n_int("Zero-based categorical grouping factor column index for ANCOVA", Some(0), None)),
-            ("covariate_columns", n_int_array("Zero-based continuous covariate column indices for ANCOVA", "Covariate column index")),
-            ("test_homogeneity_of_slopes", n_bool("Run group-by-covariate interaction test for homogeneity of regression slopes in ANCOVA")),
-        ]);
-    }
-    if include_fit_extras {
-        props.extend([
-            ("equation_id", n_non_empty(
-                "Built-in equation ID (e.g. `log_inhibitor_vs_response_4pl`, `log_agonist_vs_response_4pl`, `log_agonist_vs_response_3pl`, `michaelis_menten`, `one_phase_decay`, `two_phase_decay`, `exponential_growth`, `one_site_specific_binding`, `gaussian`, `bell_shaped_dose_response`) or custom label with `custom_dsl`",
-            )),
-            (
-                "method",
-                n_any(
-                    "Fitting/outlier method: `least_squares` (default), `robust` (Cauchy), `rout` (ROUT FDR 1% outlier elimination + OLS refit), or `{\"rout_outlier_elimination\": {\"fdr_q_percent\": 1.0}}`",
-                ),
-            ),
-            ("weighting", n_str("Regression weighting scheme (`none`, `1/y`, `1/y2`, `1/x`, `1/x2`)")),
-            ("custom_dsl", n_str("Custom mathematical equation DSL string")),
-            ("parameter_rules", n_obj_array("Parameter constraints and shared-global rules")),
-            ("comparison", n_any("Nested/non-nested model comparison specification")),
-            ("x_range_filter", n_any("Inclusive [min, max] X bounds for linear and nonlinear fits")),
-            ("plot_x_min", n_num("Override the fitted curve's starting X", None, None)),
-            ("plot_x_max", n_num("Override the fitted curve's ending X", None, None)),
-            ("plot_segments", n_int("Number of line segments in a linear fit overlay", Some(1), Some(LinearRegressionSpec::MAX_PLOT_SEGMENTS as i64))),
-            ("fixed_point", n_any("Optional fixed-point constraint [x0, y0] forcing Y - y0 = slope * (X - x0)")),
-            ("standard_addition", n_bool("Report standard-addition unknown concentration (-X-intercept) and negated Fieller CI")),
-            ("extend_line_to_x_intercept", n_bool("Extend fitted regression line plot range to include the X-intercept")),
-            ("deming_error", n_any("Model II Deming error model (`EqualError`, `StandardDeviations`, or `VarianceRatio`)")),
-            ("y_range_filter", n_any("Optional [min, max] Y inclusion filter")),
-            ("identify_unstable_parameters", n_bool("Assess nonlinear parameter identifiability")),
-            (
-                "identifiability_mode",
-                n_any("Three-way nonlinear identifiability mode (`IdentifyUnstableParameters`, `IdentifyAmbiguousFits`, or `ReportAll`)"),
-            ),
-            (
-                "show_standard_errors",
-                n_bool("Explicitly show or omit nonlinear parameter Std. Error column (default: omitted under profile-likelihood CIs)"),
-            ),
-            ("flag_r_squared_below", n_num("Warn when nonlinear R squared is below this threshold", Some(0.0), Some(1.0))),
-            (
-                "comparison_question",
-                n_any("4-question nonlinear model comparison hypothesis (`AlternativeEquation`, `ParameterInvarianceAcrossDatasets`, `SingleGlobalCurveVsSeparate`, or `ParameterEqualsTheoretical`)"),
-            ),
-            (
-                "comparison_method",
-                n_any("Model comparison test (`ExtraSumOfSquaresF`, `Aicc`, or `LikelihoodRatioTest`) for `comparison_question`"),
-            ),
-            (
-                "prefer_well_defined_fit",
-                n_bool("Select the clean candidate immediately without F/LRT/AICc when the competing fit is Ambiguous, Unstable, or Flagged"),
-            ),
-            ("summary_parameter", n_non_empty("Parameter or derived scalar name to tabulate into an analyzable parameter summary tab")),
-            ("create_summary_graph", n_bool("When true with `summary_parameter`, create a linked secondary bar or XY GraphSheet")),
-            (
-                "output_significant_digits",
-                n_int("Displayed significant-digit precision (1..=15) on parameter and Embedded Result tables", Some(1), Some(15)),
-            ),
-            (
-                "fit_flag_rules",
-                n_any("Automated 6-rule fit-quality flag criteria (`min_r_squared`, `min_observations`, `max_dependency`, `min_normality_p`, `min_runs_or_lof_p`, `max_rout_outliers`, `exclude_flagged_from_summary`)"),
-            ),
-            ("relational_constraints", n_obj_array("Relational parameter inequality constraints (e.g. `KFast > KSlow`)")),
-            (
-                "plot_distribution",
-                n_any("Theoretical probability distribution plot specification (`Normal`, `StudentT`, `FisherF`, `ChiSquare`, `Binomial`, `Poisson`)"),
-            ),
-            ("emit_extra_gof", n_bool("Emit extended goodness-of-fit metrics (Adjusted R^2, Weighted R^2, RMSE, Poisson GOF)")),
-        ]);
-    }
-    obj_schema(props, &[], true)
-}
-
-fn schema_transform_run() -> Value {
-    let mut schema = schema_analysis_base(
-        "Transform kind (`math`, `normalize`, `remove_baseline`, `transpose`, `prune_rows`, `select_and_transform`, `simulate`, `random_sample`, `row_statistics`, `fraction_of_total`, `curve_calculus`, `auc`, `fit_spline_lowess`) or typed object",
-        false,
-        false,
-    );
-    if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        for (k, v) in [
-            ("create_graph", n_bool("When true, create a reactive GraphSheet bound to the transform output")),
-            ("graph_sheet_id", n_non_empty("Optional explicit GraphSheet ID created when `create_graph` is true")),
-            ("summary", n_str("RowStatistics summary kind (e.g. `mean_sd`, `mean_ci`, `median_quartiles`, `geometric_mean_sd`)")),
-            ("upper_percentile", n_num("Upper percentile in (50, 100) for `median_percentiles`", Some(50.0), Some(100.0))),
-            ("denominator", n_str("FractionOfTotal denominator (`column_total`, `row_total`, `grand_total`, `all_three`)")),
-            ("output_percent", n_bool("Output percentages (0..100) rather than unit fractions (0..1)")),
-            ("ci_method", n_str("Binomial proportion CI method (`none`, `wilson`, `clopper_pearson`)")),
-            (
-                "operation",
-                n_any(
-                    "Baseline operation or CurveCalculusOp (`first_derivative`, `second_derivative`, `CumulativeIntegral`, `SmoothSavitzkyGolay`, `SmoothMovingAverage`, `SmoothLowess`)",
-                ),
-            ),
-            ("simulation_mode", n_any("Simulation target mode (`XyCurve`, `Contingency2x2`, or `Column`)")),
-        ] {
-            props.insert(String::from(k), v);
-        }
-    }
-    schema
-}
-
-fn schema_stats_run() -> Value {
-    schema_analysis_base(
-        "Statistical test shorthand (e.g. `unpaired_t`, `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_t`, `lognormal_welch_t`, `mann_whitney`, `wilcoxon`, `one_sample_t`, `one_way_anova`, `welch_anova`, `rm_one_way_anova`, `lognormal_one_way_anova`, `lognormal_welch_anova`, `lognormal_rm_anova`, `kruskal_wallis`, `friedman`, `ancova`, `two_way_anova`, `three_way_anova`, `nested_t`, `nested_anova`, `descriptive`, `normality`, `frequency_distribution`, `rout`, `grubbs`, `levene`, `multiple_row_t_tests`, `contingency`, `fisher_exact`, `barnard_exact`, `cmh`, `kaplan_meier`, `cox_ph`, `competing_risks`, `roc`, `bland_altman`, `passing_bablok`, `pvalue_stack`, `power`, `monte_carlo`, `pca`, `correlation`, `kendall`, `clustering`, `manova`) or typed AnalysisKind object",
-        false,
-        true,
-    )
-}
-
-fn schema_stats_pvalue_stack() -> Value {
-    obj_schema(
-        vec![
-            ("sheet_id", n_non_empty("Optional target result sheet ID")),
-            ("source_sheet_id", non_empty_str_schema("Source data sheet ID containing raw P-value column(s)")),
-            (
-                "method",
-                n_str(
-                    "Multiplicity procedure (`bonferroni`, `holm`, `hochberg`, `hommel`, `sidak`, `holm_sidak`, `benjamini_hochberg` / `BH` / `fdr`, `two_stage_bky`, `benjamini_yekutieli` / `BY`)",
-                ),
-            ),
-            ("threshold", n_num("Significance alpha (FWER) or desired FDR Q strictly in (0, 1)", Some(0.0), Some(1.0))),
-            ("column", n_int("Optional zero-based column index override", Some(0), None)),
-            ("selected_data_sets", n_int_array("Subset of zero-based column indices to analyze", "Dataset column index")),
-            ("overwrite", n_bool("Overwrite an existing result sheet with the same ID")),
-            ("title", n_str("Optional custom title override")),
-            ("p_value_format", n_any("P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object)")),
-        ],
-        &["source_sheet_id"],
-        true,
-    )
-}
-
-fn schema_fit_run() -> Value {
-    schema_analysis_base(
-        "Regression kind or equation shorthand (e.g. `4pl` / `log_agonist_vs_response_4pl`, `4pl_inhibitor` / `log_inhibitor_vs_response_4pl`, `3pl`, `linear`, `deming`, `michaelis_menten`, `one_phase_decay`, `one_site_specific_binding`) or typed object",
-        true,
-        true,
-    )
-}
-
-fn schema_analysis_run() -> Value {
-    schema_analysis_base("Any analysis kind shorthand or typed AnalysisKind object", true, true)
-}
-
-#[derive(Debug, Deserialize)]
-struct AnalysisUpdateParams {
-    sheet_id: String,
-    #[serde(default)]
-    kind: Option<Value>,
-    #[serde(default, deserialize_with = "de_present_opt")]
-    title: Option<Option<String>>,
-    #[serde(default)]
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct AnalysisBaseSchema {
+    /// Optional target result sheet ID.
+    #[schemars(length(min = 1))]
+    sheet_id: Option<String>,
+    /// Source data sheet ID.
+    #[schemars(length(min = 1))]
+    source_sheet_id: Option<String>,
+    /// Full serialized AnalysisSpec payload.
+    #[schemars(with = "Option<Map<String, Value>>")]
+    spec: Option<Value>,
+    /// Overwrite an existing result sheet with the same ID.
+    overwrite: Option<bool>,
+    /// Optional custom title override.
+    title: Option<String>,
+    /// Confidence percentage in (0, 100).
+    #[schemars(range(min = 0.0, max = 100.0))]
     confidence_percent: Option<f64>,
-    #[serde(default)]
-    selected_data_sets: Option<Vec<Value>>,
-    #[serde(default)]
+    /// Subset of zero-based dataset column indices to analyze.
+    selected_data_sets: Option<Vec<usize>>,
+    /// P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object).
     p_value_format: Option<Value>,
-    #[serde(default)]
-    params: Option<Value>,
-    #[serde(default)]
+    /// When true, commit the ResultSheet in ResultStatus::Failed instead of rolling back on solver/compute failure and surface the failure notice as a non-blocking warning.
     allow_failed: Option<bool>,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct AnalysisStatsExtrasSchema {
+    /// Post-hoc multiplicity adjustment method (including short aliases `holm`, `hochberg`, `hommel`, `bonferroni`, `BH`, `fdr`, `BY`).
+    multiplicity: Option<String>,
+    /// Repeated-measures matching for factorial ANOVA (`none`, `row`, `column`, `both`).
+    repeated_measures: Option<String>,
+    /// REML residual covariance structure for repeated-measures ANOVA (`compound_symmetry`, `unstructured`).
+    residual_covariance: Option<String>,
+    /// REML denominator degrees-of-freedom method (`kenward_roger`, `satterthwaite`).
+    df_method: Option<String>,
+    /// Row-wise lognormal mode (`none`, `lognormal`, `ratio_paired`).
+    lognormal_mode: Option<String>,
+    /// Run normality/lognormality battery and relative likelihood only.
+    normality_only: Option<bool>,
+    /// Emit normal and lognormal Q-Q coordinate tabs.
+    emit_qq_tabs: Option<bool>,
+    /// Per-metric visibility toggles for Descriptive Statistics (`min_max_range`, `quartiles`, `mean_sd_sem`, `ci_of_mean`, `ci_of_sd`, `ci_of_median`, `cv_percent`, `geometric_mean`, `harmonic_mean`, `quadratic_mean`, `skewness_kurtosis`, `sum`).
+    visible_metrics: Option<Value>,
+    /// Displayed significant-digit precision (1..=15) for Descriptive Statistics tables.
+    #[schemars(range(min = 1, max = 15))]
+    significant_digits: Option<u8>,
+    /// Mark Descriptive Statistics configuration to be persisted as the user default.
+    save_as_default: Option<bool>,
+    /// RM ANOVA sphericity adjustment (`none`, `greenhouse_geisser`, `huynh_feldt`).
+    sphericity_correction: Option<String>,
+    /// REML zero-variance handling (`bound_at_zero`, `drop_zero_random_term`, `unbounded`, `legacy_fallback`).
+    reml_zero_variance_policy: Option<String>,
+    /// Evaluate 17-index consensus optimal-k suite with Gap statistic.
+    consensus_optimal_k: Option<bool>,
+    /// K-means algorithm (`lloyd`, `hartigan_wong`, `macqueen`).
+    kmeans_algorithm: Option<String>,
+    /// Hierarchical clustering direction (`rows`, `columns`, `both`).
+    cluster_direction: Option<String>,
+    /// PCA component retention rule.
+    retention_rule: Option<Value>,
+    /// Log-rank survival power formula (`schoenfeld`, `freedman`).
+    survival_method: Option<String>,
+    /// Deterministic PRNG seed.
+    seed: Option<u64>,
+    /// Monte Carlo iteration count (1..=100000).
+    #[schemars(range(min = 1, max = 100_000))]
+    iterations: Option<usize>,
+    /// Downstream ResultSheet ID re-evaluated per Monte Carlo iteration.
+    #[schemars(length(min = 1))]
+    downstream_result_sheet_id: Option<String>,
+    /// Tracked downstream scalars for Monte Carlo simulation.
+    tracked_scalars: Option<Vec<Map<String, Value>>>,
+    /// Conjunction hit predicates for Monte Carlo simulation.
+    hit_rules: Option<Vec<Map<String, Value>>>,
+    /// Exclude flagged, ambiguous, or non-converged fits from Monte Carlo summaries.
+    exclude_flagged_fits: Option<bool>,
+    /// Zero-based categorical grouping factor column index for ANCOVA.
+    group_column: Option<usize>,
+    /// Zero-based continuous covariate column indices for ANCOVA.
+    covariate_columns: Option<Vec<usize>>,
+    /// Run group-by-covariate interaction test for homogeneity of regression slopes in ANCOVA.
+    test_homogeneity_of_slopes: Option<bool>,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct AnalysisFitExtrasSchema {
+    /// Built-in equation ID (e.g. `log_inhibitor_vs_response_4pl`, `log_agonist_vs_response_4pl`, `log_agonist_vs_response_3pl`, `michaelis_menten`, `one_phase_decay`, `two_phase_decay`, `exponential_growth`, `one_site_specific_binding`, `gaussian`, `bell_shaped_dose_response`) or custom label with `custom_dsl`.
+    #[schemars(length(min = 1))]
+    equation_id: Option<String>,
+    /// Fitting/outlier method: `least_squares` (default), `robust` (Cauchy), `rout` (ROUT FDR 1% outlier elimination + OLS refit), or `{"rout_outlier_elimination": {"fdr_q_percent": 1.0}}`.
+    method: Option<Value>,
+    /// Regression weighting scheme (`none`, `1/y`, `1/y2`, `1/x`, `1/x2`).
+    weighting: Option<String>,
+    /// Custom mathematical equation DSL string.
+    custom_dsl: Option<String>,
+    /// Parameter constraints and shared-global rules.
+    parameter_rules: Option<Vec<Map<String, Value>>>,
+    /// Nested/non-nested model comparison specification.
+    comparison: Option<Value>,
+    /// Inclusive [min, max] X bounds for linear and nonlinear fits.
+    x_range_filter: Option<Value>,
+    /// Override the fitted curve's starting X.
+    plot_x_min: Option<f64>,
+    /// Override the fitted curve's ending X.
+    plot_x_max: Option<f64>,
+    /// Number of line segments in a linear fit overlay.
+    #[schemars(range(min = 1, max = 10_000))]
+    plot_segments: Option<usize>,
+    /// Optional fixed-point constraint [x0, y0] forcing Y - y0 = slope * (X - x0).
+    fixed_point: Option<Value>,
+    /// Report standard-addition unknown concentration (-X-intercept) and negated Fieller CI.
+    standard_addition: Option<bool>,
+    /// Extend fitted regression line plot range to include the X-intercept.
+    extend_line_to_x_intercept: Option<bool>,
+    /// Model II Deming error model (`EqualError`, `StandardDeviations`, or `VarianceRatio`).
+    deming_error: Option<Value>,
+    /// Optional [min, max] Y inclusion filter.
+    y_range_filter: Option<Value>,
+    /// Assess nonlinear parameter identifiability.
+    identify_unstable_parameters: Option<bool>,
+    /// Three-way nonlinear identifiability mode (`IdentifyUnstableParameters`, `IdentifyAmbiguousFits`, or `ReportAll`).
+    identifiability_mode: Option<Value>,
+    /// Explicitly show or omit nonlinear parameter Std. Error column (default: omitted under profile-likelihood CIs).
+    show_standard_errors: Option<bool>,
+    /// Warn when nonlinear R squared is below this threshold.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    flag_r_squared_below: Option<f64>,
+    /// 4-question nonlinear model comparison hypothesis (`AlternativeEquation`, `ParameterInvarianceAcrossDatasets`, `SingleGlobalCurveVsSeparate`, or `ParameterEqualsTheoretical`).
+    comparison_question: Option<Value>,
+    /// Model comparison test (`ExtraSumOfSquaresF`, `Aicc`, or `LikelihoodRatioTest`) for `comparison_question`.
+    comparison_method: Option<Value>,
+    /// Select the clean candidate immediately without F/LRT/AICc when the competing fit is Ambiguous, Unstable, or Flagged.
+    prefer_well_defined_fit: Option<bool>,
+    /// Parameter or derived scalar name to tabulate into an analyzable parameter summary tab.
+    #[schemars(length(min = 1))]
+    summary_parameter: Option<String>,
+    /// When true with `summary_parameter`, create a linked secondary bar or XY GraphSheet.
+    create_summary_graph: Option<bool>,
+    /// Displayed significant-digit precision (1..=15) on parameter and Embedded Result tables.
+    #[schemars(range(min = 1, max = 15))]
+    output_significant_digits: Option<u8>,
+    /// Automated 6-rule fit-quality flag criteria (`min_r_squared`, `min_observations`, `max_dependency`, `min_normality_p`, `min_runs_or_lof_p`, `max_rout_outliers`, `exclude_flagged_from_summary`).
+    fit_flag_rules: Option<Value>,
+    /// Relational parameter inequality constraints (e.g. `KFast > KSlow`).
+    relational_constraints: Option<Vec<Map<String, Value>>>,
+    /// Theoretical probability distribution plot specification (`Normal`, `StudentT`, `FisherF`, `ChiSquare`, `Binomial`, `Poisson`).
+    plot_distribution: Option<Value>,
+    /// Emit extended goodness-of-fit metrics (Adjusted R^2, Weighted R^2, RMSE, Poisson GOF).
+    emit_extra_gof: Option<bool>,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct TransformRunSchema {
+    #[serde(flatten)]
+    base: AnalysisBaseSchema,
+    /// Transform kind (`math`, `normalize`, `remove_baseline`, `transpose`, `prune_rows`, `select_and_transform`, `simulate`, `random_sample`, `row_statistics`, `fraction_of_total`, `curve_calculus`, `auc`, `fit_spline_lowess`) or typed object.
+    #[serde(default)]
+    #[schemars(schema_with = "analysis_kind_schema")]
+    kind: Option<Value>,
+    /// When true, create a reactive GraphSheet bound to the transform output.
+    create_graph: Option<bool>,
+    /// Optional explicit GraphSheet ID created when `create_graph` is true.
+    #[schemars(length(min = 1))]
+    graph_sheet_id: Option<String>,
+    /// RowStatistics summary kind (e.g. `mean_sd`, `mean_ci`, `median_quartiles`, `geometric_mean_sd`).
+    summary: Option<String>,
+    /// Upper percentile in (50, 100) for `median_percentiles`.
+    #[schemars(range(min = 50.0, max = 100.0))]
+    upper_percentile: Option<f64>,
+    /// FractionOfTotal denominator (`column_total`, `row_total`, `grand_total`, `all_three`).
+    denominator: Option<String>,
+    /// Output percentages (0..100) rather than unit fractions (0..1).
+    output_percent: Option<bool>,
+    /// Binomial proportion CI method (`none`, `wilson`, `clopper_pearson`).
+    ci_method: Option<String>,
+    /// Baseline operation or CurveCalculusOp (`first_derivative`, `second_derivative`, `CumulativeIntegral`, `SmoothSavitzkyGolay`, `SmoothMovingAverage`, `SmoothLowess`).
+    operation: Option<Value>,
+    /// Simulation target mode (`XyCurve`, `Contingency2x2`, or `Column`).
+    simulation_mode: Option<Value>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
 
-fn schema_analysis_update_params() -> Value {
-    obj_schema(
-        vec![
-            ("sheet_id", non_empty_str_schema("Existing result sheet ID to update")),
-            ("kind", kind_schema("Optional replacement analysis kind")),
-            ("title", n_str("Optional custom title override")),
-            ("confidence_percent", n_num("Confidence percentage", Some(0.0), Some(100.0))),
-            ("selected_data_sets", n_int_array("Subset of dataset indices", "Dataset index")),
-            ("p_value_format", n_any("P-value format override")),
-            ("params", nullable_schema(json!({ "type": "object", "description": "Optional field patch object merged into current analysis kind" }))),
-            (
-                "allow_failed",
-                n_bool(
-                    "When true, commit updated parameters even if recalculation ends in ResultStatus::Failed and surface the failure notice as a non-blocking warning",
-                ),
-            ),
-        ],
-        &["sheet_id"],
-        true,
-    )
-}
-
-#[derive(Debug, Deserialize)]
-struct RetargetDataParams {
-    sheet_id: String,
-    source_sheet_id: String,
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct StatsRunSchema {
+    #[serde(flatten)]
+    base: AnalysisBaseSchema,
+    /// Statistical test shorthand (e.g. `unpaired_t`, `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_t`, `lognormal_welch_t`, `mann_whitney`, `wilcoxon`, `one_sample_t`, `one_way_anova`, `welch_anova`, `rm_one_way_anova`, `lognormal_one_way_anova`, `lognormal_welch_anova`, `lognormal_rm_anova`, `kruskal_wallis`, `friedman`, `ancova`, `two_way_anova`, `three_way_anova`, `nested_t`, `nested_anova`, `descriptive`, `normality`, `frequency_distribution`, `rout`, `grubbs`, `levene`, `multiple_row_t_tests`, `contingency`, `fisher_exact`, `barnard_exact`, `cmh`, `kaplan_meier`, `cox_ph`, `competing_risks`, `roc`, `bland_altman`, `passing_bablok`, `pvalue_stack`, `power`, `monte_carlo`, `pca`, `correlation`, `kendall`, `clustering`, `manova`) or typed AnalysisKind object.
     #[serde(default)]
-    selected_data_sets: Option<Vec<Value>>,
+    #[schemars(schema_with = "analysis_kind_schema")]
+    kind: Option<Value>,
+    #[serde(flatten)]
+    stats: AnalysisStatsExtrasSchema,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StatsPvalueStackParams {
+    /// Optional target result sheet ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub sheet_id: Option<String>,
+    /// Source data sheet ID containing raw P-value column(s).
+    #[schemars(length(min = 1))]
+    pub source_sheet_id: String,
+    /// Multiplicity procedure (`bonferroni`, `holm`, `hochberg`, `hommel`, `sidak`, `holm_sidak`, `benjamini_hochberg` / `BH` / `fdr`, `two_stage_bky`, `benjamini_yekutieli` / `BY`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// Significance alpha (FWER) or desired FDR Q strictly in (0, 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub threshold: Option<f64>,
+    /// Optional zero-based column index override.
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+    /// Subset of zero-based column indices to analyze.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<usize>>")]
+    pub selected_data_sets: Option<Vec<Value>>,
+    /// Overwrite an existing result sheet with the same ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+    /// Optional custom title override.
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub title: Option<Option<String>>,
+    /// P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_value_format: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct FitRunSchema {
+    #[serde(flatten)]
+    base: AnalysisBaseSchema,
+    /// Regression kind or equation shorthand (e.g. `4pl` / `log_agonist_vs_response_4pl`, `4pl_inhibitor` / `log_inhibitor_vs_response_4pl`, `3pl`, `linear`, `deming`, `michaelis_menten`, `one_phase_decay`, `one_site_specific_binding`) or typed object.
     #[serde(default)]
-    clear_selected_data_sets: Option<bool>,
+    #[schemars(schema_with = "analysis_kind_schema")]
+    kind: Option<Value>,
+    #[serde(flatten)]
+    stats: AnalysisStatsExtrasSchema,
+    #[serde(flatten)]
+    fit: AnalysisFitExtrasSchema,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct AnalysisRunSchema {
+    #[serde(flatten)]
+    base: AnalysisBaseSchema,
+    /// Any analysis kind shorthand or typed AnalysisKind object.
     #[serde(default)]
-    allow_failed: Option<bool>,
+    #[schemars(schema_with = "analysis_kind_schema")]
+    kind: Option<Value>,
+    #[serde(flatten)]
+    stats: AnalysisStatsExtrasSchema,
+    #[serde(flatten)]
+    fit: AnalysisFitExtrasSchema,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
-fn schema_analysis_retarget_data() -> Value {
-    obj_schema(
-        vec![
-            ("sheet_id", non_empty_str_schema("Existing result sheet ID to retarget")),
-            ("source_sheet_id", non_empty_str_schema("Replacement compatible data sheet ID")),
-            ("selected_data_sets", n_int_array("Optional subset of dataset indices", "Dataset index")),
-            ("clear_selected_data_sets", n_bool("Clear dataset subset filter so all datasets are analyzed")),
-            (
-                "allow_failed",
-                n_bool(
-                    "When true, keep the retargeted ResultSheet even if recalculation ends in ResultStatus::Failed and surface the failure notice as a non-blocking warning",
-                ),
-            ),
-        ],
-        &["sheet_id", "source_sheet_id"],
-        false,
-    )
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AnalysisUpdateParams {
+    /// Existing result sheet ID to update.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Optional replacement analysis kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "analysis_kind_schema")]
+    pub kind: Option<Value>,
+    /// Optional custom title override.
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub title: Option<Option<String>>,
+    /// Confidence percentage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
+    pub confidence_percent: Option<f64>,
+    /// Subset of dataset indices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<usize>>")]
+    pub selected_data_sets: Option<Vec<Value>>,
+    /// P-value format override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_value_format: Option<Value>,
+    /// Optional field patch object merged into current analysis kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub params: Option<Value>,
+    /// When true, commit updated parameters even if recalculation ends in ResultStatus::Failed and surface the failure notice as a non-blocking warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_failed: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
-#[derive(Debug, Deserialize)]
-struct ExportResultJsonParams {
-    sheet_id: String,
-    pretty: Option<bool>,
-    path: Option<String>,
-}
-
-fn schema_analysis_export_json() -> Value {
-    obj_schema(
-        vec![
-            ("sheet_id", non_empty_str_schema("Result sheet ID to export")),
-            ("pretty", n_bool("Pretty-print JSON output (default true)")),
-            ("path", n_non_empty("Optional output `.json` file path")),
-        ],
-        &["sheet_id"],
-        false,
-    )
-}
-
-#[derive(Debug, Deserialize)]
-struct ExportResultCsvParams {
-    sheet_id: String,
-    tab_id: Option<String>,
-    #[serde(default, deserialize_with = "de_opt_usize")]
-    tab_index: Option<usize>,
-    delimiter: Option<String>,
-    decimal_separator: Option<String>,
-    path: Option<String>,
-}
-
-fn schema_analysis_export_csv() -> Value {
-    obj_schema(
-        vec![
-            ("sheet_id", non_empty_str_schema("Result sheet ID to export")),
-            ("tab_id", n_non_empty("Optional specific result tab identifier")),
-            ("tab_index", n_int("Optional zero-based result tab index", Some(0), None)),
-            ("delimiter", n_non_empty("Single-character CSV delimiter (default `,`)")),
-            ("decimal_separator", n_non_empty("Single-character decimal separator (default `.`)")),
-            ("path", n_non_empty("Optional output `.csv` file path")),
-        ],
-        &["sheet_id"],
-        false,
-    )
-}
-
-#[derive(Debug, Deserialize)]
-struct GenerateReportParams {
-    result_sheet_id: String,
-    format: Option<String>,
-    scope: Option<String>,
-    path: Option<String>,
-}
-
-fn schema_result_generate_report() -> Value {
-    obj_schema(
-        vec![
-            ("result_sheet_id", non_empty_str_schema("Result sheet ID to document")),
-            ("format", n_non_empty("Report output format (`plain`, `markdown`, or `latex`)")),
-            ("scope", n_non_empty("Report scope (`methods` manuscript prose or `full` ARRIVE/ICMJE audit report)")),
-            ("path", n_non_empty("Optional output file path")),
-        ],
-        &["result_sheet_id"],
-        false,
-    )
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UserEquationListParams {
-    #[serde(default)]
-    dir: Option<String>,
+pub struct RetargetDataParams {
+    /// Existing result sheet ID to retarget.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Replacement compatible data sheet ID.
+    #[schemars(length(min = 1))]
+    pub source_sheet_id: String,
+    /// Optional subset of dataset indices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<usize>>")]
+    pub selected_data_sets: Option<Vec<Value>>,
+    /// Clear dataset subset filter so all datasets are analyzed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_selected_data_sets: Option<bool>,
+    /// When true, keep the retargeted ResultSheet even if recalculation ends in ResultStatus::Failed and surface the failure notice as a non-blocking warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_failed: Option<bool>,
 }
 
-fn schema_user_equation_list() -> Value {
-    obj_schema(vec![("dir", n_non_empty(CONFIG_DIR_DESC))], &[], false)
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UserEquationIdParams {
-    id: String,
-    #[serde(default)]
-    dir: Option<String>,
+pub struct ExportResultJsonParams {
+    /// Result sheet ID to export.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Pretty-print JSON output (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pretty: Option<bool>,
+    /// Optional output `.json` file path.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
-fn schema_user_equation_id_only() -> Value {
-    obj_schema(vec![("id", non_empty_str_schema("User equation identifier slug")), ("dir", n_non_empty(CONFIG_DIR_DESC))], &["id"], false)
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UserEquationSaveParams {
-    id: String,
-    name: String,
-    #[serde(default)]
-    category: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
-    dsl_source: String,
-    #[serde(default)]
-    cloned_from_builtin: Option<String>,
-    #[serde(default)]
-    overwrite: Option<bool>,
-    #[serde(default)]
-    dir: Option<String>,
+pub struct ExportResultCsvParams {
+    /// Result sheet ID to export.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Optional specific result tab identifier.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    /// Optional zero-based result tab index.
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub tab_index: Option<usize>,
+    /// Single-character CSV delimiter (default `,`).
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
+    /// Single-character decimal separator (default `.`).
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_separator: Option<String>,
+    /// Optional output `.csv` file path.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
-fn schema_user_equation_save() -> Value {
-    obj_schema(
-        vec![
-            ("id", non_empty_str_schema("Canonical user equation identifier slug (letters, digits, `_`, `-`)")),
-            ("name", non_empty_str_schema("Human-readable equation display name")),
-            ("category", n_non_empty("Optional equation category label")),
-            ("description", n_str("Optional equation description or citation notes")),
-            ("dsl_source", non_empty_str_schema("Custom equation DSL source (supports `[InitialValues]`, `[Constraints]`, `[Transforms]`)")),
-            ("cloned_from_builtin", n_non_empty("Optional source built-in equation ID")),
-            ("overwrite", n_bool("Replace an existing user equation with the same ID (default false)")),
-            ("dir", n_non_empty(CONFIG_DIR_DESC)),
-        ],
-        &["id", "name", "dsl_source"],
-        false,
-    )
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UserEquationCloneBuiltinParams {
-    builtin_id: String,
-    #[serde(default)]
-    new_id: Option<String>,
-    #[serde(default)]
-    new_name: Option<String>,
-    #[serde(default)]
-    save: Option<bool>,
-    #[serde(default)]
-    overwrite: Option<bool>,
-    #[serde(default)]
-    dir: Option<String>,
+pub struct GenerateReportParams {
+    /// Result sheet ID to document.
+    #[schemars(length(min = 1))]
+    pub result_sheet_id: String,
+    /// Report output format (`plain`, `markdown`, or `latex`).
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Report scope (`methods` manuscript prose or `full` ARRIVE/ICMJE audit report).
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Optional output file path.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
-fn schema_user_equation_clone_builtin() -> Value {
-    obj_schema(
-        vec![
-            ("builtin_id", non_empty_str_schema("Canonical built-in equation ID or alias to clone")),
-            ("new_id", n_non_empty("Optional custom equation ID (defaults to `<builtin_id>_custom`)")),
-            ("new_name", n_non_empty("Optional display name (defaults to `<Built-in Name> (Custom)`)")),
-            ("save", n_bool("Persist cloned equation into the user equation library immediately (default true)")),
-            ("overwrite", n_bool("Overwrite existing user equation with the same ID when `save` is true (default false)")),
-            ("dir", n_non_empty(CONFIG_DIR_DESC)),
-        ],
-        &["builtin_id"],
-        false,
-    )
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserEquationListParams {
+    /// Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserEquationIdParams {
+    /// User equation identifier slug.
+    #[schemars(length(min = 1))]
+    pub id: String,
+    /// Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserEquationSaveParams {
+    /// Canonical user equation identifier slug (letters, digits, `_`, `-`).
+    #[schemars(length(min = 1))]
+    pub id: String,
+    /// Human-readable equation display name.
+    #[schemars(length(min = 1))]
+    pub name: String,
+    /// Optional equation category label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub category: Option<String>,
+    /// Optional equation description or citation notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Custom equation DSL source (supports `[InitialValues]`, `[Constraints]`, `[Transforms]`).
+    #[schemars(length(min = 1))]
+    pub dsl_source: String,
+    /// Optional source built-in equation ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub cloned_from_builtin: Option<String>,
+    /// Replace an existing user equation with the same ID (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+    /// Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserEquationCloneBuiltinParams {
+    /// Canonical built-in equation ID or alias to clone.
+    #[schemars(length(min = 1))]
+    pub builtin_id: String,
+    /// Optional custom equation ID (defaults to `<builtin_id>_custom`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub new_id: Option<String>,
+    /// Optional display name (defaults to `<Built-in Name> (Custom)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub new_name: Option<String>,
+    /// Persist cloned equation into the user equation library immediately (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<bool>,
+    /// Overwrite existing user equation with the same ID when `save` is true (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+    /// Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub dir: Option<String>,
 }
 
 fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_override: Option<&str>) -> Result<UserEquationLibrary, EngineError> {
@@ -857,7 +865,11 @@ fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_override: Opti
 }
 
 fn run_fit_list_user_equations(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: UserEquationListParams = parse_params(&schema_user_equation_list(), raw)?;
+    let params: UserEquationListParams = parse_params(&command_schema::<UserEquationListParams>(), raw)?;
+    exec_fit_list_user_equations(ctx, params)
+}
+
+pub(crate) fn exec_fit_list_user_equations(ctx: &mut Ctx<'_>, params: UserEquationListParams) -> Result<CommandOutcome, EngineError> {
     let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
     let equations = lib.list()?;
     Ok(CommandOutcome::read_only(
@@ -872,7 +884,11 @@ fn run_fit_list_user_equations(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandO
 }
 
 fn run_fit_get_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: UserEquationIdParams = parse_params(&schema_user_equation_id_only(), raw)?;
+    let params: UserEquationIdParams = parse_params(&command_schema::<UserEquationIdParams>(), raw)?;
+    exec_fit_get_user_equation(ctx, params)
+}
+
+pub(crate) fn exec_fit_get_user_equation(ctx: &mut Ctx<'_>, params: UserEquationIdParams) -> Result<CommandOutcome, EngineError> {
     let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
     let entry = lib.get(&params.id)?.ok_or_else(|| {
         EngineError::with_code(ErrorCode::NotFound, format!("user equation `{}` not found", params.id))
@@ -889,7 +905,11 @@ fn run_fit_get_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOut
 }
 
 fn run_fit_save_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: UserEquationSaveParams = parse_params(&schema_user_equation_save(), raw)?;
+    let params: UserEquationSaveParams = parse_params(&command_schema::<UserEquationSaveParams>(), raw)?;
+    exec_fit_save_user_equation(ctx, params)
+}
+
+pub(crate) fn exec_fit_save_user_equation(ctx: &mut Ctx<'_>, params: UserEquationSaveParams) -> Result<CommandOutcome, EngineError> {
     let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
     let entry = lib.save(SaveUserEquationRequest {
         id: params.id,
@@ -911,7 +931,11 @@ fn run_fit_save_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
 }
 
 fn run_fit_delete_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: UserEquationIdParams = parse_params(&schema_user_equation_id_only(), raw)?;
+    let params: UserEquationIdParams = parse_params(&command_schema::<UserEquationIdParams>(), raw)?;
+    exec_fit_delete_user_equation(ctx, params)
+}
+
+pub(crate) fn exec_fit_delete_user_equation(ctx: &mut Ctx<'_>, params: UserEquationIdParams) -> Result<CommandOutcome, EngineError> {
     let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
     let deleted = lib.delete(&params.id)?;
     Ok(CommandOutcome::read_only(
@@ -926,7 +950,11 @@ fn run_fit_delete_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<Command
 }
 
 fn run_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: UserEquationCloneBuiltinParams = parse_params(&schema_user_equation_clone_builtin(), raw)?;
+    let params: UserEquationCloneBuiltinParams = parse_params(&command_schema::<UserEquationCloneBuiltinParams>(), raw)?;
+    exec_fit_clone_builtin_equation(ctx, params)
+}
+
+pub(crate) fn exec_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, params: UserEquationCloneBuiltinParams) -> Result<CommandOutcome, EngineError> {
     let should_save = params.save.unwrap_or(true);
     if should_save {
         let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
@@ -959,45 +987,100 @@ fn run_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<Comma
 // ---------------------------------------------------------------------------
 
 fn run_analyze_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_analyze_run();
+    let schema = command_schema::<AnalyzeRunParams>();
     let _parsed: AnalyzeRunParams = parse_params(&schema, raw)?;
+    exec_analyze_run(ctx, _parsed)
+}
+
+pub(crate) fn exec_analyze_run(ctx: &mut Ctx<'_>, _parsed: AnalyzeRunParams) -> Result<CommandOutcome, EngineError> {
     let recalculated = dag::recalculate_project_with_report_cancellable(&mut ctx.session.doc, Some(ctx.cancelled))?.total_updated();
     Ok(CommandOutcome::mutated("analyze.run", "ran analysis pipeline", json!({ "recalculated_sheets": recalculated })))
 }
 
 fn run_transform_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_transform_run();
-    run_analysis_with_domain(ctx, "transform.run", raw, &schema, AnalysisDomain::TransformOnly)
+    let schema = command_schema::<TransformRunSchema>();
+    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
+    exec_transform_run(ctx, parsed)
+}
+
+pub(crate) fn exec_transform_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
+    exec_analysis_with_domain(ctx, "transform.run", parsed, AnalysisDomain::TransformOnly)
 }
 
 fn run_stats_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_stats_run();
-    run_analysis_with_domain(ctx, "stats.run", raw, &schema, AnalysisDomain::StatsOnly)
+    let schema = command_schema::<StatsRunSchema>();
+    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
+    exec_stats_run(ctx, parsed)
+}
+
+pub(crate) fn exec_stats_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
+    exec_analysis_with_domain(ctx, "stats.run", parsed, AnalysisDomain::StatsOnly)
 }
 
 fn run_stats_pvalue_stack(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_stats_pvalue_stack();
-    let mut validated: Value = parse_params(&schema, raw)?;
-    if let Value::Object(ref mut map) = validated {
-        map.entry(String::from("kind")).or_insert_with(|| json!("pvalue_stack"));
+    let schema = command_schema::<StatsPvalueStackParams>();
+    let parsed: StatsPvalueStackParams = parse_params(&schema, raw)?;
+    exec_stats_pvalue_stack(ctx, parsed)
+}
+
+pub(crate) fn exec_stats_pvalue_stack(ctx: &mut Ctx<'_>, parsed: StatsPvalueStackParams) -> Result<CommandOutcome, EngineError> {
+    let mut extra = parsed.extra;
+    if let Some(m) = parsed.method {
+        extra.insert(String::from("method"), Value::String(m));
     }
-    let exec_schema = schema_stats_run();
-    run_analysis_with_domain(ctx, "stats.pvalueStack", validated, &exec_schema, AnalysisDomain::StatsOnly)
+    if let Some(t) = parsed.threshold {
+        extra.insert(String::from("threshold"), json!(t));
+    }
+    if let Some(c) = parsed.column {
+        extra.insert(String::from("column"), json!(c));
+    }
+    let kind = extra.remove("kind").or_else(|| Some(json!("pvalue_stack")));
+    let run_params = RunAnalysisParams {
+        sheet_id: parsed.sheet_id,
+        source_sheet_id: Some(parsed.source_sheet_id),
+        spec: extra.remove("spec"),
+        kind,
+        overwrite: parsed.overwrite,
+        title: parsed.title,
+        confidence_percent: None,
+        selected_data_sets: parsed.selected_data_sets,
+        p_value_format: parsed.p_value_format,
+        create_graph: None,
+        graph_sheet_id: None,
+        allow_failed: extra.remove("allow_failed").and_then(|v| v.as_bool()),
+        extra,
+    };
+    exec_analysis_with_domain(ctx, "stats.pvalueStack", run_params, AnalysisDomain::StatsOnly)
 }
 
 fn run_fit_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_fit_run();
-    run_analysis_with_domain(ctx, "fit.run", raw, &schema, AnalysisDomain::FitOnly)
+    let schema = command_schema::<FitRunSchema>();
+    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
+    exec_fit_run(ctx, parsed)
+}
+
+pub(crate) fn exec_fit_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
+    exec_analysis_with_domain(ctx, "fit.run", parsed, AnalysisDomain::FitOnly)
 }
 
 fn run_analysis_add(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_analysis_run();
-    run_analysis_with_domain(ctx, "analysis.add", raw, &schema, AnalysisDomain::Any)
+    let schema = command_schema::<AnalysisRunSchema>();
+    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
+    exec_analysis_add(ctx, parsed)
+}
+
+pub(crate) fn exec_analysis_add(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
+    exec_analysis_with_domain(ctx, "analysis.add", parsed, AnalysisDomain::Any)
 }
 
 fn run_analysis_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_analysis_run();
-    run_analysis_with_domain(ctx, "analysis.run", raw, &schema, AnalysisDomain::Any)
+    let schema = command_schema::<AnalysisRunSchema>();
+    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
+    exec_analysis_run(ctx, parsed)
+}
+
+pub(crate) fn exec_analysis_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
+    exec_analysis_with_domain(ctx, "analysis.run", parsed, AnalysisDomain::Any)
 }
 
 fn insert_common_metadata_into_map(
@@ -1254,14 +1337,12 @@ fn maybe_create_summary_graph_for_update(
     Ok(())
 }
 
-fn run_analysis_with_domain(
+fn exec_analysis_with_domain(
     ctx: &mut Ctx<'_>,
     command_id: &str,
-    raw: Value,
-    schema: &Value,
+    parsed: RunAnalysisParams,
     domain: AnalysisDomain,
 ) -> Result<CommandOutcome, EngineError> {
-    let parsed: RunAnalysisParams = parse_params(schema, raw)?;
     let doc = &mut ctx.session.doc;
 
     let allow_failed = parsed.allow_failed.unwrap_or(false);
@@ -1364,8 +1445,12 @@ fn run_existing_or_project_analysis(
 }
 
 fn run_analysis_update_params(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_analysis_update_params();
+    let schema = command_schema::<AnalysisUpdateParams>();
     let parsed: AnalysisUpdateParams = parse_params(&schema, raw)?;
+    exec_analysis_update_params(ctx, parsed)
+}
+
+pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpdateParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let existing_rs = require_result_sheet(doc, &id)?;
@@ -1484,8 +1569,12 @@ fn update_params_to_value(parsed: &AnalysisUpdateParams) -> Value {
 }
 
 fn run_analysis_retarget_data(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_analysis_retarget_data();
+    let schema = command_schema::<RetargetDataParams>();
     let parsed: RetargetDataParams = parse_params(&schema, raw)?;
+    exec_analysis_retarget_data(ctx, parsed)
+}
+
+pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDataParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let new_source = parse_sheet_id(&parsed.source_sheet_id)?;
@@ -1538,8 +1627,12 @@ fn write_export_outcome(
 }
 
 fn run_analysis_export_json(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_analysis_export_json();
+    let schema = command_schema::<ExportResultJsonParams>();
     let params: ExportResultJsonParams = parse_params(&schema, raw)?;
+    exec_analysis_export_json(ctx, params)
+}
+
+pub(crate) fn exec_analysis_export_json(ctx: &mut Ctx<'_>, params: ExportResultJsonParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res = require_result_sheet(ctx.session.document(), &id)?;
     let pretty = params.pretty.unwrap_or(true);
@@ -1556,8 +1649,12 @@ fn run_analysis_export_json(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutc
 }
 
 fn run_analysis_export_csv(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_analysis_export_csv();
+    let schema = command_schema::<ExportResultCsvParams>();
     let params: ExportResultCsvParams = parse_params(&schema, raw)?;
+    exec_analysis_export_csv(ctx, params)
+}
+
+pub(crate) fn exec_analysis_export_csv(ctx: &mut Ctx<'_>, params: ExportResultCsvParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res = require_result_sheet(ctx.session.document(), &id)?;
 
@@ -1598,8 +1695,12 @@ fn run_analysis_export_csv(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutco
 }
 
 fn run_result_generate_report(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = schema_result_generate_report();
+    let schema = command_schema::<GenerateReportParams>();
     let params: GenerateReportParams = parse_params(&schema, raw)?;
+    exec_result_generate_report(ctx, params)
+}
+
+pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateReportParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.result_sheet_id)?;
     let format = match params.format.as_deref() {
         None => ReportFormat::Markdown,

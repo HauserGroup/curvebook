@@ -13,9 +13,8 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use crate::egui_shell::inspect_bridge::{ModalCaptureReport, ModalCaptureSpec, finalize_egui_modal_response};
-use crate::egui_shell::stat_anova_modal::{
-    ClippedTextSpec, column_titles_for_draft, record_widget, render_clipped_text, render_modal_checkbox, render_modal_seg_btn, render_section_title,
-};
+use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_section_title};
+use crate::egui_shell::ui_kit::{record_widget, render_modal_checkbox, render_modal_seg_btn};
 use crate::egui_shell::widgets::paint_icon_button_named;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 

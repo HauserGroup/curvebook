@@ -12,7 +12,7 @@ use egui::{Color32, Context, CornerRadius, FontId, Galley, Pos2, Rect, Response,
 use serde_json::{Value, json};
 
 use crate::egui_shell::inspect_bridge::{ModalCaptureReport, ModalCaptureSpec, finalize_egui_modal_response};
-use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, Tokens};
+use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
@@ -1348,6 +1348,223 @@ pub(super) fn record_modal_text(ui: &Ui, resp: &Response, meta: &mut FrameInspec
             ellipsized: false,
             full_label: None,
         },
+    );
+}
+
+/// Configuration for [`render_modal_choice_row`].
+pub(super) struct ModalChoiceSpec<'a> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) checked: bool,
+    pub(super) is_radio: bool,
+    pub(super) enablement: &'a ControlEnablement,
+    pub(super) tooltip: Option<&'a str>,
+}
+
+/// Render a self-recording modal checkbox row respecting [`ControlEnablement`].
+pub(super) fn render_modal_checkbox(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    checked: bool,
+    enablement: &ControlEnablement,
+) -> bool {
+    render_modal_choice_row(ui, tokens, meta, ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: None })
+}
+
+/// Render a self-recording modal checkbox row with an explicit hover tooltip.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_modal_checkbox_with_tooltip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    checked: bool,
+    enablement: &ControlEnablement,
+    tooltip: &str,
+) -> bool {
+    render_modal_choice_row(ui, tokens, meta, ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: Some(tooltip) })
+}
+
+/// Render a self-recording modal radio row respecting [`ControlEnablement`].
+pub(super) fn render_modal_radio(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    selected: bool,
+    enablement: &ControlEnablement,
+) -> bool {
+    render_modal_choice_row(ui, tokens, meta, ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: None })
+}
+
+/// Render a self-recording modal radio row with an explicit hover tooltip.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_modal_radio_with_tooltip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    selected: bool,
+    enablement: &ControlEnablement,
+    tooltip: &str,
+) -> bool {
+    render_modal_choice_row(
+        ui,
+        tokens,
+        meta,
+        ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: Some(tooltip) },
+    )
+}
+
+/// Render a self-recording modal checkbox or radio row using `ui_kit::choice_row_with_tooltip`.
+pub(super) fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
+    choice_row_with_tooltip(
+        ui,
+        tokens,
+        meta,
+        ChoiceRowSpec {
+            widget_id: spec.widget_id,
+            label: spec.label,
+            checked: spec.checked,
+            is_radio: spec.is_radio,
+            enabled: spec.enablement.enabled,
+            disabled_reason: spec.enablement.disabled_reason.as_deref(),
+            font_size: 12.0,
+            row_height: tokens.metrics.min_hit_target_pt,
+            z_layer: ZLayer::ModalDialog,
+            value: json!(spec.checked),
+            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+        },
+        spec.tooltip,
+    )
+}
+
+/// Render a self-recording modal segmented button respecting [`ControlEnablement`].
+pub(super) fn render_modal_seg_btn(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    selected: bool,
+    enablement: &ControlEnablement,
+) -> bool {
+    render_modal_seg_btn_inner(ui, tokens, meta, widget_id, label, selected, enablement, None)
+}
+
+/// Render a self-recording modal segmented button with an explicit hover tooltip.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_modal_seg_btn_with_tooltip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    selected: bool,
+    enablement: &ControlEnablement,
+    tooltip: &str,
+) -> bool {
+    render_modal_seg_btn_inner(ui, tokens, meta, widget_id, label, selected, enablement, Some(tooltip))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_modal_seg_btn_inner(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    selected: bool,
+    enablement: &ControlEnablement,
+    tooltip: Option<&str>,
+) -> bool {
+    let max_w = (ui.available_width() - 2.0).max(32.0);
+    let (_, clicked) = styled_button(
+        ui,
+        tokens,
+        meta,
+        StyledButtonSpec {
+            widget_id,
+            role: "button",
+            a11y_role: Role::Button,
+            a11y_selectable: true,
+            label,
+            tooltip,
+            command_id: None,
+            width: ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 },
+            height: 22.0,
+            font_size: 11.5,
+            radius: tokens.metrics.radius_md,
+            text_align: ButtonTextAlign::Center,
+            break_anywhere: false,
+            primary: false,
+            selected,
+            enabled: enablement.enabled,
+            accent_text_when_selected: false,
+            border_override: None,
+            value: Some(json!(selected)),
+            disabled_reason: enablement.disabled_reason.as_deref(),
+            z_layer: ZLayer::ModalDialog,
+            skip_offscreen: true,
+            clip_interact_to_viewport: false,
+            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+        },
+    );
+    clicked
+}
+
+/// Render a labeled single-line textbox row inside a modal and record it in [`FrameInspectMeta`].
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_modal_textbox_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+    widget_id: &str,
+    label: &str,
+    hint: &str,
+    draft: &mut String,
+    width: f32,
+) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).color(tokens.text_primary));
+        let te_id = egui::Id::unique(widget_id);
+        let resp = ui.add_sized(Vec2::new(width, 22.0), egui::TextEdit::singleline(draft).id(te_id).hint_text(hint));
+        if resp.changed() {
+            intents.push(UiIntent::SetTextFieldBuffer { widget_id: widget_id.into(), text: draft.clone() });
+        }
+        record_widget(ui, meta, &resp, widget_id, "textbox", label, None, Some(json!(draft.as_str())), true, None, ZLayer::ModalDialog, false, None);
+    });
+}
+
+/// Record a rendered widget response into [`FrameInspectMeta`] when visible in the viewport clip.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_widget(
+    ui: &Ui,
+    meta: &mut FrameInspectMeta,
+    resp: &Response,
+    widget_id: &str,
+    role: &str,
+    label: &str,
+    command_id: Option<&str>,
+    value: Option<Value>,
+    enabled: bool,
+    disabled_reason: Option<&str>,
+    z_layer: ZLayer,
+    ellipsized: bool,
+    full_label: Option<&str>,
+) {
+    record_visible_viewport(
+        ui,
+        meta,
+        resp,
+        FrameInspectEntryInput { widget_id, role, label, command_id, value, enabled, disabled_reason, z_layer, ellipsized, full_label },
     );
 }
 

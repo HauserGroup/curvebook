@@ -12,8 +12,58 @@ use crate::control_io::dispatch_ui_command_as_ui;
 use crate::dialogs_canvas::{ActiveDialog, ActiveInspector, AnalyzeDuplicateChoice};
 use crate::grid_view::ImportOriginKind;
 
+fn finish_engine_intent_side_effects(app: &mut UiApp, command_id: &str, prev_active_id: Option<&SheetId>, select_mode_is_family: bool) {
+    if matches!(command_id, "edit.undo" | "edit.redo" | "sheet.select") {
+        crate::interaction::clear_inspector_axis_buffers(app);
+    }
+    if command_id == "sheet.select"
+        && let Some(active_id) = app.session.document().active_sheet_id.clone()
+    {
+        let doc = app.session.document().clone();
+        if app.split.enabled {
+            if select_mode_is_family {
+                app.split.sync_pin_invariants(&doc);
+            } else {
+                let last_sec = app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+                app.split.on_navigator_select(&doc, prev_active_id, &active_id, last_sec);
+            }
+        } else {
+            app.split.sync_pin_invariants(&doc);
+        }
+        app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc, &active_id, false);
+    } else if command_id == "sheet.delete" {
+        let doc = app.session.document().clone();
+        app.split.sync_pin_invariants(&doc);
+    }
+}
+
 pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
+        UiIntent::Exec(mut cmd) => {
+            if matches!(*cmd, curvebook_engine::EngineCommand::ProjectOpen(_)) && app.session.is_dirty() {
+                return Err(EngineError::with_code(ErrorCode::Conflict, "unsaved changes exist; save or discard before opening another project"));
+            }
+            if let Some(active_id) = app.session.document().active_sheet_id.as_ref().map(|id| id.as_str().to_owned()) {
+                match *cmd {
+                    curvebook_engine::EngineCommand::SheetDuplicate(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+                    curvebook_engine::EngineCommand::SheetDuplicateFamily(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+                    curvebook_engine::EngineCommand::SheetDelete(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+                    curvebook_engine::EngineCommand::SheetFreeze(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+                    curvebook_engine::EngineCommand::SheetUnfreeze(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+                    curvebook_engine::EngineCommand::SheetAddFloatingNote(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+                    _ => {}
+                }
+            }
+            let command_id = cmd.command_id().to_owned();
+            let prev_active_id = app.session.document().active_sheet_id.clone();
+            let select_mode_is_family = matches!(
+                *cmd,
+                curvebook_engine::EngineCommand::SheetSelect(ref p) if p.mode.as_deref() == Some("family")
+            );
+            let outcome = app.execute_typed(*cmd)?;
+            finish_engine_intent_side_effects(app, &command_id, prev_active_id.as_ref(), select_mode_is_family);
+            Ok(UiIntentOutcome::Engine { command_id, outcome })
+        }
         UiIntent::EngineCommand { command_id, mut params } => {
             if command_id == "project.open" && app.session.is_dirty() && params.get("force").and_then(serde_json::Value::as_bool) != Some(true) {
                 return Err(EngineError::with_code(ErrorCode::Conflict, "unsaved changes exist; save or discard before opening another project"));
@@ -30,28 +80,7 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             let prev_active_id = app.session.document().active_sheet_id.clone();
             let select_mode_is_family = command_id == "sheet.select" && params.get("mode").and_then(serde_json::Value::as_str) == Some("family");
             let outcome = app.execute_session_ui_cmd(&command_id, params)?;
-            if matches!(command_id.as_str(), "edit.undo" | "edit.redo" | "sheet.select") {
-                crate::interaction::clear_inspector_axis_buffers(app);
-            }
-            if command_id == "sheet.select"
-                && let Some(active_id) = app.session.document().active_sheet_id.clone()
-            {
-                let doc = app.session.document().clone();
-                if app.split.enabled {
-                    if select_mode_is_family {
-                        app.split.sync_pin_invariants(&doc);
-                    } else {
-                        let last_sec = app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
-                        app.split.on_navigator_select(&doc, prev_active_id.as_ref(), &active_id, last_sec);
-                    }
-                } else {
-                    app.split.sync_pin_invariants(&doc);
-                }
-                app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc, &active_id, false);
-            } else if command_id == "sheet.delete" {
-                let doc = app.session.document().clone();
-                app.split.sync_pin_invariants(&doc);
-            }
+            finish_engine_intent_side_effects(app, &command_id, prev_active_id.as_ref(), select_mode_is_family);
             Ok(UiIntentOutcome::Engine { command_id, outcome })
         }
         UiIntent::EngineCommandGroup { commands } => {
@@ -679,7 +708,11 @@ fn apply_search_and_find_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         }
         UiIntent::JumpToDataColumn { sheet_id, col } => {
             if app.session.document().active_sheet_id.as_ref() != Some(&sheet_id) {
-                let _ = app.execute_session_ui_cmd("sheet.select", serde_json::json!({ "sheet_id": sheet_id.as_str() }))?;
+                let _ =
+                    app.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+                        sheet_id: sheet_id.as_str().to_owned(),
+                        mode: None,
+                    }))?;
             }
             app.egui_views.launcher_open = false;
             app.nav.welcome.open = false;
@@ -771,7 +804,7 @@ fn apply_wave4_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
         }
         UiIntent::CancelManageVariables { revert_steps } => {
             for _ in 0..revert_steps {
-                let _ = app.execute_command("edit.undo", serde_json::json!({}));
+                let _ = app.execute_typed(curvebook_engine::EngineCommand::EditUndo(curvebook_engine::cmd::edit::EmptyEditParams {}));
             }
             app.grid.variables_dialog.recode_mappings.clear();
             app.grid.variables_dialog.open = false;
@@ -912,7 +945,13 @@ fn apply_wave4_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
                 let target_id = if let Some(id) = existing_target {
                     id
                 } else {
-                    let created = a.execute_session_ui_cmd("sheet.createData", serde_json::json!({ "kind": "Column", "title": "Imported Data" }))?;
+                    let created = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetCreateData(
+                        curvebook_engine::cmd::sheet::CreateDataParams {
+                            kind: Some(String::from("Column")),
+                            title: Some(String::from("Imported Data")),
+                            ..Default::default()
+                        },
+                    ))?;
                     created
                         .payload
                         .get("sheet_id")
@@ -1395,7 +1434,10 @@ fn apply_place_selected_onto_new_layout(app: &mut UiApp, graph_ids: &[SheetId]) 
                 "spec": composer.to_layout_spec(),
             }),
         )?;
-        let _ = a.execute_session_ui_cmd("sheet.select", serde_json::json!({ "sheet_id": layout_id.as_str() }))?;
+        let _ = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+            sheet_id: layout_id.as_str().to_owned(),
+            mode: None,
+        }))?;
         Ok(Some(layout_id))
     })?;
     let Some(layout_id) = layout_id else {
@@ -1511,7 +1553,12 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                     crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
                         if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
                             let is_unpacked = app.session.file_path().is_some_and(curvebook_format::is_unpacked_project_dir);
-                            let _ = app.execute_command("project.save", serde_json::json!({ "path": save_path, "unpacked": is_unpacked }))?;
+                            let _ =
+                                app.execute_typed(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
+                                    path: Some(save_path),
+                                    return_bytes: None,
+                                    unpacked: Some(is_unpacked),
+                                }))?;
                             if !app.session.is_dirty() {
                                 return crate::import_preview_state::commit_spreadsheet_import_preview(app);
                             }
@@ -1743,7 +1790,11 @@ fn step_history_intent(app: &mut UiApp, forward: bool) -> Result<UiIntentOutcome
     };
 
     if let Some(sheet_id) = target {
-        let outcome = app.execute_session_ui_cmd("sheet.select", serde_json::json!({ "sheet_id": sheet_id.as_str() }))?;
+        let outcome =
+            app.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+                sheet_id: sheet_id.as_str().to_owned(),
+                mode: None,
+            }))?;
         return Ok(UiIntentOutcome::Engine { command_id: String::from("sheet.select"), outcome });
     }
     Ok(UiIntentOutcome::ShellUpdated)

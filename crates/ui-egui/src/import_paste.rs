@@ -770,7 +770,11 @@ fn maybe_append_provenance_to_info(app: &mut UiApp, state: &ImportPasteState, ta
         return Ok(());
     };
     let line = format!("- [Import {}] {}", state.link_id.trim(), state.provenance_notes.trim());
-    let _ = app.execute_command("info.setNote", json!({ "sheet_id": iid.as_str(), "text": line, "append": true }));
+    let _ = app.execute_typed(curvebook_engine::EngineCommand::InfoSetNote(curvebook_engine::cmd::info::SetNoteParams {
+        sheet_id: iid.as_str().to_owned(),
+        text: line,
+        append: Some(true),
+    }));
     Ok(())
 }
 

@@ -1114,10 +1114,16 @@ impl UiApp {
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_as_ui(command_id, params)
         })?;
-        self.surface_figure_export_warnings(command_id, &outcome.warnings);
-        self.surface_pzfx_export_status(command_id, &outcome);
-        self.surface_analysis_failure_status(command_id, &outcome);
-        Ok(outcome)
+        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn execute_session_typed_cmd(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, EngineError> {
+        let command_id = cmd.command_id();
+        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
+            session.execute_typed(cmd)
+        })?;
+        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
     }
 
     pub(crate) fn execute_power_wizard_create(&mut self) -> Result<power_wizard::PowerWizardCreatedSheets, EngineError> {
@@ -1685,14 +1691,43 @@ impl UiApp {
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_as_ui(command_id, params)
         })?;
+        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, outcome))
+    }
+
+    /// Execute a typed [`curvebook_engine::EngineCommand`] (`Caller::Ui`) through the same UI
+    /// bookkeeping path as [`Self::execute_command`] (batch undo log, `mutation_seq`, recent files,
+    /// export/analysis status banners, and `sync_views`).
+    pub fn execute_typed(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, EngineError> {
+        let command_id = cmd.command_id();
+        let recorded_path = match &cmd {
+            curvebook_engine::EngineCommand::ProjectOpen(p) => p.path.clone(),
+            curvebook_engine::EngineCommand::ProjectSave(p) => p.path.clone(),
+            curvebook_engine::EngineCommand::ProjectInstantiateTemplate(p) => p.path.clone(),
+            _ => None,
+        };
+        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
+            session.execute_typed(cmd)
+        })?;
+        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, outcome))
+    }
+
+    fn finish_ui_command_execution(
+        &mut self,
+        command_id: &str,
+        recorded_path: Option<&str>,
+        sync_views: bool,
+        outcome: CommandOutcome,
+    ) -> CommandOutcome {
         if let Some(path) = recorded_path {
-            self.record_recent_file(&path);
+            self.record_recent_file(path);
         }
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);
         self.surface_analysis_failure_status(command_id, &outcome);
-        self.sync_views();
-        Ok(outcome)
+        if sync_views {
+            self.sync_views();
+        }
+        outcome
     }
 
     /// Surface non-fatal warnings emitted by figure export commands in
@@ -2569,6 +2604,62 @@ mod tests {
         let v: Value = serde_json::from_str(&reply)?;
         assert_eq!(v["ok"], json!(false));
         assert_eq!(app.document().total_sheet_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn r16_22_ui_execute_typed_matches_wire_bookkeeping() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_engine::EngineCommand;
+        use curvebook_engine::cmd::{project, sheet, table};
+
+        let mut wire = UiApp::new();
+        let mut typed = UiApp::new();
+
+        wire.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "d1", "title": "Bookkeeping", "kind": "column", "rows": 3, "cols": 1, "auto_graph": false }),
+        )?;
+        typed.execute_typed(EngineCommand::SheetCreateData(sheet::CreateDataParams {
+            sheet_id: Some(String::from("d1")),
+            title: Some(String::from("Bookkeeping")),
+            kind: Some(String::from("column")),
+            rows: Some(3),
+            cols: Some(1),
+            auto_graph: Some(false),
+            ..Default::default()
+        }))?;
+
+        wire.execute_command("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 7.5 }))?;
+        typed.execute_typed(EngineCommand::TableSetCell(table::SetCellParams {
+            sheet_id: String::from("d1"),
+            coord: table::CoordInput { coord: None, row: Some(0), col: Some(0), subcol: None },
+            cell: table::CellPayloadFields { value: json!(7.5), decimal_separator: None, parse_asterisk_exclusion: None, excluded: None },
+        }))?;
+
+        wire.execute_command("project.exportPzfx", json!({}))?;
+        typed.execute_typed(EngineCommand::ProjectExportPzfx(project::ExportPzfxParams { path: None, return_bytes: None }))?;
+
+        assert_eq!(typed.mutation_seq(), wire.mutation_seq());
+        assert_eq!(typed.document().total_sheet_count(), wire.document().total_sheet_count());
+        assert_eq!(typed.document().active_sheet_id, wire.document().active_sheet_id);
+        assert_eq!(typed.canvas_dialogs.status_banner, wire.canvas_dialogs.status_banner);
+        assert!(typed.canvas_dialogs.status_banner.is_some(), "pzfx export status banner must be populated");
+
+        let tmp_dir = std::env::temp_dir().join(format!("cb-ui-r16-22-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        let p_wire = tmp_dir.join("wire.curvebook");
+        let p_typed = tmp_dir.join("typed.curvebook");
+        wire.execute_command("project.save", json!({ "path": p_wire.to_string_lossy() }))?;
+        typed.execute_typed(EngineCommand::ProjectSave(project::SaveProjectParams {
+            path: Some(p_typed.to_string_lossy().into_owned()),
+            ..Default::default()
+        }))?;
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        assert_eq!(typed.recent_items().files.len(), 1);
+        assert_eq!(wire.recent_items().files.len(), 1);
+        assert!(!typed.session().is_dirty());
+        assert!(!wire.session().is_dirty());
         Ok(())
     }
 }

@@ -20,12 +20,13 @@ use crate::import_preview_state::{
     SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetRowFilterMode,
 };
 
+use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
 use super::ui_kit::{
     self, ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, record_modal_checkbox, record_modal_checkbox_enabled, record_modal_input,
     record_modal_text, show_scrolled_modal,
 };
-use super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
 /// Persistent transient draft & cached live preview state for the unified Import Data modal (`R10.38`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -345,7 +346,7 @@ fn render_destination_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
             let lbl = tr(locale, key);
             let active = sh.st.destination == dest;
             let resp = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(row, &resp, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
             if resp.clicked() && !active {
                 sh.st.destination = dest;
                 sh.dirty = true;
@@ -375,10 +376,13 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
         if sheet_count > 1 {
             let all_lbl = format!("{} ({})", tr(locale, "import_preview.sheets.all"), eligible_count);
             let resp = choice_pill(row, tokens, &all_lbl, all_selected, true);
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &resp,
-                FrameInspectEntryInput::modal("import_preview.sheet.all", "radio", &all_lbl, Some(all_selected.to_string()), true),
+                "import_preview.sheet.all",
+                "radio",
+                &all_lbl,
+                Some(all_selected.to_string()),
+                true,
             );
             if resp.clicked() {
                 sh.st.select_all_eligible_worksheets();
@@ -394,7 +398,7 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
             let pill_active = if multi_mode { sheet.selected } else { sheet.selected && (!all_selected || sheet_count == 1) };
             let resp = choice_pill(row, tokens, &label, pill_active, true);
             let role = if multi_mode { "checkbox" } else { "radio" };
-            meta.record_modal_response(row, &resp, FrameInspectEntryInput::modal(&wid, role, &label, Some(sheet.selected.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&resp, &wid, role, &label, Some(sheet.selected.to_string()), true);
             if resp.clicked() {
                 if multi_mode {
                     sh.st.toggle_worksheet_selected(idx);
@@ -408,10 +412,13 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
         if sheet_count > 1 {
             let multi_lbl = tr(locale, "import_preview.header_multiple");
             let m_resp = choice_pill(row, tokens, multi_lbl, multi_mode, true);
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &m_resp,
-                FrameInspectEntryInput::modal("import_preview.sheets.multi_toggle", "checkbox", multi_lbl, Some(multi_mode.to_string()), true),
+                "import_preview.sheets.multi_toggle",
+                "checkbox",
+                multi_lbl,
+                Some(multi_mode.to_string()),
+                true,
             );
             if m_resp.clicked() {
                 sh.st.multi_select_sheets = !sh.st.multi_select_sheets;
@@ -473,7 +480,7 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             ] {
                 let active = sh.st.delimiter == ch;
                 let resp = choice_pill(row, tokens, lbl, active, true);
-                meta.record_modal_response(row, &resp, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
+                FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
                 if resp.clicked() && !active {
                     sh.st.delimiter = ch;
                     sh.dirty = true;
@@ -487,7 +494,7 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             ] {
                 let active = sh.st.decimal_separator == ch;
                 let resp = choice_pill(row, tokens, lbl, active, true);
-                meta.record_modal_response(row, &resp, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
+                FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
                 if resp.clicked() && !active {
                     sh.st.decimal_separator = ch;
                     sh.dirty = true;
@@ -512,7 +519,7 @@ fn render_headers_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Pre
         ] {
             let active = sh.st.header_rows == n;
             let resp = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(row, &resp, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
             if resp.clicked() && !active {
                 sh.st.header_rows = n;
                 sh.dirty = true;
@@ -558,10 +565,13 @@ fn render_table_type_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             _ => tr(locale, "import_preview.table_type.auto").to_owned(),
         };
         let auto_resp = choice_pill(row, tokens, &auto_lbl, auto_active, true);
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &auto_resp,
-            FrameInspectEntryInput::modal("import_preview.kind.auto", "radio", &auto_lbl, Some(auto_active.to_string()), true),
+            "import_preview.kind.auto",
+            "radio",
+            &auto_lbl,
+            Some(auto_active.to_string()),
+            true,
         );
         if auto_resp.clicked() && !auto_active {
             sh.st.target_kind = None;
@@ -581,7 +591,7 @@ fn render_table_type_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             let lbl = table_kind_label(locale, kind);
             let active = sh.st.target_kind == Some(kind);
             let resp = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(row, &resp, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
             if resp.clicked() && !active {
                 sh.st.target_kind = Some(kind);
                 sh.dirty = true;
@@ -793,7 +803,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
         ] {
             let active = sh.st.row_filter.mode == mode;
             let resp = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(row, &resp, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
             if resp.clicked() && !active {
                 sh.st.row_filter.mode = mode;
                 sh.dirty = true;
@@ -927,7 +937,7 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
             ] {
                 let active = sh.st.reshape.kind == kind;
                 let resp = choice_pill(row, tokens, lbl, active, true);
-                meta.record_modal_response(row, &resp, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
+                FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
                 if resp.clicked() && !active {
                     sh.st.reshape.kind = kind;
                     sh.dirty = true;

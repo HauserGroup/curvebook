@@ -16,7 +16,7 @@ use curvebook_transform::{
     evaluate_data_sheet_calculated_variables, unlink_calculated_variable, validate_no_formula_cycle,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::helpers::{
@@ -29,19 +29,22 @@ use super::project::recalculate_dirty_with_links;
 use super::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
-mod convert;
-mod import;
-mod simulate;
+pub mod convert;
+pub mod import;
+pub mod simulate;
 
-use convert::{ConvertArchetypeParams, run_convert_archetype};
-use import::{
+pub use convert::ConvertArchetypeParams;
+pub use import::{
     ImportCsvParams, ImportPlateMapParams, ImportPrismParams, ImportPzfxParams, ImportTidyLongParams, ImportXlsxParams, PasteLinkParams,
-    run_import_csv, run_import_plate_map, run_import_prism, run_import_pzfx, run_import_tidy_long, run_import_xlsx, run_paste_link,
+    PlateGeometryInput, PlateSourceInput, PlateValuesInput, TidyMappingInput,
 };
-use simulate::{
-    RandomSampleRowsParams, RandomizeGroupsParams, SimulateDistributionsParams, SimulateXyParams, run_random_sample_rows, run_randomize_groups,
-    run_simulate_distributions, run_simulate_xy,
+pub use simulate::{
+    GroupSpecInput, RandomSampleRowsParams, RandomizeGroupsParams, SimParametersInput, SimulateDistributionsParams, SimulateXyParams,
 };
+
+use convert::run_convert_archetype;
+use import::{run_import_csv, run_import_plate_map, run_import_prism, run_import_pzfx, run_import_tidy_long, run_import_xlsx, run_paste_link};
+use simulate::{run_random_sample_rows, run_randomize_groups, run_simulate_distributions, run_simulate_xy};
 
 /// Registered command specifications for the `table` group.
 #[must_use]
@@ -422,17 +425,21 @@ struct FlatCoordInput {
     subcol: Option<usize>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-struct CoordInput {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CoordInput {
     /// Nested coordinate object `{ row, col, subcol? }`.
     #[schemars(with = "Option<FlatCoordInput>")]
-    coord: Option<Box<CoordInput>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coord: Option<Box<CoordInput>>,
     /// Zero-based row index.
-    row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
     /// Zero-based dataset/column index.
-    col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
     /// Zero-based replicate subcolumn index (default 0).
-    subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol: Option<usize>,
 }
 
 impl CoordInput {
@@ -452,14 +459,17 @@ impl CoordInput {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-struct FlexibleCoordInput {
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct FlexibleCoordInput {
     /// Anchor row index.
-    row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
     /// Anchor column index.
-    col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
     /// Anchor subcolumn index.
-    subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol: Option<usize>,
 }
 
 impl FlexibleCoordInput {
@@ -468,15 +478,15 @@ impl FlexibleCoordInput {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CellRangeInput {
+pub struct CellRangeInput {
     /// Range start coordinate `{ row, col, subcol? }`.
-    #[serde(default)]
-    start: Option<CoordInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<CoordInput>,
     /// Range end coordinate `{ row, col, subcol? }`.
-    #[serde(default)]
-    end: Option<CoordInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<CoordInput>,
 }
 
 impl CellRangeInput {
@@ -494,9 +504,9 @@ impl CellRangeInput {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum ColRef {
+pub enum ColRef {
     Index(usize),
     Title(#[schemars(length(min = 1))] String),
 }
@@ -535,18 +545,21 @@ impl JsonSchema for CellValueSchema {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-struct CellPayloadFields {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CellPayloadFields {
     /// Cell scalar value: finite number, text/numeric string, boolean, cell object, or null to clear.
     #[serde(default)]
     #[schemars(with = "CellValueSchema")]
-    value: Value,
+    pub value: Value,
     /// Explicit decimal separator (`.`, `,`, `dot`, `comma`, or `period`).
-    decimal_separator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_separator: Option<String>,
     /// Interpret trailing `*` in string tokens as excluded (default true).
-    parse_asterisk_exclusion: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_asterisk_exclusion: Option<bool>,
     /// Optional explicit exclusion flag.
-    excluded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded: Option<bool>,
 }
 
 impl CellPayloadFields {
@@ -775,15 +788,15 @@ fn parse_import_filter_val(val: Option<&Value>) -> Result<ImportFilterSpec, Engi
     Ok(filter)
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct BaselineInput {
+pub struct BaselineInput {
     /// Zero-based reference baseline column index (default 0).
-    #[serde(default)]
-    col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
     /// Baseline operation: difference, ratio, percent_change, or fractional_change.
-    #[serde(default)]
-    op: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
 }
 
 fn resolve_baseline_adjustment(baseline: Option<BaselineInput>) -> Result<Option<(usize, BaselineOperation)>, EngineError> {
@@ -811,15 +824,16 @@ fn resolve_baseline_adjustment(baseline: Option<BaselineInput>) -> Result<Option
 // Schema Reusable Types
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ColumnEqualsFilterSchema {
+pub struct ColumnEqualsFilterSchema {
     /// Zero-based column index whose trimmed text value is matched.
-    pub(super) column: usize,
+    pub column: usize,
     /// Exact trimmed text value required to retain a row.
-    pub(super) equals: String,
+    pub equals: String,
     /// Remove the matched discriminator column from the output table (default true).
-    pub(super) drop_column: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_column: Option<bool>,
 }
 
 impl ColumnEqualsFilterSchema {
@@ -1086,15 +1100,15 @@ fn validate_cell_range_bounds(ds: &DataSheet, range: SheetCellRange, target_x: b
 // 1. table.setCell
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct SetCellParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SetCellParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     #[serde(flatten)]
-    coord: CoordInput,
+    pub coord: CoordInput,
     #[serde(flatten)]
-    cell: CellPayloadFields,
+    pub cell: CellPayloadFields,
 }
 
 fn ensure_mv_edit_preserves_calculated(
@@ -1159,17 +1173,16 @@ pub(crate) struct FastSetCellPrep {
 /// Returns `Ok(None)` whenever the mutation must use the full general path (row auto-expansion,
 /// linked regions, calculated variables, downstream dependents, active graph point overrides,
 /// dirty analyses, or non-finite values whose structured error format expects full validation).
-pub(crate) fn prepare_fast_set_cell(doc: &ProjectDocument, raw: &Value) -> Result<Option<FastSetCellPrep>, EngineError> {
+pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellParams) -> Result<Option<FastSetCellPrep>, EngineError> {
     if !doc.graph_sheets.iter().all(|g| g.spec.point_overrides.is_empty()) {
         return Ok(None);
     }
     if doc.result_sheets.iter().any(|r| matches!(r.status, curvebook_doc::ResultStatus::Dirty)) {
         return Ok(None);
     }
-    let p: SetCellParams = parse_params(&command_schema::<SetCellParams>(), raw.clone())?;
     let sheet_id = parse_sheet_id(&p.sheet_id)?;
     let coord = p.coord.resolve()?;
-    let cell = p.cell.into_cell()?;
+    let cell = p.cell.clone().into_cell()?;
     if matches!(cell.value, CellValue::Number(v) if !v.is_finite()) {
         return Ok(None);
     }
@@ -1238,6 +1251,10 @@ fn mutate_data_sheet_and_recalc<T>(
 
 fn run_set_cell(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SetCellParams = parse_params(&command_schema::<SetCellParams>(), raw)?;
+    exec_set_cell(ctx, p)
+}
+
+pub(crate) fn exec_set_cell(ctx: &mut Ctx<'_>, p: SetCellParams) -> Result<CommandOutcome, EngineError> {
     let coord = p.coord.resolve()?;
     let cell = p.cell.into_cell()?;
     let (id, (), recalc) = mutate_data_sheet_and_recalc(ctx, &p.sheet_id, true, |ds| {
@@ -1264,31 +1281,36 @@ fn run_set_cell(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineE
 // 2. table.setCells
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct CellEditItem {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CellEditItem {
     #[serde(flatten)]
-    coord: CoordInput,
+    pub coord: CoordInput,
     #[serde(flatten)]
-    cell: CellPayloadFields,
+    pub cell: CellPayloadFields,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SetCellsParams {
+pub struct SetCellsParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// List of explicit cell edits.
-    edits: Option<Vec<CellEditItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<Vec<CellEditItem>>,
     /// 2D array of cell values or objects.
     #[schemars(with = "Option<Vec<Vec<CellValueSchema>>>")]
-    rows: Option<Vec<Vec<Value>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<Vec<Vec<Value>>>,
     /// Starting row for `rows` grid (default 0).
-    start_row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_row: Option<usize>,
     /// Starting column for `rows` grid (default 0).
-    start_col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_col: Option<usize>,
     /// Subcolumn index for `rows` grid (default 0).
-    start_subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_subcol: Option<usize>,
 }
 
 fn collect_set_cells_edits(p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, EngineError> {
@@ -1318,6 +1340,10 @@ fn collect_set_cells_edits(p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, 
 
 fn run_set_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SetCellsParams = parse_params(&command_schema::<SetCellsParams>(), raw)?;
+    exec_set_cells(ctx, p)
+}
+
+pub(crate) fn exec_set_cells(ctx: &mut Ctx<'_>, p: SetCellsParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
     let edits = collect_set_cells_edits(p)?;
     let (id, edited_count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, true, |ds| {
@@ -1344,34 +1370,40 @@ fn run_set_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Engine
 // 3. table.setXCells
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct XCellEditItem {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct XCellEditItem {
     /// Zero-based row index.
-    row: usize,
+    pub row: usize,
     /// Zero-based X subcolumn index (default 0).
-    subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol: Option<usize>,
     #[serde(flatten)]
-    cell: CellPayloadFields,
+    pub cell: CellPayloadFields,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct SetXCellsParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SetXCellsParams {
     /// Target XY or Survival sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// List of X/time cell edits.
-    edits: Option<Vec<XCellEditItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<Vec<XCellEditItem>>,
     /// Sequential X/time values starting at `start_row`.
     #[schemars(with = "Option<Vec<CellValueSchema>>")]
-    values: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<Value>>,
     /// Starting row for `values` batch (default 0).
-    start_row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_row: Option<usize>,
     /// Single row index when editing one X cell.
-    row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
     /// X subcolumn index (default 0).
-    subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol: Option<usize>,
     #[serde(flatten)]
-    cell: CellPayloadFields,
+    pub cell: CellPayloadFields,
 }
 
 fn collect_set_x_updates(p: SetXCellsParams) -> Result<Vec<(usize, usize, Cell)>, EngineError> {
@@ -1401,6 +1433,10 @@ fn collect_set_x_updates(p: SetXCellsParams) -> Result<Vec<(usize, usize, Cell)>
 
 fn run_set_x_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SetXCellsParams = parse_params(&command_schema::<SetXCellsParams>(), raw)?;
+    exec_set_x_cells(ctx, p)
+}
+
+pub(crate) fn exec_set_x_cells(ctx: &mut Ctx<'_>, p: SetXCellsParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
     let updates = collect_set_x_updates(p)?;
     let (id, edited_count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, true, |ds| {
@@ -1425,24 +1461,32 @@ fn run_set_x_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Engi
 // 4. table.setRowTitles
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SetRowTitlesParams {
+pub struct SetRowTitlesParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Batch of row titles (null clears a title).
-    titles: Option<Vec<Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titles: Option<Vec<Option<String>>>,
     /// Starting row for `titles` batch (default 0).
-    start_row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_row: Option<usize>,
     /// Single row index when `titles` is omitted.
-    row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
     /// Single row title (omit or null to clear).
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 fn run_set_row_titles(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SetRowTitlesParams = parse_params(&command_schema::<SetRowTitlesParams>(), raw)?;
+    exec_set_row_titles(ctx, p)
+}
+
+pub(crate) fn exec_set_row_titles(ctx: &mut Ctx<'_>, p: SetRowTitlesParams) -> Result<CommandOutcome, EngineError> {
     if let Some(ref title) = p.title {
         validate_title(title)?;
     }
@@ -1480,36 +1524,54 @@ fn run_set_row_titles(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, E
 // 5 & 6. table.setGroupTitles / table.setTitles
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SetTitlesParams {
+pub struct SetTitlesParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// X or Survival time axis title.
-    x_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_title: Option<String>,
     /// Row factor title (Grouped/Contingency).
-    row_factor_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_factor_title: Option<String>,
     /// Column factor title (Grouped/Contingency).
-    column_factor_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_factor_title: Option<String>,
     /// Batch of dataset/column/group titles.
-    titles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titles: Option<Vec<String>>,
     /// Starting column index for `titles` batch (default 0).
-    start_col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_col: Option<usize>,
     /// Single dataset/column title.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Column index for single `title` update.
-    col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
     /// Batch of row titles starting at row 0.
-    row_titles: Option<Vec<Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_titles: Option<Vec<Option<String>>>,
 }
 
 fn run_set_group_titles(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    run_set_titles_with_id("table.setGroupTitles", ctx, raw)
+    let p: SetTitlesParams = parse_params(&command_schema::<SetTitlesParams>(), raw)?;
+    exec_set_group_titles(ctx, p)
 }
 
 fn run_set_titles(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    run_set_titles_with_id("table.setTitles", ctx, raw)
+    let p: SetTitlesParams = parse_params(&command_schema::<SetTitlesParams>(), raw)?;
+    exec_set_titles(ctx, p)
+}
+
+pub(crate) fn exec_set_group_titles(ctx: &mut Ctx<'_>, p: SetTitlesParams) -> Result<CommandOutcome, EngineError> {
+    exec_set_titles_with_id("table.setGroupTitles", ctx, p)
+}
+
+pub(crate) fn exec_set_titles(ctx: &mut Ctx<'_>, p: SetTitlesParams) -> Result<CommandOutcome, EngineError> {
+    exec_set_titles_with_id("table.setTitles", ctx, p)
 }
 
 fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, old_titles: &[String]) {
@@ -1568,8 +1630,7 @@ fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, 
     }
 }
 
-fn run_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetTitlesParams = parse_params(&command_schema::<SetTitlesParams>(), raw)?;
+fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesParams) -> Result<CommandOutcome, EngineError> {
     if p.titles.is_some() && p.title.is_some() {
         return Err(bad_input(format!("cannot combine `titles` with single `title` in `{command_id}`"))
             .with_remediation("Supply either `titles` (with optional `start_col`) or single `title` with `col`, not both.")
@@ -1675,26 +1736,35 @@ fn run_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, raw: Value) -> Re
 // 7. table.setSubcolumnTitles
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SetSubcolumnTitlesParams {
+pub struct SetSubcolumnTitlesParams {
     /// Target Nested data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional group index (omit to update all groups).
-    col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
     /// Batch of subcolumn titles.
-    titles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titles: Option<Vec<String>>,
     /// Starting subcolumn index (default 0).
-    start_subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_subcol: Option<usize>,
     /// Single subcolumn index when `titles` is omitted.
-    subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol: Option<usize>,
     /// Single subcolumn title.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 fn run_set_subcolumn_titles(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SetSubcolumnTitlesParams = parse_params(&command_schema::<SetSubcolumnTitlesParams>(), raw)?;
+    exec_set_subcolumn_titles(ctx, p)
+}
+
+pub(crate) fn exec_set_subcolumn_titles(ctx: &mut Ctx<'_>, p: SetSubcolumnTitlesParams) -> Result<CommandOutcome, EngineError> {
     if let Some(ref title) = p.title {
         validate_title(title)?;
     }
@@ -1742,28 +1812,38 @@ fn run_set_subcolumn_titles(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutc
 // 8. table.excludeCells & 11. table.clearCells Range Helper
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct FlatRangeBounds {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FlatRangeBounds {
     /// Explicit start/end cell range.
-    range: Option<CellRangeInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<CellRangeInput>,
     /// Range start row.
-    row_start: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_start: Option<usize>,
     /// Range end row.
-    row_end: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_end: Option<usize>,
     /// Range start column.
-    col_start: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_start: Option<usize>,
     /// Range end column.
-    col_end: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_end: Option<usize>,
     /// Range start subcolumn.
-    subcol_start: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol_start: Option<usize>,
     /// Range end subcolumn.
-    subcol_end: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol_end: Option<usize>,
     /// Single cell row index.
-    row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
     /// Single cell column index.
-    col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
     /// Single cell subcolumn index.
-    subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol: Option<usize>,
 }
 
 impl FlatRangeBounds {
@@ -1784,32 +1864,40 @@ impl FlatRangeBounds {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct ExcludeCellCoordItem {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ExcludeCellCoordItem {
     #[serde(flatten)]
-    coord: CoordInput,
+    pub coord: CoordInput,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct ExcludeCellsParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ExcludeCellsParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Whether to exclude (true) or include (false); default true.
-    excluded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded: Option<bool>,
     /// Set to `x` to target X/time column cells.
-    target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     #[serde(flatten)]
-    bounds: FlatRangeBounds,
+    pub bounds: FlatRangeBounds,
     /// List of cell coordinates.
-    cells: Option<Vec<ExcludeCellCoordItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<Vec<ExcludeCellCoordItem>>,
     /// Single coordinate object `{ row, col, subcol? }`.
     #[schemars(with = "Option<FlatCoordInput>")]
-    coord: Option<Box<CoordInput>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coord: Option<Box<CoordInput>>,
 }
 
 fn run_exclude_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ExcludeCellsParams = parse_params(&command_schema::<ExcludeCellsParams>(), raw)?;
+    exec_exclude_cells(ctx, p)
+}
+
+pub(crate) fn exec_exclude_cells(ctx: &mut Ctx<'_>, p: ExcludeCellsParams) -> Result<CommandOutcome, EngineError> {
     let excluded = p.excluded.unwrap_or(true);
     let target_x = p.target.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("x"));
     let range_opt = p.bounds.resolve_range()?;
@@ -1892,9 +1980,9 @@ fn run_exclude_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, En
 // 9. table.excludeCellsWithReason
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum TupleOrObjCoord {
+pub enum TupleOrObjCoord {
     Tuple(#[schemars(length(min = 2, max = 3))] Vec<usize>),
     Obj(CoordInput),
 }
@@ -1912,25 +2000,29 @@ impl TupleOrObjCoord {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct ExcludeCellsWithReasonParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ExcludeCellsWithReasonParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Short non-empty audit reason tag.
     #[schemars(length(min = 1))]
-    reason_tag: String,
+    pub reason_tag: String,
     /// Optional explanatory audit note.
-    note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Optional explicit UTC timestamp string.
-    timestamp_utc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_utc: Option<String>,
     /// List of coordinates to exclude.
     #[schemars(length(min = 1))]
-    coords: Option<Vec<TupleOrObjCoord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coords: Option<Vec<TupleOrObjCoord>>,
     /// Explicit cell range to exclude.
-    range: Option<CellRangeInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<CellRangeInput>,
     #[serde(flatten)]
-    coord: CoordInput,
+    pub coord: CoordInput,
 }
 
 fn current_utc_timestamp() -> String {
@@ -1985,6 +2077,10 @@ fn resolve_exclusion_targets(p: &ExcludeCellsWithReasonParams, arch: &TableArche
 
 fn run_exclude_cells_with_reason(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ExcludeCellsWithReasonParams = parse_params(&command_schema::<ExcludeCellsWithReasonParams>(), raw)?;
+    exec_exclude_cells_with_reason(ctx, p)
+}
+
+pub(crate) fn exec_exclude_cells_with_reason(ctx: &mut Ctx<'_>, p: ExcludeCellsWithReasonParams) -> Result<CommandOutcome, EngineError> {
     let _ = parse_sheet_id(&p.sheet_id)?;
     if p.reason_tag.trim().is_empty() {
         return Err(bad_input("table.excludeCellsWithReason `reason_tag` cannot be empty")
@@ -2042,12 +2138,13 @@ fn run_exclude_cells_with_reason(ctx: &mut Ctx<'_>, raw: Value) -> Result<Comman
 // 10. table.exclusionAuditReport
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExclusionAuditReportParams {
+pub struct ExclusionAuditReportParams {
     /// Optional sheet ID to filter report.
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
 }
 
 fn collect_sheet_exclusions(ds: &DataSheet, entries: &mut Vec<Value>, annotated_count: &mut usize) {
@@ -2128,6 +2225,10 @@ fn collect_sheet_exclusions(ds: &DataSheet, entries: &mut Vec<Value>, annotated_
 
 fn run_exclusion_audit_report(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ExclusionAuditReportParams = parse_params(&command_schema::<ExclusionAuditReportParams>(), raw)?;
+    exec_exclusion_audit_report(ctx, p)
+}
+
+pub(crate) fn exec_exclusion_audit_report(ctx: &mut Ctx<'_>, p: ExclusionAuditReportParams) -> Result<CommandOutcome, EngineError> {
     let target_id = p.sheet_id.as_deref().map(parse_sheet_id).transpose()?;
     let doc = ctx.session.document();
     let mut entries = Vec::new();
@@ -2160,27 +2261,33 @@ fn run_exclusion_audit_report(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
 // 11. table.clearCells
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct ClearCellsParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ClearCellsParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Clear all data cells across the sheet.
-    all: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
     /// When `all` is true, also clear X/time cells.
-    clear_x: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_x: Option<bool>,
     /// Detach live linked regions on this sheet (all regions unless `region_id` is supplied).
-    unlink: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlink: Option<bool>,
     /// When `unlink` is true, detach only the linked region matching this identifier.
     #[schemars(length(min = 1))]
-    region_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_id: Option<String>,
     #[serde(flatten)]
-    bounds: FlatRangeBounds,
+    pub bounds: FlatRangeBounds,
     /// List of cell coordinates to clear.
-    cells: Option<Vec<CoordInput>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<Vec<CoordInput>>,
     /// Single cell coordinate `{ row, col, subcol? }`.
     #[schemars(with = "Option<FlatCoordInput>")]
-    coord: Option<Box<CoordInput>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coord: Option<Box<CoordInput>>,
 }
 
 fn clear_all_cells_in_sheet(ds: &mut DataSheet, clear_x: bool) -> Result<usize, EngineError> {
@@ -2216,6 +2323,10 @@ fn clear_all_cells_in_sheet(ds: &mut DataSheet, clear_x: bool) -> Result<usize, 
 
 fn run_clear_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ClearCellsParams = parse_params(&command_schema::<ClearCellsParams>(), raw)?;
+    exec_clear_cells(ctx, p)
+}
+
+pub(crate) fn exec_clear_cells(ctx: &mut Ctx<'_>, p: ClearCellsParams) -> Result<CommandOutcome, EngineError> {
     let range_opt = p.bounds.resolve_range()?;
     let raw_id = p.sheet_id.clone();
 
@@ -2302,24 +2413,32 @@ fn run_clear_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Engi
 // 12. table.paste
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(super) struct PlacementFields {
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PlacementFields {
     /// Target anchor coordinate.
-    anchor: Option<FlexibleCoordInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<FlexibleCoordInput>,
     /// Anchor row index (default 0).
-    start_row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_row: Option<usize>,
     /// Anchor column index (default 0).
-    start_col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_col: Option<usize>,
     /// Anchor subcolumn index (default 0).
-    start_subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_subcol: Option<usize>,
     /// Placement mode: overwrite, insert_rows, append_rows, append_columns.
-    mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     /// Propagate source titles to target headers.
-    propagate_title_header: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub propagate_title_header: Option<bool>,
     /// Skip empty runs when placing cells.
-    skip_contiguous_blanks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_contiguous_blanks: Option<bool>,
     /// Transpose rows and columns.
-    transpose: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transpose: Option<bool>,
 }
 
 impl PlacementFields {
@@ -2342,27 +2461,33 @@ impl PlacementFields {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct PasteParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PasteParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Delimited clipboard text (TSV/CSV).
-    text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// 2D array of pasted cell values.
     #[schemars(with = "Option<Vec<Vec<CellValueSchema>>>")]
-    rows: Option<Vec<Vec<Value>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<Vec<Vec<Value>>>,
     /// Column delimiter (`auto`, `,`, `\\t`/`tab`, `;`, or single character).
-    delimiter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
     /// Decimal separator (`.`, `,`, `dot`, `comma`, `period`, or `auto`).
-    decimal_separator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_separator: Option<String>,
     /// Infer European comma decimal separator when ambiguous.
-    normalize_decimal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize_decimal: Option<bool>,
     /// Optional import filter specification.
     #[schemars(with = "Option<ImportFilterSchema>")]
-    filter: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Value>,
     #[serde(flatten)]
-    placement: PlacementFields,
+    pub placement: PlacementFields,
 }
 
 fn serialize_2d_rows_as_tsv(rows_arr: &[Vec<Value>], decimal_separator: char) -> Result<String, EngineError> {
@@ -2418,22 +2543,29 @@ fn apply_paste_payload(
     Ok(report)
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct PasteTransposePlacementFields {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PasteTransposePlacementFields {
     /// Target anchor coordinate.
-    anchor: Option<FlexibleCoordInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<FlexibleCoordInput>,
     /// Anchor row index (default 0).
-    start_row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_row: Option<usize>,
     /// Anchor column index (default 0).
-    start_col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_col: Option<usize>,
     /// Anchor subcolumn index (default 0).
-    start_subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_subcol: Option<usize>,
     /// Placement mode: overwrite, insert_rows, append_rows, append_columns.
-    mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     /// Propagate source titles to target headers.
-    propagate_title_header: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub propagate_title_header: Option<bool>,
     /// Skip empty runs when placing cells.
-    skip_contiguous_blanks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_contiguous_blanks: Option<bool>,
 }
 
 impl PasteTransposePlacementFields {
@@ -2451,27 +2583,33 @@ impl PasteTransposePlacementFields {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct PasteTransposeParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PasteTransposeParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Delimited clipboard text (TSV/CSV).
-    text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// 2D array of pasted cell values.
     #[schemars(with = "Option<Vec<Vec<CellValueSchema>>>")]
-    rows: Option<Vec<Vec<Value>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<Vec<Vec<Value>>>,
     /// Column delimiter (`auto`, `,`, `\\t`/`tab`, `;`, or single character).
-    delimiter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
     /// Decimal separator (`.`, `,`, `dot`, `comma`, `period`, or `auto`).
-    decimal_separator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_separator: Option<String>,
     /// Infer European comma decimal separator when ambiguous.
-    normalize_decimal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize_decimal: Option<bool>,
     /// Optional import filter specification.
     #[schemars(with = "Option<ImportFilterSchema>")]
-    filter: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Value>,
     #[serde(flatten)]
-    placement: PasteTransposePlacementFields,
+    pub placement: PasteTransposePlacementFields,
 }
 
 fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams, force_transposed: bool) -> Result<CommandOutcome, EngineError> {
@@ -2554,11 +2692,19 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
 
 fn run_paste(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: PasteParams = parse_params(&command_schema::<PasteParams>(), raw)?;
+    exec_paste(ctx, p)
+}
+
+pub(crate) fn exec_paste(ctx: &mut Ctx<'_>, p: PasteParams) -> Result<CommandOutcome, EngineError> {
     run_paste_common(ctx, "table.paste", p, false)
 }
 
 fn run_paste_transpose(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: PasteTransposeParams = parse_params(&command_schema::<PasteTransposeParams>(), raw)?;
+    exec_paste_transpose(ctx, p)
+}
+
+pub(crate) fn exec_paste_transpose(ctx: &mut Ctx<'_>, p: PasteTransposeParams) -> Result<CommandOutcome, EngineError> {
     let paste_params = PasteParams {
         sheet_id: p.sheet_id,
         text: p.text,
@@ -2576,26 +2722,33 @@ fn run_paste_transpose(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, 
 // 12b. table.sortRows
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SortRowsParams {
+pub struct SortRowsParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Sort key source: `column` (default), `x`, or `row_title`.
-    by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     /// Zero-based data column index when `by` is `column` (default 0).
-    col: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
     /// Optional zero-based subcolumn index (omit on multi-replicate columns to sort by mean of finite cells; uses subcol 0 on pre-summarized modes).
-    subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol: Option<usize>,
     /// Sort direction: `asc` (default) or `desc`.
-    direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
     /// Placement of empty or NaN sort keys: `last` (default) or `first`.
-    empty_placement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_placement: Option<String>,
     /// Optional inclusive zero-based start row of the range to sort (default 0).
-    row_start: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_start: Option<usize>,
     /// Optional inclusive zero-based end row of the range to sort (default last row).
-    row_end: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_end: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2934,6 +3087,10 @@ fn compute_sort_permutation(
 
 fn run_sort_rows(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SortRowsParams = parse_params(&command_schema::<SortRowsParams>(), raw)?;
+    exec_sort_rows(ctx, p)
+}
+
+pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<CommandOutcome, EngineError> {
     let target = parse_sort_target(p.by.as_deref())?;
     let direction = parse_sort_direction(p.direction.as_deref())?;
     let empty_placement = parse_empty_placement(p.empty_placement.as_deref())?;
@@ -3051,23 +3208,30 @@ fn run_sort_rows(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Engine
 // 13. table.pasteLink
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExportCsvParams {
+pub struct ExportCsvParams {
     /// Data or Result sheet identifier to export.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional output file path.
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Delimiter character (`,`, `\\t`/`tab`, `;`, or 1 char).
-    delimiter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
     /// Explicit decimal separator (`.`, `,`, `dot`, `comma`, or `period`).
-    decimal_separator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_separator: Option<String>,
 }
 
 fn run_export_csv(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ExportCsvParams = parse_params(&command_schema::<ExportCsvParams>(), raw)?;
+    exec_export_csv(ctx, p)
+}
+
+pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&p.sheet_id)?;
     let mut csv_opts = CsvOptions::csv();
     if let Some(delim) = p.delimiter.as_deref() {
@@ -3137,23 +3301,29 @@ fn parse_variable_role(raw: &str) -> Result<VariableRole, EngineError> {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SetVariableRoleParams {
+pub struct SetVariableRoleParams {
     /// Target MultipleVariables sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Zero-based variable index or column title.
-    col: Option<ColRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<ColRef>,
     /// Fallback variable column title.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Role: continuous, categorical, label, calculated, or auto.
     #[schemars(length(min = 1))]
-    role: String,
+    pub role: String,
 }
 
 fn run_set_variable_role(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SetVariableRoleParams = parse_params(&command_schema::<SetVariableRoleParams>(), raw)?;
+    exec_set_variable_role(ctx, p)
+}
+
+pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
     let (id, (col_idx, final_role, role_inferred), recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
         let col_idx = {
@@ -3204,18 +3374,18 @@ fn run_set_variable_role(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RecodeEntryInput {
+pub struct RecodeEntryInput {
     /// Existing level text.
-    from: String,
+    pub from: String,
     /// Replacement level text.
-    to: String,
+    pub to: String,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum RecodeMappingsInput {
+pub enum RecodeMappingsInput {
     Pairs(Vec<RecodeEntryInput>),
     Map(BTreeMap<String, String>),
 }
@@ -3229,18 +3399,20 @@ impl RecodeMappingsInput {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RecodeLevelsParams {
+pub struct RecodeLevelsParams {
     /// Target MultipleVariables sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Zero-based variable index or column title.
-    col: Option<ColRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<ColRef>,
     /// Fallback variable column title.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Recode mapping: object `{ old: new }` or array of `{ from, to }`.
-    mappings: RecodeMappingsInput,
+    pub mappings: RecodeMappingsInput,
 }
 
 struct NormalizedRangeBounds {
@@ -3334,6 +3506,10 @@ fn ensure_range_outside_linked_regions(ds: &DataSheet, range: curvebook_doc::She
 
 fn run_recode_levels(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: RecodeLevelsParams = parse_params(&command_schema::<RecodeLevelsParams>(), raw)?;
+    exec_recode_levels(ctx, p)
+}
+
+pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
     let pairs = p.mappings.into_pairs();
     let (id, (col_idx, recoded_count, updated_reference_levels), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
@@ -3416,34 +3592,41 @@ fn recode_analysis_reference_levels(
     updated
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum OrderParamValue {
+pub enum OrderParamValue {
     Explicit(Vec<String>),
     Kind(String),
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SetCategoricalOrderParams {
+pub struct SetCategoricalOrderParams {
     /// Target MultipleVariables sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Zero-based variable index or column title.
-    col: Option<ColRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<ColRef>,
     /// Fallback variable column title.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Serialized LevelOrderSpec.
     #[schemars(with = "Option<Map<String, Value>>")]
-    order_spec: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_spec: Option<Value>,
     /// Explicit category order list.
-    levels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<Vec<String>>,
     /// Explicit array of levels or order mode (`entry_order`, `alphabetical`, `frequency_descending`, `frequency_ascending`, `explicit`).
-    order: Option<OrderParamValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<OrderParamValue>,
     /// Reverse resulting level ordering.
-    reversed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversed: Option<bool>,
     /// Optional reference category label.
-    reference_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_level: Option<String>,
 }
 
 fn parse_level_order_from_params(p: &SetCategoricalOrderParams) -> Result<LevelOrderSpec, EngineError> {
@@ -3493,6 +3676,10 @@ fn resolve_level_order_fields(levels: Option<&[String]>, order: Option<&OrderPar
 
 fn run_set_categorical_order(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SetCategoricalOrderParams = parse_params(&command_schema::<SetCategoricalOrderParams>(), raw)?;
+    exec_set_categorical_order(ctx, p)
+}
+
+pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrderParams) -> Result<CommandOutcome, EngineError> {
     let _ = parse_sheet_id(&p.sheet_id)?;
     let ref_level = match p.reference_level.as_deref() {
         Some(raw_ref) => {
@@ -3567,22 +3754,28 @@ fn run_set_categorical_order(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOut
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SetCalculatedVariableParams {
+pub struct SetCalculatedVariableParams {
     /// Target MultipleVariables sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Existing variable index or name (optional when `title` creates or matches a column).
-    col: Option<ColRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<ColRef>,
     /// Variable column title (creates a new column if not found and `col` is omitted).
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Formula expression, e.g. `= log10([Dose])` or `log10(ConcRaw)`.
-    formula: String,
+    pub formula: String,
 }
 
 fn run_set_calculated_variable(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SetCalculatedVariableParams = parse_params(&command_schema::<SetCalculatedVariableParams>(), raw)?;
+    exec_set_calculated_variable(ctx, p)
+}
+
+pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVariableParams) -> Result<CommandOutcome, EngineError> {
     if let Some(ref title) = p.title {
         validate_title(title)?;
     }
@@ -3677,20 +3870,26 @@ fn run_set_calculated_variable(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandO
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UnlinkCalculatedVariableParams {
+pub struct UnlinkCalculatedVariableParams {
     /// Target MultipleVariables sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Zero-based variable index or column title.
-    col: Option<ColRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<ColRef>,
     /// Fallback variable column title when `col` is omitted.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 fn run_unlink_calculated_variable(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: UnlinkCalculatedVariableParams = parse_params(&command_schema::<UnlinkCalculatedVariableParams>(), raw)?;
+    exec_unlink_calculated_variable(ctx, p)
+}
+
+pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalculatedVariableParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
 
     // Validate target sheet, frozen guard, and column index before mutating so an already-entered column is a clean no-op.

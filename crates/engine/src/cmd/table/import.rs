@@ -22,7 +22,7 @@ use curvebook_transform::{
     extract_plate_x_grid_from_datasheet, map_plate_to_datasheet_with_origins, pivot_tidy_long_to_datasheet,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{CommandOutcome, EngineError, ErrorCode, ExternalPathPolicy, dag};
@@ -127,45 +127,59 @@ pub(super) fn apply_pipeline_with_split_info(
 // Shared Deserialization & Parsing Types
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(super) struct PasteLinkParams {
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PasteLinkParams {
     /// Destination data sheet identifier.
     #[schemars(length(min = 1))]
-    pub(super) target_sheet_id: String,
+    pub target_sheet_id: String,
     /// Direct ImportLinkSpec payload.
     #[schemars(with = "Option<Map<String, Value>>")]
-    pub(super) link_spec: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_spec: Option<Value>,
     /// Internal source Data or Result sheet ID.
     #[schemars(length(min = 1))]
-    pub(super) source_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sheet_id: Option<String>,
     /// Explicit source kind: data, result, analyzable_result, terminal_result.
-    pub(super) source_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<String>,
     /// Result sheet tab ID or title.
-    pub(super) tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
     /// Optional source range.
-    pub(super) source_range: Option<CellRangeInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_range: Option<CellRangeInput>,
     /// External delimited file path.
     #[schemars(length(min = 1))]
-    pub(super) source_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
     /// Column delimiter (`auto`, `,`, `\\t`/`tab`, `;`, or single character).
-    pub(super) delimiter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
     /// Decimal separator (`.`, `,`, `dot`, `comma`, `period`, or `auto`).
-    pub(super) decimal_separator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_separator: Option<String>,
     /// Infer European decimal separator when ambiguous.
-    pub(super) normalize_decimal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize_decimal: Option<bool>,
     /// Optional import filter specification.
     #[schemars(with = "Option<ImportFilterSchema>")]
-    pub(super) filter: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Value>,
     /// Optional baseline adjustment.
-    pub(super) baseline: Option<BaselineInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<BaselineInput>,
     /// Optional predicate excluding matching linked rows.
-    pub(super) exclude_row_predicate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_row_predicate: Option<String>,
     /// Custom link identifier.
-    pub(super) link_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_id: Option<String>,
     /// Custom provenance note recorded in linked InfoSheet.
-    pub(super) provenance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
     #[serde(flatten)]
-    pub(super) placement: PlacementFields,
+    pub placement: PlacementFields,
 }
 
 pub(super) fn summarize_link_source(source: &LinkSource) -> String {
@@ -308,6 +322,10 @@ pub(super) fn build_paste_link_spec(
 
 pub(super) fn run_paste_link(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: PasteLinkParams = parse_params(&command_schema::<PasteLinkParams>(), raw)?;
+    exec_paste_link(ctx, p)
+}
+
+pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<CommandOutcome, EngineError> {
     let target_id = parse_sheet_id(&p.target_sheet_id)?;
     let policy = ctx.session.path_policy.clone();
     let doc = &mut ctx.session.doc;
@@ -425,51 +443,69 @@ pub(super) fn run_paste_link(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOut
 // 14. table.importCsv
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(super) struct ImportCsvParams {
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ImportCsvParams {
     /// Optional target sheet ID (auto-generated if omitted).
     #[schemars(length(min = 1))]
-    pub(super) sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Inline CSV/TSV content.
-    pub(super) csv: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csv: Option<String>,
     /// Filesystem path to CSV/TSV file.
     #[schemars(length(min = 1))]
-    pub(super) path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Column delimiter (`auto`, `,`, `\\t`/`tab`, `;`, or single character).
-    pub(super) delimiter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
     /// Decimal separator (`.`, `,`, `dot`, `comma`, `period`, or `auto`).
-    pub(super) decimal_separator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_separator: Option<String>,
     /// Infer European decimal separator when ambiguous.
-    pub(super) normalize_decimal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize_decimal: Option<bool>,
     /// Treat first row as column headers.
-    pub(super) has_header: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_header: Option<bool>,
     /// Number of header rows to combine into column titles (default 1 when `has_header` is true).
     #[schemars(range(min = 0, max = 16))]
-    pub(super) header_rows: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_rows: Option<usize>,
     /// Treat first column as row titles.
-    pub(super) has_row_titles: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_row_titles: Option<bool>,
     /// Replicate count per group (default 1).
     #[schemars(range(min = 1))]
-    pub(super) replicates: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicates: Option<usize>,
     /// Subcolumn mode name or object.
-    pub(super) subcolumn_mode: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcolumn_mode: Option<Value>,
     /// Replace existing target sheet instead of placing into region.
-    pub(super) replace: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
     /// Title for imported sheet.
-    pub(super) title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Target archetype (XY, Column, Grouped, Contingency, Survival, PartsOfWhole, MultipleVariables, Nested).
-    pub(super) archetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archetype: Option<String>,
     /// Optional import filter specification.
     #[schemars(with = "Option<ImportFilterSchema>")]
-    pub(super) filter: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Value>,
     /// When importing from `path` into an existing sheet, keep a live file link.
-    pub(super) link: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<bool>,
     /// Split data rows into one sheet per distinct trimmed value in this zero-based column (new non-linked imports only; mutually exclusive with `filter.row_match`).
-    pub(super) split_by_column: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_by_column: Option<usize>,
     /// Save skipped leading preamble `Key: Value` rows and plain-text notes into one shared linked InfoSheet (default false).
-    pub(super) extract_preamble_info: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_preamble_info: Option<bool>,
     #[serde(flatten)]
-    pub(super) placement: PlacementFields,
+    pub placement: PlacementFields,
 }
 
 pub(super) fn build_csv_options(delimiter: char, decimal_separator: char) -> CsvOptions {
@@ -645,6 +681,10 @@ pub(super) fn import_into_existing_sheet(
 
 pub(super) fn run_import_csv(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ImportCsvParams = parse_params(&command_schema::<ImportCsvParams>(), raw)?;
+    exec_import_csv(ctx, p)
+}
+
+pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<CommandOutcome, EngineError> {
     if let Some(ref title) = p.title {
         validate_title(title)?;
     }
@@ -821,25 +861,34 @@ pub(super) fn run_import_csv(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOut
 // 15. table.exportCsv
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ImportPrismParams {
+pub struct ImportPrismParams {
     /// Filesystem path to a .prism file.
     #[schemars(length(min = 1))]
-    pub(super) path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Base64-encoded .prism file bytes.
     #[schemars(length(min = 1))]
-    pub(super) bytes_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
     /// Raw byte array of .prism file contents.
-    pub(super) bytes: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<Vec<u8>>,
     /// Merge imported sheets into existing document instead of replacing (default false).
-    pub(super) merge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<bool>,
     /// Optional caller-supplied UTC timestamp (`unix:<seconds>` or ISO-8601 UTC) recorded on merged sheet origins.
-    pub(super) merged_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_at: Option<String>,
 }
 
 pub(super) fn run_import_prism(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ImportPrismParams = parse_params(&command_schema::<ImportPrismParams>(), raw)?;
+    exec_import_prism(ctx, p)
+}
+
+pub(crate) fn exec_import_prism(ctx: &mut Ctx<'_>, p: ImportPrismParams) -> Result<CommandOutcome, EngineError> {
     import_prism_with_params(ctx, p)
 }
 
@@ -1000,25 +1049,34 @@ fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) -> Result<C
 // 17. table.importPzfx
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ImportPzfxParams {
+pub struct ImportPzfxParams {
     /// Inline .pzfx XML string.
-    pub(super) xml: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xml: Option<String>,
     /// Filesystem path to a .pzfx file.
     #[schemars(length(min = 1))]
-    pub(super) path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Base64-encoded .pzfx file bytes.
     #[schemars(length(min = 1))]
-    pub(super) bytes_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
     /// Merge imported sheets into existing document instead of replacing (default false).
-    pub(super) merge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<bool>,
     /// Optional caller-supplied UTC timestamp (`unix:<seconds>` or ISO-8601 UTC) recorded on merged sheet origins.
-    pub(super) merged_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_at: Option<String>,
 }
 
 pub(super) fn run_import_pzfx(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ImportPzfxParams = parse_params(&command_schema::<ImportPzfxParams>(), raw)?;
+    exec_import_pzfx(ctx, p)
+}
+
+pub(crate) fn exec_import_pzfx(ctx: &mut Ctx<'_>, p: ImportPzfxParams) -> Result<CommandOutcome, EngineError> {
     let merged_at = resolve_optional_merged_at(p.merged_at.as_deref())?;
     let merge = p.merge.unwrap_or(false);
     let source_path = p.path.clone();
@@ -1044,59 +1102,84 @@ pub(super) fn run_import_pzfx(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
 // 17b. table.importXlsx
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ImportXlsxParams {
+pub struct ImportXlsxParams {
     /// Filesystem path to `.xlsx` workbook.
     #[schemars(length(min = 1))]
-    pub(super) path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Base64-encoded `.xlsx` workbook bytes.
     #[schemars(length(min = 1))]
-    pub(super) bytes_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
     /// Raw byte array of `.xlsx` workbook.
-    pub(super) bytes: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<Vec<u8>>,
     /// Worksheet tab names to import (imports all visible sheets if omitted).
-    pub(super) sheets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheets: Option<Vec<String>>,
     /// Zero-based worksheet indices to import.
-    pub(super) sheet_indices: Option<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_indices: Option<Vec<usize>>,
     /// When true, enumerate workbook sheet names/indices without mutating the document.
-    pub(super) list_sheets: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_sheets: Option<bool>,
     /// Treat first row(s) of each sheet as column headers (default true).
-    pub(super) has_header: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_header: Option<bool>,
     /// Number of top header rows to merge into column titles (default 1 when `has_header` is true).
     #[schemars(range(min = 0, max = 16))]
-    pub(super) header_rows: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_rows: Option<usize>,
     /// Treat first column of each sheet as row titles (default false).
-    pub(super) has_row_titles: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_row_titles: Option<bool>,
     /// Optional target archetype (XY, Column, Grouped, Contingency, Survival, PartsOfWhole, MultipleVariables, Nested); inferred per sheet when omitted.
-    pub(super) archetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archetype: Option<String>,
     /// Subcolumn mode name or object.
-    pub(super) subcolumn_mode: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcolumn_mode: Option<Value>,
     /// Include hidden worksheets when no explicit `sheets`/`sheet_indices` are supplied.
-    pub(super) include_hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_hidden: Option<bool>,
     /// Merge imported worksheets into the current project instead of replacing it (default false).
-    pub(super) merge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<bool>,
     /// Optional project title override (defaults to the workbook filename stem when omitted).
-    pub(super) title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Optional A1 cell rectangle (e.g. `"B4:M11"`). Requires selecting a single worksheet.
     #[schemars(length(min = 1))]
-    pub(super) cell_range: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_range: Option<String>,
     /// Leading rows skipped before `header_rows` (relative to `cell_range` when set; default 0).
-    pub(super) skip_rows: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_rows: Option<usize>,
     /// Expand exact OOXML `<mergeCell>` top-left values across body rows before cropping/slicing (default false).
-    pub(super) fill_merged_cells: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_merged_cells: Option<bool>,
     /// Split data rows into one sheet per distinct trimmed value in this zero-based column (mutually exclusive with `row_match`).
-    pub(super) split_by_column: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_by_column: Option<usize>,
     /// Retain only data rows matching one trimmed value in a zero-based discriminator column (mutually exclusive with `split_by_column`).
-    pub(super) row_match: Option<ColumnEqualsFilterSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_match: Option<ColumnEqualsFilterSchema>,
     /// When true and `skip_rows > 0`, store skipped preamble `Key: Value` rows and notes in one shared linked InfoSheet (default false).
-    pub(super) extract_preamble_info: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_preamble_info: Option<bool>,
     /// Optional caller-supplied UTC timestamp (`unix:<seconds>` or ISO-8601 UTC) recorded on merged sheet origins.
-    pub(super) merged_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_at: Option<String>,
 }
 
 pub(super) fn run_import_xlsx(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ImportXlsxParams = parse_params(&command_schema::<ImportXlsxParams>(), raw)?;
+    exec_import_xlsx(ctx, p)
+}
+
+pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result<CommandOutcome, EngineError> {
     let merged_at = resolve_optional_merged_at(p.merged_at.as_deref())?;
     let source_path = p.path.clone();
     if let Some(ref title) = p.title {
@@ -1209,9 +1292,9 @@ fn plate_geometry_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Sche
     })
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub(super) enum PlateGeometryInput {
+pub enum PlateGeometryInput {
     Count(u64),
     Name(String),
 }
@@ -1231,9 +1314,9 @@ impl PlateGeometryInput {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-pub(super) enum PlateValuesInput {
+pub enum PlateValuesInput {
     Flat(Vec<Option<f64>>),
     Grid(Vec<Vec<Option<f64>>>),
 }
@@ -1287,18 +1370,18 @@ impl PlateValuesInput {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct PlateXWindowMeanInput {
+pub struct PlateXWindowMeanInput {
     /// Inclusive lower X bound (finite, <= `x_max`).
-    pub(super) x_min: f64,
+    pub x_min: f64,
     /// Inclusive upper X bound (finite, >= `x_min`).
-    pub(super) x_max: f64,
+    pub x_max: f64,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum PlateReducerInput {
+pub enum PlateReducerInput {
     /// Minimum active numeric reading across each well column.
     Min,
     /// Maximum active numeric reading across each well column.
@@ -1322,63 +1405,82 @@ impl PlateReducerInput {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct PlateSourceInput {
+pub struct PlateSourceInput {
     /// Upstream DataSheet or UpToDate analyzable ResultSheet ID supplying per-well values.
     #[schemars(length(min = 1))]
-    pub(super) sheet_id: String,
+    pub sheet_id: String,
     /// Column header supplying per-well values when each row is a well (e.g. `"Net Area"`). Mutually exclusive with `reducer`.
     #[schemars(length(min = 1))]
-    pub(super) value_column: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_column: Option<String>,
     /// Kinetic reducer collapsing each well column into one reading (`"min"`, `"max"`, `{"row_index": n}`, `{"x_window_mean": {"x_min": a, "x_max": b}}`). Mutually exclusive with `value_column`.
-    pub(super) reducer: Option<PlateReducerInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reducer: Option<PlateReducerInput>,
     /// Well matching strategy: `"by_well_id"` (default) or `"positional"`.
-    pub(super) match_wells: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_wells: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ImportPlateMapParams {
+pub struct ImportPlateMapParams {
     /// Optional target sheet ID.
     #[schemars(length(min = 1))]
-    pub(super) sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Imported sheet title (default `Plate Data`).
-    pub(super) title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Plate geometry: 96, 384, `Wells96`, or `Wells384`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "plate_geometry_schema")]
-    pub(super) geometry: Option<PlateGeometryInput>,
+    pub geometry: Option<PlateGeometryInput>,
     /// Flat (96/384) or 2D (8x12 / 16x24) plate readings array of finite numbers or nulls. Mutually exclusive with `source`.
-    pub(super) values: Option<PlateValuesInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<PlateValuesInput>,
     /// Upstream analyzable DataSheet or UpToDate ResultSheet source supplying per-well values. Mutually exclusive with `values`.
-    pub(super) source: Option<PlateSourceInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PlateSourceInput>,
     /// PlateMapTemplate object or `.cbplate` v1 / legacy JSON string. Mutually exclusive with `label_grid` / `layout_sheet_id`.
-    pub(super) template: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<Value>,
     /// Array of per-well role definitions. Mutually exclusive with `label_grid` / `layout_sheet_id`.
-    pub(super) roles: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Vec<Value>>,
     /// Strict 8x12 or 16x24 literal text label grid (null/empty = Excluded). Mutually exclusive with `template`, `roles`, and `layout_sheet_id`.
-    pub(super) label_grid: Option<Vec<Vec<Option<String>>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_grid: Option<Vec<Vec<Option<String>>>>,
     /// DataSheet (or UpToDate analyzable ResultSheet) whose data cells form a strict 8x12 or 16x24 label grid. Mutually exclusive with `template`, `roles`, and `label_grid`.
     #[schemars(length(min = 1))]
-    pub(super) layout_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_sheet_id: Option<String>,
     /// Optional strict 8x12 or 16x24 numeric X / concentration grid paired with `label_grid` or `layout_sheet_id`. Mutually exclusive with `x_grid_sheet_id`.
-    pub(super) x_grid: Option<Vec<Vec<Option<f64>>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_grid: Option<Vec<Vec<Option<f64>>>>,
     /// Optional DataSheet (or UpToDate analyzable ResultSheet) whose data cells form a strict 8x12 or 16x24 numeric X grid. Mutually exclusive with `x_grid`.
     #[schemars(length(min = 1))]
-    pub(super) x_grid_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_grid_sheet_id: Option<String>,
     /// Case-insensitive trimmed labels treated as Blank wells when building from `label_grid` / `layout_sheet_id`.
-    pub(super) blank_labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blank_labels: Option<Vec<String>>,
     /// Case-insensitive trimmed labels treated as PositiveControl wells when building from `label_grid` / `layout_sheet_id`.
-    pub(super) positive_control_labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub positive_control_labels: Option<Vec<String>>,
     /// Template name when building from `roles`, `label_grid`, or `layout_sheet_id`.
-    pub(super) template_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_name: Option<String>,
     /// X/concentration axis title (default `Concentration`).
-    pub(super) x_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_title: Option<String>,
     /// Target archetype (Grouped, XY, Column, MultipleVariables).
-    pub(super) target_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<String>,
     /// Subtract mean of Blank wells from Treatment readings.
-    pub(super) subtract_blank_mean: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtract_blank_mean: Option<bool>,
 }
 
 pub(super) fn parse_plate_well_role(val: &Value) -> Result<PlateWellRole, EngineError> {
@@ -1611,6 +1713,10 @@ pub(super) fn assign_and_add_imported_sheet(
 
 pub(super) fn run_import_plate_map(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ImportPlateMapParams = parse_params(&command_schema::<ImportPlateMapParams>(), raw)?;
+    exec_import_plate_map(ctx, p)
+}
+
+pub(crate) fn exec_import_plate_map(ctx: &mut Ctx<'_>, p: ImportPlateMapParams) -> Result<CommandOutcome, EngineError> {
     let title = p.title.as_deref().unwrap_or("Plate Data");
     validate_title(title)?;
     let target_kind = match p.target_kind.as_deref() {
@@ -1702,9 +1808,9 @@ pub(super) fn run_import_plate_map(ctx: &mut Ctx<'_>, raw: Value) -> Result<Comm
 // 25. table.importTidyLong
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-pub(super) enum TidyColRef {
+pub enum TidyColRef {
     Index(usize),
     Name(#[schemars(length(min = 1))] String),
 }
@@ -1727,48 +1833,64 @@ impl TidyColRef {
     }
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-pub(super) struct TidyMappingInput {
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TidyMappingInput {
     /// Zero-based header index or header name for X values.
-    pub(super) x_col: Option<TidyColRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_col: Option<TidyColRef>,
     /// Zero-based header index or header name for group/series.
-    pub(super) group_col: Option<TidyColRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_col: Option<TidyColRef>,
     /// Zero-based header index or header name for replicate.
-    pub(super) replicate_col: Option<TidyColRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicate_col: Option<TidyColRef>,
     /// Zero-based header index or header name for Y value.
-    pub(super) value_col: Option<TidyColRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_col: Option<TidyColRef>,
     /// Zero-based header index or header name for exclusion flag.
-    pub(super) excluded_col: Option<TidyColRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_col: Option<TidyColRef>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(super) struct ImportTidyLongParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImportTidyLongParams {
     /// Optional target sheet ID.
     #[schemars(length(min = 1))]
-    pub(super) sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Imported sheet title (default `Tidy Import`).
-    pub(super) title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Target archetype (Grouped, Column, XY, MultipleVariables).
-    pub(super) target_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<String>,
     /// Column header names when using `rows`.
-    pub(super) headers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<String>>,
     /// 2D tidy record rows.
-    pub(super) rows: Option<Vec<Vec<Value>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<Vec<Vec<Value>>>,
     /// Inline delimited tidy table text.
-    pub(super) csv: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csv: Option<String>,
     /// Filesystem path to delimited tidy file.
     #[schemars(length(min = 1))]
-    pub(super) path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Column delimiter (`auto`, `,`, `\\t`/`tab`, `;`, or single character).
-    pub(super) delimiter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
     /// Decimal separator (`.`, `,`, `dot`, `comma`, `period`, or `auto`).
-    pub(super) decimal_sep: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_sep: Option<String>,
     /// Infer European decimal separator when ambiguous.
-    pub(super) normalize_decimal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize_decimal: Option<bool>,
     /// Column role mapping object.
-    pub(super) mapping: Option<TidyMappingInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<TidyMappingInput>,
     #[serde(flatten)]
-    pub(super) flat_mapping: TidyMappingInput,
+    pub flat_mapping: TidyMappingInput,
 }
 
 pub(super) fn json_scalar_to_string(val: &Value) -> Result<String, EngineError> {
@@ -1891,6 +2013,10 @@ pub(super) fn resolve_tidy_mapping(p: &ImportTidyLongParams, headers: &[String])
 
 pub(super) fn run_import_tidy_long(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ImportTidyLongParams = parse_params(&command_schema::<ImportTidyLongParams>(), raw)?;
+    exec_import_tidy_long(ctx, p)
+}
+
+pub(crate) fn exec_import_tidy_long(ctx: &mut Ctx<'_>, p: ImportTidyLongParams) -> Result<CommandOutcome, EngineError> {
     let title = p.title.as_deref().unwrap_or("Tidy Import");
     validate_title(title)?;
     let target_kind = match p.target_kind.as_deref() {

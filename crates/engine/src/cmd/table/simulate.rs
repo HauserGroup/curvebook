@@ -9,7 +9,7 @@ use curvebook_transform::{
     SubjectRandomizationConfig, random_sample_rows, randomize_subjects_to_groups, simulate_distribution_columns, simulate_xy_sheet,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::Ctx;
@@ -22,61 +22,75 @@ use super::super::project::recalculate_dirty_with_links;
 use super::validate_project_cell_budget_after_change;
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SimParamObj {
-    name: String,
-    value: f64,
+pub struct SimParamObj {
+    pub name: String,
+    pub value: f64,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum SimParamArrayItem {
+pub enum SimParamArrayItem {
     Scalar(f64),
     Pair(String, f64),
     Obj(SimParamObj),
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum SimParametersInput {
+pub enum SimParametersInput {
     Map(BTreeMap<String, f64>),
     List(Vec<SimParamArrayItem>),
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SimulateXyParams {
+pub struct SimulateXyParams {
     /// Optional destination data sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Simulated sheet title (default `Simulated XY`).
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// PRNG seed (default 1).
-    seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     /// Number of simulated X rows (default 12).
-    row_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_count: Option<usize>,
     /// Number of replicate Y subcolumns (default 3).
-    replicates: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicates: Option<usize>,
     /// Minimum X value (default 0.0).
-    x_min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_min: Option<f64>,
     /// Maximum X value (default 10.0).
-    x_max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_max: Option<f64>,
     /// Model equation ID (default `hill_4pl`).
-    equation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equation_id: Option<String>,
     /// Simulation equation parameters as `{ Name: value }` map or array.
-    parameters: Option<SimParametersInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<SimParametersInput>,
     /// Noise model: none, gaussian, relative_percent/cv, or poisson (default gaussian).
-    noise_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_kind: Option<String>,
     /// Gaussian SD noise level (default 0.0).
-    noise_sd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_sd: Option<f64>,
     /// Relative CV% noise level (default 0.0).
-    cv_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cv_percent: Option<f64>,
     /// Auto-create linked InfoSheet for new simulated table.
-    auto_info: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_info: Option<bool>,
     /// Optional GraphSheet ID to create for new simulated table.
     #[schemars(length(min = 1))]
-    graph_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_sheet_id: Option<String>,
 }
 
 fn resolve_simulation_parameters(raw: Option<SimParametersInput>) -> Result<Vec<(String, f64)>, EngineError> {
@@ -121,6 +135,10 @@ fn resolve_simulation_noise(noise_kind: Option<&str>, noise_sd: Option<f64>, cv_
 
 pub(super) fn run_simulate_xy(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SimulateXyParams = parse_params(&command_schema::<SimulateXyParams>(), raw)?;
+    exec_simulate_xy(ctx, p)
+}
+
+pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result<CommandOutcome, EngineError> {
     let sim_params = resolve_simulation_parameters(p.parameters)?;
     let noise = resolve_simulation_noise(p.noise_kind.as_deref(), p.noise_sd, p.cv_percent)?;
 
@@ -259,9 +277,9 @@ fn block_sizes_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema 
     })
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum GroupSpecInput {
+pub enum GroupSpecInput {
     Name(#[schemars(length(min = 1))] String),
     Weighted {
         /// Treatment arm label.
@@ -274,46 +292,50 @@ enum GroupSpecInput {
     },
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RandomizeGroupsParams {
+pub struct RandomizeGroupsParams {
     /// Treatment arm names or `{label, weight}` allocation objects.
     #[schemars(length(min = 1))]
-    groups: Vec<GroupSpecInput>,
+    pub groups: Vec<GroupSpecInput>,
     /// Explicit subject ID list.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "subject_ids_schema")]
-    subject_ids: Option<Vec<String>>,
+    pub subject_ids: Option<Vec<String>>,
     /// Number of subjects (auto-numbered 1..=N when `subject_ids` is omitted).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1_000_000))]
-    subject_count: Option<usize>,
+    pub subject_count: Option<usize>,
     /// Allocation scheme (`complete_balanced` or `permuted_block`, default `complete_balanced`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "randomize_scheme_schema")]
-    scheme: Option<String>,
+    pub scheme: Option<String>,
     /// Block sizes (each a positive multiple of sum of weights) for `permuted_block`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "block_sizes_schema")]
-    block_sizes: Option<Vec<usize>>,
+    pub block_sizes: Option<Vec<usize>>,
     /// Deterministic 64-bit PRNG seed (default 1).
-    #[serde(default)]
-    seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     /// Optional destination DataSheet ID.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    pub sheet_id: Option<String>,
     /// Optional destination sheet title (default `Randomization Schedule`).
-    #[serde(default)]
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Optional target InfoSheet ID for ARRIVE randomization constants.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    info_sheet_id: Option<String>,
+    pub info_sheet_id: Option<String>,
 }
 
 pub(super) fn run_randomize_groups(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: RandomizeGroupsParams = parse_params(&command_schema::<RandomizeGroupsParams>(), raw)?;
+    exec_randomize_groups(ctx, p)
+}
+
+pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams) -> Result<CommandOutcome, EngineError> {
     let groups: Vec<GroupAllocationWeight> = p
         .groups
         .into_iter()
@@ -396,39 +418,43 @@ pub(super) fn run_randomize_groups(ctx: &mut Ctx<'_>, raw: Value) -> Result<Comm
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RandomSampleRowsParams {
+pub struct RandomSampleRowsParams {
     /// Source DataSheet or analyzable ResultSheet ID.
     #[schemars(length(min = 1))]
-    source_sheet_id: String,
+    pub source_sheet_id: String,
     /// Number of rows to draw without replacement.
     #[schemars(range(min = 1))]
-    sample_size: usize,
+    pub sample_size: usize,
     /// Deterministic 64-bit PRNG seed (default 42).
-    #[serde(default)]
-    seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     /// Optional zero-based stratification column index.
-    #[serde(default)]
-    stratify_column: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stratify_column: Option<usize>,
     /// Use proportional stratum allocation when stratified (default true).
-    #[serde(default)]
-    proportional_allocation: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proportional_allocation: Option<bool>,
     /// Optional destination DataSheet ID.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    pub sheet_id: Option<String>,
     /// Optional destination sheet title.
-    #[serde(default)]
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Optional InfoSheet ID for recording sampling provenance constants.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    info_sheet_id: Option<String>,
+    pub info_sheet_id: Option<String>,
 }
 
 pub(super) fn run_random_sample_rows(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: RandomSampleRowsParams = parse_params(&command_schema::<RandomSampleRowsParams>(), raw)?;
+    exec_random_sample_rows(ctx, p)
+}
+
+pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsParams) -> Result<CommandOutcome, EngineError> {
     let src_id = parse_sheet_id(&p.source_sheet_id)?;
     let seed = p.seed.unwrap_or(42);
     let proportional = p.proportional_allocation.unwrap_or(true);
@@ -533,28 +559,28 @@ fn sim_dist_columns_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Sc
     })
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SimulateDistributionsParams {
+pub struct SimulateDistributionsParams {
     /// Simulated column distribution specifications.
     #[schemars(schema_with = "sim_dist_columns_schema")]
-    columns: Vec<Value>,
+    pub columns: Vec<Value>,
     /// Number of rows to simulate per column.
     #[schemars(range(min = 1))]
-    n_rows: usize,
+    pub n_rows: usize,
     /// Deterministic 64-bit PRNG seed (default 1).
-    #[serde(default)]
-    seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     /// Create MultipleVariables table instead of Column table (default false).
-    #[serde(default)]
-    use_multiple_variables: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_multiple_variables: Option<bool>,
     /// Optional destination DataSheet ID.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    pub sheet_id: Option<String>,
     /// Optional destination sheet title (default `Simulated Distributions`).
-    #[serde(default)]
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 fn find_dist_f64(sources: &[&serde_json::Map<String, Value>], field_name: &str, idx: usize) -> Result<f64, EngineError> {
@@ -635,6 +661,10 @@ fn parse_simulated_column_spec(item: &Value, idx: usize) -> Result<SimulatedColu
 
 pub(super) fn run_simulate_distributions(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: SimulateDistributionsParams = parse_params(&command_schema::<SimulateDistributionsParams>(), raw)?;
+    exec_simulate_distributions(ctx, p)
+}
+
+pub(crate) fn exec_simulate_distributions(ctx: &mut Ctx<'_>, p: SimulateDistributionsParams) -> Result<CommandOutcome, EngineError> {
     let columns: Vec<SimulatedColumnSpec> =
         p.columns.iter().enumerate().map(|(i, item)| parse_simulated_column_spec(item, i)).collect::<Result<_, _>>()?;
     let seed = p.seed.unwrap_or(1);
