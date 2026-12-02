@@ -22,7 +22,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
 | **Desktop usability & docs finish** | [`R10.51`](#r1051-pairwise-significance-brackets-in-annotations-and-one-click-from-anova-results)–[`R10.54`](#r1054-excluded-source-cell-indicator-on-downstream-result-sheets) | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3), [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) (done) | Current focus |
-| **Desktop & engine maintainability** | None (`R16.23` declarative form builders deferred) | [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) (done) | Current focus |
+| **Desktop & engine maintainability** | [`R16.25`](#r1625-finish-the-typed-command-cutover)–[`R16.38`](#r1638-measure-then-decide-on-splitting-ui-egui) | [`R16.22`](history/roadmap/r16.md#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](history/roadmap/r16.md#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) (done); `R16.25` stage 1 & `R16.26` first; `R16.30` after `R16.28` + `R16.37a`; `R16.31` after `R16.29`; `R16.32` after `R16.25`; `R16.33`/`R16.34` after `R16.27`; `R16.38` last | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) | Independent | Current focus |
 | **Modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests), [`R26.9`](#r269-newcombe-score-interval-for-the-roc-auc)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | `R26.7` needs `R26.5` | Current focus |
 | **1.0 signing, QA & MCP publish** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | Next public release for `R14.5`; Windows/Linux desktops for `R10.24` | **1.0 gate** |
@@ -51,7 +51,7 @@ Owner: maintainers · Status: done · Was: U3 scoping 2026-12-01 · Depends on: 
 
 **Problem.** Four dialogs build their own footers with six labels for two jobs (**Fit Curve**, **Run Analysis**, **OK**; **Update Fit**, **Update Analysis**, **Apply**), and `stat_params.rs` and `stat_anova_modal.rs` swap which button says **Update Analysis**.
 
-**Scope:** one footer builder in `ui_kit`, used by `fit_modal.rs`, `stat_anova_modal.rs`, `stats_modals/stat_params.rs`, and `transform_modals.rs`. Other dialogs and the dialog bodies are untouched ([`R16.23`](#r1623-unified-self-recording-widget-kit-and-declarative-form-builders) later migrates bodies onto the same kit).
+**Scope:** one footer builder in `ui_kit`, used by `fit_modal.rs`, `stat_anova_modal.rs`, `stats_modals/stat_params.rs`, and `transform_modals.rs`. Other dialogs and the dialog bodies are untouched ([`R16.23`](history/roadmap/r16.md#r1623-unified-self-recording-widget-kit-and-formctx) landed `FormCtx`; [`R16.28`](#r1628-forms-pilot-two-group-statistics)/[`R16.30`](#r1630-forms-rollout) migrate bodies onto declarative builders).
 
 - [x] Record the rule in [`interface-design.md`](interface-design.md#analysis-parameter-dialog-footers): footer order `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`; create = **Run Analysis**; edit = **Apply** (keeps the dialog open) and **OK** (commits and closes).
 - [x] Add the builder (compact and wide layouts, keeping `modal.ok` / `modal.apply` / `modal.cancel` widget IDs), move the four dialogs onto it, and retire `fit.commit.create`, `fit.commit.update`, and `anova.update_analysis` with their locale strings.
@@ -112,26 +112,163 @@ Drags and typed values already save once per gesture, and multi-step commands co
 
 ---
 
-## Current focus — Codebase maintainability
+## Current focus — Codebase streamlining
 
-### R16.22 Typed engine command enum and in-process execution path
-Owner: maintainers · Status: done · Was: Maintainability follow-up 2026-12-01 ([#111](https://github.com/HauserGroup/curvebook/issues/111)) · Depends on: [`R16.4`](history/roadmap/r16.md#r164-typed-engine-command-parameters-wire-compatible), [`R16.5`](history/roadmap/r16.md#r165-retire-duplicate-parameter-spellings-after-the-egui-cutover), [`R16.20`](history/roadmap/r16.md#r1620-apply-graph-presets-through-one-engine-path) (done) · Gate: none
+**Baseline & hypothesis (`2026-12-02`, snapshot `8d5ac3c`):** ~654k Rust code LOC (~193k in `tests/`, 63 files ≥ 2,000 lines); [`R16.22`](history/roadmap/r16.md#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](history/roadmap/r16.md#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) (`3051995`) landed typed commands, `FormCtx`, and shared control dispatch while adding ~2k lines where new layers still wrap old ones. Itemized removals account for ~3–4.5k lines (command shims, form builders, aliases, dead code); test re-homing and consolidations add an unknown amount on top (**20–35k LOC overall is a hypothesis**, to be updated after pilots [`R16.28`](#r1628-forms-pilot-two-group-statistics) and [`R16.29`](#r1629-test-pilot-engine-methods-report-tests)). Primary goals: one way to build forms, one way to define commands, tests organized by topic, and smaller files with clear owners.
 
-- [x] **Stage 1 (Schemas & single-path typed engine):** Migrate the remaining hand-written `schema_*` functions in `crates/engine/src/cmd/{analysis,graph}.rs` onto `schemars::JsonSchema` derives (reviewing before/after schema diffs and keeping `docs/commands.md` and MCP schemas in sync via `cargo xtask commands --check` and `cargo xtask schemas --check`); promote `curvebook-engine` command `*Params` structs to `pub`, define `pub enum EngineCommand`, unify `Session::execute(&str, Value)` (wire decoder preserving RFC-6901 pointer errors and `DeprecationScope` alias warnings) onto `Session::execute_typed` with a single transaction path and single typed `path_policy` enforcement.
-- [x] **Stage 2a (Unified UI/desktop bookkeeping & `UiIntent::Exec`):** Route `UiApp::execute_command` and `UiApp::execute_typed` through one shared UI bookkeeping helper, add `DesktopWindowSession::execute_typed_and_journal` sharing one post-execution journaling helper, and introduce `UiIntent::Exec(EngineCommand)` to prune redundant pass-through `UiIntent` variants.
-- [x] **Stage 2b (Remaining in-process callers):** Migrate remaining in-process callers in `crates/ui-egui` (`dialogs_canvas/`, `trailing_studio/`, `data_grid/`, `dialog_actions.rs`) and `apps/curvebook` / `apps/curvebook-cli` onto `EngineCommand` / typed UI & desktop adapters, keeping generic CLI, `--control`, MCP, and `ops.journal` replay on the wire entry point and keeping `curvebook-tools` decoupled behind a thin boundary adapter.
+**Sequencing:** Land Foundations ([`R16.25`](#r1625-finish-the-typed-command-cutover) Stage 1, [`R16.26`](#r1626-measure-and-report-savings)) first; run [`R16.27`](#r1627-remove-confirmed-dead-code-and-leftovers-from-the-hybrid-shell-and-wasm), pilots ([`R16.28`](#r1628-forms-pilot-two-group-statistics), [`R16.29`](#r1629-test-pilot-engine-methods-report-tests)), [`R16.35`](#r1635-one-copy-of-each-shared-helper), [`R16.36`](#r1636-slim-xtask), and [`R16.37`](#r1637-split-oversized-modules-by-responsibility)c in parallel; gate [`R16.30`](#r1630-forms-rollout) on `R16.28` + per-family `R16.37a`, [`R16.31`](#r1631-re-home-legacy-tests-and-modules) on `R16.29`, [`R16.32`](#r1632-retire-deprecated-wire-parameter-aliases) on `R16.25`, and [`R16.33`](#r1633-one-import-state-model)/[`R16.34`](#r1634-shared-control-framing-and-sheet-resolution) on `R16.27` (before `R16.37b`); finish with [`R16.38`](#r1638-measure-then-decide-on-splitting-ui-egui).
 
-### R16.23 Unified self-recording widget kit and `FormCtx`
-Owner: maintainers · Status: done (trimmed scope; declarative form builders deferred) · Was: Maintainability follow-up 2026-12-01 ([#112](https://github.com/HauserGroup/curvebook/issues/112)) · Depends on: [`R16.20`](history/roadmap/r16.md#r1620-apply-graph-presets-through-one-engine-path) (done) · Gate: none
+### R16.25 Finish the typed command cutover
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: [`R16.22`](history/roadmap/r16.md#r1622-typed-engine-command-enum-and-in-process-execution-path) (done) · Gate: none · Est. note: 12–18 h
 
-- [x] Introduce `FormCtx` (with `.reborrow(sub_ui)`), consolidate `stat_anova_modal::render_modal_*` and duplicated generic widget/inspection wrappers in `stats_modals/helpers.rs`, `graph_modals/helpers.rs`, and `trailing_studio/helpers.rs` into one self-recording `ui_kit`, and migrate the manual `FrameInspectEntryInput` screens (`import_wizard.rs`, `plate_editor.rs`, `manage_vars_modal.rs`, `transform_modals.rs`, `import_preview.rs`) onto it with settled `FrameInspectMeta` parity and zero regressions across `r15_shell_suite`, `human_wf_suite`, `design-tokens`, and `i18n-report`.
-- Deferred: scoped `AnalysisSpec` draft mutation (`edit_analysis_draft`) and typed declarative form/section builders (`radio_grid`, `segmented_row`, `check_list`, `stepper_row`) across `stats_modals/*`, `stat_anova_modal.rs`, and `trailing_studio/*`.
+[`R16.22`](history/roadmap/r16.md#r1622-typed-engine-command-enum-and-in-process-execution-path) introduced `EngineCommand`, but `CommandSpec` still keeps a parallel `command_specs!` registration table, legacy `run_*` shims (~109 on 2026-12-02), and an `unreachable!` arm in `crates/engine/src/cmd/command.rs:255` violating the zero-panic rule.
 
-### R16.24 Unify live and headless control dispatch and decompose desktop host
-Owner: maintainers · Status: done · Was: Maintainability follow-up 2026-12-01 · Depends on: [`R16.20`](history/roadmap/r16.md#r1620-apply-graph-presets-through-one-engine-path) (done) · Gate: none
+**Files:** `crates/engine/src/cmd/{command.rs,mod.rs,*}`, engine command tests, `docs/extending.md`, `docs/architecture.md`, `docs/commands.md`, `docs/schemas/*.schema.json`.
 
-- [x] Extract a shared `egui`-side GUI-action control bridge in `curvebook-ui-egui` (handling pointer gestures, text input, indexed tab switching, shared screenshot sizing/fallback parameterized by host wire contract, and pending-intent commit) used by both offscreen `inspect_bridge` and live `eframe`, moving the `--control-port` queue/channel/frame-settlement glue out of `apps/curvebook/src/gui_window.rs` into `live_control.rs` while preserving zero-idle-repaint (`r17_3_idle_repaint`) and `control_loopback`.
-- [x] Decompose `apps/curvebook/src/desktop_host.rs` into focused submodules (`mod.rs`, `file_ops.rs`, `recovery.rs`, `routing.rs`), deduplicate `DesktopCommandRoute` / `DesktopDialogOpener` against `curvebook_ui_egui::control_io::host_routing`, and document the script/test-only roles of `DesktopHostEvent::{WindowOpened, WindowFocused, AnimationTick, RedrawRequested}` while keeping all four deserializable for `--event-script`.
+- [ ] **Stage 1 (Zero-panic & caller cleanup):** Replace `unreachable!` in `crates/engine/src/cmd/command.rs:255` with a typed error or compile-time-exhaustive dispatch; trace all `CommandSpec::run` callers and route remaining test callers through the typed execution path; update [`extending.md`](extending.md) and [`architecture.md`](architecture.md) to document the single typed command seam.
+- [ ] **Stage 2 (Single registration & shim removal):** Fold `command_specs!` metadata into `define_engine_commands!` and delete redundant registration fields; derive `CommandSpec::run` from `decode_wire(id, raw)?.execute(ctx)` and remove the legacy `run_*` shims while keeping custom `*_schema` override slots and explicit required `path_policy` declarations.
+- [ ] Pilot Stage 2 on one command family first, then migrate the rest; diff regenerated `docs/schemas/*.schema.json` and `docs/commands.md` against the base revision's committed copies (`cargo xtask commands --check`, `cargo xtask schemas --check`) and verify `cargo xtask ci quick --transitive`.
+
+### R16.26 Measure and report savings
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: none · Gate: none · Est. note: 3–5 h
+
+`cargo xtask stats --exact` currently reports raw crate totals without distinguishing production code from test code, so moving inline `#[cfg(test)]` modules into sibling `tests.rs` files distorts prod/test counts and PRs lack a consistent way to report simplification.
+
+**Files:** `xtask/src/stats.rs`, `.github/pull_request_template.md`.
+
+- [ ] Add a production-vs-test split to `cargo xtask stats --exact` in `xtask/src/stats.rs`, classifying `tests/`, `benches/`, `src/**/tests.rs`, `src/**/*_tests.rs`, and inline `#[cfg(test)]` bodies as test lines, and add a unit test verifying inline-to-sibling test moves are prod/test-count neutral.
+- [ ] Add a concise PR template line for the `tokei` delta plus "what got simpler"; judge savings per completed migration with no per-crate LOC ratchet.
+
+### R16.27 Remove confirmed dead code and leftovers from the hybrid shell and WASM
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: [`R16.24`](history/roadmap/r16.md#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) (done), WASM retirement (`bceb57b`) · Gate: none · Est. note: 6–10 h
+
+Post-cutover `ui-egui` and `apps/curvebook` still carry unconstructed `UiIntent` variants, `#[allow(dead_code)]` widget helpers, hybrid coexistence test scaffolding, and browser-host routing leftovers from before `bceb57b`.
+
+**Files:** `crates/ui-egui/src/{egui_shell/ui_kit.rs,inspect_bridge.rs,control_io/host_routing.rs,menus/menu_bar.rs,os_integration.rs,i18n/}`, `apps/curvebook/src/{live_control.rs,desktop_host/routing.rs}`, `crates/ui-egui/tests/`.
+
+- [ ] Trace all consumers and public API surfaces before deleting anything: remove the never-constructed `UiIntent` variants (6 on 2026-12-02) and their executor arms, and carry forward integration-test coverage onto live paths before deleting the test-only variants (`CommitImportWizard`, `GridNavigate`, `ResolveDuplicateAnalysis`; 3 on 2026-12-02).
+- [ ] Remove `#[allow(dead_code)]` helpers in `ui_kit.rs`, forwarding shims in `live_control.rs`, and test-only `HybridCoexistenceDecision` fields/helpers in `inspect_bridge.rs` while keeping `modal_surface` dispatch, identity, and precedence intact.
+- [ ] Sweep remaining `bceb57b` browser-host leftovers in `control_io/host_routing.rs`, `desktop_host/routing.rs`, `menus/menu_bar.rs`, and `os_integration.rs`.
+- [ ] Audit unused i18n keys (accounting for dynamic `format!` key prefixes) and verify `cargo xtask i18n-report`; keep `compare_pzfx_data_layer` public for `xtask/src/interop_corpus.rs`.
+
+### R16.28 Forms pilot: two-group statistics
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 (deferred from [`R16.23`](history/roadmap/r16.md#r1623-unified-self-recording-widget-kit-and-formctx)) · Depends on: [`R16.25`](#r1625-finish-the-typed-command-cutover) (Stage 1), [`R16.26`](#r1626-measure-and-report-savings) · Gate: none · Est. note: 8–12 h
+
+[`R16.23`](history/roadmap/r16.md#r1623-unified-self-recording-widget-kit-and-formctx) landed `FormCtx` but deferred declarative form builders, leaving parameter dialogs with hand-coded draft mutation and repetitive radio/checkbox/stepper layout code.
+
+**Files:** `crates/ui-egui/src/egui_shell/{form_ctx.rs,stats_modals/two_group.rs,stats_modals/helpers.rs}`.
+
+- [ ] Add scoped `AnalysisSpec` draft mutation (`edit_analysis_draft`) and typed declarative builders (`radio_grid`, `segmented_row`, `check_list`, `stepper_row`) onto `FormCtx` in `crates/ui-egui/src/egui_shell/form_ctx.rs`.
+- [ ] Migrate `crates/ui-egui/src/egui_shell/stats_modals/two_group.rs` onto the new builders, delete retired local helpers, and verify settled `FrameInspectMeta` parity across `r15_shell_suite`, `human_wf_suite`, `design-tokens`, and `i18n-report`.
+- [ ] Record a short pilot exit note with the before/after line delta, "how to add a field" pattern, and updated rollout estimate for [`R16.30`](#r1630-forms-rollout).
+
+### R16.29 Test pilot: engine methods-report tests
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: [`R16.25`](#r1625-finish-the-typed-command-cutover) (Stage 1), [`R16.26`](#r1626-measure-and-report-savings) · Gate: none · Est. note: 6–10 h
+
+Wave- and audit-named files in `crates/engine/tests/core_suite/` scatter methods-report and observation-accounting tests by history rather than behaviour, duplicating fixtures and `assert_close` helpers.
+
+**Files:** `crates/engine/tests/core_suite/`, `crates/testkit/src/{metrics.rs,harness.rs}`, `xtask/src/layers.rs`, `docs/evidence/`.
+
+- [ ] Group methods-report and observation-accounting tests in `crates/engine/tests/core_suite/` by behaviour, move shared fixtures and `assert_close` helpers into `crates/testkit/src/{metrics,harness}.rs`, and table-drive uniform cases.
+- [ ] Retire only proven same-input/same-assertion duplicates, naming the surviving test in the PR; keep every `D1` oracle, invariant, and citation intact without loosening tolerances.
+- [ ] Drop matching `GRANDFATHERED_LEGACY_TEST_FILES` rows in `xtask/src/layers.rs`, update affected `docs/evidence/` links, verify `cargo xtask layers` and `cargo xtask status`, and record the migration checklist for [`R16.31`](#r1631-re-home-legacy-tests-and-modules).
+
+### R16.30 Forms rollout
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: [`R16.28`](#r1628-forms-pilot-two-group-statistics), per-family [`R16.37`](#r1637-split-oversized-modules-by-responsibility)a splits · Gate: none · Est. note: 24–40 h
+
+Once the [`R16.28`](#r1628-forms-pilot-two-group-statistics) builders are proven on `two_group.rs`, the remaining modal and inspector families still duplicate imperative widget/inspection layout code and call public `ui_kit::render_modal_*` helpers directly.
+
+**Files:** `crates/ui-egui/src/egui_shell/{stat_anova_modal.rs,stats_modals/*,fit_modal.rs,analyze_picker.rs,power_studio.rs,factorial_mv.rs,graph_modals/*,app_modals.rs,trailing_studio/*,ui_kit.rs}`.
+
+- [ ] Migrate `stat_anova_modal.rs` and the remaining `stats_modals/*` modules onto `FormCtx` declarative builders (one modal family per PR, after its [`R16.37`](#r1637-split-oversized-modules-by-responsibility)a split).
+- [ ] Migrate `fit_modal.rs`, `analyze_picker.rs`, `power_studio.rs`, and `factorial_mv.rs` onto the same builders.
+- [ ] Migrate `graph_modals/*`, `app_modals.rs`, and `trailing_studio/*`, then make `ui_kit::render_modal_*` private to `FormCtx` so new forms have only one entry point.
+- [ ] Verify `r15_shell_suite`, `human_wf_suite`, `cargo xtask design-tokens`, and `cargo xtask i18n-report` on each family PR.
+
+### R16.31 Re-home legacy tests and modules
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 (supersedes draft `R21.5`) · Depends on: [`R16.29`](#r1629-test-pilot-engine-methods-report-tests) · Gate: none · Est. note: 24–40 h
+
+Grandfathered allowlists in `xtask/src/layers.rs` still carry wave- and audit-named test files (`GRANDFATHERED_LEGACY_TEST_FILES`, 238 entries on 2026-12-02) and legacy source modules, hiding overlap and leaving new tests without clear domain homes.
+
+**Files:** workspace `tests/*_suite/` modules, `crates/testkit/`, `crates/ui-egui/src/` legacy modules, `xtask/src/layers.rs`, `docs/evidence/`, `docs/gui-workflows.md`.
+
+- [ ] Finish `crates/testkit/` helper deduplication surfaced by [`R16.29`](#r1629-test-pilot-engine-methods-report-tests).
+- [ ] Re-home `GRANDFATHERED_LEGACY_TEST_FILES` into domain-named modules of each crate's single integration suite (one crate or crate group per PR, cleanest to most coupled: `engine` → `stats` → `fit` → `chart` → `format`/`transform` → `cli`/`mcp` → small crates/`xtask` → `apps/curvebook` → `ui-egui`), retiring only proven same-input/same-assertion duplicates naming the surviving test and leaving reserved binaries untouched.
+- [ ] Rename wave-named source modules in `GRANDFATHERED_LEGACY_SRC_FILES` and `GRANDFATHERED_LEGACY_SRC_MODS` after what they contain, delete all three allowlists once empty so `cargo xtask layers` rejects new wave-named files outright, and update moved test citations in `docs/evidence/` and `docs/gui-workflows.md`.
+
+### R16.32 Retire deprecated wire parameter aliases
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 (follow-up to [`R16.5`](history/roadmap/r16.md#r165-retire-duplicate-parameter-spellings-after-the-egui-cutover)) · Depends on: [`R16.25`](#r1625-finish-the-typed-command-cutover) · Gate: none · Est. note: 6–10 h
+
+[`R16.5`](history/roadmap/r16.md#r165-retire-duplicate-parameter-spellings-after-the-egui-cutover) gave live wire callers one release of deprecation warnings for retired parameter spellings; removing live wire aliases simplifies command decoding while persisted journal and batch migrations must stay intact.
+
+**Files:** `crates/engine/src/cmd/params.rs`, `crates/doc/src/param_spellings.rs`, `crates/format/src/versioned.rs`, `docs/commands.md`, `docs/schemas/*.schema.json`, `docs/mcp.md`, engine/format tests.
+
+- [ ] Name the released version that carried the `R16.5` deprecation warnings and document the wire-alias removal in the release notes.
+- [ ] Remove `x-deprecated-aliases` and wire `DeprecationScope` handling in `crates/engine/src/cmd/params.rs`; simplify flat `crates/doc/src/param_spellings.rs` ladders only where doing so improves clarity; keep journal-v1 / `curvebook.batch.v1` normalization in `crates/format/src/versioned.rs:261` and persisted `#[serde(alias = ...)]` attributes intact.
+- [ ] Add a dual-path compatibility test covering CLI / MCP / `--control` rejection of retired spellings vs. journal-v1 and batch-v1 replay (including analysis-kind-dependent spelling and checksum-before-migration verification), and regenerate `docs/commands.md` and `docs/schemas/*.schema.json` (`--check`).
+
+### R16.33 One import-state model
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: [`R16.27`](#r1627-remove-confirmed-dead-code-and-leftovers-from-the-hybrid-shell-and-wasm) · Gate: none · Est. note: 8–12 h
+
+Import and paste-special UI state is split across `ImportPasteState`, `ImportPasteWizardState`, and `SpreadsheetImportPreviewState`, with wizard state leaking into `grid_view.rs` and duplicating preview, cancel, and commit logic.
+
+**Files:** `crates/ui-egui/src/egui_shell/{import_wizard.rs,import_preview.rs,grid_view.rs}`, `crates/ui-egui/src/dialogs_canvas/`.
+
+- [ ] Trace paste, preview, cancel, and commit transitions across `ImportPasteState`, `ImportPasteWizardState`, and `SpreadsheetImportPreviewState`.
+- [ ] Move wizard state out of `grid_view.rs` and unify all three structs onto one import-state model and single commit path; verify import/paste workflows in `r15_shell_suite` and `human_wf_suite`.
+
+### R16.34 Shared control framing and sheet resolution
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: [`R16.27`](#r1627-remove-confirmed-dead-code-and-leftovers-from-the-hybrid-shell-and-wasm) · Gate: none · Est. note: 6–10 h
+
+Headless `control_io.rs` and live `apps/curvebook/src/live_control.rs` each implement their own bounded JSONL line reader, and sheet-ID resolution (`resolve_renderable_sheet_id`) is duplicated in three places (on 2026-12-02).
+
+**Files:** `crates/ui-egui/src/control_io.rs`, `apps/curvebook/src/live_control.rs`, sheet-resolution call sites in `crates/ui-egui/` and `crates/engine/`.
+
+- [ ] Share one bounded line reader between `crates/ui-egui/src/control_io.rs` and `apps/curvebook/src/live_control.rs`, verifying disconnect, oversized-line rejection, clean shutdown, and zero-idle-repaint (`r17_3_idle_repaint`, `control_loopback`); decide separately whether to merge the accept loop.
+- [ ] In a separate PR, collapse the duplicated copies of `resolve_renderable_sheet_id` (3 on 2026-12-02) into one shared helper at the lowest owning layer.
+
+### R16.35 One copy of each shared helper
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: [`R16.25`](#r1625-finish-the-typed-command-cutover) (Stage 1), [`R16.26`](#r1626-measure-and-report-savings) · Gate: none · Est. note: 10–16 h
+
+Small numerical, formatting, and validation helpers remain duplicated across crates, `crates/fit/src/tex_format.rs` maintains a parallel TeX lookup table outside model registrations, and fit library evaluators repeat input-checking prologues.
+
+**Files:** `crates/math/src/`, `crates/stats/src/`, `crates/fit/src/{tex_format.rs,library/}`, `crates/doc/src/`, `crates/chart/src/`, `crates/engine/src/`.
+
+- [ ] Consolidate each shared helper into a single copy at the lowest layer: type-6 quantile in `curvebook-math`, sig-fig/number formatting, *p*-value formatting, finite-sorted slice helpers, JSON finite-number parsing, and `MultiplicityMethod::is_pairwise_adjustment()`.
+- [ ] Move TeX equation templates onto model registrations in `crates/fit/src/library/` and retire the parallel lookup table in `crates/fit/src/tex_format.rs` with golden output parity.
+- [ ] Pilot one shared input-checking prologue on a single `crates/fit/src/library/` family, verifying `D1` tolerances and degenerate-input tests stay unchanged.
+
+### R16.36 Slim `xtask`
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: [`R16.25`](#r1625-finish-the-typed-command-cutover) (Stage 1), [`R16.26`](#r1626-measure-and-report-savings) · Gate: none · Est. note: 6–10 h
+
+`xtask` duplicates directory-scanning loops across policy checks and Markdown-table parsing across status/pending/assets, while `interop_corpus.rs` carries bespoke readers and `docs/architecture.md:65` carries a stale `xtask` description.
+
+**Files:** `xtask/src/{scan_util.rs,brands.rs,cleanroom.rs,telemetry.rs,secrets.rs,status.rs,pending.rs,assets.rs,interop_corpus.rs,zip_read.rs,text_decode.rs}`, `xtask/Cargo.toml`, `docs/architecture.md`.
+
+- [ ] Share one scan core in `xtask/src/scan_util.rs` across `brands`, `cleanroom`, `telemetry`, and `secrets`, and one Markdown-table helper across `status`, `pending`, and `assets`.
+- [ ] Gate `xtask/src/interop_corpus.rs` behind its own opt-in Cargo feature, reusing `curvebook-format` only where behaviour matches; enforce the rule that `xtask/Cargo.toml` adds no new non-optional workspace dependencies beyond `curvebook-platform` (keeping `zip_read.rs` and `text_decode.rs` for the default build).
+- [ ] Fix the stale `xtask` description in [`docs/architecture.md`](architecture.md) (line 65 on 2026-12-02) and verify `cargo xtask ci policy`.
+
+### R16.37 Split oversized modules by responsibility
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: **37a** before each [`R16.30`](#r1630-forms-rollout) family; **37b** after [`R16.27`](#r1627-remove-confirmed-dead-code-and-leftovers-from-the-hybrid-shell-and-wasm)/[`R16.33`](#r1633-one-import-state-model)/[`R16.34`](#r1634-shared-control-framing-and-sheet-resolution); **37c** independent (`ui_kit.rs` after `R16.30`) · Gate: none · Est. note: 18–28 h
+
+Sixty-three files were ≥ 2,000 lines on 2026-12-02 (`8d5ac3c`), making ownership ambiguous and causing avoidable merge conflicts across unrelated modals, control handlers, and tests. Split via pure `git diff -M` moves with zero behaviour changes.
+
+**Files:** `crates/ui-egui/src/egui_shell/`, `crates/ui-egui/src/{control_io.rs,inspect_bridge.rs}`, `crates/engine/src/methods_report.rs`, `crates/format/src/archive.rs`, inline `#[cfg(test)]` blocks > 400 lines.
+
+- [ ] **37a (Pre-`R16.30` modal splits):** Split `app_modals.rs`, `transform_modals.rs`, `fit_modal.rs`, and `stats_modals/nested_misc.rs` by responsibility before each family's `R16.30` migration.
+- [ ] **37b (Post-cleanup shell/control splits):** Split `control_io.rs`, `import_wizard.rs`, `grid_view.rs`, and `inspect_bridge.rs` after `R16.27`, `R16.33`, and `R16.34` settle their boundaries.
+- [ ] **37c (Independent splits & review queue):** Split `crates/engine/src/methods_report.rs`, `crates/format/src/archive.rs`, `ui_kit.rs` (after `R16.30`), and inline `#[cfg(test)]` modules > 400 lines into sibling `tests.rs` files; triage the remaining ≥ 2,000-line file review queue.
+
+### R16.38 Measure, then decide on splitting `ui-egui`
+Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Depends on: [`R16.30`](#r1630-forms-rollout), [`R16.33`](#r1633-one-import-state-model), [`R16.34`](#r1634-shared-control-framing-and-sheet-resolution), [`R16.37`](#r1637-split-oversized-modules-by-responsibility) · Gate: none · Est. note: 4–6 h (measurement) + conditional split
+
+`curvebook-ui-egui` is the largest crate in the workspace, but splitting crates adds cross-crate API friction and should only happen if incremental compile/link times remain painful after streamlining.
+
+**Files:** `crates/ui-egui/`, `docs/architecture.md`, `xtask/src/layers.rs`.
+
+- [ ] Measure clean and incremental rebuild plus test-link times after touching one modal file (before and after `R16.30`–`R16.37`) and record the timings and threshold decision.
+- [ ] If incremental compile/link times remain above threshold, extract `curvebook-ui-kit` first, then control/OS integration, then grid/import, updating [`docs/architecture.md`](architecture.md) and `xtask/src/layers.rs`; otherwise close with the recorded numbers.
 
 ---
 
@@ -379,7 +516,7 @@ Each milestone links to its archive file and verification records.
 | [R13 Advanced regression, composite graphing & layout objects](history/roadmap/r13.md#r13-advanced-regression-diagnostics-composite-graphing-layout-objects--65-workflow-human-completion) | [`R13.1`](history/roadmap/r13.md#r131-domain-restricted-regression-fit-identifiability-replicate-unknown-interpolation--outlier-overlays)–[`R13.10`](history/roadmap/r13.md#r1310-missing-format-graph-controls-and-65-workflow-control-gap-sweep) |
 | [R14 Releases & distribution](history/roadmap/r14.md#r14-releases--distribution) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline)–[`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta), [`R14.6`](history/roadmap/r14.md#r146-alpha-to-beta-project-upgrade-test)–[`R14.8`](history/roadmap/r14.md#r148-capture-a-beta-compatibility-baseline) |
 | [R15 Modern egui desktop GUI overhaul (Beta gate)](history/roadmap/r15.md#r15-modern-egui-desktop-gui-overhaul-beta-gate) | [`R15.1`](history/roadmap/r15.md#r151-duplicate-menu-bar-suppression-backend-switch-accesskit-inspection-cpu-screenshot-fallback-driver-and-fontlocale-gates)–[`R15.10`](history/roadmap/r15.md#r1510-scientific-visual-design-language-derived-oklaboklch-tokens--structural-hierarchy-gates) |
-| [R16 Core- and GUI-crate maintainability](history/roadmap/r16.md#r16-core--and-gui-crate-maintainability-no-gate) | [`R16.1`](history/roadmap/r16.md#r161-split-the-stats-anova-module-by-method-family)–[`R16.21`](history/roadmap/r16.md#r1621-slice-based-audits-by-trusted-contributors) |
+| [R16 Core- and GUI-crate maintainability](history/roadmap/r16.md#r16-core--and-gui-crate-maintainability-no-gate) | [`R16.1`](history/roadmap/r16.md#r161-split-the-stats-anova-module-by-method-family)–[`R16.24`](history/roadmap/r16.md#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) |
 | [R17 Post-Beta adoption, interoperability & real-world polish](history/roadmap/r17.md#r17-post-beta-adoption-interoperability--real-world-polish) | [`R17.1`](history/roadmap/r17.md#r171-direct-xlsx-import-os-drag-and-drop-and-messy-spreadsheet-clipboard-paste)–[`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) (`R17.2`/`R17.3` external checks folded into `R10.24`/`R17.9`; `R17.4` external trial folded into `R14.5`) |
 | [R19 Statistical, fitting & `D1` oracle breadth](history/roadmap/r19.md#r19-statistical-fitting--d1-oracle-breadth) | [`R19.1`](history/roadmap/r19.md#r191-descriptive-statistics-resultui-parity--nonlinear-identifiability-formatting)–[`R19.7`](history/roadmap/r19.md#r197-nonlinear-fit-report-clarity-per-dataset-goodness-of-fit--null-model-diagnostics) |
 | [R20 Desktop GUI visual system & layout overhaul](history/roadmap/r20.md#r20-desktop-gui-visual-system--layout-overhaul) | [`R20.1`](history/roadmap/r20.md#r201-visual-design-system--layout-specification-overhaul)–[`R20.22`](history/roadmap/r20.md#r2022-apple-hig-alertmodal-button-order-macos-window-menu--menu-bar-parity) |
