@@ -1,8 +1,8 @@
 # CurveBook Roadmap
 
-Claimable engineering roadmap for **CurveBook**. Verified capabilities, live counts, and known limits live in [`STATUS.md`](STATUS.md); completed items live in the [archive index](#completed-roadmap-items) and [Roadmap History](history/roadmap.md).
+Claimable engineering roadmap for **CurveBook**, organized by current horizon rather than historical milestone number. Verified capabilities, live counts, and known limits live in [`STATUS.md`](STATUS.md); completed items live in the [archive index](#completed-roadmap-items) and [Roadmap History](history/roadmap.md).
 
-**Baseline (`2026-12-01`):** Rust `1.99.1` (`edition = "2024"`, [`R0.18`](history/roadmap/r0.md#r018-upgrade-the-workspace-and-build-toolchains-to-rust-1991)), CurveBook identity (`R0.20`), `v0.1.0-alpha.1`–`v0.1.0-beta.1` (`9b69691`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), compatibility baseline [`R14.8`](history/roadmap/r14.md#r148-capture-a-beta-compatibility-baseline), Homebrew tap [`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta)), the `egui 0.37` desktop GUI (`R15`, `R20`, `R10.37`–`R10.42`), `65 / 65` five-stage desktop GUI workflows (`R10.25`–`R10.30`, `R13`), `17` locales incl. Danish (`R8.14`), `.pzfx`/`.prism` interop & schema `v9` project merging (`R22`, `R25.1`–`R25.4`), `R23` analytical breadth (headless + high-frequency desktop GUI), unified engine graph presets & audit slices (`R16.20`–`R16.21`), and the live Pages site & workflow guides (`R12.1`–`R12.14`) are complete. All **Beta** gates are complete.
+**Baseline (`2026-12-02`):** `v0.1.0-alpha.1` (2026-11-17) and `v0.1.0-beta.1` (2026-11-30, `9b69691`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), Homebrew tap [`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta)) are shipped; all **Beta** gates are complete. The `egui 0.37` desktop GUI (`65 / 65` five-stage workflows, `17` locales incl. Danish), `.pzfx`/`.prism` interop (`15` live-recompute designs, schema `v9` project merging), `R23` analytical breadth, `R26.8` *p*-value adjustments, `R10.43`/`R10.46`–`R10.50` usability fixes, `R14.5` `.mcpb` packaging, and the live Pages site (`curvebook.org`) are on `main`.
 
 ---
 
@@ -15,135 +15,31 @@ Claimable engineering roadmap for **CurveBook**. Verified capabilities, live cou
 
 ---
 
-## Milestones at a glance
+## Order and dependencies
 
-| Milestone | Target gate | Status | Open items / Archive |
+Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#earlier-sequencing) for completed waves.
+
+| Track | Open items | Depends on | Horizon |
 |---|---|---|---|
-| **R0**–**R7** Principles, math, tables, stats, fit, charts, MV, automation | Alpha / Beta / 1.0 | done | All items verified & archived ([`r0.md`](history/roadmap/r0.md)–[`r7.md`](history/roadmap/r7.md)). |
-| **R8** Desktop/WASM shell, localization & `1.0` hardening | 1.0 / Store | in progress | Open: [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely). Archived: [`r8.md`](history/roadmap/r8.md). |
-| **R9** Scientific quality-of-life suite | Deferred | done (active scope) | Active items archived ([`r9.md`](history/roadmap/r9.md)); `R9.10`–`R9.11` deferred, `R9.13`/`R9.15` dropped ([scope](planning/qol-enhancements.md)). |
-| **R10** Human-operable GUI & `65`-workflow completion | post-Beta / 1.0 | in progress | `65/65` automated workflows, `R10.29`–`R10.31`, `R10.34`–`R10.43` archived ([`r10.md`](history/roadmap/r10.md)); [`R10.46`](#r1046-consistent-labels-for-analyses-and-commands-usability-u3-u10)–[`R10.50`](#r1050-check-manual-menu-paths-against-the-app-usability-u12-u9) done. Open: [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) (**1.0**); [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) (post-Beta); [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3) (usability). |
-| **R11** Usable browser app | None | parked | Browser delivery and parity are unscheduled. See [scope](#r11-usable-browser-app) and [proposal](history/roadmap/r11.md). |
-| **R12** User documentation, Pages site & workflow guides | post-Beta / 1.0 | in progress | [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule) open; `R12.1`–`R12.14`, `R12.16` archived ([`r12.md`](history/roadmap/r12.md)). |
-| **R13**, **R15**, **R19**–**R22** GUI overhaul, `WF-51`–`WF-65`, `D1` breadth, LOC reduction & interop | Beta / post-Beta | done | All items archived ([`r13.md`](history/roadmap/r13.md), [`r15.md`](history/roadmap/r15.md), [`r19.md`](history/roadmap/r19.md)–[`r22.md`](history/roadmap/r22.md)). |
-| **R14** Releases & distribution | post-Beta | in progress | Open: [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta). Archived: [`r14.md`](history/roadmap/r14.md). |
-| **R16** Core- and GUI-crate maintainability | None | in progress | `R16.1`–`R16.21` archived ([`r16.md`](history/roadmap/r16.md)). Open: [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host). |
-| **R17** Post-Beta adoption, interop & real-world polish | post-Beta | in progress | Open: [`R17.2`](#r172-downstream-vector-and-document-export-interoperability), [`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) (external QA), [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance), [`R17.9`](#r179-word-and-powerpoint-export)–[`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) (office export, undo grouping). Archived: [`r17.md`](history/roadmap/r17.md). |
-| **R23** Analytical, statistical, regression & formula breadth | Deferred | done (active scope) | Headless `L0`–`L5` and high-frequency desktop GUI complete (`R23.1`–`R23.6` archived in [`r23.md`](history/roadmap/r23.md)); remaining niche `R23.3`–`R23.6` desktop GUI forms deferred. |
-| **R24** Advanced graph formatting, layouts & visual audit | post-Beta (deferred) | todo | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta). |
-| **R25** Imported analysis live recompute & interop accuracy | post-Beta | in progress | `R25.1`–`R25.4`, `R25.6` archived ([`r25.md`](history/roadmap/r25.md); `15` verified designs). Open: [`R25.5`](#r255-probe-set-e-external-verification-for-data-only-archive-export-post-beta) (Probe Set E external check of the `.prism` writer). |
-| **R26** Modern statistical methods | post-Beta (non-blocking) | in progress | Open: [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests) (negative binomial GLM, TOST, RMST, Brunner–Munzel, bootstrap CIs, *t*-test Bayes factors), [`R26.9`](#r269-newcombe-score-interval-for-the-roc-auc)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models) (AUC score CI, REML AR(1) covariance); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) (bootstrap estimation plots). Archived: [`r26.md`](history/roadmap/r26.md) ([`R26.8`](history/roadmap/r26.md#r268-complete-the-standard-p-value-adjustment-set)). |
+| **Desktop usability & docs finish** | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3), [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) | `R10.45` needs `R10.44` | Current focus |
+| **Desktop & engine maintainability** | [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) | `R16.23` Stage 3 coordinates with `R16.22` | Current focus |
+| **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) | Independent | Current focus |
+| **Modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests), [`R26.9`](#r269-newcombe-score-interval-for-the-roc-auc)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | `R26.7` needs `R26.5` | Current focus |
+| **1.0 signing, QA & MCP publish** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | Next public release for `R14.5`; Windows/Linux desktops for `R10.24` | **1.0 gate** |
+| **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R10.13`, `R10.24` | Separate channel |
+| **Community translation sign-off** | [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`14` `[Draft]` LTR/CJK locales; `ar`/`he` RTL unlikely) | Native-speaker volunteers | Ongoing (non-blocking) |
+| **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
-**Gate summary:**
-- **Alpha:** Released 2026-11-17 as [`v0.1.0-alpha.1`](https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-alpha.1).
-- **Beta:** Released 2026-11-30 as [`v0.1.0-beta.1`](https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.1) (Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), compatibility baseline captured in [`R14.8`](history/roadmap/r14.md#r148-capture-a-beta-compatibility-baseline)). All Beta gates are complete. Desktop RTL (`ar`/`he`) support is **unlikely** and unscheduled.
-- **1.0:** Recorded desktop & README walkthroughs ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)), Windows/Linux smoke & VM QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening)), native-speaker review of shipped LTR/CJK `[Draft]` translations ([`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)), and Windows Authenticode signing ([`R8.11`](#r811-windows-authenticode-signing-after-beta)).
+**Release gates:** **Alpha** (`v0.1.0-alpha.1`) and **Beta** (`v0.1.0-beta.1`) are complete. **1.0** requires Windows Authenticode signing ([`R8.11`](#r811-windows-authenticode-signing-after-beta)), cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), a representative macOS manual walkthrough & first-time README check ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)), and MCP Registry publication ([`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta)). Legacy `G1`–`G14`, `Slice 0`, `S1`–`S2`, `M0`–`M8+`, and `#known-defects` records live in [`history/legacy-ids-and-defects.md`](history/legacy-ids-and-defects.md).
 
 ---
 
-## R8 Desktop & WebAssembly live shell, localization & `1.0` hardening
-
-### R8.5 Cross-OS hardware, CJK/RTL desktop QA & installer/signing hardening
-Owner: open · Status: in progress · Was: G13, M7 (**1.0**)
-
-Windows MSIX/Store lives in [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution); Apple signing in [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline); Windows Authenticode signing in [`R8.11`](#r811-windows-authenticode-signing-after-beta).
-
-- [x] Verified local macOS universal `.dmg` packaging/validation (`plutil`, `codesign`, `verify.sh`, `check-app-specific.sh`), keyless Sigstore build-provenance attestations, and active `Release tags` / immutable-releases GitHub settings (2026-11-18).
-- [ ] Complete Windows VM and Linux X11/Wayland VM (AppImage) QA runs. FreeBSD is Tier 2 CLI-only.
-
-### R8.9 Windows MSIX packaging & Microsoft Store distribution
-Owner: maintainers · Status: in progress · Was: Windows distribution planning (2026-11-16)
-
-Separate Store channel (not a **1.0** gate). Store identity (`JakobSture.CurveBook`, `packaging/windows/store-identity.json`) is registered, hosted x64 Store package construction passed ([run `44301984148`](https://github.com/HauserGroup/curvebook/actions/runs/44301984148)), and [`docs/privacy.html`](privacy.html) is ready locally; builds/checks run on GitHub-hosted Windows runners.
-
-- [x] Documented Store vs. self-signing ([`windows-signing.md`](release/windows-signing.md)), recorded Partner Center identity, verified hosted x64 Store MSIX construction (`MakeAppx` in run `44301984148`), and wrote [`privacy.html`](privacy.html).
-- [ ] Finish Rust `xtask` MSIX packaging (`curvebook-platform` bounded subprocesses & atomic writes) for all supported architectures and optional bundle, staging desktop + CLI binaries, attributed icons, and licence notices without bundled fonts while keeping MSI outputs intact (`cargo xtask msix` and the x64 `Windows Store package` workflow are in place; additional architecture builds and bundling remain to verify/complete).
-- [ ] Finalize the desktop package manifest with Partner Center identity, stable publisher, Store-compatible version mapping, document associations, and a tested CLI execution alias for MCP clients (keeping dev identity separate).
-- [ ] Add opt-in test self-signing mode alongside Store-submission mode (manual `workflow_dispatch` Windows job creating an ephemeral runner cert, trusting only the public `.cer` for that disposable session, and uploading packages/public `.cer`/thumbprint/reports with no private keys published).
-- [ ] Verify MSIX on GitHub-hosted Windows runners (manifest, signature/publisher, install/launch, CLI/MCP, open/save/export, upgrade/uninstall, MSI coexistence, app data outside read-only package dir, and WACK where supported), noting runner limitations and arranging remote interactive QA for visual/hardware checks.
-- [ ] Add MSIX build/validation artefacts, checksums, and browser-dispatch download instructions to release CI (zero telemetry/egress; Store delivers updates; test signing kept separate from public releases).
-- [ ] Complete Partner Center registration, listing/screenshots/privacy disclosures, certification submission, and record the published Store URL and a verified Store update (maintainer action).
-
-### R8.11 Windows Authenticode signing (after Beta)
-Owner: maintainers · Status: in progress · Was: split from `R8.10` 2026-11-18 · Depends on: maintainer Windows signing account; [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) · Gate: **1.0** · Est. note: 4–8 h + account setup
-
-Beta ships unsigned Windows installers (no `WINDOWS_CERTIFICATE*` / `AZURE_*` secrets exist yet).
-
-- [x] Guarded Windows signing steps in [`.github/workflows/release.yml`](../.github/workflows/release.yml) with `github.event_name != 'schedule'` (2026-11-18).
-- [ ] Create the protected `release` environment with required reviewers and move Apple + Windows signing credentials into it (never repository-wide secrets; deferred from Beta while all collaborators are admins). *(from R8.10)*
-- [ ] Maintainer: set up Windows code signing (Azure Trusted Signing or CA cert with hardware/cloud-held key; prefer OIDC scoped to the `release` environment over stored secrets) and wire the `windows` job to use that environment for non-scheduled, non-Alpha runs.
-- [ ] Authenticode-sign `curvebook.exe`, `curvebook-cli.exe`, and every `.msi` (`x64`, `arm64`) with RFC 3161 timestamps, verify every signature in CI (`signtool verify /pa` or `Get-AuthenticodeSignature`), and fail closed when credentials are missing on non-Alpha runs.
-- [ ] Verify on clean Windows 11 `x64`/`arm64` machines (`R8.5` VMs) that the signed `.msi` shows the CurveBook publisher, record SmartScreen/Smart App Control behaviour, and update [`releasing.md`](release/releasing.md), [`get-started.md`](reference/get-started.md), and the release-notes template.
-
-### R8.12 Desktop RTL GUI mirroring & native-speaker translation review (1.0 gate)
-Owner: open · Status: todo · Was: localization & GUI spec audit 2026-11-24; RTL scope revised 2026-11-27 · Depends on: [`R15.5`](history/roadmap/r15.md#r155-default-desktop-egui-cutover-screenshot-refresh-and-beta-readiness) (done) · Gate: **1.0** · Est. note: external native-speaker review
-
-**RTL scope note (2026-11-27):** Arabic (`ar`) and Hebrew (`he`) desktop GUI mirroring (along with `fa`/`ur`) is **unlikely** and unscheduled; existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback in `normalize_beta_gui_locale`. The active **1.0** gate is native-speaker sign-off of the `14` shipped non-English LTR/CJK `[Draft]` locales.
-
-- [ ] Complete native-speaker review of the `14` shipped non-English LTR/CJK `[Draft]` locales in `catalog.tsv` (`de`, `es`, `fr`, `it`, `nl`, `pl`, `pt-BR`, `ru`, `tr`, `da`, `ja`, `ko`, `zh-CN`, `zh-TW`), apply terminology/scientific-register fixes, and remove `[Draft]` markers as each locale is signed off.
-- [ ] Update [`docs/evidence/localization.md`](evidence/localization.md) and [`docs/reference/troubleshooting.md`](reference/troubleshooting.md) as each locale clears review (keeping the explicit note that `ar`/`he` RTL desktop GUI support is unlikely / unscheduled).
-
----
-
-## R9 Post-parity scientific quality-of-life suite
-
-Deferred items are unscheduled; existing persisted-file compatibility remains supported ([`qol-enhancements.md`](planning/qol-enhancements.md)).
-
-### R9.10 Zero-install client-side WASM viewer & virtual workspace folder (`QOL-10`)
-Owner: maintainers · Status: deferred · Was: QOL-10, M8+ · Scheduling: no milestone assigned
-
-- Existing `VirtualWorkspaceFolder` code remains supported; further collaborator-viewer and folder-workspace QoL work is deferred.
-
-### R9.11 Unpacked Git-friendly `.curvebook.d/` directory & checkpoints (`QOL-11`)
-Owner: maintainers · Status: deferred · Was: QOL-11, M8+ · Scheduling: no milestone assigned
-
-- Existing `.curvebook.d/` I/O and named checkpoints remain supported; revisit only with evidence from labs using Git (comparing in-place directory editing against snapshot export from `.curvebook` archives).
-
----
-
-## R10 Human-operable GUI & 50-workflow human completion
-
-Automated five-stage completion of all `65` reference workflows (`WF-01`–`WF-65`), desktop import/export gaps (`R10.29`–`R10.30`), graph/image/gallery/linked-region parity fixes (`R10.31`), `.pzfx`/`.prism` naming (`R10.34`), Portfolio Gallery (`R10.35`), Navigator rail icons (`R10.36`), and desktop workflow simplification (`R10.37`–`R10.42`) are **done** and archived in [`history/roadmap/r10.md`](history/roadmap/r10.md).
-
-**Binding rules:** (1) A step counts only when driven by raw pointer, wheel, keyboard, or IME events against drawn widgets (`EguiHumanPathDriver` or physical OS input; [pitfalls §6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)). (2) All wording, icons, and styling are original (`xtask {brands,cleanroom,assets}`); lowercase `".pzfx files"` and `".prism files"` are explicitly allowed and preferred (`AGENTS.md` §1).
-
-### R10.13 Human-operable 50-workflow acceptance & manual QA
-Owner: maintainers · Status: in progress · Was: Human-GUI audit 2026-11-15 · Est. note: 50–80 h · Depends on: [`R10.25`](history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate), [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) · Gate: **1.0**
-
-- [x] Automated `human_wf_*` suites (`65 / 65` five-stage complete), screenshot baselines (`cargo xtask screenshots --check`), and [`gui-workflows.md`](gui-workflows.md) §6.2 evidence table are complete and enforced by `cargo xtask status`.
-- [ ] **Desktop (1.0):** Run and record a walkthrough of all 65 workflows (`WF-01`–`WF-65`, plus kinetic microplate/AUC spot-checks from [`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping)) on the signed macOS RC build ([`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline)) using computer-use mouse/screen or a manual human (never `--control`, MCP, `--event-script`, or `dispatch_gui_action`), including real native open/save/export dialogs and system clipboard. Begin by importing a workbook, editing a dose-response measurement, inspecting the updated fit, and exporting a figure ([`R10.37`](history/roadmap/r10.md#r1037-simplify-the-core-desktop-workflow)). File defects against new `R10` items; **1.0** ships only when every workflow completes.
-- [ ] **README first-time reader (1.0, from [`R0.27`](history/roadmap/r0.md#r027-user-first-readme-overhaul-beta-gate)):** Record a walkthrough of [`README.md`](../README.md) by a first-time reader who is not a developer.
-
-### R10.24 Windows & Linux desktop GUI smoke QA (1.0 gate)
-Owner: maintainers · Status: in progress · Was: Beta GUI scope review 2026-11-18 · Est. note: 12–24 h + Windows/Linux desktops · Depends on: [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline), [`R10.23`](history/roadmap/r10.md#r1023-close-the-remaining-desktop-gui-gaps-beta-gate) (done), [`R15.5`](history/roadmap/r15.md#r155-default-desktop-egui-cutover-screenshot-refresh-and-beta-readiness) (done) · Gate: **1.0**
-
-- [x] Defined the smoke walkthrough in [`desktop-smoke-qa.md`](release/desktop-smoke-qa.md) and scoped FreeBSD as Tier 2 CLI-only (2026-11-18).
-- [ ] **Windows 11:** run on `x64` from the unsigned `.msi` (record the SmartScreen prompt for release notes) at 100% and 200% scaling, and on `arm64` where hardware is available.
-- [ ] **Linux `x86_64`:** run from the AppImage in Wayland and X11 sessions using the XDG file-chooser portal at 1x and 2x scaling.
-- [ ] **Idle CPU/GPU sanity check (from archived [`R17.3`](history/roadmap/r17.md#r173-real-hardware-idle-power-and-large-project-responsiveness-pass)):** while idle with a project open on Windows (Task Manager) and Linux (`powertop` / system monitor), confirm CPU/GPU draw settles near zero.
-- [ ] Execute via computer-use or manual human on real/virtual desktops (hosted runners have no interactive session; semantic harnesses do not count per [pitfalls §6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)), record OS/build/results in [`STATUS.md`](STATUS.md), and file regressions against new `R10` items.
-
-### R10.32 Desktop workbench authoring, Welcome Hub, Paste Transpose & sheet-lifecycle ergonomics
-Owner: open · Status: in progress · Was: desktop workbench spec audit 2026-11-24 · Depends on: none · Gate: post-Beta · Est. note: 16–28 h
-
-- [x] **Slice 1:** inline `welcome.sample.error` handling, Floating Notes authoring commands/UI/tutorial notes (`sheet.{add,update,delete}FloatingNote`), one-click `Edit › Paste Transpose` (`table.pasteTranspose`) & interactive row sorting (`table.sortRows`), `Clone a Graph` `override_replicates`, synced `docs/commands.md`/`ui_catalog.rs`/16-locale strings, and `EguiHumanPathDriver` coverage.
-- [x] **Cascading auto-title rename propagation (Slice 2a):** `run_sheet_rename` (`crates/engine/src/cmd/sheet.rs`) propagates renames to linked auto-titled `ResultSheet` and `GraphSheet` titles while preserving user-edited `custom_title`s and custom graph titles, with atomic undo.
-- [ ] **Layout placeholder frame on graph delete (Slice 2b, deferred):** replace hard `Conflict` rejection when deleting a `GraphSheet` embedded on a `LayoutSheet` with an unassigned placeholder frame on the layout.
-- [x] **Recent files and folders (Slice 3):** persist recently used files and folders in `preferences.json` (`RecentItemsPreferences`), display and clear them in **Open a File** (`welcome_hub.rs`), sync across desktop windows, and cover with `EguiHumanPathDriver` + persistence tests and `16`-locale `catalog.tsv` entries (`R10.37` owns Welcome entry points; extra clone-source tabs and curated portfolio projects are out of scope).
-
-### R10.33 Advanced Import/Paste Special live-link persistence & Export Figure options
-Owner: open · Status: in progress · Was: import/export spec audit 2026-11-24 · Depends on: [`R10.29`](history/roadmap/r10.md#r1029-desktop-import-and-export-gaps-beta-gate) (done) · Gate: post-Beta · Est. note: 14–22 h
-
-- [ ] Persist `missing_sentinels`, `filter_pattern`, `ByRows` (`values_per_row` + `wrap_after_rows` for 96/384-well plate reshapes), and `ByColumns` stacking in `ImportFilterSpec` / `ImportPlacementSpec` (`crates/doc/src/links.rs`, `crates/transform/src/import.rs`) so block/plate reshapes work on live-linked imports as well as static pastes.
-- [ ] Add `skipRowsUntil`, `skipRowsAfter`, `skipEveryRowWhere` (row omission vs exclusion), `decimateCols`, `renameTableMode` (`imported_filename` / `fromSourceRow1Based`), `<Info>...</Info>` / `<Notes>...</Notes>` tag and explicit row-range extraction in `ImportWizard` (`crates/ui-egui/src/egui_shell/import_wizard.rs`), and optional OS file-watcher refresh (`autoUpdateOnChange`) for `LinkSource::ExternalDelimitedFile`.
-- [ ] Complete `Export Figure` options (`crates/ui-egui/src/egui_shell/app_modals.rs`, `crates/render/`): `Grayscale` and `1-bit Monochrome` color spaces, `JPG` and `BMP` raster output options, `Save as default`, and `Open folder after export` *(alpha-channel `transparent_bg` export for SVG/PNG/TIFF landed locally)*.
-
-*(Completed desktop workflow simplification and usability-guideline items `R10.37`–`R10.43` are archived in [`history/roadmap/r10.md`](history/roadmap/r10.md#r1037-simplify-the-core-desktop-workflow).)*
+## Current focus — Desktop usability, docs & undo polish
 
 ### R10.44 Settings-first Analyze flow (usability U3)
 Owner: open · Status: todo · Was: U3 scoping 2026-12-01 (first inspection: U3 **Not met**) · Depends on: [`R10.43`](history/roadmap/r10.md#r1043-inspection-based-usability-guidelines) (done) · Gate: none · Est. note: 8–12 h
 
-**Decision (maintainer, 2026-12-01): settings-first.** Every Analyze entry opens its pre-filled parameters dialog, and nothing is created until the user commits it. Today only **Fit a dose–response curve** works this way (`should_defer_nonlinear_create`); every other entry runs immediately on catalog defaults. Run-first was rejected.
+**Decision (maintainer, 2026-12-01): settings-first.** Every Analyze entry opens its pre-filled parameters dialog, and nothing is created until the user commits it. Today only **Nonlinear Regression (Curve Fit)** works this way (`should_defer_nonlinear_create`); every other entry runs immediately on catalog defaults. Run-first was rejected.
 
 **Scope:** `egui_shell/dialog_actions.rs` (`should_defer_nonlinear_create`, `stage_pending_nonlinear_create`), `dialogs_canvas/edit_params.rs` (`commit_intent`), the control-API copy in `control_io/host_routing.rs`, and the tests they affect.
 
@@ -161,117 +57,28 @@ Owner: open · Status: todo · Was: U3 scoping 2026-12-01 · Depends on: [`R10.4
 - [ ] Add the builder (compact and wide layouts, keeping `modal.ok` / `modal.apply` / `modal.cancel` widget IDs), move the four dialogs onto it, and retire `fit.commit.create`, `fit.commit.update`, and `anova.update_analysis` with their locale strings.
 - [ ] Add one test that restricts these four footers to the agreed labels; verify `ci quick` and `i18n-report`.
 
-### R10.46 Consistent labels for analyses and commands (usability U3, U10)
-Owner: maintainers · Status: done · Was: U3/U10 scoping 2026-12-01 · Depends on: none · Gate: none · Est. note: 10–16 h
-
-**Scope:** label text only, no behaviour: `dialogs_canvas/analysis_catalog.rs` labels, `menus/ui_commands.rs` and engine command labels, `catalog.tsv` (16 locales, one translation pass), `menus/tooltips.rs`, regenerated `ui_catalog.rs` and `docs/commands.md`, and the manual pages that quote changed labels.
-
-- [x] Record the rule in [`design-language.md`](design-language.md) §4: Title Case for menu items, commands, buttons, and Analyze entries; Analyze entries as noun phrases (method lists in parentheses stay, since they help people find entries); one dash rule for eponyms (Kaplan–Meier, Brown–Forsythe, Passing–Bablok, Holm–Šídák).
-- [x] Apply it to the Analyze entries (for example **Fit a dose–response curve** → **Nonlinear Regression (Curve Fit)** with dose-response search keywords kept; **Linear regression** → **Linear Regression**).
-- [x] One name per concept: **Change Analysis Parameters** (replacing "Edit Analysis Parameters" and the stale `Cmd+T` fallback and remediation text), **Format Inspector**, one label for **Align Plot/Panel Origins**, one **Methods Report** verb, and one **File › Export** naming pattern.
-- [x] Shorten command labels longer than four words where meaning survives (for example **Color Vision Preview**, **Change Graph Type**, **Canvas Preset**), and move the hard-coded option labels in `stat_anova_modal.rs` into `catalog.tsv`, one label per method.
-- [x] Extend `r15_shell_suite/r15_8_curated_menus.rs` with a Title Case check; verify `ui-commands --check`, `commands --check`, `i18n-report`, and `docs-site --check`.
-
-### R10.47 Draw fits on their linked graph (usability U5, U8)
-Owner: maintainers · Status: done · Was: U5/U8 scoping 2026-12-01 (first inspection: U5 **Not met**) · Depends on: [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3) · Gate: none · Est. note: 6–10 h
-
-**Problem.** A fitted curve is never drawn on its linked graph; the only route is **Format › Data › Advanced › Regression Overlay**, four extra actions on the most common task. The survival number-at-risk table has no control in the Format Inspector.
-
-**Scope:** the Analyze commit in `egui_shell/dialog_actions.rs` and the Data tab in `trailing_studio/graph_inspector/data_tab.rs`.
-
-- [x] When an overlay-compatible fit is committed and its source table has a linked XY graph without an overlay, add `graph.setRegressionOverlay` (with confidence band) to the same atomic batch, so one **Undo** removes both. GUI path only.
-- [x] Show **Regression Overlay** on the main **Data** tab instead of under **Advanced**, and add a **Number at Risk** toggle there for survival graphs (existing `survival_number_at_risk`).
-- [x] Cover both with `WorkflowRun` tests, then drop the attach step from [`desktop-gui.md`](reference/desktop-gui.md) and the [dose-response guide](reference/workflows/dose-response-curve-ec50.md).
-
-### R10.48 Show what to do when something fails (usability U7)
-Owner: maintainers · Status: done · Was: U7 scoping 2026-12-01 (first inspection: **Partly met**) · Depends on: none · Gate: none · Est. note: 4–6 h
-
-**Problem.** A failed GUI action shows a red toast with the message only; the engine's `remediation` text never reaches the GUI, the toast's **Copy** and **×** strings are hard-coded English, and later errors in a batch are dropped.
-
-**Scope:** the status toast (`apps/curvebook/src/gui_window.rs`, `render_status_banner_toast`) and first-error collection in `egui_shell/intents/mod.rs`.
-
-- [x] Carry `remediation` with the first error and show it under the message; add "and N more" when a batch had several failures; move the toast strings into `catalog.tsv`.
-- [x] Verify with a host test and `i18n-report`.
-
-### R10.49 Explain multiple-comparison and confidence-interval choices (usability U2)
-Owner: maintainers · Status: done · Was: U2 scoping 2026-12-01 · Depends on: [`R10.46`](#r1046-consistent-labels-for-analyses-and-commands-usability-u3-u10) (final option labels) · Gate: none · Est. note: 4–8 h
-
-**Scope:** the **Multiple Comparisons** tab of `stat_anova_modal.rs` and the confidence-interval choices on the **Output** tab of `fit_modal.rs`.
-
-- [x] Add one-line hover help to each choice, worded from [`analyses.md`](reference/analyses.md) and [`fitting.md`](reference/fitting.md), with 16-locale strings; verify `i18n-report`.
-
-### R10.50 Check manual menu paths against the app (usability U12, U9)
-Owner: maintainers · Status: done · Was: U12/U9 scoping 2026-12-01 (first inspection: both **Partly met**) · Depends on: none · Gate: none · Est. note: 6–10 h
-
-**Problem.** The manual drifted from the app unnoticed; the 2026-12-01 guide review found wrong menu paths, tabs, or shortcuts in every workflow guide.
-
-**Scope:** one test in the `ui-egui` shell suite plus the manual fixes it forces.
-
-- [x] Add a test that extracts every bold menu path (**A › B › C**) from `docs/reference/**/*.md` and checks it against the headless-built curated menu tree, failing on paths that do not exist (`manual_bold_menu_paths_match_curated_menu_tree` in `crates/ui-egui/tests/r15_shell_suite/manual_menu_paths.rs`). No new `xtask` subcommand.
-- [x] Fix the mismatches it finds (40 bold menu-path mismatches across `docs/reference/**/*.md`), and record the U1–U12 ratings and U9 key-task action counts in a dated [`docs/evidence/usability-review.md`](evidence/usability-review.md).
-
-Not scheduled (each would sprawl or needs its own decision): changing statistical defaults (a `D1`-reviewed item under U5); remembering the last Welcome table setup (needs a `preferences.json` schema migration); a sweep adding `remediation` to every engine error or rerouting every discarded result in `egui_shell/` (handled incrementally by the U7 review rule in [`design-language.md` §8](design-language.md#8-usability-guidelines)); footers of non-analysis dialogs.
-
----
-
-## R11 Usable browser app
-
-**Parked (`2026-11-27`).** Browser delivery and parity have no release milestone. The current host is a strict-CSP WebAssembly placeholder while core `wasm32-unknown-unknown` support and on-demand `cargo xtask wasm` checks continue.
-
-See the [parked implementation and QA proposal](history/roadmap/r11.md) for `R11.1`–`R11.11`.
-
----
-
-## R12 User documentation
-
-**Rules:** `cargo run -p xtask --features docs-site -- docs-site` renders `docs/reference/` and typed registries into a script-free static HTML manual staged purely in CI (gitignored `target/docs-manual/` -> `_site/manual/`; [`R12.10`](history/roadmap/r12.md#r1210-generate-manual-html-purely-in-ci), [`R21.4`](history/roadmap/r21.md#r214-reduce-documentation-footprint-audit-bloat-and-generated-files)). Document desktop GUI paths only once covered by a passing five-stage `WorkflowRun` or `R10.30` test ([pitfalls §6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)), and prefer lowercase `".pzfx files"` / `".prism files"` (`AGENTS.md` §1).
-
 ### R12.15 Tutorial-first desktop getting-started page and tutorial writing rule
-Owner: open · Status: in progress (tutorial, writing rules, and workflow guides landed in `ace4869`; screenshots and **File › Save** test open) · Was: Maintainer request 2026-12-01 ("reads unnaturally and not at all pedagogical") · Depends on: [`R12.2`](history/roadmap/r12.md#r122-example-workflow-guides), [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide) (done) · Gate: none
+Owner: open · Status: in progress (tutorial, writing rules, and workflow guides landed in `ace4869`; screenshots and **File › Save** test open) · Was: Maintainer request 2026-12-01 · Depends on: [`R12.2`](history/roadmap/r12.md#r122-example-workflow-guides), [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide) (done) · Gate: none
 
 - [x] Add evidence-based page-type and tutorial rules (T1–T11, with citations) to [`extending.md` § Writing a tutorial](extending.md#writing-a-tutorial).
-- [x] Rewrite [`desktop-gui.md`](reference/desktop-gui.md) as a single-dataset tutorial (create XY table → paste → 4PL fit → exclude an outlier → attach curve → export PDF) whose steps cite passing `WorkflowRun` tests and whose expected values come from an engine run of the page dataset; retitle it in the manual sitemap and update inbound link text.
+- [x] Rewrite [`desktop-gui.md`](reference/desktop-gui.md) as a single-dataset tutorial (create XY table → paste → 4PL fit → exclude an outlier → export PDF) whose steps cite passing `WorkflowRun` tests and whose expected values come from an engine run of the page dataset; retitle it in the manual sitemap and update inbound link text.
 - [x] Apply the how-to rules (T4, T7, T10) to the five [`workflows/`](reference/workflows/) guides: goal plus prerequisites, small action-plus-result steps, on-screen labels checked against the UI source, each step citing its `WorkflowRun` test, and steps no test performs removed (CLI/MCP sections and datasets unchanged).
 - [ ] Add cropped per-step screenshots (rule T8) via `cargo xtask screenshots`.
 - [ ] Add a human-path test for **File › Save** so the tutorial can teach saving directly (today it links to [`files.md`](reference/files.md)).
 
-*(Completed items `R12.1`–`R12.14` and [`R12.16`](history/roadmap/r12.md#r1216-symptom-first-troubleshooting-and-a-fuller-release-notes-template) are archived in [`history/roadmap/r12.md`](history/roadmap/r12.md).)*
+### R17.10 Group repeated small edits into one undo step
+Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: none (post-Beta) · Est. note: 4–8 h
+
+Drags and typed values already save once per gesture, and multi-step commands collapse through `Session::execute_atomic_group`. The gap is controls that save on every key press or click, so a burst of small nudges leaves one undo step per press.
+
+- [ ] Fix [HauserGroup/curvebook#125](https://github.com/HauserGroup/curvebook/issues/125): arrow keys on number spinners (`handle_chip_keyboard` in `crates/ui-egui/src/egui_shell/unit_spinners.rs`) show each step immediately but save once, on `Enter`, focus loss, or a short pause. A pending value must still be saved, never dropped, when the panel closes or the selection changes.
+- [ ] Check the desktop GUI for other controls that save on every press or click (steppers, +/− buttons, keyboard moves of annotations or layout items) and buffer them the same way. List what was found and changed in the PR.
+- [ ] Test through a human-path test: several presses, then one Undo restores the original value and one Redo restores the final value.
+- Out of scope (decided 2026-12-01): time-window grouping inside the engine undo stack. Its interactions with redo, save state, crash-recovery replay, and MCP/CLI callers carry too much risk for the gain.
 
 ---
 
-## R14 Releases & distribution
-
-Completed release and distribution items (`R14.1`–`R14.4`, `R14.6`–`R14.8`) are archived in [`history/roadmap/r14.md`](history/roadmap/r14.md).
-
-### R14.5 MCP Bundle (`.mcpb`) and MCP Registry listing (post-Beta)
-Owner: maintainers · Status: in progress (packaging, release-scan, and registry metadata landed; post-release publish & client verification open) · Was: Maintainer request 2026-11-24 · Depends on: [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) · Gate: post-Beta · Est. note: 4–6 h
-
-- [x] Add an `.mcpb` packaging template (`manifest.json` with `server.type: "binary"`, `args: ["mcp", "--workdir", "${user_config.workdir}"]`, `user_config` directory picker, attributed icon) and build per-platform `.mcpb` archives in `release.yml` reusing signed platform CLI binaries.
-- [x] Extend `cargo xtask release-scan`, `SHA256SUMS.txt`, and Sigstore attestations to unpack, verify, and attest `.mcpb` ZIPs.
-- [x] Add `server.json` discovery metadata (`packaging/mcpb/server.json.in`, rendered from a release's `SHA256SUMS.txt`) and document one-click install in [`mcp-for-beginners.md`](mcp-for-beginners.md).
-- [ ] After the next public release, publish to the official MCP Registry and verify end-to-end in a desktop MCP client on macOS, Windows, and Linux.
-  - Publish only once the GitHub Release is public, never a draft (procedure also in [`releasing.md`](release/releasing.md)):
-    ```sh
-    brew install mcp-publisher
-    # Download SHA256SUMS.txt from the published GitHub Release, then render server.json:
-    python3 packaging/mcpb/render-server-json.py \
-      --version <version> \
-      --checksums SHA256SUMS.txt \
-      --output server.json
-    mcp-publisher validate
-    mcp-publisher login github
-    mcp-publisher publish
-    # Verify live listing:
-    curl -s "https://registry.modelcontextprotocol.io/v0.1/servers?search=curvebook"
-    ```
-  - To use the `org.curvebook/curvebook` namespace instead of the default `io.github.HauserGroup/curvebook`, pass `--namespace org.curvebook/curvebook` and authenticate with `mcp-publisher login dns` or `mcp-publisher login http`.
-  - Tick this box and mark `R14.5` done once end-to-end client verification and the registry listing are live.
-
----
-
-## R16 Core- and GUI-crate maintainability (no gate)
-
-Completed maintainability items (`R16.1`–`R16.21`, including `R16.1` optional Tier 2 deferral notes) are archived in [`history/roadmap/r16.md`](history/roadmap/r16.md).
+## Current focus — Codebase maintainability
 
 ### R16.22 Typed engine command enum and in-process execution path
 Owner: open · Status: todo · Was: Maintainability follow-up 2026-12-01 ([#111](https://github.com/HauserGroup/curvebook/issues/111)) · Depends on: [`R16.4`](history/roadmap/r16.md#r164-typed-engine-command-parameters-wire-compatible), [`R16.5`](history/roadmap/r16.md#r165-retire-duplicate-parameter-spellings-after-the-egui-cutover), [`R16.20`](history/roadmap/r16.md#r1620-apply-graph-presets-through-one-engine-path) (done) · Gate: none
@@ -295,21 +102,7 @@ Owner: open · Status: todo · Was: Maintainability follow-up 2026-12-01 · Depe
 
 ---
 
-## R17 Post-Beta adoption, interoperability & real-world polish
-
-Completed items (`R17.1`, `R17.3`, `R17.5`–`R17.7`) are archived in [`history/roadmap/r17.md`](history/roadmap/r17.md).
-
-### R17.2 Downstream vector and document export interoperability
-Owner: open · Status: in progress · Was: post-Beta prioritization 2026-11-23 · Gate: post-Beta
-
-- [x] Verified SVG/PDF/EMF/PNG/TIFF locally across Inkscape, Poppler, Ghostscript, `pdflatex`, and `sips`; shipped slide-friendly clipboard copy (`407c855`, folded into ordinary Copy `edit.copy` in [`R10.42`](history/roadmap/r10.md#r1042-make-ordinary-copy-work-for-figures); [`evidence/r17-2-export-interop.md`](evidence/r17-2-export-interop.md)).
-- [ ] Verify exported figures and native vector/bitmap clipboard paste interactively in Adobe Illustrator, Microsoft Word, and Microsoft PowerPoint on macOS and Windows.
-
-### R17.4 Live-LLM MCP usability trials and ergonomics fixes
-Owner: open · Status: in progress · Was: post-Beta prioritization 2026-11-23 · Gate: post-Beta
-
-- [x] Ran scripted live stdio JSON-RPC workflows, compacted MCP responses/schemas, refreshed MCP docs (`82d9243`), and added regression coverage (`a06addb`, [`evidence/r17-4-mcp-usability.md`](evidence/r17-4-mcp-usability.md)).
-- [ ] Run interactive live-LLM trials inside external GUI MCP client hosts (Claude Desktop, Cursor, Codex GUI integrations).
+## Current focus — Lab & office interoperability
 
 ### R17.8 Import OpenReadout plate reads with well provenance
 Owner: open · Status: todo · Depends on: [`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) (done) · Gate: none (post-Beta)
@@ -332,69 +125,20 @@ Scientists move figures and results into manuscripts and slide decks. Today that
 - [ ] **Documents (`.docx`).** Export selected figures with numbered captions, results sheets as native Word tables, and the methods paragraph from `methods_report.rs` as ordinary paragraphs. Keep the styling plain so it adopts the journal or lab template it is pasted into.
 - [ ] **Build it in pure Rust from the public spec.** Write the minimal package parts from ECMA-376 (Office Open XML) using the existing ZIP writer (`crates/format/src/zip.rs`). Don't base templates on files saved by office applications. Keep output deterministic (fixed timestamps and part order, so the same project gives byte-identical files), keep the writer `wasm32`-clean, and save through `curvebook-platform` atomic writes. Figures stay pictures; editable native office charts are out of scope.
 - [ ] **Engine first, then GUI.** Add `export` commands per [`command-ids.md`](command-ids.md) with typed errors for empty selections and oversized output, regenerate `docs/commands.md` and the schemas, then add File ▸ Export entries and extend an export human-path workflow test.
-- [ ] **Verify.** Test that every required part, content type, and relationship is present and well-formed, that output is byte-identical across runs, and that the existing ZIP reader opens it. Smoke-test locally in LibreOffice, Word, and PowerPoint and record the results under `docs/evidence/`; the interactive office-application checks can share a session with [`R17.2`](#r172-downstream-vector-and-document-export-interoperability).
+- [ ] **Verify.** Test that every required part, content type, and relationship is present and well-formed, that output is byte-identical across runs, and that the existing ZIP reader opens it. Smoke-test locally in LibreOffice, Word, and PowerPoint (combining with the interactive clipboard paste check from archived [`R17.2`](history/roadmap/r17.md#r172-downstream-vector-and-document-export-interoperability)) and record results under `docs/evidence/`.
 
-### R17.10 Group repeated small edits into one undo step
-Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: none (post-Beta) · Est. note: 4–8 h
+### R10.33 Advanced Import/Paste Special live-link persistence & Export Figure options
+Owner: open · Status: in progress · Was: import/export spec audit 2026-11-24 · Depends on: [`R10.29`](history/roadmap/r10.md#r1029-desktop-import-and-export-gaps-beta-gate) (done) · Gate: post-Beta · Est. note: 14–22 h
 
-Drags and typed values already save once per gesture, and multi-step commands collapse through `Session::execute_atomic_group`. The gap is controls that save on every key press or click, so a burst of small nudges leaves one undo step per press.
-
-- [ ] Fix [HauserGroup/curvebook#125](https://github.com/HauserGroup/curvebook/issues/125): arrow keys on number spinners (`handle_chip_keyboard` in `crates/ui-egui/src/egui_shell/unit_spinners.rs`) show each step immediately but save once, on `Enter`, focus loss, or a short pause. A pending value must still be saved, never dropped, when the panel closes or the selection changes.
-- [ ] Check the desktop GUI for other controls that save on every press or click (steppers, +/− buttons, keyboard moves of annotations or layout items) and buffer them the same way. List what was found and changed in the PR.
-- [ ] Test through a human-path test: several presses, then one Undo restores the original value and one Redo restores the final value.
-- Out of scope (decided 2026-12-01): time-window grouping inside the engine undo stack. Its interactions with redo, save state, crash-recovery replay, and MCP/CLI callers carry too much risk for the gain.
+- [ ] Persist `missing_sentinels`, `filter_pattern`, `ByRows` (`values_per_row` + `wrap_after_rows` for 96/384-well plate reshapes), and `ByColumns` stacking in `ImportFilterSpec` / `ImportPlacementSpec` (`crates/doc/src/links.rs`, `crates/transform/src/import.rs`) so block/plate reshapes work on live-linked imports as well as static pastes.
+- [ ] Add `skipRowsUntil`, `skipRowsAfter`, `skipEveryRowWhere` (row omission vs exclusion), `decimateCols`, `renameTableMode` (`imported_filename` / `fromSourceRow1Based`), `<Info>...</Info>` / `<Notes>...</Notes>` tag and explicit row-range extraction in `ImportWizard` (`crates/ui-egui/src/egui_shell/import_wizard.rs`), and optional OS file-watcher refresh (`autoUpdateOnChange`) for `LinkSource::ExternalDelimitedFile`.
+- [ ] Complete `Export Figure` options (`crates/ui-egui/src/egui_shell/app_modals.rs`, `crates/render/`): `Grayscale` and `1-bit Monochrome` color spaces, `JPG` and `BMP` raster output options, `Save as default`, and `Open folder after export` *(alpha-channel `transparent_bg` export for SVG/PNG/TIFF landed locally)*.
 
 ---
 
-## R23 Analytical, statistical, regression & formula breadth (headless complete; remaining GUI deferred)
+## Current focus — Modern statistical methods (`R26`)
 
-**Done (active scope, `2026-12-01`):** All headless `L0`–`L5` math, `D1` oracles, CLI/MCP commands, `.prism`/`.pzfx` live recompute (`84ed032`), and high-frequency desktop GUI controls (`R23.1`–`R23.2`, `CurveCalculus`, `RowStatistics`, `FractionOfTotal`, 2-way RM ANOVA Geisser–Greenhouse/Huynh–Feldt sphericity, `LogRankSurvival` power; `c750756`, `f3d3a7f`) are complete and archived in [`history/roadmap/r23.md`](history/roadmap/r23.md). Remaining niche desktop GUI forms in `R23.3`–`R23.6` (extended `RemoveBaseline`/`Extract & Rearrange` options, contingency/column/chained Monte Carlo simulation, REML zero-variance & 3-way RM flags, consensus K-means/HClust/PCA depth options, GLM §5.4 & Cox PH extensions, relational constraints, User Equation Library browser, §6.2 `Plot a function`) are **deferred** until requested by Beta users and remain available via CLI, MCP, and `.prism`/`.pzfx` recompute.
-
----
-
-## R24 Advanced graph formatting, layouts & visual audit (post-Beta deferral)
-
-### R24.1 Advanced graph formatting, axes, scale bars, heatmaps & multivariate visuals (post-Beta)
-Owner: open · Status: todo · Was: reference-coverage audit 2026-11-26 (Cluster 1; deferred post-Beta) · Depends on: **Beta** release · Gate: post-Beta (deferred) · Est. note: 40–65 h
-
-- [ ] Extend `AxisSpec` and `Format Axes`: general reversed axis direction, hidden axes paired with L-shaped **Scale Bars**, `First tick` starting offset, independent axis show/hide, separate Major vs. Minor gridlines, tick length, tick prefix/suffix (with sign placement) & manual decimals, `"Show INSTEAD OF regular ticks"`, hooked `AdditionalTick` (`HookSource`), reference-line z-order (`over data`), Origin Placement presets (`Lower-Left/Right`, `Upper-Left/Right`, `Custom (X0, Y0)`), graph aspect presets (`Tall`/`Wide`/`Square`), and `Format Axes > Titles & Fonts`.
-- [ ] Extend `GraphSpec` and `Format Graph`: independent plot-area fill & axis color, custom user-defined named Color Schemes, bar/box/violin/shape fill patterns & hatching, per-dataset heterogeneous Grouped bar arrangements, custom bar baseline $\ne 0$, granular bar spacing %, bar/point value annotations, connecting-line `"gap at symbols"`, XY per-dataset row skipping, subset bulk editing (`Select Datasets…`), reset individual point formatting, independent canvas axis-length drag vs. proportional `Resize Graph`, multi-table compound graph UI (`SeriesSpec::source_sheet_id`), cross-file/recent-donor `ApplyStyleFrom`, and wiring dead visual fields (`ScatterAndLine::area_fill`, `KaplanMeierStep::show_all_points`, `Sheet::color_tag`).
-- [ ] Extend Heatmaps, Multivariate graphs, Survival & Post-hoc overlays: heatmap square-cell lock, cell borders, group-separator gaps, 3-stop diverging midpoint, `'×'` missing/excluded marker, and **2D categorical aggregation** (`Count`/`Mean`/`Median`/`SD`/`Sum`); MV bubble sizing modes (smallest-only/largest-only/categorical, clamp-vs-omit, 3-circle & combined fill+size legends, decoupled grouping & configurable CI level on Confidence Ellipses/Convex Hulls); MV categorical summary lines / error bars / before–after strips; `Format Number at Risk Table`; CLD outside-graph/direction/numeric modes; and `PairwiseBracketSpec` custom prefix & split asterisk/text sizes.
-
-### R24.2 Sheet freezing, figure layouts, printing & lab preferences (post-Beta)
-Owner: open · Status: todo · Was: reference-coverage audit 2026-11-26 (Cluster 6; deferred post-Beta) · Depends on: **Beta** release · Gate: post-Beta (deferred)
-
-- [ ] Scope snapshot freezing on result and graph sheets.
-- [ ] Improve figure layout with shared legends, bulk resize, panel and legend positioning, ruler guides, and reverse legend order.
-- [ ] Add paginated Data/Info/Results table printing, pure-black print mode, cell background highlighting, extended raster/vector export formats (CMYK TIFF, 8-bit indexed RGB / PackBits TIFF, Grayscale SVG, multi-page PDF batch bundling, export-time width scaling), and lab standardization (read-only locked teaching-lab prefs, shared lab templates and equation folders, and rich application defaults beyond `settings.md`).
-
-General-purpose drawing, Gallery contact sheets, and tiled poster printing are dropped. Reconsider applying a pipeline to populated tables or introducing a `.cbmethod` format only if labs report a gap after using templates and pipeline cloning under [`R10.37`](history/roadmap/r10.md#r1037-simplify-the-core-desktop-workflow).
-
-### R24.3 Workflow specification backlog & full visual parity audit (post-Beta)
-Owner: open · Status: todo · Was: reference-coverage audit 2026-11-26 (Cluster 7; deferred post-Beta) · Depends on: **Beta** release · Gate: post-Beta (deferred) · Est. note: 16–28 h
-
-- [ ] Write clean-room functional specifications for remaining un-specced Series 02–06 statistical/graphing workflows (including contingency `1/OR` + Row/Col/Total % sub-tables + $N > 1{,}000{,}000$ automatic Fisher-to-Chi-square fallback, and linear regression `ReplicateFitMode`).
-- [ ] Complete the full visual parity audit beyond the 13-frame pilot across desktop surfaces (`egui 0.37`), recording neutral clean-room findings and triaging any actionable regressions into follow-up items.
-
----
-
-## R25 Imported analysis live recompute & interop accuracy
-
-[`R25.1`](history/roadmap/r25.md#r251-promote-corpus-verified-imported-analyses-to-live-recompute-beta-gate) (**Beta**) promoted 10 corpus-verified `.prism` analysis designs to live recompute with transient disagreement warnings and snapshot fallback (`includeInteractionTerm: false` translates to `max_interaction_order = 1` and stays unpromoted). Follow-up issues `#71`–`#82` (`R25.2`–`R25.4`) and post-fix corpus re-verification ([`R25.6`](history/roadmap/r25.md#r256-re-verify-the-fixed-imported-analysis-designs-against-the-corpus-post-beta), promoting 5 additional designs to `15` total in `VERIFIED_ANALYSIS_DESIGNS`) are archived in [`history/roadmap/r25.md`](history/roadmap/r25.md); remaining designs stay read-only snapshots with disagreements documented, and cached `.prism` values stay a consistency check, never ground truth `D1`.
-
-### R25.5 Probe Set E external verification for data-only archive export (post-Beta)
-Owner: open · Status: todo · Was: `.prism` writer Probe Set D follow-up 2026-11-29 · Depends on: Beta `.prism` data-only writer (Set D fixes) · Gate: post-Beta
-
-Run a final confirmation pass on the Beta `.prism` data-only writer's Set D wire-format fixes in external `.prism` readers:
-
-- [ ] Generate and run a compact **Probe Set E** pack directly from `curvebook-cli export` (without hand-edited patches) covering every Set D fix: inferred fractional `decimalsLength` (floats without integer rounding, pure integers without trailing `.00`, integer `N` subcolumns), `MultipleVariables` (`VariableDataSet` text/categorical/continuous columns and `categories`), `Nested` and `Grouped` per-group subcolumn titles (`DATASETS_USES_OWN_TITLES`), generated `series` X (`SeriesReplicate`), `timeSpan` X (`hh:mm:ss` CSV values and Title-Case units), `y_plus_minus` (`+Error`/`-Error`) vs. `y_high_low` (Upper/Lower Limits), non-overlapping rich-text title partitions, and data-sheet `FloatingNote` entries (plus optional `date` / `y_errorBar` X edge cases).
-- [ ] Record the Probe Set E verification results in [`docs/evidence/interop-format-notes.md`](evidence/interop-format-notes.md) and [`docs/pzfx-format-specification.html`](pzfx-format-specification.html) (keeping clean-room boundaries: zero vendor screenshots or fixtures in the repository).
-
----
-
-## R26 Modern statistical methods (post-Beta; non-blocking)
-
-**Goal (proposed 2026-12-01):** Add widely cited modern methods that a 2026-12-01 gap review found missing from `crates/{math,stats,chart}`. Suggested order: [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts) → [`R26.2`](#r262-equivalence-testing-with-two-one-sided-tests) → [`R26.3`](#r263-restricted-mean-survival-time) → [`R26.4`](#r264-brunnermunzel-rank-test-for-unequal-variances) → [`R26.5`](#r265-bootstrap-confidence-intervals-percentile-and-bca) → [`R26.6`](#r266-bayes-factors-for-t-tests); [`R26.7`](#r267-bootstrap-estimation-plots-optional) is optional. Each item lands `L0`–`L5` first with `D1` citations, degenerate-input tests, and R `4.5.2` / SciPy / `mpmath` oracles. Copyleft R packages may serve only as black-box numeric oracles: compare outputs, never read or translate their source ([`clean-room.md`](clean-room.md)). Persisted spec changes follow [`file-formats.md`](file-formats.md) and regenerate `docs/commands.md` and `docs/schemas/*.schema.json`. Then add thin GUI controls, extend an existing five-stage `WorkflowRun` test, and add a short Tier 1 methods paragraph.
+**Rules (`2026-12-01`):** Each item lands `L0`–`L5` first with `D1` citations, degenerate-input tests, and R `4.5.2` / SciPy / `mpmath` oracles. Copyleft R packages serve only as black-box numeric oracles: compare outputs, never read or translate their source ([`clean-room.md`](clean-room.md)). Persisted spec changes follow [`file-formats.md`](file-formats.md) and regenerate `docs/commands.md` and `docs/schemas/*.schema.json`. Then add thin GUI controls, extend an existing five-stage `WorkflowRun` test, and add a short Tier 1 methods paragraph. *(Completed [`R26.8`](history/roadmap/r26.md#r268-complete-the-standard-p-value-adjustment-set) is archived in [`history/roadmap/r26.md`](history/roadmap/r26.md).)*
 
 ### R26.1 Negative binomial regression for overdispersed counts
 Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 14–22 h
@@ -458,8 +202,6 @@ Extends the existing two-group Gardner–Altman builder (`crates/chart/src/multi
 - [ ] Add Cumming-style multi-group plots: shared control, several independent two-group pairs, and paired or repeated-measures designs with slope lines, with raw data drawn as a swarm and effects on an aligned lower panel (Cumming 2012; Ho et al. 2019).
 - [ ] Verify through chart-suite layout invariants (axis alignment of zero difference with the control mean, CI endpoints matching `R26.5` results) and a GUI workflow; delta-delta and mini-meta-analysis stay out of scope.
 
-*(Completed item [`R26.8`](history/roadmap/r26.md#r268-complete-the-standard-p-value-adjustment-set) is archived in [`history/roadmap/r26.md`](history/roadmap/r26.md).)*
-
 ### R26.9 Newcombe score interval for the ROC AUC
 Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 6–10 h
 
@@ -483,52 +225,103 @@ Repeated-measures mixed models (`crates/stats/src/anova/reml.rs`) offer only com
 
 ---
 
-## Order and dependencies
+## 1.0 release gate
 
-Active tracks only; see [earlier sequencing](history/roadmap.md#earlier-sequencing) for completed work.
+### R8.11 Windows Authenticode signing (after Beta)
+Owner: maintainers · Status: in progress · Was: split from `R8.10` 2026-11-18 · Depends on: maintainer Windows signing account; [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) · Gate: **1.0** · Est. note: 4–8 h + account setup
 
-| Track | Open items | Depends on | Target gate |
-|---|---|---|---|
-| **Desktop & engine maintainability** | [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) | [`R16.20`](history/roadmap/r16.md#r1620-apply-graph-presets-through-one-engine-path) (done) | None |
-| **Post-Beta documentation & tutorials** | [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule) (screenshots and **File › Save** test open) | [`R12.2`](history/roadmap/r12.md#r122-example-workflow-guides), [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide) (done) | None |
-| **Post-Beta distribution** | [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) (done) | Post-**Beta** |
-| **Desktop usability (`U1`–`U12`)** | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3) | [`R10.43`](history/roadmap/r10.md#r1043-inspection-based-usability-guidelines), [`R10.46`](#r1046-consistent-labels-for-analyses-and-commands-usability-u3-u10)–[`R10.50`](#r1050-check-manual-menu-paths-against-the-app-usability-u12-u9) (done); `R10.45` needs `R10.44` | None |
-| **Post-Beta polish & external QA** | [`R10.32`](#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics)–[`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.2`](#r172-downstream-vector-and-document-export-interoperability), [`R17.4`](#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes) | Independent (external apps for `R17.2`, `R17.4`) | Post-**Beta** |
-| **Post-Beta plate-reader interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | [`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) (done); verify the OpenReadout JSON contract on two export families | None (post-Beta) |
-| **Post-Beta office export & undo polish** | [`R17.9`](#r179-word-and-powerpoint-export), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) | None | None (post-Beta) |
-| **Post-Beta imported-analysis accuracy & interop** | [`R25.5`](#r255-probe-set-e-external-verification-for-data-only-archive-export-post-beta) (Probe Set E `.prism` export verification) | [`R25.1`](history/roadmap/r25.md#r251-promote-corpus-verified-imported-analyses-to-live-recompute-beta-gate)–[`R25.4`](history/roadmap/r25.md#r254-interop-follow-ups-saving-rebuilt-graphs--post-test-cost-post-beta), [`R25.6`](history/roadmap/r25.md#r256-re-verify-the-fixed-imported-analysis-designs-against-the-corpus-post-beta) (done) | Post-**Beta** |
-| **Post-Beta modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests), [`R26.9`](#r269-newcombe-score-interval-for-the-roc-auc)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | None (`R26.8` done; `R26.7` needs `R26.5`) | None (post-Beta) |
-| **Post-Beta analytical & graphing backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None (deferred post-Beta) | Post-**Beta** |
-| **1.0 desktop QA, signing & translations** | [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`ar`/`he` RTL unlikely) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) (done) | **1.0** |
-| **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R14.1`, `R8.5`, `R10.13` | Store channel |
+Beta ships unsigned Windows installers (no `WINDOWS_CERTIFICATE*` / `AZURE_*` secrets exist yet).
+
+- [x] Guarded Windows signing steps in [`.github/workflows/release.yml`](../.github/workflows/release.yml) with `github.event_name != 'schedule'` (2026-11-18).
+- [ ] Create the protected `release` environment with required reviewers and move Apple + Windows signing credentials into it (never repository-wide secrets; deferred from Beta while all collaborators are admins). *(from R8.10)*
+- [ ] Maintainer: set up Windows code signing (Azure Trusted Signing or CA cert with hardware/cloud-held key; prefer OIDC scoped to the `release` environment over stored secrets) and wire the `windows` job to use that environment for non-scheduled, non-Alpha runs.
+- [ ] Authenticode-sign `curvebook.exe`, `curvebook-cli.exe`, and every `.msi` (`x64`, `arm64`) with RFC 3161 timestamps, verify every signature in CI (`signtool verify /pa` or `Get-AuthenticodeSignature`), and fail closed when credentials are missing on non-Alpha runs.
+- [ ] Verify on clean Windows 11 `x64`/`arm64` machines ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)) that the signed `.msi` shows the CurveBook publisher, record SmartScreen/Smart App Control behaviour, and update [`releasing.md`](release/releasing.md), [`get-started.md`](reference/get-started.md), and the release-notes template.
+
+### R10.24 Windows & Linux desktop GUI smoke QA (1.0 gate)
+Owner: maintainers · Status: in progress · Was: Beta GUI scope review 2026-11-18 (absorbed `R8.5`, `R17.2`, and `R17.3` cross-OS checks 2026-12-02) · Depends on: [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) (done) · Gate: **1.0**
+
+- [x] Defined the smoke walkthrough in [`desktop-smoke-qa.md`](release/desktop-smoke-qa.md) and scoped FreeBSD as Tier 2 CLI-only (2026-11-18).
+- [ ] **Windows 11:** run the smoke walkthrough on `x64` from the `.msi` at 100% and 200% scaling (and `arm64` where hardware is available), including interactive vector/bitmap clipboard paste into Word/PowerPoint/Illustrator (from archived [`R17.2`](history/roadmap/r17.md#r172-downstream-vector-and-document-export-interoperability)) and an idle Task Manager CPU/GPU sanity check (from archived [`R17.3`](history/roadmap/r17.md#r173-real-hardware-idle-power-and-large-project-responsiveness-pass)).
+- [ ] **Linux `x86_64`:** run from the AppImage in Wayland and X11 sessions using the XDG file-chooser portal at 1x and 2x scaling, plus an idle `powertop` / system-monitor sanity check.
+- [ ] Execute via computer-use or manual human on real/virtual desktops (hosted runners have no interactive session; semantic harnesses do not count per [pitfalls §6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)), record OS/build/results in [`STATUS.md`](STATUS.md), and file regressions against new `R10` items.
+
+### R10.13 Human-operable 50-workflow acceptance & manual QA
+Owner: maintainers · Status: in progress · Was: Human-GUI audit 2026-11-15 (right-sized for 1.0 on 2026-12-02) · Depends on: [`R10.25`](history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate), [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) (done) · Gate: **1.0**
+
+- [x] Automated `human_wf_*` suites (`65 / 65` five-stage complete), screenshot baselines (`cargo xtask screenshots --check`), manual menu-path check (`R10.50`), and [`gui-workflows.md`](gui-workflows.md) §6.2 evidence table are complete and enforced by `cargo xtask status`.
+- [ ] **Desktop (1.0):** Run and record **10–15 representative end-to-end journeys** on the signed macOS RC build ([`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline)) using computer-use mouse/screen or a manual human (never `--control`, MCP, `--event-script`, or `dispatch_gui_action`), covering each core table archetype, dose-response fit + live cell edit, microplate/AUC import, page layout, real native open/save/export dialogs, clipboard paste into Word/PowerPoint/Illustrator, print preview, and crash recovery. File regressions against new `R10` items.
+- [ ] **README first-time reader (1.0, from [`R0.27`](history/roadmap/r0.md#r027-user-first-readme-overhaul-beta-gate)):** Record a walkthrough of [`README.md`](../README.md) by a first-time reader who is not a developer.
+
+### R14.5 MCP Bundle (`.mcpb`) and MCP Registry listing (post-Beta)
+Owner: maintainers · Status: in progress (packaging, release-scan, and registry metadata landed in `4a901c7`; post-release publish & desktop client verification open; absorbed `R17.4` external client trial 2026-12-02) · Was: Maintainer request 2026-11-24 · Depends on: [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline) · Gate: **1.0** · Est. note: 2–4 h
+
+- [x] Add an `.mcpb` packaging template (`manifest.json` with `server.type: "binary"`, `args: ["mcp", "--workdir", "${user_config.workdir}"]`, `user_config` directory picker, attributed icon) and build per-platform `.mcpb` archives in `release.yml` reusing signed platform CLI binaries.
+- [x] Extend `cargo xtask release-scan`, `SHA256SUMS.txt`, and Sigstore attestations to unpack, verify, and attest `.mcpb` ZIPs.
+- [x] Add `server.json` discovery metadata (`packaging/mcpb/server.json.in`, rendered from a release's `SHA256SUMS.txt`) and document one-click install in [`mcp-for-beginners.md`](mcp-for-beginners.md).
+- [ ] After the next public release, publish to the official MCP Registry (procedure in [`releasing.md`](release/releasing.md)) and run an end-to-end live-LLM verification inside desktop MCP clients (e.g., Claude Desktop, Cursor, Codex; from archived [`R17.4`](history/roadmap/r17.md#r174-live-llm-mcp-usability-trials-and-ergonomics-fixes)) on macOS, Windows, and Linux.
 
 ---
 
-## Release Gates
+## Separate channels & deferred backlog
 
-Legacy `G1`–`G14`, `Slice 0`, `S1`–`S2`, `M0`–`M8+`, and `#known-defects` records live in [`history/legacy-ids-and-defects.md`](history/legacy-ids-and-defects.md). Under [`R0.21`](history/roadmap/r0.md#r021-strict-alpha-branding-and-asset-provenance-gate), [`R12.8`](history/roadmap/r12.md#r128-search-discoverability-for-the-pages-site), and [`R10.34`](history/roadmap/r10.md#r1034-main-gui-file-extension-naming-for-imported-project-files-beta-gate), lowercase `".pzfx files"` and `".prism files"` are allowed and preferred on user-facing surfaces; all other third-party names stay excluded (`cargo xtask brands`).
+### R8.9 Windows MSIX packaging & Microsoft Store distribution
+Owner: maintainers · Status: in progress · Was: Windows distribution planning (2026-11-16) · Gate: Store channel (non-blocking)
 
-| Release Gate | Required Items | Status |
-|---|---|---|
-| **Alpha** | `R7.3`, `R7.4`, `R0.20`, `R0.21` | **Released 2026-11-17** as [`v0.1.0-alpha.1`](https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-alpha.1). |
-| **Human GUI workflows** | `R10.23`, `R15.1`–`R15.10`, `R13.1`–`R13.10`, `R10.25`–`R10.28` (**Beta**); `R10.13`, `R10.24` (**1.0**) | **Beta automated gate done (`65 / 65` five-stage `EguiHumanPathDriver` runs).** Recorded human/computer-use walkthroughs (`R10.13`, `R10.24`) remain **1.0**. |
-| **Beta** | **Alpha** + `R0.27`, `R0.36`, `R5.4`, `R10.23`, `R10.25`–`R10.30`, `R10.34`, `R12.4`–`R12.5`, `R13`, `R15`, `R20.19`, `R22`, `R25.1`, [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline), [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages) (done) | **Released 2026-11-30** as [`v0.1.0-beta.1`](https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.1) (`9b69691`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), compatibility baseline [`R14.8`](history/roadmap/r14.md#r148-capture-a-beta-compatibility-baseline)). All Beta gates complete. |
-| **1.0** | **Beta** + [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R8.5`](#r85-cross-os-hardware-cjkrtl-desktop-qa--installersigning-hardening), [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (LTR/CJK native review, with `ar`/`he` RTL unlikely) | Open for full release after Beta. |
+Store identity (`JakobSture.CurveBook`, `packaging/windows/store-identity.json`) is registered, hosted x64 Store package construction passed ([run `44301984148`](https://github.com/HauserGroup/curvebook/actions/runs/44301984148)), and [`docs/privacy.html`](privacy.html) is ready locally; builds/checks run on GitHub-hosted Windows runners.
+
+- [x] Documented Store vs. self-signing ([`windows-signing.md`](release/windows-signing.md)), recorded Partner Center identity, verified hosted x64 Store MSIX construction (`MakeAppx` in run `44301984148`), and wrote [`privacy.html`](privacy.html).
+- [ ] Finish Rust `xtask` MSIX packaging (`curvebook-platform` bounded subprocesses & atomic writes) for all supported architectures and optional bundle, staging desktop + CLI binaries, attributed icons, and licence notices without bundled fonts while keeping MSI outputs intact.
+- [ ] Finalize the desktop package manifest with Partner Center identity, stable publisher, Store-compatible version mapping, document associations, and a tested CLI execution alias for MCP clients (keeping dev identity separate).
+- [ ] Add opt-in test self-signing mode alongside Store-submission mode (manual `workflow_dispatch` Windows job creating an ephemeral runner cert, trusting only the public `.cer` for that disposable session, with no private keys published).
+- [ ] Verify MSIX on GitHub-hosted Windows runners (manifest, signature/publisher, install/launch, CLI/MCP, open/save/export, upgrade/uninstall, MSI coexistence, app data outside read-only package dir, and WACK where supported).
+- [ ] Add MSIX build/validation artefacts, checksums, and browser-dispatch download instructions to release CI (zero telemetry/egress; Store delivers updates; test signing kept separate from public releases).
+- [ ] Complete Partner Center registration, listing/screenshots/privacy disclosures, certification submission, and record the published Store URL and a verified Store update (maintainer action).
+
+### R8.12 Desktop RTL GUI mirroring & native-speaker translation review (1.0 gate)
+Owner: open · Status: todo (demoted from **1.0** gate to ongoing community review on 2026-12-02) · Was: localization & GUI spec audit 2026-11-24; RTL scope revised 2026-11-27 · Gate: none (ongoing)
+
+**Scope note:** Shipped non-English locales carry honest `[Draft]` markers in the UI picker until reviewed by native speakers; they do not block `1.0`. Arabic (`ar`) and Hebrew (`he`) desktop GUI mirroring (along with `fa`/`ur`) stays unlikely and unscheduled behind `"en"` fallback in `normalize_beta_gui_locale`.
+
+- [ ] Review shipped non-English LTR/CJK `[Draft]` locales in `catalog.tsv` (`de`, `es`, `fr`, `it`, `nl`, `pl`, `pt-BR`, `ru`, `tr`, `da`, `ja`, `ko`, `zh-CN`, `zh-TW`) incrementally with native speakers, apply terminology/scientific-register fixes, remove `[Draft]` markers as each locale is signed off, and update [`docs/evidence/localization.md`](evidence/localization.md).
+
+### R24.1 Advanced graph formatting, axes, scale bars, heatmaps & multivariate visuals (post-Beta)
+Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Cluster 1; deferred post-Beta) · Gate: deferred · Est. note: 40–65 h
+
+- [ ] Extend `AxisSpec` and `Format Axes`: general reversed axis direction, hidden axes paired with L-shaped **Scale Bars**, `First tick` starting offset, independent axis show/hide, separate Major vs. Minor gridlines, tick length, tick prefix/suffix (with sign placement) & manual decimals, `"Show INSTEAD OF regular ticks"`, hooked `AdditionalTick` (`HookSource`), reference-line z-order (`over data`), Origin Placement presets (`Lower-Left/Right`, `Upper-Left/Right`, `Custom (X0, Y0)`), graph aspect presets (`Tall`/`Wide`/`Square`), and `Format Axes > Titles & Fonts`.
+- [ ] Extend `GraphSpec` and `Format Graph`: independent plot-area fill & axis color, custom user-defined named Color Schemes, bar/box/violin/shape fill patterns & hatching, per-dataset heterogeneous Grouped bar arrangements, custom bar baseline $\ne 0$, granular bar spacing %, bar/point value annotations, connecting-line `"gap at symbols"`, XY per-dataset row skipping, subset bulk editing (`Select Datasets…`), reset individual point formatting, independent canvas axis-length drag vs. proportional `Resize Graph`, multi-table compound graph UI (`SeriesSpec::source_sheet_id`), cross-file/recent-donor `ApplyStyleFrom`, and wiring dead visual fields (`ScatterAndLine::area_fill`, `KaplanMeierStep::show_all_points`, `Sheet::color_tag`).
+- [ ] Extend Heatmaps, Multivariate graphs, Survival & Post-hoc overlays: heatmap square-cell lock, cell borders, group-separator gaps, 3-stop diverging midpoint, `'×'` missing/excluded marker, and **2D categorical aggregation** (`Count`/`Mean`/`Median`/`SD`/`Sum`); MV bubble sizing modes (smallest-only/largest-only/categorical, clamp-vs-omit, 3-circle & combined fill+size legends, decoupled grouping & configurable CI level on Confidence Ellipses/Convex Hulls); MV categorical summary lines / error bars / before–after strips; `Format Number at Risk Table`; CLD outside-graph/direction/numeric modes; and `PairwiseBracketSpec` custom prefix & split asterisk/text sizes.
+
+### R24.2 Sheet freezing, figure layouts, printing & lab preferences (post-Beta)
+Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Cluster 6; deferred post-Beta) · Gate: deferred
+
+- [ ] Scope snapshot freezing on result and graph sheets.
+- [ ] Improve figure layout with shared legends, bulk resize, panel and legend positioning, ruler guides, and reverse legend order.
+- [ ] Add paginated Data/Info/Results table printing, pure-black print mode, cell background highlighting, extended raster/vector export formats (CMYK TIFF, 8-bit indexed RGB / PackBits TIFF, Grayscale SVG, multi-page PDF batch bundling, export-time width scaling), and lab standardization (read-only locked teaching-lab prefs, shared lab templates and equation folders, and rich application defaults beyond `settings.md`).
+
+General-purpose drawing, Gallery contact sheets, and tiled poster printing are dropped. Reconsider applying a pipeline to populated tables or introducing a `.cbmethod` format only if labs report a gap after using templates and pipeline cloning under [`R10.37`](history/roadmap/r10.md#r1037-simplify-the-core-desktop-workflow).
+
+### R24.3 Workflow specification backlog & full visual parity audit (post-Beta)
+Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Cluster 7; deferred post-Beta) · Gate: deferred · Est. note: 16–28 h
+
+- [ ] Write clean-room functional specifications for remaining un-specced Series 02–06 statistical/graphing workflows (including contingency `1/OR` + Row/Col/Total % sub-tables + $N > 1{,}000{,}000$ automatic Fisher-to-Chi-square fallback, and linear regression `ReplicateFitMode`).
+- [ ] Complete the full visual parity audit beyond the 13-frame pilot across desktop surfaces (`egui 0.37`), recording neutral clean-room findings and triaging any actionable regressions into follow-up items.
 
 ---
 
 ## Parked
 
-Items explicitly deferred or unlikely:
+Items explicitly deferred, parked, or unlikely:
 
-- **Browser delivery and parity:** unscheduled under [`R11`](#r11-usable-browser-app).
-- **Arabic (`ar`) & Hebrew (`he`) desktop RTL GUI mirroring:** **unlikely / unscheduled** (`fa`/`ur` likewise unscheduled); existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback ([`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)).
-- **Translated READMEs:** deferred beyond initial `1.0` ([`R0.27`](history/roadmap/r0.md#r027-user-first-readme-overhaul-beta-gate)).
-- **Plugin SDK / dynamic plugins:** deferred (`L0`–`L7` workspace stays self-contained with `#![forbid(unsafe_code)]`).
-- **Multi-project in-window document tabs & multi-window tiling:** deferred post-`1.0` ([`gui-layout-spec.md`](planning/gui-layout-spec.md) §3.1).
-- **External public-source teaching-workflow & pain-point corpus mining:** deferred (local corpora stay outside the tracked repository).
+- <a id="r11-usable-browser-app"></a>**Browser delivery and parity (`R11`):** unscheduled; `apps/curvebook-web` remains a strict-CSP WebAssembly placeholder while core `wasm32` builds stay clean ([parked proposal](history/roadmap/r11.md)).
+- **Virtual workspace folder & unpacked `.curvebook.d/` QoL (`R9.10`–`R9.11`):** existing `VirtualWorkspaceFolder`, `.curvebook.d/` I/O, and named checkpoints remain supported; further QoL work is deferred ([`qol-enhancements.md`](planning/qol-enhancements.md)).
+- **Layout placeholder frame on graph delete (`R10.32` Slice 2b):** replacing hard `Conflict` rejection when deleting a `GraphSheet` embedded on a `LayoutSheet` with an unassigned placeholder frame is deferred.
+- **Probe Set E external `.prism` writer verification (`R25.5`):** parked 2026-12-02; revisit only if validating data-only `.prism` export against an external reader (Set D wire fixes remain in place).
 - **Niche `R23.3`–`R23.6` desktop GUI forms:** deferred 2026-12-01 until requested by Beta users; all underlying headless `L0`–`L5` capabilities remain complete via CLI, MCP, and `.prism`/`.pzfx` recompute ([`history/roadmap/r23.md`](history/roadmap/r23.md)).
-- **Random slopes and other longitudinal covariance structures in mixed models:** deferred 2026-12-01. Random slopes need numeric time and regression-style longitudinal modelling, which falls outside table-based repeated measures; Unstructured already covers the short series typical of bench experiments. Only AR(1) is planned ([`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models)).
+- **Unscheduled desktop usability tweaks:** changing statistical defaults (`D1`-reviewed), remembering the last Welcome table setup (`preferences.json` migration), sweeping `remediation` onto every engine error (handled incrementally by the U7 review rule in [`design-language.md` §8](design-language.md#8-usability-guidelines)), and footers of non-analysis dialogs.
+- **Arabic (`ar`) & Hebrew (`he`) desktop RTL GUI mirroring:** **unlikely / unscheduled** (`fa`/`ur` likewise unscheduled); existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback ([`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)).
+- **Random slopes and other longitudinal covariance structures in mixed models:** deferred 2026-12-01; only AR(1) is planned ([`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models)).
+- **Translated READMEs, Plugin SDK / dynamic plugins, multi-project in-window document tabs / multi-window tiling, and external corpus mining:** deferred post-`1.0`.
 
 ---
 
@@ -546,15 +339,15 @@ Each milestone links to its archive file and verification records.
 | [R5 Publication graphing, vector export & Page Layouts](history/roadmap/r5.md#r5-publication-graphing-vector-export--page-layouts) | [`R5.1`](history/roadmap/r5.md#r51-scientific-scene-compiler-rich-typography-nonlinearbroken-axes--brackets)–[`R5.4`](history/roadmap/r5.md#r54-native-binary-os-vector-clipboard-interactive-print-dialogs--live-layout-drag-snap) |
 | [R6 Multiple Variables workflows, Calculated Variables & Multifactor ANOVA](history/roadmap/r6.md#r6-multiple-variables-workflows-calculated-variables--multifactor-anova) | [`R6.1`](history/roadmap/r6.md#r61--calculated-variables-role-locking--level-ordering)–[`R6.3`](history/roadmap/r6.md#r63-window-clauses-over-where-order-by-rows--conditional-aggregations) |
 | [R7 Headless automation, CLI, `--control`, MCP & performance budgets](history/roadmap/r7.md#r7-headless-automation-cli---control-mcp--performance-budgets) | [`R7.1`](history/roadmap/r7.md#r71-slice-0-headless-cli---control-tcp-jsonl--mcp-server)–[`R7.4`](history/roadmap/r7.md#r74-accessible-mcp-guide-and-minimal-readme) |
-| [R8 Desktop & WebAssembly live shell, localization & `1.0` hardening](history/roadmap/r8.md#r8-desktop--webassembly-live-shell-localization--10-hardening) | [`R8.1`](history/roadmap/r8.md#r81-pure-rust-uiapp-shell-software-rgba-compositor-hidpirtl-input--webworkspacehost)–[`R8.4`](history/roadmap/r8.md#r84-live-wasm32-unknown-unknown-trunk-webgpuwebgl2-browser-hosting), [`R8.6`](history/roadmap/r8.md#r86-semantic-ui-inspection-gui-mcp-toolset--strict---gui-only-lock)–[`R8.8`](history/roadmap/r8.md#r88-clean-room-28-workflow-gui_only-acceptance-suite), [`R8.10`](history/roadmap/r8.md#r810-signed-macos-installers--download-verification-beta-gate) *(merged)*, [`R8.13`](history/roadmap/r8.md#r813-older-macos-metal-device-lost-hardening--windows-console-suppression)–[`R8.14`](history/roadmap/r8.md#r814-danish-da-interface-locale) |
+| [R8 Desktop & WebAssembly live shell, localization & `1.0` hardening](history/roadmap/r8.md#r8-desktop--webassembly-live-shell-localization--10-hardening) | [`R8.1`](history/roadmap/r8.md#r81-pure-rust-uiapp-shell-software-rgba-compositor-hidpirtl-input--webworkspacehost)–[`R8.8`](history/roadmap/r8.md#r88-clean-room-28-workflow-gui_only-acceptance-suite) (`R8.5` merged into `R10.24`), [`R8.10`](history/roadmap/r8.md#r810-signed-macos-installers--download-verification-beta-gate) *(merged)*, [`R8.13`](history/roadmap/r8.md#r813-older-macos-metal-device-lost-hardening--windows-console-suppression)–[`R8.14`](history/roadmap/r8.md#r814-danish-da-interface-locale) |
 | [R9 Post-parity scientific quality-of-life suite](history/roadmap/r9.md#r9-post-parity-scientific-quality-of-life-suite) | [`R9.1`](history/roadmap/r9.md#r91-non-destructive-table-archetype-conversion-qol-1)–[`R9.9`](history/roadmap/r9.md#r99-live-color-vision-deficiency--grayscale-canvas-preview-qol-9), [`R9.12`](history/roadmap/r9.md#r912-categorical--continuous-table-analysis-completions-qol-12), [`R9.14`](history/roadmap/r9.md#r914-experimental-subject-randomization--random-subset-sampling-qol-14), [`R9.16`](history/roadmap/r9.md#r916-live-best-fit-tex-equation-annotations-equations-only-qol-16)–[`R9.17`](history/roadmap/r9.md#r917-extended-multivariable-clustering-glm--statistical-graphing-gui_only-acceptance-suite-qol-17); dropped `R9.13`, `R9.15` |
-| [R10 Human-operable GUI & 50-workflow human completion](history/roadmap/r10.md#r10-human-operable-gui--50-workflow-human-completion) | [`R10.1`](history/roadmap/r10.md#r101-interactive-chrome-architecture-decision--spike)–[`R10.12`](history/roadmap/r10.md#r1012-import--paste-special-and-linked-region-provenance), [`R10.14`](history/roadmap/r10.md#r1014-external-branding-exclusion-sweep--gate)–[`R10.23`](history/roadmap/r10.md#r1023-close-the-remaining-desktop-gui-gaps-beta-gate), [`R10.25`](history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate)–[`R10.31`](history/roadmap/r10.md#r1031-desktop-graph-image-gallery--linked-region-ui-parity-fixes), [`R10.34`](history/roadmap/r10.md#r1034-main-gui-file-extension-naming-for-imported-project-files-beta-gate)–[`R10.43`](history/roadmap/r10.md#r1043-inspection-based-usability-guidelines) |
+| [R10 Human-operable GUI & 50-workflow human completion](history/roadmap/r10.md#r10-human-operable-gui--50-workflow-human-completion) | [`R10.1`](history/roadmap/r10.md#r101-interactive-chrome-architecture-decision--spike)–[`R10.12`](history/roadmap/r10.md#r1012-import--paste-special-and-linked-region-provenance), [`R10.14`](history/roadmap/r10.md#r1014-external-branding-exclusion-sweep--gate)–[`R10.23`](history/roadmap/r10.md#r1023-close-the-remaining-desktop-gui-gaps-beta-gate), [`R10.25`](history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate)–[`R10.32`](history/roadmap/r10.md#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics), [`R10.34`](history/roadmap/r10.md#r1034-main-gui-file-extension-naming-for-imported-project-files-beta-gate)–[`R10.43`](history/roadmap/r10.md#r1043-inspection-based-usability-guidelines), [`R10.46`](history/roadmap/r10.md#r1046-consistent-labels-for-analyses-and-commands-usability-u3-u10)–[`R10.50`](history/roadmap/r10.md#r1050-check-manual-menu-paths-against-the-app-usability-u12-u9) |
 | [R12 User documentation](history/roadmap/r12.md#r12-user-documentation) | [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages)–[`R12.5`](history/roadmap/r12.md#r125-getting-started-files-settings-and-support), [`R12.6`](history/roadmap/r12.md#r126-contributor-documentation-on-pages) *(dropped)*, [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide)–[`R12.14`](history/roadmap/r12.md#r1214-manual-rendering--layout-bug-fixes), [`R12.16`](history/roadmap/r12.md#r1216-symptom-first-troubleshooting-and-a-fuller-release-notes-template) |
 | [R13 Advanced regression, composite graphing & layout objects](history/roadmap/r13.md#r13-advanced-regression-diagnostics-composite-graphing-layout-objects--65-workflow-human-completion) | [`R13.1`](history/roadmap/r13.md#r131-domain-restricted-regression-fit-identifiability-replicate-unknown-interpolation--outlier-overlays)–[`R13.10`](history/roadmap/r13.md#r1310-missing-format-graph-controls-and-65-workflow-control-gap-sweep) |
 | [R14 Releases & distribution](history/roadmap/r14.md#r14-releases--distribution) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline)–[`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta), [`R14.6`](history/roadmap/r14.md#r146-alpha-to-beta-project-upgrade-test)–[`R14.8`](history/roadmap/r14.md#r148-capture-a-beta-compatibility-baseline) |
 | [R15 Modern egui desktop GUI overhaul (Beta gate)](history/roadmap/r15.md#r15-modern-egui-desktop-gui-overhaul-beta-gate) | [`R15.1`](history/roadmap/r15.md#r151-duplicate-menu-bar-suppression-backend-switch-accesskit-inspection-cpu-screenshot-fallback-driver-and-fontlocale-gates)–[`R15.10`](history/roadmap/r15.md#r1510-scientific-visual-design-language-derived-oklaboklch-tokens--structural-hierarchy-gates) |
 | [R16 Core- and GUI-crate maintainability](history/roadmap/r16.md#r16-core--and-gui-crate-maintainability-no-gate) | [`R16.1`](history/roadmap/r16.md#r161-split-the-stats-anova-module-by-method-family)–[`R16.21`](history/roadmap/r16.md#r1621-slice-based-audits-by-trusted-contributors) |
-| [R17 Post-Beta adoption, interoperability & real-world polish](history/roadmap/r17.md#r17-post-beta-adoption-interoperability--real-world-polish) | [`R17.1`](history/roadmap/r17.md#r171-direct-xlsx-import-os-drag-and-drop-and-messy-spreadsheet-clipboard-paste), [`R17.3`](history/roadmap/r17.md#r173-real-hardware-idle-power-and-large-project-responsiveness-pass), [`R17.5`](history/roadmap/r17.md#r175-real-world-legacy-project-import-hardening)–[`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) |
+| [R17 Post-Beta adoption, interoperability & real-world polish](history/roadmap/r17.md#r17-post-beta-adoption-interoperability--real-world-polish) | [`R17.1`](history/roadmap/r17.md#r171-direct-xlsx-import-os-drag-and-drop-and-messy-spreadsheet-clipboard-paste)–[`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping) (`R17.2`/`R17.3` external checks folded into `R10.24`/`R17.9`; `R17.4` external trial folded into `R14.5`) |
 | [R19 Statistical, fitting & `D1` oracle breadth](history/roadmap/r19.md#r19-statistical-fitting--d1-oracle-breadth) | [`R19.1`](history/roadmap/r19.md#r191-descriptive-statistics-resultui-parity--nonlinear-identifiability-formatting)–[`R19.7`](history/roadmap/r19.md#r197-nonlinear-fit-report-clarity-per-dataset-goodness-of-fit--null-model-diagnostics) |
 | [R20 Desktop GUI visual system & layout overhaul](history/roadmap/r20.md#r20-desktop-gui-visual-system--layout-overhaul) | [`R20.1`](history/roadmap/r20.md#r201-visual-design-system--layout-specification-overhaul)–[`R20.22`](history/roadmap/r20.md#r2022-apple-hig-alertmodal-button-order-macos-window-menu--menu-bar-parity) |
 | [R21 Structural LOC, test-layer & documentation reduction](history/roadmap/r21.md#r21-structural-loc-test-layer--documentation-reduction-no-gate) | [`R21.1`](history/roadmap/r21.md#r211-retire---gui-only-and-synthetic-ui-automation-plumbing)–[`R21.4`](history/roadmap/r21.md#r214-reduce-documentation-footprint-audit-bloat-and-generated-files) |
