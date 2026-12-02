@@ -805,3 +805,177 @@ fn r10_10_pvalue_stack_catalog_analyze_and_edit_params_roundtrip() {
         );
     }
 }
+
+#[test]
+fn pairwise_bracket_eligibility_rejects_subset_and_stacked_and_non_category() {
+    use curvebook_doc::{GroupedArrangement, GroupedTable, SheetId, SubcolumnMode};
+    use curvebook_ui_egui::dialogs_canvas::{
+        PairwiseComparisonsState, graph_supports_pairwise_result, resolve_bracket_target_graphs, resolve_compatible_pairwise_results,
+    };
+
+    let mut doc = build_project();
+    let col_ds = doc.data_sheet(&SheetId::new("data-col")).unwrap().clone();
+
+    // Same-source graph plotting only a subset of datasets ([0, 2], omitting group 1 "Treated").
+    let mut g_subset = GraphSheet::new_uninitialized_for_data("graph-col-subset", &col_ds).unwrap();
+    g_subset.initialized = true;
+    g_subset.spec.series.retain(|s| s.data_set_index != 1);
+    doc.add_graph_sheet(g_subset).unwrap();
+
+    // Stacked Grouped graph on a Grouped table with a pairwise result.
+    let grp_tbl = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).unwrap();
+    let grp_ds = DataSheet::new("data-grp", "Grouped Data", TableArchetype::Grouped(grp_tbl)).unwrap();
+    let mut g_stacked = GraphSheet::new_uninitialized_for_data("graph-grp-stacked", &grp_ds).unwrap();
+    g_stacked.initialized = true;
+    g_stacked.spec.grouped_arrangement = GroupedArrangement::Stacked;
+    let mut g_interleaved = GraphSheet::new_uninitialized_for_data("graph-grp-interleaved", &grp_ds).unwrap();
+    g_interleaved.initialized = true;
+    g_interleaved.spec.grouped_arrangement = GroupedArrangement::Interleaved;
+    let mut r_grp =
+        ResultSheet::new(AnalysisSpec::new("res-grp-anova", "data-grp", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap()).unwrap();
+    r_grp.status = ResultStatus::UpToDate;
+    r_grp.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: 0,
+        group_b: 1,
+        label_a: "A:Row 1".into(),
+        label_b: "B:Row 1".into(),
+        estimate_diff: Some(4.0),
+        raw_p_or_q: 0.01,
+        is_fdr_q: false,
+        significant: true,
+    });
+    doc.add_data_sheet(grp_ds).unwrap();
+    doc.add_graph_sheet(g_stacked).unwrap();
+    doc.add_graph_sheet(g_interleaved).unwrap();
+    doc.add_result_sheet(r_grp).unwrap();
+
+    let rs_col = doc.result_sheet(&SheetId::new("res-anova")).unwrap();
+    let gs_full = doc.graph_sheet(&SheetId::new("graph-col")).unwrap();
+    let gs_sub = doc.graph_sheet(&SheetId::new("graph-col-subset")).unwrap();
+    let gs_xy = doc.graph_sheet(&SheetId::new("graph-donor")).unwrap();
+
+    assert!(graph_supports_pairwise_result(&doc, gs_full, rs_col));
+    assert!(!graph_supports_pairwise_result(&doc, gs_sub, rs_col), "same-source graph missing a compared group must be rejected");
+    assert!(!graph_supports_pairwise_result(&doc, gs_xy, rs_col), "XY graph must be rejected");
+
+    assert_eq!(resolve_compatible_pairwise_results(&doc, gs_full), vec![SheetId::new("res-anova")]);
+    assert!(resolve_compatible_pairwise_results(&doc, gs_sub).is_empty(), "subset graph must not fall back to incompatible results");
+    assert_eq!(resolve_bracket_target_graphs(&doc, rs_col), vec![SheetId::new("graph-col")]);
+
+    let mut pw_sub = PairwiseComparisonsState::default();
+    pw_sub.sync_from_graph(gs_sub, &doc);
+    assert!(pw_sub.available_result_ids.is_empty());
+
+    let rs_grp = doc.result_sheet(&SheetId::new("res-grp-anova")).unwrap();
+    let gs_stacked = doc.graph_sheet(&SheetId::new("graph-grp-stacked")).unwrap();
+    let gs_inter = doc.graph_sheet(&SheetId::new("graph-grp-interleaved")).unwrap();
+    assert!(!graph_supports_pairwise_result(&doc, gs_stacked, rs_grp), "Stacked Grouped graph must be rejected");
+    assert!(graph_supports_pairwise_result(&doc, gs_inter, rs_grp), "Interleaved Grouped graph must be accepted");
+    assert_eq!(resolve_bracket_target_graphs(&doc, rs_grp), vec![SheetId::new("graph-grp-interleaved")]);
+}
+
+#[test]
+fn pairwise_one_click_cld_undo_repeat_style_and_zero_sig_prompt() {
+    use curvebook_doc::{BracketLabelMode, BracketStyle, CompactLetterDisplaySpec, PairwiseDisplayMode, SheetId};
+    use curvebook_engine::Session;
+    use curvebook_ui_egui::interaction::ViewportMetrics;
+
+    let metrics = ViewportMetrics::new(1440.0, 900.0, 1.0);
+    let mut doc = build_project();
+    let graph_id = SheetId::new("graph-col");
+    let res_id = SheetId::new("res-anova");
+    {
+        let gs = doc.graph_sheet_mut(&graph_id).unwrap();
+        gs.initialized = true;
+        gs.spec.pairwise_display_mode = PairwiseDisplayMode::CompactLetterDisplayOnly;
+        gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(res_id.clone()));
+    }
+    doc.active_sheet_id = Some(res_id.clone());
+
+    let app = UiApp::from_session(Session::from_document(doc));
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, metrics);
+
+    // (a) CLD-only promotion + bracket add from ResultSheet link bar reverses in ONE Undo.
+    h.click("result.add_brackets_to_graph").unwrap();
+    assert_eq!(h.app().document().active_sheet_id.as_ref(), Some(&graph_id));
+    {
+        let gs = h.app().document().graph_sheet(&graph_id).unwrap();
+        assert_eq!(gs.spec.pairwise_display_mode, PairwiseDisplayMode::BracketsAndCompactLetterDisplay);
+        assert_eq!(gs.spec.comparisons.len(), 1);
+        assert_eq!((gs.spec.comparisons[0].group_a, gs.spec.comparisons[0].group_b), (0, 1));
+    }
+    h.app_mut().execute_command("edit.undo", json!({})).unwrap();
+    h.driver.run_settled();
+    {
+        let gs = h.app().document().graph_sheet(&graph_id).unwrap();
+        assert_eq!(gs.spec.pairwise_display_mode, PairwiseDisplayMode::CompactLetterDisplayOnly);
+        assert!(gs.spec.comparisons.is_empty(), "one Undo must reverse both CLD promotion and bracket add");
+    }
+
+    // (b) Repeat-click from Annotations tab preserves existing bracket style and avoids duplicates.
+    h.app_mut()
+        .execute_command(
+            "graph.addComparisonBrackets",
+            json!({
+                "sheet_id": graph_id.as_str(),
+                "result_sheet_id": res_id.as_str(),
+                "significant_only": true,
+                "style": "curly_brace",
+                "label_mode": "p_value",
+                "stroke_width_pt": 2.2,
+                "font_size_pt": 11.0,
+                "bracket_step_pt": 16.0
+            }),
+        )
+        .unwrap();
+    h.app_mut().execute_command("sheet.select", json!({ "sheet_id": graph_id.as_str() })).unwrap();
+    h.driver.run_settled();
+    h.click("inspector.graph.tab.annotations").unwrap();
+    h.click("inspector.graph.auto_add_brackets").unwrap();
+    h.click("inspector.graph.auto_add_brackets").unwrap();
+    {
+        let gs = h.app().document().graph_sheet(&graph_id).unwrap();
+        assert_eq!(gs.spec.comparisons.len(), 1, "repeated clicks must not pile up duplicate brackets");
+        let b = &gs.spec.comparisons[0];
+        assert_eq!(b.style, BracketStyle::CurlyBrace);
+        assert_eq!(b.label_mode, BracketLabelMode::NumericPOrQ);
+        assert!((b.stroke_width_pt - 2.2).abs() < 1e-6);
+        assert!((b.font_size_pt - 11.0).abs() < 1e-6);
+        assert!((b.bracket_step_pt - 16.0).abs() < 1e-6);
+    }
+
+    // (c) Zero-significant-pairs prompt on both Result link bar and Annotations tab.
+    let mut doc_ns = build_project();
+    doc_ns.graph_sheet_mut(&graph_id).unwrap().initialized = true;
+    for cmp in &mut doc_ns.result_sheet_mut(&res_id).unwrap().pairwise_comparisons {
+        cmp.significant = false;
+    }
+    doc_ns.active_sheet_id = Some(res_id.clone());
+    let mut h_ns = crate::human_wf_common::EguiWfHarness::from_app(UiApp::from_session(Session::from_document(doc_ns)), metrics);
+
+    // Result link bar: clicking Add Brackets to Graph does NOT add ns brackets; surfaces Show all pairs (ns).
+    h_ns.click("result.add_brackets_to_graph").unwrap();
+    assert!(h_ns.app().document().graph_sheet(&graph_id).unwrap().spec.comparisons.is_empty());
+    assert!(h_ns.driver.frame_meta().find_by_widget_id("result.add_brackets_to_graph.show_all_ns").is_some());
+    h_ns.click("result.add_brackets_to_graph.show_all_ns").unwrap();
+    assert_eq!(h_ns.app().document().active_sheet_id.as_ref(), Some(&graph_id));
+    {
+        let gs = h_ns.app().document().graph_sheet(&graph_id).unwrap();
+        assert_eq!(gs.spec.comparisons.len(), 2);
+        assert!(gs.spec.comparisons.iter().all(|b| !b.hide_if_non_significant));
+    }
+
+    // Annotations tab: clear brackets, click Auto-Add Brackets -> prompts instead of adding ns brackets -> opt in adds them.
+    h_ns.app_mut().execute_command("graph.setSpec", json!({ "sheet_id": graph_id.as_str(), "comparisons": [] })).unwrap();
+    h_ns.driver.run_settled();
+    h_ns.click("inspector.graph.tab.annotations").unwrap();
+    h_ns.click("inspector.graph.auto_add_brackets").unwrap();
+    assert!(h_ns.app().document().graph_sheet(&graph_id).unwrap().spec.comparisons.is_empty());
+    assert!(h_ns.driver.frame_meta().find_by_widget_id("inspector.graph.auto_add_brackets.show_all_ns").is_some());
+    h_ns.click("inspector.graph.auto_add_brackets.show_all_ns").unwrap();
+    {
+        let gs = h_ns.app().document().graph_sheet(&graph_id).unwrap();
+        assert_eq!(gs.spec.comparisons.len(), 2);
+        assert!(gs.spec.comparisons.iter().all(|b| !b.hide_if_non_significant));
+    }
+}

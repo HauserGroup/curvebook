@@ -6,7 +6,11 @@ use egui::{Id, Key, Vec2};
 use serde_json::{Value, json};
 
 use crate::UiApp;
-use crate::egui_shell::ui_kit::{ChoiceRowSpec, TooltipMode, choice_row};
+use crate::dialogs_canvas::{build_auto_add_brackets_intent, resolve_compatible_pairwise_results};
+use crate::egui_shell::results_view::disambiguated_sheet_choice_labels;
+use crate::egui_shell::ui_kit::{
+    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, ChoiceRowSpec, TooltipMode, action_menu_popup, choice_row,
+};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
@@ -155,59 +159,6 @@ pub(super) fn render_legends_tab(
             }
         }
     }
-
-    ui.add_space(tokens.metrics.space_sm);
-    widgets::subheader(ui, "Pairwise Significance & CLD");
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (mode, lbl) in [
-            (PairwiseDisplayMode::BracketsOnly, "Brackets"),
-            (PairwiseDisplayMode::CompactLetterDisplayOnly, "CLD"),
-            (PairwiseDisplayMode::BracketsAndCompactLetterDisplay, "Both"),
-        ] {
-            let wid = format!("inspector.graph.pw.{lbl}");
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: "Set pairwise significance display mode",
-                    max_w: 68.0,
-                    selected: gs.spec.pairwise_display_mode == mode,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &wid,
-                    role: "button",
-                    command_id: Some("graph.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "pairwise_display_mode": mode } }));
-            }
-        }
-    });
-
-    ui.add_space(tokens.metrics.space_sm);
-    widgets::divider(ui);
-    ui.add_space(gap);
-    if studio_full_button(
-        ui,
-        tokens,
-        meta,
-        &StudioButtonSpec {
-            label: "Pairwise & CLD",
-            tooltip: "Open Pairwise Significance & CLD dialog",
-            selected: false,
-            enabled: ctx_in.enabled,
-            primary: false,
-            widget_id: "inspector.graph.more_pairwise",
-            command_id: Some("ui.graph.pairwise.open"),
-            disabled_reason: None,
-        },
-    ) {
-        intents.push_ui("ui.graph.pairwise.open", json!({ "sheet_id": gs.id.as_str() }));
-    }
 }
 
 pub(super) fn render_annotations_tab(
@@ -302,6 +253,184 @@ pub(super) fn render_annotations_tab(
         },
     ) {
         intents.push_ui("ui.formatPoints.open", json!({ "sheet_id": gs.id.as_str() }));
+    }
+
+    // Pairwise Significance & CLD (`R10.51`)
+    ui.add_space(tokens.metrics.space_sm);
+    widgets::divider(ui);
+    ui.add_space(gap);
+    widgets::subheader(ui, "Pairwise Significance & CLD");
+    ui.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing = Vec2::splat(gap);
+        for (mode, lbl) in [
+            (PairwiseDisplayMode::BracketsOnly, "Brackets"),
+            (PairwiseDisplayMode::CompactLetterDisplayOnly, "CLD"),
+            (PairwiseDisplayMode::BracketsAndCompactLetterDisplay, "Both"),
+        ] {
+            let wid = format!("inspector.graph.pw.{lbl}");
+            if studio_chip(
+                row,
+                tokens,
+                meta,
+                &StudioChipSpec {
+                    label: lbl,
+                    tooltip: "Set pairwise significance display mode",
+                    max_w: 68.0,
+                    selected: gs.spec.pairwise_display_mode == mode,
+                    enabled: ctx_in.enabled,
+                    border_override: None,
+                    widget_id: &wid,
+                    role: "button",
+                    command_id: Some("graph.setSpec"),
+                    disabled_reason: None,
+                },
+            ) {
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "pairwise_display_mode": mode } }));
+            }
+        }
+    });
+
+    let compat_results = resolve_compatible_pairwise_results(doc, gs);
+    if (!ctx_in.enabled || compat_results.len() <= 1) && state.graph_inspector.auto_brackets_picker_open.as_ref() == Some(&gs.id) {
+        state.graph_inspector.auto_brackets_picker_open = None;
+    }
+    if let Some((prompt_gs_id, prompt_rs_id)) = state.graph_inspector.auto_brackets_no_sig_prompt.as_ref() {
+        let still_valid = ctx_in.enabled
+            && prompt_gs_id == &gs.id
+            && compat_results.contains(prompt_rs_id)
+            && doc.result_sheet(prompt_rs_id).is_some_and(|rs| !rs.pairwise_comparisons.iter().any(|c| c.significant));
+        if !still_valid {
+            state.graph_inspector.auto_brackets_no_sig_prompt = None;
+        }
+    }
+
+    ui.add_space(gap);
+    let picker_open = state.graph_inspector.auto_brackets_picker_open.as_ref() == Some(&gs.id);
+    let auto_lbl = tr(locale, "inspector.graph.auto_add_brackets");
+    let auto_tip = tr(locale, "inspector.graph.auto_add_brackets.tooltip");
+    let no_compat_reason = tr(locale, "inspector.graph.auto_add_brackets.no_compatible");
+    let auto_btn_out = ui.scope(|ui| {
+        studio_full_button(
+            ui,
+            tokens,
+            meta,
+            &StudioButtonSpec {
+                label: auto_lbl,
+                tooltip: auto_tip,
+                selected: picker_open,
+                enabled: ctx_in.enabled && !compat_results.is_empty(),
+                primary: false,
+                widget_id: "inspector.graph.auto_add_brackets",
+                command_id: Some("graph.addComparisonBrackets"),
+                disabled_reason: compat_results.is_empty().then_some(no_compat_reason),
+            },
+        )
+    });
+    if auto_btn_out.inner {
+        if compat_results.len() == 1 {
+            state.graph_inspector.auto_brackets_picker_open = None;
+            if let Some(rs) = doc.result_sheet(&compat_results[0]) {
+                if rs.pairwise_comparisons.iter().any(|c| c.significant) {
+                    state.graph_inspector.auto_brackets_no_sig_prompt = None;
+                    intents.push(build_auto_add_brackets_intent(gs, rs, true));
+                } else {
+                    state.graph_inspector.auto_brackets_no_sig_prompt = Some((gs.id.clone(), rs.id.clone()));
+                }
+            }
+        } else if compat_results.len() > 1 {
+            state.graph_inspector.auto_brackets_no_sig_prompt = None;
+            state.graph_inspector.auto_brackets_picker_open = (!picker_open).then(|| gs.id.clone());
+        }
+    }
+
+    if ctx_in.enabled && state.graph_inspector.auto_brackets_picker_open.as_ref() == Some(&gs.id) && compat_results.len() > 1 {
+        let labels = disambiguated_sheet_choice_labels(doc, &compat_results, locale);
+        let wids: Vec<String> = compat_results.iter().map(|id| format!("inspector.graph.auto_add_brackets.opt.{}", id.as_str())).collect();
+        let entries: Vec<ActionMenuEntry<'_>> = compat_results
+            .iter()
+            .zip(labels.iter())
+            .zip(wids.iter())
+            .map(|((id, lbl), wid)| {
+                ActionMenuEntry::Item(
+                    ActionMenuItem::menu_item(wid, lbl)
+                        .command_id(Some("graph.addComparisonBrackets"))
+                        .value(Some(json!({ "result_sheet_id": id.as_str() }))),
+                )
+            })
+            .collect();
+        let max_h = tokens.metrics.min_hit_target_pt * 10.0;
+        let out = action_menu_popup(
+            ui.ctx(),
+            tokens,
+            Some(meta),
+            ActionMenuSpec::dropdown(
+                Id::unique(("egui_shell.inspector.auto_brackets_picker", gs.id.as_str())),
+                "popup.inspector.graph.auto_add_brackets",
+                auto_lbl,
+                ActionMenuAnchor::Trigger(auto_btn_out.response.rect),
+            )
+            .max_height(max_h),
+            &entries,
+        );
+        if let Some(hit) = out.clicked_entry
+            && let Some(res_id) = compat_results.get(hit)
+        {
+            state.graph_inspector.auto_brackets_picker_open = None;
+            if let Some(rs) = doc.result_sheet(res_id) {
+                if rs.pairwise_comparisons.iter().any(|c| c.significant) {
+                    state.graph_inspector.auto_brackets_no_sig_prompt = None;
+                    intents.push(build_auto_add_brackets_intent(gs, rs, true));
+                } else {
+                    state.graph_inspector.auto_brackets_no_sig_prompt = Some((gs.id.clone(), rs.id.clone()));
+                }
+            }
+        } else if out.dismissed {
+            state.graph_inspector.auto_brackets_picker_open = None;
+        }
+    }
+
+    if let Some((_, prompt_rs_id)) = state.graph_inspector.auto_brackets_no_sig_prompt.clone()
+        && let Some(rs) = doc.result_sheet(&prompt_rs_id)
+    {
+        ui.add_space(gap);
+        widgets::dim_label(ui, tr(locale, "inspector.graph.pairwise_no_significant"));
+        if studio_full_button(
+            ui,
+            tokens,
+            meta,
+            &StudioButtonSpec {
+                label: tr(locale, "inspector.graph.pairwise_show_all_ns"),
+                tooltip: tr(locale, "inspector.graph.pairwise_no_significant"),
+                selected: false,
+                enabled: ctx_in.enabled,
+                primary: false,
+                widget_id: "inspector.graph.auto_add_brackets.show_all_ns",
+                command_id: Some("graph.addComparisonBrackets"),
+                disabled_reason: None,
+            },
+        ) {
+            state.graph_inspector.auto_brackets_no_sig_prompt = None;
+            intents.push(build_auto_add_brackets_intent(gs, rs, false));
+        }
+    }
+
+    ui.add_space(gap);
+    if studio_full_button(
+        ui,
+        tokens,
+        meta,
+        &StudioButtonSpec {
+            label: "Pairwise & CLD",
+            tooltip: "Open Pairwise Significance & CLD dialog",
+            selected: false,
+            enabled: ctx_in.enabled,
+            primary: false,
+            widget_id: "inspector.graph.more_pairwise",
+            command_id: Some("ui.graph.pairwise.open"),
+            disabled_reason: None,
+        },
+    ) {
+        intents.push_ui("ui.graph.pairwise.open", json!({ "sheet_id": gs.id.as_str() }));
     }
 
     // Collapsible Advanced: Series Value Annotations / Model Equation Display Mode

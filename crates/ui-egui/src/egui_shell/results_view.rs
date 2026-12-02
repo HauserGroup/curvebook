@@ -11,7 +11,7 @@ use egui::{Color32, CornerRadius, FontId, Id, Key, Modifiers, Pos2, Rect, RichTe
 use serde_json::json;
 
 use crate::UiApp;
-use crate::dialogs_canvas::{AssumptionDiagnosticBanner, ResultSheetViewState};
+use crate::dialogs_canvas::{AssumptionDiagnosticBanner, ResultSheetViewState, build_auto_add_brackets_intent, resolve_bracket_target_graphs};
 use crate::egui_shell::sheet_find_bar::ResultFindMatchKind;
 use crate::egui_shell::ui_kit::{
     ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, ghost_action_button, paint_dashed_rect_stroke,
@@ -146,6 +146,10 @@ pub struct ResultsViewEguiState {
     pub source_picker_open_sheet: Option<SheetId>,
     /// Sheet whose multi-graph `View graph` chooser popup is open (`R10.41`).
     pub graph_picker_open_sheet: Option<SheetId>,
+    /// Sheet whose multi-graph `Add Brackets to Graph` chooser popup is open (`R10.51`).
+    pub brackets_picker_open_sheet: Option<SheetId>,
+    /// `(result_sheet_id, target_graph_id)` awaiting explicit `Show all pairs (ns)` opt-in (`R10.51`).
+    pub brackets_no_sig_prompt: Option<(SheetId, SheetId)>,
     /// Deferred horizontal match scroll target until column x-offsets are resolved.
     #[doc(hidden)]
     pub pending_scroll_to_match_col: Option<(SheetId, usize, ResultFindMatchKind, usize)>,
@@ -1041,7 +1045,7 @@ pub fn resolve_linked_graphs(doc: &curvebook_doc::ProjectDocument, rs: &ResultSh
     out
 }
 
-fn disambiguated_sheet_choice_labels(doc: &curvebook_doc::ProjectDocument, ids: &[SheetId], locale: &str) -> Vec<String> {
+pub(crate) fn disambiguated_sheet_choice_labels(doc: &curvebook_doc::ProjectDocument, ids: &[SheetId], locale: &str) -> Vec<String> {
     let base_titles: Vec<&str> = ids.iter().map(|id| super::doc_sheet_title(doc, id).unwrap_or(id.as_str())).collect();
     let mut title_counts: BTreeMap<&str, usize> = BTreeMap::new();
     for &t in &base_titles {
@@ -1137,6 +1141,8 @@ fn render_result_link_chooser_popup(
 struct ResultLinkButtonSpec<'a> {
     widget_id: &'a str,
     label: &'a str,
+    command_id: Option<&'a str>,
+    tooltip_override: Option<&'a str>,
     targets: &'a [SheetId],
     natural_w: f32,
     slot_cap_w: f32,
@@ -1165,17 +1171,8 @@ fn render_result_link_button(
     let mut ellipsized = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(slot_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         ui.set_clip_rect(spec.left_rect);
-        let (resp, was_clicked) = ghost_action_button(
-            ui,
-            tokens,
-            meta,
-            spec.widget_id,
-            spec.label,
-            Some("sheet.select"),
-            spec.picker_open,
-            spec.enabled,
-            ZLayer::Workspace,
-        );
+        let (resp, was_clicked) =
+            ghost_action_button(ui, tokens, meta, spec.widget_id, spec.label, spec.command_id, spec.picker_open, spec.enabled, ZLayer::Workspace);
         ellipsized = meta.entries.last().is_some_and(|e| e.widget_id == spec.widget_id && e.ellipsized);
         resp_opt = Some(resp);
         clicked = was_clicked;
@@ -1184,7 +1181,9 @@ fn render_result_link_button(
         return (None, false);
     };
     if !ellipsized {
-        let tip_summary = if spec.targets.len() == 1 {
+        let tip_summary = if let Some(custom) = spec.tooltip_override {
+            custom.to_owned()
+        } else if spec.targets.len() == 1 {
             let target_title = super::doc_sheet_title(doc, &spec.targets[0]).unwrap_or(spec.targets[0].as_str());
             format!("{}: {target_title}", spec.label)
         } else {
@@ -1202,6 +1201,62 @@ fn render_result_link_button(
         );
     }
     (Some(resp.rect), clicked && spec.enabled)
+}
+
+fn clear_stale_result_link_popups(
+    rs: &ResultSheet,
+    enabled: bool,
+    linked_sources: &[SheetId],
+    linked_graphs: &[SheetId],
+    bracket_targets: &[SheetId],
+    state: &mut ResultsViewEguiState,
+) {
+    if (!enabled || linked_sources.len() <= 1) && state.source_picker_open_sheet.as_ref() == Some(&rs.id) {
+        state.source_picker_open_sheet = None;
+    }
+    if (!enabled || linked_graphs.len() <= 1) && state.graph_picker_open_sheet.as_ref() == Some(&rs.id) {
+        state.graph_picker_open_sheet = None;
+    }
+    if (!enabled || bracket_targets.len() <= 1) && state.brackets_picker_open_sheet.as_ref() == Some(&rs.id) {
+        state.brackets_picker_open_sheet = None;
+    }
+    if let Some((prompt_rs_id, prompt_gs_id)) = state.brackets_no_sig_prompt.as_ref()
+        && prompt_rs_id == &rs.id
+    {
+        let still_valid = enabled && bracket_targets.contains(prompt_gs_id) && !rs.pairwise_comparisons.iter().any(|c| c.significant);
+        if !still_valid {
+            state.brackets_no_sig_prompt = None;
+        }
+    }
+}
+
+fn handle_result_brackets_click(
+    doc: &curvebook_doc::ProjectDocument,
+    rs: &ResultSheet,
+    bracket_targets: &[SheetId],
+    brackets_open: bool,
+    state: &mut ResultsViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    state.tab_overflow_open = false;
+    state.source_picker_open_sheet = None;
+    state.graph_picker_open_sheet = None;
+    if bracket_targets.len() == 1 {
+        state.brackets_picker_open_sheet = None;
+        let target_gs_id = &bracket_targets[0];
+        if rs.pairwise_comparisons.iter().any(|c| c.significant) {
+            state.brackets_no_sig_prompt = None;
+            if let Some(gs) = doc.graph_sheet(target_gs_id) {
+                intents.push(build_auto_add_brackets_intent(gs, rs, true));
+                intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
+            }
+        } else {
+            state.brackets_no_sig_prompt = Some((rs.id.clone(), target_gs_id.clone()));
+        }
+    } else {
+        state.brackets_no_sig_prompt = None;
+        state.brackets_picker_open_sheet = (!brackets_open).then(|| rs.id.clone());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1222,14 +1277,10 @@ fn render_result_links_and_tab_bar(
     let linked_sources = resolve_linked_source_sheets(doc, rs);
     let linked_graphs = resolve_linked_graphs(doc, rs);
     let (scoped_excluded, whole_source_excluded) = resolve_result_excluded_counts(doc, rs, app.mutation_seq(), excluded_cache);
+    let bracket_targets = if rs.pairwise_comparisons.is_empty() { Vec::new() } else { resolve_bracket_target_graphs(doc, rs) };
 
-    if (!enabled || linked_sources.len() <= 1) && state.source_picker_open_sheet.as_ref() == Some(&rs.id) {
-        state.source_picker_open_sheet = None;
-    }
-    if (!enabled || linked_graphs.len() <= 1) && state.graph_picker_open_sheet.as_ref() == Some(&rs.id) {
-        state.graph_picker_open_sheet = None;
-    }
-    if linked_sources.is_empty() && linked_graphs.is_empty() && plot_ready_tab.is_none() && scoped_excluded == 0 {
+    clear_stale_result_link_popups(rs, enabled, &linked_sources, &linked_graphs, &bracket_targets, state);
+    if linked_sources.is_empty() && linked_graphs.is_empty() && bracket_targets.is_empty() && plot_ready_tab.is_none() && scoped_excluded == 0 {
         return;
     }
 
@@ -1253,9 +1304,11 @@ fn render_result_links_and_tab_bar(
 
     let src_lbl = tr(locale, "results.view_source_data");
     let graph_lbl = tr(locale, "results.view_graph");
+    let brackets_lbl = tr(locale, "results.add_brackets_to_graph");
+    let brackets_tip = tr(locale, "results.add_brackets_to_graph.tooltip");
     let new_graph_lbl = tr_or_fallback(locale, "results.new_graph_from_tab", "New Graph from Tab");
 
-    let has_left = !linked_sources.is_empty() || !linked_graphs.is_empty() || scoped_excluded > 0;
+    let has_left = !linked_sources.is_empty() || !linked_graphs.is_empty() || !bracket_targets.is_empty() || scoped_excluded > 0;
     let min_elided_slot = m.min_hit_target_pt + m.space_lg;
     let right_desired = plot_ready_tab.map_or(0.0, |_| measure_ghost_w(ui.ctx(), new_graph_lbl));
     let right_w = if plot_ready_tab.is_none() {
@@ -1271,10 +1324,12 @@ fn render_result_links_and_tab_bar(
 
     let mut src_anchor: Option<Rect> = None;
     let mut graph_anchor: Option<Rect> = None;
+    let mut brackets_anchor: Option<Rect> = None;
 
     if has_left && left_rect.width() >= m.min_hit_target_pt {
         let src_open = state.source_picker_open_sheet.as_ref() == Some(&rs.id);
         let graph_open = state.graph_picker_open_sheet.as_ref() == Some(&rs.id);
+        let brackets_open = state.brackets_picker_open_sheet.as_ref() == Some(&rs.id);
         let src_nat = if linked_sources.is_empty() { 0.0 } else { measure_ghost_w(ui.ctx(), src_lbl) };
         let graph_nat = if linked_graphs.is_empty() { 0.0 } else { measure_ghost_w(ui.ctx(), graph_lbl) };
         let pill_title = tr(locale, "results.excluded_source_cells");
@@ -1289,8 +1344,15 @@ fn render_result_links_and_tab_bar(
         };
         let pill_reserve = if scoped_excluded > 0 { pill_nat.min((left_rect.width() * 0.45).max(min_elided_slot)) + gap } else { 0.0 };
         let buttons_budget = (left_rect.width() - pill_reserve).max(min_elided_slot);
-        let both_overflow = !linked_sources.is_empty() && !linked_graphs.is_empty() && src_nat + gap + graph_nat > buttons_budget;
-        let slot_cap = if both_overflow { ((buttons_budget - gap) * 0.5).max(min_elided_slot).min(buttons_budget) } else { buttons_budget };
+        let brackets_nat = if bracket_targets.is_empty() { 0.0 } else { measure_ghost_w(ui.ctx(), brackets_lbl) };
+        let btn_count = usize::from(!linked_sources.is_empty()) + usize::from(!linked_graphs.is_empty()) + usize::from(!bracket_targets.is_empty());
+        let total_gaps = if btn_count > 1 { gap * ((btn_count - 1) as f32) } else { 0.0 };
+        let total_nat = src_nat + graph_nat + brackets_nat + total_gaps;
+        let slot_cap = if btn_count > 1 && total_nat > buttons_budget {
+            ((buttons_budget - total_gaps) / (btn_count as f32)).max(min_elided_slot).min(buttons_budget)
+        } else {
+            buttons_budget
+        };
 
         let mut cursor_x = left_rect.left();
         if !linked_sources.is_empty() {
@@ -1301,6 +1363,8 @@ fn render_result_links_and_tab_bar(
                 ResultLinkButtonSpec {
                     widget_id: "result.view_source_data",
                     label: src_lbl,
+                    command_id: Some("sheet.select"),
+                    tooltip_override: None,
                     targets: &linked_sources,
                     natural_w: src_nat,
                     slot_cap_w: slot_cap,
@@ -1319,6 +1383,7 @@ fn render_result_links_and_tab_bar(
             if clicked {
                 state.tab_overflow_open = false;
                 state.graph_picker_open_sheet = None;
+                state.brackets_picker_open_sheet = None;
                 if linked_sources.len() == 1 {
                     state.source_picker_open_sheet = None;
                     intents.push_engine("sheet.select", json!({ "sheet_id": linked_sources[0].as_str() }));
@@ -1381,6 +1446,8 @@ fn render_result_links_and_tab_bar(
                 ResultLinkButtonSpec {
                     widget_id: "result.view_graph",
                     label: graph_lbl,
+                    command_id: Some("sheet.select"),
+                    tooltip_override: None,
                     targets: &linked_graphs,
                     natural_w: graph_nat,
                     slot_cap_w: slot_cap,
@@ -1392,16 +1459,48 @@ fn render_result_links_and_tab_bar(
                 },
                 meta,
             );
-            graph_anchor = rect_opt;
+            if let Some(rect) = rect_opt {
+                cursor_x = rect.right() + gap;
+                graph_anchor = Some(rect);
+            }
             if clicked {
                 state.tab_overflow_open = false;
                 state.source_picker_open_sheet = None;
+                state.brackets_picker_open_sheet = None;
                 if linked_graphs.len() == 1 {
                     state.graph_picker_open_sheet = None;
                     intents.push_engine("sheet.select", json!({ "sheet_id": linked_graphs[0].as_str() }));
                 } else {
                     state.graph_picker_open_sheet = (!graph_open).then(|| rs.id.clone());
                 }
+            }
+        }
+
+        let rem_for_brackets = (left_rect.right() - cursor_x).max(0.0);
+        if !bracket_targets.is_empty() && rem_for_brackets + 0.5 >= brackets_nat.min(min_elided_slot) {
+            let (rect_opt, clicked) = render_result_link_button(
+                ui,
+                doc,
+                tokens,
+                ResultLinkButtonSpec {
+                    widget_id: "result.add_brackets_to_graph",
+                    label: brackets_lbl,
+                    command_id: Some("graph.addComparisonBrackets"),
+                    tooltip_override: Some(brackets_tip),
+                    targets: &bracket_targets,
+                    natural_w: brackets_nat,
+                    slot_cap_w: slot_cap,
+                    cursor_x,
+                    left_rect,
+                    picker_open: brackets_open,
+                    enabled,
+                    locale,
+                },
+                meta,
+            );
+            brackets_anchor = rect_opt;
+            if clicked {
+                handle_result_brackets_click(doc, rs, &bracket_targets, brackets_open, state, intents);
             }
         }
     }
@@ -1481,6 +1580,130 @@ fn render_result_links_and_tab_bar(
     {
         state.graph_picker_open_sheet = None;
     }
+
+    if enabled
+        && state.brackets_picker_open_sheet.as_ref() == Some(&rs.id)
+        && bracket_targets.len() > 1
+        && let Some(anchor) = brackets_anchor
+    {
+        render_result_brackets_chooser_popup(ui.ctx(), doc, rs, &bracket_targets, anchor, tokens, locale, brackets_lbl, state, meta, intents);
+    }
+
+    if enabled
+        && let Some((prompt_rs_id, target_gs_id)) = state.brackets_no_sig_prompt.clone()
+        && prompt_rs_id == rs.id
+    {
+        render_result_brackets_no_sig_bar(ui, doc, rs, &target_gs_id, bar_h, pad_h, &body_font, tokens, locale, enabled, state, meta, intents);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_result_brackets_chooser_popup(
+    ctx: &egui::Context,
+    doc: &curvebook_doc::ProjectDocument,
+    rs: &ResultSheet,
+    bracket_targets: &[SheetId],
+    anchor: Rect,
+    tokens: &Tokens,
+    locale: &str,
+    brackets_lbl: &str,
+    state: &mut ResultsViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let labels = disambiguated_sheet_choice_labels(doc, bracket_targets, locale);
+    let wids: Vec<String> = bracket_targets.iter().map(|id| format!("result.add_brackets_to_graph.opt.{}", id.as_str())).collect();
+    let entries: Vec<ActionMenuEntry<'_>> = bracket_targets
+        .iter()
+        .zip(labels.iter())
+        .zip(wids.iter())
+        .map(|((id, lbl), wid)| {
+            ActionMenuEntry::Item(
+                ActionMenuItem::menu_item(wid, lbl).command_id(Some("graph.addComparisonBrackets")).value(Some(json!({ "sheet_id": id.as_str() }))),
+            )
+        })
+        .collect();
+    let max_h = tokens.metrics.min_hit_target_pt * 10.0;
+    let out = action_menu_popup(
+        ctx,
+        tokens,
+        Some(meta),
+        ActionMenuSpec::dropdown(
+            Id::unique(("egui_shell.result_links.brackets_picker", rs.id.as_str())),
+            "popup.result.add_brackets_to_graph",
+            brackets_lbl,
+            ActionMenuAnchor::Trigger(anchor),
+        )
+        .max_height(max_h),
+        &entries,
+    );
+    if let Some(hit) = out.clicked_entry
+        && let Some(target_gs_id) = bracket_targets.get(hit)
+    {
+        state.brackets_picker_open_sheet = None;
+        if rs.pairwise_comparisons.iter().any(|c| c.significant) {
+            state.brackets_no_sig_prompt = None;
+            if let Some(gs) = doc.graph_sheet(target_gs_id) {
+                intents.push(build_auto_add_brackets_intent(gs, rs, true));
+                intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
+            }
+        } else {
+            state.brackets_no_sig_prompt = Some((rs.id.clone(), target_gs_id.clone()));
+        }
+    } else if out.dismissed {
+        state.brackets_picker_open_sheet = None;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_result_brackets_no_sig_bar(
+    ui: &mut egui::Ui,
+    doc: &curvebook_doc::ProjectDocument,
+    rs: &ResultSheet,
+    target_gs_id: &SheetId,
+    bar_h: f32,
+    pad_h: f32,
+    body_font: &FontId,
+    tokens: &Tokens,
+    locale: &str,
+    enabled: bool,
+    state: &mut ResultsViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let m = tokens.metrics;
+    let prompt_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), bar_h)).1;
+    ui.painter().rect_filled(prompt_rect, CornerRadius::ZERO, tokens.header_bg);
+    ui.painter().line_segment(
+        [pos2(prompt_rect.left(), prompt_rect.bottom()), pos2(prompt_rect.right(), prompt_rect.bottom())],
+        Stroke::new(m.stroke_thin_pt, tokens.divider),
+    );
+    let prompt_inner =
+        Rect::from_min_max(pos2(prompt_rect.left() + pad_h, prompt_rect.top()), pos2(prompt_rect.right() - pad_h, prompt_rect.bottom()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(prompt_inner).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+        ui.set_clip_rect(prompt_inner);
+        ui.spacing_mut().item_spacing.x = m.space_sm;
+        let msg = tr(locale, "inspector.graph.pairwise_no_significant");
+        ui.label(RichText::new(msg).font(body_font.clone()).color(tokens.text_muted));
+        let (_, clicked) = ghost_action_button(
+            ui,
+            tokens,
+            meta,
+            "result.add_brackets_to_graph.show_all_ns",
+            tr(locale, "inspector.graph.pairwise_show_all_ns"),
+            Some("graph.addComparisonBrackets"),
+            false,
+            enabled,
+            ZLayer::Workspace,
+        );
+        if clicked {
+            state.brackets_no_sig_prompt = None;
+            if let Some(gs) = doc.graph_sheet(target_gs_id) {
+                intents.push(build_auto_add_brackets_intent(gs, rs, false));
+                intents.push_engine("sheet.select", json!({ "sheet_id": target_gs_id.as_str() }));
+            }
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

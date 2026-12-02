@@ -605,7 +605,7 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
         .scalar("Brown-Forsythe F*", None, 1e-5, 1e-5),
     )?;
 
-    // Restore Ordinary ANOVA + all-pairwise Tukey HSD and add significance brackets on Column Graph.
+    // Restore Ordinary ANOVA + all-pairwise Tukey HSD and test one-click Add Brackets to Graph (`R10.51`).
     run.select_sheet(&res_id)?;
     run.open_cmd_t()?;
     run.click("edit.tab.experimental_design")?;
@@ -615,13 +615,82 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
     run.click("edit.post_hoc.tukey")?;
     run.commit_modal_ok()?;
 
-    run.select_sheet(&graph_id)?;
+    // One-click Add Brackets to Graph from ANOVA ResultSheet link bar adds significant brackets & switches to graph.
+    run.click("result.add_brackets_to_graph")?;
+    if run.document().active_sheet_id.as_ref() != Some(&graph_id) {
+        return Err(format!("expected result.add_brackets_to_graph to select {graph_id}, got {:?}", run.document().active_sheet_id));
+    }
+
+    let expected_sig_pairs: BTreeSet<(usize, usize)> = {
+        let rs = run.document().result_sheet(&res_id).ok_or_else(|| String::from("missing Tukey ResultSheet"))?;
+        rs.pairwise_comparisons.iter().filter(|c| c.significant).map(|c| (c.group_a.min(c.group_b), c.group_a.max(c.group_b))).collect()
+    };
+    if expected_sig_pairs.is_empty() {
+        return Err(String::from("expected at least one significant Tukey pairwise comparison in WF-10"));
+    }
+
+    let verify_brackets_and_svg = |doc: &ProjectDocument, stage: &str| -> Result<(), String> {
+        let gs = doc.graph_sheet(&graph_id).ok_or_else(|| format!("{stage}: missing GraphSheet"))?;
+        let actual_pairs: BTreeSet<(usize, usize)> =
+            gs.spec.comparisons.iter().map(|b| (b.group_a.min(b.group_b), b.group_a.max(b.group_b))).collect();
+        if actual_pairs != expected_sig_pairs || gs.spec.comparisons.len() != expected_sig_pairs.len() {
+            return Err(format!(
+                "{stage}: expected brackets {expected_sig_pairs:?} (len {}), got {actual_pairs:?} (len {})",
+                expected_sig_pairs.len(),
+                gs.spec.comparisons.len()
+            ));
+        }
+        let scene = curvebook_chart::compile_graph(gs, doc).map_err(|e| format!("{stage}: compile_graph failed: {e}"))?;
+        let svg =
+            curvebook_svg::render_svg(&scene, &curvebook_svg::SvgExportOptions::default()).map_err(|e| format!("{stage}: render_svg failed: {e}"))?;
+        if !svg.contains('*') {
+            return Err(format!("{stage}: expected rendered SVG to contain significance star labels"));
+        }
+        let group_names = ["Vehicle", "Low", "Mid", "High"];
+        let mut group_x = [0.0_f64; 4];
+        let mut found = [false; 4];
+        for prim in &scene.primitives {
+            if let curvebook_chart::ScenePrimitive::Text(t) = prim {
+                let txt = t.rich.plain_text();
+                for (idx, &name) in group_names.iter().enumerate() {
+                    if txt.trim() == name && !found[idx] {
+                        group_x[idx] = t.anchor_pt.x;
+                        found[idx] = true;
+                    }
+                }
+            }
+        }
+        if !found.iter().all(|&ok| ok) {
+            return Err(format!("{stage}: missing group axis labels in compiled scene: {found:?}"));
+        }
+        for &(ga, gb) in &expected_sig_pairs {
+            let x_lo = group_x[ga].min(group_x[gb]);
+            let x_hi = group_x[ga].max(group_x[gb]);
+            let mid_x = 0.5 * (x_lo + x_hi);
+            let has_star_at_mid = scene.primitives.iter().any(|prim| {
+                matches!(
+                    prim,
+                    curvebook_chart::ScenePrimitive::Text(t)
+                        if t.rich.plain_text().contains('*') && (t.anchor_pt.x - mid_x).abs() <= 1.5
+                )
+            });
+            if !has_star_at_mid {
+                return Err(format!(
+                    "{stage}: missing rendered SVG bracket label centered between group {ga} (x={x_lo:.1}) and group {gb} (x={x_hi:.1})"
+                ));
+            }
+        }
+        Ok(())
+    };
+    verify_brackets_and_svg(run.document(), "WF-10 result.add_brackets_to_graph")?;
+
+    // Change graph type and test one-click Auto-Add Brackets from Graph Inspector Annotations tab (`R10.51`).
     run.open_menu_and_click("menu.graph", &[], "menu.ui.changeGraphType.open")?;
     run.click("graph_type.card.col.bar_replicates")?;
     run.commit_modal_ok()?;
-    run.open_menu_and_click("menu.graph", &[], "menu.ui.graph.pairwise.open")?;
-    run.click("pairwise.auto_add")?;
-    run.commit_modal_ok()?;
+    run.click("inspector.graph.tab.annotations")?;
+    run.click("inspector.graph.auto_add_brackets")?;
+    verify_brackets_and_svg(run.document(), "WF-10 inspector.graph.auto_add_brackets")?;
 
     let ref_sheet_tuk =
         build_column_sheet("ref-wf10-tuk", "Four Dose Cohort", ColumnDesignHint::UnpairedReplicates, &["Vehicle", "Low", "Mid", "High"], &ref_data)?;
