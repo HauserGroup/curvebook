@@ -4247,4 +4247,115 @@ mod tests {
         assert_eq!(ambig_err.code, ErrorCode::BadInput, "got {ambig_err:?}");
         Ok(())
     }
+
+    #[test]
+    fn r16_24_pin_offscreen_screenshot_fixed_headroom_and_omitted_fields() {
+        let target = RenderTargetSpec { width_px: 640, height_px: 480, dpi: 144 };
+        let png = vec![0x89u8; 512];
+        let dest = "/tmp/offscreen_shot.png";
+
+        // Compute exact expected inline payload size + 256-byte fixed headroom.
+        let expected_inline = finalize_screenshot_payload_with_limit("full_window", target, &png, None, 16 * 1024, |_, _| {
+            panic!("must not write file when validated_path is None");
+        })
+        .expect("inline screenshot fits within generous limit");
+        let exact_inline_budget = serde_json::to_string(&expected_inline).expect("serialize").len() + 256;
+
+        // 1. At exact fixed-headroom boundary -> inline succeeds with `data_base64` and no omitted flags.
+        let mut writes = 0usize;
+        let at_limit = finalize_screenshot_payload_with_limit("full_window", target, &png, Some(dest), exact_inline_budget + dest.len() + 4, |p, b| {
+            assert_eq!(p, dest);
+            assert_eq!(b, png.as_slice());
+            writes += 1;
+            Ok(())
+        })
+        .expect("inline fit at boundary");
+        assert_eq!(writes, 1);
+        assert!(at_limit["data_base64"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(at_limit.get("data_base64_omitted").is_none());
+        assert!(at_limit.get("omitted_reason").is_none());
+        assert!(at_limit.get("inline_omitted").is_none());
+
+        // 2. Just below inline boundary WITH `path` -> falls back with `data_base64_omitted: true` + `omitted_reason` (never `inline_omitted`).
+        let mut fallback_writes = 0usize;
+        let fallback = finalize_screenshot_payload_with_limit("full_window", target, &png, Some(dest), exact_inline_budget - 1, |p, b| {
+            assert_eq!(p, dest);
+            assert_eq!(b, png.as_slice());
+            fallback_writes += 1;
+            Ok(())
+        })
+        .expect("path fallback fits within metadata budget");
+        assert_eq!(fallback_writes, 1);
+        assert_eq!(fallback["data_base64_omitted"], json!(true));
+        assert!(fallback["omitted_reason"].as_str().is_some_and(|s| s.contains("exceeds control line limit")));
+        assert!(fallback.get("data_base64").is_none());
+        assert!(fallback.get("inline_omitted").is_none());
+        assert_eq!(fallback["path"], json!(dest));
+
+        // 3. Below inline boundary WITHOUT `path` -> ResourceLimit and zero disk writes.
+        let err = finalize_screenshot_payload_with_limit("full_window", target, &png, None, exact_inline_budget - 1, |_, _| {
+            panic!("pathless overflow must never write");
+        })
+        .expect_err("pathless overflow must fail");
+        assert_eq!(err.code, ErrorCode::ResourceLimit);
+
+        // 4. Metadata itself exceeds fixed-headroom budget WITH `path` -> ResourceLimit BEFORE disk write.
+        let meta_err = finalize_screenshot_payload_with_limit("full_window", target, &png, Some(dest), 128, |_, _| {
+            panic!("metadata overflow must fail before disk write");
+        })
+        .expect_err("metadata overflow must fail");
+        assert_eq!(meta_err.code, ErrorCode::ResourceLimit);
+    }
+
+    #[test]
+    fn r16_24_pin_indexed_tab_switching_parse_and_meta_lookup() {
+        let num_val = json!({ "tab": 1 });
+        let num_parsed = parse_switch_tab_params(&num_val).expect("numeric tab index");
+        assert!(matches!(num_parsed.target, ParsedSwitchTabTarget::Tab("1")));
+
+        let str_val = json!({ "tab_id": "2" });
+        let str_parsed = parse_switch_tab_params(&str_val).expect("string numeric tab_id");
+        assert!(matches!(str_parsed.target, ParsedSwitchTabTarget::Tab("2")));
+
+        let neg_err = match parse_switch_tab_params(&json!({ "tab": -1 })) {
+            Err(err) => err,
+            Ok(_) => panic!("negative index must be rejected"),
+        };
+        assert_eq!(neg_err.code, ErrorCode::BadInput);
+
+        let mut meta = FrameInspectMeta::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(80.0, 24.0));
+        for (id, label) in [
+            ("fit.tab.model", "Model"),
+            ("fit.tab.output", "Output"),
+            ("result.tab.0", "Summary"),
+            ("result.tab.1", "Details"),
+        ] {
+            let egui_id = egui::Id::unique(id);
+            meta.entries.push(FrameInspectNodeMeta {
+                egui_id,
+                accesskit_id: egui_id.accesskit_id(),
+                widget_id: id.to_owned(),
+                role: String::from("tab"),
+                label: label.to_owned(),
+                command_id: None,
+                value: None,
+                enabled: true,
+                disabled_reason: None,
+                unclipped_rect: rect,
+                clipped_rect: rect,
+                z_layer: crate::inspect::ZLayer::ModalDialog,
+                ellipsized: false,
+                full_label: None,
+                action_rank: None,
+            });
+        }
+
+        // Exact widget ID `result.tab.1` is found via `Tab("1")`, and positional lookup resolves `fit.tab.output` / `fit.tab.model`.
+        let found = find_switch_tab_widget_in_meta(&meta, &ParsedSwitchTabTarget::Tab("fit.tab.output")).expect("explicit fit.tab.output");
+        assert_eq!(found.widget_id, "fit.tab.output");
+        let found_result = find_switch_tab_widget_in_meta(&meta, &ParsedSwitchTabTarget::Tab("1")).expect("result.tab.1");
+        assert_eq!(found_result.widget_id, "result.tab.1");
+        assert!(find_switch_tab_widget_in_meta(&meta, &ParsedSwitchTabTarget::Tab("99")).is_none());
+    }
 }
