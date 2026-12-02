@@ -1894,8 +1894,11 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
             Ok(json!({ "dialog": "CommandPalette", "query": app.canvas_dialogs.command_palette.query }))
         }
         HostDialogOpener::Preferences => {
-            let shortcuts = app.shortcuts.clone();
-            app.egui_views.app_modals.open_preferences(&shortcuts, None);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let shortcuts = app.shortcuts.clone();
+                app.egui_views.app_modals.open_preferences(&shortcuts, None);
+            }
             Ok(json!({ "dialog": "Preferences" }))
         }
     }
