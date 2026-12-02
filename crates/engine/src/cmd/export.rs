@@ -8,8 +8,8 @@ use curvebook_pdf::{PdfColorSpace, PdfExportOptions};
 use curvebook_render::TiffCompression;
 use curvebook_svg::SvgExportOptions;
 use schemars::JsonSchema;
-use serde::Deserialize;
 use serde::de::{Deserializer, Error as DeError, Visitor};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::helpers::{bad_input, bad_input_ptr, encode_base64, has_exportable_sheet, has_graph_sheet, has_layout_sheet, parse_sheet_id};
@@ -232,115 +232,135 @@ pub(super) fn de_opt_usize<'de, D: Deserializer<'de>>(deserializer: D) -> Result
 // Schemas & Typed Parameter Structs
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExportSvgParams {
+pub struct ExportSvgParams {
     /// Graph or layout sheet ID to export.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional output file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    pub path: Option<String>,
     /// Format SVG XML with indentation.
-    pretty: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pretty: Option<bool>,
     /// Include leading XML declaration.
-    include_xml_declaration: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_xml_declaration: Option<bool>,
     /// Include document metadata block.
-    include_metadata: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_metadata: Option<bool>,
     /// Embed bundled font faces.
-    embed_fonts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed_fonts: Option<bool>,
     /// Numeric coordinate decimal precision (0..=255).
-    #[serde(default, deserialize_with = "de_opt_u8")]
-    precision: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u8")]
+    pub precision: Option<u8>,
     /// Convert glyphs into vector outline paths.
-    outline_text: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_text: Option<bool>,
     /// Omit opaque sheet canvas background fill for transparent SVG export.
-    transparent_bg: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transparent_bg: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExportPdfParams {
+pub struct ExportPdfParams {
     /// Graph or layout sheet ID for single-page PDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    pub sheet_id: Option<String>,
     /// Ordered sheet IDs for multi-page PDF export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<NonEmptyStrSchema>>")]
-    sheet_ids: Option<Vec<String>>,
+    pub sheet_ids: Option<Vec<String>>,
     /// Optional output PDF file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    pub path: Option<String>,
     /// PDF output color space (`srgb`, `cmyk`, or `grayscale`).
-    color_space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_space: Option<String>,
     /// Compress PDF content streams.
-    compress_streams: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compress_streams: Option<bool>,
     /// Optional PDF document title metadata.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Outline text glyphs into vector paths.
-    outline_text: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_text: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExportPngParams {
+pub struct ExportPngParams {
     /// Graph or layout sheet ID to rasterize.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional output PNG file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    pub path: Option<String>,
     /// Explicit raster width in pixels.
-    #[serde(default, deserialize_with = "de_opt_u32")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32")]
     #[schemars(range(min = 1))]
-    width_px: Option<u32>,
+    pub width_px: Option<u32>,
     /// Explicit raster height in pixels.
-    #[serde(default, deserialize_with = "de_opt_u32")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32")]
     #[schemars(range(min = 1))]
-    height_px: Option<u32>,
+    pub height_px: Option<u32>,
     /// Target resolution in dots per inch (default 300).
-    #[serde(default, deserialize_with = "de_opt_u16")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u16")]
     #[schemars(range(min = 1))]
-    dpi: Option<u16>,
+    pub dpi: Option<u16>,
     /// Use transparent alpha=0 sheet canvas background.
-    transparent_bg: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transparent_bg: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExportTiffParams {
+pub struct ExportTiffParams {
     /// Graph or layout sheet ID to rasterize.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional output TIFF file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    pub path: Option<String>,
     /// Explicit raster width in pixels.
-    #[serde(default, deserialize_with = "de_opt_u32")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32")]
     #[schemars(range(min = 1))]
-    width_px: Option<u32>,
+    pub width_px: Option<u32>,
     /// Explicit raster height in pixels.
-    #[serde(default, deserialize_with = "de_opt_u32")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32")]
     #[schemars(range(min = 1))]
-    height_px: Option<u32>,
+    pub height_px: Option<u32>,
     /// Target resolution in dots per inch (default 300).
-    #[serde(default, deserialize_with = "de_opt_u16")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u16")]
     #[schemars(range(min = 1))]
-    dpi: Option<u16>,
+    pub dpi: Option<u16>,
     /// TIFF compression codec (`none`, `lzw`, `deflate`).
-    compression: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<String>,
     /// Use transparent alpha=0 sheet canvas background.
-    transparent_bg: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transparent_bg: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExportEmfParams {
+pub struct ExportEmfParams {
     /// Target sheet ID to export to EMF.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional output EMF file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    pub path: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -348,15 +368,24 @@ struct ExportEmfParams {
 // ---------------------------------------------------------------------------
 
 fn run_export_svg(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    run_svg_with_id(ctx, "export.svg", raw)
+    let params: ExportSvgParams = parse_params(&command_schema::<ExportSvgParams>(), raw)?;
+    exec_svg_with_id(ctx, "export.svg", params)
 }
 
 fn run_graph_export_svg(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    run_svg_with_id(ctx, "graph.exportSvg", raw)
+    let params: ExportSvgParams = parse_params(&command_schema::<ExportSvgParams>(), raw)?;
+    exec_svg_with_id(ctx, "graph.exportSvg", params)
 }
 
-fn run_svg_with_id(ctx: &mut Ctx<'_>, command_id: &str, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportSvgParams = parse_params(&command_schema::<ExportSvgParams>(), raw)?;
+pub(crate) fn exec_export_svg(ctx: &mut Ctx<'_>, params: ExportSvgParams) -> Result<CommandOutcome, EngineError> {
+    exec_svg_with_id(ctx, "export.svg", params)
+}
+
+pub(crate) fn exec_graph_export_svg(ctx: &mut Ctx<'_>, params: ExportSvgParams) -> Result<CommandOutcome, EngineError> {
+    exec_svg_with_id(ctx, "graph.exportSvg", params)
+}
+
+fn exec_svg_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportSvgParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
 
     let mut opts = SvgExportOptions::default();
@@ -406,11 +435,21 @@ fn run_svg_with_id(ctx: &mut Ctx<'_>, command_id: &str, raw: Value) -> Result<Co
 }
 
 fn run_export_pdf(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    run_pdf_with_id(ctx, "export.pdf", raw)
+    let params: ExportPdfParams = parse_params(&command_schema::<ExportPdfParams>(), raw)?;
+    exec_pdf_with_id(ctx, "export.pdf", params)
 }
 
 fn run_graph_export_pdf(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    run_pdf_with_id(ctx, "graph.exportPdf", raw)
+    let params: ExportPdfParams = parse_params(&command_schema::<ExportPdfParams>(), raw)?;
+    exec_pdf_with_id(ctx, "graph.exportPdf", params)
+}
+
+pub(crate) fn exec_export_pdf(ctx: &mut Ctx<'_>, params: ExportPdfParams) -> Result<CommandOutcome, EngineError> {
+    exec_pdf_with_id(ctx, "export.pdf", params)
+}
+
+pub(crate) fn exec_graph_export_pdf(ctx: &mut Ctx<'_>, params: ExportPdfParams) -> Result<CommandOutcome, EngineError> {
+    exec_pdf_with_id(ctx, "graph.exportPdf", params)
 }
 
 fn parse_pdf_color_space(raw: Option<&str>) -> Result<PdfColorSpace, EngineError> {
@@ -423,8 +462,7 @@ fn parse_pdf_color_space(raw: Option<&str>) -> Result<PdfColorSpace, EngineError
     })
 }
 
-fn run_pdf_with_id(ctx: &mut Ctx<'_>, command_id: &str, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportPdfParams = parse_params(&command_schema::<ExportPdfParams>(), raw)?;
+fn exec_pdf_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPdfParams) -> Result<CommandOutcome, EngineError> {
     if params.sheet_id.is_some() && params.sheet_ids.is_some() {
         return Err(bad_input_ptr("/sheet_ids", "cannot specify both `sheet_id` and `sheet_ids`")
             .with_remediation("Pass `sheet_id` for a single page or `sheet_ids` for a multi-page PDF, not both."));
@@ -478,15 +516,24 @@ fn run_pdf_with_id(ctx: &mut Ctx<'_>, command_id: &str, raw: Value) -> Result<Co
 }
 
 fn run_export_png(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    run_png_with_id(ctx, "export.png", raw)
+    let params: ExportPngParams = parse_params(&command_schema::<ExportPngParams>(), raw)?;
+    exec_png_with_id(ctx, "export.png", params)
 }
 
 fn run_graph_export_png(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    run_png_with_id(ctx, "graph.exportPng", raw)
+    let params: ExportPngParams = parse_params(&command_schema::<ExportPngParams>(), raw)?;
+    exec_png_with_id(ctx, "graph.exportPng", params)
 }
 
-fn run_png_with_id(ctx: &mut Ctx<'_>, command_id: &str, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportPngParams = parse_params(&command_schema::<ExportPngParams>(), raw)?;
+pub(crate) fn exec_export_png(ctx: &mut Ctx<'_>, params: ExportPngParams) -> Result<CommandOutcome, EngineError> {
+    exec_png_with_id(ctx, "export.png", params)
+}
+
+pub(crate) fn exec_graph_export_png(ctx: &mut Ctx<'_>, params: ExportPngParams) -> Result<CommandOutcome, EngineError> {
+    exec_png_with_id(ctx, "graph.exportPng", params)
+}
+
+fn exec_png_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPngParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let req = ExportArtifactRequest {
         target: ExportTarget::Explicit(id.clone()),
@@ -531,6 +578,10 @@ fn parse_tiff_compression(raw: Option<&str>) -> Result<(&'static str, TiffCompre
 
 fn run_export_tiff(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: ExportTiffParams = parse_params(&command_schema::<ExportTiffParams>(), raw)?;
+    exec_export_tiff(ctx, params)
+}
+
+pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let (compression_label, compression) = parse_tiff_compression(params.compression.as_deref())?;
     let req = ExportArtifactRequest {
@@ -566,15 +617,24 @@ fn run_export_tiff(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Engi
 }
 
 fn run_graph_export_emf(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    run_emf_with_kind(ctx, "graph.exportEmf", EmfSheetKind::Graph, raw)
+    let params: ExportEmfParams = parse_params(&command_schema::<ExportEmfParams>(), raw)?;
+    exec_emf_with_kind(ctx, "graph.exportEmf", EmfSheetKind::Graph, params)
 }
 
 fn run_layout_export_emf(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    run_emf_with_kind(ctx, "layout.exportEmf", EmfSheetKind::Layout, raw)
+    let params: ExportEmfParams = parse_params(&command_schema::<ExportEmfParams>(), raw)?;
+    exec_emf_with_kind(ctx, "layout.exportEmf", EmfSheetKind::Layout, params)
 }
 
-fn run_emf_with_kind(ctx: &mut Ctx<'_>, command_id: &str, kind: EmfSheetKind, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportEmfParams = parse_params(&command_schema::<ExportEmfParams>(), raw)?;
+pub(crate) fn exec_graph_export_emf(ctx: &mut Ctx<'_>, params: ExportEmfParams) -> Result<CommandOutcome, EngineError> {
+    exec_emf_with_kind(ctx, "graph.exportEmf", EmfSheetKind::Graph, params)
+}
+
+pub(crate) fn exec_layout_export_emf(ctx: &mut Ctx<'_>, params: ExportEmfParams) -> Result<CommandOutcome, EngineError> {
+    exec_emf_with_kind(ctx, "layout.exportEmf", EmfSheetKind::Layout, params)
+}
+
+fn exec_emf_with_kind(ctx: &mut Ctx<'_>, command_id: &str, kind: EmfSheetKind, params: ExportEmfParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let req = ExportArtifactRequest { target: ExportTarget::Explicit(id.clone()), format: ExportArtifactFormat::Emf { require_kind: Some(kind) } };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;

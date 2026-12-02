@@ -2,7 +2,7 @@
 
 use curvebook_doc::{DocError, EmbeddedTableStyle, ErrorCode, GraphAnnotation, LayoutItem, MAX_LAYOUT_ITEMS, RectPt, SheetSection};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::analysis::de_present_opt;
@@ -17,11 +17,16 @@ use crate::cmd::params::{command_schema, empty_object_schema, parse_params};
 use crate::cmd::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
 use crate::{CommandOutcome, EngineError};
 
-#[derive(Debug, Deserialize)]
-struct EmptyEditParams {}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyEditParams {}
 
 fn run_edit_undo(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let _parsed: EmptyEditParams = parse_params(&empty_object_schema(), params)?;
+    let parsed: EmptyEditParams = parse_params(&empty_object_schema(), params)?;
+    exec_edit_undo(ctx, parsed)
+}
+
+pub(crate) fn exec_edit_undo(ctx: &mut Ctx<'_>, _parsed: EmptyEditParams) -> Result<CommandOutcome, EngineError> {
     let applied = ctx.session.undo()?;
     let message = if applied { "undid last edit" } else { "nothing to undo" };
     Ok(CommandOutcome {
@@ -34,7 +39,11 @@ fn run_edit_undo(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, Eng
 }
 
 fn run_edit_redo(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let _parsed: EmptyEditParams = parse_params(&empty_object_schema(), params)?;
+    let parsed: EmptyEditParams = parse_params(&empty_object_schema(), params)?;
+    exec_edit_redo(ctx, parsed)
+}
+
+pub(crate) fn exec_edit_redo(ctx: &mut Ctx<'_>, _parsed: EmptyEditParams) -> Result<CommandOutcome, EngineError> {
     let applied = ctx.session.redo()?;
     let message = if applied { "redid edit" } else { "nothing to redo" };
     Ok(CommandOutcome {
@@ -46,37 +55,37 @@ fn run_edit_redo(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, Eng
     })
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct EditPasteResultTableParams {
+pub struct EditPasteResultTableParams {
     /// Source ResultSheet (or DataSheet for Layout target) ID.
     #[schemars(length(min = 1))]
-    source_sheet_id: String,
+    pub source_sheet_id: String,
     /// Target GraphSheet or LayoutSheet ID.
     #[schemars(length(min = 1))]
-    target_sheet_id: String,
+    pub target_sheet_id: String,
     /// Optional ResultTab ID or title (defaults to first tab).
-    #[serde(default)]
-    tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
     /// Optional placement `[x, y, width, height]` or `RectPt` in points.
-    #[serde(default)]
-    bounds_pt: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_pt: Option<Value>,
     /// Optional zero-based indices to include.
-    #[serde(default)]
-    selected_rows: Option<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_rows: Option<Vec<usize>>,
     /// Optional zero-based indices to include.
-    #[serde(default)]
-    selected_cols: Option<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_cols: Option<Vec<usize>>,
     /// Optional EmbeddedTableStyle overrides.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Map<String, Value>>")]
-    style: Option<Value>,
+    pub style: Option<Value>,
     /// Transpose rows and columns when rendering the pasted table.
-    #[serde(default)]
-    transpose: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transpose: Option<bool>,
     /// Optional panel identifier when pasting onto a LayoutSheet.
-    #[serde(default)]
-    panel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_id: Option<String>,
 }
 
 fn parse_embedded_table_style(style_val: Option<&Value>, transpose_shorthand: Option<bool>) -> Result<EmbeddedTableStyle, EngineError> {
@@ -168,6 +177,10 @@ fn validate_optional_result_tab(
 
 fn run_edit_paste_result_table(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: EditPasteResultTableParams = parse_params(&command_schema::<EditPasteResultTableParams>(), raw)?;
+    exec_edit_paste_result_table(ctx, params)
+}
+
+pub(crate) fn exec_edit_paste_result_table(ctx: &mut Ctx<'_>, params: EditPasteResultTableParams) -> Result<CommandOutcome, EngineError> {
     let source_id = parse_sheet_id(&params.source_sheet_id)?;
     let target_id = parse_sheet_id(&params.target_sheet_id)?;
     let style = parse_embedded_table_style(params.style.as_ref(), params.transpose)?;
@@ -266,52 +279,56 @@ fn run_edit_paste_result_table(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandO
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct EditPasteImageParams {
+pub struct EditPasteImageParams {
     /// Target GraphSheet or LayoutSheet ID.
     #[schemars(length(min = 1))]
-    target_sheet_id: String,
+    pub target_sheet_id: String,
     /// Regular local file path to a PNG, JPEG, or TIFF image (URLs rejected).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    pub path: Option<String>,
     /// Base64-encoded PNG, JPEG, or TIFF image payload.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    bytes_base64: Option<String>,
+    pub bytes_base64: Option<String>,
     /// Existing content-addressed image `asset_id` already stored in the project.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    asset_id: Option<String>,
+    pub asset_id: Option<String>,
     /// Optional placement `[x, y, width, height]` or `RectPt` in points.
-    #[serde(default)]
-    bounds_pt: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_pt: Option<Value>,
     /// Clockwise rotation in degrees around the center of `bounds_pt`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = -3600.0, max = 3600.0))]
-    rotation_deg: Option<f64>,
+    pub rotation_deg: Option<f64>,
     /// Preserve intrinsic image aspect ratio when resizing one dimension (default `true`).
-    #[serde(default)]
-    lock_aspect_ratio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_aspect_ratio: Option<bool>,
     /// Optional crop inset patch.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<CropInsetsPatchParams>")]
-    crop: Option<Value>,
+    pub crop: Option<Value>,
     /// Optional image border specification (or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_present_opt")]
     #[schemars(with = "Option<ImageBorderParams>")]
-    border: Option<Option<Value>>,
+    pub border: Option<Option<Value>>,
     /// Optional panel identifier when pasting onto a LayoutSheet.
-    #[serde(default)]
-    panel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_id: Option<String>,
     /// Optional badge label when pasting onto a LayoutSheet.
-    #[serde(default)]
-    badge_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge_override: Option<String>,
 }
 
 fn run_edit_paste_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: EditPasteImageParams = parse_params(&command_schema::<EditPasteImageParams>(), raw)?;
+    exec_edit_paste_image(ctx, params)
+}
+
+pub(crate) fn exec_edit_paste_image(ctx: &mut Ctx<'_>, params: EditPasteImageParams) -> Result<CommandOutcome, EngineError> {
     let target_id = parse_sheet_id(&params.target_sheet_id)?;
     let doc = &mut ctx.session.doc;
     let section = doc.sheet_section(&target_id).ok_or_else(|| {

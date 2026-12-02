@@ -8,11 +8,11 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod cmd;
-pub use cmd::Caller;
 pub use cmd::graph_presets::{
     GRAPH_PRESETS, GraphPreset, GraphPresetErrorBars, GraphPresetGdo, GraphPresetOptions, HistogramPresetDefaults, apply_graph_preset,
     default_preset_for_kind, find_graph_preset, validate_graph_preset_options,
 };
+pub use cmd::{Caller, EngineCommand};
 pub mod dag;
 pub mod guard;
 pub mod methods_report;
@@ -899,10 +899,6 @@ fn command_may_modify_checkpoints(command_id: &str) -> bool {
     )
 }
 
-fn is_preview_only_convert(params: &serde_json::Value) -> bool {
-    params.get("preview_only").and_then(serde_json::Value::as_bool) == Some(true)
-}
-
 /// Stateful project session owning undo/redo history, dirty tracking, and guarded command execution.
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -1197,6 +1193,34 @@ impl Session {
         })
     }
 
+    /// Execute a typed [`EngineCommand`] and persist its canonical wire form to `journal` when it
+    /// mutates state, rolling back all session mutations atomically if journaling fails.
+    pub fn execute_typed_and_record<B: JournalBackend>(
+        &mut self,
+        journal: &mut CrashRecoveryJournal<B>,
+        command: EngineCommand,
+    ) -> Result<CommandOutcome, EngineError> {
+        let cancelled = AtomicBool::new(false);
+        self.execute_typed_with_caller_and_record(journal, command, Caller::Ui, &cancelled)
+    }
+
+    /// Execute a typed [`EngineCommand`] on behalf of `caller` and persist its canonical wire form
+    /// to `journal` when it mutates state, rolling back all session mutations atomically if
+    /// journaling fails.
+    pub fn execute_typed_with_caller_and_record<B: JournalBackend>(
+        &mut self,
+        journal: &mut CrashRecoveryJournal<B>,
+        command: EngineCommand,
+        caller: Caller,
+        cancelled: &AtomicBool,
+    ) -> Result<CommandOutcome, EngineError> {
+        let command_id = command.command_id();
+        let journal_params = command.to_wire_json()?;
+        self.execute_typed_with_caller_and_hook(command, caller, cancelled, |session, outcome| {
+            session.record_outcome_to_journal(journal, command_id, &journal_params, outcome.mutated)
+        })
+    }
+
     /// Persist a full `.curvebook` snapshot of the current document into `journal` and prune replayed WAL entries.
     pub fn checkpoint_journal<B: JournalBackend>(&self, journal: &mut CrashRecoveryJournal<B>) -> Result<(), EngineError> {
         let snapshot_bytes = curvebook_format::save_project_bytes(&self.doc)?;
@@ -1292,6 +1316,27 @@ fn replay_recovered_commands(
     Ok(skipped)
 }
 
+fn invoke_typed_command(
+    session: &mut Session,
+    command: EngineCommand,
+    caller: Caller,
+    cancelled: &AtomicBool,
+    mut decode_warnings: Vec<String>,
+) -> Result<CommandOutcome, EngineError> {
+    let command_id = command.command_id();
+    let scope = cmd::params::DeprecationScope::enter();
+    let mut outcome = guard::run_guarded(command_id, || {
+        let mut ctx = cmd::Ctx { session, caller, cancelled };
+        command.execute(&mut ctx)
+    })?;
+    decode_warnings.extend(scope.finish_warnings(command_id));
+    if caller != Caller::Replay {
+        outcome.warnings.extend(decode_warnings);
+    }
+    Ok(outcome)
+}
+
+#[cfg(test)]
 fn invoke_spec_run(
     session: &mut Session,
     spec: &cmd::CommandSpec,
@@ -1299,7 +1344,6 @@ fn invoke_spec_run(
     caller: Caller,
     cancelled: &AtomicBool,
 ) -> Result<CommandOutcome, EngineError> {
-    // Retained until Stage 4 retires r16_5_cli_and_callers.rs
     let scope = cmd::params::DeprecationScope::enter();
     let mut outcome = guard::run_guarded(spec.id, || {
         let mut ctx = cmd::Ctx { session, caller, cancelled };
@@ -1376,8 +1420,8 @@ impl Session {
     /// [`ErrorCode::BadInput`] if `raw_path` is blank or contains NUL bytes, or
     /// [`ErrorCode::UnsupportedFormat`] on `wasm32`.
     pub fn validate_host_write_path(&self, raw_path: &str) -> Result<String, EngineError> {
-        let mut probe = json!({ "path": raw_path });
-        self.path_policy.enforce_command_path_params(&mut probe)?;
+        let mut resolved = raw_path.to_owned();
+        self.path_policy.enforce_path_string("path", &mut resolved)?;
         #[cfg(target_arch = "wasm32")]
         {
             Err(EngineError::with_code(ErrorCode::UnsupportedFormat, format!("writing `{raw_path}` to local filesystem is unsupported on wasm32"))
@@ -1385,11 +1429,7 @@ impl Session {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            probe
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "validated path missing string value"))
+            Ok(resolved)
         }
     }
 
@@ -1588,6 +1628,58 @@ impl Session {
         self.execute_with_caller_and_hook(command_id, params, caller, cancelled, |_, _| Ok(()))
     }
 
+    /// Execute a typed [`EngineCommand`] with panic recovery and transactional undo recording.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] if the command is disabled, violates path policy, fails domain
+    /// validation, or triggers a guarded panic; mutating commands roll back atomically on failure.
+    pub fn execute_typed(&mut self, command: EngineCommand) -> Result<CommandOutcome, EngineError> {
+        let cancelled = AtomicBool::new(false);
+        self.execute_typed_with_caller(command, Caller::Ui, &cancelled)
+    }
+
+    /// Execute a typed [`EngineCommand`] on behalf of `caller` with cooperative cancellation,
+    /// single-point typed [`ExternalPathPolicy`] enforcement, panic recovery, and transactional
+    /// undo recording.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::Cancelled`] if `cancelled` is set before dispatch,
+    /// [`ErrorCode::Conflict`] if the registered command is disabled in this session,
+    /// [`ErrorCode::PathEscape`] on path-policy violations, [`ErrorCode::InternalPanic`] on caught
+    /// unwinds, or domain errors; mutating commands roll back atomically on failure.
+    pub fn execute_typed_with_caller(
+        &mut self,
+        command: EngineCommand,
+        caller: Caller,
+        cancelled: &AtomicBool,
+    ) -> Result<CommandOutcome, EngineError> {
+        self.execute_typed_with_caller_and_hook(command, caller, cancelled, |_, _| Ok(()))
+    }
+
+    fn execute_typed_with_caller_and_hook<F>(
+        &mut self,
+        command: EngineCommand,
+        caller: Caller,
+        cancelled: &AtomicBool,
+        after_commit: F,
+    ) -> Result<CommandOutcome, EngineError>
+    where
+        F: FnOnce(&Self, &CommandOutcome) -> Result<(), EngineError>,
+    {
+        let command_id = command.command_id();
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(EngineError::with_code(ErrorCode::Cancelled, format!("command `{command_id}` cancelled"))
+                .with_retryable(true)
+                .with_details(json!({ "command_id": command_id })));
+        }
+        let spec = command.spec();
+        if !(spec.enabled)(self) {
+            return Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{}` is currently disabled", spec.id))
+                .with_details(json!({ "command_id": spec.id })));
+        }
+        self.execute_typed_checked_with_hook(spec, command, caller, cancelled, Vec::new(), after_commit)
+    }
+
     fn execute_with_caller_and_hook<F>(
         &mut self,
         command_id: &str,
@@ -1610,7 +1702,14 @@ impl Session {
                 .with_remediation("Inspect the command registry to discover valid command IDs.")
                 .with_details(json!({ "command_id": command_id }))
         })?;
-        self.execute_registered_spec_with_hook(spec, params, caller, cancelled, after_commit)
+        if !(spec.enabled)(self) {
+            return Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{}` is currently disabled", spec.id))
+                .with_details(json!({ "command_id": spec.id })));
+        }
+        let scope = cmd::params::DeprecationScope::enter();
+        let command = EngineCommand::decode_wire(spec.id, params)?;
+        let decode_warnings = scope.finish_warnings(spec.id);
+        self.execute_typed_checked_with_hook(spec, command, caller, cancelled, decode_warnings, after_commit)
     }
 
     #[cfg(test)]
@@ -1621,41 +1720,59 @@ impl Session {
         caller: Caller,
         cancelled: &AtomicBool,
     ) -> Result<CommandOutcome, EngineError> {
-        self.execute_registered_spec_with_hook(spec, params, caller, cancelled, |_, _| Ok(()))
+        if !(spec.enabled)(self) {
+            return Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{}` is currently disabled", spec.id))
+                .with_details(json!({ "command_id": spec.id })));
+        }
+        if cmd::registry().get(spec.id).is_some() {
+            let scope = cmd::params::DeprecationScope::enter();
+            let command = EngineCommand::decode_wire(spec.id, params)?;
+            let decode_warnings = scope.finish_warnings(spec.id);
+            return self.execute_typed_checked_with_hook(spec, command, caller, cancelled, decode_warnings, |_, _| Ok(()));
+        }
+        // Fallback strictly for synthetic test-only CommandSpec fixtures not in cmd::registry().
+        let before = self.doc.clone();
+        let before_path = self.file_path.clone();
+        let before_dirty = self.dirty;
+        match invoke_spec_run(self, spec, params, caller, cancelled) {
+            Ok(res) => Ok(res),
+            Err(err) => {
+                self.doc = before;
+                self.file_path = before_path;
+                self.dirty = before_dirty;
+                Err(err)
+            }
+        }
     }
 
-    fn execute_registered_spec_with_hook<F>(
+    fn execute_typed_checked_with_hook<F>(
         &mut self,
         spec: &cmd::CommandSpec,
-        mut params: Value,
+        mut command: EngineCommand,
         caller: Caller,
         cancelled: &AtomicBool,
+        decode_warnings: Vec<String>,
         after_commit: F,
     ) -> Result<CommandOutcome, EngineError>
     where
         F: FnOnce(&Self, &CommandOutcome) -> Result<(), EngineError>,
     {
-        if !(spec.enabled)(self) {
-            return Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{}` is currently disabled", spec.id))
-                .with_details(json!({ "command_id": spec.id })));
-        }
         if self.path_policy.is_constrained() && spec.effects.intersects(cmd::Effects::READS_FILESYSTEM.with(cmd::Effects::WRITES_FILESYSTEM)) {
-            canonicalize_analysis_nonpath_aliases(&self.doc, spec.id, &mut params);
-            self.path_policy.enforce_command_path_params(&mut params)?;
+            command.enforce_path_policy(&self.path_policy, &self.doc)?;
         }
-        if spec.id == "edit.undo" || spec.id == "edit.redo" {
-            return self.execute_undo_redo_with_hook(spec, params, caller, cancelled, after_commit);
+        if matches!(command, EngineCommand::EditUndo(_) | EngineCommand::EditRedo(_)) {
+            return self.execute_undo_redo_typed_with_hook(spec, command, caller, cancelled, decode_warnings, after_commit);
         }
 
-        let read_only =
-            !spec.effects.contains(cmd::Effects::MUTATES_DOCUMENT) || (spec.id == "table.convertArchetype" && is_preview_only_convert(&params));
+        let read_only = !spec.effects.contains(cmd::Effects::MUTATES_DOCUMENT)
+            || matches!(&command, EngineCommand::TableConvertArchetype(p) if p.preview_only == Some(true));
         if read_only {
             let before_active = self.doc.active_sheet_id.clone();
             let before_anchor = self.doc.family_anchor_sheet_id.clone();
             let before_path = self.file_path.clone();
             let before_dirty = self.dirty;
             let before_clean_epoch = self.clean_epoch;
-            let res = invoke_spec_run(self, spec, params, caller, cancelled)?;
+            let res = invoke_typed_command(self, command, caller, cancelled, decode_warnings)?;
             if let Err(hook_err) = after_commit(self, &res) {
                 self.doc.active_sheet_id = before_active;
                 self.doc.family_anchor_sheet_id = before_anchor;
@@ -1667,15 +1784,16 @@ impl Session {
             return Ok(res);
         }
 
-        self.execute_mutating_spec_with_hook(spec, params, caller, cancelled, after_commit)
+        self.execute_mutating_typed_with_hook(spec, command, caller, cancelled, decode_warnings, after_commit)
     }
 
-    fn execute_undo_redo_with_hook<F>(
+    fn execute_undo_redo_typed_with_hook<F>(
         &mut self,
         spec: &cmd::CommandSpec,
-        params: Value,
+        command: EngineCommand,
         caller: Caller,
         cancelled: &AtomicBool,
+        decode_warnings: Vec<String>,
         after_commit: F,
     ) -> Result<CommandOutcome, EngineError>
     where
@@ -1691,7 +1809,7 @@ impl Session {
                 || self.undo_checkpoint_bytes().saturating_add(document_checkpoint_bytes(&self.doc)) > MAX_UNDO_CHECKPOINT_BYTES_BUDGET);
         let undo_backup = redo_may_evict.then(|| self.undo_stack.clone());
 
-        let res = invoke_spec_run(self, spec, params, caller, cancelled)?;
+        let res = invoke_typed_command(self, command, caller, cancelled, decode_warnings)?;
         if let Err(hook_err) = after_commit(self, &res) {
             if res.mutated {
                 if spec.id == "edit.undo" {
@@ -1715,25 +1833,26 @@ impl Session {
         Ok(res)
     }
 
-    fn execute_mutating_spec_with_hook<F>(
+    fn execute_mutating_typed_with_hook<F>(
         &mut self,
         spec: &cmd::CommandSpec,
-        params: Value,
+        command: EngineCommand,
         caller: Caller,
         cancelled: &AtomicBool,
+        decode_warnings: Vec<String>,
         after_commit: F,
     ) -> Result<CommandOutcome, EngineError>
     where
         F: FnOnce(&Self, &CommandOutcome) -> Result<(), EngineError>,
     {
-        if spec.id == "table.setCell" && self.baseline_verified {
-            let scope = cmd::params::DeprecationScope::enter();
-            let prep = guard::run_guarded(spec.id, || cmd::table::prepare_fast_set_cell(&self.doc, &params))?;
+        if let EngineCommand::TableSetCell(ref set_cell_params) = command
+            && self.baseline_verified
+        {
+            let prep = guard::run_guarded(spec.id, || cmd::table::prepare_fast_set_cell_typed(&self.doc, set_cell_params))?;
             if let Some(fast) = prep {
                 let mut outcome = cmd::table::fast_set_cell_outcome(&fast.sheet_id, fast.coord);
-                let warnings = scope.finish_warnings(spec.id);
                 if caller != Caller::Replay {
-                    outcome.warnings.extend(warnings);
+                    outcome.warnings.extend(decode_warnings);
                 }
                 let cell_slots = document_allocated_cell_slots(&self.doc);
                 let checkpoint_bytes = document_checkpoint_bytes(&self.doc);
@@ -1803,17 +1922,19 @@ impl Session {
             }
         }
 
-        let opens_project_path = spec.id == "project.open" && params.get("path").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
-        let clears_file_path_on_mutate = matches!(spec.id, "file.new" | "project.new" | "project.instantiateTemplate")
-            || (matches!(spec.id, "table.importPrism" | "table.importPzfx" | "table.importXlsx")
-                && !params.get("merge").and_then(Value::as_bool).unwrap_or(false))
-            || (spec.id == "project.open" && !opens_project_path);
+        let opens_project_path = matches!(&command, EngineCommand::ProjectOpen(p) if p.path.as_deref().is_some_and(|s| !s.trim().is_empty()));
+        let clears_file_path_on_mutate =
+            matches!(&command, EngineCommand::FileNew(_) | EngineCommand::ProjectNew(_) | EngineCommand::ProjectInstantiateTemplate(_))
+                || matches!(&command, EngineCommand::TableImportPrism(p) if !p.merge.unwrap_or(false))
+                || matches!(&command, EngineCommand::TableImportPzfx(p) if !p.merge.unwrap_or(false))
+                || matches!(&command, EngineCommand::TableImportXlsx(p) if !p.merge.unwrap_or(false))
+                || (matches!(&command, EngineCommand::ProjectOpen(_)) && !opens_project_path);
         let may_modify_checkpoints = !self.baseline_verified || command_may_modify_checkpoints(spec.id);
         let before_cp_verified = self.baseline_verified;
         let before = self.doc.clone();
         let before_path = self.file_path.clone();
         let before_dirty = self.dirty;
-        let outcome = invoke_spec_run(self, spec, params, caller, cancelled);
+        let outcome = invoke_typed_command(self, command, caller, cancelled, decode_warnings);
 
         match outcome {
             Ok(res) => {
@@ -1919,50 +2040,6 @@ impl Session {
     /// Compile a graph or layout sheet into a resolution-independent [`ChartScene`].
     pub fn render_sheet_scene(&self, sheet_id: &SheetId) -> Result<ChartScene, EngineError> {
         guard::run_guarded("session.render_sheet_scene", || cmd::helpers::compile_sheet_scene(&self.doc, sheet_id))
-    }
-}
-
-fn is_frequency_distribution_target(doc: &ProjectDocument, command_id: &str, params: &Value) -> bool {
-    let is_freq_kind = |val: &Value| -> bool {
-        if let Some(raw) = val.as_str() {
-            let norm: String = raw.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-            return matches!(norm.as_str(), "frequencydistribution" | "frequency" | "histogram" | "freqdist" | "statsfrequencydistribution");
-        }
-        val.as_object().is_some_and(|obj| obj.contains_key("FrequencyDistribution"))
-    };
-    if let Some(kind_val) = params.get("kind")
-        && !kind_val.is_null()
-    {
-        return is_freq_kind(kind_val);
-    }
-    if let Some(kind_val) = params.pointer("/spec/kind") {
-        return is_freq_kind(kind_val);
-    }
-    command_id == "analysis.updateParams"
-        && params
-            .get("sheet_id")
-            .and_then(Value::as_str)
-            .and_then(|sid| doc.result_sheet(&SheetId::new(sid)))
-            .is_some_and(|rs| matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::FrequencyDistribution(_)))
-}
-
-fn canonicalize_analysis_nonpath_aliases(doc: &ProjectDocument, command_id: &str, params: &mut Value) {
-    if !matches!(command_id, "analysis.add" | "analysis.run" | "analysis.updateParams") || !is_frequency_distribution_target(doc, command_id, params)
-    {
-        return;
-    }
-    let rename_output = |obj: &mut serde_json::Map<String, Value>| {
-        if !obj.contains_key("output_mode")
-            && let Some(val) = obj.remove("output")
-        {
-            obj.insert(String::from("output_mode"), val);
-        }
-    };
-    if let Some(obj) = params.as_object_mut() {
-        rename_output(obj);
-        if let Some(nested) = obj.get_mut("params").and_then(Value::as_object_mut) {
-            rename_output(nested);
-        }
     }
 }
 

@@ -10,7 +10,7 @@ use curvebook_doc::{
 };
 use curvebook_transform::{TargetArchetypeKind, convert_datasheet_archetype, preview_datasheet_conversion};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::Ctx;
@@ -42,23 +42,29 @@ fn convert_target_kind_schema(_gen: &mut schemars::SchemaGenerator) -> schemars:
     })
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ConvertArchetypeParams {
+pub struct ConvertArchetypeParams {
     /// Target data sheet identifier.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Target table archetype.
     #[schemars(schema_with = "convert_target_kind_schema")]
-    target_kind: String,
+    pub target_kind: String,
     /// Permit conversion even if subcolumns or incompatible columns are reshaped/dropped (default false).
-    allow_lossy: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_lossy: Option<bool>,
     /// Return conversion preview without mutating document (default false).
-    preview_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_only: Option<bool>,
 }
 
 pub(super) fn run_convert_archetype(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let p: ConvertArchetypeParams = parse_params(&command_schema::<ConvertArchetypeParams>(), raw)?;
+    exec_convert_archetype(ctx, p)
+}
+
+pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParams) -> Result<CommandOutcome, EngineError> {
     let sheet_id = parse_sheet_id(&p.sheet_id)?;
     let target_kind = parse_target_archetype_kind(&p.target_kind)?;
     let allow_lossy = p.allow_lossy.unwrap_or(false);

@@ -2,7 +2,7 @@
 
 use curvebook_doc::{ConstantValue, ErrorCode};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::helpers::{always_enabled, bad_input, require_info_sheet_mut, resolve_target_info_sheet_id};
@@ -11,20 +11,25 @@ use crate::cmd::project::recalculate_dirty_with_links;
 use crate::cmd::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
 use crate::{CommandOutcome, EngineError};
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SetNoteParams {
+pub struct SetNoteParams {
     /// Target InfoSheet ID or paired DataSheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Markdown note content to set or append.
-    text: String,
+    pub text: String,
     /// When true, append to existing notes instead of overwriting.
-    append: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub append: Option<bool>,
 }
 
 fn run_info_set_note(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: SetNoteParams = parse_params(&command_schema::<SetNoteParams>(), params)?;
+    exec_info_set_note(ctx, parsed)
+}
+
+pub(crate) fn exec_info_set_note(ctx: &mut Ctx<'_>, parsed: SetNoteParams) -> Result<CommandOutcome, EngineError> {
     let info_id = resolve_target_info_sheet_id(&ctx.session.doc, &parsed.sheet_id)?;
     let info = require_info_sheet_mut(&mut ctx.session.doc, &info_id)?;
     if parsed.append == Some(true) {
@@ -46,22 +51,23 @@ fn run_info_set_note(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome,
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SetConstantParams {
+pub struct SetConstantParams {
     /// Target InfoSheet ID or paired DataSheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Hookable constant name.
     #[schemars(length(min = 1))]
-    name: String,
+    pub name: String,
     /// Constant value (finite number, string, or null to clear).
-    value: Value,
+    pub value: Value,
     /// Optional physical unit label.
-    #[serde(default, deserialize_with = "super::analysis::de_present_opt")]
-    units: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::analysis::de_present_opt")]
+    pub units: Option<Option<String>>,
     /// Optional value kind hint (`number`, `text`, or `date`).
-    kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 fn parse_constant_value(value: Value, kind: Option<&str>) -> Result<ConstantValue, EngineError> {
@@ -109,6 +115,10 @@ fn parse_constant_value(value: Value, kind: Option<&str>) -> Result<ConstantValu
 
 fn run_info_set_constant(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: SetConstantParams = parse_params(&command_schema::<SetConstantParams>(), params)?;
+    exec_info_set_constant(ctx, parsed)
+}
+
+pub(crate) fn exec_info_set_constant(ctx: &mut Ctx<'_>, parsed: SetConstantParams) -> Result<CommandOutcome, EngineError> {
     let info_id = resolve_target_info_sheet_id(&ctx.session.doc, &parsed.sheet_id)?;
     let name = parsed.name.trim().to_owned();
     if name.is_empty() {
@@ -135,22 +145,26 @@ fn run_info_set_constant(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutc
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RemoveConstantParams {
+pub struct RemoveConstantParams {
     /// Target InfoSheet ID or paired DataSheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Constant name to remove.
     #[schemars(length(min = 1))]
-    name: String,
+    pub name: String,
     /// Allow removing a non-existent constant without failing (default: false).
-    #[serde(default)]
-    if_exists: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_exists: Option<bool>,
 }
 
 fn run_info_remove_constant(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: RemoveConstantParams = parse_params(&command_schema::<RemoveConstantParams>(), params)?;
+    exec_info_remove_constant(ctx, parsed)
+}
+
+pub(crate) fn exec_info_remove_constant(ctx: &mut Ctx<'_>, parsed: RemoveConstantParams) -> Result<CommandOutcome, EngineError> {
     let info_id = resolve_target_info_sheet_id(&ctx.session.doc, &parsed.sheet_id)?;
     let name = parsed.name.trim().to_owned();
     if name.is_empty() {

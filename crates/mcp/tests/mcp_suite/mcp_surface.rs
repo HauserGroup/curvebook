@@ -834,3 +834,67 @@ fn filtered_result_resource_matches_unfiltered_export_fields_and_float_guards() 
     assert!(matches!(read_resource(&doc, "result://res-lin"), Err(ResourceError::Internal(_))));
     assert!(matches!(read_resource(&doc, &filt_uri), Err(ResourceError::Internal(_))));
 }
+
+#[test]
+fn mcp_consumed_command_schemas_preserve_nullable_open_maps_and_deprecated_aliases() {
+    let mut state = McpServerState::new();
+    let out = call_tool(&mut state, "command_list", json!({ "include_schemas": true, "include_ui": false })).expect("command_list with schemas");
+    assert!(!out.is_error, "command_list failed: {:?}", out.structured_content);
+    let commands =
+        out.structured_content.as_ref().and_then(|v| v.get("commands")).and_then(Value::as_array).expect("commands array in command_list response");
+    assert!(!commands.is_empty());
+
+    let find_schema = |cmd_id: &str| -> &Value {
+        commands
+            .iter()
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(cmd_id))
+            .and_then(|c| c.get("input_schema"))
+            .unwrap_or_else(|| panic!("missing MCP schema for `{cmd_id}`"))
+    };
+
+    // No MCP-consumed command schema may leak `$defs`, `$ref`, or `$schema`.
+    fn assert_mcp_clean(val: &Value, cmd_id: &str) {
+        match val {
+            Value::Object(map) => {
+                assert!(!map.contains_key("$schema"), "MCP schema `{cmd_id}` leaked `$schema`");
+                assert!(!map.contains_key("$defs"), "MCP schema `{cmd_id}` leaked `$defs`");
+                assert!(!map.contains_key("$ref"), "MCP schema `{cmd_id}` leaked `$ref`");
+                for child in map.values() {
+                    assert_mcp_clean(child, cmd_id);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    assert_mcp_clean(item, cmd_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for entry in commands {
+        let cmd_id = entry.get("id").and_then(Value::as_str).expect("command id");
+        let schema = entry.get("input_schema").expect("input_schema");
+        assert_mcp_clean(schema, cmd_id);
+    }
+
+    // Omitted vs explicit `null` properties remain optional & nullable in compacted MCP schemas.
+    let set_axes = find_schema("graph.setAxes");
+    assert_eq!(set_axes.pointer("/properties/y2_axis/type"), Some(&json!(["object", "null"])));
+    assert_eq!(set_axes.get("additionalProperties"), Some(&json!(true)));
+
+    let update_params = find_schema("analysis.updateParams");
+    assert_eq!(update_params.pointer("/properties/title/type"), Some(&json!(["string", "null"])));
+    assert_eq!(update_params.get("additionalProperties"), Some(&json!(true)));
+
+    // Open parameter map on `analyze.run` and `graph.setSpec`.
+    assert_eq!(find_schema("analyze.run").get("additionalProperties"), Some(&json!(true)));
+    assert_eq!(find_schema("graph.setSpec").get("additionalProperties"), Some(&json!(true)));
+
+    // `x-deprecated-aliases` survives MCP schema compaction.
+    let create_data = find_schema("sheet.createData");
+    assert!(
+        create_data.pointer("/x-deprecated-aliases/kind").and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
+        "sheet.createData must keep x-deprecated-aliases in MCP schema"
+    );
+}

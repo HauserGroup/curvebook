@@ -17,7 +17,7 @@ use curvebook_format::{
     validate_project_document,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::helpers::{
@@ -456,23 +456,33 @@ fn merge_imported_document_with_remap_and_warnings(
     Ok((btree_map, dangling_warnings))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct NewProjectParams {
+pub struct NewProjectParams {
     /// Title for the new project (defaults to `Untitled Project`).
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 fn run_file_new(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    run_new_project_with_id(ctx, "file.new", params)
+    let parsed: NewProjectParams = parse_params(&command_schema::<NewProjectParams>(), params)?;
+    exec_file_new(ctx, parsed)
 }
 
 fn run_project_new(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    run_new_project_with_id(ctx, "project.new", params)
+    let parsed: NewProjectParams = parse_params(&command_schema::<NewProjectParams>(), params)?;
+    exec_project_new(ctx, parsed)
 }
 
-fn run_new_project_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: NewProjectParams = parse_params(&command_schema::<NewProjectParams>(), params)?;
+pub(crate) fn exec_file_new(ctx: &mut Ctx<'_>, parsed: NewProjectParams) -> Result<CommandOutcome, EngineError> {
+    exec_new_project_with_id(ctx, "file.new", parsed)
+}
+
+pub(crate) fn exec_project_new(ctx: &mut Ctx<'_>, parsed: NewProjectParams) -> Result<CommandOutcome, EngineError> {
+    exec_new_project_with_id(ctx, "project.new", parsed)
+}
+
+fn exec_new_project_with_id(ctx: &mut Ctx<'_>, command_id: &str, parsed: NewProjectParams) -> Result<CommandOutcome, EngineError> {
     let title = parsed.title.unwrap_or_else(|| String::from("Untitled Project"));
     let doc = ProjectDocument::new(title)?;
     let result_title = doc.title.clone();
@@ -481,19 +491,26 @@ fn run_new_project_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: Value) -
     Ok(CommandOutcome::mutated(command_id, "created new project", json!({ "title": result_title })))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct OpenProjectParams {
+pub struct OpenProjectParams {
     /// Filesystem path to `.curvebook` archive or `.curvebook.d/` directory.
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Base64-encoded `.curvebook` zip archive bytes.
-    bytes_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
     /// Treat `path` as an unpacked `.curvebook.d/` project directory.
-    unpacked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpacked: Option<bool>,
 }
 
 fn run_project_open(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: OpenProjectParams = parse_params(&command_schema::<OpenProjectParams>(), params)?;
+    exec_project_open(ctx, parsed)
+}
+
+pub(crate) fn exec_project_open(ctx: &mut Ctx<'_>, parsed: OpenProjectParams) -> Result<CommandOutcome, EngineError> {
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
     let (mut loaded, mut open_warnings, used_unpacked, opened_path) = if let Some(ref path) = parsed.path {
         if path.trim().is_empty() {
@@ -532,19 +549,24 @@ fn run_project_open(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, 
     .with_warnings(open_warnings))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct MergeProjectParams {
+pub struct MergeProjectParams {
     /// Filesystem path to `.curvebook` archive, `.curvebook.d/` directory, or `.cbtemplate` template.
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Base64-encoded `.curvebook` or `.cbtemplate` archive bytes.
-    bytes_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
     /// Treat `path` as an unpacked `.curvebook.d/` project directory.
-    unpacked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpacked: Option<bool>,
     /// Optional caller-supplied UTC timestamp (`unix:<seconds>` or ISO-8601 UTC) recorded in merged sheet origins.
-    merged_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_at: Option<String>,
     /// Optional filename-only source label override (no path separators) when merging inline `bytes_base64`.
-    source_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
 }
 
 fn load_merge_archive_bytes(bytes: &[u8]) -> Result<(ProjectDocument, &'static str, &'static str, Vec<String>), EngineError> {
@@ -560,6 +582,10 @@ fn load_merge_archive_bytes(bytes: &[u8]) -> Result<(ProjectDocument, &'static s
 
 fn run_project_merge(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: MergeProjectParams = parse_params(&command_schema::<MergeProjectParams>(), params)?;
+    exec_project_merge(ctx, parsed)
+}
+
+pub(crate) fn exec_project_merge(ctx: &mut Ctx<'_>, parsed: MergeProjectParams) -> Result<CommandOutcome, EngineError> {
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
     let merged_at = resolve_optional_merged_at(parsed.merged_at.as_deref())?;
 
@@ -647,19 +673,26 @@ fn run_project_merge(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome,
     Ok(outcome)
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SaveProjectParams {
+pub struct SaveProjectParams {
     /// Destination `.curvebook` archive path or `.curvebook.d/` directory.
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Include base64-encoded `.curvebook` bytes in response (defaults to true when `path` is omitted).
-    return_bytes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
     /// Save as an unpacked `.curvebook.d/` project directory.
-    unpacked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpacked: Option<bool>,
 }
 
 fn run_project_save(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: SaveProjectParams = parse_params(&command_schema::<SaveProjectParams>(), params)?;
+    exec_project_save(ctx, parsed)
+}
+
+pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) -> Result<CommandOutcome, EngineError> {
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
     if explicit_unpacked && parsed.path.is_none() {
         return Err(bad_input("project.save with `unpacked: true` requires `path`")
@@ -706,17 +739,23 @@ fn run_project_save(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, 
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SaveTemplateParams {
+pub struct SaveTemplateParams {
     /// Destination `.cbtemplate` file path.
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Include base64-encoded template bytes in response (defaults to true when `path` is omitted).
-    return_bytes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
 }
 
 fn run_project_save_template(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: SaveTemplateParams = parse_params(&command_schema::<SaveTemplateParams>(), params)?;
+    exec_project_save_template(ctx, parsed)
+}
+
+pub(crate) fn exec_project_save_template(ctx: &mut Ctx<'_>, parsed: SaveTemplateParams) -> Result<CommandOutcome, EngineError> {
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let bytes = save_template_bytes(&ctx.session.doc)?;
     if let Some(ref path) = parsed.path {
@@ -735,17 +774,23 @@ fn run_project_save_template(ctx: &mut Ctx<'_>, params: Value) -> Result<Command
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExportPzfxParams {
+pub struct ExportPzfxParams {
     /// Optional destination `.pzfx` file path written atomically without changing the session's active `file_path` or unsaved state.
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Include base64-encoded `.pzfx` XML bytes in response (defaults to true when `path` is omitted).
-    return_bytes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
 }
 
 fn run_project_export_pzfx(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: ExportPzfxParams = parse_params(&command_schema::<ExportPzfxParams>(), params)?;
+    exec_project_export_pzfx(ctx, parsed)
+}
+
+pub(crate) fn exec_project_export_pzfx(ctx: &mut Ctx<'_>, parsed: ExportPzfxParams) -> Result<CommandOutcome, EngineError> {
     if let Some(ref path) = parsed.path
         && path.trim().is_empty()
     {
@@ -780,20 +825,27 @@ fn run_project_export_pzfx(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOu
     Ok(outcome)
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExportPrismParams {
+pub struct ExportPrismParams {
     /// Optional destination `.prism` file path written atomically without changing the session's active `file_path` or unsaved state.
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Include base64-encoded `.prism` archive bytes in response (defaults to true when `path` is omitted).
-    return_bytes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
     /// Optional legacy boolean kept for backwards compatibility (no longer required; `.prism` data-only export is enabled by default).
     #[allow(dead_code)]
-    experimental: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<bool>,
 }
 
 fn run_project_export_prism(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: ExportPrismParams = parse_params(&command_schema::<ExportPrismParams>(), params)?;
+    exec_project_export_prism(ctx, parsed)
+}
+
+pub(crate) fn exec_project_export_prism(ctx: &mut Ctx<'_>, parsed: ExportPrismParams) -> Result<CommandOutcome, EngineError> {
     if let Some(ref path) = parsed.path
         && path.trim().is_empty()
     {
@@ -829,19 +881,26 @@ fn run_project_export_prism(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandO
     Ok(outcome)
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct InstantiateTemplateParams {
+pub struct InstantiateTemplateParams {
     /// Path to `.cbtemplate` archive file.
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Base64-encoded `.cbtemplate` archive bytes.
-    bytes_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
     /// Optional title override for the instantiated project.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 fn run_project_instantiate_template(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: InstantiateTemplateParams = parse_params(&command_schema::<InstantiateTemplateParams>(), params)?;
+    exec_project_instantiate_template(ctx, parsed)
+}
+
+pub(crate) fn exec_project_instantiate_template(ctx: &mut Ctx<'_>, parsed: InstantiateTemplateParams) -> Result<CommandOutcome, EngineError> {
     let bytes = if let Some(ref path) = parsed.path {
         ctx.session.path_policy.read_binary_file(path, "template file", MAX_ARCHIVE_FILE_BYTES)?
     } else if let Some(ref b64) = parsed.bytes_base64 {
@@ -870,29 +929,39 @@ fn run_project_instantiate_template(ctx: &mut Ctx<'_>, params: Value) -> Result<
     .with_warnings(warnings))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct InspectProjectParams {
+pub struct InspectProjectParams {
     /// Optional sheet ID to focus dependency and section inspection on.
-    sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
 }
 
 fn run_project_inspect(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: InspectProjectParams = parse_params(&command_schema::<InspectProjectParams>(), params)?;
+    exec_project_inspect(ctx, parsed)
+}
+
+pub(crate) fn exec_project_inspect(ctx: &mut Ctx<'_>, parsed: InspectProjectParams) -> Result<CommandOutcome, EngineError> {
     let focus_id = parsed.sheet_id.as_deref().map(parse_sheet_id).transpose()?;
     let summary = crate::services::inspect_project_summary(&ctx.session.doc, ctx.session.is_dirty(), ctx.session.file_path(), focus_id.as_ref())?;
     Ok(CommandOutcome::read_only("project.inspect", "inspected project", summary.to_project_inspect_json()))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RecalculateParams {
+pub struct RecalculateParams {
     /// Refresh external delimited-file links before recalculating downstream analyses (default true).
-    include_external_links: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_external_links: Option<bool>,
 }
 
 fn run_project_recalculate(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: RecalculateParams = parse_params(&command_schema::<RecalculateParams>(), params)?;
+    exec_project_recalculate(ctx, parsed)
+}
+
+pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculateParams) -> Result<CommandOutcome, EngineError> {
     let include_external = parsed.include_external_links.unwrap_or(true);
     let recalc_policy = ctx.session.path_policy.clone();
     let summary = recalculate_with_links_under_policy(&mut ctx.session.doc, include_external, &recalc_policy, Some(ctx.cancelled))?;
@@ -912,19 +981,22 @@ fn run_project_recalculate(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOu
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct CreateCheckpointParams {
+pub struct CreateCheckpointParams {
     /// Human-readable checkpoint name.
     #[schemars(length(min = 1))]
-    name: String,
+    pub name: String,
     /// Optional unique checkpoint ID (auto-generated if omitted).
     #[schemars(length(min = 1))]
-    id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Optional checkpoint description or note.
-    note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Optional explicit ISO-8601 UTC timestamp.
-    timestamp_utc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_utc: Option<String>,
 }
 
 fn next_checkpoint_id(doc: &ProjectDocument) -> String {
@@ -1013,6 +1085,10 @@ const MAX_TOTAL_CHECKPOINT_BYTES: usize = MAX_ARCHIVE_FILE_BYTES;
 
 fn run_project_create_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: CreateCheckpointParams = parse_params(&command_schema::<CreateCheckpointParams>(), params)?;
+    exec_project_create_checkpoint(ctx, parsed)
+}
+
+pub(crate) fn exec_project_create_checkpoint(ctx: &mut Ctx<'_>, parsed: CreateCheckpointParams) -> Result<CommandOutcome, EngineError> {
     let name = parsed.name.trim().to_owned();
     if name.is_empty() {
         return Err(bad_input("checkpoint `name` must not be empty"));
@@ -1105,11 +1181,15 @@ fn run_project_create_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<Com
     ))
 }
 
-#[derive(Debug, Deserialize)]
-struct ListCheckpointsParams {}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListCheckpointsParams {}
 
 fn run_project_list_checkpoints(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let _parsed: ListCheckpointsParams = parse_params(&empty_object_schema(), params)?;
+    exec_project_list_checkpoints(ctx, _parsed)
+}
+
+pub(crate) fn exec_project_list_checkpoints(ctx: &mut Ctx<'_>, _parsed: ListCheckpointsParams) -> Result<CommandOutcome, EngineError> {
     let entries: Vec<Value> = ctx
         .session
         .doc
@@ -1134,13 +1214,15 @@ fn run_project_list_checkpoints(ctx: &mut Ctx<'_>, params: Value) -> Result<Comm
     ))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct CheckpointRefParams {
+pub struct CheckpointRefParams {
     /// Checkpoint ID to locate.
-    id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Checkpoint name to locate.
-    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 fn find_checkpoint_index(doc: &ProjectDocument, command_id: &str, params: &CheckpointRefParams) -> Result<usize, EngineError> {
@@ -1163,6 +1245,10 @@ fn find_checkpoint_index(doc: &ProjectDocument, command_id: &str, params: &Check
 
 fn run_project_restore_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: CheckpointRefParams = parse_params(&command_schema::<CheckpointRefParams>(), params)?;
+    exec_project_restore_checkpoint(ctx, parsed)
+}
+
+pub(crate) fn exec_project_restore_checkpoint(ctx: &mut Ctx<'_>, parsed: CheckpointRefParams) -> Result<CommandOutcome, EngineError> {
     let idx = find_checkpoint_index(&ctx.session.doc, "project.restoreCheckpoint", &parsed)?;
     let cp =
         ctx.session.doc.checkpoints.get(idx).cloned().ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, "checkpoint index out of bounds"))?;
@@ -1214,6 +1300,10 @@ fn run_project_restore_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<Co
 
 fn run_project_delete_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: CheckpointRefParams = parse_params(&command_schema::<CheckpointRefParams>(), params)?;
+    exec_project_delete_checkpoint(ctx, parsed)
+}
+
+pub(crate) fn exec_project_delete_checkpoint(ctx: &mut Ctx<'_>, parsed: CheckpointRefParams) -> Result<CommandOutcome, EngineError> {
     let idx = find_checkpoint_index(&ctx.session.doc, "project.deleteCheckpoint", &parsed)?;
     let removed = ctx.session.doc.checkpoints.remove(idx);
 

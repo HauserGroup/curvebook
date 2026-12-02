@@ -1,0 +1,400 @@
+//! Wire-vs-typed parity tests for `R16.22` Stage 1 (`EngineCommand`, single execution path,
+//! single typed `ExternalPathPolicy`, canonical `to_wire_json()` replay, and deliberate
+//! error precedence).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use curvebook_doc::{ErrorCode, SheetId};
+use curvebook_engine::cmd::{analysis, edit, graph, project, sheet, table};
+use curvebook_engine::{Caller, EngineCommand, ExternalPathPolicy, Session};
+use curvebook_format::{FormatError, JournalBackend, JournalLockLease, MemoryJournalBackend};
+use serde_json::{Map, Value, json};
+
+use super::common::TempWorkspace;
+
+#[derive(Clone)]
+struct FailingAppendBackend {
+    inner: MemoryJournalBackend,
+    fail_append: Arc<AtomicBool>,
+}
+
+impl FailingAppendBackend {
+    fn new() -> (Self, Arc<AtomicBool>) {
+        let flag = Arc::new(AtomicBool::new(false));
+        (Self { inner: MemoryJournalBackend::new(), fail_append: Arc::clone(&flag) }, flag)
+    }
+}
+
+impl JournalBackend for FailingAppendBackend {
+    fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
+        self.inner.acquire_lease(lease, now_epoch_ms)
+    }
+
+    fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
+        self.inner.renew_lease(lease, now_epoch_ms)
+    }
+
+    fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
+        self.inner.release_lease(owner_id)
+    }
+
+    fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+        self.inner.read_lease()
+    }
+
+    fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        if self.fail_append.load(Ordering::Relaxed) {
+            return Err(FormatError::Io(String::from("injected journal snapshot failure")));
+        }
+        self.inner.write_snapshot_atomic(bytes)
+    }
+
+    fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+        self.inner.read_snapshot()
+    }
+
+    fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
+        if self.fail_append.load(Ordering::Relaxed) {
+            return Err(FormatError::Io(String::from("injected journal append failure")));
+        }
+        self.inner.append_journal_line(ndjson_line)
+    }
+
+    fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+        self.inner.read_journal_bytes()
+    }
+
+    fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        self.inner.replace_journal_bytes_atomic(bytes)
+    }
+
+    fn clear_journal(&mut self) -> Result<(), FormatError> {
+        self.inner.clear_journal()
+    }
+}
+
+#[test]
+fn cancellation_and_disabled_precedence_match_between_wire_and_typed() {
+    let mut session = Session::new().with_path_policy(ExternalPathPolicy::RejectExternal);
+    let cancelled = AtomicBool::new(true);
+
+    // 1. Cancellation beats everything on both wire and typed paths.
+    let wire_cancel =
+        session.execute_with_caller("sheet.createData", json!({ "sheet_id": "d1" }), Caller::Ui, &cancelled).expect_err("wire cancelled");
+    let typed_cancel = session
+        .execute_typed_with_caller(
+            EngineCommand::SheetCreateData(sheet::CreateDataParams {
+                sheet_id: Some(String::from("d1")),
+                ..serde_json::from_value(json!({})).unwrap()
+            }),
+            Caller::Ui,
+            &cancelled,
+        )
+        .expect_err("typed cancelled");
+    assert_eq!(wire_cancel.code, ErrorCode::Cancelled);
+    assert_eq!(typed_cancel.code, ErrorCode::Cancelled);
+
+    // 2. Disabled (`Conflict`) beats invalid params AND forbidden path policy on both paths.
+    // On an empty document, `graph.insertImage` is disabled (`has_graph_sheet` == false).
+    let not_cancelled = AtomicBool::new(false);
+    let wire_disabled = session
+        .execute_with_caller(
+            "graph.insertImage",
+            json!({ "sheet_id": "", "path": "/etc/passwd", "unexpected_field": 123 }),
+            Caller::Ui,
+            &not_cancelled,
+        )
+        .expect_err("wire disabled must return Conflict before decode/path_policy");
+    let typed_disabled = session
+        .execute_typed_with_caller(
+            EngineCommand::GraphInsertImage(graph::GraphInsertImageParams {
+                sheet_id: String::from("g1"),
+                path: Some(String::from("/etc/passwd")),
+                bytes_base64: None,
+                asset_id: None,
+                bounds_pt: None,
+                rotation_deg: None,
+                lock_aspect_ratio: None,
+                crop: None,
+                border: None,
+            }),
+            Caller::Ui,
+            &not_cancelled,
+        )
+        .expect_err("typed disabled must return Conflict before path_policy");
+    assert_eq!(wire_disabled.code, ErrorCode::Conflict);
+    assert_eq!(typed_disabled.code, ErrorCode::Conflict);
+}
+
+#[test]
+fn wire_invalid_params_beats_forbidden_path_deliberate_precedence_pin() {
+    // Deliberate R16.22 Stage 1 precedence contract:
+    // Because `path_policy` is enforced ONCE on the typed `EngineCommand` after JSON decoding,
+    // a wire request with BOTH malformed parameters (e.g. unknown field / wrong type) AND a
+    // forbidden path reports `BadInput` (invalid params) rather than `PathEscape`.
+    let mut session = Session::new().with_path_policy(ExternalPathPolicy::RejectExternal);
+    let err = session
+        .execute("project.save", json!({ "path": "../outside/escape.curvebook", "unknown_bogus_field": true }))
+        .expect_err("malformed wire params must fail decoding before typed path_policy");
+    assert_eq!(err.code, ErrorCode::BadInput, "expected BadInput for wire request with both invalid params and forbidden path, got: {err:?}");
+
+    // Once parameters are valid, the exact same forbidden path hits single typed `path_policy`.
+    let path_err = session
+        .execute("project.save", json!({ "path": "../outside/escape.curvebook" }))
+        .expect_err("valid wire params with forbidden path must fail PathEscape");
+    assert_eq!(path_err.code, ErrorCode::PathEscape);
+}
+
+#[test]
+fn typed_path_policy_enforces_reject_external_and_workdir_on_file_commands() {
+    let mut reject = Session::new().with_path_policy(ExternalPathPolicy::RejectExternal);
+    reject
+        .execute_typed(EngineCommand::SheetCreateData(
+            serde_json::from_value(json!({ "sheet_id": "d1", "kind": "Column", "rows": 3, "cols": 1 })).unwrap(),
+        ))
+        .expect("create data");
+
+    // 1. Direct typed `path` field blocked under RejectExternal.
+    let save_err = reject
+        .execute_typed(EngineCommand::ProjectSave(project::SaveProjectParams {
+            path: Some(String::from("/tmp/escape.curvebook")),
+            return_bytes: None,
+            unpacked: None,
+        }))
+        .expect_err("typed project.save must be blocked by RejectExternal");
+    assert_eq!(save_err.code, ErrorCode::PathEscape);
+
+    // 2. Typed `table.pasteLink` with `source_path` and nested `link_spec` blocked.
+    let paste_err = reject
+        .execute_typed(EngineCommand::TablePasteLink(
+            serde_json::from_value(json!({ "target_sheet_id": "d1", "source_path": "../outside/secret.csv" })).unwrap(),
+        ))
+        .expect_err("typed pasteLink source_path must be blocked");
+    assert_eq!(paste_err.code, ErrorCode::PathEscape);
+
+    let link_spec_err = reject
+        .execute_typed(EngineCommand::TablePasteLink(
+            serde_json::from_value(json!({
+                "target_sheet_id": "d1",
+                "link_spec": {
+                    "source": { "ExternalDelimitedFile": { "path": "../outside/secret.csv", "delimiter": "," } },
+                    "placement": { "mode": "Replace", "start_row": 0, "start_col": 0 }
+                }
+            }))
+            .unwrap(),
+        ))
+        .expect_err("typed pasteLink nested link_spec path must be blocked");
+    assert_eq!(link_spec_err.code, ErrorCode::PathEscape);
+
+    // 3. Typed `analysis.run` open map `extra` still guards path keys while allowing
+    //    `frequency_distribution`'s non-path `"output"` alias.
+    let mut freq_extra = Map::new();
+    freq_extra.insert(String::from("output"), json!("percentages"));
+    reject
+        .execute_typed(EngineCommand::TableSetCells(
+            serde_json::from_value(json!({
+                "sheet_id": "d1",
+                "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 }]
+            }))
+            .unwrap(),
+        ))
+        .expect("seed cells");
+    reject
+        .execute_typed(EngineCommand::AnalysisRun(analysis::RunAnalysisParams {
+            sheet_id: Some(String::from("r-freq")),
+            source_sheet_id: Some(String::from("d1")),
+            spec: None,
+            kind: Some(json!("frequency_distribution")),
+            overwrite: None,
+            title: None,
+            confidence_percent: None,
+            selected_data_sets: None,
+            p_value_format: None,
+            create_graph: None,
+            graph_sheet_id: None,
+            allow_failed: None,
+            extra: freq_extra,
+        }))
+        .expect("typed frequency_distribution output alias must not collide with path policy");
+
+    let mut bad_extra = Map::new();
+    bad_extra.insert(String::from("path"), json!("../outside/evil.json"));
+    let extra_err = reject
+        .execute_typed(EngineCommand::AnalysisRun(analysis::RunAnalysisParams {
+            sheet_id: Some(String::from("r-bad")),
+            source_sheet_id: Some(String::from("d1")),
+            spec: None,
+            kind: Some(json!("descriptive")),
+            overwrite: None,
+            title: None,
+            confidence_percent: None,
+            selected_data_sets: None,
+            p_value_format: None,
+            create_graph: None,
+            graph_sheet_id: None,
+            allow_failed: None,
+            extra: bad_extra,
+        }))
+        .expect_err("typed analysis.run extra.path must be blocked");
+    assert_eq!(extra_err.code, ErrorCode::PathEscape);
+
+    // 4. Workdir confinement on typed `EngineCommand`: rejects outside escapes, allows inside paths.
+    let ws = TempWorkspace::new("r16-22-typed-workdir");
+    let outside_csv = ws.outside.join("secret.csv");
+    fs::write(&outside_csv, "99.0\n").expect("write outside csv");
+    let inside_csv = ws.workdir.join("allowed.csv");
+    fs::write(&inside_csv, "11.0\n22.0\n").expect("write inside csv");
+    let wd_policy = ExternalPathPolicy::workdir(&ws.workdir).expect("workdir policy");
+
+    let mut confined = Session::new().with_path_policy(wd_policy);
+    confined
+        .execute_typed(EngineCommand::SheetCreateData(
+            serde_json::from_value(json!({ "sheet_id": "d1", "kind": "Column", "rows": 3, "cols": 1 })).unwrap(),
+        ))
+        .expect("create data");
+    let wd_escape = confined
+        .execute_typed(EngineCommand::TableImportCsv(table::ImportCsvParams {
+            sheet_id: Some(String::from("d1")),
+            path: Some(String::from("../outside/secret.csv")),
+            ..Default::default()
+        }))
+        .expect_err("workdir must block typed outside csv");
+    assert_eq!(wd_escape.code, ErrorCode::PathEscape);
+
+    confined
+        .execute_typed(EngineCommand::TableImportCsv(table::ImportCsvParams {
+            sheet_id: Some(String::from("d1")),
+            path: Some(String::from("allowed.csv")),
+            ..Default::default()
+        }))
+        .expect("workdir must allow typed in-workdir csv");
+}
+
+#[test]
+fn typed_undo_redo_and_journal_rollback_parity_including_set_cell_fast_path() {
+    let (backend, fail_flag) = FailingAppendBackend::new();
+    let (mut session, mut journal, _) = Session::open_with_recovery(backend, "typed-rollback", 5_000, 1_000).expect("open recovery");
+
+    // Create sheet + seed initial cell via typed path.
+    session
+        .execute_typed_and_record(
+            &mut journal,
+            EngineCommand::SheetCreateData(serde_json::from_value(json!({ "sheet_id": "d1", "kind": "Column", "rows": 3, "cols": 1 })).unwrap()),
+        )
+        .expect("create data");
+    session
+        .execute_typed_and_record(
+            &mut journal,
+            EngineCommand::TableSetCell(serde_json::from_value(json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 })).unwrap()),
+        )
+        .expect("set cell 10");
+
+    // Inject journal append failure and attempt a fast-path `table.setCell` via typed path.
+    let doc_before_fail = serde_json::to_value(session.document()).unwrap();
+    fail_flag.store(true, Ordering::Relaxed);
+    let err = session
+        .execute_typed_and_record(
+            &mut journal,
+            EngineCommand::TableSetCell(serde_json::from_value(json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 99.0 })).unwrap()),
+        )
+        .expect_err("journal append failure must roll back fast-path setCell");
+    assert_eq!(err.code, ErrorCode::IoError);
+    assert_eq!(serde_json::to_value(session.document()).unwrap(), doc_before_fail, "fast-path setCell must roll back completely on journal error");
+
+    // Also verify `edit.undo` rolls back completely when journaling fails.
+    let undo_err = session
+        .execute_typed_and_record(&mut journal, EngineCommand::EditUndo(edit::EmptyEditParams {}))
+        .expect_err("journal failure must roll back edit.undo");
+    assert_eq!(undo_err.code, ErrorCode::IoError);
+    assert_eq!(serde_json::to_value(session.document()).unwrap(), doc_before_fail, "edit.undo must roll back completely on journal error");
+
+    // Clear failure flag: typed undo + redo succeed and match wire behavior.
+    fail_flag.store(false, Ordering::Relaxed);
+    let undo_ok = session.execute_typed_and_record(&mut journal, EngineCommand::EditUndo(edit::EmptyEditParams {})).expect("typed undo");
+    assert!(undo_ok.mutated);
+    let redo_ok = session.execute_typed_and_record(&mut journal, EngineCommand::EditRedo(edit::EmptyEditParams {})).expect("typed redo");
+    assert!(redo_ok.mutated);
+    assert_eq!(serde_json::to_value(session.document()).unwrap(), doc_before_fail);
+}
+
+#[test]
+fn canonical_to_wire_json_replay_omitted_vs_null_and_open_maps_parity() {
+    let steps: Vec<(&str, Value)> = vec![
+        ("sheet.createData", json!({ "sheet_id": "d1", "title": "Dose", "kind": "Column", "rows": 3, "cols": 2, "graph_sheet_id": "g1" })),
+        (
+            "table.setCells",
+            json!({
+                "sheet_id": "d1",
+                "edits": [
+                    { "row": 0, "col": 0, "value": 10.0 },
+                    { "row": 1, "col": 0, "value": 20.0 },
+                    { "row": 2, "col": 0, "value": 30.0 },
+                    { "row": 0, "col": 1, "value": 25.0 },
+                    { "row": 1, "col": 1, "value": 35.0 },
+                    { "row": 2, "col": 1, "value": 45.0 }
+                ]
+            }),
+        ),
+        // Open parameter map on `graph.setSpec`
+        ("graph.setSpec", json!({ "sheet_id": "g1", "title": "Custom Graph", "orientation": "horizontal" })),
+        // Omitted vs explicit `null` on `graph.setAxes.y2_axis`
+        ("graph.setAxes", json!({ "sheet_id": "g1", "y2_axis": { "title": "Right Y" } })),
+        // Omitted y2_axis preserves Right Y
+        ("graph.setAxes", json!({ "sheet_id": "g1", "x_axis": { "title": "Groups" } })),
+        // Explicit null clears y2_axis
+        ("graph.setAxes", json!({ "sheet_id": "g1", "y2_axis": null })),
+        // Open parameter map + omitted vs explicit null on `analysis.run` / `analysis.updateParams`
+        ("analysis.run", json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "unpaired_t", "title": "Initial Title" })),
+        ("analysis.updateParams", json!({ "sheet_id": "r1", "confidence_percent": 99.0 })),
+        ("analysis.updateParams", json!({ "sheet_id": "r1", "title": null })),
+        // Pure in-memory post-checkpoint edits replayed from canonical WAL `to_wire_json()` entries:
+        ("graph.setAxes", json!({ "sheet_id": "g1", "x_axis": { "title": "Final Groups" } })),
+        ("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 12.5 })),
+    ];
+
+    // 1. Wire execution
+    let mut wire_session = Session::new();
+    for (cmd_id, params) in &steps {
+        wire_session.execute(cmd_id, params.clone()).unwrap_or_else(|e| panic!("wire `{cmd_id}` failed: {e:?}"));
+    }
+
+    // 2. Typed execution recorded to WAL via canonical `to_wire_json()`
+    let (mut typed_session, mut journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "typed-live", 5_000, 1_000).expect("open WAL");
+    for (cmd_id, params) in &steps {
+        let cmd = EngineCommand::decode_wire(cmd_id, params.clone()).unwrap_or_else(|e| panic!("decode `{cmd_id}` failed: {e:?}"));
+        let canonical = cmd.to_wire_json().expect("to_wire_json");
+        // Verify omitted vs explicit null survived `to_wire_json()` round-trip!
+        if *cmd_id == "graph.setAxes" && params.get("y2_axis") == Some(&Value::Null) {
+            assert_eq!(canonical.get("y2_axis"), Some(&Value::Null), "explicit null y2_axis must serialize as null");
+        }
+        if *cmd_id == "graph.setAxes" && params.get("y2_axis").is_none() {
+            assert!(canonical.get("y2_axis").is_none(), "omitted y2_axis must stay omitted");
+        }
+        if *cmd_id == "analysis.updateParams" && params.get("title") == Some(&Value::Null) {
+            assert_eq!(canonical.get("title"), Some(&Value::Null), "explicit null title must serialize as null");
+        }
+        if *cmd_id == "analysis.updateParams" && params.get("title").is_none() {
+            assert!(canonical.get("title").is_none(), "omitted title must stay omitted");
+        }
+        typed_session.execute_typed_and_record(&mut journal, cmd).unwrap_or_else(|e| panic!("typed `{cmd_id}` failed: {e:?}"));
+    }
+
+    // 3. Replay WAL onto a fresh session (`analysis.*` checkpointed; final 2 mutations replay from WAL)
+    let web_json = journal.abandon().to_web_storage_json().expect("serialize WAL");
+    let restored = MemoryJournalBackend::from_web_storage_json(&web_json).expect("restore WAL");
+    let (replayed_session, _j2, report) = Session::open_with_recovery(restored, "typed-replay", 5_000, 7_000).expect("replay WAL");
+    assert_eq!(report.recovered_commands.len(), 2, "expected 2 post-checkpoint WAL commands replayed");
+
+    let wire_doc = serde_json::to_value(wire_session.document()).unwrap();
+    let typed_doc = serde_json::to_value(typed_session.document()).unwrap();
+    let replayed_doc = serde_json::to_value(replayed_session.document()).unwrap();
+    assert_eq!(typed_doc, wire_doc, "typed execution must match wire execution field-for-field");
+    assert_eq!(replayed_doc, wire_doc, "WAL replay of canonical to_wire_json() must match wire execution field-for-field");
+
+    // Verify y2_axis was cleared by explicit null and custom title was cleared by explicit null.
+    assert!(typed_session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.y2_axis.is_none());
+    assert!(typed_session.document().result_sheet(&SheetId::new("r1")).unwrap().analysis.custom_title.is_none());
+}
