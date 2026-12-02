@@ -13,14 +13,16 @@ use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::dialogs_canvas::ExportFigureFormat;
+use crate::grid_view::ImportOriginKind;
 use crate::i18n::{BETA_ACTIVE_LOCALES, LOCALES, normalize_locale};
 use crate::import_paste::commit_import_paste_dialog;
-use crate::grid_view::ImportOriginKind;
-use crate::interaction::{InlineEditorTarget, KeyModifiers, UiEventOutcome, build_shortcut_candidates, clear_modal_text_buffers, sync_edit_params_text_buffers};
+use crate::interaction::{
+    InlineEditorTarget, KeyModifiers, UiEventOutcome, build_shortcut_candidates, clear_modal_text_buffers, sync_edit_params_text_buffers,
+};
 use crate::menus::{TOOLBAR_BUTTONS, is_desktop_host_routed_command};
-use crate::workspace_nav::WelcomeMode;
 use crate::power_wizard::PowerWizardStage;
 use crate::theme::UiThemeMode;
+use crate::workspace_nav::WelcomeMode;
 
 /// Maximum recursive nesting depth for `command.run` / `engine.execute` / `command.batch` read-only inspection.
 pub const MAX_READ_ONLY_NESTING_DEPTH: usize = 8;
@@ -1381,11 +1383,7 @@ fn inspector_tab_route(doc: &ProjectDocument, tab: &str) -> HostCommandRoute {
     HostCommandRoute::ui("ui.inspector.open", params)
 }
 
-fn required_sheet_engine_route(
-    target: Option<SheetId>,
-    missing_msg: impl FnOnce() -> String,
-    cmd: &str,
-) -> Result<Option<HostCommandRoute>, String> {
+fn required_sheet_engine_route(target: Option<SheetId>, missing_msg: impl FnOnce() -> String, cmd: &str) -> Result<Option<HostCommandRoute>, String> {
     let id = target.ok_or_else(missing_msg)?;
     Ok(Some(HostCommandRoute::engine(cmd, json!({ "sheet_id": id.as_str() }))))
 }
@@ -1426,12 +1424,7 @@ pub fn resolve_host_command_route(app: &UiApp, session_file_path: Option<&Path>,
     Ok(HostCommandRoute::engine(base_cmd, json!({})))
 }
 
-fn resolve_host_or_ui_route(
-    app: &UiApp,
-    doc: &ProjectDocument,
-    base_cmd: &str,
-    variant: Option<&str>,
-) -> Result<Option<HostCommandRoute>, String> {
+fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, variant: Option<&str>) -> Result<Option<HostCommandRoute>, String> {
     let route = match base_cmd {
         "window.new" | "file.newWindow" => HostCommandRoute::host("window.new"),
         "window.close" | "file.close" => HostCommandRoute::host("window.close"),
@@ -1446,10 +1439,9 @@ fn resolve_host_or_ui_route(
         "ui.import.data.open" => HostCommandRoute::dialog(HostDialogOpener::ImportDataPreview, None, None),
         "ui.export.allTablesCsv" => HostCommandRoute::ui("ui.export.allTablesCsv.open", json!({})),
         "ui.theme.set" => HostCommandRoute::ui("ui.theme.set", json!({ "mode": variant.unwrap_or_else(|| next_theme_mode_name(app.theme.mode)) })),
-        "ui.previewFilter.set" => HostCommandRoute::ui(
-            "ui.previewFilter.set",
-            json!({ "filter": variant.unwrap_or_else(|| next_preview_filter_name(app.preview_filter)) }),
-        ),
+        "ui.previewFilter.set" => {
+            HostCommandRoute::ui("ui.previewFilter.set", json!({ "filter": variant.unwrap_or_else(|| next_preview_filter_name(app.preview_filter)) }))
+        }
         "ui.workspace.reset" => HostCommandRoute::ui("ui.workspace.reset", json!({})),
         "ui.locale.set" => HostCommandRoute::ui("ui.locale.set", json!({ "locale": variant.unwrap_or_else(|| next_locale_code(&app.locale)) })),
         "ui.canvas.applyPreset" => canvas_preset_route(resolve_renderable_sheet_id(doc), variant),
@@ -1499,9 +1491,7 @@ fn resolve_project_or_sheet_route(
             };
             HostCommandRoute::engine("project.save", params)
         }
-        "project.saveTemplate" | "project.exportPzfx" | "project.exportPrism" => {
-            HostCommandRoute::engine(base_cmd, json!({ "return_bytes": true }))
-        }
+        "project.saveTemplate" | "project.exportPzfx" | "project.exportPrism" => HostCommandRoute::engine(base_cmd, json!({ "return_bytes": true })),
         "project.createCheckpoint" | "project.listCheckpoints" | "project.restoreCheckpoint" | "project.deleteCheckpoint" => {
             HostCommandRoute::dialog(HostDialogOpener::Checkpoints, None, None)
         }
@@ -1562,9 +1552,7 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
         "table.setCalculatedVariable" => {
             HostCommandRoute::ui_sheet("ui.table.openFormulaBar", resolve_mv_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)))
         }
-        "table.unlinkCalculatedVariable" => {
-            HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_mv_sheet_id(doc), Some(base_cmd))
-        }
+        "table.unlinkCalculatedVariable" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_mv_sheet_id(doc), Some(base_cmd)),
         "table.setVariableRole" | "table.recodeLevels" | "table.setCategoricalOrder" => {
             HostCommandRoute::dialog(HostDialogOpener::VariablesDialog, resolve_mv_sheet_id(doc), None)
         }
@@ -1582,9 +1570,7 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
             HostCommandRoute::engine("table.sortRows", build_sort_rows_params(app, "table.sortRows", None))
         }
         "table.pasteLink" => HostCommandRoute::dialog(HostDialogOpener::ImportWizardPasteLink, active_data_sheet_id(doc), None),
-        "table.importXlsx" | "table.importCsv" => {
-            HostCommandRoute::dialog(HostDialogOpener::ImportDataPreview, active_data_sheet_id(doc), None)
-        }
+        "table.importXlsx" | "table.importCsv" => HostCommandRoute::dialog(HostDialogOpener::ImportDataPreview, active_data_sheet_id(doc), None),
         "table.importPrism" | "table.importPzfx" => {
             HostCommandRoute::dialog(HostDialogOpener::CommandPalette, active_data_sheet_id(doc), Some(base_cmd))
         }
@@ -1841,9 +1827,7 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
             Ok(json!({ "dialog": "ImportPasteWizard", "is_live_link": true }))
         }
         HostDialogOpener::ImportDataPreview => {
-            app.open_spreadsheet_import_request(&crate::SpreadsheetImportRequest::choose_file(
-                crate::SpreadsheetImportTrigger::MenuOrCommand,
-            ))?;
+            app.open_spreadsheet_import_request(&crate::SpreadsheetImportRequest::choose_file(crate::SpreadsheetImportTrigger::MenuOrCommand))?;
             Ok(json!({ "dialog": "ImportDataPreview" }))
         }
         HostDialogOpener::VariablesDialog => {

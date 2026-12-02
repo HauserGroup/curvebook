@@ -61,8 +61,8 @@ const DEFAULT_WINDOW_HEIGHT_PT: f32 = 800.0;
 
 type CleanupHook = Box<dyn FnOnce(&mut DesktopHostRuntime) -> Result<(), String>>;
 
-pub use crate::live_control::{LiveControlChannel, LiveControlPostHook, LiveControlRequest};
 use crate::live_control::{DeferredLiveRequest, PendingLiveUiAction};
+pub use crate::live_control::{LiveControlChannel, LiveControlPostHook, LiveControlRequest};
 
 /// Build `egui` font definitions using `curvebook_ui_egui::egui_shell::fonts`, optionally prepending an extra CLI TTF override.
 #[must_use]
@@ -1624,7 +1624,6 @@ impl CurveBookNativeApp {
     }
 }
 
-
 fn to_key_modifiers(modifiers: egui::Modifiers) -> KeyModifiers {
     KeyModifiers {
         shift: modifiers.shift,
@@ -2791,8 +2790,9 @@ mod tests {
         assert!(ok_inline.get("inline_omitted").is_none());
 
         // 2. Exceeds inline limit WITH `path` -> falls back cleanly to path-only metadata (`inline_omitted: true`).
-        let path_only = crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some("/tmp/out.png"), 512)
-            .expect("path-only fallback fits within metadata budget");
+        let path_only =
+            crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some("/tmp/out.png"), 512)
+                .expect("path-only fallback fits within metadata budget");
         assert_eq!(path_only["inline_omitted"], serde_json::json!(true));
         assert_eq!(path_only["path"], serde_json::json!("/tmp/out.png"));
         assert_eq!(path_only["bytes_len"], serde_json::json!(png.len()));
@@ -2805,8 +2805,9 @@ mod tests {
         assert_eq!(pathless_err.code, curvebook_doc::ErrorCode::ResourceLimit);
 
         // 4. Even metadata overflows limit WITH `path` -> ResourceLimit error BEFORE disk write!
-        let meta_err = crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some("/tmp/out.png"), 64)
-            .expect_err("metadata overflow must fail before write");
+        let meta_err =
+            crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some("/tmp/out.png"), 64)
+                .expect_err("metadata overflow must fail before write");
         assert_eq!(meta_err.code, curvebook_doc::ErrorCode::ResourceLimit);
     }
 

@@ -330,7 +330,6 @@ pub const NATIVE_TEMPLATE_FILE_EXTENSIONS: &[&str] = &["cbtemplate"];
 /// Default filename suggested when saving a reusable `.cbtemplate` archive.
 pub const DEFAULT_TEMPLATE_FILE_NAME: &str = "untitled.cbtemplate";
 
-
 pub(super) fn file_dialog_req(
     command_id: impl Into<String>,
     kind: NativeFileDialogKind,
@@ -911,7 +910,6 @@ pub(super) fn resolve_native_export_sheet_id(doc: &ProjectDocument, kind: Native
         }
     }
 }
-
 
 pub(super) fn session_from_loaded_project(doc: ProjectDocument, archive_path: Option<PathBuf>, clean_archive: bool) -> Session {
     let mut session = Session::from_document(doc);

@@ -8,9 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::{ExternalPathPolicy, Session};
-use curvebook_math::SafeClamp;
 use curvebook_format::recovery::{JournalLockLease, is_lease_reclaimable};
 use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend, RecoveryReport};
+use curvebook_math::SafeClamp;
 
 use super::DesktopWindowId;
 
@@ -33,8 +33,6 @@ pub const fn default_recovery_ttl_ms() -> u64 {
 pub fn current_epoch_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
-
-/// Stable identifier of an open desktop window hosted by [`DesktopHostRuntime`].
 
 pub(super) fn recovery_owner_for_window(window_id: DesktopWindowId) -> String {
     format!("curvebook-pid-{}-win-{}", std::process::id(), window_id.0)
@@ -275,4 +273,3 @@ pub fn claim_isolated_journal_dir(root: &Path, new_instance: bool, window_id: De
     }
     allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)
 }
-

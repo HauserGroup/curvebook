@@ -48,8 +48,8 @@ pub enum ScreenshotWireContract<'a> {
 /// Returns [`EngineError`] with [`ErrorCode::InternalError`] if serialization fails.
 pub fn serialized_control_reply_len(id: &Value, payload: &Value) -> Result<usize, EngineError> {
     let reply = crate::encode_egui_control_response(id.clone(), Ok(payload.clone()));
-    let bytes = serde_json::to_vec(&reply)
-        .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("serialize control reply: {err}")))?;
+    let bytes =
+        serde_json::to_vec(&reply).map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("serialize control reply: {err}")))?;
     Ok(bytes.len().saturating_add(1))
 }
 
@@ -158,8 +158,8 @@ pub fn normalize_indexed_switch_tab_params(params: &Value) -> Result<(Value, Opt
                     let Some(idx_u64) = num.as_u64() else {
                         return Err(EngineError::with_code(ErrorCode::BadInput, format!("`{key}` index must be a non-negative integer")));
                     };
-                    let idx = usize::try_from(idx_u64)
-                        .map_err(|_| EngineError::with_code(ErrorCode::BadInput, format!("`{key}` index out of range")))?;
+                    let idx =
+                        usize::try_from(idx_u64).map_err(|_| EngineError::with_code(ErrorCode::BadInput, format!("`{key}` index out of range")))?;
                     *val = Value::String(idx.to_string());
                     if numeric_index.is_none() {
                         numeric_index = Some(idx);

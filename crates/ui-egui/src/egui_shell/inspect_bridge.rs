@@ -4223,13 +4223,14 @@ mod tests {
 
         // 1. At exact fixed-headroom boundary -> inline succeeds with `data_base64` and no omitted flags.
         let mut writes = 0usize;
-        let at_limit = finalize_screenshot_payload_with_limit("full_window", target, &png, Some(dest), exact_inline_budget + dest.len() + 4, |p, b| {
-            assert_eq!(p, dest);
-            assert_eq!(b, png.as_slice());
-            writes += 1;
-            Ok(())
-        })
-        .expect("inline fit at boundary");
+        let at_limit =
+            finalize_screenshot_payload_with_limit("full_window", target, &png, Some(dest), exact_inline_budget + dest.len() + 4, |p, b| {
+                assert_eq!(p, dest);
+                assert_eq!(b, png.as_slice());
+                writes += 1;
+                Ok(())
+            })
+            .expect("inline fit at boundary");
         assert_eq!(writes, 1);
         assert!(at_limit["data_base64"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(at_limit.get("data_base64_omitted").is_none());
@@ -4285,12 +4286,7 @@ mod tests {
 
         let mut meta = FrameInspectMeta::default();
         let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(80.0, 24.0));
-        for (id, label) in [
-            ("fit.tab.model", "Model"),
-            ("fit.tab.output", "Output"),
-            ("result.tab.0", "Summary"),
-            ("result.tab.1", "Details"),
-        ] {
+        for (id, label) in [("fit.tab.model", "Model"), ("fit.tab.output", "Output"), ("result.tab.0", "Summary"), ("result.tab.1", "Details")] {
             let egui_id = egui::Id::unique(id);
             meta.entries.push(FrameInspectNodeMeta {
                 egui_id,

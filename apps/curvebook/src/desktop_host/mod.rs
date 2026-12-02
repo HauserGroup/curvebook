@@ -29,36 +29,35 @@ mod file_ops;
 mod recovery;
 mod routing;
 
+pub(crate) use file_ops::plan_all_tables_export_paths;
 pub use file_ops::{
-    DEFAULT_TEMPLATE_FILE_NAME, NATIVE_IMAGE_FILE_EXTENSIONS, NATIVE_OPEN_FILE_EXTENSIONS, NATIVE_TEMPLATE_FILE_EXTENSIONS,
-    StartupImportWarnings, execute_native_import_at_path, execute_native_import_at_path_with_params, menu_action_triggers_native_file_dialog,
+    DEFAULT_TEMPLATE_FILE_NAME, NATIVE_IMAGE_FILE_EXTENSIONS, NATIVE_OPEN_FILE_EXTENSIONS, NATIVE_TEMPLATE_FILE_EXTENSIONS, StartupImportWarnings,
+    execute_native_import_at_path, execute_native_import_at_path_with_params, menu_action_triggers_native_file_dialog,
     native_import_replaces_project_file_path, open_document_from_files, open_document_from_files_with_warnings,
 };
-pub(crate) use file_ops::plan_all_tables_export_paths;
 #[cfg(test)]
 use file_ops::{ExportBatchStep, MAX_EXPORT_TABLE_FILENAME_BYTES, export_name_collision_key, is_windows_reserved_device_name};
 use file_ops::{
     IMPORT_BLOCKED_BY_DIALOG_MESSAGE, ImportModePrompt, InterchangeExportKind, LoadedPathPayload, NativeExportTargetKind,
     OPEN_BLOCKED_BY_DIALOG_MESSAGE, classify_and_load_path, drop_import_mode_command_for_path, export_path_is_occupied, file_dialog_req,
     has_unpacked_dir_suffix, interchange_import_command_for_extension, is_unpacked_project_target, native_export_spec_for_command,
-    open_import_mode_prompt_if_needed, resolve_native_export_sheet_id_with_hint, session_from_loaded_project,
-    write_staged_export_batch_with_hook,
-};
-pub use recovery::{
-    allocate_fresh_isolated_journal_dir, claim_isolated_journal_dir, current_epoch_ms, default_recovery_ttl_ms, dir_has_active_lease,
-    dir_has_unrecovered_crash, find_stale_recovery_dirs, open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session,
+    open_import_mode_prompt_if_needed, resolve_native_export_sheet_id_with_hint, session_from_loaded_project, write_staged_export_batch_with_hook,
 };
 use recovery::{
     DEFAULT_RECOVERY_LOCK_TTL_MS, abort_journal_lease_best_effort, maybe_renew_journal_lease_periodically, paths_contain_equivalent, paths_equal,
     recovery_owner_for_window, renew_journal_lease_on_command, session_has_document, validate_path_with_policy,
 };
-pub use routing::{DesktopCommandRoute, DesktopDialogOpener, match_routed_desktop_shortcut, resolve_desktop_command_route};
+pub use recovery::{
+    allocate_fresh_isolated_journal_dir, claim_isolated_journal_dir, current_epoch_ms, default_recovery_ttl_ms, dir_has_active_lease,
+    dir_has_unrecovered_crash, find_stale_recovery_dirs, open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session,
+};
 use routing::open_desktop_dialog;
+pub use routing::{DesktopCommandRoute, DesktopDialogOpener, match_routed_desktop_shortcut, resolve_desktop_command_route};
 
 const BASE_LOGICAL_DPI: u16 = 72;
 const IN_WINDOW_MENU_BAR_HEIGHT_PT: f64 = 24.0;
 
-
+/// Stable identifier of an open desktop window hosted by [`DesktopHostRuntime`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DesktopWindowId(pub u64);
 
@@ -350,8 +349,6 @@ pub fn parse_theme_mode(raw: &str) -> Result<UiThemeMode, String> {
     }
 }
 
-
-
 fn build_desktop_menu_nodes(nodes: Vec<CuratedMenuNode>, flat_items: &mut Vec<DesktopMenuItem>) -> Vec<DesktopMenuNode> {
     nodes
         .into_iter()
@@ -388,7 +385,6 @@ fn build_menu_sections(app: &UiApp) -> Vec<DesktopMenuSection> {
         })
         .collect()
 }
-
 
 fn is_readonly_control_method(method: &str) -> bool {
     is_read_only_control_method(method) || method == "app.quit"
@@ -995,18 +991,14 @@ define_debug_hook!(PreferencesPersistHook, Box<dyn FnMut(&UiApp)>);
 define_debug_hook!(PreferencesInitHook, Box<dyn FnMut(&mut UiApp)>);
 define_debug_hook!(OpenFileDialogHook, Box<dyn FnMut(DesktopWindowId) -> Result<Option<PathBuf>, String>>);
 
-
 pub use curvebook_ui_egui::os_integration::{
     NativeFileDialogKind, NativeFileDialogRequest, PlatformClipboardAdapter as OsClipboardAdapter,
     PlatformFileDialogAdapter as NativeFileDialogAdapter, StubPlatformFileDialogAdapter as StubNativeFileDialogAdapter,
 };
 
-
 fn isolated_clipboard_status() -> Result<OsAdapterStatus, String> {
     Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
 }
-
-
 
 /// Multi-window desktop host managing event loop dispatch, HiDPI scaling, IME composition,
 /// inertial trackpad coasting, file drops, clipboard pasteboard sync, and crash recovery.
@@ -3037,9 +3029,8 @@ impl DesktopHostRuntime {
     }
 }
 
-
 #[cfg(test)]
-mod wave_b_host_tests {
+mod desktop_host_tests {
     use super::{DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime};
     use curvebook_doc::{Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, ProjectDocument, SheetId, TableArchetype};
     use curvebook_engine::Session;

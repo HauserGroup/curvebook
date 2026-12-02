@@ -478,7 +478,6 @@ fn closing_window_error_output(err: &str) -> LiveControlFrameOutput {
     LiveControlFrameOutput { response_bytes, quit: true, close_connection: true, auth_succeeded: None }
 }
 
-
 /// UI-thread callback invoked after each live-control request executes.
 pub type LiveControlPostHook = Box<dyn FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>>;
 
@@ -506,7 +505,6 @@ impl LiveControlChannel {
         self
     }
 }
-
 
 pub(crate) struct DeferredLiveRequest {
     req: LiveControlRequest,
@@ -546,7 +544,6 @@ pub(crate) struct PendingLiveUiAction {
     prev_mutation_seq: u64,
 }
 
-
 enum LiveActionDispatch {
     ImmediateReply,
     EguiQueued,
@@ -574,7 +571,6 @@ fn is_request_authorized(req: &LiveControlRequest) -> bool {
     };
     req.auth.verify(token)
 }
-
 
 fn should_defer_to_settled_frame(req: &LiveControlRequest) -> bool {
     if !is_request_authorized(req) || classify_control_frame(&req.raw_bytes) != ControlFrameKind::Command {
@@ -615,7 +611,9 @@ pub(crate) fn finalize_live_screenshot_payload_with_limit(
     )
 }
 
-pub(crate) fn normalize_live_switch_tab_params(params: &serde_json::Value) -> Result<(serde_json::Value, Option<usize>), curvebook_engine::EngineError> {
+pub(crate) fn normalize_live_switch_tab_params(
+    params: &serde_json::Value,
+) -> Result<(serde_json::Value, Option<usize>), curvebook_engine::EngineError> {
     control_bridge::normalize_indexed_switch_tab_params(params)
 }
 
@@ -1688,7 +1686,6 @@ impl CurveBookNativeApp {
             let _ = req.reply_tx.send(Err(String::from("desktop window is closing")));
         }
     }
-
 }
 
 #[cfg(test)]
@@ -2067,9 +2064,8 @@ mod tests {
         let exact_inline_len = super::serialized_control_reply_len(&req_id, &inline_payload).expect("envelope len");
 
         // 1. At exact reply-envelope length -> inline succeeds with `data_base64` and no `inline_omitted`.
-        let at_limit =
-            super::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some(dest), exact_inline_len)
-                .expect("inline fits at exact reply envelope length");
+        let at_limit = super::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some(dest), exact_inline_len)
+            .expect("inline fits at exact reply envelope length");
         assert!(at_limit["data_base64"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(at_limit.get("inline_omitted").is_none());
         assert!(at_limit.get("data_base64_omitted").is_none());
