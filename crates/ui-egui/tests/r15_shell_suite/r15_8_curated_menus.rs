@@ -253,9 +253,8 @@ const FORBIDDEN_ASCII_EPONYMS: &[(&str, &str)] = &[
     ("Geisser-Greenhouse", "Geisser\u{2013}Greenhouse"),
 ];
 
-const TITLE_CASE_MINOR_WORDS: &[&str] = &[
-    "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "per", "the", "to", "vs", "vs.", "with",
-];
+const TITLE_CASE_MINOR_WORDS: &[&str] =
+    &["a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "per", "the", "to", "vs", "vs.", "with"];
 
 fn validate_title_case_and_eponyms(source: &str, label: &str) -> Result<(), String> {
     let lower = label.to_lowercase();
@@ -268,9 +267,7 @@ fn validate_title_case_and_eponyms(source: &str, label: &str) -> Result<(), Stri
     let tokens: Vec<&str> = label.split_whitespace().collect();
     for (idx, &raw_token) in tokens.iter().enumerate() {
         let prev_token = idx.checked_sub(1).and_then(|i| tokens.get(i)).copied().unwrap_or("");
-        let clean = raw_token
-            .trim_start_matches(['(', '[', '"', '\''])
-            .trim_end_matches([')', ']', ',', ':', ';', '"', '\'']);
+        let clean = raw_token.trim_start_matches(['(', '[', '"', '\'']).trim_end_matches([')', ']', ',', ':', ';', '"', '\'']);
         if clean.is_empty()
             || clean.starts_with('.')
             || clean.chars().next().is_some_and(|c| c.is_ascii_digit())
@@ -288,10 +285,7 @@ fn validate_title_case_and_eponyms(source: &str, label: &str) -> Result<(), Stri
         }
         let segments: Vec<&str> = clean.split(['-', '\u{2013}', '/']).collect();
         for (seg_idx, &seg) in segments.iter().enumerate() {
-            if seg.is_empty()
-                || seg.chars().next().is_some_and(|c| c.is_ascii_digit())
-                || !seg.chars().any(char::is_alphabetic)
-            {
+            if seg.is_empty() || seg.chars().next().is_some_and(|c| c.is_ascii_digit()) || !seg.chars().any(char::is_alphabetic) {
                 continue;
             }
             if seg_idx == 0 {
