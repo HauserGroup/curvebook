@@ -812,6 +812,28 @@ impl DesktopWindowSession {
     /// Returns an error if command execution or WAL journaling fails.
     pub fn execute_and_journal(&mut self, command_id: &str, params: Value) -> Result<CommandOutcome, String> {
         let outcome = self.app.execute_command(command_id, params.clone()).map_err(|err| err.to_string())?;
+        self.finish_desktop_command_journaling(command_id, &params, outcome)
+    }
+
+    /// Execute a typed [`curvebook_engine::EngineCommand`] through [`UiApp::execute_typed`] and
+    /// record its canonical wire JSON into this window's crash-recovery journal via the same
+    /// post-execution journaling helper as [`Self::execute_and_journal`].
+    ///
+    /// # Errors
+    /// Returns an error if command serialization, execution, or WAL journaling fails.
+    pub fn execute_typed_and_journal(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, String> {
+        let command_id = cmd.command_id();
+        let canonical_params = cmd.to_wire_json().map_err(|err| err.to_string())?;
+        let outcome = self.app.execute_typed(cmd).map_err(|err| err.to_string())?;
+        self.finish_desktop_command_journaling(command_id, &canonical_params, outcome)
+    }
+
+    fn finish_desktop_command_journaling(
+        &mut self,
+        command_id: &str,
+        journal_params: &Value,
+        outcome: CommandOutcome,
+    ) -> Result<CommandOutcome, String> {
         if let Some(journal) = &mut self.recovery_journal {
             renew_journal_lease_on_command(journal)?;
         }
@@ -824,12 +846,12 @@ impl DesktopWindowSession {
             if let Some(journal) = &mut self.recovery_journal {
                 self.app
                     .session()
-                    .record_outcome_to_journal(journal, command_id, &params, outcome.mutated)
+                    .record_outcome_to_journal(journal, command_id, journal_params, outcome.mutated)
                     .map_err(|err| format!("failed to record WAL entry `{command_id}`: {err}"))?;
             }
         } else if command_id == "project.save" {
             if self.app.session().file_path().is_none()
-                && let Some(saved_path) = extract_project_save_path(&params)
+                && let Some(saved_path) = extract_project_save_path(journal_params)
             {
                 self.app.session_mut().set_file_path(Some(saved_path), true);
             }
@@ -3508,6 +3530,73 @@ mod desktop_host_tests {
         let out = rt.dispatch(DesktopHostEvent::AnimationTick { dt_sec: 0.016 })?;
         assert_eq!(out.action, "animation.idle");
         assert!(!out.handled);
+        Ok(())
+    }
+
+    #[test]
+    fn r16_22_desktop_execute_typed_and_journal_matches_wire_bookkeeping() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_engine::EngineCommand;
+        use curvebook_engine::cmd::{project, sheet, table};
+
+        let base = std::env::temp_dir().join(format!("cb-desktop-r16-22-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir_wire = base.join("wire");
+        let dir_typed = base.join("typed");
+        std::fs::create_dir_all(&dir_wire)?;
+        std::fs::create_dir_all(&dir_typed)?;
+        let mut cfg_wire = DesktopHostConfig::default();
+        cfg_wire.recovery_root = Some(dir_wire.join("recovery"));
+        let mut cfg_typed = DesktopHostConfig::default();
+        cfg_typed.recovery_root = Some(dir_typed.join("recovery"));
+
+        let mut rt_wire = DesktopHostRuntime::new(cfg_wire);
+        let mut rt_typed = DesktopHostRuntime::new(cfg_typed);
+        let wid_w = rt_wire.open_window(None, ViewportMetrics::new(1024.0, 640.0, 1.0))?;
+        let wid_t = rt_typed.open_window(None, ViewportMetrics::new(1024.0, 640.0, 1.0))?;
+
+        let win_w = rt_wire.window_mut(wid_w)?;
+        let win_t = rt_typed.window_mut(wid_t)?;
+
+        win_w.execute_and_journal(
+            "sheet.createData",
+            json!({ "sheet_id": "d1", "title": "Parity", "kind": "column", "rows": 3, "cols": 1, "auto_graph": false }),
+        )?;
+        win_t.execute_typed_and_journal(EngineCommand::SheetCreateData(sheet::CreateDataParams {
+            sheet_id: Some(String::from("d1")),
+            title: Some(String::from("Parity")),
+            kind: Some(String::from("column")),
+            rows: Some(3),
+            cols: Some(1),
+            auto_graph: Some(false),
+            ..Default::default()
+        }))?;
+
+        win_w.execute_and_journal("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 12.5 }))?;
+        win_t.execute_typed_and_journal(EngineCommand::TableSetCell(table::SetCellParams {
+            sheet_id: String::from("d1"),
+            coord: table::CoordInput { coord: None, row: Some(0), col: Some(0), subcol: None },
+            cell: table::CellPayloadFields { value: json!(12.5), decimal_separator: None, parse_asterisk_exclusion: None, excluded: None },
+        }))?;
+
+        assert_eq!(win_t.dirty_commands(), win_w.dirty_commands());
+        assert_eq!(win_t.app().mutation_seq(), win_w.app().mutation_seq());
+        assert_eq!(win_t.app().document().total_sheet_count(), win_w.app().document().total_sheet_count());
+        assert_eq!(win_t.app().session().is_dirty(), win_w.app().session().is_dirty());
+
+        let save_w = dir_wire.join("saved.curvebook");
+        let save_t = dir_typed.join("saved.curvebook");
+        win_w.execute_and_journal("project.save", json!({ "path": save_w.to_string_lossy() }))?;
+        win_t.execute_typed_and_journal(EngineCommand::ProjectSave(project::SaveProjectParams {
+            path: Some(save_t.to_string_lossy().into_owned()),
+            ..Default::default()
+        }))?;
+
+        assert!(win_w.dirty_commands().is_empty());
+        assert!(win_t.dirty_commands().is_empty());
+        assert!(!win_w.app().session().is_dirty());
+        assert!(!win_t.app().session().is_dirty());
+        assert_eq!(win_t.app().recent_items().files.len(), win_w.app().recent_items().files.len());
+        let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }
 }

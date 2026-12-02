@@ -226,6 +226,12 @@ macro_rules! define_engine_commands {
             )*
         }
 
+        impl PartialEq for EngineCommand {
+            fn eq(&self, other: &Self) -> bool {
+                self.command_id() == other.command_id() && self.to_wire_json().ok() == other.to_wire_json().ok()
+            }
+        }
+
         impl EngineCommand {
             /// All canonical command IDs covered by [`EngineCommand`].
             pub const ALL_COMMAND_IDS: &'static [&'static str] = &[

@@ -4,7 +4,7 @@ mod executors;
 mod stat_params;
 
 use curvebook_doc::{ConfidenceLevel, LevelOrderSpec, PValueStackMethod, SheetId, SheetSection, TableKind};
-use curvebook_engine::{CommandOutcome, EngineError, Session};
+use curvebook_engine::{CommandOutcome, EngineCommand, EngineError, Session};
 use curvebook_palette::CanvasPreviewFilter;
 
 use super::{app_modals, transform_modals};
@@ -96,6 +96,8 @@ pub enum StatParamsIntent {
 /// User intent captured during an `egui` pass and deferred until `!ctx.will_discard()` settles.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiIntent {
+    /// Typed engine command executed through [`UiApp::execute_typed`] once layout settles (`R16.22`).
+    Exec(Box<EngineCommand>),
     EngineCommand {
         command_id: String,
         params: serde_json::Value,
@@ -672,6 +674,11 @@ impl PendingUiIntents {
         }
     }
 
+    /// Enqueue a typed [`EngineCommand`] to execute once via [`UiApp::execute_typed`] after layout settles.
+    pub fn push_exec(&mut self, cmd: EngineCommand) {
+        self.queue.push(UiIntent::Exec(Box::new(cmd)));
+    }
+
     /// Enqueue an engine command to execute once via `Caller::Ui` after layout settles.
     pub fn push_engine(&mut self, command_id: impl Into<String>, params: serde_json::Value) {
         self.queue.push(UiIntent::EngineCommand { command_id: command_id.into(), params });
@@ -745,15 +752,24 @@ impl PendingUiIntents {
         let mut outcomes = Vec::new();
         let mut first_err: Option<EngineError> = None;
         for intent in pending {
-            if let UiIntent::EngineCommand { command_id, params } = intent {
-                match session.execute_as_ui(&command_id, params) {
+            match intent {
+                UiIntent::Exec(cmd) => match session.execute_typed(*cmd) {
                     Ok(out) => outcomes.push(out),
                     Err(err) => {
                         if first_err.is_none() {
                             first_err = Some(err);
                         }
                     }
-                }
+                },
+                UiIntent::EngineCommand { command_id, params } => match session.execute_as_ui(&command_id, params) {
+                    Ok(out) => outcomes.push(out),
+                    Err(err) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                },
+                _ => {}
             }
         }
         if let Some(err) = first_err { Err(err) } else { Ok(outcomes) }
@@ -880,6 +896,59 @@ mod tests {
         let _ = dismiss.commit_all_if_settled(&mut app, false);
         assert!(app.canvas_dialogs.status_banner.is_none());
         assert!(app.canvas_dialogs.status_banner_remediation.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn ui_intent_exec_deduplicates_across_passes_and_commits_typed() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_engine::EngineCommand;
+        use curvebook_engine::cmd::{sheet, table};
+
+        let mut app = UiApp::new();
+        let create_cmd = EngineCommand::SheetCreateData(sheet::CreateDataParams {
+            sheet_id: Some(String::from("typed-1")),
+            title: Some(String::from("Typed Sheet")),
+            kind: Some(String::from("column")),
+            rows: Some(3),
+            cols: Some(1),
+            auto_graph: Some(false),
+            ..Default::default()
+        });
+        let mut pass0 = PendingUiIntents::new();
+        pass0.push_exec(create_cmd.clone());
+        let mut pass1 = PendingUiIntents::new();
+        pass1.push_exec(create_cmd);
+        pass0.merge_pass(pass1);
+        assert_eq!(pass0.len(), 1, "identical UiIntent::Exec must deduplicate across layout passes");
+
+        // Discarded pass keeps intent buffered without mutating.
+        let discarded = pass0.commit_if_settled(&mut app, true)?;
+        assert!(discarded.is_empty());
+        assert_eq!(pass0.len(), 1);
+        assert_eq!(app.document().total_sheet_count(), 0);
+
+        // Settled pass commits via UiApp::execute_typed.
+        let outcomes = pass0.commit_if_settled(&mut app, false)?;
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(app.document().total_sheet_count(), 1);
+        assert_eq!(app.mutation_seq(), 1);
+
+        // commit_engine_intents_on_session also executes UiIntent::Exec directly on Session.
+        let mut cell_intents = PendingUiIntents::new();
+        cell_intents.push_exec(EngineCommand::TableSetCell(table::SetCellParams {
+            sheet_id: String::from("typed-1"),
+            coord: table::CoordInput { coord: None, row: Some(0), col: Some(0), subcol: None },
+            cell: table::CellPayloadFields { value: json!(42.5), decimal_separator: None, parse_asterisk_exclusion: None, excluded: None },
+        }));
+        let direct_outcomes = cell_intents.commit_engine_intents_on_session(app.session_mut(), false)?;
+        assert_eq!(direct_outcomes.len(), 1);
+        assert_eq!(
+            app.document()
+                .data_sheet(&curvebook_doc::SheetId::new("typed-1"))
+                .and_then(|ds| ds.cell(curvebook_doc::CellCoord::new(0, 0, 0)))
+                .and_then(|c| c.active_number()),
+            Some(42.5)
+        );
         Ok(())
     }
 }

@@ -419,6 +419,29 @@ impl CurveBookNativeApp {
                 UiIntent::RequestSpreadsheetImport(req) => {
                     spreadsheet_import_requests.push(req.clone());
                 }
+                UiIntent::Exec(cmd)
+                    if is_desktop_host_routed_command(cmd.command_id())
+                        && cmd.to_wire_json().ok().is_some_and(|p| !should_bypass_native_file_picker(cmd.command_id(), &p)) =>
+                {
+                    if let Ok(params) = cmd.to_wire_json() {
+                        host_commands.push((cmd.command_id().to_owned(), params));
+                    }
+                }
+                UiIntent::Exec(cmd)
+                    if matches!(
+                        cmd.as_ref(),
+                        curvebook_engine::EngineCommand::GraphInsertImage(p)
+                            if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
+                    ) || matches!(
+                        cmd.as_ref(),
+                        curvebook_engine::EngineCommand::LayoutInsertImage(p)
+                            if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
+                    ) =>
+                {
+                    if let Ok(params) = cmd.to_wire_json() {
+                        host_commands.push((cmd.command_id().to_owned(), params));
+                    }
+                }
                 UiIntent::UiCommand { command_id, params } | UiIntent::EngineCommand { command_id, params }
                     if is_desktop_host_routed_command(command_id) && !should_bypass_native_file_picker(command_id, params) =>
                 {
@@ -476,6 +499,7 @@ impl CurveBookNativeApp {
             let prev_dirty = win.app().session().is_dirty();
             let prev_mutation_seq = win.app().mutation_seq();
             let fallback_command_hint = remaining_intents.intents().iter().find_map(|intent| match intent {
+                UiIntent::Exec(cmd) => Some(cmd.command_id().to_owned()),
                 UiIntent::EngineCommand { command_id, .. } | UiIntent::UiCommand { command_id, .. } => Some(command_id.clone()),
                 _ => None,
             });
