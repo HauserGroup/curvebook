@@ -67,9 +67,9 @@ jobs:
           WIN_ARM64_EXACT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}
 
           def is_docs_only_path(path: str) -> bool:
-              if path in ROOT_DOCS:
+              if path in ROOT_DOCS or path == ".agents/skills.json":
                   return True
-              if path.startswith("plan/"):
+              if path.startswith(("plan/", ".claude/skills/", ".agents/skills/")):
                   return True
               if path.startswith("docs/"):
                   if path == "docs/control-protocol.md" or path.startswith("docs/schemas/"):

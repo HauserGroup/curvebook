@@ -17,4 +17,9 @@
 # Keep local Claude state out of git, but keep shared project skills visible.
 /.claude/*
 !/.claude/skills/
+# Keep local Antigravity/Gemini state out of git, but keep shared project skill config visible.
+/.agents/*
+!/.agents/skills.json
+!/.agents/skills/
+.gemini/
 .codex/

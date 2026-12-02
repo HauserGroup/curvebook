@@ -11,10 +11,12 @@ On `pull_request` events, a fast `classify` job inspects the PR diff and takes a
 `docs-policy` fast path (`cargo fmt --all -- --check` and `cargo xtask ci policy`,
 skipping the native build and full 6-stage matrix) only when every changed file
 matches a strict documentation allowlist (`docs/**` excluding
-`docs/control-protocol.md` and `docs/schemas/**`, `plan/**`, and root prose docs
-`README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`, `ROADMAP.md`,
-`SECURITY.md`). Any other path, as well as every `push` to `main` and
-`workflow_dispatch` run, always executes the full build and all 6 stages.
+`docs/control-protocol.md` and `docs/schemas/**`, `plan/**`,
+`.claude/skills/**`, `.agents/skills/**`, `.agents/skills.json`, and root
+prose docs `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`,
+`ROADMAP.md`, `SECURITY.md`). Any other path, as well as every `push` to
+`main` and `workflow_dispatch` run, always executes the full build and all 6
+stages.
 
 Automatic WASM verification is paused in GitHub Actions, the release workflow,
 and the default local CI run. Run `cargo xtask ci wasm` on demand. The web

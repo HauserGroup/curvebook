@@ -6,7 +6,7 @@ Binding rules for **CurveBook** (crate prefix `curvebook-*`, repo root `curveboo
 
 | Task | Read first |
 |---|---|
-| Any code change | [docs/pitfalls.md](docs/pitfalls.md), [docs/pitfalls-engineering.md](docs/pitfalls-engineering.md) |
+| Any code change | [docs/pitfalls.md](docs/pitfalls.md) (and the relevant topic section of [docs/pitfalls-engineering.md](docs/pitfalls-engineering.md)) |
 | Adding commands, analyses, models, formats, locales, cursors, migrations, or assets | [docs/extending.md](docs/extending.md), [docs/command-ids.md](docs/command-ids.md), [docs/file-formats.md](docs/file-formats.md) |
 | Clean-room boundaries, naming, `.pzfx`/`.prism` interop, upstream GUI reuse, or local reference frames | [docs/clean-room.md](docs/clean-room.md) |
 | Statistical, numerical, or curve-fitting routines (`D1`) | [docs/development.md#tests--numerical-verification](docs/development.md#tests--numerical-verification) and `docs/implementation/` |
@@ -15,7 +15,7 @@ Binding rules for **CurveBook** (crate prefix `curvebook-*`, repo root `curveboo
 | UI tokens, localization, or human-path GUI workflow tests | [docs/design-language.md](docs/design-language.md), [docs/localization.md](docs/localization.md), [docs/extending.md#writing-a-workflow-test](docs/extending.md#writing-a-workflow-test) |
 | Published user docs, manual pages, or website HTML | [docs/release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references](docs/release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references), [docs/extending.md#writing-user-documentation](docs/extending.md#writing-user-documentation) |
 | CI stages, `.github/workflows/`, web headers, verification policy, or parallel agents | [docs/ci.md](docs/ci.md) |
-| Claiming tasks, branching/PRs, or fixing a reported GitHub issue | [docs/ROADMAP.md](docs/ROADMAP.md), [CONTRIBUTING.md](CONTRIBUTING.md), [.claude/skills/fix-issue/SKILL.md](.claude/skills/fix-issue/SKILL.md) |
+| Claiming tasks, branching/PRs, or fixing a reported GitHub issue | [docs/ROADMAP.md](docs/ROADMAP.md), [CONTRIBUTING.md](CONTRIBUTING.md), [.claude/skills/land-roadmap-item/SKILL.md](.claude/skills/land-roadmap-item/SKILL.md), [.claude/skills/fix-issue/SKILL.md](.claude/skills/fix-issue/SKILL.md) |
 | Cutting or verifying releases | [docs/release/releasing.md](docs/release/releasing.md) |
 
 ---
