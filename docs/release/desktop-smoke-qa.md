@@ -69,7 +69,8 @@ Execute the first-run core desktop probe (`R10.13` / `R10.37`), then complete ev
    - Focus an active `GraphSheet` (and `LayoutSheet`), press `Cmd/Ctrl+C`, and paste into an external vector editor or office document consumer to verify multi-flavor vector/raster clipboard delivery (`%PDF-1.7`, `SVG`, `HTML`, `PNG`, `EMF`).
 9. **Open Print Preview (`File › Print…`)**:
    - Trigger `File › Print…`, verify page/margin/orientation controls render cleanly, launch OS/host print preview, and verify clean preview generation without blocking errors.
-10. **Crash Recovery, Clean Close & Uninstall**:
+10. **Idle CPU/GPU Sanity Check, Crash Recovery, Clean Close & Uninstall**:
+    - Leave the desktop window idle for ~30 seconds with a project open and glance at Task Manager (Windows) or `powertop` / system monitor (Linux) to confirm idle CPU/GPU draw settles near zero (from archived [`R17.3`](../history/roadmap/r17.md#r173-real-hardware-idle-power-and-large-project-responsiveness-pass)).
     - Perform >64 inline GUI cell edits (evicting the oldest entry of the 64-entry undo buffer) on an unsaved project, force-terminate without saving, relaunch, and verify the crash-recovery banner restores the 65th+ GUI edit intact without duplicate sheets.
     - Close cleanly with unsaved changes to verify the **Save / Don't Save / Cancel** guard releases the recovery lock and clears the pending journal.
     - **Uninstall cleanly** from the OS:
