@@ -592,7 +592,7 @@ fn external_archive_analysis_mappings_translation_and_disagreement_diagnostics()
     }
     // Every declared verified design must name a valid mapping class, satisfy the promotion bar,
     // carry a non-empty verification date & note, and have a unique canonical key.
-    assert_eq!(VERIFIED_ANALYSIS_DESIGNS.len(), 10);
+    assert_eq!(VERIFIED_ANALYSIS_DESIGNS.len(), 15);
     let mut seen_keys = std::collections::HashSet::new();
     for design in VERIFIED_ANALYSIS_DESIGNS {
         assert!(find_analysis_mapping(design.foreign_class).is_some(), "{}", design.foreign_class);
@@ -779,7 +779,7 @@ fn external_archive_verified_designs_promote_clean_and_block_unverified() {
         }}}})
     };
 
-    // 1. All 10 promoted designs return CorpusVerified with zero blocking options when clean.
+    // 1. All 15 promoted designs return CorpusVerified with zero blocking options when clean.
     let promoted_cases = [
         (
             "T_TESTS_AND_NONPARAMETRIC",
@@ -787,13 +787,58 @@ fn external_archive_verified_designs_promote_clean_and_block_unverified() {
         ),
         ("T_TESTS_AND_NONPARAMETRIC", json!({"content": {"experimentalDesign": "PAIRED_T_TEST"}})),
         ("T_TESTS_AND_NONPARAMETRIC", json!({"content": {"experimentalDesign": "UNPAIRED_WELCH_T_TEST"}})),
+        (
+            "T_TESTS_AND_NONPARAMETRIC",
+            json!({"content": {"experimentalDesign": "MANN_WHITNEY", "options": {"pValueTailType": "P_VALUE_TWO_TAILED"}}}),
+        ),
         ("ONE_WAY_ANOVA", json!({"content": {"experimentalDesign": "ORDINARY_ANOVA", "postTests": {"type": "NO_TESTS"}}})),
         ("ONE_WAY_ANOVA", mk_post("ALL_VS_ALL", "STATISTICAL", "TUKEY_HSD")),
         ("ONE_WAY_ANOVA", mk_post("CONTROL_VS_ALL", "STATISTICAL", "DUNNET")),
+        (
+            "ONE_WAY_ANOVA",
+            json!({
+                "content": {
+                    "experimentalDesign": "ORDINARY_ANOVA",
+                    "postTests": {
+                        "type": "PAIRWISE_TESTS",
+                        "pairwiseTests": {
+                            "pairwiseDesign": {
+                                "type": "SELECTED_VS_SELECTED",
+                                "selectedPairIDList": [[{"col": {"idx": 0}}, {"col": {"idx": 1}}]]
+                            },
+                            "multipleComparisons": {"type": "STATISTICAL", "statistical": {"test": "BONFERRONI_SIDAK"}}
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            "ONE_WAY_ANOVA",
+            json!({
+                "content": {
+                    "experimentalDesign": "KRUSKAL_WALLIS_TEST",
+                    "postTests": {
+                        "type": "PAIRWISE_TESTS",
+                        "pairwiseTests": {
+                            "pairwiseDesign": {"type": "CONTROL_VS_ALL", "controlID": {"col": {"idx": 0}}},
+                            "multipleComparisons": {"type": "STATISTICAL", "statistical": {"test": "DUNN"}}
+                        }
+                    }
+                }
+            }),
+        ),
         ("TWO_WAY_ANOVA", json!({"content": {"experimentalDesign": "ORDINARY_ANOVA", "options": {"includeInteractionTerm": true}}})),
         ("DESCRIPTIVE_STATISTICS", json!({"content": {"data": {"handleReplicatesAs": "AVERAGE"}}})),
         ("AREA_UNDER_CURVE", json!({"content": {"calc": {"baseline": {"useSpecificValue": true, "value": 0.0}}}})),
         ("IDENTIFY_OUTLIERS", json!({"content": {"calc": {"method": "ROUT", "q": 1.0}, "data": {"handleReplicatesAs": "COLUMN"}}})),
+        (
+            "TRNSFORM",
+            json!({"content": {"calc": {"transformType": "STANDARD", "standardFunction": {"xTransform": {"enabled": false}, "yTransform": {"enabled": true, "function": "Y/K", "k": 100.0}}}}}),
+        ),
+        (
+            "TRNSFORM",
+            json!({"content": {"calc": {"transformType": "STANDARD", "standardFunction": {"xTransform": {"enabled": false}, "yTransform": {"enabled": true, "function": "LOG10(Y)"}}}}}),
+        ),
     ];
     for (class, params) in promoted_cases {
         let tr = translate_analysis_parameters(class, &params).unwrap();
@@ -808,16 +853,43 @@ fn external_archive_verified_designs_promote_clean_and_block_unverified() {
             json!({"content": {"experimentalDesign": "UNPAIRED_T_TEST", "options": {"pValueTailType": "P_VALUE_ONE_TAILED"}}}),
             false,
         ),
-        ("T_TESTS_AND_NONPARAMETRIC", json!({"content": {"experimentalDesign": "MANN_WHITNEY"}}), false),
+        (
+            "T_TESTS_AND_NONPARAMETRIC",
+            json!({"content": {"experimentalDesign": "MANN_WHITNEY", "options": {"pValueTailType": "P_VALUE_ONE_TAILED"}}}),
+            false,
+        ),
         ("ONE_WAY_ANOVA", json!({"content": {"experimentalDesign": "KRUSKAL_WALLIS"}}), false),
+        (
+            "ONE_WAY_ANOVA",
+            json!({
+                "content": {
+                    "experimentalDesign": "KRUSKAL_WALLIS_TEST",
+                    "postTests": {
+                        "type": "PAIRWISE_TESTS",
+                        "pairwiseTests": {
+                            "pairwiseDesign": {"type": "ALL_VS_ALL"},
+                            "multipleComparisons": {"type": "STATISTICAL", "statistical": {"test": "DUNN"}}
+                        }
+                    }
+                }
+            }),
+            false,
+        ),
         ("ONE_WAY_ANOVA", mk_post("ALL_VS_ALL", "STATISTICAL", "HOLM_SIDAK"), false),
         ("ONE_WAY_ANOVA", mk_post("ALL_VS_ALL", "NO_CORRECTION", "TUKEY"), false),
         ("TWO_WAY_ANOVA", json!({"content": {"experimentalDesign": "REPEATED_MEASURES_BY_ROWS"}}), false),
         ("TWO_WAY_ANOVA", mk_post("ALL_VS_ALL", "STATISTICAL", "TUKEY"), false),
+        ("TWO_WAY_ANOVA", mk_post("CONTROL_VS_ALL", "STATISTICAL", "DUNNET"), false),
         ("TWO_WAY_ANOVA", json!({"content": {"experimentalDesign": "ORDINARY_ANOVA", "options": {"includeInteractionTerm": false}}}), false),
         ("NONLINEAR_REGRESSION", json!({"content": {"model": {"equation": {"name": "Straight line"}}}}), false),
+        ("NONLINEAR_REGRESSION", json!({"content": {"model": {"equation": {"name": "One phase decay"}}}}), false),
         ("NORMALITY_TESTS", json!({"content": {"calc": {"tests": {"shaproWilks": true}}}}), false),
         ("SURVIVAL", json!({"content": {"calc": {"logrankTest": true}}}), false),
+        (
+            "TRNSFORM",
+            json!({"content": {"calc": {"transformType": "STANDARD", "standardFunction": {"xTransform": {"enabled": false}, "yTransform": {"enabled": true, "function": "Y*K", "k": 2.0}}}}}),
+            false,
+        ),
         ("DESCRIPTIVE_STATISTICS", json!({"content": {"data": {"handleReplicatesAs": "SUB_COLUMN"}}}), true),
         ("IDENTIFY_OUTLIERS", json!({"content": {"calc": {"method": "ROUT"}, "data": {"handleReplicatesAs": "SUB_COLUMN"}}}), true),
         ("IDENTIFY_OUTLIERS", json!({"content": {"calc": {"method": "ROUT"}, "data": {"handleReplicatesAs": "EXOTIC"}}}), true),
@@ -2013,7 +2085,7 @@ fn external_archive_analyses_3hop_preferred_result_snapshot() {
         ),
         (
             "analyses/an-1/parameters.json".into(),
-            json_bytes(json!({"content": {"experimentalDesign": "MANN_WHITNEY", "options": {"pValueTailType": "P_VALUE_TWO_TAILED"}}})),
+            json_bytes(json!({"content": {"experimentalDesign": "MANN_WHITNEY", "options": {"pValueTailType": "P_VALUE_ONE_TAILED"}}})),
         ),
         (
             "analyses/an-1/results.json".into(),
