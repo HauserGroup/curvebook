@@ -25,3 +25,4 @@ Fixes #
 - [ ] Clean-room & neutral wording: nothing copied from proprietary commercial statistical/graphing applications or `GPL`/`AGPL`/`LGPL` codebases, and no competitor or placeholder suite brand names; lowercase `.pzfx files` and `.prism files` naming is specifically allowed and preferred where appropriate ([AGENTS.md](../AGENTS.md)).
 - [ ] Every new asset has a row in `ASSETS.md` (and `ATTRIBUTION.md` when third-party), with zero `.ttf`/`.otf`/`.woff`/`.woff2` font files added.
 - [ ] Any generated artefacts modified (`ui_catalog.rs`, `commands.md`, `schemas/*.schema.json`) were regenerated cleanly and `docs/ROADMAP.md` / `docs/STATUS.md` reflect the change accurately.
+- [ ] Simplification delta: report the `tokei` delta for affected crates and what got simpler.

@@ -303,7 +303,7 @@ fn has_external_mod_decl(code: &str, mod_name: &str) -> bool {
     })
 }
 
-pub(crate) fn mask_cfg_test_items(code_bytes: &[u8], targets: &mut [&mut Vec<u8>]) {
+pub(crate) fn for_each_cfg_test_item(code_bytes: &[u8], mut on_item: impl FnMut(usize, usize, usize)) {
     let mut i = 0usize;
     while i < code_bytes.len() {
         if code_bytes.get(i..i + 2) == Some(b"#[")
@@ -319,14 +319,20 @@ pub(crate) fn mask_cfg_test_items(code_bytes: &[u8], targets: &mut [&mut Vec<u8>
                 body_start = skip_ws(code_bytes, c2 + 1);
             }
             let item_end = find_item_end(code_bytes, body_start);
-            for target in targets.iter_mut() {
-                target.iter_mut().take(item_end).skip(i).filter(|b| **b != b'\n').for_each(|b| *b = b' ');
-            }
+            on_item(i, body_start, item_end);
             i = item_end;
             continue;
         }
         i += 1;
     }
+}
+
+pub(crate) fn mask_cfg_test_items(code_bytes: &[u8], targets: &mut [&mut Vec<u8>]) {
+    for_each_cfg_test_item(code_bytes, |attr_start, _body_start, item_end| {
+        for target in targets.iter_mut() {
+            target.iter_mut().take(item_end).skip(attr_start).filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+        }
+    });
 }
 
 #[must_use]
