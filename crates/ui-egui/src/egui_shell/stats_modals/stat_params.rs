@@ -15,19 +15,18 @@ use crate::modal_predicates::{
     r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r1b_sphericity_correction, r4_two_group_diagnostics, r9_pvalue_precision_spinner,
 };
 
-use crate::egui_shell::stat_anova_modal::{
-    StepperSpec, column_titles_for_draft, render_modal_checkbox, render_modal_radio, render_modal_seg_btn, render_modal_textbox_row,
-    render_section_title, render_stepper_row,
-};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
+use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
+use crate::egui_shell::{DiagToggleFlag, FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 
+use super::contingency::{ContingencyDesignCtx, render_contingency_design};
 use super::factorial_mv::{MultivariateDesignCtx, render_factorial_anova_design, render_multivariate_design_controls};
 use super::helpers::{
     Wave4ModalShell, contingency_method_label, df_method_label, method_reference_text, multiplicity_short_label, render_cov_structure_picker,
     render_df_method_picker, render_formula_bar, resolve_source_data_sheet, show_wave4_modal,
 };
 use super::model_formula::{build_live_symbolic_formula, render_stat_mv_data_tab, render_survival_design};
-use super::nested_misc::{ContingencyDesignCtx, render_contingency_design, render_misc_stats_design};
+use super::nested_row_t::render_misc_stats_design;
 use super::two_group::render_two_group_design;
 use super::{StatsModalFrameReport, StatsModalsEguiState};
 
@@ -624,27 +623,22 @@ pub fn render_stat_params_modal(
             footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
         },
         |ui, state, meta, intents| {
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for tab in &tabs {
-                    let en = crate::modal_predicates::evaluate_edit_params_tab(ep, tab.slug);
-                    let selected = state.active_tab == tab.slug;
-                    if render_modal_seg_btn(ui, tokens, meta, &format!("edit.tab.{}", tab.slug), tab.label, selected, &en) {
-                        state.active_tab = tab.slug.to_owned();
-                        intents.push(UiIntent::SetEditParamsActiveTab { tab: (tab.slug).into() });
-                    }
-                }
-            });
-            if let Some(formula) = build_live_symbolic_formula(spec, doc) {
-                ui.add_space(4.0);
-                render_formula_bar(ui, tokens, meta, "edit.formula_bar", "Model Formula", &formula);
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            form.ui.add_space(4.0);
+            if let Some(slug) = form.segmented_row(tabs.iter().map(|tab| {
+                let en = evaluate_edit_params_tab(ep, tab.slug);
+                SegmentItem::new(format!("edit.tab.{}", tab.slug), tab.label, tab.slug, state.active_tab == tab.slug).with_enablement(en)
+            })) {
+                state.active_tab = slug.to_owned();
+                intents.push(UiIntent::SetEditParamsActiveTab { tab: slug.into() });
             }
-            ui.add_space(4.0);
+            if let Some(formula) = build_live_symbolic_formula(spec, doc) {
+                form.ui.add_space(4.0);
+                render_formula_bar(form.ui, form.tokens, form.meta, "edit.formula_bar", "Model Formula", &formula);
+            }
+            form.ui.add_space(4.0);
             let before_custom = state.custom_title_draft.clone();
-            render_modal_textbox_row(
-                ui,
-                tokens,
-                meta,
+            form.modal_textbox_row(
                 intents,
                 "edit.custom_title",
                 "Custom Title",
@@ -653,7 +647,7 @@ pub fn render_stat_params_modal(
                 220.0,
             );
             if state.custom_title_draft != before_custom {
-                intents.push(UiIntent::StatParams(crate::egui_shell::StatParamsIntent::SetCustomTitle { title: state.custom_title_draft.clone() }));
+                intents.push(UiIntent::StatParams(StatParamsIntent::SetCustomTitle { title: state.custom_title_draft.clone() }));
             }
         },
         |ui, state, _w, _h, meta, intents| {
@@ -814,63 +808,14 @@ fn render_linear_range_tab(
     if !matches!(spec.kind, AnalysisKind::LinearRegression(_)) {
         return;
     }
-    render_section_title(ui, tokens, "Fit X Range Filter & Curve Plot Window");
-    render_modal_textbox_row(
-        ui,
-        tokens,
-        meta,
-        intents,
-        "fit.lr.range.input.x_min",
-        "Restrict fit X >= (optional)",
-        "auto min",
-        &mut state.lin_x_min_draft,
-        110.0,
-    );
-    render_modal_textbox_row(
-        ui,
-        tokens,
-        meta,
-        intents,
-        "fit.lr.range.input.x_max",
-        "Restrict fit X <= (optional)",
-        "auto max",
-        &mut state.lin_x_max_draft,
-        110.0,
-    );
-    ui.add_space(4.0);
-    render_modal_textbox_row(
-        ui,
-        tokens,
-        meta,
-        intents,
-        "fit.lr.range.input.plot_min",
-        "Plot curve start X (optional)",
-        "data min",
-        &mut state.lin_plot_min_draft,
-        110.0,
-    );
-    render_modal_textbox_row(
-        ui,
-        tokens,
-        meta,
-        intents,
-        "fit.lr.range.input.plot_max",
-        "Plot curve end X (optional)",
-        "data max",
-        &mut state.lin_plot_max_draft,
-        110.0,
-    );
-    render_modal_textbox_row(
-        ui,
-        tokens,
-        meta,
-        intents,
-        "fit.lr.range.input.segments",
-        "Curve segments (blank = auto)",
-        "auto",
-        &mut state.lin_segments_draft,
-        110.0,
-    );
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Fit X Range Filter & Curve Plot Window");
+    form.modal_textbox_row(intents, "fit.lr.range.input.x_min", "Restrict fit X >= (optional)", "auto min", &mut state.lin_x_min_draft, 110.0);
+    form.modal_textbox_row(intents, "fit.lr.range.input.x_max", "Restrict fit X <= (optional)", "auto max", &mut state.lin_x_max_draft, 110.0);
+    form.ui.add_space(4.0);
+    form.modal_textbox_row(intents, "fit.lr.range.input.plot_min", "Plot curve start X (optional)", "data min", &mut state.lin_plot_min_draft, 110.0);
+    form.modal_textbox_row(intents, "fit.lr.range.input.plot_max", "Plot curve end X (optional)", "data max", &mut state.lin_plot_max_draft, 110.0);
+    form.modal_textbox_row(intents, "fit.lr.range.input.segments", "Curve segments (blank = auto)", "auto", &mut state.lin_segments_draft, 110.0);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -889,34 +834,29 @@ fn render_stat_design_tab(
         AnalysisKind::TwoGroupComparison(_) => render_two_group_design(ui, app, state, ep, spec, tokens, meta, intents),
         AnalysisKind::FactorialAnova(_) => render_factorial_anova_design(ui, doc, ep, spec, tokens, meta, intents),
         AnalysisKind::GeneralizedLinearModel(glm) => {
-            render_section_title(ui, tokens, "Exponential Family & Link Function");
-            for (wid, lbl, fam) in [
-                ("edit.glm.linear", "Gaussian (Identity link: Y = Xβ)", GlmFamily::Linear),
-                ("edit.glm.logistic", "Binomial Logistic (Logit link: odds ratios)", GlmFamily::Logistic),
-                ("edit.glm.poisson", "Poisson Count (Log link: rate ratios)", GlmFamily::Poisson),
-            ] {
-                if render_modal_radio(ui, tokens, meta, wid, lbl, glm.family == fam, &ControlEnablement::enabled()) {
-                    let mut next = spec.clone();
-                    if let AnalysisKind::GeneralizedLinearModel(g) = &mut next.kind {
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            form.section_title("Exponential Family & Link Function");
+            if let Some(fam) = form.radio_grid(
+                [
+                    RadioItem::new("edit.glm.linear", "Gaussian (Identity link: Y = Xβ)", GlmFamily::Linear),
+                    RadioItem::new("edit.glm.logistic", "Binomial Logistic (Logit link: odds ratios)", GlmFamily::Logistic),
+                    RadioItem::new("edit.glm.poisson", "Poisson Count (Log link: rate ratios)", GlmFamily::Poisson),
+                ],
+                |&f| glm.family == f,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::GeneralizedLinearModel(g) = kind {
                         g.family = fam;
                     }
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                }
+                });
             }
-            if render_modal_checkbox(
-                ui,
-                tokens,
-                meta,
-                "edit.glm.compute_vif",
-                "Compute Variance Inflation Factors (VIF)",
-                glm.compute_vif,
-                &ControlEnablement::enabled(),
-            ) {
-                let mut next = spec.clone();
-                if let AnalysisKind::GeneralizedLinearModel(g) = &mut next.kind {
-                    g.compute_vif = !glm.compute_vif;
-                }
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+            if form.modal_checkbox("edit.glm.compute_vif", "Compute Variance Inflation Factors (VIF)", glm.compute_vif, &ControlEnablement::enabled())
+            {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::GeneralizedLinearModel(g) = kind {
+                        g.compute_vif = !glm.compute_vif;
+                    }
+                });
             }
         }
         AnalysisKind::Survival(surv) => render_survival_design(ui, doc, spec, surv, tokens, meta, intents),
@@ -938,77 +878,84 @@ fn render_stat_rm_tab(
     intents: &mut PendingUiIntents,
 ) {
     let reml_active = is_reml_mixed_effects_active(ep, app.document());
+    let mut form = FormCtx::modal(ui, tokens, meta);
     match &spec.kind {
         AnalysisKind::FactorialAnova(f) => {
             let rm_active = f.repeated_measures != RepeatedMeasuresDesign::None;
             let fac_reml_ctrl_en = r1_sphericity_or_reml_control(rm_active);
             let sph_en = r1b_sphericity_correction(rm_active, reml_active);
-            render_section_title(ui, tokens, "Repeated-Measures Matching Axis");
-            for (wid, lbl, rm) in [
-                ("edit.fac.rm.none", "No matching (independent cells)", RepeatedMeasuresDesign::None),
-                ("edit.fac.rm.row", "Matched along Row Factor", RepeatedMeasuresDesign::RowFactorMatched),
-                ("edit.fac.rm.col", "Matched along Column Factor", RepeatedMeasuresDesign::ColumnFactorMatched),
-                ("edit.fac.rm.both", "Repeated measures in both factors", RepeatedMeasuresDesign::BothFactorsMatched),
-            ] {
-                if render_modal_radio(ui, tokens, meta, wid, lbl, f.repeated_measures == rm, &ControlEnablement::enabled()) {
-                    let mut next = spec.clone();
-                    if let AnalysisKind::FactorialAnova(fa) = &mut next.kind {
+            form.section_title("Repeated-Measures Matching Axis");
+            if let Some(rm) = form.radio_grid(
+                [
+                    RadioItem::new("edit.fac.rm.none", "No matching (independent cells)", RepeatedMeasuresDesign::None),
+                    RadioItem::new("edit.fac.rm.row", "Matched along Row Factor", RepeatedMeasuresDesign::RowFactorMatched),
+                    RadioItem::new("edit.fac.rm.col", "Matched along Column Factor", RepeatedMeasuresDesign::ColumnFactorMatched),
+                    RadioItem::new("edit.fac.rm.both", "Repeated measures in both factors", RepeatedMeasuresDesign::BothFactorsMatched),
+                ],
+                |&r| f.repeated_measures == r,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::FactorialAnova(fa) = kind {
                         fa.repeated_measures = rm;
                     }
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                }
+                });
             }
-            ui.add_space(4.0);
-            render_section_title(ui, tokens, tr(tokens.locale, "stat_params.fac.sphericity_title"));
-            for (wid, key, corr) in [
-                ("edit.fac.sphericity.none", "stat_params.fac.sphericity.none", RmSphericityCorrection::None),
-                ("edit.fac.sphericity.gg", "stat_params.fac.sphericity.gg", RmSphericityCorrection::GreenhouseGeisser),
-                ("edit.fac.sphericity.hf", "stat_params.fac.sphericity.hf", RmSphericityCorrection::HuynhFeldt),
-            ] {
-                if render_modal_radio(ui, tokens, meta, wid, tr(tokens.locale, key), f.sphericity_correction == corr, &sph_en) {
-                    let mut next = spec.clone();
-                    if let AnalysisKind::FactorialAnova(fa) = &mut next.kind {
+            form.ui.add_space(4.0);
+            form.section_title(tr(form.tokens.locale, "stat_params.fac.sphericity_title"));
+            if let Some(corr) = form.radio_grid(
+                [
+                    RadioItem::new(
+                        "edit.fac.sphericity.none",
+                        tr(form.tokens.locale, "stat_params.fac.sphericity.none"),
+                        RmSphericityCorrection::None,
+                    )
+                    .with_enablement(sph_en.clone()),
+                    RadioItem::new(
+                        "edit.fac.sphericity.gg",
+                        tr(form.tokens.locale, "stat_params.fac.sphericity.gg"),
+                        RmSphericityCorrection::GreenhouseGeisser,
+                    )
+                    .with_enablement(sph_en.clone()),
+                    RadioItem::new(
+                        "edit.fac.sphericity.hf",
+                        tr(form.tokens.locale, "stat_params.fac.sphericity.hf"),
+                        RmSphericityCorrection::HuynhFeldt,
+                    )
+                    .with_enablement(sph_en),
+                ],
+                |&c| f.sphericity_correction == c,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::FactorialAnova(fa) = kind {
                         fa.sphericity_correction = corr;
                     }
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                }
+                });
             }
-            ui.add_space(4.0);
+            form.ui.add_space(4.0);
             let reml_chk_en = if reml_active && !f.mixed_effects_reml {
                 ControlEnablement::disabled("Mixed-Effects REML is automatically required by incomplete RM blocks or unstructured covariance.")
             } else {
                 fac_reml_ctrl_en.clone()
             };
-            if render_modal_checkbox(
-                ui,
-                tokens,
-                meta,
+            if form.modal_checkbox(
                 "edit.rm.mixed_effects_reml",
                 "Fit Mixed-Effects REML (handles missing cells)",
                 f.mixed_effects_reml || reml_active,
                 &reml_chk_en,
             ) {
-                let mut next = spec.clone();
-                if let AnalysisKind::FactorialAnova(fa) = &mut next.kind {
-                    fa.mixed_effects_reml = !f.mixed_effects_reml;
-                }
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::FactorialAnova(fa) = kind {
+                        fa.mixed_effects_reml = !f.mixed_effects_reml;
+                    }
+                });
             }
-            render_df_method_picker(ui, spec, f.df_method, &fac_reml_ctrl_en, tokens, meta, intents);
-            render_cov_structure_picker(ui, spec, f.residual_covariance, &fac_reml_ctrl_en, tokens, meta, intents);
+            render_df_method_picker(form.ui, spec, f.df_method, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
+            render_cov_structure_picker(form.ui, spec, f.residual_covariance, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
         }
         AnalysisKind::TwoGroupComparison(_) => {
             let paired_en = r1_paired_or_matched_allowed(app.document(), spec.source_sheet_id.as_ref());
-            render_section_title(ui, tokens, "Within-Subject Matching");
-            if render_modal_checkbox(
-                ui,
-                tokens,
-                meta,
-                "edit.paired_or_matched",
-                "Each row is a matched subject pair",
-                ep.paired_or_matched,
-                &paired_en,
-            ) {
+            form.section_title("Within-Subject Matching");
+            if form.modal_checkbox("edit.paired_or_matched", "Each row is a matched subject pair", ep.paired_or_matched, &paired_en) {
                 intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.paired_or_matched") });
             }
         }
@@ -1039,22 +986,26 @@ fn render_stat_multiplicity_tab(
         MultiplicityMethod::Dunnett { control_column } => control_column,
         _ => spec.selected_data_sets.first().copied().unwrap_or(ep.control_column),
     };
-    render_section_title(ui, tokens, "Multiplicity Adjustment / Post-Hoc Method");
-    for (slug, lbl, m) in [
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Multiplicity Adjustment / Post-Hoc Method");
+    let locale = form.tokens.locale;
+    let items = [
         ("tukey", "Tukey HSD (all-pairs)", MultiplicityMethod::TukeyHsd),
         ("bonferroni", "Bonferroni (FWER)", MultiplicityMethod::Bonferroni),
-        ("holm_bonferroni", tr(tokens.locale, "stat_params.post_hoc.holm_bonferroni_desc"), MultiplicityMethod::HolmBonferroni),
-        ("hochberg", tr(tokens.locale, "stat_params.post_hoc.hochberg_desc"), MultiplicityMethod::Hochberg),
-        ("hommel", tr(tokens.locale, "stat_params.post_hoc.hommel_desc"), MultiplicityMethod::Hommel),
+        ("holm_bonferroni", tr(locale, "stat_params.post_hoc.holm_bonferroni_desc"), MultiplicityMethod::HolmBonferroni),
+        ("hochberg", tr(locale, "stat_params.post_hoc.hochberg_desc"), MultiplicityMethod::Hochberg),
+        ("hommel", tr(locale, "stat_params.post_hoc.hommel_desc"), MultiplicityMethod::Hommel),
         ("sidak", "Sidak (FWER)", MultiplicityMethod::Sidak),
         ("holm_sidak", "Holm-Sidak (step-down FWER)", MultiplicityMethod::HolmSidak),
-        ("duncan", tr(tokens.locale, "stat_params.post_hoc.duncan_desc"), MultiplicityMethod::Duncan),
+        ("duncan", tr(locale, "stat_params.post_hoc.duncan_desc"), MultiplicityMethod::Duncan),
         ("scheffe", "Scheff\u{00e9} (simultaneous contrasts)", MultiplicityMethod::Scheffe),
         ("dunnett", "Dunnett (compare vs. control)", MultiplicityMethod::Dunnett { control_column: default_ctrl_col }),
         ("bh", "Benjamini-Hochberg (FDR)", MultiplicityMethod::BenjaminiHochbergFdr),
         ("bky", "Two-Stage BKY (adaptive FDR)", MultiplicityMethod::TwoStageBkyFdr),
         ("none", "None (uncorrected)", MultiplicityMethod::None),
-    ] {
+    ]
+    .into_iter()
+    .map(|(slug, lbl, m)| {
         let en = if is_row_t
             && matches!(
                 m,
@@ -1066,15 +1017,16 @@ fn render_stat_multiplicity_tab(
         } else {
             r1b_post_hoc_option_enabled(ep.assume_gaussian, reml_active, m)
         };
-        let is_active = match (cur, m) {
-            (MultiplicityMethod::Dunnett { .. }, MultiplicityMethod::Dunnett { .. }) => true,
-            _ => cur == m,
-        };
-        if render_modal_radio(ui, tokens, meta, &format!("edit.post_hoc.{slug}"), lbl, is_active, &en) {
-            let mut next = spec.clone();
-            let clear_pairs = !curvebook_doc::MultiplicitySpec::supports_selected_pairs(m);
-            let clear_ctrl = matches!(m, MultiplicityMethod::Dunnett { .. }) || !curvebook_doc::MultiplicitySpec::supports_control_column(m);
-            let mult_opt = match &mut next.kind {
+        RadioItem::new(format!("edit.post_hoc.{slug}"), lbl, m).with_enablement(en)
+    });
+    if let Some(method) = form.radio_grid(items, |&m| match (cur, m) {
+        (MultiplicityMethod::Dunnett { .. }, MultiplicityMethod::Dunnett { .. }) => true,
+        _ => cur == m,
+    }) {
+        let clear_pairs = !curvebook_doc::MultiplicitySpec::supports_selected_pairs(method);
+        let clear_ctrl = matches!(method, MultiplicityMethod::Dunnett { .. }) || !curvebook_doc::MultiplicitySpec::supports_control_column(method);
+        edit_analysis_draft(spec, intents, |kind| {
+            let mult_opt = match kind {
                 AnalysisKind::Ancova(a) => Some(&mut a.multiplicity),
                 AnalysisKind::FactorialAnova(f) => Some(&mut f.multiplicity),
                 AnalysisKind::NestedComparison(n) => Some(&mut n.multiplicity),
@@ -1083,7 +1035,7 @@ fn render_stat_multiplicity_tab(
                 _ => None,
             };
             if let Some(mult) = mult_opt {
-                mult.method = m;
+                mult.method = method;
                 if clear_ctrl {
                     mult.control_column = None;
                 }
@@ -1091,38 +1043,28 @@ fn render_stat_multiplicity_tab(
                     mult.selected_pairs = None;
                 }
             }
-            intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-        }
+        });
     }
     if let MultiplicityMethod::Dunnett { control_column } = cur {
         let titles = column_titles_for_draft(app.document(), spec.source_sheet_id.as_ref());
         if !titles.is_empty() {
-            ui.add_space(6.0);
-            render_section_title(ui, tokens, "Dunnett Control Group Column");
-            ui.horizontal_wrapped(|ui| {
-                for (ci, col_title) in titles.iter().enumerate() {
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.post_hoc.control_col.{ci}"),
-                        col_title,
-                        control_column == ci,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        let updated = MultiplicityMethod::Dunnett { control_column: ci };
-                        match &mut next.kind {
-                            AnalysisKind::Ancova(a) => a.multiplicity.method = updated,
-                            AnalysisKind::FactorialAnova(f) => f.multiplicity.method = updated,
-                            AnalysisKind::NestedComparison(n) => n.multiplicity.method = updated,
-                            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method = updated,
-                            _ => {}
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                    }
-                }
-            });
+            form.ui.add_space(6.0);
+            form.section_title("Dunnett Control Group Column");
+            if let Some(ci) = form.segmented_row(
+                titles
+                    .iter()
+                    .enumerate()
+                    .map(|(ci, col_title)| SegmentItem::new(format!("edit.post_hoc.control_col.{ci}"), col_title.as_str(), ci, control_column == ci)),
+            ) {
+                let updated = MultiplicityMethod::Dunnett { control_column: ci };
+                edit_analysis_draft(spec, intents, |kind| match kind {
+                    AnalysisKind::Ancova(a) => a.multiplicity.method = updated,
+                    AnalysisKind::FactorialAnova(f) => f.multiplicity.method = updated,
+                    AnalysisKind::NestedComparison(n) => n.multiplicity.method = updated,
+                    AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method = updated,
+                    _ => {}
+                });
+            }
         }
     }
 }
@@ -1134,32 +1076,28 @@ fn render_stat_options_tab(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    render_section_title(ui, tokens, "Confidence Level & Alpha");
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Confidence Level & Alpha");
     let conf_pct = spec.confidence_level.percent();
-    ui.horizontal_wrapped(|ui| {
-        for (wid, pct, lbl) in [("edit.conf.90", 90.0_f64, "90% CI"), ("edit.conf.95", 95.0, "95% CI"), ("edit.conf.99", 99.0, "99% CI")] {
-            if render_modal_seg_btn(ui, tokens, meta, wid, lbl, (conf_pct - pct).abs() < 0.05, &ControlEnablement::enabled())
-                && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
-            {
-                intents.push(UiIntent::SetEditParamsConfidence { level });
-            }
-        }
-    });
+    if let Some(pct) = form.segmented_row([
+        SegmentItem::new("edit.conf.90", "90% CI", 90.0_f64, (conf_pct - 90.0).abs() < 0.05),
+        SegmentItem::new("edit.conf.95", "95% CI", 95.0, (conf_pct - 95.0).abs() < 0.05),
+        SegmentItem::new("edit.conf.99", "99% CI", 99.0, (conf_pct - 99.0).abs() < 0.05),
+    ]) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
+    {
+        intents.push(UiIntent::SetEditParamsConfidence { level });
+    }
 
-    ui.add_space(6.0);
-    render_section_title(ui, tokens, "P-Value Display Precision");
-    ui.horizontal_wrapped(|ui| {
-        for (wid, slug, lbl, active) in [
-            ("edit.pval.four_decimal", "four_decimal", "0.0001", matches!(spec.p_value_format, PValueFormat::FourDecimal)),
-            ("edit.pval.apa", "apa", "APA", matches!(spec.p_value_format, PValueFormat::Apa)),
-            ("edit.pval.nejm", "nejm", "NEJM", matches!(spec.p_value_format, PValueFormat::Nejm)),
-            ("edit.pval.custom", "custom", "Custom", matches!(spec.p_value_format, PValueFormat::Custom { .. })),
-        ] {
-            if render_modal_seg_btn(ui, tokens, meta, wid, lbl, active, &ControlEnablement::enabled()) {
-                intents.push(UiIntent::StatParams(crate::egui_shell::StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
-            }
-        }
-    });
+    form.ui.add_space(6.0);
+    form.section_title("P-Value Display Precision");
+    if let Some(slug) = form.segmented_row([
+        SegmentItem::new("edit.pval.four_decimal", "0.0001", "four_decimal", matches!(spec.p_value_format, PValueFormat::FourDecimal)),
+        SegmentItem::new("edit.pval.apa", "APA", "apa", matches!(spec.p_value_format, PValueFormat::Apa)),
+        SegmentItem::new("edit.pval.nejm", "NEJM", "nejm", matches!(spec.p_value_format, PValueFormat::Nejm)),
+        SegmentItem::new("edit.pval.custom", "Custom", "custom", matches!(spec.p_value_format, PValueFormat::Custom { .. })),
+    ]) {
+        intents.push(UiIntent::StatParams(StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
+    }
 
     let digits = match spec.p_value_format {
         PValueFormat::FourDecimal => 4,
@@ -1167,66 +1105,42 @@ fn render_stat_options_tab(
         PValueFormat::Custom { decimals, .. } => decimals,
     };
     let r9_en = r9_pvalue_precision_spinner(&spec.p_value_format);
-    let step = render_stepper_row(
-        ui,
-        tokens,
-        meta,
-        StepperSpec { id_prefix: "edit.pvalue.digits", label: "Custom P-Value Decimal Digits", value_text: &digits.to_string(), enablement: &r9_en },
-    );
+    let digits_val = digits.to_string();
+    let step = form.stepper_row(StepperRowSpec::new("edit.pvalue.digits", "Custom P-Value Decimal Digits", &digits_val).with_enablement(r9_en));
     if step != 0 {
-        intents.push(UiIntent::StatParams(crate::egui_shell::StatParamsIntent::StepPValueDigits { delta: i32::from(step) }));
+        intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: i32::from(step) }));
     }
 
     if let AnalysisKind::DescriptiveStats(d) = &spec.kind {
-        let locale = tokens.locale;
-        ui.add_space(6.0);
-        render_section_title(ui, tokens, tr(locale, "desc.output_precision"));
+        let locale = form.tokens.locale;
+        form.ui.add_space(6.0);
+        form.section_title(tr(locale, "desc.output_precision"));
         let sig_display = d.significant_digits.map_or_else(|| String::from("Auto"), |n| n.to_string());
-        ui.horizontal_wrapped(|ui| {
-            let sig_step = render_stepper_row(
-                ui,
-                tokens,
-                meta,
-                StepperSpec {
-                    id_prefix: "edit.desc.sig_figs",
-                    label: tr(locale, "desc.sig_figs"),
-                    value_text: &sig_display,
-                    enablement: &ControlEnablement::enabled(),
-                },
-            );
+        form.horizontal_wrapped(|row| {
+            let sig_step = row.stepper_row(StepperRowSpec::new("edit.desc.sig_figs", tr(locale, "desc.sig_figs"), &sig_display));
             if sig_step != 0 {
-                let mut next = spec.clone();
-                if let AnalysisKind::DescriptiveStats(ds) = &mut next.kind {
-                    let cur = i16::from(ds.significant_digits.unwrap_or(4));
-                    let updated = (cur + i16::from(sig_step)).clamp_or_lo(1, 15) as u8;
-                    ds.significant_digits = Some(updated);
-                }
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::DescriptiveStats(ds) = kind {
+                        let cur = i16::from(ds.significant_digits.unwrap_or(4));
+                        let updated = (cur + i16::from(sig_step)).clamp_or_lo(1, 15) as u8;
+                        ds.significant_digits = Some(updated);
+                    }
+                });
             }
-            if d.significant_digits.is_some()
-                && render_modal_seg_btn(ui, tokens, meta, "edit.desc.sig_figs.auto", "Auto", false, &ControlEnablement::enabled())
-            {
-                let mut next = spec.clone();
-                if let AnalysisKind::DescriptiveStats(ds) = &mut next.kind {
-                    ds.significant_digits = None;
-                }
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+            if d.significant_digits.is_some() && row.modal_seg_btn("edit.desc.sig_figs.auto", "Auto", false, &ControlEnablement::enabled()) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::DescriptiveStats(ds) = kind {
+                        ds.significant_digits = None;
+                    }
+                });
             }
         });
-        if render_modal_checkbox(
-            ui,
-            tokens,
-            meta,
-            "edit.desc.save_as_default",
-            tr(locale, "desc.save_as_default"),
-            d.save_as_default,
-            &ControlEnablement::enabled(),
-        ) {
-            let mut next = spec.clone();
-            if let AnalysisKind::DescriptiveStats(ds) = &mut next.kind {
-                ds.save_as_default = !d.save_as_default;
-            }
-            intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+        if form.modal_checkbox("edit.desc.save_as_default", tr(locale, "desc.save_as_default"), d.save_as_default, &ControlEnablement::enabled()) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::DescriptiveStats(ds) = kind {
+                    ds.save_as_default = !d.save_as_default;
+                }
+            });
         }
     }
 }
@@ -1239,72 +1153,62 @@ fn render_stat_diagnostics_tab(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    render_section_title(ui, tokens, "Diagnostic Plots & Residual Checks");
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Diagnostic Plots & Residual Checks");
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(t) => {
             let diag_en = r4_two_group_diagnostics(t.method);
-            ui.label(
+            form.ui.label(
                 egui::RichText::new("Client preview toggles: ResultSheet diagnostics tabs are generated automatically by the engine.")
                     .small()
-                    .color(tokens.text_muted),
+                    .color(form.tokens.text_muted),
             );
-            ui.add_space(4.0);
-            if render_modal_checkbox(
-                ui,
-                tokens,
-                meta,
-                "edit.diag.qq",
-                "Quantile-Quantile (QQ) residual plot",
-                app.canvas_dialogs.edit_params.diag_qq_plot,
-                &diag_en,
-            ) {
-                intents
-                    .push(UiIntent::StatParams(crate::egui_shell::StatParamsIntent::ToggleDiag { flag: crate::egui_shell::DiagToggleFlag::QqPlot }));
-            }
-            if render_modal_checkbox(
-                ui,
-                tokens,
-                meta,
-                "edit.diag.shapiro",
-                "Shapiro-Wilk normality check",
-                app.canvas_dialogs.edit_params.diag_assumption_checklist,
-                &diag_en,
-            ) {
-                intents.push(UiIntent::StatParams(crate::egui_shell::StatParamsIntent::ToggleDiag {
-                    flag: crate::egui_shell::DiagToggleFlag::Checklist,
-                }));
-            }
+            form.ui.add_space(4.0);
+            form.check_list(
+                [
+                    CheckItem::new(
+                        "edit.diag.qq",
+                        "Quantile-Quantile (QQ) residual plot",
+                        app.canvas_dialogs.edit_params.diag_qq_plot,
+                        DiagToggleFlag::QqPlot,
+                    )
+                    .with_enablement(diag_en.clone()),
+                    CheckItem::new(
+                        "edit.diag.shapiro",
+                        "Shapiro-Wilk normality check",
+                        app.canvas_dialogs.edit_params.diag_assumption_checklist,
+                        DiagToggleFlag::Checklist,
+                    )
+                    .with_enablement(diag_en),
+                ],
+                |flag| intents.push(UiIntent::StatParams(StatParamsIntent::ToggleDiag { flag })),
+            );
         }
         AnalysisKind::LinearRegression(lin) => {
             let conf_band_lbl = format!("Plot {:.0}% confidence bands", spec.confidence_level.percent());
-            if render_modal_checkbox(ui, tokens, meta, "edit.lin.conf_bands", &conf_band_lbl, lin.confidence_bands, &ControlEnablement::enabled()) {
-                let mut next = spec.clone();
-                if let AnalysisKind::LinearRegression(l) = &mut next.kind {
-                    l.confidence_bands = !lin.confidence_bands;
-                }
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-            }
-            if render_modal_checkbox(
-                ui,
-                tokens,
-                meta,
-                "edit.lin.pred_bands",
-                "Plot prediction bands",
-                lin.prediction_bands,
-                &ControlEnablement::enabled(),
-            ) {
-                let mut next = spec.clone();
-                if let AnalysisKind::LinearRegression(l) = &mut next.kind {
-                    l.prediction_bands = !lin.prediction_bands;
-                }
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-            }
+            form.check_list(
+                [
+                    CheckItem::new("edit.lin.conf_bands", conf_band_lbl, lin.confidence_bands, true),
+                    CheckItem::new("edit.lin.pred_bands", "Plot prediction bands", lin.prediction_bands, false),
+                ],
+                |is_conf| {
+                    edit_analysis_draft(spec, intents, |kind| {
+                        if let AnalysisKind::LinearRegression(l) = kind {
+                            if is_conf {
+                                l.confidence_bands = !lin.confidence_bands;
+                            } else {
+                                l.prediction_bands = !lin.prediction_bands;
+                            }
+                        }
+                    });
+                },
+            );
         }
         _ => {
-            ui.label(
+            form.ui.label(
                 egui::RichText::new("Residual QQ plots, assumption checklist, and diagnostic exports are enabled automatically.")
                     .small()
-                    .color(tokens.text_muted),
+                    .color(form.tokens.text_muted),
             );
         }
     }

@@ -1,17 +1,17 @@
 //! GLM, Cox, Survival, Multiple-Imputation, and MV model-and-formula controls.
 
-use curvebook_doc::{AnalysisKind, CoxTieMethod, GlmFamily, MultivariateSpec, ProjectDocument, SurvivalAnalysisSpec, TableArchetype};
+use curvebook_doc::{AnalysisKind, AnalysisSpec, CoxTieMethod, GlmFamily, MultivariateSpec, ProjectDocument, SurvivalAnalysisSpec, TableArchetype};
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
+use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, r_km_trend_test, survival_group_count};
 
-use crate::egui_shell::stat_anova_modal::{
-    column_titles_for_draft, render_modal_checkbox, render_modal_radio, render_modal_seg_btn, render_section_title,
-};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
+use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
-use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
+use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet, toggle_sorted_col};
 
 const MAX_FORMULA_DISPLAY_TERMS: usize = 64;
 
@@ -44,7 +44,7 @@ fn collect_term_combinations(
     }
 }
 
-pub(super) fn build_live_symbolic_formula(spec: &curvebook_doc::AnalysisSpec, doc: &ProjectDocument) -> Option<String> {
+pub(super) fn build_live_symbolic_formula(spec: &AnalysisSpec, doc: &ProjectDocument) -> Option<String> {
     let titles = column_titles_for_draft(doc, spec.source_sheet_id.as_ref());
     let name = |col: usize| titles.get(col).cloned().unwrap_or_else(|| format!("X{}", col + 1));
     match &spec.kind {
@@ -115,7 +115,7 @@ pub(super) fn build_live_symbolic_formula(spec: &curvebook_doc::AnalysisSpec, do
 pub(super) fn render_stat_mv_data_tab(
     ui: &mut Ui,
     doc: &ProjectDocument,
-    spec: &curvebook_doc::AnalysisSpec,
+    spec: &AnalysisSpec,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -128,434 +128,306 @@ pub(super) fn render_stat_mv_data_tab(
         return;
     };
 
-    render_section_title(ui, tokens, "Multivariate Variable Role Binding");
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Multivariate Variable Role Binding");
+    let n_vars = mv.variables.len();
     match &spec.kind {
         AnalysisKind::Ancova(anc) => {
-            render_section_title(ui, tokens, crate::i18n::tr(tokens.locale, "ancova.section.variables"));
+            form.section_title(tr(form.tokens.locale, "ancova.section.variables"));
+            enum AncovaRole {
+                Resp,
+                Group,
+                Cov,
+            }
             for (idx, var) in mv.variables.iter().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    render_mv_role_badge(ui, tokens, var.role, var.role_inferred);
-                    ui.label(&var.title);
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.ancova.resp.{idx}"),
-                        "Response (Y)",
-                        anc.response_column == idx,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Ancova(a) = &mut next.kind {
-                            let prev = a.response_column;
-                            a.response_column = idx;
-                            if a.group_column == idx {
-                                a.group_column = if prev != idx { prev } else { (0..mv.variables.len()).find(|&c| c != idx).unwrap_or(idx) };
-                            }
-                            let cur_grp = a.group_column;
-                            a.covariate_columns.retain(|&c| c != idx && c != cur_grp);
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                    }
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.ancova.group.{idx}"),
-                        "Group",
-                        anc.group_column == idx,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Ancova(a) = &mut next.kind {
-                            let prev = a.group_column;
-                            a.group_column = idx;
-                            if a.response_column == idx {
-                                a.response_column = if prev != idx { prev } else { (0..mv.variables.len()).find(|&c| c != idx).unwrap_or(idx) };
-                            }
-                            let cur_resp = a.response_column;
-                            a.covariate_columns.retain(|&c| c != idx && c != cur_resp);
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                    }
+                form.horizontal_wrapped(|row| {
+                    render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
+                    row.ui.label(&var.title);
                     let cov_en = if anc.response_column == idx || anc.group_column == idx {
                         ControlEnablement::disabled("Response or grouping variable cannot also be a covariate.")
                     } else {
                         ControlEnablement::enabled()
                     };
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.ancova.cov.{idx}"),
-                        "Covariate",
-                        anc.covariate_columns.contains(&idx),
-                        &cov_en,
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Ancova(a) = &mut next.kind {
-                            if let Some(pos) = a.covariate_columns.iter().position(|&c| c == idx) {
-                                a.covariate_columns.remove(pos);
-                            } else {
-                                a.covariate_columns.push(idx);
-                                a.covariate_columns.sort_unstable();
+                    if let Some(role) = row.segmented_row([
+                        SegmentItem::new(format!("edit.ancova.resp.{idx}"), "Response (Y)", AncovaRole::Resp, anc.response_column == idx),
+                        SegmentItem::new(format!("edit.ancova.group.{idx}"), "Group", AncovaRole::Group, anc.group_column == idx),
+                        SegmentItem::new(format!("edit.ancova.cov.{idx}"), "Covariate", AncovaRole::Cov, anc.covariate_columns.contains(&idx))
+                            .with_enablement(cov_en),
+                    ]) {
+                        edit_analysis_draft(spec, intents, |kind| {
+                            if let AnalysisKind::Ancova(a) = kind {
+                                match role {
+                                    AncovaRole::Resp => {
+                                        let prev = a.response_column;
+                                        a.response_column = idx;
+                                        if a.group_column == idx {
+                                            a.group_column = if prev != idx { prev } else { (0..n_vars).find(|&c| c != idx).unwrap_or(idx) };
+                                        }
+                                        let cur_grp = a.group_column;
+                                        a.covariate_columns.retain(|&c| c != idx && c != cur_grp);
+                                    }
+                                    AncovaRole::Group => {
+                                        let prev = a.group_column;
+                                        a.group_column = idx;
+                                        if a.response_column == idx {
+                                            a.response_column = if prev != idx { prev } else { (0..n_vars).find(|&c| c != idx).unwrap_or(idx) };
+                                        }
+                                        let cur_resp = a.response_column;
+                                        a.covariate_columns.retain(|&c| c != idx && c != cur_resp);
+                                    }
+                                    AncovaRole::Cov => toggle_sorted_col(&mut a.covariate_columns, idx),
+                                }
                             }
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+                        });
                     }
                 });
             }
         }
         AnalysisKind::GeneralizedLinearModel(glm) => {
-            render_section_title(ui, tokens, "Response (Y) Variable");
+            form.section_title("Response (Y) Variable");
             for (idx, var) in mv.variables.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    render_mv_role_badge(ui, tokens, var.role, var.role_inferred);
-                    if render_modal_radio(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.glm.resp.{idx}"),
-                        &var.title,
-                        glm.response_column == idx,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::GeneralizedLinearModel(g) = &mut next.kind {
-                            g.response_column = idx;
-                            g.predictor_columns.retain(|&c| c != idx);
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+                form.horizontal(|row| {
+                    render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
+                    if row.modal_radio(&format!("edit.glm.resp.{idx}"), &var.title, glm.response_column == idx, &ControlEnablement::enabled()) {
+                        edit_analysis_draft(spec, intents, |kind| {
+                            if let AnalysisKind::GeneralizedLinearModel(g) = kind {
+                                g.response_column = idx;
+                                g.predictor_columns.retain(|&c| c != idx);
+                            }
+                        });
                     }
                 });
             }
-            ui.add_space(6.0);
-            render_section_title(ui, tokens, "Predictor Covariates (X)");
+            form.ui.add_space(6.0);
+            form.section_title("Predictor Covariates (X)");
             for (idx, var) in mv.variables.iter().enumerate() {
-                let is_resp = glm.response_column == idx;
-                let en =
-                    if is_resp { ControlEnablement::disabled("Outcome variable cannot also be a predictor.") } else { ControlEnablement::enabled() };
-                if render_modal_checkbox(ui, tokens, meta, &format!("edit.glm.pred.{idx}"), &var.title, glm.predictor_columns.contains(&idx), &en) {
-                    let mut next = spec.clone();
-                    if let AnalysisKind::GeneralizedLinearModel(g) = &mut next.kind {
-                        if let Some(p) = g.predictor_columns.iter().position(|&c| c == idx) {
-                            g.predictor_columns.remove(p);
-                        } else {
-                            g.predictor_columns.push(idx);
-                            g.predictor_columns.sort_unstable();
+                let en = if glm.response_column == idx {
+                    ControlEnablement::disabled("Outcome variable cannot also be a predictor.")
+                } else {
+                    ControlEnablement::enabled()
+                };
+                if form.modal_checkbox(&format!("edit.glm.pred.{idx}"), &var.title, glm.predictor_columns.contains(&idx), &en) {
+                    edit_analysis_draft(spec, intents, |kind| {
+                        if let AnalysisKind::GeneralizedLinearModel(g) = kind {
+                            toggle_sorted_col(&mut g.predictor_columns, idx);
                         }
-                    }
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+                    });
                 }
             }
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column, status_column, predictor_columns, .. }) => {
-            render_section_title(ui, tokens, "Time-to-Event & Status Indicator");
+            form.section_title("Time-to-Event & Status Indicator");
+            enum CoxRole {
+                Time,
+                Status,
+                Pred,
+            }
             for (idx, var) in mv.variables.iter().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    render_mv_role_badge(ui, tokens, var.role, var.role_inferred);
-                    ui.label(&var.title);
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.cox.time.{idx}"),
-                        "Time",
-                        *time_column == idx,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
-                            time_column: tc,
-                            status_column: sc,
-                            predictor_columns: pc,
-                            ..
-                        }) = &mut next.kind
-                        {
-                            let prev_tc = *tc;
-                            *tc = idx;
-                            if *sc == idx {
-                                *sc = if prev_tc != idx { prev_tc } else { (0..mv.variables.len()).find(|&c| c != idx).unwrap_or(idx) };
-                            }
-                            let cur_sc = *sc;
-                            pc.retain(|&c| c != idx && c != cur_sc);
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                    }
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.cox.status.{idx}"),
-                        "Event (0/1)",
-                        *status_column == idx,
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
-                            time_column: tc,
-                            status_column: sc,
-                            predictor_columns: pc,
-                            ..
-                        }) = &mut next.kind
-                        {
-                            let prev_sc = *sc;
-                            *sc = idx;
-                            if *tc == idx {
-                                *tc = if prev_sc != idx { prev_sc } else { (0..mv.variables.len()).find(|&c| c != idx).unwrap_or(idx) };
-                            }
-                            let cur_tc = *tc;
-                            pc.retain(|&c| c != idx && c != cur_tc);
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                    }
+                form.horizontal_wrapped(|row| {
+                    render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
+                    row.ui.label(&var.title);
                     let pred_en = if *time_column == idx || *status_column == idx {
                         ControlEnablement::disabled("Time/status column cannot be a covariate.")
                     } else {
                         ControlEnablement::enabled()
                     };
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.cox.pred.{idx}"),
-                        "Covariate",
-                        predictor_columns.contains(&idx),
-                        &pred_en,
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { predictor_columns: pc, .. }) = &mut next.kind {
-                            if let Some(p) = pc.iter().position(|&c| c == idx) {
-                                pc.remove(p);
-                            } else {
-                                pc.push(idx);
-                                pc.sort_unstable();
+                    if let Some(role) = row.segmented_row([
+                        SegmentItem::new(format!("edit.cox.time.{idx}"), "Time", CoxRole::Time, *time_column == idx),
+                        SegmentItem::new(format!("edit.cox.status.{idx}"), "Event (0/1)", CoxRole::Status, *status_column == idx),
+                        SegmentItem::new(format!("edit.cox.pred.{idx}"), "Covariate", CoxRole::Pred, predictor_columns.contains(&idx))
+                            .with_enablement(pred_en),
+                    ]) {
+                        edit_analysis_draft(spec, intents, |kind| {
+                            if let AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+                                time_column: tc,
+                                status_column: sc,
+                                predictor_columns: pc,
+                                ..
+                            }) = kind
+                            {
+                                match role {
+                                    CoxRole::Time => {
+                                        let prev_tc = *tc;
+                                        *tc = idx;
+                                        if *sc == idx {
+                                            *sc = if prev_tc != idx { prev_tc } else { (0..n_vars).find(|&c| c != idx).unwrap_or(idx) };
+                                        }
+                                        let cur_sc = *sc;
+                                        pc.retain(|&c| c != idx && c != cur_sc);
+                                    }
+                                    CoxRole::Status => {
+                                        let prev_sc = *sc;
+                                        *sc = idx;
+                                        if *tc == idx {
+                                            *tc = if prev_sc != idx { prev_sc } else { (0..n_vars).find(|&c| c != idx).unwrap_or(idx) };
+                                        }
+                                        let cur_tc = *tc;
+                                        pc.retain(|&c| c != idx && c != cur_tc);
+                                    }
+                                    CoxRole::Pred => toggle_sorted_col(pc, idx),
+                                }
                             }
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+                        });
                     }
                 });
             }
         }
         AnalysisKind::FactorialAnova(f) => {
-            render_section_title(ui, tokens, "Outcome (Y) & Categorical Factors");
+            form.section_title("Outcome (Y) & Categorical Factors");
             for (idx, var) in mv.variables.iter().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    render_mv_role_badge(ui, tokens, var.role, var.role_inferred);
-                    ui.label(&var.title);
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.fac.resp.{idx}"),
-                        "Response (Y)",
-                        f.response_column == Some(idx),
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::FactorialAnova(fa) = &mut next.kind {
-                            fa.response_column = Some(idx);
-                            fa.multifactor_columns.retain(|&c| c != idx);
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                    }
+                form.horizontal_wrapped(|row| {
+                    render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
+                    row.ui.label(&var.title);
                     let fac_en = if f.response_column == Some(idx) {
                         ControlEnablement::disabled("Outcome column cannot also be a factor.")
                     } else {
                         ControlEnablement::enabled()
                     };
-                    if render_modal_seg_btn(ui, tokens, meta, &format!("edit.fac.col.{idx}"), "Factor", f.multifactor_columns.contains(&idx), &fac_en)
-                    {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::FactorialAnova(fa) = &mut next.kind {
-                            if let Some(p) = fa.multifactor_columns.iter().position(|&c| c == idx) {
-                                fa.multifactor_columns.remove(p);
-                            } else {
-                                fa.multifactor_columns.push(idx);
-                                fa.multifactor_columns.sort_unstable();
+                    if let Some(is_resp) = row.segmented_row([
+                        SegmentItem::new(format!("edit.fac.resp.{idx}"), "Response (Y)", true, f.response_column == Some(idx)),
+                        SegmentItem::new(format!("edit.fac.col.{idx}"), "Factor", false, f.multifactor_columns.contains(&idx))
+                            .with_enablement(fac_en),
+                    ]) {
+                        edit_analysis_draft(spec, intents, |kind| {
+                            if let AnalysisKind::FactorialAnova(fa) = kind {
+                                if is_resp {
+                                    fa.response_column = Some(idx);
+                                    fa.multifactor_columns.retain(|&c| c != idx);
+                                } else {
+                                    toggle_sorted_col(&mut fa.multifactor_columns, idx);
+                                }
                             }
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+                        });
                     }
                 });
             }
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_time_column, mv_status_column, mv_group_column, .. }) => {
-            render_section_title(ui, tokens, "Kaplan-Meier MV Column Roles");
+            form.section_title("Kaplan-Meier MV Column Roles");
+            enum KmRole {
+                Time,
+                Status,
+                Group,
+            }
             for (idx, var) in mv.variables.iter().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    render_mv_role_badge(ui, tokens, var.role, var.role_inferred);
-                    ui.label(&var.title);
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.km.time.{idx}"),
-                        "Time",
-                        *mv_time_column == Some(idx),
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-                            mv_time_column: tc,
-                            mv_status_column: sc,
-                            mv_group_column: gc,
-                            ..
-                        }) = &mut next.kind
-                        {
-                            *tc = Some(idx);
-                            if *sc == Some(idx) {
-                                *sc = None;
-                            }
-                            if *gc == Some(idx) {
-                                *gc = None;
-                            }
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                    }
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.km.status.{idx}"),
-                        "Status",
-                        *mv_status_column == Some(idx),
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-                            mv_time_column: tc,
-                            mv_status_column: sc,
-                            mv_group_column: gc,
-                            ..
-                        }) = &mut next.kind
-                        {
-                            *sc = Some(idx);
-                            if *tc == Some(idx) {
-                                *tc = None;
-                            }
-                            if *gc == Some(idx) {
-                                *gc = None;
-                            }
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                    }
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.km.group.{idx}"),
-                        "Cohort",
-                        *mv_group_column == Some(idx),
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-                            mv_time_column: tc,
-                            mv_status_column: sc,
-                            mv_group_column: gc,
-                            ..
-                        }) = &mut next.kind
-                        {
-                            *gc = if *gc == Some(idx) { None } else { Some(idx) };
-                            if *gc == Some(idx) {
-                                if *tc == Some(idx) {
-                                    *tc = None;
-                                }
-                                if *sc == Some(idx) {
-                                    *sc = None;
+                form.horizontal_wrapped(|row| {
+                    render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
+                    row.ui.label(&var.title);
+                    if let Some(role) = row.segmented_row([
+                        SegmentItem::new(format!("edit.km.time.{idx}"), "Time", KmRole::Time, *mv_time_column == Some(idx)),
+                        SegmentItem::new(format!("edit.km.status.{idx}"), "Status", KmRole::Status, *mv_status_column == Some(idx)),
+                        SegmentItem::new(format!("edit.km.group.{idx}"), "Cohort", KmRole::Group, *mv_group_column == Some(idx)),
+                    ]) {
+                        edit_analysis_draft(spec, intents, |kind| {
+                            if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                                mv_time_column: tc,
+                                mv_status_column: sc,
+                                mv_group_column: gc,
+                                ..
+                            }) = kind
+                            {
+                                match role {
+                                    KmRole::Time => {
+                                        *tc = Some(idx);
+                                        if *sc == Some(idx) {
+                                            *sc = None;
+                                        }
+                                        if *gc == Some(idx) {
+                                            *gc = None;
+                                        }
+                                    }
+                                    KmRole::Status => {
+                                        *sc = Some(idx);
+                                        if *tc == Some(idx) {
+                                            *tc = None;
+                                        }
+                                        if *gc == Some(idx) {
+                                            *gc = None;
+                                        }
+                                    }
+                                    KmRole::Group => {
+                                        *gc = if *gc == Some(idx) { None } else { Some(idx) };
+                                        if *gc == Some(idx) {
+                                            if *tc == Some(idx) {
+                                                *tc = None;
+                                            }
+                                            if *sc == Some(idx) {
+                                                *sc = None;
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+                        });
                     }
                 });
             }
         }
         AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { response_column, predictor_columns, .. }) => {
-            render_section_title(ui, tokens, "Pooled Regression Variables (Optional)");
+            form.section_title("Pooled Regression Variables (Optional)");
             for (idx, var) in mv.variables.iter().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    render_mv_role_badge(ui, tokens, var.role, var.role_inferred);
-                    ui.label(&var.title);
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.mi.resp.{idx}"),
-                        "Outcome",
-                        *response_column == Some(idx),
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
-                            response_column: rc, predictor_columns: pc, ..
-                        }) = &mut next.kind
-                        {
-                            *rc = if *rc == Some(idx) { None } else { Some(idx) };
-                            if *rc == Some(idx) {
-                                pc.retain(|&c| c != idx);
-                            }
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                    }
-                    if render_modal_seg_btn(
-                        ui,
-                        tokens,
-                        meta,
-                        &format!("edit.mi.pred.{idx}"),
-                        "Predictor",
-                        predictor_columns.contains(&idx),
-                        &ControlEnablement::enabled(),
-                    ) {
-                        let mut next = spec.clone();
-                        if let AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
-                            response_column: rc, predictor_columns: pc, ..
-                        }) = &mut next.kind
-                        {
-                            if let Some(p) = pc.iter().position(|&c| c == idx) {
-                                pc.remove(p);
-                            } else {
-                                pc.push(idx);
-                                pc.sort_unstable();
-                                if *rc == Some(idx) {
-                                    *rc = None;
+                form.horizontal_wrapped(|row| {
+                    render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
+                    row.ui.label(&var.title);
+                    if let Some(is_outcome) = row.segmented_row([
+                        SegmentItem::new(format!("edit.mi.resp.{idx}"), "Outcome", true, *response_column == Some(idx)),
+                        SegmentItem::new(format!("edit.mi.pred.{idx}"), "Predictor", false, predictor_columns.contains(&idx)),
+                    ]) {
+                        edit_analysis_draft(spec, intents, |kind| {
+                            if let AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
+                                response_column: rc,
+                                predictor_columns: pc,
+                                ..
+                            }) = kind
+                            {
+                                if is_outcome {
+                                    *rc = if *rc == Some(idx) { None } else { Some(idx) };
+                                    if *rc == Some(idx) {
+                                        pc.retain(|&c| c != idx);
+                                    }
+                                } else {
+                                    let was_present = pc.contains(&idx);
+                                    toggle_sorted_col(pc, idx);
+                                    if !was_present && *rc == Some(idx) {
+                                        *rc = None;
+                                    }
                                 }
                             }
-                        }
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+                        });
                     }
                 });
             }
         }
-        _ => render_dataset_checklist(ui, doc, spec, tokens, meta, intents),
+        _ => render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents),
     }
 }
 
 pub(super) fn render_survival_design(
     ui: &mut Ui,
     doc: &ProjectDocument,
-    spec: &curvebook_doc::AnalysisSpec,
+    spec: &AnalysisSpec,
     surv: &SurvivalAnalysisSpec,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let mut form = FormCtx::modal(ui, tokens, meta);
     match surv {
         SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, .. } => {
-            render_section_title(ui, tokens, "Tied Failure Likelihood Handling");
-            for (wid, lbl, tm) in [
-                ("edit.cox.efron", "Efron approximation (recommended default)", CoxTieMethod::Efron),
-                ("edit.cox.breslow", "Breslow partial likelihood", CoxTieMethod::Breslow),
-                ("edit.cox.exact", "Exact discrete conditional likelihood", CoxTieMethod::Exact),
-            ] {
-                if render_modal_radio(ui, tokens, meta, wid, lbl, *tie_method == tm, &ControlEnablement::enabled()) {
-                    let mut next = spec.clone();
-                    if let AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { tie_method: tm_mut, .. }) = &mut next.kind {
+            form.section_title("Tied Failure Likelihood Handling");
+            if let Some(tm) = form.radio_grid(
+                [
+                    RadioItem::new("edit.cox.efron", "Efron approximation (recommended default)", CoxTieMethod::Efron),
+                    RadioItem::new("edit.cox.breslow", "Breslow partial likelihood", CoxTieMethod::Breslow),
+                    RadioItem::new("edit.cox.exact", "Exact discrete conditional likelihood", CoxTieMethod::Exact),
+                ],
+                |&m| *tie_method == m,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { tie_method: tm_mut, .. }) = kind {
                         *tm_mut = tm;
                     }
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                }
+                });
             }
         }
         SurvivalAnalysisSpec::KaplanMeier {
@@ -566,37 +438,38 @@ pub(super) fn render_survival_design(
             mv_group_column,
             ..
         } => {
-            render_section_title(ui, tokens, "Survival Curve Comparison Tests");
+            form.section_title("Survival Curve Comparison Tests");
             let grp_count = survival_group_count(doc, spec.source_sheet_id.as_ref(), *mv_group_column);
             let trend_en = r_km_trend_test(grp_count);
-            for (wid, lbl, checked, en, idx) in [
-                ("edit.km.mantel_cox", "Log-rank (Mantel-Cox) test", *log_rank_mantel_cox, ControlEnablement::enabled(), 0u8),
-                ("edit.km.gehan", "Gehan-Breslow-Wilcoxon test", *gehan_breslow_wilcoxon, ControlEnablement::enabled(), 1),
-                ("edit.km.trend", "Log-rank test for trend (>= 3 cohorts)", *trend_test, trend_en, 2),
-                ("edit.km.asym_ci", "Asymmetrical ln(-ln S(t)) Greenwood CI bounds", *asymmetrical_greenwood_ci, ControlEnablement::enabled(), 3),
-            ] {
-                if render_modal_checkbox(ui, tokens, meta, wid, lbl, checked, &en) {
-                    let mut next = spec.clone();
-                    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-                        log_rank_mantel_cox: mc,
-                        gehan_breslow_wilcoxon: gb,
-                        trend_test: tt,
-                        asymmetrical_greenwood_ci: ac,
-                        ..
-                    }) = &mut next.kind
-                    {
-                        match idx {
-                            0 => *mc = !*mc,
-                            1 => *gb = !*gb,
-                            2 => *tt = !*tt,
-                            _ => *ac = !*ac,
+            form.check_list(
+                [
+                    CheckItem::new("edit.km.mantel_cox", "Log-rank (Mantel-Cox) test", *log_rank_mantel_cox, 0u8),
+                    CheckItem::new("edit.km.gehan", "Gehan-Breslow-Wilcoxon test", *gehan_breslow_wilcoxon, 1),
+                    CheckItem::new("edit.km.trend", "Log-rank test for trend (>= 3 cohorts)", *trend_test, 2).with_enablement(trend_en),
+                    CheckItem::new("edit.km.asym_ci", "Asymmetrical ln(-ln S(t)) Greenwood CI bounds", *asymmetrical_greenwood_ci, 3),
+                ],
+                |idx| {
+                    edit_analysis_draft(spec, intents, |kind| {
+                        if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                            log_rank_mantel_cox: mc,
+                            gehan_breslow_wilcoxon: gb,
+                            trend_test: tt,
+                            asymmetrical_greenwood_ci: ac,
+                            ..
+                        }) = kind
+                        {
+                            match idx {
+                                0 => *mc = !*mc,
+                                1 => *gb = !*gb,
+                                2 => *tt = !*tt,
+                                _ => *ac = !*ac,
+                            }
                         }
-                    }
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                }
-            }
-            ui.add_space(6.0);
-            render_dataset_checklist(ui, doc, spec, tokens, meta, intents);
+                    });
+                },
+            );
+            form.ui.add_space(6.0);
+            render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
     }
 }

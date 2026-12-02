@@ -1,0 +1,313 @@
+//! Contingency, CMH, Competing Risks, and Fraction of Total design controls.
+
+use curvebook_doc::{AnalysisKind, AnalysisSpec, ContingencyMethod, FractionDenominator, KappaWeighting, ProjectDocument, ProportionCiMethod};
+use egui::Ui;
+
+use crate::dialogs_canvas::EditAnalysisParametersState;
+use crate::i18n::tr;
+use crate::modal_predicates::{
+    r5_contingency_2x2_effect_sizes, r5_contingency_cochran_armitage_trend, r6_contingency_ci_selector, source_table_shape,
+};
+
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
+use crate::egui_shell::{ContingencyCiTarget, FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
+
+use super::helpers::render_dataset_checklist;
+
+pub(super) struct ContingencyDesignCtx<'a> {
+    pub(super) doc: &'a ProjectDocument,
+    pub(super) ep: &'a EditAnalysisParametersState,
+    pub(super) spec: &'a AnalysisSpec,
+    pub(super) c: &'a curvebook_doc::ContingencySpec,
+}
+
+pub(super) fn render_contingency_design(
+    ui: &mut Ui,
+    cx: ContingencyDesignCtx<'_>,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let ContingencyDesignCtx { doc, ep, spec, c } = cx;
+    let (rows, cols, _) = source_table_shape(doc, spec.source_sheet_id.as_ref());
+    let two_by_two_en = r5_contingency_2x2_effect_sizes(rows, cols);
+    let trend_en = r5_contingency_cochran_armitage_trend(rows, cols);
+    let mut form = FormCtx::modal(ui, tokens, meta);
+
+    form.section_title("Categorical Test & Effect Sizes");
+    let cur_kappa_weighting = match c.method {
+        ContingencyMethod::CohenKappa { weighting } => weighting,
+        _ => KappaWeighting::Unweighted,
+    };
+    if let Some(method) = form.radio_grid(
+        [
+            RadioItem::new("edit.cont.fisher", "Fisher's exact test", ContingencyMethod::FisherExact),
+            RadioItem::new("edit.cont.chisq", "Pearson Chi-square", ContingencyMethod::PearsonChiSquare { yates_continuity: false }),
+            RadioItem::new("edit.cont.yates", "Chi-square + Yates", ContingencyMethod::PearsonChiSquare { yates_continuity: true })
+                .with_enablement(two_by_two_en.clone()),
+            RadioItem::new("edit.cont.g2", "Likelihood Ratio G²", ContingencyMethod::LikelihoodRatioG2),
+            RadioItem::new("edit.cont.barnard", "Barnard's exact test", ContingencyMethod::BarnardExact).with_enablement(two_by_two_en.clone()),
+            RadioItem::new("edit.cont.trend", "Cochran-Armitage trend", ContingencyMethod::CochranArmitageTrend).with_enablement(trend_en),
+            RadioItem::new("edit.cont.mcnemar", "McNemar's paired test", ContingencyMethod::McNemarPaired).with_enablement(two_by_two_en.clone()),
+            RadioItem::new("edit.cont.kappa", "Cohen's Kappa", ContingencyMethod::CohenKappa { weighting: cur_kappa_weighting }),
+            RadioItem::new("edit.cont.fleiss_kappa", "Fleiss' Kappa", ContingencyMethod::FleissKappa),
+            RadioItem::new("edit.cont.exact_binomial", "Exact Binomial test", ContingencyMethod::ExactBinomial),
+        ],
+        |m| match (c.method, *m) {
+            (ContingencyMethod::CohenKappa { .. }, ContingencyMethod::CohenKappa { .. }) => true,
+            _ => c.method == *m,
+        },
+    ) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::Contingency(cg) = kind {
+                cg.method = method;
+            }
+        });
+    }
+    if let ContingencyMethod::CohenKappa { weighting } = c.method {
+        form.horizontal_wrapped(|row| {
+            row.ui.label(egui::RichText::new("Kappa Weighting:").small().color(row.tokens.text_muted));
+            if let Some(w) = row.segmented_row([
+                SegmentItem::new("edit.cont.kappa.unweighted", "Unweighted", KappaWeighting::Unweighted, weighting == KappaWeighting::Unweighted),
+                SegmentItem::new("edit.cont.kappa.linear", "Linear", KappaWeighting::Linear, weighting == KappaWeighting::Linear),
+                SegmentItem::new("edit.cont.kappa.quadratic", "Quadratic", KappaWeighting::Quadratic, weighting == KappaWeighting::Quadratic),
+            ]) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::Contingency(cg) = kind {
+                        cg.method = ContingencyMethod::CohenKappa { weighting: w };
+                    }
+                });
+            }
+        });
+    }
+
+    enum ContToggle {
+        OrRr,
+        SensSpec,
+        AttrRisk,
+    }
+    form.check_list(
+        [
+            CheckItem::new("edit.cont.or_rr", "Odds Ratio / Relative Risk + Attributable Risk", c.compute_odds_and_risk_ratios, ContToggle::OrRr)
+                .with_enablement(two_by_two_en.clone()),
+            CheckItem::new(
+                "edit.cont.sens_spec",
+                "Diagnostic Sensitivity / Specificity / PPV / NPV",
+                c.compute_sensitivity_specificity,
+                ContToggle::SensSpec,
+            )
+            .with_enablement(two_by_two_en.clone()),
+            CheckItem::new(
+                "edit.contingency.attributable_risk",
+                "Attributable Risk (ARR & NNT / NNH)",
+                ep.contingency_attributable_risk_checked,
+                ContToggle::AttrRisk,
+            )
+            .with_enablement(two_by_two_en),
+        ],
+        |opt| match opt {
+            ContToggle::OrRr => edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::Contingency(cg) = kind {
+                    cg.compute_odds_and_risk_ratios = !c.compute_odds_and_risk_ratios;
+                }
+            }),
+            ContToggle::SensSpec => edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::Contingency(cg) = kind {
+                    cg.compute_sensitivity_specificity = !c.compute_sensitivity_specificity;
+                }
+            }),
+            ContToggle::AttrRisk => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.contingency.attributable_risk") }),
+        },
+    );
+
+    form.ui.add_space(6.0);
+    form.section_title("2×2 Effect-Size CI Methods");
+    let or_ci_en =
+        r6_contingency_ci_selector(rows, cols, ep.contingency_odds_ratio_checked || c.compute_odds_and_risk_ratios, "Baptista-Pike / Woolf");
+    let rr_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_relative_risk_checked || c.compute_odds_and_risk_ratios, "Koopman");
+    let arr_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_attributable_risk_checked, "Newcombe-Wilson");
+    let diag_ci_en = r6_contingency_ci_selector(rows, cols, c.compute_sensitivity_specificity, "Wilson-Brown");
+    if let Some(target) = form.segmented_row([
+        SegmentItem::new(
+            "edit.contingency.ci.baptista_pike",
+            format!("OR CI: {}", ep.contingency_or_ci_method),
+            ContingencyCiTarget::OddsRatio,
+            ep.contingency_or_ci_method == "Baptista-Pike",
+        )
+        .with_enablement(or_ci_en),
+        SegmentItem::new(
+            "edit.contingency.ci.koopman",
+            format!("RR CI: {}", ep.contingency_rr_ci_method),
+            ContingencyCiTarget::RelativeRisk,
+            ep.contingency_rr_ci_method == "Koopman",
+        )
+        .with_enablement(rr_ci_en),
+        SegmentItem::new(
+            "edit.contingency.ci.newcombe_wilson",
+            format!("ARR CI: {}", ep.contingency_arr_ci_method),
+            ContingencyCiTarget::AttributableRisk,
+            ep.contingency_arr_ci_method == "Newcombe-Wilson",
+        )
+        .with_enablement(arr_ci_en),
+        SegmentItem::new(
+            "edit.contingency.ci.wilson_brown",
+            format!("Diag CI: {}", ep.contingency_diag_ci_method),
+            ContingencyCiTarget::Diagnostic,
+            ep.contingency_diag_ci_method == "Wilson-Brown",
+        )
+        .with_enablement(diag_ci_en),
+    ]) {
+        intents.push(UiIntent::StatParams(StatParamsIntent::CycleContingencyCi { which: target }));
+    }
+    if let Some(err) = ep.unsupported_contingency_ci_error() {
+        form.ui.add_space(4.0);
+        let resp = form.ui.add(egui::Label::new(egui::RichText::new(&err).small().color(form.tokens.error)).wrap().selectable(true));
+        form.record_visible(&resp, "edit.contingency.ci.error", "alert", &err, None, None, true, None);
+    }
+}
+
+pub(super) fn render_cmh_design(
+    ui: &mut Ui,
+    spec: &AnalysisSpec,
+    cmh: &curvebook_doc::CmhSpec,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Cochran-Mantel-Haenszel Chi-Square Test");
+    if let Some(cc) = form.radio_grid(
+        [
+            RadioItem::new("edit.cmh.cc.true", "Apply 0.5 continuity correction (Mantel & Haenszel 1959)", true),
+            RadioItem::new("edit.cmh.cc.false", "Uncorrected CMH statistic (M^2)", false),
+        ],
+        |&val| cmh.continuity_correction == val,
+    ) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::CochranMantelHaenszel(c) = kind {
+                c.continuity_correction = cc;
+            }
+        });
+    }
+    form.ui.add_space(4.0);
+    form.ui.label(
+        egui::RichText::new(
+            "Reports both corrected and uncorrected CMH chi-square, common Mantel-Haenszel OR with Robins-Breslow-Greenland CI, and Breslow-Day/Tarone homogeneity test.",
+        )
+        .small()
+        .color(form.tokens.text_muted),
+    );
+}
+
+pub(super) fn render_competing_risks_design(
+    ui: &mut Ui,
+    doc: &ProjectDocument,
+    spec: &AnalysisSpec,
+    cr: &curvebook_doc::CompetingRisksSpec,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Confidence Interval Transformation");
+    if let Some(ll) = form.radio_grid(
+        [
+            RadioItem::new("edit.cr.ci.loglog", "Complementary log-log CI (Choudhury 2002; recommended)", true),
+            RadioItem::new("edit.cr.ci.linear", "Linear Wald CI clipped to [0, 1]", false),
+        ],
+        |&val| cr.log_log_ci == val,
+    ) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::CompetingRisks(c) = kind {
+                c.log_log_ci = ll;
+            }
+        });
+    }
+    form.ui.add_space(6.0);
+    form.section_title("Gray's K-Sample Weight Exponent (rho)");
+    if let Some(rho) = form.segmented_row([
+        SegmentItem::new("edit.cr.rho.0", "rho = 0 (Gray log-rank)", 0.0_f64, (cr.gray_rho - 0.0).abs() < 1e-9),
+        SegmentItem::new("edit.cr.rho.1", "rho = 1 (early-time weight)", 1.0_f64, (cr.gray_rho - 1.0).abs() < 1e-9),
+    ]) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::CompetingRisks(c) = kind {
+                c.gray_rho = rho;
+            }
+        });
+    }
+    form.ui.add_space(4.0);
+    form.ui.label(
+        egui::RichText::new(format!(
+            "Event status codes: censored = {}, primary event = {}, competing = {}.",
+            cr.censored_code,
+            cr.primary_event_code,
+            cr.competing_event_code.map_or_else(|| String::from("all other non-censored"), |v| format!("{v}"))
+        ))
+        .small()
+        .color(form.tokens.text_muted),
+    );
+    render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
+}
+
+pub(super) fn render_fraction_of_total_design(
+    ui: &mut Ui,
+    doc: &ProjectDocument,
+    spec: &AnalysisSpec,
+    fot: &curvebook_doc::FractionOfTotalSpec,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let locale = tokens.locale;
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title(tr(locale, "fraction_total.section.denominator"));
+    if let Some(denom) = form.radio_grid(
+        [
+            RadioItem::new("edit.fraction_total.denom.column", tr(locale, "fraction_total.denom.column"), FractionDenominator::ColumnTotal),
+            RadioItem::new("edit.fraction_total.denom.row", tr(locale, "fraction_total.denom.row"), FractionDenominator::RowTotal),
+            RadioItem::new("edit.fraction_total.denom.grand", tr(locale, "fraction_total.denom.grand"), FractionDenominator::GrandTotal),
+            RadioItem::new("edit.fraction_total.denom.all_three", tr(locale, "fraction_total.denom.all_three"), FractionDenominator::AllThree),
+        ],
+        |&d| fot.denominator == d,
+    ) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::FractionOfTotal(f) = kind {
+                f.denominator = denom;
+            }
+        });
+    }
+    form.ui.add_space(4.0);
+    form.section_title(tr(locale, "fraction_total.section.scale"));
+    if let Some(is_pct) = form.segmented_row([
+        SegmentItem::new("edit.fraction_total.scale.percent", tr(locale, "fraction_total.scale.percent"), true, fot.output_percent),
+        SegmentItem::new("edit.fraction_total.scale.fraction", tr(locale, "fraction_total.scale.fraction"), false, !fot.output_percent),
+    ]) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::FractionOfTotal(f) = kind {
+                f.output_percent = is_pct;
+            }
+        });
+    }
+    form.ui.add_space(4.0);
+    form.section_title(tr(locale, "fraction_total.section.ci"));
+    if let Some(ci) = form.radio_grid(
+        [
+            RadioItem::new("edit.fraction_total.ci.none", tr(locale, "fraction_total.ci.none"), ProportionCiMethod::None),
+            RadioItem::new("edit.fraction_total.ci.wilson", tr(locale, "fraction_total.ci.wilson"), ProportionCiMethod::Wilson),
+            RadioItem::new(
+                "edit.fraction_total.ci.clopper_pearson",
+                tr(locale, "fraction_total.ci.clopper_pearson"),
+                ProportionCiMethod::ClopperPearson,
+            ),
+        ],
+        |&m| fot.ci_method == m,
+    ) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::FractionOfTotal(f) = kind {
+                f.ci_method = ci;
+            }
+        });
+    }
+    form.ui.add_space(4.0);
+    render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
+}

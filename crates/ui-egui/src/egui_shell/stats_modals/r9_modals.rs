@@ -5,13 +5,12 @@ use egui::{Context, Key, Modifiers, Ui, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
-use crate::dialogs_r9::{RandomizationSchemeKind, SimDistKind};
+use crate::dialogs_r9::{RandomizationSchemeKind, SimDistKind, SimulatedDistColumnDraft};
 use crate::i18n::{normalize_locale, tr};
-use crate::modal_predicates::ControlEnablement;
+use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button_for_app, evaluate_dialog_widget};
 
-use crate::egui_shell::stat_anova_modal::{
-    StepperSpec, column_titles_for_draft, render_modal_checkbox, render_modal_radio, render_modal_seg_btn, render_section_title, render_stepper_row,
-};
+use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
+use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use super::helpers::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
@@ -51,6 +50,32 @@ fn max_permuted_block_size(w_sum: usize) -> usize {
     (w_sum.max(64) / w_sum).max(1).saturating_mul(w_sum)
 }
 
+fn render_r9_footer(
+    ui: &mut Ui,
+    locale: &str,
+    ok_en: &ControlEnablement,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if render_modal_action_button(ui, tokens, meta, "modal.ok", tr(locale, "btn.ok"), true, false, ok_en) {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+        }
+        if render_modal_action_button(ui, tokens, meta, "modal.cancel", tr(locale, "btn.cancel"), false, false, &ControlEnablement::enabled()) {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        }
+    });
+}
+
+fn handle_r9_keyboard(ctx: &Context, ok_enabled: bool, intents: &mut PendingUiIntents) {
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    } else if !ctx.egui_wants_keyboard_input() && ok_enabled && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+    }
+}
+
 fn render_randomize_groups_modal(
     ctx: &Context,
     app: &UiApp,
@@ -60,7 +85,7 @@ fn render_randomize_groups_modal(
     intents: &mut PendingUiIntents,
 ) -> StatsModalFrameReport {
     let rg = &app.canvas_dialogs.randomize_groups;
-    let ok_en = crate::modal_predicates::evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
+    let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let mut dummy = ();
     let capture = show_wave4_modal(
         ctx,
@@ -80,67 +105,42 @@ fn render_randomize_groups_modal(
         },
         |_, _, _, _| {},
         |ui, _, _w, _h, meta, intents| {
-            render_section_title(ui, tokens, "Treatment Arms Presets");
-            ui.horizontal_wrapped(|ui| {
-                for (wid, lbl, raw) in [
-                    ("rand_groups.p2", "2 Arms (Ctrl / Tx)", "Control, Treatment"),
-                    ("rand_groups.p3", "3 Arms (Ctrl / Low / High)", "Control, Low Dose, High Dose"),
-                    ("rand_groups.pw", "Weighted 1:2", "Control:1, Treatment:2"),
-                ] {
-                    if render_modal_seg_btn(ui, tokens, meta, wid, lbl, false, &ControlEnablement::enabled()) {
-                        let mut next = rg.clone();
-                        let _ = next.set_groups_from_str(raw);
-                        let w_sum = weighted_group_sum(&next.groups);
-                        next.block_sizes = vec![default_permuted_block_size(w_sum)];
-                        intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
-                    }
-                }
-            });
-            let step_n = render_stepper_row(
-                ui,
-                tokens,
-                meta,
-                StepperSpec {
-                    id_prefix: "rand_groups.n",
-                    label: "Total Subjects (N)",
-                    value_text: &rg.subject_count.to_string(),
-                    enablement: &ControlEnablement::enabled(),
-                },
-            );
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            form.section_title("Treatment Arms Presets");
+            if let Some(raw) = form.segmented_row([
+                SegmentItem::new("rand_groups.p2", "2 Arms (Ctrl / Tx)", "Control, Treatment", false),
+                SegmentItem::new("rand_groups.p3", "3 Arms (Ctrl / Low / High)", "Control, Low Dose, High Dose", false),
+                SegmentItem::new("rand_groups.pw", "Weighted 1:2", "Control:1, Treatment:2", false),
+            ]) {
+                let mut next = rg.clone();
+                let _ = next.set_groups_from_str(raw);
+                let w_sum = weighted_group_sum(&next.groups);
+                next.block_sizes = vec![default_permuted_block_size(w_sum)];
+                intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
+            }
+            let n_val = rg.subject_count.to_string();
+            let step_n = form.stepper_row(StepperRowSpec::new("rand_groups.n", "Total Subjects (N)", &n_val));
             if step_n != 0 {
                 let mut next = rg.clone();
                 next.subject_count = if step_n > 0 { (rg.subject_count + 4).min(500) } else { rg.subject_count.saturating_sub(4).max(2) };
                 intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
             }
-            ui.add_space(4.0);
-            render_section_title(ui, tokens, "Randomization Scheme");
-            if render_modal_radio(
-                ui,
-                tokens,
-                meta,
-                "rand_groups.sch.balanced",
-                "Complete balanced allocation",
-                rg.scheme == RandomizationSchemeKind::CompleteBalanced,
-                &ControlEnablement::enabled(),
+            form.ui.add_space(4.0);
+            form.section_title("Randomization Scheme");
+            if let Some(scheme) = form.radio_grid(
+                [
+                    RadioItem::new("rand_groups.sch.balanced", "Complete balanced allocation", RandomizationSchemeKind::CompleteBalanced),
+                    RadioItem::new("rand_groups.sch.block", "Permuted block randomization", RandomizationSchemeKind::PermutedBlock),
+                ],
+                |&s| rg.scheme == s,
             ) {
                 let mut next = rg.clone();
-                next.scheme = RandomizationSchemeKind::CompleteBalanced;
-                intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
-            }
-            if render_modal_radio(
-                ui,
-                tokens,
-                meta,
-                "rand_groups.sch.block",
-                "Permuted block randomization",
-                rg.scheme == RandomizationSchemeKind::PermutedBlock,
-                &ControlEnablement::enabled(),
-            ) {
-                let mut next = rg.clone();
-                next.scheme = RandomizationSchemeKind::PermutedBlock;
-                let w_sum = weighted_group_sum(&next.groups);
-                if next.block_sizes.first().copied().is_none_or(|b| b == 0 || !b.is_multiple_of(w_sum)) {
-                    next.block_sizes = vec![default_permuted_block_size(w_sum)];
+                next.scheme = scheme;
+                if scheme == RandomizationSchemeKind::PermutedBlock {
+                    let w_sum = weighted_group_sum(&next.groups);
+                    if next.block_sizes.first().copied().is_none_or(|b| b == 0 || !b.is_multiple_of(w_sum)) {
+                        next.block_sizes = vec![default_permuted_block_size(w_sum)];
+                    }
                 }
                 intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
             }
@@ -148,17 +148,8 @@ fn render_randomize_groups_modal(
                 let w_sum = weighted_group_sum(&rg.groups);
                 let blk = rg.block_sizes.first().copied().unwrap_or(w_sum.saturating_mul(2));
                 let max_blk = max_permuted_block_size(w_sum);
-                let step_b = render_stepper_row(
-                    ui,
-                    tokens,
-                    meta,
-                    StepperSpec {
-                        id_prefix: "rand_groups.block",
-                        label: "Block Size",
-                        value_text: &blk.to_string(),
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                );
+                let blk_val = blk.to_string();
+                let step_b = form.stepper_row(StepperRowSpec::new("rand_groups.block", "Block Size", &blk_val));
                 if step_b != 0 {
                     let mut next = rg.clone();
                     let next_blk = if step_b > 0 {
@@ -172,40 +163,17 @@ fn render_randomize_groups_modal(
                     intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
                 }
             }
-            let step_seed = render_stepper_row(
-                ui,
-                tokens,
-                meta,
-                StepperSpec {
-                    id_prefix: "rand_groups.seed",
-                    label: "PRNG Seed",
-                    value_text: &rg.seed.to_string(),
-                    enablement: &ControlEnablement::enabled(),
-                },
-            );
+            let seed_val = rg.seed.to_string();
+            let step_seed = form.stepper_row(StepperRowSpec::new("rand_groups.seed", "PRNG Seed", &seed_val));
             if step_seed != 0 {
                 let mut next = rg.clone();
                 next.seed = if step_seed > 0 { rg.seed.saturating_add(1) } else { rg.seed.saturating_sub(1).max(1) };
                 intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
             }
         },
-        |ui, _state, meta, intents| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(ui, tokens, meta, "modal.ok", tr(locale, "btn.ok"), true, false, &ok_en) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-                if render_modal_action_button(ui, tokens, meta, "modal.cancel", tr(locale, "btn.cancel"), false, false, &ControlEnablement::enabled())
-                {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
-        },
+        |ui, _state, meta, intents| render_r9_footer(ui, locale, &ok_en, tokens, meta, intents),
     );
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !ctx.egui_wants_keyboard_input() && ok_en.enabled && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    }
+    handle_r9_keyboard(ctx, ok_en.enabled, intents);
     StatsModalFrameReport::from(capture)
 }
 
@@ -219,13 +187,13 @@ fn render_random_sample_modal(
 ) -> StatsModalFrameReport {
     let rs = &app.canvas_dialogs.random_sample_rows;
     let doc = app.document();
-    let ok_en = crate::modal_predicates::evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
+    let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let max_sample_rows =
         rs.source_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)).map_or(5000, |ds| ds.archetype.row_count().clamp_or_lo(1, 5000));
     let prop_en = if rs.stratify_column.is_none() {
         ControlEnablement::disabled("Proportional allocation requires selecting a stratification column.")
     } else {
-        crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, doc, "sample.proportional_allocation")
+        evaluate_dialog_widget(&app.canvas_dialogs, doc, "sample.proportional_allocation")
     };
 
     let mut dummy = ();
@@ -249,10 +217,11 @@ fn render_random_sample_modal(
         |ui, _, avail_w, _h, meta, intents| {
             let titles = column_titles_for_draft(doc, rs.source_sheet_id.as_ref());
             let render_left = |ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents| {
-                render_section_title(ui, tokens, "Source DataSheet");
+                let mut form = FormCtx::modal(ui, tokens, meta);
+                form.section_title("Source DataSheet");
                 for (idx, ds) in doc.data_sheets.iter().enumerate() {
                     let selected = rs.source_sheet_id.as_ref() == Some(&ds.id);
-                    if render_modal_radio(ui, tokens, meta, &format!("rand_sample.src.{idx}"), &ds.title, selected, &ControlEnablement::enabled()) {
+                    if form.modal_radio(&format!("rand_sample.src.{idx}"), &ds.title, selected, &ControlEnablement::enabled()) {
                         let mut next = rs.clone();
                         next.source_sheet_id = Some(ds.id.clone());
                         next.stratify_column = None;
@@ -262,18 +231,9 @@ fn render_random_sample_modal(
                         intents.push(UiIntent::UpdateRandomSampleRowsState(Box::new(next)));
                     }
                 }
-                ui.add_space(4.0);
-                let step_n = render_stepper_row(
-                    ui,
-                    tokens,
-                    meta,
-                    StepperSpec {
-                        id_prefix: "rand_sample.n",
-                        label: "Sample Size (rows)",
-                        value_text: &rs.sample_size.to_string(),
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                );
+                form.ui.add_space(4.0);
+                let n_val = rs.sample_size.to_string();
+                let step_n = form.stepper_row(StepperRowSpec::new("rand_sample.n", "Sample Size (rows)", &n_val));
                 if step_n != 0 {
                     let mut next = rs.clone();
                     next.sample_size = if step_n > 0 {
@@ -283,17 +243,8 @@ fn render_random_sample_modal(
                     };
                     intents.push(UiIntent::UpdateRandomSampleRowsState(Box::new(next)));
                 }
-                let step_s = render_stepper_row(
-                    ui,
-                    tokens,
-                    meta,
-                    StepperSpec {
-                        id_prefix: "rand_sample.seed",
-                        label: "PRNG Seed",
-                        value_text: &rs.seed.to_string(),
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                );
+                let seed_val = rs.seed.to_string();
+                let step_s = form.stepper_row(StepperRowSpec::new("rand_sample.seed", "PRNG Seed", &seed_val));
                 if step_s != 0 {
                     let mut next = rs.clone();
                     next.seed = if step_s > 0 { rs.seed.saturating_add(1) } else { rs.seed.saturating_sub(1).max(1) };
@@ -301,11 +252,9 @@ fn render_random_sample_modal(
                 }
             };
             let render_right = |ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents| {
-                render_section_title(ui, tokens, "Stratification");
-                if render_modal_checkbox(
-                    ui,
-                    tokens,
-                    meta,
+                let mut form = FormCtx::modal(ui, tokens, meta);
+                form.section_title("Stratification");
+                if form.modal_checkbox(
                     "sample.proportional_allocation",
                     "Proportional allocation across strata",
                     rs.proportional_allocation,
@@ -315,10 +264,7 @@ fn render_random_sample_modal(
                     next.proportional_allocation = !rs.proportional_allocation;
                     intents.push(UiIntent::UpdateRandomSampleRowsState(Box::new(next)));
                 }
-                if render_modal_radio(
-                    ui,
-                    tokens,
-                    meta,
+                if form.modal_radio(
                     "rand_sample.strat.none",
                     "Unstratified simple random sample",
                     rs.stratify_column.is_none(),
@@ -330,10 +276,7 @@ fn render_random_sample_modal(
                     intents.push(UiIntent::UpdateRandomSampleRowsState(Box::new(next)));
                 }
                 for (ci, t) in titles.iter().enumerate() {
-                    if render_modal_radio(
-                        ui,
-                        tokens,
-                        meta,
+                    if form.modal_radio(
                         &format!("rand_sample.strat.{ci}"),
                         &format!("Stratify by: {t}"),
                         rs.stratify_column == Some(ci),
@@ -365,23 +308,9 @@ fn render_random_sample_modal(
                 render_right(ui, meta, intents);
             }
         },
-        |ui, _state, meta, intents| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(ui, tokens, meta, "modal.ok", tr(locale, "btn.ok"), true, false, &ok_en) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-                if render_modal_action_button(ui, tokens, meta, "modal.cancel", tr(locale, "btn.cancel"), false, false, &ControlEnablement::enabled())
-                {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
-        },
+        |ui, _state, meta, intents| render_r9_footer(ui, locale, &ok_en, tokens, meta, intents),
     );
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !ctx.egui_wants_keyboard_input() && ok_en.enabled && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    }
+    handle_r9_keyboard(ctx, ok_en.enabled, intents);
     StatsModalFrameReport::from(capture)
 }
 
@@ -394,7 +323,7 @@ fn render_simulate_dist_modal(
     intents: &mut PendingUiIntents,
 ) -> StatsModalFrameReport {
     let sd = &app.canvas_dialogs.simulate_distributions;
-    let ok_en = crate::modal_predicates::evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
+    let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let col_idx = sd.selected_col_idx.min(sd.columns.len().saturating_sub(1));
 
     let mut dummy = ();
@@ -416,42 +345,22 @@ fn render_simulate_dist_modal(
         },
         |_, _, _, _| {},
         |ui, _, _w, _h, meta, intents| {
-            let step_rows = render_stepper_row(
-                ui,
-                tokens,
-                meta,
-                StepperSpec {
-                    id_prefix: "sim_dist.rows",
-                    label: "Number of Rows",
-                    value_text: &sd.n_rows.to_string(),
-                    enablement: &ControlEnablement::enabled(),
-                },
-            );
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            let rows_val = sd.n_rows.to_string();
+            let step_rows = form.stepper_row(StepperRowSpec::new("sim_dist.rows", "Number of Rows", &rows_val));
             if step_rows != 0 {
                 let mut next = sd.clone();
                 next.n_rows = if step_rows > 0 { (sd.n_rows + 25).min(10_000) } else { sd.n_rows.saturating_sub(25).max(5) };
                 intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
             }
-            let step_seed = render_stepper_row(
-                ui,
-                tokens,
-                meta,
-                StepperSpec {
-                    id_prefix: "sim_dist.seed",
-                    label: "PRNG Seed",
-                    value_text: &sd.seed.to_string(),
-                    enablement: &ControlEnablement::enabled(),
-                },
-            );
+            let seed_val = sd.seed.to_string();
+            let step_seed = form.stepper_row(StepperRowSpec::new("sim_dist.seed", "PRNG Seed", &seed_val));
             if step_seed != 0 {
                 let mut next = sd.clone();
                 next.seed = if step_seed > 0 { sd.seed.saturating_add(1) } else { sd.seed.saturating_sub(1).max(1) };
                 intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
             }
-            if render_modal_checkbox(
-                ui,
-                tokens,
-                meta,
+            if form.modal_checkbox(
                 "simulate.use_multiple_variables",
                 "Create MultipleVariables table",
                 sd.use_multiple_variables,
@@ -461,47 +370,45 @@ fn render_simulate_dist_modal(
                 next.use_multiple_variables = !sd.use_multiple_variables;
                 intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
             }
-            ui.add_space(4.0);
-            render_section_title(ui, tokens, "Simulated Columns");
-            ui.horizontal_wrapped(|ui| {
-                for (i, c) in sd.columns.iter().enumerate() {
-                    if render_modal_seg_btn(ui, tokens, meta, &format!("sim_dist.col.{i}"), &c.name, i == col_idx, &ControlEnablement::enabled()) {
-                        let mut next = sd.clone();
-                        next.selected_col_idx = i.min(next.columns.len().saturating_sub(1));
-                        intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
+            form.ui.add_space(4.0);
+            form.section_title("Simulated Columns");
+            let col_items = sd
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(i, c)| SegmentItem::new(format!("sim_dist.col.{i}"), c.name.as_str(), Some(i), i == col_idx))
+                .chain(std::iter::once(SegmentItem::new("sim_dist.add_col", "+ Add Column", None, false)));
+            if let Some(choice) = form.segmented_row(col_items) {
+                let mut next = sd.clone();
+                match choice {
+                    Some(i) => next.selected_col_idx = i.min(next.columns.len().saturating_sub(1)),
+                    None => {
+                        let idx = next.columns.len();
+                        if idx < 12 {
+                            next.columns.push(SimulatedDistColumnDraft { name: format!("Var {}", idx + 1), ..Default::default() });
+                            next.selected_col_idx = idx;
+                        }
                     }
                 }
-                if render_modal_seg_btn(ui, tokens, meta, "sim_dist.add_col", "+ Add Column", false, &ControlEnablement::enabled()) {
+                intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
+            }
+            if let Some(col) = sd.columns.get(col_idx) {
+                form.ui.add_space(4.0);
+                form.section_title("Distribution Family");
+                if let Some(kind) = form.segmented_row([
+                    SegmentItem::new("sim_dist.d.uni", "Uniform", SimDistKind::Uniform, col.distribution == SimDistKind::Uniform),
+                    SegmentItem::new("sim_dist.d.gauss", "Gaussian", SimDistKind::Gaussian, col.distribution == SimDistKind::Gaussian),
+                    SegmentItem::new("sim_dist.d.logn", "LogNormal", SimDistKind::LogNormal, col.distribution == SimDistKind::LogNormal),
+                    SegmentItem::new("sim_dist.d.bin", "Binomial", SimDistKind::Binomial, col.distribution == SimDistKind::Binomial),
+                    SegmentItem::new("sim_dist.d.pois", "Poisson", SimDistKind::Poisson, col.distribution == SimDistKind::Poisson),
+                    SegmentItem::new("sim_dist.d.exp", "Exponential", SimDistKind::Exponential, col.distribution == SimDistKind::Exponential),
+                ]) {
                     let mut next = sd.clone();
-                    let idx = next.columns.len();
-                    if idx < 12 {
-                        next.columns.push(crate::dialogs_r9::SimulatedDistColumnDraft { name: format!("Var {}", idx + 1), ..Default::default() });
-                        next.selected_col_idx = idx;
+                    if let Some(c) = next.columns.get_mut(col_idx) {
+                        c.distribution = kind;
                     }
                     intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
                 }
-            });
-            if let Some(col) = sd.columns.get(col_idx) {
-                ui.add_space(4.0);
-                render_section_title(ui, tokens, "Distribution Family");
-                ui.horizontal_wrapped(|ui| {
-                    for (wid, lbl, kind) in [
-                        ("sim_dist.d.uni", "Uniform", SimDistKind::Uniform),
-                        ("sim_dist.d.gauss", "Gaussian", SimDistKind::Gaussian),
-                        ("sim_dist.d.logn", "LogNormal", SimDistKind::LogNormal),
-                        ("sim_dist.d.bin", "Binomial", SimDistKind::Binomial),
-                        ("sim_dist.d.pois", "Poisson", SimDistKind::Poisson),
-                        ("sim_dist.d.exp", "Exponential", SimDistKind::Exponential),
-                    ] {
-                        if render_modal_seg_btn(ui, tokens, meta, wid, lbl, col.distribution == kind, &ControlEnablement::enabled()) {
-                            let mut next = sd.clone();
-                            if let Some(c) = next.columns.get_mut(col_idx) {
-                                c.distribution = kind;
-                            }
-                            intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
-                        }
-                    }
-                });
                 let (p1_lbl, p1_val, p2_opt) = match col.distribution {
                     SimDistKind::Uniform => ("Minimum", format!("{:.2}", col.min), Some(("Maximum", format!("{:.2}", col.max)))),
                     SimDistKind::Gaussian => ("Mean (μ)", format!("{:.2}", col.mean), Some(("SD (σ)", format!("{:.2}", col.sd)))),
@@ -510,12 +417,7 @@ fn render_simulate_dist_modal(
                     SimDistKind::Poisson => ("Lambda (λ)", format!("{:.2}", col.lambda), None),
                     SimDistKind::Exponential => ("Rate (λ)", format!("{:.2}", col.rate), None),
                 };
-                let s1 = render_stepper_row(
-                    ui,
-                    tokens,
-                    meta,
-                    StepperSpec { id_prefix: "sim_dist.p1", label: p1_lbl, value_text: &p1_val, enablement: &ControlEnablement::enabled() },
-                );
+                let s1 = form.stepper_row(StepperRowSpec::new("sim_dist.p1", p1_lbl, &p1_val));
                 if s1 != 0 {
                     let mut next = sd.clone();
                     let s = if s1 > 0 { 1.0 } else { -1.0 };
@@ -535,12 +437,7 @@ fn render_simulate_dist_modal(
                     intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
                 }
                 if let Some((p2_lbl, p2_val)) = p2_opt {
-                    let s2 = render_stepper_row(
-                        ui,
-                        tokens,
-                        meta,
-                        StepperSpec { id_prefix: "sim_dist.p2", label: p2_lbl, value_text: &p2_val, enablement: &ControlEnablement::enabled() },
-                    );
+                    let s2 = form.stepper_row(StepperRowSpec::new("sim_dist.p2", p2_lbl, &p2_val));
                     if s2 != 0 {
                         let mut next = sd.clone();
                         let s = if s2 > 0 { 1.0 } else { -1.0 };
@@ -558,22 +455,8 @@ fn render_simulate_dist_modal(
                 }
             }
         },
-        |ui, _state, meta, intents| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(ui, tokens, meta, "modal.ok", tr(locale, "btn.ok"), true, false, &ok_en) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-                if render_modal_action_button(ui, tokens, meta, "modal.cancel", tr(locale, "btn.cancel"), false, false, &ControlEnablement::enabled())
-                {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
-        },
+        |ui, _state, meta, intents| render_r9_footer(ui, locale, &ok_en, tokens, meta, intents),
     );
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !ctx.egui_wants_keyboard_input() && ok_en.enabled && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    }
+    handle_r9_keyboard(ctx, ok_en.enabled, intents);
     StatsModalFrameReport::from(capture)
 }

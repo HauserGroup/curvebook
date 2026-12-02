@@ -1,0 +1,458 @@
+//! Spline / LOWESS, Area Under Curve (AUC), and Curve Calculus design controls.
+
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, AucBaseline, CurveCalculusOp, LowessPreset, ProjectDocument, SheetId, SplineLowessMethod, SplineLowessSpec,
+};
+use curvebook_math::SafeClamp;
+use egui::Ui;
+
+use crate::UiApp;
+use crate::i18n::tr;
+use crate::modal_predicates::ControlEnablement;
+
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, StepperRowSpec, edit_analysis_draft};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
+
+use super::StatsModalsEguiState;
+use super::helpers::render_dataset_checklist;
+use super::linear_regression::{
+    NumericBounds, NumericInputSpec, render_linear_numeric_input, render_numeric_field_errors, render_optional_numeric_input,
+};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_curve_calculus_design(
+    ui: &mut Ui,
+    app: &UiApp,
+    state: &mut StatsModalsEguiState,
+    spec: &AnalysisSpec,
+    cc: &curvebook_doc::CurveCalculusSpec,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let doc = app.document();
+    let locale = tokens.locale;
+    let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
+    let mut form = FormCtx::modal(ui, tokens, meta);
+
+    form.section_title(tr(locale, "curve_calc.section.operation"));
+    if let Some(default_op) = form.radio_grid(
+        [
+            RadioItem::new(
+                "edit.curve_calc.op.savitzky_golay",
+                tr(locale, "curve_calc.op.savitzky_golay"),
+                CurveCalculusOp::SmoothSavitzkyGolay { window: 5, order: 2 },
+            ),
+            RadioItem::new(
+                "edit.curve_calc.op.moving_avg",
+                tr(locale, "curve_calc.op.moving_avg"),
+                CurveCalculusOp::SmoothMovingAverage { window: 5 },
+            ),
+            RadioItem::new(
+                "edit.curve_calc.op.lowess",
+                tr(locale, "curve_calc.op.lowess"),
+                CurveCalculusOp::SmoothLowess { span: 0.3, robustness_iters: 2 },
+            ),
+            RadioItem::new("edit.curve_calc.op.first_deriv", tr(locale, "curve_calc.op.first_deriv"), CurveCalculusOp::FirstDerivative),
+            RadioItem::new("edit.curve_calc.op.second_deriv", tr(locale, "curve_calc.op.second_deriv"), CurveCalculusOp::SecondDerivative),
+            RadioItem::new(
+                "edit.curve_calc.op.integral",
+                tr(locale, "curve_calc.op.integral"),
+                CurveCalculusOp::CumulativeIntegral { baseline: 0.0 },
+            ),
+        ],
+        |op| std::mem::discriminant(&cc.operation) == std::mem::discriminant(op),
+    ) && std::mem::discriminant(&cc.operation) != std::mem::discriminant(&default_op)
+    {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::CurveCalculus(c) = kind {
+                c.operation = default_op;
+            }
+        });
+    }
+
+    form.ui.add_space(6.0);
+    match cc.operation {
+        CurveCalculusOp::SmoothSavitzkyGolay { .. }
+        | CurveCalculusOp::SmoothMovingAverage { .. }
+        | CurveCalculusOp::FirstDerivative
+        | CurveCalculusOp::SecondDerivative => {
+            state.numeric_field_errors.remove("edit.curve_calc.lowess_span");
+            state.numeric_field_errors.remove("edit.curve_calc.baseline");
+        }
+        CurveCalculusOp::SmoothLowess { .. } => {
+            state.numeric_field_errors.remove("edit.curve_calc.baseline");
+        }
+        CurveCalculusOp::CumulativeIntegral { .. } => {
+            state.numeric_field_errors.remove("edit.curve_calc.lowess_span");
+        }
+    }
+    match cc.operation {
+        CurveCalculusOp::SmoothSavitzkyGolay { window, order } => {
+            let w_val = window.to_string();
+            let w_step = form.stepper_row(StepperRowSpec::new("edit.curve_calc.sg_window", tr(locale, "curve_calc.sg_window"), &w_val));
+            if w_step != 0 {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::CurveCalculus(c) = kind {
+                        let next_w = if w_step > 0 { window.saturating_add(2).min(51) } else { window.saturating_sub(2).max(3) };
+                        let clamped_order = order.min(next_w - 1);
+                        c.operation = CurveCalculusOp::SmoothSavitzkyGolay { window: next_w, order: clamped_order };
+                    }
+                });
+            }
+            let o_val = order.to_string();
+            let o_step = form.stepper_row(StepperRowSpec::new("edit.curve_calc.sg_order", tr(locale, "curve_calc.sg_order"), &o_val));
+            if o_step != 0 {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::CurveCalculus(c) = kind {
+                        let max_ord = window.saturating_sub(1).min(6);
+                        let next_o = if o_step > 0 { order.saturating_add(1).min(max_ord) } else { order.saturating_sub(1) };
+                        c.operation = CurveCalculusOp::SmoothSavitzkyGolay { window, order: next_o };
+                    }
+                });
+            }
+        }
+        CurveCalculusOp::SmoothMovingAverage { window } => {
+            let w_val = window.to_string();
+            let w_step = form.stepper_row(StepperRowSpec::new("edit.curve_calc.ma_window", tr(locale, "curve_calc.ma_window"), &w_val));
+            if w_step != 0 {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::CurveCalculus(c) = kind {
+                        let next_w = if w_step > 0 { window.saturating_add(1).min(51) } else { window.saturating_sub(1).max(2) };
+                        c.operation = CurveCalculusOp::SmoothMovingAverage { window: next_w };
+                    }
+                });
+            }
+        }
+        CurveCalculusOp::SmoothLowess { span, robustness_iters } => {
+            if let Some(new_span) = render_linear_numeric_input(
+                &mut form,
+                state,
+                &app.locale_preset,
+                NumericInputSpec {
+                    salt: ("edit_cc_lowess_span", sid),
+                    widget_id: "edit.curve_calc.lowess_span",
+                    label: tr(locale, "curve_calc.lowess_span"),
+                    current: span,
+                    bounds: NumericBounds::ClosedRange(0.05, 1.0),
+                },
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::CurveCalculus(c) = kind {
+                        c.operation = CurveCalculusOp::SmoothLowess { span: new_span, robustness_iters };
+                    }
+                });
+            }
+            let r_val = robustness_iters.to_string();
+            let r_step = form.stepper_row(StepperRowSpec::new("edit.curve_calc.lowess_iters", tr(locale, "curve_calc.lowess_iters"), &r_val));
+            if r_step != 0 {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::CurveCalculus(c) = kind {
+                        let next_r = if r_step > 0 { robustness_iters.saturating_add(1).min(10) } else { robustness_iters.saturating_sub(1) };
+                        c.operation = CurveCalculusOp::SmoothLowess { span, robustness_iters: next_r };
+                    }
+                });
+            }
+        }
+        CurveCalculusOp::CumulativeIntegral { baseline } => {
+            if let Some(new_base) = render_linear_numeric_input(
+                &mut form,
+                state,
+                &app.locale_preset,
+                NumericInputSpec {
+                    salt: ("edit_cc_baseline", sid),
+                    widget_id: "edit.curve_calc.baseline",
+                    label: tr(locale, "auc.baseline.value"),
+                    current: baseline,
+                    bounds: NumericBounds::AnyFinite,
+                },
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::CurveCalculus(c) = kind {
+                        c.operation = CurveCalculusOp::CumulativeIntegral { baseline: new_base };
+                    }
+                });
+            }
+        }
+        CurveCalculusOp::FirstDerivative | CurveCalculusOp::SecondDerivative => {}
+    }
+
+    render_numeric_field_errors(&mut form, state, &["edit.curve_calc.lowess_span", "edit.curve_calc.baseline"]);
+
+    form.ui.add_space(4.0);
+    if form.modal_checkbox(
+        "edit.curve_calc.create_graph",
+        tr(locale, "curve_calc.create_graph"),
+        app.canvas_dialogs.edit_params.curve_calculus_create_graph,
+        &ControlEnablement::enabled(),
+    ) {
+        intents.push(UiIntent::StatParams(StatParamsIntent::ToggleCurveCalculusGraph));
+    }
+
+    form.ui.add_space(4.0);
+    render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
+}
+
+pub(super) fn render_spline_lowess_design(
+    ui: &mut Ui,
+    doc: &ProjectDocument,
+    spec: &AnalysisSpec,
+    sp: &SplineLowessSpec,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Model-Free Curve Method");
+    if let Some(method) = form
+        .radio_grid(SplineLowessMethod::ALL.into_iter().map(|m| RadioItem::new(format!("edit.spline.method.{m:?}"), m.label(), m)), |&m| {
+            sp.method == m
+        })
+    {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::FitSplineLowess(s) = kind {
+                s.method = method;
+            }
+        });
+    }
+
+    form.ui.add_space(6.0);
+    let seg_val = format!("{}", sp.segment_count);
+    let seg_step = form.stepper_row(StepperRowSpec::new("edit.spline.segments", "Polyline vertices", &seg_val));
+    if seg_step != 0 {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::FitSplineLowess(s) = kind {
+                let delta = if seg_step > 0 { 50_isize } else { -50_isize };
+                let updated =
+                    (s.segment_count as isize + delta).clamp_or_lo(SplineLowessSpec::MIN_SEGMENTS as isize, SplineLowessSpec::MAX_SEGMENTS as isize);
+                s.segment_count = updated as usize;
+            }
+        });
+    }
+
+    if sp.method == SplineLowessMethod::SmoothingSpline {
+        form.ui.add_space(4.0);
+        let using_df = sp.smoothing_df.is_some();
+        let knots_val = sp.smoothing_df.map(|df| df.round().clamp_or_lo(2.0, 50.0) as usize).or(sp.smoothing_knots).unwrap_or(5);
+        let value_text = if let Some(df) = sp.smoothing_df { format!("{df:.1}") } else { format!("{knots_val}") };
+        let knot_lbl = if using_df { "Smoothing df" } else { "Smoothing knots" };
+        let knot_step = form.stepper_row(StepperRowSpec::new("edit.spline.knots", knot_lbl, &value_text));
+        if knot_step != 0 {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::FitSplineLowess(s) = kind {
+                    if using_df {
+                        let cur_df = s.smoothing_df.unwrap_or(5.0);
+                        s.smoothing_df = Some((cur_df + f64::from(knot_step)).clamp_or_lo(2.0, 50.0));
+                    } else {
+                        let updated = (knots_val as isize + isize::from(knot_step)).clamp_or_lo(2, 50) as usize;
+                        s.smoothing_knots = Some(updated);
+                    }
+                }
+            });
+        }
+    }
+
+    if sp.method == SplineLowessMethod::Lowess {
+        form.ui.add_space(4.0);
+        form.section_title("LOWESS Window Preset");
+        if let Some(frac) = sp.lowess_fraction {
+            form.ui.label(
+                egui::RichText::new(format!("Custom LOWESS window fraction: {frac:.2} (choose a preset below to reset)"))
+                    .small()
+                    .color(form.tokens.text_muted),
+            );
+        }
+        if let Some(preset) = form
+            .radio_grid(LowessPreset::ALL.into_iter().map(|p| RadioItem::new(format!("edit.spline.lowess_preset.{p:?}"), p.label(), p)), |&p| {
+                sp.lowess_fraction.is_none() && sp.lowess_preset == p
+            })
+        {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::FitSplineLowess(s) = kind {
+                    s.lowess_preset = preset;
+                    s.lowess_fraction = None;
+                }
+            });
+        }
+        let iter_val = format!("{}", sp.lowess_robustness_iters);
+        let iter_step = form.stepper_row(StepperRowSpec::new("edit.spline.lowess_iters", "Bisquare robustness passes", &iter_val));
+        if iter_step != 0 {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::FitSplineLowess(s) = kind {
+                    let updated = (s.lowess_robustness_iters as isize + isize::from(iter_step))
+                        .clamp_or_lo(0, SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS as isize);
+                    s.lowess_robustness_iters = updated as usize;
+                }
+            });
+        }
+    }
+
+    form.ui.add_space(6.0);
+    form.section_title("Output & Standard-Curve Options");
+    form.check_list(
+        [
+            CheckItem::new("edit.spline.emit_coords", "Emit curve coordinates (X, Y) tab", sp.emit_curve_coordinates_tab, true),
+            CheckItem::new("edit.spline.interpolate_unknowns", "Interpolate unknowns (Y from X / X from Y)", sp.interpolate_unknowns, false),
+        ],
+        |is_coords| {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::FitSplineLowess(s) = kind {
+                    if is_coords {
+                        s.emit_curve_coordinates_tab = !sp.emit_curve_coordinates_tab;
+                    } else {
+                        s.interpolate_unknowns = !sp.interpolate_unknowns;
+                    }
+                }
+            });
+        },
+    );
+    form.ui.add_space(4.0);
+    render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_area_under_curve_design(
+    ui: &mut Ui,
+    app: &UiApp,
+    state: &mut StatsModalsEguiState,
+    spec: &AnalysisSpec,
+    auc: &curvebook_doc::AreaUnderCurveSpec,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let doc = app.document();
+    let locale = tokens.locale;
+    let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
+    let mut form = FormCtx::modal(ui, tokens, meta);
+
+    form.section_title(tr(locale, "auc.section.baseline"));
+    let is_fixed = matches!(auc.baseline, AucBaseline::Fixed { .. });
+    if let Some(pick_fixed) = form.radio_grid(
+        [
+            RadioItem::new("edit.auc.baseline.fixed", tr(locale, "auc.baseline.fixed"), true),
+            RadioItem::new("edit.auc.baseline.first_point", tr(locale, "auc.baseline.first_point"), false),
+        ],
+        |&v| is_fixed == v,
+    ) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::AreaUnderCurve(a) = kind {
+                if pick_fixed {
+                    if !matches!(a.baseline, AucBaseline::Fixed { .. }) {
+                        a.baseline = AucBaseline::Fixed { value: 0.0 };
+                    }
+                } else {
+                    a.baseline = AucBaseline::FirstPoint;
+                }
+            }
+        });
+    }
+    if let AucBaseline::Fixed { value } = auc.baseline {
+        form.horizontal_wrapped(|row| {
+            if let Some(new_val) = render_linear_numeric_input(
+                row,
+                state,
+                &app.locale_preset,
+                NumericInputSpec {
+                    salt: ("edit_auc_baseline_val", sid),
+                    widget_id: "edit.auc.baseline.value",
+                    label: tr(locale, "auc.baseline.value"),
+                    current: value,
+                    bounds: NumericBounds::AnyFinite,
+                },
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::AreaUnderCurve(a) = kind {
+                        a.baseline = AucBaseline::Fixed { value: new_val };
+                    }
+                });
+            }
+        });
+        render_numeric_field_errors(&mut form, state, &["edit.auc.baseline.value"]);
+    } else {
+        state.numeric_field_errors.remove("edit.auc.baseline.value");
+    }
+
+    form.ui.add_space(6.0);
+    form.section_title(tr(locale, "auc.section.bounds"));
+    form.horizontal_wrapped(|row| {
+        if let Some(new_min) =
+            render_optional_numeric_input(row, ("edit_auc_x_min", sid), "edit.auc.x_min", tr(locale, "auc.x_min"), "auto", auc.x_min)
+        {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::AreaUnderCurve(a) = kind {
+                    a.x_min = new_min;
+                }
+            });
+        }
+        if let Some(new_max) =
+            render_optional_numeric_input(row, ("edit_auc_x_max", sid), "edit.auc.x_max", tr(locale, "auc.x_max"), "auto", auc.x_max)
+        {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::AreaUnderCurve(a) = kind {
+                    a.x_max = new_max;
+                }
+            });
+        }
+    });
+
+    form.ui.add_space(6.0);
+    form.section_title(tr(locale, "auc.section.se_peaks"));
+    if form.modal_checkbox(
+        "edit.auc.independent_time_points",
+        tr(locale, "auc.independent_time_points"),
+        auc.independent_time_points,
+        &ControlEnablement::enabled(),
+    ) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::AreaUnderCurve(a) = kind {
+                a.independent_time_points = !auc.independent_time_points;
+            }
+        });
+    }
+    form.ui.label(egui::RichText::new(tr(locale, "auc.independent_time_points.hint")).small().color(form.tokens.text_muted));
+
+    form.ui.add_space(4.0);
+    form.horizontal_wrapped(|row| {
+        if let Some(new_h) = render_linear_numeric_input(
+            row,
+            state,
+            &app.locale_preset,
+            NumericInputSpec {
+                salt: ("edit_auc_min_peak_height", sid),
+                widget_id: "edit.auc.min_peak_height",
+                label: tr(locale, "auc.min_peak_height"),
+                current: auc.min_peak_height,
+                bounds: NumericBounds::NonNegative,
+            },
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::AreaUnderCurve(a) = kind {
+                    a.min_peak_height = new_h;
+                }
+            });
+        }
+        if let Some(new_f) = render_linear_numeric_input(
+            row,
+            state,
+            &app.locale_preset,
+            NumericInputSpec {
+                salt: ("edit_auc_min_area_frac", sid),
+                widget_id: "edit.auc.min_area_fraction",
+                label: tr(locale, "auc.min_area_fraction"),
+                current: auc.min_area_fraction,
+                bounds: NumericBounds::ClosedRange(0.0, 1.0),
+            },
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::AreaUnderCurve(a) = kind {
+                    a.min_area_fraction = new_f;
+                }
+            });
+        }
+    });
+    render_numeric_field_errors(&mut form, state, &["edit.auc.min_peak_height", "edit.auc.min_area_fraction"]);
+
+    form.ui.add_space(4.0);
+    render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
+}

@@ -8,11 +8,11 @@ use crate::dialogs_canvas::EditAnalysisParametersState;
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{
-    r1_paired_or_matched_allowed, r2_assume_gaussian_allowed, r2_two_group_lognormal_allowed, r4_two_group_graph_differences,
+    ControlEnablement, r1_paired_or_matched_allowed, r2_assume_gaussian_allowed, r2_two_group_lognormal_allowed, r4_two_group_graph_differences,
     r4_two_group_nonparametric_options, r4_two_group_welch_correction,
 };
 
-use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, StepperRowSpec, edit_analysis_draft};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use super::StatsModalsEguiState;
@@ -164,23 +164,22 @@ pub(super) fn render_two_group_design(
                 grid_form.horizontal(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
                     row.ui.label(&var.title);
-                    if let Some(assign_group) = row.segmented_row([
-                        SegmentItem::new(format!("edit.two_group.group.{idx}"), "Grp", true, t.mv_group_column == Some(idx)),
-                        SegmentItem::new(format!("edit.two_group.resp.{idx}"), "Y", false, t.mv_response_column == Some(idx)),
-                    ]) {
+                    let en = ControlEnablement::enabled();
+                    if row.modal_seg_btn(&format!("edit.two_group.group.{idx}"), "Grp", t.mv_group_column == Some(idx), &en) {
                         edit_two_group(spec, intents, |tg| {
-                            if assign_group {
-                                let prev_grp = tg.mv_group_column;
-                                tg.mv_group_column = Some(idx);
-                                if tg.mv_response_column == Some(idx) {
-                                    tg.mv_response_column = prev_grp.filter(|&c| c != idx);
-                                }
-                            } else {
-                                let prev_resp = tg.mv_response_column;
-                                tg.mv_response_column = Some(idx);
-                                if tg.mv_group_column == Some(idx) {
-                                    tg.mv_group_column = prev_resp.filter(|&c| c != idx);
-                                }
+                            let prev_grp = tg.mv_group_column;
+                            tg.mv_group_column = Some(idx);
+                            if tg.mv_response_column == Some(idx) {
+                                tg.mv_response_column = prev_grp.filter(|&c| c != idx);
+                            }
+                        });
+                    }
+                    if row.modal_seg_btn(&format!("edit.two_group.resp.{idx}"), "Y", t.mv_response_column == Some(idx), &en) {
+                        edit_two_group(spec, intents, |tg| {
+                            let prev_resp = tg.mv_response_column;
+                            tg.mv_response_column = Some(idx);
+                            if tg.mv_group_column == Some(idx) {
+                                tg.mv_group_column = prev_resp.filter(|&c| c != idx);
                             }
                         });
                     }

@@ -3,10 +3,14 @@
 //! (`R15.4`, `gui-layout-spec.md` §8.7–§8.8).
 
 mod analyze_picker;
+mod contingency;
+mod curve_ops;
+mod descriptive_outlier;
 mod factorial_mv;
 mod helpers;
+mod linear_regression;
 mod model_formula;
-mod nested_misc;
+mod nested_row_t;
 mod r9_modals;
 mod result_viewer;
 mod stat_params;
