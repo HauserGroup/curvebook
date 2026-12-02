@@ -12,8 +12,8 @@ Binding rules for **CurveBook** (crate prefix `curvebook-*`, repo root `curveboo
 | Statistical, numerical, or curve-fitting routines (`D1`) | [docs/development.md#tests--numerical-verification](docs/development.md#tests--numerical-verification) and `docs/implementation/` |
 | Crate layers, build setup, fonts, robustness, or test layout | [docs/architecture.md](docs/architecture.md), [docs/development.md](docs/development.md) |
 | Dependencies, licences, assets, or contributor credits | [docs/licences.md](docs/licences.md), [CONTRIBUTING.md#6-licensing-attribution--security](CONTRIBUTING.md#6-licensing-attribution--security) |
-| UI tokens, localization, or human-path GUI workflow tests | [docs/design-language.md](docs/design-language.md), [docs/localization.md](docs/localization.md), [docs/extending.md#writing-a-workflow-test](docs/extending.md#writing-a-workflow-test) |
-| Published user docs, manual pages, or website HTML | [docs/release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references](docs/release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references), [docs/extending.md#writing-user-documentation](docs/extending.md#writing-user-documentation) |
+| UI tokens, interaction, usability, localization, or human-path GUI workflow tests | [docs/design-language.md](docs/design-language.md), [docs/interface-design.md](docs/interface-design.md), [docs/localization.md](docs/localization.md), [docs/extending.md#writing-a-workflow-test](docs/extending.md#writing-a-workflow-test) |
+| Published user docs, manual pages, or website HTML | [docs/documentation-design.md](docs/documentation-design.md), [docs/release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references](docs/release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references) |
 | CI stages, `.github/workflows/`, web headers, verification policy, or parallel agents | [docs/ci.md](docs/ci.md) |
 | Claiming tasks, branching/PRs, or fixing a reported GitHub issue | [docs/ROADMAP.md](docs/ROADMAP.md), [CONTRIBUTING.md](CONTRIBUTING.md), [.claude/skills/fix-issue/SKILL.md](.claude/skills/fix-issue/SKILL.md) |
 | Cutting or verifying releases | [docs/release/releasing.md](docs/release/releasing.md) |
@@ -64,7 +64,7 @@ Before adding or editing commands, read [docs/extending.md](docs/extending.md) a
 
 ### Published Documentation (`docs-site --check`)
 
-Respect the `<!-- Audience: Tier 1/2 -->` header on every published page: keep Tier 1 scientist guides short and plain-language, place flags/schemas/wire details on Tier 2 references, and keep crate paths and roadmap IDs in unpublished Tier 3 docs ([docs/release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references](docs/release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references), [docs/extending.md#writing-user-documentation](docs/extending.md#writing-user-documentation)).
+Respect the `<!-- Audience: Tier 1/2 -->` header on every published page: keep Tier 1 scientist guides short and plain-language, place flags/schemas/wire details on Tier 2 references, and keep crate paths and roadmap IDs in unpublished Tier 3 docs ([docs/documentation-design.md](docs/documentation-design.md), [docs/release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references](docs/release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references)).
 
 ### Testing Discipline
 
