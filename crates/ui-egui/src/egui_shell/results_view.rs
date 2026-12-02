@@ -2253,7 +2253,7 @@ fn diagnostic_metric_summary(locale: &str, label: &str) -> Option<&'static str> 
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.contains("hougaard") || lower.contains("|g1|") {
-        Some(tr_or_fallback(locale, "results.diag.hougaard.summary", "Curvature skewness: |g1| < 0.1 linear; > 1.0 skewed symmetric CI"))
+        Some(tr_or_fallback(locale, "results.diag.hougaard.summary", "Curvature skewness: |g1| < 0.1 linear; > 1.0 symmetric CI unreliable"))
     } else if lower == "dependency" || lower == "parameter dependency" {
         Some(tr_or_fallback(locale, "results.diag.dependency.summary", "Parameter collinearity (0 to 1): > 0.99 signals redundant parameters"))
     } else if lower == "sy.x" {
