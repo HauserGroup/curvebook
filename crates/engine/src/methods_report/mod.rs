@@ -1,7 +1,7 @@
 //! Clean-room ICMJE/ARRIVE statistical methods and results report generator (`QOL-6`).
 //!
 //! Produces deterministic [`ReportFormat::PlainText`], [`ReportFormat::Markdown`], and
-//! [`ReportFormat::Latex`] narratives directly from stored [`AnalysisSpec`], [`DataSheet`],
+//! [`ReportFormat::Latex`] narratives directly from stored [`curvebook_doc::AnalysisSpec`], [`DataSheet`],
 //! and [`ResultSheet`] records without mutating any stored numbers.
 
 mod accounting;

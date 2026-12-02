@@ -268,7 +268,7 @@ fn fa_sec23_08_docs_site_fails_on_missing_image_and_mcp_broken_link() -> Result<
     let orig_graphs = fs::read_to_string(&graphs_md).map_err(|e| e.to_string())?;
     fs::write(&graphs_md, format!("{orig_graphs}\n![Broken](../images/does-not-exist-404.png)\n")).map_err(|e| e.to_string())?;
     let out_dir_1 = sim.join("out1");
-    let res1 = run_xtask(
+    let res1 = super::common::run_xtask_in(
         sim,
         &["docs-site", "--check", "--output", out_dir_1.to_str().ok_or("utf8")?],
         &[("CURVEBOOK_DOCS_SITE_ROOT", Some(sim.to_str().ok_or("utf8")?))],
@@ -283,7 +283,7 @@ fn fa_sec23_08_docs_site_fails_on_missing_image_and_mcp_broken_link() -> Result<
     let orig_mcp = fs::read_to_string(&mcp_md).map_err(|e| e.to_string())?;
     fs::write(&mcp_md, format!("{orig_mcp}\nSee [Broken](../MISSING_REPO_DOC.md).\n")).map_err(|e| e.to_string())?;
     let out_dir_2 = sim.join("out2");
-    let res2 = run_xtask(
+    let res2 = super::common::run_xtask_in(
         sim,
         &["docs-site", "--check", "--output", out_dir_2.to_str().ok_or("utf8")?],
         &[("CURVEBOOK_DOCS_SITE_ROOT", Some(sim.to_str().ok_or("utf8")?))],
