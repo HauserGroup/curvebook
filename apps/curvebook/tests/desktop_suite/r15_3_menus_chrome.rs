@@ -119,8 +119,8 @@ fn r10_37_muda_and_egui_menubar_enforce_single_gallery_data_moves_and_unified_ex
     let check_sections = |sections: &[curvebook::mac_menu::MenuSectionParityEntry], host_tag: &str| -> Result<(), String> {
         let file = sections.iter().find(|s| s.menu_key == "menu.file").ok_or_else(|| format!("{host_tag}: missing menu.file"))?;
         assert!(
-            file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.label == "Export Figure" && i.enabled),
-            "{host_tag}: missing enabled File > Export > Export Figure"
+            file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.label == "Figure" && i.enabled),
+            "{host_tag}: missing enabled File > Export > Figure"
         );
         for removed in ["export.pdf", "export.png", "export.svg", "export.tiff"] {
             assert!(

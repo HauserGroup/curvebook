@@ -1323,7 +1323,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
     },
     {
         id: "project.instantiateTemplate",
-        label: "New Project From Template",
+        label: "New Project from Template",
         menu_path: "File/New From Template",
         summary: "Create a new project from a `.cbtemplate` archive.",
         beginner: "Loads a saved template with its analysis pipelines, graphs, and layouts ready for new experimental data.",

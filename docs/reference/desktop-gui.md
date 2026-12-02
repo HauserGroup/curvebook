@@ -58,7 +58,7 @@ You should see seven filled rows. If every number landed in one column, copy the
 ## Step 3: Fit a dose-response curve {#analysis-and-split-graph}
 
 1. Click **Analyze** on the toolbar.
-2. Choose **Fit a dose–response curve**.
+2. Choose **Nonlinear Regression (Curve Fit)**.
 3. Under **Concentration column scale**, choose **Log-transformed**. Your X values are already logs, so this tells CurveBook how to read them.
 4. Click **OK**. The **Parameters: Nonlinear Curve Fitting** dialog opens. The four-parameter model with a variable Hill slope is already chosen.
 5. Click **Fit Curve**.
@@ -113,7 +113,7 @@ You should see the fitted curve and its confidence band drawn through your point
 
 <!-- Verified GUI path: human_wf_import_export::desktop_workflow_xlsx_import_live_4pl_fit_and_export_figure, human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes (File > Export > Export Figure, PDF) -->
 
-1. With the graph showing, choose **File › Export › Export Figure**.
+1. With the graph showing, choose **File › Export › Figure**.
 2. Under **Format**, choose **PDF (Vector)**. Vector files stay sharp at any size, which journals prefer.
 3. Click **Export** and choose where to save the file.
 

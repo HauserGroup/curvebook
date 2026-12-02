@@ -47,7 +47,7 @@ Clean-room synthetic agonist assay (`Agonist Dose-Response`, XY table with conce
 
 The 4PL model used below expects log concentration.
 
-1. Click **Analyze**, choose **Transform Math (Log / Exp / Scale / Lineweaver-Burk)**, and click **OK**.
+1. Click **Analyze**, choose **Transform Math (Log / Exp / Scale / Lineweaver–Burk)**, and click **OK**.
 2. Choose **Analyze › Change Analysis Parameters** (`Cmd/Ctrl+Shift+P`), select **log10(X)** for X, leave Y unchanged, and click **OK**.
 
 **You should see:** a linked transformed table with X from −10 to −4. Your molar values stay untouched in the original table.
@@ -56,7 +56,7 @@ The 4PL model used below expects log concentration.
 
 <!-- Verified GUI path: human_wf_13_18::wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7 (fit, interpolation, bands), human_wf_51_58::wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50 (ROUT), human_wf_01_06::r10_39_analyze_log_dose_response_workflow (Concentration column scale) -->
 
-1. With the transformed table open, click **Analyze** and choose **Fit a dose–response curve**.
+1. With the transformed table open, click **Analyze** and choose **Nonlinear Regression (Curve Fit)**.
 2. Under **Concentration column scale**, choose **Log-transformed**, then click **OK**. The **Parameters: Nonlinear Curve Fitting** dialog opens with **log(agonist) vs. response, variable Hill slope (four parameters)** selected on the **Model** tab.
 3. On the **Output** tab, tick **Interpolate unknowns from standard curve** and **Plot 95% confidence bands**.
 4. On the **Weight** tab, choose **ROUT Outlier Detection + Refit**. ROUT uses Q = 1%.
@@ -209,6 +209,6 @@ In an MCP client, invoke the same commands with `command_run` and inspect the fi
 
 <!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv (result exports, shown on an ANOVA result), human_wf_import_export::desktop_workflow_xlsx_import_live_4pl_fit_and_export_figure (4PL figure export) -->
 
-- **Fit table and interpolated unknowns:** open the results sheet and choose **File › Export › CSV Results** or **File › Export › Export Result Sheet JSON**.
-- **Methods summary:** **File › Export › Save Methods Report**.
-- **Figure:** open the graph, choose **File › Export › Export Figure**, pick **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**, and click **Export**. To show the fitted curve on the graph, attach it first as in the [first curve-fit tutorial](../desktop-gui.md#show-the-curve).
+- **Fit table and interpolated unknowns:** open the results sheet and choose **File › Export › Results (CSV)** or **File › Export › Results (JSON)**.
+- **Methods summary:** **File › Export › Methods Report**.
+- **Figure:** open the graph, choose **File › Export › Figure**, pick **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**, and click **Export**. To show the fitted curve on the graph, attach it first as in the [first curve-fit tutorial](../desktop-gui.md#show-the-curve).

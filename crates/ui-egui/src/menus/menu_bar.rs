@@ -244,12 +244,12 @@ fn build_file_menu(app: &UiApp) -> CuratedMenuSection {
     nodes.push(submenu_node("menu.file.import", "menu.file.import", app, import_children));
 
     let mut export_children = Vec::new();
-    push_action(&mut export_children, app, "ui.export.figure.open", None);
+    push_action(&mut export_children, app, "ui.export.figure.open", Some("menu.file.export_figure"));
     export_children.push(CuratedMenuNode::Separator);
-    push_action(&mut export_children, app, "ui.export.tableCsv.open", None);
-    push_action(&mut export_children, app, "ui.export.allTablesCsv.open", None);
-    push_action(&mut export_children, app, "ui.export.resultsCsv.open", None);
-    push_action(&mut export_children, app, "analysis.exportJson", None);
+    push_action(&mut export_children, app, "ui.export.tableCsv.open", Some("menu.file.export_data_table_csv"));
+    push_action(&mut export_children, app, "ui.export.allTablesCsv.open", Some("menu.file.export_all_tables_csv"));
+    push_action(&mut export_children, app, "ui.export.resultsCsv.open", Some("menu.file.export_results_csv"));
+    push_action(&mut export_children, app, "analysis.exportJson", Some("menu.file.export_results_json"));
     export_children.push(CuratedMenuNode::Separator);
     push_action(&mut export_children, app, "ui.export.pzfx.open", None);
     push_action(&mut export_children, app, "ui.export.archive.open", None);

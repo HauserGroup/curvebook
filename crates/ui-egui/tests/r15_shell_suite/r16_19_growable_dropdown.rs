@@ -234,7 +234,7 @@ fn human_path_edit_multiplicity_method_dropdown() -> BoxRes {
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
 
     let entry = driver.frame_meta().find_by_widget_id("edit.multiplicity_method").ok_or("missing multiplicity")?.clone();
-    assert_eq!((entry.role.as_str(), entry.z_layer, entry.label.as_str()), ("combobox", ZLayer::ModalDialog, "Tukey"));
+    assert_eq!((entry.role.as_str(), entry.z_layer, entry.label.as_str()), ("combobox", ZLayer::ModalDialog, "Tukey HSD"));
     assert_clean_parity(&driver, "initial multiplicity")?;
 
     driver.click_widget_id("edit.multiplicity_method")?;
@@ -245,8 +245,11 @@ fn human_path_edit_multiplicity_method_dropdown() -> BoxRes {
 
     driver.click_widget_id("edit.tab.multiple_comparisons")?;
     driver.click_widget_id("edit.multiplicity_method")?;
-    driver.click_at(find_accesskit_center_by_label(&driver, "Holm-Sidak")?)?;
-    assert_eq!(driver.frame_meta().find_by_widget_id("edit.multiplicity_method").map(|e| e.label.as_str()), Some("Holm-Sidak"));
+    driver.click_at(find_accesskit_center_by_label(&driver, "Holm\u{2013}\u{0160}\u{00ed}d\u{00e1}k")?)?;
+    assert_eq!(
+        driver.frame_meta().find_by_widget_id("edit.multiplicity_method").map(|e| e.label.as_str()),
+        Some("Holm\u{2013}\u{0160}\u{00ed}d\u{00e1}k")
+    );
 
     driver.click_widget_id("edit.tab.experimental_design")?;
     driver.click_widget_id("edit.assume_gaussian")?;

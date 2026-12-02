@@ -836,15 +836,27 @@ mod aud09_remediation_tests {
 
         // 2. Exact renamed labels + curated short lists across every TableKind (no duplicates, full union with compatible).
         let label_for = |id: &str| ANALYSIS_CATALOG.iter().find(|i| i.id == id).map(|i| i.label);
-        assert_eq!(label_for("fit.linear"), Some("Linear regression"));
-        assert_eq!(label_for("fit.nonlinear"), Some("Fit a dose\u{2013}response curve"));
-        assert_eq!(label_for("transform.auc"), Some("Area under the curve"));
-        assert_eq!(label_for("stats.descriptive"), Some("Descriptive statistics"));
-        assert_eq!(label_for("stats.two_group"), Some("Two-group and one-sample tests"));
-        assert_eq!(label_for("stats.one_way_anova"), Some("One-way ANOVA and nonparametric alternatives"));
-        assert_eq!(label_for("stats.multiple_row_t_tests"), Some("Compare two groups row by row"));
-        assert_eq!(label_for("stats.pvalue_stack"), Some("Adjust p-values for multiple testing"));
-        assert_eq!(label_for("stats.competing_risks"), Some("Cumulative incidence with competing risks"));
+        for (id, expected) in [
+            ("fit.linear", "Linear Regression"),
+            ("fit.nonlinear", "Nonlinear Regression (Curve Fit)"),
+            ("transform.auc", "Area Under the Curve"),
+            ("stats.descriptive", "Descriptive Statistics"),
+            ("stats.two_group", "Two-Group and One-Sample Tests"),
+            ("stats.one_way_anova", "One-Way ANOVA and Nonparametric Alternatives"),
+            ("stats.multiple_row_t_tests", "Multiple Row t-Tests"),
+            ("stats.pvalue_stack", "Multiple Testing p-Value Adjustment"),
+            ("stats.competing_risks", "Cumulative Incidence (Competing Risks)"),
+            ("stats.nested", "Nested t-Test / Nested One-Way ANOVA"),
+            ("stats.factorial_anova", "Two-Way / Three-Way / Multifactor ANOVA"),
+            ("stats.survival_km", "Kaplan\u{2013}Meier Survival Analysis"),
+            ("stats.bland_altman", "Bland\u{2013}Altman Method Comparison"),
+            ("stats.passing_bablok", "Passing\u{2013}Bablok Regression"),
+            ("stats.levene", "Levene / Brown\u{2013}Forsythe Variance Test"),
+            ("stats.cmh", "Stratified 2x2xK (Cochran\u{2013}Mantel\u{2013}Haenszel)"),
+            ("transform.math", "Transform Math (Log / Exp / Scale / Lineweaver\u{2013}Burk)"),
+        ] {
+            assert_eq!(label_for(id), Some(expected), "label mismatch for `{id}`");
+        }
 
         assert_eq!(curated_entry_ids_for_table_kind(TableKind::Xy), &["fit.linear", "fit.nonlinear", "transform.auc"]);
         assert_eq!(curated_entry_ids_for_table_kind(TableKind::Column), &["stats.descriptive", "stats.two_group", "stats.one_way_anova"]);

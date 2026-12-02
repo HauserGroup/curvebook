@@ -149,8 +149,8 @@ static SPECS: &[CommandSpec] = &command_specs!(
     },
     {
         id: "analysis.exportJson",
-        label: "Export Result Sheet JSON",
-        menu_path: "File/Export/Results JSON",
+        label: "Export Results (JSON)",
+        menu_path: "File/Export/Results (JSON)",
         summary: "Serialize a result sheet (tables, scalars, parameters, checklist) to JSON and optionally save it atomically.",
         beginner: "Exports an analysis result sheet as structured JSON text or saves it to a `.json` file.",
         effects: EXPORT_EFFECTS,
@@ -160,8 +160,8 @@ static SPECS: &[CommandSpec] = &command_specs!(
     },
     {
         id: "analysis.exportCsv",
-        label: "Export Result Sheet CSV",
-        menu_path: "File/Export/Results CSV",
+        label: "Export Results (CSV)",
+        menu_path: "File/Export/Results (CSV)",
         summary: "Export a specific tab or tidy combined CSV representation of a result sheet and optionally save it atomically.",
         beginner: "Exports result tables to CSV/TSV text with configurable delimiter and decimal separator.",
         effects: EXPORT_EFFECTS,
@@ -171,7 +171,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
     },
     {
         id: "result.generateReport",
-        label: "Generate Methods Report",
+        label: "Save Methods Report",
         menu_path: "File/Export/Methods Report",
         summary: "Generate a publication-ready statistical methods prose report in `plain`, `markdown`, or `latex`, optionally saving to disk.",
         beginner: "Creates a narrative methods paragraph describing the statistical test, sample sizes, and options used.",
@@ -182,8 +182,8 @@ static SPECS: &[CommandSpec] = &command_specs!(
     },
     {
         id: "stats.pvalueStack",
-        label: "Analyze a Stack of P Values",
-        menu_path: "Analyze/Column Analyses/Analyze a Stack of P Values",
+        label: "Multiple Testing p-Value Adjustment",
+        menu_path: "Analyze/Multiple Testing p-Value Adjustment",
         summary: "Adjust a column stack of raw P values across 9 FWER/FDR multiplicity procedures and report discoveries.",
         beginner: "Adjusts a column of P values using Bonferroni, Holm, Hochberg, Hommel, Šídák, Holm-Šídák, Benjamini-Hochberg, BKY two-stage, or Benjamini-Yekutieli (short aliases: `bonferroni`, `holm`, `hochberg`, `hommel`, `BH`, `fdr`, `BY`).",
         effects: Effects::MUTATES_DOCUMENT,

@@ -142,7 +142,7 @@ static SPECS: &[CommandSpec] = &command_specs!(
     },
     {
         id: "table.excludeCellsWithReason",
-        label: "Exclude Cells With Reason",
+        label: "Exclude Cells with Reason",
         menu_path: "Change/Exclude Values With Reason",
         summary: "Exclude cells and attach a structured audit reason tag, note, and UTC timestamp.",
         beginner: "Exclude values while recording a reason tag and audit timestamp for review.",

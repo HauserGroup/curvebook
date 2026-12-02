@@ -105,7 +105,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.analyze.open",
-        label: "Open Analyze Dialog",
+        label: "Analyze",
         shortcut: "Cmd+Shift+A",
         params_doc: "{\"sheet_id\":\"optional SheetId\"}",
         summary: "Open the scientific analysis wizard for the selected data sheet.",
@@ -123,7 +123,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.changeGraphType.open",
-        label: "Open Change Graph Type Dialog",
+        label: "Change Graph Type",
         shortcut: "Cmd+Shift+G",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
         summary: "Open the dialog to switch chart style or summary error bars.",
@@ -132,7 +132,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.clonePipeline.open",
-        label: "Open Clone Analysis Pipeline Wizard",
+        label: "Clone Analysis Pipeline",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional SheetId\"}",
         summary: "Open the wizard to clone a sheet and its downstream pipeline.",
@@ -177,7 +177,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.rulers.toggle",
-        label: "Toggle Canvas Physical Rulers",
+        label: "Toggle Canvas Rulers",
         shortcut: "",
         params_doc: "{\"unit\":\"optional pt|in|mm\",\"visible\":\"optional bool\"}",
         summary: "Toggle physical pt/in/mm rulers around the graph and layout canvas.",
@@ -249,7 +249,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.split.toggle",
-        label: "Toggle Split Data + Graph Workspace",
+        label: "Toggle Split Workspace",
         shortcut: "Cmd+\\",
         params_doc: "{\"enabled\":\"optional bool\",\"ratio\":\"optional 0.2..0.8\",\"primary_sheet_id\":\"optional SheetId\",\"secondary_sheet_id\":\"optional SheetId\"}",
         summary: "Show or resize a side-by-side split view of two sheets.",
@@ -258,7 +258,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.brush.point",
-        label: "Brush Data Cell / Plotted Point",
+        label: "Brush Point",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"SheetId\",\"row\":0,\"col\":0,\"subcol\":0,\"clear\":\"optional bool\"}",
         summary: "Highlight a data cell and its corresponding plotted point across panes.",
@@ -267,7 +267,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.result.copyMethodsReport",
-        label: "Copy Methods & Statistical Reporting",
+        label: "Copy Methods Report",
         shortcut: "",
         params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\",\"format\":\"optional plain|markdown|latex\"}",
         summary: "Copy reproducible statistical methods text for a result sheet.",
@@ -276,7 +276,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.result.applyRemediation",
-        label: "Diagnostic Remediation Disabled (Diagnostics-Only)",
+        label: "Diagnostic Remediation (Disabled)",
         shortcut: "",
         params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\"}",
         summary: "Deprecated under diagnostics-only policy; does not create sibling analyses or mutate the project.",
@@ -285,7 +285,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.result.inspectDiagnostics",
-        label: "Inspect Result Diagnostic Tabs",
+        label: "Inspect Diagnostics",
         shortcut: "",
         params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\",\"tab_id\":\"optional string\"}",
         summary: "Switch to the Diagnostics, Normal Q-Q, Residuals, Covariance, or Log-Minus-Log tab on the same ResultSheet.",
@@ -294,7 +294,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.canvas.applyPreset",
-        label: "Apply Journal / Presentation Canvas Preset",
+        label: "Canvas Preset",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional SheetId\",\"preset\":\"SingleColumn88mm|ColumnAndHalf130mm|DoubleColumn180mm|FullPagePortrait|Slide16x9|PosterPanel\",\"resize_mode\":\"KeepTypographyPt|ProportionalScale\"}",
         summary: "Resize a graph or layout sheet to a publication or slide preset.",
@@ -303,7 +303,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.canvas.preflight",
-        label: "Run Publication Preflight Check",
+        label: "Publication Preflight",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional SheetId\"}",
         summary: "Audit figure typography, contrast, clipping, and print dimensions.",
@@ -312,7 +312,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.previewFilter.set",
-        label: "Set Viewport Color-Vision / Grayscale Preview Filter",
+        label: "Color Vision Preview",
         shortcut: "",
         params_doc: "{\"filter\":\"normal|deuteranopia|protanopia|tritanopia|grayscale\"}",
         summary: "Simulate color-vision deficiency or grayscale printing on the canvas.",
@@ -330,7 +330,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.grid.excludeWithReason",
-        label: "Exclude Selection with Auditable Reason",
+        label: "Exclude with Reason",
         shortcut: "Cmd+Shift+E",
         params_doc: "{\"sheet_id\":\"optional SheetId\",\"reason_tag\":\"optional string\",\"note\":\"optional string\"}",
         summary: "Mark selected cells as excluded with a structured reason tag and note.",
@@ -393,7 +393,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.table.randomizeGroups",
-        label: "Randomize Subjects to Groups Dialog",
+        label: "Randomize Groups",
         shortcut: "",
         params_doc: "{\"groups\":\"optional list\",\"subject_count\":\"optional usize\",\"scheme\":\"complete_balanced|permuted_block\",\"seed\":\"optional u64\"}",
         summary: "Open the Randomize Subjects to Groups dialog for complete balanced or permuted-block assignment.",
@@ -402,7 +402,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.table.randomSampleRows",
-        label: "Random Sample Rows Dialog",
+        label: "Sample Rows",
         shortcut: "",
         params_doc: "{\"source_sheet_id\":\"optional SheetId\",\"sample_size\":\"optional usize\",\"seed\":\"optional u64\",\"stratify_column\":\"optional usize\"}",
         summary: "Open the Random Sample Rows dialog for simple or stratified subsampling without replacement.",
@@ -411,7 +411,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.table.simulateDistributions",
-        label: "Simulate Distributions Dialog",
+        label: "Simulate Distributions",
         shortcut: "",
         params_doc: "{\"n_rows\":\"optional usize\",\"seed\":\"optional u64\",\"columns\":\"optional array\"}",
         summary: "Open the Simulate Distributions dialog to generate Uniform, Gaussian, LogNormal, Binomial, Poisson, or Exponential data.",
@@ -429,7 +429,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.result.appendClusterColumn",
-        label: "Append Cluster Column to Source Table",
+        label: "Append Cluster Column",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional ResultSheetId\",\"column_title\":\"optional string\"}",
         summary: "Read k-means cluster assignments from a Clustering ResultSheet and append/update a Categorical Cluster column on the source MultipleVariables table.",
@@ -573,7 +573,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.clipboard.copyForSlides",
-        label: "Copy for Slides & Documents (Deprecated)",
+        label: "Copy for Slides (Deprecated)",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId|LayoutSheetId\",\"dpi\":\"optional u16 (72..=1200, default 300)\"}",
         summary: "Deprecated alias for ordinary figure Copy (`edit.copy`). Copies a graph or layout figure at the requested DPI (default 300) without raw SVG XML plain-text fallback.",
@@ -591,7 +591,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.export.tableCsv.open",
-        label: "CSV Table",
+        label: "Export Data Table (CSV)",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional DataSheetId\"}",
         summary: "Open CSV Export Options for the active data table (delimiter and decimal separator).",
@@ -600,7 +600,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.export.resultsCsv.open",
-        label: "CSV Results",
+        label: "Export Results (CSV)",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional ResultSheetId\"}",
         summary: "Open CSV Export Options for the active result sheet (all tabs tidy or single tab, delimiter, decimal separator).",

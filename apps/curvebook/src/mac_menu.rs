@@ -889,7 +889,7 @@ mod tests {
 
         let chrome = rt.window(wid)?.chrome_state();
         let file_sec = chrome.sections.iter().find(|s| s.menu_key == "menu.file").ok_or("missing menu.file")?;
-        assert!(file_sec.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.localized_label == "Export Figure"));
+        assert!(file_sec.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.localized_label == "Figure"));
         for removed in ["export.pdf", "export.png", "export.svg", "export.tiff"] {
             assert!(!file_sec.items.iter().any(|i| i.command_id == removed), "File menu must not expose duplicate per-format command `{removed}`");
         }
@@ -938,7 +938,7 @@ mod tests {
             let mut mac_host = MacNativeMenuHost::new();
             mac_host.sync_from_chrome(&chrome)?;
             let mac_file = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.file").ok_or("missing macOS menu.file")?;
-            assert!(mac_file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.label == "Export Figure"));
+            assert!(mac_file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.label == "Figure"));
             for removed in ["export.pdf", "export.png", "export.svg", "export.tiff"] {
                 assert!(!mac_file.items.iter().any(|i| i.command_id == removed), "macOS File menu still exposes `{removed}`");
             }
