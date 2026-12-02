@@ -770,6 +770,21 @@ pub fn render_trailing_studio(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> TrailingStudioFrameReport {
+    let mut local_cache = crate::egui_shell::ExcludedCellCountCache::default();
+    render_trailing_studio_with_cache(ui, app, state, &mut local_cache, ctx_in, meta, intents)
+}
+
+/// Render the `280 pt -> 36 pt` 7-context Trailing Studio Dock using the shared per-sheet
+/// [`crate::egui_shell::ExcludedCellCountCache`] owned by [`crate::egui_shell::EguiShellViewState`].
+pub(crate) fn render_trailing_studio_with_cache(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    state: &mut TrailingStudioEguiState,
+    excluded_cache: &mut crate::egui_shell::ExcludedCellCountCache,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> TrailingStudioFrameReport {
     set_studio_snap_enabled(ui.ctx(), state.snap_enabled);
     set_studio_table_decimals(ui.ctx(), state.table_decimals);
     let surface = resolve_studio_surface(app);
@@ -1050,7 +1065,7 @@ pub fn render_trailing_studio(
                             }
                             StudioContextSurface::TableSelection => {
                                 let ds = active_id.and_then(|id| doc.data_sheet(id));
-                                render_table_selection_studio(ui, app, ds, state, ctx_in, meta, intents);
+                                render_table_selection_studio(ui, app, ds, state, excluded_cache, ctx_in, meta, intents);
                             }
                             StudioContextSurface::MetadataHooks => {
                                 if let Some(info) = active_id.and_then(|id| doc.info_sheet(id)) {

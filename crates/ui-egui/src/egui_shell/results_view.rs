@@ -1,9 +1,11 @@
 //! Native `egui` multi-tab reactive `ResultSheet` viewer (`docs/planning/gui-layout-spec.md` §8.10, `R15.3`).
 
 use curvebook_math::SafeClamp;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use curvebook_doc::{AnalysisKind, CiBound, PValueFormat, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId};
+use curvebook_doc::{
+    AnalysisKind, CiBound, PValueFormat, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, resolve_result_excluded_cell_count,
+};
 use curvebook_palette::lerp_oklab;
 use egui::{Color32, CornerRadius, FontId, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
@@ -15,7 +17,9 @@ use crate::egui_shell::ui_kit::{
     ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, ghost_action_button, paint_dashed_rect_stroke,
     show_tooltip, show_tooltip_for_control, underline_tab_button,
 };
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, color32_to_rgba8, rgba8_to_color32};
+use crate::egui_shell::{
+    ExcludedCellCountCache, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, color32_to_rgba8, rgba8_to_color32,
+};
 use crate::i18n::tr_or_fallback;
 use crate::inspect::ZLayer;
 use crate::tr;
@@ -418,7 +422,7 @@ pub fn render_results_view_for_sheet(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> ResultsViewFrameReport {
-    render_results_view_for_sheet_with_options(ui, app, sheet_id, state, tokens, enabled, true, false, meta, intents)
+    render_results_view_for_sheet_with_options(ui, app, sheet_id, state, None, tokens, enabled, true, false, meta, intents)
 }
 
 /// Render a specific [`curvebook_doc::ResultSheet`] with explicit `pane_focused` and CenterStage banner coordination.
@@ -428,6 +432,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
     app: &UiApp,
     sheet_id: Option<&SheetId>,
     state: &mut ResultsViewEguiState,
+    excluded_cache: Option<&mut ExcludedCellCountCache>,
     tokens: &Tokens,
     enabled: bool,
     pane_focused: bool,
@@ -738,7 +743,9 @@ pub(super) fn render_results_view_for_sheet_with_options(
         ui.painter().rect_filled(body_rect, CornerRadius::ZERO, tokens.surface_bg);
 
         let plot_ready_tab = rs.tabs.get(active_idx).filter(|tab| ResultTabCategory::for_kind(tab.kind) == ResultTabCategory::PlotReadyMatrix);
-        render_result_links_and_tab_bar(ui, app, rs, plot_ready_tab, state, tokens, enabled, meta, intents);
+        let mut fallback_cache = ExcludedCellCountCache::default();
+        let cache = excluded_cache.unwrap_or(&mut fallback_cache);
+        render_result_links_and_tab_bar(ui, app, rs, plot_ready_tab, state, cache, tokens, enabled, meta, intents);
 
         if rs.is_imported() {
             render_imported_result_banner(ui, rs, tokens, enabled, meta, intents);
@@ -961,6 +968,50 @@ pub fn resolve_linked_source_sheets(doc: &curvebook_doc::ProjectDocument, rs: &R
     out
 }
 
+/// Resolve `(scoped, whole_source)` excluded source-cell counts for `rs` (`R10.54`).
+///
+/// Performs a cycle-safe BFS over [`resolve_linked_source_sheets`] so chained
+/// `DataSheet -> ResultSheet -> ResultSheet` pipelines and multi-source analyses
+/// aggregate excluded counts across every upstream `DataSheet` without double-counting.
+#[must_use]
+pub fn resolve_result_excluded_counts(
+    doc: &curvebook_doc::ProjectDocument,
+    rs: &ResultSheet,
+    mutation_seq: u64,
+    cache: &mut ExcludedCellCountCache,
+) -> (usize, usize) {
+    let mut visited_results = BTreeSet::new();
+    visited_results.insert(rs.id.clone());
+    let mut queue = VecDeque::new();
+    queue.push_back(rs);
+
+    let mut per_data_sheet_scoped: BTreeMap<SheetId, usize> = BTreeMap::new();
+    let mut whole_source_by_sheet: BTreeMap<SheetId, usize> = BTreeMap::new();
+
+    while let Some(curr_rs) = queue.pop_front() {
+        for src_id in resolve_linked_source_sheets(doc, curr_rs) {
+            if let Some(ds) = doc.data_sheet(&src_id) {
+                let ds_whole = cache.data_sheet_excluded_count(doc, mutation_seq, &ds.id);
+                whole_source_by_sheet.insert(ds.id.clone(), ds_whole);
+                let ds_scoped = if curr_rs.analysis.source_sheet_id.as_ref() == Some(&ds.id) {
+                    resolve_result_excluded_cell_count(ds, curr_rs)
+                } else {
+                    ds_whole
+                };
+                per_data_sheet_scoped.entry(ds.id.clone()).and_modify(|existing| *existing = (*existing).max(ds_scoped)).or_insert(ds_scoped);
+            } else if let Some(up_rs) = doc.result_sheet(&src_id)
+                && visited_results.insert(up_rs.id.clone())
+            {
+                queue.push_back(up_rs);
+            }
+        }
+    }
+
+    let scoped = per_data_sheet_scoped.values().copied().sum();
+    let whole_source = whole_source_by_sheet.values().copied().sum();
+    (scoped, whole_source)
+}
+
 /// Resolve ordered, deduplicated linked graphs for `rs` (`R10.41`).
 ///
 /// Includes graphs that plot `rs` directly, graphs that carry an overlay/bracket/CLD/annotation/hook
@@ -1160,6 +1211,7 @@ fn render_result_links_and_tab_bar(
     rs: &ResultSheet,
     plot_ready_tab: Option<&ResultTab>,
     state: &mut ResultsViewEguiState,
+    excluded_cache: &mut ExcludedCellCountCache,
     tokens: &Tokens,
     enabled: bool,
     meta: &mut FrameInspectMeta,
@@ -1169,6 +1221,7 @@ fn render_result_links_and_tab_bar(
     let locale = app.locale.as_str();
     let linked_sources = resolve_linked_source_sheets(doc, rs);
     let linked_graphs = resolve_linked_graphs(doc, rs);
+    let (scoped_excluded, whole_source_excluded) = resolve_result_excluded_counts(doc, rs, app.mutation_seq(), excluded_cache);
 
     if (!enabled || linked_sources.len() <= 1) && state.source_picker_open_sheet.as_ref() == Some(&rs.id) {
         state.source_picker_open_sheet = None;
@@ -1176,7 +1229,7 @@ fn render_result_links_and_tab_bar(
     if (!enabled || linked_graphs.len() <= 1) && state.graph_picker_open_sheet.as_ref() == Some(&rs.id) {
         state.graph_picker_open_sheet = None;
     }
-    if linked_sources.is_empty() && linked_graphs.is_empty() && plot_ready_tab.is_none() {
+    if linked_sources.is_empty() && linked_graphs.is_empty() && plot_ready_tab.is_none() && scoped_excluded == 0 {
         return;
     }
 
@@ -1202,7 +1255,7 @@ fn render_result_links_and_tab_bar(
     let graph_lbl = tr(locale, "results.view_graph");
     let new_graph_lbl = tr_or_fallback(locale, "results.new_graph_from_tab", "New Graph from Tab");
 
-    let has_left = !linked_sources.is_empty() || !linked_graphs.is_empty();
+    let has_left = !linked_sources.is_empty() || !linked_graphs.is_empty() || scoped_excluded > 0;
     let min_elided_slot = m.min_hit_target_pt + m.space_lg;
     let right_desired = plot_ready_tab.map_or(0.0, |_| measure_ghost_w(ui.ctx(), new_graph_lbl));
     let right_w = if plot_ready_tab.is_none() {
@@ -1224,8 +1277,20 @@ fn render_result_links_and_tab_bar(
         let graph_open = state.graph_picker_open_sheet.as_ref() == Some(&rs.id);
         let src_nat = if linked_sources.is_empty() { 0.0 } else { measure_ghost_w(ui.ctx(), src_lbl) };
         let graph_nat = if linked_graphs.is_empty() { 0.0 } else { measure_ghost_w(ui.ctx(), graph_lbl) };
-        let both_overflow = !linked_sources.is_empty() && !linked_graphs.is_empty() && src_nat + gap + graph_nat > left_rect.width();
-        let slot_cap = if both_overflow { ((left_rect.width() - gap) * 0.5).max(min_elided_slot).min(left_rect.width()) } else { left_rect.width() };
+        let pill_title = tr(locale, "results.excluded_source_cells");
+        let pill_label = if scoped_excluded > 0 { format!("{pill_title}: {scoped_excluded}") } else { String::new() };
+        let pill_font = FontId::proportional(m.font_ui_small_pt);
+        let pill_pad_x = m.space_sm;
+        let pill_nat = if scoped_excluded > 0 {
+            let g = ui.ctx().fonts_mut(|f| f.layout_no_wrap(pill_label.clone(), pill_font.clone(), tokens.text_primary));
+            g.size().x + pill_pad_x * 2.0
+        } else {
+            0.0
+        };
+        let pill_reserve = if scoped_excluded > 0 { pill_nat.min((left_rect.width() * 0.45).max(min_elided_slot)) + gap } else { 0.0 };
+        let buttons_budget = (left_rect.width() - pill_reserve).max(min_elided_slot);
+        let both_overflow = !linked_sources.is_empty() && !linked_graphs.is_empty() && src_nat + gap + graph_nat > buttons_budget;
+        let slot_cap = if both_overflow { ((buttons_budget - gap) * 0.5).max(min_elided_slot).min(buttons_budget) } else { buttons_budget };
 
         let mut cursor_x = left_rect.left();
         if !linked_sources.is_empty() {
@@ -1260,6 +1325,50 @@ fn render_result_links_and_tab_bar(
                 } else {
                     state.source_picker_open_sheet = (!src_open).then(|| rs.id.clone());
                 }
+            }
+        }
+
+        if scoped_excluded > 0 {
+            let rem_for_pill = (left_rect.right() - cursor_x).max(0.0);
+            let pill_w = pill_nat.min(rem_for_pill);
+            if pill_w >= 24.0 {
+                let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(pill_label.clone(), pill_font, tokens.text_primary));
+                let pill_h = (galley.size().y + m.space_xs).max(20.0).min((left_rect.height() - 4.0).max(16.0));
+                let pill_rect = Rect::from_min_size(pos2(cursor_x, left_rect.center().y - pill_h * 0.5), vec2(pill_w, pill_h));
+                let pill_resp = ui.interact(pill_rect, Id::unique(("result.excluded_source_indicator", rs.id.as_str())), Sense::hover());
+                let rounding = CornerRadius::same(((pill_h * 0.5).round() as u8).clamp_or_lo(4, 12));
+                ui.painter().rect_filled(pill_rect, rounding, tokens.surface_recessed);
+                ui.painter().rect_stroke(pill_rect, rounding, Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
+                let text_pos = pos2(pill_rect.left() + pill_pad_x, pill_rect.center().y - galley.size().y * 0.5);
+                ui.painter().with_clip_rect(pill_rect.shrink2(vec2(pill_pad_x * 0.5, 0.0))).galley(text_pos, galley, tokens.text_primary);
+                let base_tip = tr(locale, "results.excluded_source_tooltip");
+                let tip_summary = if whole_source_excluded != scoped_excluded {
+                    format!("{base_tip}\n{}: {whole_source_excluded}", tr(locale, "results.excluded_source_table_total"))
+                } else {
+                    base_tip.to_owned()
+                };
+                let _ = show_tooltip(
+                    &pill_resp,
+                    tokens,
+                    TooltipSpec { title: pill_title, shortcut: None, summary: Some(&tip_summary), disabled_reason: None },
+                );
+                meta.record_response(
+                    ui,
+                    &pill_resp,
+                    FrameInspectEntryInput {
+                        widget_id: "result.excluded_source_indicator",
+                        role: "status",
+                        label: &pill_label,
+                        command_id: None,
+                        value: Some(json!({ "scoped": scoped_excluded, "whole_source": whole_source_excluded })),
+                        enabled: true,
+                        disabled_reason: None,
+                        z_layer: ZLayer::Workspace,
+                        ellipsized: pill_w + 0.5 < pill_nat,
+                        full_label: (pill_w + 0.5 < pill_nat).then_some(pill_label.as_str()),
+                    },
+                );
+                cursor_x = pill_rect.right() + gap;
             }
         }
 
@@ -3680,8 +3789,19 @@ mod tests {
             },
             |ui| {
                 meta.begin_pass(ui.ctx());
-                let rep =
-                    render_results_view_for_sheet_with_options(ui, &app, Some(&rs_id), &mut rv, &tokens, true, false, false, &mut meta, &mut intents);
+                let rep = render_results_view_for_sheet_with_options(
+                    ui,
+                    &app,
+                    Some(&rs_id),
+                    &mut rv,
+                    None,
+                    &tokens,
+                    true,
+                    false,
+                    false,
+                    &mut meta,
+                    &mut intents,
+                );
                 assert_eq!(rep.active_tab_index, 0, "unfocused pane must ignore Ctrl+PageDown");
             },
         );
@@ -3709,8 +3829,19 @@ mod tests {
             |ui| {
                 meta = FrameInspectMeta::new();
                 meta.begin_pass(ui.ctx());
-                let _ =
-                    render_results_view_for_sheet_with_options(ui, &app, Some(&rs_id), &mut rv, &tokens, true, true, false, &mut meta, &mut intents2);
+                let _ = render_results_view_for_sheet_with_options(
+                    ui,
+                    &app,
+                    Some(&rs_id),
+                    &mut rv,
+                    None,
+                    &tokens,
+                    true,
+                    true,
+                    false,
+                    &mut meta,
+                    &mut intents2,
+                );
             },
         );
         out2.textures_delta.clear();

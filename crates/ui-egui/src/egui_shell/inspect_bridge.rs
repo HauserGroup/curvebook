@@ -39,7 +39,7 @@ use crate::egui_shell::stats_modals::{
 };
 use crate::egui_shell::status_footer::{StatusFooterContext, render_status_footer};
 use crate::egui_shell::top_chrome::{TopChromeContext, render_top_chrome};
-use crate::egui_shell::trailing_studio::{TrailingStudioContext, render_trailing_studio};
+use crate::egui_shell::trailing_studio::{TrailingStudioContext, render_trailing_studio_with_cache};
 use crate::egui_shell::transform_modals::{is_transform_edit_dialog_active, render_exclude_with_reason_modal, render_transform_modal};
 use crate::egui_shell::{
     EguiShellViewState, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, ShellLayoutInput, Tokens, UiIntent, UiIntentOutcome,
@@ -3242,10 +3242,11 @@ pub fn render_egui_shell_frame_with_host(
     };
     let (selected_panel_index, selected_graph_annotation) = inspector_canvas_view.selection_for_sheet(inspector_target_sheet);
 
-    let trail_rep = render_trailing_studio(
+    let trail_rep = render_trailing_studio_with_cache(
         ui,
         app,
         &mut views.trailing_studio,
+        &mut views.excluded_cell_counts,
         TrailingStudioContext {
             tokens: &tokens,
             layout,

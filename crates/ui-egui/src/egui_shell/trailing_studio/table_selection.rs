@@ -1,12 +1,15 @@
 //! Structured Table & Selection studio surface.
 
 use curvebook_doc::{DataSheet, ProjectDocument, SheetId};
-use egui::Vec2;
+use curvebook_math::SafeClamp;
+use egui::{CornerRadius, FontId, Sense, Stroke, StrokeKind, Vec2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
+use crate::egui_shell::ui_kit::{TooltipSpec, show_tooltip};
+use crate::egui_shell::{ExcludedCellCountCache, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, widgets};
 use crate::i18n::tr;
+use crate::inspect::ZLayer;
 
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
 use super::{TrailingStudioContext, TrailingStudioEguiState};
@@ -15,11 +18,13 @@ fn find_downstream_graph_for_data(doc: &ProjectDocument, ds_id: &SheetId) -> Opt
     doc.graph_sheets.iter().find(|g| &g.spec.primary_source_sheet_id == ds_id).map(|g| g.id.clone())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_table_selection_studio(
     ui: &mut egui::Ui,
     app: &UiApp,
     ds: Option<&DataSheet>,
     state: &mut TrailingStudioEguiState,
+    excluded_cache: &mut ExcludedCellCountCache,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -58,6 +63,52 @@ pub(super) fn render_table_selection_studio(
     );
     if ds.frozen {
         ui.label(egui::RichText::new("Frozen (read-only)").size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+    }
+
+    let excluded_count = excluded_cache.data_sheet_excluded_count(doc, app.mutation_seq(), &ds.id);
+    if excluded_count > 0 {
+        ui.add_space(4.0);
+        let m = tokens.metrics;
+        let pill_title = tr(tokens.locale, "inspector.table.excluded_cells");
+        let pill_label = format!("{pill_title}: {excluded_count}");
+        let font = FontId::proportional(m.font_ui_small_pt);
+        let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(pill_label.clone(), font, tokens.text_primary));
+        let pad_x = m.space_sm;
+        let pad_y = (m.space_xs * 0.5).max(2.0);
+        let pill_w = (galley.size().x + pad_x * 2.0).min(ui.available_width().max(40.0));
+        let pill_h = (galley.size().y + pad_y * 2.0).max(20.0);
+        let (pill_rect, pill_resp) = ui.allocate_exact_size(vec2(pill_w, pill_h), Sense::hover());
+        let rounding = CornerRadius::same(((pill_h * 0.5).round() as u8).clamp_or_lo(4, 12));
+        ui.painter().rect_filled(pill_rect, rounding, tokens.surface_recessed);
+        ui.painter().rect_stroke(pill_rect, rounding, Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
+        let text_pos = egui::pos2(pill_rect.left() + pad_x, pill_rect.center().y - galley.size().y * 0.5);
+        ui.painter().with_clip_rect(pill_rect.shrink2(vec2(pad_x * 0.5, 0.0))).galley(text_pos, galley, tokens.text_primary);
+        let _ = show_tooltip(
+            &pill_resp,
+            tokens,
+            TooltipSpec {
+                title: pill_title,
+                shortcut: None,
+                summary: Some(tr(tokens.locale, "inspector.table.excluded_cells_tooltip")),
+                disabled_reason: None,
+            },
+        );
+        meta.record_response(
+            ui,
+            &pill_resp,
+            FrameInspectEntryInput {
+                widget_id: "inspector.table.excluded_count_indicator",
+                role: "status",
+                label: &pill_label,
+                command_id: None,
+                value: Some(json!(excluded_count)),
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
     }
 
     ui.add_space(4.0);

@@ -227,3 +227,198 @@ fn subcolumn_headers_and_biological_unit_badges_cover_nested_and_xy() {
         assert_eq!(biological_unit_label(&arch, col).as_deref(), badge);
     }
 }
+
+#[test]
+fn excluded_source_indicator_parity_across_result_sheet_table_inspector_and_undo_redo() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable};
+    use curvebook_ui_egui::UiApp;
+    use curvebook_ui_egui::interaction::ViewportMetrics;
+
+    use crate::common::make_shell_driver;
+
+    // Build a 3-column table (A, B, C) with 4 rows each.
+    let mut tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    for (col_idx, (title, vals)) in
+        [("Ctrl", [10.0, 11.0, 12.0, 13.0]), ("Tx", [20.0, 21.0, 22.0, 23.0]), ("Extra", [30.0, 31.0, 32.0, 33.0])].into_iter().enumerate()
+    {
+        tbl.data_sets[col_idx].title = String::from(title);
+        for (row_idx, val) in vals.into_iter().enumerate() {
+            tbl.data_sets[col_idx].cells[row_idx][0] = Cell::number(val);
+        }
+    }
+    let ds_id = SheetId::new("col-ind");
+    let mut doc = ProjectDocument::new("Excluded Indicator Parity").unwrap();
+    doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Groups", TableArchetype::Column(tbl)).unwrap()).unwrap();
+    doc.active_sheet_id = Some(ds_id.clone());
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    // Run TwoGroupComparison (analyzes columns 0 and 1 by default; ignores column 2).
+    let _ = app.execute_command("analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": "unpaired_t" })).unwrap();
+    let res_id = app.document().result_sheets[0].id.clone();
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+
+    // 1. Absent when 0 excluded on both Result sheet and Table Inspector.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": res_id.as_str() })).unwrap();
+    driver.run_settled();
+    assert!(
+        driver.frame_meta().find_by_widget_id("result.excluded_source_indicator").is_none(),
+        "result pill must be hidden when 0 cells are excluded"
+    );
+
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": ds_id.as_str() })).unwrap();
+    driver.run_settled();
+    assert!(
+        driver.frame_meta().find_by_widget_id("inspector.table.excluded_count_indicator").is_none(),
+        "table inspector pill must be hidden when 0 cells are excluded"
+    );
+
+    // 2. Exclusion outside analyzed columns (column 2): shows on Table Inspector ONLY, hidden on Result sheet.
+    driver
+        .state_mut()
+        .app
+        .execute_command(
+            "table.excludeCells",
+            json!({ "sheet_id": ds_id.as_str(), "cells": [{ "row": 0, "col": 2, "subcol": 0 }], "excluded": true }),
+        )
+        .unwrap();
+    driver.run_settled();
+    let insp_pill = driver
+        .frame_meta()
+        .find_by_widget_id("inspector.table.excluded_count_indicator")
+        .expect("table inspector pill must appear when any table cell is excluded");
+    assert_eq!(insp_pill.value, Some(json!(1)));
+
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": res_id.as_str() })).unwrap();
+    driver.run_settled();
+    assert!(
+        driver.frame_meta().find_by_widget_id("result.excluded_source_indicator").is_none(),
+        "result pill must remain hidden when exclusion is outside analyzed columns"
+    );
+
+    // 3. Exclude a cell inside analyzed column 0: Result pill appears with scoped=1, whole_source=2.
+    driver
+        .state_mut()
+        .app
+        .execute_command(
+            "table.excludeCells",
+            json!({ "sheet_id": ds_id.as_str(), "cells": [{ "row": 1, "col": 0, "subcol": 0 }], "excluded": true }),
+        )
+        .unwrap();
+    driver.run_settled();
+    let res_pill =
+        driver.frame_meta().find_by_widget_id("result.excluded_source_indicator").expect("result pill must appear when analyzed cell is excluded");
+    assert_eq!(res_pill.value, Some(json!({ "scoped": 1, "whole_source": 2 })));
+    assert!(res_pill.label.contains("1"));
+
+    // Table Inspector pill reflects whole-table total (2) via the shared cache.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": ds_id.as_str() })).unwrap();
+    driver.run_settled();
+    let insp_pill_2 = driver
+        .frame_meta()
+        .find_by_widget_id("inspector.table.excluded_count_indicator")
+        .expect("table inspector pill must show whole-table count 2");
+    assert_eq!(insp_pill_2.value, Some(json!(2)));
+    assert_eq!(driver.state().views.excluded_cell_counts.per_sheet.get(&ds_id), Some(&2));
+
+    // 4. Undo/Redo refreshes the shared cache cleanly.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": res_id.as_str() })).unwrap();
+    driver.state_mut().app.execute_command("edit.undo", json!({})).unwrap();
+    driver.run_settled();
+    assert!(
+        driver.frame_meta().find_by_widget_id("result.excluded_source_indicator").is_none(),
+        "result pill must clear after undoing analyzed-column exclusion"
+    );
+    assert_eq!(driver.state().views.excluded_cell_counts.per_sheet.get(&ds_id), Some(&1));
+
+    driver.state_mut().app.execute_command("edit.redo", json!({})).unwrap();
+    driver.run_settled();
+    let res_pill_redo = driver
+        .frame_meta()
+        .find_by_widget_id("result.excluded_source_indicator")
+        .expect("result pill must reappear after redoing analyzed-column exclusion");
+    assert_eq!(res_pill_redo.value, Some(json!({ "scoped": 1, "whole_source": 2 })));
+
+    // 5. Restore all excluded cells: both pills clear.
+    driver
+        .state_mut()
+        .app
+        .execute_command(
+            "table.excludeCells",
+            json!({
+                "sheet_id": ds_id.as_str(),
+                "cells": [{ "row": 0, "col": 2, "subcol": 0 }, { "row": 1, "col": 0, "subcol": 0 }],
+                "excluded": false
+            }),
+        )
+        .unwrap();
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("result.excluded_source_indicator").is_none());
+
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": ds_id.as_str() })).unwrap();
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("inspector.table.excluded_count_indicator").is_none());
+}
+
+#[test]
+fn excluded_source_indicator_traces_chained_and_multi_source_pipelines() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, HookSource, NormalizeAnchor, TransformAnalysisSpec};
+    use curvebook_ui_egui::UiApp;
+    use curvebook_ui_egui::interaction::ViewportMetrics;
+
+    use crate::common::make_shell_driver;
+
+    // 1. Chained pipeline: DataSheet (1 excluded cell) -> Transform ResultSheet -> DescriptiveStats ResultSheet.
+    let mut tbl1 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    for c in 0..2 {
+        for r in 0..4 {
+            tbl1.data_sets[c].cells[r][0] = Cell::number(((c + 1) * 10 + r) as f64);
+        }
+    }
+    tbl1.data_sets[0].cells[0][0] = Cell::excluded_number(10.0);
+
+    // Second source DataSheet (2 excluded cells) for multi-source hooked reference.
+    let mut tbl2 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
+    tbl2.data_sets[0].cells[0][0] = Cell::excluded_number(100.0);
+    tbl2.data_sets[0].cells[1][0] = Cell::excluded_number(200.0);
+    tbl2.data_sets[0].cells[2][0] = Cell::number(300.0);
+
+    let ds1_id = SheetId::new("ds-chain-1");
+    let ds2_id = SheetId::new("ds-hook-2");
+    let mut doc = ProjectDocument::new("Chained & Multi-Source Exclusions").unwrap();
+    doc.add_data_sheet(DataSheet::new(ds1_id.clone(), "Primary", TableArchetype::Column(tbl1)).unwrap()).unwrap();
+    doc.add_data_sheet(DataSheet::new(ds2_id.clone(), "Reference", TableArchetype::Column(tbl2)).unwrap()).unwrap();
+
+    // Result 1: Transform on ds1 with a hooked anchor referencing ds2 (multi-source!).
+    let rs1_spec = AnalysisSpec::new(
+        "res-chain-1",
+        ds1_id.clone(),
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::FixedValue(0.0),
+            hundred_anchor: NormalizeAnchor::Hooked(HookSource::ColumnTitleValue { data_sheet_id: ds2_id.clone(), data_set_index: 0 }),
+            output_percent: true,
+            per_data_set: true,
+        }),
+    )
+    .unwrap();
+    let rs1 = ResultSheet::new(rs1_spec).unwrap();
+    let rs1_id = rs1.id.clone();
+    doc.add_result_sheet(rs1).unwrap();
+
+    // Result 2: Downstream analysis chained onto Result 1 (DataSheet -> ResultSheet -> ResultSheet).
+    let rs2_spec = AnalysisSpec::new("res-chain-2", rs1_id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let rs2 = ResultSheet::new(rs2_spec).unwrap();
+    let rs2_id = rs2.id.clone();
+    doc.add_result_sheet(rs2).unwrap();
+
+    doc.active_sheet_id = Some(rs2_id.clone());
+
+    let app = UiApp::from_session(Session::from_document(doc));
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+    driver.run_settled();
+
+    // Chained downstream ResultSheet must trace through rs1 to both ds1 (1 excluded) and ds2 (2 excluded) => total 3.
+    let pill = driver.frame_meta().find_by_widget_id("result.excluded_source_indicator").expect("chained multi-source result pill must appear");
+    assert_eq!(pill.value, Some(json!({ "scoped": 3, "whole_source": 3 })));
+    assert!(pill.label.contains("3"));
+}
