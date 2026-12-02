@@ -36,11 +36,19 @@ fn assert_rtl_and_non_latin_scripts() {
     assert!(has_hebrew(locale_display_name("he")));
     assert!(!is_draft_translation_locale("en"));
     assert!(!is_draft_translation_locale("en-US"));
+    assert!(!is_draft_translation_locale("es"));
+    assert!(!is_draft_translation_locale("es-ES"));
     assert_eq!(locale_picker_label("en"), "English (en)");
+    assert_eq!(locale_picker_label("es"), "Español (es)");
     for &loc in &LOCALES[1..] {
-        assert!(is_draft_translation_locale(loc), "expected `{loc}` to be marked as draft translation");
         let picker_lbl = locale_picker_label(loc);
-        assert_eq!(picker_lbl, format!("{} ({loc}) [Draft]", locale_display_name(loc)));
+        if loc == "es" {
+            assert!(!is_draft_translation_locale(loc), "expected `{loc}` to be marked as reviewed");
+            assert_eq!(picker_lbl, format!("{} ({loc})", locale_display_name(loc)));
+        } else {
+            assert!(is_draft_translation_locale(loc), "expected `{loc}` to be marked as draft translation");
+            assert_eq!(picker_lbl, format!("{} ({loc}) [Draft]", locale_display_name(loc)));
+        }
     }
 
     for key in all_keys() {
@@ -489,7 +497,7 @@ fn beta_active_locales_excludes_rtl_and_falls_back_saved_rtl_prefs_to_english() 
     assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
     assert_eq!(BETA_ACTIVE_LOCALES, &LOCALES[..15]);
     assert!(BETA_ACTIVE_LOCALES.iter().all(|loc| !is_rtl_locale(loc)));
-    assert_eq!(BETA_ACTIVE_LOCALES.iter().filter(|loc| is_draft_translation_locale(loc)).count(), 14);
+    assert_eq!(BETA_ACTIVE_LOCALES.iter().filter(|loc| is_draft_translation_locale(loc)).count(), 13);
 
     for rtl_tag in ["ar", "ar-EG", "he", "he-IL", "iw", "iw-IL", "fa", "fa-IR", "ur", "ur-PK"] {
         assert!(!is_beta_active_locale(rtl_tag), "{rtl_tag} must not be Beta-active");

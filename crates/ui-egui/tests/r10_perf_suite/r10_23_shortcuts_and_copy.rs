@@ -265,8 +265,12 @@ fn r10_23_language_picker_marks_non_english_locales_as_draft_human_path() -> Tes
     }
     assert_eq!((seen_labels.len(), seen_labels.get(&0).map(String::as_str), is_draft_translation_locale("en")), (17, Some("English (en)"), false));
     for (idx, &loc) in LOCALES.iter().enumerate().skip(1) {
-        let expected = format!("{} ({loc}) [Draft]", locale_display_name(loc));
-        assert!(is_draft_translation_locale(loc) && locale_picker_label(loc) == expected && seen_labels.get(&idx) == Some(&expected));
+        let expected = if is_draft_translation_locale(loc) {
+            format!("{} ({loc}) [Draft]", locale_display_name(loc))
+        } else {
+            format!("{} ({loc})", locale_display_name(loc))
+        };
+        assert!(locale_picker_label(loc) == expected && seen_labels.get(&idx) == Some(&expected));
     }
 
     h.click("popup.menu.ui.locale.set.opt.15")?;
