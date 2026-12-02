@@ -19,7 +19,6 @@ use curvebook_doc::{
     ReplicateStacking, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RowStatisticsSpec, RowSummaryKind,
     SubcolumnMode, SummarizedPoint, TableArchetype, VariableColumn, VariableRole, XyTable,
 };
-use curvebook_math::SafeClamp;
 use curvebook_math::{dist, quantile_type7_sorted, sum};
 
 use crate::error::TransformError;
@@ -28,37 +27,8 @@ use crate::ops::{TransformContext, bounded_suffixed_str};
 /// Default upper percentile (`90%`, paired with symmetric `10%`) for [`RowSummaryKind::MedianPercentiles`].
 const DEFAULT_UPPER_PERCENTILE: f64 = 90.0;
 
-/// Compute a Hyndman & Fan (1996) Type-6 sample quantile (`h = p * (n + 1)` clamped to `[1, n]`)
-/// from a non-empty ascending slice of finite `f64` values.
-#[must_use]
-pub fn quantile_type6_sorted(sorted: &[f64], p: f64) -> Option<f64> {
-    let n = sorted.len();
-    if n == 0 || !p.is_finite() || !(0.0..=1.0).contains(&p) {
-        return None;
-    }
-    if n == 1 {
-        return sorted[0].is_finite().then_some(sorted[0]);
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let n_f = n as f64;
-    #[allow(clippy::cast_precision_loss)]
-    let h = (p * ((n + 1) as f64)).clamp_or_lo(1.0, n_f);
-    let h_floor = h.floor();
-    let h_ceil = h.ceil();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let lo = (h_floor as usize).saturating_sub(1).min(n - 1);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let hi = (h_ceil as usize).saturating_sub(1).min(n - 1);
-    let v_lo = sorted[lo];
-    let v_hi = sorted[hi];
-    if lo == hi {
-        return v_lo.is_finite().then_some(v_lo);
-    }
-    let frac = h - h_floor;
-    let diff = v_hi - v_lo;
-    let out = if diff.is_finite() { v_lo + frac * diff } else { (1.0 - frac) * v_lo + frac * v_hi };
-    out.is_finite().then_some(out)
-}
+/// Re-exported canonical Hyndman & Fan (1996) Type-6 sample quantile from [`curvebook_math`].
+pub use curvebook_math::quantile_type6_sorted;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct RowMetrics {

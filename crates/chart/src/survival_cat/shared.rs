@@ -487,14 +487,8 @@ pub(super) fn resolve_fresh_data_sheet_or_upstream<'a>(
 }
 
 pub(super) fn trim_trailing_zeros(buf: &mut String) {
-    if buf.contains('.') {
-        while buf.ends_with('0') {
-            let _ = buf.pop();
-        }
-        if buf.ends_with('.') {
-            let _ = buf.pop();
-        }
-    }
+    let trimmed_len = curvebook_math::trim_decimal_trailing_zeros(buf).len();
+    buf.truncate(trimmed_len);
 }
 
 fn extract_data_sheet_grid(ds: &DataSheet) -> SheetGrid {

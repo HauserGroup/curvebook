@@ -154,6 +154,51 @@ pub trait ParametricModel: Send + Sync {
     fn derived_transforms_for_dataset(&self, params: &[f64], _dataset_index: usize) -> Vec<DerivedScalar> {
         self.derived_transforms(params)
     }
+    /// Render this model's equation in canonical TeX-subset notation using `ctx`.
+    ///
+    /// Built-in models override this to keep their TeX representation adjacent to their `eval`/`grad`
+    /// definitions. Custom DSL models return `None` and are formatted from their parsed AST.
+    fn format_tex(&self, _ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        None
+    }
+}
+
+#[inline]
+pub(crate) fn all_finite_params(params: &[f64], count: usize) -> bool {
+    params.get(..count).is_some_and(|slice| slice.iter().all(|v| v.is_finite()))
+}
+
+#[inline]
+pub(crate) fn push_finite_scalar(out: &mut Vec<DerivedScalar>, name: &str, value: f64) {
+    if value.is_finite() {
+        out.push(DerivedScalar::new(name.to_owned(), value, None));
+    }
+}
+
+/// Shared input-checking prologue for 1D `eval`: validates a finite `x[0]` and `N` finite parameters.
+#[inline]
+pub(crate) fn checked_eval_1d<const N: usize>(x: &[f64], params: &[f64]) -> Option<(f64, [f64; N])> {
+    let x0 = *x.first()?;
+    if !x0.is_finite() {
+        return None;
+    }
+    let slice = params.get(..N)?;
+    if !slice.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let mut arr = [0.0; N];
+    arr.copy_from_slice(slice);
+    Some((x0, arr))
+}
+
+/// Shared input-checking prologue for 1D `grad`: validates a finite `x[0]`, `N` finite parameters,
+/// and gradient buffer capacity `out.len() >= N`.
+#[inline]
+pub(crate) fn checked_grad_1d<const N: usize>(x: &[f64], params: &[f64], out: &[f64]) -> Option<(f64, [f64; N])> {
+    if out.len() < N {
+        return None;
+    }
+    checked_eval_1d::<N>(x, params)
 }
 
 /// Metadata summary for cataloging available built-in equations.

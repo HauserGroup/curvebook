@@ -137,6 +137,16 @@ impl PValueFormat {
         self.stars_at_alpha(p, 0.05)
     }
 
+    /// Compute the `(**, ***, ****)` significance-star thresholds for a given nominal `alpha`.
+    ///
+    /// For `alpha >= 0.05`, higher tiers preserve the standard publication cut-offs
+    /// `(0.01, 0.001, 0.0001)`; for `alpha < 0.05`, tiers scale proportionally
+    /// `(alpha / 5, alpha / 50, alpha / 500)`.
+    #[must_use]
+    pub fn star_thresholds(alpha: f64) -> (f64, f64, f64) {
+        if alpha >= 0.05 { (0.01, 0.001, 0.0001) } else { (alpha / 5.0, alpha / 50.0, alpha / 500.0) }
+    }
+
     /// Return the asterisk summary (`"ns"`, `"*"`, `"**"`, `"***"`, or `"****"`) for raw `p in [0, 1]`
     /// evaluated against an explicit significance threshold `alpha in (0, 1)` (Zar 2010).
     ///
@@ -150,7 +160,7 @@ impl PValueFormat {
         if !p.is_finite() || !alpha.is_finite() || !(0.0..=1.0).contains(&p) || !(alpha > 0.0 && alpha < 1.0) || p > alpha {
             return "ns";
         }
-        let (t2, t3, t4) = if alpha >= 0.05 { (0.01, 0.001, 0.0001) } else { (alpha / 5.0, alpha / 50.0, alpha / 500.0) };
+        let (t2, t3, t4) = Self::star_thresholds(alpha);
         if p <= t4 && self.star_ceiling() >= 4 {
             "****"
         } else if p <= t3 {

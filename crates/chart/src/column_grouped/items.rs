@@ -8,8 +8,9 @@ use curvebook_doc::{
     ErrorBarDirection, GraphSpec, GraphicalDataObject, ReplicateOverlayStyle, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod,
 };
 use curvebook_math::sum::SummaryMoments;
+use curvebook_math::{quantile_type6_sorted, sorted_finite};
 use curvebook_palette::{LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
-use curvebook_stats::common::{quantile_type6_sorted, quartiles_hinge, sorted_finite};
+use curvebook_stats::common::quartiles_hinge;
 
 use super::horizontal::HorizontalSlotBound;
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};

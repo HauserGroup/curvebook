@@ -48,7 +48,10 @@
 //! - Baker, G. A., & Graves-Morris, P. (1996). *Padé Approximants*, 2nd ed. Cambridge: Cambridge
 //!   University Press.
 
-use crate::library::{BuiltinEquationSpec, ModelMeta, ParametricModel, data_x_min_max, data_y_min_max, resolve_from_specs, safe_exp, spec_ids};
+use crate::library::{
+    BuiltinEquationSpec, ModelMeta, ParametricModel, all_finite_params, checked_eval_1d, checked_grad_1d, data_x_min_max, data_y_min_max,
+    push_finite_scalar, resolve_from_specs, safe_exp, spec_ids,
+};
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::{ParameterRule, ParameterScope};
 use curvebook_math::SafeClamp;
@@ -73,7 +76,7 @@ pub(crate) const CURVE_SPECS: &[BuiltinEquationSpec] = &[
     BuiltinEquationSpec::new("boltzmann_sigmoid", &[], || Box::new(BoltzmannSigmoid)),
     BuiltinEquationSpec::new("gompertz_growth", &[], || Box::new(GompertzGrowth)),
     BuiltinEquationSpec::new("beta_growth_then_decay", &[], || Box::new(BetaGrowthDecay)),
-    BuiltinEquationSpec::new("malthusian_growth", &[], || {
+    BuiltinEquationSpec::new("malthusian_growth", &["exponential_growth_malthusian"], || {
         Box::new(ExponentialGrowth { meta: ModelMeta::new("malthusian_growth", "Malthusian growth", EquationCategory::Growth, &["Y0", "k"]) })
     }),
     // Radiobiology
@@ -218,18 +221,6 @@ pub fn resolve_curve_model(norm_id: &str) -> Option<Box<dyn ParametricModel>> {
     resolve_from_specs(CURVE_SPECS, norm_id)
 }
 
-#[inline]
-fn all_finite_params(params: &[f64], count: usize) -> bool {
-    params.len() >= count && params[..count].iter().all(|v| v.is_finite())
-}
-
-#[inline]
-fn push_finite_scalar(out: &mut Vec<DerivedScalar>, name: &str, value: f64) {
-    if value.is_finite() {
-        out.push(DerivedScalar::new(name.to_owned(), value, None));
-    }
-}
-
 fn estimate_exp_growth_seed(points: &[DataPoint]) -> Vec<f64> {
     let (xmin, xmax) = data_x_min_max(points);
     let max_abs_x = xmin.abs().max(xmax.abs());
@@ -279,23 +270,15 @@ struct OnePhaseDecay;
 impl ParametricModel for OnePhaseDecay {
     impl_static_meta!("one_phase_decay", "One phase decay", EquationCategory::Exponential, ["Y0", "Plateau", "K"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 3) {
-            return None;
-        }
-        let (y0, plateau, k) = (params[0], params[1], params[2]);
+        let (t, [y0, plateau, k]) = checked_eval_1d(x, params)?;
         let e = safe_exp(-k * t)?;
         let y = (y0 - plateau) * e + plateau;
         y.is_finite().then_some(y)
     }
     fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&t) = x.first() else {
+        let Some((t, [y0, plateau, k])) = checked_grad_1d(x, params, out) else {
             return false;
         };
-        if !t.is_finite() || !all_finite_params(params, 3) || out.len() < 3 {
-            return false;
-        }
-        let (y0, plateau, k) = (params[0], params[1], params[2]);
         let Some(e) = safe_exp(-k * t) else {
             return false;
         };
@@ -323,6 +306,10 @@ impl ParametricModel for OnePhaseDecay {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let p = ctx.val("Plateau", "\\text{Plateau}");
+        Some(format!("Y = ({} - {p}) \\cdot \\exp(-{} \\cdot X) + {p}", ctx.val("Y0", "Y_0"), ctx.val("K", "K")))
+    }
 }
 
 /// Two-phase (bi-exponential) decay with `PercentFast` of the span decaying at `KFast`.
@@ -333,11 +320,7 @@ struct TwoPhaseDecay;
 impl ParametricModel for TwoPhaseDecay {
     impl_static_meta!("two_phase_decay", "Two phase decay", EquationCategory::Exponential, ["Y0", "Plateau", "PercentFast", "KFast", "KSlow"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 5) {
-            return None;
-        }
-        let (y0, plateau, pct_fast, k_fast, k_slow) = (params[0], params[1], params[2], params[3], params[4]);
+        let (t, [y0, plateau, pct_fast, k_fast, k_slow]) = checked_eval_1d(x, params)?;
         let span = y0 - plateau;
         let f = pct_fast * 0.01;
         let e1 = safe_exp(-k_fast * t)?;
@@ -354,6 +337,16 @@ impl ParametricModel for TwoPhaseDecay {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (Some(0.0), Some(100.0)), (Some(0.0), None), (Some(0.0), None)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let y0 = ctx.val("Y0", "Y_0");
+        let p = ctx.val("Plateau", "\\text{Plateau}");
+        let pf = ctx.val("PercentFast", "\\text{PercentFast}");
+        Some(format!(
+            "Y = {p} + ({y0} - {p}) \\cdot \\frac{{{pf}}}{{100}} \\cdot \\exp(-{} \\cdot X) + ({y0} - {p}) \\cdot (1 - \\frac{{{pf}}}{{100}}) \\cdot \\exp(-{} \\cdot X)",
+            ctx.val("KFast", "K_{\\text{Fast}}"),
+            ctx.val("KSlow", "K_{\\text{Slow}}"),
+        ))
+    }
 }
 
 /// Three-phase (tri-exponential) decay; the very-slow fraction is `1 - PercentFast - PercentSlow`.
@@ -368,11 +361,7 @@ impl ParametricModel for ThreePhaseDecay {
         ["Y0", "Plateau", "PercentFast", "PercentSlow", "KFast", "KSlow", "KVerySlow"]
     );
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 7) {
-            return None;
-        }
-        let (y0, plateau, pf, ps, kf, ks, kvs) = (params[0], params[1], params[2], params[3], params[4], params[5], params[6]);
+        let (t, [y0, plateau, pf, ps, kf, ks, kvs]) = checked_eval_1d(x, params)?;
         let span = y0 - plateau;
         let ff = pf * 0.01;
         let fs = ps * 0.01;
@@ -392,6 +381,18 @@ impl ParametricModel for ThreePhaseDecay {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (Some(0.0), Some(100.0)), (Some(0.0), Some(100.0)), (Some(0.0), None), (Some(0.0), None), (Some(0.0), None)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let y0 = ctx.val("Y0", "Y_0");
+        let p = ctx.val("Plateau", "\\text{Plateau}");
+        let pf = ctx.val("PercentFast", "\\text{PercentFast}");
+        let ps = ctx.val("PercentSlow", "\\text{PercentSlow}");
+        Some(format!(
+            "Y = {p} + ({y0} - {p}) \\cdot (\\frac{{{pf}}}{{100}} \\cdot \\exp(-{} \\cdot X) + \\frac{{{ps}}}{{100}} \\cdot \\exp(-{} \\cdot X) + (1 - \\frac{{{pf} + {ps}}}{{100}}) \\cdot \\exp(-{} \\cdot X))",
+            ctx.val("KFast", "K_{\\text{Fast}}"),
+            ctx.val("KSlow", "K_{\\text{Slow}}"),
+            ctx.val("KVerySlow", "K_{\\text{VerySlow}}"),
+        ))
+    }
 }
 
 /// Constant `Y0` until `X0`, then one-phase decay toward `Plateau` (piecewise composite).
@@ -407,11 +408,7 @@ impl ParametricModel for PlateauThenDecay {
         ["Y0", "X0", "Plateau", "K"]
     );
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 4) {
-            return None;
-        }
-        let (y0, x0, plateau, k) = (params[0], params[1], params[2], params[3]);
+        let (t, [y0, x0, plateau, k]) = checked_eval_1d(x, params)?;
         if t < x0 {
             Some(y0)
         } else {
@@ -426,6 +423,10 @@ impl ParametricModel for PlateauThenDecay {
         let raw_span = (xmax - xmin).max(0.0);
         vec![ymax, xmin + 0.2 * raw_span, ymin, 2.0 / raw_span.max(1e-12)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let p = ctx.val("Plateau", "\\text{Plateau}");
+        Some(format!("Y = ({} - {p}) \\cdot \\exp(-{} \\cdot \\max(0, X - {})) + {p}", ctx.val("Y0", "Y_0"), ctx.val("K", "K"), ctx.val("X0", "X_0")))
+    }
 }
 
 /// One-phase exponential association `Y = Y0 + (Plateau - Y0) * (1 - exp(-K * X))`.
@@ -437,23 +438,15 @@ struct OnePhaseAssociation;
 impl ParametricModel for OnePhaseAssociation {
     impl_static_meta!("one_phase_association", "One phase association", EquationCategory::Exponential, ["Y0", "Plateau", "K"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 3) {
-            return None;
-        }
-        let (y0, plateau, k) = (params[0], params[1], params[2]);
+        let (t, [y0, plateau, k]) = checked_eval_1d(x, params)?;
         let e = safe_exp(-k * t)?;
         let y = y0 + (plateau - y0) * (1.0 - e);
         y.is_finite().then_some(y)
     }
     fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&t) = x.first() else {
+        let Some((t, [y0, plateau, k])) = checked_grad_1d(x, params, out) else {
             return false;
         };
-        if !t.is_finite() || !all_finite_params(params, 3) || out.len() < 3 {
-            return false;
-        }
-        let (y0, plateau, k) = (params[0], params[1], params[2]);
         let Some(e) = safe_exp(-k * t) else {
             return false;
         };
@@ -481,6 +474,10 @@ impl ParametricModel for OnePhaseAssociation {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let y0 = ctx.val("Y0", "Y_0");
+        Some(format!("Y = {y0} + ({} - {y0}) \\cdot (1 - \\exp(-{} \\cdot X))", ctx.val("Plateau", "\\text{Plateau}"), ctx.val("K", "K")))
+    }
 }
 
 /// Constant `Y0` until `X0`, then one-phase association toward `Plateau` (piecewise composite).
@@ -496,11 +493,7 @@ impl ParametricModel for PlateauThenAssoc {
         ["Y0", "X0", "Plateau", "K"]
     );
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 4) {
-            return None;
-        }
-        let (y0, x0, plateau, k) = (params[0], params[1], params[2], params[3]);
+        let (t, [y0, x0, plateau, k]) = checked_eval_1d(x, params)?;
         if t < x0 {
             Some(y0)
         } else {
@@ -515,6 +508,15 @@ impl ParametricModel for PlateauThenAssoc {
         let raw_span = (xmax - xmin).max(0.0);
         vec![ymin, xmin + 0.2 * raw_span, ymax, 2.0 / raw_span.max(1e-12)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let y0 = ctx.val("Y0", "Y_0");
+        Some(format!(
+            "Y = {y0} + ({} - {y0}) \\cdot (1 - \\exp(-{} \\cdot \\max(0, X - {})))",
+            ctx.val("Plateau", "\\text{Plateau}"),
+            ctx.val("K", "K"),
+            ctx.val("X0", "X_0"),
+        ))
+    }
 }
 
 /// Unbounded exponential (Malthusian) growth `Y = Y0 * exp(k * X)`.
@@ -526,30 +528,26 @@ struct ExponentialGrowth {
 impl ParametricModel for ExponentialGrowth {
     impl_meta_methods!();
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 2) {
-            return None;
-        }
-        let (y0, k) = (params[0], params[1]);
+        let (t, [y0, k]) = checked_eval_1d(x, params)?;
         let y = y0 * safe_exp(k * t)?;
         y.is_finite().then_some(y)
     }
     fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&t) = x.first() else {
+        let Some((t, [y0, k])) = checked_grad_1d(x, params, out) else {
             return false;
         };
-        if !t.is_finite() || !all_finite_params(params, 2) || out.len() < 2 {
-            return false;
-        }
-        let Some(e) = safe_exp(params[1] * t) else {
+        let Some(e) = safe_exp(k * t) else {
             return false;
         };
         out[0] = e;
-        out[1] = params[0] * t * e;
+        out[1] = y0 * t * e;
         out[..2].iter().all(|v| v.is_finite())
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         estimate_exp_growth_seed(points)
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = {} \\cdot \\exp({} \\cdot X)", ctx.val("Y0", "Y_0"), ctx.val("K", "K")))
     }
 }
 
@@ -563,22 +561,14 @@ struct ExponentialPlateau;
 impl ParametricModel for ExponentialPlateau {
     impl_static_meta!("exponential_plateau", "Exponential plateau", EquationCategory::Growth, ["YM", "Y0", "k"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 3) {
-            return None;
-        }
-        let (ym, y0, k) = (params[0], params[1], params[2]);
+        let (t, [ym, y0, k]) = checked_eval_1d(x, params)?;
         let y = ym - (ym - y0) * safe_exp(-k * t)?;
         y.is_finite().then_some(y)
     }
     fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&t) = x.first() else {
+        let Some((t, [ym, y0, k])) = checked_grad_1d(x, params, out) else {
             return false;
         };
-        if !t.is_finite() || !all_finite_params(params, 3) || out.len() < 3 {
-            return false;
-        }
-        let (ym, y0, k) = (params[0], params[1], params[2]);
         let Some(e) = safe_exp(-k * t) else {
             return false;
         };
@@ -606,6 +596,10 @@ impl ParametricModel for ExponentialPlateau {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let ym = ctx.val("YM", "Y_M");
+        Some(format!("Y = {ym} - ({ym} - {}) \\cdot \\exp(-{} \\cdot X)", ctx.val("Y0", "Y_0"), ctx.val("K", "K")))
+    }
 }
 
 /// Logistic growth `Y = YM * Y0 / (Y0 + (YM - Y0) * exp(-k * X))` (so `Y(0) = Y0`).
@@ -616,11 +610,7 @@ struct LogisticGrowth;
 impl ParametricModel for LogisticGrowth {
     impl_static_meta!("logistic_growth", "Logistic growth", EquationCategory::Growth, ["YM", "Y0", "k"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 3) {
-            return None;
-        }
-        let (ym, y0, k) = (params[0], params[1], params[2]);
+        let (t, [ym, y0, k]) = checked_eval_1d(x, params)?;
         if y0 == 0.0 {
             return None;
         }
@@ -652,6 +642,11 @@ impl ParametricModel for LogisticGrowth {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let ym = ctx.val("YM", "Y_M");
+        let y0 = ctx.val("Y0", "Y_0");
+        Some(format!("Y = \\frac{{{ym} \\cdot {y0}}}{{({ym} - {y0}) \\cdot \\exp(-{} \\cdot X) + {y0}}}", ctx.val("K", "K")))
+    }
 }
 
 /// Gompertz growth `Y = YM * exp(-ln(YM / Y0) * exp(-k * X))` (so `Y(0) = Y0`).
@@ -662,11 +657,7 @@ struct GompertzGrowth;
 impl ParametricModel for GompertzGrowth {
     impl_static_meta!("gompertz_growth", "Gompertz growth", EquationCategory::Growth, ["YM", "Y0", "k"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 3) {
-            return None;
-        }
-        let (ym, y0, k) = (params[0], params[1], params[2]);
+        let (t, [ym, y0, k]) = checked_eval_1d(x, params)?;
         if ym <= 0.0 || y0 <= 0.0 {
             return None;
         }
@@ -699,6 +690,11 @@ impl ParametricModel for GompertzGrowth {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let ym = ctx.val("YM", "Y_M");
+        let y0 = ctx.val("Y0", "Y_0");
+        Some(format!("Y = {ym} \\cdot (\\frac{{{y0}}}{{{ym}}})^{{\\exp(-{} \\cdot X)}}", ctx.val("K", "K")))
+    }
 }
 
 /// Beta growth function `Y = Ym * (1 + (te - X) / (te - tm)) * (X / te)^(te / (te - tm))`
@@ -710,9 +706,8 @@ struct BetaGrowthDecay;
 impl ParametricModel for BetaGrowthDecay {
     impl_static_meta!("beta_growth_then_decay", "Beta growth then decay", EquationCategory::Growth, ["Ym", "te", "tm"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        let (ym, te, tm) = (params[0], params[1], params[2]);
-        if !t.is_finite() || !ym.is_finite() || !te.is_finite() || !tm.is_finite() || te <= 0.0 || tm < 0.0 || te <= tm {
+        let (t, [ym, te, tm]) = checked_eval_1d(x, params)?;
+        if te <= 0.0 || tm < 0.0 || te <= tm {
             return None;
         }
         if t <= 0.0 {
@@ -739,6 +734,14 @@ impl ParametricModel for BetaGrowthDecay {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (Some(1e-12), None), (Some(0.0), None)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let ym = ctx.val("Ym", "Y_m");
+        let te = ctx.val("te", "t_e");
+        let tm = ctx.val("tm", "t_m");
+        Some(format!(
+            "Y = {ym} \\cdot (1 + \\frac{{{te} - X}}{{{te} - {tm}}}) \\cdot (\\frac{{X}}{{{te}}})^{{\\frac{{{te}}}{{{te} - {tm}}}}} \\quad (0 \\le X \\le {te}); \\quad {ym} \\quad (X > {te})"
+        ))
+    }
 }
 
 /// Linear-quadratic cell survival `S = exp(-(alpha * D + beta * D^2))` (surviving fraction).
@@ -757,6 +760,9 @@ impl ParametricModel for LinearQuadraticSurvival {
     }
     fn initial_guess(&self, _points: &[DataPoint]) -> Vec<f64> {
         vec![0.2, 0.02]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = \\exp(-({} \\cdot D + {} \\cdot D^2))", ctx.val("alpha", "\\alpha"), ctx.val("beta", "\\beta")))
     }
 }
 
@@ -796,6 +802,19 @@ impl ParametricModel for GaussianCurve {
         let sd = ((xmax - xmin) / 6.0).max(1e-3);
         if self.with_baseline { vec![ymin, ymax - ymin, peak_x, sd] } else { vec![ymax, peak_x, sd] }
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let amp = ctx.val("Amplitude", "\\text{Amplitude}");
+        let mean = ctx.val("Mean", "\\text{Mean}");
+        let sd = ctx.val("SD", "\\text{SD}");
+        if self.with_baseline {
+            Some(format!(
+                "Y = {} + {amp} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{X - {mean}}}{{{sd}}})^{{2}})",
+                ctx.val("Baseline", "\\text{Baseline}")
+            ))
+        } else {
+            Some(format!("Y = {amp} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{X - {mean}}}{{{sd}}})^{{2}})"))
+        }
+    }
 }
 
 /// Sum of two unnormalised Gaussian peaks (no baseline).
@@ -825,6 +844,17 @@ impl ParametricModel for TwoGaussians {
         let width = raw_span.max(1e-12) / 8.0;
         vec![ymax, xmin + 0.35 * raw_span, width, 0.5 * ymax, xmin + 0.65 * raw_span, width]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{X - {}}}{{{}}})^{{2}}) + {} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{X - {}}}{{{}}})^{{2}})",
+            ctx.val("Amp1", "A_1"),
+            ctx.val("Mean1", "\\mu_1"),
+            ctx.val("SD1", "\\sigma_1"),
+            ctx.val("Amp2", "A_2"),
+            ctx.val("Mean2", "\\mu_2"),
+            ctx.val("SD2", "\\sigma_2"),
+        ))
+    }
 }
 
 /// Log-normal-shaped peak `Y = Amplitude * exp(-0.5 * (ln(X / GeoMean) / ln(GeoSD))^2)`,
@@ -851,6 +881,14 @@ impl ParametricModel for LogGaussian {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         vec![ymax, (xmin.max(1e-3) * xmax.max(1e-3)).sqrt(), 2.0]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{\\ln(X / {})}}{{\\ln({})}})^{{2}})",
+            ctx.val("Amplitude", "\\text{Amplitude}"),
+            ctx.denom("GeoMean", "\\text{GeoMean}"),
+            ctx.val("GeoSD", "\\text{GeoSD}"),
+        ))
     }
 }
 
@@ -881,6 +919,15 @@ impl ParametricModel for CumulativeGaussian {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         vec![ymin, ymax, 0.5 * (xmin + xmax), ((xmax - xmin) / 6.0).max(1e-3)]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        Some(format!(
+            "Y = {bot} + ({} - {bot}) \\cdot \\frac{{1}}{{2}} \\cdot (1 + \\erf(\\frac{{X - {}}}{{{} \\cdot \\sqrt{{2}}}}))",
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("Mean", "\\text{Mean}"),
+            ctx.val("SD", "\\text{SD}"),
+        ))
     }
 }
 
@@ -944,6 +991,14 @@ impl ParametricModel for LorentzianPeak {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = \\frac{{{}}}{{1 + (\\frac{{X - {}}}{{{}}})^{{2}}}}",
+            ctx.val("Amplitude", "\\text{Amplitude}"),
+            ctx.val("Center", "\\text{Center}"),
+            ctx.val("Width", "\\text{Width}"),
+        ))
+    }
 }
 
 /// Scaled Weibull density `Y = Amplitude * (k / lambda) * (X / lambda)^(k - 1) * exp(-(X / lambda)^k)`
@@ -978,6 +1033,14 @@ impl ParametricModel for WeibullPeak {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         vec![ymax * (xmax - xmin).max(1.0), xmax.abs().max(1.0) * 0.5, 2.0]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let shape = ctx.val("Shape", "\\text{Shape}");
+        let scale = ctx.val("Scale", "\\text{Scale}");
+        Some(format!(
+            "Y = {} \\cdot \\frac{{{shape}}}{{{scale}}} \\cdot (\\frac{{X}}{{{scale}}})^{{{shape} - 1}} \\cdot \\exp(-(\\frac{{X}}{{{scale}}})^{{{shape}}})",
+            ctx.val("Amplitude", "\\text{Amplitude}"),
+        ))
     }
 }
 
@@ -1037,6 +1100,15 @@ impl ParametricModel for SineWave {
             push_finite_scalar(&mut out, "Frequency", 1.0 / params[1]);
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{}}} + {}) + {}",
+            ctx.val("Amplitude", "\\text{Amplitude}"),
+            ctx.val("Wavelength", "\\text{Wavelength}"),
+            ctx.val("PhaseShift", "\\text{PhaseShift}"),
+            ctx.val("Baseline", "\\text{Baseline}"),
+        ))
     }
 }
 
@@ -1105,6 +1177,15 @@ impl ParametricModel for DampedSineWave {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} \\cdot \\exp(-{} \\cdot X) \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{}}} + {})",
+            ctx.val("Amplitude", "\\text{Amplitude}"),
+            ctx.val("K", "K"),
+            ctx.val("Wavelength", "\\text{Wavelength}"),
+            ctx.val("PhaseShift", "\\text{PhaseShift}"),
+        ))
+    }
 }
 
 /// Sinc wave parameterized by `Wavelength`: `Y = Amplitude * sin(u) / u` with
@@ -1168,6 +1249,10 @@ impl ParametricModel for SincWave {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let wl = ctx.denom("Wavelength", "\\text{Wavelength}");
+        Some(format!("Y = {} \\cdot \\frac{{\\sin(2\\pi \\cdot X / {wl})}}{{2\\pi \\cdot X / {wl}}}", ctx.val("Amplitude", "\\text{Amplitude}")))
+    }
 }
 
 /// Straight line `Y = Slope * X + YIntercept` (or through the origin).
@@ -1208,6 +1293,9 @@ impl ParametricModel for StraightLine {
         let slope = if (xmax - xmin).abs() > 1e-12 { (ymax - ymin) / (xmax - xmin) } else { 1.0 };
         if self.through_origin { vec![slope] } else { vec![slope, ymin - slope * xmin] }
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(crate::tex_format::format_polynomial_equation_tex(1, self.through_origin, ctx.params(), ctx.substituted(), ctx.sig_figs()))
+    }
 }
 
 /// Two-segment continuous linear regression with join point `X0`.
@@ -1229,6 +1317,16 @@ impl ParametricModel for SegmentalLinear {
         let (ymin, _) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         vec![ymin, 1.0, 0.5 * (xmin + xmax), 0.1]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} + {} \\cdot \\min(X, {}) + {} \\cdot \\max(0, X - {})",
+            ctx.val("Intercept1", "\\text{Intercept}_1"),
+            ctx.val("Slope1", "\\text{Slope}_1"),
+            ctx.val("X0", "X_0"),
+            ctx.val("Slope2", "\\text{Slope}_2"),
+            ctx.val("X0", "X_0"),
+        ))
     }
 }
 
@@ -1261,6 +1359,17 @@ impl ParametricModel for SmoothHinge {
         let (ymin, _) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         vec![ymin, 0.5 * (xmin + xmax), 1.0, 0.1, ((xmax - xmin) * 0.05).max(1e-3)]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let s1 = ctx.val("Slope1", "\\text{Slope}_1");
+        let s2 = ctx.val("Slope2", "\\text{Slope}_2");
+        let x0 = ctx.val("X0", "X_0");
+        let delta = ctx.val("Delta", "\\Delta");
+        let delta_b = ctx.pow_base("Delta", "\\Delta");
+        Some(format!(
+            "Y = {} + {s1} \\cdot (X - {x0}) + \\frac{{{s2} - {s1}}}{{2}} \\cdot ((X - {x0}) + \\sqrt{{(X - {x0})^{{2}} + {delta_b}^{{2}}}} - |{delta}|)",
+            ctx.val("Y0", "Y_0"),
+        ))
     }
 }
 
@@ -1318,6 +1427,9 @@ impl ParametricModel for Polynomial {
         v[0] = ymin;
         v
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(crate::tex_format::format_polynomial_equation_tex(self.degree, false, ctx.params(), ctx.substituted(), ctx.sig_figs()))
+    }
 }
 
 /// Power law `Y = a * X^b` (allometric form; `"power_series"` is retained as a backwards-compatible
@@ -1339,6 +1451,9 @@ impl ParametricModel for PowerCurve {
         let (_, ymax) = data_y_min_max(points);
         vec![ymax.max(1.0), 1.0]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = {} \\cdot X^{{{}}}", ctx.val("a", "a"), ctx.val("b", "b")))
+    }
 }
 
 /// Logarithmic curve `Y = a * ln(X) + b` (linear regression on transformed `X`).
@@ -1358,6 +1473,9 @@ impl ParametricModel for LogarithmicCurve {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, _) = data_y_min_max(points);
         vec![1.0, ymin]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = {} \\cdot \\ln(X) + {}", ctx.val("a", "a"), ctx.val("b", "b")))
     }
 }
 
@@ -1479,6 +1597,9 @@ impl ParametricModel for CenteredPolynomial {
             upper_bound: None,
         }]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(crate::tex_format::format_centered_poly_tex(self.degree, ctx))
+    }
 }
 
 /// Semi-logarithmic standard curve: `Y = Slope * log10(X) + YIntercept`.
@@ -1515,6 +1636,9 @@ impl ParametricModel for SemiLogLine {
             points.iter().filter(|p| p.x0() > 0.0 && p.x0().is_finite() && p.y.is_finite()).map(|p| (p.x0().log10(), p.y)).collect();
         let (slope, intercept) = estimate_ols_from_pairs(&pairs);
         vec![slope, intercept]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = {} \\cdot \\log(X) + {}", ctx.val("Slope", "\\text{Slope}"), ctx.val("YIntercept", "\\text{YIntercept}")))
     }
 }
 
@@ -1558,6 +1682,9 @@ impl ParametricModel for LogLogLine {
             .collect();
         let (slope, log_intercept) = estimate_ols_from_pairs(&pairs);
         vec![slope, log_intercept]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = 10^{{{} \\cdot \\log(X) + {}}}", ctx.val("Slope", "\\text{Slope}"), ctx.val("LogYIntercept", "\\text{LogYIntercept}")))
     }
 }
 
@@ -1610,6 +1737,9 @@ impl ParametricModel for ProbitLine {
             .collect();
         let (slope, intercept) = estimate_ols_from_pairs(&pairs);
         vec![slope, intercept]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = 100 \\cdot \\Phi({} \\cdot X + {})", ctx.val("Slope", "\\text{Slope}"), ctx.val("Intercept", "\\text{Intercept}")))
     }
 }
 
@@ -1691,6 +1821,16 @@ impl ParametricModel for TwoPhaseAssociation {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let y0 = ctx.val("Y0", "Y_0");
+        let p = ctx.val("Plateau", "\\text{Plateau}");
+        let pf = ctx.val("PercentFast", "\\text{PercentFast}");
+        Some(format!(
+            "Y = {y0} + ({p} - {y0}) \\cdot (\\frac{{{pf}}}{{100}} \\cdot (1 - \\exp(-{} \\cdot X)) + (1 - \\frac{{{pf}}}{{100}}) \\cdot (1 - \\exp(-{} \\cdot X)))",
+            ctx.val("KFast", "K_{\\text{Fast}}"),
+            ctx.val("KSlow", "K_{\\text{Slow}}"),
+        ))
+    }
 }
 
 /// Natural log of exponential growth: `Y = LnY0 + k * X`, appropriate for natural-log-transformed
@@ -1740,6 +1880,9 @@ impl ParametricModel for LogExponentialGrowth {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = {} + {} \\cdot X", ctx.val("LnY0", "\\ln Y_0"), ctx.val("k", "k")))
     }
 }
 
@@ -1829,6 +1972,15 @@ impl ParametricModel for BoltzmannSigmoid {
             push_finite_scalar(&mut out, "Span", params[1] - params[0]);
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        Some(format!(
+            "Y = {bot} + \\frac{{{} - {bot}}}{{1 + \\exp(\\frac{{{} - X}}{{{}}})}}",
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("V50", "V_{50}"),
+            ctx.val("Slope", "\\text{Slope}"),
+        ))
     }
 }
 
@@ -1947,6 +2099,18 @@ impl ParametricModel for LinearQuadraticVariant {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let a = ctx.val("alpha", "\\alpha");
+        let b = ctx.val("beta", "\\beta");
+        let s = match self.mode {
+            LinearQuadraticMode::PercentSurviving => format!("Y = 100 \\cdot \\exp(-({a} \\cdot D + {b} \\cdot D^2))"),
+            LinearQuadraticMode::NumberSurviving => format!("Y = {} \\cdot \\exp(-({a} \\cdot D + {b} \\cdot D^2))", ctx.val("Y0", "Y_0")),
+            LinearQuadraticMode::FractionDead => format!("Y = 1 - \\exp(-({a} \\cdot D + {b} \\cdot D^2))"),
+            LinearQuadraticMode::PercentDead => format!("Y = 100 \\cdot (1 - \\exp(-({a} \\cdot D + {b} \\cdot D^2)))"),
+            LinearQuadraticMode::NumberDead => format!("Y = {} \\cdot (1 - \\exp(-({a} \\cdot D + {b} \\cdot D^2)))", ctx.val("Y0", "Y_0")),
+        };
+        Some(s)
+    }
 }
 
 /// Area-parameterised Gaussian peak:
@@ -2026,6 +2190,14 @@ impl ParametricModel for GaussianArea {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let sd = ctx.val("SD", "\\text{SD}");
+        Some(format!(
+            "Y = \\frac{{{}}}{{{sd} \\cdot \\sqrt{{2\\pi}}}} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{X - {}}}{{{sd}}})^{{2}})",
+            ctx.val("Area", "\\text{Area}"),
+            ctx.val("Mean", "\\text{Mean}"),
+        ))
+    }
 }
 
 /// Area-scaled lognormal peak:
@@ -2084,6 +2256,14 @@ impl ParametricModel for LognormalArea {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = \\frac{{{}}}{{X}} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{\\ln(X / {})}}{{\\ln({})}})^{{2}})",
+            ctx.val("A", "A"),
+            ctx.denom("GeoMean", "\\text{GeoMean}"),
+            ctx.val("GeoSD", "\\text{GeoSD}"),
+        ))
     }
 }
 
@@ -2151,6 +2331,14 @@ impl ParametricModel for StandardSineWave {
             push_finite_scalar(&mut out, "Frequency", 1.0 / params[1]);
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{}}} + {})",
+            ctx.val("Amplitude", "\\text{Amplitude}"),
+            ctx.val("Wavelength", "\\text{Wavelength}"),
+            ctx.val("PhaseShift", "\\text{PhaseShift}"),
+        ))
     }
 }
 
@@ -2235,6 +2423,14 @@ impl ParametricModel for TwoLinesIntersection {
             },
         ]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} + {} \\cdot (X - {})",
+            ctx.val("YCross", "Y_{\\text{cross}}"),
+            ctx.val("Slope", "\\text{Slope}"),
+            ctx.val("XCross", "X_{\\text{cross}}"),
+        ))
+    }
 }
 
 #[inline]
@@ -2291,6 +2487,9 @@ impl ParametricModel for PowerSeriesTwoTerm {
         let scale = if ymax.is_finite() && ymax.abs() > 1e-6 { ymax } else { 1.0 };
         vec![0.5 * scale, 1.0, 0.5 * scale, 2.0]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = {} \\cdot X^{{{}}} + {} \\cdot X^{{{}}}", ctx.val("A", "A"), ctx.val("B", "B"), ctx.val("C", "C"), ctx.val("D", "D")))
+    }
 }
 
 /// Rational Padé (1,1) approximant `Y = (A0 + A1 * X) / (1 + B1 * X)`.
@@ -2339,6 +2538,9 @@ impl ParametricModel for Pade11 {
         let (slope, intercept) = estimate_ols_from_pairs(&pairs);
         vec![intercept, slope, 0.0]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = \\frac{{{} + {} \\cdot X}}{{1 + {} \\cdot X}}", ctx.val("A0", "A_0"), ctx.val("A1", "A_1"), ctx.val("B1", "B_1")))
+    }
 }
 
 /// Horizontal line (constant null model) `Y = Mean`.
@@ -2377,6 +2579,9 @@ impl ParametricModel for HorizontalLine {
             }
         }
         vec![if n > 0 { sum / (n as f64) } else { 0.0 }]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = {}", ctx.val("Mean", "\\text{Mean}")))
     }
 }
 
@@ -2428,6 +2633,9 @@ impl ParametricModel for SemilogXLinYLog {
             }
         }
         vec![0.1, 0.0]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = 10^{{{} \\cdot X + {}}}", ctx.val("Slope", "\\text{Slope}"), ctx.val("YIntercept", "\\text{YIntercept}")))
     }
 }
 
@@ -2508,6 +2716,17 @@ impl ParametricModel for TwoLorentzians {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = \\frac{{{}}}{{1 + (\\frac{{X - {}}}{{{}}})^{{2}}}} + \\frac{{{}}}{{1 + (\\frac{{X - {}}}{{{}}})^{{2}}}}",
+            ctx.val("Amplitude1", "A_1"),
+            ctx.val("Center1", "c_1"),
+            ctx.val("Width1", "w_1"),
+            ctx.val("Amplitude2", "A_2"),
+            ctx.val("Center2", "c_2"),
+            ctx.val("Width2", "w_2"),
+        ))
+    }
 }
 
 /// Fixed-scale Cumulative Gaussian (`100 * Phi((X - Mean) / SD)` or `Phi((X - Mean) / SD)`).
@@ -2582,6 +2801,15 @@ impl ParametricModel for CumulativeGaussianScaled {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (Some(1e-15), None)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let mean = ctx.val("Mean", "\\text{Mean}");
+        let sd = ctx.val("SD", "\\text{SD}");
+        if (self.scale - 100.0).abs() < 1e-9 {
+            Some(format!("Y = 100 \\cdot \\Phi(\\frac{{X - {mean}}}{{{sd}}})"))
+        } else {
+            Some(format!("Y = \\Phi(\\frac{{X - {mean}}}{{{sd}}})"))
+        }
+    }
 }
 
 /// Cumulative Gaussian scaled to total count `N`: `Y = N * Phi((X - Mean) / SD)`.
@@ -2640,6 +2868,9 @@ impl ParametricModel for CumulativeGaussianCounts {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(Some(0.0), None), (None, None), (Some(1e-15), None)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = {} \\cdot \\Phi(\\frac{{X - {}}}{{{}}})", ctx.val("N", "N"), ctx.val("Mean", "\\text{Mean}"), ctx.val("SD", "\\text{SD}")))
+    }
 }
 
 /// Classic one-phase exponential decay `Y = Span * exp(-K * X) + Plateau`.
@@ -2696,6 +2927,14 @@ impl ParametricModel for ClassicOnePhaseDecay {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} \\cdot \\exp(-{} \\cdot X) + {}",
+            ctx.val("Span", "\\text{Span}"),
+            ctx.val("K", "K"),
+            ctx.val("Plateau", "\\text{Plateau}")
+        ))
     }
 }
 
@@ -2764,6 +3003,16 @@ impl ParametricModel for ClassicTwoPhaseDecay {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} \\cdot \\exp(-{} \\cdot X) + {} \\cdot \\exp(-{} \\cdot X) + {}",
+            ctx.val("Span1", "\\text{Span}_1"),
+            ctx.val("K1", "K_1"),
+            ctx.val("Span2", "\\text{Span}_2"),
+            ctx.val("K2", "K_2"),
+            ctx.val("Plateau", "\\text{Plateau}"),
+        ))
+    }
 }
 
 /// Classic one-phase exponential association `Y = Ymax * (1 - exp(-K * X))`.
@@ -2816,6 +3065,9 @@ impl ParametricModel for ClassicOnePhaseAssociation {
             push_finite_scalar(&mut out, "Tau", 1.0 / params[1]);
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = {} \\cdot (1 - \\exp(-{} \\cdot X))", ctx.val("Ymax", "Y_{\\max}"), ctx.val("K", "K")))
     }
 }
 
@@ -2883,6 +3135,15 @@ impl ParametricModel for ClassicTwoPhaseAssociation {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} \\cdot (1 - \\exp(-{} \\cdot X)) + {} \\cdot (1 - \\exp(-{} \\cdot X))",
+            ctx.val("Ymax1", "Y_{\\max,1}"),
+            ctx.val("K1", "K_1"),
+            ctx.val("Ymax2", "Y_{\\max,2}"),
+            ctx.val("K2", "K_2"),
+        ))
+    }
 }
 
 /// Classic exponential growth `Y = Start * exp(K * X)`.
@@ -2928,6 +3189,9 @@ impl ParametricModel for ClassicExponentialGrowth {
             push_finite_scalar(&mut out, "DoublingTime", core::f64::consts::LN_2 / params[1]);
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!("Y = {} \\cdot \\exp({} \\cdot X)", ctx.val("Start", "\\text{Start}"), ctx.val("K", "K")))
     }
 }
 
@@ -2986,5 +3250,14 @@ impl ParametricModel for ClassicSineWave {
             push_finite_scalar(&mut out, "Wavelength", 1.0 / params[1]);
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} + {} \\cdot \\sin(2\\pi \\cdot {} \\cdot X + {})",
+            ctx.val("Baseline", "\\text{Baseline}"),
+            ctx.val("Amplitude", "\\text{Amplitude}"),
+            ctx.factor("Frequency", "\\text{Frequency}"),
+            ctx.val("PhaseShift", "\\text{PhaseShift}"),
+        ))
     }
 }

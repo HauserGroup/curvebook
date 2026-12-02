@@ -35,8 +35,8 @@ use curvebook_doc::{
     MonteCarloHitRule, MonteCarloSpec, MultipleVariablesTable, ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab,
     ResultTabKind, SheetId, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole,
 };
-use curvebook_math::DeterministicRng;
-use curvebook_transform::{TransformContext, TransformError, execute_analysis_transform_cancellable, quantile_type6_sorted, wilson_score_ci};
+use curvebook_math::{DeterministicRng, quantile_type6_sorted, sorted_finite};
+use curvebook_transform::{TransformContext, TransformError, execute_analysis_transform_cancellable, wilson_score_ci};
 
 use crate::{EngineError, dag};
 
@@ -1298,11 +1298,10 @@ fn summarize_distribution(values: &[f64]) -> Option<DistSummary> {
     if values.is_empty() {
         return None;
     }
-    let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    let sorted = sorted_finite(values);
     if sorted.is_empty() {
         return None;
     }
-    sorted.sort_by(f64::total_cmp);
     let n = sorted.len();
     let mut mean = 0.0_f64;
     let mut m2 = 0.0_f64;

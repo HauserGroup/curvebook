@@ -4930,14 +4930,14 @@ fn opt_bool_checked(params: &Value, key: &str) -> Result<Option<bool>, EngineErr
 }
 
 fn opt_f64_checked(params: &Value, key: &str) -> Result<Option<f64>, EngineError> {
-    opt_field_checked(params, key, "finite number", |v| v.as_f64().filter(|x| x.is_finite()))
+    opt_field_checked(params, key, "finite number", super::params::json_finite_f64)
 }
 
 fn parse_simulate_parameters_override(val: &Value) -> Result<Vec<(String, f64)>, EngineError> {
     if let Some(obj) = val.as_object() {
         let mut vec = Vec::with_capacity(obj.len());
         for (k, v) in obj {
-            let num = v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad_input(format!("parameter `{k}` must be numeric")))?;
+            let num = super::params::json_finite_f64(v).ok_or_else(|| bad_input(format!("parameter `{k}` must be numeric")))?;
             vec.push((k.clone(), num));
         }
         return Ok(vec);
@@ -4976,13 +4976,7 @@ fn apply_usize_field(params: &Value, key: &str, target: &mut usize) -> Result<()
     Ok(())
 }
 
-fn parse_nullable_finite_f64(val: &Value, key: &str) -> Result<Option<f64>, EngineError> {
-    if val.is_null() {
-        return Ok(None);
-    }
-    let num = val.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad_input(format!("`{key}` must be finite number or null")))?;
-    Ok(Some(num))
-}
+use super::params::parse_nullable_finite_f64;
 
 fn parse_opt_range_filter(val: &Value, key: &str) -> Result<Option<AxisRangeFilter>, EngineError> {
     if val.is_null() {
@@ -5137,7 +5131,7 @@ fn parse_parameter_scope(item: &Value) -> Result<ParameterScope, EngineError> {
 }
 
 fn parse_per_dataset_constants(val: &Value) -> Result<Vec<(usize, f64)>, EngineError> {
-    let finite_val = |v: &Value| v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad_input("per-dataset constant value must be finite number"));
+    let finite_val = |v: &Value| super::params::json_finite_f64(v).ok_or_else(|| bad_input("per-dataset constant value must be finite number"));
     if let Some(pairs) = val.as_array() {
         let mut out = Vec::with_capacity(pairs.len());
         for (idx, entry) in pairs.iter().enumerate() {

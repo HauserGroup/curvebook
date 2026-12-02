@@ -859,13 +859,7 @@ fn horizontal_null_solver_config(config: &SolverConfig) -> SolverConfig {
 
 fn format_diag_p_value(p: Option<f64>) -> String {
     match p {
-        Some(v) if v.is_finite() => {
-            if v < 0.0001 {
-                format!("{v:.2e}")
-            } else {
-                format!("{v:.4}")
-            }
-        }
+        Some(v) if v.is_finite() && (0.0..=1.0).contains(&v) => curvebook_math::PValueFormat::new_custom(4, Some(0.0001)).format_p(v),
         _ => String::from("N/A"),
     }
 }

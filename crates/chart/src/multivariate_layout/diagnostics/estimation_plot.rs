@@ -23,9 +23,10 @@ use curvebook_doc::{
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::student_t_two_sided_isf;
 use curvebook_math::sum::SummaryMoments;
+use curvebook_math::{quantile_type6_sorted, sorted_finite};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::column::exact_binomial_median_ci;
-use curvebook_stats::common::{quantile_type6_sorted, quartiles_hinge, sorted_finite};
+use curvebook_stats::common::quartiles_hinge;
 use curvebook_stats::two_group::{
     lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u, paired_sign_test, ratio_paired_t_test, wilcoxon_matched_pairs,
 };

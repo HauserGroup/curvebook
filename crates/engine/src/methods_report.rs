@@ -4,7 +4,7 @@
 //! [`ReportFormat::Latex`] narratives directly from stored [`AnalysisSpec`], [`DataSheet`],
 //! and [`ResultSheet`] records without mutating any stored numbers.
 
-use curvebook_math::SafeClamp;
+use curvebook_math::{SafeClamp, format_exact_float};
 use std::fmt::Write as _;
 
 use curvebook_doc::{
@@ -766,7 +766,7 @@ fn append_methods_section(
     let (eff_conf_pct, eff_alpha) = effective_report_alpha(doc, res);
     let conf_pct = format_exact_float(eff_conf_pct);
     let alpha = format_exact_float(eff_alpha);
-    let (t2_raw, t3_raw, t4_raw) = if eff_alpha >= 0.05 { (0.01, 0.001, 0.0001) } else { (eff_alpha / 5.0, eff_alpha / 50.0, eff_alpha / 500.0) };
+    let (t2_raw, t3_raw, t4_raw) = PValueFormat::star_thresholds(eff_alpha);
     let t2 = format_exact_float(clean_alpha_cutoff(t2_raw));
     let t3 = format_exact_float(clean_alpha_cutoff(t3_raw));
     let t4 = format_exact_float(clean_alpha_cutoff(t4_raw));
@@ -1131,27 +1131,10 @@ fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &ResultSheet) -> V
         MultiplicityMethod::FisherLsd => {
             runs.push(plain("Row-wise P values were left unadjusted (Fisher's unprotected LSD; no multiplicity correction applied across rows)."));
         }
-        MultiplicityMethod::Bonferroni
-        | MultiplicityMethod::Sidak
-        | MultiplicityMethod::HolmBonferroni
-        | MultiplicityMethod::Hochberg
-        | MultiplicityMethod::Hommel
-        | MultiplicityMethod::HolmSidak
-        | MultiplicityMethod::BenjaminiHochbergFdr
-        | MultiplicityMethod::BenjaminiYekutieliFdr
-        | MultiplicityMethod::TwoStageBkyFdr => {
+        m if m.is_pairwise_adjustment() => {
             runs.extend(describe_multiplicity_runs(&mult_spec, false));
         }
-        MultiplicityMethod::TukeyHsd
-        | MultiplicityMethod::NewmanKeuls
-        | MultiplicityMethod::Duncan
-        | MultiplicityMethod::Scheffe
-        | MultiplicityMethod::Dunnett { .. }
-        | MultiplicityMethod::DunnettT3
-        | MultiplicityMethod::GamesHowell
-        | MultiplicityMethod::TamhaneT2
-        | MultiplicityMethod::DunnRankSum
-        | MultiplicityMethod::LinearTrend => {
+        _ => {
             if matches!(res.status, ResultStatus::Failed { .. }) {
                 runs.push(plain("The requested ANOVA-only post-hoc procedure is not valid for raw row-wise P-value adjustment."));
             } else {
@@ -1353,24 +1336,16 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 let rm_est = resolve_one_way_rm_estimator(s, res);
                 let paired_gg = rm_est == RmEstimator::ClassicalBalancedOls
                     && geisser_greenhouse
-                    && matches!(
-                        s.multiplicity.method,
-                        MultiplicityMethod::Bonferroni
-                            | MultiplicityMethod::Sidak
-                            | MultiplicityMethod::HolmBonferroni
-                            | MultiplicityMethod::Hochberg
-                            | MultiplicityMethod::Hommel
-                            | MultiplicityMethod::HolmSidak
-                            | MultiplicityMethod::FisherLsd
-                            | MultiplicityMethod::BenjaminiHochbergFdr
-                            | MultiplicityMethod::BenjaminiYekutieliFdr
-                            | MultiplicityMethod::TwoStageBkyFdr
-                            | MultiplicityMethod::TukeyHsd
-                            | MultiplicityMethod::Dunnett { .. }
-                            | MultiplicityMethod::NewmanKeuls
-                            | MultiplicityMethod::Duncan
-                            | MultiplicityMethod::Scheffe
-                    );
+                    && (s.multiplicity.method.is_pairwise_adjustment()
+                        || matches!(
+                            s.multiplicity.method,
+                            MultiplicityMethod::FisherLsd
+                                | MultiplicityMethod::TukeyHsd
+                                | MultiplicityMethod::Dunnett { .. }
+                                | MultiplicityMethod::NewmanKeuls
+                                | MultiplicityMethod::Duncan
+                                | MultiplicityMethod::Scheffe
+                        ));
                 if paired_gg {
                     runs.push(plain("Without assuming sphericity, matched-pair difference t contrasts (df = n - 1) were used: "));
                 }
@@ -1384,34 +1359,19 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
             runs.push(plain(" "));
             runs.extend(describe_dunn_multiplicity_runs(&s.multiplicity, source_ds, "rank-sum"));
         }
-        OneWayMethod::Friedman => match s.multiplicity.method {
-            MultiplicityMethod::None
-            | MultiplicityMethod::TukeyHsd
-            | MultiplicityMethod::NewmanKeuls
-            | MultiplicityMethod::Duncan
-            | MultiplicityMethod::Scheffe
-            | MultiplicityMethod::GamesHowell
-            | MultiplicityMethod::DunnettT3
-            | MultiplicityMethod::TamhaneT2
-            | MultiplicityMethod::LinearTrend => {
-                runs.push(plain(" Post-hoc pairwise comparisons were not computed for the Friedman rank test."));
-            }
-            MultiplicityMethod::DunnRankSum
-            | MultiplicityMethod::Bonferroni
-            | MultiplicityMethod::Sidak
-            | MultiplicityMethod::HolmBonferroni
-            | MultiplicityMethod::Hochberg
-            | MultiplicityMethod::Hommel
-            | MultiplicityMethod::HolmSidak
-            | MultiplicityMethod::FisherLsd
-            | MultiplicityMethod::Dunnett { .. }
-            | MultiplicityMethod::BenjaminiHochbergFdr
-            | MultiplicityMethod::BenjaminiYekutieliFdr
-            | MultiplicityMethod::TwoStageBkyFdr => {
+        OneWayMethod::Friedman => {
+            if s.multiplicity.method.is_pairwise_adjustment()
+                || matches!(
+                    s.multiplicity.method,
+                    MultiplicityMethod::DunnRankSum | MultiplicityMethod::FisherLsd | MultiplicityMethod::Dunnett { .. }
+                )
+            {
                 runs.push(plain(" "));
                 runs.extend(describe_dunn_multiplicity_runs(&s.multiplicity, source_ds, "within-block mean rank"));
+            } else {
+                runs.push(plain(" Post-hoc pairwise comparisons were not computed for the Friedman rank test."));
             }
-        },
+        }
     }
 }
 
@@ -1593,21 +1553,12 @@ fn append_welch_posthoc_runs(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, r
                 "A heteroscedastic polynomial test for linear trend across ordered groups was performed using per-group variances and Welch-Satterthwaite denominator degrees of freedom.",
             ));
         }
-        MultiplicityMethod::Scheffe
-        | MultiplicityMethod::Bonferroni
-        | MultiplicityMethod::Sidak
-        | MultiplicityMethod::HolmBonferroni
-        | MultiplicityMethod::Hochberg
-        | MultiplicityMethod::Hommel
-        | MultiplicityMethod::HolmSidak
-        | MultiplicityMethod::FisherLsd
-        | MultiplicityMethod::BenjaminiHochbergFdr
-        | MultiplicityMethod::BenjaminiYekutieliFdr
-        | MultiplicityMethod::TwoStageBkyFdr => {
+        m if m.is_pairwise_adjustment() || matches!(m, MultiplicityMethod::Scheffe | MultiplicityMethod::FisherLsd) => {
             runs.push(plain("Per-pair Welch unequal-variance t tests with Welch-Satterthwaite degrees of freedom were evaluated: "));
             runs.extend(describe_multiplicity_runs(mult, has_ci));
             append_control_clause(runs, mult, source_ds);
         }
+        _ => {}
     }
 }
 
@@ -2318,29 +2269,12 @@ fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds: Option<&D
                 "pairwise log-rank comparisons across all cohort pairs reported unadjusted Fisher's LSD P values without familywise error control.",
             ));
         }
-        MultiplicityMethod::Bonferroni
-        | MultiplicityMethod::Sidak
-        | MultiplicityMethod::HolmBonferroni
-        | MultiplicityMethod::Hochberg
-        | MultiplicityMethod::Hommel
-        | MultiplicityMethod::HolmSidak
-        | MultiplicityMethod::BenjaminiHochbergFdr
-        | MultiplicityMethod::BenjaminiYekutieliFdr
-        | MultiplicityMethod::TwoStageBkyFdr => {
+        m if m.is_pairwise_adjustment() => {
             let eff_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
             runs.push(plain("pairwise log-rank comparisons used "));
             runs.extend(describe_multiplicity_runs(&eff_spec, false));
         }
-        MultiplicityMethod::Dunnett { .. }
-        | MultiplicityMethod::TukeyHsd
-        | MultiplicityMethod::NewmanKeuls
-        | MultiplicityMethod::Duncan
-        | MultiplicityMethod::Scheffe
-        | MultiplicityMethod::GamesHowell
-        | MultiplicityMethod::TamhaneT2
-        | MultiplicityMethod::DunnettT3
-        | MultiplicityMethod::DunnRankSum
-        | MultiplicityMethod::LinearTrend => {
+        _ => {
             runs.extend(multiplicity_adjustment_clause(
                 "pairwise log-rank comparisons across all cohort pairs mapped the ANOVA/rank post-hoc setting to Bonferroni FWER adjustment at ",
                 false,
@@ -4203,14 +4137,6 @@ fn format_anchor(anchor: &NormalizeAnchor) -> String {
 
 fn opt_bound_str(bound: Option<f64>) -> String {
     bound.map_or_else(|| String::from("unbounded"), format_exact_float)
-}
-
-fn format_exact_float(v: f64) -> String {
-    if !v.is_finite() {
-        return v.to_string();
-    }
-    let clean = if v == 0.0 { 0.0 } else { v };
-    if clean.fract() == 0.0 && clean.abs() < 1e12 { format!("{clean:.0}") } else { clean.to_string() }
 }
 
 fn format_stat_value(v: f64) -> String {

@@ -3378,10 +3378,7 @@ fn ensure_annotation_keys(obj: &Map<String, Value>, allowed: &[&str], kind: &str
 }
 
 fn opt_ann_f64(obj: &Map<String, Value>, key: &str, default: f64) -> Result<f64, EngineError> {
-    match obj.get(key) {
-        None | Some(Value::Null) => Ok(default),
-        Some(v) => v.as_f64().filter(|f| f.is_finite()).ok_or_else(|| bad_input_ptr(&format!("/{key}"), format!("`{key}` must be a finite number"))),
-    }
+    super::params::opt_finite_f64_or(obj, key, default)
 }
 
 fn opt_ann_bool(obj: &Map<String, Value>, key: &str, default: bool) -> Result<bool, EngineError> {
@@ -3558,13 +3555,7 @@ fn parse_tick_format(val: &Value) -> Result<TickLabelFormat, EngineError> {
         .or_else(|_| parse_serde_enum::<CategoricalTickSource>(val, "`tick_format`").map(TickLabelFormat::Categorical))
 }
 
-fn parse_finite_f64(val: &Value, label: &str) -> Result<f64, EngineError> {
-    let f = val.as_f64().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("{label} must be numeric")))?;
-    if !f.is_finite() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("{label} must be finite")));
-    }
-    Ok(f)
-}
+use super::params::parse_finite_f64;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

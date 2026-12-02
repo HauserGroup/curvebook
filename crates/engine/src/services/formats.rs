@@ -1,6 +1,5 @@
 //! Shared `FormatRegistry` import/export dispatch and project-loading services.
 
-use curvebook_math::SafeClamp;
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
@@ -375,47 +374,15 @@ fn truncate_utf8_max_bytes(raw: &str, max_bytes: usize) -> &str {
     raw.get(..end).unwrap_or("")
 }
 
-fn strip_trailing_fraction_zeros(raw: &str) -> String {
-    if let Some((int_part, frac_part)) = raw.split_once('.') {
-        let trimmed = frac_part.trim_end_matches('0');
-        if trimmed.is_empty() { int_part.to_owned() } else { format!("{int_part}.{trimmed}") }
-    } else {
-        raw.to_owned()
-    }
-}
-
-fn format_warning_number(value: f64, sig_figs: usize) -> String {
-    if !value.is_finite() {
-        return format!("{value}");
-    }
-    if value == 0.0 {
-        return String::from("0");
-    }
-    let digits = sig_figs.clamp_or_lo(1, 15);
-    let sci = format!("{value:.prec$e}", prec = digits - 1);
-    let Some((mantissa_str, exp_str)) = sci.split_once('e') else {
-        return sci;
-    };
-    let rounded_exp = exp_str.parse::<i32>().unwrap_or(0);
-    if !(-4..6).contains(&rounded_exp) {
-        let mantissa = strip_trailing_fraction_zeros(mantissa_str);
-        return format!("{mantissa}e{rounded_exp}");
-    }
-    let decimals = usize::try_from((digits as i32 - 1 - rounded_exp).max(0)).unwrap_or(0);
-    let rounded_val = sci.parse::<f64>().unwrap_or(value);
-    let fixed = format!("{rounded_val:.decimals$}");
-    strip_trailing_fraction_zeros(&fixed)
-}
-
 fn format_warning_pair(recomputed: f64, cached: f64) -> (String, String) {
     for sig_figs in [4_usize, 6, 9, 12] {
-        let rec_str = format_warning_number(recomputed, sig_figs);
-        let cached_str = format_warning_number(cached, sig_figs);
+        let rec_str = curvebook_math::format_sig_figs_trimmed(recomputed, sig_figs);
+        let cached_str = curvebook_math::format_sig_figs_trimmed(cached, sig_figs);
         if rec_str != cached_str || recomputed == cached {
             return (rec_str, cached_str);
         }
     }
-    (format_warning_number(recomputed, 15), format_warning_number(cached, 15))
+    (curvebook_math::format_sig_figs_trimmed(recomputed, 15), curvebook_math::format_sig_figs_trimmed(cached, 15))
 }
 
 fn failure_message_for_status(status: &ResultStatus) -> String {

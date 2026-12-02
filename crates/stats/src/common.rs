@@ -49,12 +49,7 @@ pub fn validate_finite_slice(values: &[f64]) -> Result<(), StatsError> {
 }
 
 /// Filter `values` into finite-only entries and return a sorted copy.
-#[must_use]
-pub fn sorted_finite(values: &[f64]) -> Vec<f64> {
-    let mut out: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
-    out.sort_by(f64::total_cmp);
-    out
-}
+pub use curvebook_math::sorted_finite;
 
 /// Linearly interpolated quantile (`R` type 7 / standard continuous quantile) on a sorted slice
 /// for `p` in `[0.0, 1.0]`.
@@ -85,34 +80,7 @@ pub fn quartiles_hinge(sorted: &[f64]) -> Option<(f64, f64, f64)> {
 }
 
 /// `R` type-6 quantile (`(n + 1) * p` 1-based index with linear interpolation; Hyndman & Fan 1996).
-#[must_use]
-pub fn quantile_type6_sorted(sorted: &[f64], p: f64) -> Option<f64> {
-    let n = sorted.len();
-    if n == 0 || !p.is_finite() {
-        return None;
-    }
-    if n == 1 {
-        return Some(sorted[0]);
-    }
-    let pos = p.clamp_or_lo(0.0, 1.0) * ((n + 1) as f64);
-    if pos <= 1.0 {
-        return Some(sorted[0]);
-    }
-    if pos >= (n as f64) {
-        return Some(sorted[n - 1]);
-    }
-    let k = pos.floor() as usize;
-    let frac = pos - (k as f64);
-    let lo = k.saturating_sub(1).min(n - 1);
-    let hi = (lo + 1).min(n - 1);
-    if frac <= 0.0 || sorted[lo] == sorted[hi] {
-        Some(sorted[lo])
-    } else if frac >= 1.0 {
-        Some(sorted[hi])
-    } else {
-        Some((1.0 - frac) * sorted[lo] + frac * sorted[hi])
-    }
-}
+pub use curvebook_math::quantile_type6_sorted;
 
 /// Output of `rank_with_ties`: 1-based average ranks and counts of tied groups of size >= 2.
 #[derive(Debug, Clone, PartialEq)]

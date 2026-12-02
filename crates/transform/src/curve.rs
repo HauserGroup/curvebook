@@ -1331,7 +1331,7 @@ fn format_compact_f64(value: f64) -> String {
         return format!("{v:.4e}");
     }
     let s = format!("{v:.6}");
-    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    let trimmed = curvebook_math::trim_decimal_trailing_zeros(&s);
     if trimmed.is_empty() || trimmed == "-0" { String::from("0") } else { trimmed.to_owned() }
 }
 

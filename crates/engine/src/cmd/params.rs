@@ -1261,6 +1261,46 @@ fn validate_object_keywords(
     Ok(())
 }
 
+/// Extract a finite `f64` from a JSON [`Value`], rejecting non-numbers and non-finite floats.
+#[must_use]
+pub fn json_finite_f64(val: &Value) -> Option<f64> {
+    val.as_f64().filter(|v| v.is_finite())
+}
+
+/// Parse a required JSON value as a finite `f64`, returning [`ErrorCode::BadInput`] otherwise.
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::BadInput`] if `val` is not numeric or not finite.
+pub fn parse_finite_f64(val: &Value, label: &str) -> Result<f64, EngineError> {
+    let f = val.as_f64().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("{label} must be numeric")))?;
+    if !f.is_finite() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("{label} must be finite")));
+    }
+    Ok(f)
+}
+
+/// Parse a JSON value that may be `null` or a finite `f64`.
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::BadInput`] if `val` is neither `null` nor a finite number.
+pub fn parse_nullable_finite_f64(val: &Value, key: &str) -> Result<Option<f64>, EngineError> {
+    if val.is_null() {
+        return Ok(None);
+    }
+    json_finite_f64(val).map(Some).ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("`{key}` must be finite number or null")))
+}
+
+/// Parse an optional finite `f64` field from a JSON object, falling back to `default` when absent or `null`.
+///
+/// # Errors
+/// Returns [`EngineError`] with an RFC-6901 pointer if the field is present, non-null, and not a finite number.
+pub fn opt_finite_f64_or(obj: &Map<String, Value>, key: &str, default: f64) -> Result<f64, EngineError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => json_finite_f64(v).ok_or_else(|| pointer_error(&format!("/{key}"), format!("`{key}` must be a finite number"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;

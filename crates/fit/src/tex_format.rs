@@ -7,7 +7,6 @@
 //! `\min`, `\max`, `\cdot`, `\times`, `\text{}`, uppercase and lowercase Greek
 //! escapes, fractional powers, and braced `^{}`/`_{}`).
 
-use curvebook_math::SafeClamp;
 use std::collections::{HashMap, HashSet};
 
 use crate::dsl::{
@@ -23,69 +22,7 @@ use crate::types::per_dataset_parameter_key;
 /// uses `m \times 10^{e}` outside that range, and renders non-finite values
 /// using TeX symbols (`\text{NaN}`, `\infty`, `-\infty`).
 pub fn format_number_sig_figs(value: f64, sig_figs: usize) -> String {
-    if value.is_nan() {
-        return "\\text{NaN}".to_string();
-    }
-    if value.is_infinite() {
-        return if value.is_sign_negative() { "-\\infty".to_string() } else { "\\infty".to_string() };
-    }
-    if value == 0.0 {
-        return "0".to_string();
-    }
-
-    let figs = sig_figs.clamp_or_lo(1, 15);
-    let negative = value.is_sign_negative();
-    let abs = value.abs();
-    let sci = format!("{abs:.prec$e}", prec = figs - 1);
-    let Some((mantissa_raw, exp_raw)) = sci.split_once('e') else {
-        return abs.to_string();
-    };
-    let exp: i32 = exp_raw.parse().unwrap_or(0);
-    let digits: String = mantissa_raw.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.chars().all(|c| c == '0') {
-        return "0".to_string();
-    }
-
-    let prefix = if negative { "-" } else { "" };
-    if (-4..6).contains(&exp) {
-        let body = format_decimal_from_digits(&digits, exp);
-        return if body == "0" { body } else { format!("{prefix}{body}") };
-    }
-
-    let mantissa = if let Some((head, tail)) = digits.split_at_checked(1)
-        && !tail.is_empty()
-    {
-        trim_decimal_trailing_zeros(format!("{head}.{tail}"))
-    } else {
-        digits
-    };
-    format!("{prefix}{mantissa} \\times 10^{{{exp}}}")
-}
-
-fn format_decimal_from_digits(digits: &str, exp: i32) -> String {
-    if exp < 0 {
-        let zeros = "0".repeat((-exp - 1) as usize);
-        return trim_decimal_trailing_zeros(format!("0.{zeros}{digits}"));
-    }
-    let pos = (exp + 1) as usize;
-    if pos >= digits.len() {
-        let zeros = "0".repeat(pos - digits.len());
-        return format!("{digits}{zeros}");
-    }
-    let (head, tail) = digits.split_at_checked(pos).unwrap_or((digits, ""));
-    trim_decimal_trailing_zeros(format!("{head}.{tail}"))
-}
-
-fn trim_decimal_trailing_zeros(mut s: String) -> String {
-    if s.contains('.') {
-        while s.ends_with('0') {
-            s.pop();
-        }
-        if s.ends_with('.') {
-            s.pop();
-        }
-    }
-    s
+    curvebook_math::format_sig_figs_tex(value, sig_figs)
 }
 
 /// Formats a linear or polynomial equation in canonical TeX-subset notation.
@@ -260,21 +197,9 @@ pub fn format_model_equation_tex_for_dataset(
         }
     }
 
-    let id = normalize_id(equation_id);
-    let ctx = EqCtx { params, data_set_index, substituted, sig_figs };
-
-    let lookup_builtin = |candidate: &str| {
-        format_pharma_equation_tex(candidate, &ctx)
-            .or_else(|| format_curve_equation_tex(candidate, &ctx))
-            .or_else(|| format_nist_equation_tex(candidate, &ctx))
-    };
-    let raw = lookup_builtin(&id)
-        .or_else(|| {
-            crate::library::get_builtin_model(equation_id).and_then(|model| {
-                let canonical = normalize_id(model.id());
-                lookup_builtin(&canonical)
-            })
-        })
+    let ctx = TexEquationCtx { params, data_set_index, substituted, sig_figs };
+    let raw = crate::library::get_builtin_model(equation_id)
+        .and_then(|model| model.format_tex(&ctx))
         .unwrap_or_else(|| format_unknown_fallback(equation_id, params, substituted, sig_figs));
 
     normalize_tex_signs(&raw)
@@ -302,15 +227,37 @@ fn format_unknown_fallback(equation_id: &str, params: &[(String, f64)], substitu
     format!("Y = f(X; {})", parts.join(", "))
 }
 
-struct EqCtx<'a> {
+/// Formatting context passed to [`crate::library::ParametricModel::format_tex`] so each model
+/// renders both symbolic and parameter-substituted TeX-subset equations without a separate ID table.
+pub struct TexEquationCtx<'a> {
     params: &'a [(String, f64)],
     data_set_index: Option<usize>,
     substituted: bool,
     sig_figs: usize,
 }
 
-impl<'a> EqCtx<'a> {
-    fn find(&self, name: &str) -> Option<f64> {
+impl<'a> TexEquationCtx<'a> {
+    /// Raw `(parameter_name, value)` slice supplied by the caller.
+    #[must_use]
+    pub fn params(&self) -> &'a [(String, f64)] {
+        self.params
+    }
+
+    /// Whether numeric parameter values should be substituted for symbolic parameter names.
+    #[must_use]
+    pub const fn substituted(&self) -> bool {
+        self.substituted
+    }
+
+    /// Significant figures used when formatting substituted numeric values.
+    #[must_use]
+    pub const fn sig_figs(&self) -> usize {
+        self.sig_figs
+    }
+
+    /// Look up a parameter value by name (honouring per-dataset keys when `data_set_index` is set).
+    #[must_use]
+    pub fn find(&self, name: &str) -> Option<f64> {
         if let Some(ds_idx) = self.data_set_index {
             let ds_target = normalize_id(&per_dataset_parameter_key(name, ds_idx));
             for (k, v) in self.params {
@@ -333,7 +280,9 @@ impl<'a> EqCtx<'a> {
         None
     }
 
-    fn val(&self, name: &str, sym: &str) -> String {
+    /// Render parameter `name` as its formatted value (when substituted and found) or TeX symbol `sym`.
+    #[must_use]
+    pub fn val(&self, name: &str, sym: &str) -> String {
         if !self.substituted {
             return sym.to_string();
         }
@@ -343,1031 +292,42 @@ impl<'a> EqCtx<'a> {
         }
     }
 
-    fn factor(&self, name: &str, sym: &str) -> String {
+    /// Render a multiplicative factor, parenthesizing negative substituted values.
+    #[must_use]
+    pub fn factor(&self, name: &str, sym: &str) -> String {
         let s = self.val(name, sym);
         if self.substituted && s.starts_with('-') { format!("({s})") } else { s }
     }
 
-    fn denom(&self, name: &str, sym: &str) -> String {
+    /// Render an inline division denominator, parenthesizing negative or scientific substituted values.
+    #[must_use]
+    pub fn denom(&self, name: &str, sym: &str) -> String {
         let s = self.val(name, sym);
         if self.substituted && (s.starts_with('-') || s.contains("\\times")) { format!("({s})") } else { s }
     }
 
-    fn pow_base(&self, name: &str, sym: &str) -> String {
+    /// Render a power base, parenthesizing negative, scientific, or compound substituted values.
+    #[must_use]
+    pub fn pow_base(&self, name: &str, sym: &str) -> String {
         let s = self.val(name, sym);
         if self.substituted && (s.starts_with('-') || s.contains("\\times") || s.contains(' ')) { format!("({s})") } else { s }
     }
 
-    fn num(&self, v: f64) -> String {
+    /// Format an explicit numeric constant using this context's significant figures.
+    #[must_use]
+    pub fn num(&self, v: f64) -> String {
         format_number_sig_figs(v, self.sig_figs)
     }
 
-    fn factor_num(&self, v: f64) -> String {
+    /// Format an explicit numeric multiplicative factor, parenthesizing negative values.
+    #[must_use]
+    pub fn factor_num(&self, v: f64) -> String {
         let s = self.num(v);
         if s.starts_with('-') { format!("({s})") } else { s }
     }
 }
 
-fn format_pharma_equation_tex(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    format_dose_response_tex(id, ctx).or_else(|| format_binding_kinetics_tex(id, ctx)).or_else(|| format_enzyme_kinetics_tex(id, ctx))
-}
-
-fn format_dose_response_tex(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    let s = match id {
-        "log_agonist_vs_response_3pl" | "log_agonist_vs_response" | "ec50_3pl" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{{} - X}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-        ),
-        "log_agonist_vs_response_4pl" | "log_agonist_vs_response_variable_slope" | "4pl" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} - X) \\cdot {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-            ctx.factor("HillSlope", "\\text{HillSlope}"),
-        ),
-        "log_agonist_vs_response_normalized" => {
-            format!("Y = \\frac{{100}}{{1 + 10^{{{} - X}}}}", ctx.val("LogEC50", "\\log\\text{EC}_{50}"))
-        }
-        "log_agonist_vs_response_normalized_var" => format!(
-            "Y = \\frac{{100}}{{1 + 10^{{({} - X) \\cdot {}}}}}",
-            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-            ctx.factor("HillSlope", "\\text{HillSlope}"),
-        ),
-        "agonist_vs_response_3pl" | "agonist_vs_response" => format!(
-            "Y = {} + \\frac{{({} - {}) \\cdot X}}{{{} + X}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("EC50", "\\text{EC}_{50}"),
-        ),
-        "agonist_vs_response_4pl" => {
-            let h = ctx.val("HillSlope", "\\text{HillSlope}");
-            format!(
-                "Y = {} + \\frac{{({} - {}) \\cdot X^{{{h}}}}}{{{}^{{{h}}} + X^{{{h}}}}}",
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.pow_base("EC50", "\\text{EC}_{50}"),
-            )
-        }
-        "agonist_vs_response_normalized" => {
-            format!("Y = \\frac{{100 \\cdot X}}{{{} + X}}", ctx.val("EC50", "\\text{EC}_{50}"))
-        }
-        "agonist_vs_response_normalized_var" => {
-            format!("Y = \\frac{{100}}{{1 + ({} / X)^{{{}}}}}", ctx.val("EC50", "\\text{EC}_{50}"), ctx.val("HillSlope", "\\text{HillSlope}"),)
-        }
-        "log_agonist_vs_response_5pl" | "5pl" => {
-            let s_val = ctx.val("S", "S");
-            format!(
-                "Y = {} + \\frac{{{} - {}}}{{(1 + (2^{{1 / {s_val}}} - 1) \\cdot 10^{{({} - X) \\cdot {}}})^{{{s_val}}}}}",
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-                ctx.factor("HillSlope", "\\text{HillSlope}"),
-            )
-        }
-        "agonist_vs_response_5pl" => {
-            let s_val = ctx.val("S", "S");
-            format!(
-                "Y = {} + \\frac{{{} - {}}}{{(1 + (2^{{1 / {s_val}}} - 1) \\cdot ({} / X)^{{{}}})^{{{s_val}}}}}",
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("EC50", "\\text{EC}_{50}"),
-                ctx.val("HillSlope", "\\text{HillSlope}"),
-            )
-        }
-        "bell_shaped_dose_response" => {
-            let dip = ctx.val("Dip", "\\text{Dip}");
-            format!(
-                "Y = {dip} + \\frac{{{} - {dip}}}{{1 + 10^{{(X - {}) \\cdot {}}}}} + \\frac{{{} - {dip}}}{{1 + 10^{{({} - X) \\cdot {}}}}}",
-                ctx.val("Plateau1", "\\text{Plateau}_1"),
-                ctx.val("LogEC50_1", "\\log\\text{EC}_{50,1}"),
-                ctx.factor("nH1", "n_{H1}"),
-                ctx.val("Plateau2", "\\text{Plateau}_2"),
-                ctx.val("LogEC50_2", "\\log\\text{EC}_{50,2}"),
-                ctx.factor("nH2", "n_{H2}"),
-            )
-        }
-        "bell_shaped_dose_response_conc" => {
-            let dip = ctx.val("Dip", "\\text{Dip}");
-            format!(
-                "Y = {dip} + \\frac{{{} - {dip}}}{{1 + (X / {})^{{{}}}}} + \\frac{{{} - {dip}}}{{1 + ({} / X)^{{{}}}}}",
-                ctx.val("Plateau1", "\\text{Plateau}_1"),
-                ctx.denom("EC50_1", "\\text{EC}_{50,1}"),
-                ctx.val("nH1", "n_{H1}"),
-                ctx.val("Plateau2", "\\text{Plateau}_2"),
-                ctx.val("EC50_2", "\\text{EC}_{50,2}"),
-                ctx.val("nH2", "n_{H2}"),
-            )
-        }
-        "biphasic_dose_response" => {
-            let bot = ctx.val("Bottom", "\\text{Bottom}");
-            let top = ctx.val("Top", "\\text{Top}");
-            let frac = ctx.val("Frac", "\\text{Frac}");
-            format!(
-                "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{frac}}}{{1 + 10^{{({} - X) \\cdot {}}}}} + \\frac{{1 - {frac}}}{{1 + 10^{{({} - X) \\cdot {}}}}})",
-                ctx.val("LogEC50_1", "\\log\\text{EC}_{50,1}"),
-                ctx.factor("nH1", "n_{H1}"),
-                ctx.val("LogEC50_2", "\\log\\text{EC}_{50,2}"),
-                ctx.factor("nH2", "n_{H2}"),
-            )
-        }
-        "biphasic_dose_response_conc" => {
-            let bot = ctx.val("Bottom", "\\text{Bottom}");
-            let top = ctx.val("Top", "\\text{Top}");
-            let frac = ctx.val("Frac", "\\text{Frac}");
-            format!(
-                "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{frac}}}{{1 + ({} / X)^{{{}}}}} + \\frac{{1 - {frac}}}{{1 + ({} / X)^{{{}}}}})",
-                ctx.val("EC50_1", "\\text{EC}_{50,1}"),
-                ctx.val("nH1", "n_{H1}"),
-                ctx.val("EC50_2", "\\text{EC}_{50,2}"),
-                ctx.val("nH2", "n_{H2}"),
-            )
-        }
-        "log_agonist_vs_response_ecf" | "ecf" => {
-            let f = ctx.val("F", "F");
-            let f_den = ctx.denom("F", "F");
-            format!(
-                "Y = {} + \\frac{{{} - {}}}{{1 + \\frac{{100 - {f}}}{{{f_den}}} \\cdot 10^{{({} - X) \\cdot {}}}}}",
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("LogECF", "\\log\\text{EC}_F"),
-                ctx.factor("HillSlope", "\\text{HillSlope}"),
-            )
-        }
-        "agonist_vs_response_ecf" => {
-            let f = ctx.val("F", "F");
-            let f_den = ctx.denom("F", "F");
-            format!(
-                "Y = {} + \\frac{{{} - {}}}{{1 + \\frac{{100 - {f}}}{{{f_den}}} \\cdot ({} / X)^{{{}}}}}",
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("ECF", "\\text{EC}_F"),
-                ctx.val("HillSlope", "\\text{HillSlope}"),
-            )
-        }
-        "ec50_shift_gaddum_schild" | "gaddum_schild" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log(1 + ({} \\cdot 10^{{{}}})^{{{}}}) - X) \\cdot {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-            ctx.val("AntagConc", "\\text{AntagConc}"),
-            ctx.val("pA2", "\\text{pA}_2"),
-            ctx.val("SchildSlope", "\\text{SchildSlope}"),
-            ctx.factor("HillSlope", "\\text{HillSlope}"),
-        ),
-        "ec50_shift_gaddum_schild_conc" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot (1 + ({} \\cdot 10^{{{}}})^{{{}}}) / X)^{{{}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("EC50", "\\text{EC}_{50}"),
-            ctx.val("AntagConc", "\\text{AntagConc}"),
-            ctx.val("pA2", "\\text{pA}_2"),
-            ctx.val("SchildSlope", "\\text{SchildSlope}"),
-            ctx.val("HillSlope", "\\text{HillSlope}"),
-        ),
-        "ec50_shift_gaddum_schild_unity_log" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log(1 + {} \\cdot 10^{{{}}}) - X) \\cdot {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-            ctx.val("AntagConc", "\\text{AntagConc}"),
-            ctx.val("pKB", "\\text{pK}_B"),
-            ctx.factor("HillSlope", "\\text{HillSlope}"),
-        ),
-        "ec50_shift_gaddum_schild_unity_conc" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot (1 + {} \\cdot 10^{{{}}}) / X)^{{{}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("EC50", "\\text{EC}_{50}"),
-            ctx.val("AntagConc", "\\text{AntagConc}"),
-            ctx.val("pKB", "\\text{pK}_B"),
-            ctx.val("HillSlope", "\\text{HillSlope}"),
-        ),
-        "ec50_shift_ratio_log" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log({}) - X) \\cdot {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogEC50Control", "\\log\\text{EC}_{50,\\text{ctrl}}"),
-            ctx.val("EC50Ratio", "\\text{EC}_{50\\text{Ratio}}"),
-            ctx.factor("HillSlope", "\\text{HillSlope}"),
-        ),
-        "ec50_shift_ratio_conc" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot {} / X)^{{{}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("EC50Control", "\\text{EC}_{50,\\text{ctrl}}"),
-            ctx.factor("EC50Ratio", "\\text{EC}_{50\\text{Ratio}}"),
-            ctx.val("HillSlope", "\\text{HillSlope}"),
-        ),
-        "allosteric_ec50_shift" => {
-            let mod_c = ctx.val("ModConc", "\\text{ModConc}");
-            let log_kb = ctx.val("LogKB", "\\log K_B");
-            let log_alpha = ctx.val("Logalpha", "\\log\\alpha");
-            format!(
-                "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log(\\frac{{1 + {mod_c} / 10^{{{log_kb}}}}}{{1 + 10^{{{log_alpha}}} \\cdot {mod_c} / 10^{{{log_kb}}}}}) - X) \\cdot {}}}}}",
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-                ctx.factor("HillSlope", "\\text{HillSlope}"),
-            )
-        }
-        "allosteric_ec50_shift_conc" => {
-            let mod_c = ctx.val("ModConc", "\\text{ModConc}");
-            let kb = ctx.denom("Kb", "K_b");
-            let alpha = ctx.val("alpha", "\\alpha");
-            format!(
-                "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot \\frac{{1 + {mod_c} / {kb}}}{{1 + {alpha} \\cdot {mod_c} / {kb}}} / X)^{{{}}}}}",
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("EC50", "\\text{EC}_{50}"),
-                ctx.val("HillSlope", "\\text{HillSlope}"),
-            )
-        }
-        "operational_model_agonist" => {
-            let basal = ctx.val("Basal", "\\text{Basal}");
-            let emax = ctx.val("EffectMax", "\\text{Effect}_{\\max}");
-            let log_ec50 = ctx.val("LogEC50", "\\log\\text{EC}_{50}");
-            let log_ka = ctx.val("LogKA", "\\log K_A");
-            let log_tau = ctx.val("LogTau", "\\log\\tau");
-            let n = ctx.val("n", "n");
-            format!(
-                "Y_{{\\text{{full}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + 10^{{({log_ec50} - X) \\cdot {n}}}}}, \\quad Y_{{\\text{{partial}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + (\\frac{{10^{{{log_ka}}} + 10^{{X}}}}{{10^{{{log_tau} + X}}}})^{{{n}}}}}"
-            )
-        }
-        "operational_model_agonist_conc" => {
-            let basal = ctx.val("Basal", "\\text{Basal}");
-            let emax = ctx.val("EffectMax", "\\text{Effect}_{\\max}");
-            let ec50 = ctx.val("EC50", "\\text{EC}_{50}");
-            let ka = ctx.val("KA", "K_A");
-            let tau = ctx.val("Tau", "\\tau");
-            let n = ctx.val("n", "n");
-            format!(
-                "Y_{{\\text{{full}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + ({ec50} / X)^{{{n}}}}}, \\quad Y_{{\\text{{partial}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + (\\frac{{{ka} + X}}{{{tau} \\cdot X}})^{{{n}}}}}"
-            )
-        }
-        "classic_sigmoidal_dose_response" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{{} - X}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-        ),
-        "classic_sigmoidal_dose_response_variable_slope" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} - X) \\cdot {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-            ctx.factor("HillSlope", "\\text{HillSlope}"),
-        ),
-        "operational_model_depletion_log" => {
-            let basal = ctx.val("Basal", "\\text{Basal}");
-            let emax = ctx.val("EffectMax", "\\text{Effect}_{\\max}");
-            let log_ka = ctx.val("LogKA", "\\log K_A");
-            let log_tau = ctx.val("LogTau", "\\log\\tau");
-            let n = ctx.val("n", "n");
-            format!(
-                "Y = {basal} + \\frac{{({emax} - {basal}) \\cdot (10^{{{log_tau} + X}})^{{{n}}}}}{{(10^{{{log_tau} + X}})^{{{n}}} + (10^{{X}} + 10^{{{log_ka}}})^{{{n}}}}}"
-            )
-        }
-        "operational_model_depletion_conc" => {
-            let basal = ctx.val("Basal", "\\text{Basal}");
-            let emax = ctx.val("EffectMax", "\\text{Effect}_{\\max}");
-            let ka = ctx.val("KA", "K_A");
-            let tau = ctx.val("Tau", "\\tau");
-            let n = ctx.val("n", "n");
-            format!("Y = {basal} + \\frac{{{emax} - {basal}}}{{1 + (\\frac{{{ka} + X}}{{{tau} \\cdot X}})^{{{n}}}}}")
-        }
-        "log_inhibitor_vs_response_3pl" | "log_inhibitor_vs_response" | "ic50_3pl" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{X - {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogIC50", "\\log\\text{IC}_{50}"),
-        ),
-        "log_inhibitor_vs_response_4pl" | "log_inhibitor_vs_response_variable_slope" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{(X - {}) \\cdot {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogIC50", "\\log\\text{IC}_{50}"),
-            ctx.factor("HillSlope", "\\text{HillSlope}"),
-        ),
-        "log_inhibitor_vs_response_normalized" => {
-            format!("Y = \\frac{{100}}{{1 + 10^{{X - {}}}}}", ctx.val("LogIC50", "\\log\\text{IC}_{50}"))
-        }
-        "log_inhibitor_vs_response_normalized_var" => format!(
-            "Y = \\frac{{100}}{{1 + 10^{{(X - {}) \\cdot {}}}}}",
-            ctx.val("LogIC50", "\\log\\text{IC}_{50}"),
-            ctx.factor("HillSlope", "\\text{HillSlope}"),
-        ),
-        "inhibitor_vs_response_3pl" | "inhibitor_vs_response" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + X / {}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.denom("IC50", "\\text{IC}_{50}"),
-        ),
-        "inhibitor_vs_response_4pl" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + (X / {})^{{{}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.denom("IC50", "\\text{IC}_{50}"),
-            ctx.val("HillSlope", "\\text{HillSlope}"),
-        ),
-        "inhibitor_vs_response_normalized" => {
-            format!("Y = \\frac{{100}}{{1 + X / {}}}", ctx.denom("IC50", "\\text{IC}_{50}"))
-        }
-        "inhibitor_vs_response_normalized_var" => {
-            format!("Y = \\frac{{100}}{{1 + ({} / X)^{{{}}}}}", ctx.val("IC50", "\\text{IC}_{50}"), ctx.val("HillSlope", "\\text{HillSlope}"),)
-        }
-        "absolute_ic50_4pl" => {
-            let bot = ctx.val("Bottom", "\\text{Bottom}");
-            let top = ctx.val("Top", "\\text{Top}");
-            let c0 = ctx.val("Control0", "\\text{Control}_0");
-            let c100 = ctx.val("Control100", "\\text{Control}_{100}");
-            let midpoint = format!("0.5 \\cdot ({c0} + {c100})");
-            format!(
-                "Y = {bot} + \\frac{{{top} - {bot}}}{{1 + \\frac{{{top} - {midpoint}}}{{{midpoint} - {bot}}} \\cdot 10^{{(X - {}) \\cdot {}}}}}",
-                ctx.val("LogIC50", "\\log\\text{IC}_{50}"),
-                ctx.factor("HillSlope", "\\text{HillSlope}"),
-            )
-        }
-        "absolute_ic50_4pl_conc" => {
-            let bot = ctx.val("Bottom", "\\text{Bottom}");
-            let top = ctx.val("Top", "\\text{Top}");
-            let c0 = ctx.val("Control0", "\\text{Control}_0");
-            let c100 = ctx.val("Control100", "\\text{Control}_{100}");
-            let midpoint = format!("0.5 \\cdot ({c0} + {c100})");
-            format!(
-                "Y = {bot} + \\frac{{{top} - {bot}}}{{1 + \\frac{{{top} - {midpoint}}}{{{midpoint} - {bot}}} \\cdot (X / {})^{{{}}}}}",
-                ctx.denom("IC50", "\\text{IC}_{50}"),
-                ctx.val("HillSlope", "\\text{HillSlope}"),
-            )
-        }
-        _ => return None,
-    };
-    Some(s)
-}
-
-fn format_binding_kinetics_tex(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    let s = match id {
-        "one_site_specific_binding" | "classic_one_site_binding" => {
-            format!("Y = \\frac{{{} \\cdot X}}{{{} + X}}", ctx.val("Bmax", "B_{\\max}"), ctx.val("Kd", "K_d"))
-        }
-        "classic_two_site_binding" => format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + \\frac{{{} \\cdot X}}{{{} + X}}",
-            ctx.val("Bmax1", "B_{\\max,1}"),
-            ctx.val("Kd1", "K_{d,1}"),
-            ctx.val("Bmax2", "B_{\\max,2}"),
-            ctx.val("Kd2", "K_{d,2}"),
-        ),
-        "classic_one_site_competition" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{X - {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-        ),
-        "classic_two_site_competition" => {
-            let bot = ctx.val("Bottom", "\\text{Bottom}");
-            let top = ctx.val("Top", "\\text{Top}");
-            let f1 = ctx.val("Fraction_1", "\\text{Fraction}_1");
-            format!(
-                "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{f1}}}{{1 + 10^{{X - {}}}}} + \\frac{{1 - {f1}}}{{1 + 10^{{X - {}}}}})",
-                ctx.val("LogEC50_1", "\\log\\text{EC}_{50,1}"),
-                ctx.val("LogEC50_2", "\\log\\text{EC}_{50,2}"),
-            )
-        }
-        "one_site_specific_hill" => {
-            let h = ctx.val("h", "h");
-            format!("Y = \\frac{{{} \\cdot X^{{{h}}}}}{{{}^{{{h}}} + X^{{{h}}}}}", ctx.val("Bmax", "B_{\\max}"), ctx.pow_base("Kd", "K_d"))
-        }
-        "one_site_total_and_ns" | "one_site_total_and_ns_global" => format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + {} \\cdot X + {}",
-            ctx.val("Bmax", "B_{\\max}"),
-            ctx.val("Kd", "K_d"),
-            ctx.val("NS", "\\text{NS}"),
-            ctx.val("Background", "\\text{Background}"),
-        ),
-        "two_site_total_and_ns_global" => format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + \\frac{{{} \\cdot X}}{{{} + X}} + {} \\cdot X + {}",
-            ctx.val("BmaxHi", "B_{\\max,\\text{Hi}}"),
-            ctx.val("KdHi", "K_{d,\\text{Hi}}"),
-            ctx.val("BmaxLo", "B_{\\max,\\text{Lo}}"),
-            ctx.val("KdLo", "K_{d,\\text{Lo}}"),
-            ctx.val("NS", "\\text{NS}"),
-            ctx.val("Background", "\\text{Background}"),
-        ),
-        "one_site_specific_ligand_depletion" => {
-            let rt = ctx.val("Rt", "R_t");
-            let kd = ctx.val("Kd", "K_d");
-            let ns = ctx.val("NS", "\\text{NS}");
-            format!(
-                "Y = \\frac{{{rt} + X + {kd} \\cdot (1 + {ns}) - \\sqrt{{({kd} \\cdot (1 + {ns}) + {rt} - X)^{{2}} + 4 \\cdot (1 + {ns}) \\cdot {kd} \\cdot X}}}}{{2}}"
-            )
-        }
-        "one_site_total_ligand_depletion" => {
-            let bmax = ctx.val("Bmax", "B_{\\max}");
-            let kd = ctx.val("Kd", "K_d");
-            let ns = ctx.val("NS", "\\text{NS}");
-            let sa = ctx.factor("SpecAct", "\\text{SpecAct}");
-            let vol = ctx.factor("Vol", "\\text{Vol}");
-            let kd_cpm = format!("({kd} \\cdot {vol} \\cdot 1000 \\cdot {sa})");
-            let b_term = format!("{kd_cpm} \\cdot (1 + {ns}) + X \\cdot (1 + 2 \\cdot {ns}) + {bmax}");
-            let c_term = format!("X \\cdot ({ns} \\cdot {kd_cpm} + {ns} \\cdot X + {bmax})");
-            format!("Y = \\frac{{2 \\cdot {c_term}}}{{{b_term} + \\sqrt{{({b_term})^{{2}} - 4 \\cdot (1 + {ns}) \\cdot {c_term}}}}}")
-        }
-        "one_site_competition_ligand_depletion" => {
-            let rt = ctx.val("Rt", "R_t");
-            let hot_f = ctx.factor("HotNM", "\\text{HotNM}");
-            let kd = ctx.val("KdNM", "K_{d,\\text{nM}}");
-            let kd_f = ctx.factor("KdNM", "K_{d,\\text{nM}}");
-            let log_ki = ctx.val("LogKi", "\\log K_i");
-            let ns = ctx.val("NS", "\\text{NS}");
-            let r_free = format!("R({rt}, {log_ki}, X)");
-            format!("Y = \\frac{{({r_free} + {ns} \\cdot {kd_f}) \\cdot {hot_f}}}{{{kd} \\cdot (1 + {ns}) + {r_free}}}")
-        }
-        "allosteric_modulator_saturation" => {
-            let mod_c = ctx.val("ModConc", "\\text{ModConc}");
-            let kb = ctx.denom("Kb", "K_b");
-            let alpha = ctx.val("alpha", "\\alpha");
-            format!(
-                "Y = \\frac{{{} \\cdot X \\cdot (1 + {alpha} \\cdot {mod_c} / {kb})}}{{{} \\cdot (1 + {mod_c} / {kb}) + X \\cdot (1 + {alpha} \\cdot {mod_c} / {kb})}}",
-                ctx.val("Bmax", "B_{\\max}"),
-                ctx.val("Kd", "K_d"),
-            )
-        }
-        "allosteric_modulator_competition" => {
-            let y0 = ctx.val("Y0", "Y_0");
-            let log_kb = ctx.val("LogKB", "\\log K_B");
-            let log_alpha = ctx.val("LogAlpha", "\\log\\alpha");
-            let hot = ctx.val("RadioligandNM", "[\\text{Hot}]");
-            let kd = ctx.val("HotKdNM", "K_{d,\\text{hot}}");
-            format!(
-                "Y = {y0} \\cdot \\frac{{{hot} + {kd}}}{{{hot} + {kd} \\cdot \\frac{{1 + 10^{{X - {log_kb}}}}}{{1 + 10^{{X - {log_kb} + {log_alpha}}}}}}}"
-            )
-        }
-        "homologous_one_site_competition" => {
-            let hot = ctx.val("HotConc", "\\text{HotConc}");
-            format!(
-                "Y = \\frac{{{} \\cdot {hot}}}{{{hot} + 10^{{X}} + {}}} + {}",
-                ctx.val("Bmax", "B_{\\max}"),
-                ctx.val("Kd", "K_d"),
-                ctx.val("NS", "\\text{NS}"),
-            )
-        }
-        "two_sites_specific_binding" => format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + \\frac{{{} \\cdot X}}{{{} + X}}",
-            ctx.val("BmaxHi", "B_{\\max,\\text{Hi}}"),
-            ctx.val("KdHi", "K_{d,\\text{Hi}}"),
-            ctx.val("BmaxLo", "B_{\\max,\\text{Lo}}"),
-            ctx.val("KdLo", "K_{d,\\text{Lo}}"),
-        ),
-        "one_site_fit_ki" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{X - {} - \\log(1 + {} / {})}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogKi", "\\log K_i"),
-            ctx.val("HotConc_nM", "\\text{HotConc}_{\\text{nM}}"),
-            ctx.denom("HotKd_nM", "\\text{HotKd}_{\\text{nM}}"),
-        ),
-        "one_site_fit_logic50" => format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{X - {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogIC50", "\\log\\text{IC}_{50}"),
-        ),
-        "two_sites_fit_logic50" => {
-            let bot = ctx.val("Bottom", "\\text{Bottom}");
-            let top = ctx.val("Top", "\\text{Top}");
-            let f_hi = ctx.val("FractionHi", "\\text{Fraction}_{\\text{Hi}}");
-            format!(
-                "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{f_hi}}}{{1 + 10^{{X - {}}}}} + \\frac{{1 - {f_hi}}}{{1 + 10^{{X - {}}}}})",
-                ctx.val("LogIC50_Hi", "\\log\\text{IC}_{50,\\text{Hi}}"),
-                ctx.val("LogIC50_Lo", "\\log\\text{IC}_{50,\\text{Lo}}"),
-            )
-        }
-        "two_sites_fit_ki" => {
-            let bot = ctx.val("Bottom", "\\text{Bottom}");
-            let top = ctx.val("Top", "\\text{Top}");
-            let f_hi = ctx.val("FractionHi", "\\text{Fraction}_{\\text{Hi}}");
-            let hot = ctx.val("HotNM", "\\text{HotNM}");
-            let kd_hi = ctx.denom("HotKdNMHi", "K_{d,\\text{Hi}}");
-            let kd_lo = ctx.denom("HotKdNMLo", "K_{d,\\text{Lo}}");
-            format!(
-                "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{f_hi}}}{{1 + 10^{{X - {} - \\log(1 + {hot} / {kd_hi})}}}} + \\frac{{1 - {f_hi}}}{{1 + 10^{{X - {} - \\log(1 + {hot} / {kd_lo})}}}})",
-                ctx.val("LogKiHi", "\\log K_{i,\\text{Hi}}"),
-                ctx.val("LogKiLo", "\\log K_{i,\\text{Lo}}"),
-            )
-        }
-        "dissociation_one_phase" => {
-            let ns = ctx.val("NS", "\\text{NS}");
-            format!("Y = ({} - {ns}) \\cdot \\exp(-{} \\cdot X) + {ns}", ctx.val("Y0", "Y_0"), ctx.val("Koff", "K_{\\text{off}}"),)
-        }
-        "association_kinetics_one_conc" => {
-            let bmax = ctx.val("Bmax", "B_{\\max}");
-            let kon = ctx.val("Kon", "K_{\\text{on}}");
-            let kon_f = ctx.factor("Kon", "K_{\\text{on}}");
-            let koff = ctx.val("Koff", "K_{\\text{off}}");
-            let l = format!("({} \\cdot 10^{{-9}})", ctx.val("Hotnm", "\\text{Hot}_{\\text{nM}}"));
-            format!(
-                "Y = \\frac{{{bmax} \\cdot {kon_f} \\cdot {l}}}{{{kon} \\cdot {l} + {koff}}} \\cdot (1 - \\exp(-({kon} \\cdot {l} + {koff}) \\cdot X))"
-            )
-        }
-        "association_kinetics_two_conc" => {
-            let bmax = ctx.val("Bmax", "B_{\\max}");
-            let kon = ctx.val("Kon", "K_{\\text{on}}");
-            let kon_f = ctx.factor("Kon", "K_{\\text{on}}");
-            let koff = ctx.val("Koff", "K_{\\text{off}}");
-            let lig = ctx.factor("LigandConc", "\\text{LigandConc}");
-            format!(
-                "Y = \\frac{{{bmax} \\cdot {kon_f} \\cdot {lig}}}{{{kon} \\cdot {lig} + {koff}}} \\cdot (1 - \\exp(-({kon} \\cdot {lig} + {koff}) \\cdot X))"
-            )
-        }
-        "assoc_then_dissoc" => {
-            let bmax = ctx.val("Bmax", "B_{\\max}");
-            let kon = ctx.val("Kon", "K_{\\text{on}}");
-            let kon_f = ctx.factor("Kon", "K_{\\text{on}}");
-            let koff = ctx.val("Koff", "K_{\\text{off}}");
-            let lig = ctx.factor("LigandConc", "\\text{LigandConc}");
-            let t0 = ctx.val("Time0", "\\text{Time}_0");
-            format!(
-                "Y = \\frac{{{bmax} \\cdot {kon_f} \\cdot {lig}}}{{{kon} \\cdot {lig} + {koff}}} \\cdot (1 - \\exp(-({kon} \\cdot {lig} + {koff}) \\cdot \\min(X, {t0}))) \\cdot \\exp(-{koff} \\cdot \\max(0, X - {t0}))"
-            )
-        }
-        "motulsky_mahan_kinetics" => format_motulsky_mahan_tex(ctx),
-        _ => return None,
-    };
-    Some(s)
-}
-
-fn format_motulsky_mahan_tex(ctx: &EqCtx<'_>) -> String {
-    let bmax = ctx.val("Bmax", "B_{\\max}");
-    let kon1 = ctx.factor("kon1", "k_{\\text{on},1}");
-    let koff2 = ctx.val("koff2", "k_{\\text{off},2}");
-    let l = ctx.factor("L", "L");
-
-    if ctx.substituted
-        && let (Some(k1), Some(kr1), Some(k2), Some(kr2), Some(lv), Some(iv)) =
-            (ctx.find("kon1"), ctx.find("koff1"), ctx.find("kon2"), ctx.find("koff2"), ctx.find("L"), ctx.find("I"))
-    {
-        let ka = k1 * lv + kr1;
-        let kb = k2 * iv + kr2;
-        let disc = ((ka - kb) * (ka - kb) + 4.0 * k1 * k2 * lv * iv).max(0.0).sqrt();
-        let kf = 0.5 * (ka + kb + disc);
-        let ks = 0.5 * (ka + kb - disc);
-        if (kf - ks).abs() > 1e-18 && kf.abs() > 1e-18 && ks.abs() > 1e-18 {
-            let kf_s = ctx.num(kf);
-            let ks_s = ctx.num(ks);
-            let ks_f = ctx.factor_num(ks);
-            return format!(
-                "Y = \\frac{{{bmax} \\cdot {kon1} \\cdot {l}}}{{{kf_s} - {ks_s}}} \\cdot (\\frac{{{koff2} \\cdot ({kf_s} - {ks_s})}}{{{kf_s} \\cdot {ks_f}}} + \\frac{{{koff2} - {kf_s}}}{{{kf_s}}} \\cdot \\exp(-{kf_s} \\cdot X) - \\frac{{{koff2} - {ks_s}}}{{{ks_s}}} \\cdot \\exp(-{ks_s} \\cdot X))"
-            );
-        }
-    }
-
-    format!(
-        "Y = \\frac{{{bmax} \\cdot {kon1} \\cdot {l}}}{{K_F - K_S}} \\cdot (\\frac{{{koff2} \\cdot (K_F - K_S)}}{{K_F \\cdot K_S}} + \\frac{{{koff2} - K_F}}{{K_F}} \\cdot \\exp(-K_F \\cdot X) - \\frac{{{koff2} - K_S}}{{K_S}} \\cdot \\exp(-K_S \\cdot X))"
-    )
-}
-
-fn format_enzyme_kinetics_tex(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    let s = match id {
-        "michaelis_menten" => format!("Y = \\frac{{{} \\cdot X}}{{{} + X}}", ctx.val("Vmax", "V_{\\max}"), ctx.val("Km", "K_m")),
-        "kcat_enzyme_kinetics" | "kcat" => format!(
-            "Y = \\frac{{{} \\cdot {} \\cdot X}}{{{} + X}}",
-            ctx.val("Et", "E_t"),
-            ctx.factor("kcat", "k_{\\text{cat}}"),
-            ctx.val("Km", "K_m"),
-        ),
-        "allosteric_sigmoidal_kinetics" | "allosteric_sigmoidal" => {
-            let h = ctx.val("h", "h");
-            format!(
-                "Y = \\frac{{{} \\cdot X^{{{h}}}}}{{{}^{{{h}}} + X^{{{h}}}}}",
-                ctx.val("Vmax", "V_{\\max}"),
-                ctx.pow_base("Khalf", "K_{\\text{half}}")
-            )
-        }
-        "substrate_inhibition" => format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} + X \\cdot (1 + X / {})}}",
-            ctx.val("Vmax", "V_{\\max}"),
-            ctx.val("Km", "K_m"),
-            ctx.denom("Ki", "K_i"),
-        ),
-        "competitive_inhibition" => format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} \\cdot (1 + {} / {}) + X}}",
-            ctx.val("Vmax", "V_{\\max}"),
-            ctx.val("Km", "K_m"),
-            ctx.val("I", "I"),
-            ctx.denom("Ki", "K_i"),
-        ),
-        "noncompetitive_inhibition" => format!(
-            "Y = \\frac{{{} \\cdot X}}{{(1 + {} / {}) \\cdot ({} + X)}}",
-            ctx.val("Vmax", "V_{\\max}"),
-            ctx.val("I", "I"),
-            ctx.denom("Ki", "K_i"),
-            ctx.val("Km", "K_m"),
-        ),
-        "uncompetitive_inhibition" => format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} + X \\cdot (1 + {} / {})}}",
-            ctx.val("Vmax", "V_{\\max}"),
-            ctx.val("Km", "K_m"),
-            ctx.val("I", "I"),
-            ctx.denom("alphaKi", "\\alpha K_i"),
-        ),
-        "mixed_model_inhibition" => format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} \\cdot (1 + {} / {}) + X \\cdot (1 + {} / ({} \\cdot {}))}}",
-            ctx.val("Vmax", "V_{\\max}"),
-            ctx.val("Km", "K_m"),
-            ctx.val("I", "I"),
-            ctx.denom("Ki", "K_i"),
-            ctx.val("I", "I"),
-            ctx.val("Alpha", "\\alpha"),
-            ctx.factor("Ki", "K_i"),
-        ),
-        "morrison_tight_binding_ki" | "morrison" => {
-            let vo = ctx.val("Vo", "V_0");
-            let et = ctx.val("Et", "E_t");
-            let ki = ctx.val("Ki", "K_i");
-            let s_val = ctx.val("S", "S");
-            let km = ctx.denom("Km", "K_m");
-            let et_f = ctx.factor("Et", "E_t");
-            format!(
-                "Y = {vo} \\cdot (1 - \\frac{{{et} + X + {ki} \\cdot (1 + {s_val} / {km}) - \\sqrt{{({et} + X + {ki} \\cdot (1 + {s_val} / {km}))^{{2}} - 4 \\cdot {et_f} \\cdot X}}}}{{2 \\cdot {et_f}}})"
-            )
-        }
-        _ => return None,
-    };
-    Some(s)
-}
-
-fn format_curve_equation_tex(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    format_exponential_growth_tex(id, ctx).or_else(|| format_peak_wave_tex(id, ctx)).or_else(|| format_line_poly_curve_tex(id, ctx))
-}
-
-fn format_exponential_growth_tex(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    let s = match id {
-        "one_phase_decay" => {
-            let p = ctx.val("Plateau", "\\text{Plateau}");
-            format!("Y = ({} - {p}) \\cdot \\exp(-{} \\cdot X) + {p}", ctx.val("Y0", "Y_0"), ctx.val("K", "K"))
-        }
-        "two_phase_decay" => {
-            let y0 = ctx.val("Y0", "Y_0");
-            let p = ctx.val("Plateau", "\\text{Plateau}");
-            let pf = ctx.val("PercentFast", "\\text{PercentFast}");
-            format!(
-                "Y = {p} + ({y0} - {p}) \\cdot \\frac{{{pf}}}{{100}} \\cdot \\exp(-{} \\cdot X) + ({y0} - {p}) \\cdot (1 - \\frac{{{pf}}}{{100}}) \\cdot \\exp(-{} \\cdot X)",
-                ctx.val("KFast", "K_{\\text{Fast}}"),
-                ctx.val("KSlow", "K_{\\text{Slow}}"),
-            )
-        }
-        "three_phase_decay" => {
-            let y0 = ctx.val("Y0", "Y_0");
-            let p = ctx.val("Plateau", "\\text{Plateau}");
-            let pf = ctx.val("PercentFast", "\\text{PercentFast}");
-            let ps = ctx.val("PercentSlow", "\\text{PercentSlow}");
-            format!(
-                "Y = {p} + ({y0} - {p}) \\cdot (\\frac{{{pf}}}{{100}} \\cdot \\exp(-{} \\cdot X) + \\frac{{{ps}}}{{100}} \\cdot \\exp(-{} \\cdot X) + (1 - \\frac{{{pf} + {ps}}}{{100}}) \\cdot \\exp(-{} \\cdot X))",
-                ctx.val("KFast", "K_{\\text{Fast}}"),
-                ctx.val("KSlow", "K_{\\text{Slow}}"),
-                ctx.val("KVerySlow", "K_{\\text{VerySlow}}"),
-            )
-        }
-        "plateau_followed_by_one_phase_decay" => {
-            let p = ctx.val("Plateau", "\\text{Plateau}");
-            format!("Y = ({} - {p}) \\cdot \\exp(-{} \\cdot \\max(0, X - {})) + {p}", ctx.val("Y0", "Y_0"), ctx.val("K", "K"), ctx.val("X0", "X_0"),)
-        }
-        "one_phase_association" => {
-            let y0 = ctx.val("Y0", "Y_0");
-            format!("Y = {y0} + ({} - {y0}) \\cdot (1 - \\exp(-{} \\cdot X))", ctx.val("Plateau", "\\text{Plateau}"), ctx.val("K", "K"))
-        }
-        "two_phase_association" => {
-            let y0 = ctx.val("Y0", "Y_0");
-            let p = ctx.val("Plateau", "\\text{Plateau}");
-            let pf = ctx.val("PercentFast", "\\text{PercentFast}");
-            format!(
-                "Y = {y0} + ({p} - {y0}) \\cdot (\\frac{{{pf}}}{{100}} \\cdot (1 - \\exp(-{} \\cdot X)) + (1 - \\frac{{{pf}}}{{100}}) \\cdot (1 - \\exp(-{} \\cdot X)))",
-                ctx.val("KFast", "K_{\\text{Fast}}"),
-                ctx.val("KSlow", "K_{\\text{Slow}}"),
-            )
-        }
-        "plateau_followed_by_one_phase_association" => {
-            let y0 = ctx.val("Y0", "Y_0");
-            format!(
-                "Y = {y0} + ({} - {y0}) \\cdot (1 - \\exp(-{} \\cdot \\max(0, X - {})))",
-                ctx.val("Plateau", "\\text{Plateau}"),
-                ctx.val("K", "K"),
-                ctx.val("X0", "X_0"),
-            )
-        }
-        "exponential_growth" | "malthusian_growth" | "exponential_growth_malthusian" => {
-            format!("Y = {} \\cdot \\exp({} \\cdot X)", ctx.val("Y0", "Y_0"), ctx.val("K", "K"))
-        }
-        "log_exponential_growth" => {
-            format!("Y = {} + {} \\cdot X", ctx.val("LnY0", "\\ln Y_0"), ctx.val("k", "k"))
-        }
-        "exponential_plateau" => {
-            let ym = ctx.val("YM", "Y_M");
-            format!("Y = {ym} - ({ym} - {}) \\cdot \\exp(-{} \\cdot X)", ctx.val("Y0", "Y_0"), ctx.val("K", "K"))
-        }
-        "logistic_growth" => {
-            let ym = ctx.val("YM", "Y_M");
-            let y0 = ctx.val("Y0", "Y_0");
-            format!("Y = \\frac{{{ym} \\cdot {y0}}}{{({ym} - {y0}) \\cdot \\exp(-{} \\cdot X) + {y0}}}", ctx.val("K", "K"))
-        }
-        "boltzmann_sigmoid" => {
-            let bot = ctx.val("Bottom", "\\text{Bottom}");
-            format!(
-                "Y = {bot} + \\frac{{{} - {bot}}}{{1 + \\exp(\\frac{{{} - X}}{{{}}})}}",
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("V50", "V_{50}"),
-                ctx.val("Slope", "\\text{Slope}"),
-            )
-        }
-        "gompertz_growth" => {
-            let ym = ctx.val("YM", "Y_M");
-            let y0 = ctx.val("Y0", "Y_0");
-            format!("Y = {ym} \\cdot (\\frac{{{y0}}}{{{ym}}})^{{\\exp(-{} \\cdot X)}}", ctx.val("K", "K"))
-        }
-        "beta_growth_then_decay" => {
-            let ym = ctx.val("Ym", "Y_m");
-            let te = ctx.val("te", "t_e");
-            let tm = ctx.val("tm", "t_m");
-            format!(
-                "Y = {ym} \\cdot (1 + \\frac{{{te} - X}}{{{te} - {tm}}}) \\cdot (\\frac{{X}}{{{te}}})^{{\\frac{{{te}}}{{{te} - {tm}}}}} \\quad (0 \\le X \\le {te}); \\quad {ym} \\quad (X > {te})"
-            )
-        }
-        "linear_quadratic_survival" => {
-            format!("Y = \\exp(-({} \\cdot D + {} \\cdot D^2))", ctx.val("alpha", "\\alpha"), ctx.val("beta", "\\beta"))
-        }
-        "linear_quadratic_percent_surviving" => {
-            format!("Y = 100 \\cdot \\exp(-({} \\cdot D + {} \\cdot D^2))", ctx.val("alpha", "\\alpha"), ctx.val("beta", "\\beta"))
-        }
-        "linear_quadratic_number_surviving" => format!(
-            "Y = {} \\cdot \\exp(-({} \\cdot D + {} \\cdot D^2))",
-            ctx.val("Y0", "Y_0"),
-            ctx.val("alpha", "\\alpha"),
-            ctx.val("beta", "\\beta"),
-        ),
-        "linear_quadratic_fraction_dead" => {
-            format!("Y = 1 - \\exp(-({} \\cdot D + {} \\cdot D^2))", ctx.val("alpha", "\\alpha"), ctx.val("beta", "\\beta"))
-        }
-        "linear_quadratic_percent_dead" => {
-            format!("Y = 100 \\cdot (1 - \\exp(-({} \\cdot D + {} \\cdot D^2)))", ctx.val("alpha", "\\alpha"), ctx.val("beta", "\\beta"))
-        }
-        "linear_quadratic_number_dead" => format!(
-            "Y = {} \\cdot (1 - \\exp(-({} \\cdot D + {} \\cdot D^2)))",
-            ctx.val("Y0", "Y_0"),
-            ctx.val("alpha", "\\alpha"),
-            ctx.val("beta", "\\beta"),
-        ),
-        "classic_one_phase_decay" => format!(
-            "Y = {} \\cdot \\exp(-{} \\cdot X) + {}",
-            ctx.val("Span", "\\text{Span}"),
-            ctx.val("K", "K"),
-            ctx.val("Plateau", "\\text{Plateau}"),
-        ),
-        "classic_two_phase_decay" => format!(
-            "Y = {} \\cdot \\exp(-{} \\cdot X) + {} \\cdot \\exp(-{} \\cdot X) + {}",
-            ctx.val("Span1", "\\text{Span}_1"),
-            ctx.val("K1", "K_1"),
-            ctx.val("Span2", "\\text{Span}_2"),
-            ctx.val("K2", "K_2"),
-            ctx.val("Plateau", "\\text{Plateau}"),
-        ),
-        "classic_one_phase_association" => {
-            format!("Y = {} \\cdot (1 - \\exp(-{} \\cdot X))", ctx.val("Ymax", "Y_{\\max}"), ctx.val("K", "K"))
-        }
-        "classic_two_phase_association" => format!(
-            "Y = {} \\cdot (1 - \\exp(-{} \\cdot X)) + {} \\cdot (1 - \\exp(-{} \\cdot X))",
-            ctx.val("Ymax1", "Y_{\\max,1}"),
-            ctx.val("K1", "K_1"),
-            ctx.val("Ymax2", "Y_{\\max,2}"),
-            ctx.val("K2", "K_2"),
-        ),
-        "classic_exponential_growth" => {
-            format!("Y = {} \\cdot \\exp({} \\cdot X)", ctx.val("Start", "\\text{Start}"), ctx.val("K", "K"))
-        }
-        _ => return None,
-    };
-    Some(s)
-}
-
-fn format_peak_wave_tex(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    let s = match id {
-        "gaussian" => format!(
-            "Y = {} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{X - {}}}{{{}}})^{{2}})",
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.val("Mean", "\\text{Mean}"),
-            ctx.val("SD", "\\text{SD}"),
-        ),
-        "gaussian_baseline" => format!(
-            "Y = {} + {} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{X - {}}}{{{}}})^{{2}})",
-            ctx.val("Baseline", "\\text{Baseline}"),
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.val("Mean", "\\text{Mean}"),
-            ctx.val("SD", "\\text{SD}"),
-        ),
-        "gaussian_area" => {
-            let sd = ctx.val("SD", "\\text{SD}");
-            format!(
-                "Y = \\frac{{{}}}{{{sd} \\cdot \\sqrt{{2\\pi}}}} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{X - {}}}{{{sd}}})^{{2}})",
-                ctx.val("Area", "\\text{Area}"),
-                ctx.val("Mean", "\\text{Mean}"),
-            )
-        }
-        "sum_of_two_gaussians" => format!(
-            "Y = {} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{X - {}}}{{{}}})^{{2}}) + {} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{X - {}}}{{{}}})^{{2}})",
-            ctx.val("Amp1", "A_1"),
-            ctx.val("Mean1", "\\mu_1"),
-            ctx.val("SD1", "\\sigma_1"),
-            ctx.val("Amp2", "A_2"),
-            ctx.val("Mean2", "\\mu_2"),
-            ctx.val("SD2", "\\sigma_2"),
-        ),
-        "log_gaussian" => format!(
-            "Y = {} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{\\ln(X / {})}}{{\\ln({})}})^{{2}})",
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.denom("GeoMean", "\\text{GeoMean}"),
-            ctx.val("GeoSD", "\\text{GeoSD}"),
-        ),
-        "lognormal_area" => format!(
-            "Y = \\frac{{{}}}{{X}} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{\\ln(X / {})}}{{\\ln({})}})^{{2}})",
-            ctx.val("A", "A"),
-            ctx.denom("GeoMean", "\\text{GeoMean}"),
-            ctx.val("GeoSD", "\\text{GeoSD}"),
-        ),
-        "cumulative_gaussian" => {
-            let bot = ctx.val("Bottom", "\\text{Bottom}");
-            format!(
-                "Y = {bot} + ({} - {bot}) \\cdot \\frac{{1}}{{2}} \\cdot (1 + \\erf(\\frac{{X - {}}}{{{} \\cdot \\sqrt{{2}}}}))",
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("Mean", "\\text{Mean}"),
-                ctx.val("SD", "\\text{SD}"),
-            )
-        }
-        "cumulative_gaussian_percent" => {
-            format!("Y = 100 \\cdot \\Phi(\\frac{{X - {}}}{{{}}})", ctx.val("Mean", "\\text{Mean}"), ctx.val("SD", "\\text{SD}"),)
-        }
-        "cumulative_gaussian_fraction" => format!("Y = \\Phi(\\frac{{X - {}}}{{{}}})", ctx.val("Mean", "\\text{Mean}"), ctx.val("SD", "\\text{SD}"),),
-        "cumulative_gaussian_counts" => {
-            format!("Y = {} \\cdot \\Phi(\\frac{{X - {}}}{{{}}})", ctx.val("N", "N"), ctx.val("Mean", "\\text{Mean}"), ctx.val("SD", "\\text{SD}"),)
-        }
-        "lorentzian" => format!(
-            "Y = \\frac{{{}}}{{1 + (\\frac{{X - {}}}{{{}}})^{{2}}}}",
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.val("Center", "\\text{Center}"),
-            ctx.val("Width", "\\text{Width}"),
-        ),
-        "sum_of_two_lorentzians" => format!(
-            "Y = \\frac{{{}}}{{1 + (\\frac{{X - {}}}{{{}}})^{{2}}}} + \\frac{{{}}}{{1 + (\\frac{{X - {}}}{{{}}})^{{2}}}}",
-            ctx.val("Amplitude1", "A_1"),
-            ctx.val("Center1", "c_1"),
-            ctx.val("Width1", "w_1"),
-            ctx.val("Amplitude2", "A_2"),
-            ctx.val("Center2", "c_2"),
-            ctx.val("Width2", "w_2"),
-        ),
-        "voigt" | "voigt_peak" => format!(
-            "Y = {} \\cdot ({} \\cdot \\frac{{1}}{{1 + (\\frac{{X - {}}}{{{}}})^{{2}}}} + (1 - {}) \\cdot \\exp(-\\ln(2) \\cdot (\\frac{{X - {}}}{{{}}})^{{2}}))",
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.val("Eta", "\\eta"),
-            ctx.val("Center", "\\text{Center}"),
-            ctx.val("Width", "\\text{Width}"),
-            ctx.val("Eta", "\\eta"),
-            ctx.val("Center", "\\text{Center}"),
-            ctx.val("Width", "\\text{Width}"),
-        ),
-        "weibull_peak" => {
-            let shape = ctx.val("Shape", "\\text{Shape}");
-            let scale = ctx.val("Scale", "\\text{Scale}");
-            format!(
-                "Y = {} \\cdot \\frac{{{shape}}}{{{scale}}} \\cdot (\\frac{{X}}{{{scale}}})^{{{shape} - 1}} \\cdot \\exp(-(\\frac{{X}}{{{scale}}})^{{{shape}}})",
-                ctx.val("Amplitude", "\\text{Amplitude}"),
-            )
-        }
-        "sine_wave" => format!(
-            "Y = {} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{}}} + {}) + {}",
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.val("Wavelength", "\\text{Wavelength}"),
-            ctx.val("PhaseShift", "\\text{PhaseShift}"),
-            ctx.val("Baseline", "\\text{Baseline}"),
-        ),
-        "classic_sine_wave" => format!(
-            "Y = {} + {} \\cdot \\sin(2\\pi \\cdot {} \\cdot X + {})",
-            ctx.val("Baseline", "\\text{Baseline}"),
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.factor("Frequency", "\\text{Frequency}"),
-            ctx.val("PhaseShift", "\\text{PhaseShift}"),
-        ),
-        "standard_sine_wave" => format!(
-            "Y = {} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{}}} + {})",
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.val("Wavelength", "\\text{Wavelength}"),
-            ctx.val("PhaseShift", "\\text{PhaseShift}"),
-        ),
-        "damped_sine_wave" => format!(
-            "Y = {} \\cdot \\exp(-{} \\cdot X) \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{}}} + {})",
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.val("K", "K"),
-            ctx.val("Wavelength", "\\text{Wavelength}"),
-            ctx.val("PhaseShift", "\\text{PhaseShift}"),
-        ),
-        "sinc_wave" => {
-            let wl = ctx.denom("Wavelength", "\\text{Wavelength}");
-            format!("Y = {} \\cdot \\frac{{\\sin(2\\pi \\cdot X / {wl})}}{{2\\pi \\cdot X / {wl}}}", ctx.val("Amplitude", "\\text{Amplitude}"),)
-        }
-        _ => return None,
-    };
-    Some(s)
-}
-
-fn format_line_poly_curve_tex(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    let s = match id {
-        "horizontal_line" => format!("Y = {}", ctx.val("Mean", "\\text{Mean}")),
-        "straight_line" | "polynomial_1" => format_polynomial_equation_tex(1, false, ctx.params, ctx.substituted, ctx.sig_figs),
-        "line_through_origin" => format_polynomial_equation_tex(1, true, ctx.params, ctx.substituted, ctx.sig_figs),
-        "pade_1_1" => format!("Y = \\frac{{{} + {} \\cdot X}}{{1 + {} \\cdot X}}", ctx.val("A0", "A_0"), ctx.val("A1", "A_1"), ctx.val("B1", "B_1"),),
-        "two_lines_intersection" => format!(
-            "Y = {} + {} \\cdot (X - {})",
-            ctx.val("YCross", "Y_{\\text{cross}}"),
-            ctx.val("Slope", "\\text{Slope}"),
-            ctx.val("XCross", "X_{\\text{cross}}"),
-        ),
-        "segmental_linear" => format!(
-            "Y = {} + {} \\cdot \\min(X, {}) + {} \\cdot \\max(0, X - {})",
-            ctx.val("Intercept1", "\\text{Intercept}_1"),
-            ctx.val("Slope1", "\\text{Slope}_1"),
-            ctx.val("X0", "X_0"),
-            ctx.val("Slope2", "\\text{Slope}_2"),
-            ctx.val("X0", "X_0"),
-        ),
-        "hinge_smooth_hyperbolic" => {
-            let s1 = ctx.val("Slope1", "\\text{Slope}_1");
-            let s2 = ctx.val("Slope2", "\\text{Slope}_2");
-            let x0 = ctx.val("X0", "X_0");
-            let delta = ctx.val("Delta", "\\Delta");
-            let delta_b = ctx.pow_base("Delta", "\\Delta");
-            format!(
-                "Y = {} + {s1} \\cdot (X - {x0}) + \\frac{{{s2} - {s1}}}{{2}} \\cdot ((X - {x0}) + \\sqrt{{(X - {x0})^{{2}} + {delta_b}^{{2}}}} - |{delta}|)",
-                ctx.val("Y0", "Y_0"),
-            )
-        }
-        "polynomial_2" | "quadratic" => format_polynomial_equation_tex(2, false, ctx.params, ctx.substituted, ctx.sig_figs),
-        "polynomial_3" | "cubic" => format_polynomial_equation_tex(3, false, ctx.params, ctx.substituted, ctx.sig_figs),
-        "polynomial_4" | "quartic" => format_polynomial_equation_tex(4, false, ctx.params, ctx.substituted, ctx.sig_figs),
-        "polynomial_5" => format_polynomial_equation_tex(5, false, ctx.params, ctx.substituted, ctx.sig_figs),
-        "polynomial_6" => format_polynomial_equation_tex(6, false, ctx.params, ctx.substituted, ctx.sig_figs),
-        "centered_poly_1" | "centered_linear" | "centered_polynomial_1" => format_centered_poly_tex(1, ctx),
-        "centered_poly_2" | "centered_quadratic" | "centered_polynomial_2" => format_centered_poly_tex(2, ctx),
-        "centered_poly_3" | "centered_cubic" | "centered_polynomial_3" => format_centered_poly_tex(3, ctx),
-        "centered_poly_4" | "centered_quartic" | "centered_polynomial_4" => format_centered_poly_tex(4, ctx),
-        "centered_poly_5" | "centered_polynomial_5" => format_centered_poly_tex(5, ctx),
-        "centered_poly_6" | "centered_polynomial_6" => format_centered_poly_tex(6, ctx),
-        "power_law" | "power_series" => format!("Y = {} \\cdot X^{{{}}}", ctx.val("a", "a"), ctx.val("b", "b")),
-        "power_series_two_term" => {
-            format!("Y = {} \\cdot X^{{{}}} + {} \\cdot X^{{{}}}", ctx.val("A", "A"), ctx.val("B", "B"), ctx.val("C", "C"), ctx.val("D", "D"),)
-        }
-        "logarithmic_curve" => format!("Y = {} \\cdot \\ln(X) + {}", ctx.val("a", "a"), ctx.val("b", "b")),
-        "semi_log_line" | "semilog_line" => {
-            format!("Y = {} \\cdot \\log(X) + {}", ctx.val("Slope", "\\text{Slope}"), ctx.val("YIntercept", "\\text{YIntercept}"))
-        }
-        "semilog_x_lin_y_log" => {
-            format!("Y = 10^{{{} \\cdot X + {}}}", ctx.val("Slope", "\\text{Slope}"), ctx.val("YIntercept", "\\text{YIntercept}"))
-        }
-        "log_log_line" | "loglog_line" => {
-            format!("Y = 10^{{{} \\cdot \\log(X) + {}}}", ctx.val("Slope", "\\text{Slope}"), ctx.val("LogYIntercept", "\\text{LogYIntercept}"))
-        }
-        "probit_line" => {
-            format!("Y = 100 \\cdot \\Phi({} \\cdot X + {})", ctx.val("Slope", "\\text{Slope}"), ctx.val("Intercept", "\\text{Intercept}"))
-        }
-        _ => return None,
-    };
-    Some(s)
-}
-
-fn format_centered_poly_tex(order: usize, ctx: &EqCtx<'_>) -> String {
+pub(crate) fn format_centered_poly_tex(order: usize, ctx: &TexEquationCtx<'_>) -> String {
     let xc = ctx.val("XCenter", "X_{\\text{center}}");
     let mut terms = Vec::with_capacity(order + 1);
     for k in 0..=order {
@@ -1382,75 +342,6 @@ fn format_centered_poly_tex(order: usize, ctx: &EqCtx<'_>) -> String {
         terms.push(term);
     }
     format!("Y = {}", terms.join(" + "))
-}
-
-fn format_nist_equation_tex(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    let base = id.strip_prefix("nist_").unwrap_or(id);
-    format_nist_part1(base, ctx).or_else(|| format_nist_part2(base, ctx))
-}
-
-fn format_nist_part1(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    let b1 = ctx.val("b1", "b_1");
-    let b2 = ctx.val("b2", "b_2");
-    let b3 = ctx.val("b3", "b_3");
-    let b4 = ctx.val("b4", "b_4");
-    let b5 = ctx.val("b5", "b_5");
-    let b6 = ctx.val("b6", "b_6");
-    let b7 = ctx.val("b7", "b_7");
-
-    let s = match id {
-        "misra1a" | "boxbod" => format!("Y = {b1} \\cdot (1 - \\exp(-{b2} \\cdot X))"),
-        "chwirut1" | "chwirut2" => format!("Y = \\frac{{\\exp(-{b1} \\cdot X)}}{{{b2} + {b3} \\cdot X}}"),
-        "lanczos1" | "lanczos2" | "lanczos3" => {
-            format!("Y = {b1} \\cdot \\exp(-{b2} \\cdot X) + {b3} \\cdot \\exp(-{b4} \\cdot X) + {b5} \\cdot \\exp(-{b6} \\cdot X)")
-        }
-        "gauss1" | "gauss2" | "gauss3" => format!(
-            "Y = {b1} \\cdot \\exp(-{b2} \\cdot X) + {b3} \\cdot \\exp(-\\frac{{(X - {b4})^{{2}}}}{{{}^{{2}}}}) + {b6} \\cdot \\exp(-\\frac{{(X - {b7})^{{2}}}}{{{}^{{2}}}})",
-            ctx.pow_base("b5", "b_5"),
-            ctx.pow_base("b8", "b_8"),
-        ),
-        "danwood" => format!("Y = {b1} \\cdot X^{{{b2}}}"),
-        "misra1b" => format!("Y = {b1} \\cdot (1 - (1 + \\frac{{{b2} \\cdot X}}{{2}})^{{-2}})"),
-        "kirby2" => format!("Y = \\frac{{{b1} + {b2} \\cdot X + {b3} \\cdot X^2}}{{1 + {b4} \\cdot X + {b5} \\cdot X^2}}"),
-        "hahn1" | "thurber" => {
-            format!("Y = \\frac{{{b1} + {b2} \\cdot X + {b3} \\cdot X^2 + {b4} \\cdot X^3}}{{1 + {b5} \\cdot X + {b6} \\cdot X^2 + {b7} \\cdot X^3}}")
-        }
-        _ => return None,
-    };
-    Some(s)
-}
-
-fn format_nist_part2(id: &str, ctx: &EqCtx<'_>) -> Option<String> {
-    let b1 = ctx.val("b1", "b_1");
-    let b2 = ctx.val("b2", "b_2");
-    let b3 = ctx.val("b3", "b_3");
-    let b4 = ctx.val("b4", "b_4");
-    let b5 = ctx.val("b5", "b_5");
-    let b6 = ctx.val("b6", "b_6");
-    let b7 = ctx.val("b7", "b_7");
-    let b8 = ctx.val("b8", "b_8");
-    let b9 = ctx.val("b9", "b_9");
-
-    let s = match id {
-        "nelson" => format!("Y = {b1} - {b2} \\cdot X_1 \\cdot \\exp(-{b3} \\cdot X_2)"),
-        "mgh17" => format!("Y = {b1} + {b2} \\cdot \\exp(-{b4} \\cdot X) + {b3} \\cdot \\exp(-{b5} \\cdot X)"),
-        "misra1c" => format!("Y = {b1} \\cdot (1 - (1 + 2 \\cdot {} \\cdot X)^{{-\\frac{{1}}{{2}}}})", ctx.factor("b2", "b_2")),
-        "misra1d" => format!("Y = \\frac{{{b1} \\cdot {} \\cdot X}}{{1 + {b2} \\cdot X}}", ctx.factor("b2", "b_2")),
-        "roszman1" => format!("Y = {b1} - {b2} \\cdot X - \\frac{{\\arctan(\\frac{{{b3}}}{{X - {b4}}})}}{{\\pi}}"),
-        "enso" => format!(
-            "Y = {b1} + {b2} \\cdot \\cos(\\frac{{2\\pi \\cdot X}}{{12}}) + {b3} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{12}}) + {b5} \\cdot \\cos(\\frac{{2\\pi \\cdot X}}{{{b4}}}) + {b6} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{b4}}}) + {b8} \\cdot \\cos(\\frac{{2\\pi \\cdot X}}{{{b7}}}) + {b9} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{b7}}})"
-        ),
-        "mgh09" => format!("Y = \\frac{{{b1} \\cdot (X^2 + {b2} \\cdot X)}}{{X^2 + {b3} \\cdot X + {b4}}}"),
-        "rat42" => format!("Y = \\frac{{{b1}}}{{1 + \\exp({b2} - {b3} \\cdot X)}}"),
-        "mgh10" => format!("Y = {b1} \\cdot \\exp(\\frac{{{b2}}}{{X + {b3}}})"),
-        "eckerle4" => {
-            format!("Y = \\frac{{{b1}}}{{{b2}}} \\cdot \\exp(-\\frac{{(X - {b3})^{{2}}}}{{2 \\cdot {}^{{2}}}})", ctx.pow_base("b2", "b_2"))
-        }
-        "rat43" => format!("Y = \\frac{{{b1}}}{{(1 + \\exp({b2} - {b3} \\cdot X))^{{\\frac{{1}}{{{}}}}}}}", ctx.denom("b4", "b_4")),
-        "bennett5" => format!("Y = {b1} \\cdot ({b2} + X)^{{-\\frac{{1}}{{{}}}}}", ctx.denom("b3", "b_3")),
-        _ => return None,
-    };
-    Some(s)
 }
 
 // ---------------------------------------------------------------------------
@@ -1485,7 +376,7 @@ fn format_custom_dsl_tex(src: &str, params: &[(String, f64)], data_set_index: Op
         return "Y = f(X)".to_string();
     };
 
-    let ctx = EqCtx { params, data_set_index, substituted, sig_figs };
+    let ctx = TexEquationCtx { params, data_set_index, substituted, sig_figs };
     let tex = render_selected_dsl_script(&script, &ctx);
     normalize_tex_signs(&tex)
 }
@@ -1634,7 +525,7 @@ struct DslRenderEnv<'a> {
     can_inline: bool,
 }
 
-fn render_selected_dsl_script(script: &SelectedDslScript, ctx: &EqCtx<'_>) -> String {
+fn render_selected_dsl_script(script: &SelectedDslScript, ctx: &TexEquationCtx<'_>) -> String {
     let mut env: HashMap<String, (Expr, usize)> = HashMap::new();
     let mut shadowed: HashSet<&str> = HashSet::new();
     let mut parsed_locals: Vec<(&str, &str, Option<Expr>)> = Vec::with_capacity(script.locals.len());
@@ -1681,7 +572,13 @@ fn render_selected_dsl_script(script: &SelectedDslScript, ctx: &EqCtx<'_>) -> St
     }
 }
 
-fn render_lhs_rhs_dsl(fixed_lhs_tex: &str, lhs_expr_src: Option<&str>, rhs_src: &str, render_env: &DslRenderEnv<'_>, ctx: &EqCtx<'_>) -> String {
+fn render_lhs_rhs_dsl(
+    fixed_lhs_tex: &str,
+    lhs_expr_src: Option<&str>,
+    rhs_src: &str,
+    render_env: &DslRenderEnv<'_>,
+    ctx: &TexEquationCtx<'_>,
+) -> String {
     let raw_lhs = lhs_expr_src.and_then(parse_algebraic_expr);
     let raw_rhs = parse_algebraic_expr(rhs_src);
 
@@ -1714,12 +611,12 @@ fn render_lhs_rhs_dsl(fixed_lhs_tex: &str, lhs_expr_src: Option<&str>, rhs_src: 
     append_helper_locals(core, &render_env.parsed_locals, ctx)
 }
 
-fn fallback_lhs_tex(lhs_src: &str, ctx: &EqCtx<'_>) -> String {
+fn fallback_lhs_tex(lhs_src: &str, ctx: &TexEquationCtx<'_>) -> String {
     let s = substitute_and_escape_fallback(lhs_src.trim(), ctx);
     sanitize_fallback_tex_specials(&format_fallback_operators(&s))
 }
 
-fn append_helper_locals(core: String, parsed_locals: &[(&str, &str, Option<Expr>)], ctx: &EqCtx<'_>) -> String {
+fn append_helper_locals(core: String, parsed_locals: &[(&str, &str, Option<Expr>)], ctx: &TexEquationCtx<'_>) -> String {
     if parsed_locals.is_empty() {
         return core;
     }
@@ -1915,7 +812,7 @@ enum RenderTask<'a> {
     FinishCall { name: &'a str, arg_count: usize, first_is_atom: bool },
 }
 
-fn render_dsl_tex_iterative(root: &Expr, ctx: &EqCtx<'_>, shadowed_locals: Option<&HashSet<&str>>) -> String {
+fn render_dsl_tex_iterative(root: &Expr, ctx: &TexEquationCtx<'_>, shadowed_locals: Option<&HashSet<&str>>) -> String {
     let mut tasks = vec![RenderTask::Visit { expr: root, parent_prec: 0, strip_left_neg: false }];
     let mut results: Vec<String> = Vec::new();
 
@@ -2021,7 +918,7 @@ fn push_visit_tasks<'a>(
     expr: &'a Expr,
     parent_prec: u8,
     strip_left_neg: bool,
-    ctx: &EqCtx<'_>,
+    ctx: &TexEquationCtx<'_>,
     shadowed_locals: Option<&HashSet<&str>>,
     tasks: &mut Vec<RenderTask<'a>>,
     results: &mut Vec<String>,
@@ -2404,7 +1301,7 @@ fn sanitize_fallback_tex_specials(input: &str) -> String {
     out
 }
 
-fn fallback_custom_dsl_tex(lhs: &str, rhs_raw: &str, ctx: &EqCtx<'_>) -> String {
+fn fallback_custom_dsl_tex(lhs: &str, rhs_raw: &str, ctx: &TexEquationCtx<'_>) -> String {
     let mut s = substitute_and_escape_fallback(rhs_raw, ctx);
     for (pat, rep) in [
         ("exp(", "\\exp("),
@@ -2425,7 +1322,7 @@ fn fallback_custom_dsl_tex(lhs: &str, rhs_raw: &str, ctx: &EqCtx<'_>) -> String 
     format!("{lhs} = {}", s.trim())
 }
 
-fn substitute_and_escape_fallback(input: &str, ctx: &EqCtx<'_>) -> String {
+fn substitute_and_escape_fallback(input: &str, ctx: &TexEquationCtx<'_>) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
@@ -2975,5 +1872,15 @@ mod tests {
         assert!(unmatched.contains("\\(") && unmatched.contains("\\[") && unmatched.contains("\\text{|}"), "got: {unmatched}");
         assert!(unmatched.contains("\\textless{}") && unmatched.contains("\\textgreater{}"), "got: {unmatched}");
         assert!(!unmatched.contains("<b>"), "got: {unmatched}");
+    }
+
+    #[test]
+    fn every_builtin_model_provides_own_tex_template() {
+        let ctx = TexEquationCtx { params: &[], data_set_index: None, substituted: false, sig_figs: 4 };
+        for entry in crate::library::list_builtin_equations() {
+            let model = crate::library::get_builtin_model(&entry.id).expect("catalog entry must resolve");
+            let tex = model.format_tex(&ctx);
+            assert!(tex.as_deref().is_some_and(|s| !s.trim().is_empty()), "built-in model `{}` must implement format_tex", entry.id);
+        }
     }
 }

@@ -69,7 +69,8 @@
 //!   tight-binding inhibitors. *Biochimica et Biophysica Acta* 185:269–286.
 
 use crate::library::{
-    BuiltinEquationSpec, ModelMeta, ParametricModel, data_x_min_max, data_y_min_max, estimate_x_at_ymid, resolve_from_specs, safe_exp, spec_ids,
+    BuiltinEquationSpec, ModelMeta, ParametricModel, all_finite_params, data_x_min_max, data_y_min_max, estimate_x_at_ymid, push_finite_scalar,
+    resolve_from_specs, safe_exp, spec_ids,
 };
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::{CiBound, ParameterRule, ParameterScope};
@@ -572,18 +573,6 @@ pub fn resolve_pharma_model(norm_id: &str) -> Option<Box<dyn ParametricModel>> {
     resolve_from_specs(PHARMA_SPECS, norm_id)
 }
 
-#[inline]
-fn all_finite_params(params: &[f64], count: usize) -> bool {
-    params.len() >= count && params[..count].iter().all(|v| v.is_finite())
-}
-
-#[inline]
-fn push_finite_scalar(out: &mut Vec<DerivedScalar>, name: &str, value: f64) {
-    if value.is_finite() {
-        out.push(DerivedScalar::new(name.to_owned(), value, None));
-    }
-}
-
 fn constant_rule(name: &str, value: f64) -> ParameterRule {
     ParameterRule { name: name.to_owned(), scope: ParameterScope::Constant(value), initial_override: None, lower_bound: None, upper_bound: None }
 }
@@ -735,6 +724,20 @@ impl ParametricModel for LogDoseResponse {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let (c50_key, c50_sym) =
+            if self.meta.params.iter().any(|p| p == "LogIC50") { ("LogIC50", "\\log\\text{IC}_{50}") } else { ("LogEC50", "\\log\\text{EC}_{50}") };
+        let c50 = ctx.val(c50_key, c50_sym);
+        let diff = if self.is_inhibition { format!("X - {c50}") } else { format!("{c50} - X") };
+        let exp = if self.variable_slope { format!("({diff}) \\cdot {}", ctx.factor("HillSlope", "\\text{HillSlope}")) } else { diff };
+        if self.normalized {
+            Some(format!("Y = \\frac{{100}}{{1 + 10^{{{exp}}}}}"))
+        } else {
+            let bot = ctx.val("Bottom", "\\text{Bottom}");
+            let top = ctx.val("Top", "\\text{Top}");
+            Some(format!("Y = {bot} + \\frac{{{top} - {bot}}}{{1 + 10^{{{exp}}}}}"))
+        }
+    }
 }
 
 /// Hill equation on linear concentration:
@@ -857,6 +860,24 @@ impl ParametricModel for LinearDoseResponse {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        let s = match (self.is_inhibition, self.variable_slope) {
+            (false, false) => format!("Y = {bot} + \\frac{{({top} - {bot}) \\cdot X}}{{{} + X}}", ctx.val("EC50", "\\text{EC}_{50}")),
+            (false, true) => {
+                let h = ctx.val("HillSlope", "\\text{HillSlope}");
+                format!("Y = {bot} + \\frac{{({top} - {bot}) \\cdot X^{{{h}}}}}{{{}^{{{h}}} + X^{{{h}}}}}", ctx.pow_base("EC50", "\\text{EC}_{50}"))
+            }
+            (true, false) => format!("Y = {bot} + \\frac{{{top} - {bot}}}{{1 + X / {}}}", ctx.denom("IC50", "\\text{IC}_{50}")),
+            (true, true) => format!(
+                "Y = {bot} + \\frac{{{top} - {bot}}}{{1 + (X / {})^{{{}}}}}",
+                ctx.denom("IC50", "\\text{IC}_{50}"),
+                ctx.val("HillSlope", "\\text{HillSlope}"),
+            ),
+        };
+        Some(s)
+    }
 }
 
 /// Compute `log10(2^(1/s) - 1)` stably across extreme positive asymmetry exponents `s > 0`.
@@ -946,6 +967,17 @@ impl ParametricModel for RichardsFivePl {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let s_val = ctx.val("S", "S");
+        Some(format!(
+            "Y = {} + \\frac{{{} - {}}}{{(1 + (2^{{1 / {s_val}}} - 1) \\cdot 10^{{({} - X) \\cdot {}}})^{{{s_val}}}}}",
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
+            ctx.factor("HillSlope", "\\text{HillSlope}"),
+        ))
+    }
 }
 
 /// Bell-shaped dose-response: a rising and a falling Hill term sharing a `Dip` level,
@@ -977,6 +1009,18 @@ impl ParametricModel for BellShapedDoseResponse {
         let (xmin, xmax) = data_x_min_max(points);
         let span = (xmax - xmin).max(1.0);
         vec![ymin, ymin, ymax, xmin + 0.3 * span, xmin + 0.7 * span, 1.0, 1.0]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let dip = ctx.val("Dip", "\\text{Dip}");
+        Some(format!(
+            "Y = {dip} + \\frac{{{} - {dip}}}{{1 + 10^{{(X - {}) \\cdot {}}}}} + \\frac{{{} - {dip}}}{{1 + 10^{{({} - X) \\cdot {}}}}}",
+            ctx.val("Plateau1", "\\text{Plateau}_1"),
+            ctx.val("LogEC50_1", "\\log\\text{EC}_{50,1}"),
+            ctx.factor("nH1", "n_{H1}"),
+            ctx.val("Plateau2", "\\text{Plateau}_2"),
+            ctx.val("LogEC50_2", "\\log\\text{EC}_{50,2}"),
+            ctx.factor("nH2", "n_{H2}"),
+        ))
     }
 }
 
@@ -1048,6 +1092,18 @@ impl ParametricModel for BiphasicDoseResponse {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (Some(0.0), Some(1.0)), (None, None), (None, None), (None, None), (None, None)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        let frac = ctx.val("Frac", "\\text{Frac}");
+        Some(format!(
+            "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{frac}}}{{1 + 10^{{({} - X) \\cdot {}}}}} + \\frac{{1 - {frac}}}{{1 + 10^{{({} - X) \\cdot {}}}}})",
+            ctx.val("LogEC50_1", "\\log\\text{EC}_{50,1}"),
+            ctx.factor("nH1", "n_{H1}"),
+            ctx.val("LogEC50_2", "\\log\\text{EC}_{50,2}"),
+            ctx.factor("nH2", "n_{H2}"),
+        ))
+    }
 }
 
 /// 4PL reparameterised to fit `LogECF` (the concentration giving `F` % of the span) directly:
@@ -1086,6 +1142,18 @@ impl ParametricModel for DoseResponseEcF {
     }
     fn default_parameter_rules(&self, _points: &[DataPoint]) -> Vec<ParameterRule> {
         vec![constant_rule("F", 50.0)]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let f = ctx.val("F", "F");
+        let f_den = ctx.denom("F", "F");
+        Some(format!(
+            "Y = {} + \\frac{{{} - {}}}{{1 + \\frac{{100 - {f}}}{{{f_den}}} \\cdot 10^{{({} - X) \\cdot {}}}}}",
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("LogECF", "\\log\\text{EC}_F"),
+            ctx.factor("HillSlope", "\\text{HillSlope}"),
+        ))
     }
 }
 
@@ -1126,6 +1194,18 @@ impl ParametricModel for AbsoluteIc50 {
     fn default_parameter_rules(&self, points: &[DataPoint]) -> Vec<ParameterRule> {
         let (ymin, ymax) = data_y_min_max(points);
         vec![constant_rule("Control0", ymin), constant_rule("Control100", ymax)]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        let c0 = ctx.val("Control0", "\\text{Control}_0");
+        let c100 = ctx.val("Control100", "\\text{Control}_{100}");
+        let midpoint = format!("0.5 \\cdot ({c0} + {c100})");
+        Some(format!(
+            "Y = {bot} + \\frac{{{top} - {bot}}}{{1 + \\frac{{{top} - {midpoint}}}{{{midpoint} - {bot}}} \\cdot 10^{{(X - {}) \\cdot {}}}}}",
+            ctx.val("LogIC50", "\\log\\text{IC}_{50}"),
+            ctx.factor("HillSlope", "\\text{HillSlope}"),
+        ))
     }
 }
 
@@ -1181,6 +1261,19 @@ impl ParametricModel for GaddumSchild {
             shared_global_rule("pA2"),
             shared_global_rule("SchildSlope"),
         ]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log(1 + ({} \\cdot 10^{{{}}})^{{{}}}) - X) \\cdot {}}}}}",
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
+            ctx.val("AntagConc", "\\text{AntagConc}"),
+            ctx.val("pA2", "\\text{pA}_2"),
+            ctx.val("SchildSlope", "\\text{SchildSlope}"),
+            ctx.factor("HillSlope", "\\text{HillSlope}"),
+        ))
     }
 }
 
@@ -1258,6 +1351,19 @@ impl ParametricModel for AllostericEc50Shift {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let mod_c = ctx.val("ModConc", "\\text{ModConc}");
+        let log_kb = ctx.val("LogKB", "\\log K_B");
+        let log_alpha = ctx.val("Logalpha", "\\log\\alpha");
+        Some(format!(
+            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log(\\frac{{1 + {mod_c} / 10^{{{log_kb}}}}}{{1 + 10^{{{log_alpha}}} \\cdot {mod_c} / 10^{{{log_kb}}}}}) - X) \\cdot {}}}}}",
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
+            ctx.factor("HillSlope", "\\text{HillSlope}"),
+        ))
     }
 }
 
@@ -1405,6 +1511,17 @@ impl ParametricModel for OperationalAgonism {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let basal = ctx.val("Basal", "\\text{Basal}");
+        let emax = ctx.val("EffectMax", "\\text{Effect}_{\\max}");
+        let log_ec50 = ctx.val("LogEC50", "\\log\\text{EC}_{50}");
+        let log_ka = ctx.val("LogKA", "\\log K_A");
+        let log_tau = ctx.val("LogTau", "\\log\\tau");
+        let n = ctx.val("n", "n");
+        Some(format!(
+            "Y_{{\\text{{full}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + 10^{{({log_ec50} - X) \\cdot {n}}}}}, \\quad Y_{{\\text{{partial}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + (\\frac{{10^{{{log_ka}}} + 10^{{X}}}}{{10^{{{log_tau} + X}}}})^{{{n}}}}}"
+        ))
+    }
 }
 
 /// One-site saturation binding `B = Bmax * X / (Kd + X)` (rectangular hyperbola), optionally with
@@ -1543,6 +1660,23 @@ impl ParametricModel for OneSiteBinding {
         }
         b
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let s = if self.with_hill {
+            let h = ctx.val("h", "h");
+            format!("Y = \\frac{{{} \\cdot X^{{{h}}}}}{{{}^{{{h}}} + X^{{{h}}}}}", ctx.val("Bmax", "B_{\\max}"), ctx.pow_base("Kd", "K_d"))
+        } else if self.with_ns {
+            format!(
+                "Y = \\frac{{{} \\cdot X}}{{{} + X}} + {} \\cdot X + {}",
+                ctx.val("Bmax", "B_{\\max}"),
+                ctx.val("Kd", "K_d"),
+                ctx.val("NS", "\\text{NS}"),
+                ctx.val("Background", "\\text{Background}"),
+            )
+        } else {
+            format!("Y = \\frac{{{} \\cdot X}}{{{} + X}}", ctx.val("Bmax", "B_{\\max}"), ctx.val("Kd", "K_d"))
+        };
+        Some(s)
+    }
 }
 
 /// Two independent classes of sites: sum of two `Bmax * X / (Kd + X)` hyperbolas.
@@ -1572,6 +1706,15 @@ impl ParametricModel for TwoSiteBinding {
         let (_, ymax) = data_y_min_max(points);
         let kd = estimate_positive_x_midpoint(points, 1e-30);
         vec![0.5 * ymax, 0.2 * kd, 0.5 * ymax, 5.0 * kd]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + \\frac{{{} \\cdot X}}{{{} + X}}",
+            ctx.val("BmaxHi", "B_{\\max,\\text{Hi}}"),
+            ctx.val("KdHi", "K_{d,\\text{Hi}}"),
+            ctx.val("BmaxLo", "B_{\\max,\\text{Lo}}"),
+            ctx.val("KdLo", "K_{d,\\text{Lo}}"),
+        ))
     }
 }
 
@@ -1603,6 +1746,17 @@ impl ParametricModel for CompetitionOneSiteKi {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         vec![ymax, ymin, estimate_x_at_ymid(points), 1.0, 1.0]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{X - {} - \\log(1 + {} / {})}}}}",
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("LogKi", "\\log K_i"),
+            ctx.val("HotConc_nM", "\\text{HotConc}_{\\text{nM}}"),
+            ctx.denom("HotKd_nM", "\\text{HotKd}_{\\text{nM}}"),
+        ))
     }
 }
 
@@ -1676,6 +1830,19 @@ impl ParametricModel for CompetitionTwoSiteKi {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        let f_hi = ctx.val("FractionHi", "\\text{Fraction}_{\\text{Hi}}");
+        let hot = ctx.val("HotNM", "\\text{HotNM}");
+        let kd_hi = ctx.denom("HotKdNMHi", "K_{d,\\text{Hi}}");
+        let kd_lo = ctx.denom("HotKdNMLo", "K_{d,\\text{Lo}}");
+        Some(format!(
+            "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{f_hi}}}{{1 + 10^{{X - {} - \\log(1 + {hot} / {kd_hi})}}}} + \\frac{{1 - {f_hi}}}{{1 + 10^{{X - {} - \\log(1 + {hot} / {kd_lo})}}}})",
+            ctx.val("LogKiHi", "\\log K_{i,\\text{Hi}}"),
+            ctx.val("LogKiLo", "\\log K_{i,\\text{Lo}}"),
+        ))
+    }
 }
 
 /// Single-exponential dissociation `Y = (Y0 - NS) * exp(-Koff * t) + NS`.
@@ -1699,6 +1866,10 @@ impl ParametricModel for DissociationOnePhase {
         let (xmin, xmax) = data_x_min_max(points);
         let span = (xmax - xmin).max(1.0);
         vec![ymax, ymin, 1.0 / span]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let ns = ctx.val("NS", "\\text{NS}");
+        Some(format!("Y = ({} - {ns}) \\cdot \\exp(-{} \\cdot X) + {ns}", ctx.val("Y0", "Y_0"), ctx.val("Koff", "K_{\\text{off}}")))
     }
 }
 
@@ -1795,6 +1966,16 @@ impl ParametricModel for AssociationOneConc {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bmax = ctx.val("Bmax", "B_{\\max}");
+        let kon = ctx.val("Kon", "K_{\\text{on}}");
+        let kon_f = ctx.factor("Kon", "K_{\\text{on}}");
+        let koff = ctx.val("Koff", "K_{\\text{off}}");
+        let l = format!("({} \\cdot 10^{{-9}})", ctx.val("Hotnm", "\\text{Hot}_{\\text{nM}}"));
+        Some(format!(
+            "Y = \\frac{{{bmax} \\cdot {kon_f} \\cdot {l}}}{{{kon} \\cdot {l} + {koff}}} \\cdot (1 - \\exp(-({kon} \\cdot {l} + {koff}) \\cdot X))"
+        ))
+    }
 }
 
 /// Association at radioligand concentration `L` with `Kobs = Kon * L + Koff` and plateau
@@ -1828,6 +2009,16 @@ impl ParametricModel for AssociationTwoConc {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         vec![ymax, 1e6, 0.01, 1e-8]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bmax = ctx.val("Bmax", "B_{\\max}");
+        let kon = ctx.val("Kon", "K_{\\text{on}}");
+        let kon_f = ctx.factor("Kon", "K_{\\text{on}}");
+        let koff = ctx.val("Koff", "K_{\\text{off}}");
+        let lig = ctx.factor("LigandConc", "\\text{LigandConc}");
+        Some(format!(
+            "Y = \\frac{{{bmax} \\cdot {kon_f} \\cdot {lig}}}{{{kon} \\cdot {lig} + {koff}}} \\cdot (1 - \\exp(-({kon} \\cdot {lig} + {koff}) \\cdot X))"
+        ))
     }
 }
 
@@ -1872,6 +2063,17 @@ impl ParametricModel for AssocThenDissoc {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         vec![ymax, 1e6, 0.05, 1e-8, 0.5 * (xmin + xmax)]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bmax = ctx.val("Bmax", "B_{\\max}");
+        let kon = ctx.val("Kon", "K_{\\text{on}}");
+        let kon_f = ctx.factor("Kon", "K_{\\text{on}}");
+        let koff = ctx.val("Koff", "K_{\\text{off}}");
+        let lig = ctx.factor("LigandConc", "\\text{LigandConc}");
+        let t0 = ctx.val("Time0", "\\text{Time}_0");
+        Some(format!(
+            "Y = \\frac{{{bmax} \\cdot {kon_f} \\cdot {lig}}}{{{kon} \\cdot {lig} + {koff}}} \\cdot (1 - \\exp(-({kon} \\cdot {lig} + {koff}) \\cdot \\min(X, {t0}))) \\cdot \\exp(-{koff} \\cdot \\max(0, X - {t0}))"
+        ))
     }
 }
 
@@ -1956,6 +2158,18 @@ impl ParametricModel for MichaelisMenten {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         if self.kcat_mode { vec![(Some(0.0), None), (Some(1e-30), None), (Some(0.0), None)] } else { vec![(Some(0.0), None), (Some(1e-30), None)] }
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        if self.kcat_mode {
+            Some(format!(
+                "Y = \\frac{{{} \\cdot {} \\cdot X}}{{{} + X}}",
+                ctx.val("Et", "E_t"),
+                ctx.factor("kcat", "k_{\\text{cat}}"),
+                ctx.val("Km", "K_m"),
+            ))
+        } else {
+            Some(format!("Y = \\frac{{{} \\cdot X}}{{{} + X}}", ctx.val("Vmax", "V_{\\max}"), ctx.val("Km", "K_m")))
+        }
+    }
 }
 
 /// Sigmoidal (Hill-type) kinetics `v = Vmax * S^h / (Khalf^h + S^h)`.
@@ -1975,6 +2189,14 @@ impl ParametricModel for AllostericSigmoidal {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         vec![ymax.max(1.0), estimate_positive_x_midpoint(points, 1e-30), 1.5]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let h = ctx.val("h", "h");
+        Some(format!(
+            "Y = \\frac{{{} \\cdot X^{{{h}}}}}{{{}^{{{h}}} + X^{{{h}}}}}",
+            ctx.val("Vmax", "V_{\\max}"),
+            ctx.pow_base("Khalf", "K_{\\text{half}}"),
+        ))
     }
 }
 
@@ -2006,6 +2228,14 @@ impl ParametricModel for SubstrateInhibition {
         let km = estimate_positive_x_midpoint(points, 1e-30);
         let ki = if xmax.is_finite() && xmax > 0.0 { xmax.max(1e-30) } else { 1.0 };
         vec![ymax.max(1.0) * 1.5, km, ki]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = \\frac{{{} \\cdot X}}{{{} + X \\cdot (1 + X / {})}}",
+            ctx.val("Vmax", "V_{\\max}"),
+            ctx.val("Km", "K_m"),
+            ctx.denom("Ki", "K_i"),
+        ))
     }
 }
 
@@ -2102,6 +2332,25 @@ impl ParametricModel for EnzymeInhibition {
             _ => vec![(Some(0.0), None), (Some(1e-30), None), (Some(1e-30), None), (Some(0.0), None)],
         }
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let vmax = ctx.val("Vmax", "V_{\\max}");
+        let km = ctx.val("Km", "K_m");
+        let inh = ctx.val("I", "I");
+        let s = match self.mode {
+            EnzymeInhibMode::Competitive => format!("Y = \\frac{{{vmax} \\cdot X}}{{{km} \\cdot (1 + {inh} / {}) + X}}", ctx.denom("Ki", "K_i")),
+            EnzymeInhibMode::Noncompetitive => format!("Y = \\frac{{{vmax} \\cdot X}}{{(1 + {inh} / {}) \\cdot ({km} + X)}}", ctx.denom("Ki", "K_i")),
+            EnzymeInhibMode::Uncompetitive => {
+                format!("Y = \\frac{{{vmax} \\cdot X}}{{{km} + X \\cdot (1 + {inh} / {})}}", ctx.denom("alphaKi", "\\alpha K_i"))
+            }
+            EnzymeInhibMode::Mixed => format!(
+                "Y = \\frac{{{vmax} \\cdot X}}{{{km} \\cdot (1 + {inh} / {}) + X \\cdot (1 + {inh} / ({} \\cdot {}))}}",
+                ctx.denom("Ki", "K_i"),
+                ctx.val("Alpha", "\\alpha"),
+                ctx.factor("Ki", "K_i"),
+            ),
+        };
+        Some(s)
+    }
 }
 
 /// Morrison tight-binding inhibition (X = total inhibitor concentration):
@@ -2159,6 +2408,17 @@ impl ParametricModel for MorrisonKi {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         vec![ymax.max(1.0), 1.0, 0.1, 1.0, 1.0]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let vo = ctx.val("Vo", "V_0");
+        let et = ctx.val("Et", "E_t");
+        let ki = ctx.val("Ki", "K_i");
+        let s_val = ctx.val("S", "S");
+        let km = ctx.denom("Km", "K_m");
+        let et_f = ctx.factor("Et", "E_t");
+        Some(format!(
+            "Y = {vo} \\cdot (1 - \\frac{{{et} + X + {ki} \\cdot (1 + {s_val} / {km}) - \\sqrt{{({et} + X + {ki} \\cdot (1 + {s_val} / {km}))^{{2}} - 4 \\cdot {et_f} \\cdot X}}}}{{2 \\cdot {et_f}}})"
+        ))
     }
 }
 
@@ -2276,6 +2536,15 @@ impl ParametricModel for OneSiteTotalAndNsGlobal {
     fn default_parameter_rules(&self, _points: &[DataPoint]) -> Vec<ParameterRule> {
         vec![shared_global_rule("Bmax"), shared_global_rule("Kd"), shared_global_rule("NS"), shared_global_rule("Background")]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + {} \\cdot X + {}",
+            ctx.val("Bmax", "B_{\\max}"),
+            ctx.val("Kd", "K_d"),
+            ctx.val("NS", "\\text{NS}"),
+            ctx.val("Background", "\\text{Background}"),
+        ))
+    }
 }
 
 /// Global two-site total and nonspecific binding (`dataset 0` = Total, `dataset >= 1` = Nonspecific).
@@ -2376,6 +2645,17 @@ impl ParametricModel for TwoSiteTotalAndNsGlobal {
             shared_global_rule("NS"),
             shared_global_rule("Background"),
         ]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + \\frac{{{} \\cdot X}}{{{} + X}} + {} \\cdot X + {}",
+            ctx.val("BmaxHi", "B_{\\max,\\text{Hi}}"),
+            ctx.val("KdHi", "K_{d,\\text{Hi}}"),
+            ctx.val("BmaxLo", "B_{\\max,\\text{Lo}}"),
+            ctx.val("KdLo", "K_{d,\\text{Lo}}"),
+            ctx.val("NS", "\\text{NS}"),
+            ctx.val("Background", "\\text{Background}"),
+        ))
     }
 }
 
@@ -2480,6 +2760,14 @@ impl ParametricModel for OneSiteSpecificLigandDepletion {
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(Some(0.0), None), (Some(1e-30), None), (Some(0.0), None)]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let rt = ctx.val("Rt", "R_t");
+        let kd = ctx.val("Kd", "K_d");
+        let ns = ctx.val("NS", "\\text{NS}");
+        Some(format!(
+            "Y = \\frac{{{rt} + X + {kd} \\cdot (1 + {ns}) - \\sqrt{{({kd} \\cdot (1 + {ns}) + {rt} - X)^{{2}} + 4 \\cdot (1 + {ns}) \\cdot {kd} \\cdot X}}}}{{2}}"
+        ))
     }
 }
 
@@ -2671,6 +2959,16 @@ impl ParametricModel for OneSiteCompetitionLigandDepletion {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(Some(0.0), None), (Some(0.0), None), (Some(1e-15), None), (None, None), (Some(0.0), None)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let rt = ctx.val("Rt", "R_t");
+        let hot_f = ctx.factor("HotNM", "\\text{HotNM}");
+        let kd = ctx.val("KdNM", "K_{d,\\text{nM}}");
+        let kd_f = ctx.factor("KdNM", "K_{d,\\text{nM}}");
+        let log_ki = ctx.val("LogKi", "\\log K_i");
+        let ns = ctx.val("NS", "\\text{NS}");
+        let r_free = format!("R({rt}, {log_ki}, X)");
+        Some(format!("Y = \\frac{{({r_free} + {ns} \\cdot {kd_f}) \\cdot {hot_f}}}{{{kd} \\cdot (1 + {ns}) + {r_free}}}"))
+    }
 }
 
 /// Allosteric ternary-complex saturation binding with modulator concentration `ModConc`:
@@ -2742,6 +3040,16 @@ impl ParametricModel for AllostericModulatorSaturation {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(Some(0.0), None), (Some(1e-30), None), (Some(0.0), None), (Some(1e-30), None), (Some(0.0), None)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let mod_c = ctx.val("ModConc", "\\text{ModConc}");
+        let kb = ctx.denom("Kb", "K_b");
+        let alpha = ctx.val("alpha", "\\alpha");
+        Some(format!(
+            "Y = \\frac{{{} \\cdot X \\cdot (1 + {alpha} \\cdot {mod_c} / {kb})}}{{{} \\cdot (1 + {mod_c} / {kb}) + X \\cdot (1 + {alpha} \\cdot {mod_c} / {kb})}}",
+            ctx.val("Bmax", "B_{\\max}"),
+            ctx.val("Kd", "K_d"),
+        ))
+    }
 }
 
 /// Homologous one-site competitive binding (`Kd_cold == Kd_hot`, `X = log10[Cold]`):
@@ -2808,6 +3116,15 @@ impl ParametricModel for HomologousOneSiteCompetition {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(Some(0.0), None), (Some(1e-18), None), (None, None), (Some(1e-18), None)]
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let hot = ctx.val("HotConc", "\\text{HotConc}");
+        Some(format!(
+            "Y = \\frac{{{} \\cdot {hot}}}{{{hot} + 10^{{X}} + {}}} + {}",
+            ctx.val("Bmax", "B_{\\max}"),
+            ctx.val("Kd", "K_d"),
+            ctx.val("NS", "\\text{NS}"),
+        ))
+    }
 }
 
 /// Motulsky-Mahan (1984) closed-form competitive binding kinetics vs time `t = X`.
@@ -2860,6 +3177,33 @@ impl ParametricModel for MotulskyMahanKinetics {
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(Some(0.0), None), (Some(0.0), None), (Some(0.0), None), (Some(0.0), None), (Some(1e-12), None), (Some(0.0), None), (Some(0.0), None)]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bmax = ctx.val("Bmax", "B_{\\max}");
+        let kon1 = ctx.factor("kon1", "k_{\\text{on},1}");
+        let koff2 = ctx.val("koff2", "k_{\\text{off},2}");
+        let l = ctx.factor("L", "L");
+        if ctx.substituted()
+            && let (Some(k1), Some(kr1), Some(k2), Some(kr2), Some(lv), Some(iv)) =
+                (ctx.find("kon1"), ctx.find("koff1"), ctx.find("kon2"), ctx.find("koff2"), ctx.find("L"), ctx.find("I"))
+        {
+            let ka = k1 * lv + kr1;
+            let kb = k2 * iv + kr2;
+            let disc = ((ka - kb) * (ka - kb) + 4.0 * k1 * k2 * lv * iv).max(0.0).sqrt();
+            let kf = 0.5 * (ka + kb + disc);
+            let ks = 0.5 * (ka + kb - disc);
+            if (kf - ks).abs() > 1e-18 && kf.abs() > 1e-18 && ks.abs() > 1e-18 {
+                let kf_s = ctx.num(kf);
+                let ks_s = ctx.num(ks);
+                let ks_f = ctx.factor_num(ks);
+                return Some(format!(
+                    "Y = \\frac{{{bmax} \\cdot {kon1} \\cdot {l}}}{{{kf_s} - {ks_s}}} \\cdot (\\frac{{{koff2} \\cdot ({kf_s} - {ks_s})}}{{{kf_s} \\cdot {ks_f}}} + \\frac{{{koff2} - {kf_s}}}{{{kf_s}}} \\cdot \\exp(-{kf_s} \\cdot X) - \\frac{{{koff2} - {ks_s}}}{{{ks_s}}} \\cdot \\exp(-{ks_s} \\cdot X))"
+                ));
+            }
+        }
+        Some(format!(
+            "Y = \\frac{{{bmax} \\cdot {kon1} \\cdot {l}}}{{K_F - K_S}} \\cdot (\\frac{{{koff2} \\cdot (K_F - K_S)}}{{K_F \\cdot K_S}} + \\frac{{{koff2} - K_F}}{{K_F}} \\cdot \\exp(-K_F \\cdot X) - \\frac{{{koff2} - K_S}}{{K_S}} \\cdot \\exp(-K_S \\cdot X))"
+        ))
     }
 }
 
@@ -3028,6 +3372,19 @@ impl ParametricModel for LinearNormalizedDoseResponse {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let s = match (self.is_inhibition, self.variable_slope) {
+            (false, false) => format!("Y = \\frac{{100 \\cdot X}}{{{} + X}}", ctx.val("EC50", "\\text{EC}_{50}")),
+            (false, true) => {
+                format!("Y = \\frac{{100}}{{1 + ({} / X)^{{{}}}}}", ctx.val("EC50", "\\text{EC}_{50}"), ctx.val("HillSlope", "\\text{HillSlope}"))
+            }
+            (true, false) => format!("Y = \\frac{{100}}{{1 + X / {}}}", ctx.denom("IC50", "\\text{IC}_{50}")),
+            (true, true) => {
+                format!("Y = \\frac{{100}}{{1 + ({} / X)^{{{}}}}}", ctx.val("IC50", "\\text{IC}_{50}"), ctx.val("HillSlope", "\\text{HillSlope}"))
+            }
+        };
+        Some(s)
+    }
 }
 
 /// Five-parameter (asymmetric) logistic on linear concentration `X = [C] >= 0`:
@@ -3109,6 +3466,17 @@ impl ParametricModel for RichardsFivePlConc {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let s_val = ctx.val("S", "S");
+        Some(format!(
+            "Y = {} + \\frac{{{} - {}}}{{(1 + (2^{{1 / {s_val}}} - 1) \\cdot ({} / X)^{{{}}})^{{{s_val}}}}}",
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("EC50", "\\text{EC}_{50}"),
+            ctx.val("HillSlope", "\\text{HillSlope}"),
+        ))
+    }
 }
 
 /// Bell-shaped dose–response on linear concentration `X = [C] >= 0`:
@@ -3163,6 +3531,18 @@ impl ParametricModel for BellShapedDoseResponseConc {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let dip = ctx.val("Dip", "\\text{Dip}");
+        Some(format!(
+            "Y = {dip} + \\frac{{{} - {dip}}}{{1 + (X / {})^{{{}}}}} + \\frac{{{} - {dip}}}{{1 + ({} / X)^{{{}}}}}",
+            ctx.val("Plateau1", "\\text{Plateau}_1"),
+            ctx.denom("EC50_1", "\\text{EC}_{50,1}"),
+            ctx.val("nH1", "n_{H1}"),
+            ctx.val("Plateau2", "\\text{Plateau}_2"),
+            ctx.val("EC50_2", "\\text{EC}_{50,2}"),
+            ctx.val("nH2", "n_{H2}"),
+        ))
     }
 }
 
@@ -3221,6 +3601,18 @@ impl ParametricModel for BiphasicDoseResponseConc {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        let frac = ctx.val("Frac", "\\text{Frac}");
+        Some(format!(
+            "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{frac}}}{{1 + ({} / X)^{{{}}}}} + \\frac{{1 - {frac}}}{{1 + ({} / X)^{{{}}}}})",
+            ctx.val("EC50_1", "\\text{EC}_{50,1}"),
+            ctx.val("nH1", "n_{H1}"),
+            ctx.val("EC50_2", "\\text{EC}_{50,2}"),
+            ctx.val("nH2", "n_{H2}"),
+        ))
     }
 }
 
@@ -3288,6 +3680,18 @@ impl ParametricModel for DoseResponseEcFConc {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let f = ctx.val("F", "F");
+        let f_den = ctx.denom("F", "F");
+        Some(format!(
+            "Y = {} + \\frac{{{} - {}}}{{1 + \\frac{{100 - {f}}}{{{f_den}}} \\cdot ({} / X)^{{{}}}}}",
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("ECF", "\\text{EC}_F"),
+            ctx.val("HillSlope", "\\text{HillSlope}"),
+        ))
     }
 }
 
@@ -3359,6 +3763,18 @@ impl ParametricModel for AbsoluteIc50Conc {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        let c0 = ctx.val("Control0", "\\text{Control}_0");
+        let c100 = ctx.val("Control100", "\\text{Control}_{100}");
+        let midpoint = format!("0.5 \\cdot ({c0} + {c100})");
+        Some(format!(
+            "Y = {bot} + \\frac{{{top} - {bot}}}{{1 + \\frac{{{top} - {midpoint}}}{{{midpoint} - {bot}}} \\cdot (X / {})^{{{}}}}}",
+            ctx.denom("IC50", "\\text{IC}_{50}"),
+            ctx.val("HillSlope", "\\text{HillSlope}"),
+        ))
     }
 }
 
@@ -3487,6 +3903,19 @@ impl ParametricModel for GaddumSchildConc {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot (1 + ({} \\cdot 10^{{{}}})^{{{}}}) / X)^{{{}}}}}",
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("EC50", "\\text{EC}_{50}"),
+            ctx.val("AntagConc", "\\text{AntagConc}"),
+            ctx.val("pA2", "\\text{pA}_2"),
+            ctx.val("SchildSlope", "\\text{SchildSlope}"),
+            ctx.val("HillSlope", "\\text{HillSlope}"),
+        ))
     }
 }
 
@@ -3629,6 +4058,31 @@ impl ParametricModel for GaddumSchildUnity {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        if self.log_x {
+            Some(format!(
+                "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log(1 + {} \\cdot 10^{{{}}}) - X) \\cdot {}}}}}",
+                ctx.val("Bottom", "\\text{Bottom}"),
+                ctx.val("Top", "\\text{Top}"),
+                ctx.val("Bottom", "\\text{Bottom}"),
+                ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
+                ctx.val("AntagConc", "\\text{AntagConc}"),
+                ctx.val("pKB", "\\text{pK}_B"),
+                ctx.factor("HillSlope", "\\text{HillSlope}"),
+            ))
+        } else {
+            Some(format!(
+                "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot (1 + {} \\cdot 10^{{{}}}) / X)^{{{}}}}}",
+                ctx.val("Bottom", "\\text{Bottom}"),
+                ctx.val("Top", "\\text{Top}"),
+                ctx.val("Bottom", "\\text{Bottom}"),
+                ctx.val("EC50", "\\text{EC}_{50}"),
+                ctx.val("AntagConc", "\\text{AntagConc}"),
+                ctx.val("pKB", "\\text{pK}_B"),
+                ctx.val("HillSlope", "\\text{HillSlope}"),
+            ))
+        }
     }
 }
 
@@ -3779,6 +4233,29 @@ impl ParametricModel for Ec50ShiftRatio {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        if self.log_x {
+            Some(format!(
+                "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log({}) - X) \\cdot {}}}}}",
+                ctx.val("Bottom", "\\text{Bottom}"),
+                ctx.val("Top", "\\text{Top}"),
+                ctx.val("Bottom", "\\text{Bottom}"),
+                ctx.val("LogEC50Control", "\\log\\text{EC}_{50,\\text{ctrl}}"),
+                ctx.val("EC50Ratio", "\\text{EC}_{50\\text{Ratio}}"),
+                ctx.factor("HillSlope", "\\text{HillSlope}"),
+            ))
+        } else {
+            Some(format!(
+                "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot {} / X)^{{{}}}}}",
+                ctx.val("Bottom", "\\text{Bottom}"),
+                ctx.val("Top", "\\text{Top}"),
+                ctx.val("Bottom", "\\text{Bottom}"),
+                ctx.val("EC50Control", "\\text{EC}_{50,\\text{ctrl}}"),
+                ctx.factor("EC50Ratio", "\\text{EC}_{50\\text{Ratio}}"),
+                ctx.val("HillSlope", "\\text{HillSlope}"),
+            ))
+        }
+    }
 }
 
 /// Agonist 4PL on linear concentration `X = [C] >= 0` whose EC50 is shifted by an allosteric
@@ -3878,6 +4355,19 @@ impl ParametricModel for AllostericEc50ShiftConc {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let mod_c = ctx.val("ModConc", "\\text{ModConc}");
+        let kb = ctx.denom("Kb", "K_b");
+        let alpha = ctx.val("alpha", "\\alpha");
+        Some(format!(
+            "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot \\frac{{1 + {mod_c} / {kb}}}{{1 + {alpha} \\cdot {mod_c} / {kb}}} / X)^{{{}}}}}",
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("Top", "\\text{Top}"),
+            ctx.val("Bottom", "\\text{Bottom}"),
+            ctx.val("EC50", "\\text{EC}_{50}"),
+            ctx.val("HillSlope", "\\text{HillSlope}"),
+        ))
     }
 }
 
@@ -4128,6 +4618,17 @@ impl ParametricModel for OperationalAgonismConc {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let basal = ctx.val("Basal", "\\text{Basal}");
+        let emax = ctx.val("EffectMax", "\\text{Effect}_{\\max}");
+        let ec50 = ctx.val("EC50", "\\text{EC}_{50}");
+        let ka = ctx.val("KA", "K_A");
+        let tau = ctx.val("Tau", "\\tau");
+        let n = ctx.val("n", "n");
+        Some(format!(
+            "Y_{{\\text{{full}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + ({ec50} / X)^{{{n}}}}}, \\quad Y_{{\\text{{partial}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + (\\frac{{{ka} + X}}{{{tau} \\cdot X}})^{{{n}}}}}"
+        ))
+    }
 }
 
 /// Black–Leff operational model for receptor depletion (partial receptor alkylation),
@@ -4221,6 +4722,22 @@ impl ParametricModel for OperationalDepletion {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let basal = ctx.val("Basal", "\\text{Basal}");
+        let emax = ctx.val("EffectMax", "\\text{Effect}_{\\max}");
+        let n = ctx.val("n", "n");
+        if self.log_x {
+            let log_ka = ctx.val("LogKA", "\\log K_A");
+            let log_tau = ctx.val("LogTau", "\\log\\tau");
+            Some(format!(
+                "Y = {basal} + \\frac{{({emax} - {basal}) \\cdot (10^{{{log_tau} + X}})^{{{n}}}}}{{(10^{{{log_tau} + X}})^{{{n}}} + (10^{{X}} + 10^{{{log_ka}}})^{{{n}}}}}"
+            ))
+        } else {
+            let ka = ctx.val("KA", "K_A");
+            let tau = ctx.val("Tau", "\\tau");
+            Some(format!("Y = {basal} + \\frac{{{emax} - {basal}}}{{1 + (\\frac{{{ka} + X}}{{{tau} \\cdot X}})^{{{n}}}}}"))
+        }
+    }
 }
 
 /// One-site total saturation binding accounting for ligand depletion (Swillens 1995):
@@ -4307,6 +4824,17 @@ impl ParametricModel for OneSiteTotalLigandDepletion {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bmax = ctx.val("Bmax", "B_{\\max}");
+        let kd = ctx.val("Kd", "K_d");
+        let ns = ctx.val("NS", "\\text{NS}");
+        let sa = ctx.factor("SpecAct", "\\text{SpecAct}");
+        let vol = ctx.factor("Vol", "\\text{Vol}");
+        let kd_cpm = format!("({kd} \\cdot {vol} \\cdot 1000 \\cdot {sa})");
+        let b_term = format!("{kd_cpm} \\cdot (1 + {ns}) + X \\cdot (1 + 2 \\cdot {ns}) + {bmax}");
+        let c_term = format!("X \\cdot ({ns} \\cdot {kd_cpm} + {ns} \\cdot X + {bmax})");
+        Some(format!("Y = \\frac{{2 \\cdot {c_term}}}{{{b_term} + \\sqrt{{({b_term})^{{2}} - 4 \\cdot (1 + {ns}) \\cdot {c_term}}}}}"))
+    }
 }
 
 /// Two-site competitive binding fitting `LogIC50_Hi` and `LogIC50_Lo` directly:
@@ -4359,6 +4887,16 @@ impl ParametricModel for CompetitionTwoSiteLogIc50 {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        let f_hi = ctx.val("FractionHi", "\\text{Fraction}_{\\text{Hi}}");
+        Some(format!(
+            "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{f_hi}}}{{1 + 10^{{X - {}}}}} + \\frac{{1 - {f_hi}}}{{1 + 10^{{X - {}}}}})",
+            ctx.val("LogIC50_Hi", "\\log\\text{IC}_{50,\\text{Hi}}"),
+            ctx.val("LogIC50_Lo", "\\log\\text{IC}_{50,\\text{Lo}}"),
+        ))
     }
 }
 
@@ -4468,6 +5006,16 @@ impl ParametricModel for AllostericModulatorCompetition {
         }
         out
     }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let y0 = ctx.val("Y0", "Y_0");
+        let log_kb = ctx.val("LogKB", "\\log K_B");
+        let log_alpha = ctx.val("LogAlpha", "\\log\\alpha");
+        let hot = ctx.val("RadioligandNM", "[\\text{Hot}]");
+        let kd = ctx.val("HotKdNM", "K_{d,\\text{hot}}");
+        Some(format!(
+            "Y = {y0} \\cdot \\frac{{{hot} + {kd}}}{{{hot} + {kd} \\cdot \\frac{{1 + 10^{{X - {log_kb}}}}}{{1 + 10^{{X - {log_kb} + {log_alpha}}}}}}}"
+        ))
+    }
 }
 
 /// Classic two-site saturation binding `Y = Bmax1 * X / (Kd1 + X) + Bmax2 * X / (Kd2 + X)`.
@@ -4518,6 +5066,15 @@ impl ParametricModel for ClassicTwoSiteBinding {
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (Some(1e-30), None), (None, None), (Some(1e-30), None)]
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        Some(format!(
+            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + \\frac{{{} \\cdot X}}{{{} + X}}",
+            ctx.val("Bmax1", "B_{\\max,1}"),
+            ctx.val("Kd1", "K_{d,1}"),
+            ctx.val("Bmax2", "B_{\\max,2}"),
+            ctx.val("Kd2", "K_{d,2}"),
+        ))
     }
 }
 
@@ -4570,6 +5127,16 @@ impl ParametricModel for ClassicTwoSiteCompetition {
             }
         }
         out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        let f1 = ctx.val("Fraction_1", "\\text{Fraction}_1");
+        Some(format!(
+            "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{f1}}}{{1 + 10^{{X - {}}}}} + \\frac{{1 - {f1}}}{{1 + 10^{{X - {}}}}})",
+            ctx.val("LogEC50_1", "\\log\\text{EC}_{50,1}"),
+            ctx.val("LogEC50_2", "\\log\\text{EC}_{50,2}"),
+        ))
     }
 }
 

@@ -147,6 +147,39 @@ pub enum MultiplicityMethod {
     Scheffe,
 }
 
+impl MultiplicityMethod {
+    /// Returns `true` for generic *p*-value-based FWER/FDR pairwise adjustment procedures
+    /// (Bonferroni, Šídák, Holm–Bonferroni, Hochberg, Hommel, Holm–Šídák, Benjamini–Hochberg,
+    /// Benjamini–Yekutieli, and two-stage BKY) that operate directly on raw *p*-values without
+    /// requiring ANOVA MSE/Studentized-range or rank-sum distributions.
+    #[must_use]
+    pub const fn is_pairwise_adjustment(self) -> bool {
+        match self {
+            Self::Bonferroni
+            | Self::Sidak
+            | Self::HolmBonferroni
+            | Self::Hochberg
+            | Self::Hommel
+            | Self::HolmSidak
+            | Self::BenjaminiHochbergFdr
+            | Self::BenjaminiYekutieliFdr
+            | Self::TwoStageBkyFdr => true,
+            Self::None
+            | Self::TukeyHsd
+            | Self::Dunnett { .. }
+            | Self::Duncan
+            | Self::DunnettT3
+            | Self::GamesHowell
+            | Self::TamhaneT2
+            | Self::DunnRankSum
+            | Self::LinearTrend
+            | Self::NewmanKeuls
+            | Self::FisherLsd
+            | Self::Scheffe => false,
+        }
+    }
+}
+
 /// Multiple-comparisons configuration shared across ANOVA, nonparametrics, and survival curves.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MultiplicitySpec {
@@ -189,47 +222,31 @@ impl MultiplicitySpec {
     /// control-versus-all family (`k - 1` comparisons against a designated control group).
     #[must_use]
     pub const fn supports_control_column(method: MultiplicityMethod) -> bool {
-        matches!(
-            method,
-            MultiplicityMethod::Dunnett { .. }
-                | MultiplicityMethod::Bonferroni
-                | MultiplicityMethod::Sidak
-                | MultiplicityMethod::HolmSidak
-                | MultiplicityMethod::HolmBonferroni
-                | MultiplicityMethod::Hochberg
-                | MultiplicityMethod::Hommel
-                | MultiplicityMethod::DunnRankSum
-                | MultiplicityMethod::FisherLsd
-                | MultiplicityMethod::Scheffe
-                | MultiplicityMethod::DunnettT3
-                | MultiplicityMethod::TamhaneT2
-                | MultiplicityMethod::BenjaminiHochbergFdr
-                | MultiplicityMethod::BenjaminiYekutieliFdr
-                | MultiplicityMethod::TwoStageBkyFdr
-        )
+        method.is_pairwise_adjustment()
+            || matches!(
+                method,
+                MultiplicityMethod::Dunnett { .. }
+                    | MultiplicityMethod::DunnRankSum
+                    | MultiplicityMethod::FisherLsd
+                    | MultiplicityMethod::Scheffe
+                    | MultiplicityMethod::DunnettT3
+                    | MultiplicityMethod::TamhaneT2
+            )
     }
 
     /// Return `true` when `method` supports restricting pairwise comparisons to an explicit planned
     /// subset of `m` pairs (`Self::selected_pairs`; Hsu 1996).
     #[must_use]
     pub const fn supports_selected_pairs(method: MultiplicityMethod) -> bool {
-        matches!(
-            method,
-            MultiplicityMethod::Bonferroni
-                | MultiplicityMethod::Sidak
-                | MultiplicityMethod::HolmSidak
-                | MultiplicityMethod::HolmBonferroni
-                | MultiplicityMethod::Hochberg
-                | MultiplicityMethod::Hommel
-                | MultiplicityMethod::DunnRankSum
-                | MultiplicityMethod::FisherLsd
-                | MultiplicityMethod::Scheffe
-                | MultiplicityMethod::DunnettT3
-                | MultiplicityMethod::TamhaneT2
-                | MultiplicityMethod::BenjaminiHochbergFdr
-                | MultiplicityMethod::BenjaminiYekutieliFdr
-                | MultiplicityMethod::TwoStageBkyFdr
-        )
+        method.is_pairwise_adjustment()
+            || matches!(
+                method,
+                MultiplicityMethod::DunnRankSum
+                    | MultiplicityMethod::FisherLsd
+                    | MultiplicityMethod::Scheffe
+                    | MultiplicityMethod::DunnettT3
+                    | MultiplicityMethod::TamhaneT2
+            )
     }
 
     /// Return the effective zero-based control index if `self` configures a many-to-one

@@ -2219,12 +2219,7 @@ fn non_empty_or(candidate: &str, fallback: &str) -> String {
 }
 
 fn format_compact_f64(value: f64) -> String {
-    let v = normalize_zero(value);
-    if v.fract() == 0.0 && v.abs() < 1e12 {
-        #[allow(clippy::cast_possible_truncation)]
-        return format!("{}", v as i64);
-    }
-    format!("{v}")
+    curvebook_math::format_exact_float(value)
 }
 
 fn make_sheet_id(prefix: &str, title: &str) -> String {

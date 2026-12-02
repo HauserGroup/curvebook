@@ -586,7 +586,7 @@ pub struct SimulateDistributionsParams {
 fn find_dist_f64(sources: &[&serde_json::Map<String, Value>], field_name: &str, idx: usize) -> Result<f64, EngineError> {
     for src in sources {
         if let Some(val) = src.get(field_name) {
-            return val.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad_input(format!("columns[{idx}].{field_name} must be a finite number")));
+            return crate::cmd::params::json_finite_f64(val).ok_or_else(|| bad_input(format!("columns[{idx}].{field_name} must be a finite number")));
         }
     }
     Err(bad_input(format!("columns[{idx}] missing numeric parameter `{field_name}`")))

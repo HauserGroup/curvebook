@@ -33,6 +33,7 @@
 pub mod clamp;
 pub mod dist;
 pub mod error;
+pub mod format;
 pub mod linalg;
 pub mod normality;
 pub mod pvalue;
@@ -47,13 +48,14 @@ pub mod sum;
 pub use clamp::SafeClamp;
 pub use dist::noncentral::{noncentral_chi2_ci, noncentral_f_ci, noncentral_t_ci};
 pub use error::MathError;
+pub use format::{format_exact_float, format_sig_figs_tex, format_sig_figs_trimmed, format_significant_digits, trim_decimal_trailing_zeros};
 pub use linalg::{
     Cholesky, DenseMatrix, LeastSquaresSolution, PivotedQr, Svd, SymEigen, cholesky, parameter_dependencies, qr, qr_col_pivoted,
     solve_linear_least_squares, svd, sym_eigen,
 };
 pub use normality::{NormalityResult, anderson_darling, average_ranks, dagostino_pearson, shapiro_wilk};
 pub use pvalue::{ConfidenceLevel, PValueFormat};
-pub use quantile::quantile_type7_sorted;
+pub use quantile::{quantile_type6_sorted, quantile_type7_sorted, sorted_finite};
 pub use rng::DeterministicRng;
 pub use rout::{RoutCoreResult, compute_rsdr, rout_detect_outliers_core};
 

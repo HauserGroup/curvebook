@@ -581,4 +581,53 @@ impl ParametricModel for NistModel {
             NistKind::Bennett5 => vec![y_min, -x_min + 50.0, 1.0],
         }
     }
+
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let b1 = ctx.val("b1", "b_1");
+        let b2 = ctx.val("b2", "b_2");
+        let b3 = ctx.val("b3", "b_3");
+        let b4 = ctx.val("b4", "b_4");
+        let b5 = ctx.val("b5", "b_5");
+        let b6 = ctx.val("b6", "b_6");
+        let b7 = ctx.val("b7", "b_7");
+        let b8 = ctx.val("b8", "b_8");
+        let b9 = ctx.val("b9", "b_9");
+        let s = match self.kind {
+            NistKind::Misra1a | NistKind::BoxBod => format!("Y = {b1} \\cdot (1 - \\exp(-{b2} \\cdot X))"),
+            NistKind::Chwirut => format!("Y = \\frac{{\\exp(-{b1} \\cdot X)}}{{{b2} + {b3} \\cdot X}}"),
+            NistKind::Lanczos => {
+                format!("Y = {b1} \\cdot \\exp(-{b2} \\cdot X) + {b3} \\cdot \\exp(-{b4} \\cdot X) + {b5} \\cdot \\exp(-{b6} \\cdot X)")
+            }
+            NistKind::Gauss => format!(
+                "Y = {b1} \\cdot \\exp(-{b2} \\cdot X) + {b3} \\cdot \\exp(-\\frac{{(X - {b4})^{{2}}}}{{{}^{{2}}}}) + {b6} \\cdot \\exp(-\\frac{{(X - {b7})^{{2}}}}{{{}^{{2}}}})",
+                ctx.pow_base("b5", "b_5"),
+                ctx.pow_base("b8", "b_8"),
+            ),
+            NistKind::DanWood => format!("Y = {b1} \\cdot X^{{{b2}}}"),
+            NistKind::Misra1b => format!("Y = {b1} \\cdot (1 - (1 + \\frac{{{b2} \\cdot X}}{{2}})^{{-2}})"),
+            NistKind::Kirby2 => format!("Y = \\frac{{{b1} + {b2} \\cdot X + {b3} \\cdot X^2}}{{1 + {b4} \\cdot X + {b5} \\cdot X^2}}"),
+            NistKind::Hahn1 | NistKind::Thurber => {
+                format!(
+                    "Y = \\frac{{{b1} + {b2} \\cdot X + {b3} \\cdot X^2 + {b4} \\cdot X^3}}{{1 + {b5} \\cdot X + {b6} \\cdot X^2 + {b7} \\cdot X^3}}"
+                )
+            }
+            NistKind::Nelson => format!("Y = {b1} - {b2} \\cdot X_1 \\cdot \\exp(-{b3} \\cdot X_2)"),
+            NistKind::Mgh17 => format!("Y = {b1} + {b2} \\cdot \\exp(-{b4} \\cdot X) + {b3} \\cdot \\exp(-{b5} \\cdot X)"),
+            NistKind::Misra1c => format!("Y = {b1} \\cdot (1 - (1 + 2 \\cdot {} \\cdot X)^{{-\\frac{{1}}{{2}}}})", ctx.factor("b2", "b_2")),
+            NistKind::Misra1d => format!("Y = \\frac{{{b1} \\cdot {} \\cdot X}}{{1 + {b2} \\cdot X}}", ctx.factor("b2", "b_2")),
+            NistKind::Roszman1 => format!("Y = {b1} - {b2} \\cdot X - \\frac{{\\arctan(\\frac{{{b3}}}{{X - {b4}}})}}{{\\pi}}"),
+            NistKind::Enso => format!(
+                "Y = {b1} + {b2} \\cdot \\cos(\\frac{{2\\pi \\cdot X}}{{12}}) + {b3} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{12}}) + {b5} \\cdot \\cos(\\frac{{2\\pi \\cdot X}}{{{b4}}}) + {b6} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{b4}}}) + {b8} \\cdot \\cos(\\frac{{2\\pi \\cdot X}}{{{b7}}}) + {b9} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{b7}}})"
+            ),
+            NistKind::Mgh09 => format!("Y = \\frac{{{b1} \\cdot (X^2 + {b2} \\cdot X)}}{{X^2 + {b3} \\cdot X + {b4}}}"),
+            NistKind::Rat42 => format!("Y = \\frac{{{b1}}}{{1 + \\exp({b2} - {b3} \\cdot X)}}"),
+            NistKind::Mgh10 => format!("Y = {b1} \\cdot \\exp(\\frac{{{b2}}}{{X + {b3}}})"),
+            NistKind::Eckerle4 => {
+                format!("Y = \\frac{{{b1}}}{{{b2}}} \\cdot \\exp(-\\frac{{(X - {b3})^{{2}}}}{{2 \\cdot {}^{{2}}}})", ctx.pow_base("b2", "b_2"))
+            }
+            NistKind::Rat43 => format!("Y = \\frac{{{b1}}}{{(1 + \\exp({b2} - {b3} \\cdot X))^{{\\frac{{1}}{{{}}}}}}}", ctx.denom("b4", "b_4")),
+            NistKind::Bennett5 => format!("Y = {b1} \\cdot ({b2} + X)^{{-\\frac{{1}}{{{}}}}}", ctx.denom("b3", "b_3")),
+        };
+        Some(s)
+    }
 }
