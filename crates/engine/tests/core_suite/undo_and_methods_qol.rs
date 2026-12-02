@@ -611,5 +611,36 @@ fn r10_10_pvalue_stack_executes_updates_undoes_and_generates_methods_report() {
         let text = rep.payload["report"].as_str().unwrap();
         assert_clean_room_prose(text);
         assert!(text.contains("Holm") || text.contains("FWER"), "expected Holm text in {fmt}:\n{text}");
+        assert!(text.contains("Shaffer 1995"), "expected Shaffer 1995 review citation in {fmt}:\n{text}");
+    }
+
+    // Verify all seven short input aliases (`holm`, `hochberg`, `hommel`, `bonferroni`, `BH`, `fdr`, `BY`)
+    // resolve cleanly in `stats.pvalueStack` and emit the expected methods-report citations.
+    let alias_cases: [(&str, PValueStackMethod, &str); 7] = [
+        ("holm", PValueStackMethod::HolmBonferroni, "Holm 1979"),
+        ("hochberg", PValueStackMethod::Hochberg, "Hochberg 1988"),
+        ("hommel", PValueStackMethod::Hommel, "Hommel 1988"),
+        ("bonferroni", PValueStackMethod::Bonferroni, "Dunn 1961"),
+        ("BH", PValueStackMethod::BenjaminiHochberg, "Benjamini & Hochberg 1995"),
+        ("fdr", PValueStackMethod::BenjaminiHochberg, "Benjamini & Hochberg 1995"),
+        ("BY", PValueStackMethod::BenjaminiYekutieli, "Benjamini & Yekutieli 2001"),
+    ];
+    for (alias, expected_method, expected_cite) in alias_cases {
+        let sid = format!("res-alias-{}", alias.to_ascii_lowercase());
+        ok_cmd(
+            &mut session,
+            "stats.pvalueStack",
+            json!({ "sheet_id": sid, "source_sheet_id": "p-col", "method": alias, "threshold": 0.05, "column": 0 }),
+        );
+        let rsheet = rs(&session, &sid);
+        assert_eq!(
+            rsheet.analysis.kind,
+            AnalysisKind::PValueStack(PValueStackSpec { method: expected_method, threshold: 0.05, column: Some(0) }),
+            "alias {alias}"
+        );
+        let rep = ok_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": sid, "format": "plain" }));
+        let text = rep.payload["report"].as_str().unwrap();
+        assert!(text.contains(expected_cite), "expected {expected_cite} for alias {alias}:\n{text}");
+        assert!(text.contains("Shaffer 1995"), "expected Shaffer 1995 for alias {alias}:\n{text}");
     }
 }

@@ -81,6 +81,8 @@ pub fn r1b_is_reml_allowed_post_hoc(method: MultiplicityMethod) -> bool {
             | MultiplicityMethod::Bonferroni
             | MultiplicityMethod::Sidak
             | MultiplicityMethod::HolmBonferroni
+            | MultiplicityMethod::Hochberg
+            | MultiplicityMethod::Hommel
             | MultiplicityMethod::HolmSidak
             | MultiplicityMethod::BenjaminiHochbergFdr
             | MultiplicityMethod::TwoStageBkyFdr
@@ -1038,6 +1040,12 @@ fn evaluate_edit_params_widget(
     }
     if norm.contains("holmbonferroni") {
         return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::HolmBonferroni);
+    }
+    if norm.contains("hochberg") {
+        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::Hochberg);
+    }
+    if norm.contains("hommel") {
+        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::Hommel);
     }
     if norm.contains("bonferroni") {
         return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::Bonferroni);

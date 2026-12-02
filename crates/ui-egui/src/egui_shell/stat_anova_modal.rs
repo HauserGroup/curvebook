@@ -154,6 +154,8 @@ fn post_hoc_banner_name(method: MultiplicityMethod) -> &'static str {
         MultiplicityMethod::Sidak => "Sidak",
         MultiplicityMethod::Bonferroni => "Bonferroni",
         MultiplicityMethod::HolmBonferroni => "Holm-Bonferroni",
+        MultiplicityMethod::Hochberg => "Hochberg",
+        MultiplicityMethod::Hommel => "Hommel",
         MultiplicityMethod::HolmSidak => "Holm-Sidak",
         MultiplicityMethod::DunnettT3 => "Dunnett T3",
         MultiplicityMethod::GamesHowell => "Games-Howell",
@@ -1178,7 +1180,7 @@ fn render_tab_multiple_comparisons(
     }
 
     ui.add_space(4.0);
-    let seg_methods: [(&str, &str, &str, MultiplicityMethod); 12] = [
+    let seg_methods: [(&str, &str, &str, MultiplicityMethod); 14] = [
         ("edit.post_hoc.bonferroni", "bonferroni", "Bonferroni", MultiplicityMethod::Bonferroni),
         (
             "edit.post_hoc.holm_bonferroni",
@@ -1186,6 +1188,8 @@ fn render_tab_multiple_comparisons(
             tr(rc.locale, "stat_params.post_hoc.holm_bonferroni"),
             MultiplicityMethod::HolmBonferroni,
         ),
+        ("edit.post_hoc.hochberg", "hochberg", tr(rc.locale, "stat_params.post_hoc.hochberg"), MultiplicityMethod::Hochberg),
+        ("edit.post_hoc.hommel", "hommel", tr(rc.locale, "stat_params.post_hoc.hommel"), MultiplicityMethod::Hommel),
         ("edit.post_hoc.sidak", "sidak", tr(rc.locale, "stat_params.post_hoc.sidak"), MultiplicityMethod::Sidak),
         ("edit.post_hoc.holm_sidak", "holm_sidak", "Holm-Sidak", MultiplicityMethod::HolmSidak),
         ("edit.post_hoc.duncan", "duncan", tr(rc.locale, "stat_params.post_hoc.duncan"), MultiplicityMethod::Duncan),
@@ -1844,12 +1848,14 @@ fn render_multiplicity_dropdown(
     intents: &mut PendingUiIntents,
 ) {
     let selected_text = post_hoc_banner_name(rc.anova.multiplicity.method);
-    let options: [(&str, &str, MultiplicityMethod); 15] = [
+    let options: [(&str, &str, MultiplicityMethod); 17] = [
         ("tukey", "Tukey HSD", MultiplicityMethod::TukeyHsd),
         ("dunnett", "Dunnett", MultiplicityMethod::Dunnett { control_column: rc.ep.control_column }),
         ("dunn", "Dunn", MultiplicityMethod::DunnRankSum),
         ("bonferroni", "Bonferroni", MultiplicityMethod::Bonferroni),
         ("holm_bonferroni", tr(rc.locale, "stat_params.post_hoc.holm_bonferroni"), MultiplicityMethod::HolmBonferroni),
+        ("hochberg", tr(rc.locale, "stat_params.post_hoc.hochberg"), MultiplicityMethod::Hochberg),
+        ("hommel", tr(rc.locale, "stat_params.post_hoc.hommel"), MultiplicityMethod::Hommel),
         ("sidak", "Sidak", MultiplicityMethod::Sidak),
         ("holm_sidak", "Holm-Sidak", MultiplicityMethod::HolmSidak),
         ("duncan", tr(rc.locale, "stat_params.post_hoc.duncan"), MultiplicityMethod::Duncan),
@@ -2255,6 +2261,8 @@ fn cld_status_message(method: MultiplicityMethod) -> &'static str {
         MultiplicityMethod::TukeyHsd
         | MultiplicityMethod::Bonferroni
         | MultiplicityMethod::HolmBonferroni
+        | MultiplicityMethod::Hochberg
+        | MultiplicityMethod::Hommel
         | MultiplicityMethod::Sidak
         | MultiplicityMethod::HolmSidak
         | MultiplicityMethod::GamesHowell

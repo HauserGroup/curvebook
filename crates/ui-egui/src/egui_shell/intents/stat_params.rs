@@ -589,6 +589,8 @@ fn parse_mult_method(raw: &str, ctrl: usize) -> Result<MultiplicityMethod, Engin
         "sidak" => Ok(MultiplicityMethod::Sidak),
         "bonferroni" => Ok(MultiplicityMethod::Bonferroni),
         "holm" | "holm_bonferroni" => Ok(MultiplicityMethod::HolmBonferroni),
+        "hochberg" => Ok(MultiplicityMethod::Hochberg),
+        "hommel" => Ok(MultiplicityMethod::Hommel),
         "holm_sidak" => Ok(MultiplicityMethod::HolmSidak),
         "dunnett_t3" => Ok(MultiplicityMethod::DunnettT3),
         "games_howell" => Ok(MultiplicityMethod::GamesHowell),

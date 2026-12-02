@@ -1134,6 +1134,8 @@ fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &ResultSheet) -> V
         MultiplicityMethod::Bonferroni
         | MultiplicityMethod::Sidak
         | MultiplicityMethod::HolmBonferroni
+        | MultiplicityMethod::Hochberg
+        | MultiplicityMethod::Hommel
         | MultiplicityMethod::HolmSidak
         | MultiplicityMethod::BenjaminiHochbergFdr
         | MultiplicityMethod::BenjaminiYekutieliFdr
@@ -1356,6 +1358,8 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                         MultiplicityMethod::Bonferroni
                             | MultiplicityMethod::Sidak
                             | MultiplicityMethod::HolmBonferroni
+                            | MultiplicityMethod::Hochberg
+                            | MultiplicityMethod::Hommel
                             | MultiplicityMethod::HolmSidak
                             | MultiplicityMethod::FisherLsd
                             | MultiplicityMethod::BenjaminiHochbergFdr
@@ -1396,6 +1400,8 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
             | MultiplicityMethod::Bonferroni
             | MultiplicityMethod::Sidak
             | MultiplicityMethod::HolmBonferroni
+            | MultiplicityMethod::Hochberg
+            | MultiplicityMethod::Hommel
             | MultiplicityMethod::HolmSidak
             | MultiplicityMethod::FisherLsd
             | MultiplicityMethod::Dunnett { .. }
@@ -1591,6 +1597,8 @@ fn append_welch_posthoc_runs(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, r
         | MultiplicityMethod::Bonferroni
         | MultiplicityMethod::Sidak
         | MultiplicityMethod::HolmBonferroni
+        | MultiplicityMethod::Hochberg
+        | MultiplicityMethod::Hommel
         | MultiplicityMethod::HolmSidak
         | MultiplicityMethod::FisherLsd
         | MultiplicityMethod::BenjaminiHochbergFdr
@@ -1909,13 +1917,29 @@ fn describe_bland_altman(s: &BlandAltmanSpec, source_ds: Option<&DataSheet>, con
 
 fn describe_pvalue_stack(s: &PValueStackSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let (threshold_sym, control, citation) = match s.method {
-        PValueStackMethod::Bonferroni => ("alpha", "family-wise error rate (FWER)", "Dunn (1961)"),
-        PValueStackMethod::HolmBonferroni => ("alpha", "family-wise error rate (FWER) step-down", "Holm (1979)"),
-        PValueStackMethod::Sidak => ("alpha", "family-wise error rate (FWER)", "Šídák (1967)"),
-        PValueStackMethod::HolmSidak => ("alpha", "family-wise error rate (FWER) step-down", "Holm (1979) and Holland & Copenhaver (1987)"),
-        PValueStackMethod::BenjaminiHochberg => ("Q", "false discovery rate (FDR)", "Benjamini & Hochberg (1995)"),
-        PValueStackMethod::TwoStageBky => ("Q", "two-stage adaptive false discovery rate (FDR)", "Benjamini, Krieger, & Yekutieli (2006)"),
-        PValueStackMethod::BenjaminiYekutieli => ("Q", "false discovery rate (FDR) under arbitrary dependence", "Benjamini & Yekutieli (2001)"),
+        PValueStackMethod::Bonferroni => ("alpha", "family-wise error rate (FWER)", "Dunn 1961; review: Shaffer 1995"),
+        PValueStackMethod::HolmBonferroni => ("alpha", "family-wise error rate (FWER) step-down", "Holm 1979; review: Shaffer 1995"),
+        PValueStackMethod::Hochberg => (
+            "alpha",
+            "family-wise error rate (FWER) step-up (assuming independent or positively dependent tests; Sarkar & Chang 1997; Sarkar 1998)",
+            "Hochberg 1988; Wright 1992; review: Shaffer 1995",
+        ),
+        PValueStackMethod::Hommel => (
+            "alpha",
+            "family-wise error rate (FWER) closed-testing (assuming independent or positively dependent tests; Sarkar & Chang 1997; Sarkar 1998)",
+            "Hommel 1988; Wright 1992; review: Shaffer 1995",
+        ),
+        PValueStackMethod::Sidak => ("alpha", "family-wise error rate (FWER)", "Šídák 1967; review: Shaffer 1995"),
+        PValueStackMethod::HolmSidak => {
+            ("alpha", "family-wise error rate (FWER) step-down", "Holm 1979; Holland & Copenhaver 1987; review: Shaffer 1995")
+        }
+        PValueStackMethod::BenjaminiHochberg => ("Q", "false discovery rate (FDR)", "Benjamini & Hochberg 1995; review: Shaffer 1995"),
+        PValueStackMethod::TwoStageBky => {
+            ("Q", "two-stage adaptive false discovery rate (FDR)", "Benjamini, Krieger, & Yekutieli 2006; review: Shaffer 1995")
+        }
+        PValueStackMethod::BenjaminiYekutieli => {
+            ("Q", "false discovery rate (FDR) under arbitrary dependence", "Benjamini & Yekutieli 2001; review: Shaffer 1995")
+        }
     };
     let mut runs = vec![plain("Raw P values ")];
     if let Some(col) = s.column {
@@ -2297,6 +2321,8 @@ fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds: Option<&D
         MultiplicityMethod::Bonferroni
         | MultiplicityMethod::Sidak
         | MultiplicityMethod::HolmBonferroni
+        | MultiplicityMethod::Hochberg
+        | MultiplicityMethod::Hommel
         | MultiplicityMethod::HolmSidak
         | MultiplicityMethod::BenjaminiHochbergFdr
         | MultiplicityMethod::BenjaminiYekutieliFdr
@@ -3689,6 +3715,8 @@ fn describe_multiplicity_runs(mult: &MultiplicitySpec, ci_available: bool) -> Ve
             | MultiplicityMethod::TamhaneT2 => " with multiplicity-adjusted confidence intervals",
             MultiplicityMethod::FisherLsd | MultiplicityMethod::None => " with unadjusted confidence intervals",
             MultiplicityMethod::HolmBonferroni
+            | MultiplicityMethod::Hochberg
+            | MultiplicityMethod::Hommel
             | MultiplicityMethod::HolmSidak
             | MultiplicityMethod::NewmanKeuls
             | MultiplicityMethod::Duncan
@@ -3707,15 +3735,27 @@ fn describe_multiplicity_runs(mult: &MultiplicitySpec, ci_available: bool) -> Ve
         MultiplicityMethod::Dunnett { .. } => ("Dunnett's many-to-one comparison against the designated control group", false),
         MultiplicityMethod::Sidak => ("Sidak FWER correction", false),
         MultiplicityMethod::Bonferroni => ("Bonferroni FWER correction", false),
-        MultiplicityMethod::HolmBonferroni => ("Holm-Bonferroni step-down FWER correction (Holm 1979)", false),
+        MultiplicityMethod::HolmBonferroni => ("Holm-Bonferroni step-down FWER correction (Holm 1979; review: Shaffer 1995)", false),
+        MultiplicityMethod::Hochberg => (
+            "Hochberg step-up FWER correction (Hochberg 1988; Wright 1992; assumes independent or positively dependent tests per Sarkar & Chang 1997 and Sarkar 1998; review: Shaffer 1995)",
+            false,
+        ),
+        MultiplicityMethod::Hommel => (
+            "Hommel closed-testing FWER correction (Hommel 1988; Wright 1992; assumes independent or positively dependent tests per Sarkar & Chang 1997 and Sarkar 1998; review: Shaffer 1995)",
+            false,
+        ),
         MultiplicityMethod::HolmSidak => ("Holm-Sidak step-down FWER correction", false),
         MultiplicityMethod::DunnettT3 => ("Dunnett's T3 unequal-variance pairwise correction", false),
         MultiplicityMethod::GamesHowell => ("Games-Howell unequal-variance pairwise correction", false),
         MultiplicityMethod::TamhaneT2 => ("Tamhane's T2 unequal-variance pairwise correction", false),
         MultiplicityMethod::DunnRankSum => ("Dunn's nonparametric rank-sum post-hoc procedure", false),
         MultiplicityMethod::LinearTrend => ("a post-hoc test for linear trend across ordered group means", false),
-        MultiplicityMethod::BenjaminiHochbergFdr => ("Benjamini-Hochberg step-up false discovery rate (FDR) control", true),
-        MultiplicityMethod::BenjaminiYekutieliFdr => ("Benjamini-Yekutieli arbitrary-dependence FDR control", true),
+        MultiplicityMethod::BenjaminiHochbergFdr => {
+            ("Benjamini-Hochberg step-up false discovery rate (FDR) control (Benjamini & Hochberg 1995; review: Shaffer 1995)", true)
+        }
+        MultiplicityMethod::BenjaminiYekutieliFdr => {
+            ("Benjamini-Yekutieli arbitrary-dependence FDR control (Benjamini & Yekutieli 2001; review: Shaffer 1995)", true)
+        }
         MultiplicityMethod::TwoStageBkyFdr => ("two-stage Benjamini-Krieger-Yekutieli adaptive FDR control", true),
         MultiplicityMethod::NewmanKeuls => ("Newman-Keuls studentized range step-down test", false),
         MultiplicityMethod::Duncan => (
@@ -3734,7 +3774,15 @@ fn describe_multiplicity_runs(mult: &MultiplicitySpec, ci_available: bool) -> Ve
 fn dunn_adjustment_desc(method: MultiplicityMethod) -> (&'static str, bool) {
     match method {
         MultiplicityMethod::TamhaneT2 | MultiplicityMethod::Sidak => ("Sidak FWER adjustment", false),
-        MultiplicityMethod::HolmBonferroni => ("Holm-Bonferroni step-down FWER adjustment", false),
+        MultiplicityMethod::HolmBonferroni => ("Holm-Bonferroni step-down FWER adjustment (Holm 1979; review: Shaffer 1995)", false),
+        MultiplicityMethod::Hochberg => (
+            "Hochberg step-up FWER adjustment (Hochberg 1988; Wright 1992; assumes independent or positively dependent tests; review: Shaffer 1995)",
+            false,
+        ),
+        MultiplicityMethod::Hommel => (
+            "Hommel closed-testing FWER adjustment (Hommel 1988; Wright 1992; assumes independent or positively dependent tests; review: Shaffer 1995)",
+            false,
+        ),
         MultiplicityMethod::HolmSidak => ("Holm-Sidak step-down FWER adjustment", false),
         MultiplicityMethod::BenjaminiHochbergFdr => ("Benjamini-Hochberg step-up FDR control", true),
         MultiplicityMethod::BenjaminiYekutieliFdr => ("Benjamini-Yekutieli arbitrary-dependence FDR control", true),
@@ -5208,7 +5256,7 @@ mod tests {
             }
         };
         let digest = dual_fnv1a(corpus.as_bytes());
-        assert_eq!(digest, (77_386, 13_055_826_590_155_254_624, 2_479_361_204_106_504_504));
+        assert_eq!(digest, (79_216, 14_079_199_159_433_599_712, 10_392_830_350_598_610_136));
     }
 
     #[test]

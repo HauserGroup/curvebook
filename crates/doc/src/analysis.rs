@@ -103,6 +103,12 @@ pub enum MultiplicityMethod {
     /// Sequential step-down Holm–Bonferroni FWER procedure (`min(1, max_{j<=i} (m - j + 1) * p_(j))`; Holm 1979).
     #[serde(alias = "holm_bonferroni", alias = "holm")]
     HolmBonferroni,
+    /// Sequential step-up Hochberg FWER procedure (`min(1, min_{j>=i} (m - j + 1) * p_(j))`; Hochberg 1988; Wright 1992), valid under independent or positively dependent tests (Sarkar & Chang 1997).
+    #[serde(alias = "hochberg", alias = "hochberg_1988")]
+    Hochberg,
+    /// Closed-testing Hommel FWER procedure based on Simes' intersection test (Hommel 1988; Wright 1992), valid under independent or positively dependent tests (Sarkar 1998).
+    #[serde(alias = "hommel", alias = "hommel_1988")]
+    Hommel,
     /// Duncan's new multiple range test using Studentized range critical values with protection levels `alpha_p = 1 - (1 - alpha)^(p - 1)` (Duncan 1955; omits simultaneous CIs and does not strongly control FWER for `> 2` groups).
     #[serde(alias = "duncan", alias = "duncan_mrt", alias = "duncan_multiple_range")]
     Duncan,
@@ -122,10 +128,10 @@ pub enum MultiplicityMethod {
     #[serde(alias = "linear_trend")]
     LinearTrend,
     /// Benjamini–Hochberg linear step-up False Discovery Rate procedure emitting *q*-values (Benjamini & Hochberg 1995).
-    #[serde(alias = "benjamini_hochberg", alias = "bh", alias = "fdr")]
+    #[serde(alias = "benjamini_hochberg", alias = "bh", alias = "BH", alias = "fdr")]
     BenjaminiHochbergFdr,
     /// Benjamini–Yekutieli conservative harmonic-sum FDR procedure valid under arbitrary test dependence (Benjamini & Yekutieli 2001).
-    #[serde(alias = "benjamini_yekutieli", alias = "by")]
+    #[serde(alias = "benjamini_yekutieli", alias = "by", alias = "BY")]
     BenjaminiYekutieliFdr,
     /// Two-stage adaptive linear step-up Benjamini–Krieger–Yekutieli FDR procedure estimating `pi_0` (Benjamini, Krieger, & Yekutieli 2006).
     #[serde(alias = "benjamini_krieger_yekutieli", alias = "bky")]
@@ -190,6 +196,8 @@ impl MultiplicitySpec {
                 | MultiplicityMethod::Sidak
                 | MultiplicityMethod::HolmSidak
                 | MultiplicityMethod::HolmBonferroni
+                | MultiplicityMethod::Hochberg
+                | MultiplicityMethod::Hommel
                 | MultiplicityMethod::DunnRankSum
                 | MultiplicityMethod::FisherLsd
                 | MultiplicityMethod::Scheffe
@@ -211,6 +219,8 @@ impl MultiplicitySpec {
                 | MultiplicityMethod::Sidak
                 | MultiplicityMethod::HolmSidak
                 | MultiplicityMethod::HolmBonferroni
+                | MultiplicityMethod::Hochberg
+                | MultiplicityMethod::Hommel
                 | MultiplicityMethod::DunnRankSum
                 | MultiplicityMethod::FisherLsd
                 | MultiplicityMethod::Scheffe
@@ -1291,6 +1301,12 @@ pub enum PValueStackMethod {
     /// Step-down Holm–Bonferroni FWER procedure `(m - i + 1) * p_(i)` (Holm 1979).
     #[serde(alias = "holm", alias = "holm_bonferroni", alias = "holm_1979")]
     HolmBonferroni,
+    /// Step-up Hochberg FWER procedure `min_{j >= i} (m - j + 1) * p_(j)` (Hochberg 1988; Wright 1992), valid under independent or positively dependent tests (Sarkar & Chang 1997).
+    #[serde(alias = "hochberg", alias = "hochberg_1988")]
+    Hochberg,
+    /// Closed-testing Hommel FWER procedure based on Simes' intersection test (Hommel 1988; Wright 1992), valid under independent or positively dependent tests (Sarkar 1998).
+    #[serde(alias = "hommel", alias = "hommel_1988")]
+    Hommel,
     /// Single-step Šídák FWER bound `1 - (1 - p)^m` (Šídák 1967).
     #[serde(alias = "sidak", alias = "šidák", alias = "šídák", alias = "sidak_1967")]
     Sidak,
@@ -1299,20 +1315,29 @@ pub enum PValueStackMethod {
     HolmSidak,
     /// Benjamini–Hochberg linear step-up FDR *q*-values (Benjamini & Hochberg 1995).
     #[default]
-    #[serde(alias = "bh", alias = "benjamini_hochberg", alias = "benjamini_hochberg_fdr", alias = "fdr_bh")]
+    #[serde(alias = "bh", alias = "BH", alias = "fdr", alias = "benjamini_hochberg", alias = "benjamini_hochberg_fdr", alias = "fdr_bh")]
     BenjaminiHochberg,
     /// Benjamini–Krieger–Yekutieli two-stage adaptive FDR *q*-values (Benjamini, Krieger, & Yekutieli 2006).
     #[serde(alias = "bky", alias = "two_stage_bky", alias = "two_stage_bky_fdr", alias = "benjamini_krieger_yekutieli", alias = "bky_2006")]
     TwoStageBky,
     /// Benjamini–Yekutieli harmonic-factor FDR *q*-values valid under arbitrary dependence (Benjamini & Yekutieli 2001).
-    #[serde(alias = "by", alias = "benjamini_yekutieli", alias = "benjamini_yekutieli_fdr", alias = "fdr_by")]
+    #[serde(alias = "by", alias = "BY", alias = "benjamini_yekutieli", alias = "benjamini_yekutieli_fdr", alias = "fdr_by")]
     BenjaminiYekutieli,
 }
 
 impl PValueStackMethod {
-    /// All seven multiplicity procedures in canonical order.
-    pub const ALL: [Self; 7] =
-        [Self::Bonferroni, Self::HolmBonferroni, Self::Sidak, Self::HolmSidak, Self::BenjaminiHochberg, Self::TwoStageBky, Self::BenjaminiYekutieli];
+    /// All nine multiplicity procedures in canonical order.
+    pub const ALL: [Self; 9] = [
+        Self::Bonferroni,
+        Self::HolmBonferroni,
+        Self::Hochberg,
+        Self::Hommel,
+        Self::Sidak,
+        Self::HolmSidak,
+        Self::BenjaminiHochberg,
+        Self::TwoStageBky,
+        Self::BenjaminiYekutieli,
+    ];
 
     /// Whether this procedure controls the false discovery rate (FDR, emitting *q*-values)
     /// rather than the family-wise error rate (FWER, emitting adjusted *P* values).
@@ -1327,6 +1352,8 @@ impl PValueStackMethod {
         match self {
             Self::Bonferroni => "Bonferroni",
             Self::HolmBonferroni => "Holm (1979)",
+            Self::Hochberg => "Hochberg (1988)",
+            Self::Hommel => "Hommel (1988)",
             Self::Sidak => "Šídák (1967)",
             Self::HolmSidak => "Holm–Šídák",
             Self::BenjaminiHochberg => "Benjamini–Hochberg (1995)",

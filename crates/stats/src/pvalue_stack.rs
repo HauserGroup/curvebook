@@ -12,6 +12,17 @@
 //!   Istituto Superiore di Scienze Economiche e Commerciali di Firenze, 8, 3–62.)
 //! - **Holm (1979)** (step-down FWER): Holm, S. (1979). *A simple sequentially rejective multiple
 //!   test procedure*. Scandinavian Journal of Statistics, 6(2), 65–70.
+//! - **Hochberg (1988)** (step-up FWER under independence / positive dependence): Hochberg, Y.
+//!   (1988). *A sharper Bonferroni procedure for multiple tests of significance*. Biometrika,
+//!   75(4), 800–803. doi:10.2307/2336325. Adjusted *P* values per Wright (1992), *Biometrics*,
+//!   48(4), 1005–1013, doi:10.2307/2532694; positive-dependence validity per Sarkar & Chang
+//!   (1997), *JASA*, 92(440), 1601–1608, doi:10.2307/2965431, and Sarkar (1998), *Annals of
+//!   Statistics*, 26(2), 494–504, doi:10.1214/aos/1028144846.
+//! - **Hommel (1988)** (closed-testing FWER based on Simes' test, under independence / positive
+//!   dependence): Hommel, G. (1988). *A stagewise rejective multiple test procedure based on a
+//!   modified Bonferroni test*. Biometrika, 75(2), 383–386. doi:10.2307/2336190. Adjusted *P*
+//!   values per Wright (1992); positive-dependence validity per Sarkar & Chang (1997) and Sarkar
+//!   (1998).
 //! - **Šídák (1967)** (single-step FWER under independence/positive orthant dependence): Šidák, Z.
 //!   (1967). *Rectangular confidence regions for the means of multivariate normal distributions*.
 //!   Journal of the American Statistical Association, 62(318), 626–633.
@@ -43,7 +54,7 @@ use crate::common::{
     p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats,
 };
 use crate::error::StatsError;
-use crate::multiplicity::{MultiplicityProcedure, try_adjust_p_values};
+use crate::multiplicity::{MultiplicityProcedure, positive_dependence_note, try_adjust_p_values};
 
 /// Result for a single row in an analyzed stack of raw *P* values, preserving input row order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130,17 +141,22 @@ pub fn analyze_pvalue_stack(raw_p: &[f64], method: PValueStackMethod, threshold:
     compute_column_result(0, String::from("P values"), &normalized, &table_rows, &labels, method, threshold, 0, 0)
 }
 
-fn dispatch_multiplicity(raw_p: &[f64], method: PValueStackMethod, threshold: f64) -> Result<Vec<f64>, StatsError> {
-    let procedure = match method {
+fn pvalue_stack_procedure(method: PValueStackMethod) -> MultiplicityProcedure {
+    match method {
         PValueStackMethod::Bonferroni => MultiplicityProcedure::Bonferroni,
         PValueStackMethod::HolmBonferroni => MultiplicityProcedure::HolmBonferroni,
+        PValueStackMethod::Hochberg => MultiplicityProcedure::Hochberg,
+        PValueStackMethod::Hommel => MultiplicityProcedure::Hommel,
         PValueStackMethod::Sidak => MultiplicityProcedure::Sidak,
         PValueStackMethod::HolmSidak => MultiplicityProcedure::HolmSidak,
         PValueStackMethod::BenjaminiHochberg => MultiplicityProcedure::BenjaminiHochbergFdr,
         PValueStackMethod::TwoStageBky => MultiplicityProcedure::TwoStageBkyFdr,
         PValueStackMethod::BenjaminiYekutieli => MultiplicityProcedure::BenjaminiYekutieliFdr,
-    };
-    let (adjusted, _) = try_adjust_p_values(raw_p, procedure, threshold)?;
+    }
+}
+
+fn dispatch_multiplicity(raw_p: &[f64], method: PValueStackMethod, threshold: f64) -> Result<Vec<f64>, StatsError> {
+    let (adjusted, _) = try_adjust_p_values(raw_p, pvalue_stack_procedure(method), threshold)?;
     Ok(adjusted)
 }
 
@@ -581,14 +597,13 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
     push_scalar(&mut res, "TotalInputCount", None, total_m as f64);
     push_scalar(&mut res, "TotalDiscoveries", None, total_disc as f64);
 
-    res.tabs.push(build_tab(
-        "pvalue-stack-summary",
-        "Analyze a Stack of P Values — Summary",
-        ResultTabKind::MainSummary,
-        sum_headers,
-        sum_row_labels,
-        sum_rows,
-    ));
+    let mut sum_tab =
+        build_tab("pvalue-stack-summary", "Analyze a Stack of P Values — Summary", ResultTabKind::MainSummary, sum_headers, sum_row_labels, sum_rows);
+    let dep_note = positive_dependence_note(pvalue_stack_procedure(ps.method));
+    if let Some(note) = dep_note {
+        sum_tab.footnotes.push(String::from(note));
+    }
+    res.tabs.push(sum_tab);
 
     let detail_headers = vec![
         String::from("Column"),
@@ -614,21 +629,28 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
             ]);
         }
     }
-    res.tabs.push(build_tab(
+    let mut detail_tab = build_tab(
         "pvalue-stack-adjusted",
         "Adjusted P Values & Discoveries",
         ResultTabKind::MultipleComparisons,
         detail_headers,
         detail_row_labels,
         detail_rows,
-    ));
+    );
+    if let Some(note) = dep_note {
+        detail_tab.footnotes.push(String::from(note));
+    }
+    res.tabs.push(detail_tab);
 
     let threshold_symbol = if ps.method.is_fdr() { "Q" } else { "alpha" };
     res.checklist.push(checklist_item(
         "P-value stack domain & multiplicity control",
         ChecklistStatus::Pass,
         Some(format!("{total_disc} / {total_m} discoveries at {threshold_symbol} = {}", ps.threshold)),
-        format!("All active input P values lie in [0, 1] and were adjusted using {}.", ps.method.label()),
+        match dep_note {
+            Some(note) => format!("All active input P values lie in [0, 1] and were adjusted using {}. {note}", ps.method.label()),
+            None => format!("All active input P values lie in [0, 1] and were adjusted using {}.", ps.method.label()),
+        },
     ));
     append_ignored_text_checklist_and_footnote(&mut res, "P-value stack analysis", &ignored_text_cols);
     sanitize_result_sheet_floats(&mut res)?;

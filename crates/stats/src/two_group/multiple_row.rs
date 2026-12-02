@@ -54,7 +54,7 @@ pub(super) fn validate_raw_p_multiplicity_procedure(procedure: MultiplicityProce
         | MultiplicityProcedure::DunnRankSum
         | MultiplicityProcedure::LinearTrend
         | MultiplicityProcedure::TamhaneT2 => Err(StatsError::IncompatibleAnalysisSpec {
-            expected: "raw p-value multiplicity procedure (None, Bonferroni, Sidak, HolmBonferroni, HolmSidak, BenjaminiHochbergFdr, BenjaminiYekutieliFdr, or TwoStageBkyFdr)",
+            expected: "raw p-value multiplicity procedure (None, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, BenjaminiHochbergFdr, BenjaminiYekutieliFdr, or TwoStageBkyFdr)",
         }),
         MultiplicityProcedure::None
         | MultiplicityProcedure::FisherLsd
@@ -62,6 +62,8 @@ pub(super) fn validate_raw_p_multiplicity_procedure(procedure: MultiplicityProce
         | MultiplicityProcedure::Bonferroni
         | MultiplicityProcedure::HolmSidak
         | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
         | MultiplicityProcedure::BenjaminiHochbergFdr
         | MultiplicityProcedure::BenjaminiYekutieliFdr
         | MultiplicityProcedure::TwoStageBkyFdr => Ok(()),

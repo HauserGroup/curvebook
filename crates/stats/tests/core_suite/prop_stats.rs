@@ -14,8 +14,8 @@ use curvebook_stats::column::{normality_battery, one_sample_t_test, one_sample_w
 use curvebook_stats::glm_ext::multiple_linear_regression_weighted;
 use curvebook_stats::lognormal::{lognormal_one_way_ordinary, lognormal_welch_t_test, one_sample_ratio_t_test};
 use curvebook_stats::multiplicity::{
-    adjust_benjamini_hochberg, adjust_benjamini_yekutieli, adjust_bonferroni, adjust_holm_bonferroni, adjust_holm_sidak, adjust_sidak,
-    adjust_two_stage_bky,
+    adjust_benjamini_hochberg, adjust_benjamini_yekutieli, adjust_bonferroni, adjust_hochberg, adjust_holm_bonferroni, adjust_holm_sidak,
+    adjust_hommel, adjust_sidak, adjust_two_stage_bky,
 };
 use curvebook_stats::multivariate::{consensus_optimal_k, pca_analysis, pearson_correlation, spearman_correlation};
 use curvebook_stats::power::{PowerAnalysisRequest, solve_power};
@@ -104,10 +104,21 @@ proptest! {
     fn prop_multiplicity_monotone_and_bounded(
         raw_p in prop::collection::vec(0.0_f64..=1.0_f64, 1..=30),
     ) {
+        let holm = adjust_holm_bonferroni(&raw_p);
+        let hochberg = adjust_hochberg(&raw_p);
+        let hommel = adjust_hommel(&raw_p);
+        let bonf = adjust_bonferroni(&raw_p);
+        for ((&hm, &hb), (&hl, &bf)) in hommel.iter().zip(&hochberg).zip(holm.iter().zip(&bonf)) {
+            prop_assert!(hm <= hb + 1e-12, "Hommel {hm} > Hochberg {hb}");
+            prop_assert!(hb <= hl + 1e-12, "Hochberg {hb} > Holm {hl}");
+            prop_assert!(hl <= bf + 1e-12, "Holm {hl} > Bonferroni {bf}");
+        }
         let adjusted_sets = [
-            (adjust_bonferroni(&raw_p), true),
+            (bonf, true),
             (adjust_sidak(&raw_p), true),
-            (adjust_holm_bonferroni(&raw_p), true),
+            (holm, true),
+            (hochberg, true),
+            (hommel, true),
             (adjust_holm_sidak(&raw_p), true),
             (adjust_benjamini_hochberg(&raw_p), true),
             (adjust_benjamini_yekutieli(&raw_p), true),
