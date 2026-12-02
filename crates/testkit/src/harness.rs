@@ -113,6 +113,111 @@ pub fn find_tool_on_path(bin: &str) -> Option<PathBuf> {
     texbin.is_file().then_some(texbin)
 }
 
+/// Build a `Column` [`DataSheet`] with an explicit [`ColumnDesignHint`].
+///
+/// # Errors
+/// Returns a [`DocError`] if constructing the underlying [`ColumnTable`] or [`DataSheet`] fails.
+pub fn column_sheet_with_hint(id: &str, title: &str, hint: ColumnDesignHint, cols: &[(&str, &[f64])]) -> Result<DataSheet, DocError> {
+    let rows = cols.iter().map(|(_, vs)| vs.len()).max().unwrap_or(1).max(1);
+    let mut table = ColumnTable::new(hint, cols.len().max(1), rows)?;
+    for (ds, (name, vals)) in table.data_sets.iter_mut().zip(cols.iter()) {
+        ds.title = (*name).to_owned();
+        for (row, &v) in ds.cells.iter_mut().zip(vals.iter()) {
+            row[0] = Cell::number(v);
+        }
+    }
+    DataSheet::new(SheetId::new(id), title, TableArchetype::Column(table))
+}
+
+/// Build an unpaired `Column` [`DataSheet`] from `(title, values)` columns.
+///
+/// # Errors
+/// Returns a [`DocError`] if constructing the underlying [`ColumnTable`] or [`DataSheet`] fails.
+pub fn column_sheet(id: &str, title: &str, cols: &[(&str, &[f64])]) -> Result<DataSheet, DocError> {
+    column_sheet_with_hint(id, title, ColumnDesignHint::UnpairedReplicates, cols)
+}
+
+/// Build a `Column` [`DataSheet`] with optional numeric cells (missing cells stay empty).
+///
+/// # Errors
+/// Returns a [`DocError`] if constructing the underlying [`ColumnTable`] or [`DataSheet`] fails.
+pub fn column_sheet_opts(id: &str, title: &str, hint: ColumnDesignHint, cols: &[(&str, &[Option<f64>])]) -> Result<DataSheet, DocError> {
+    let rows = cols.iter().map(|(_, vs)| vs.len()).max().unwrap_or(1).max(1);
+    let mut table = ColumnTable::new(hint, cols.len().max(1), rows)?;
+    for (ds, (name, vals)) in table.data_sets.iter_mut().zip(cols.iter()) {
+        ds.title = (*name).to_owned();
+        for (row, &opt) in ds.cells.iter_mut().zip(vals.iter()) {
+            if let Some(v) = opt {
+                row[0] = Cell::number(v);
+            }
+        }
+    }
+    DataSheet::new(SheetId::new(id), title, TableArchetype::Column(table))
+}
+
+/// Build a single-replicate `XY` [`DataSheet`].
+///
+/// # Errors
+/// Returns a [`DocError`] if constructing the underlying [`XyTable`] or [`DataSheet`] fails.
+pub fn xy_sheet(id: &str, title: &str, x_title: &str, xs: &[f64], ys: &[(&str, &[f64])]) -> Result<DataSheet, DocError> {
+    let rows = xs.len().max(ys.iter().map(|(_, vs)| vs.len()).max().unwrap_or(0)).max(1);
+    let mut table = XyTable::new(SubcolumnMode::Single, ys.len().max(1), rows)?;
+    table.x_title = x_title.to_owned();
+    for (i, &x) in xs.iter().enumerate() {
+        table.x_cells[i][0] = Cell::number(x);
+    }
+    for (ds, (name, vals)) in table.data_sets.iter_mut().zip(ys.iter()) {
+        ds.title = (*name).to_owned();
+        for (row, &v) in ds.cells.iter_mut().zip(vals.iter()) {
+            row[0] = Cell::number(v);
+        }
+    }
+    DataSheet::new(SheetId::new(id), title, TableArchetype::Xy(table))
+}
+
+/// Build a raw-replicates `XY` [`DataSheet`] (collapsing to `SubcolumnMode::Single` when max replicates is 1).
+///
+/// # Errors
+/// Returns a [`DocError`] if constructing the underlying [`XyTable`] or [`DataSheet`] fails.
+pub fn xy_replicates_sheet(id: &str, title: &str, x_title: &str, xs: &[f64], ys: &[(&str, &[&[f64]])]) -> Result<DataSheet, DocError> {
+    let reps = ys.iter().flat_map(|(_, rows)| rows.iter().map(|r| r.len())).max().unwrap_or(1).max(1);
+    let mode = if reps == 1 { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(reps) };
+    let rows = xs.len().max(ys.iter().map(|(_, r)| r.len()).max().unwrap_or(0)).max(1);
+    let mut table = XyTable::new(mode, ys.len().max(1), rows)?;
+    table.x_title = x_title.to_owned();
+    for (i, &x) in xs.iter().enumerate() {
+        table.x_cells[i][0] = Cell::number(x);
+    }
+    for (ds, (name, ds_rows)) in table.data_sets.iter_mut().zip(ys.iter()) {
+        ds.title = (*name).to_owned();
+        for (r, vals) in ds_rows.iter().enumerate() {
+            for (s, &v) in vals.iter().enumerate() {
+                ds.cells[r][s] = Cell::number(v);
+            }
+        }
+    }
+    DataSheet::new(SheetId::new(id), title, TableArchetype::Xy(table))
+}
+
+/// Standard 10-point 4PL dose-response `XY` fixture (`Y = 10 + 90 / (1 + 10^((-6.5 - X) * 1.1))`, 2 replicates).
+///
+/// # Errors
+/// Returns a [`DocError`] if constructing the underlying [`XyTable`] or [`DataSheet`] fails.
+pub fn xy_4pl_sheet(id: &str) -> Result<DataSheet, DocError> {
+    let xs = [-9.5_f64, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.0];
+    let mut table = XyTable::new(SubcolumnMode::RawReplicates(2), 1, xs.len())?;
+    table.x_title = String::from("Log10 Concentration (M)");
+    let ds0 = &mut table.data_sets[0];
+    ds0.title = String::from("Compound A");
+    for ((&x, x_row), row) in xs.iter().zip(table.x_cells.iter_mut()).zip(ds0.cells.iter_mut()) {
+        x_row[0] = Cell::number(x);
+        let y_true = 10.0 + 90.0 / (1.0 + 10.0_f64.powf((-6.5 - x) * 1.1));
+        row[0] = Cell::number(y_true - 0.8);
+        row[1] = Cell::number(y_true + 0.8);
+    }
+    DataSheet::new(SheetId::new(id), "Dose Response", TableArchetype::Xy(table))
+}
+
 /// Three-group unpaired column fixture (`Ctrl`, `Low`, `High`, 5 replicates each).
 ///
 /// # Errors
@@ -199,9 +304,10 @@ pub fn paired_omission_column_sheet(id: &str) -> Result<DataSheet, DocError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        TempDirGuard, assert_close, assert_rel_close, paired_omission_column_sheet, rm_three_group_column_sheet, three_group_column_sheet,
-        two_dataset_4pl_xy_sheet,
+        TempDirGuard, assert_close, assert_rel_close, column_sheet, column_sheet_opts, column_sheet_with_hint, paired_omission_column_sheet,
+        rm_three_group_column_sheet, three_group_column_sheet, two_dataset_4pl_xy_sheet, xy_4pl_sheet, xy_replicates_sheet, xy_sheet,
     };
+    use curvebook_doc::ColumnDesignHint;
 
     #[test]
     fn temp_dir_guard_creates_unique_dirs_and_cleans_up_on_drop() {
@@ -246,6 +352,24 @@ mod tests {
 
     #[test]
     fn shared_fixtures_build_cleanly() {
+        assert_eq!(column_sheet("c1", "Col", &[("A", &[1.0, 2.0])]).expect("col").archetype.row_count(), 2);
+        assert_eq!(
+            column_sheet_with_hint("c2", "Paired", ColumnDesignHint::PairedRepeatedMeasures, &[("A", &[1.0]), ("B", &[2.0])])
+                .expect("col hint")
+                .archetype
+                .row_count(),
+            1
+        );
+        assert_eq!(
+            column_sheet_opts("c3", "Opts", ColumnDesignHint::UnpairedReplicates, &[("A", &[Some(1.0), None])])
+                .expect("col opts")
+                .archetype
+                .row_count(),
+            2
+        );
+        assert_eq!(xy_sheet("x1", "XY", "X", &[1.0, 2.0], &[("Y", &[3.0, 4.0])]).expect("xy").archetype.row_count(), 2);
+        assert_eq!(xy_replicates_sheet("x2", "XYRep", "X", &[1.0], &[("Y", &[&[2.0, 3.0]])]).expect("xy rep").archetype.row_count(), 1);
+        assert_eq!(xy_4pl_sheet("x3").expect("4pl").archetype.row_count(), 10);
         assert_eq!(three_group_column_sheet("col-3").expect("three_group").archetype.row_count(), 5);
         assert_eq!(rm_three_group_column_sheet("rm-3").expect("rm_three_group").archetype.row_count(), 5);
         assert_eq!(two_dataset_4pl_xy_sheet("xy-4pl", "4PL", true).expect("4pl").archetype.row_count(), 10);

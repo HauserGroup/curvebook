@@ -31,8 +31,9 @@ pub mod wf_datasets;
 
 pub use dd::{DoubleDouble, oracle_univariate_f64};
 pub use harness::{
-    TempDirGuard, assert_close, assert_rel_close, find_tool_on_path, paired_omission_column_sheet, rm_three_group_column_sheet,
-    three_group_column_sheet, two_dataset_4pl_xy_sheet,
+    TempDirGuard, assert_close, assert_rel_close, column_sheet, column_sheet_opts, column_sheet_with_hint, find_tool_on_path,
+    paired_omission_column_sheet, rm_three_group_column_sheet, three_group_column_sheet, two_dataset_4pl_xy_sheet, xy_4pl_sheet, xy_replicates_sheet,
+    xy_sheet,
 };
 pub use metrics::{MAX_F64_LRE_DIGITS, approx_eq, assert_approx_eq, assert_lre_at_least, assert_ulp_le, log_relative_error, ulp_distance};
 pub use sha256::{CorpusError, CorpusManifestEntry, load_verified_corpus_file, sha256_bytes, sha256_hex, verify_blob};

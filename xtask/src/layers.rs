@@ -515,36 +515,6 @@ const GRANDFATHERED_LEGACY_TEST_FILES: &[(&str, usize)] = &[
     ("crates/doc/tests/doc_suite/audit_r1_s4b_doc_fmt.rs", 3),
     ("crates/doc/tests/doc_suite/audit_r2_s05_s07.rs", 8),
     ("crates/doc/tests/doc_suite/audit_sec02.rs", 14),
-    ("crates/engine/tests/core_suite/audit_da02_engine_fixes.rs", 8),
-    ("crates/engine/tests/core_suite/audit_engine_analysis_fixes.rs", 11),
-    ("crates/engine/tests/core_suite/audit_engine_core_fixes.rs", 16),
-    ("crates/engine/tests/core_suite/audit_fa_x2_01_paste_link.rs", 3),
-    ("crates/engine/tests/core_suite/audit_p5_sec11.rs", 9),
-    ("crates/engine/tests/core_suite/audit_p5_sec12.rs", 12),
-    ("crates/engine/tests/core_suite/audit_p5_x2.rs", 7),
-    ("crates/engine/tests/core_suite/audit_r1_s3b.rs", 3),
-    ("crates/engine/tests/core_suite/audit_r1_s3b_eng_links.rs", 5),
-    ("crates/engine/tests/core_suite/audit_r1_s4a_eng.rs", 4),
-    ("crates/engine/tests/core_suite/audit_r1_s4a_x1_03.rs", 2),
-    ("crates/engine/tests/core_suite/audit_r1_s4b_eng.rs", 6),
-    ("crates/engine/tests/core_suite/audit_r2_s05_s07.rs", 17),
-    ("crates/engine/tests/core_suite/r13_7_image_commands.rs", 3),
-    ("crates/engine/tests/core_suite/r13_phase_a_commands.rs", 6),
-    ("crates/engine/tests/core_suite/r14_6_alpha1_project_upgrade.rs", 2),
-    ("crates/engine/tests/core_suite/r16_5_deprecation_and_migration.rs", 4),
-    ("crates/engine/tests/core_suite/r17_1_import_xlsx_and_paste.rs", 2),
-    ("crates/engine/tests/core_suite/r17_2_export_interop.rs", 1),
-    ("crates/engine/tests/core_suite/r17_5_import_warning_propagation.rs", 3),
-    ("crates/engine/tests/core_suite/r17_7_end_to_end.rs", 3),
-    ("crates/engine/tests/core_suite/r18_1_solver_weighting_rout_e2e.rs", 2),
-    ("crates/engine/tests/core_suite/r18_2_identifiability_compare.rs", 2),
-    ("crates/engine/tests/core_suite/r18_6_simple_logistic_engine.rs", 2),
-    ("crates/engine/tests/core_suite/r18_7_spline_lowess_e2e.rs", 1),
-    ("crates/engine/tests/core_suite/r19_2_levene_engine.rs", 4),
-    ("crates/engine/tests/core_suite/r19_5_pending_fit_export.rs", 3),
-    ("crates/engine/tests/core_suite/r45_robust_e2e.rs", 4),
-    ("crates/engine/tests/core_suite/r63_select_and_transform.rs", 1),
-    ("crates/engine/tests/core_suite/wave22_integration.rs", 6),
     ("crates/fit/tests/core_suite/audit_dsl_fixes.rs", 11),
     ("crates/fit/tests/core_suite/audit_p3_sec07.rs", 16),
     ("crates/fit/tests/core_suite/audit_p3_sec08.rs", 12),
@@ -1362,7 +1332,8 @@ mod tests {
         dir.write("crates/engine/tests/suite/gap.rs", "#[test] fn bad_gap_bare() {}\n");
         dir.write("crates/engine/tests/r22_extra.rs", "#[test] fn t() {}\n");
         // Within cap (1 #[test] + ignored comment #[test]) -> passes; second #[test] triggers cap growth failure.
-        dir.write("crates/engine/tests/core_suite/r17_2_export_interop.rs", "// #[test]\n#[test] fn grandfathered() {}\n");
+        let &(gf_path, _) = GRANDFATHERED_LEGACY_TEST_FILES.iter().find(|&&(_, cap)| cap == 1).expect("cap-1 grandfathered entry");
+        dir.write(gf_path, "// #[test]\n#[test] fn grandfathered() {}\n");
         // src/** near-misses & violations (Rule 3 + gap_statistic algorithm exemption).
         dir.write("crates/chart/src/multivariate_layout/diagnostics/mod.rs", "mod gap_statistic;\n");
         dir.write("crates/chart/src/multivariate_layout/diagnostics/gap_statistic.rs", "pub fn gap_stat() {}\n");
@@ -1386,20 +1357,17 @@ mod tests {
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/gap.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/engine/src/audit_new_src.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/engine/src/lib.rs"));
-        assert!(!bin_viol.iter().any(|v| v.path.ends_with("r17_2_export_interop.rs")
+        assert!(!bin_viol.iter().any(|v| v.path == gf_path
             || v.path.ends_with("behavior_domain.rs")
             || v.path.ends_with("gap_statistic.rs")
             || v.path.ends_with("diagnostics/mod.rs")
             || v.path.ends_with("doc/src/analysis.rs")));
 
         // Exceeding grandfathered test caps in either tests/** or src/** inline mod must fail.
-        dir.write("crates/engine/tests/core_suite/r17_2_export_interop.rs", "#[test] fn a() {}\n#[test] fn b() {}\n");
+        dir.write(gf_path, "#[test] fn a() {}\n#[test] fn b() {}\n");
         dir.write("crates/doc/src/analysis.rs", "#[cfg(test)] mod r18_5_linear_spec_tests { #[test] fn a() {} #[test] fn b() {} }\n");
         let growth_viol = check_integration_test_binaries(dir.path());
-        assert!(
-            growth_viol.iter().any(|v| v.rule == "grandfathered-test-growth" && v.path == "crates/engine/tests/core_suite/r17_2_export_interop.rs"),
-            "{growth_viol:?}"
-        );
+        assert!(growth_viol.iter().any(|v| v.rule == "grandfathered-test-growth" && v.path == gf_path), "{growth_viol:?}");
         assert!(growth_viol.iter().any(|v| v.rule == "grandfathered-test-growth" && v.path == "crates/doc/src/analysis.rs"), "{growth_viol:?}");
 
         // Verify linear-time whitespace preservation and accurate line mapping across large blanked spans.

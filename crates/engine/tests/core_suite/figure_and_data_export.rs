@@ -1,0 +1,947 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! Figure (PNG/SVG/PDF/TIFF/EMF) and tabular data export interoperability, bounds, and pending-fit warning tests.
+
+mod export_interop_suite {
+    use crate::common::{TempDir, col_sheet, ok_cmd};
+    use curvebook_chart::{
+        ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
+        TextAnchor, compile_graph, compile_layout,
+    };
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, AxisThreshold, BracketLabelMode, BracketStyle, BreakOrnament, Cell, ConfidenceLevel,
+        ConnectingLineStyle, CropInsetsPt, CurveSamplePoint, DataSheet, DiagnosticPlotKind, EquationDisplayMode, FittedCurveOverlay, FramePreset,
+        GraphAnnotation, GraphKind, GraphSheet, GraphicalDataObject, ImageBorderSpec, ImageMimeKind, JournalWidthPreset, LayoutItem, LayoutSheet,
+        LayoutSpec, LineConnectionKind, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, OneWayAnovaSpec,
+        OneWayMethod, PValueFormat, PairwiseBracketSpec, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt, RegressionOverlaySpec, ResultSheet,
+        SheetId, SubcolumnMode, TableArchetype, XyTable, content_addressed_asset_id,
+    };
+    use curvebook_engine::Session;
+    use curvebook_palette::{LineDashStyle, MarkerStyle, OKABE_ITO_BLUE, OKABE_ITO_VERMILION, Rgba8};
+    use curvebook_pdf::{PdfColorSpace, PdfExportOptions, PdfVersion, render_pdf, render_pdf_pages};
+    use curvebook_render::{RenderTargetSpec, TiffCompression, encode_emf, encode_png, encode_raster_emf, encode_tiff, render_scene};
+    use curvebook_svg::{SvgExportOptions, render_svg, validate_svg_structure};
+    use curvebook_text::parse_markup;
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+    use serde_json::json;
+    use std::error::Error;
+    use std::fs;
+    use std::io::Cursor;
+    use std::path::{Path, PathBuf};
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    fn encode_alpha_quadrant_png(w: u32, h: u32) -> Result<Vec<u8>, Box<dyn Error>> {
+        let img = RgbaImage::from_fn(w, h, |x, y| match (x >= w / 2, y >= h / 2) {
+            (false, false) => Rgba([220, 40, 40, 140]),
+            (true, false) => Rgba([25, 160, 70, 255]),
+            (false, true) => Rgba([30, 80, 220, 255]),
+            (true, true) => Rgba([235, 185, 25, 180]),
+        });
+        let mut out = Vec::new();
+        DynamicImage::ImageRgba8(img).write_to(&mut Cursor::new(&mut out), ImageFormat::Png)?;
+        Ok(out)
+    }
+
+    fn encode_rgb_jpeg(w: u32, h: u32) -> Result<Vec<u8>, Box<dyn Error>> {
+        #[allow(clippy::cast_possible_truncation)]
+        let img = RgbImage::from_fn(w, h, |x, y| Rgb([((x * 255) / w.max(1)) as u8, 128, ((y * 255) / h.max(1)) as u8]));
+        let mut out = Vec::new();
+        DynamicImage::ImageRgb8(img).write_to(&mut Cursor::new(&mut out), ImageFormat::Jpeg)?;
+        Ok(out)
+    }
+
+    struct InteropFixtures {
+        doc: ProjectDocument,
+        xy_broken_scene: ChartScene,
+        brackets_scene: ChartScene,
+        heatmap_scene: ChartScene,
+        layout_scene: ChartScene,
+        stress_scene: ChartScene,
+    }
+
+    fn build_stress_scene(png_bytes: &[u8]) -> Result<ChartScene, Box<dyn Error>> {
+        let mut stress = ChartScene::new("scene-stress", "Vector & Typography Stress <Probe>", 420.0, 300.0, Some(Rgba8::WHITE));
+        stress.primitives.push(ScenePrimitive::PushClip { rect: RectPt::new(16.0, 16.0, 180.0, 120.0) });
+        stress.primitives.push(ScenePrimitive::PushClip { rect: RectPt::new(36.0, 30.0, 140.0, 90.0) });
+        stress.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(10.0, 10.0, 200.0, 130.0)),
+            fill: Some(FillPaint::solid(OKABE_ITO_BLUE.with_alpha(95))),
+            stroke: Some(StrokePaint {
+                color: OKABE_ITO_VERMILION.with_alpha(190),
+                width_pt: 2.0,
+                dash: LineDashStyle::Dashed,
+                cap: LineCap::Round,
+                join: LineJoin::Bevel,
+            }),
+            clip: None,
+        });
+        stress.primitives.push(ScenePrimitive::Path {
+            path: Path2D {
+                commands: vec![
+                    PathCmd::MoveTo(PointPt::new(20.0, 120.0)),
+                    PathCmd::CubicTo { c1: PointPt::new(70.0, 10.0), c2: PointPt::new(130.0, 140.0), to: PointPt::new(190.0, 40.0) },
+                ],
+            },
+            fill: None,
+            stroke: Some(StrokePaint {
+                color: Rgba8::rgba(20, 20, 20, 220),
+                width_pt: 2.5,
+                dash: LineDashStyle::Solid,
+                cap: LineCap::Square,
+                join: LineJoin::Round,
+            }),
+            clip: None,
+        });
+        stress.primitives.push(ScenePrimitive::PopClip);
+        stress.primitives.push(ScenePrimitive::PopClip);
+
+        let dashes = [
+            LineDashStyle::Solid,
+            LineDashStyle::Dashed,
+            LineDashStyle::Dotted,
+            LineDashStyle::DashDot,
+            LineDashStyle::DashDotDot,
+            LineDashStyle::LongDash,
+        ];
+        for (idx, dash) in dashes.into_iter().enumerate() {
+            let y = 152.0 + (idx as f64) * 14.0;
+            for (x0, x1, color, width_pt) in
+                [(16.0, 196.0, Rgba8::rgba(25, 95, 165, 220), 1.6), (206.0, 260.0, Rgba8::rgba(190, 50, 25, 220), if idx == 5 { 0.0 } else { 0.25 })]
+            {
+                stress.primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(x0, y), PointPt::new(x1, y)),
+                    fill: None,
+                    stroke: Some(StrokePaint { color, width_pt, dash, cap: LineCap::Butt, join: LineJoin::Miter }),
+                    clip: None,
+                });
+            }
+        }
+
+        let rgba_img = image::load_from_memory(png_bytes)?.to_rgba8();
+        let (rw, rh) = rgba_img.dimensions();
+        stress.primitives.push(ScenePrimitive::RasterImage(SceneRasterImage {
+            asset_id: String::from("stress-png-rot"),
+            media_type: ImageMimeKind::Png,
+            pixel_size: (rw, rh),
+            rgba: rgba_img.into_raw(),
+            bounds_pt: RectPt::new(280.0, 24.0, 96.0, 72.0),
+            crop: CropInsetsPt { left_pt: 8.0, right_pt: 6.0, top_pt: 5.0, bottom_pt: 5.0 },
+            rotation_deg: 22.5,
+            clip: Some(RectPt::new(270.0, 14.0, 120.0, 100.0)),
+        }));
+        stress.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: parse_markup(
+                "<b>K<sub>m</sub></b> = 10<sup>-3</sup> µM · αβγΔσχΩ · ±≤≥∞×÷°Å\nLine 2: <i>e\u{0301}</i> &amp; <i>x\u{0302}</i> < \"1\"",
+            ),
+            anchor_pt: PointPt::new(210.0, 260.0),
+            anchor: TextAnchor::Middle,
+            font_size_pt: 10.0,
+            rotation_deg: 0.0,
+            color: Rgba8::rgba(20, 20, 20, 230),
+        }));
+        stress.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: parse_markup("Rotated 30°: μ<sub>eff</sub>"),
+            anchor_pt: PointPt::new(330.0, 180.0),
+            anchor: TextAnchor::End,
+            font_size_pt: 9.5,
+            rotation_deg: -30.0,
+            color: OKABE_ITO_VERMILION,
+        }));
+        Ok(stress)
+    }
+
+    fn build_interop_fixtures() -> Result<InteropFixtures, Box<dyn Error>> {
+        let mut doc = ProjectDocument::new("R17_2_ExportInterop")?;
+
+        // 1. XY Broken Axis + Semi-Transparent Band + Rich Typography + Dash Thresholds + 2D Equation
+        let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 8)?;
+        for (r, (x, y)) in
+            [(1.0, 12.0), (3.0, 22.0), (6.0, 48.0), (9.0, 74.0), (110.0, 88.0), (140.0, 93.0), (170.0, 96.0), (195.0, 98.0)].into_iter().enumerate()
+        {
+            xy.set_x_cell(r, Cell::number(x))?;
+            xy.data_sets[0].cells[r][0] = Cell::number(y - 3.5);
+            xy.data_sets[0].cells[r][1] = Cell::number(y + 3.5);
+        }
+        doc.add_data_sheet(DataSheet::new("d-xy", "Dose Kinetics", TableArchetype::Xy(xy))?)?;
+
+        let fit_spec = AnalysisSpec::new("fit-xy", "d-xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("michaelis_menten")))?;
+        let mut fit_res = ResultSheet::new(fit_spec)?;
+        let curve_pts = (1..=200)
+            .map(|i| {
+                let x = f64::from(i);
+                let y = 100.0 * x / (18.0 + x);
+                CurveSamplePoint {
+                    x,
+                    y,
+                    ci_lower: Some((y - 6.0).max(0.0)),
+                    ci_upper: Some((y + 6.0).min(108.0)),
+                    pred_lower: None,
+                    pred_upper: None,
+                }
+            })
+            .collect();
+        fit_res.fitted_curves.push(FittedCurveOverlay {
+            data_set_index: 0,
+            equation_id: String::from("michaelis_menten"),
+            converged: true,
+            ambiguous: false,
+            points: curve_pts,
+        });
+        doc.add_result_sheet(fit_res)?;
+
+        let mut g_xy = GraphSheet::new_uninitialized_for_data("g-xy-broken", doc.data_sheet(&SheetId::new("d-xy")).ok_or("missing d-xy")?)?;
+        g_xy.spec.title = String::from("<b>IC<sub>50</sub></b> = 10<sup>-6</sup> µM (α, β, ΔG, χ², ±0.05, °C, Å)");
+        g_xy.spec.x_axis.title = String::from("[Agonist] (10<sup>-6</sup> M)");
+        g_xy.spec.y_axis.title = String::from("<i>Response</i><sub>norm</sub> (%)");
+        g_xy.spec.x_axis.break_ornament = BreakOrnament::DoubleSlash;
+        g_xy.spec.x_axis.gap_width_pt = 12.0;
+        let seg = |min, max, major_tick_interval| AxisSegment {
+            min: Some(min),
+            max: Some(max),
+            scale: AxisScale::Linear,
+            length_share: 0.5,
+            major_tick_interval: Some(major_tick_interval),
+            minor_ticks_per_interval: 0,
+            ..AxisSegment::default()
+        };
+        g_xy.spec.x_axis.segments = vec![seg(0.0, 10.0, 5.0), seg(100.0, 200.0, 50.0)];
+        g_xy.spec.y_axis.thresholds = vec![
+            AxisThreshold {
+                value: 50.0,
+                shade_to: None,
+                color: OKABE_ITO_VERMILION.with_alpha(200),
+                dash_style: LineDashStyle::DashDot,
+                stroke_width_pt: 1.0,
+                label: Some(String::from("EC<sub>50</sub>")),
+            },
+            AxisThreshold {
+                value: 85.0,
+                shade_to: None,
+                color: OKABE_ITO_BLUE.with_alpha(170),
+                dash_style: LineDashStyle::Dotted,
+                stroke_width_pt: 1.0,
+                label: None,
+            },
+        ];
+        g_xy.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+            marker: Some(MarkerStyle::default()),
+            line: Some(ConnectingLineStyle {
+                kind: LineConnectionKind::PointToPoint,
+                dash_style: LineDashStyle::Solid,
+                stroke_width_pt: 1.2,
+                color: OKABE_ITO_BLUE,
+            }),
+            area_fill: None,
+            replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+        };
+        g_xy.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+            result_sheet_id: SheetId::new("fit-xy"),
+            sample_segments: 240,
+            show_confidence_band: true,
+            show_prediction_band: false,
+            shaded_ribbon: true,
+        });
+        g_xy.spec.annotations.push(GraphAnnotation::TextBox {
+            bounds_pt: DocRectPt::new(200.0, 145.0, 140.0, 32.0),
+            markdown: String::from("<b>Fit:</b> Δ<i>G</i><sup>‡</sup> = −12.4 kJ·mol<sup>−1</sup>\np ≤ 0.001 (n = 8)"),
+            bordered: true,
+        });
+        g_xy.spec.annotations.push(GraphAnnotation::ModelEquation {
+            result_sheet_id: SheetId::new("fit-xy"),
+            data_set_index: 0,
+            mode: EquationDisplayMode::Symbolic,
+            bounds_pt: DocRectPt::new(190.0, 96.0, 150.0, 38.0),
+            font_size_pt: 9.0,
+            bordered: true,
+        });
+        doc.add_graph_sheet(g_xy.clone())?;
+
+        // 2. Column + Pairwise Significance Brackets
+        let col_ds = col_sheet(
+            "d-col",
+            "Treatment Arms",
+            &[
+                ("Arm α1", &[10.0, 11.0, 10.5, 9.8, 10.2]),
+                ("Arm α2", &[10.4, 10.9, 10.3, 10.1, 10.6]),
+                ("Arm α3", &[18.2, 19.4, 17.9, 18.7, 19.0]),
+                ("Arm α4", &[27.2, 28.6, 26.9, 28.0, 28.2]),
+            ],
+        );
+        doc.add_data_sheet(col_ds.clone())?;
+
+        let mut anova_spec = AnalysisSpec::new(
+            "res-anova",
+            "d-col",
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::OrdinaryAnova,
+                compute_effect_sizes: true,
+                multiplicity: MultiplicitySpec {
+                    method: MultiplicityMethod::TukeyHsd,
+                    threshold: 0.05,
+                    report_confidence_intervals: true,
+                    control_column: None,
+                    selected_pairs: None,
+                },
+                ..OneWayAnovaSpec::default()
+            }),
+        )?;
+        anova_spec.p_value_format = PValueFormat::Apa;
+        anova_spec.confidence_level = ConfidenceLevel::DEFAULT_95;
+        doc.add_result_sheet(curvebook_stats::run_analysis(&col_ds, &anova_spec)?)?;
+
+        let mut g_col = GraphSheet::new_uninitialized_for_data("g-col-brackets", &col_ds)?;
+        g_col.spec.title = String::from("Tukey HSD (p ≤ 0.001, μg/mL)");
+        g_col.spec.frame_preset = FramePreset::OpenL;
+        let bracket = |group_a, group_b, style, label_mode, hide_if_non_significant, stroke_width_pt| PairwiseBracketSpec {
+            result_sheet_id: SheetId::new("res-anova"),
+            group_a,
+            group_b,
+            style,
+            label_mode,
+            hide_if_non_significant,
+            stroke_width_pt,
+            font_size_pt: 8.5,
+            bracket_step_pt: 14.0,
+        };
+        g_col.spec.comparisons = vec![
+            bracket(0, 2, BracketStyle::Square, BracketLabelMode::NumericPOrQ, true, 1.0),
+            bracket(2, 3, BracketStyle::HalfTick, BracketLabelMode::SummaryStars, true, 1.0),
+            bracket(0, 3, BracketStyle::CurlyBrace, BracketLabelMode::Custom(String::from("Δμ ≥ 17 ***")), false, 1.1),
+        ];
+        doc.add_graph_sheet(g_col.clone())?;
+
+        // 3. Diagnostic Heatmap
+        let mut hm_mv = MultipleVariablesTable::new(4, 5)?;
+        for c in 0..4 {
+            hm_mv.variables[c].title = format!("Gene β{}", c + 1);
+            for r in 0..5 {
+                hm_mv.variables[c].cells[r] = Cell::number(((r * 4 + c) as f64) * 0.25 - 1.5);
+            }
+        }
+        let hm_ds = DataSheet::new("d-hm", "Expression Matrix", TableArchetype::MultipleVariables(hm_mv))?;
+        doc.add_data_sheet(hm_ds.clone())?;
+        let mut g_hm = GraphSheet::new_uninitialized_for_data("g-heatmap", &hm_ds)?;
+        g_hm.spec.title = String::from("Normalized Expression Heatmap (z-score)");
+        g_hm.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
+        doc.add_graph_sheet(g_hm.clone())?;
+
+        // 4. Embedded PNG + JPEG Assets & Multi-panel DoubleColumn174Mm Page Layout
+        let (png_bytes, jpg_bytes) = (encode_alpha_quadrant_png(96, 72)?, encode_rgb_jpeg(80, 60)?);
+        let (png_id, jpg_id) = (content_addressed_asset_id(&png_bytes), content_addressed_asset_id(&jpg_bytes));
+        for (asset_id, media_type, pixel_size, bytes) in
+            [(png_id.clone(), ImageMimeKind::Png, (96, 72), png_bytes.clone()), (jpg_id.clone(), ImageMimeKind::Jpeg, (80, 60), jpg_bytes)]
+        {
+            doc.upsert_image_asset(ProjectImageAsset { asset_id, media_type, pixel_size, bytes })?;
+        }
+
+        let mut layout_spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+        layout_spec.align_plot_origins = true;
+        let live = |id: &str, graph: &GraphSheet, x, y| LayoutItem::LiveGraph {
+            id: id.to_owned(),
+            graph_sheet_id: graph.id.clone(),
+            bounds_pt: DocRectPt::new(x, y, 226.0, 154.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        };
+        layout_spec.items = vec![
+            live("panel-a", &g_xy, 14.0, 12.0),
+            live("panel-b", &g_col, 14.0, 174.0),
+            live("panel-c", &g_hm, 252.0, 12.0),
+            LayoutItem::EmbeddedImage {
+                id: String::from("panel-d-png"),
+                asset_id: png_id,
+                bounds_pt: DocRectPt::new(252.0, 176.0, 96.0, 72.0),
+                rotation_deg: 0.0,
+                lock_aspect_ratio: true,
+                crop: CropInsetsPt { left_pt: 4.0, right_pt: 4.0, top_pt: 3.0, bottom_pt: 3.0 },
+                border: Some(ImageBorderSpec { width_pt: 1.2, color: OKABE_ITO_BLUE, dash: LineDashStyle::Dashed }),
+                badge_override: Some(String::from("D")),
+            },
+            LayoutItem::EmbeddedImage {
+                id: String::from("panel-e-jpg"),
+                asset_id: jpg_id,
+                bounds_pt: DocRectPt::new(364.0, 180.0, 88.0, 66.0),
+                rotation_deg: 18.0,
+                lock_aspect_ratio: true,
+                crop: CropInsetsPt { left_pt: 5.0, right_pt: 5.0, top_pt: 4.0, bottom_pt: 4.0 },
+                border: Some(ImageBorderSpec { width_pt: 1.0, color: OKABE_ITO_VERMILION, dash: LineDashStyle::Solid }),
+                badge_override: Some(String::from("E")),
+            },
+            LayoutItem::TextCallout {
+                id: String::from("panel-caption"),
+                markdown: String::from("<b>Fig. 1</b> α<sub>0</sub> → β<sub>1</sub>; R<sup>2</sup> = 0.994 ± 0.002; p ≤ 0.001; ΔG° = −12.4"),
+                bounds_pt: DocRectPt::new(252.0, 260.0, 226.0, 66.0),
+                font_size_pt: 9.0,
+            },
+        ];
+        let layout = LayoutSheet::new(SheetId::new("lay-multipanel"), "Multi-Panel Figure 1", layout_spec)?;
+        doc.add_layout_sheet(layout.clone())?;
+
+        Ok(InteropFixtures {
+            xy_broken_scene: compile_graph(&g_xy, &doc)?,
+            brackets_scene: compile_graph(&g_col, &doc)?,
+            heatmap_scene: compile_graph(&g_hm, &doc)?,
+            layout_scene: compile_layout(&layout, &doc)?,
+            stress_scene: build_stress_scene(&png_bytes)?,
+            doc,
+        })
+    }
+
+    fn load_host_ttf() -> Option<Vec<u8>> {
+        [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
+        .iter()
+        .find_map(|p| fs::read(p).ok())
+    }
+
+    fn write_if_dump(dir: Option<&Path>, name: &str, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
+        if let Some(root) = dir {
+            fs::create_dir_all(root)?;
+            fs::write(root.join(name), bytes)?;
+        }
+        Ok(())
+    }
+
+    fn u32_be(b: &[u8], off: usize, label: &str) -> Result<u32, String> {
+        Ok(u32::from_be_bytes(b.get(off..off + 4).ok_or_else(|| format!("OOB {label}"))?.try_into().map_err(|_| label.to_owned())?))
+    }
+
+    fn u32_le(b: &[u8], off: usize, label: &str) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(b.get(off..off + 4).ok_or_else(|| format!("OOB {label}"))?.try_into().map_err(|_| label.to_owned())?))
+    }
+
+    fn u16_le(b: &[u8], off: usize, label: &str) -> Result<u16, String> {
+        Ok(u16::from_le_bytes(b.get(off..off + 2).ok_or_else(|| format!("OOB {label}"))?.try_into().map_err(|_| label.to_owned())?))
+    }
+
+    fn parse_png_phys(bytes: &[u8]) -> Result<(u32, u32, u32, u32, u8), String> {
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err(String::from("invalid PNG signature"));
+        }
+        let (mut pos, mut width, mut height, mut phys) = (8usize, 0u32, 0u32, None);
+        while pos + 12 <= bytes.len() {
+            let len = u32_be(bytes, pos, "chunk len")? as usize;
+            let kind = &bytes[pos + 4..pos + 8];
+            let data_start = pos + 8;
+            let data_end = data_start.checked_add(len).ok_or_else(|| String::from("chunk overflow"))?;
+            if data_end + 4 > bytes.len() {
+                return Err(String::from("truncated PNG chunk"));
+            }
+            let data = &bytes[data_start..data_end];
+            if kind == b"IHDR" && data.len() >= 8 {
+                width = u32_be(data, 0, "IHDR w")?;
+                height = u32_be(data, 4, "IHDR h")?;
+            } else if kind == b"pHYs" && data.len() == 9 {
+                phys = Some((u32_be(data, 0, "pHYs x")?, u32_be(data, 4, "pHYs y")?, data[8]));
+            }
+            pos = data_end + 4;
+            if kind == b"IEND" {
+                break;
+            }
+        }
+        let (px, py, unit) = phys.ok_or_else(|| String::from("missing PNG pHYs chunk"))?;
+        Ok((width, height, px, py, unit))
+    }
+
+    fn verify_tiff_ifd_metadata(bytes: &[u8], expected_dpi: u32, expected_comp: u16) -> Result<(), String> {
+        if bytes.len() < 8 || &bytes[0..4] != b"II*\0" {
+            return Err(String::from("invalid little-endian TIFF header"));
+        }
+        let ifd_off = u32_le(bytes, 4, "IFD offset")? as usize;
+        let count = u16_le(bytes, ifd_off, "IFD count")? as usize;
+        let (mut comp, mut res_unit, mut extra_samples, mut x_res, mut y_res) = (None, None, None, None, None);
+        for i in 0..count {
+            let e = ifd_off + 2 + i * 12;
+            if e + 12 > bytes.len() {
+                return Err(String::from("truncated TIFF IFD entry"));
+            }
+            let (tag, typ, val_or_off, inline_u16) =
+                (u16_le(bytes, e, "tag")?, u16_le(bytes, e + 2, "type")?, u32_le(bytes, e + 8, "val")?, u16_le(bytes, e + 8, "u16")?);
+            let rational = |off: usize| Ok::<_, String>((u32_le(bytes, off, "num")?, u32_le(bytes, off + 4, "den")?));
+            match (tag, typ) {
+                (259, 3) => comp = Some(inline_u16),
+                (282, 5) => x_res = Some(rational(val_or_off as usize)?),
+                (283, 5) => y_res = Some(rational(val_or_off as usize)?),
+                (296, 3) => res_unit = Some(inline_u16),
+                (338, 3) => extra_samples = Some(inline_u16),
+                _ => {}
+            }
+        }
+        if comp != Some(expected_comp) {
+            return Err(format!("TIFF Compression={comp:?}, expected {expected_comp}"));
+        }
+        if res_unit != Some(2) {
+            return Err(format!("TIFF ResolutionUnit={res_unit:?}, expected 2 (inches)"));
+        }
+        if extra_samples != Some(2) {
+            return Err(format!("TIFF ExtraSamples={extra_samples:?}, expected 2 (unassociated alpha)"));
+        }
+        if x_res != Some((expected_dpi, 1)) || y_res != Some((expected_dpi, 1)) {
+            return Err(format!("TIFF DPI=({x_res:?}, {y_res:?}), expected {expected_dpi}/1"));
+        }
+        Ok(())
+    }
+
+    fn verify_emf_interop_stream(bytes: &[u8], expect_extcreatepen: bool) -> Result<(), String> {
+        if bytes.len() < 88 || !bytes.len().is_multiple_of(4) {
+            return Err(format!("invalid EMF byte length {}", bytes.len()));
+        }
+        let sig = u32_le(bytes, 40, "EMF sig")?;
+        if sig != 0x464D_4520 {
+            return Err(format!("invalid EMF signature {sig:#x}"));
+        }
+        let (mut off, mut saw_ext_pen, mut saw_eof) = (0usize, false, false);
+        while off + 8 <= bytes.len() {
+            let i_type = u32_le(bytes, off, "EMF iType")?;
+            let n_size = u32_le(bytes, off + 4, "EMF nSize")? as usize;
+            if n_size < 8 || !n_size.is_multiple_of(4) || off + n_size > bytes.len() {
+                return Err(format!("corrupt EMF record type={i_type} size={n_size}"));
+            }
+            saw_ext_pen |= i_type == 95;
+            saw_eof |= i_type == 14;
+            off += n_size;
+        }
+        if !saw_eof || off != bytes.len() {
+            return Err(String::from("EMF missing terminating EMR_EOF or trailing bytes"));
+        }
+        if expect_extcreatepen && !saw_ext_pen {
+            return Err(String::from("expected EMR_EXTCREATEPEN (type 95) in vector EMF"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn export_comprehensive_interop_suite_and_verify_structure() -> TestResult {
+        let fixtures = build_interop_fixtures()?;
+        let dump_dir = std::env::var_os("CURVEBOOK_R17_2_DUMP_DIR").map(PathBuf::from);
+        let dump_ref = dump_dir.as_deref();
+        let host_ttf = load_host_ttf();
+
+        let scenes: [(&str, &ChartScene); 5] = [
+            ("01_xy_broken", &fixtures.xy_broken_scene),
+            ("02_col_brackets", &fixtures.brackets_scene),
+            ("03_heatmap", &fixtures.heatmap_scene),
+            ("04_layout_multipanel", &fixtures.layout_scene),
+            ("05_vector_stress", &fixtures.stress_scene),
+        ];
+
+        for (slug, scene) in scenes {
+            // 1. SVG variants
+            let svg_editable = render_svg(scene, &SvgExportOptions::default())?;
+            validate_svg_structure(&svg_editable)?;
+            assert!(!svg_editable.contains("stroke-width=\"0.000\""), "{slug}.editable.svg emitted 0-width stroke");
+            assert!(!svg_editable.contains("stroke-dasharray=\"0.000"), "{slug}.editable.svg emitted degenerate dasharray");
+            if svg_editable.contains("<image") {
+                assert!(svg_editable.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\""), "{slug}.editable.svg missing xmlns:xlink");
+                assert!(svg_editable.contains("xlink:href=\"data:"), "{slug}.editable.svg missing xlink:href");
+                assert!(svg_editable.contains(" href=\"data:"), "{slug}.editable.svg missing SVG2 href");
+            }
+            write_if_dump(dump_ref, &format!("{slug}.editable.svg"), svg_editable.as_bytes())?;
+
+            for (suffix, opts, expect_text) in [
+                ("outlined.svg", SvgExportOptions { outline_text: true, ..SvgExportOptions::default() }, false),
+                ("embedfonts.svg", SvgExportOptions { embed_fonts: true, ..SvgExportOptions::default() }, true),
+            ] {
+                let svg = render_svg(scene, &opts)?;
+                validate_svg_structure(&svg)?;
+                assert_eq!(svg.contains("<text"), expect_text, "{slug}.{suffix} <text> check");
+                assert!(!svg.contains("stroke-width=\"0.000\""), "{slug}.{suffix} emitted 0-width stroke");
+                write_if_dump(dump_ref, &format!("{slug}.{suffix}"), svg.as_bytes())?;
+            }
+
+            // 2. PDF variants
+            for (suffix, version, color_space, outline_text, prefix) in [
+                ("pdf17_srgb.pdf", PdfVersion::Pdf17, PdfColorSpace::Srgb, false, Some(&b"%PDF-1.7"[..])),
+                ("pdf14_srgb.pdf", PdfVersion::Pdf14, PdfColorSpace::Srgb, false, Some(&b"%PDF-1.4"[..])),
+                ("pdf17_cmyk.pdf", PdfVersion::Pdf17, PdfColorSpace::Cmyk, false, None),
+                ("pdf17_outlined.pdf", PdfVersion::Pdf17, PdfColorSpace::Srgb, true, None),
+            ] {
+                let pdf = render_pdf(
+                    scene,
+                    &PdfExportOptions {
+                        title: Some(format!("CurveBook Interop {slug}")),
+                        version,
+                        color_space,
+                        outline_text,
+                        ..PdfExportOptions::default()
+                    },
+                )?;
+                if let Some(p) = prefix {
+                    assert!(pdf.starts_with(p));
+                }
+                if outline_text {
+                    assert!(!String::from_utf8_lossy(&pdf).contains("/Font <<"), "{slug}.{suffix} Page /Resources leaked /Font dictionary");
+                }
+                write_if_dump(dump_ref, &format!("{slug}.{suffix}"), &pdf)?;
+            }
+            if let Some(ref ttf) = host_ttf {
+                let pdf_ttf = render_pdf(
+                    scene,
+                    &PdfExportOptions {
+                        title: Some(format!("CurveBook Interop {slug} TTF")),
+                        embedded_truetype_font: Some(ttf.clone()),
+                        ..PdfExportOptions::default()
+                    },
+                )?;
+                write_if_dump(dump_ref, &format!("{slug}.pdf17_ttf.pdf"), &pdf_ttf)?;
+            }
+
+            // 3. EMF vector & raster
+            let emf = encode_emf(scene)?;
+            verify_emf_interop_stream(&emf, slug == "05_vector_stress")?;
+            write_if_dump(dump_ref, &format!("{slug}.emf"), &emf)?;
+
+            // 4. PNG & TIFF at 300 and 600 DPI
+            for (dpi, expected_ppu) in [(300u16, 11_811u32), (600, 23_622)] {
+                let raster = render_scene(scene, RenderTargetSpec::from_scene_dpi(scene, dpi)?)?;
+                let png = encode_png(&raster)?;
+                let (pw, ph, px, py, unit) = parse_png_phys(&png)?;
+                assert!(pw > 0 && ph > 0 && unit == 1 && px == expected_ppu && py == expected_ppu, "{slug} PNG pHYs mismatch at {dpi} DPI");
+                write_if_dump(dump_ref, &format!("{slug}_{dpi}dpi.png"), &png)?;
+
+                if dpi == 300 {
+                    let emf_ras = encode_raster_emf(&raster)?;
+                    verify_emf_interop_stream(&emf_ras, false)?;
+                    write_if_dump(dump_ref, &format!("{slug}_{dpi}dpi_raster.emf"), &emf_ras)?;
+                    for (cname, comp, tag) in
+                        [("deflate", TiffCompression::Deflate, 8u16), ("lzw", TiffCompression::Lzw, 5), ("none", TiffCompression::None, 1)]
+                    {
+                        let tiff = encode_tiff(&raster, comp)?;
+                        verify_tiff_ifd_metadata(&tiff, 300, tag)?;
+                        write_if_dump(dump_ref, &format!("{slug}_{dpi}dpi_{cname}.tiff"), &tiff)?;
+                    }
+                } else {
+                    let tiff = encode_tiff(&raster, TiffCompression::Deflate)?;
+                    verify_tiff_ifd_metadata(&tiff, 600, 8)?;
+                    write_if_dump(dump_ref, &format!("{slug}_{dpi}dpi_deflate.tiff"), &tiff)?;
+                }
+            }
+        }
+
+        // 5. Multi-page PDF export combining graphs & layout
+        let multipage_pdf = render_pdf_pages(
+            &[fixtures.xy_broken_scene.clone(), fixtures.brackets_scene.clone(), fixtures.heatmap_scene.clone(), fixtures.layout_scene.clone()],
+            &PdfExportOptions {
+                title: Some(String::from("CurveBook Multi-Page Suite")),
+                embedded_truetype_font: host_ttf,
+                ..PdfExportOptions::default()
+            },
+        )?;
+        assert!(multipage_pdf.starts_with(b"%PDF-1.7"));
+        write_if_dump(dump_ref, "06_multipage_all.pdf", &multipage_pdf)?;
+
+        // 6. Verify Engine export.* command execution produces valid SVG/PDF/PNG/TIFF artifacts cleanly.
+        let tmp = if dump_ref.is_none() { Some(TempDir::try_new("r17-2-engine")?) } else { None };
+        let engine_dir = dump_ref.unwrap_or_else(|| tmp.as_ref().unwrap().path());
+        let mut session = Session::from_document(fixtures.doc.clone());
+
+        let engine_svg = engine_dir.join("engine_layout_cmd.svg");
+        ok_cmd(&mut session, "export.svg", json!({ "sheet_id": "lay-multipanel", "path": engine_svg.to_string_lossy() }));
+        let engine_svg_str = fs::read_to_string(&engine_svg)?;
+        validate_svg_structure(&engine_svg_str)?;
+        assert!(engine_svg_str.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\"") && engine_svg_str.contains("xlink:href=\"data:"));
+
+        let engine_pdf = engine_dir.join("engine_layout_cmd.pdf");
+        ok_cmd(&mut session, "export.pdf", json!({ "sheet_id": "lay-multipanel", "path": engine_pdf.to_string_lossy() }));
+        assert!(fs::read(&engine_pdf)?.starts_with(b"%PDF-1.7"));
+
+        let engine_png = engine_dir.join("engine_layout_cmd.png");
+        ok_cmd(&mut session, "export.png", json!({ "sheet_id": "lay-multipanel", "dpi": 300, "path": engine_png.to_string_lossy() }));
+        let (_, _, px, py, unit) = parse_png_phys(&fs::read(&engine_png)?)?;
+        assert_eq!((px, py, unit), (11_811, 11_811, 1));
+
+        let engine_tiff = engine_dir.join("engine_layout_cmd.tiff");
+        ok_cmd(&mut session, "export.tiff", json!({ "sheet_id": "lay-multipanel", "dpi": 300, "path": engine_tiff.to_string_lossy() }));
+        verify_tiff_ifd_metadata(&fs::read(&engine_tiff)?, 300, 8)?;
+        Ok(())
+    }
+}
+
+mod pending_fit_export {
+    use crate::common::{ok_cmd, xy_sheet};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, CurveSamplePoint, FittedCurveOverlay, GraphSheet, NonlinearFitSpec, ProjectDocument, RegressionOverlaySpec,
+        ResultSheet, ResultStatus, SheetId,
+    };
+    use curvebook_engine::{CommandOutcome, Session};
+    use serde_json::{Value, json};
+
+    #[derive(Clone, Copy)]
+    enum Overlay {
+        Current,
+        Pending,
+        None,
+    }
+
+    fn doc(overlay: Overlay) -> ProjectDocument {
+        let mut doc = ProjectDocument::new("Pending fit").unwrap();
+        let ds = xy_sheet("d", "Dose response", "", &[1.0, 2.0, 3.0, 4.0], &[("", &[10.0, 21.0, 29.0, 41.0])]);
+        doc.add_data_sheet(ds.clone()).unwrap();
+
+        let mut res =
+            ResultSheet::new(AnalysisSpec::new("fit", "d", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear"))).unwrap()).unwrap();
+        res.status = if matches!(overlay, Overlay::Pending) { ResultStatus::Dirty } else { ResultStatus::UpToDate };
+        let pt = |x, y| CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
+        res.fitted_curves.push(FittedCurveOverlay {
+            data_set_index: 0,
+            equation_id: String::from("linear"),
+            converged: true,
+            ambiguous: false,
+            points: vec![pt(1.0, 10.0), pt(4.0, 40.0)],
+        });
+        doc.add_result_sheet(res).unwrap();
+
+        let mut graph = GraphSheet::new_uninitialized_for_data("g", &ds).unwrap();
+        graph.spec.series[0].regression_overlay = (!matches!(overlay, Overlay::None)).then(|| RegressionOverlaySpec {
+            result_sheet_id: SheetId::new("fit"),
+            sample_segments: 50,
+            show_confidence_band: false,
+            show_prediction_band: false,
+            shaded_ribbon: false,
+        });
+        doc.add_graph_sheet(graph).unwrap();
+        doc
+    }
+
+    fn export(overlay: Overlay, command: &str, params: Value) -> CommandOutcome {
+        ok_cmd(&mut Session::from_document(doc(overlay)), command, params)
+    }
+
+    fn warning_codes(outcome: &CommandOutcome) -> Vec<String> {
+        outcome.payload["warnings"].as_array().unwrap().iter().map(|w| w["code"].as_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn pending_fit_exports_the_figure_without_its_old_curve() {
+        let svg = |overlay| export(overlay, "graph.exportSvg", json!({ "sheet_id": "g" })).payload["svg"].as_str().unwrap().to_owned();
+        let (current, pending, without) = (svg(Overlay::Current), svg(Overlay::Pending), svg(Overlay::None));
+        assert_ne!(current, without, "fixture must draw a fitted curve when the fit is up to date");
+        assert_eq!(pending, without, "a pending fit must not contribute its cached curve to the exported figure");
+    }
+
+    #[test]
+    fn every_figure_export_states_the_pending_fit_warning() {
+        for (command, params) in [
+            ("graph.exportSvg", json!({ "sheet_id": "g" })),
+            ("export.svg", json!({ "sheet_id": "g" })),
+            ("graph.exportPdf", json!({ "sheet_id": "g" })),
+            ("graph.exportPng", json!({ "sheet_id": "g", "width_px": 200, "height_px": 150 })),
+            ("export.tiff", json!({ "sheet_id": "g", "width_px": 200, "height_px": 150 })),
+            ("graph.exportEmf", json!({ "sheet_id": "g" })),
+        ] {
+            let out = export(Overlay::Pending, command, params);
+            let codes = warning_codes(&out);
+            assert!(codes.iter().any(|c| c == "pending_regression_result"), "{command}: payload warnings {codes:?}");
+            assert_eq!(out.payload["warnings_count"], json!(codes.len()), "{command}: warnings_count");
+            assert!(
+                out.warnings.iter().any(|w| w.starts_with("pending_regression_result: ") && w.contains("'fit'")),
+                "{command}: {:?}",
+                out.warnings
+            );
+            assert!(out.message.contains("warning(s)"), "{command}: message `{}`", out.message);
+        }
+    }
+
+    #[test]
+    fn current_fit_exports_without_warnings() {
+        let out = export(Overlay::Current, "graph.exportSvg", json!({ "sheet_id": "g" }));
+        assert!(warning_codes(&out).is_empty() && out.warnings.is_empty());
+        assert_eq!(out.message, "exported SVG figure");
+    }
+}
+
+mod export_bounds_and_policy {
+
+    use crate::common::{TempWorkspace, assert_err_cases, col_sheet, run_cmds, session_with};
+    use curvebook_doc::{DataSheet, ErrorCode};
+    use curvebook_engine::services::{ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy, export_document_artifact};
+    use curvebook_engine::{ExternalPathPolicy, Session};
+    use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_PIXELS};
+    use serde_json::json;
+
+    fn make_da02_col(id: &str, cols: usize, rows: usize) -> DataSheet {
+        let data: Vec<(String, Vec<f64>)> =
+            (0..cols).map(|c| (format!("G{c}"), (0..rows).map(|r| 10.0 + (c as f64) * 3.0 + (r as f64) * 0.5).collect())).collect();
+        let refs: Vec<(&str, &[f64])> = data.iter().map(|(n, v)| (n.as_str(), v.as_slice())).collect();
+        col_sheet(id, "Columns", &refs)
+    }
+
+    #[test]
+    fn da02_04_capped_raster_export_bounds_and_zero_validation() {
+        let mut session = Session::new();
+        run_cmds(
+            &mut session,
+            &[
+                ("sheet.createData", json!({ "sheet_id": "xy1", "title": "Dose", "kind": "xy", "rows": 3, "cols": 1, "auto_graph": true })),
+                ("table.setXCells", json!({ "sheet_id": "xy1", "values": [1.0, 2.0, 3.0] })),
+                ("table.setCells", json!({ "sheet_id": "xy1", "rows": [[1.0], [2.0], [3.0]] })),
+            ],
+        );
+        let graph_id = session.document().graph_sheets[0].id.clone();
+
+        let make_req = |w, h, dpi, default_dpi| ExportArtifactRequest {
+            target: ExportTarget::Explicit(graph_id.clone()),
+            format: ExportArtifactFormat::Png {
+                width_px: w,
+                height_px: h,
+                dpi,
+                sizing: RasterSizingPolicy::CapToLimits { default_dpi },
+                transparent_bg: false,
+            },
+        };
+        for (w, h) in [(Some(10_000), Some(10_000)), (Some(20_000), Some(1_000)), (Some(12_000), None), (None, Some(12_000))] {
+            let art = export_document_artifact(session.document(), &make_req(w, h, Some(300), 150), None, "test.da02_04").unwrap();
+            let meta = art.raster.unwrap();
+            assert!(
+                art.bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                    && meta.width_px <= MAX_CAPPED_RASTER_DIM_PX
+                    && meta.height_px <= MAX_CAPPED_RASTER_DIM_PX
+                    && u64::from(meta.width_px) * u64::from(meta.height_px) <= MAX_RASTER_PIXELS
+            );
+        }
+        for (w, h, dpi, default_dpi) in
+            [(Some(0), Some(200), Some(150), 150), (Some(200), Some(0), Some(150), 150), (None, None, Some(0), 150), (None, None, None, 0)]
+        {
+            assert_eq!(
+                export_document_artifact(session.document(), &make_req(w, h, dpi, default_dpi), None, "test.da02_04.zero").unwrap_err().code,
+                ErrorCode::BadInput
+            );
+        }
+    }
+
+    #[test]
+    fn da02_07_analysis_exports_enforce_path_policy() {
+        let tmp = TempWorkspace::new("da02-export-policy");
+        let mut session = session_with("DA-02-07", vec![make_da02_col("col2", 2, 5)])
+            .with_path_policy(ExternalPathPolicy::workdir(&tmp.workdir).expect("workdir policy"));
+        run_cmds(
+            &mut session,
+            &[
+                ("stats.run", json!({ "sheet_id": "res1", "source_sheet_id": "col2", "kind": "descriptive" })),
+                ("analysis.exportJson", json!({ "sheet_id": "res1", "path": "out.json" })),
+                ("analysis.exportCsv", json!({ "sheet_id": "res1", "path": "out.csv" })),
+                ("result.generateReport", json!({ "result_sheet_id": "res1", "path": "report.md" })),
+            ],
+        );
+        assert!(tmp.workdir.join("out.json").is_file() && tmp.workdir.join("out.csv").is_file() && tmp.workdir.join("report.md").is_file());
+
+        let (out_json, out_csv, out_md) = (tmp.outside.join("escape.json"), tmp.outside.join("escape.csv"), tmp.outside.join("escape.md"));
+        assert_err_cases(
+            &mut session,
+            &[
+                ("analysis.exportJson", json!({ "sheet_id": "res1", "path": out_json.to_str().unwrap() }), ErrorCode::PathEscape),
+                ("analysis.exportCsv", json!({ "sheet_id": "res1", "path": "../outside/escape.csv" }), ErrorCode::PathEscape),
+                ("result.generateReport", json!({ "result_sheet_id": "res1", "path": out_md.to_str().unwrap() }), ErrorCode::PathEscape),
+            ],
+        );
+        assert!(!out_json.exists() && !out_csv.exists() && !out_md.exists());
+    }
+}
+
+mod failed_result_csv_export {
+
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, DescriptiveSpec, ErrorCode, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab,
+        ResultTabKind, SubcolumnMode, TableArchetype, XColumnMode, XyTable,
+    };
+    use curvebook_engine::Session;
+    use std::error::Error;
+
+    use crate::common::assert_bad_inputs;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    fn seed_xy_sheet(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> Result<DataSheet, Box<dyn Error>> {
+        let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows)?;
+        let subs = y_sub.subcolumn_count();
+        for r in 0..rows {
+            xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+            for c in 0..data_sets {
+                for s in 0..subs {
+                    xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
+                }
+            }
+        }
+        Ok(DataSheet::new(id, title, TableArchetype::Xy(xy))?)
+    }
+
+    #[test]
+    fn fa_sec04_04_failed_result_sheet_csv_export_returns_error() -> TestResult {
+        let mut doc = ProjectDocument::new("SEC04-04")?;
+        doc.add_data_sheet(seed_xy_sheet("xy1", "XY", 1, SubcolumnMode::Single, 3)?)?;
+        let mut failed_sheet = ResultSheet::new(AnalysisSpec::new("res-failed", "xy1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+        failed_sheet.tabs = vec![ResultTab {
+            id: String::from("summary"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Metric")],
+            row_labels: vec![String::from("Mean")],
+            rows: vec![vec![ResultCell::Empty]],
+            footnotes: Vec::new(),
+        }];
+        failed_sheet.status = ResultStatus::Failed { code: ErrorCode::InsufficientData, message: String::from("not enough data") };
+        doc.add_result_sheet(failed_sheet)?;
+        let mut session = Session::from_document(doc);
+        assert_bad_inputs(
+            &mut session,
+            &[
+                ("table.exportCsv", json!({ "sheet_id": "res-failed" })),
+                ("analysis.exportCsv", json!({ "sheet_id": "res-failed" })),
+                ("analysis.exportCsv", json!({ "sheet_id": "res-failed", "tab_id": "summary" })),
+            ],
+        );
+        Ok(())
+    }
+}
+
+mod generated_sequence_csv_and_sidecars {
+    use std::fs;
+
+    use curvebook_doc::{Cell, DataSheet, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+
+    use curvebook_format::{CsvOptions, ZipArchive, export_datasheet_to_csv, parse_delimited_records, save_project_bytes, save_project_unpacked_dir};
+
+    use crate::common::{TempDir, ok_cmd, session_with};
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn fa_x2_07_generated_sequence_csv_export_and_archive_sidecars_emit_x_and_exclusions() -> TestResult {
+        let mut xy = XyTable::new_with_x_mode(
+            XColumnMode::GeneratedSequence { start: 1.0, step: 2.0, progression: SequenceProgression::Arithmetic },
+            SubcolumnMode::Single,
+            1,
+            3,
+        )?;
+        xy.x_title = String::from("Time (min)");
+        xy.data_sets[0].title = String::from("Signal");
+        xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]];
+        let mut sheet = DataSheet::new("xy-gen", "Generated X", TableArchetype::Xy(xy))?;
+        sheet.set_x_or_time_excluded(1, 0, true)?;
+
+        let csv_out = export_datasheet_to_csv(&sheet, &CsvOptions::csv())?;
+        assert_eq!(
+            parse_delimited_records(&csv_out, &CsvOptions::csv())?,
+            vec![vec!["Time (min)", "Signal"], vec!["1", "10"], vec!["3*", "20"], vec!["5", "30"]]
+        );
+
+        let mut session = session_with("FA-X2-07 GenSeq Export", vec![sheet]);
+        let bytes = save_project_bytes(session.document())?;
+        let archive = ZipArchive::from_bytes(&bytes)?;
+        let (_, zip_bytes) = archive.iter().find(|(n, _)| n.starts_with("sheets/") && n.ends_with(".csv")).ok_or("zip csv")?;
+        assert_eq!(std::str::from_utf8(zip_bytes)?, csv_out);
+
+        let guard = TempDir::try_new("genseq")?;
+        let unpacked_dir = guard.child("project.curvebook.d");
+        save_project_unpacked_dir(session.document(), &unpacked_dir)?;
+        let entry = fs::read_dir(unpacked_dir.join("sheets"))?.next().ok_or("sidecar")??;
+        assert_eq!(fs::read_to_string(entry.path())?, csv_out);
+        assert_eq!(ok_cmd(&mut session, "table.exportCsv", json!({ "sheet_id": "xy-gen" })).payload["csv"].as_str(), Some(csv_out.as_str()));
+        Ok(())
+    }
+}

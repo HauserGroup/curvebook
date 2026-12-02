@@ -190,3 +190,183 @@ fn s12_04_panic_guard_converts_unwind_to_internal_panic() {
     assert!(err.code == ErrorCode::InternalPanic && err.message().contains("simulated chart panic"));
     assert_eq!(cmd::helpers::compile_sheet_scene(Session::new().document(), &SheetId::new("missing")).unwrap_err().code, ErrorCode::NotFound);
 }
+
+mod base64_cell_limit_and_manifest {
+    use std::error::Error;
+
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, ErrorCode, ProjectDocument, ResultCell, ResultSheet, ResultStatus,
+        ResultTab, ResultTabKind, SheetId, TableArchetype,
+    };
+
+    use crate::common::{try_cmd as ok_cmd, try_err_cmd as err_cmd};
+    use curvebook_engine::Session;
+    use curvebook_engine::cmd::helpers::{decode_base64, decode_base64_capped, encode_base64};
+    use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn fa_sec11_02_decode_base64_bounded_non_empty_and_raw_guard() -> TestResult {
+        for empty in ["", "   \t\r\n  "] {
+            assert_eq!(decode_base64(empty).expect_err("empty").code, ErrorCode::BadInput);
+            let err = decode_base64_capped(empty, 1024, "/bytes_base64").expect_err("empty capped");
+            assert_eq!((err.code, err.details.as_ref().and_then(|d| d.get("pointer"))), (ErrorCode::BadInput, Some(&json!("/bytes_base64"))));
+        }
+        assert_eq!(decode_base64_capped(&encode_base64(b"abcd"), 4, "/bytes_base64")?, b"abcd");
+        let over = decode_base64_capped(&encode_base64(b"abcde"), 4, "/bytes_base64").expect_err("over cap");
+        assert_eq!((over.code, over.details.as_ref().and_then(|d| d.get("pointer"))), (ErrorCode::ResourceLimit, Some(&json!("/bytes_base64"))));
+        assert!(decode_base64_capped(&format!("{}\n{}", encode_base64(b"hello"), encode_base64(b"world")), 64, "/p").is_err());
+        assert_eq!(decode_base64_capped("AA==  \n", 1, "/bytes_base64")?, vec![0]);
+        assert_eq!(decode_base64_capped(&" ".repeat(100_000), 16, "/bytes_base64").expect_err("raw guard").code, ErrorCode::ResourceLimit);
+
+        let mut session = Session::new();
+        for cmd_id in ["project.open", "project.instantiateTemplate"] {
+            for bad in ["", "   \n\t "] {
+                assert_eq!(err_cmd(&mut session, cmd_id, json!({ "bytes_base64": bad }))?.code, ErrorCode::BadInput);
+            }
+        }
+        let oversized_archive_b64 = "A".repeat(MAX_ARCHIVE_FILE_BYTES.div_ceil(3).saturating_mul(4) + 4);
+        assert_eq!(err_cmd(&mut session, "project.open", json!({ "bytes_base64": oversized_archive_b64 }))?.code, ErrorCode::ResourceLimit);
+        Ok(())
+    }
+
+    #[test]
+    fn fa_sec11_03_extract_result_tab_enforces_max_project_cells() -> TestResult {
+        let mut doc = ProjectDocument::new("Cell Budget")?;
+        for id in ["big-1", "big-2"] {
+            doc.add_data_sheet(DataSheet::new(
+                id,
+                id,
+                TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 25, 998_000)?),
+            )?)?;
+        }
+        let mut r = ResultSheet::new(AnalysisSpec::new("res-big", "big-1", AnalysisKind::DescriptiveStats(Default::default()))?)?;
+        r.status = ResultStatus::UpToDate;
+        for (id, rows) in [("big-tab", 100_000), ("fit-tab", 50_000)] {
+            r.tabs.push(ResultTab {
+                id: id.to_owned(),
+                title: id.to_owned(),
+                kind: ResultTabKind::MainSummary,
+                column_headers: vec![String::from("A"), String::from("B")],
+                row_labels: Vec::new(),
+                rows: vec![vec![ResultCell::Number { value: 1.0, prefix: None, units: None }; 2]; rows],
+                footnotes: Vec::new(),
+            });
+        }
+        doc.add_result_sheet(r)?;
+
+        let mut session = Session::from_document(doc);
+        assert_eq!(
+            err_cmd(&mut session, "sheet.extractResultTab", json!({ "result_sheet_id": "res-big", "tab_id": "big-tab", "sheet_id": "too-big" }))?
+                .code,
+            ErrorCode::ResourceLimit
+        );
+        assert!(session.document().data_sheet(&SheetId::new("too-big")).is_none());
+
+        let ok =
+            ok_cmd(&mut session, "sheet.extractResultTab", json!({ "result_sheet_id": "res-big", "tab_id": "fit-tab", "sheet_id": "exact-fit" }))?;
+        assert_eq!((ok.payload["sheet_id"].as_str(), session.document().total_allocated_cells()?), (Some("exact-fit"), 50_000_000));
+        Ok(())
+    }
+
+    #[test]
+    fn fa_sec11_10_engine_manifest_excludes_unused_tools_crate() {
+        assert!(!include_str!("../../Cargo.toml").contains("curvebook-tools"));
+    }
+}
+
+mod cell_and_payload_budgets {
+
+    use crate::common::{assert_err_cases, col_sheet};
+    use curvebook_doc::{
+        ColumnDesignHint, ColumnTable, DataSheet, ErrorCode, MAX_PROJECT_CELLS, MultipleVariablesTable, ProjectDocument, TableArchetype,
+    };
+    use curvebook_engine::Session;
+    use curvebook_format::{MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES};
+    use serde_json::{Value, json};
+    use std::error::Error;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn fa_sec12_02_project_cell_budget_enforced_across_import_replace_and_generators() -> TestResult {
+        let mut doc = ProjectDocument::new("SEC12-02")?;
+        for (id, cols, rows) in [("big-1", 25, 1_000_000), ("big-2", 24, 1_000_000), ("big-3", 100, 9_999)] {
+            doc.add_data_sheet(DataSheet::new(id, id, TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols, rows)?))?)?;
+        }
+        doc.add_data_sheet(DataSheet::new("mv-small", "MV Small", TableArchetype::MultipleVariables(MultipleVariablesTable::new(1, 20)?))?)?;
+        let small_vals: Vec<f64> = (0..70).map(|r| r as f64).collect();
+        doc.add_data_sheet(col_sheet("small", "Small", &[("S", &small_vals)]))?;
+        assert_eq!(doc.total_allocated_cells()?, MAX_PROJECT_CELLS - 10);
+
+        let mut session = Session::from_document(doc);
+        let csv_20: String = (0..20).map(|i| format!("{i},{}\n", i * 2)).collect();
+        let csv_45: String = (0..45).map(|i| format!("{i},{}\n", i * 2)).collect();
+        let roles96: Vec<Value> = (0..96)
+            .map(|i| {
+                if i < 4 {
+                    json!("Blank")
+                } else {
+                    json!({ "role": "treatment", "group_name": "G1", "dilution_x": (i % 12 + 1) as f64, "replicate": 1 })
+                }
+            })
+            .collect();
+        let plate_vals: Vec<f64> = (0..96).map(|i| i as f64).collect();
+        let tidy_rows: Vec<Value> = (0..20).map(|i| json!(["G1", i as f64, 100.0 + i as f64])).collect();
+        let info_before = session.document().info_sheets.len();
+
+        assert_err_cases(
+            &mut session,
+            &[
+                ("table.importCsv", json!({ "sheet_id": "new-csv", "csv": csv_20, "archetype": "column" }), ErrorCode::ResourceLimit),
+                (
+                    "table.importCsv",
+                    json!({ "sheet_id": "small", "csv": csv_45, "archetype": "column", "has_header": false, "replace": true }),
+                    ErrorCode::ResourceLimit,
+                ),
+                ("table.importPlateMap", json!({ "geometry": 96, "values": plate_vals, "roles": roles96 }), ErrorCode::ResourceLimit),
+                (
+                    "table.importTidyLong",
+                    json!({ "headers": ["Group", "X", "Val"], "rows": tidy_rows, "group_col": "Group", "value_col": "Val" }),
+                    ErrorCode::ResourceLimit,
+                ),
+                ("table.simulateXy", json!({ "row_count": 10, "replicates": 2 }), ErrorCode::ResourceLimit),
+                ("table.simulateXy", json!({ "sheet_id": "small", "row_count": 30, "replicates": 3 }), ErrorCode::ResourceLimit),
+                ("table.randomizeGroups", json!({ "groups": ["Ctrl", "Drug"], "subject_count": 12 }), ErrorCode::ResourceLimit),
+                ("table.randomSampleRows", json!({ "source_sheet_id": "small", "sample_size": 20 }), ErrorCode::ResourceLimit),
+                (
+                    "table.simulateDistributions",
+                    json!({ "n_rows": 10, "columns": [{ "name": "A", "distribution": "gaussian", "mean": 0.0, "sd": 1.0 }, { "name": "B", "distribution": "gaussian", "mean": 1.0, "sd": 1.0 }] }),
+                    ErrorCode::ResourceLimit,
+                ),
+                ("table.setCalculatedVariable", json!({ "sheet_id": "mv-small", "title": "CalcOver", "formula": "2" }), ErrorCode::ResourceLimit),
+                ("table.paste", json!({ "sheet_id": "small", "mode": "append_rows", "text": csv_20 }), ErrorCode::ResourceLimit),
+                (
+                    "table.pasteLink",
+                    json!({ "target_sheet_id": "small", "source_sheet_id": "mv-small", "mode": "append_rows" }),
+                    ErrorCode::ResourceLimit,
+                ),
+            ],
+        );
+        assert_eq!((session.document().info_sheets.len(), session.document().total_allocated_cells()?), (info_before, MAX_PROJECT_CELLS - 10));
+        Ok(())
+    }
+
+    #[test]
+    fn fa_sec12_03_inline_payload_byte_ceilings_enforced() -> TestResult {
+        let mut session = Session::new();
+        let big_csv = "a".repeat(MAX_CSV_FILE_BYTES + 1);
+        let big_xml = "a".repeat(MAX_XML_OPAQUE_BYTES + 1);
+        assert_err_cases(
+            &mut session,
+            &[
+                ("table.importCsv", json!({ "csv": big_csv }), ErrorCode::ResourceLimit),
+                ("table.importTidyLong", json!({ "csv": big_csv, "group_col": 0, "value_col": 1 }), ErrorCode::ResourceLimit),
+                ("table.importPzfx", json!({ "xml": big_xml }), ErrorCode::ResourceLimit),
+            ],
+        );
+        Ok(())
+    }
+}

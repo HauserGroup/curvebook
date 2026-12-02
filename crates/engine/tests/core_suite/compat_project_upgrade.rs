@@ -197,3 +197,332 @@ fn alpha3_multiple_row_t_tests_dunnett_and_control_column_normalizes_on_load_for
     );
     rec_sess.execute("analysis.updateParams", json!({ "sheet_id": "res-stale-ctrl" })).expect("updateParams after recovery normalization");
 }
+
+mod alpha1_project_upgrade {
+    use crate::common;
+    use common::TempDir;
+    use curvebook_doc::{AnalysisKind, CURRENT_SCHEMA_VERSION, ResultStatus, SheetId};
+    use curvebook_engine::{ExternalPathPolicy, Session};
+    use curvebook_format::ZipArchive;
+    use serde_json::{Value, json};
+    use std::fs;
+
+    const ALPHA1_PROJECT: &[u8] = include_bytes!("../fixtures/r14_6/alpha1-upgrade.curvebook");
+
+    const ALPHA1_SCRIPT: &str = include_str!("../fixtures/r14_6/make-alpha1-project.ndjson");
+
+    // The upgrade test only means something while the current schema is newer than Alpha.1's v2.
+    const _: () = assert!(CURRENT_SCHEMA_VERSION > 2);
+
+    /// Edits applied to both the upgraded and the freshly built project.
+    fn apply_edits(session: &mut Session) {
+        session.execute("table.setCell", json!({ "sheet_id": "col1", "row": 0, "col": 0, "value": 12.0 })).expect("edit column cell");
+        session.execute("table.setCell", json!({ "sheet_id": "xy1", "row": 2, "col": 0, "value": 30.0 })).expect("edit xy cell");
+    }
+
+    /// Build the fixture project with the current build by replaying the Alpha.1 script (minus the save).
+    fn fresh_project_from_script() -> Session {
+        let mut session = Session::new();
+        for line in ALPHA1_SCRIPT.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let cmd: Value = serde_json::from_str(line).expect("script line is JSON");
+            let id = cmd["cmd"].as_str().expect("script line has cmd");
+            if id == "project.save" {
+                continue;
+            }
+            session.execute(id, cmd["params"].clone()).unwrap_or_else(|e| panic!("fresh replay of `{id}` failed: {e:?}"));
+        }
+        session
+    }
+
+    fn session_in(dir: &TempDir) -> Session {
+        let mut session = Session::new();
+        session.set_path_policy(ExternalPathPolicy::workdir(dir.path()).expect("workdir policy"));
+        session
+    }
+
+    fn scalars(session: &Session, sheet: &str) -> Vec<(String, f64)> {
+        let res = session.document().result_sheet(&SheetId::new(sheet)).unwrap_or_else(|| panic!("result sheet `{sheet}`"));
+        assert_eq!(res.status, ResultStatus::UpToDate, "`{sheet}` must be up to date");
+        res.scalars.iter().map(|s| (s.key.clone(), s.value)).collect()
+    }
+
+    fn scalar(session: &Session, sheet: &str, key: &str) -> f64 {
+        let res = session.document().result_sheet(&SheetId::new(sheet)).unwrap_or_else(|| panic!("result sheet `{sheet}`"));
+        res.lookup_scalar(key, None).unwrap_or_else(|| panic!("`{sheet}` scalar `{key}`"))
+    }
+
+    fn assert_rel(actual: f64, expected: f64, rel_tol: f64, label: &str) {
+        let scale = expected.abs().max(1e-12);
+        assert!((actual - expected).abs() <= rel_tol * scale, "{label}: {actual} vs {expected} (rel tol {rel_tol})");
+    }
+
+    fn graph_svg(session: &mut Session, sheet: &str) -> String {
+        let out = session.execute("graph.exportSvg", json!({ "sheet_id": sheet })).unwrap_or_else(|e| panic!("export `{sheet}`: {e:?}"));
+        out.payload["svg"].as_str().unwrap_or_else(|| panic!("`{sheet}` SVG payload: {}", out.payload)).to_owned()
+    }
+
+    #[test]
+    fn fixture_is_an_alpha1_schema_v2_archive() {
+        let zip = ZipArchive::from_bytes(ALPHA1_PROJECT).expect("fixture is a zip archive");
+        let manifest: Value = serde_json::from_slice(zip.get("manifest.json").expect("manifest")).expect("manifest JSON");
+        assert_eq!(manifest["schema_version"], 2, "fixture must stay the file Alpha.1 wrote");
+        let document: Value = serde_json::from_slice(zip.get("document.json").expect("document")).expect("document JSON");
+        assert_eq!(document["schema_version"], 2);
+    }
+
+    #[test]
+    fn alpha1_project_opens_edits_recomputes_and_round_trips() {
+        let dir = TempDir::new("r14-6-alpha1");
+        let original = dir.child("alpha1-upgrade.curvebook");
+        fs::write(&original, ALPHA1_PROJECT).expect("write fixture copy");
+
+        // 1. Open through the same command the desktop and MCP use.
+        let mut session = session_in(&dir);
+        let opened = session.execute("project.open", json!({ "path": original.to_string_lossy() })).expect("open Alpha.1 project");
+        assert_eq!(opened.payload["schema_version"], CURRENT_SCHEMA_VERSION);
+        assert_eq!(opened.payload["sheet_count"], 6);
+
+        // 2. Sheets, analysis specs, and graph links survive the migration.
+        let doc = session.document();
+        assert_eq!(doc.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(doc.data_sheet(&SheetId::new("col1")).expect("col1").title, "Group response");
+        assert_eq!(doc.data_sheet(&SheetId::new("xy1")).expect("xy1").title, "Dose response");
+        let anova = doc.result_sheet(&SheetId::new("res-anova")).expect("res-anova");
+        assert!(matches!(anova.analysis.kind, AnalysisKind::OneWayAnova(_)), "res-anova kind: {:?}", anova.analysis.kind);
+        assert_eq!(anova.analysis.source_sheet_id.as_ref().map(SheetId::as_str), Some("col1"));
+        let fit = doc.result_sheet(&SheetId::new("res-fit")).expect("res-fit");
+        assert!(matches!(fit.analysis.kind, AnalysisKind::NonlinearRegression(_)), "res-fit kind: {:?}", fit.analysis.kind);
+        assert_eq!(fit.analysis.source_sheet_id.as_ref().map(SheetId::as_str), Some("xy1"));
+        for (graph, source) in [("g-col", "col1"), ("g-xy", "xy1")] {
+            let g = doc.graph_sheet(&SheetId::new(graph)).unwrap_or_else(|| panic!("graph `{graph}`"));
+            assert_eq!(g.spec.primary_source_sheet_id.as_str(), source, "`{graph}` source");
+        }
+
+        // 3. Alpha.1's cached results load as written (F = 224, MS residual = 2/3; Zar §10.1 by hand).
+        assert_rel(scalar(&session, "res-anova", "F"), 224.0, 1e-9, "cached Alpha.1 F");
+        assert_rel(scalar(&session, "res-anova", "MS residual"), 2.0 / 3.0, 1e-9, "cached Alpha.1 MS residual");
+
+        // 4. Edit source cells: linked analyses and graphs recompute.
+        let col_svg_before = graph_svg(&mut session, "g-col");
+        let xy_svg_before = graph_svg(&mut session, "g-xy");
+        let fit_logec50_before = scalar(&session, "res-fit", "LogEC50");
+        apply_edits(&mut session);
+
+        // Group A becomes [12, 10, 11, 10]: means 10.75, 14, 22; grand mean 187/12.
+        // SS within = 2.75 + 2 + 2 = 6.75 (df 9); SS between = 4 * sum((mean - grand)^2) (df 2).
+        let grand = 187.0 / 12.0;
+        let ss_between = 4.0 * [10.75_f64, 14.0, 22.0].iter().map(|m| (m - grand).powi(2)).sum::<f64>();
+        let expected_f = (ss_between / 2.0) / (6.75 / 9.0);
+        assert_rel(scalar(&session, "res-anova", "F"), expected_f, 1e-9, "edited F");
+        assert_rel(scalar(&session, "res-anova", "MS residual"), 0.75, 1e-9, "edited MS residual");
+        assert!(
+            (scalar(&session, "res-fit", "LogEC50") - fit_logec50_before).abs() > 1e-3,
+            "editing xy1 must refit res-fit (LogEC50 stayed {fit_logec50_before})"
+        );
+        let col_svg_after = graph_svg(&mut session, "g-col");
+        let xy_svg_after = graph_svg(&mut session, "g-xy");
+        assert_ne!(col_svg_before, col_svg_after, "g-col must redraw after editing col1");
+        assert_ne!(xy_svg_before, xy_svg_after, "g-xy must redraw after editing xy1");
+
+        // 5. The upgraded analyses compute what a project made by the current build computes.
+        let mut fresh = fresh_project_from_script();
+        apply_edits(&mut fresh);
+        for (sheet, tol) in [("res-anova", 1e-9), ("res-fit", 1e-6)] {
+            let upgraded = scalars(&session, sheet);
+            let reference = scalars(&fresh, sheet);
+            for (key, expected) in &reference {
+                let actual = upgraded.iter().find(|(k, _)| k == key).map(|(_, v)| *v);
+                let actual = actual.unwrap_or_else(|| panic!("upgraded `{sheet}` lacks scalar `{key}` that a fresh project reports"));
+                assert_rel(actual, *expected, tol, &format!("{sheet} {key}"));
+            }
+        }
+
+        // 6. Save a copy, reopen it, and get the same document and drawings back.
+        let copy = dir.child("alpha1-upgrade-copy.curvebook");
+        session.execute("project.save", json!({ "path": copy.to_string_lossy() })).expect("save copy");
+        assert_eq!(fs::read(&original).expect("read original"), ALPHA1_PROJECT, "saving a copy must not touch the Alpha.1 file");
+
+        let mut reopened = session_in(&dir);
+        reopened.execute("project.open", json!({ "path": copy.to_string_lossy() })).expect("reopen copy");
+        assert_eq!(reopened.document().schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(reopened.document(), session.document(), "reopened copy must equal the saved document");
+        assert_eq!(graph_svg(&mut reopened, "g-col"), col_svg_after);
+        assert_eq!(graph_svg(&mut reopened, "g-xy"), xy_svg_after);
+    }
+}
+
+mod deprecation_and_migration {
+    use crate::common::{assert_bad_inputs, err_cmd, ok_cmd};
+    use curvebook_engine::cmd::registry;
+    use curvebook_engine::{Caller, ErrorCode, Session};
+    use curvebook_format::{
+        BATCH_SCHEMA_V1, CURRENT_JOURNAL_VERSION, JournalBackend, JournalOpRecord, MemoryJournalBackend, compute_record_crc32,
+        normalize_batch_manifest_v1, normalize_batch_manifest_v1_with_warnings, normalize_command_params_in_place,
+    };
+    use serde_json::{Value, json};
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn no_deprecated_wire_aliases_remain_in_registry_schemas() {
+        fn assert_no_legacy_alias_keys(val: &Value, command_id: &str) {
+            match val {
+                Value::Object(map) => {
+                    assert!(!map.contains_key("x-aliases"), "command `{command_id}` schema still emits retired `x-aliases`");
+                    assert!(!map.contains_key("x-deprecated-aliases"), "command `{command_id}` schema still emits retired `x-deprecated-aliases`");
+                    map.values().for_each(|v| assert_no_legacy_alias_keys(v, command_id));
+                }
+                Value::Array(items) => items.iter().for_each(|v| assert_no_legacy_alias_keys(v, command_id)),
+                _ => {}
+            }
+        }
+
+        for spec in registry().specs() {
+            let schema = (spec.input_schema)();
+            assert_no_legacy_alias_keys(&schema, spec.id);
+        }
+
+        // All retired wire aliases (including previously Stage-4-retained sheet.createData/sheet.rename)
+        // must fail with BadInput.
+        let mut session = Session::new();
+        ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "rows": 3, "cols": 1 }));
+        ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "mv1", "kind": "multiple_variables", "rows": 2, "cols": 1 }));
+        assert_bad_inputs(
+            &mut session,
+            &[
+                ("sheet.createData", json!({ "sheet_id": "d2", "archetype": "xy", "rows": 3, "cols": 1 })),
+                ("sheet.rename", json!({ "id": "d1", "new_title": "Retired Rename" })),
+                ("table.setCells", json!({ "sheet_id": "d1", "cells": [{ "row": 0, "col": 0, "value": 1.0 }] })),
+                ("table.convertArchetype", json!({ "sheet_id": "d1", "target_kind": "column", "previewOnly": true })),
+                ("graph.create", json!({ "source_sheet_id": "d1" })),
+                ("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "raw": "1.5" })),
+                ("table.importCsv", json!({ "text": "x,y\n1,2\n", "kind": "xy" })),
+                ("table.setCategoricalOrder", json!({ "sheet_id": "mv1", "column": 0, "order": ["A"] })),
+                (
+                    "table.importPlateMap",
+                    json!({ "values": vec![1.0_f64; 96], "template": { "name": "P96", "geometry": "96", "x_title": "Conc", "wells": [{ "kind": "treatment", "group": "Drug", "x": 1.0, "rep": 1 }] } }),
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn canonical_calls_emit_zero_warnings_and_retired_aliases_fail_all_callers() {
+        let mut session = Session::new();
+        let cancel = AtomicBool::new(false);
+
+        let clean = session
+            .execute_with_caller(
+                "sheet.createData",
+                json!({ "sheet_id": "d1", "title": "Dose", "kind": "xy", "rows": 4, "cols": 1 }),
+                Caller::Mcp,
+                &cancel,
+            )
+            .expect("canonical createData");
+        assert!(clean.warnings.is_empty(), "expected zero warnings: {:?}", clean.warnings);
+
+        for (idx, caller) in [Caller::Ui, Caller::Cli, Caller::Mcp, Caller::Control, Caller::Replay].iter().copied().enumerate() {
+            let err = session
+                .execute_with_caller("sheet.rename", json!({ "id": "d1", "new_title": format!("Renamed {idx}") }), caller, &cancel)
+                .expect_err("retired alias must be rejected");
+            assert_eq!(err.code, ErrorCode::BadInput, "caller={caller:?} got {err}");
+        }
+
+        // AUD-02-26: error messages never advertise retired aliases.
+        ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "mv-1", "kind": "multiple_variables", "cols": 2, "rows": 2 }));
+        ok_cmd(&mut session, "layout.create", json!({ "sheet_id": "lay-1" }));
+        for (cmd_id, params, must_contain, forbidden) in [
+            ("table.setCells", json!({ "sheet_id": "d1" }), None, &["`cells`"][..]),
+            ("table.paste", json!({ "sheet_id": "d1" }), None, &["`tsv`", "`grid`"]),
+            ("table.pasteLink", json!({ "target_sheet_id": "d1" }), Some("`source_path`"), &["`path`"]),
+            ("table.importCsv", json!({}), None, &["/`text`", "`csv`/`text`"]),
+            ("table.importPzfx", json!({}), None, &["`xml`/`text`"]),
+            ("layout.addPanel", json!({ "sheet_id": "lay-1", "kind": "text" }), None, &["`text`"]),
+            ("table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "formula": "1 + 1" }), None, &["`column`"]),
+        ] {
+            let msg = err_cmd(&mut session, cmd_id, params).to_string();
+            if let Some(req) = must_contain {
+                assert!(msg.contains(req), "`{cmd_id}` missing `{req}`: {msg}");
+            }
+            for bad in forbidden {
+                assert!(!msg.contains(bad), "`{cmd_id}` advertised retired `{bad}`: {msg}");
+            }
+        }
+    }
+
+    #[test]
+    fn ops_journal_v1_migrates_to_v2_crc_first_replays_cleanly_and_new_appends_write_v2_canonical() {
+        let v1_commands = [
+            json!({ "command_id": "sheet.createData", "params": { "id": "xy1", "name": "Legacy XY", "archetype": "xy", "row_count": 3, "columns": 1, "autoGraph": false } }),
+            json!({ "command_id": "table.setCell", "params": { "sheetId": "xy1", "coordinate": { "row": 0, "column": 0 }, "value": 42.5 } }),
+            json!({ "command_id": "sheet.rename", "params": { "id": "xy1", "new_title": "Migrated XY" } }),
+            json!({ "command_id": "graph.create", "params": { "id": "g1", "source_sheet": "xy1", "kind": "xy" } }),
+        ];
+
+        let mut backend = MemoryJournalBackend::new();
+        for (idx, cmd) in v1_commands.iter().enumerate() {
+            let seq = (idx + 1) as u64;
+            let line = json!({ "format_version": 1, "seq": seq, "crc32": compute_record_crc32(seq, cmd).unwrap(), "command_json": cmd }).to_string();
+            backend.append_journal_line(&line).unwrap();
+        }
+
+        let (mut session, mut journal, report) = Session::open_with_recovery(backend, "r165-test", 10_000, 1_000).expect("open v1 journal");
+        assert!(report.warnings.is_empty() && report.recovered_commands.len() == 4);
+        assert_eq!(report.recovered_commands[2], json!({ "command_id": "sheet.rename", "params": { "sheet_id": "xy1", "title": "Migrated XY" } }));
+        assert_eq!(session.document().data_sheets[0].title, "Migrated XY");
+        assert_eq!(session.document().graph_sheets.len(), 1);
+
+        // Live append with canonical params emits zero warnings AND persists v2 canonical.
+        let cancel = AtomicBool::new(false);
+        let live_out = session
+            .execute_with_caller_and_record(&mut journal, "sheet.rename", json!({ "sheet_id": "xy1", "title": "Updated XY" }), Caller::Cli, &cancel)
+            .expect("live record");
+        assert!(live_out.warnings.is_empty());
+
+        let journal_text = std::str::from_utf8(journal.backend().journal_bytes()).unwrap();
+        let tail_rec = JournalOpRecord::from_json_str(journal_text.lines().last().unwrap()).unwrap();
+        assert_eq!(tail_rec.format_version, CURRENT_JOURNAL_VERSION);
+        assert_eq!(tail_rec.command_json, json!({ "command_id": "sheet.rename", "params": { "sheet_id": "xy1", "title": "Updated XY" } }));
+
+        // Tampered v1 payload fails CRC verification before upgrade.
+        let mut tampered = MemoryJournalBackend::new();
+        let mut bad_cmd = v1_commands[0].clone();
+        bad_cmd["params"]["name"] = json!("Tampered");
+        let orig_crc = compute_record_crc32(1, &v1_commands[0]).unwrap();
+        tampered.append_journal_line(&json!({ "format_version": 1, "seq": 1, "crc32": orig_crc, "command_json": bad_cmd }).to_string()).unwrap();
+        let err = Session::open_with_recovery(tampered, "tampered", 10_000, 1_000).expect_err("tampered v1 must fail CRC");
+        assert!(err.to_string().to_ascii_lowercase().contains("crc") || err.to_string().contains("checksum"), "got: {err}");
+    }
+
+    #[test]
+    fn batch_manifest_v1_normalization_upgrades_commands_to_zero_warning_execution() {
+        let mut manifest = json!({
+            "schema": BATCH_SCHEMA_V1,
+            "inputs": [{ "csv": "data.csv", "sheetId": "raw", "tableKind": "xy", "subcolumnMode": "replicate", "decimalSeparator": "." }],
+            "commands": [
+                { "command": "sheet.createData", "params": { "id": "d1", "name": "Assay", "archetype": "xy", "rows": 4, "cols": 1 } },
+                { "method": "table.setXCells", "params": { "sheetId": "d1", "x": [1.0, 2.0, 3.0] } },
+                { "method": "table.setCells", "params": { "sheetId": "d1", "cells": [{ "row": 0, "column": 0, "value": 2.0 }, { "row": 1, "column": 0, "value": 4.0 }, { "row": 2, "column": 0, "value": 6.0 }] } },
+                { "cmd": "analysis.run", "params": { "id": "fit1", "source_sheet": "d1", "kind": "linear", "deming_model_ii": true } },
+                { "cmd": "graph.create", "params": { "id": "g1", "source_sheet_id": "d1", "kind": "xy" } }
+            ],
+            "exports": [{ "out": "fit.csv", "sheetId": "fit1", "tabIndex": 0, "pdfVersion": "1.7", "ttfFont": "font.ttf" }]
+        });
+
+        assert!(!normalize_batch_manifest_v1_with_warnings(&mut manifest).expect("normalize batch").is_empty());
+
+        let mut session = Session::new();
+        let cancel = AtomicBool::new(false);
+        for cmd_obj in manifest["commands"].as_array().unwrap() {
+            let out = session.execute_with_caller(cmd_obj["cmd"].as_str().unwrap(), cmd_obj["params"].clone(), Caller::Cli, &cancel).unwrap();
+            assert!(out.warnings.is_empty(), "normalized batch emitted warning: {:?}", out.warnings);
+        }
+        assert!(normalize_batch_manifest_v1(&mut manifest).is_ok());
+
+        let mut plate_params = json!({ "sheetId": "plate1", "wells": [{ "type": "blank" }], "template": { "plateGeometry": "wells_96", "roles": [{ "kind": "blank" }] } });
+        let _ = normalize_command_params_in_place("table.importPlateMap", &mut plate_params);
+        assert_eq!(
+            plate_params,
+            json!({ "sheet_id": "plate1", "roles": [{ "role": "blank" }], "template": { "geometry": "wells_96", "wells": [{ "role": "blank" }] } })
+        );
+    }
+}

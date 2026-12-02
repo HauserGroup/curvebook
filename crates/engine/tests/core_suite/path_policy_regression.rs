@@ -393,3 +393,294 @@ fn fit_and_analysis_params_do_not_collide_with_path_keys_under_workdir_or_reject
         assert_eq!(path_err.code, ErrorCode::PathEscape, "{label}: unexpected error {path_err:?}");
     }
 }
+
+mod fifo_and_oversized_file_guards {
+    use crate::common::TempDir;
+    use curvebook_doc::{
+        CellCoord, ErrorCode, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, ProjectDocument, SheetCellRange,
+        SheetId,
+    };
+    use curvebook_engine::{ExternalPathPolicy, Session};
+    use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES};
+    use serde_json::json;
+    use std::fs::{self, File};
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn create_sparse_file(path: &Path, byte_len: u64) -> TestResult {
+        let f = File::create(path)?;
+        f.set_len(byte_len)?;
+        Ok(())
+    }
+
+    fn run_with_timeout<F, T>(timeout: Duration, action: F) -> Result<T, String>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(action());
+        });
+        rx.recv_timeout(timeout).map_err(|err| format!("operation timed out after {timeout:?}: {err}"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r1_x1_03_fifo_and_symlink_to_fifo_rejected_without_blocking() -> TestResult {
+        let dir = TempDir::try_new("fifo")?;
+        let fifo = dir.child("input.csv");
+        let status = Command::new("mkfifo").arg(&fifo).status()?;
+        assert!(status.success(), "mkfifo failed");
+
+        let fifo_link = dir.child("alias.csv");
+        std::os::unix::fs::symlink(&fifo, &fifo_link)?;
+
+        let fifo_str = fifo.display().to_string();
+        let link_str = fifo_link.display().to_string();
+        let timeout = Duration::from_secs(3);
+
+        // 1. Reproducer equivalent: `table.importCsv` on FIFO and symlink-to-FIFO returns promptly with BadInput.
+        for target in [fifo_str.clone(), link_str.clone()] {
+            let p = target.clone();
+            let res = run_with_timeout(timeout, move || {
+                let mut s = Session::new();
+                s.execute("table.importCsv", json!({ "path": p }))
+            });
+            let err = match res {
+                Ok(Err(err)) => err,
+                Ok(Ok(_)) => return Err(format!("expected FIFO import to fail for {target}").into()),
+                Err(msg) => {
+                    if let Ok(f) = fs::OpenOptions::new().write(true).open(&fifo) {
+                        drop(f);
+                    }
+                    return Err(msg.into());
+                }
+            };
+            assert_eq!(err.code, ErrorCode::BadInput, "expected BadInput for FIFO `{target}`, got {err:?}");
+        }
+
+        // 2. Cover remaining engine file-read commands against FIFO blocking.
+        let mut base = Session::from_document(ProjectDocument::new("FIFO Matrix")?);
+        base.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "Column", "rows": 2, "cols": 1 }))?;
+
+        for (cmd, params) in [
+            ("table.importTidyLong", json!({ "path": fifo_str })),
+            ("table.pasteLink", json!({ "target_sheet_id": "d1", "source_path": fifo_str })),
+            ("table.importPzfx", json!({ "path": fifo_str })),
+            ("table.importPrism", json!({ "path": fifo_str })),
+            ("project.open", json!({ "path": fifo_str })),
+            ("project.instantiateTemplate", json!({ "path": fifo_str })),
+        ] {
+            let mut s = base.clone();
+            let c = cmd.to_owned();
+            let res = run_with_timeout(timeout, move || s.execute(&c, params));
+            let err = match res {
+                Ok(Err(err)) => err,
+                Ok(Ok(_)) => return Err(format!("{cmd} on FIFO should have failed").into()),
+                Err(msg) => {
+                    if let Ok(f) = fs::OpenOptions::new().write(true).open(&fifo) {
+                        drop(f);
+                    }
+                    return Err(msg.into());
+                }
+            };
+            assert_eq!(err.code, ErrorCode::BadInput, "{cmd} expected BadInput on FIFO, got {err:?}");
+        }
+
+        // 3. Stored external link pointing to FIFO on `project.recalculate` must fail without blocking.
+        let mut linked_session = Session::from_document(ProjectDocument::new("External Link FIFO")?);
+        linked_session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "Column", "rows": 2, "cols": 1 }))?;
+        let mut doc = linked_session.document().clone();
+        if let Some(ds) = doc.data_sheet_mut(&SheetId::new("d1")) {
+            ds.linked_regions.push(LinkedDataRegion {
+                id: String::from("fifo-link"),
+                spec: ImportLinkSpec {
+                    source: LinkSource::ExternalDelimitedFile { path: fifo_str.clone(), delimiter: ',', decimal_separator: '.' },
+                    filter: ImportFilterSpec::default(),
+                    placement: ImportPlacementSpec::default(),
+                },
+                target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
+                provenance_summary: String::from("fifo link"),
+            });
+        }
+        let res = run_with_timeout(timeout, move || {
+            let mut s = Session::from_document(doc).with_path_policy(ExternalPathPolicy::Unconstrained);
+            s.execute("project.recalculate", json!({ "include_external_links": true }))
+        });
+        let err = match res {
+            Ok(Err(err)) => err,
+            Ok(Ok(_)) => return Err("recalculate on FIFO external link should have failed".into()),
+            Err(msg) => {
+                if let Ok(f) = fs::OpenOptions::new().write(true).open(&fifo) {
+                    drop(f);
+                }
+                return Err(msg.into());
+            }
+        };
+        assert_eq!(err.code, ErrorCode::BadInput);
+
+        // 4. Special devices (/dev/zero, /dev/null) and directories must fail immediately without OOM.
+        let mut s = Session::new();
+        let subdir = dir.child("subdir");
+        fs::create_dir_all(&subdir)?;
+        let dir_err = match s.execute("table.importCsv", json!({ "path": subdir.display().to_string() })) {
+            Ok(_) => return Err("directory import should fail".into()),
+            Err(err) => err,
+        };
+        assert_eq!(dir_err.code, ErrorCode::BadInput);
+
+        let dev_zero = Path::new("/dev/zero");
+        if dev_zero.exists() {
+            let zero_err = match s.execute("table.importCsv", json!({ "path": "/dev/zero" })) {
+                Ok(_) => return Err("/dev/zero import should fail".into()),
+                Err(err) => err,
+            };
+            assert_eq!(zero_err.code, ErrorCode::BadInput);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn r1_x1_03_oversized_files_rejected_before_allocation() -> TestResult {
+        let dir = TempDir::try_new("oversized")?;
+
+        let big_csv = dir.child("oversized.csv");
+        create_sparse_file(&big_csv, (MAX_CSV_FILE_BYTES as u64).saturating_add(1))?;
+        let big_csv_str = big_csv.display().to_string();
+
+        let big_pzfx = dir.child("oversized.pzfx");
+        create_sparse_file(&big_pzfx, (MAX_XML_OPAQUE_BYTES as u64).saturating_add(1))?;
+        let big_pzfx_str = big_pzfx.display().to_string();
+
+        let big_archive = dir.child("oversized.curvebook");
+        create_sparse_file(&big_archive, (MAX_ARCHIVE_FILE_BYTES as u64).saturating_add(1))?;
+        let big_archive_str = big_archive.display().to_string();
+
+        let mut base = Session::from_document(ProjectDocument::new("Oversized Matrix")?);
+        base.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "Column", "rows": 2, "cols": 1 }))?;
+
+        for (cmd, params) in [
+            ("table.importCsv", json!({ "path": big_csv_str })),
+            ("table.importTidyLong", json!({ "path": big_csv_str })),
+            ("table.pasteLink", json!({ "target_sheet_id": "d1", "source_path": big_csv_str })),
+            ("table.importPzfx", json!({ "path": big_pzfx_str })),
+            ("table.importPrism", json!({ "path": big_archive_str })),
+            ("project.open", json!({ "path": big_archive_str })),
+            ("project.instantiateTemplate", json!({ "path": big_archive_str })),
+        ] {
+            let mut s = base.clone();
+            let err = match s.execute(cmd, params) {
+                Ok(_) => return Err(format!("{cmd} on oversized file should have failed").into()),
+                Err(err) => err,
+            };
+            assert_eq!(err.code, ErrorCode::ResourceLimit, "{cmd} expected ResourceLimit, got {err:?}");
+        }
+
+        // Stored ExternalDelimitedFile link pointing to an oversized CSV must reject during recalculate.
+        let mut doc = base.document().clone();
+        if let Some(ds) = doc.data_sheet_mut(&SheetId::new("d1")) {
+            ds.linked_regions.push(LinkedDataRegion {
+                id: String::from("big-link"),
+                spec: ImportLinkSpec {
+                    source: LinkSource::ExternalDelimitedFile { path: big_csv_str, delimiter: ',', decimal_separator: '.' },
+                    filter: ImportFilterSpec::default(),
+                    placement: ImportPlacementSpec::default(),
+                },
+                target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
+                provenance_summary: String::from("oversized link"),
+            });
+        }
+        let mut s = Session::from_document(doc).with_path_policy(ExternalPathPolicy::Unconstrained);
+        let err = match s.execute("project.recalculate", json!({ "include_external_links": true })) {
+            Ok(_) => return Err("recalculate on oversized external link should have failed".into()),
+            Err(err) => err,
+        };
+        assert_eq!(err.code, ErrorCode::ResourceLimit);
+
+        Ok(())
+    }
+}
+
+mod output_file_atomic_policy {
+    use std::error::Error;
+    use std::fs;
+
+    use curvebook_doc::ErrorCode;
+
+    use curvebook_engine::cmd::helpers::write_output_file;
+    use curvebook_engine::{ExternalPathPolicy, Session};
+
+    use crate::common::{TempDir, try_cmd as ok_cmd, try_err_cmd as err_cmd};
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn fa_sec11_09_write_output_file_enforces_policy_and_atomic_writes() -> TestResult {
+        let (dir, outside_dir) = (TempDir::try_new("write-policy")?, TempDir::try_new("write-outside")?);
+        let outside_target = outside_dir.child("escape.txt");
+
+        assert_eq!(
+            write_output_file(&ExternalPathPolicy::RejectExternal, &outside_target.to_string_lossy(), b"nope").expect_err("RejectExternal").code,
+            ErrorCode::PathEscape
+        );
+        assert!(!outside_target.exists());
+
+        let wd_policy = ExternalPathPolicy::workdir(&dir.path)?;
+        assert_eq!(write_output_file(&wd_policy, "../escape.txt", b"nope").expect_err("traversal").code, ErrorCode::PathEscape);
+        write_output_file(&wd_policy, "nested/export.bin", b"atomic-bytes")?;
+        assert_eq!(fs::read(dir.child("nested/export.bin"))?, b"atomic-bytes");
+
+        assert_eq!(write_output_file(&ExternalPathPolicy::Unconstrained, "bad\0name.txt", b"x").expect_err("NUL").code, ErrorCode::BadInput);
+        assert_eq!(write_output_file(&ExternalPathPolicy::Unconstrained, "   ", b"x").expect_err("empty").code, ErrorCode::BadInput);
+
+        let mut sess = Session::new().with_path_policy(ExternalPathPolicy::RejectExternal);
+        ok_cmd(&mut sess, "sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "graph_sheet_id": "g1" }))?;
+        assert_eq!(
+            err_cmd(&mut sess, "export.svg", json!({ "sheet_id": "g1", "path": dir.child("g1.svg").to_string_lossy() }))?.code,
+            ErrorCode::PathEscape
+        );
+        assert!(!dir.child("g1.svg").exists());
+        Ok(())
+    }
+}
+
+mod arbitrary_dir_path_policy {
+    use std::fs;
+
+    use curvebook_engine::Session;
+
+    use crate::common::{TempDir, assert_bad_input, assert_bad_inputs, ok_cmd};
+    use serde_json::json;
+
+    #[test]
+    fn r2_s12_02_path_policy_rejects_arbitrary_directories_without_curvebook_d() {
+        let scratch = TempDir::new("dir-open-save");
+        let plain_dir = scratch.child("plain_folder");
+        fs::create_dir_all(&plain_dir).unwrap();
+
+        let mut session = Session::new();
+        assert_bad_inputs(
+            &mut session,
+            &[("project.open", json!({ "path": plain_dir.to_string_lossy() })), ("project.save", json!({ "path": plain_dir.to_string_lossy() }))],
+        );
+
+        let unpacked_dir = scratch.child("valid_project.curvebook.d");
+        ok_cmd(&mut session, "project.save", json!({ "path": unpacked_dir.to_string_lossy() }));
+        assert!(unpacked_dir.join("manifest.json").exists());
+        let mut reopened = Session::new();
+        ok_cmd(&mut reopened, "project.open", json!({ "path": unpacked_dir.to_string_lossy() }));
+
+        let legacy_dir = scratch.child("legacy_project.lumencraft.d");
+        fs::create_dir_all(&legacy_dir).unwrap();
+        fs::copy(unpacked_dir.join("manifest.json"), legacy_dir.join("manifest.json")).unwrap();
+        assert_bad_input(&mut reopened, "project.open", json!({ "path": legacy_dir.to_string_lossy() }));
+        assert_bad_input(&mut session, "project.save", json!({ "path": legacy_dir.to_string_lossy() }));
+    }
+}

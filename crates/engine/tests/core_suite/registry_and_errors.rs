@@ -615,3 +615,436 @@ fn supports_preview_only_commands_declare_schema_and_leave_document_byte_identic
         assert_eq!(clean.undo_depth(), 0, "`{}` preview_only must push zero undo entries", spec.id);
     }
 }
+
+mod closed_command_schemas {
+
+    use curvebook_doc::{ErrorCode, InfoSheet, ProjectDocument};
+    use curvebook_engine::Session;
+
+    use serde_json::{Value, json};
+
+    fn pointer_of(err: &curvebook_engine::EngineError) -> Option<&str> {
+        err.details.as_ref()?.get("pointer")?.as_str()
+    }
+
+    #[test]
+    fn rv16_closed_command_schemas_and_deserializer_reject_unknown_fields_with_rfc6901_pointers() -> Result<(), Box<dyn std::error::Error>> {
+        let mut doc = ProjectDocument::new("RV-16 Check")?;
+        doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Info")?)?;
+        let mut session = Session::from_document(doc);
+        session.execute("sheet.createData", json!({ "sheet_id": "xy-1", "title": "Dose", "kind": "xy", "cols": 2, "rows": 4 }))?;
+        session.execute("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "xy-1", "kind": "xy" }))?;
+
+        // Closed schemas in project, info, graph, sheet, and table reject misspelled/unknown fields with exact RFC-6901 pointers.
+        let cases: [(&str, Value, &str); 8] = [
+            ("project.new", json!({ "title": "Valid", "titel": "Typo" }), "/titel"),
+            ("project.inspect", json!({ "sheet_id": "xy-1", "verbose": true }), "/verbose"),
+            ("info.setNote", json!({ "sheet_id": "info-1", "text": "ok", "apend": true }), "/apend"),
+            ("graph.setKind", json!({ "sheet_id": "g-1", "kind": "xy", "unknown_flag": 1 }), "/unknown_flag"),
+            ("sheet.createData", json!({ "sheet_id": "xy-2", "kind": "xy", "rowz": 10 }), "/rowz"),
+            ("table.setTitles", json!({ "sheet_id": "xy-1", "x_title": "Time", "bogus_titles": ["Y"] }), "/bogus_titles"),
+            (
+                "table.randomizeGroups",
+                json!({
+                    "n_subjectz": 6,
+                    "seed": 42,
+                    "groups": [{ "label": "Control", "weight": 1 }, { "label": "Treated", "weight": 1 }]
+                }),
+                "/n_subjectz",
+            ),
+            (
+                "graph.setAdditionalTicks",
+                json!({
+                    "sheet_id": "g-1",
+                    "axis": "x",
+                    "ticks": [{ "value": 10.0, "extra_nested": true }]
+                }),
+                "/ticks/0/extra_nested",
+            ),
+        ];
+
+        for (command_id, bad_params, expected_ptr) in cases {
+            let before = session.clone();
+            let err = session.execute(command_id, bad_params).expect_err(&format!("`{command_id}` must reject unknown field at `{expected_ptr}`"));
+            assert_eq!(err.code, ErrorCode::BadInput, "`{command_id}` wrong error code: {err}");
+            assert_eq!(pointer_of(&err), Some(expected_ptr), "`{command_id}` wrong RFC-6901 pointer: {err:?}");
+            assert_eq!(session, before, "`{command_id}` must leave session unchanged on BadInput");
+        }
+
+        // Canonical closed commands (`table.setTitles`) and intentional open patch commands (`graph.setAxes`, `analyze.run`) continue to succeed.
+        session.execute("table.setTitles", json!({ "sheet_id": "xy-1", "x_title": "Dose", "titles": ["Resp A", "Resp B"] }))?;
+        session.execute("graph.setAxes", json!({ "sheet_id": "g-1", "axis": "x", "min": 0.0, "max": 100.0 }))?;
+        session.execute("analyze.run", json!({ "sheet_id": "xy-1" }))?;
+
+        Ok(())
+    }
+}
+
+mod retired_alias_rejection {
+
+    use curvebook_doc::{AnalysisKind, Cell, DataSheet, FitMethod, OneWayMethod, TwoGroupMethod, VariableRole};
+
+    use crate::common::{assert_bad_input, assert_bad_inputs, col_sheet, err_cmd, mv_sheet, ok_cmd, rs, run_cmds, session_with, xy_sheet};
+    use serde_json::json;
+
+    fn make_da02_col(id: &str, cols: usize, rows: usize) -> DataSheet {
+        let data: Vec<(String, Vec<f64>)> =
+            (0..cols).map(|c| (format!("G{c}"), (0..rows).map(|r| 10.0 + (c as f64) * 3.0 + (r as f64) * 0.5).collect())).collect();
+        let refs: Vec<(&str, &[f64])> = data.iter().map(|(n, v)| (n.as_str(), v.as_slice())).collect();
+        col_sheet(id, "Columns", &refs)
+    }
+
+    fn make_dose_xy(id: &str) -> DataSheet {
+        xy_sheet(id, "Dose", "X", &[-9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0, -2.0], &[("Y", &[10.0, 12.0, 22.0, 52.0, 84.0, 96.0, 99.0, 100.0])])
+    }
+
+    fn make_da02_mv(id: &str) -> DataSheet {
+        let t: Vec<Cell> = (0..8).map(|r| Cell::number((r + 1) as f64 * 2.0)).collect();
+        let st: Vec<Cell> = (0..8).map(|r| Cell::number(if r % 2 == 0 { 1.0 } else { 0.0 })).collect();
+        let x1: Vec<Cell> = (0..8).map(|r| Cell::number(5.0 + (r as f64) * 1.3 + if r % 3 == 0 { 0.4 } else { -0.2 })).collect();
+        let grp: Vec<Cell> = (0..8).map(|r| Cell::text(if r < 4 { "A" } else { "B" })).collect();
+        mv_sheet(
+            id,
+            "MV",
+            &[],
+            &[
+                ("Time", Some(VariableRole::Continuous), &t),
+                ("Status", Some(VariableRole::Continuous), &st),
+                ("X1", Some(VariableRole::Continuous), &x1),
+                ("Group", Some(VariableRole::Categorical), &grp),
+            ],
+        )
+    }
+
+    #[test]
+    fn da02_01_retired_aliases_rejected_and_overrides_applied() {
+        let mut session = session_with(
+            "DA-02-01",
+            vec![
+                make_da02_col("col3", 3, 6),
+                col_sheet("pvals", "PValues", &[("P", &[0.001, 0.015, 0.04, 0.2, 0.6])]),
+                make_dose_xy("xy1"),
+                make_da02_mv("mv1"),
+            ],
+        );
+
+        // 1. Pruned retired aliases across analysis families must fail with BadInput instead of silently defaulting.
+        assert_bad_inputs(
+            &mut session,
+            &[
+                ("stats.run", json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "threshold": 0.01 })),
+                ("stats.run", json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "post_hoc": "tukey" })),
+                ("stats.run", json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "multiplicity_method": "tukey" })),
+                ("stats.run", json!({ "source_sheet_id": "pvals", "kind": "pvalue_stack", "alpha": 0.01 })),
+                ("stats.run", json!({ "source_sheet_id": "pvals", "kind": "pvalue_stack", "q": 0.01 })),
+                ("stats.run", json!({ "source_sheet_id": "pvals", "kind": "pvalue_stack", "fdr_q": 0.01 })),
+                ("stats.run", json!({ "source_sheet_id": "pvals", "kind": "pvalue_stack", "pvalue_stack_threshold": 0.01 })),
+                ("stats.run", json!({ "source_sheet_id": "pvals", "kind": "pvalue_stack", "pvalue_stack_method": "bonferroni" })),
+                ("stats.run", json!({ "source_sheet_id": "pvals", "kind": "pvalue_stack", "multiplicity_method": "bonferroni" })),
+                ("stats.run", json!({ "source_sheet_id": "pvals", "kind": "pvalue_stack", "multiplicity": "bonferroni" })),
+                ("stats.run", json!({ "source_sheet_id": "pvals", "kind": "pvalue_stack", "pvalue_stack_column": 0 })),
+                ("stats.run", json!({ "source_sheet_id": "col3", "kind": "one_sample_t", "hypothetical_mean": 5.0 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "unpaired_t", "group_column": 3 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "unpaired_t", "response_column": 2 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "kaplan_meier", "log_rank": false })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "kaplan_meier", "gehan": true })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "kaplan_meier", "time_column": 0 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "kaplan_meier", "status_column": 1 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "kaplan_meier", "group_column": 3 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "cox_ph", "cox_covariate_columns": [2] })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "glm", "glm_family": "linear" })),
+                ("stats.run", json!({ "source_sheet_id": "col3", "kind": "power", "n": 20 })),
+                ("stats.run", json!({ "source_sheet_id": "col3", "kind": "power", "n2": 20 })),
+                ("stats.run", json!({ "source_sheet_id": "col3", "kind": "power", "standardized_effect": 0.5 })),
+                ("stats.run", json!({ "source_sheet_id": "col3", "kind": "power", "df": 2 })),
+                ("stats.run", json!({ "source_sheet_id": "col3", "kind": "power", "anova_groups": 3 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "correlation_matrix", "correlation_all_pairs": true })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "correlation_matrix", "correlation_heatmap": true })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "clustering", "distance_metric": "euclidean" })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "clustering", "linkage_method": "ward" })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "multiple_imputation", "m": 5 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "multiple_imputation", "num_imputations": 5 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "multiple_imputation", "iterations": 5 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "multiple_imputation", "target_column": 0 })),
+                ("stats.run", json!({ "source_sheet_id": "mv1", "kind": "multiple_imputation", "predictors": [2] })),
+                ("fit.run", json!({ "source_sheet_id": "xy1", "kind": "4pl", "fit_method": "rout" })),
+                ("fit.run", json!({ "source_sheet_id": "xy1", "kind": "4pl", "model_comparison": "aicc" })),
+                ("fit.run", json!({ "source_sheet_id": "xy1", "kind": "4pl", "normality_tests": true })),
+                (
+                    "fit.run",
+                    json!({ "source_sheet_id": "xy1", "kind": "4pl", "comparison": "aicc", "alternative_equation_id": "log_agonist_vs_response_3pl", "alternative_model": "3pl" }),
+                ),
+                ("transform.run", json!({ "source_sheet_id": "xy1", "kind": "math", "preset": "log10" })),
+                ("transform.run", json!({ "source_sheet_id": "xy1", "kind": "math", "operation": "log10" })),
+                ("transform.run", json!({ "source_sheet_id": "xy1", "kind": "math", "propagate_error": "delta" })),
+                ("transform.run", json!({ "source_sheet_id": "xy1", "kind": "normalize", "zero": "smallest" })),
+                ("transform.run", json!({ "source_sheet_id": "xy1", "kind": "normalize", "hundred": "largest" })),
+                ("transform.run", json!({ "source_sheet_id": "xy1", "kind": "prune_rows", "step": 2 })),
+                ("transform.run", json!({ "source_sheet_id": "xy1", "kind": "prune_rows", "average_dropped": true })),
+                ("transform.run", json!({ "source_sheet_id": "mv1", "kind": "select_and_transform", "derived": [] })),
+                ("transform.run", json!({ "source_sheet_id": "mv1", "kind": "select_and_transform", "column_formulas": [] })),
+                ("transform.run", json!({ "source_sheet_id": "mv1", "kind": "select_and_transform", "formulas": [] })),
+                ("transform.run", json!({ "source_sheet_id": "xy1", "kind": "simulate", "n_points": 20 })),
+                ("transform.run", json!({ "source_sheet_id": "xy1", "kind": "simulate", "params": { "Top": 100.0 } })),
+                ("transform.run", json!({ "source_sheet_id": "xy1", "kind": "random_sample", "n_samples": 4 })),
+            ],
+        );
+
+        // 2. Nonlinear ROUT Q: both `fdr_q_percent` and `q_percent` apply; conflicts fail.
+        ok_cmd(
+            &mut session,
+            "fit.run",
+            json!({ "sheet_id": "nl-rout", "source_sheet_id": "xy1", "kind": "4pl", "method": "rout", "fdr_q_percent": 5.0 }),
+        );
+        assert!(
+            matches!(rs(&session, "nl-rout").analysis.kind, AnalysisKind::NonlinearRegression(ref nl) if matches!(nl.method, FitMethod::RoutOutlierElimination { fdr_q_percent } if (fdr_q_percent - 5.0).abs() < 1e-12))
+        );
+        ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "nl-rout", "fdr_q_percent": 3.5 }));
+        assert!(
+            matches!(rs(&session, "nl-rout").analysis.kind, AnalysisKind::NonlinearRegression(ref nl) if matches!(nl.method, FitMethod::RoutOutlierElimination { fdr_q_percent } if (fdr_q_percent - 3.5).abs() < 1e-12))
+        );
+        assert_bad_input(&mut session, "analysis.updateParams", json!({ "sheet_id": "nl-rout", "q_percent": 2.0, "fdr_q_percent": 4.0 }));
+
+        // 3. `analysis.updateParams` updates `hypothetical` and `geisser_greenhouse`, rejects retired metadata inside `params`.
+        run_cmds(
+            &mut session,
+            &[
+                ("stats.run", json!({ "sheet_id": "os-t", "source_sheet_id": "col3", "kind": "one_sample_t", "hypothetical": 1.0 })),
+                ("analysis.updateParams", json!({ "sheet_id": "os-t", "hypothetical": 12.5 })),
+                ("stats.run", json!({ "sheet_id": "rm-anova", "source_sheet_id": "col3", "kind": "rm_one_way_anova", "geisser_greenhouse": true })),
+                ("analysis.updateParams", json!({ "sheet_id": "rm-anova", "geisser_greenhouse": false })),
+                ("stats.run", json!({ "sheet_id": "corr-1", "source_sheet_id": "mv1", "kind": "correlation_matrix" })),
+                ("analysis.updateParams", json!({ "sheet_id": "corr-1", "correlation_all_pairs": true, "correlation_heatmap": false })),
+            ],
+        );
+        assert!(
+            matches!(rs(&session, "os-t").analysis.kind, AnalysisKind::TwoGroupComparison(ref tg) if matches!(tg.method, TwoGroupMethod::OneSampleT { hypothetical } if (hypothetical - 12.5).abs() < 1e-12))
+        );
+        assert!(
+            matches!(rs(&session, "rm-anova").analysis.kind, AnalysisKind::OneWayAnova(ref spec) if spec.method == OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        );
+
+        assert_bad_inputs(
+            &mut session,
+            &[
+                ("analysis.updateParams", json!({ "sheet_id": "os-t", "params": { "confidence_level": 90.0 } })),
+                ("analysis.updateParams", json!({ "sheet_id": "os-t", "params": { "custom_title": "X" } })),
+                ("analysis.updateParams", json!({ "sheet_id": "os-t", "params": { "selected_columns": [0] } })),
+                ("analysis.updateParams", json!({ "sheet_id": "os-t", "params": { "columns": [0] } })),
+                ("analysis.updateParams", json!({ "sheet_id": "corr-1", "correlation_heatmap": "yes" })),
+                ("analysis.updateParams", json!({ "sheet_id": "corr-1", "params": { "correlation_heatmap": true } })),
+            ],
+        );
+
+        // 4. Error/remediation text references canonical `source_sheet_id`, never retired `source_sheet`.
+        let missing_res = err_cmd(&mut session, "analysis.run", json!({ "sheet_id": "does-not-exist" }));
+        assert!(missing_res.message().contains("source_sheet_id") && !missing_res.message().contains("`source_sheet`"));
+    }
+}
+
+mod sheet_schemas_closed {
+    use std::error::Error;
+
+    use curvebook_engine::cmd;
+
+    use curvebook_engine::Session;
+
+    use crate::common::{assert_bad_pointer, ds, try_cmd as ok_cmd};
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn fa_sec11_08_all_sheet_schemas_publish_additional_properties_false_and_reject_unknown_keys() -> TestResult {
+        let sheet_specs: Vec<_> = cmd::registry().specs().filter(|s| s.id.starts_with("sheet.")).collect();
+        assert_eq!(sheet_specs.len(), 15);
+        for spec in &sheet_specs {
+            assert_eq!((spec.input_schema)().get("additionalProperties"), Some(&json!(false)), "`{}`", spec.id);
+        }
+
+        let mut session = Session::new();
+        for (c, p) in [
+            ("sheet.createData", json!({ "sheet_id": "s1", "title": "Base", "kind": "xy", "rows": 2, "cols": 1 })),
+            ("table.setCell", json!({ "sheet_id": "s1", "row": 0, "col": 0, "value": 1.0 })),
+            ("table.setCell", json!({ "sheet_id": "s1", "row": 1, "col": 0, "value": 2.0 })),
+            ("sheet.createData", json!({ "sheet_id": "s2", "title": "Second", "kind": "xy", "rows": 2, "cols": 1 })),
+            ("stats.run", json!({ "source_sheet_id": "s1", "sheet_id": "r1", "kind": "descriptive_stats" })),
+        ] {
+            ok_cmd(&mut session, c, p)?;
+        }
+
+        let payloads = [
+            ("sheet.createData", json!({ "sheet_id": "s-new", "bogus": 1 })),
+            ("sheet.rename", json!({ "sheet_id": "s1", "title": "Renamed", "bogus": 1 })),
+            ("sheet.delete", json!({ "sheet_id": "s2", "bogus": 1 })),
+            ("sheet.duplicate", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.duplicateFamily", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.clonePipeline", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.freeze", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.unfreeze", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.reorder", json!({ "sheet_id": "s1", "index": 0, "bogus": 1 })),
+            ("sheet.select", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.extractResultTab", json!({ "result_sheet_id": "r1", "bogus": 1 })),
+            ("sheet.clearOrigin", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.addFloatingNote", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.updateFloatingNote", json!({ "sheet_id": "s1", "note_id": "note-1", "minimized": true, "bogus": 1 })),
+            ("sheet.deleteFloatingNote", json!({ "sheet_id": "s1", "note_id": "note-1", "bogus": 1 })),
+        ];
+        assert_eq!(payloads.len(), sheet_specs.len());
+        for (cmd_id, params) in payloads {
+            assert_bad_pointer(&mut session, cmd_id, params, "/bogus");
+        }
+
+        assert_bad_pointer(&mut session, "sheet.rename", json!({ "id": "s1", "new_title": "Aliased" }), "/sheet_id");
+        let renamed = ok_cmd(&mut session, "sheet.rename", json!({ "sheet_id": "s1", "title": "Canonical" }))?;
+        assert!(renamed.warnings.is_empty() && ds(&session, "s1").title == "Canonical");
+        Ok(())
+    }
+}
+
+mod table_schemas_closed {
+    use curvebook_doc::{Cell, DataSheet, ErrorCode, NestedTable, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+    use curvebook_engine::cmd::table;
+    use std::collections::BTreeSet;
+    use std::error::Error;
+
+    use crate::common::{assert_bad_inputs, col_sheet, mv_sheet, session_with, try_err_cmd as err_cmd};
+    use serde_json::{Value, json};
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    fn seed_xy_sheet(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> Result<DataSheet, Box<dyn Error>> {
+        let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows)?;
+        let subs = y_sub.subcolumn_count();
+        for r in 0..rows {
+            xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+            for c in 0..data_sets {
+                for s in 0..subs {
+                    xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
+                }
+            }
+        }
+        Ok(DataSheet::new(id, title, TableArchetype::Xy(xy))?)
+    }
+
+    #[test]
+    fn fa_sec12_07_all_30_table_schemas_closed_and_flatten_commands_reject_unknown_keys() -> TestResult {
+        let specs = table::specs();
+        assert_eq!(specs.len(), 33);
+        let ids: BTreeSet<&str> = specs
+            .iter()
+            .map(|s| {
+                assert_eq!((s.input_schema)().get("additionalProperties"), Some(&Value::Bool(false)), "`{}`", s.id);
+                s.id
+            })
+            .collect();
+        assert_eq!(ids.len(), 33);
+
+        let mut session = session_with(
+            "SEC12-07",
+            vec![
+                seed_xy_sheet("xy1", "XY", 2, SubcolumnMode::Single, 3)?,
+                mv_sheet(
+                    "mv1",
+                    "MV",
+                    &[],
+                    &[("Group", None, &[Cell::text("A"), Cell::text("B")]), ("Score", None, &[Cell::number(1.0), Cell::number(2.0)])],
+                ),
+                col_sheet("col1", "Col", &[("A", &[]), ("B", &[])]),
+                DataSheet::new("nest1", "Nested", TableArchetype::Nested(NestedTable::new(1, 2, 2)?))?,
+            ],
+        );
+        let probes = [
+            ("table.setCell", json!({ "sheet_id": "col1", "row": 0, "col": 0, "value": 1.0, "bogus": 1 })),
+            ("table.setCells", json!({ "sheet_id": "col1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }], "bogus": 1 })),
+            ("table.setXCells", json!({ "sheet_id": "xy1", "row": 0, "value": 1.0, "bogus": 1 })),
+            ("table.setRowTitles", json!({ "sheet_id": "col1", "row": 0, "title": "R0", "bogus": 1 })),
+            ("table.setGroupTitles", json!({ "sheet_id": "col1", "col": 0, "title": "G0", "bogus": 1 })),
+            ("table.setTitles", json!({ "sheet_id": "col1", "col": 0, "title": "G0", "bogus": 1 })),
+            ("table.setSubcolumnTitles", json!({ "sheet_id": "nest1", "subcol": 0, "title": "S0", "bogus": 1 })),
+            ("table.excludeCells", json!({ "sheet_id": "col1", "row": 0, "col": 0, "bogus": 1 })),
+            ("table.excludeCellsWithReason", json!({ "sheet_id": "col1", "row": 0, "col": 0, "reason_tag": "Outlier", "bogus": 1 })),
+            ("table.exclusionAuditReport", json!({ "sheet_id": "col1", "bogus": 1 })),
+            ("table.clearCells", json!({ "sheet_id": "col1", "all": true, "bogus": 1 })),
+            ("table.paste", json!({ "sheet_id": "col1", "text": "1\n2\n", "bogus": 1 })),
+            ("table.pasteTranspose", json!({ "sheet_id": "col1", "text": "1\n2\n", "bogus": 1 })),
+            ("table.sortRows", json!({ "sheet_id": "col1", "bogus": 1 })),
+            ("table.pasteLink", json!({ "target_sheet_id": "col1", "source_sheet_id": "xy1", "bogus": 1 })),
+            ("table.importCsv", json!({ "csv": "1,2\n3,4\n", "bogus": 1 })),
+            ("table.exportCsv", json!({ "sheet_id": "col1", "bogus": 1 })),
+            ("table.importPrism", json!({ "bytes_base64": "QQ==", "bogus": 1 })),
+            ("table.importPzfx", json!({ "xml": "<xml/>", "bogus": 1 })),
+            ("table.importXlsx", json!({ "bytes_base64": "QQ==", "bogus": 1 })),
+            ("table.setVariableRole", json!({ "sheet_id": "mv1", "col": 1, "role": "continuous", "bogus": 1 })),
+            ("table.recodeLevels", json!({ "sheet_id": "mv1", "col": 0, "mappings": { "A": "Alpha" }, "bogus": 1 })),
+            ("table.setCategoricalOrder", json!({ "sheet_id": "mv1", "col": 0, "order": "alphabetical", "bogus": 1 })),
+            ("table.setCalculatedVariable", json!({ "sheet_id": "mv1", "title": "Calc", "formula": "2", "bogus": 1 })),
+            ("table.unlinkCalculatedVariable", json!({ "sheet_id": "mv1", "col": 1, "bogus": 1 })),
+            ("table.simulateXy", json!({ "row_count": 5, "bogus": 1 })),
+            ("table.convertArchetype", json!({ "sheet_id": "xy1", "target_kind": "Column", "bogus": 1 })),
+            ("table.setSubcolumnMode", json!({ "sheet_id": "xy1", "subcolumn_mode": "raw_replicates", "replicates": 2, "bogus": 1 })),
+            ("table.importPlateMap", json!({ "geometry": 96, "values": vec![1.0; 96], "bogus": 1 })),
+            ("table.importTidyLong", json!({ "headers": ["G", "V"], "rows": [["A", 1.0]], "group_col": "G", "value_col": "V", "bogus": 1 })),
+            ("table.randomizeGroups", json!({ "groups": ["A", "B"], "subject_count": 4, "bogus": 1 })),
+            ("table.randomSampleRows", json!({ "source_sheet_id": "col1", "sample_size": 2, "bogus": 1 })),
+            (
+                "table.simulateDistributions",
+                json!({ "n_rows": 3, "columns": [{ "name": "C", "distribution": "gaussian", "mean": 0.0, "sd": 1.0 }], "bogus": 1 }),
+            ),
+        ];
+        let mut probed = BTreeSet::new();
+        for (cmd_id, payload) in probes {
+            probed.insert(cmd_id);
+            let err = err_cmd(&mut session, cmd_id, payload)?;
+            assert!(err.code == ErrorCode::BadInput && err.to_string().contains("unknown field"), "`{cmd_id}`: {err}");
+        }
+        assert_eq!(probed, ids);
+
+        assert_bad_inputs(
+            &mut session,
+            &[
+                ("table.setCells", json!({ "sheet_id": "col1", "edits": [{ "row": 0, "col": 0, "value": 1.0, "bogus": 1 }] })),
+                ("table.setCells", json!({ "sheet_id": "col1", "rows": [[{ "value": "1.5", "bogus": 1 }]] })),
+                ("table.setXCells", json!({ "sheet_id": "xy1", "edits": [{ "row": 0, "value": 1.0, "bogus": 1 }] })),
+                ("table.setCell", json!({ "sheet_id": "col1", "coord": { "coord": { "row": 0, "col": 0, "bogus": 1 } }, "value": 1.0 })),
+                ("table.paste", json!({ "sheet_id": "col1", "text": "1\n", "filter": { "row_start": 0, "bogus": 1 } })),
+                (
+                    "table.pasteLink",
+                    json!({ "target_sheet_id": "col1", "source_sheet_id": "xy1", "baseline": { "col": 0, "op": "difference", "bogus": 1 } }),
+                ),
+                (
+                    "table.importTidyLong",
+                    json!({ "headers": ["G", "V"], "rows": [["A", 1.0]], "mapping": { "group_col": "G", "value_col": "V", "bogus": 1 } }),
+                ),
+                (
+                    "table.simulateDistributions",
+                    json!({ "n_rows": 3, "columns": [{ "name": "C", "distribution": "gaussian", "mean": 0.0, "sd": 1.0, "bogus": 1 }] }),
+                ),
+            ],
+        );
+        Ok(())
+    }
+}
+
+mod sheet_id_validation {
+    use crate::common::{ok_payload as ok_cmd, try_err_cmd as err_cmd};
+    use curvebook_doc::{ErrorCode, SheetId};
+    use curvebook_engine::Session;
+    use serde_json::json;
+    use std::error::Error;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn rv89_sheet_id_rejects_hook_delimiters_whitespace_control_and_overlong() -> TestResult {
+        let mut session = Session::new();
+        let long_id = "s".repeat(257);
+        for bad_id in ["fit:1", "bad}}id", "bad{{id", "has space", "ctrl\nchar", long_id.as_str()] {
+            let err = err_cmd(&mut session, "sheet.createData", json!({ "sheet_id": bad_id, "kind": "column" }))?;
+            assert_eq!(err.code, ErrorCode::BadInput, "expected BadInput for sheet_id `{bad_id}`");
+        }
+        ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "valid_sheet-1.ok", "kind": "column" }))?;
+        assert!(session.document().data_sheet(&SheetId::new("valid_sheet-1.ok")).is_some());
+        Ok(())
+    }
+}

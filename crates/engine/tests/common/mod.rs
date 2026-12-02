@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use curvebook_doc::{
-    Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, ErrorCode, GraphSheet, GroupedTable, InfoSheet,
-    LayoutSheet, MultipleVariablesTable, ProjectDocument, ResultSheet, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole, XyTable,
+    Cell, CellCoord, CellValue, ColumnDesignHint, ContingencyTable, DataSheet, ErrorCode, GraphSheet, GroupedTable, InfoSheet, LayoutSheet,
+    MultipleVariablesTable, ProjectDocument, ResultSheet, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole,
 };
 use curvebook_engine::{CommandOutcome, EngineError, Session};
-use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::{assert_approx_eq, harness};
 use serde_json::{Value, json};
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -168,85 +168,28 @@ pub fn decode_base64(input: &str) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 pub fn col_sheet_hint(id: &str, title: &str, hint: ColumnDesignHint, cols: &[(&str, &[f64])]) -> DataSheet {
-    let rows = cols.iter().map(|(_, vs)| vs.len()).max().unwrap_or(1).max(1);
-    let mut table = ColumnTable::new(hint, cols.len().max(1), rows).expect("column table");
-    for (ds, (name, vals)) in table.data_sets.iter_mut().zip(cols.iter()) {
-        ds.title = (*name).to_owned();
-        for (row, &v) in ds.cells.iter_mut().zip(vals.iter()) {
-            row[0] = Cell::number(v);
-        }
-    }
-    DataSheet::new(SheetId::new(id), title, TableArchetype::Column(table)).expect("col DataSheet")
+    harness::column_sheet_with_hint(id, title, hint, cols).expect("col DataSheet")
 }
 
 pub fn col_sheet(id: &str, title: &str, cols: &[(&str, &[f64])]) -> DataSheet {
-    col_sheet_hint(id, title, ColumnDesignHint::UnpairedReplicates, cols)
+    harness::column_sheet(id, title, cols).expect("col DataSheet")
 }
 
 pub fn col_sheet_opts(id: &str, title: &str, hint: ColumnDesignHint, cols: &[(&str, &[Option<f64>])]) -> DataSheet {
-    let rows = cols.iter().map(|(_, vs)| vs.len()).max().unwrap_or(1).max(1);
-    let mut table = ColumnTable::new(hint, cols.len().max(1), rows).expect("column table");
-    for (ds, (name, vals)) in table.data_sets.iter_mut().zip(cols.iter()) {
-        ds.title = (*name).to_owned();
-        for (row, &opt) in ds.cells.iter_mut().zip(vals.iter()) {
-            if let Some(v) = opt {
-                row[0] = Cell::number(v);
-            }
-        }
-    }
-    DataSheet::new(SheetId::new(id), title, TableArchetype::Column(table)).expect("col opts DataSheet")
+    harness::column_sheet_opts(id, title, hint, cols).expect("col opts DataSheet")
 }
 
 pub fn xy_sheet(id: &str, title: &str, x_title: &str, xs: &[f64], ys: &[(&str, &[f64])]) -> DataSheet {
-    let rows = xs.len().max(ys.iter().map(|(_, vs)| vs.len()).max().unwrap_or(0)).max(1);
-    let mut table = XyTable::new(SubcolumnMode::Single, ys.len().max(1), rows).expect("xy table");
-    table.x_title = x_title.to_owned();
-    for (i, &x) in xs.iter().enumerate() {
-        table.x_cells[i][0] = Cell::number(x);
-    }
-    for (ds, (name, vals)) in table.data_sets.iter_mut().zip(ys.iter()) {
-        ds.title = (*name).to_owned();
-        for (row, &v) in ds.cells.iter_mut().zip(vals.iter()) {
-            row[0] = Cell::number(v);
-        }
-    }
-    DataSheet::new(SheetId::new(id), title, TableArchetype::Xy(table)).expect("xy DataSheet")
+    harness::xy_sheet(id, title, x_title, xs, ys).expect("xy DataSheet")
 }
 
 pub fn xy_rep_sheet(id: &str, title: &str, x_title: &str, xs: &[f64], ys: &[(&str, &[&[f64]])]) -> DataSheet {
-    let reps = ys.iter().flat_map(|(_, rows)| rows.iter().map(|r| r.len())).max().unwrap_or(1).max(1);
-    let mode = if reps == 1 { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(reps) };
-    let rows = xs.len().max(ys.iter().map(|(_, r)| r.len()).max().unwrap_or(0)).max(1);
-    let mut table = XyTable::new(mode, ys.len().max(1), rows).expect("xy rep table");
-    table.x_title = x_title.to_owned();
-    for (i, &x) in xs.iter().enumerate() {
-        table.x_cells[i][0] = Cell::number(x);
-    }
-    for (ds, (name, ds_rows)) in table.data_sets.iter_mut().zip(ys.iter()) {
-        ds.title = (*name).to_owned();
-        for (r, vals) in ds_rows.iter().enumerate() {
-            for (s, &v) in vals.iter().enumerate() {
-                ds.cells[r][s] = Cell::number(v);
-            }
-        }
-    }
-    DataSheet::new(SheetId::new(id), title, TableArchetype::Xy(table)).expect("xy rep DataSheet")
+    harness::xy_replicates_sheet(id, title, x_title, xs, ys).expect("xy rep DataSheet")
 }
 
 /// Standard 10-point 4PL dose-response XY table (`Y = 10 + 90 / (1 + 10^((-6.5 - X) * 1.1))`, 2 replicates).
 pub fn xy_4pl_sheet(id: &str) -> DataSheet {
-    let xs = [-9.5_f64, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.0];
-    let mut table = XyTable::new(SubcolumnMode::RawReplicates(2), 1, xs.len()).expect("4pl xy");
-    table.x_title = String::from("Log10 Concentration (M)");
-    let ds0 = &mut table.data_sets[0];
-    ds0.title = String::from("Compound A");
-    for ((&x, x_row), row) in xs.iter().zip(table.x_cells.iter_mut()).zip(ds0.cells.iter_mut()) {
-        x_row[0] = Cell::number(x);
-        let y_true = 10.0 + 90.0 / (1.0 + 10.0_f64.powf((-6.5 - x) * 1.1));
-        row[0] = Cell::number(y_true - 0.8);
-        row[1] = Cell::number(y_true + 0.8);
-    }
-    DataSheet::new(SheetId::new(id), "Dose Response", TableArchetype::Xy(table)).expect("4pl DataSheet")
+    harness::xy_4pl_sheet(id).expect("4pl DataSheet")
 }
 
 pub fn grouped_rep_sheet(id: &str, title: &str, row_titles: &[&str], cols: &[(&str, &[&[f64]])]) -> DataSheet {

@@ -436,3 +436,637 @@ fn fit_and_analysis_commands_declare_reads_filesystem_and_checkpoint_wal() -> Re
     assert_eq!(recovered.document().result_sheet(&SheetId::new("res-lin")).ok_or("res-lin")?.analysis.confidence_level.percent(), 99.0);
     Ok(())
 }
+
+mod journal_rollback_and_recovery {
+    use crate::common::TempDir;
+    use curvebook_doc::{CellCoord, ErrorCode, SheetId};
+    use curvebook_engine::Session;
+    use curvebook_format::error::FormatError;
+    use curvebook_format::recovery::{JournalBackend, JournalLimits, JournalLockLease, JournalRecoveryWarning};
+    use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, LOCKFILE_NAME, MemoryJournalBackend, SNAPSHOT_FILE_NAME};
+    use serde_json::{Value, json};
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[derive(Default)]
+    struct SnapshotFailBackend {
+        inner: MemoryJournalBackend,
+        fail_snapshot: bool,
+        snapshot_fail_triggered: bool,
+    }
+
+    impl JournalBackend for SnapshotFailBackend {
+        fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
+            self.inner.acquire_lease(lease, now_epoch_ms)
+        }
+
+        fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
+            self.inner.renew_lease(lease, now_epoch_ms)
+        }
+
+        fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
+            self.inner.release_lease(owner_id)
+        }
+
+        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+            self.inner.read_lease()
+        }
+
+        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+            if self.fail_snapshot {
+                self.snapshot_fail_triggered = true;
+                return Err(FormatError::Io(String::from("injected snapshot write failure")));
+            }
+            self.inner.write_snapshot_atomic(bytes)
+        }
+
+        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
+            if self.fail_snapshot {
+                self.snapshot_fail_triggered = true;
+                return Err(FormatError::Io(String::from("injected snapshot write failure")));
+            }
+            self.inner.write_snapshot_with_seq(bytes, covered_seq)
+        }
+
+        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+            self.inner.read_snapshot()
+        }
+
+        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+            self.inner.read_snapshot_covered_seq()
+        }
+
+        fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
+            self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
+        }
+
+        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+            self.inner.clear_snapshot_covered_seq()
+        }
+
+        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
+            self.inner.append_journal_line(ndjson_line)
+        }
+
+        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+            self.inner.read_journal_bytes()
+        }
+
+        fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
+            self.inner.open_journal_stream(max_bytes)
+        }
+
+        fn take_recovery_warnings(&mut self) -> Vec<JournalRecoveryWarning> {
+            self.inner.take_recovery_warnings()
+        }
+
+        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+            self.inner.replace_journal_bytes_atomic(bytes)
+        }
+
+        fn clear_journal(&mut self) -> Result<(), FormatError> {
+            self.inner.clear_journal()
+        }
+    }
+
+    #[test]
+    fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_lost_lease() -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Simulate `max_records` journal limit: raw `record_command` still enforces `max_records`,
+        // `execute_and_record` auto-checkpoints when healthy (`R1-3`), and if that fallback checkpoint
+        // cannot persist (while the lease remains valid), doc, undo, redo, and dirty stay rolled back.
+        let rec_limits = JournalLimits { max_records: 1, ..JournalLimits::default() };
+        let (mut journal_rec, _) =
+            CrashRecoveryJournal::open_or_recover_with_limits(SnapshotFailBackend::default(), "rv04-max-rec", 30_000, 1_000, rec_limits)?;
+        let mut session_rec = Session::new();
+        session_rec.execute_and_record(
+            &mut journal_rec,
+            "sheet.createData",
+            json!({ "sheet_id": "d1", "title": "Cohort", "kind": "column", "cols": 2, "rows": 3 }),
+        )?;
+        let raw_rec_err = journal_rec
+            .record_command(json!({ "command_id": "table.setCell", "params": { "sheet_id": "d1", "row": 0, "col": 0, "value": 99.5 } }))
+            .expect_err("raw record_command exceeding max_records must fail");
+        assert!(raw_rec_err.to_string().contains("record count exceeds maximum limit"), "unexpected error: {raw_rec_err}");
+        // Healthy `execute_and_record` auto-checkpoints across `max_records` without split-brain (`R1-3`).
+        session_rec.execute_and_record(&mut journal_rec, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 }))?;
+        session_rec.execute_and_record(&mut journal_rec, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 1, "value": 43.0 }))?;
+
+        let before_doc = session_rec.document().clone();
+        let before_undo = session_rec.undo_depth();
+        let before_redo = session_rec.redo_depth();
+        let before_dirty = session_rec.is_dirty();
+
+        // Keep the lease active so `record_command` hits `JournalLimitExceeded` (`max_records`) and
+        // invokes `checkpoint_journal`, which then fails on snapshot persistence.
+        journal_rec.backend_mut().fail_snapshot = true;
+        let err_max_rec = session_rec
+            .execute_and_record(&mut journal_rec, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 99.5 }))
+            .expect_err("exceeding max_records when checkpoint fallback fails must fail execute_and_record");
+        assert!(journal_rec.backend().snapshot_fail_triggered, "JournalLimitExceeded must trigger auto-checkpoint fallback");
+        assert!(
+            err_max_rec.message().contains("injected snapshot write failure"),
+            "expected snapshot write failure after max_records JournalLimitExceeded, got: {err_max_rec}"
+        );
+        assert_eq!(session_rec.document(), &before_doc, "document must roll back on max_records fallback failure");
+        assert_eq!(session_rec.undo_depth(), before_undo, "undo_stack must roll back on max_records fallback failure");
+        assert_eq!(session_rec.redo_depth(), before_redo, "redo_stack must remain unchanged on max_records fallback failure");
+        assert_eq!(session_rec.is_dirty(), before_dirty, "dirty flag must roll back on max_records fallback failure");
+
+        // 2. Simulate `max_bytes` journal limit: raw `record_command` rejects `max_bytes`,
+        // healthy `execute_and_record` auto-checkpoints, and checkpoint failure rolls back atomically.
+        let byte_limits = JournalLimits { max_bytes: 240, ..JournalLimits::default() };
+        let (mut journal_bytes, _) =
+            CrashRecoveryJournal::open_or_recover_with_limits(SnapshotFailBackend::default(), "rv04-max-bytes", 30_000, 1_000, byte_limits)?;
+        let mut session_bytes = Session::new();
+        session_bytes.execute_and_record(&mut journal_bytes, "project.new", json!({ "title": "A" }))?;
+        let raw_bytes_err = journal_bytes
+            .record_command(json!({
+                "command_id": "sheet.createData",
+                "params": { "sheet_id": "d-overflow", "title": "Overflowing Journal Budget", "kind": "xy", "cols": 2, "rows": 4 }
+            }))
+            .expect_err("raw record_command exceeding max_bytes must fail");
+        assert!(raw_bytes_err.to_string().contains("exceeds maximum replay limit"), "unexpected error: {raw_bytes_err}");
+
+        session_bytes.set_file_path(Some(PathBuf::from("clean-baseline.curvebook")), true);
+        assert!(!session_bytes.is_dirty());
+        let snap_doc = session_bytes.document().clone();
+        let snap_undo = session_bytes.undo_depth();
+
+        // Keep the lease active so `record_command` hits `JournalLimitExceeded` (`max_bytes`) and
+        // invokes `checkpoint_journal`, which then fails on snapshot persistence.
+        journal_bytes.backend_mut().fail_snapshot = true;
+        let err_max_bytes = session_bytes
+            .execute_and_record(
+                &mut journal_bytes,
+                "sheet.createData",
+                json!({ "sheet_id": "d-overflow", "title": "Overflowing Journal Budget", "kind": "xy", "cols": 2, "rows": 4 }),
+            )
+            .expect_err("exceeding max_bytes when checkpoint fallback fails must fail execute_and_record");
+        assert!(journal_bytes.backend().snapshot_fail_triggered, "max_bytes JournalLimitExceeded must trigger auto-checkpoint fallback");
+        assert!(
+            err_max_bytes.message().contains("injected snapshot write failure"),
+            "expected snapshot write failure after max_bytes JournalLimitExceeded, got: {err_max_bytes}"
+        );
+        assert_eq!(session_bytes.document(), &snap_doc, "document must roll back on max_bytes fallback failure");
+        assert_eq!(session_bytes.undo_depth(), snap_undo, "undo_stack must roll back on max_bytes fallback failure");
+        assert!(!session_bytes.is_dirty(), "clean session must stay clean when journal append fails");
+        assert_eq!(session_bytes.file_path(), Some(PathBuf::from("clean-baseline.curvebook").as_path()));
+
+        // 3. Simulate lost lease across normal mutation, `project.new` (`file_path` clear), `edit.undo`, and `edit.redo`.
+        let (mut session_lease, mut journal_lease, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "rv04-lease", 30_000, 1_000)?;
+        session_lease.execute_and_record(
+            &mut journal_lease,
+            "sheet.createData",
+            json!({ "sheet_id": "d1", "title": "Dose", "kind": "column", "cols": 2, "rows": 2 }),
+        )?;
+        session_lease.execute_and_record(&mut journal_lease, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 12.0 }))?;
+        session_lease.execute_and_record(&mut journal_lease, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 24.0 }))?;
+        session_lease.execute_and_record(&mut journal_lease, "edit.undo", json!({}))?;
+        session_lease.set_file_path(Some(PathBuf::from("study.curvebook")), true);
+        assert!(!session_lease.is_dirty());
+
+        // At this point cell (0,0) == 12.0, undo_depth == 2, redo_depth == 1, dirty == false, file_path == Some("study.curvebook").
+        assert_eq!(
+            session_lease.document().data_sheet(&SheetId::new("d1")).and_then(|ds| ds.cell(CellCoord::new(0, 0, 0))).and_then(|c| c.active_number()),
+            Some(12.0)
+        );
+        assert_eq!(session_lease.undo_depth(), 2);
+        assert_eq!(session_lease.redo_depth(), 1);
+        let frozen_session = session_lease.clone();
+
+        // Drop the backend lease to force every subsequent journal append/checkpoint to fail.
+        journal_lease.backend_mut().set_lock_lease(None);
+
+        session_lease
+            .execute_and_record(&mut journal_lease, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 99.0 }))
+            .expect_err("normal mutation with lost lease must fail");
+        assert_eq!(session_lease, frozen_session, "failed journal append must preserve doc, undo_stack, redo_stack, dirty, and file_path");
+
+        session_lease
+            .execute_and_record(&mut journal_lease, "project.new", json!({ "title": "Clobbered" }))
+            .expect_err("project.new with lost lease must fail");
+        assert_eq!(session_lease, frozen_session, "failed project.new journal append must roll back file_path and document");
+
+        session_lease.execute_and_record(&mut journal_lease, "edit.undo", json!({})).expect_err("edit.undo checkpoint with lost lease must fail");
+        assert_eq!(session_lease, frozen_session, "failed edit.undo checkpoint must restore popped undo entry and redo_stack");
+
+        session_lease.execute_and_record(&mut journal_lease, "edit.redo", json!({})).expect_err("edit.redo checkpoint with lost lease must fail");
+        assert_eq!(session_lease, frozen_session, "failed edit.redo checkpoint must restore popped redo entry and undo_stack");
+
+        Ok(())
+    }
+
+    #[test]
+    fn rv05_open_with_recovery_releases_lock_on_replay_or_snapshot_failure_and_supports_best_effort() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::try_new("rv05-replay")?;
+
+        // Seed a valid WAL command (seq 1) followed by a malformed entry missing `command_id` (seq 2), then crash after short TTL.
+        {
+            let backend = DirectoryJournalBackend::open_dir(&dir.path)?;
+            let (mut writer, _) = CrashRecoveryJournal::open_or_recover(backend, "initial-writer", 100, 1_000)?;
+            writer.record_command(json!({
+                "command_id": "sheet.createData",
+                "params": { "sheet_id": "d1", "title": "Salvaged Sheet", "kind": "column", "cols": 2, "rows": 3 }
+            }))?;
+            writer.record_command(json!({ "params": { "orphan": true } }))?;
+            let _ = writer.abandon();
+        }
+
+        // Strict `open_dir_with_recovery` with a 60s TTL must fail on seq 2 AND immediately release `curvebook.lock`.
+        let missing_id_err = Session::open_dir_with_recovery(&dir.path, "strict-reader-1", 60_000, 5_000)
+            .err()
+            .ok_or("strict recovery must reject journal record missing command_id")?;
+        assert!(missing_id_err.message().contains("missing `command_id`"), "unexpected error: {missing_id_err}");
+        assert_eq!(missing_id_err.details.as_ref().and_then(|d| d.get("seq")).and_then(Value::as_u64), Some(2));
+        assert_eq!(missing_id_err.details.as_ref().and_then(|d| d.get("replay_index")).and_then(Value::as_u64), Some(1));
+        assert!(missing_id_err.remediation.as_deref().is_some_and(|r| r.contains("open_with_best_effort_recovery")));
+        assert!(!dir.path.join(LOCKFILE_NAME).exists(), "curvebook.lock must be released when strict recovery fails");
+
+        // Because `curvebook.lock` was released (not leaked with a 60s TTL!), another writer at t = 5_001ms can open immediately
+        // and append a second failing record (an unknown command at seq 3) to test command-execution failure cleanup too.
+        {
+            let backend = DirectoryJournalBackend::open_dir(&dir.path)?;
+            let (mut writer2, _) = CrashRecoveryJournal::open_or_recover(backend, "writer-after-fail", 100, 5_001)?;
+            writer2.record_command(json!({
+                "command_id": "nonexistent.command",
+                "params": {}
+            }))?;
+            let _ = writer2.abandon();
+        }
+
+        // Strict recovery also releases `curvebook.lock` when command execution itself fails during replay.
+        let dir_cmd_fail = TempDir::try_new("rv05-cmd-fail")?;
+        {
+            let backend = DirectoryJournalBackend::open_dir(&dir_cmd_fail.path)?;
+            let (mut writer, _) = CrashRecoveryJournal::open_or_recover(backend, "cmd-writer", 100, 1_000)?;
+            writer.record_command(json!({ "command_id": "nonexistent.command", "params": {} }))?;
+            let _ = writer.abandon();
+        }
+        let cmd_err = Session::open_dir_with_recovery(&dir_cmd_fail.path, "strict-reader-2", 60_000, 5_000)
+            .err()
+            .ok_or("strict recovery must fail on unknown command")?;
+        assert_eq!(cmd_err.code, ErrorCode::NotFound);
+        assert_eq!(cmd_err.details.as_ref().and_then(|d| d.get("seq")).and_then(Value::as_u64), Some(1));
+        assert_eq!(cmd_err.details.as_ref().and_then(|d| d.get("command_id")).and_then(Value::as_str), Some("nonexistent.command"));
+        assert!(!dir_cmd_fail.path.join(LOCKFILE_NAME).exists(), "curvebook.lock must be released when command replay fails");
+
+        // Corrupt baseline snapshot also releases `curvebook.lock`.
+        let dir_bad_snap = TempDir::try_new("rv05-bad-snap")?;
+        fs::write(dir_bad_snap.path.join(SNAPSHOT_FILE_NAME), b"not-a-valid-curvebook-archive")?;
+        let _snap_err = Session::open_dir_with_recovery(&dir_bad_snap.path, "strict-snap-reader", 60_000, 5_000)
+            .err()
+            .ok_or("corrupt snapshot must fail recovery")?;
+        assert!(!dir_bad_snap.path.join(LOCKFILE_NAME).exists(), "curvebook.lock must be released when snapshot open fails");
+
+        // Opt-in `open_dir_with_best_effort_recovery` salvages `d1` (seq 1), skips seq 2 & seq 3 with warnings, and holds the lease cleanly.
+        let (mut salvaged, salvaged_journal, report) = Session::open_dir_with_best_effort_recovery(&dir.path, "salvage-reader", 60_000, 6_000)?;
+        assert!(salvaged.document().data_sheet(&SheetId::new("d1")).is_some(), "intact command seq 1 must be salvaged");
+        let skip_warnings: Vec<_> = report.warnings.iter().filter(|w| w.kind == "skipped_unreplayable_command").collect();
+        assert_eq!(skip_warnings.len(), 2, "expected warnings for both unreplayable records, got: {:?}", report.warnings);
+        assert!(dir.path.join(LOCKFILE_NAME).exists(), "active salvage session must retain curvebook.lock");
+        salvaged.close_journal_cleanly(salvaged_journal)?;
+        assert!(!dir.path.join(LOCKFILE_NAME).exists(), "close_journal_cleanly releases curvebook.lock");
+
+        Ok(())
+    }
+}
+
+mod session_file_path_lifecycle {
+
+    use crate::common::TempDir;
+    use curvebook_engine::Session;
+    use serde_json::{Value, json};
+
+    type TestResult = Result<(), String>;
+
+    #[test]
+    fn r1_s12_03_wholesale_document_replacements_clear_or_update_session_file_path() -> TestResult {
+        let dir = TempDir::try_new("file-path")?;
+        let path_a = dir.path().join("project_a.curvebook");
+        let path_b = dir.path().join("project_b.curvebook");
+        let path_tpl = dir.path().join("plate.cbtemplate");
+
+        let mut builder = Session::new();
+        builder
+            .execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Plate A", "kind": "Column", "rows": 2, "cols": 1 }))
+            .map_err(|e| e.to_string())?;
+        builder
+            .execute("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 99.0 }] }))
+            .map_err(|e| e.to_string())?;
+        let save_a = builder.execute("project.save", json!({ "path": path_a.to_string_lossy(), "return_bytes": true })).map_err(|e| e.to_string())?;
+        let bytes_b64 = save_a
+            .payload
+            .get("bytes_base64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| String::from("missing bytes_base64 from project.save"))?
+            .to_owned();
+        builder.execute("project.saveTemplate", json!({ "path": path_tpl.to_string_lossy() })).map_err(|e| e.to_string())?;
+        builder.execute("project.save", json!({ "path": path_b.to_string_lossy() })).map_err(|e| e.to_string())?;
+
+        let mut session = Session::new();
+        session.execute("project.open", json!({ "path": path_a.to_string_lossy() })).map_err(|e| e.to_string())?;
+        if session.file_path() != Some(path_a.as_path()) {
+            return Err(format!("expected file_path {:?} after project.open, got {:?}", path_a, session.file_path()));
+        }
+
+        // `project.new` clears file_path.
+        session.execute("project.new", json!({ "title": "Fresh" })).map_err(|e| e.to_string())?;
+        if session.file_path().is_some() {
+            return Err(format!("expected file_path None after project.new, got {:?}", session.file_path()));
+        }
+
+        // `project.open` by path sets file_path to the newly opened path.
+        session.execute("project.open", json!({ "path": path_b.to_string_lossy() })).map_err(|e| e.to_string())?;
+        if session.file_path() != Some(path_b.as_path()) {
+            return Err(format!("expected file_path {:?} after second project.open, got {:?}", path_b, session.file_path()));
+        }
+
+        // Failed `project.open` rolls back file_path cleanly.
+        let nonexistent = dir.path().join("missing.curvebook");
+        if session.execute("project.open", json!({ "path": nonexistent.to_string_lossy() })).is_ok() {
+            return Err(String::from("expected missing project.open to fail"));
+        }
+        if session.file_path() != Some(path_b.as_path()) {
+            return Err(format!("expected file_path preserved after failed open, got {:?}", session.file_path()));
+        }
+
+        // `file.new` clears file_path.
+        session.execute("file.new", json!({ "title": "File New" })).map_err(|e| e.to_string())?;
+        if session.file_path().is_some() {
+            return Err(format!("expected file_path None after file.new, got {:?}", session.file_path()));
+        }
+
+        // `project.open { bytes_base64 }` clears any prior file_path.
+        session.execute("project.open", json!({ "path": path_a.to_string_lossy() })).map_err(|e| e.to_string())?;
+        session.execute("project.open", json!({ "bytes_base64": bytes_b64 })).map_err(|e| e.to_string())?;
+        if session.file_path().is_some() {
+            return Err(format!("expected file_path None after project.open bytes_base64, got {:?}", session.file_path()));
+        }
+
+        // `project.instantiateTemplate` clears any prior file_path.
+        session.execute("project.open", json!({ "path": path_a.to_string_lossy() })).map_err(|e| e.to_string())?;
+        session
+            .execute("project.instantiateTemplate", json!({ "path": path_tpl.to_string_lossy(), "title": "From Template" }))
+            .map_err(|e| e.to_string())?;
+        if session.file_path().is_some() {
+            return Err(format!("expected file_path None after project.instantiateTemplate, got {:?}", session.file_path()));
+        }
+
+        // `table.importPzfx` with `merge: false` replaces the document -> clears file_path.
+        // With `merge: true` -> merges into current document and keeps file_path.
+        let pzfx_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <PrismFile>
+      <Table Sequence="tbl-xml" TableType="OneWay">
+        <Title>Cytokine</Title>
+        <YColumn Width="80" Subcolumns="1"><Title>Ctrl</Title><Subcolumn><d>11.0</d></Subcolumn></YColumn>
+      </Table>
+    </PrismFile>"#;
+
+        session.execute("project.open", json!({ "path": path_a.to_string_lossy() })).map_err(|e| e.to_string())?;
+        session.execute("table.importPzfx", json!({ "xml": pzfx_xml, "merge": true })).map_err(|e| e.to_string())?;
+        if session.file_path() != Some(path_a.as_path()) {
+            return Err(format!("expected file_path preserved on merge=true importPzfx, got {:?}", session.file_path()));
+        }
+
+        session.execute("table.importPzfx", json!({ "xml": pzfx_xml, "merge": false })).map_err(|e| e.to_string())?;
+        if session.file_path().is_some() {
+            return Err(format!("expected file_path None on merge=false importPzfx, got {:?}", session.file_path()));
+        }
+
+        Ok(())
+    }
+}
+
+mod undo_open_file_path {
+    use crate::common::{TempDir, ok_payload as ok_cmd, try_err_cmd as err_cmd};
+    use curvebook_doc::{ErrorCode, ProjectDocument};
+    use curvebook_engine::Session;
+    use serde_json::json;
+    use std::error::Error;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn audit_75_undo_open_restores_matching_file_path() -> TestResult {
+        let dir = TempDir::try_new("audit-75")?;
+        let (path_a, path_b) = (dir.child("study_a.curvebook"), dir.child("study_b.curvebook"));
+
+        for (title, sid, path) in [("Project A", "sheet-a", &path_a), ("Project B", "sheet-b", &path_b)] {
+            let mut s = Session::from_document(ProjectDocument::new(title)?);
+            assert!(!s.is_dirty());
+            ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": sid, "title": title, "kind": "Column" }))?;
+            assert!(s.is_dirty());
+            ok_cmd(&mut s, "project.save", json!({ "path": path.to_string_lossy() }))?;
+            assert!(!s.is_dirty());
+        }
+        let bytes_b_before = std::fs::read(&path_b)?;
+
+        let mut session = Session::new();
+        ok_cmd(&mut session, "project.open", json!({ "path": path_a.to_string_lossy() }))?;
+        assert!(!session.is_dirty() && session.file_path() == Some(path_a.as_path()));
+
+        ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "temp-dirty", "title": "Temp", "kind": "Column" }))?;
+        assert!(session.is_dirty());
+        assert_eq!(
+            err_cmd(&mut session, "project.open", json!({ "path": dir.child("missing.curvebook").to_string_lossy() }))?.code,
+            ErrorCode::IoError
+        );
+        assert!(session.is_dirty());
+
+        ok_cmd(&mut session, "project.open", json!({ "path": path_b.to_string_lossy() }))?;
+        assert!(!session.is_dirty() && session.document().title == "Project B" && session.file_path() == Some(path_b.as_path()));
+
+        assert!(session.undo()? && session.is_dirty() && session.document().title == "Project A" && session.file_path() == Some(path_a.as_path()));
+        let target_save = session.file_path().ok_or("restored file_path")?.to_path_buf();
+        ok_cmd(&mut session, "project.save", json!({ "path": target_save.to_string_lossy() }))?;
+        assert!(!session.is_dirty() && std::fs::read(&path_b)? == bytes_b_before);
+
+        assert!(session.redo()? && session.is_dirty() && session.document().title == "Project B" && session.file_path() == Some(path_b.as_path()));
+        ok_cmd(&mut session, "project.save", json!({ "path": path_b.to_string_lossy() }))?;
+        assert!(!session.is_dirty());
+        Ok(())
+    }
+}
+
+mod dirty_state_and_checkpoint_parity {
+    use curvebook_doc::{CURRENT_SCHEMA_VERSION, ErrorCode};
+    use std::error::Error;
+    use std::fs;
+    use std::thread;
+    use std::time::Duration;
+
+    use crate::common::{TempDir, try_cmd as ok_cmd, try_err_cmd as err_cmd};
+    use curvebook_engine::Session;
+    use curvebook_format::MemoryJournalBackend;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn fa_sec11_04a_project_open_and_save_dirty_state_parity() -> TestResult {
+        let dir = TempDir::try_new("dirty-parity")?;
+        let (archive_path, unpacked_dir, future_path) = (dir.child("study.curvebook"), dir.child("study.curvebook.d"), dir.child("future.curvebook"));
+
+        let mut w = curvebook_format::zip::ZipWriter::new();
+        let fv = u64::from(CURRENT_SCHEMA_VERSION) + 1;
+        w.add_file(
+            "manifest.json",
+            format!(r#"{{"format":"curvebook-archive","schema_version":{fv},"kind":"project","title":"Future","document_crc32":0,"sheets":[]}}"#)
+                .into_bytes(),
+        )?;
+        w.add_file("document.json", format!(r#"{{"schema_version":{fv},"title":"Future"}}"#).into_bytes())?;
+        fs::write(&future_path, w.finish()?)?;
+
+        let mut session = Session::new();
+        ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d1", "title": "Assay", "kind": "xy", "rows": 3, "cols": 1 }))?;
+        assert!(session.is_dirty() && session.file_path().is_none());
+
+        let mem_save = ok_cmd(&mut session, "project.save", json!({ "return_bytes": true }))?;
+        assert!(!mem_save.mutated && session.is_dirty() && session.file_path().is_none());
+        let b64 = mem_save.payload["bytes_base64"].as_str().ok_or("b64")?.to_owned();
+
+        assert_eq!(err_cmd(&mut session, "project.save", json!({ "path": future_path.to_string_lossy() }))?.code, ErrorCode::UnsupportedVersion);
+        assert!(session.is_dirty() && session.file_path().is_none());
+
+        let undo_before = session.undo_depth();
+        let saved = ok_cmd(&mut session, "project.save", json!({ "path": archive_path.to_string_lossy() }))?;
+        assert!(!saved.mutated && !session.is_dirty() && session.file_path() == Some(archive_path.as_path()) && session.undo_depth() == undo_before);
+
+        ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 9.5 }))?;
+        assert!(session.is_dirty());
+        ok_cmd(&mut session, "project.save", json!({ "path": unpacked_dir.to_string_lossy(), "unpacked": true }))?;
+        assert!(!session.is_dirty() && session.file_path() == Some(unpacked_dir.as_path()));
+
+        let mut reopened = Session::new();
+        ok_cmd(&mut reopened, "sheet.createData", json!({ "sheet_id": "scratch" }))?;
+        let opened = ok_cmd(&mut reopened, "project.open", json!({ "path": archive_path.to_string_lossy() }))?;
+        assert!(opened.mutated && !reopened.is_dirty() && reopened.file_path() == Some(archive_path.as_path()));
+        ok_cmd(&mut reopened, "project.open", json!({ "path": unpacked_dir.to_string_lossy() }))?;
+        assert!(!reopened.is_dirty() && reopened.file_path() == Some(unpacked_dir.as_path()));
+        ok_cmd(&mut reopened, "project.open", json!({ "bytes_base64": b64 }))?;
+        assert!(reopened.is_dirty() && reopened.file_path().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn fa_sec11_04b_project_open_error_and_wal_rollback_preserve_before_dirty() -> TestResult {
+        let dir = TempDir::try_new("dirty-rollback")?;
+        let (archive_path, unpacked_dir) = (dir.child("study.curvebook"), dir.child("study.curvebook.d"));
+        let mut seed = Session::new();
+        ok_cmd(&mut seed, "sheet.createData", json!({ "sheet_id": "d1", "title": "Assay", "kind": "xy", "rows": 2, "cols": 1 }))?;
+        ok_cmd(&mut seed, "project.save", json!({ "path": archive_path.to_string_lossy() }))?;
+        ok_cmd(&mut seed, "project.save", json!({ "path": unpacked_dir.to_string_lossy(), "unpacked": true }))?;
+
+        let mut reopened = Session::new();
+        ok_cmd(&mut reopened, "project.open", json!({ "path": archive_path.to_string_lossy() }))?;
+        let _ = err_cmd(&mut reopened, "project.open", json!({ "path": dir.child("missing.curvebook").to_string_lossy() }))?;
+        assert!(!reopened.is_dirty() && reopened.file_path() == Some(archive_path.as_path()));
+
+        let (mut wal_sess, mut journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "dirty-wal", 30_000, 1_000)?;
+        wal_sess.execute_and_record(&mut journal, "project.open", json!({ "path": archive_path.to_string_lossy() }))?;
+        ok_cmd(&mut wal_sess, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 }))?;
+        journal.backend_mut().set_lock_lease(None);
+        assert_eq!(
+            wal_sess
+                .execute_and_record(&mut journal, "project.open", json!({ "path": unpacked_dir.to_string_lossy() }))
+                .expect_err("lost lease")
+                .code,
+            ErrorCode::IoError
+        );
+        assert!(wal_sess.is_dirty() && wal_sess.file_path() == Some(archive_path.as_path()));
+        Ok(())
+    }
+
+    #[test]
+    fn fa_sec11_05_create_checkpoint_wal_checkpoint_and_replay_parity() -> TestResult {
+        assert!(Session::command_requires_wal_checkpoint("project.createCheckpoint"));
+        let (mut live, mut journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "cp-live", 30_000, 1_000)?;
+        for (cmd_id, params) in [
+            ("sheet.createData", json!({ "sheet_id": "d1", "title": "Dose", "kind": "xy", "rows": 2, "cols": 1 })),
+            ("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 })),
+            ("project.createCheckpoint", json!({ "name": "Baseline" })),
+            ("table.setCell", json!({ "sheet_id": "d1", "row": 1, "col": 0, "value": 20.0 })),
+        ] {
+            live.execute_and_record(&mut journal, cmd_id, params)?;
+        }
+        thread::sleep(Duration::from_millis(1_150));
+        let (replayed, _, _) = Session::open_with_recovery(journal.abandon(), "cp-recover", 30_000, 40_000)?;
+        assert_eq!(live.document(), replayed.document());
+        Ok(())
+    }
+}
+
+mod checkpoint_caps_and_undo_budget {
+
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, CellCoord, ProjectDocument, ResultSheet, SheetId};
+
+    use curvebook_engine::{ErrorCode, Session};
+
+    use crate::common::{col_sheet, ok_cmd, session_with};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn r2_s07_05_checkpoint_validation_caps_cycles_and_undo_byte_budget() {
+        let mut session = session_with(
+            "Checkpoints Budget",
+            vec![col_sheet("col-cp", "Data", &[("A", &(0..10).map(|r| r as f64).collect::<Vec<_>>()), ("B", &[])])],
+        );
+
+        // 1. Nested checkpoints stripped & corrupt/cyclic snapshots rejected safely.
+        ok_cmd(&mut session, "project.createCheckpoint", json!({ "name": "cp-valid" }));
+        let snap_val: Value = serde_json::from_str(&session.document().checkpoints[0].snapshot_json).unwrap();
+        assert!(snap_val.get("checkpoints").is_none_or(|c| c.as_array().is_none_or(Vec::is_empty)));
+
+        let push_cp = |base: &ProjectDocument, id: &str, name: &str, snap: String| {
+            let mut d = base.clone();
+            d.checkpoints.push(curvebook_doc::NamedCheckpoint {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                note: String::new(),
+                created_utc: String::from("unix:100"),
+                snapshot_json: snap,
+            });
+            Session::from_document(d)
+        };
+        let mut bad_sess = push_cp(session.document(), "cp-corrupt", "Corrupt", json!({ "schema_version": 9999 }).to_string());
+        let err = bad_sess.execute("project.restoreCheckpoint", json!({ "id": "cp-corrupt" })).unwrap_err();
+        assert!(
+            matches!(err.code, ErrorCode::UnsupportedVersion | ErrorCode::BadInput | ErrorCode::CorruptData)
+                && bad_sess.document().checkpoints.len() == 2
+        );
+
+        let mut cyclic_snap = serde_json::to_value(session.document()).unwrap();
+        cyclic_snap["result_sheets"] =
+            json!([ResultSheet::new(AnalysisSpec::new("cyc-res", "cyc-res", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap()]);
+        let mut cyc_sess = push_cp(session.document(), "cp-cyc", "Cyclic", cyclic_snap.to_string());
+        assert_eq!(cyc_sess.execute("project.restoreCheckpoint", json!({ "id": "cp-cyc" })).unwrap_err().code, ErrorCode::CycleDetected);
+
+        // 2. Enforce MAX_CHECKPOINTS_PER_PROJECT = 32 cap.
+        let mut cap_sess = Session::from_document(ProjectDocument::new("CapTest").unwrap());
+        for i in 0..32 {
+            ok_cmd(&mut cap_sess, "project.createCheckpoint", json!({ "name": format!("cp-{i}") }));
+        }
+        assert_eq!(cap_sess.execute("project.createCheckpoint", json!({ "name": "cp-overflow" })).unwrap_err().code, ErrorCode::ResourceLimit);
+
+        // 3. Undo byte budget (~16 MiB) evicts old bloated snapshots cleanly without OOM.
+        let mut big_doc = ProjectDocument::new("UndoBytes").unwrap();
+        big_doc.add_data_sheet(col_sheet("d-big", "Big", &[("A", &[1.0; 20])])).unwrap();
+        let mut pad_doc = big_doc.clone();
+        pad_doc.data_sheet_mut(&SheetId::new("d-big")).unwrap().set_cell(CellCoord::new(1, 0, 0), Cell::text("x".repeat(2 * 1024 * 1024))).unwrap();
+        let big_payload = serde_json::to_string(&pad_doc).unwrap();
+        for i in 0..3 {
+            big_doc.checkpoints.push(curvebook_doc::NamedCheckpoint {
+                id: format!("pad-{i}"),
+                name: format!("Pad {i}"),
+                note: String::new(),
+                created_utc: String::from("unix:1"),
+                snapshot_json: big_payload.clone(),
+            });
+        }
+        let mut undo_sess = Session::from_document(big_doc);
+        for r in 0..5 {
+            ok_cmd(&mut undo_sess, "table.setCell", json!({ "sheet_id": "d-big", "row": 0, "col": 0, "value": r as f64 + 2.0 }));
+        }
+        assert!((1..=3).contains(&undo_sess.undo_depth()), "unexpected undo_depth={}", undo_sess.undo_depth());
+    }
+}

@@ -570,3 +570,217 @@ fn w3a_checkpoint_restore_and_merge_isolation_and_truncation() {
         }
     );
 }
+
+mod merge_id_collision_remapping {
+    use crate::common::{cleanroom_pzfx_xml, ok_cmd as ok, rs, run_cmds, xy_sheet};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, ConstantValue, DataSheet, GraphAnnotation, GraphSheet, HookSource, InfoSheet,
+        LayoutItem, LayoutSheet, LayoutSpec, LinearRegressionSpec, NonlinearFitSpec, PairwiseBracketSpec, ParameterRule, ParameterScope,
+        ProjectDocument, RectPt, RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId,
+    };
+    use curvebook_engine::{Session, dag};
+    use serde_json::{Value, json};
+
+    fn make_linear_xy(id: &str, title: &str, slope: f64, intercept: f64) -> DataSheet {
+        let ys: Vec<f64> = (1..=5).map(|i| slope * (i as f64) + intercept).collect();
+        xy_sheet(id, title, "X", &[1.0, 2.0, 3.0, 4.0, 5.0], &[("10.0", &ys)])
+    }
+
+    fn hook_rule(name: &str, h: HookSource) -> ParameterRule {
+        ParameterRule {
+            name: name.to_owned(),
+            scope: ParameterScope::HookedConstant(h),
+            initial_override: None,
+            lower_bound: None,
+            upper_bound: None,
+        }
+    }
+
+    fn build_colliding_source_archive_b64() -> String {
+        let mut src_doc = ProjectDocument::new("Imported Study").unwrap();
+        let mut src_info = InfoSheet::new_preseeded("info-1", "Imported Info").unwrap();
+        src_info.set_constant("Dose", ConstantValue::Number(25.0), Some(String::from("uM"))).unwrap();
+        src_info.set_constant("Top", ConstantValue::Number(100.0), None).unwrap();
+        src_info.linked_data_sheets.push(SheetId::new("data-1"));
+        src_doc.add_info_sheet(src_info).unwrap();
+
+        let mut src_d1 = make_linear_xy("data-1", "Imported Data 1", 3.0, 2.0);
+        src_d1.info_sheet_id = Some(SheetId::new("info-1"));
+        src_doc.add_data_sheet(src_d1).unwrap();
+        src_doc.add_data_sheet(make_linear_xy("data-2", "Imported Data 2", 0.0, 0.0)).unwrap();
+
+        let mut src_sess = Session::from_document(src_doc);
+        run_cmds(
+            &mut src_sess,
+            &[
+                ("table.pasteLink", json!({ "source_sheet_id": "data-1", "target_sheet_id": "data-2" })),
+                ("analysis.add", json!({ "sheet_id": "res-1", "source_sheet_id": "data-1", "kind": "linear_regression" })),
+            ],
+        );
+        let mut src_doc = src_sess.document().clone();
+
+        let mut nl = NonlinearFitSpec::new("straight_line");
+        nl.parameter_rules = vec![
+            hook_rule("Top", HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-1")), constant_name: String::from("Top") }),
+            hook_rule(
+                "Slope",
+                HookSource::ResultScalar { result_sheet_id: SheetId::new("res-1"), parameter_key: String::from("Slope"), data_set_index: Some(0) },
+            ),
+        ];
+        src_doc
+            .add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-2", "data-1", AnalysisKind::NonlinearRegression(nl)).unwrap()).unwrap())
+            .unwrap();
+
+        let mut src_graph = GraphSheet::new_uninitialized_for_data("graph-1", &src_doc.data_sheets[0]).unwrap();
+        src_graph.spec.title = String::from("Imported Graph");
+        src_graph.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+            result_sheet_id: SheetId::new("res-1"),
+            sample_segments: 256,
+            show_confidence_band: false,
+            show_prediction_band: false,
+            shaded_ribbon: false,
+        });
+        src_graph.spec.comparisons.push(PairwiseBracketSpec {
+            result_sheet_id: SheetId::new("res-2"),
+            group_a: 0,
+            group_b: 1,
+            style: BracketStyle::FlatLine,
+            label_mode: BracketLabelMode::SummaryStars,
+            hide_if_non_significant: false,
+            stroke_width_pt: 1.0,
+            font_size_pt: 10.0,
+            bracket_step_pt: 12.0,
+        });
+        src_graph.spec.annotations.push(GraphAnnotation::TextBox {
+            bounds_pt: RectPt::new(10.0, 10.0, 100.0, 30.0),
+            markdown: String::from("Slope={{result:res-1:Slope}} Dose={{info:info-1:Dose}}"),
+            bordered: false,
+        });
+        src_doc.add_graph_sheet(src_graph).unwrap();
+
+        let src_layout = LayoutSpec {
+            items: vec![
+                LayoutItem::LiveGraph {
+                    id: String::from("lg-1"),
+                    graph_sheet_id: SheetId::new("graph-1"),
+                    bounds_pt: RectPt::new(0.0, 0.0, 200.0, 150.0),
+                    scale_percent: 100.0,
+                    badge_override: None,
+                },
+                LayoutItem::LiveTable {
+                    id: String::from("lt-1"),
+                    source_sheet_id: SheetId::new("res-1"),
+                    tab_id: None,
+                    bounds_pt: RectPt::new(210.0, 0.0, 200.0, 150.0),
+                    selected_rows: None,
+                    selected_cols: None,
+                    style: Default::default(),
+                },
+                LayoutItem::TextCallout {
+                    id: String::from("tc-1"),
+                    markdown: String::from("Top={{info:info-1:Top}} Slp={{result:res-1:0:Slope}}"),
+                    bounds_pt: RectPt::new(0.0, 160.0, 200.0, 40.0),
+                    font_size_pt: 10.0,
+                },
+            ],
+            ..Default::default()
+        };
+        src_doc.add_layout_sheet(LayoutSheet::new("layout-1", "Imported Layout", src_layout).unwrap()).unwrap();
+        ok(&mut Session::from_document(src_doc), "project.save", json!({})).payload.get("bytes_base64").and_then(Value::as_str).unwrap().to_owned()
+    }
+
+    #[test]
+    fn r1_s07_14_pzfx_double_merge_allocates_unique_ids() {
+        let mut dest_doc = ProjectDocument::new("Dest PZFX").unwrap();
+        let mut dest_ds = make_linear_xy("data-1", "Dest Table One", 1.0, 0.0);
+        dest_ds.info_sheet_id = Some(SheetId::new("info-1"));
+        dest_doc.add_data_sheet(dest_ds).unwrap();
+        dest_doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Dest Info One").unwrap()).unwrap();
+        let mut s = Session::from_document(dest_doc);
+
+        ok(&mut s, "table.importPzfx", json!({ "xml": cleanroom_pzfx_xml(), "merge": true }));
+        ok(&mut s, "table.importPzfx", json!({ "xml": cleanroom_pzfx_xml(), "merge": true }));
+        let doc = s.document();
+        assert_eq!((doc.data_sheets.len(), doc.info_sheets.len()), (3, 3));
+        assert_eq!(
+            (doc.data_sheet(&SheetId::new("data-1")).unwrap().title.as_str(), doc.info_sheet(&SheetId::new("info-1")).unwrap().title.as_str()),
+            ("Dest Table One", "Dest Info One")
+        );
+        assert!(curvebook_format::save_project_bytes(doc).is_ok());
+    }
+
+    #[test]
+    fn r1_s07_14_prism_merge_remaps_colliding_ids_and_all_refs() {
+        let src_b64 = build_colliding_source_archive_b64();
+        let mut dest_doc = ProjectDocument::new("Dest Study").unwrap();
+        dest_doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Dest Info").unwrap()).unwrap();
+        dest_doc.add_data_sheet(make_linear_xy("data-1", "Dest Data 1", 9.0, 0.0)).unwrap();
+        dest_doc.add_data_sheet(make_linear_xy("data-2", "Dest Data 2", 8.0, 0.0)).unwrap();
+        for (rid, src) in [("res-1", "data-1"), ("res-2", "data-2")] {
+            dest_doc
+                .add_result_sheet(
+                    ResultSheet::new(AnalysisSpec::new(rid, src, AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap()).unwrap(),
+                )
+                .unwrap();
+        }
+        let mut dest_graph = GraphSheet::new_uninitialized_for_data("graph-1", &dest_doc.data_sheets[0]).unwrap();
+        dest_graph.spec.title = String::from("Dest Graph");
+        dest_doc.add_graph_sheet(dest_graph).unwrap();
+        dest_doc.add_layout_sheet(LayoutSheet::new("layout-1", "Dest Layout", LayoutSpec::default()).unwrap()).unwrap();
+
+        let mut dest_sess = Session::from_document(dest_doc);
+        ok(&mut dest_sess, "table.importPrism", json!({ "bytes_base64": src_b64, "merge": true }));
+        let merged = dest_sess.document();
+
+        assert_eq!(
+            (
+                merged.info_sheet(&SheetId::new("info-1")).unwrap().title.as_str(),
+                merged.data_sheet(&SheetId::new("data-1")).unwrap().title.as_str(),
+                merged.data_sheet(&SheetId::new("data-2")).unwrap().title.as_str(),
+                merged.graph_sheet(&SheetId::new("graph-1")).unwrap().spec.title.as_str(),
+                merged.layout_sheet(&SheetId::new("layout-1")).unwrap().title.as_str()
+            ),
+            ("Dest Info", "Dest Data 1", "Dest Data 2", "Dest Graph", "Dest Layout")
+        );
+
+        assert_eq!(merged.info_sheet(&SheetId::new("info-1-2")).unwrap().linked_data_sheets, vec![SheetId::new("data-1-2")]);
+        assert_eq!(merged.data_sheet(&SheetId::new("data-1-2")).unwrap().info_sheet_id, Some(SheetId::new("info-1-2")));
+        assert_eq!(
+            merged.data_sheet(&SheetId::new("data-2-2")).unwrap().linked_regions[0].spec.source.upstream_sheet_id(),
+            Some(&SheetId::new("data-1-2"))
+        );
+        let imp_r1 = merged.result_sheet(&SheetId::new("res-1-2")).unwrap();
+        assert_eq!((imp_r1.analysis.id.as_str(), imp_r1.analysis.source_sheet_id.as_ref().map(SheetId::as_str)), ("res-1-2", Some("data-1-2")));
+        let imp_r2 = merged.result_sheet(&SheetId::new("res-2-2")).unwrap();
+        let hooks = imp_r2.analysis.kind.hooked_sources();
+        assert_eq!(imp_r2.analysis.source_sheet_id.as_ref().map(SheetId::as_str), Some("data-1-2"));
+        assert!(hooks.iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: Some(id), .. } if id.as_str() == "info-1-2")));
+        assert!(hooks.iter().any(|h| matches!(h, HookSource::ResultScalar { result_sheet_id, .. } if result_sheet_id.as_str() == "res-1-2")));
+
+        let imp_g1 = merged.graph_sheet(&SheetId::new("graph-1-2")).unwrap();
+        assert_eq!(
+            (
+                imp_g1.spec.primary_source_sheet_id.as_str(),
+                imp_g1.spec.series[0].source_sheet_id.as_str(),
+                imp_g1.spec.series[0].regression_overlay.as_ref().unwrap().result_sheet_id.as_str(),
+                imp_g1.spec.comparisons[0].result_sheet_id.as_str()
+            ),
+            ("data-1-2", "data-1-2", "res-1-2", "res-2-2")
+        );
+        assert!(
+            matches!(&imp_g1.spec.annotations[0], GraphAnnotation::TextBox { markdown, .. } if markdown.contains("{{result:res-1-2:Slope}}") && markdown.contains("{{info:info-1-2:Dose}}"))
+        );
+
+        let items = &merged.layout_sheet(&SheetId::new("layout-1-2")).unwrap().spec.items;
+        assert_eq!(items.len(), 3);
+        assert!(matches!(&items[0], LayoutItem::LiveGraph { graph_sheet_id, .. } if graph_sheet_id.as_str() == "graph-1-2"));
+        assert!(matches!(&items[1], LayoutItem::LiveTable { source_sheet_id, .. } if source_sheet_id.as_str() == "res-1-2"));
+        assert!(
+            matches!(&items[2], LayoutItem::TextCallout { markdown, .. } if markdown.contains("{{info:info-1-2:Top}}") && markdown.contains("{{result:res-1-2:0:Slope}}"))
+        );
+
+        assert!(dag::topological_order(merged).is_ok() && curvebook_format::save_project_bytes(merged).is_ok());
+        ok(&mut dest_sess, "project.recalculate", json!({}));
+        assert_eq!(rs(&dest_sess, "res-1-2").status, ResultStatus::UpToDate);
+    }
+}
