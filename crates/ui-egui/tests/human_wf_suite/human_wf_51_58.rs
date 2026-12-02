@@ -462,7 +462,8 @@ fn wf53_human_kaplan_meier_display_modes_and_column_exclude_hr() -> TestRes {
                     display_metric: SurvivalDisplayMetric::PercentCumulativeEvent,
                     staircase: false,
                     error_display: Some(ErrorBarMetric::Sem),
-                    show_greenwood_ci: true,
+                    // SEM error bars replace the Greenwood band; only the 95% CI display shows it.
+                    show_greenwood_ci: false,
                     ..
                 }
             ),
