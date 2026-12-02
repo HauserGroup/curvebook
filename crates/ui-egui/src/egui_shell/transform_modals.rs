@@ -17,8 +17,9 @@ use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{normalize_locale, tr};
 use crate::inspect::ZLayer;
 
+use super::form_ctx::FormCtx;
 use super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
-use super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
 /// Specific data-reshaping / transformation dialog open natively in `egui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -228,7 +229,7 @@ fn modal_pill_with_val(
 ) -> bool {
     let r = choice_pill(ui, tokens, lbl, active, true);
     let val = record_val.then(|| active.to_string());
-    meta.record_modal_response(ui, &r, FrameInspectEntryInput::modal(wid, role, lbl, val, true));
+    FormCtx::modal(ui, tokens, meta).record_modal(&r, wid, role, lbl, val, true);
     r.clicked()
 }
 
@@ -250,7 +251,8 @@ fn modal_text_field(
         te = te.hint_text(h);
     }
     let r = ui.add(te);
-    meta.record_modal_response(ui, &r, FrameInspectEntryInput::modal(wid, "textbox", lbl, Some(text.clone()), true));
+    let tokens = Tokens::get(ui.ctx());
+    FormCtx::modal(ui, &tokens, meta).record_modal(&r, wid, "textbox", lbl, Some(text.clone()), true);
     r
 }
 
@@ -264,13 +266,15 @@ fn modal_checkbox(
     enabled: bool,
 ) -> egui::Response {
     let r = if enabled { ui.checkbox(checked, box_lbl) } else { ui.add_enabled(false, egui::Checkbox::new(checked, box_lbl)) };
-    meta.record_modal_response(ui, &r, FrameInspectEntryInput::modal(wid, "checkbox", inspect_lbl, Some(checked.to_string()), enabled));
+    let tokens = Tokens::get(ui.ctx());
+    FormCtx::modal(ui, &tokens, meta).record_modal(&r, wid, "checkbox", inspect_lbl, Some(checked.to_string()), enabled);
     r
 }
 
 fn modal_secondary_btn(ui: &mut Ui, meta: &mut FrameInspectMeta, wid: &str, btn_lbl: &str, inspect_lbl: &str) -> bool {
     let r = widgets::secondary_button(ui, btn_lbl);
-    meta.record_modal_response(ui, &r, FrameInspectEntryInput::modal(wid, "button", inspect_lbl, None, true));
+    let tokens = Tokens::get(ui.ctx());
+    FormCtx::modal(ui, &tokens, meta).record_modal(&r, wid, "button", inspect_lbl, None, true);
     r.clicked()
 }
 
@@ -747,11 +751,7 @@ fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
             }
         }
         let pharm_r = choice_pill(row, tokens, "Pharmacology & Kinetics", state.pharmacology_mode || cur_pharm.is_some(), true);
-        meta.record_modal_response(
-            row,
-            &pharm_r,
-            FrameInspectEntryInput::modal("edit.transform.mode.pharmacology", "tab", "Pharmacology", None, true),
-        );
+        FormCtx::modal(row, tokens, meta).record_modal(&pharm_r, "edit.transform.mode.pharmacology", "tab", "Pharmacology", None, true);
         if pharm_r.clicked() {
             state.pharmacology_mode = true;
             if cur_pharm.is_none() {
@@ -1230,11 +1230,7 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
                 );
                 let can_add = !state.derived_title_draft.trim().is_empty() && !state.formula_draft.trim().is_empty();
                 let add_resp = row.add_enabled(can_add, egui::Button::new("Add Derived"));
-                meta.record_modal_response(
-                    row,
-                    &add_resp,
-                    FrameInspectEntryInput::modal("edit.transform.add_derived", "button", "Add Derived", None, can_add),
-                );
+                FormCtx::modal(row, tokens, meta).record_modal(&add_resp, "edit.transform.add_derived", "button", "Add Derived", None, can_add);
                 if add_resp.clicked() {
                     let t = state.derived_title_draft.trim().to_owned();
                     let f = state.formula_draft.trim().to_owned();
@@ -1263,16 +1259,13 @@ fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
                     ui.horizontal(|drow| {
                         drow.label(RichText::new(format!("{} = {}", dcol.title, dcol.formula)).size(11.5).color(tokens.text_muted));
                         let rem = widgets::secondary_button(drow, "Remove");
-                        meta.record_modal_response(
-                            drow,
+                        FormCtx::modal(drow, tokens, meta).record_modal(
                             &rem,
-                            FrameInspectEntryInput::modal(
-                                &format!("edit.transform.derived.remove.{idx}"),
-                                "button",
-                                "Remove",
-                                Some(dcol.title.clone()),
-                                true,
-                            ),
+                            &format!("edit.transform.derived.remove.{idx}"),
+                            "button",
+                            "Remove",
+                            Some(dcol.title.clone()),
+                            true,
                         );
                         if rem.clicked() {
                             if from_edit {
@@ -1514,7 +1507,7 @@ fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
         row.label("Keep every K rows:");
         let can_dec = every_k > 1;
         let minus = row.add_enabled(can_dec, egui::Button::new("-"));
-        meta.record_modal_response(row, &minus, FrameInspectEntryInput::modal("edit.transform.prune.every_k.minus", "button", "-", None, can_dec));
+        FormCtx::modal(row, tokens, meta).record_modal(&minus, "edit.transform.prune.every_k.minus", "button", "-", None, can_dec);
         if minus.clicked() {
             let next_k = every_k.saturating_sub(1).max(1);
             state.prune_every_k_rows = next_k;
@@ -1540,7 +1533,7 @@ fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
 
         let can_inc = every_k < 1000;
         let plus = row.add_enabled(can_inc, egui::Button::new("+"));
-        meta.record_modal_response(row, &plus, FrameInspectEntryInput::modal("edit.transform.prune.every_k.plus", "button", "+", None, can_inc));
+        FormCtx::modal(row, tokens, meta).record_modal(&plus, "edit.transform.prune.every_k.plus", "button", "+", None, can_inc);
         if plus.clicked() {
             let next_k = (every_k + 1).min(1000);
             state.prune_every_k_rows = next_k;
@@ -2031,10 +2024,13 @@ fn render_inline_hook_picker(ui: &mut Ui, app: &UiApp, state: &mut TransformModa
                     if let Some(num) = c.value.as_finite_f64() {
                         let lbl = format!("{} -> {num}", c.name);
                         let r = choice_pill(box_ui, tokens, &lbl, false, true);
-                        meta.record_modal_response(
-                            box_ui,
+                        FormCtx::modal(box_ui, tokens, meta).record_modal(
                             &r,
-                            FrameInspectEntryInput::modal(&format!("edit.transform.hook_item.{found}"), "menuitem", &lbl, None, true),
+                            &format!("edit.transform.hook_item.{found}"),
+                            "menuitem",
+                            &lbl,
+                            None,
+                            true,
                         );
                         found += 1;
                         if r.clicked() {
@@ -2063,7 +2059,7 @@ fn render_transform_footer(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, kind: Tr
     ui.horizontal(|footer| {
         let cancel_lbl = tr(tokens.locale, "btn.cancel");
         let cancel_resp = widgets::secondary_button(footer, cancel_lbl);
-        meta.record_modal_response(footer, &cancel_resp, FrameInspectEntryInput::modal("modal.cancel", "button", cancel_lbl, None, true));
+        FormCtx::modal(footer, tokens, meta).record_modal(&cancel_resp, "modal.cancel", "button", cancel_lbl, None, true);
         if cancel_resp.clicked() {
             if from_edit {
                 intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
@@ -2076,7 +2072,7 @@ fn render_transform_footer(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, kind: Tr
             let ok_lbl = tr(tokens.locale, "btn.ok");
             let can_ok = state.validation_error.is_none();
             let ok_resp = widgets::primary_button_enabled(rhs, ok_lbl, can_ok);
-            meta.record_modal_response(rhs, &ok_resp, FrameInspectEntryInput::modal("modal.ok", "button", ok_lbl, None, can_ok));
+            FormCtx::modal(rhs, tokens, meta).record_modal(&ok_resp, "modal.ok", "button", ok_lbl, None, can_ok);
             if ok_resp.clicked() {
                 trigger_transform_ok(app, ds, from_edit, kind, state, intents);
             }
@@ -2084,7 +2080,7 @@ fn render_transform_footer(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, kind: Tr
             if from_edit {
                 let apply_lbl = tr(tokens.locale, "btn.apply");
                 let apply_resp = rhs.add_enabled(can_ok, egui::Button::new(apply_lbl));
-                meta.record_modal_response(rhs, &apply_resp, FrameInspectEntryInput::modal("modal.apply", "button", apply_lbl, None, can_ok));
+                FormCtx::modal(rhs, tokens, meta).record_modal(&apply_resp, "modal.apply", "button", apply_lbl, None, can_ok);
                 if apply_resp.clicked() && commit_edit_transform_draft_if_needed(app, ds, kind, state, intents) {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
                 }
@@ -2466,10 +2462,13 @@ pub fn render_exclude_with_reason_modal(
             }
             let tr_box =
                 row.add(egui::TextEdit::singleline(&mut state.exclude_reason_draft).id(reason_id).hint_text("Reason tag").desired_width(180.0));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &tr_box,
-                FrameInspectEntryInput::modal("exclude.reason_tag", "textbox", "Reason Tag", Some(state.exclude_reason_draft.clone()), true),
+                "exclude.reason_tag",
+                "textbox",
+                "Reason Tag",
+                Some(state.exclude_reason_draft.clone()),
+                true,
             );
             if tr_box.changed() {
                 intents.push(UiIntent::SetExcludeWithReason { reason_tag: Some(state.exclude_reason_draft.clone()), note: None });
@@ -2487,11 +2486,7 @@ pub fn render_exclude_with_reason_modal(
                 .desired_rows(2)
                 .desired_width((dlg_w - 44.0).max(160.0)),
         );
-        meta.record_modal_response(
-            ui,
-            &nr,
-            FrameInspectEntryInput::modal("exclude.note", "textbox", "Audit Note", Some(state.exclude_note_draft.clone()), true),
-        );
+        FormCtx::modal(ui, tokens, meta).record_modal(&nr, "exclude.note", "textbox", "Audit Note", Some(state.exclude_note_draft.clone()), true);
         if nr.changed() {
             intents.push(UiIntent::SetExcludeWithReason { reason_tag: None, note: Some(state.exclude_note_draft.clone()) });
         }
@@ -2500,7 +2495,7 @@ pub fn render_exclude_with_reason_modal(
         ui.horizontal(|footer| {
             let cancel_lbl = tr(tokens.locale, "btn.cancel");
             let cancel_resp = widgets::secondary_button(footer, cancel_lbl);
-            meta.record_modal_response(footer, &cancel_resp, FrameInspectEntryInput::modal("modal.cancel", "button", cancel_lbl, None, true));
+            FormCtx::modal(footer, tokens, meta).record_modal(&cancel_resp, "modal.cancel", "button", cancel_lbl, None, true);
             if cancel_resp.clicked() {
                 intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
             }
@@ -2508,7 +2503,7 @@ pub fn render_exclude_with_reason_modal(
                 let ok_lbl = tr(tokens.locale, "btn.ok");
                 let can_ok = !state.exclude_reason_draft.trim().is_empty() && !app.canvas_dialogs.exclude_with_reason.coords.is_empty();
                 let ok_resp = widgets::primary_button_enabled(rhs, ok_lbl, can_ok);
-                meta.record_modal_response(rhs, &ok_resp, FrameInspectEntryInput::modal("modal.ok", "button", ok_lbl, None, can_ok));
+                FormCtx::modal(rhs, tokens, meta).record_modal(&ok_resp, "modal.ok", "button", ok_lbl, None, can_ok);
                 if ok_resp.clicked() {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                 }

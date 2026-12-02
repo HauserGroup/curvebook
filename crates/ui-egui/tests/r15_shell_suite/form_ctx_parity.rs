@@ -1,0 +1,164 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! Settled `FrameInspectMeta` and AccessKit parity tests for the 5 `FormCtx`-migrated modal
+//! screens (`import_wizard.rs`, `plate_editor.rs`, `manage_vars_modal.rs`, `transform_modals.rs`,
+//! `import_preview.rs`) (`R16.23`).
+
+use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, TableArchetype};
+use curvebook_engine::ExternalPathPolicy;
+use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
+use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
+use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
+use curvebook_ui_egui::egui_shell::{ActionRank, FrameInspectNodeMeta};
+use curvebook_ui_egui::grid_view::ImportReshapeMode;
+
+use crate::common::{ShellTestState, TestRes, fill_col_values, make_doc_driver};
+
+fn make_parity_doc() -> ProjectDocument {
+    let mut doc = ProjectDocument::new("R16.23 FormCtx Parity").expect("project");
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("col");
+    fill_col_values(&mut col.data_sets[0], "Control", &[10.0, 11.0, 12.0, 13.0]);
+    fill_col_values(&mut col.data_sets[1], "Treated", &[15.0, 16.0, 17.0, 18.0]);
+    doc.add_data_sheet(DataSheet::new("ds-col", "Column Assay", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let mv = MultipleVariablesTable::new(3, 4).expect("mv");
+    doc.add_data_sheet(DataSheet::new("ds-mv", "MV Table", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    doc
+}
+
+fn assert_entry_contract<'a>(
+    driver: &'a EguiHumanPathDriver<'_, ShellTestState>,
+    widget_id: &str,
+    expected_role: &str,
+    expected_enabled: bool,
+    expected_rank: Option<ActionRank>,
+) -> &'a FrameInspectNodeMeta {
+    let entry = driver.frame_meta().find_by_widget_id(widget_id).unwrap_or_else(|| panic!("missing settled FrameInspectMeta entry `{widget_id}`"));
+    assert_eq!(entry.role, expected_role, "role mismatch for `{widget_id}`");
+    assert_eq!(entry.enabled, expected_enabled, "enabled mismatch for `{widget_id}`");
+    if expected_enabled {
+        assert!(entry.disabled_reason.is_none(), "enabled `{widget_id}` must not have disabled_reason");
+    } else {
+        assert!(entry.disabled_reason.is_some(), "disabled `{widget_id}` must expose disabled_reason");
+    }
+    assert_eq!(entry.action_rank, expected_rank, "action_rank mismatch for `{widget_id}`");
+    assert!(
+        entry.clipped_rect.is_positive() && entry.clipped_rect.width() >= 0.5 && entry.clipped_rect.height() >= 0.5,
+        "`{widget_id}` must have positive clipped_rect, got {:?}",
+        entry.clipped_rect
+    );
+    if let Some(tree) = driver.accesskit_tree() {
+        assert!(tree.nodes.iter().any(|(id, _)| *id == entry.accesskit_id), "AccessKit tree missing node {:?} for `{widget_id}`", entry.accesskit_id);
+    }
+    entry
+}
+
+#[test]
+fn r16_23_pilot_import_wizard_settled_meta_and_accesskit_parity() -> TestRes {
+    let mut driver = make_doc_driver(make_parity_doc(), 1280.0, 800.0);
+    {
+        let app = &mut driver.state_mut().app;
+        app.grid.import_wizard.open = true;
+        app.grid.import_wizard.raw_clipboard_text = String::from("GroupA\tGroupB\n1.0\t2.0\n3.0\t4.0\n");
+    }
+    driver.run_settled();
+
+    assert!(driver.accesskit_tree().is_some(), "egui driver must expose AccessKit tree snapshot");
+    // Step tabs (nested horizontal_wrapped via FormCtx)
+    assert_entry_contract(&driver, "import_paste.tab.source", "tab", true, None);
+    assert_entry_contract(&driver, "import_paste.tab.view", "tab", true, None);
+    assert_entry_contract(&driver, "import_paste.tab.filter", "tab", true, None);
+    assert_entry_contract(&driver, "import_paste.tab.placement", "tab", true, None);
+    assert_entry_contract(&driver, "import_paste.tab.notes", "tab", true, None);
+
+    // Source step controls (nested scroll area + horizontal rows)
+    assert_entry_contract(&driver, "import_paste.source.clipboard", "radio", true, None);
+    assert_entry_contract(&driver, "import_paste.opt.live_link", "checkbox", false, None);
+    assert_entry_contract(&driver, "import_paste.input.csv", "textbox", true, None);
+
+    // Footer buttons (nested right-to-left layout + action ranks)
+    assert_entry_contract(&driver, "modal.cancel", "button", true, Some(ActionRank::Secondary));
+    assert_entry_contract(&driver, "modal.ok", "button", true, Some(ActionRank::Primary));
+    assert_entry_contract(&driver, "modal.next", "button", true, None);
+    assert_entry_contract(&driver, "modal.back", "button", false, None);
+    Ok(())
+}
+
+#[test]
+fn r16_23_plate_editor_settled_meta_and_accesskit_parity() -> TestRes {
+    let mut driver = make_doc_driver(make_parity_doc(), 1280.0, 800.0);
+    {
+        let st = driver.state_mut();
+        st.app.canvas_dialogs.active_dialog = ActiveDialog::ImportReshape;
+        st.app.grid.import_reshape.mode = ImportReshapeMode::Plate96;
+    }
+    driver.run_settled();
+
+    assert!(driver.accesskit_tree().is_some());
+    assert_entry_contract(&driver, "import_paste.source.plate96", "radio", true, None);
+    assert_entry_contract(&driver, "import_plate.subtab.values", "tab", true, None);
+    assert_entry_contract(&driver, "import_plate.subtab.layout", "tab", true, None);
+    assert_entry_contract(&driver, "import_plate.subtab.grids_io", "tab", true, None);
+    assert_entry_contract(&driver, "import_paste.input.plate_values", "textbox", true, None);
+    assert_entry_contract(&driver, "modal.cancel", "button", true, Some(ActionRank::Secondary));
+    Ok(())
+}
+
+#[test]
+fn r16_23_manage_vars_modal_settled_meta_and_accesskit_parity() -> TestRes {
+    let mut driver = make_doc_driver(make_parity_doc(), 1280.0, 800.0);
+    {
+        let app = &mut driver.state_mut().app;
+        let _ = app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "ds-mv" }));
+        let mv_ds = app.document().data_sheet(&curvebook_doc::SheetId::new("ds-mv")).unwrap().clone();
+        app.grid.variables_dialog.open_for_column(&mv_ds, 0);
+    }
+    driver.run_settled();
+
+    assert!(driver.accesskit_tree().is_some());
+    assert_entry_contract(&driver, "mv_formula.vars.close", "button", true, None);
+    assert_entry_contract(&driver, "mv_formula.vars.search", "searchbox", true, None);
+    assert_entry_contract(&driver, "mv_formula.vars.title_input", "textbox", true, None);
+    assert_entry_contract(&driver, "mv_formula.vars.unit_input", "textbox", true, None);
+    assert_entry_contract(&driver, "modal.cancel", "button", true, Some(ActionRank::Secondary));
+    assert_entry_contract(&driver, "modal.ok", "button", true, Some(ActionRank::Primary));
+    Ok(())
+}
+
+#[test]
+fn r16_23_transform_modals_settled_meta_and_accesskit_parity() -> TestRes {
+    let mut driver = make_doc_driver(make_parity_doc(), 1280.0, 800.0);
+    {
+        let st = driver.state_mut();
+        st.views.transform_modals.open_kind = Some(TransformModalKind::TransformValues);
+    }
+    driver.run_settled();
+
+    assert!(driver.accesskit_tree().is_some());
+    assert_entry_contract(&driver, "edit.transform.mode.pharmacology", "tab", true, None);
+    assert_entry_contract(&driver, "modal.cancel", "button", true, Some(ActionRank::Secondary));
+    assert_entry_contract(&driver, "modal.ok", "button", true, Some(ActionRank::Primary));
+    Ok(())
+}
+
+#[test]
+fn r16_23_import_preview_settled_meta_and_accesskit_parity() -> TestRes {
+    let mut driver = make_doc_driver(make_parity_doc(), 1280.0, 800.0);
+    {
+        let app = &mut driver.state_mut().app;
+        app.grid.import_preview.open_empty(&ExternalPathPolicy::RejectExternal, true);
+        app.grid.import_preview.file_name = String::from("sample.csv");
+        app.grid.import_preview.raw_text_cache = String::from("Control,Treated\n1.0,2.0\n3.0,4.0\n");
+        app.canvas_dialogs.active_dialog = ActiveDialog::ImportDataPreview;
+    }
+    driver.run_settled();
+
+    assert!(driver.accesskit_tree().is_some());
+    assert_entry_contract(&driver, "import_preview.dest.add", "radio", true, None);
+    assert_entry_contract(&driver, "import_preview.dest.new", "radio", true, None);
+    assert_entry_contract(&driver, "import_preview.kind.auto", "radio", true, None);
+    assert_entry_contract(&driver, "modal.cancel", "button", true, Some(ActionRank::Secondary));
+    assert_entry_contract(&driver, "modal.ok", "button", true, Some(ActionRank::Primary));
+    Ok(())
+}

@@ -19,8 +19,9 @@ use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, ImportReshapeMo
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
+use super::form_ctx::FormCtx;
 use super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
-use super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
 /// Five pipeline steps of the `Import & Paste Special` wizard (`gui-layout-spec.md` §8.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -462,20 +463,22 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
 }
 
 fn render_five_stage_wizard_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32, body_h: f32) {
-    // Persistent 5-stage horizontal stepper bar.
-    ui.horizontal_wrapped(|bar| {
-        for step in ImportWizardStep::ALL {
-            let active = cx.state.active_step == step;
-            let step_lbl = step.label(cx.tokens.locale);
-            let resp = choice_pill(bar, cx.tokens, step_lbl, active, true);
-            cx.meta.record_modal_response(bar, &resp, FrameInspectEntryInput::modal(step.tab_id(), "tab", step_lbl, Some(active.to_string()), true));
-            if resp.clicked() {
-                cx.state.active_step = step;
-                cx.wiz.stage = step.sync_backend_stage();
-                cx.wiz_dirty = true;
+    // Persistent 5-stage horizontal stepper bar (uses scoped FormCtx across nested layout).
+    {
+        let mut fc = FormCtx::modal(ui, cx.tokens, cx.meta);
+        fc.horizontal_wrapped(|bar_fc| {
+            for step in ImportWizardStep::ALL {
+                let active = cx.state.active_step == step;
+                let step_lbl = step.label(bar_fc.tokens.locale);
+                let resp = bar_fc.choice_pill(step.tab_id(), "tab", step_lbl, active, true);
+                if resp.clicked() {
+                    cx.state.active_step = step;
+                    cx.wiz.stage = step.sync_backend_stage();
+                    cx.wiz_dirty = true;
+                }
             }
-        }
-    });
+        });
+    }
     widgets::divider(ui);
 
     let scroll_h = (body_h - 34.0).max(100.0);
@@ -508,7 +511,7 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
         ] {
             let active = wiz.origin_kind == kind;
             let r = choice_pill(row, tokens, label, active, true);
-            meta.record_modal_response(row, &r, FrameInspectEntryInput::modal(wid, "radio", label, Some(active.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", label, Some(active.to_string()), true);
             if r.clicked() {
                 wiz.origin_kind = kind;
                 if kind == ImportOriginKind::InternalDataSheet
@@ -534,16 +537,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
     ui.horizontal(|row| {
         let can_link = !matches!(wiz.origin_kind, ImportOriginKind::Clipboard | ImportOriginKind::XlsxWorkbook);
         let r = row.add_enabled(can_link, egui::Checkbox::new(&mut wiz.is_live_link, "Maintain Live Link (Provenance Badge)"));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &r,
-            FrameInspectEntryInput::modal(
-                "import_paste.opt.live_link",
-                "checkbox",
-                "Maintain Live Link",
-                Some(wiz.is_live_link.to_string()),
-                can_link,
-            ),
+            "import_paste.opt.live_link",
+            "checkbox",
+            "Maintain Live Link",
+            Some(wiz.is_live_link.to_string()),
+            can_link,
         );
         if r.changed() {
             dirty = true;
@@ -569,16 +569,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
                 external_paths_allowed,
                 egui::TextEdit::singleline(&mut wiz.external_file_path).hint_text("/path/to/data.csv").desired_width((avail_w - 90.0).max(160.0)),
             );
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &pr,
-                FrameInspectEntryInput::modal(
-                    "import_paste.input.path",
-                    "textbox",
-                    "External File Path",
-                    Some(wiz.external_file_path.clone()),
-                    external_paths_allowed,
-                ),
+                "import_paste.input.path",
+                "textbox",
+                "External File Path",
+                Some(wiz.external_file_path.clone()),
+                external_paths_allowed,
             );
             if pr.changed() {
                 dirty = true;
@@ -597,16 +594,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             for ds in &app.document().data_sheets {
                 let sel = wiz.source_sheet_id.as_ref() == Some(&ds.id);
                 let sr = choice_pill(row, tokens, &ds.title, sel, true);
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &sr,
-                    FrameInspectEntryInput::modal(
-                        &format!("import_paste.source_sheet.{}", ds.id.as_str()),
-                        "radio",
-                        &ds.title,
-                        Some(sel.to_string()),
-                        true,
-                    ),
+                    &format!("import_paste.source_sheet.{}", ds.id.as_str()),
+                    "radio",
+                    &ds.title,
+                    Some(sel.to_string()),
+                    true,
                 );
                 if sr.clicked() {
                     wiz.source_sheet_id = Some(ds.id.clone());
@@ -626,16 +620,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
                 let eligible = rs.analyzable_data.is_some() || rs.tabs.iter().any(|t| !t.rows.is_empty());
                 let sel = wiz.source_sheet_id.as_ref() == Some(&rs.id);
                 let sr = choice_pill(row, tokens, rs.title(), sel, eligible);
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &sr,
-                    FrameInspectEntryInput::modal(
-                        &format!("import_paste.source_sheet.{}", rs.id.as_str()),
-                        "radio",
-                        rs.title(),
-                        Some(sel.to_string()),
-                        eligible,
-                    ),
+                    &format!("import_paste.source_sheet.{}", rs.id.as_str()),
+                    "radio",
+                    rs.title(),
+                    Some(sel.to_string()),
+                    eligible,
                 );
                 if sr.clicked() {
                     wiz.source_sheet_id = Some(rs.id.clone());
@@ -653,16 +644,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
                 for tab in &sel_rs.tabs {
                     let sel = wiz.source_tab_id.as_deref() == Some(tab.id.as_str());
                     let tr_btn = choice_pill(row, tokens, &tab.title, sel, !tab.rows.is_empty());
-                    meta.record_modal_response(
-                        row,
+                    FormCtx::modal(row, tokens, meta).record_modal(
                         &tr_btn,
-                        FrameInspectEntryInput::modal(
-                            &format!("import_paste.source_tab.{}", tab.id),
-                            "radio",
-                            &tab.title,
-                            Some(sel.to_string()),
-                            !tab.rows.is_empty(),
-                        ),
+                        &format!("import_paste.source_tab.{}", tab.id),
+                        "radio",
+                        &tab.title,
+                        Some(sel.to_string()),
+                        !tab.rows.is_empty(),
                     );
                     if tr_btn.clicked() {
                         wiz.source_tab_id = Some(tab.id.clone());
@@ -685,10 +673,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
                 .desired_rows(5)
                 .desired_width((avail_w - 20.0).max(200.0)),
         );
-        meta.record_modal_response(
-            ui,
+        FormCtx::modal(ui, tokens, meta).record_modal(
             &tr_edit,
-            FrameInspectEntryInput::modal("import_paste.input.csv", "textbox", "Delimited Source Data", Some(state.raw_source_draft.clone()), true),
+            "import_paste.input.csv",
+            "textbox",
+            "Delimited Source Data",
+            Some(state.raw_source_draft.clone()),
+            true,
         );
         if tr_edit.changed() {
             wiz.raw_clipboard_text = state.raw_source_draft.clone();
@@ -700,16 +691,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             row.label("Delimiter:");
             for (delim, slug, lbl) in [('\t', "tab", "Tab"), (',', "comma", "Comma"), (';', "semi", "Semicolon"), (' ', "space", "Space")] {
                 let dr = choice_pill(row, tokens, lbl, wiz.delimiter == delim, true);
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &dr,
-                    FrameInspectEntryInput::modal(
-                        &format!("import_paste.delim.{slug}"),
-                        "radio",
-                        lbl,
-                        Some((wiz.delimiter == delim).to_string()),
-                        true,
-                    ),
+                    &format!("import_paste.delim.{slug}"),
+                    "radio",
+                    lbl,
+                    Some((wiz.delimiter == delim).to_string()),
+                    true,
                 );
                 if dr.clicked() {
                     wiz.delimiter = delim;
@@ -721,16 +709,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             row.label("Decimal:");
             for (dec, slug, lbl) in [('.', "dot", "Period (.)"), (',', "comma", "Comma (,)")] {
                 let r = choice_pill(row, tokens, lbl, wiz.decimal_separator == dec, true);
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &r,
-                    FrameInspectEntryInput::modal(
-                        &format!("import_paste.decimal.{slug}"),
-                        "radio",
-                        lbl,
-                        Some((wiz.decimal_separator == dec).to_string()),
-                        true,
-                    ),
+                    &format!("import_paste.decimal.{slug}"),
+                    "radio",
+                    lbl,
+                    Some((wiz.decimal_separator == dec).to_string()),
+                    true,
                 );
                 if r.clicked() {
                     wiz.decimal_separator = dec;
@@ -743,10 +728,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
         ui.horizontal_wrapped(|row| {
             let mut hdr = wiz.placement.propagate_title_header;
             let hr = row.checkbox(&mut hdr, "First row contains column titles");
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &hr,
-                FrameInspectEntryInput::modal("import_paste.opt.propagate_headers", "checkbox", "Header Row", Some(hdr.to_string()), true),
+                "import_paste.opt.propagate_headers",
+                "checkbox",
+                "Header Row",
+                Some(hdr.to_string()),
+                true,
             );
             if hr.changed() {
                 wiz.placement.propagate_title_header = hdr;
@@ -759,10 +747,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             for (enc, slug) in [("UTF-8", "utf8"), ("UTF-16", "utf16"), ("Latin-1", "latin1")] {
                 let active = state.encoding_name == enc;
                 let er = choice_pill(row, tokens, enc, active, true);
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &er,
-                    FrameInspectEntryInput::modal(&format!("import_paste.encoding.{slug}"), "radio", enc, Some(active.to_string()), true),
+                    &format!("import_paste.encoding.{slug}"),
+                    "radio",
+                    enc,
+                    Some(active.to_string()),
+                    true,
                 );
                 if er.clicked() {
                     state.encoding_name = enc.to_owned();
@@ -771,16 +762,13 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             }
             row.label("Missing sentinels:");
             let mr = row.add(egui::TextEdit::singleline(&mut state.missing_tokens_draft).hint_text("NA, NaN, .").desired_width(110.0));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &mr,
-                FrameInspectEntryInput::modal(
-                    "import_paste.input.missing_tokens",
-                    "textbox",
-                    "Missing Sentinels",
-                    Some(state.missing_tokens_draft.clone()),
-                    true,
-                ),
+                "import_paste.input.missing_tokens",
+                "textbox",
+                "Missing Sentinels",
+                Some(state.missing_tokens_draft.clone()),
+                true,
             );
             if mr.changed() {
                 state.preset_saved_feedback = false;
@@ -801,16 +789,13 @@ fn render_header_rows_selector(row: &mut Ui, wiz: &mut ImportPasteWizardState, t
         let active = wiz.header_rows == n;
         let lbl = n.to_string();
         let hrn = choice_pill(row, tokens, &lbl, active, true);
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &hrn,
-            FrameInspectEntryInput::modal(
-                &format!("import_paste.header_rows.{n}"),
-                "radio",
-                &format!("{n} header row(s)"),
-                Some(active.to_string()),
-                true,
-            ),
+            &format!("import_paste.header_rows.{n}"),
+            "radio",
+            &format!("{n} header row(s)"),
+            Some(active.to_string()),
+            true,
         );
         if hrn.clicked() {
             wiz.header_rows = n;
@@ -890,16 +875,13 @@ fn render_source_xlsx_controls(
             external_paths_allowed,
             egui::TextEdit::singleline(&mut wiz.external_file_path).hint_text("/path/to/workbook.xlsx").desired_width((avail_w - 200.0).max(160.0)),
         );
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &pr,
-            FrameInspectEntryInput::modal(
-                "import_paste.input.path",
-                "textbox",
-                "XLSX Workbook Path",
-                Some(wiz.external_file_path.clone()),
-                external_paths_allowed,
-            ),
+            "import_paste.input.path",
+            "textbox",
+            "XLSX Workbook Path",
+            Some(wiz.external_file_path.clone()),
+            external_paths_allowed,
         );
         if pr.changed() {
             wiz.xlsx_error = None;
@@ -907,11 +889,7 @@ fn render_source_xlsx_controls(
         }
         let load_enabled = external_paths_allowed && !wiz.external_file_path.trim().is_empty();
         let load_btn = row.add_enabled(load_enabled, egui::Button::new("Load Sheets"));
-        meta.record_modal_response(
-            row,
-            &load_btn,
-            FrameInspectEntryInput::modal("import_wizard.xlsx.load_path", "button", "Load Sheets", None, load_enabled),
-        );
+        FormCtx::modal(row, tokens, meta).record_modal(&load_btn, "import_wizard.xlsx.load_path", "button", "Load Sheets", None, load_enabled);
         if load_btn.clicked() && load_enabled {
             validate_and_load_xlsx_path(wiz, path_policy);
             dirty = true;
@@ -931,25 +909,25 @@ fn render_source_xlsx_controls(
         }
         row.separator();
         let r_titles = row.checkbox(&mut wiz.xlsx_has_row_titles, "First col is row titles");
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &r_titles,
-            FrameInspectEntryInput::modal(
-                "import_wizard.xlsx.row_titles",
-                "checkbox",
-                "XLSX First Column Row Titles",
-                Some(wiz.xlsx_has_row_titles.to_string()),
-                true,
-            ),
+            "import_wizard.xlsx.row_titles",
+            "checkbox",
+            "XLSX First Column Row Titles",
+            Some(wiz.xlsx_has_row_titles.to_string()),
+            true,
         );
         if r_titles.changed() {
             dirty = true;
         }
         let r_merge = row.checkbox(&mut wiz.xlsx_merge, "Merge into current project");
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &r_merge,
-            FrameInspectEntryInput::modal("import_wizard.xlsx.merge", "checkbox", "Merge XLSX Worksheets", Some(wiz.xlsx_merge.to_string()), true),
+            "import_wizard.xlsx.merge",
+            "checkbox",
+            "Merge XLSX Worksheets",
+            Some(wiz.xlsx_merge.to_string()),
+            true,
         );
         if r_merge.changed() {
             dirty = true;
@@ -959,16 +937,13 @@ fn render_source_xlsx_controls(
     ui.horizontal_wrapped(|row| {
         row.label(tr(locale, "import.xlsx.cell_range"));
         let cr = row.add(egui::TextEdit::singleline(&mut wiz.xlsx_cell_range).hint_text("B4:M11").desired_width(104.0));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &cr,
-            FrameInspectEntryInput::modal(
-                "import_wizard.xlsx.cell_range",
-                "textbox",
-                tr(locale, "import.xlsx.cell_range"),
-                Some(wiz.xlsx_cell_range.clone()),
-                true,
-            ),
+            "import_wizard.xlsx.cell_range",
+            "textbox",
+            tr(locale, "import.xlsx.cell_range"),
+            Some(wiz.xlsx_cell_range.clone()),
+            true,
         );
         if cr.changed() {
             wiz.xlsx_error = None;
@@ -977,16 +952,13 @@ fn render_source_xlsx_controls(
 
         row.label(tr(locale, "import.xlsx.skip_rows"));
         let sr = row.add(egui::TextEdit::singleline(&mut state.xlsx_skip_rows_draft).hint_text("0").desired_width(56.0));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &sr,
-            FrameInspectEntryInput::modal(
-                "import_wizard.xlsx.skip_rows",
-                "textbox",
-                tr(locale, "import.xlsx.skip_rows"),
-                Some(state.xlsx_skip_rows_draft.clone()),
-                true,
-            ),
+            "import_wizard.xlsx.skip_rows",
+            "textbox",
+            tr(locale, "import.xlsx.skip_rows"),
+            Some(state.xlsx_skip_rows_draft.clone()),
+            true,
         );
         if sr.changed() {
             wiz.xlsx_skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
@@ -994,16 +966,13 @@ fn render_source_xlsx_controls(
         }
 
         let fm = row.checkbox(&mut wiz.xlsx_fill_merged_cells, tr(locale, "import.xlsx.fill_merged"));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &fm,
-            FrameInspectEntryInput::modal(
-                "import_wizard.xlsx.fill_merged_cells",
-                "checkbox",
-                tr(locale, "import.xlsx.fill_merged"),
-                Some(wiz.xlsx_fill_merged_cells.to_string()),
-                true,
-            ),
+            "import_wizard.xlsx.fill_merged_cells",
+            "checkbox",
+            tr(locale, "import.xlsx.fill_merged"),
+            Some(wiz.xlsx_fill_merged_cells.to_string()),
+            true,
         );
         if fm.changed() {
             dirty = true;
@@ -1015,11 +984,7 @@ fn render_source_xlsx_controls(
         let selected_count = wiz.xlsx_sheets.iter().filter(|s| s.selected).count();
         row.label(RichText::new(format!("Worksheets ({selected_count}/{count} selected):")).strong());
         let all_btn = row.add_enabled(count > 0, egui::Button::new("Select All"));
-        meta.record_modal_response(
-            row,
-            &all_btn,
-            FrameInspectEntryInput::modal("import_wizard.xlsx.select_all", "button", "Select All Worksheets", None, count > 0),
-        );
+        FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_wizard.xlsx.select_all", "button", "Select All Worksheets", None, count > 0);
         if all_btn.clicked() && count > 0 {
             for s in &mut wiz.xlsx_sheets {
                 s.selected = true;
@@ -1027,10 +992,13 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
         let none_btn = row.add_enabled(count > 0, egui::Button::new("Select None"));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &none_btn,
-            FrameInspectEntryInput::modal("import_wizard.xlsx.select_none", "button", "Deselect All Worksheets", None, count > 0),
+            "import_wizard.xlsx.select_none",
+            "button",
+            "Deselect All Worksheets",
+            None,
+            count > 0,
         );
         if none_btn.clicked() && count > 0 {
             for s in &mut wiz.xlsx_sheets {
@@ -1052,16 +1020,13 @@ fn render_source_xlsx_controls(
                 let label =
                     if sheet.rows > 0 || sheet.cols > 0 { format!("{} ({} × {})", sheet.name, sheet.rows, sheet.cols) } else { sheet.name.clone() };
                 let cb = list.checkbox(&mut sheet.selected, &label);
-                meta.record_modal_response(
-                    list,
+                FormCtx::modal(list, tokens, meta).record_modal(
                     &cb,
-                    FrameInspectEntryInput::modal(
-                        &format!("import_wizard.xlsx_sheet.{pos}"),
-                        "checkbox",
-                        &label,
-                        Some(sheet.selected.to_string()),
-                        true,
-                    ),
+                    &format!("import_wizard.xlsx_sheet.{pos}"),
+                    "checkbox",
+                    &label,
+                    Some(sheet.selected.to_string()),
+                    true,
                 );
                 if cb.changed() {
                     dirty = true;
@@ -1088,20 +1053,12 @@ fn render_step_preview(
 
     let summary = format!("Parsed Preview: {rows} rows × {cols} cols · {excluded_count} excluded · Encoding: {}", state.encoding_name);
     let sr = ui.label(RichText::new(&summary).strong().color(tokens.text_primary));
-    meta.record_modal_response(
-        ui,
-        &sr,
-        FrameInspectEntryInput::modal("import_paste.preview.summary", "label", &summary, Some(summary.clone()), true),
-    );
+    FormCtx::modal(ui, tokens, meta).record_modal(&sr, "import_paste.preview.summary", "label", &summary, Some(summary.clone()), true);
     if prepared.split_blocks.len() > 1 {
         let joined = prepared.split_blocks.join(", ");
         let blk_msg = format!("Split into {} sheets: {joined}", prepared.split_blocks.len());
         let br = ui.label(RichText::new(&blk_msg).small().color(tokens.text_muted));
-        meta.record_modal_response(
-            ui,
-            &br,
-            FrameInspectEntryInput::modal("import_paste.preview.split_blocks", "label", &blk_msg, Some(blk_msg.clone()), true),
-        );
+        FormCtx::modal(ui, tokens, meta).record_modal(&br, "import_paste.preview.split_blocks", "label", &blk_msg, Some(blk_msg.clone()), true);
     }
     ui.add_space(6.0);
 
@@ -1118,16 +1075,13 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
 
     ui.horizontal_wrapped(|row| {
         let r = row.checkbox(&mut wiz.filter.parse_asterisk_exclusions, "Treat * values (e.g. 45.6*) as excluded");
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &r,
-            FrameInspectEntryInput::modal(
-                "import_paste.opt.asterisk_excl",
-                "checkbox",
-                "Parse Asterisk Exclusions",
-                Some(wiz.filter.parse_asterisk_exclusions.to_string()),
-                true,
-            ),
+            "import_paste.opt.asterisk_excl",
+            "checkbox",
+            "Parse Asterisk Exclusions",
+            Some(wiz.filter.parse_asterisk_exclusions.to_string()),
+            true,
         );
         if r.changed() {
             dirty = true;
@@ -1135,10 +1089,13 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
 
         let mut unstack_on = wiz.filter.unstack_group_column.is_some();
         let ur = row.checkbox(&mut unstack_on, "Unstack / Pivot by group column");
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &ur,
-            FrameInspectEntryInput::modal("import_paste.opt.unstack", "checkbox", "Unstack Enabled", Some(unstack_on.to_string()), true),
+            "import_paste.opt.unstack",
+            "checkbox",
+            "Unstack Enabled",
+            Some(unstack_on.to_string()),
+            true,
         );
         if ur.changed() {
             wiz.filter.unstack_group_column = if unstack_on { Some(0) } else { None };
@@ -1167,7 +1124,7 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             row.label("Value col:");
             let can_dec_v = cur_val > 0 && !(cur_val == 1 && *gcol == 0);
             let dec_v = choice_pill(row, tokens, "-", false, can_dec_v);
-            meta.record_modal_response(row, &dec_v, FrameInspectEntryInput::modal_button("import_paste.unstack.val_dec", "-", can_dec_v));
+            FormCtx::modal(row, tokens, meta).record_modal_button(&dec_v, "import_paste.unstack.val_dec", "-", can_dec_v);
             if dec_v.clicked() && can_dec_v {
                 let mut next_v = cur_val.saturating_sub(1);
                 if next_v == *gcol {
@@ -1178,7 +1135,7 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             }
             row.label(format!("C{}", cur_val + 1));
             let inc_v = choice_pill(row, tokens, "+", false, true);
-            meta.record_modal_response(row, &inc_v, FrameInspectEntryInput::modal_button("import_paste.unstack.val_inc", "+", true));
+            FormCtx::modal(row, tokens, meta).record_modal_button(&inc_v, "import_paste.unstack.val_inc", "+", true);
             if inc_v.clicked() {
                 let mut next_v = cur_val.saturating_add(1);
                 if next_v == *gcol {
@@ -1195,16 +1152,22 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     ui.horizontal_wrapped(|row| {
         row.label("Row window:");
         let r0 = row.add(egui::TextEdit::singleline(&mut state.row_start_draft).hint_text("start").desired_width(48.0));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &r0,
-            FrameInspectEntryInput::modal("import_paste.input.row_start", "textbox", "Row Start", Some(state.row_start_draft.clone()), true),
+            "import_paste.input.row_start",
+            "textbox",
+            "Row Start",
+            Some(state.row_start_draft.clone()),
+            true,
         );
         let r1 = row.add(egui::TextEdit::singleline(&mut state.row_end_draft).hint_text("end").desired_width(48.0));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &r1,
-            FrameInspectEntryInput::modal("import_paste.input.row_end", "textbox", "Row End", Some(state.row_end_draft.clone()), true),
+            "import_paste.input.row_end",
+            "textbox",
+            "Row End",
+            Some(state.row_end_draft.clone()),
+            true,
         );
         if r0.changed() || r1.changed() {
             wiz.filter.row_window = parse_opt_window(&state.row_start_draft, &state.row_end_draft);
@@ -1214,28 +1177,22 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         row.separator();
         row.label("Col window:");
         let c0 = row.add_enabled(col_range_enabled, egui::TextEdit::singleline(&mut state.col_start_draft).hint_text("start").desired_width(48.0));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &c0,
-            FrameInspectEntryInput::modal(
-                "import_paste.input.col_start",
-                "textbox",
-                "Column Start",
-                Some(state.col_start_draft.clone()),
-                col_range_enabled,
-            ),
+            "import_paste.input.col_start",
+            "textbox",
+            "Column Start",
+            Some(state.col_start_draft.clone()),
+            col_range_enabled,
         );
         let c1 = row.add_enabled(col_range_enabled, egui::TextEdit::singleline(&mut state.col_end_draft).hint_text("end").desired_width(48.0));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &c1,
-            FrameInspectEntryInput::modal(
-                "import_paste.input.col_end",
-                "textbox",
-                "Column End",
-                Some(state.col_end_draft.clone()),
-                col_range_enabled,
-            ),
+            "import_paste.input.col_end",
+            "textbox",
+            "Column End",
+            Some(state.col_end_draft.clone()),
+            col_range_enabled,
         );
         if !col_range_enabled {
             c0.clone().on_disabled_hover_text("Disabled while Unstack by group column is active");
@@ -1249,16 +1206,13 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     ui.horizontal(|row| {
         row.label("Keep every K rows:");
         let dr = row.add(egui::TextEdit::singleline(&mut state.decimate_draft).hint_text("1").desired_width(48.0));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &dr,
-            FrameInspectEntryInput::modal(
-                "import_paste.input.decimate",
-                "textbox",
-                "Decimate Every K Rows",
-                Some(state.decimate_draft.clone()),
-                true,
-            ),
+            "import_paste.input.decimate",
+            "textbox",
+            "Decimate Every K Rows",
+            Some(state.decimate_draft.clone()),
+            true,
         );
         if dr.changed() {
             wiz.filter.decimate_every_k = state.decimate_draft.trim().parse::<usize>().ok().filter(|&k| k >= 1);
@@ -1266,16 +1220,13 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         }
         row.label("Text filter:");
         let fr = row.add(egui::TextEdit::singleline(&mut state.filter_predicate_draft).hint_text("substring").desired_width(140.0));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &fr,
-            FrameInspectEntryInput::modal(
-                "import_paste.input.filter_pattern",
-                "textbox",
-                "Row Filter Pattern",
-                Some(state.filter_predicate_draft.clone()),
-                true,
-            ),
+            "import_paste.input.filter_pattern",
+            "textbox",
+            "Row Filter Pattern",
+            Some(state.filter_predicate_draft.clone()),
+            true,
         );
         if fr.changed() {
             state.preset_saved_feedback = false;
@@ -1302,7 +1253,7 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             let active = state.split_filter_mode == mode;
             let lbl = tr(locale, key);
             let r = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(row, &r, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some(active.to_string()), true);
             if r.clicked() {
                 state.split_filter_mode = mode;
                 sync_column_split_from_drafts(wiz, state);
@@ -1316,16 +1267,13 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         ui.horizontal_wrapped(|row| {
             row.label(tr(locale, "import.col_split.col"));
             let col_ed = row.add(egui::TextEdit::singleline(&mut state.split_filter_col_draft).hint_text("0").desired_width(52.0));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &col_ed,
-                FrameInspectEntryInput::modal(
-                    "import_paste.input.split_col",
-                    "textbox",
-                    tr(locale, "import.col_split.col"),
-                    Some(state.split_filter_col_draft.clone()),
-                    true,
-                ),
+                "import_paste.input.split_col",
+                "textbox",
+                tr(locale, "import.col_split.col"),
+                Some(state.split_filter_col_draft.clone()),
+                true,
             );
             if col_ed.changed() {
                 sync_column_split_from_drafts(wiz, state);
@@ -1334,32 +1282,26 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             if state.split_filter_mode == WizardColumnSplitMode::MatchColumnValue {
                 row.label(tr(locale, "import.col_split.equals"));
                 let eq_ed = row.add(egui::TextEdit::singleline(&mut state.row_match_equals_draft).hint_text("Value").desired_width(124.0));
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &eq_ed,
-                    FrameInspectEntryInput::modal(
-                        "import_paste.input.row_match_equals",
-                        "textbox",
-                        tr(locale, "import.col_split.equals"),
-                        Some(state.row_match_equals_draft.clone()),
-                        true,
-                    ),
+                    "import_paste.input.row_match_equals",
+                    "textbox",
+                    tr(locale, "import.col_split.equals"),
+                    Some(state.row_match_equals_draft.clone()),
+                    true,
                 );
                 if eq_ed.changed() {
                     sync_column_split_from_drafts(wiz, state);
                     dirty = true;
                 }
                 let drp = row.checkbox(&mut state.row_match_drop_column, tr(locale, "import.col_split.drop"));
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &drp,
-                    FrameInspectEntryInput::modal(
-                        "import_paste.opt.row_match_drop",
-                        "checkbox",
-                        tr(locale, "import.col_split.drop"),
-                        Some(state.row_match_drop_column.to_string()),
-                        true,
-                    ),
+                    "import_paste.opt.row_match_drop",
+                    "checkbox",
+                    tr(locale, "import.col_split.drop"),
+                    Some(state.row_match_drop_column.to_string()),
+                    true,
                 );
                 if drp.changed() {
                     sync_column_split_from_drafts(wiz, state);
@@ -1408,11 +1350,7 @@ fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         ] {
             let active = wiz.placement.mode == mode;
             let r = choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(
-                row,
-                &r,
-                FrameInspectEntryInput::modal(&format!("import_paste.place.{slug}"), "radio", lbl, Some(active.to_string()), true),
-            );
+            FormCtx::modal(row, tokens, meta).record_modal(&r, &format!("import_paste.place.{slug}"), "radio", lbl, Some(active.to_string()), true);
             if r.clicked() {
                 wiz.placement.mode = mode;
                 dirty = true;
@@ -1464,16 +1402,13 @@ fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             (WizardBlockReshape::Plate384, "plate384", "384-Well Plate (16×24)"),
         ] {
             let r = choice_pill(row, tokens, lbl, state.block_reshape == mode, true);
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &r,
-                FrameInspectEntryInput::modal(
-                    &format!("import_paste.reshape.{slug}"),
-                    "radio",
-                    lbl,
-                    Some((state.block_reshape == mode).to_string()),
-                    true,
-                ),
+                &format!("import_paste.reshape.{slug}"),
+                "radio",
+                lbl,
+                Some((state.block_reshape == mode).to_string()),
+                true,
             );
             if r.clicked() {
                 state.block_reshape = mode;
@@ -1493,29 +1428,23 @@ fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         ui.horizontal_wrapped(|row| {
             row.label("Values/Row:");
             let vr = row.add(egui::TextEdit::singleline(&mut state.plate_values_per_row_draft).hint_text("12").desired_width(56.0));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &vr,
-                FrameInspectEntryInput::modal(
-                    "import_paste.input.plate_values_per_row",
-                    "textbox",
-                    "Values Per Row",
-                    Some(state.plate_values_per_row_draft.clone()),
-                    true,
-                ),
+                "import_paste.input.plate_values_per_row",
+                "textbox",
+                "Values Per Row",
+                Some(state.plate_values_per_row_draft.clone()),
+                true,
             );
             row.label("Rows/DataSet:");
             let rr = row.add(egui::TextEdit::singleline(&mut state.plate_rows_per_dataset_draft).hint_text("8").desired_width(56.0));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &rr,
-                FrameInspectEntryInput::modal(
-                    "import_paste.input.plate_rows_per_dataset",
-                    "textbox",
-                    "Rows Per DataSet",
-                    Some(state.plate_rows_per_dataset_draft.clone()),
-                    true,
-                ),
+                "import_paste.input.plate_rows_per_dataset",
+                "textbox",
+                "Rows Per DataSet",
+                Some(state.plate_rows_per_dataset_draft.clone()),
+                true,
             );
             if vr.changed() || rr.changed() {
                 state.preset_saved_feedback = false;
@@ -1556,11 +1485,7 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     ui.horizontal_wrapped(|row| {
         row.label("Link ID:");
         let lr = row.add(egui::TextEdit::singleline(&mut wiz.link_id).hint_text("Optional link ID").desired_width(140.0));
-        meta.record_modal_response(
-            row,
-            &lr,
-            FrameInspectEntryInput::modal("import_paste.input.link_id", "textbox", "Link ID", Some(wiz.link_id.clone()), true),
-        );
+        FormCtx::modal(row, tokens, meta).record_modal(&lr, "import_paste.input.link_id", "textbox", "Link ID", Some(wiz.link_id.clone()), true);
         if lr.changed() {
             dirty = true;
         }
@@ -1572,42 +1497,39 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             .desired_rows(3)
             .desired_width((ui.available_width() - 20.0).clamp_or_lo(180.0, 480.0)),
     );
-    meta.record_modal_response(
-        ui,
+    FormCtx::modal(ui, tokens, meta).record_modal(
         &nr,
-        FrameInspectEntryInput::modal("import_paste.input.notes", "textbox", "Provenance Note", Some(wiz.provenance_note.clone()), true),
+        "import_paste.input.notes",
+        "textbox",
+        "Provenance Note",
+        Some(wiz.provenance_note.clone()),
+        true,
     );
     if nr.changed() {
         dirty = true;
     }
 
     let rec_chk = ui.checkbox(&mut wiz.record_in_info_sheet, "Record source lineage in project InfoSheet");
-    meta.record_modal_response(
-        ui,
+    FormCtx::modal(ui, tokens, meta).record_modal(
         &rec_chk,
-        FrameInspectEntryInput::modal(
-            "import_paste.opt.record_info",
-            "checkbox",
-            "Record InfoSheet Lineage",
-            Some(wiz.record_in_info_sheet.to_string()),
-            true,
-        ),
+        "import_paste.opt.record_info",
+        "checkbox",
+        "Record InfoSheet Lineage",
+        Some(wiz.record_in_info_sheet.to_string()),
+        true,
     );
     if rec_chk.changed() {
         dirty = true;
     }
 
     let ext_chk = ui.checkbox(&mut state.extract_info_metadata, "Extract key-value header lines into Info constants");
-    meta.record_modal_response(
-        ui,
+    FormCtx::modal(ui, tokens, meta).record_modal(
         &ext_chk,
-        FrameInspectEntryInput::modal(
-            "import_paste.opt.extract_info_metadata",
-            "checkbox",
-            "Extract Header Constants",
-            Some(state.extract_info_metadata.to_string()),
-            true,
-        ),
+        "import_paste.opt.extract_info_metadata",
+        "checkbox",
+        "Extract Header Constants",
+        Some(state.extract_info_metadata.to_string()),
+        true,
     );
     if ext_chk.changed() {
         wiz.extract_preamble_info = state.extract_info_metadata;
@@ -1615,16 +1537,13 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     }
 
     let note_chk = ui.checkbox(&mut state.add_floating_note, "Append import summary note to InfoSheet");
-    meta.record_modal_response(
-        ui,
+    FormCtx::modal(ui, tokens, meta).record_modal(
         &note_chk,
-        FrameInspectEntryInput::modal(
-            "import_paste.opt.add_floating_note",
-            "checkbox",
-            "Attach Summary Note",
-            Some(state.add_floating_note.to_string()),
-            true,
-        ),
+        "import_paste.opt.add_floating_note",
+        "checkbox",
+        "Attach Summary Note",
+        Some(state.add_floating_note.to_string()),
+        true,
     );
     if note_chk.changed() {
         state.preset_saved_feedback = false;
@@ -1638,11 +1557,7 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     ui.add_space(8.0);
     ui.horizontal(|row| {
         let reset_r = widgets::secondary_button(row, "Reset Defaults");
-        meta.record_modal_response(
-            row,
-            &reset_r,
-            FrameInspectEntryInput::modal("import_paste.btn.reset_defaults", "button", "Reset Defaults", None, true),
-        );
+        FormCtx::modal(row, tokens, meta).record_modal(&reset_r, "import_paste.btn.reset_defaults", "button", "Reset Defaults", None, true);
         if reset_r.clicked() {
             reset_wizard_defaults(state, &mut cx.wiz);
             cx.wiz_dirty = true;
@@ -1650,7 +1565,7 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         }
         let save_lbl = if state.preset_saved_feedback { "Preset Saved" } else { "Save Preset" };
         let save_r = widgets::secondary_button(row, save_lbl);
-        meta.record_modal_response(row, &save_r, FrameInspectEntryInput::modal("import_paste.btn.save_default", "button", save_lbl, None, true));
+        FormCtx::modal(row, tokens, meta).record_modal(&save_r, "import_paste.btn.save_default", "button", save_lbl, None, true);
         if save_r.clicked() {
             save_wizard_preset(state, &cx.wiz);
         } else if state.saved_preset.is_some() {
@@ -1661,7 +1576,8 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
 
 fn render_paste_clipboard_button(ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
     let pb = widgets::secondary_button(ui, "Paste Clipboard");
-    meta.record_modal_response(ui, &pb, FrameInspectEntryInput::modal("import_paste.btn.paste_clipboard", "button", "Paste Clipboard", None, true));
+    let tokens = Tokens::get(ui.ctx());
+    FormCtx::modal(ui, &tokens, meta).record_modal(&pb, "import_paste.btn.paste_clipboard", "button", "Paste Clipboard", None, true);
     if pb.clicked() {
         intents.push(UiIntent::PasteClipboardIntoImportReshape);
     }
@@ -1691,7 +1607,7 @@ fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w:
                     (ImportReshapeMode::TidyLongPivot, "import_paste.source.tidy", "Tidy Long Pivot"),
                 ] {
                     let r = choice_pill(row, tokens, lbl, ir.mode == mode, true);
-                    meta.record_modal_response(row, &r, FrameInspectEntryInput::modal(wid, "radio", lbl, Some((ir.mode == mode).to_string()), true));
+                    FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((ir.mode == mode).to_string()), true);
                     if r.clicked() {
                         update_import_reshape(ir, intents, |n| n.mode = mode);
                     }
@@ -1709,7 +1625,7 @@ fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w:
                 ] {
                     let selected = ir.target_kind == kind;
                     let kr = choice_pill(row, tokens, lbl, selected, true);
-                    meta.record_modal_response(row, &kr, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(selected.to_string()), true));
+                    FormCtx::modal(row, tokens, meta).record_modal(&kr, wid, "radio", lbl, Some(selected.to_string()), true);
                     if kr.clicked() {
                         update_import_reshape(ir, intents, |n| n.target_kind = kind);
                     }
@@ -1725,16 +1641,13 @@ fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w:
                 }
                 let tr =
                     row.add(egui::TextEdit::singleline(&mut state.reshape_title_draft).id(title_id).hint_text("Sheet title").desired_width(140.0));
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &tr,
-                    FrameInspectEntryInput::modal(
-                        "import_paste.input.title",
-                        "textbox",
-                        "Sheet Title",
-                        Some(state.reshape_title_draft.clone()),
-                        true,
-                    ),
+                    "import_paste.input.title",
+                    "textbox",
+                    "Sheet Title",
+                    Some(state.reshape_title_draft.clone()),
+                    true,
                 );
                 if tr.changed() {
                     update_import_reshape(ir, intents, |n| n.title = state.reshape_title_draft.clone());
@@ -1747,16 +1660,13 @@ fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w:
                 let xr = row.add(
                     egui::TextEdit::singleline(&mut state.reshape_x_title_draft).id(x_title_id).hint_text("X column title").desired_width(110.0),
                 );
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &xr,
-                    FrameInspectEntryInput::modal(
-                        "import_paste.input.x_title",
-                        "textbox",
-                        "X Title",
-                        Some(state.reshape_x_title_draft.clone()),
-                        true,
-                    ),
+                    "import_paste.input.x_title",
+                    "textbox",
+                    "X Title",
+                    Some(state.reshape_x_title_draft.clone()),
+                    true,
                 );
                 if xr.changed() {
                     update_import_reshape(ir, intents, |n| n.x_title = state.reshape_x_title_draft.clone());
@@ -1767,10 +1677,13 @@ fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w:
             body.add_space(6.0);
             let mut sub_blank = ir.subtract_blank_mean;
             let sb_resp = body.checkbox(&mut sub_blank, "Subtract blank well mean automatically");
-            meta.record_modal_response(
-                body,
+            FormCtx::modal(body, tokens, meta).record_modal(
                 &sb_resp,
-                FrameInspectEntryInput::modal("import.subtract_blank_mean", "checkbox", "Subtract Blank Mean", Some(sub_blank.to_string()), true),
+                "import.subtract_blank_mean",
+                "checkbox",
+                "Subtract Blank Mean",
+                Some(sub_blank.to_string()),
+                true,
             );
             if sb_resp.changed() {
                 let is_384 = ir.mode == ImportReshapeMode::Plate384;
@@ -1796,7 +1709,7 @@ fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w:
                     ] {
                         let sel = ir.tidy_delimiter == delim;
                         let dr = choice_pill(row, tokens, lbl, sel, true);
-                        meta.record_modal_response(row, &dr, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(sel.to_string()), true));
+                        FormCtx::modal(row, tokens, meta).record_modal(&dr, wid, "radio", lbl, Some(sel.to_string()), true);
                         if dr.clicked() {
                             update_import_reshape(ir, intents, |n| n.tidy_delimiter = delim);
                         }
@@ -1814,7 +1727,7 @@ fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w:
                     ] {
                         row.label(format!("{lbl}:"));
                         let ed = row.add(egui::TextEdit::singleline(draft).id(egui::Id::unique(wid)).hint_text(hint).desired_width(82.0));
-                        meta.record_modal_response(row, &ed, FrameInspectEntryInput::modal(wid, "textbox", lbl, Some(draft.clone()), true));
+                        FormCtx::modal(row, tokens, meta).record_modal(&ed, wid, "textbox", lbl, Some(draft.clone()), true);
                         if ed.changed() {
                             let val = draft.clone();
                             let opt = (!val.trim().is_empty()).then(|| val.trim().to_owned());
@@ -1838,16 +1751,13 @@ fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w:
                         .desired_rows(5)
                         .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 560.0)),
                 );
-                meta.record_modal_response(
-                    body,
+                FormCtx::modal(body, tokens, meta).record_modal(
                     &csv_ed,
-                    FrameInspectEntryInput::modal(
-                        "import_paste.input.csv",
-                        "textbox",
-                        "Delimited Tidy-Long CSV",
-                        Some(state.reshape_tidy_csv_draft.clone()),
-                        true,
-                    ),
+                    "import_paste.input.csv",
+                    "textbox",
+                    "Delimited Tidy-Long CSV",
+                    Some(state.reshape_tidy_csv_draft.clone()),
+                    true,
                 );
                 if csv_ed.changed() {
                     update_import_reshape(ir, intents, |n| n.tidy_csv = state.reshape_tidy_csv_draft.clone());
@@ -1886,11 +1796,7 @@ fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, body_
             ] {
                 let active = ca.target_kind == kind;
                 let r = choice_pill(row, tokens, lbl, active, true);
-                meta.record_modal_response(
-                    row,
-                    &r,
-                    FrameInspectEntryInput::modal(&format!("convert.target.{slug}"), "radio", lbl, Some(active.to_string()), true),
-                );
+                FormCtx::modal(row, tokens, meta).record_modal(&r, &format!("convert.target.{slug}"), "radio", lbl, Some(active.to_string()), true);
                 if r.clicked() {
                     intents.push(UiIntent::SetConvertArchetypeTarget { target_kind: kind });
                 }
@@ -1900,10 +1806,13 @@ fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, body_
         body.add_space(6.0);
         let mut lossy = ca.allow_lossy;
         let lr = body.checkbox(&mut lossy, "Allow lossy reshape if structure drops subcolumns or X values");
-        meta.record_modal_response(
-            body,
+        FormCtx::modal(body, tokens, meta).record_modal(
             &lr,
-            FrameInspectEntryInput::modal("convert.allow_lossy", "checkbox", "Allow Lossy Conversion", Some(lossy.to_string()), true),
+            "convert.allow_lossy",
+            "checkbox",
+            "Allow Lossy Conversion",
+            Some(lossy.to_string()),
+            true,
         );
         if lr.changed() {
             intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("convert.allow_lossy") });
@@ -1911,11 +1820,7 @@ fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, body_
 
         let mut prev_only = ca.preview_only;
         let pr = body.checkbox(&mut prev_only, "Preview mapping without mutating table");
-        meta.record_modal_response(
-            body,
-            &pr,
-            FrameInspectEntryInput::modal("convert.preview_only", "checkbox", "Preview Only", Some(prev_only.to_string()), true),
-        );
+        FormCtx::modal(body, tokens, meta).record_modal(&pr, "convert.preview_only", "checkbox", "Preview Only", Some(prev_only.to_string()), true);
         if pr.changed() {
             intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("convert.preview_only") });
         }
@@ -1948,7 +1853,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
     ui.horizontal(|footer| {
         let cancel_lbl = tr(tokens.locale, "btn.cancel");
         let cancel_resp = widgets::secondary_button(footer, cancel_lbl);
-        cx.meta.record_modal_response(footer, &cancel_resp, FrameInspectEntryInput::modal("modal.cancel", "button", cancel_lbl, None, true));
+        FormCtx::modal(footer, cx.tokens, cx.meta).record_modal(&cancel_resp, "modal.cancel", "button", cancel_lbl, None, true);
         if cancel_resp.clicked() {
             if is_wizard {
                 cx.intents.push(UiIntent::CloseImportWizard);
@@ -1962,7 +1867,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
             let finish_lbl = if is_wizard { tr(tokens.locale, "btn.import") } else { tr(tokens.locale, "btn.ok") };
             let can_finish = !is_wizard || cx.state.unstack_error.is_none();
             let ok_resp = widgets::primary_button_enabled(rhs, finish_lbl, can_finish);
-            cx.meta.record_modal_response(rhs, &ok_resp, FrameInspectEntryInput::modal("modal.ok", "button", finish_lbl, None, can_finish));
+            FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&ok_resp, "modal.ok", "button", finish_lbl, None, can_finish);
             if ok_resp.clicked() && can_finish {
                 if is_wizard {
                     commit_wizard_import(cx);
@@ -1976,7 +1881,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
                 let has_next = idx + 1 < ImportWizardStep::ALL.len();
                 let next_lbl = tr(tokens.locale, "import.btn.next");
                 let next_r = rhs.add_enabled(has_next, egui::Button::new(next_lbl));
-                cx.meta.record_modal_response(rhs, &next_r, FrameInspectEntryInput::modal("modal.next", "button", next_lbl, None, has_next));
+                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&next_r, "modal.next", "button", next_lbl, None, has_next);
                 if next_r.clicked() && has_next {
                     cx.state.active_step = ImportWizardStep::ALL[idx + 1];
                     cx.wiz.stage = cx.state.active_step.sync_backend_stage();
@@ -1986,7 +1891,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
                 let has_back = idx > 0;
                 let back_lbl = tr(tokens.locale, "import.btn.back");
                 let back_r = rhs.add_enabled(has_back, egui::Button::new(back_lbl));
-                cx.meta.record_modal_response(rhs, &back_r, FrameInspectEntryInput::modal("modal.back", "button", back_lbl, None, has_back));
+                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&back_r, "modal.back", "button", back_lbl, None, has_back);
                 if back_r.clicked() && has_back {
                     cx.state.active_step = ImportWizardStep::ALL[idx - 1];
                     cx.wiz.stage = cx.state.active_step.sync_backend_stage();

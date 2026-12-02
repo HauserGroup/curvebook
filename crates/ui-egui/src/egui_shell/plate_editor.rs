@@ -13,8 +13,9 @@ use crate::grid_view::{
 };
 use crate::i18n::{LocalePreset, tr};
 
+use super::form_ctx::FormCtx;
 use super::import_wizard::{ImportWizardEguiState, PlateAssignRoleKind, PlateDilutionAxis, PlateDilutionScale, PlateSubTab};
-use super::{FrameInspectEntryInput, FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiIntents, Tokens, UiIntent, ui_kit, widgets};
+use super::{FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiIntents, Tokens, UiIntent, ui_kit, widgets};
 
 /// Parse a JSON role entry stored in `ImportReshapeState::plate_roles` into a typed [`PlateWellRole`].
 #[must_use]
@@ -173,7 +174,7 @@ pub(super) fn render_plate_map_reshape_section(
             let active = state.plate_subtab == tab;
             let lbl = tr(locale, key);
             let r = ui_kit::choice_pill(bar, tokens, lbl, active, true);
-            meta.record_modal_response(bar, &r, FrameInspectEntryInput::modal(wid, "tab", lbl, Some(active.to_string()), true));
+            FormCtx::modal(bar, tokens, meta).record_modal(&r, wid, "tab", lbl, Some(active.to_string()), true);
             if r.clicked() {
                 state.plate_subtab = tab;
             }
@@ -222,7 +223,7 @@ fn render_plate_values_subtab(
             let sel = ir.plate_values_source == mode;
             let lbl = tr(locale, key);
             let r = ui_kit::choice_pill(row, tokens, lbl, sel, true);
-            meta.record_modal_response(row, &r, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(sel.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some(sel.to_string()), true);
             if r.clicked() {
                 let default_src = (mode == PlateValuesSourceMode::ExistingSheet && ir.plate_source_sheet_id.is_none())
                     .then(|| first_eligible_plate_source(app))
@@ -247,10 +248,13 @@ fn render_plate_values_subtab(
                 .desired_rows(4)
                 .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 620.0)),
         );
-        meta.record_modal_response(
-            ui,
+        FormCtx::modal(ui, tokens, meta).record_modal(
             &pr,
-            FrameInspectEntryInput::modal("import_paste.input.plate_values", "textbox", "Plate Values", Some(state.plate_values_draft.clone()), true),
+            "import_paste.input.plate_values",
+            "textbox",
+            "Plate Values",
+            Some(state.plate_values_draft.clone()),
+            true,
         );
         if pr.changed() {
             intents.push(UiIntent::SetImportReshapePlateValuesText {
@@ -299,16 +303,13 @@ fn render_plate_values_subtab(
                 }
             })
             .response;
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &cb_resp,
-            FrameInspectEntryInput::modal(
-                "import_plate.source_sheet",
-                "combobox",
-                tr(locale, "plate.source_sheet.label"),
-                ir.plate_source_sheet_id.clone(),
-                !candidates.is_empty(),
-            ),
+            "import_plate.source_sheet",
+            "combobox",
+            tr(locale, "plate.source_sheet.label"),
+            ir.plate_source_sheet_id.clone(),
+            !candidates.is_empty(),
         );
     });
 
@@ -332,7 +333,7 @@ fn render_plate_values_subtab(
             let sel = ir.plate_source_reducer == kind;
             let lbl = tr(locale, key);
             let r = ui_kit::choice_pill(row, tokens, lbl, sel, true);
-            meta.record_modal_response(row, &r, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(sel.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some(sel.to_string()), true);
             if r.clicked() {
                 update_ir(ir, intents, |n| n.plate_source_reducer = kind);
             }
@@ -345,16 +346,13 @@ fn render_plate_values_subtab(
             ui.horizontal_wrapped(|row| {
                 row.label(tr(locale, "plate.value_column.label"));
                 let ed = row.add(egui::TextEdit::singleline(&mut state.plate_source_val_col_draft).hint_text("Net Area").desired_width(160.0));
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &ed,
-                    FrameInspectEntryInput::modal(
-                        "import_plate.input.source_value_col",
-                        "textbox",
-                        tr(locale, "plate.value_column.label"),
-                        Some(state.plate_source_val_col_draft.clone()),
-                        true,
-                    ),
+                    "import_plate.input.source_value_col",
+                    "textbox",
+                    tr(locale, "plate.value_column.label"),
+                    Some(state.plate_source_val_col_draft.clone()),
+                    true,
                 );
                 if ed.changed() {
                     update_ir(ir, intents, |n| n.plate_source_value_column = state.plate_source_val_col_draft.clone());
@@ -365,16 +363,13 @@ fn render_plate_values_subtab(
             ui.horizontal_wrapped(|row| {
                 row.label(tr(locale, "plate.row_index.label"));
                 let ed = row.add(egui::TextEdit::singleline(&mut state.plate_source_row_draft).hint_text("0").desired_width(72.0));
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &ed,
-                    FrameInspectEntryInput::modal(
-                        "import_plate.input.reducer_row_index",
-                        "textbox",
-                        tr(locale, "plate.row_index.label"),
-                        Some(state.plate_source_row_draft.clone()),
-                        true,
-                    ),
+                    "import_plate.input.reducer_row_index",
+                    "textbox",
+                    tr(locale, "plate.row_index.label"),
+                    Some(state.plate_source_row_draft.clone()),
+                    true,
                 );
                 if ed.changed()
                     && let Ok(n_row) = state.plate_source_row_draft.trim().parse::<usize>()
@@ -387,16 +382,13 @@ fn render_plate_values_subtab(
             ui.horizontal_wrapped(|row| {
                 row.label(tr(locale, "auc.x_min"));
                 let e0 = row.add(egui::TextEdit::singleline(&mut state.plate_source_xmin_draft).hint_text("0").desired_width(76.0));
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &e0,
-                    FrameInspectEntryInput::modal(
-                        "import_plate.input.reducer_x_min",
-                        "textbox",
-                        tr(locale, "auc.x_min"),
-                        Some(state.plate_source_xmin_draft.clone()),
-                        true,
-                    ),
+                    "import_plate.input.reducer_x_min",
+                    "textbox",
+                    tr(locale, "auc.x_min"),
+                    Some(state.plate_source_xmin_draft.clone()),
+                    true,
                 );
                 if e0.changed()
                     && let Some(v) = parse_localized_number_input(&state.plate_source_xmin_draft, &app.locale_preset)
@@ -405,16 +397,13 @@ fn render_plate_values_subtab(
                 }
                 row.label(tr(locale, "auc.x_max"));
                 let e1 = row.add(egui::TextEdit::singleline(&mut state.plate_source_xmax_draft).hint_text("60").desired_width(76.0));
-                meta.record_modal_response(
-                    row,
+                FormCtx::modal(row, tokens, meta).record_modal(
                     &e1,
-                    FrameInspectEntryInput::modal(
-                        "import_plate.input.reducer_x_max",
-                        "textbox",
-                        tr(locale, "auc.x_max"),
-                        Some(state.plate_source_xmax_draft.clone()),
-                        true,
-                    ),
+                    "import_plate.input.reducer_x_max",
+                    "textbox",
+                    tr(locale, "auc.x_max"),
+                    Some(state.plate_source_xmax_draft.clone()),
+                    true,
                 );
                 if e1.changed()
                     && let Some(v) = parse_localized_number_input(&state.plate_source_xmax_draft, &app.locale_preset)
@@ -436,7 +425,7 @@ fn render_plate_values_subtab(
             let sel = ir.plate_match_wells == mw;
             let lbl = tr(locale, key);
             let r = ui_kit::choice_pill(row, tokens, lbl, sel, true);
-            meta.record_modal_response(row, &r, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(sel.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some(sel.to_string()), true);
             if r.clicked() {
                 update_ir(ir, intents, |n| n.plate_match_wells = mw);
             }
@@ -475,11 +464,7 @@ fn render_plate_layout_subtab(
     ui.horizontal_wrapped(|row| {
         row.label(RichText::new(&sel_summary).strong().color(tokens.text_primary));
         let all_btn = widgets::secondary_button(row, tr(locale, "plate.sel.all"));
-        meta.record_modal_response(
-            row,
-            &all_btn,
-            FrameInspectEntryInput::modal("import_plate.sel.all", "button", tr(locale, "plate.sel.all"), None, true),
-        );
+        FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_plate.sel.all", "button", tr(locale, "plate.sel.all"), None, true);
         if all_btn.clicked() {
             state.plate_sel_anchor = Some((0, 0));
             state.plate_sel_focus = Some((rows - 1, cols - 1));
@@ -495,7 +480,7 @@ fn render_plate_layout_subtab(
             let active = state.plate_assign_role == kind;
             let lbl = tr(locale, key);
             let r = ui_kit::choice_pill(row, tokens, lbl, active, true);
-            meta.record_modal_response(row, &r, FrameInspectEntryInput::modal(wid, "radio", lbl, Some(active.to_string()), true));
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some(active.to_string()), true);
             if r.clicked() {
                 state.plate_assign_role = kind;
                 if kind != PlateAssignRoleKind::Treatment
@@ -523,41 +508,32 @@ fn render_plate_layout_subtab(
         ui.horizontal_wrapped(|row| {
             row.label(tr(locale, "plate.group.label"));
             let g_ed = row.add(egui::TextEdit::singleline(&mut state.plate_group_draft).hint_text("Compound A").desired_width(104.0));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &g_ed,
-                FrameInspectEntryInput::modal(
-                    "import_plate.input.group_name",
-                    "textbox",
-                    tr(locale, "plate.group.label"),
-                    Some(state.plate_group_draft.clone()),
-                    true,
-                ),
+                "import_plate.input.group_name",
+                "textbox",
+                tr(locale, "plate.group.label"),
+                Some(state.plate_group_draft.clone()),
+                true,
             );
             row.label(tr(locale, "plate.const_x.label"));
             let x_ed = row.add(egui::TextEdit::singleline(&mut state.plate_const_x_draft).hint_text("0").desired_width(64.0));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &x_ed,
-                FrameInspectEntryInput::modal(
-                    "import_plate.input.const_x",
-                    "textbox",
-                    tr(locale, "plate.const_x.label"),
-                    Some(state.plate_const_x_draft.clone()),
-                    true,
-                ),
+                "import_plate.input.const_x",
+                "textbox",
+                tr(locale, "plate.const_x.label"),
+                Some(state.plate_const_x_draft.clone()),
+                true,
             );
             let apply_btn = widgets::secondary_button(row, tr(locale, "plate.btn.apply_role"));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &apply_btn,
-                FrameInspectEntryInput::modal(
-                    "import_plate.btn.apply_treatment",
-                    "button",
-                    tr(locale, "plate.btn.apply_role"),
-                    None,
-                    sel_rect.is_some(),
-                ),
+                "import_plate.btn.apply_treatment",
+                "button",
+                tr(locale, "plate.btn.apply_role"),
+                None,
+                sel_rect.is_some(),
             );
             if apply_btn.clicked()
                 && let Some((r0, r1, c0, c1)) = sel_rect
@@ -584,11 +560,7 @@ fn render_plate_layout_subtab(
             ] {
                 let lbl = tr(locale, key);
                 let r = ui_kit::choice_pill(row, tokens, lbl, state.plate_dilution_axis == axis, true);
-                meta.record_modal_response(
-                    row,
-                    &r,
-                    FrameInspectEntryInput::modal(wid, "radio", lbl, Some((state.plate_dilution_axis == axis).to_string()), true),
-                );
+                FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((state.plate_dilution_axis == axis).to_string()), true);
                 if r.clicked() {
                     state.plate_dilution_axis = axis;
                 }
@@ -599,52 +571,39 @@ fn render_plate_layout_subtab(
             ] {
                 let lbl = tr(locale, key);
                 let r = ui_kit::choice_pill(row, tokens, lbl, state.plate_dilution_scale == scale, true);
-                meta.record_modal_response(
-                    row,
-                    &r,
-                    FrameInspectEntryInput::modal(wid, "radio", lbl, Some((state.plate_dilution_scale == scale).to_string()), true),
-                );
+                FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((state.plate_dilution_scale == scale).to_string()), true);
                 if r.clicked() {
                     state.plate_dilution_scale = scale;
                 }
             }
             row.label(tr(locale, "plate.dilution.start"));
             let s_ed = row.add(egui::TextEdit::singleline(&mut state.plate_dilution_start_draft).hint_text("-6").desired_width(58.0));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &s_ed,
-                FrameInspectEntryInput::modal(
-                    "import_plate.input.dilution_start",
-                    "textbox",
-                    tr(locale, "plate.dilution.start"),
-                    Some(state.plate_dilution_start_draft.clone()),
-                    true,
-                ),
+                "import_plate.input.dilution_start",
+                "textbox",
+                tr(locale, "plate.dilution.start"),
+                Some(state.plate_dilution_start_draft.clone()),
+                true,
             );
             row.label(tr(locale, "plate.dilution.step"));
             let st_ed = row.add(egui::TextEdit::singleline(&mut state.plate_dilution_step_draft).hint_text("-1").desired_width(58.0));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &st_ed,
-                FrameInspectEntryInput::modal(
-                    "import_plate.input.dilution_step",
-                    "textbox",
-                    tr(locale, "plate.dilution.step"),
-                    Some(state.plate_dilution_step_draft.clone()),
-                    true,
-                ),
+                "import_plate.input.dilution_step",
+                "textbox",
+                tr(locale, "plate.dilution.step"),
+                Some(state.plate_dilution_step_draft.clone()),
+                true,
             );
             let fill_btn = widgets::secondary_button(row, tr(locale, "plate.btn.fill_dilution"));
-            meta.record_modal_response(
-                row,
+            FormCtx::modal(row, tokens, meta).record_modal(
                 &fill_btn,
-                FrameInspectEntryInput::modal(
-                    "import_plate.btn.fill_dilution",
-                    "button",
-                    tr(locale, "plate.btn.fill_dilution"),
-                    None,
-                    sel_rect.is_some(),
-                ),
+                "import_plate.btn.fill_dilution",
+                "button",
+                tr(locale, "plate.btn.fill_dilution"),
+                None,
+                sel_rect.is_some(),
             );
             if fill_btn.clicked()
                 && let Some((r0, r1, c0, c1)) = sel_rect
@@ -820,7 +779,7 @@ fn render_plate_layout_subtab(
                     }
 
                     let tip_val = role_tooltip(role, &well_label);
-                    meta.record_modal_response(grid_ui, &resp, FrameInspectEntryInput::modal(&wid, "gridcell", &well_label, Some(tip_val), true));
+                    FormCtx::modal(grid_ui, tokens, meta).record_modal(&resp, &wid, "gridcell", &well_label, Some(tip_val), true);
                 }
             }
         });
@@ -848,34 +807,37 @@ fn render_plate_grids_io_subtab(
                 .hint_text("layout.cbplate")
                 .desired_width((avail_w - 280.0).clamp_or_lo(140.0, 340.0)),
         );
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &path_ed,
-            FrameInspectEntryInput::modal(
-                "import_plate.input.cbplate_path",
-                "textbox",
-                tr(locale, "plate.cbplate.path"),
-                Some(state.plate_cbplate_path_draft.clone()),
-                true,
-            ),
+            "import_plate.input.cbplate_path",
+            "textbox",
+            tr(locale, "plate.cbplate.path"),
+            Some(state.plate_cbplate_path_draft.clone()),
+            true,
         );
         if path_ed.changed() {
             update_ir(ir, intents, |n| n.plate_template_path = state.plate_cbplate_path_draft.clone());
         }
         let save_btn = widgets::secondary_button(row, tr(locale, "plate.btn.save_cbplate"));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &save_btn,
-            FrameInspectEntryInput::modal("import_plate.btn.save_cbplate", "button", tr(locale, "plate.btn.save_cbplate"), None, true),
+            "import_plate.btn.save_cbplate",
+            "button",
+            tr(locale, "plate.btn.save_cbplate"),
+            None,
+            true,
         );
         if save_btn.clicked() {
             intents.push(UiIntent::SavePlateMapFile { path: state.plate_cbplate_path_draft.clone() });
         }
         let load_btn = widgets::secondary_button(row, tr(locale, "plate.btn.load_cbplate"));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &load_btn,
-            FrameInspectEntryInput::modal("import_plate.btn.load_cbplate", "button", tr(locale, "plate.btn.load_cbplate"), None, true),
+            "import_plate.btn.load_cbplate",
+            "button",
+            tr(locale, "plate.btn.load_cbplate"),
+            None,
+            true,
         );
         if load_btn.clicked() {
             intents.push(UiIntent::LoadPlateMapFile { path: state.plate_cbplate_path_draft.clone() });
@@ -890,32 +852,26 @@ fn render_plate_grids_io_subtab(
     ui.horizontal_wrapped(|row| {
         row.label(tr(locale, "plate.blank_labels.label"));
         let b_ed = row.add(egui::TextEdit::singleline(&mut state.plate_blank_labels_draft).hint_text("Buffer, Blank").desired_width(140.0));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &b_ed,
-            FrameInspectEntryInput::modal(
-                "import_plate.input.blank_labels",
-                "textbox",
-                tr(locale, "plate.blank_labels.label"),
-                Some(state.plate_blank_labels_draft.clone()),
-                true,
-            ),
+            "import_plate.input.blank_labels",
+            "textbox",
+            tr(locale, "plate.blank_labels.label"),
+            Some(state.plate_blank_labels_draft.clone()),
+            true,
         );
         if b_ed.changed() {
             update_ir(ir, intents, |n| n.plate_blank_labels = parse_label_csv(&state.plate_blank_labels_draft));
         }
         row.label(tr(locale, "plate.pos_ctrl_labels.label"));
         let p_ed = row.add(egui::TextEdit::singleline(&mut state.plate_pos_ctrl_labels_draft).hint_text("PosCtrl").desired_width(140.0));
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &p_ed,
-            FrameInspectEntryInput::modal(
-                "import_plate.input.pos_ctrl_labels",
-                "textbox",
-                tr(locale, "plate.pos_ctrl_labels.label"),
-                Some(state.plate_pos_ctrl_labels_draft.clone()),
-                true,
-            ),
+            "import_plate.input.pos_ctrl_labels",
+            "textbox",
+            tr(locale, "plate.pos_ctrl_labels.label"),
+            Some(state.plate_pos_ctrl_labels_draft.clone()),
+            true,
         );
         if p_ed.changed() {
             update_ir(ir, intents, |n| n.plate_positive_control_labels = parse_label_csv(&state.plate_pos_ctrl_labels_draft));
@@ -950,16 +906,13 @@ fn render_plate_grids_io_subtab(
                 }
             })
             .response;
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &l_cb,
-            FrameInspectEntryInput::modal(
-                "import_plate.layout_sheet",
-                "combobox",
-                tr(locale, "plate.layout_sheet.label"),
-                state.plate_layout_sheet_draft.clone(),
-                !doc.data_sheets.is_empty(),
-            ),
+            "import_plate.layout_sheet",
+            "combobox",
+            tr(locale, "plate.layout_sheet.label"),
+            state.plate_layout_sheet_draft.clone(),
+            !doc.data_sheets.is_empty(),
         );
 
         row.label(tr(locale, "plate.x_sheet.label"));
@@ -979,24 +932,24 @@ fn render_plate_grids_io_subtab(
                 }
             })
             .response;
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &x_cb,
-            FrameInspectEntryInput::modal(
-                "import_plate.x_grid_sheet",
-                "combobox",
-                tr(locale, "plate.x_sheet.label"),
-                state.plate_x_grid_sheet_draft.clone(),
-                !doc.data_sheets.is_empty(),
-            ),
+            "import_plate.x_grid_sheet",
+            "combobox",
+            tr(locale, "plate.x_sheet.label"),
+            state.plate_x_grid_sheet_draft.clone(),
+            !doc.data_sheets.is_empty(),
         );
 
         let load_sh_btn = widgets::secondary_button(row, tr(locale, "plate.btn.load_sheet"));
         let has_layout = state.plate_layout_sheet_draft.is_some();
-        meta.record_modal_response(
-            row,
+        FormCtx::modal(row, tokens, meta).record_modal(
             &load_sh_btn,
-            FrameInspectEntryInput::modal("import_plate.btn.load_layout_sheet", "button", tr(locale, "plate.btn.load_sheet"), None, has_layout),
+            "import_plate.btn.load_layout_sheet",
+            "button",
+            tr(locale, "plate.btn.load_sheet"),
+            None,
+            has_layout,
         );
         if load_sh_btn.clicked()
             && let Some(lsid) = &state.plate_layout_sheet_draft
@@ -1023,16 +976,13 @@ fn render_plate_grids_io_subtab(
             let lg = v.add(
                 egui::TextEdit::multiline(&mut state.plate_label_grid_draft).hint_text("8×12 or 16×24 labels").desired_rows(3).desired_width(half_w),
             );
-            meta.record_modal_response(
-                v,
+            FormCtx::modal(v, tokens, meta).record_modal(
                 &lg,
-                FrameInspectEntryInput::modal(
-                    "import_plate.input.label_grid",
-                    "textbox",
-                    tr(locale, "plate.label_grid.label"),
-                    Some(state.plate_label_grid_draft.clone()),
-                    true,
-                ),
+                "import_plate.input.label_grid",
+                "textbox",
+                tr(locale, "plate.label_grid.label"),
+                Some(state.plate_label_grid_draft.clone()),
+                true,
             );
         });
         cols_ui.vertical(|v| {
@@ -1043,32 +993,26 @@ fn render_plate_grids_io_subtab(
                     .desired_rows(3)
                     .desired_width(half_w),
             );
-            meta.record_modal_response(
-                v,
+            FormCtx::modal(v, tokens, meta).record_modal(
                 &xg,
-                FrameInspectEntryInput::modal(
-                    "import_plate.input.x_grid",
-                    "textbox",
-                    tr(locale, "plate.x_grid.label"),
-                    Some(state.plate_x_grid_draft.clone()),
-                    true,
-                ),
+                "import_plate.input.x_grid",
+                "textbox",
+                tr(locale, "plate.x_grid.label"),
+                Some(state.plate_x_grid_draft.clone()),
+                true,
             );
         });
     });
 
     ui.add_space(4.0);
     let apply_grids_btn = widgets::secondary_button(ui, tr(locale, "plate.btn.apply_grids"));
-    meta.record_modal_response(
-        ui,
+    FormCtx::modal(ui, tokens, meta).record_modal(
         &apply_grids_btn,
-        FrameInspectEntryInput::modal(
-            "import_plate.btn.apply_grids",
-            "button",
-            tr(locale, "plate.btn.apply_grids"),
-            None,
-            !state.plate_label_grid_draft.trim().is_empty(),
-        ),
+        "import_plate.btn.apply_grids",
+        "button",
+        tr(locale, "plate.btn.apply_grids"),
+        None,
+        !state.plate_label_grid_draft.trim().is_empty(),
     );
     if apply_grids_btn.clicked() && !state.plate_label_grid_draft.trim().is_empty() {
         intents.push(UiIntent::ApplyPlateGridsText {

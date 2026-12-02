@@ -16,6 +16,7 @@ pub(crate) mod dialog_actions;
 pub mod driver;
 pub mod fit_modal;
 pub mod fonts;
+pub(crate) mod form_ctx;
 pub mod frame_meta;
 pub mod graph_modals;
 pub mod import_preview;
