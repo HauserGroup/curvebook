@@ -660,7 +660,7 @@ fn disabled_reason_for_item(app: &UiApp, item: &UnifiedSearchItem) -> String {
             | "ui.editParams.open"
             | "ui.result.copyMethodsReport"
             | "ui.result.inspectDiagnostics"
-            | "ui.result.applyRemediation" => String::from("Open a ResultSheet first"),
+            | "ui.result.applyRemediation" => String::from("Open a Result sheet first"),
             "ui.result.appendClusterColumn" => String::from("Requires a Clustering ResultSheet"),
             "ui.table.openFormulaBar" => String::from("Requires a Multiple Variables table"),
             "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => String::from("Open a LayoutSheet first"),

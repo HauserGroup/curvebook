@@ -368,7 +368,7 @@ fn command_palette_keyboard_nav_fuzzy_search_backdrop_capture_and_discard_guard(
 
     driver.type_text("Change Analysis Parameters")?;
     let disabled_item = driver.frame_meta().find_by_widget_id("palette.item.0").ok_or("missing palette.item.0")?;
-    assert!(!disabled_item.enabled && disabled_item.disabled_reason.as_deref() == Some("Open a ResultSheet first"));
+    assert!(!disabled_item.enabled && disabled_item.disabled_reason.as_deref() == Some("Open a Result sheet first"));
 
     driver.click_at(egui::pos2(12.0, 210.0))?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);

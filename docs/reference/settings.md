@@ -59,12 +59,12 @@ Every supported BCP-47 locale has complete UI string coverage, with no missing k
 | Region or group | Locale codes | Script direction | Beta review status |
 |---|---|---|---|
 | English | `en` | LTR | Primary reviewed source (`English (en)`) |
-| Spanish | `es` | LTR | Native-speaker reviewed (`Español (es)`) |
+| Spanish, Danish | `es`, `da` | LTR | Native-speaker reviewed (`Español (es)`, `Dansk (da)`) |
 | Tier-1 scientific | `de`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`, `zh-TW` | LTR | Marked `[Draft]` until native scientific review |
-| Tier-2 European | `it`, `nl`, `pl`, `ru`, `tr`, `da` | LTR | Marked `[Draft]` until native scientific review |
+| Tier-2 European | `it`, `nl`, `pl`, `ru`, `tr` | LTR | Marked `[Draft]` until native scientific review |
 | Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; desktop GUI mirroring unscheduled (unlikely) |
 
-- **`[Draft]` indicator:** Unreviewed non-English entries in the locale picker end with `[Draft]` (`<Autonym> (<code>) [Draft]`). The tag shows that the translation was machine-drafted and is waiting for native scientific review; reviewed locales (`en`, `es`) omit `[Draft]`.
+- **`[Draft]` indicator:** Unreviewed non-English entries in the locale picker end with `[Draft]` (`<Autonym> (<code>) [Draft]`). The tag shows that the translation was machine-drafted and is waiting for native scientific review; reviewed locales (`en`, `es`, `da`) omit `[Draft]`.
 - **Locale normalization:** Regional variants map to supported tags, for example `en-US` → `en`, `zh-Hans` → `zh-CN`, `zh-Hant` → `zh-TW`, and `pt` → `pt-BR`. See [Localization Architecture](../localization.md).
 
 ---
