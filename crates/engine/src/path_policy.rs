@@ -119,6 +119,7 @@ impl ExternalPathPolicy {
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] if the path escapes confinement or
     /// external access is disabled, or [`ErrorCode::BadInput`] for invalid path values.
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::ptr_arg))]
     pub(crate) fn enforce_path_string(&self, key: &str, raw: &mut String) -> Result<(), EngineError> {
         if !self.is_constrained() {
             return Ok(());
