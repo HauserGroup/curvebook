@@ -21,10 +21,13 @@ use crate::i18n::{LocalePreset, tr};
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    StudioChipSpec, StudioTextInputSpec, format_localized_draft_f64, record_studio_error_label, studio_chip, studio_numeric_spinner,
-    studio_text_input,
+    StudioChipSpec, StudioSpinnerOutcome, StudioTextInputSpec, format_localized_draft_f64, record_studio_error_label, studio_chip,
+    studio_numeric_spinner, studio_text_input,
 };
-use super::super::{TrailingStudioContext, TrailingStudioEguiState};
+use super::super::{
+    PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, overlay_pending_axis, overlay_pending_heatmap_labels,
+    overlay_pending_multivariate,
+};
 use super::InspectorMvOorPolicy;
 
 fn current_heatmap_ramp(gs: &GraphSheet) -> (ColormapId, bool, Option<(f64, f64)>) {
@@ -285,7 +288,8 @@ pub(super) fn render_heatmap_advanced(
     // Heatmap Labels & Borders
     ui.add_space(tokens.metrics.space_sm);
     widgets::subheader(ui, "Heatmap Labels & Borders");
-    let hm_labels = gs.spec.heatmap_labels;
+    let raw_hm_labels = gs.spec.heatmap_labels;
+    let hm_labels = overlay_pending_heatmap_labels(&gs.id, raw_hm_labels, state.pending_edit.as_ref());
     if choice_row(
         ui,
         tokens,
@@ -404,7 +408,7 @@ pub(super) fn render_heatmap_advanced(
             ) {
                 let mut next = hm_labels;
                 next.column_angle = angle_variant;
-                let mut next_x = gs.spec.x_axis.clone();
+                let mut next_x = overlay_pending_axis(&gs.id, 0, &gs.spec.x_axis, state.pending_edit.as_ref());
                 next_x.tick_angle_deg = deg;
                 intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": next, "x_axis": next_x }));
             }
@@ -421,10 +425,32 @@ pub(super) fn render_heatmap_advanced(
         allow_unit_switch: false,
         ..ScrubUnitFieldConfig::new("inspector.graph.heatmap.cell_gap", "Tile Gap", 0.0, 12.0)
     };
-    if let Some(v) = studio_numeric_spinner(ui, tokens, meta, hm_labels.cell_gap_pt, &mut state.graph_inspector.heatmap_gap_spinner, gap_cfg) {
-        let mut next = hm_labels;
-        next.cell_gap_pt = v.clamp_or_lo(0.0, 12.0);
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": next }));
+    match studio_numeric_spinner(ui, tokens, meta, raw_hm_labels.cell_gap_pt, &mut state.graph_inspector.heatmap_gap_spinner, gap_cfg) {
+        StudioSpinnerOutcome::Pending(v) => {
+            state.stage_pending_edit(
+                ui,
+                app,
+                "inspector.graph.heatmap.cell_gap",
+                PendingStudioEditOp::GraphSpec {
+                    sheet_id: gs.id.clone(),
+                    field: "heatmap_cell_gap",
+                    value: v.clamp_or_lo(0.0, 12.0),
+                    anchor: raw_hm_labels.cell_gap_pt,
+                },
+                false,
+                intents,
+            );
+        }
+        StudioSpinnerOutcome::Committed(v) => {
+            state.clear_pending_for_control("inspector.graph.heatmap.cell_gap");
+            let mut next = overlay_pending_heatmap_labels(&gs.id, raw_hm_labels, state.pending_edit.as_ref());
+            next.cell_gap_pt = v.clamp_or_lo(0.0, 12.0);
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": next }));
+        }
+        StudioSpinnerOutcome::Cancelled => {
+            state.clear_pending_for_control("inspector.graph.heatmap.cell_gap");
+        }
+        StudioSpinnerOutcome::Idle => {}
     }
 }
 
@@ -525,10 +551,11 @@ pub(super) fn render_mv_advanced(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let Some(mut enc) = gs.spec.multivariate.clone() else {
+    let Some(raw_enc) = gs.spec.multivariate.as_ref() else {
         widgets::dim_label(ui, "No Multivariate encoding attached.");
         return;
     };
+    let mut enc = overlay_pending_multivariate(&gs.id, raw_enc, state.pending_edit.as_ref());
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -877,131 +904,8 @@ pub(super) fn render_mv_advanced(
     }
 
     // Symbol Sizing Mode
-    ui.add_space(gap);
-    widgets::dim_label(ui, "Symbol Sizing");
-    let is_var_size = matches!(enc.size, SizeChannelMapping::Variable { .. });
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: "Uniform",
-                tooltip: "Fixed symbol radius",
-                max_w: 84.0,
-                selected: !is_var_size,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: "inspector.graph.mv.size_uniform",
-                role: "button",
-                command_id: Some("graph.setSpec"),
-                disabled_reason: None,
-            },
-        ) {
-            enc.size = SizeChannelMapping::Constant { radius_pt: 5.0 };
-            enc_changed = true;
-        }
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: "Continuous Var",
-                tooltip: "Scale bubble radius by continuous variable",
-                max_w: 112.0,
-                selected: is_var_size,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: "inspector.graph.mv.size_variable",
-                role: "button",
-                command_id: Some("graph.setSpec"),
-                disabled_reason: None,
-            },
-        ) {
-            enc.size = SizeChannelMapping::Variable { column: enc.y_column, min_radius_pt: 2.5, max_radius_pt: 14.0 };
-            enc_changed = true;
-        }
-    });
-
-    ui.add_space(gap);
-    match enc.size {
-        SizeChannelMapping::Constant { radius_pt } => {
-            let cfg = ScrubUnitFieldConfig {
-                command_id: Some("graph.setSpec"),
-                step_per_pt: 0.5,
-                decimals: 1,
-                enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
-                allow_unit_switch: false,
-                ..ScrubUnitFieldConfig::new("inspector.graph.mv.constant_radius", "Radius", 1.0, 24.0)
-            };
-            if let Some(val) = studio_numeric_spinner(ui, tokens, meta, radius_pt, &mut state.graph_inspector.mv_min_radius_spinner, cfg) {
-                enc.size = SizeChannelMapping::Constant { radius_pt: val.clamp_or_lo(1.0, 24.0) };
-                enc_changed = true;
-            }
-        }
-        SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } => {
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: &format!("Size Col: #{} {}", column + 1, var_name(&var_names, column)),
-                    tooltip: "Cycle continuous size variable column",
-                    max_w: 160.0,
-                    selected: false,
-                    enabled: ctx_in.enabled && !var_names.is_empty(),
-                    border_override: None,
-                    widget_id: "inspector.graph.mv.size_col_next",
-                    role: "button",
-                    command_id: Some("graph.setSpec"),
-                    disabled_reason: None,
-                },
-            ) && !var_names.is_empty()
-            {
-                enc.size = SizeChannelMapping::Variable { column: (column + 1) % var_names.len(), min_radius_pt, max_radius_pt };
-                enc_changed = true;
-            }
-            ui.add_space(gap);
-            let cur_min = if min_radius_pt.is_finite() { min_radius_pt.max(1.0) } else { 2.5 };
-            let mut active_min = cur_min;
-            let mut active_max = if max_radius_pt.is_finite() { max_radius_pt.max(active_min) } else { active_min.max(14.0) };
-            let active_col = match enc.size {
-                SizeChannelMapping::Variable { column: c, .. } => c,
-                _ => column,
-            };
-            let min_cfg = ScrubUnitFieldConfig {
-                command_id: Some("graph.setSpec"),
-                step_per_pt: 0.5,
-                decimals: 1,
-                enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
-                allow_unit_switch: false,
-                ..ScrubUnitFieldConfig::new("inspector.graph.mv.min_radius", "Min Radius", 1.0, cur_min.max(24.0))
-            };
-            if let Some(min_val) = studio_numeric_spinner(ui, tokens, meta, cur_min, &mut state.graph_inspector.mv_min_radius_spinner, min_cfg) {
-                active_min = if min_val.is_finite() { min_val.clamp_or_lo(1.0, 24.0) } else { 2.5 };
-                active_max = active_max.max(active_min);
-                enc.size = SizeChannelMapping::Variable { column: active_col, min_radius_pt: active_min, max_radius_pt: active_max };
-                enc_changed = true;
-            }
-            ui.add_space(gap);
-            let max_cfg = ScrubUnitFieldConfig {
-                command_id: Some("graph.setSpec"),
-                step_per_pt: 0.5,
-                decimals: 1,
-                enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
-                allow_unit_switch: false,
-                ..ScrubUnitFieldConfig::new("inspector.graph.mv.max_radius", "Max Radius", 1.0, active_min.max(36.0))
-            };
-            if let Some(max_val) = studio_numeric_spinner(ui, tokens, meta, active_max, &mut state.graph_inspector.mv_max_radius_spinner, max_cfg) {
-                let (lo, hi) = clamp_mv_max_radius_pt(active_min, max_val);
-                enc.size = SizeChannelMapping::Variable { column: active_col, min_radius_pt: lo, max_radius_pt: hi };
-                enc_changed = true;
-            }
-        }
+    if render_mv_symbol_sizing_controls(ui, app, gs, raw_enc, &mut enc, &var_names, state, ctx_in, meta, intents) {
+        enc_changed = true;
     }
 
     // Color Domain Clamp (Continuous color channel)
@@ -1140,4 +1044,217 @@ pub(super) fn render_mv_advanced(
     if enc_changed {
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_mv_symbol_sizing_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    gs: &GraphSheet,
+    raw_enc: &MultivariateGraphEncoding,
+    enc: &mut MultivariateGraphEncoding,
+    var_names: &[String],
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> bool {
+    let tokens = ctx_in.tokens;
+    let gap = tokens.metrics.space_xs;
+    let mut enc_changed = false;
+
+    ui.add_space(gap);
+    widgets::dim_label(ui, "Symbol Sizing");
+    let is_var_size = matches!(enc.size, SizeChannelMapping::Variable { .. });
+    ui.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing = Vec2::splat(gap);
+        if studio_chip(
+            row,
+            tokens,
+            meta,
+            &StudioChipSpec {
+                label: "Uniform",
+                tooltip: "Fixed symbol radius",
+                max_w: 84.0,
+                selected: !is_var_size,
+                enabled: ctx_in.enabled,
+                border_override: None,
+                widget_id: "inspector.graph.mv.size_uniform",
+                role: "button",
+                command_id: Some("graph.setSpec"),
+                disabled_reason: None,
+            },
+        ) {
+            enc.size = SizeChannelMapping::Constant { radius_pt: 5.0 };
+            enc_changed = true;
+        }
+        if studio_chip(
+            row,
+            tokens,
+            meta,
+            &StudioChipSpec {
+                label: "Continuous Var",
+                tooltip: "Scale bubble radius by continuous variable",
+                max_w: 112.0,
+                selected: is_var_size,
+                enabled: ctx_in.enabled,
+                border_override: None,
+                widget_id: "inspector.graph.mv.size_variable",
+                role: "button",
+                command_id: Some("graph.setSpec"),
+                disabled_reason: None,
+            },
+        ) {
+            enc.size = SizeChannelMapping::Variable { column: enc.y_column, min_radius_pt: 2.5, max_radius_pt: 14.0 };
+            enc_changed = true;
+        }
+    });
+
+    ui.add_space(gap);
+    match enc.size {
+        SizeChannelMapping::Constant { radius_pt } => {
+            let raw_radius_pt = match raw_enc.size {
+                SizeChannelMapping::Constant { radius_pt: r } => r,
+                _ => radius_pt,
+            };
+            let cfg = ScrubUnitFieldConfig {
+                command_id: Some("graph.setSpec"),
+                step_per_pt: 0.5,
+                decimals: 1,
+                enabled: ctx_in.enabled,
+                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                allow_unit_switch: false,
+                ..ScrubUnitFieldConfig::new("inspector.graph.mv.constant_radius", "Radius", 1.0, 24.0)
+            };
+            match studio_numeric_spinner(ui, tokens, meta, raw_radius_pt, &mut state.graph_inspector.mv_min_radius_spinner, cfg) {
+                StudioSpinnerOutcome::Pending(val) => {
+                    state.stage_pending_edit(
+                        ui,
+                        app,
+                        "inspector.graph.mv.constant_radius",
+                        PendingStudioEditOp::GraphSpec {
+                            sheet_id: gs.id.clone(),
+                            field: "mv_constant_radius",
+                            value: val.clamp_or_lo(1.0, 24.0),
+                            anchor: raw_radius_pt,
+                        },
+                        false,
+                        intents,
+                    );
+                }
+                StudioSpinnerOutcome::Committed(val) => {
+                    state.clear_pending_for_control("inspector.graph.mv.constant_radius");
+                    enc.size = SizeChannelMapping::Constant { radius_pt: val.clamp_or_lo(1.0, 24.0) };
+                    enc_changed = true;
+                }
+                StudioSpinnerOutcome::Cancelled => {
+                    state.clear_pending_for_control("inspector.graph.mv.constant_radius");
+                }
+                StudioSpinnerOutcome::Idle => {}
+            }
+        }
+        SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } => {
+            if studio_chip(
+                ui,
+                tokens,
+                meta,
+                &StudioChipSpec {
+                    label: &format!("Size Col: #{} {}", column + 1, var_name(var_names, column)),
+                    tooltip: "Cycle continuous size variable column",
+                    max_w: 160.0,
+                    selected: false,
+                    enabled: ctx_in.enabled && !var_names.is_empty(),
+                    border_override: None,
+                    widget_id: "inspector.graph.mv.size_col_next",
+                    role: "button",
+                    command_id: Some("graph.setSpec"),
+                    disabled_reason: None,
+                },
+            ) && !var_names.is_empty()
+            {
+                enc.size = SizeChannelMapping::Variable { column: (column + 1) % var_names.len(), min_radius_pt, max_radius_pt };
+                enc_changed = true;
+            }
+            ui.add_space(gap);
+            let (raw_min_r, raw_max_r) = match raw_enc.size {
+                SizeChannelMapping::Variable { min_radius_pt: lo, max_radius_pt: hi, .. } => (lo, hi),
+                _ => (min_radius_pt, max_radius_pt),
+            };
+            let cur_min = if raw_min_r.is_finite() { raw_min_r.max(1.0) } else { 2.5 };
+            let mut active_min = if min_radius_pt.is_finite() { min_radius_pt.max(1.0) } else { 2.5 };
+            let cur_max = if raw_max_r.is_finite() { raw_max_r.max(cur_min) } else { cur_min.max(14.0) };
+            let mut active_max = if max_radius_pt.is_finite() { max_radius_pt.max(active_min) } else { active_min.max(14.0) };
+            let active_col = match enc.size {
+                SizeChannelMapping::Variable { column: c, .. } => c,
+                _ => column,
+            };
+            let min_cfg = ScrubUnitFieldConfig {
+                command_id: Some("graph.setSpec"),
+                step_per_pt: 0.5,
+                decimals: 1,
+                enabled: ctx_in.enabled,
+                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                allow_unit_switch: false,
+                ..ScrubUnitFieldConfig::new("inspector.graph.mv.min_radius", "Min Radius", 1.0, cur_min.max(24.0))
+            };
+            match studio_numeric_spinner(ui, tokens, meta, cur_min, &mut state.graph_inspector.mv_min_radius_spinner, min_cfg) {
+                StudioSpinnerOutcome::Pending(min_val) => {
+                    let clamped_min = if min_val.is_finite() { min_val.clamp_or_lo(1.0, 24.0) } else { 2.5 };
+                    state.stage_pending_edit(
+                        ui,
+                        app,
+                        "inspector.graph.mv.min_radius",
+                        PendingStudioEditOp::GraphSpec { sheet_id: gs.id.clone(), field: "mv_min_radius", value: clamped_min, anchor: cur_min },
+                        false,
+                        intents,
+                    );
+                }
+                StudioSpinnerOutcome::Committed(min_val) => {
+                    state.clear_pending_for_control("inspector.graph.mv.min_radius");
+                    active_min = if min_val.is_finite() { min_val.clamp_or_lo(1.0, 24.0) } else { 2.5 };
+                    active_max = active_max.max(active_min);
+                    enc.size = SizeChannelMapping::Variable { column: active_col, min_radius_pt: active_min, max_radius_pt: active_max };
+                    enc_changed = true;
+                }
+                StudioSpinnerOutcome::Cancelled => {
+                    state.clear_pending_for_control("inspector.graph.mv.min_radius");
+                }
+                StudioSpinnerOutcome::Idle => {}
+            }
+            ui.add_space(gap);
+            let max_cfg = ScrubUnitFieldConfig {
+                command_id: Some("graph.setSpec"),
+                step_per_pt: 0.5,
+                decimals: 1,
+                enabled: ctx_in.enabled,
+                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                allow_unit_switch: false,
+                ..ScrubUnitFieldConfig::new("inspector.graph.mv.max_radius", "Max Radius", 1.0, active_min.max(36.0))
+            };
+            match studio_numeric_spinner(ui, tokens, meta, cur_max, &mut state.graph_inspector.mv_max_radius_spinner, max_cfg) {
+                StudioSpinnerOutcome::Pending(max_val) => {
+                    let (_, hi) = clamp_mv_max_radius_pt(active_min, max_val);
+                    state.stage_pending_edit(
+                        ui,
+                        app,
+                        "inspector.graph.mv.max_radius",
+                        PendingStudioEditOp::GraphSpec { sheet_id: gs.id.clone(), field: "mv_max_radius", value: hi, anchor: cur_max },
+                        false,
+                        intents,
+                    );
+                }
+                StudioSpinnerOutcome::Committed(max_val) => {
+                    state.clear_pending_for_control("inspector.graph.mv.max_radius");
+                    let (lo, hi) = clamp_mv_max_radius_pt(active_min, max_val);
+                    enc.size = SizeChannelMapping::Variable { column: active_col, min_radius_pt: lo, max_radius_pt: hi };
+                    enc_changed = true;
+                }
+                StudioSpinnerOutcome::Cancelled => {
+                    state.clear_pending_for_control("inspector.graph.mv.max_radius");
+                }
+                StudioSpinnerOutcome::Idle => {}
+            }
+        }
+    }
+    enc_changed
 }

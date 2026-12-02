@@ -1600,3 +1600,163 @@ fn fit_auto_attaches_overlay_to_linked_xy_graph_atomic_undo_and_main_data_tab() 
 
     run.finish()
 }
+
+// ---------------------------------------------------------------------------
+// R17.10 / #125: Buffered Spinner Arrow Stepping — Single Undo & Redo
+// ---------------------------------------------------------------------------
+
+#[test]
+fn issue_125_spinner_arrow_steps_single_undo_and_redo() -> TestRes {
+    let mut run = WorkflowRun::start("ISSUE-125");
+    let graphs_before = graph_id_set(run.document());
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "Spinner Burst Assay", &["welcome.stepper.cols.dec"])?;
+    let graph_id = diff_new_graph_for_source(run.document(), &graphs_before, &xy_id)?;
+
+    run.enter_column_title(0, "Control")?;
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard("1\t10\n2\t20\n3\t30\n4\t40")?;
+
+    run.select_sheet(&graph_id)?;
+    run.click("toolbar.format")?;
+    run.inspector_click("inspector.graph.shape.Square")?;
+    run.scroll_inspector_to("inspector.graph.symbol_size_pt")?;
+
+    let read_doc_size = |r: &WorkflowRun| -> Result<f64, String> {
+        let gs = r.document().graph_sheet(&graph_id).ok_or("missing XY graph")?;
+        match &gs.spec.series[0].gdo {
+            curvebook_doc::GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } => Ok(m.size_pt),
+            other => Err(format!("expected ScatterAndLine with marker, got {other:?}")),
+        }
+    };
+    let read_display_size = |r: &WorkflowRun| -> Result<f64, String> {
+        r.frame_meta()
+            .find_by_widget_id("inspector.graph.symbol_size_pt")
+            .and_then(|e| e.value.as_ref())
+            .and_then(|v| v.get("value"))
+            .and_then(serde_json::Value::as_f64)
+            .ok_or_else(|| String::from("missing inspector.graph.symbol_size_pt value"))
+    };
+    let focus_symbol_size_chip = |r: &mut WorkflowRun| -> TestRes {
+        // Click the spinner (entering text edit), then press Escape to return keyboard focus to the value chip.
+        r.inspector_click("inspector.graph.symbol_size_pt")?;
+        r.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE)?;
+        Ok(())
+    };
+
+    let orig_size = read_doc_size(&run)?;
+    focus_symbol_size_chip(&mut run)?;
+    let undo_base = run.app().session().undo_depth();
+
+    // Burst 1: 4 presses including Shift+ArrowUp and multi-event in one frame -> immediate display update, 0 undo steps.
+    run.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE)?;
+    run.dispatch_events(vec![
+        egui::Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+        egui::Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+        egui::Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT },
+    ])?;
+    // step_pt = 0.5; 3x normal (2.0 * 0.5 = 1.0 each) + 1x Shift (0.2 * 0.5 = 0.1) = +3.1 pt.
+    let expected_1 = (orig_size + 3.1).min(24.0);
+    let disp_1 = read_display_size(&run)?;
+    let val_1 = run.frame_meta().find_by_widget_id("inspector.graph.symbol_size_pt").and_then(|e| e.value.clone());
+    ensure(
+        (disp_1 - expected_1).abs() < 1e-6,
+        format!("display must update immediately to {expected_1}, got {disp_1} (orig={orig_size}, val={val_1:?})"),
+    )?;
+    ensure(run.app().session().undo_depth() == undo_base, "buffered arrow burst must add 0 intermediate undo steps")?;
+    ensure((read_doc_size(&run)? - orig_size).abs() < 1e-6, "document must not mutate before commit")?;
+
+    // Commit via Enter -> 1 undo step -> 1 Undo restores original -> 1 Redo restores final.
+    run.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE)?;
+    ensure(run.app().session().undo_depth() == undo_base + 1, "Enter must commit burst as 1 undo step")?;
+    ensure((read_doc_size(&run)? - expected_1).abs() < 1e-6, "Enter must persist final stepped value")?;
+    run.click("toolbar.undo")?;
+    ensure((read_doc_size(&run)? - orig_size).abs() < 1e-6, "1 Undo must restore original symbol size")?;
+    run.click("toolbar.redo")?;
+    ensure((read_doc_size(&run)? - expected_1).abs() < 1e-6, "1 Redo must restore final symbol size")?;
+
+    // Burst 2: commit via Space -> 1 undo step -> 1 Undo / 1 Redo.
+    focus_symbol_size_chip(&mut run)?;
+    let undo_b2 = run.app().session().undo_depth();
+    run.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE)?;
+    run.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE)?;
+    ensure(run.app().session().undo_depth() == undo_b2, "Space burst must buffer before Space")?;
+    run.press_egui_key(egui::Key::Space, egui::Modifiers::NONE)?;
+    let expected_2 = (expected_1 + 2.0).min(24.0);
+    ensure(run.app().session().undo_depth() == undo_b2 + 1, "Space must commit burst as 1 undo step")?;
+    ensure((read_doc_size(&run)? - expected_2).abs() < 1e-6, "Space must persist stepped value")?;
+    run.click("toolbar.undo")?;
+    ensure((read_doc_size(&run)? - expected_1).abs() < 1e-6, "Undo after Space must restore previous value")?;
+    run.click("toolbar.redo")?;
+    ensure((read_doc_size(&run)? - expected_2).abs() < 1e-6, "Redo after Space must restore stepped value")?;
+
+    // Burst 3: commit via focus loss (Tab away) -> 1 undo step.
+    focus_symbol_size_chip(&mut run)?;
+    let undo_b3 = run.app().session().undo_depth();
+    run.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE)?;
+    ensure(run.app().session().undo_depth() == undo_b3, "focus-loss burst must buffer before Tab")?;
+    run.press_egui_key(egui::Key::Tab, egui::Modifiers::NONE)?;
+    let expected_3 = (expected_2 + 1.0).min(24.0);
+    ensure(run.app().session().undo_depth() == undo_b3 + 1, "focus loss must commit burst as 1 undo step")?;
+    ensure((read_doc_size(&run)? - expected_3).abs() < 1e-6, "focus loss must persist stepped value")?;
+
+    // Burst 4: commit via 0.6s pause -> 1 undo step -> 1 Undo leaves redo_depth == 1.
+    focus_symbol_size_chip(&mut run)?;
+    let undo_b4 = run.app().session().undo_depth();
+    run.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE)?;
+    run.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE)?;
+    ensure(run.app().session().undo_depth() == undo_b4, "pause burst must buffer before 0.5s")?;
+    run.advance_time(0.6)?;
+    let expected_4 = (expected_3 + 2.0).min(24.0);
+    ensure(run.app().session().undo_depth() == undo_b4 + 1, "0.6s pause must commit burst as 1 undo step")?;
+    ensure((read_doc_size(&run)? - expected_4).abs() < 1e-6, "0.6s pause must persist stepped value")?;
+    run.click("toolbar.undo")?;
+    ensure((read_doc_size(&run)? - expected_3).abs() < 1e-6, "Undo after pause must restore previous value")?;
+    ensure(run.app().session().redo_depth() == 1, "expected 1 redo entry before Escape test")?;
+
+    // Escape mid-burst cancels cleanly: 0 undo entries, redo stack intact, display reverted to anchor.
+    focus_symbol_size_chip(&mut run)?;
+    let undo_esc = run.app().session().undo_depth();
+    run.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE)?;
+    run.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE)?;
+    ensure(run.app().session().undo_depth() == undo_esc, "Escape must produce 0 undo entries")?;
+    ensure(run.app().session().redo_depth() == 1, "Escape must leave redo stack intact")?;
+    ensure((read_display_size(&run)? - expected_3).abs() < 1e-6, "Escape must revert display to anchor")?;
+
+    // Stepping back to anchor + pause produces 0 undo entries and preserves redo stack.
+    focus_symbol_size_chip(&mut run)?;
+    run.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE)?;
+    run.press_egui_key(egui::Key::ArrowDown, egui::Modifiers::NONE)?;
+    run.advance_time(0.6)?;
+    ensure(run.app().session().undo_depth() == undo_esc, "net-zero arrow burst must produce 0 undo entries")?;
+    ensure(run.app().session().redo_depth() == 1, "net-zero arrow burst must leave redo stack intact")?;
+
+    // Satisfy WorkflowRun Stage 4 (reference) & Stage 5 (live edit) contracts.
+    let mut ref_xy = XyTable::new(SubcolumnMode::Single, 2, 4).map_err(|e| e.to_string())?;
+    ref_xy.data_sets[0].title = String::from("Control");
+    for r in 0..4 {
+        ref_xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        ref_xy.data_sets[0].cells[r][0] = Cell::number(((r + 1) * 10) as f64);
+    }
+    let ref_ds = DataSheet::new("ref-issue-125", "Spinner Burst Assay", TableArchetype::Xy(ref_xy)).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_graph(graph_id.clone(), |sess| {
+            sess.execute("graph.create", json!({ "data_sheet_id": "ref-issue-125", "sheet_id": "ref-g-125", "kind": "xy", "initialized": true }))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_ds)?
+        .ref_graph_id(SheetId::new("ref-g-125"))
+        .check_graph(move |gui_gs, _ref_gs| {
+            let sz = match &gui_gs.spec.series[0].gdo {
+                curvebook_doc::GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } => m.size_pt,
+                other => return Err(format!("unexpected gdo: {other:?}")),
+            };
+            ensure((sz - expected_3).abs() < 1e-6, format!("expected persisted size {expected_3}, got {sz}"))
+        }),
+    )?;
+
+    run.select_sheet(&xy_id)?;
+    run.live_edit(LiveEditTarget::sheet_grid_cell(xy_id, 0, 0, 0, "55"), LiveEditExpectation::graph_svg_changed(graph_id))?;
+
+    run.finish()
+}

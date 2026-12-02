@@ -645,6 +645,12 @@ impl PendingUiIntents {
         self.queue.push(intent);
     }
 
+    /// Prepend an engine command at the front of the queue so buffered studio edits
+    /// always commit before any follow-up action in the same frame (`R17.10`, `#125`).
+    pub fn prepend_engine(&mut self, command_id: impl Into<String>, params: serde_json::Value) {
+        self.queue.insert(0, UiIntent::EngineCommand { command_id: command_id.into(), params });
+    }
+
     /// Merge intents captured in a subsequent layout pass of the same frame without duplicating
     /// intents already buffered from an earlier discarded pass (`R15-GUI-05`).
     ///

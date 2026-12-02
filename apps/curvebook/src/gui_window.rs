@@ -243,8 +243,20 @@ pub struct CurveBookNativeApp {
 }
 
 #[cfg(target_os = "macos")]
-type MacMenuFingerprint =
-    (DesktopWindowId, u64, String, curvebook_ui_egui::menus::ShortcutRegistry, bool, Option<curvebook_doc::SheetId>, bool, usize, usize, bool, bool);
+type MacMenuFingerprint = (
+    DesktopWindowId,
+    u64,
+    String,
+    curvebook_ui_egui::menus::ShortcutRegistry,
+    bool,
+    Option<curvebook_doc::SheetId>,
+    bool,
+    usize,
+    usize,
+    bool,
+    bool,
+    bool,
+);
 
 #[cfg(target_os = "macos")]
 fn mac_menu_fingerprint(win: &crate::desktop_host::DesktopWindowSession) -> MacMenuFingerprint {
@@ -261,6 +273,7 @@ fn mac_menu_fingerprint(win: &crate::desktop_host::DesktopWindowSession) -> MacM
         app.session().redo_depth(),
         app.session().is_dirty(),
         app.grid.tool.active.is_some(),
+        app.egui_views.trailing_studio.has_effective_pending_edit(app.document()),
     )
 }
 
@@ -1522,9 +1535,46 @@ impl CurveBookNativeApp {
         }
     }
 
+    fn flush_pending_studio_edit(&mut self, window_id: DesktopWindowId) -> Result<(), String> {
+        let flush_res: Result<(), (String, Option<String>)> = {
+            let Ok(win) = self.runtime.window_mut(window_id) else {
+                return Ok(());
+            };
+            if !win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document()) {
+                return Ok(());
+            }
+            let pending = {
+                let doc = win.app().document().clone();
+                win.app_mut().egui_views.trailing_studio.take_pending_buffered_command(&doc)
+            };
+            let Some((cmd_id, params)) = pending else {
+                return Ok(());
+            };
+            let prev_undo = win.app().session().undo_depth();
+            let prev_redo = win.app().session().redo_depth();
+            let prev_dirty = win.app().session().is_dirty();
+            let prev_mutation_seq = win.app().mutation_seq();
+            match win.app_mut().execute_command(cmd_id, params) {
+                Ok(_) => {
+                    win.record_ui_mutation_checkpoint(Some(cmd_id), prev_undo, prev_redo, prev_dirty, prev_mutation_seq).map_err(|err| (err, None))
+                }
+                Err(err) => Err((err.message().to_owned(), err.remediation)),
+            }
+        };
+        if let Err((message, remediation)) = flush_res {
+            self.set_window_status_banner_with_remediation(window_id, message.clone(), remediation);
+            return Err(message);
+        }
+        Ok(())
+    }
+
     fn commit_pending_intents(&mut self, ctx: &egui::Context, window_id: DesktopWindowId, will_discard: bool) -> bool {
         if self.pending_intents.is_empty() || will_discard {
             // Preserve pass-0 intents across discarded layout passes (`R15-GUI-05`) until settled.
+            return false;
+        }
+        if self.flush_pending_studio_edit(window_id).is_err() {
+            self.pending_intents = PendingUiIntents::default();
             return false;
         }
         let raw_intents = std::mem::take(&mut self.pending_intents);
@@ -2040,6 +2090,10 @@ impl CurveBookNativeApp {
         }
         if let Some(target_id) = close_target {
             self.quit_in_progress = false;
+            if self.flush_pending_studio_edit(target_id).is_err() {
+                ctx.request_repaint();
+                return;
+            }
             match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: target_id, force: false }) {
                 Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
                 Err(err) => self.status_banner = Some(err),
@@ -2138,6 +2192,10 @@ impl CurveBookNativeApp {
             return;
         }
         self.quit_in_progress = false;
+        if self.flush_pending_studio_edit(window_id).is_err() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return;
+        }
         match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: false }) {
             Ok(outcome) => {
                 self.apply_close_outcome(Some(ctx), &outcome);
@@ -2177,6 +2235,9 @@ impl CurveBookNativeApp {
         }
         self.status_banner = None;
         self.status_banner_remediation = None;
+        if self.flush_pending_studio_edit(window_id).is_err() {
+            return false;
+        }
         if command_id == "app.preferences" {
             if let Ok(win) = self.runtime.window_mut(window_id) {
                 let shortcuts = win.app().shortcuts.clone();

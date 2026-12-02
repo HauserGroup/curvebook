@@ -21,7 +21,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
-| **Desktop usability & docs finish** | [`R10.51`](#r1051-pairwise-significance-brackets-in-annotations-and-one-click-from-anova-results)–[`R10.54`](#r1054-excluded-source-cell-indicator-on-downstream-result-sheets), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3), [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule) (done) | Current focus |
+| **Desktop usability & docs finish** | [`R10.51`](#r1051-pairwise-significance-brackets-in-annotations-and-one-click-from-anova-results)–[`R10.54`](#r1054-excluded-source-cell-indicator-on-downstream-result-sheets) | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3), [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) (done) | Current focus |
 | **Desktop & engine maintainability** | [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) | `R16.23` Stage 3 coordinates with `R16.22` | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) | Independent | Current focus |
 | **Modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests), [`R26.9`](#r269-newcombe-score-interval-for-the-roc-auc)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | `R26.7` needs `R26.5` | Current focus |
@@ -101,13 +101,13 @@ Owner: maintainers · Status: done (tutorial, writing rules, and workflow guides
 - [x] Add a human-path test for **File › Save** so the tutorial can teach saving directly (`desktop_tutorial_dose_response_exclude_export_and_file_save`).
 
 ### R17.10 Group repeated small edits into one undo step
-Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: none (post-Beta) · Est. note: 4–8 h
+Owner: maintainers · Status: done · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: none (post-Beta) · Est. note: 4–8 h
 
 Drags and typed values already save once per gesture, and multi-step commands collapse through `Session::execute_atomic_group`. The gap is controls that save on every key press or click, so a burst of small nudges leaves one undo step per press.
 
-- [ ] Fix [HauserGroup/curvebook#125](https://github.com/HauserGroup/curvebook/issues/125): arrow keys on number spinners (`handle_chip_keyboard` in `crates/ui-egui/src/egui_shell/unit_spinners.rs`) show each step immediately but save once, on `Enter`, focus loss, or a short pause. A pending value must still be saved, never dropped, when the panel closes or the selection changes.
-- [ ] Check the desktop GUI for other controls that save on every press or click (steppers, +/− buttons, keyboard moves of annotations or layout items) and buffer them the same way. List what was found and changed in the PR.
-- [ ] Test through a human-path test: several presses, then one Undo restores the original value and one Redo restores the final value.
+- [x] Fix [HauserGroup/curvebook#125](https://github.com/HauserGroup/curvebook/issues/125): arrow keys on number spinners (`handle_chip_keyboard` in `crates/ui-egui/src/egui_shell/unit_spinners.rs`) show each step immediately but save once, on `Enter`, focus loss, or a short pause. A pending value must still be saved, never dropped, when the panel closes or the selection changes.
+- [x] Check the desktop GUI for other controls that save on every press or click (steppers, +/− buttons, keyboard moves of annotations or layout items) and buffer them the same way. List what was found and changed in the PR.
+- [x] Test through a human-path test: several presses, then one Undo restores the original value and one Redo restores the final value.
 - Out of scope (decided 2026-12-01): time-window grouping inside the engine undo stack. Its interactions with redo, save state, crash-recovery replay, and MCP/CLI callers carry too much risk for the gain.
 
 ---

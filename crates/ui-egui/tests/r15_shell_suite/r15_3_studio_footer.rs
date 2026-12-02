@@ -1326,7 +1326,7 @@ fn mv_formula_studio_function_reference_unlink_and_undo_human_path() -> BoxRes {
     verify_mv_grid_unlink_frozen_and_locales(&mut driver)
 }
 
-fn scroll_inspector_for_studio_test(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> BoxRes {
+pub(super) fn scroll_inspector_for_studio_test(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> BoxRes {
     let is_clickable = |d: &EguiHumanPathDriver<'_, ShellTestState>| {
         d.frame_meta()
             .find_by_widget_id(wid)
@@ -1355,7 +1355,7 @@ fn scroll_inspector_for_studio_test(driver: &mut EguiHumanPathDriver<'_, ShellTe
     Err(format!("widget `{wid}` not visible in Graph Inspector after scrolling").into())
 }
 
-fn click_studio_inspector(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> BoxRes {
+pub(super) fn click_studio_inspector(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> BoxRes {
     scroll_inspector_for_studio_test(driver, wid)?;
     driver.click_widget_id(wid)?;
     Ok(())
@@ -1396,7 +1396,7 @@ fn max_bar_rect_width_pt(scene: &curvebook_chart::ChartScene) -> f64 {
     best
 }
 
-fn seed_r10_40_inspector_app() -> Result<UiApp, Box<dyn std::error::Error>> {
+pub(super) fn seed_r10_40_inspector_app() -> Result<UiApp, Box<dyn std::error::Error>> {
     let mut doc = ProjectDocument::new("R10.40 Graph Inspector Verification")?;
 
     let mut xy = curvebook_doc::XyTable::new(SubcolumnMode::RawReplicates(2), 2, 4)?;

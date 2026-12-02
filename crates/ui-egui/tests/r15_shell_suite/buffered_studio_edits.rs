@@ -1,0 +1,261 @@
+//! Integration tests for buffered small-edit bursts in the Trailing Studio (`R17.10`, `#125`):
+//! spinner flush boundaries, whole-struct overlays on axes & multivariate controls, and layout
+//! margin stepper + stable-`item_id` panel-size flush on selection switch.
+
+use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype};
+use curvebook_engine::Session;
+use curvebook_ui_egui::egui_shell::Tokens;
+use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
+use curvebook_ui_egui::{UiApp, ViewportMetrics};
+use serde_json::json;
+
+use crate::common::{ShellTestState, make_shell_driver_with_state};
+use crate::r15_3_studio_footer::{click_studio_inspector, scroll_inspector_for_studio_test, seed_r10_40_inspector_app};
+
+type BoxRes = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+fn spinner_pending_step_flushes_on_panel_close_selection_and_os_focus_loss() -> BoxRes {
+    let app = seed_r10_40_inspector_app()?;
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
+    let g_xy = SheetId::new("g-xy-40");
+
+    let series_size = |d: &EguiHumanPathDriver<'_, ShellTestState>, idx: usize| -> Result<f64, Box<dyn std::error::Error>> {
+        let gs = d.state().app.document().graph_sheet(&g_xy).ok_or("missing g-xy-40")?;
+        match &gs.spec.series[idx].gdo {
+            curvebook_doc::GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } => Ok(m.size_pt),
+            other => Err(format!("unexpected gdo: {other:?}").into()),
+        }
+    };
+    let focus_symbol_size = |d: &mut EguiHumanPathDriver<'_, ShellTestState>| -> BoxRes {
+        click_studio_inspector(d, "inspector.graph.symbol_size_pt")?;
+        d.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+        Ok(())
+    };
+
+    // 1. Collapse studio while symbol_size_pt step is pending -> saved to series 0.
+    let s0_start = series_size(&driver, 0)?;
+    let s1_start = series_size(&driver, 1)?;
+    focus_symbol_size(&mut driver)?;
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    assert!(driver.state().views.trailing_studio.has_effective_pending_edit(driver.state().app.document()));
+    assert!((series_size(&driver, 0)? - s0_start).abs() < 1e-6);
+    driver.click_widget_id("inspector.collapse_rail")?;
+    assert!((series_size(&driver, 0)? - (s0_start + 1.0)).abs() < 1e-6, "collapse studio must flush pending step");
+    driver.click_widget_id("inspector.expand_rail")?;
+
+    // 2. Switch tab while symbol_size_pt step is pending -> saved to series 0.
+    let s0_after_collapse = series_size(&driver, 0)?;
+    focus_symbol_size(&mut driver)?;
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    driver.click_widget_id("inspector.graph.tab.axes")?;
+    assert!((series_size(&driver, 0)? - (s0_after_collapse + 1.0)).abs() < 1e-6, "tab switch must flush pending step");
+    driver.click_widget_id("inspector.graph.tab.data")?;
+
+    // 3. Switch series while series 0 step is pending -> saved to series 0, series 1 untouched.
+    let s0_after_tab = series_size(&driver, 0)?;
+    focus_symbol_size(&mut driver)?;
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    click_studio_inspector(&mut driver, "inspector.graph.series.1")?;
+    assert!((series_size(&driver, 0)? - (s0_after_tab + 1.0)).abs() < 1e-6, "series switch must flush to original series 0");
+    assert!((series_size(&driver, 1)? - s1_start).abs() < 1e-6, "series 1 must stay untouched");
+    click_studio_inspector(&mut driver, "inspector.graph.series.0")?;
+
+    // 4. Switch sheet while step is pending -> saved to original sheet g-xy-40.
+    let s0_after_series = series_size(&driver, 0)?;
+    focus_symbol_size(&mut driver)?;
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "g-col-40" }))?;
+    driver.run_settled();
+    assert!((series_size(&driver, 0)? - (s0_after_series + 1.0)).abs() < 1e-6, "sheet switch must flush to original graph sheet");
+
+    // 5. Lose OS window focus while step is pending -> flushed immediately.
+    let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "g-xy-40" }))?;
+    driver.run_settled();
+    let s0_after_sheet = series_size(&driver, 0)?;
+    focus_symbol_size(&mut driver)?;
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    assert!(driver.state().views.trailing_studio.has_effective_pending_edit(driver.state().app.document()));
+    driver.dispatch_events(vec![egui::Event::WindowFocused(false)]);
+    assert!((series_size(&driver, 0)? - (s0_after_sheet + 1.0)).abs() < 1e-6, "OS focus loss must flush pending step immediately");
+    assert!(!driver.state().views.trailing_studio.has_effective_pending_edit(driver.state().app.document()));
+    Ok(())
+}
+
+#[test]
+fn minor_ticks_and_mv_radius_survive_sibling_whole_struct_edits() -> BoxRes {
+    // Part A: Axes minor_ticks stepper + sibling add_tick.save + anchor no-op + pause Undo/Redo.
+    let app = seed_r10_40_inspector_app()?;
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
+    let g_xy = SheetId::new("g-xy-40");
+
+    driver.click_widget_id("inspector.graph.tab.axes")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.target.Y")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.advanced_toggle")?;
+
+    // + + - - returns to anchor -> 0 undo entries.
+    let undo_0 = driver.state().app.session().undo_depth();
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.minus")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.minus")?;
+    driver.advance_time(0.6);
+    assert_eq!(driver.state().app.session().undo_depth(), undo_0, "+ + - - must produce 0 undo entries");
+
+    // + + + then pause -> 1 undo step -> 1 Undo / 1 Redo.
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    assert_eq!(driver.state().app.session().undo_depth(), undo_0, "minor_ticks burst must buffer before pause");
+    driver.advance_time(0.6);
+    assert_eq!(driver.state().app.session().undo_depth(), undo_0 + 1, "minor_ticks burst must commit as 1 undo step");
+    assert_eq!(driver.state().app.document().graph_sheet(&g_xy).ok_or("g-xy-40")?.spec.y_axis.segments[0].minor_ticks_per_interval, 3);
+    driver.click_widget_id("toolbar.undo")?;
+    assert_eq!(driver.state().app.document().graph_sheet(&g_xy).ok_or("g-xy-40")?.spec.y_axis.segments[0].minor_ticks_per_interval, 0);
+    driver.click_widget_id("toolbar.redo")?;
+    assert_eq!(driver.state().app.document().graph_sheet(&g_xy).ok_or("g-xy-40")?.spec.y_axis.segments[0].minor_ticks_per_interval, 3);
+
+    // + + + then immediately add_tick.save -> both minor_ticks=6 and new tick=50 survive!
+    scroll_inspector_for_studio_test(&mut driver, "inspector.graph.axes.add_tick.value")?;
+    driver.click_widget_id("inspector.graph.axes.add_tick.value")?;
+    driver.type_text("50")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.add_tick.save")?;
+    {
+        let y = &driver.state().app.document().graph_sheet(&g_xy).ok_or("g-xy-40")?.spec.y_axis;
+        assert_eq!(y.segments[0].minor_ticks_per_interval, 6, "buffered minor_ticks must survive sibling add_tick.save");
+        assert!(y.additional_ticks.iter().any(|t| (t.value - 50.0).abs() < 1e-6), "new additional tick must survive alongside buffered minor_ticks");
+    }
+
+    // Part B: Non-axis whole-struct overlay (MV min_radius spinner -> immediately toggle confidence ellipses).
+    let mut mv_doc = ProjectDocument::new("MV Overlay Test")?;
+    let mut mv = MultipleVariablesTable::new(3, 4)?;
+    mv.variables[0].title = String::from("X");
+    mv.variables[1].title = String::from("Y");
+    mv.variables[2].title = String::from("Size");
+    for r in 0..4 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+        mv.variables[1].cells[r] = Cell::number((r + 1) as f64 * 2.0);
+        mv.variables[2].cells[r] = Cell::number((r + 1) as f64 * 3.0);
+    }
+    mv_doc.add_data_sheet(DataSheet::new("mv-ov", "MV Data", TableArchetype::MultipleVariables(mv))?)?;
+    let mut mv_app = UiApp::from_session(Session::from_document(mv_doc));
+    mv_app.host_draws_menu_bar = false;
+    mv_app.nav.welcome.open = false;
+    mv_app.egui_views.launcher_open = false;
+    mv_app.nav.inspector_open = true;
+    let _ = mv_app.execute_command(
+        "graph.create",
+        json!({ "sheet_id": "g-mv-ov", "data_sheet_id": "mv-ov", "kind": "multiple_variables", "title": "MV Plot" }),
+    )?;
+    let _ = mv_app.execute_command("sheet.select", json!({ "sheet_id": "g-mv-ov" }))?;
+    mv_app.sync_views();
+    let mv_tokens = Tokens::from_theme_spec(&mv_app.theme, &mv_app.locale);
+    let mut mv_driver =
+        make_shell_driver_with_state(ShellTestState::new(mv_app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), mv_tokens);
+    let g_mv = SheetId::new("g-mv-ov");
+
+    click_studio_inspector(&mut mv_driver, "inspector.graph.data.advanced_toggle")?;
+    click_studio_inspector(&mut mv_driver, "inspector.graph.mv.size_variable")?;
+    let orig_min_r = match mv_driver.state().app.document().graph_sheet(&g_mv).ok_or("g-mv-ov")?.spec.multivariate.as_ref().ok_or("mv")?.size {
+        curvebook_doc::SizeChannelMapping::Variable { min_radius_pt, .. } => min_radius_pt,
+        other => return Err(format!("expected Variable size, got {other:?}").into()),
+    };
+    // Focus mv.min_radius chip (click -> Escape) and step ArrowUp x2.
+    click_studio_inspector(&mut mv_driver, "inspector.graph.mv.min_radius")?;
+    mv_driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+    mv_driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    mv_driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    assert!(mv_driver.state().views.trailing_studio.has_effective_pending_edit(mv_driver.state().app.document()));
+    // Immediately click sibling confidence_ellipses checkbox (whole-struct multivariate update).
+    click_studio_inspector(&mut mv_driver, "inspector.graph.mv.confidence_ellipses")?;
+    {
+        let enc = mv_driver.state().app.document().graph_sheet(&g_mv).ok_or("g-mv-ov")?.spec.multivariate.as_ref().ok_or("mv")?;
+        assert!(enc.show_confidence_ellipses, "sibling confidence_ellipses toggle must apply");
+        match enc.size {
+            curvebook_doc::SizeChannelMapping::Variable { min_radius_pt, .. } => {
+                assert!(
+                    (min_radius_pt - (orig_min_r + 2.0)).abs() < 1e-6,
+                    "pending mv_min_radius must survive sibling whole-struct edit, got {min_radius_pt}"
+                );
+            }
+            other => return Err(format!("expected Variable size, got {other:?}").into()),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn layout_margin_stepper_and_panel_size_flush_on_selection_switch() -> BoxRes {
+    let mut app = seed_r10_40_inspector_app()?;
+    let _ = app.execute_command("layout.create", json!({ "sheet_id": "lay-r17", "title": "Layout R17" }))?;
+    let _ = app.execute_command("layout.addPanel", json!({ "sheet_id": "lay-r17", "kind": "graph", "graph_sheet_id": "g-xy-40" }))?;
+    let _ = app.execute_command("layout.addPanel", json!({ "sheet_id": "lay-r17", "kind": "graph", "graph_sheet_id": "g-col-40" }))?;
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "lay-r17" }))?;
+    app.sync_views();
+
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
+    let lay_id = SheetId::new("lay-r17");
+    let panel_bounds = |d: &EguiHumanPathDriver<'_, ShellTestState>, idx: usize| -> Result<curvebook_doc::RectPt, Box<dyn std::error::Error>> {
+        let ls = d.state().app.document().layout_sheet(&lay_id).ok_or("lay-r17")?;
+        match ls.spec.items[idx] {
+            curvebook_doc::LayoutItem::LiveGraph { bounds_pt, .. } => Ok(bounds_pt),
+            _ => Err("expected LiveGraph".into()),
+        }
+    };
+
+    // 1. + + - - returns to anchor -> 0 undo entries.
+    let undo_0 = driver.state().app.session().undo_depth();
+    driver.click_widget_id("inspector.layout.margin.inc")?;
+    driver.click_widget_id("inspector.layout.margin.inc")?;
+    driver.click_widget_id("inspector.layout.margin.dec")?;
+    driver.click_widget_id("inspector.layout.margin.dec")?;
+    driver.advance_time(0.6);
+    assert_eq!(driver.state().app.session().undo_depth(), undo_0, "layout margin + + - - must produce 0 undo entries");
+
+    // 2. + + + then 0.6s pause -> 1 undo step -> 1 Undo restores original -> 1 Redo restores final.
+    let b0_orig = panel_bounds(&driver, 0)?;
+    driver.click_widget_id("inspector.layout.margin.inc")?;
+    driver.click_widget_id("inspector.layout.margin.inc")?;
+    driver.click_widget_id("inspector.layout.margin.inc")?;
+    assert_eq!(driver.state().app.session().undo_depth(), undo_0, "margin burst must buffer before pause");
+    driver.advance_time(0.6);
+    assert_eq!(driver.state().app.session().undo_depth(), undo_0 + 1, "margin burst must commit as 1 undo step");
+    let b0_final = panel_bounds(&driver, 0)?;
+    assert_ne!(b0_final, b0_orig);
+    driver.click_widget_id("toolbar.undo")?;
+    assert_eq!(panel_bounds(&driver, 0)?, b0_orig, "1 Undo must restore original layout bounds");
+    driver.click_widget_id("toolbar.redo")?;
+    assert_eq!(panel_bounds(&driver, 0)?, b0_final, "1 Redo must restore final layout bounds");
+
+    // 3. Dirty LayoutPanelSizeDraft keyed by stable item_id flushes to panel A when selection switches to panel B.
+    let item_a_id = driver.state().app.document().layout_sheet(&lay_id).ok_or("lay-r17")?.spec.items[0].id().to_owned();
+    let b_a_before = panel_bounds(&driver, 0)?;
+    let b_b_before = panel_bounds(&driver, 1)?;
+    driver.state_mut().views.canvas_view.selected_panel_index = Some(0);
+    driver.state_mut().views.trailing_studio.panel_size_draft = Some(curvebook_ui_egui::egui_shell::trailing_studio::LayoutPanelSizeDraft {
+        sheet_id: lay_id.clone(),
+        item_id: item_a_id,
+        panel_index: 0,
+        width_pt: b_a_before.width + 42.0,
+        height_pt: b_a_before.height,
+        dragging_w: false,
+        dragging_h: false,
+        editing_w: true,
+        editing_h: false,
+    });
+    assert!(driver.state().views.trailing_studio.has_effective_pending_edit(driver.state().app.document()));
+    // Switch selection to panel B -> panel A must flush cleanly and panel B must remain untouched.
+    driver.state_mut().views.canvas_view.selected_panel_index = Some(1);
+    driver.run_settled();
+    let b_a_after = panel_bounds(&driver, 0)?;
+    let b_b_after = panel_bounds(&driver, 1)?;
+    assert!((b_a_after.width - (b_a_before.width + 42.0)).abs() < 1e-6, "panel A width must flush on selection switch");
+    assert!((b_b_after.width - b_b_before.width).abs() < 1e-6, "panel B width must remain untouched");
+    Ok(())
+}

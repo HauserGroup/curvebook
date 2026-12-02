@@ -10,7 +10,10 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::i18n::tr;
 
 use super::helpers::{MediaControlsSpec, StudioButtonSpec, StudioChipSpec, render_canvas_media_buttons, studio_chip, studio_full_button};
-use super::{LayoutPanelSizeDraft, TrailingStudioContext, TrailingStudioEguiState, set_studio_panel_size_preview};
+use super::{
+    LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, build_panel_size_draft_command,
+    overlay_pending_layout_items, set_studio_panel_size_preview,
+};
 
 /// Auto-arrange `LiveGraph`/`LiveTable` panels inside the printable page bounds, expanding rows
 /// when `panel_count > rows * cols` so excess panels are never pushed off-page (`AUD-09-19`).
@@ -37,17 +40,6 @@ pub fn arrange_layout_grid_items(spec: &LayoutSpec, rows_u8: u8, cols_u8: u8, ma
         }
     }
     updated
-}
-
-fn push_margin_rearrange_intent(ls: &LayoutSheet, margin_mm: u16, intents: &mut PendingUiIntents) {
-    if ls.spec.items.is_empty() {
-        return;
-    }
-    let (rows_u8, cols_u8) = ls.spec.grid_template.unwrap_or((2, 2));
-    let next_items = arrange_layout_grid_items(&ls.spec, rows_u8, cols_u8, margin_mm);
-    if next_items != ls.spec.items {
-        intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": next_items } }));
-    }
 }
 
 pub(super) fn render_page_layout_composer_studio(
@@ -216,6 +208,7 @@ pub(super) fn render_page_layout_composer_studio(
     });
 
     ui.add_space(4.0);
+    let mut staged_margin: Option<(u16, u16)> = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(egui::RichText::new(tr(locale, "inspector.layout.margins")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
@@ -236,8 +229,11 @@ pub(super) fn render_page_layout_composer_studio(
                 disabled_reason: None,
             },
         ) {
+            let prev = state.layout_margin_mm;
             state.layout_margin_mm = state.layout_margin_mm.saturating_sub(2).max(2);
-            push_margin_rearrange_intent(ls, state.layout_margin_mm, intents);
+            if !spec.items.is_empty() && state.layout_margin_mm != prev {
+                staged_margin = Some((state.layout_margin_mm, prev));
+            }
         }
         ui.label(
             egui::RichText::new(format!("{} mm", state.layout_margin_mm)).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_primary),
@@ -259,10 +255,23 @@ pub(super) fn render_page_layout_composer_studio(
                 disabled_reason: None,
             },
         ) {
+            let prev = state.layout_margin_mm;
             state.layout_margin_mm = (state.layout_margin_mm + 2).min(40);
-            push_margin_rearrange_intent(ls, state.layout_margin_mm, intents);
+            if !spec.items.is_empty() && state.layout_margin_mm != prev {
+                staged_margin = Some((state.layout_margin_mm, prev));
+            }
         }
     });
+    if let Some((next_mm, anchor_mm)) = staged_margin {
+        state.stage_pending_edit(
+            ui,
+            app,
+            "inspector.layout.margin",
+            PendingStudioEditOp::LayoutMargin { sheet_id: ls.id.clone(), margin_mm: next_mm, anchor_margin_mm: anchor_mm },
+            true,
+            intents,
+        );
+    }
 
     ui.add_space(4.0);
     widgets::subheader(ui, "DPI & Snap");
@@ -415,7 +424,7 @@ pub(super) fn render_page_layout_composer_studio(
     let can_reorder = ctx_in.enabled && spec.items.len() >= 2;
     let target_panel_idx = ctx_in.selected_panel_index.unwrap_or(0).min(spec.items.len().saturating_sub(1));
 
-    render_selected_panel_bounds_controls(ui, ls, target_panel_idx, state, ctx_in, meta, intents);
+    render_selected_panel_bounds_controls(ui, app, ls, target_panel_idx, state, ctx_in, meta, intents);
 
     ui.add_space(6.0);
     widgets::subheader(ui, "Panel Z-Order & Scaling");
@@ -572,8 +581,10 @@ fn layout_item_bounds_mut(item: &mut LayoutItem) -> Option<&mut RectPt> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_selected_panel_bounds_controls(
     ui: &mut egui::Ui,
+    app: &UiApp,
     ls: &LayoutSheet,
     target_panel_idx: usize,
     state: &mut TrailingStudioEguiState,
@@ -581,10 +592,17 @@ fn render_selected_panel_bounds_controls(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let flush_existing_draft = |state: &mut TrailingStudioEguiState, intents: &mut PendingUiIntents| {
+        if let Some(draft) = state.panel_size_draft.take()
+            && let Some((cmd_id, params)) = build_panel_size_draft_command(app.document(), &draft)
+        {
+            intents.push_engine(cmd_id, params);
+        }
+    };
     let Some(item) = ls.spec.items.get(target_panel_idx) else {
         set_studio_panel_size_preview(ui.ctx(), None);
         if !ui.ctx().will_discard() {
-            state.panel_size_draft = None;
+            flush_existing_draft(state, intents);
         }
         return;
     };
@@ -593,16 +611,17 @@ fn render_selected_panel_bounds_controls(
         _ => {
             set_studio_panel_size_preview(ui.ctx(), None);
             if !ui.ctx().will_discard() {
-                state.panel_size_draft = None;
+                flush_existing_draft(state, intents);
             }
             return;
         }
     };
+    let item_id = item.id();
     let enabled = ctx_in.enabled;
     let will_discard = ui.ctx().will_discard();
-    let matching_draft = state.panel_size_draft.as_ref().filter(|d| enabled && d.sheet_id == ls.id && d.panel_index == target_panel_idx).cloned();
-    if !will_discard && matching_draft.is_none() {
-        state.panel_size_draft = None;
+    let matching_draft = state.panel_size_draft.as_ref().filter(|d| enabled && d.sheet_id == ls.id && d.item_id == item_id).cloned();
+    if !will_discard && matching_draft.is_none() && state.panel_size_draft.is_some() {
+        flush_existing_draft(state, intents);
     }
 
     ui.add_space(6.0);
@@ -730,6 +749,7 @@ fn render_selected_panel_bounds_controls(
         if !will_discard {
             state.panel_size_draft = Some(LayoutPanelSizeDraft {
                 sheet_id: ls.id.clone(),
+                item_id: item_id.to_owned(),
                 panel_index: target_panel_idx,
                 width_pt: next_w,
                 height_pt: next_h,
@@ -747,8 +767,8 @@ fn render_selected_panel_bounds_controls(
             state.panel_size_draft = None;
         }
         if (commit_w - bounds.width).abs() > 1e-6 || (commit_h - bounds.height).abs() > 1e-6 {
-            let mut next_items = ls.spec.items.clone();
-            if let Some(it) = next_items.get_mut(target_panel_idx)
+            let mut next_items = overlay_pending_layout_items(ls, state.pending_edit.as_ref());
+            if let Some(it) = next_items.iter_mut().find(|it| it.id() == item_id)
                 && let Some(b) = layout_item_bounds_mut(it)
             {
                 b.width = commit_w;

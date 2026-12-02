@@ -655,6 +655,24 @@ impl WorkflowRun {
         Ok(())
     }
 
+    /// Advance simulated clock by `dt_sec` seconds and settle follow-up repaints (`R17.10`).
+    pub fn advance_time(&mut self, dt_sec: f64) -> TestRes {
+        let before_ds = self.document().data_sheets.len();
+        let before_fp = self.data_fingerprint();
+        self.harness.driver.advance_time(dt_sec);
+        self.observe_passive_progress(before_ds, before_fp.as_deref(), false);
+        Ok(())
+    }
+
+    /// Dispatch a raw batch of `egui::Event`s in a single frame and settle follow-up repaints.
+    pub fn dispatch_events(&mut self, events: Vec<egui::Event>) -> TestRes {
+        let before_ds = self.document().data_sheets.len();
+        let before_fp = self.data_fingerprint();
+        self.harness.driver.dispatch_events(events);
+        self.observe_passive_progress(before_ds, before_fp.as_deref(), false);
+        Ok(())
+    }
+
     /// Scroll the open Graph Inspector vertical scroll area via pointer wheel gestures until `wid`
     /// is rendered with a clickable (`>= 12 × 12 pt`) clipped rectangle.
     pub fn scroll_inspector_to(&mut self, wid: &str) -> TestRes {

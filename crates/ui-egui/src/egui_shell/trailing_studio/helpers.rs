@@ -980,14 +980,23 @@ pub(super) struct StudioLengthSpinnerSpec<'a> {
     pub(super) allow_unit_switch: bool,
 }
 
-/// Workspace-layer length spinner (`pt` / `mm` / `in`) returning `Some(pt)` once on commit.
+/// Outcome reported by buffered Studio spinners (`R17.10`, `#125`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum StudioSpinnerOutcome {
+    Idle,
+    Pending(f64),
+    Committed(f64),
+    Cancelled,
+}
+
+/// Workspace-layer length spinner (`pt` / `mm` / `in`) with buffered keyboard arrow stepping.
 pub(super) fn studio_length_spinner_pt(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     spec: &StudioLengthSpinnerSpec<'_>,
     state: &mut ScrubUnitFieldState,
-) -> Option<f64> {
+) -> StudioSpinnerOutcome {
     let unit = if spec.allow_unit_switch && state.unit.is_length() { state.unit } else { ScrubUnitKind::Points };
     if !spec.allow_unit_switch && state.unit != ScrubUnitKind::Points {
         state.unit = ScrubUnitKind::Points;
@@ -1008,16 +1017,25 @@ pub(super) fn studio_length_spinner_pt(
         enabled: spec.enabled,
         disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
         allow_unit_switch: spec.allow_unit_switch,
+        buffer_keyboard_steps: true,
         z_layer: ZLayer::Workspace,
         ..ScrubUnitFieldConfig::new(spec.widget_id, spec.label, disp_min, disp_max)
     };
     let out = render_scrub_unit_field(ui, disp_in, state, cfg, tokens, meta);
     let lo = spec.min_pt.min(spec.max_pt);
     let hi = spec.min_pt.max(spec.max_pt);
-    out.committed_value.map(|v| unit.to_points(v).clamp_or_lo(lo, hi))
+    if out.step_cancelled {
+        StudioSpinnerOutcome::Cancelled
+    } else if let Some(v) = out.committed_value {
+        StudioSpinnerOutcome::Committed(out.display_unit.to_points(v).clamp_or_lo(lo, hi))
+    } else if let Some(v) = out.pending_step_value {
+        StudioSpinnerOutcome::Pending(out.display_unit.to_points(v).clamp_or_lo(lo, hi))
+    } else {
+        StudioSpinnerOutcome::Idle
+    }
 }
 
-/// Workspace-layer dimensionless numeric spinner returning `Some(val)` once on commit.
+/// Workspace-layer dimensionless numeric spinner with buffered keyboard arrow stepping.
 pub(super) fn studio_numeric_spinner(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -1025,9 +1043,18 @@ pub(super) fn studio_numeric_spinner(
     value: f64,
     state: &mut ScrubUnitFieldState,
     cfg: ScrubUnitFieldConfig<'_>,
-) -> Option<f64> {
-    let ws_cfg = ScrubUnitFieldConfig { z_layer: ZLayer::Workspace, ..cfg };
-    render_scrub_unit_field(ui, value, state, ws_cfg, tokens, meta).committed_value
+) -> StudioSpinnerOutcome {
+    let ws_cfg = ScrubUnitFieldConfig { buffer_keyboard_steps: true, z_layer: ZLayer::Workspace, ..cfg };
+    let out = render_scrub_unit_field(ui, value, state, ws_cfg, tokens, meta);
+    if out.step_cancelled {
+        StudioSpinnerOutcome::Cancelled
+    } else if let Some(v) = out.committed_value {
+        StudioSpinnerOutcome::Committed(v)
+    } else if let Some(v) = out.pending_step_value {
+        StudioSpinnerOutcome::Pending(v)
+    } else {
+        StudioSpinnerOutcome::Idle
+    }
 }
 
 pub(super) fn record_studio_error_label(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, widget_id: &str, text: &str) {

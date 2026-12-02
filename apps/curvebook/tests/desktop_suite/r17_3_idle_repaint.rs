@@ -24,13 +24,15 @@ use eframe::egui;
 use serde_json::json;
 
 #[derive(Debug, Clone)]
-struct FrameTrace {
-    repaint_callbacks: usize,
-    repaint_delay: Duration,
-    requested_discard: bool,
+pub(super) struct FrameTrace {
+    pub(super) repaint_callbacks: usize,
+    pub(super) repaint_delay: Duration,
+    pub(super) requested_discard: bool,
 }
 
-fn build_idle_app(doc: Option<ProjectDocument>) -> Result<(egui::Context, CurveBookNativeApp, Arc<AtomicUsize>, DesktopWindowId, f64), String> {
+pub(super) fn build_idle_app(
+    doc: Option<ProjectDocument>,
+) -> Result<(egui::Context, CurveBookNativeApp, Arc<AtomicUsize>, DesktopWindowId, f64), String> {
     let viewport = ViewportMetrics::new(1280.0, 800.0, 1.0);
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
         in_window_menus: true,
@@ -54,7 +56,7 @@ fn build_idle_app(doc: Option<ProjectDocument>) -> Result<(egui::Context, CurveB
     Ok((ctx, app, count, win_id, 1.0))
 }
 
-fn step_one(
+pub(super) fn step_one(
     ctx: &egui::Context,
     app: &mut CurveBookNativeApp,
     count: &AtomicUsize,
@@ -80,7 +82,13 @@ fn step_one(
     FrameTrace { repaint_callbacks: after - before, repaint_delay, requested_discard }
 }
 
-fn wait_for_async_worker_settle(ctx: &egui::Context, app: &mut CurveBookNativeApp, win_id: DesktopWindowId, count: &AtomicUsize, sim_time: &mut f64) {
+pub(super) fn wait_for_async_worker_settle(
+    ctx: &egui::Context,
+    app: &mut CurveBookNativeApp,
+    win_id: DesktopWindowId,
+    count: &AtomicUsize,
+    sim_time: &mut f64,
+) {
     let _ = step_one(ctx, app, count, sim_time, 1.0 / 60.0, vec![]);
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
@@ -96,7 +104,7 @@ fn wait_for_async_worker_settle(ctx: &egui::Context, app: &mut CurveBookNativeAp
     }
 }
 
-fn assert_settles_to_zero_idle_repaints(
+pub(super) fn assert_settles_to_zero_idle_repaints(
     label: &str,
     ctx: &egui::Context,
     app: &mut CurveBookNativeApp,

@@ -158,6 +158,12 @@ fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, command_id: &
 pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> {
     if let Some(spec) = cmd::registry().get(command_id) {
         let shortcut = app.shortcuts.active_combo(spec.id).unwrap_or(spec.shortcut).to_owned();
+        let has_pending_edit = app.egui_views.trailing_studio.has_effective_pending_edit(app.document());
+        let enabled = match spec.id {
+            "edit.undo" => (app.session().undo_depth() > 0 || has_pending_edit) && engine_command_ui_enabled(app.document(), spec.id),
+            "edit.redo" => !has_pending_edit && app.session().redo_depth() > 0 && engine_command_ui_enabled(app.document(), spec.id),
+            _ => (spec.enabled)(&app.session) && engine_command_ui_enabled(app.document(), spec.id),
+        };
         return Some(CommandTooltip {
             command_id: spec.id,
             label: spec.label,
@@ -166,7 +172,7 @@ pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> 
             summary: spec.summary,
             beginner: spec.beginner,
             menu_path: spec.menu_path,
-            enabled: (spec.enabled)(&app.session) && engine_command_ui_enabled(app.document(), spec.id),
+            enabled,
             read_only: spec.effects.read_only_hint(),
             destructive: spec.effects.destructive_hint(),
             needs_consent: spec.effects.needs_consent(),

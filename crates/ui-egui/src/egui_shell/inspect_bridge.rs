@@ -3221,6 +3221,7 @@ pub fn render_egui_shell_frame_with_host(
 
     let enabled = !decision.modal_backdrop_active;
     let project_title = app.session().file_path().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("CurveBook Project");
+    let has_pending_edit = views.trailing_studio.has_effective_pending_edit(app.document());
     let top_rep = render_top_chrome(
         ui,
         app,
@@ -3233,6 +3234,7 @@ pub fn render_egui_shell_frame_with_host(
             host_draws_menu_bar: app.host_draws_menu_bar,
             project_title,
             dirty: app.session().is_dirty(),
+            has_pending_edit,
             search_recents: &views.search_recents,
         },
         meta,
@@ -3407,6 +3409,16 @@ pub fn render_egui_shell_frame_with_host(
         HybridModalSurface::EguiProgressModal | HybridModalSurface::None => {}
     }
 
+    // Catch-all boundary flush (`R17.10`, `#125`): if any intent was queued this frame while a
+    // buffered small edit is still pending, flush the buffered edit FIRST so Undo, Save, Export,
+    // shortcuts, and sibling inspector actions always see the stepped value.
+    if !intents.is_empty()
+        && views.trailing_studio.has_effective_pending_edit(app.document())
+        && let Some((cmd_id, params)) = views.trailing_studio.take_pending_buffered_command(app.document())
+    {
+        intents.prepend_engine(cmd_id, params);
+    }
+
     report
 }
 
@@ -3565,12 +3577,14 @@ fn handle_shell_global_shortcuts(
             "ui.palette.open" => intents.push(UiIntent::SetPaletteOpen { open: true }),
             "sheet.createData" => intents.push(UiIntent::SetLauncherOpen { open: true }),
             "edit.redo" => {
-                if app.session().redo_depth() > 0 {
+                let has_pending = views.trailing_studio.has_effective_pending_edit(app.document());
+                if !has_pending && app.session().redo_depth() > 0 {
                     intents.push_engine("edit.redo", json!({}));
                 }
             }
             "edit.undo" => {
-                if app.session().undo_depth() > 0 {
+                let has_pending = views.trailing_studio.has_effective_pending_edit(app.document());
+                if app.session().undo_depth() > 0 || has_pending {
                     intents.push_engine("edit.undo", json!({}));
                 }
             }
@@ -3607,7 +3621,11 @@ fn handle_shell_global_shortcuts(
         && app.shortcuts.active_combo("edit.redo") == Some("Cmd+Shift+Z")
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::CTRL);
-    if redo_y_allowed && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Y)) && app.session().redo_depth() > 0 {
+    if redo_y_allowed
+        && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Y))
+        && !views.trailing_studio.has_effective_pending_edit(app.document())
+        && app.session().redo_depth() > 0
+    {
         intents.push_engine("edit.redo", json!({}));
     }
 

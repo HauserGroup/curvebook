@@ -178,6 +178,24 @@ impl GraphInspectorEguiState {
         self.guard_confirmed = false;
     }
 
+    pub(super) fn clear_all_stepping(&mut self) {
+        for sp in [
+            &mut self.symbol_size_spinner,
+            &mut self.line_width_spinner,
+            &mut self.bar_width_spinner,
+            &mut self.bar_border_spinner,
+            &mut self.error_bar_stroke_spinner,
+            &mut self.series_offset_x_spinner,
+            &mut self.axis_gap_spinner,
+            &mut self.axis_stroke_spinner,
+            &mut self.heatmap_gap_spinner,
+            &mut self.mv_min_radius_spinner,
+            &mut self.mv_max_radius_spinner,
+        ] {
+            sp.clear_stepping();
+        }
+    }
+
     pub(super) fn reset_series_spinners(&mut self) {
         for sp in [
             &mut self.symbol_size_spinner,
@@ -189,6 +207,7 @@ impl GraphInspectorEguiState {
         ] {
             sp.editing = false;
             sp.dragging = false;
+            sp.stepping = false;
             sp.draft_text.clear();
         }
     }

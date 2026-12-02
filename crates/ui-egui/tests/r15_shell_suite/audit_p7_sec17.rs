@@ -246,6 +246,7 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
 
     let b_before = panel_bounds(&driver.state().app, 0)?;
     driver.click_widget_id("inspector.layout.margin.inc")?;
+    driver.advance_time(0.6);
     assert_ne!(panel_bounds(&driver.state().app, 0)?, b_before);
 
     driver.click_widget_id("inspector.layout.grid.1x2")?;

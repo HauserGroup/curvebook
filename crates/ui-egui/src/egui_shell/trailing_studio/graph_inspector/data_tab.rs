@@ -23,10 +23,10 @@ use crate::inspect::ZLayer;
 
 use super::super::helpers::{
     SeriesChipSwatch, StudioButtonSpec, StudioChipSpec, StudioLengthSpinnerSpec, StudioMenuTriggerSpec, StudioPaletteCardSpec, StudioSeriesChipSpec,
-    studio_chip, studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_menu_trigger, studio_numeric_spinner,
-    studio_palette_card, studio_series_chip, studio_sized_button,
+    StudioSpinnerOutcome, studio_chip, studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_menu_trigger,
+    studio_numeric_spinner, studio_palette_card, studio_series_chip, studio_sized_button,
 };
-use super::super::{TrailingStudioContext, TrailingStudioEguiState};
+use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::{GraphInspectorPopup, advanced_mv_heatmap, push_per_series_patches, push_series_patch, series_primary_color, set_series_primary_color};
 
 const COMMON_PALETTES: [(PaletteId, &str); 4] = [
@@ -239,19 +239,19 @@ pub(super) fn render_data_tab(
         // Symbol (shape / size / fill)
         if targets.iter().any(series_supports_markers) {
             ui.add_space(section_gap);
-            render_symbol_controls(ui, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+            render_symbol_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
         }
 
         // Line (style / width)
         if targets.iter().any(series_supports_line) {
             ui.add_space(section_gap);
-            render_line_controls(ui, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+            render_line_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
         }
 
         // Bars (width + auto reset)
         if targets.iter().any(series_supports_bars) {
             ui.add_space(section_gap);
-            render_bar_width_controls(ui, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+            render_bar_width_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
         }
 
         // Error Bars (metric + direction)
@@ -793,6 +793,7 @@ fn render_series_color_picker(
 #[allow(clippy::too_many_arguments)]
 fn render_symbol_controls(
     ui: &mut egui::Ui,
+    app: &UiApp,
     gs: &GraphSheet,
     series: &SeriesSpec,
     targets: &[SeriesSpec],
@@ -832,7 +833,7 @@ fn render_symbol_controls(
     }
 
     ui.add_space(gap);
-    if let Some(size_pt) = studio_length_spinner_pt(
+    match studio_length_spinner_pt(
         ui,
         tokens,
         meta,
@@ -849,9 +850,33 @@ fn render_symbol_controls(
         },
         &mut state.graph_inspector.symbol_size_spinner,
     ) {
-        let mut fields = Map::new();
-        fields.insert(String::from("marker"), json!({ "size_pt": size_pt }));
-        push_series_patch(gs, sel_idx, apply_all, fields, intents);
+        StudioSpinnerOutcome::Pending(size_pt) => {
+            state.stage_pending_edit(
+                ui,
+                app,
+                "inspector.graph.symbol_size_pt",
+                PendingStudioEditOp::GraphSeries {
+                    sheet_id: gs.id.clone(),
+                    series_index: sel_idx,
+                    apply_all,
+                    field: "symbol_size_pt",
+                    value: size_pt,
+                    anchor: marker.size_pt,
+                },
+                false,
+                intents,
+            );
+        }
+        StudioSpinnerOutcome::Committed(size_pt) => {
+            state.clear_pending_for_control("inspector.graph.symbol_size_pt");
+            let mut fields = Map::new();
+            fields.insert(String::from("marker"), json!({ "size_pt": size_pt }));
+            push_series_patch(gs, sel_idx, apply_all, fields, intents);
+        }
+        StudioSpinnerOutcome::Cancelled => {
+            state.clear_pending_for_control("inspector.graph.symbol_size_pt");
+        }
+        StudioSpinnerOutcome::Idle => {}
     }
 
     ui.add_space(gap);
@@ -927,6 +952,7 @@ fn render_symbol_controls(
 #[allow(clippy::too_many_arguments)]
 fn render_line_controls(
     ui: &mut egui::Ui,
+    app: &UiApp,
     gs: &GraphSheet,
     series: &SeriesSpec,
     targets: &[SeriesSpec],
@@ -1026,7 +1052,7 @@ fn render_line_controls(
     }
 
     let cur_width = sample_line.map_or(1.5, |(_, w)| w);
-    if let Some(width_pt) = studio_length_spinner_pt(
+    match studio_length_spinner_pt(
         ui,
         tokens,
         meta,
@@ -1043,15 +1069,40 @@ fn render_line_controls(
         },
         &mut state.graph_inspector.line_width_spinner,
     ) {
-        let mut fields = Map::new();
-        fields.insert(String::from("connecting_line"), json!({ "stroke_width_pt": width_pt }));
-        push_series_patch(gs, sel_idx, apply_all, fields, intents);
+        StudioSpinnerOutcome::Pending(width_pt) => {
+            state.stage_pending_edit(
+                ui,
+                app,
+                "inspector.graph.line_width_pt",
+                PendingStudioEditOp::GraphSeries {
+                    sheet_id: gs.id.clone(),
+                    series_index: sel_idx,
+                    apply_all,
+                    field: "line_width_pt",
+                    value: width_pt,
+                    anchor: cur_width,
+                },
+                false,
+                intents,
+            );
+        }
+        StudioSpinnerOutcome::Committed(width_pt) => {
+            state.clear_pending_for_control("inspector.graph.line_width_pt");
+            let mut fields = Map::new();
+            fields.insert(String::from("connecting_line"), json!({ "stroke_width_pt": width_pt }));
+            push_series_patch(gs, sel_idx, apply_all, fields, intents);
+        }
+        StudioSpinnerOutcome::Cancelled => {
+            state.clear_pending_for_control("inspector.graph.line_width_pt");
+        }
+        StudioSpinnerOutcome::Idle => {}
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_bar_width_controls(
     ui: &mut egui::Ui,
+    app: &UiApp,
     gs: &GraphSheet,
     series: &SeriesSpec,
     targets: &[SeriesSpec],
@@ -1070,7 +1121,7 @@ fn render_bar_width_controls(
 
     widgets::subheader(ui, tr(locale, "fg.bar_width"));
     ui.add_space(gap);
-    if let Some(width_pt) = studio_length_spinner_pt(
+    match studio_length_spinner_pt(
         ui,
         tokens,
         meta,
@@ -1087,9 +1138,33 @@ fn render_bar_width_controls(
         },
         &mut state.graph_inspector.bar_width_spinner,
     ) {
-        let mut fields = Map::new();
-        fields.insert(String::from("bar_width_pt"), json!(width_pt));
-        push_series_patch(gs, sel_idx, apply_all, fields, intents);
+        StudioSpinnerOutcome::Pending(width_pt) => {
+            state.stage_pending_edit(
+                ui,
+                app,
+                "inspector.graph.bar_width_pt",
+                PendingStudioEditOp::GraphSeries {
+                    sheet_id: gs.id.clone(),
+                    series_index: sel_idx,
+                    apply_all,
+                    field: "bar_width_pt",
+                    value: width_pt,
+                    anchor: disp_w,
+                },
+                false,
+                intents,
+            );
+        }
+        StudioSpinnerOutcome::Committed(width_pt) => {
+            state.clear_pending_for_control("inspector.graph.bar_width_pt");
+            let mut fields = Map::new();
+            fields.insert(String::from("bar_width_pt"), json!(width_pt));
+            push_series_patch(gs, sel_idx, apply_all, fields, intents);
+        }
+        StudioSpinnerOutcome::Cancelled => {
+            state.clear_pending_for_control("inspector.graph.bar_width_pt");
+        }
+        StudioSpinnerOutcome::Idle => {}
     }
 
     ui.add_space(gap);
@@ -1484,7 +1559,7 @@ fn render_data_advanced_section(
         });
         if let Some(border_width_pt) = sample_bar_border {
             ui.add_space(group_gap);
-            if let Some(w) = studio_length_spinner_pt(
+            match studio_length_spinner_pt(
                 ui,
                 tokens,
                 meta,
@@ -1501,16 +1576,40 @@ fn render_data_advanced_section(
                 },
                 &mut state.graph_inspector.bar_border_spinner,
             ) {
-                let mut fields = Map::new();
-                fields.insert(String::from("border_width_pt"), json!(w));
-                push_series_patch(gs, sel_idx, apply_all, fields, intents);
+                StudioSpinnerOutcome::Pending(w) => {
+                    state.stage_pending_edit(
+                        ui,
+                        app,
+                        "inspector.graph.bar_border_width_pt",
+                        PendingStudioEditOp::GraphSeries {
+                            sheet_id: gs.id.clone(),
+                            series_index: sel_idx,
+                            apply_all,
+                            field: "bar_border_width_pt",
+                            value: w,
+                            anchor: border_width_pt,
+                        },
+                        false,
+                        intents,
+                    );
+                }
+                StudioSpinnerOutcome::Committed(w) => {
+                    state.clear_pending_for_control("inspector.graph.bar_border_width_pt");
+                    let mut fields = Map::new();
+                    fields.insert(String::from("border_width_pt"), json!(w));
+                    push_series_patch(gs, sel_idx, apply_all, fields, intents);
+                }
+                StudioSpinnerOutcome::Cancelled => {
+                    state.clear_pending_for_control("inspector.graph.bar_border_width_pt");
+                }
+                StudioSpinnerOutcome::Idle => {}
             }
         }
 
         // Error Bar Stroke Width
         if let Some(eb) = series.y_error_bars.or_else(|| targets.iter().find_map(|s| s.y_error_bars)) {
             ui.add_space(group_gap);
-            if let Some(w) = studio_length_spinner_pt(
+            match studio_length_spinner_pt(
                 ui,
                 tokens,
                 meta,
@@ -1527,7 +1626,31 @@ fn render_data_advanced_section(
                 },
                 &mut state.graph_inspector.error_bar_stroke_spinner,
             ) {
-                push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "stroke_width_pt": w }), intents);
+                StudioSpinnerOutcome::Pending(w) => {
+                    state.stage_pending_edit(
+                        ui,
+                        app,
+                        "inspector.graph.error_bar_stroke_pt",
+                        PendingStudioEditOp::GraphSeries {
+                            sheet_id: gs.id.clone(),
+                            series_index: sel_idx,
+                            apply_all,
+                            field: "error_bar_stroke_pt",
+                            value: w,
+                            anchor: eb.stroke_width_pt,
+                        },
+                        false,
+                        intents,
+                    );
+                }
+                StudioSpinnerOutcome::Committed(w) => {
+                    state.clear_pending_for_control("inspector.graph.error_bar_stroke_pt");
+                    push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "stroke_width_pt": w }), intents);
+                }
+                StudioSpinnerOutcome::Cancelled => {
+                    state.clear_pending_for_control("inspector.graph.error_bar_stroke_pt");
+                }
+                StudioSpinnerOutcome::Idle => {}
             }
         }
 
@@ -1632,12 +1755,34 @@ fn render_data_advanced_section(
             allow_unit_switch: false,
             ..ScrubUnitFieldConfig::new("inspector.graph.series_offset_x", "Horizontal Nudge (X)", -1000.0, 1000.0)
         };
-        if let Some(x_val) =
-            studio_numeric_spinner(ui, tokens, meta, series.offset.x_data, &mut state.graph_inspector.series_offset_x_spinner, off_cfg)
-        {
-            let mut fields = Map::new();
-            fields.insert(String::from("offset"), json!({ "x_data": x_val }));
-            push_series_patch(gs, sel_idx, apply_all, fields, intents);
+        match studio_numeric_spinner(ui, tokens, meta, series.offset.x_data, &mut state.graph_inspector.series_offset_x_spinner, off_cfg) {
+            StudioSpinnerOutcome::Pending(x_val) => {
+                state.stage_pending_edit(
+                    ui,
+                    app,
+                    "inspector.graph.series_offset_x",
+                    PendingStudioEditOp::GraphSeries {
+                        sheet_id: gs.id.clone(),
+                        series_index: sel_idx,
+                        apply_all,
+                        field: "series_offset_x",
+                        value: x_val,
+                        anchor: series.offset.x_data,
+                    },
+                    false,
+                    intents,
+                );
+            }
+            StudioSpinnerOutcome::Committed(x_val) => {
+                state.clear_pending_for_control("inspector.graph.series_offset_x");
+                let mut fields = Map::new();
+                fields.insert(String::from("offset"), json!({ "x_data": x_val }));
+                push_series_patch(gs, sel_idx, apply_all, fields, intents);
+            }
+            StudioSpinnerOutcome::Cancelled => {
+                state.clear_pending_for_control("inspector.graph.series_offset_x");
+            }
+            StudioSpinnerOutcome::Idle => {}
         }
     }
 
