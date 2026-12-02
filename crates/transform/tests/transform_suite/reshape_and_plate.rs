@@ -1,28 +1,30 @@
-//! Integration tests for `R17.7` microplate grid layout builders, analyzable-sheet plate
-//! extraction (well-per-row and kinetic reducers), `ImportFilterSpec::row_match`, and full
-//! `plate_well_origins` lifecycle maintenance across `curvebook-transform` operations.
+//! Microplate grid builders & `plate_well_origins` lifecycle, tidy long-to-wide pivots,
+//! archetype conversions, replicate-slot preservation, and cell/title-length budgets.
 
 use std::error::Error;
 
 use curvebook_doc::{
-    BaselineOperation, Cell, CellCoord, ColumnDesignHint, ColumnEqualsFilter, ColumnTable, DataSheet, DerivedColumnFormula, ErrorPropagationMode,
-    GroupedTable, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, MultipleVariablesTable, NormalizeAnchor, PlacementMode,
-    PlateCellOrigin, SubcolumnMode, TableArchetype, TableKind, XyTable,
+    BaselineOperation, Cell, CellCoord, ColumnDesignHint, ColumnEqualsFilter, ColumnTable, DataSheet, DerivedColumnFormula, DocError,
+    ErrorPropagationMode, GroupedTable, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, MAX_TITLE_BYTES, MultipleVariablesTable,
+    NormalizeAnchor, PlacementMode, PlateCellOrigin, SequenceProgression, SubcolumnMode, TableArchetype, TableKind, VariableRole, XColumnMode,
+    XyTable,
 };
+use curvebook_transform::import::MAX_IMPORT_CELLS;
 use curvebook_transform::{
     BaselineKind, ImportPipelineOptions, ImportSourcePayload, MathTransformOp, PlateGeometry, PlateGridBuildOptions, PlateKineticReducer,
     PlateMapTemplate, PlateSourceExtraction, PlateWellMatchMode, PlateWellRole, PruneMethod, RowSampleConfig, SelectRule, TargetArchetypeKind,
-    TransformContext, TransformError, apply_import_link_pipeline, build_plate_template_from_grids, convert_datasheet_archetype, execute_math_op,
-    execute_normalize, execute_prune, execute_remove_baseline_kind, execute_select_with_derived, execute_transpose,
-    extract_plate_grid_from_datasheet, extract_plate_values_from_analyzable_sheet, extract_plate_x_grid_from_datasheet,
-    map_plate_to_datasheet_with_origins, random_sample_rows,
+    TidyColumnMapping, TransformContext, TransformError, apply_import_link_pipeline, build_plate_template_from_grids, convert_datasheet_archetype,
+    execute_math_op, execute_normalize, execute_prune, execute_remove_baseline_kind, execute_select_with_derived, execute_transpose,
+    extract_plate_grid_from_datasheet, extract_plate_values_from_analyzable_sheet, extract_plate_x_grid_from_datasheet, map_plate_to_datasheet,
+    map_plate_to_datasheet_with_origins, pivot_tidy_long_to_datasheet, preview_datasheet_conversion, random_sample_rows,
+};
+
+use crate::common::{
+    as_col, as_contingency, as_grouped, as_mv, as_xy, assert_approx, assert_lossy_convert, empty, excl, excl_txt, grouped_sheet, mv_sheet,
+    mv_sheet_inferred, mv_table, num, raw_sheet, sheet, str_rows, str_vec, txt, xy_3sub_clean, xy_single,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-fn assert_approx(actual: f64, expected: f64, tol: f64) {
-    assert!((actual - expected).abs() <= tol, "expected {expected} (+/- {tol}), got {actual}");
-}
 
 fn empty_grid(rows: usize, cols: usize) -> Vec<Vec<String>> {
     vec![vec![String::new(); cols]; rows]
@@ -32,9 +34,27 @@ fn empty_x_grid(rows: usize, cols: usize) -> Vec<Vec<Option<f64>>> {
     vec![vec![None; cols]; rows]
 }
 
-// ============================================================================
-// 1. ImportFilterSpec::row_match in apply_import_link_pipeline
-// ============================================================================
+fn make_origin_column_sheet() -> Result<DataSheet, Box<dyn Error>> {
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
+    col.data_sets[0].title = String::from("DrugA");
+    col.data_sets[1].title = String::from("DrugB");
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64 * 10.0);
+        col.data_sets[1].cells[r][0] = Cell::number((r + 1) as f64 * 100.0);
+    }
+    let mut sheet = DataSheet::new("orig-col", "Plate Col", TableArchetype::Column(col))?;
+    sheet.plate_well_origins = vec![
+        PlateCellOrigin { coord: CellCoord::new(0, 0, 0), well: String::from("A01") },
+        PlateCellOrigin { coord: CellCoord::new(1, 0, 0), well: String::from("B01") },
+        PlateCellOrigin { coord: CellCoord::new(2, 0, 0), well: String::from("G12") },
+        PlateCellOrigin { coord: CellCoord::new(3, 0, 0), well: String::from("H12") },
+        PlateCellOrigin { coord: CellCoord::new(0, 1, 0), well: String::from("A02") },
+        PlateCellOrigin { coord: CellCoord::new(2, 1, 0), well: String::from("C02") },
+    ];
+    sheet.plate_well_origins.sort_by_key(|o| o.coord);
+    sheet.set_excluded_with_reason(CellCoord::new(2, 0, 0), "outlier", "well G12 bubble", "")?;
+    Ok(sheet)
+}
 
 #[test]
 fn import_pipeline_row_match_filtering_drop_keep_numeric_and_oob() -> TestResult {
@@ -115,10 +135,6 @@ fn import_pipeline_row_match_filtering_drop_keep_numeric_and_oob() -> TestResult
     assert!(matches!(err, Err(TransformError::InvalidSpec { .. })));
     Ok(())
 }
-
-// ============================================================================
-// 2. build_plate_template_from_grids & extract_plate_grid_from_datasheet
-// ============================================================================
 
 #[test]
 fn build_plate_template_from_grids_validation_zero_based_replicates_and_literal_labels() -> TestResult {
@@ -254,10 +270,6 @@ fn extract_plate_grid_from_datasheet_reads_data_cells_only_and_checks_geometry()
     Ok(())
 }
 
-// ============================================================================
-// 3. extract_plate_values_from_analyzable_sheet (WellPerRow & WellPerColumn)
-// ============================================================================
-
 #[test]
 fn extract_plate_values_well_per_row_shuffled_missing_excluded_and_collisions() -> TestResult {
     // Simulated AreaUnderCurve analyzable_data MultipleVariables table:
@@ -277,10 +289,10 @@ fn extract_plate_values_well_per_row_shuffled_missing_excluded_and_collisions() 
     mv.variables[0].title = String::from("Series");
     mv.variables[1].title = String::from("Positive Area");
     mv.variables[2].title = String::from("Net Area");
-    for (r, (series, val, excl)) in rows.iter().enumerate() {
+    for (r, (series, val, excl_flag)) in rows.iter().enumerate() {
         mv.variables[0].cells[r] = Cell::text(*series);
         mv.variables[1].cells[r] = Cell::number(1.0);
-        mv.variables[2].cells[r] = match (*val, *excl) {
+        mv.variables[2].cells[r] = match (*val, *excl_flag) {
             (Some(v), true) => Cell::excluded_number(v),
             (Some(v), false) => Cell::number(v),
             (None, _) => Cell::empty(),
@@ -458,10 +470,6 @@ fn extract_plate_values_well_per_column_kinetic_reducers_skip_excluded_cells() -
     Ok(())
 }
 
-// ============================================================================
-// 4. plate_well_origins across all 4 archetypes + full mutation lifecycle
-// ============================================================================
-
 #[test]
 fn plate_map_populates_origins_and_well_cell_map_across_all_four_archetypes() -> TestResult {
     let mut tpl = PlateMapTemplate::new("CRC Plate", PlateGeometry::Wells96, "LogConc")?;
@@ -521,28 +529,6 @@ fn plate_map_populates_origins_and_well_cell_map_across_all_four_archetypes() ->
     assert_eq!(mv_out.well_cell_map.len(), 5);
     mv_out.sheet.validate()?;
     Ok(())
-}
-
-fn make_origin_column_sheet() -> Result<DataSheet, Box<dyn Error>> {
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
-    col.data_sets[0].title = String::from("DrugA");
-    col.data_sets[1].title = String::from("DrugB");
-    for r in 0..4 {
-        col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64 * 10.0);
-        col.data_sets[1].cells[r][0] = Cell::number((r + 1) as f64 * 100.0);
-    }
-    let mut sheet = DataSheet::new("orig-col", "Plate Col", TableArchetype::Column(col))?;
-    sheet.plate_well_origins = vec![
-        PlateCellOrigin { coord: CellCoord::new(0, 0, 0), well: String::from("A01") },
-        PlateCellOrigin { coord: CellCoord::new(1, 0, 0), well: String::from("B01") },
-        PlateCellOrigin { coord: CellCoord::new(2, 0, 0), well: String::from("G12") },
-        PlateCellOrigin { coord: CellCoord::new(3, 0, 0), well: String::from("H12") },
-        PlateCellOrigin { coord: CellCoord::new(0, 1, 0), well: String::from("A02") },
-        PlateCellOrigin { coord: CellCoord::new(2, 1, 0), well: String::from("C02") },
-    ];
-    sheet.plate_well_origins.sort_by_key(|o| o.coord);
-    sheet.set_excluded_with_reason(CellCoord::new(2, 0, 0), "outlier", "well G12 bubble", "")?;
-    Ok(sheet)
 }
 
 #[test]
@@ -747,4 +733,576 @@ fn plate_well_origins_lifecycle_math_normalize_and_baseline_error_swap() -> Test
     assert_eq!(base.data_sheet.plate_well_origin(CellCoord::new(0, 0, 2)), Some("A02"));
     base.data_sheet.validate()?;
     Ok(())
+}
+
+#[test]
+fn r2_s04_02_mv_to_column_and_grouped_respect_excluded() {
+    let s = mv_sheet("mv1", &[("Group", &[txt("Ctrl"), excl_txt("Ctrl"), txt("Drug")]), ("Value", &[num(10.0), num(99.0), num(20.0)])]);
+    for target in [TargetArchetypeKind::Column, TargetArchetypeKind::Grouped] {
+        let (converted, prev) = assert_lossy_convert(&s, target);
+        assert_eq!(prev.dropped_cells, 2, "{target:?}: {prev:?}");
+        match &converted.archetype {
+            TableArchetype::Column(col) => {
+                assert_eq!((col.data_sets.len(), col.active_column_values(0), col.active_column_values(1)), (2, vec![10.0], vec![20.0]));
+            }
+            TableArchetype::Grouped(grp) => {
+                let active: Vec<f64> = grp.data_sets.iter().flat_map(|ds| ds.cells.iter().flatten().filter_map(Cell::active_number)).collect();
+                assert_eq!(active, vec![10.0, 20.0]);
+            }
+            other => panic!("unexpected archetype {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn r2_s04_02_mv_two_way_and_xy_respect_excluded_and_negative_zero() {
+    let sheet_two = mv_sheet(
+        "mv2",
+        &[
+            ("Dose", &[txt("1mg"), txt("1mg"), txt("2mg")]),
+            ("Arm", &[txt("A"), excl_txt("A"), txt("B")]),
+            ("Response", &[num(5.0), num(99.0), num(8.0)]),
+        ],
+    );
+    let (grp_two, _) = assert_lossy_convert(&sheet_two, TargetArchetypeKind::Grouped);
+    let active_two: Vec<f64> =
+        as_grouped(&grp_two).data_sets.iter().flat_map(|ds| ds.cells.iter().flatten().filter_map(Cell::active_number)).collect();
+    assert_eq!(active_two, vec![5.0, 8.0]);
+
+    let sheet_xy = mv_sheet(
+        "mv_xy",
+        &[("X", &[num(1.0), num(1.0), num(-0.0)]), ("Series", &[txt("S1"), excl_txt("S1"), txt("S1")]), ("Y", &[num(10.0), num(99.0), num(15.0)])],
+    );
+    let (xy_out, _) = assert_lossy_convert(&sheet_xy, TargetArchetypeKind::Xy);
+    assert_eq!(as_xy(&xy_out).active_xy_pairs(0), vec![(0.0, 15.0), (1.0, 10.0)]);
+}
+
+#[test]
+fn r2_s04_03_long_to_xy_x_exclusion_isolated_per_observation() {
+    let s = mv_sheet(
+        "mv_x_ex",
+        &[
+            ("Dose", &[excl(10.0), num(10.0), excl(20.0), excl(20.0)]),
+            ("Compound", &[txt("CompoundA"), txt("CompoundB"), txt("CompoundA"), txt("CompoundB")]),
+            ("Response", &[num(50.0), num(85.0), num(40.0), num(60.0)]),
+        ],
+    );
+    let (xy_sheet, preview) = convert_datasheet_archetype(&s, TargetArchetypeKind::Xy, false).unwrap();
+    assert!(!preview.lossy);
+
+    let headers = str_vec(&["X", "Group", "Value"]);
+    let rows = str_rows(&[&["*10", "CompoundA", "50"], &["10", "CompoundB", "85"], &["*20", "CompoundA", "40"], &["*20", "CompoundB", "60"]]);
+    let mapping = TidyColumnMapping { x_col: Some(0), group_col: 1, replicate_col: None, value_col: 2, excluded_col: None };
+    let tidy_xy = pivot_tidy_long_to_datasheet("Tidy X Ex", &headers, &rows, &mapping, TargetArchetypeKind::Xy, '.').unwrap();
+
+    for (label, out_sheet) in [("MV->XY", &xy_sheet), ("Tidy->XY", &tidy_xy)] {
+        let xy = as_xy(out_sheet);
+        assert!(!xy.x_cells[0][0].excluded && xy.x_cells[1][0].excluded, "{label} X exclusions");
+        assert!(xy.data_sets[0].cells[0][0].excluded && !xy.data_sets[1].cells[0][0].excluded, "{label} Y exclusions");
+        assert_eq!(xy.active_xy_pairs(0), vec![], "{label} series 0");
+        assert_eq!(xy.active_xy_pairs(1), vec![(10.0, 85.0)], "{label} series 1");
+    }
+}
+
+#[test]
+fn r2_s04_04_grouped_mv_roundtrip_roles_and_row_numeric_spacing() {
+    let mut xy =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::RawReplicates(2), 2, 3).unwrap();
+    xy.data_sets[0].title = String::new();
+    xy.data_sets[1].title = String::from("Treated");
+    for (r, x) in [1.0, 10.0, 100.0].into_iter().enumerate() {
+        xy.set_x_cell(r, num(x)).unwrap();
+        xy.data_sets[0].cells[r] = vec![num(10.0 + x), num(11.0 + x)];
+        xy.data_sets[1].cells[r] = vec![num(20.0 + x), num(21.0 + x)];
+    }
+    let (grp_sheet, p1) = convert_datasheet_archetype(&sheet("xy_src", TableArchetype::Xy(xy)), TargetArchetypeKind::Grouped, false).unwrap();
+    let (mv_sheet, p2) = convert_datasheet_archetype(&grp_sheet, TargetArchetypeKind::MultipleVariables, false).unwrap();
+    assert!(!p1.lossy && !p2.lossy);
+
+    let mv = as_mv(&mv_sheet);
+    assert_eq!(
+        (mv.variables[0].role, mv.variables[0].role_inferred, mv.variables[1].role, mv.variables[1].role_inferred),
+        (VariableRole::Categorical, false, VariableRole::Categorical, false)
+    );
+    assert!(mv.variables[1].cells.iter().any(|c| c.active_text() == Some("A")));
+
+    let (grp_rt, p3) = convert_datasheet_archetype(&mv_sheet, TargetArchetypeKind::Grouped, false).unwrap();
+    assert!(!p3.lossy);
+    assert_eq!(as_grouped(&grp_rt).row_numeric_spacing, Some(vec![Some(1.0), Some(10.0), Some(100.0)]));
+
+    let (xy_rt, p4) = convert_datasheet_archetype(&grp_rt, TargetArchetypeKind::Xy, false).unwrap();
+    assert!(!p4.lossy);
+    let xrt = as_xy(&xy_rt);
+    assert_eq!(xrt.active_xy_pairs(0), vec![(1.0, 11.0), (1.0, 12.0), (10.0, 20.0), (10.0, 21.0), (100.0, 110.0), (100.0, 111.0)]);
+    assert_eq!(xrt.active_xy_pairs(1), vec![(1.0, 21.0), (1.0, 22.0), (10.0, 30.0), (10.0, 31.0), (100.0, 120.0), (100.0, 121.0)]);
+}
+
+#[test]
+fn r2_s04_05_presummarized_conversions_lossy_and_valid_schema() {
+    let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::MeanSemN, 1, 2).unwrap();
+    col.data_sets[0].title = String::from("Drug");
+    col.data_sets[0].cells = vec![vec![num(12.0), num(0.8), num(6.0)], vec![num(18.0), num(1.2), num(6.0)]];
+    let col_sheet = sheet("col_sem", TableArchetype::Column(col));
+
+    let (mv_col, col_prev) = assert_lossy_convert(&col_sheet, TargetArchetypeKind::MultipleVariables);
+    assert!(!col_prev.warnings.is_empty());
+    let mvc = as_mv(&mv_col);
+    assert_eq!(mvc.variables.len(), 3);
+    assert_eq!((0..3).map(|c| mvc.variables[c].cells[0].active_number()).collect::<Vec<_>>(), vec![Some(12.0), Some(0.8), Some(6.0)]);
+
+    let xy_sheet = xy_3sub_clean(
+        "xy_sem",
+        SubcolumnMode::MeanSemN,
+        &[1.0, 2.0],
+        &[
+            ("A", &[[Some(10.0), Some(0.5), Some(3.0)], [Some(20.0), Some(1.0), Some(3.0)]]),
+            ("B", &[[Some(30.0), Some(1.5), Some(4.0)], [Some(40.0), Some(2.0), Some(4.0)]]),
+        ],
+    );
+    let _ = assert_lossy_convert(&xy_sheet, TargetArchetypeKind::MultipleVariables);
+    let (col_from_xy, _) = assert_lossy_convert(&xy_sheet, TargetArchetypeKind::Column);
+    let cxy = as_col(&col_from_xy);
+    cxy.validate().unwrap();
+    assert_eq!((cxy.data_sets.len(), cxy.row_titles.as_slice()), (2, [String::from("1"), String::from("2")].as_slice()));
+    assert!(cxy.summarized_point(0, 0).unwrap().is_some() && cxy.summarized_point(1, 1).unwrap().is_some());
+
+    let mut xy_match =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSdN }, SubcolumnMode::MeanSdN, 1, 1).unwrap();
+    xy_match.x_cells[0] = vec![num(5.0), num(0.2), num(3.0)];
+    xy_match.data_sets[0].cells[0] = vec![num(15.0), num(1.0), num(3.0)];
+    let (match_col, match_prev) =
+        convert_datasheet_archetype(&sheet("xy_sd", TableArchetype::Xy(xy_match)), TargetArchetypeKind::Column, false).unwrap();
+    assert!(!match_prev.lossy);
+    let mc = as_col(&match_col);
+    assert_eq!(mc.data_sets.len(), 2);
+    assert!(mc.summarized_point(0, 0).unwrap().is_some() && mc.summarized_point(0, 1).unwrap().is_some());
+}
+
+#[test]
+fn r2_s04_06_parse_exclusion_flag_sentinels_and_zeros() {
+    let headers = str_vec(&["Group", "Value", "Excl"]);
+    let non_excluded = ["0", "0.0", "-0.0", "0,0", "+0.00", "", "   ", "null", "NULL", "n/a", "N/A", "na", "NaN", "nil", "false", "no"];
+    let excluded = ["1", "true", "yes", "x", "outlier", "hemolyzed"];
+    let mut rows: Vec<Vec<String>> =
+        non_excluded.iter().enumerate().map(|(i, t)| vec![String::from("Active"), format!("{}", i + 1), (*t).to_owned()]).collect();
+    rows.extend(excluded.iter().enumerate().map(|(i, t)| vec![String::from("Flagged"), format!("{}", 100 + i), (*t).to_owned()]));
+
+    let mapping = TidyColumnMapping { x_col: None, group_col: 0, replicate_col: None, value_col: 1, excluded_col: Some(2) };
+    let out = pivot_tidy_long_to_datasheet("Excl Flags", &headers, &rows, &mapping, TargetArchetypeKind::Column, '.').unwrap();
+    let col = as_col(&out);
+    assert_eq!(col.data_sets[0].cells.iter().filter(|r| r[0].excluded).count(), 0);
+    assert_eq!(col.active_column_values(0).len(), non_excluded.len());
+    assert_eq!(col.data_sets[1].cells[..excluded.len()].iter().filter(|r| !r[0].excluded).count(), 0);
+}
+
+#[test]
+fn r2_s04_07_mv_wide_pivot_cell_budgets() {
+    let (tall_rows, extra_groups) = (10_000_usize, 1_005_usize);
+    let mut mv_unstack = MultipleVariablesTable::new(2, tall_rows + extra_groups).unwrap();
+    mv_unstack.variables[0].title = String::from("Group");
+    mv_unstack.variables[1].title = String::from("Value");
+    for r in 0..tall_rows {
+        mv_unstack.variables[0].cells[r] = txt("G0");
+        mv_unstack.variables[1].cells[r] = num(1.0);
+    }
+    for g in 0..extra_groups {
+        mv_unstack.variables[0].cells[tall_rows + g] = txt(&format!("G{}", g + 1));
+        mv_unstack.variables[1].cells[tall_rows + g] = num(1.0);
+    }
+    assert!(
+        convert_datasheet_archetype(&sheet("mv_big_col", TableArchetype::MultipleVariables(mv_unstack)), TargetArchetypeKind::Column, true).is_err()
+    );
+
+    let mut mv_2way = MultipleVariablesTable::new(3, 2_010).unwrap();
+    for (i, t) in ["RowF", "ColF", "Val"].into_iter().enumerate() {
+        mv_2way.variables[i].title = String::from(t);
+    }
+    for i in 0..1_000 {
+        mv_2way.variables[0].cells[i] = txt(&format!("R{i}"));
+        mv_2way.variables[1].cells[i] = txt("C0");
+        mv_2way.variables[2].cells[i] = num(1.0);
+        mv_2way.variables[0].cells[1_000 + i] = txt("R0");
+        mv_2way.variables[1].cells[1_000 + i] = txt(&format!("C{i}"));
+        mv_2way.variables[2].cells[1_000 + i] = num(2.0);
+    }
+    for rep in 0..10 {
+        mv_2way.variables[0].cells[2_000 + rep] = txt("R0");
+        mv_2way.variables[1].cells[2_000 + rep] = txt("C0");
+        mv_2way.variables[2].cells[2_000 + rep] = num(3.0);
+    }
+    assert!(
+        convert_datasheet_archetype(&sheet("mv_big_2way", TableArchetype::MultipleVariables(mv_2way)), TargetArchetypeKind::Grouped, true).is_err()
+    );
+}
+
+#[test]
+#[allow(deprecated)]
+fn r2_s04_08_title_length_validation_across_plate_tidy_and_convert() {
+    let over = "A".repeat(MAX_TITLE_BYTES + 1);
+    let is_too_long = |err: TransformError| matches!(err, TransformError::Doc(DocError::TitleTooLong { .. }));
+
+    assert!(is_too_long(PlateMapTemplate::new(&over, PlateGeometry::Wells96, "Conc").unwrap_err()));
+    assert!(is_too_long(PlateMapTemplate::new("Valid", PlateGeometry::Wells96, &over).unwrap_err()));
+
+    let mut tpl = PlateMapTemplate::new("Valid", PlateGeometry::Wells96, "Conc").unwrap();
+    assert!(is_too_long(tpl.set_well(0, 0, PlateWellRole::Treatment { group_name: over.clone(), dilution_x: 1.0, replicate: 0 }).unwrap_err()));
+
+    let mut bad_wells = vec![PlateWellRole::Blank; 96];
+    bad_wells[0] = PlateWellRole::Treatment { group_name: over.clone(), dilution_x: 1.0, replicate: 0 };
+    assert!(is_too_long(PlateMapTemplate::from_wells("Valid", PlateGeometry::Wells96, "Conc", bad_wells.clone()).unwrap_err()));
+    let raw_over =
+        PlateMapTemplate { name: String::from("Valid"), geometry: PlateGeometry::Wells96, x_title: String::from("Conc"), wells: bad_wells };
+    assert!(is_too_long(raw_over.validate().unwrap_err()));
+    assert!(is_too_long(PlateMapTemplate::from_cbtemplate_json(&raw_over.to_cbtemplate_json().unwrap()).unwrap_err()));
+
+    let ok_tpl = PlateMapTemplate::new("Valid", PlateGeometry::Wells96, "Conc").unwrap();
+    assert!(is_too_long(
+        map_plate_to_datasheet(&over, PlateGeometry::Wells96, &vec![Some(1.0); 96], &ok_tpl, TargetArchetypeKind::Column, false).unwrap_err()
+    ));
+
+    let headers = str_vec(&["X", "Group", "Val"]);
+    let map = TidyColumnMapping { x_col: Some(0), group_col: 1, replicate_col: None, value_col: 2, excluded_col: None };
+    for (title, row, target) in [
+        (over.as_str(), ["cond", "Ctrl", "1.0"], TargetArchetypeKind::Column),
+        ("Valid", ["cond", over.as_str(), "1.0"], TargetArchetypeKind::Column),
+        ("Valid", [over.as_str(), "Ctrl", "1.0"], TargetArchetypeKind::Grouped),
+    ] {
+        assert!(is_too_long(pivot_tidy_long_to_datasheet(title, &headers, &str_rows(&[&row]), &map, target, '.').unwrap_err()));
+    }
+
+    let d_long = "D".repeat(2_500);
+    let r_long = "R".repeat(2_500);
+    let grp_sheet =
+        grouped_sheet("grp_long", SubcolumnMode::RawReplicates(2), &[&r_long, "R2"], &[(&d_long, &[&[num(1.0), num(2.0)], &[num(3.0), num(4.0)]])]);
+    assert!(is_too_long(preview_datasheet_conversion(&grp_sheet, TargetArchetypeKind::Column).unwrap_err()));
+    assert!(is_too_long(convert_datasheet_archetype(&grp_sheet, TargetArchetypeKind::Column, true).unwrap_err()));
+}
+
+#[test]
+fn r2_s04_11_ragged_xy_table_no_oob_panic_on_convert() {
+    for mode in [SubcolumnMode::Single, SubcolumnMode::RawReplicates(2), SubcolumnMode::MeanSdN, SubcolumnMode::MeanLowHigh] {
+        let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, mode, 2, 5).unwrap();
+        let k = mode.subcolumn_count().max(1);
+        for r in 0..5 {
+            xy.set_x_cell(r, num((r + 1) as f64)).unwrap();
+            xy.data_sets[0].cells[r] = vec![num(10.0 * (r + 1) as f64); k];
+            xy.data_sets[1].cells[r] = vec![num(100.0 + r as f64); k];
+        }
+        xy.data_sets[0].title = String::from("Short");
+        xy.data_sets[1].title = String::from("Long");
+        xy.data_sets[0].cells.truncate(2);
+        xy.row_titles = str_vec(&["r0", "r1", "r2"]);
+        let s = raw_sheet("ragged_xy", TableArchetype::Xy(xy));
+
+        let (col_sheet, _) = convert_datasheet_archetype(&s, TargetArchetypeKind::Column, true).unwrap();
+        let col = as_col(&col_sheet);
+        assert_eq!((col.row_count(), col.data_sets.last().unwrap().cells[4][0].active_number()), (5, Some(104.0)));
+
+        let (grp_sheet, _) = convert_datasheet_archetype(&s, TargetArchetypeKind::Grouped, true).unwrap();
+        let grp = as_grouped(&grp_sheet);
+        assert_eq!((grp.row_count(), grp.data_sets[1].cells[4][0].active_number(), grp.row_titles[4].as_str()), (5, Some(104.0), "5"));
+    }
+
+    let mut seq_xy = XyTable::new_with_x_mode(
+        XColumnMode::GeneratedSequence { start: 0.0, step: 10.0, progression: SequenceProgression::Arithmetic },
+        SubcolumnMode::Single,
+        2,
+        5,
+    )
+    .unwrap();
+    for r in 0..5 {
+        seq_xy.data_sets[0].cells[r] = vec![num(1.0)];
+        seq_xy.data_sets[1].cells[r] = vec![num((r * 10 + 1) as f64)];
+    }
+    seq_xy.data_sets[0].cells.truncate(2);
+    seq_xy.x_cells.clear();
+    let (seq_col, _) = convert_datasheet_archetype(&raw_sheet("ragged_seq", TableArchetype::Xy(seq_xy)), TargetArchetypeKind::Column, true).unwrap();
+    let sc = as_col(&seq_col);
+    assert_eq!(sc.active_column_values(0), vec![0.0, 10.0, 20.0, 30.0, 40.0]);
+    assert_eq!(sc.data_sets[2].cells[4][0].active_number(), Some(41.0));
+}
+
+#[test]
+#[allow(deprecated)]
+fn r2_s04_13_plate_arm_collision_and_template_empty_name_json_guards() {
+    let mut tpl = PlateMapTemplate::new("Collision Plate", PlateGeometry::Wells96, "Conc").unwrap();
+    for (c, role) in [
+        PlateWellRole::Treatment { group_name: String::from("Blank"), dilution_x: 1.0, replicate: 0 },
+        PlateWellRole::Treatment { group_name: String::from("Positive Control"), dilution_x: 1.0, replicate: 0 },
+        PlateWellRole::Treatment { group_name: String::from("Excluded"), dilution_x: 1.0, replicate: 0 },
+        PlateWellRole::Blank,
+        PlateWellRole::PositiveControl,
+        PlateWellRole::Excluded,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tpl.set_well(0, c, role).unwrap();
+    }
+    let mut values = vec![None; 96];
+    for (i, v) in [100.0, 200.0, 300.0, 10.0, 50.0, 999.0].into_iter().enumerate() {
+        values[i] = Some(v);
+    }
+
+    let col_sub = as_col(&map_plate_to_datasheet("Plate", PlateGeometry::Wells96, &values, &tpl, TargetArchetypeKind::Column, true).unwrap()).clone();
+    assert_eq!(
+        col_sub.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(),
+        vec!["Blank", "Positive Control", "Excluded", "Plate Positive Control", "Plate Excluded"]
+    );
+    assert_eq!((0..4).map(|c| col_sub.active_column_values(c)).collect::<Vec<_>>(), vec![vec![90.0], vec![190.0], vec![290.0], vec![40.0]]);
+    assert!(col_sub.data_sets[4].cells[0][0].excluded);
+
+    let col_raw =
+        as_col(&map_plate_to_datasheet("Plate Raw", PlateGeometry::Wells96, &values, &tpl, TargetArchetypeKind::Column, false).unwrap()).clone();
+    assert_eq!(
+        col_raw.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(),
+        vec!["Blank", "Positive Control", "Excluded", "Plate Positive Control", "Plate Blank", "Plate Excluded"]
+    );
+    assert_eq!((col_raw.active_column_values(0), col_raw.active_column_values(4)), (vec![100.0], vec![10.0]));
+    assert!(col_raw.data_sets[5].cells[0][0].excluded);
+
+    let mut clean_tpl = PlateMapTemplate::new("Clean Plate", PlateGeometry::Wells96, "Conc").unwrap();
+    clean_tpl.set_well(0, 0, PlateWellRole::Treatment { group_name: String::from("Drug"), dilution_x: 1.0, replicate: 0 }).unwrap();
+    clean_tpl.set_well(0, 1, PlateWellRole::PositiveControl).unwrap();
+    let mut clean_vals = vec![None; 96];
+    (clean_vals[0], clean_vals[1]) = (Some(25.0), Some(50.0));
+    let clean_col =
+        as_col(&map_plate_to_datasheet("Clean", PlateGeometry::Wells96, &clean_vals, &clean_tpl, TargetArchetypeKind::Column, false).unwrap())
+            .clone();
+    assert_eq!(clean_col.data_sets[1].title, "Positive Control");
+
+    assert!(matches!(PlateMapTemplate::new("  ", PlateGeometry::Wells96, "Conc"), Err(TransformError::InvalidSpec { .. })));
+    assert!(matches!(
+        PlateMapTemplate::from_wells("", PlateGeometry::Wells96, "Conc", vec![PlateWellRole::Blank; 96]),
+        Err(TransformError::InvalidSpec { .. })
+    ));
+    let mut raw_tpl = PlateMapTemplate::new("Valid", PlateGeometry::Wells96, "Conc").unwrap();
+    raw_tpl.name = String::from("  ");
+    assert!(matches!(raw_tpl.validate(), Err(TransformError::InvalidSpec { .. })));
+    assert!(matches!(PlateMapTemplate::from_cbtemplate_json(&raw_tpl.to_cbtemplate_json().unwrap()), Err(TransformError::InvalidSpec { .. })));
+
+    let huge_wells = format!(
+        "{{\"name\":\"Huge\",\"geometry\":\"Wells96\",\"x_title\":\"X\",\"wells\":[{}]}}",
+        std::iter::repeat_n("\"Blank\"", 385).collect::<Vec<_>>().join(",")
+    );
+    assert!(PlateMapTemplate::from_cbtemplate_json(&huge_wells).is_err());
+    assert!(matches!(PlateMapTemplate::from_cbtemplate_json(&" ".repeat((4 * 1024 * 1024) + 1)), Err(TransformError::InvalidInput { .. })));
+}
+
+#[test]
+#[allow(deprecated)]
+fn fa_sec03_08_json_parser_linear_on_large_non_ascii_template() {
+    let label = "µg_αβγ_".repeat(16);
+    let wells =
+        (0..384).map(|i| PlateWellRole::Treatment { group_name: format!("{label}{i}"), dilution_x: (i + 1) as f64, replicate: i % 4 }).collect();
+    let tpl = PlateMapTemplate::from_wells("NonASCII Plate", PlateGeometry::Wells384, "Conc (µM)", wells).unwrap();
+    let json = tpl.to_cbtemplate_json().unwrap();
+    assert!(json.len() > 60_000);
+    let parsed = PlateMapTemplate::from_cbtemplate_json(&json).unwrap();
+    assert_eq!((parsed.wells.len(), &parsed), (384, &tpl));
+}
+
+#[test]
+fn fa_sec03_09_tidy_exclusions_decimal_comma_replicates_and_collisions() {
+    let headers = str_vec(&["X", "Group", "Rep", "Val"]);
+    let rows = str_rows(&[&["*10,0*", "Drug", "1,5", "*42,5*"], &["10,0", "Drug", "1,5", "99,0"], &["20,0", "Drug", "2,0", "50,0"]]);
+    let map = TidyColumnMapping { x_col: Some(0), group_col: 1, replicate_col: Some(2), value_col: 3, excluded_col: None };
+
+    let mv_sheet = pivot_tidy_long_to_datasheet("MV Tidy", &headers, &rows, &map, TargetArchetypeKind::MultipleVariables, ',').unwrap();
+    let mv = as_mv(&mv_sheet);
+    assert!(mv.variables[0].cells[0].excluded && mv.variables[3].cells[0].excluded);
+    assert_approx(mv.variables[0].cells[0].value.finite_f64().unwrap(), 10.0, 1e-12);
+    assert_approx(mv.variables[3].cells[0].value.finite_f64().unwrap(), 42.5, 1e-12);
+    assert_approx(mv.variables[2].cells[0].active_number().unwrap(), 1.5, 1e-12);
+    assert!(mv_sheet.exclusion_notes.iter().any(|n| n.coord == CellCoord::new(0, 0, 0)), "{:?}", mv_sheet.exclusion_notes);
+
+    for target in [TargetArchetypeKind::Xy, TargetArchetypeKind::Grouped] {
+        let out = pivot_tidy_long_to_datasheet("Collide Tidy", &headers, &rows, &map, target, ',').unwrap();
+        assert!(out.floating_notes.iter().any(|n| n.body_markdown.contains("collision")), "{target:?}: {:?}", out.floating_notes);
+    }
+}
+
+#[test]
+fn fa_sec03_10_and_16_archetype_convert_budgets_row_titles_dropped_reps_and_empty_summary() {
+    // 1. Grouped -> MV preserves row_titles without breaking non-lossy roundtrip.
+    let grp_s = grouped_sheet(
+        "grp-rt",
+        SubcolumnMode::RawReplicates(2),
+        &["Control", "Treated"],
+        &[("Batch1", &[&[num(1.0), num(2.0)], &[num(3.0), num(4.0)]])],
+    );
+    let (mv_from_grp, grp_prev) = convert_datasheet_archetype(&grp_s, TargetArchetypeKind::MultipleVariables, false).unwrap();
+    assert!(!grp_prev.lossy);
+    assert_eq!(as_mv(&mv_from_grp).row_titles, vec!["Control", "Control", "Treated", "Treated"]);
+
+    // 2. XY(RawReplicates) -> MV preserves xy.row_titles.
+    let mut xy_rep = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 1).unwrap();
+    xy_rep.set_x_cell(0, num(5.0)).unwrap();
+    xy_rep.row_titles = vec![String::from("SampleA")];
+    xy_rep.row_titles_expanded = true;
+    xy_rep.data_sets[0].cells[0] = vec![num(10.0), num(20.0)];
+    let (mv_from_xy, _) =
+        convert_datasheet_archetype(&sheet("xy-rt", TableArchetype::Xy(xy_rep)), TargetArchetypeKind::MultipleVariables, false).unwrap();
+    assert_eq!(as_mv(&mv_from_xy).row_titles, vec!["SampleA", "SampleA"]);
+
+    // 3. MV with non-numeric/excluded Replicate marks dropped_cells + lossy + warning for XY & Grouped pivots.
+    let mut mv_bad = mv_table(&[
+        ("Time", &[num(1.0), num(1.0)]),
+        ("Group", &[txt("G1"), txt("G1")]),
+        ("Replicate", &[txt("repA"), num(2.0)]),
+        ("Value", &[num(10.0), num(20.0)]),
+    ]);
+    for v in &mut mv_bad.variables {
+        v.refresh_inferred_role();
+    }
+    mv_bad.variables[2].lock_role(VariableRole::Continuous);
+    let (_, xy_prev) =
+        convert_datasheet_archetype(&sheet("mv-rep-bad", TableArchetype::MultipleVariables(mv_bad.clone())), TargetArchetypeKind::Xy, true).unwrap();
+    assert!(xy_prev.lossy && xy_prev.dropped_cells >= 1 && xy_prev.warnings.iter().any(|w| w.contains("Non-numeric or excluded replicate")));
+
+    mv_bad.variables[0].lock_role(VariableRole::Categorical);
+    mv_bad.variables[2].cells[0] = excl(1.0);
+    let (_, grp_rep_prev) =
+        convert_datasheet_archetype(&sheet("mv-rep-bad-g", TableArchetype::MultipleVariables(mv_bad)), TargetArchetypeKind::Grouped, true).unwrap();
+    assert!(
+        grp_rep_prev.lossy
+            && grp_rep_prev.dropped_cells >= 1
+            && grp_rep_prev.warnings.iter().any(|w| w.contains("Non-numeric or excluded replicate"))
+    );
+
+    // 4. Empty MV summary Grouped pivot returns Err(InvalidInput).
+    let mut mv_esum = MultipleVariablesTable::new(5, 1).unwrap();
+    for (i, t) in ["RowF", "ColF", "Mean", "SD", "N"].into_iter().enumerate() {
+        mv_esum.variables[i].title = String::from(t);
+    }
+    mv_esum.variables[0].lock_role(VariableRole::Categorical);
+    mv_esum.variables[1].lock_role(VariableRole::Categorical);
+    assert!(matches!(
+        convert_datasheet_archetype(&sheet("mv-esum", TableArchetype::MultipleVariables(mv_esum)), TargetArchetypeKind::Grouped, true),
+        Err(TransformError::InvalidInput { .. })
+    ));
+
+    // 5. Xy(-0.0) -> Grouped and Contingency normalize "-0" -> "0".
+    let nz_sheet = xy_single("xy-nz", &[-0.0], &[&[4.0], &[5.0]]);
+    assert_eq!(as_grouped(&convert_datasheet_archetype(&nz_sheet, TargetArchetypeKind::Grouped, true).unwrap().0).row_titles, vec!["0"]);
+    assert_eq!(as_contingency(&convert_datasheet_archetype(&nz_sheet, TargetArchetypeKind::Contingency, true).unwrap().0).row_titles, vec!["0"]);
+
+    // 6. Column -> MultipleVariables rejects exceeding MAX_IMPORT_CELLS before allocation.
+    let mut wide_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1_000, 11_000).unwrap();
+    wide_col.data_sets[0].cells[0][0] = num(1.0);
+    const { assert!(MAX_IMPORT_CELLS < 1_000 * 11_000) };
+    assert!(convert_datasheet_archetype(&sheet("col-oom", TableArchetype::Column(wide_col)), TargetArchetypeKind::MultipleVariables, true).is_err());
+}
+
+#[test]
+fn audit_56_grouped_xy_mv_roundtrips_preserve_replicate_slots_and_warn_presummarized() {
+    // 1. Grouped(RawReplicates(3)) preserves leading/middle empty replicate slots via MV round-trip.
+    let grp_sheet = grouped_sheet(
+        "grp-slots",
+        SubcolumnMode::RawReplicates(3),
+        &["R0", "R1"],
+        &[("Drug", &[&[empty(), num(42.0), empty()], &[num(11.0), empty(), num(33.0)]])],
+    );
+    let (mv_g, _) = convert_datasheet_archetype(&grp_sheet, TargetArchetypeKind::MultipleVariables, false).unwrap();
+    let (grp_back, _) = convert_datasheet_archetype(&mv_g, TargetArchetypeKind::Grouped, false).unwrap();
+    let gb = as_grouped(&grp_back);
+    assert_eq!(gb.subcolumn_mode, SubcolumnMode::RawReplicates(3));
+    assert_eq!(
+        gb.data_sets[0].cells.iter().map(|r| r.iter().map(|c| c.active_number()).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        vec![vec![None, Some(42.0), None], vec![Some(11.0), None, Some(33.0)]]
+    );
+
+    // 2. Xy(RawReplicates(3)) preserves leading empty replicate slots via MV round-trip.
+    let mut xy =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::RawReplicates(3), 1, 2).unwrap();
+    xy.x_title = String::from("Conc");
+    xy.data_sets[0].title = String::from("Signal");
+    xy.set_x_cell(0, num(1.0)).unwrap();
+    xy.set_x_cell(1, num(2.0)).unwrap();
+    xy.data_sets[0].cells = vec![vec![empty(), num(15.0), empty()], vec![num(5.0), empty(), num(25.0)]];
+    let (mv_x, _) = convert_datasheet_archetype(&sheet("xy-slots", TableArchetype::Xy(xy)), TargetArchetypeKind::MultipleVariables, false).unwrap();
+    let (xy_back, _) = convert_datasheet_archetype(&mv_x, TargetArchetypeKind::Xy, false).unwrap();
+    let xb = as_xy(&xy_back);
+    assert_eq!(xb.y_subcolumn_mode, SubcolumnMode::RawReplicates(3));
+    assert!(xb.data_sets[0].cells[0][0].is_empty());
+    assert_eq!((xb.data_sets[0].cells[0][1].active_number(), xb.data_sets[0].cells[1][2].active_number()), (Some(15.0), Some(25.0)));
+
+    // 3. MV one-factor -> Grouped keeps same source row paired in same replicate slot across columns.
+    let mv1_sheet = mv_sheet_inferred(
+        "mv1",
+        &[("Media", &[txt("DMEM"), txt("DMEM")]), ("MeasureA", &[num(10.0), num(20.0)]), ("MeasureB", &[empty(), num(200.0)])],
+    );
+    let (grp1_sheet, _) = convert_datasheet_archetype(&mv1_sheet, TargetArchetypeKind::Grouped, false).unwrap();
+    let g1 = as_grouped(&grp1_sheet);
+    assert_eq!(g1.subcolumn_mode, SubcolumnMode::RawReplicates(2));
+    assert!(g1.data_sets[1].cells[0][0].is_empty());
+    assert_eq!(g1.data_sets[1].cells[0][1].active_number(), Some(200.0));
+}
+
+#[test]
+fn audit_56_presummarized_grouped_warns_and_sparse_explicit_replicate_slots() {
+    // 4. Grouped(MeanSdN) -> MultipleVariables flags schema_lossy + emits warning.
+    let grp_sum = grouped_sheet("grp-sum", SubcolumnMode::MeanSdN, &[], &[("A", &[&[num(10.0), num(1.0), num(4.0)]])]);
+    let (_, conv_prev) = assert_lossy_convert(&grp_sum, TargetArchetypeKind::MultipleVariables);
+    assert!(!conv_prev.warnings.is_empty());
+
+    // 5. Direct MV -> XY and MV two-way -> Grouped with sparse explicit Replicate = 2, 4 preserves slots 1 and 3.
+    let mut mv_sparse = mv_table(&[
+        ("Time", &[num(1.0), num(1.0)]),
+        ("Group", &[txt("Ctrl"), txt("Ctrl")]),
+        ("Replicate", &[num(2.0), num(4.0)]),
+        ("Value", &[num(12.0), num(14.0)]),
+    ]);
+    for v in &mut mv_sparse.variables {
+        v.refresh_inferred_role();
+    }
+    let expected_slots = vec![None, Some(12.0), None, Some(14.0)];
+
+    let (xy_sp, _) =
+        convert_datasheet_archetype(&sheet("mv-sparse-rep", TableArchetype::MultipleVariables(mv_sparse.clone())), TargetArchetypeKind::Xy, false)
+            .unwrap();
+    let xsp = as_xy(&xy_sp);
+    assert_eq!(xsp.y_subcolumn_mode, SubcolumnMode::RawReplicates(4));
+    assert_eq!(xsp.data_sets[0].cells[0].iter().map(|c| c.active_number()).collect::<Vec<_>>(), expected_slots);
+
+    mv_sparse.variables[0].lock_role(VariableRole::Categorical);
+    let (grp_sp, _) =
+        convert_datasheet_archetype(&sheet("mv-grp-sparse-rep", TableArchetype::MultipleVariables(mv_sparse)), TargetArchetypeKind::Grouped, false)
+            .unwrap();
+    let gsp = as_grouped(&grp_sp);
+    assert_eq!(gsp.subcolumn_mode, SubcolumnMode::RawReplicates(4));
+    assert_eq!(gsp.data_sets[0].cells[0].iter().map(|c| c.active_number()).collect::<Vec<_>>(), expected_slots);
+}
+
+#[test]
+fn audit_59_tidy_grouped_preserves_blank_numeric_x_records_in_missing_row() {
+    let headers = str_vec(&["Dose", "Group", "Response"]);
+    let rows = str_rows(&[&["1.0", "A", "10.0"], &["", "A", "42.0"], &["2.0", "B", "20.0"]]);
+    let mapping = TidyColumnMapping { x_col: Some(0), group_col: 1, replicate_col: None, value_col: 2, excluded_col: None };
+    let out = pivot_tidy_long_to_datasheet("Blank Numeric X", &headers, &rows, &mapping, TargetArchetypeKind::Grouped, '.').unwrap();
+    let grp = as_grouped(&out);
+    assert_eq!(grp.row_titles, vec!["1.0", "2.0", "(Missing)"]);
+    assert_eq!(grp.data_sets[0].cells[2][0].active_number(), Some(42.0));
+}
+
+#[test]
+fn wave4_mv_to_contingency_with_zero_label_columns_does_not_panic() {
+    // Regression for `archetype_convert.rs` eager `label_cols[0]` evaluation when `label_cols` is empty.
+    let s = mv_sheet("mv-cont-nolabel", &[("Alive", &[num(12.0), num(8.0)]), ("Dead", &[num(3.0), num(15.0)])]);
+    let (converted, _) = convert_datasheet_archetype(&s, TargetArchetypeKind::Contingency, false).unwrap();
+    let cont = as_contingency(&converted);
+    assert_eq!((cont.data_sets.len(), cont.row_count()), (2, 2));
+    assert_eq!((cont.data_sets[0].cells[0][0].active_number(), cont.data_sets[1].cells[1][0].active_number()), (Some(12.0), Some(15.0)));
+
+    // Non-crosstab 1 Categorical + 2 Numeric MV with 0 Label columns returns a typed error instead of panicking.
+    let mut mixed_mv =
+        mv_table(&[("Group", &[txt("Control"), txt("Treated")]), ("CountA", &[num(5.0), num(9.0)]), ("CountB", &[num(7.0), num(4.0)])]);
+    mixed_mv.variables[0].role = VariableRole::Categorical;
+    let mixed_err = convert_datasheet_archetype(
+        &sheet("mv-cont-mixed-nolabel", TableArchetype::MultipleVariables(mixed_mv)),
+        TargetArchetypeKind::Contingency,
+        false,
+    )
+    .unwrap_err();
+    assert!(matches!(mixed_err, TransformError::Doc(_)));
 }

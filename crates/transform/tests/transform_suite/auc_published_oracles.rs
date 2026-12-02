@@ -9,7 +9,7 @@ use curvebook_doc::{AreaUnderCurveSpec, Cell, DataSheet, SubcolumnMode, TableArc
 use curvebook_testkit::assert_approx_eq;
 use curvebook_transform::curve::execute_area_under_curve;
 
-use crate::r17_7_auc::auc_spec;
+use crate::auc::auc_spec;
 
 const TOL: f64 = 1e-12;
 

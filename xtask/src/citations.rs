@@ -592,9 +592,9 @@ const GRANDFATHERED_LEGACY_D1_ORACLE_TESTS: &[(&str, usize)] = &[
     ("crates/stats/tests/core_suite/survival.rs", 23),
     ("crates/stats/tests/core_suite/two_group_and_nonparametric.rs", 20),
     ("crates/transform/src/spline.rs", 1),
+    ("crates/transform/tests/transform_suite/auc.rs", 2),
     ("crates/transform/tests/transform_suite/d1_curve_transforms.rs", 3),
     ("crates/transform/tests/transform_suite/d1_normalization.rs", 1),
-    ("crates/transform/tests/transform_suite/r17_7_auc.rs", 2),
     ("crates/transform/tests/transform_suite/unit_transform.rs", 2),
 ];
 

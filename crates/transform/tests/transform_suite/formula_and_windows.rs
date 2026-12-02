@@ -1,17 +1,23 @@
-//! Integration tests for `R6.3`: window clauses (`OVER`, `WHERE`, `ORDER BY`, `ROWS`),
-//! expanded conditional aggregations, DAG dependency tracking, and `SelectAndTransform`
-//! derived column-transform formulas (`docs/implementation/data-tables-and-transforms.md` §4.1, §5.4).
+//! Formula grammar, window clauses (`OVER`, `WHERE`, `ORDER BY`, `ROWS`), conditional aggregates,
+//! DAG dependency tracking, Unicode lexer diagnostics, iterative AST drop, Kleene 3-valued logic,
+//! and derived-column `SelectAndTransform` formulas.
 
-use curvebook_doc::{DataSheet, DerivedColumnFormula, InfoSheet, MultipleVariablesTable, TableArchetype, TableKind, TransformAnalysisSpec};
+use curvebook_doc::{
+    Cell, CellCoord, DataSheet, DerivedColumnFormula, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, InternalLinkKind, LinkSource,
+    MultipleVariablesTable, PlacementMode, ResultCell, ResultTab, ResultTabKind, SheetCellRange, SheetId, TableArchetype, TableKind,
+    TransformAnalysisSpec,
+};
 use curvebook_transform::{
-    DependencyTarget, TransformContext, TransformError, evaluate_calculated_variables, evaluate_data_sheet_calculated_variables,
-    evaluate_formula_for_sheet, execute_select_with_derived, execute_transform, extract_dependencies, parse_formula, validate_no_formula_cycle,
+    BinaryOp, DependencyTarget, Expr, FormulaValue, ImportPipelineOptions, ImportSourcePayload, ScalarEnv, SelectRule, TransformContext,
+    TransformError, UnaryOp, apply_import_link_pipeline, eval_scalar_expr, evaluate_calculated_variables, evaluate_data_sheet_calculated_variables,
+    evaluate_formula_for_sheet, execute_select, execute_select_with_derived, execute_transform, extract_dependencies, parse_formula,
+    validate_no_formula_cycle,
 };
 
 use crate::common::{
     ExpectVal::{self, Missing, Num},
-    FormulaInfoCase, RowCheck, as_mv, as_xy, assert_approx, assert_formula_first, assert_formula_rows, empty, excl, info_with_numbers, mv_sheet,
-    mv_table, num, sheet, txt, xy_single,
+    FormulaInfoCase, RowCheck, as_mv, as_mv_mut, as_xy, assert_approx, assert_formula_first, assert_formula_rows, clipboard_spec, col_empty,
+    col_nums, empty, excl, info_with_numbers, mv_empty, mv_sheet, mv_table, num, result_sheet_with_tab, sheet, str_vec, txt, xy_single,
 };
 
 fn build_assay_mv_sheet() -> (DataSheet, InfoSheet) {
@@ -224,7 +230,7 @@ fn r63_dag_tracks_partition_order_filter_and_frame_dependencies() {
     }
 
     let mut s = sheet("cyc-self", TableArchetype::MultipleVariables(mv));
-    crate::common::as_mv_mut(&mut s).variables[0].set_calculated_formula("=mean(Raw) OVER (PARTITION BY Running)");
+    as_mv_mut(&mut s).variables[0].set_calculated_formula("=mean(Raw) OVER (PARTITION BY Running)");
     assert!(matches!(evaluate_data_sheet_calculated_variables(&mut s, None), Err(TransformError::CircularDependency { .. })));
 }
 
@@ -384,4 +390,281 @@ fn audit_14_conditional_aggregates_canonical_arg_order_with_boolean_values() {
     ] {
         assert_formula_first(&s, None, expr, Num(expected), 1e-12);
     }
+}
+
+#[test]
+fn r1_s04_02_long_left_assoc_chain_evaluates_without_stack_overflow() {
+    let expr_text = vec!["1"; 8_000].join("+");
+    let handle = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let s = col_nums("s-chain", &[("A", &[42.0])]);
+            drop(parse_formula(&expr_text).unwrap());
+            evaluate_formula_for_sheet(&expr_text, &s, None).unwrap()[0].as_finite_f64().unwrap()
+        })
+        .unwrap();
+    assert_approx(handle.join().expect("2 MiB worker thread must not stack overflow"), 8_000.0, 1e-12);
+}
+
+#[test]
+fn r1_s04_04_builtin_constants_not_shadowed_by_column_letters() {
+    let s = col_nums("s-const", &[("Series0", &[100.0]), ("Series1", &[101.0]), ("Series2", &[102.0]), ("Series3", &[103.0]), ("Series4", &[104.0])]);
+    let e_sq = std::f64::consts::E * std::f64::consts::E;
+
+    // Bare `e`/`pi` resolve to math constants while explicit `[E]` reads column index 4 (104.0).
+    for (expr, expected) in [("exp(1) * e", e_sq), ("pi", std::f64::consts::PI), ("[E]", 104.0)] {
+        assert_formula_first(&s, None, expr, Num(expected), 1e-12);
+    }
+
+    // Calculated variable at index 4 (`E`) using `=exp(1) * e` must neither falsely self-cycle nor read col 4.
+    let mut mv = MultipleVariablesTable::new(5, 2).unwrap();
+    for i in 0..5 {
+        mv.variables[i].title = if i == 4 { String::from("E") } else { format!("V{i}") };
+        mv.variables[i].cells = vec![num(99.0), num(99.0)];
+    }
+    validate_no_formula_cycle(&mv, 4, "=exp(1) * e").unwrap();
+    assert!(matches!(validate_no_formula_cycle(&mv, 4, "=[E] + 1"), Err(TransformError::CircularDependency { .. })));
+
+    mv.variables[4].set_calculated_formula("=exp(1) * e");
+    evaluate_calculated_variables(&mut mv, None).unwrap();
+    assert_approx(mv.variables[4].cells[0].active_number().unwrap(), e_sq, 1e-12);
+}
+
+#[test]
+fn r1_s04_13_non_ascii_unexpected_char_reports_exact_span() {
+    let cases = [
+        ("[A]\u{a0}+ 1", 3_usize, '\u{a0}'),
+        ("[A] + €", 6_usize, '€'),
+        ("  = [A] + €   ", 10_usize, '€'),
+        ("  = [A]\u{a0}+ 1  ", 7_usize, '\u{a0}'),
+        ("x × y", 2_usize, '×'),
+        ("² + 1", 0_usize, '²'),
+        ("1 − 2", 2_usize, '−'),
+        ("1 +\u{200b} 2", 3_usize, '\u{200b}'),
+        ("😀", 0_usize, '😀'),
+    ];
+    for (formula, expected_pos, expected_ch) in cases {
+        let TransformError::ParseError { position, message } = parse_formula(formula).unwrap_err() else {
+            panic!("expected ParseError for `{formula}`");
+        };
+        assert!(!message.contains("token limit"), "unexpected token-limit error for `{formula}`: {message}");
+        assert!(message.contains("unexpected character") && message.contains(expected_ch), "bad message `{message}` for `{formula}`");
+        assert_eq!(position, expected_pos, "wrong byte span for `{formula}`");
+        assert!(formula.get(position..).is_some_and(|tail| tail.starts_with(expected_ch)), "span {position} mismatch in `{formula}`");
+    }
+
+    let dollar_err = parse_formula("  = $€  ").unwrap_err();
+    assert!(matches!(dollar_err, TransformError::ParseError { position: 4, ref message } if message.contains("expected variable name")));
+}
+
+#[test]
+fn r1_s04_13_valid_unicode_identifiers_and_r1_s04_02_drop_remain_intact() {
+    for valid in ["α + β * µM", "[Price (€)] * 1.2"] {
+        assert!(parse_formula(valid).is_ok(), "expected valid formula `{valid}`");
+    }
+    let chain = vec!["1"; 8_000].join("+");
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || drop(parse_formula(&chain).unwrap()))
+        .unwrap()
+        .join()
+        .expect("R1-S04-02 iterative Drop must not overflow 2 MiB stack");
+}
+
+#[test]
+fn fa_sec03_13_countif_string_true_and_scalar_const_arg_guards() {
+    let s = mv_sheet(
+        "mv-f13",
+        &[
+            ("FlagText", &[txt("true"), txt("false"), txt("true"), txt("yes")]),
+            ("Y", &[num(10.0), num(20.0), num(30.0), num(40.0)]),
+            ("Step", &[num(1.0), num(2.0), num(1.0), num(1.0)]),
+        ],
+    );
+    assert_formula_rows(&s, None, "countif(FlagText, \"true\")", &[(0, Num(2.0))], 1e-12);
+
+    for bad in ["lag(Y, Step)", "lag(Y, [Step])", "lag(Y, $row)", "quantile(Y, row_number())", "rolling_mean(Y, lag(Y, 1))"] {
+        assert!(matches!(evaluate_formula_for_sheet(bad, &s, None), Err(TransformError::InvalidSpec { .. })), "`{bad}` must fail with InvalidSpec");
+    }
+
+    let info = info_with_numbers("info-f13", &[("W", 1.0)]);
+    let win_expr = "mean(Y) OVER (ORDER BY $index ROWS BETWEEN Info(\"W\") PRECEDING AND CURRENT ROW)";
+    assert_formula_rows(&s, Some(&info), win_expr, &[(1, Num(15.0))], 1e-12);
+
+    let mut empty_mv = MultipleVariablesTable::new(1, 0).unwrap();
+    empty_mv.variables[0].title = String::from("Y");
+    assert!(evaluate_formula_for_sheet(win_expr, &sheet("mv-f13-0", TableArchetype::MultipleVariables(empty_mv)), Some(&info)).unwrap().is_empty());
+}
+
+#[test]
+fn rv_55_column_e_and_named_constants_resolve_and_recalculate_in_dag() {
+    let mut mv = mv_table(&[
+        ("A", &[empty(), empty(), empty()]),
+        ("B", &[num(1.0), num(2.0), num(3.0)]),
+        ("C", &[empty(), empty(), empty()]),
+        ("D", &[empty(), empty(), empty()]),
+        ("E", &[num(10.0), num(20.0), num(30.0)]),
+    ]);
+
+    assert_eq!(extract_dependencies(&parse_formula("=E*2").unwrap()), vec![DependencyTarget::ColumnName(String::from("E"))]);
+    assert!(matches!(validate_no_formula_cycle(&mv, 4, "=E + 1"), Err(TransformError::CircularDependency { .. })));
+    validate_no_formula_cycle(&mv, 0, "=E*2").unwrap();
+    mv.variables[0].set_calculated_formula("=E*2");
+
+    let mut s = sheet("rv55-mv", TableArchetype::MultipleVariables(mv));
+    evaluate_data_sheet_calculated_variables(&mut s, None).unwrap();
+    for (r, exp) in [20.0, 40.0, 60.0].into_iter().enumerate() {
+        assert_approx(as_mv(&s).variables[0].cells[r].active_number().unwrap(), exp, 1e-12);
+    }
+
+    // Mutate column E and verify recalculation updates column A.
+    as_mv_mut(&mut s).variables[4].cells = vec![num(7.5), num(12.5), num(25.0)];
+    evaluate_data_sheet_calculated_variables(&mut s, None).unwrap();
+    for (r, exp) in [15.0, 25.0, 50.0].into_iter().enumerate() {
+        assert_approx(as_mv(&s).variables[0].cells[r].active_number().unwrap(), exp, 1e-12);
+    }
+
+    // Topological ordering when E (index 4) is calculated (`=B + 100`) and A (index 0) is `=E * 2`.
+    let t = as_mv_mut(&mut s);
+    t.variables[4].set_calculated_formula("=B + 100");
+    assert_eq!(evaluate_calculated_variables(t, None).unwrap(), vec![4, 0]);
+    assert_approx(t.variables[0].cells[0].active_number().unwrap(), 202.0, 1e-12);
+    assert_approx(t.variables[0].cells[2].active_number().unwrap(), 206.0, 1e-12);
+
+    // Explicit columns named `e`, `pi`, `tau` resolve before built-in constants and track deps.
+    let mut named_mv =
+        mv_table(&[("Out", &[empty(), empty()]), ("e", &[num(10.0), num(20.0)]), ("pi", &[num(3.0), num(4.0)]), ("tau", &[num(1.0), num(2.0)])]);
+    named_mv.variables[0].set_calculated_formula("=e + pi + tau");
+    assert!(matches!(validate_no_formula_cycle(&named_mv, 2, "=pi + 1"), Err(TransformError::CircularDependency { .. })));
+    assert_eq!(evaluate_calculated_variables(&mut named_mv, None).unwrap(), vec![0]);
+    assert_approx(named_mv.variables[0].cells[0].active_number().unwrap(), 14.0, 1e-12);
+    assert_approx(named_mv.variables[0].cells[1].active_number().unwrap(), 26.0, 1e-12);
+
+    // Without matching columns, built-in constants resolve cleanly.
+    let small = col_empty("rv55-small", 3, 1);
+    let expected_const = std::f64::consts::E + std::f64::consts::PI + std::f64::consts::TAU + 1.0;
+    assert_formula_first(&small, None, "=e + pi + tau + true + false", Num(expected_const), 1e-12);
+}
+
+#[test]
+fn rv_58_word_not_binds_looser_than_comparisons_and_tighter_than_and_or() {
+    let ast_gt = parse_formula("not Dose > 5").unwrap();
+    assert!(matches!(ast_gt, Expr::Unary { op: UnaryOp::Not, expr: ref inner } if matches!(inner.as_ref(), Expr::Binary { op: BinaryOp::Gt, .. })));
+
+    let ast_and = parse_formula("not A == 1 and B == 2").unwrap();
+    let Expr::Binary { op: BinaryOp::And, left, right } = &ast_and else {
+        panic!("expected `(not (A == 1)) and (B == 2)`, got {ast_and:?}");
+    };
+    assert!(matches!(left.as_ref(), Expr::Unary { op: UnaryOp::Not, expr } if matches!(expr.as_ref(), Expr::Binary { op: BinaryOp::Eq, .. })));
+    assert!(matches!(right.as_ref(), Expr::Binary { op: BinaryOp::Eq, .. }));
+
+    assert_eq!(eval_scalar_expr(&ast_and, &ScalarEnv::new(vec![("A", 2.0), ("B", 2.0)], None)).unwrap().as_finite_f64(), Some(1.0));
+    assert_eq!(eval_scalar_expr(&ast_and, &ScalarEnv::new(vec![("A", 1.0), ("B", 2.0)], None)).unwrap().as_finite_f64(), Some(0.0));
+
+    let s = mv_sheet("rv58-sel", &[("Dose", &[num(0.0), num(3.0), num(5.0), num(10.0)])]);
+    let filtered =
+        execute_select(&s, &[SelectRule::Predicate(String::from("not Dose > 5"))], TableKind::MultipleVariables, &TransformContext::default())
+            .unwrap();
+    let kept: Vec<f64> = as_mv(&filtered.data_sheet).variables[0].cells.iter().filter_map(Cell::active_number).collect();
+    assert_eq!(kept, vec![0.0, 3.0, 5.0]);
+
+    // Symbolic `!` keeps high unary precedence (`!0 == 1` -> `(!0) == 1` -> 1.0).
+    assert_eq!(eval_scalar_expr(&parse_formula("!0 == 1").unwrap(), &ScalarEnv::default()).unwrap().as_finite_f64(), Some(1.0));
+}
+
+#[test]
+fn rv_62_exclude_row_predicate_handles_blank_text_and_excluded_cells_while_rejecting_unknown_columns() {
+    let csv = "10,50\n20,\n30,150\n40,N/A\n50,*250\n60";
+    let mut target = mv_empty("rv62-dst", 2, 1);
+    let spec = clipboard_spec(
+        PlacementMode::Overwrite,
+        CellCoord::new(0, 0, 0),
+        ImportFilterSpec { parse_asterisk_exclusions: true, ..ImportFilterSpec::default() },
+    );
+    let opts = ImportPipelineOptions { exclude_row_predicate: Some(String::from("B>100")), ..ImportPipelineOptions::default() };
+
+    let report = apply_import_link_pipeline(
+        &mut target,
+        &spec,
+        ImportSourcePayload::DelimitedText { text: csv, delimiter: ',', decimal_separator: '.' },
+        &opts,
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.rows_placed, 6);
+
+    let mv = as_mv(&target);
+    let excl_pairs: Vec<(bool, bool)> = (0..6).map(|r| (mv.variables[0].cells[r].excluded, mv.variables[1].cells[r].excluded)).collect();
+    assert_eq!(excl_pairs, vec![(false, false), (false, false), (true, true), (false, false), (false, true), (false, false)]);
+    assert!(mv.variables[1].cells[1].is_empty());
+
+    // Genuinely unknown column names still return UnknownVariable.
+    let bad_opts = ImportPipelineOptions { exclude_row_predicate: Some(String::from("NoSuchCol > 100")), ..ImportPipelineOptions::default() };
+    let mut target2 = mv_empty("rv62-bad", 2, 1);
+    let err = apply_import_link_pipeline(
+        &mut target2,
+        &spec,
+        ImportSourcePayload::DelimitedText { text: "10,50\n20,150", delimiter: ',', decimal_separator: '.' },
+        &bad_opts,
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(err, TransformError::UnknownVariable { ref name } if name == "NoSuchCol"), "unexpected error: {err:?}");
+}
+
+#[test]
+fn rv_64_kleene_three_valued_logic_minmax_missing_and_internal_result_short_row_padding() {
+    let s = mv_sheet(
+        "rv64-mv",
+        &[
+            ("A", &[num(10.0), num(2.0), num(2.0), empty()]),
+            ("B", &[empty(), empty(), num(20.0), empty()]),
+            ("C", &[num(4.0), excl(99.0), num(8.0), empty()]),
+        ],
+    );
+    let (m, n) = (FormulaValue::Missing, FormulaValue::Number);
+    for (expr, expected) in [
+        ("=A > 5 or B > 5", vec![n(1.0), m.clone(), n(1.0), m.clone()]),
+        ("=or(B > 5, A > 5)", vec![n(1.0), m.clone(), n(1.0), m.clone()]),
+        ("=A > 5 and B > 5", vec![m.clone(), n(0.0), n(0.0), m.clone()]),
+        ("=and(B > 5, A > 5)", vec![m.clone(), n(0.0), n(0.0), m.clone()]),
+        ("=min(A, B, C)", vec![n(4.0), n(2.0), n(2.0), m.clone()]),
+        ("=max(A, B, C)", vec![n(10.0), n(2.0), n(20.0), m]),
+    ] {
+        assert_eq!(evaluate_formula_for_sheet(expr, &s, None).unwrap(), expected, "{expr}");
+    }
+
+    // Internal-result import pads empty/short rows instead of skipping them and shifting later rows up.
+    let rc = |value: f64| ResultCell::Number { value, prefix: None, units: None };
+    let res_sheet = result_sheet_with_tab(
+        "res-rv64",
+        ResultTab {
+            id: String::from("summary"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: str_vec(&["Stat", "Val"]),
+            row_labels: str_vec(&["R0", "Sep", "Short", "R3"]),
+            rows: vec![vec![rc(1.0), rc(2.0)], vec![], vec![rc(10.0)], vec![rc(30.0), rc(40.0)]],
+            footnotes: Vec::new(),
+        },
+    );
+    let mut dst = mv_empty("rv64-res-dst", 2, 1);
+    let link_spec = ImportLinkSpec {
+        source: LinkSource::InternalSheet {
+            sheet_id: SheetId::new("res-rv64"),
+            kind: InternalLinkKind::TerminalResultSheet,
+            tab_id: Some(String::from("summary")),
+            range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(3, 1, 0)),
+        },
+        filter: ImportFilterSpec::default(),
+        placement: ImportPlacementSpec::default(),
+    };
+    let rep =
+        apply_import_link_pipeline(&mut dst, &link_spec, ImportSourcePayload::InternalResult(&res_sheet), &ImportPipelineOptions::default(), None)
+            .unwrap();
+    assert_eq!((rep.rows_placed, rep.cols_placed), (4, 2));
+    let dst_mv = as_mv(&dst);
+    let grid: Vec<(Option<f64>, Option<f64>)> =
+        (0..4).map(|r| (dst_mv.variables[0].cells[r].active_number(), dst_mv.variables[1].cells[r].active_number())).collect();
+    assert_eq!(grid, vec![(Some(1.0), Some(2.0)), (None, None), (Some(10.0), None), (Some(30.0), Some(40.0))]);
 }
