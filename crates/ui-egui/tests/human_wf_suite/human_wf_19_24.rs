@@ -856,6 +856,8 @@ fn wf23_human_stacked_superimposed_pcr_r10_and_chaining() -> TestRes {
     ensure(widget_enabled(&run, "analyze.pcr.outcome.2")?, "R10: non-predictor col 2 must be enabled as PCR outcome")?;
     run.click("analyze.pcr.outcome.2")?;
     run.commit_modal_ok()?;
+    ensure(run.app().canvas_dialogs.edit_params.pending_create, "R10.44: PCR must stage EditAnalysisParameters")?;
+    run.commit_modal_ok()?;
     {
         let pcr_rs = run
             .document()

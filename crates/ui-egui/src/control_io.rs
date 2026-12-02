@@ -4920,9 +4920,15 @@ mod tests {
                 "clear_existing": true
             }),
         )?;
+        let commit_pending_analyze = |app: &mut UiApp| -> Result<(), Box<dyn std::error::Error>> {
+            dispatch_gui_action(app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "modal.ok" }))?;
+            assert!(app.canvas_dialogs.edit_params.pending_create);
+            dispatch_gui_action(app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "modal.ok" }))?;
+            Ok(())
+        };
         dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "path": "Analyze/Analyze" }))?;
         dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "analyze.entry.stats.one_way_anova" }))?;
-        dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "modal.ok" }))?;
+        commit_pending_analyze(&mut app)?;
         let res_id = app.document().result_sheets.last().ok_or("missing anova result sheet")?.id.as_str().to_owned();
 
         // 3. Open EditAnalysisParameters via Cmd+Shift+P; verify R1 disabled tab, invalid confidence guard,
@@ -4996,7 +5002,7 @@ mod tests {
         dispatch_gui_action(&mut app, "ui.switch_tab", json!({ "tab": scores_tab }))?;
         dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "path": "Analyze/Analyze" }))?;
         dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "analyze.entry.stats.descriptive" }))?;
-        dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "modal.ok" }))?;
+        commit_pending_analyze(&mut app)?;
         let downstream_rs = app.document().result_sheets.last().ok_or("missing downstream ResultSheet")?;
         assert!(matches!(downstream_rs.analysis.kind, AnalysisKind::DescriptiveStats(_)));
 
@@ -5007,7 +5013,7 @@ mod tests {
         dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "analyze.search" }))?;
         dispatch_gui_action(&mut app, "ui.type_text", json!({ "text": "stats.clustering" }))?;
         dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "analyze.entry.stats.clustering" }))?;
-        dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "modal.ok" }))?;
+        commit_pending_analyze(&mut app)?;
         let cl_id = app.document().result_sheets.last().ok_or("missing cluster sheet")?.id.as_str().to_owned();
         dispatch_gui_action(&mut app, "ui.switch_tab", json!({ "sheet_id": cl_id }))?;
         let append1 = dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.result.appendClusterColumn" }))?;

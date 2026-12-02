@@ -1056,6 +1056,9 @@ impl EditAnalysisParametersState {
             if let Some(title) = &spec.custom_title {
                 map.insert(String::from("title"), json!(title));
             }
+            if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. })) {
+                map.insert(String::from("pcr_outcome_column"), json!(self.pcr_outcome_column));
+            }
             return Some(ToolCommandIntent::new("analysis.run", payload));
         }
         map.insert(String::from("sheet_id"), json!(self.result_sheet_id.as_ref()?.as_str()));

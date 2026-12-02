@@ -586,6 +586,8 @@ fn wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7() -> TestRes {
     ensure(widget_enabled(&run, "analyze.correlation.heatmap")?, "R7: Analyze heatmap re-enabled when all_pairs=true")?;
     run.click("analyze.correlation.heatmap")?;
     run.commit_modal_ok()?;
+    ensure(run.app().canvas_dialogs.edit_params.pending_create, "R10.44: Correlation must stage EditAnalysisParameters")?;
+    run.commit_modal_ok()?;
     let corr_rs_id = run
         .document()
         .result_sheets

@@ -2,7 +2,7 @@
 
 Claimable engineering roadmap for **CurveBook**, organized by current horizon rather than historical milestone number. Verified capabilities, live counts, and known limits live in [`STATUS.md`](STATUS.md); completed items live in the [archive index](#completed-roadmap-items) and [Roadmap History](history/roadmap.md).
 
-**Baseline (`2026-12-02`):** `v0.1.0-alpha.1` (2026-11-17) and `v0.1.0-beta.1` (2026-11-30, `9b69691`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), Homebrew tap [`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta)) are shipped; all **Beta** gates are complete. The `egui 0.37` desktop GUI (`65 / 65` five-stage workflows, `17` locales incl. Danish), `.pzfx`/`.prism` interop (`15` live-recompute designs, schema `v9` project merging), `R23` analytical breadth, `R26.8` *p*-value adjustments, `R10.43`/`R10.46`–`R10.50` usability fixes, `R14.5` `.mcpb` packaging, and the live Pages site (`curvebook.org`) are on `main`.
+**Baseline (`2026-12-02`):** `v0.1.0-alpha.1` (2026-11-17) and `v0.1.0-beta.1` (2026-11-30, `9b69691`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273), Homebrew tap [`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta)) are shipped; all **Beta** gates are complete. The `egui 0.37` desktop GUI (`65 / 65` five-stage workflows, `17` locales incl. Danish), `.pzfx`/`.prism` interop (`15` live-recompute designs, schema `v9` project merging), `R23` analytical breadth, `R26.8` *p*-value adjustments, `R10.43`–`R10.50` usability fixes, `R14.5` `.mcpb` packaging, and the live Pages site (`curvebook.org`) are on `main`.
 
 ---
 
@@ -21,7 +21,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
-| **Desktop usability & docs finish** | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3), [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) | [`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3) (done) | Current focus |
+| **Desktop usability & docs finish** | [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3) (done) | Current focus |
 | **Desktop & engine maintainability** | [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) | `R16.23` Stage 3 coordinates with `R16.22` | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) | Independent | Current focus |
 | **Modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests), [`R26.9`](#r269-newcombe-score-interval-for-the-roc-auc)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | `R26.7` needs `R26.5` | Current focus |
@@ -37,14 +37,14 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 ## Current focus — Desktop usability, docs & undo polish
 
 ### R10.44 Settings-first Analyze flow (usability U3)
-Owner: open · Status: todo · Was: U3 scoping 2026-12-01 (first inspection: U3 **Not met**) · Depends on: [`R10.43`](history/roadmap/r10.md#r1043-inspection-based-usability-guidelines) (done) · Gate: none · Est. note: 8–12 h
+Owner: maintainers · Status: done · Was: U3 scoping 2026-12-01 (first inspection: U3 **Not met**) · Depends on: [`R10.43`](history/roadmap/r10.md#r1043-inspection-based-usability-guidelines) (done) · Gate: none · Est. note: 8–12 h
 
 **Decision (maintainer, 2026-12-01): settings-first.** Every Analyze entry opens its pre-filled parameters dialog, and nothing is created until the user commits it. Today only **Nonlinear Regression (Curve Fit)** works this way (`should_defer_nonlinear_create`); every other entry runs immediately on catalog defaults. Run-first was rejected.
 
 **Scope:** `egui_shell/dialog_actions.rs` (`should_defer_nonlinear_create`, `stage_pending_nonlinear_create`), `dialogs_canvas/edit_params.rs` (`commit_intent`), the control-API copy in `control_io/host_routing.rs`, and the tests they affect.
 
-- [ ] Generalise the pending-create path from nonlinear fits to every Analyze entry, keeping atomic undo and the duplicate-analysis prompt.
-- [ ] Update tests that count result sheets right after the picker's **OK** (`run_analyze_entry` already handles pending-create) and the `inspect_bridge.rs` / `transform_modals.rs` unit tests; verify `human_wf_suite` (`65/65`) and `ci quick`.
+- [x] Generalise the pending-create path from nonlinear fits to every Analyze entry, keeping atomic undo and the duplicate-analysis prompt.
+- [x] Update tests that count result sheets right after the picker's **OK** (`run_analyze_entry` already handles pending-create) and the `inspect_bridge.rs` / `transform_modals.rs` unit tests; verify `human_wf_suite` (`65/65`) and `ci quick`.
 
 ### R10.45 One footer for analysis parameter dialogs (usability U3)
 Owner: maintainers · Status: done · Was: U3 scoping 2026-12-01 · Depends on: [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3) · Gate: none · Est. note: 6–10 h

@@ -994,6 +994,14 @@ fn commit_edit_params_dialog(app: &mut UiApp) -> Result<UiEventOutcome, String> 
     crate::dialogs_canvas::sync_fit_parameter_inputs(app)?;
     let was_pending_create = app.canvas_dialogs.edit_params.pending_create;
     let pending_extract = app.canvas_dialogs.edit_params.pending_extract.clone();
+    let auto_graphs = crate::egui_shell::dialog_actions::collect_edit_params_auto_graph_flags(&app.canvas_dialogs.edit_params);
+    let create_normalize_graph = app.egui_views.transform_modals.create_new_graph
+        && app
+            .canvas_dialogs
+            .edit_params
+            .draft
+            .as_ref()
+            .is_some_and(|d| matches!(d.kind, curvebook_doc::AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::Normalize { .. })));
     let doc = app.document().clone();
     let intents = app.canvas_dialogs.edit_params.commit_intents(Some(&doc));
     let mut iter = intents.into_iter();
@@ -1031,6 +1039,13 @@ fn commit_edit_params_dialog(app: &mut UiApp) -> Result<UiEventOutcome, String> 
         if out.payload.get("analysis_failed").and_then(Value::as_bool) != Some(true) {
             for extra in iter {
                 let _ = a.execute_command(&extra.command_id, extra.params).map_err(|e| e.to_string())?;
+            }
+            if was_pending_create
+                && let Some(res_id_str) = out.payload.get("sheet_id").and_then(Value::as_str)
+                && let Ok(res_id) = SheetId::try_new(res_id_str)
+            {
+                crate::egui_shell::dialog_actions::spawn_post_create_auto_graphs(a, &res_id, auto_graphs, create_normalize_graph)
+                    .map_err(|e| e.to_string())?;
             }
         }
         Ok::<_, String>(out.payload)
