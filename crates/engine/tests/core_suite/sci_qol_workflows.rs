@@ -95,38 +95,6 @@ fn g11_graph_and_layout_export_emf_emit_valid_header_and_are_read_only() {
 }
 
 #[test]
-fn qol6_result_generate_report_renders_plain_markdown_and_latex_read_only() {
-    let mut session = session_with("Methods Report Project", vec![xy_4pl_sheet("xy-1"), anova_col("col-1")]);
-    run_cmds(
-        &mut session,
-        &[
-            ("stats.run", json!({ "sheet_id": "res-anova", "source_sheet_id": "col-1", "kind": "one_way_anova" })),
-            ("fit.run", json!({ "sheet_id": "res-4pl", "source_sheet_id": "xy-1", "kind": "four_parameter_logistic" })),
-        ],
-    );
-    let (undo_before, redo_before) = (session.undo_depth(), session.redo_depth());
-
-    let default_rep = ok_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": "res-anova" }));
-    assert_eq!((&default_rep.payload["sheet_id"], &default_rep.payload["format"]), (&json!("res-anova"), &json!("markdown")));
-    let md = default_rep.payload["report"].as_str().unwrap();
-    assert!(!md.trim().is_empty() && (md.contains('#') || md.contains("**")));
-
-    let plain_rep = ok_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": "res-anova", "format": "plain" }));
-    let plain = plain_rep.payload["report"].as_str().unwrap();
-    assert_eq!(plain_rep.payload["format"], "plain");
-    assert!(!plain.trim().is_empty() && !plain.contains("\\section"));
-
-    let latex_rep = ok_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": "res-4pl", "format": "latex" }));
-    let latex = latex_rep.payload["report"].as_str().unwrap();
-    assert_eq!(latex_rep.payload["format"], "latex");
-    assert!(!latex.trim().is_empty() && latex.contains('\\'));
-
-    let _ = err_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": "missing-res" }));
-    let _ = err_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": "res-anova", "format": "docx" }));
-    assert_eq!((session.undo_depth(), session.redo_depth()), (undo_before, redo_before));
-}
-
-#[test]
 fn qol8_graph_canvas_presets_keep_typography_vs_proportional_and_undo_redo() {
     let mut session = seeded_sci_session();
     run_cmds(

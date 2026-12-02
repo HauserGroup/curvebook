@@ -6,33 +6,23 @@ use std::fs;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AnnotationShapeKind, BlandAltmanSpec, BreakOrnament, Cell, CellCoord, ColumnDesignHint, ConfidenceLevel,
-    ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, EquationDisplayMode, FramePreset, GraphAnnotation, InfoSheet, LevelOrderKind,
-    NonlinearFitSpec, OutlierSpec, PartsOfWholeTable, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily,
-    ProjectDocument, RectPt, ResultCell, ResultSheet, ResultTab, ResultTabKind, SheetId, SubcolumnMode, SurvivalAnalysisSpec, SurvivalTable,
-    TableArchetype, TableKind, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
+    AnalysisKind, AnalysisSpec, AnnotationShapeKind, BreakOrnament, Cell, CellCoord, CoxTieMethod, DataSheet, EquationDisplayMode, FramePreset,
+    GraphAnnotation, InfoSheet, LevelOrderKind, OutlierSpec, PartsOfWholeTable, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode,
+    PowerTestFamily, ProjectDocument, RectPt, ResultCell, ResultSheet, ResultTab, ResultTabKind, SheetId, SurvivalAnalysisSpec, TableArchetype,
+    TableKind, TransformAnalysisSpec, VariableRole,
 };
-use curvebook_engine::methods_report::{ReportFormat, describe_power_analysis_spec, generate_methods_report};
+use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_engine::{Caller, ErrorCode, Session};
 use curvebook_palette::{LineDashStyle, PaletteId, Rgba8};
 use serde_json::{Value, json};
 
 use super::common::{
-    TempDir, assert_bad_input, assert_bad_inputs, assert_err_cases, col_sheet, col_sheet_hint, contingency_sheet, ds, grouped_rep_sheet, gs,
-    mv_sheet, ok_cmd, rs, run_cmds, scalar, session_with, xy_sheet,
+    TempDir, assert_bad_input, assert_bad_inputs, assert_err_cases, col_sheet, ds, grouped_rep_sheet, gs, mv_sheet, ok_cmd, rs, run_cmds, scalar,
+    session_with, xy_sheet,
 };
 
 fn seed_two_group_col(id: &str) -> DataSheet {
     col_sheet(id, "TwoGroup", &[("Ctrl", &[10.0, 11.2, 9.8, 10.5, 11.0]), ("Drug", &[15.2, 16.0, 14.8, 17.1, 15.9])])
-}
-
-fn seed_three_group_col(id: &str) -> DataSheet {
-    col_sheet_hint(
-        id,
-        "ThreeGroup",
-        ColumnDesignHint::PairedRepeatedMeasures,
-        &[("Baseline", &[10.0, 11.0, 12.0, 13.0, 14.0]), ("Low", &[14.0, 15.1, 16.2, 17.3, 18.4]), ("High", &[22.0, 23.2, 24.4, 25.6, 26.8])],
-    )
 }
 
 fn seed_mv_survival_sheet(id: &str) -> DataSheet {
@@ -92,154 +82,6 @@ fn r2_s07_01_convert_archetype_preview_validation_and_undo() {
     assert_eq!(ds(&session, "col-1").kind(), TableKind::Grouped);
     assert!(session.undo().unwrap());
     assert_eq!(ds(&session, "col-1").kind(), TableKind::Column);
-}
-
-#[test]
-fn r2_s07_03_and_12_methods_report_accuracy_latex_safety_and_audit_parity() {
-    let mut pow = PartsOfWholeTable::new(1, 3).unwrap();
-    for (r, v) in [20.0, 30.0, 50.0].into_iter().enumerate() {
-        pow.data_sets[0].cells[r][0] = Cell::number(v);
-    }
-    let mut session = session_with(
-        "Methods Accuracy",
-        vec![
-            seed_two_group_col("col-2g"),
-            seed_three_group_col("col-3g"),
-            contingency_sheet("cont-3x3", "3x3 Table", &[], &[], &[&[5.0, 6.0, 7.0], &[8.0, 9.0, 10.0], &[11.0, 12.0, 13.0]]),
-            DataSheet::new("pow-1", "Parts", TableArchetype::PartsOfWhole(pow)).unwrap(),
-            xy_sheet("xy-tr", "Dose", "X", &[1.0, 2.0, 3.0, 4.0], &[("Y", &[20.0, 30.0, 40.0, 50.0])]),
-        ],
-    );
-
-    // 1. Nonparametric KS/MW, Bland-Altman 99%, Contingency 3x3 & PartsOfWhole report accuracy.
-    let mut tmp_doc = session.document().clone();
-    let mut ba_spec = AnalysisSpec::new("res-ba", "col-2g", AnalysisKind::BlandAltman(BlandAltmanSpec::default())).unwrap();
-    ba_spec.confidence_level = ConfidenceLevel::from_percent(99.0).unwrap();
-    for spec in [
-        AnalysisSpec::new(
-            "res-ks",
-            "col-2g",
-            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
-                method: TwoGroupMethod::KolmogorovSmirnov,
-                two_tailed: false,
-                compute_effect_sizes: true,
-                mv_group_column: None,
-                mv_response_column: None,
-            }),
-        )
-        .unwrap(),
-        AnalysisSpec::new(
-            "res-mw",
-            "col-2g",
-            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
-                method: TwoGroupMethod::MannWhitneyU,
-                two_tailed: true,
-                compute_effect_sizes: true,
-                mv_group_column: None,
-                mv_response_column: None,
-            }),
-        )
-        .unwrap(),
-        ba_spec,
-        AnalysisSpec::new(
-            "res-c3",
-            "cont-3x3",
-            AnalysisKind::Contingency(ContingencySpec {
-                method: ContingencyMethod::FisherExact,
-                compute_odds_and_risk_ratios: true,
-                compute_sensitivity_specificity: true,
-                ..ContingencySpec::default()
-            }),
-        )
-        .unwrap(),
-        AnalysisSpec::new(
-            "res-pow",
-            "pow-1",
-            AnalysisKind::Contingency(ContingencySpec {
-                method: ContingencyMethod::PearsonChiSquare { yates_continuity: false },
-                compute_odds_and_risk_ratios: true,
-                ..ContingencySpec::default()
-            }),
-        )
-        .unwrap(),
-    ] {
-        tmp_doc.add_result_sheet(ResultSheet::new(spec).unwrap()).unwrap();
-    }
-    let rep_of = |d: &ProjectDocument, id: &str| generate_methods_report(d, &SheetId::new(id), ReportFormat::PlainText).unwrap();
-    let ks_txt = rep_of(&tmp_doc, "res-ks");
-    assert!(ks_txt.contains("two-tailed") && !ks_txt.contains("Cohen's d") && !ks_txt.contains("verbatim without numerical rounding overrides"));
-    assert!(!rep_of(&tmp_doc, "res-mw").contains("Cohen's d"));
-    let ba_rep = rep_of(&tmp_doc, "res-ba");
-    assert!(ba_rep.contains("99% limits of agreement") && !ba_rep.contains("95% limits"));
-    let c3_rep = rep_of(&tmp_doc, "res-c3");
-    assert!(!c3_rep.contains("E >= 5") && !c3_rep.contains("odds ratio") && !c3_rep.contains("Diagnostic accuracy"));
-    let pow_rep = rep_of(&tmp_doc, "res-pow");
-    assert!(pow_rep.contains("goodness-of-fit") && !pow_rep.contains("odds ratio"));
-
-    // 2. One-way ANOVA coercions & transform axis labels.
-    run_cmds(
-        &mut session,
-        &[
-            ("stats.run", json!({ "source_sheet_id": "col-3g", "sheet_id": "kw-tuk", "kind": "kruskal_wallis", "multiplicity": "tukey" })),
-            ("stats.run", json!({ "source_sheet_id": "col-3g", "sheet_id": "bf-tuk", "kind": "welch_anova", "multiplicity": "tukey" })),
-            ("stats.run", json!({ "source_sheet_id": "col-3g", "sheet_id": "fr-tuk", "kind": "friedman", "multiplicity": "tukey" })),
-            (
-                "transform.run",
-                json!({ "source_sheet_id": "xy-tr", "sheet_id": "tr-xy", "kind": "math", "x_transform": "ln", "y_transform": "log10" }),
-            ),
-        ],
-    );
-    let kw_rep = rep_of(session.document(), "kw-tuk");
-    assert!(kw_rep.contains("Dunn's nonparametric rank-sum") && kw_rep.contains("Bonferroni") && !kw_rep.contains("Tukey"));
-    let bf_rep = rep_of(session.document(), "bf-tuk");
-    assert!(bf_rep.contains("Games-Howell") && !bf_rep.contains("Tukey") && !bf_rep.contains("eta-squared"));
-    let fr_rep = rep_of(session.document(), "fr-tuk");
-    assert!(fr_rep.contains("Post-hoc pairwise comparisons were not computed") && !fr_rep.contains("Tukey"));
-    assert!(rep_of(session.document(), "tr-xy").contains("X: ln(X); Y: log10(Y)"));
-
-    // 3. R2-S07-12 LaTeX safety (`custom_dsl`, `[`-prefixed rows, orphaned notes).
-    let mut tex_doc = session.document().clone();
-    tex_doc.data_sheet_mut(&SheetId::new("xy-tr")).unwrap().exclusion_notes.push(curvebook_doc::CellExclusionNote {
-        coord: CellCoord::new(0, 0, 0),
-        reason_tag: String::from("orphan"),
-        note: String::from("cleared previously"),
-        timestamp_utc: String::from("2026-11-16T00:00:00Z"),
-    });
-    let mut nfit = NonlinearFitSpec::new("custom_dsl");
-    nfit.custom_dsl = Some(String::from("Y = a_1 & α\n+ b"));
-    let mut fit_res = ResultSheet::new(AnalysisSpec::new("res-tex", "xy-tr", AnalysisKind::NonlinearRegression(nfit)).unwrap()).unwrap();
-    fit_res.tabs.push(ResultTab {
-        id: String::from("t1"),
-        title: String::from("Params"),
-        kind: ResultTabKind::MainSummary,
-        column_headers: vec![String::from("Value")],
-        row_labels: vec![String::from("[Agonist]")],
-        rows: vec![vec![ResultCell::Number { value: 1.25, prefix: None, units: None }]],
-        footnotes: Vec::new(),
-    });
-    tex_doc.add_result_sheet(fit_res).unwrap();
-    let tex_out = generate_methods_report(&tex_doc, &SheetId::new("res-tex"), ReportFormat::Latex).unwrap();
-    assert!(!tex_out.contains("\\\\\\relax") && tex_out.contains("{[}Agonist]") && tex_out.contains(" \\\\\n\\hline") && tex_out.contains("\\mbox{"));
-    assert!(!tex_out.contains("(1 with recorded audit justification note"));
-
-    // 4. R2-S07-12 table.exclusionAuditReport covers Xy.x_cells and Survival.times.
-    let mut xy_aud = XyTable::new(SubcolumnMode::RawReplicates(1), 1, 2).unwrap();
-    xy_aud.x_cells[0][0] = Cell { value: curvebook_doc::CellValue::Number(1.0), excluded: true };
-    xy_aud.data_sets[0].cells[0][0] = Cell::number(2.0);
-    let mut srv_aud = SurvivalTable::new(1, 2).unwrap();
-    srv_aud.times[1] = Cell { value: curvebook_doc::CellValue::Number(5.0), excluded: true };
-    srv_aud.cohorts[0].cells[0][0] = Cell::number(1.0);
-    srv_aud.cohorts[0].cells[1][0] = Cell::number(1.0);
-    let mut aud_sess = session_with(
-        "AuditParity",
-        vec![
-            DataSheet::new("xy-aud", "XY Audit", TableArchetype::Xy(xy_aud)).unwrap(),
-            DataSheet::new("srv-aud", "Surv Audit", TableArchetype::Survival(srv_aud)).unwrap(),
-        ],
-    );
-    let xy_rep = ok_cmd(&mut aud_sess, "table.exclusionAuditReport", json!({ "sheet_id": "xy-aud" }));
-    assert_eq!((xy_rep.payload["total_excluded"].as_u64(), xy_rep.payload["exclusions"][0]["target"].as_str()), (Some(1), Some("x")));
-    assert_eq!(ok_cmd(&mut aud_sess, "table.exclusionAuditReport", json!({})).payload["total_excluded"], 2);
 }
 
 #[test]
@@ -455,24 +297,6 @@ fn r2_s07_09_graph_apply_style_from_honors_selective_toggles() {
     let g1 = &gs(&session, "g1").spec;
     assert_eq!((g1.palette, g1.frame_preset, g1.x_axis.break_ornament), (PaletteId::OkabeIto, FramePreset::PlainBoxed, BreakOrnament::Zigzag));
     assert!(!g1.legend.bordered && g1.legend.visible);
-}
-
-#[test]
-fn r2_s07_10_power_analysis_spec_methods_report_ready() {
-    let text = describe_power_analysis_spec(&PowerAnalysisSpec {
-        family: PowerTestFamily::Correlation,
-        solve_target: PowerSolveTarget::DetectableEffect,
-        tail_mode: PowerTailMode::TwoSided,
-        alpha: 0.05,
-        target_power: Some(0.85),
-        sample_size: Some(64.0),
-        effect: PowerEffectSpec::Unspecified,
-        ..PowerAnalysisSpec::default()
-    });
-    assert!(text.contains("minimum detectable effect") && text.contains("Pearson correlation") && text.contains("0.85"));
-    for forbidden in ["graphpad", "prism", "dotmatics"] {
-        assert!(!text.to_ascii_lowercase().contains(forbidden));
-    }
 }
 
 #[test]

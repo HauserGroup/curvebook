@@ -147,6 +147,14 @@ pub fn approx_eq(actual: f64, expected: f64, tol: f64, label: &str) {
     assert_approx_eq(actual, expected, tol, tol, label);
 }
 
+#[track_caller]
+pub fn assert_clean_room_prose(text: &str) {
+    let lower = text.to_ascii_lowercase();
+    for forbidden in ["graphpad", "prism", "dotmatics"] {
+        assert!(!lower.contains(forbidden), "forbidden brand token `{forbidden}` in prose:\n{text}");
+    }
+}
+
 pub fn encode_base64(input: &[u8]) -> String {
     curvebook_platform::base64::encode(input)
 }

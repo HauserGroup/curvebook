@@ -6,19 +6,17 @@ use std::thread;
 use std::time::Duration;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BlandAltmanSpec, CURRENT_SCHEMA_VERSION, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, ErrorCode,
-    GraphAnnotation, GraphSheet, GraphicalDataObject, HookSource, InfoSheet, LayoutItem, LayoutSheet, LayoutSpec, LinearRegressionSpec,
-    NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, ProjectDocument, RectPt, ResultCell, ResultSheet, ResultStatus, ResultTab,
-    ResultTabKind, SeriesSpec, SheetId, TableArchetype, TransformAnalysisSpec,
+    AnalysisKind, AnalysisSpec, CURRENT_SCHEMA_VERSION, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, ErrorCode, GraphAnnotation,
+    GraphSheet, GraphicalDataObject, InfoSheet, LayoutItem, LayoutSheet, LayoutSpec, LinearRegressionSpec, ProjectDocument, RectPt, ResultCell,
+    ResultSheet, ResultStatus, ResultTab, ResultTabKind, SeriesSpec, SheetId, TableArchetype,
 };
 use curvebook_engine::cmd;
 use curvebook_engine::cmd::helpers::{decode_base64, decode_base64_capped, encode_base64, write_output_file};
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MemoryJournalBackend};
 use serde_json::{Value, json};
 
-use super::common::{TempDir, assert_bad_pointer, ds, gs, rs, session_with, try_cmd as ok_cmd, try_err_cmd as err_cmd, xy_sheet};
+use super::common::{TempDir, assert_bad_pointer, ds, gs, try_cmd as ok_cmd, try_err_cmd as err_cmd, xy_sheet};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -30,44 +28,6 @@ fn build_xy_sheet(id: &str, x_title: &str, y_titles: &[&str]) -> DataSheet {
         .collect();
     let refs: Vec<(&str, &[f64])> = ys.iter().map(|(t, v)| (*t, v.as_slice())).collect();
     xy_sheet(id, "Method XY", x_title, &[1.0, 2.0, 3.0, 4.0], &refs)
-}
-
-#[test]
-fn fa_sec11_01_bland_altman_xy_x_vs_y0_methods_report_labels() -> TestResult {
-    let mut session = session_with(
-        "BA XY Report",
-        vec![
-            build_xy_sheet("xy-1", "Reference", &["Assay"]),
-            build_xy_sheet("xy-2", "Reference", &["AssayA", "AssayB"]),
-            build_xy_sheet("xy-blank", "   ", &["  "]),
-        ],
-    );
-    for (id, src, mode) in
-        [("ba-1", "xy-1", None), ("ba-2-xy", "xy-2", Some(true)), ("ba-2-yy", "xy-2", Some(false)), ("ba-blank", "xy-blank", Some(true))]
-    {
-        let spec = AnalysisSpec::new(
-            id,
-            src,
-            AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: mode }),
-        )?;
-        ok_cmd(&mut session, "analysis.run", json!({ "spec": spec }))?;
-    }
-    assert_eq!(rs(&session, "ba-1").tabs[0].column_headers, vec!["Reference vs. Assay"]);
-    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
-        let rep = generate_methods_report(session.document(), &SheetId::new("ba-1"), fmt)?;
-        assert!(rep.contains("Reference") && rep.contains("Assay") && !rep.contains("Column 2"));
-    }
-    let rep2 = generate_methods_report(session.document(), &SheetId::new("ba-2-xy"), ReportFormat::PlainText)?;
-    assert!(rep2.contains("Method agreement between Reference and AssayA") && !rep2.contains("Method agreement between AssayA"));
-    assert!(
-        generate_methods_report(session.document(), &SheetId::new("ba-2-yy"), ReportFormat::PlainText)?
-            .contains("Method agreement between AssayA and AssayB")
-    );
-    assert!(
-        generate_methods_report(session.document(), &SheetId::new("ba-blank"), ReportFormat::PlainText)?
-            .contains("Method agreement between X and Column 1")
-    );
-    Ok(())
 }
 
 #[test]
@@ -349,77 +309,6 @@ fn fa_sec11_06_clone_downstream_graphs_covers_annotations_and_inline_hooks() -> 
             .len(),
         5
     );
-    Ok(())
-}
-
-#[test]
-fn fa_sec11_07_methods_report_formats_hook_source_without_debug_prose() -> TestResult {
-    let mut doc = ProjectDocument::new("Hook Formatting")?;
-    let mut info1 = InfoSheet::new_preseeded("info-1", "Assay Info")?;
-    info1.set_constant("IC50", ConstantValue::Number(5.0), None)?;
-    info1.set_constant("Top", ConstantValue::Number(100.0), None)?;
-    info1.linked_data_sheets.push(SheetId::new("xy-1"));
-    doc.add_info_sheet(info1)?;
-    let mut xy = build_xy_sheet("xy-1", "Dose", &["10.0"]);
-    xy.info_sheet_id = Some(SheetId::new("info-1"));
-    doc.add_data_sheet(xy)?;
-
-    let mut lin_res = ResultSheet::new(AnalysisSpec::new("lin-1", "xy-1", AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?)?;
-    lin_res.status = ResultStatus::UpToDate;
-    doc.add_result_sheet(lin_res)?;
-
-    let hook_rule = |name: &str, h: HookSource| ParameterRule {
-        name: name.to_owned(),
-        scope: ParameterScope::HookedConstant(h),
-        lower_bound: None,
-        upper_bound: None,
-        initial_override: None,
-    };
-    let mut nl_fit = NonlinearFitSpec::new("four_pl");
-    nl_fit.parameter_rules = vec![
-        hook_rule("IC50", HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-1")), constant_name: String::from("IC50") }),
-        hook_rule("Top", HookSource::InfoConstant { info_sheet_id: None, constant_name: String::from("Top") }),
-        hook_rule("Bottom", HookSource::ColumnTitleValue { data_sheet_id: SheetId::new("xy-1"), data_set_index: 0 }),
-    ];
-    let mut nl_res = ResultSheet::new(AnalysisSpec::new("fit-hook", "xy-1", AnalysisKind::NonlinearRegression(nl_fit))?)?;
-    nl_res.status = ResultStatus::UpToDate;
-    doc.add_result_sheet(nl_res)?;
-
-    let mut norm_res = ResultSheet::new(AnalysisSpec::new(
-        "norm-hook",
-        "xy-1",
-        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
-            zero_anchor: NormalizeAnchor::Hooked(HookSource::ResultScalar {
-                result_sheet_id: SheetId::new("lin-1"),
-                parameter_key: String::from("Slope"),
-                data_set_index: Some(0),
-            }),
-            hundred_anchor: NormalizeAnchor::Hooked(HookSource::ResultScalar {
-                result_sheet_id: SheetId::new("lin-1"),
-                parameter_key: String::from("YIntercept"),
-                data_set_index: None,
-            }),
-            output_percent: true,
-            per_data_set: false,
-        }),
-    )?)?;
-    norm_res.status = ResultStatus::UpToDate;
-    doc.add_result_sheet(norm_res)?;
-
-    for res_id in ["fit-hook", "norm-hook"] {
-        for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
-            let report = generate_methods_report(&doc, &SheetId::new(res_id), fmt)?;
-            assert!(["InfoConstant", "ResultScalar", "ColumnTitleValue", "SheetId(", "Some("].iter().all(|t| !report.contains(t)));
-        }
-    }
-    let nl_plain = generate_methods_report(&doc, &SheetId::new("fit-hook"), ReportFormat::PlainText)?;
-    assert!(
-        nl_plain.contains("info constant 'IC50' on sheet 'info-1'")
-            && nl_plain.contains("info constant 'Top' on paired info sheet")
-            && nl_plain.contains("column 1 title on sheet 'xy-1'")
-    );
-    let norm_plain = generate_methods_report(&doc, &SheetId::new("norm-hook"), ReportFormat::PlainText)?;
-    assert!(norm_plain.contains("fitted scalar 'Slope' (dataset 1) from 'lin-1'") && norm_plain.contains("fitted scalar 'YIntercept' from 'lin-1'"));
     Ok(())
 }
 
