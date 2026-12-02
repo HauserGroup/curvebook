@@ -1259,6 +1259,78 @@ fn handle_result_brackets_click(
     }
 }
 
+struct ExcludedSourcePillLayout<'a> {
+    sheet_id: &'a str,
+    locale: &'a str,
+    title: &'a str,
+    label: String,
+    font: FontId,
+    pad_x: f32,
+    natural_w: f32,
+    scoped: usize,
+    whole_source: usize,
+}
+
+impl<'a> ExcludedSourcePillLayout<'a> {
+    fn prepare(ctx: &egui::Context, tokens: &Tokens, sheet_id: &'a str, locale: &'a str, scoped: usize, whole_source: usize) -> Option<Self> {
+        if scoped == 0 {
+            return None;
+        }
+        let m = tokens.metrics;
+        let title = tr(locale, "results.excluded_source_cells");
+        let label = format!("{title}: {scoped}");
+        let font = FontId::proportional(m.font_ui_small_pt);
+        let pad_x = m.space_sm;
+        let natural_w = ctx.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), tokens.text_primary)).size().x + pad_x * 2.0;
+        Some(Self { sheet_id, locale, title, label, font, pad_x, natural_w, scoped, whole_source })
+    }
+
+    fn render(self, ui: &mut egui::Ui, tokens: &Tokens, left_rect: Rect, cursor_x: f32, gap: f32, meta: &mut FrameInspectMeta) -> f32 {
+        let m = tokens.metrics;
+        let rem_for_pill = (left_rect.right() - cursor_x).max(0.0);
+        let pill_w = self.natural_w.min(rem_for_pill);
+        if pill_w < 24.0 {
+            return cursor_x;
+        }
+        let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(self.label.clone(), self.font, tokens.text_primary));
+        let pill_h = (galley.size().y + m.space_xs).max(20.0).min((left_rect.height() - 4.0).max(16.0));
+        let pill_rect = Rect::from_min_size(pos2(cursor_x, left_rect.center().y - pill_h * 0.5), vec2(pill_w, pill_h));
+        let pill_resp = ui.interact(pill_rect, Id::unique(("result.excluded_source_indicator", self.sheet_id)), Sense::hover());
+        let pill_a11y = self.label.clone();
+        pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, pill_a11y.clone()));
+        let rounding = CornerRadius::same(((pill_h * 0.5).round() as u8).clamp_or_lo(4, 12));
+        ui.painter().rect_filled(pill_rect, rounding, tokens.surface_recessed);
+        ui.painter().rect_stroke(pill_rect, rounding, Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
+        let text_pos = pos2(pill_rect.left() + self.pad_x, pill_rect.center().y - galley.size().y * 0.5);
+        ui.painter().with_clip_rect(pill_rect.shrink2(vec2(self.pad_x * 0.5, 0.0))).galley(text_pos, galley, tokens.text_primary);
+        let base_tip = tr(self.locale, "results.excluded_source_tooltip");
+        let tip_summary = if self.whole_source != self.scoped {
+            format!("{base_tip}\n{}: {}", tr(self.locale, "results.excluded_source_table_total"), self.whole_source)
+        } else {
+            base_tip.to_owned()
+        };
+        let _ =
+            show_tooltip(&pill_resp, tokens, TooltipSpec { title: self.title, shortcut: None, summary: Some(&tip_summary), disabled_reason: None });
+        meta.record_response(
+            ui,
+            &pill_resp,
+            FrameInspectEntryInput {
+                widget_id: "result.excluded_source_indicator",
+                role: "status",
+                label: &self.label,
+                command_id: None,
+                value: Some(json!({ "scoped": self.scoped, "whole_source": self.whole_source })),
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::Workspace,
+                ellipsized: pill_w + 0.5 < self.natural_w,
+                full_label: (pill_w + 0.5 < self.natural_w).then_some(self.label.as_str()),
+            },
+        );
+        pill_rect.right() + gap
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_result_links_and_tab_bar(
     ui: &mut egui::Ui,
@@ -1332,17 +1404,8 @@ fn render_result_links_and_tab_bar(
         let brackets_open = state.brackets_picker_open_sheet.as_ref() == Some(&rs.id);
         let src_nat = if linked_sources.is_empty() { 0.0 } else { measure_ghost_w(ui.ctx(), src_lbl) };
         let graph_nat = if linked_graphs.is_empty() { 0.0 } else { measure_ghost_w(ui.ctx(), graph_lbl) };
-        let pill_title = tr(locale, "results.excluded_source_cells");
-        let pill_label = if scoped_excluded > 0 { format!("{pill_title}: {scoped_excluded}") } else { String::new() };
-        let pill_font = FontId::proportional(m.font_ui_small_pt);
-        let pill_pad_x = m.space_sm;
-        let pill_nat = if scoped_excluded > 0 {
-            let g = ui.ctx().fonts_mut(|f| f.layout_no_wrap(pill_label.clone(), pill_font.clone(), tokens.text_primary));
-            g.size().x + pill_pad_x * 2.0
-        } else {
-            0.0
-        };
-        let pill_reserve = if scoped_excluded > 0 { pill_nat.min((left_rect.width() * 0.45).max(min_elided_slot)) + gap } else { 0.0 };
+        let excluded_pill = ExcludedSourcePillLayout::prepare(ui.ctx(), tokens, rs.id.as_str(), locale, scoped_excluded, whole_source_excluded);
+        let pill_reserve = excluded_pill.as_ref().map_or(0.0, |p| p.natural_w.min((left_rect.width() * 0.45).max(min_elided_slot)) + gap);
         let buttons_budget = (left_rect.width() - pill_reserve).max(min_elided_slot);
         let brackets_nat = if bracket_targets.is_empty() { 0.0 } else { measure_ghost_w(ui.ctx(), brackets_lbl) };
         let btn_count = usize::from(!linked_sources.is_empty()) + usize::from(!linked_graphs.is_empty()) + usize::from(!bracket_targets.is_empty());
@@ -1393,48 +1456,8 @@ fn render_result_links_and_tab_bar(
             }
         }
 
-        if scoped_excluded > 0 {
-            let rem_for_pill = (left_rect.right() - cursor_x).max(0.0);
-            let pill_w = pill_nat.min(rem_for_pill);
-            if pill_w >= 24.0 {
-                let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(pill_label.clone(), pill_font, tokens.text_primary));
-                let pill_h = (galley.size().y + m.space_xs).max(20.0).min((left_rect.height() - 4.0).max(16.0));
-                let pill_rect = Rect::from_min_size(pos2(cursor_x, left_rect.center().y - pill_h * 0.5), vec2(pill_w, pill_h));
-                let pill_resp = ui.interact(pill_rect, Id::unique(("result.excluded_source_indicator", rs.id.as_str())), Sense::hover());
-                let rounding = CornerRadius::same(((pill_h * 0.5).round() as u8).clamp_or_lo(4, 12));
-                ui.painter().rect_filled(pill_rect, rounding, tokens.surface_recessed);
-                ui.painter().rect_stroke(pill_rect, rounding, Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
-                let text_pos = pos2(pill_rect.left() + pill_pad_x, pill_rect.center().y - galley.size().y * 0.5);
-                ui.painter().with_clip_rect(pill_rect.shrink2(vec2(pill_pad_x * 0.5, 0.0))).galley(text_pos, galley, tokens.text_primary);
-                let base_tip = tr(locale, "results.excluded_source_tooltip");
-                let tip_summary = if whole_source_excluded != scoped_excluded {
-                    format!("{base_tip}\n{}: {whole_source_excluded}", tr(locale, "results.excluded_source_table_total"))
-                } else {
-                    base_tip.to_owned()
-                };
-                let _ = show_tooltip(
-                    &pill_resp,
-                    tokens,
-                    TooltipSpec { title: pill_title, shortcut: None, summary: Some(&tip_summary), disabled_reason: None },
-                );
-                meta.record_response(
-                    ui,
-                    &pill_resp,
-                    FrameInspectEntryInput {
-                        widget_id: "result.excluded_source_indicator",
-                        role: "status",
-                        label: &pill_label,
-                        command_id: None,
-                        value: Some(json!({ "scoped": scoped_excluded, "whole_source": whole_source_excluded })),
-                        enabled: true,
-                        disabled_reason: None,
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: pill_w + 0.5 < pill_nat,
-                        full_label: (pill_w + 0.5 < pill_nat).then_some(pill_label.as_str()),
-                    },
-                );
-                cursor_x = pill_rect.right() + gap;
-            }
+        if let Some(pill) = excluded_pill {
+            cursor_x = pill.render(ui, tokens, left_rect, cursor_x, gap, meta);
         }
 
         let rem_for_graph = (left_rect.right() - cursor_x).max(0.0);

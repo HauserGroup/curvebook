@@ -79,6 +79,8 @@ pub(super) fn render_table_selection_studio(
         let pill_w = (galley.size().x + pad_x * 2.0).min(ui.available_width().max(40.0));
         let pill_h = (galley.size().y + pad_y * 2.0).max(20.0);
         let (pill_rect, pill_resp) = ui.allocate_exact_size(vec2(pill_w, pill_h), Sense::hover());
+        let pill_a11y = pill_label.clone();
+        pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, pill_a11y.clone()));
         let rounding = CornerRadius::same(((pill_h * 0.5).round() as u8).clamp_or_lo(4, 12));
         ui.painter().rect_filled(pill_rect, rounding, tokens.surface_recessed);
         ui.painter().rect_stroke(pill_rect, rounding, Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
