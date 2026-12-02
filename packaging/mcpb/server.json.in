@@ -1,0 +1,58 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "@NAMESPACE@",
+  "title": "CurveBook",
+  "description": "Offline biostatistics, nonlinear curve fitting (4PL/5PL, dose-response, EC50, enzyme kinetics), ANOVA, survival analysis, .pzfx/.prism import, and publication-grade graphing.",
+  "repository": {
+    "url": "https://github.com/HauserGroup/curvebook",
+    "source": "github"
+  },
+  "version": "@VERSION@",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/HauserGroup/curvebook/releases/download/v@VERSION@/curvebook-@VERSION@-macos-universal.mcpb",
+      "version": "@VERSION@",
+      "fileSha256": "@SHA256_MACOS_UNIVERSAL@",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/HauserGroup/curvebook/releases/download/v@VERSION@/curvebook-@VERSION@-windows-x64.mcpb",
+      "version": "@VERSION@",
+      "fileSha256": "@SHA256_WINDOWS_X64@",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/HauserGroup/curvebook/releases/download/v@VERSION@/curvebook-@VERSION@-windows-arm64.mcpb",
+      "version": "@VERSION@",
+      "fileSha256": "@SHA256_WINDOWS_ARM64@",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/HauserGroup/curvebook/releases/download/v@VERSION@/curvebook-@VERSION@-linux-x86_64.mcpb",
+      "version": "@VERSION@",
+      "fileSha256": "@SHA256_LINUX_X86_64@",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/HauserGroup/curvebook/releases/download/v@VERSION@/curvebook-@VERSION@-linux-aarch64.mcpb",
+      "version": "@VERSION@",
+      "fileSha256": "@SHA256_LINUX_AARCH64@",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

@@ -280,6 +280,22 @@ jobs:
           fi
           ./packaging/linux/package.sh
           ./packaging/linux/apprun-test.sh
+      - name: Package Linux MCP bundle (.mcpb)
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            export CURVEBOOK_VERSION="$INPUT_VERSION"
+          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
+            export CURVEBOOK_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          python3 ./packaging/mcpb/package.py \
+            --platform linux \
+            --arch "$MATRIX_ARCH" \
+            --binary target/linux-package/root/usr/bin/curvebook-cli
       - name: Scan Linux release assets
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
@@ -424,6 +440,21 @@ jobs:
           name: compatibility-baseline-macos
           path: dist/release-compatibility/
           if-no-files-found: error
+      - name: Package macOS MCP bundle (.mcpb)
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            export CURVEBOOK_VERSION="$INPUT_VERSION"
+          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
+            export CURVEBOOK_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          python3 ./packaging/mcpb/package.py \
+            --platform macos \
+            --arch universal \
+            --binary target/macos-package/CurveBook.app/Contents/MacOS/curvebook-cli
       - name: Scan macOS release assets
         run: cargo run --locked -p xtask -- release-scan --no-checksums --report dist/scan-report-macos-universal.json dist/release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -515,6 +546,25 @@ jobs:
           } else {
             ./packaging/windows/package.ps1 -Arch $env:MATRIX_ARCH -SkipBuild
           }
+      - name: Package Windows MCP bundle (.mcpb)
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          if ($env:INPUT_VERSION) {
+            $env:CURVEBOOK_VERSION = $env:INPUT_VERSION
+          } elseif ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME.StartsWith('v')) {
+            $env:CURVEBOOK_VERSION = $env:GITHUB_REF_NAME.Substring(1)
+          }
+          $py = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
+          & $py ./packaging/mcpb/package.py `
+            --platform windows `
+            --arch $env:MATRIX_ARCH `
+            --binary "target/windows-package/$env:MATRIX_ARCH/curvebook-cli.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows .mcpb packaging failed' }
       - name: Scan Windows release assets
         shell: pwsh
         env:
@@ -717,6 +767,7 @@ jobs:
             dist/release/*.msi
             dist/release/*.AppImage
             dist/release/*.tar.gz
+            dist/release/*.mcpb
       # Fail closed: before anything is uploaded, check every file with the same command
       # docs/reference/get-started.md#verifying-downloads gives users, pinned to this workflow and ref.
       # Retries cover the short delay before a new attestation can be looked up.
@@ -746,7 +797,7 @@ jobs:
             echo "verified provenance: $file"
           done
           shopt -s nullglob
-          sbom_subjects=(*.dmg *.msi *.AppImage *.tar.gz)
+          sbom_subjects=(*.dmg *.msi *.AppImage *.tar.gz *.mcpb)
           test "${#sbom_subjects[@]}" -gt 0
           for file in "${sbom_subjects[@]}"; do
             verified=false

@@ -1,0 +1,57 @@
+{
+  "manifest_version": "0.4",
+  "name": "curvebook",
+  "display_name": "CurveBook",
+  "version": "@VERSION@",
+  "description": "Offline biostatistics, nonlinear curve fitting (4PL/5PL, dose-response, enzyme kinetics), survival analysis, and publication-grade graphing.",
+  "author": {
+    "name": "HauserGroup",
+    "url": "https://curvebook.org"
+  },
+  "homepage": "https://curvebook.org",
+  "documentation": "https://curvebook.org/manual/latest/mcp-for-beginners.html",
+  "support": "https://github.com/HauserGroup/curvebook/issues",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HauserGroup/curvebook"
+  },
+  "license": "MIT OR Apache-2.0",
+  "icon": "icon.png",
+  "keywords": [
+    "biostatistics",
+    "curve-fitting",
+    "dose-response",
+    "ec50",
+    "anova",
+    "survival-analysis",
+    "graphing",
+    "pzfx"
+  ],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/@BIN_NAME@",
+    "mcp_config": {
+      "command": "${__dirname}/server/@BIN_NAME@",
+      "args": [
+        "mcp",
+        "--workdir",
+        "${user_config.workdir}"
+      ],
+      "env": {}
+    }
+  },
+  "user_config": {
+    "workdir": {
+      "type": "directory",
+      "title": "Research data folder",
+      "description": "Local folder that CurveBook is allowed to read from and write .curvebook projects, tables, and figures into.",
+      "default": "${HOME}/Documents",
+      "required": true
+    }
+  },
+  "compatibility": {
+    "platforms": [
+      "@PLATFORM@"
+    ]
+  }
+}

@@ -58,6 +58,7 @@ enum AssetKind {
     HtmlCompliance,
     Sbom,
     Zip,
+    Mcpb,
     TarGz,
     AppImage,
     Dmg,
@@ -71,6 +72,7 @@ impl AssetKind {
             Self::HtmlCompliance => "html",
             Self::Sbom => "sbom",
             Self::Zip => "zip",
+            Self::Mcpb => "mcpb",
             Self::TarGz => "tar.gz",
             Self::AppImage => "AppImage",
             Self::Dmg => "dmg",
@@ -305,10 +307,15 @@ pub(crate) fn normalize_release_version(raw: &str) -> Result<String, String> {
 pub(crate) fn expected_beta_asset_names(version: &str) -> Vec<String> {
     [
         format!("curvebook-{version}-macos-universal.dmg"),
+        format!("curvebook-{version}-macos-universal.mcpb"),
         format!("curvebook-{version}-windows-x64.msi"),
+        format!("curvebook-{version}-windows-x64.mcpb"),
         format!("curvebook-{version}-windows-arm64.msi"),
+        format!("curvebook-{version}-windows-arm64.mcpb"),
         format!("curvebook-{version}-linux-x86_64.AppImage"),
+        format!("curvebook-{version}-linux-x86_64.mcpb"),
         format!("curvebook-{version}-linux-aarch64.AppImage"),
+        format!("curvebook-{version}-linux-aarch64.mcpb"),
         format!("curvebook-{version}-freebsd-x86_64.tar.gz"),
         format!("curvebook-{version}{SBOM_EXT}"),
         String::from(LICENSES_HTML_FILE),
@@ -532,6 +539,7 @@ fn classify_asset_name(name: &str) -> Result<AssetKind, String> {
         (".tar.gz", AssetKind::TarGz),
         (".tgz", AssetKind::TarGz),
         (".zip", AssetKind::Zip),
+        (".mcpb", AssetKind::Mcpb),
         (".appimage", AssetKind::AppImage),
         (".dmg", AssetKind::Dmg),
         (".msi", AssetKind::Msi),
@@ -656,6 +664,11 @@ fn scan_single_asset(
     std::fs::create_dir_all(&stage_dir).map_err(|e| format!("create unpacked dir for `{}`: {e}", item.name))?;
     match item.kind {
         AssetKind::Zip => unpack_zip(&item.name, &item.path, &stage_dir)?,
+        AssetKind::Mcpb => {
+            unpack_zip(&item.name, &item.path, &stage_dir)?;
+            let exp = ctx.expected_beta_version.or(ctx.workspace_version);
+            validate_unpacked_mcpb(&item.name, &stage_dir, exp)?;
+        }
         AssetKind::TarGz => unpack_tarball(ctx.tools, &item.name, &item.path, &stage_dir)?,
         AssetKind::AppImage => unpack_appimage(ctx.tools, &item.name, &item.path, &stage_dir, violations)?,
         AssetKind::Dmg => unpack_dmg(ctx.tools, &item.name, &item.path, item_scratch, &stage_dir, violations)?,
@@ -750,6 +763,48 @@ fn validate_cyclonedx_sbom_json(asset_name: &str, text: &str, expected_version: 
     };
     if ver != root_ver {
         return Err(format!("`{asset_name}`: CycloneDX component `curvebook-cli` version `{ver}` does not match root version `{root_ver}`"));
+    }
+    Ok(())
+}
+
+fn validate_unpacked_mcpb(asset_name: &str, stage_dir: &Path, expected_version: Option<&str>) -> Result<(), String> {
+    let manifest_path = stage_dir.join("manifest.json");
+    let raw = read_non_symlink_regular_bytes(&manifest_path, MAX_COMPLIANCE_TEXT_BYTES, &format!("{asset_name}!manifest.json"))?;
+    let text = String::from_utf8(raw).map_err(|_| format!("`{asset_name}!manifest.json` is not valid UTF-8"))?;
+    let val: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("`{asset_name}!manifest.json`: invalid JSON: {e}"))?;
+    let obj = val.as_object().ok_or_else(|| format!("`{asset_name}!manifest.json`: root must be a JSON object"))?;
+    if str_trim(obj, "manifest_version").is_none() {
+        return Err(format!("`{asset_name}!manifest.json`: missing non-empty `manifest_version`"));
+    }
+    let name = str_trim(obj, "name").unwrap_or("");
+    if name != "curvebook" {
+        return Err(format!("`{asset_name}!manifest.json`: `name` must be `\"curvebook\"`, found `{name}`"));
+    }
+    let ver = str_trim(obj, "version").ok_or_else(|| format!("`{asset_name}!manifest.json`: missing non-empty `version`"))?;
+    semver::Version::parse(ver).map_err(|e| format!("`{asset_name}!manifest.json`: `version` `{ver}` is not valid SemVer: {e}"))?;
+    if let Some(ev) = expected_version.map(str::trim).filter(|v| !v.is_empty())
+        && ver != ev
+    {
+        return Err(format!("`{asset_name}!manifest.json`: `version` `{ver}` does not match expected version `{ev}`"));
+    }
+    let server = obj
+        .get("server")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| format!("`{asset_name}!manifest.json`: missing `server` object"))?;
+    let server_type = str_trim(server, "type").unwrap_or("");
+    if server_type != "binary" {
+        return Err(format!("`{asset_name}!manifest.json`: `server.type` must be `\"binary\"`, found `{server_type}`"));
+    }
+    let entry_point = str_trim(server, "entry_point").ok_or_else(|| format!("`{asset_name}!manifest.json`: missing `server.entry_point`"))?;
+    let entry_rel = validate_safe_archive_member_path(asset_name, entry_point)?;
+    if !stage_dir.join(&entry_rel).is_file() {
+        return Err(format!("`{asset_name}`: `server.entry_point` `{entry_point}` not found in unpacked bundle"));
+    }
+    if let Some(icon) = str_trim(obj, "icon") {
+        let icon_rel = validate_safe_archive_member_path(asset_name, icon)?;
+        if !stage_dir.join(&icon_rel).is_file() {
+            return Err(format!("`{asset_name}`: `icon` `{icon}` not found in unpacked bundle"));
+        }
     }
     Ok(())
 }
@@ -1285,6 +1340,62 @@ mod tests {
         gz
     }
 
+    #[cfg(unix)]
+    fn build_minimal_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let (mut out, mut cd) = (Vec::new(), Vec::new());
+        for &(name, data) in entries {
+            let offset = out.len() as u32;
+            let crc = crc32fast::hash(data);
+            let len = data.len() as u32;
+            let nlen = name.len() as u16;
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&nlen.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&len.to_le_bytes());
+            cd.extend_from_slice(&len.to_le_bytes());
+            cd.extend_from_slice(&nlen.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&offset.to_le_bytes());
+            cd.extend_from_slice(name.as_bytes());
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
     #[test]
     fn cli_paths_sha256_squashfs_formats_sbom_and_listing_guards() {
         assert_eq!(
@@ -1447,6 +1558,18 @@ mod tests {
 
         let (ver, dmg_b, x64_b, arm_b) = ("0.1.0-beta.1", b"DMG\n", b"MSIx64\n", b"MSIarm\n");
         let tgz = build_minimal_clean_tar_gz("cb/README.txt", b"CurveBook FreeBSD\n");
+        let mk_mcpb = |bin: &str| {
+            let manifest = serde_json::to_vec(&serde_json::json!({
+                "manifest_version": "0.4",
+                "name": "curvebook",
+                "version": ver,
+                "server": { "type": "binary", "entry_point": format!("server/{bin}") }
+            }))
+            .unwrap();
+            let entry = format!("server/{bin}");
+            build_minimal_stored_zip(&[("manifest.json", &manifest), (&entry, b"CurveBook CLI\n")])
+        };
+        let (mcpb_unix, mcpb_win) = (mk_mcpb("curvebook-cli"), mk_mcpb("curvebook-cli.exe"));
         let sbom = serde_json::to_vec(&serde_json::json!({"bomFormat":"CycloneDX","specVersion":"1.5","serialNumber":"urn:uuid:01234567-89ab-5cde-8f01-23456789abcd","metadata":{"component":{"name":"curvebook","version":ver}},"components":[{"name":"curvebook-cli","version":ver},{"name":"serde","version":"1.0.219"}]})).unwrap();
         let (dmg_n, x64_n, arm_n) = (
             format!("curvebook-{ver}-macos-universal.dmg"),
@@ -1455,10 +1578,15 @@ mod tests {
         );
         for (name, bytes) in [
             (dmg_n.as_str(), &dmg_b[..]),
+            (&format!("curvebook-{ver}-macos-universal.mcpb"), &mcpb_unix[..]),
             (x64_n.as_str(), &x64_b[..]),
+            (&format!("curvebook-{ver}-windows-x64.mcpb"), &mcpb_win[..]),
             (arm_n.as_str(), &arm_b[..]),
+            (&format!("curvebook-{ver}-windows-arm64.mcpb"), &mcpb_win[..]),
             (&format!("curvebook-{ver}-linux-x86_64.AppImage"), &app_bytes[..]),
+            (&format!("curvebook-{ver}-linux-x86_64.mcpb"), &mcpb_unix[..]),
             (&format!("curvebook-{ver}-linux-aarch64.AppImage"), &app_bytes[..]),
+            (&format!("curvebook-{ver}-linux-aarch64.mcpb"), &mcpb_unix[..]),
             (&format!("curvebook-{ver}-freebsd-x86_64.tar.gz"), &tgz[..]),
             (&format!("curvebook-{ver}.cdx.json"), &sbom[..]),
             (LICENSES_HTML_FILE, b"<html><title>CurveBook</title></html>\n"),
@@ -1484,7 +1612,7 @@ mod tests {
             expect_beta_set: Some(ver.to_owned()),
             cross_os_reports_dir: Some(dir.join("reports")),
         };
-        assert_eq!(scan_release_dir_with_tools(&root, &opts, &linux_tools).unwrap().asset_count, 9);
+        assert_eq!(scan_release_dir_with_tools(&root, &opts, &linux_tools).unwrap().asset_count, 14);
         assert!(scan_release_dir_with_tools(&root, &ScanOptions { cross_os_reports_dir: None, ..opts.clone() }, &linux_tools).is_err());
         dir.write_bytes("reports/mac.json", &mk_rep("linux", &[(&dmg_n, "dmg", dmg_b)]));
         assert!(scan_release_dir_with_tools(&root, &opts, &linux_tools).unwrap_err().contains("host_os=macos"));
