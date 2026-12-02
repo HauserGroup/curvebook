@@ -1,0 +1,453 @@
+use curvebook_doc::{CURRENT_SCHEMA_VERSION, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
+
+use super::unpacked::{
+    MidCommitDirective, UNPACKED_TX_COMMIT_MARKER, UNPACKED_TX_DIR, UNPACKED_TX_NEXT_DIR, UNPACKED_TX_PREV_DIR, save_project_unpacked_dir_driven,
+    save_project_unpacked_dir_driven_with_rollback, save_project_unpacked_dir_with_hook,
+};
+use super::{DOCUMENT_PATH, MANIFEST_PATH, is_unpacked_project_dir, open_project_unpacked_dir, save_project_unpacked_dir};
+
+fn test_col_sheet(id: &str, title: &str, val: f64) -> DataSheet {
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap();
+    col.data_sets[0].cells[0] = vec![curvebook_doc::Cell::number(val)];
+    DataSheet::new(id, title, TableArchetype::Column(col)).unwrap()
+}
+
+#[test]
+fn unpacked_save_rolls_back_committed_files_on_mid_commit_failure() {
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-rollback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut doc_v1 = ProjectDocument::new("Version One").unwrap();
+    doc_v1.add_data_sheet(test_col_sheet("sheet-a", "A", 10.0)).unwrap();
+    save_project_unpacked_dir(&doc_v1, &dir).unwrap();
+
+    let mut doc_v2 = doc_v1.clone();
+    doc_v2.title = String::from("Version Two");
+    doc_v2.add_data_sheet(test_col_sheet("sheet-b", "B", 20.0)).unwrap();
+
+    // Simulate failure right before committing `manifest.json` (after `document.json` and new CSV committed).
+    let err = save_project_unpacked_dir_with_hook(&doc_v2, &dir, |rel| {
+        if rel == MANIFEST_PATH { Err(std::io::Error::other("simulated disk failure")) } else { Ok(()) }
+    })
+    .unwrap_err();
+    assert!(matches!(err, crate::error::FormatError::Io(_)));
+
+    // Re-opening must recover intact `doc_v1` with zero CRC mismatch, zero leaked `sheet-b.csv`, and zero stage temps.
+    let reloaded = open_project_unpacked_dir(&dir).unwrap();
+    assert_eq!(reloaded, doc_v1);
+    assert!(!dir.join("sheets/sheet-b.csv").exists());
+    assert!(!dir.join(UNPACKED_TX_DIR).exists());
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.contains(".stage."), "leaked staging temp file: {name}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unpacked_save_crash_between_document_and_manifest_recovers_on_reopen_and_resave() {
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-crash-tx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut doc_v1 = ProjectDocument::new("Version One").unwrap();
+    doc_v1.add_data_sheet(test_col_sheet("sheet-a", "A", 10.0)).unwrap();
+    doc_v1.add_data_sheet(test_col_sheet("sheet-c", "C", 30.0)).unwrap();
+    save_project_unpacked_dir(&doc_v1, &dir).unwrap();
+
+    let mut doc_v2 = ProjectDocument::new("Version Two").unwrap();
+    doc_v2.add_data_sheet(test_col_sheet("sheet-a", "A", 10.0)).unwrap();
+    doc_v2.add_data_sheet(test_col_sheet("sheet-b", "B", 20.0)).unwrap();
+
+    // Abruptly crash right after `document.json` and `sheets/sheet-b.csv` rename, BEFORE `manifest.json` rename & pruning.
+    let err = save_project_unpacked_dir_driven(&doc_v2, &dir, |rel| {
+        if rel == MANIFEST_PATH { MidCommitDirective::SimulateCrash } else { MidCommitDirective::Proceed }
+    })
+    .unwrap_err();
+    assert!(matches!(err, crate::error::FormatError::Io(_)));
+
+    // Verify the torn on-disk state matches the bug window: new document.json vs old manifest.json.
+    let disk_doc = std::fs::read_to_string(dir.join(DOCUMENT_PATH)).unwrap();
+    let disk_manifest = std::fs::read_to_string(dir.join(MANIFEST_PATH)).unwrap();
+    assert!(disk_doc.contains("Version Two"));
+    assert!(disk_manifest.contains("Version One"));
+    assert!(dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_COMMIT_MARKER).exists());
+
+    // Reopen must recover a complete valid generation (`doc_v2`) repeatedly without CorruptCrc.
+    assert!(is_unpacked_project_dir(&dir));
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v2);
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v2);
+
+    // Subsequent save reconciles the interrupted transaction, prunes stale `sheet-c.csv`, and cleans all tx/stage artifacts.
+    let mut doc_v3 = doc_v2.clone();
+    doc_v3.title = String::from("Version Three");
+    save_project_unpacked_dir(&doc_v3, &dir).unwrap();
+
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v3);
+    assert!(!dir.join(UNPACKED_TX_DIR).exists());
+    assert!(!dir.join("sheets/sheet-c.csv").exists());
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.contains(".stage."), "leaked staging temp file after recovery: {name}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unpacked_save_crash_falls_back_to_prev_and_recovers_initial_commit() {
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-crash-fallback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Part A: crash on initial commit (no prior `prev/` snapshot exists) still recovers Gen 1 from `next/`.
+    let mut doc_v1 = ProjectDocument::new("Initial Gen").unwrap();
+    doc_v1.add_data_sheet(test_col_sheet("sheet-a", "A", 10.0)).unwrap();
+    let _ = save_project_unpacked_dir_driven(&doc_v1, &dir, |rel| {
+        if rel == MANIFEST_PATH { MidCommitDirective::SimulateCrash } else { MidCommitDirective::Proceed }
+    })
+    .unwrap_err();
+    assert!(is_unpacked_project_dir(&dir));
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v1);
+    save_project_unpacked_dir(&doc_v1, &dir).unwrap();
+    assert!(!dir.join(UNPACKED_TX_DIR).exists());
+
+    // Part B: crash updating to `doc_v2`, then corrupt `tx/next/document.json` -> must fall back cleanly to `tx/prev/` (`doc_v1`).
+    let mut doc_v2 = doc_v1.clone();
+    doc_v2.title = String::from("Second Gen");
+    doc_v2.add_data_sheet(test_col_sheet("sheet-b", "B", 25.0)).unwrap();
+    let _ = save_project_unpacked_dir_driven(&doc_v2, &dir, |rel| {
+        if rel == MANIFEST_PATH { MidCommitDirective::SimulateCrash } else { MidCommitDirective::Proceed }
+    })
+    .unwrap_err();
+    std::fs::write(dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_NEXT_DIR).join(DOCUMENT_PATH), b"{corrupt").unwrap();
+    assert!(is_unpacked_project_dir(&dir));
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v1);
+
+    // Re-saving reconciles cleanly to `doc_v1` and removes orphaned `sheet-b.csv`.
+    save_project_unpacked_dir(&doc_v1, &dir).unwrap();
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v1);
+    assert!(!dir.join("sheets/sheet-b.csv").exists());
+    assert!(!dir.join(UNPACKED_TX_DIR).exists());
+
+    // Part C: pre-commit `.curvebook.tx/next` with future schema version must block overwrite & preserve tx state.
+    let future_dir = dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_NEXT_DIR);
+    std::fs::create_dir_all(&future_dir).unwrap();
+    let future_ver = CURRENT_SCHEMA_VERSION + 1;
+    std::fs::write(
+        future_dir.join(MANIFEST_PATH),
+        format!(r#"{{"format":"curvebook-archive","schema_version":{future_ver},"kind":"project","title":"Future","document_crc32":0,"sheets":[]}}"#),
+    )
+    .unwrap();
+    assert!(matches!(
+        save_project_unpacked_dir(&doc_v1, &dir),
+        Err(crate::error::FormatError::UnsupportedSchemaVersion { version, .. }) if version == future_ver
+    ));
+
+    // Removing the pending future tx leaves intact `doc_v1` (with only a benign non-COMMITTING folder ignored if removed).
+    std::fs::remove_dir_all(dir.join(UNPACKED_TX_DIR)).unwrap();
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unpacked_save_preserves_tx_snapshots_and_reports_error_when_rollback_fails() {
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-rollback-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut doc_v1 = ProjectDocument::new("Version One").unwrap();
+    doc_v1.add_data_sheet(test_col_sheet("sheet-a", "A", 10.0)).unwrap();
+    save_project_unpacked_dir(&doc_v1, &dir).unwrap();
+
+    let mut doc_v2 = doc_v1.clone();
+    doc_v2.title = String::from("Version Two");
+    doc_v2.add_data_sheet(test_col_sheet("sheet-b", "B", 20.0)).unwrap();
+
+    // Commit succeeds for `document.json`, then fails at `manifest.json`, and rollback fails when rewriting `document.json`.
+    let err = save_project_unpacked_dir_driven_with_rollback(
+        &doc_v2,
+        &dir,
+        |rel| {
+            if rel == MANIFEST_PATH {
+                MidCommitDirective::FailRollback(std::io::Error::other("simulated manifest rename failure"))
+            } else {
+                MidCommitDirective::Proceed
+            }
+        },
+        |path, _bytes| Err(crate::error::FormatError::Io(format!("simulated read-only rollback failure on {}", path.display()))),
+    )
+    .unwrap_err();
+
+    let msg = err.to_string();
+    assert!(msg.contains("simulated manifest rename failure"), "error must report commit failure: {msg}");
+    assert!(msg.contains("rollback also failed"), "error must report rollback failure: {msg}");
+    assert!(msg.contains("simulated read-only rollback failure"), "error must include rollback cause: {msg}");
+
+    // Commit marker and snapshots MUST remain preserved on disk so reopen recovers a complete generation cleanly.
+    assert!(dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_COMMIT_MARKER).is_file());
+    assert!(dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_NEXT_DIR).join(MANIFEST_PATH).is_file());
+    assert!(dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_PREV_DIR).join(MANIFEST_PATH).is_file());
+    assert!(is_unpacked_project_dir(&dir));
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v2);
+
+    // Even if `next/` were later unreadable, `prev/` recovery still yields complete `doc_v1`.
+    let orig_next_doc = std::fs::read(dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_NEXT_DIR).join(DOCUMENT_PATH)).unwrap();
+    std::fs::write(dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_NEXT_DIR).join(DOCUMENT_PATH), b"{corrupt").unwrap();
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v1);
+    std::fs::write(dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_NEXT_DIR).join(DOCUMENT_PATH), orig_next_doc).unwrap();
+
+    // Subsequent save reconciles the pending transaction and cleans `.curvebook.tx/`.
+    let mut doc_v3 = doc_v2.clone();
+    doc_v3.title = String::from("Version Three");
+    save_project_unpacked_dir(&doc_v3, &dir).unwrap();
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v3);
+    assert!(!dir.join(UNPACKED_TX_DIR).exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn unpacked_save_preserves_tx_when_root_becomes_readonly_after_document_publish() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-ro-rollback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut doc_v1 = ProjectDocument::new("Gen 1").unwrap();
+    doc_v1.add_data_sheet(test_col_sheet("sheet-a", "A", 1.0)).unwrap();
+    save_project_unpacked_dir(&doc_v1, &dir).unwrap();
+
+    let mut doc_v2 = doc_v1.clone();
+    doc_v2.title = String::from("Gen 2");
+    if let TableArchetype::Column(ref mut c) = doc_v2.data_sheets[0].archetype {
+        c.data_sets[0].cells[0] = vec![curvebook_doc::Cell::number(2.0)];
+    }
+
+    let dir_clone = dir.clone();
+    let res = save_project_unpacked_dir_driven(&doc_v2, &dir, move |rel| {
+        if rel == MANIFEST_PATH {
+            let _ = std::fs::set_permissions(&dir_clone, std::fs::Permissions::from_mode(0o555));
+        }
+        MidCommitDirective::Proceed
+    });
+
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+    if let Err(err) = res {
+        // Non-root UID: `manifest.json` rename AND `document.json` rollback both failed with PermissionDenied.
+        let msg = err.to_string();
+        assert!(msg.contains("rollback also failed"), "expected rollback failure in error, got: {msg}");
+        assert!(dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_COMMIT_MARKER).is_file());
+        assert!(is_unpacked_project_dir(&dir));
+        assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v2);
+        save_project_unpacked_dir(&doc_v2, &dir).unwrap();
+        assert!(!dir.join(UNPACKED_TX_DIR).exists());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_archive_entries_normalizes_older_version_identically_to_current() {
+    use super::ArchiveKind;
+    use super::io::build_archive_entries;
+
+    let mut current = ProjectDocument::new("Borrow Path").unwrap();
+    current.add_data_sheet(test_col_sheet("sheet-a", "A", 42.0)).unwrap();
+    assert_eq!(current.schema_version, CURRENT_SCHEMA_VERSION);
+
+    let mut legacy = current.clone();
+    legacy.schema_version = 0;
+
+    let current_entries = build_archive_entries(&current, ArchiveKind::Project).unwrap();
+    let legacy_entries = build_archive_entries(&legacy, ArchiveKind::Project).unwrap();
+    assert_eq!(current_entries, legacy_entries);
+}
+
+#[test]
+fn issue_80_archive_document_ref_matches_owned_project_document_bytes() {
+    use super::io::ArchiveDocumentRef;
+
+    let mut doc = ProjectDocument::new("Zero-Clone Parity").unwrap();
+    doc.schema_version = 4;
+    doc.add_data_sheet(test_col_sheet("sheet-a", "A", 42.0)).unwrap();
+    let raw = b"\x89PNG\r\n\x1a\nplaceholder".to_vec();
+    let png_asset = curvebook_doc::ProjectImageAsset {
+        asset_id: curvebook_doc::content_addressed_asset_id(&raw),
+        media_type: curvebook_doc::ImageMimeKind::Png,
+        pixel_size: (2, 2),
+        bytes: raw,
+    };
+    doc.image_assets.push(png_asset);
+
+    let mut expected_doc = doc.clone();
+    expected_doc.schema_version = CURRENT_SCHEMA_VERSION;
+    for asset in &mut expected_doc.image_assets {
+        asset.bytes.clear();
+    }
+
+    let view = ArchiveDocumentRef::from_doc(&doc);
+    assert_eq!(serde_json::to_vec_pretty(&view).unwrap(), serde_json::to_vec_pretty(&expected_doc).unwrap());
+    assert_eq!(serde_json::to_vec(&view).unwrap(), serde_json::to_vec(&expected_doc).unwrap());
+}
+
+#[test]
+fn issue_80_zero_sheet_compressed_archive_limit_refused_by_validator() {
+    use super::io::measure_compressed_archive_bytes;
+    use super::{FormatError, MAX_ARCHIVE_FILE_BYTES, save_project_bytes, validate_archive_save_limits};
+    use curvebook_doc::{ConstantValue, InfoConstant, InfoSheet};
+
+    // 1. Direct boundary check: 0 data sheets and 0 assets with compressed total > MAX_ARCHIVE_FILE_BYTES.
+    let empty_doc = ProjectDocument::new("Zero Sheets").unwrap();
+    let err =
+        measure_compressed_archive_bytes(&empty_doc, 1024, b"{}", &[], MAX_ARCHIVE_FILE_BYTES as u64, flate2::Compression::default()).unwrap_err();
+    assert!(matches!(err, FormatError::FileTooLarge { limit_bytes, .. } if limit_bytes == MAX_ARCHIVE_FILE_BYTES));
+
+    // 2. End-to-end 0-datasheet, 0-asset document whose compact `document.json` is <= 256 MiB
+    //    uncompressed (~172 MB of high-entropy base64-alphabet constants) yet > 128 MiB
+    //    compressed must be refused identically by both `validate_archive_save_limits` and
+    //    `save_project_bytes`.
+    let mut high_entropy_doc = ProjectDocument::new("High Entropy Info Only").unwrap();
+    let mut info = InfoSheet::new_preseeded("info-rand", "Random Constants").unwrap();
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut rng_state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next_u64 = || -> u64 {
+        rng_state ^= rng_state << 13;
+        rng_state ^= rng_state >> 7;
+        rng_state ^= rng_state << 17;
+        rng_state
+    };
+    // 54,000 constants * 3,600 high-entropy 6-bit chars (~196 MB compact JSON < 256 MiB
+    // uncompressed, ~147 MB Deflate-compressed > 128 MiB = MAX_ARCHIVE_FILE_BYTES).
+    const CONST_COUNT: usize = 54_000;
+    const VALUE_LEN: usize = 3_600;
+    info.constants.reserve(CONST_COUNT);
+    for idx in 0..CONST_COUNT {
+        let mut val = String::with_capacity(VALUE_LEN);
+        while val.len() < VALUE_LEN {
+            let mut bits = next_u64();
+            for _ in 0..10 {
+                if val.len() == VALUE_LEN {
+                    break;
+                }
+                let byte = ALPHABET[(bits & 0x3f) as usize];
+                val.push(char::from(byte));
+                bits >>= 6;
+            }
+        }
+        info.constants.push(InfoConstant { name: format!("k{idx:05}"), value: ConstantValue::Text(val), units: None });
+    }
+    high_entropy_doc.add_info_sheet(info).unwrap();
+
+    let val_err = validate_archive_save_limits(&high_entropy_doc).unwrap_err();
+    assert!(
+        matches!(val_err, FormatError::FileTooLarge { limit_bytes, .. } if limit_bytes == MAX_ARCHIVE_FILE_BYTES),
+        "expected FileTooLarge from validate_archive_save_limits, got {val_err:?}"
+    );
+    let save_err = save_project_bytes(&high_entropy_doc).unwrap_err();
+    assert!(
+        matches!(save_err, FormatError::FileTooLarge { limit_bytes, .. } if limit_bytes == MAX_ARCHIVE_FILE_BYTES),
+        "expected FileTooLarge from save_project_bytes, got {save_err:?}"
+    );
+}
+
+#[test]
+fn issue_80_fast_path_upper_bound_catches_csv_header_and_sequence_expansion() {
+    use super::io::{ArchiveDocumentRef, conservative_archive_total_upper_bound};
+    use super::{FormatError, MAX_ARCHIVE_FILE_BYTES, save_project_bytes, validate_archive_save_limits};
+    use curvebook_doc::{
+        DataSetColumn, DataSheet, GroupedTable, MAX_TITLE_BYTES, ReplicateStacking, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode,
+        XyTable,
+    };
+
+    // 1. Multi-subcolumn long-title table: 1 row * 256 replicates * 265 data sets with
+    //    3,968-byte titles has compact `document.json` ~ 3.5 MiB (naive `3x` ~ 10.5 MiB
+    //    << 128 MiB), yet its CSV header repeats every title 256x (~269 MiB > 256 MiB cap).
+    let long_title = "T".repeat(MAX_TITLE_BYTES - 128);
+    let mode = SubcolumnMode::RawReplicates(256);
+    let mut data_sets = Vec::with_capacity(265);
+    for _ in 0..265 {
+        data_sets.push(DataSetColumn::new(long_title.clone(), 1, 256).unwrap());
+    }
+    let grouped_table = GroupedTable {
+        row_factor_title: String::from("Row"),
+        column_factor_title: String::from("Col"),
+        row_titles: Vec::new(),
+        row_numeric_spacing: None,
+        subcolumn_mode: mode,
+        replicate_stacking: ReplicateStacking::default(),
+        three_way_grouping: None,
+        data_sets,
+    };
+    let mut doc = ProjectDocument::new("Wide Header Expansion").unwrap();
+    doc.add_data_sheet(DataSheet::new("wide", "Wide Headers", TableArchetype::Grouped(grouped_table)).unwrap()).unwrap();
+
+    let compact_len = serde_json::to_vec(&ArchiveDocumentRef::from_doc(&doc)).unwrap().len() as u64;
+    assert!(compact_len * 3 <= MAX_ARCHIVE_FILE_BYTES as u64, "fixture must defeat naive 3x bound (compact_len={compact_len})");
+    assert!(
+        conservative_archive_total_upper_bound(&doc, compact_len, 0, 3) > MAX_ARCHIVE_FILE_BYTES as u64,
+        "sound fast-path bound must route wide-header table to exact validation"
+    );
+    assert!(matches!(validate_archive_save_limits(&doc), Err(FormatError::ZipBomb { .. })));
+    assert!(matches!(save_project_bytes(&doc), Err(FormatError::ZipBomb { .. })));
+
+    // 2. `XColumnMode::GeneratedSequence` with 400k rows and empty `x_cells` materializes
+    //    400k numeric X values in CSV; upper bound must exceed actual `document.json` + CSV.
+    let xy = XyTable {
+        x_title: String::from("X"),
+        x_mode: XColumnMode::GeneratedSequence { start: 1.0, step: 1.0, progression: SequenceProgression::Arithmetic },
+        x_subcolumn_titles: Vec::new(),
+        x_display_decimals: None,
+        x_cells: vec![Vec::new(); 400_000],
+        row_titles: Vec::new(),
+        row_titles_expanded: false,
+        y_subcolumn_mode: SubcolumnMode::Single,
+        data_sets: vec![DataSetColumn::new("Y", 400_000, 1).unwrap()],
+    };
+    let mut seq_doc = ProjectDocument::new("Generated Sequence").unwrap();
+    seq_doc.add_data_sheet(DataSheet::new("seq", "Seq", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let seq_compact = serde_json::to_vec(&ArchiveDocumentRef::from_doc(&seq_doc)).unwrap().len() as u64;
+    let seq_csv = crate::csv::export_datasheet_to_csv(&seq_doc.data_sheets[0], &crate::csv::CsvOptions::csv()).unwrap();
+    let seq_upper = conservative_archive_total_upper_bound(&seq_doc, seq_compact, 0, 3);
+    assert!(
+        seq_upper >= seq_compact + seq_csv.len() as u64,
+        "seq_upper={seq_upper} must bound seq_compact={seq_compact} + seq_csv={}",
+        seq_csv.len()
+    );
+    validate_archive_save_limits(&seq_doc).unwrap();
+}
+
+#[test]
+fn inspect_existing_unpacked_entry_reuses_same_size_buffer_and_handles_missing() {
+    use super::unpacked::{ExistingEntryState, PriorSnapshot, inspect_existing_unpacked_entry};
+
+    let dir = std::env::temp_dir().join(format!("cb-inspect-entry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("entry.json");
+
+    assert!(matches!(
+        inspect_existing_unpacked_entry(&path, b"abcd").unwrap(),
+        ExistingEntryState::NeedsWrite { prior: PriorSnapshot::DidNotExist, perms: None }
+    ));
+
+    std::fs::write(&path, b"abcd").unwrap();
+    assert!(matches!(inspect_existing_unpacked_entry(&path, b"abcd").unwrap(), ExistingEntryState::Unchanged));
+
+    match inspect_existing_unpacked_entry(&path, b"wxyz").unwrap() {
+        ExistingEntryState::NeedsWrite { prior: PriorSnapshot::Existed(bytes), perms } => {
+            assert_eq!(bytes, b"abcd");
+            assert!(perms.is_some());
+        }
+        _ => panic!("expected NeedsWrite with prior bytes on same-size change"),
+    }
+
+    match inspect_existing_unpacked_entry(&path, b"longer").unwrap() {
+        ExistingEntryState::NeedsWrite { prior: PriorSnapshot::Existed(bytes), .. } => {
+            assert_eq!(bytes, b"abcd");
+        }
+        _ => panic!("expected NeedsWrite with prior bytes on size change"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

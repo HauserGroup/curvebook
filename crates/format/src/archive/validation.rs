@@ -1,0 +1,431 @@
+//! Document structural validation, finite-float enforcement, checkpoint validation,
+//! dependency cycle detection, and circular hook sanitization.
+
+use std::collections::HashSet;
+
+use curvebook_doc::{
+    AnalysisKind, CURRENT_SCHEMA_VERSION, DataSheet, GraphAnnotation, HookSource, LayoutItem, NamedCheckpoint, NormalizeAnchor, ParameterScope,
+    ProjectDocument, SheetId, TransformAnalysisSpec, ValidationMode, error::MAX_SHEET_ID_BYTES, extract_template_hooks, sha256_bytes,
+    truncate_utf8_to_bytes, validate_title, validate_title_with_mode,
+};
+
+use crate::error::FormatError;
+use crate::image_asset::validate_image_asset;
+
+use super::MAX_ARCHIVE_FILE_BYTES;
+use super::streaming::decode_and_validate_document_inner;
+
+pub(super) const MAX_CHECKPOINTS_PER_PROJECT: usize = 64;
+
+/// Enforce all `curvebook-doc` structural bounds, finite-float invariants, and DAG cycle absence.
+pub fn validate_project_document(doc: &ProjectDocument) -> Result<(), FormatError> {
+    validate_project_document_inner(doc, true)
+}
+
+/// Enforce all `curvebook-doc` structural bounds, finite-float invariants, and DAG cycle absence
+/// while skipping redundant `checkpoint.snapshot_json` re-deserialization when callers guarantee
+/// `doc.checkpoints` is unchanged since an earlier full validation.
+pub fn validate_project_document_skip_checkpoints(doc: &ProjectDocument) -> Result<(), FormatError> {
+    validate_project_document_inner(doc, false)
+}
+
+pub(crate) fn validate_project_document_with_mode(
+    doc: &mut ProjectDocument,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<(), FormatError> {
+    if mode == ValidationMode::Normalize {
+        validate_project_document_inner_with_mode(doc, true, mode, warnings)
+    } else {
+        validate_project_document_inner(doc, true)
+    }
+}
+
+pub(super) fn validate_project_document_inner_with_mode(
+    doc: &mut ProjectDocument,
+    validate_checkpoint_entries: bool,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<(), FormatError> {
+    if mode == ValidationMode::Normalize {
+        if let Some(location) = doc.first_non_finite_float() {
+            return Err(FormatError::NonFiniteFloat { location });
+        }
+        validate_title_with_mode(&mut doc.title, "project title", mode, warnings)?;
+        warnings.extend(doc.clear_dangling_selection_ids());
+        for ds in &mut doc.data_sheets {
+            ds.validate_with_mode(mode, warnings)?;
+            ds.validate_finite_metadata_with_mode(mode, warnings)?;
+        }
+        for info in &mut doc.info_sheets {
+            info.validate_with_mode(mode, warnings)?;
+        }
+        for res in &mut doc.result_sheets {
+            res.validate_with_mode(mode, warnings)?;
+        }
+        for graph in &mut doc.graph_sheets {
+            graph.validate_with_mode(mode, warnings)?;
+        }
+        for layout in &mut doc.layout_sheets {
+            layout.validate_with_mode(mode, warnings)?;
+        }
+        if validate_checkpoint_entries {
+            validate_checkpoints_with_mode(doc, mode, warnings)?;
+        }
+    }
+    validate_project_document_inner(doc, validate_checkpoint_entries && mode != ValidationMode::Normalize)
+}
+
+pub(super) fn validate_project_document_inner(doc: &ProjectDocument, validate_checkpoint_entries: bool) -> Result<(), FormatError> {
+    doc.validate_structural_limits()?;
+    doc.validate_selection_ids()?;
+    if let Some(location) = doc.first_non_finite_float() {
+        return Err(FormatError::NonFiniteFloat { location });
+    }
+    for ds in &doc.data_sheets {
+        ds.validate()?;
+        ds.validate_finite_metadata()?;
+        validate_exclusion_notes(ds)?;
+    }
+    for info in &doc.info_sheets {
+        info.validate()?;
+    }
+    for res in &doc.result_sheets {
+        validate_title(res.title())?;
+        res.validate()?;
+        if let Some(data) = &res.analyzable_data {
+            validate_exclusion_notes(data)?;
+        }
+    }
+    for graph in &doc.graph_sheets {
+        graph.validate()?;
+    }
+    for layout in &doc.layout_sheets {
+        layout.validate()?;
+    }
+
+    let mut seen_asset_ids = HashSet::with_capacity(doc.image_assets.len());
+    for asset in &doc.image_assets {
+        if !seen_asset_ids.insert(asset.asset_id.as_str()) {
+            return Err(FormatError::DuplicateEntry { path: asset.asset_id.clone() });
+        }
+        validate_image_asset(asset)?;
+    }
+
+    if validate_checkpoint_entries {
+        validate_checkpoints(doc)?;
+    }
+    detect_dependency_cycles(doc)
+}
+
+pub(crate) fn validate_data_sheet_floats(ds: &DataSheet) -> Result<(), FormatError> {
+    ds.validate()?;
+    ds.validate_finite_metadata()?;
+    if let Some(location) = ProjectDocument::first_non_finite_data_sheet_float(ds) {
+        return Err(FormatError::NonFiniteFloat { location });
+    }
+    validate_exclusion_notes(ds)
+}
+
+fn shorten_checkpoint_id(id: &str) -> String {
+    let digest = sha256_bytes(id.as_bytes());
+    let tag = format!(
+        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]
+    );
+    let prefix_max = MAX_SHEET_ID_BYTES.saturating_sub(tag.len().saturating_add(1));
+    let prefix = truncate_utf8_to_bytes(id, prefix_max).trim_end();
+    if prefix.is_empty() { format!("cp-{tag}") } else { format!("{prefix}-{tag}") }
+}
+
+fn validate_checkpoints(doc: &ProjectDocument) -> Result<(), FormatError> {
+    let mut cloned = doc.checkpoints.clone();
+    validate_checkpoints_slice_with_mode(&mut cloned, ValidationMode::Strict, &mut Vec::new())
+}
+
+fn validate_checkpoints_with_mode(doc: &mut ProjectDocument, mode: ValidationMode, warnings: &mut Vec<String>) -> Result<(), FormatError> {
+    validate_checkpoints_slice_with_mode(&mut doc.checkpoints, mode, warnings)
+}
+
+fn validate_checkpoints_slice_with_mode(
+    checkpoints: &mut [NamedCheckpoint],
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<(), FormatError> {
+    if checkpoints.len() > MAX_CHECKPOINTS_PER_PROJECT {
+        return Err(FormatError::Json(format!("checkpoint count {} exceeds maximum {MAX_CHECKPOINTS_PER_PROJECT}", checkpoints.len())));
+    }
+    let max_total_bytes = MAX_ARCHIVE_FILE_BYTES;
+    let mut total_snapshot_bytes = 0_usize;
+    let mut seen_ids = HashSet::with_capacity(checkpoints.len());
+    for cp in checkpoints {
+        if cp.id.trim().is_empty() {
+            return Err(FormatError::Doc(curvebook_doc::DocError::EmptyIdentifier));
+        }
+        validate_title(&cp.id)?;
+        if mode == ValidationMode::Normalize {
+            let trimmed = cp.id.trim();
+            if trimmed != cp.id.as_str() {
+                warnings.push(format!("normalized checkpoint id `{trimmed}` by trimming surrounding whitespace"));
+                cp.id = trimmed.to_owned();
+            }
+            if cp.id.len() > MAX_SHEET_ID_BYTES {
+                let orig_len = cp.id.len();
+                let shortened = shorten_checkpoint_id(&cp.id);
+                warnings.push(format!("shortened oversized checkpoint id ({orig_len} bytes) to `{shortened}` (<= {MAX_SHEET_ID_BYTES} UTF-8 bytes)"));
+                cp.id = shortened;
+            }
+            validate_title_with_mode(&mut cp.name, "checkpoint name", mode, warnings)?;
+            validate_title_with_mode(&mut cp.note, "checkpoint note", mode, warnings)?;
+            validate_title_with_mode(&mut cp.created_utc, "checkpoint timestamp", mode, warnings)?;
+            if !seen_ids.insert(cp.id.clone()) {
+                let original = cp.id.clone();
+                let mut suffix = 2_usize;
+                let unique = loop {
+                    let suf = format!("-{suffix}");
+                    let max_base = MAX_SHEET_ID_BYTES.saturating_sub(suf.len());
+                    let base = truncate_utf8_to_bytes(&original, max_base).trim_end();
+                    let candidate = if base.is_empty() { format!("cp{suf}") } else { format!("{base}{suf}") };
+                    if seen_ids.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                    suffix += 1;
+                };
+                warnings.push(format!("deduplicated duplicate checkpoint id `{original}` to `{unique}`"));
+                cp.id = unique;
+            }
+        } else {
+            if cp.id.len() > MAX_SHEET_ID_BYTES {
+                return Err(FormatError::Doc(curvebook_doc::DocError::InvalidIdentifier { reason: "checkpoint id must be at most 256 UTF-8 bytes" }));
+            }
+            validate_title(&cp.name)?;
+            validate_title(&cp.note)?;
+            validate_title(&cp.created_utc)?;
+            if !seen_ids.insert(cp.id.clone()) {
+                return Err(FormatError::Json(format!("duplicate checkpoint id `{}`", cp.id)));
+            }
+        }
+        let prev_len = cp.snapshot_json.len();
+        total_snapshot_bytes = total_snapshot_bytes.saturating_add(prev_len);
+        if total_snapshot_bytes > max_total_bytes {
+            return Err(FormatError::ZipBomb { reason: format!("checkpoint snapshot_json total size exceeds limit {max_total_bytes}") });
+        }
+        let (snapshot_doc, snap_warnings) = decode_and_validate_document_inner(cp.snapshot_json.as_bytes(), CURRENT_SCHEMA_VERSION, false, mode)?;
+        if !snapshot_doc.checkpoints.is_empty() {
+            return Err(FormatError::Json(format!("checkpoint `{}` snapshot_json must not contain nested checkpoints", cp.id)));
+        }
+        if mode == ValidationMode::Normalize && !snap_warnings.is_empty() {
+            let reserialized = serde_json::to_string(&snapshot_doc)?;
+            total_snapshot_bytes = total_snapshot_bytes.saturating_sub(prev_len).saturating_add(reserialized.len());
+            if total_snapshot_bytes > max_total_bytes {
+                return Err(FormatError::ZipBomb { reason: format!("checkpoint snapshot_json total size exceeds limit {max_total_bytes}") });
+            }
+            cp.snapshot_json = reserialized;
+            warnings.extend(snap_warnings.into_iter().map(|w| format!("checkpoint `{}` snapshot: {w}", cp.id)));
+        }
+    }
+    Ok(())
+}
+
+fn validate_exclusion_notes(ds: &DataSheet) -> Result<(), FormatError> {
+    let ctx = ds.id.as_str();
+    let max_notes = ds.archetype.allocated_cell_slots();
+    if ds.exclusion_notes.len() > max_notes {
+        return Err(FormatError::Json(format!("{ctx}.exclusion_notes count {} exceeds allocated cell slots {max_notes}", ds.exclusion_notes.len())));
+    }
+    let mut seen_coords = HashSet::with_capacity(ds.exclusion_notes.len());
+    for entry in &ds.exclusion_notes {
+        validate_title(&entry.reason_tag)?;
+        validate_title(&entry.note)?;
+        validate_title(&entry.timestamp_utc)?;
+        if !seen_coords.insert(entry.coord) {
+            return Err(FormatError::Json(format!(
+                "{ctx}.exclusion_notes contains duplicate entry for coordinate ({}, {}, {})",
+                entry.coord.row, entry.coord.col, entry.coord.subcol
+            )));
+        }
+        let Some(cell) = ds.archetype.data_cell(entry.coord) else {
+            return Err(FormatError::Doc(curvebook_doc::DocError::CellOutOfBounds {
+                row: entry.coord.row,
+                col: entry.coord.col,
+                subcol: entry.coord.subcol,
+            }));
+        };
+        if !cell.excluded {
+            return Err(FormatError::Json(format!(
+                "{ctx}.exclusion_notes references unexcluded cell at ({}, {}, {})",
+                entry.coord.row, entry.coord.col, entry.coord.subcol
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Detect circular `HookSource`, `ImportLinkSpec`, and transform/analysis DAG dependencies across
+/// all sheets in `doc` (including self-referential loops).
+pub fn detect_dependency_cycles(doc: &ProjectDocument) -> Result<(), FormatError> {
+    match doc.find_dependency_cycle() {
+        Some(cycle) => Err(FormatError::DependencyCycle { cycle }),
+        None => Ok(()),
+    }
+}
+
+fn resolve_hook_target(hook: &HookSource, fallback_info: Option<&SheetId>) -> Option<SheetId> {
+    match hook {
+        HookSource::InfoConstant { info_sheet_id: Some(id), .. } => Some(id.clone()),
+        HookSource::InfoConstant { info_sheet_id: None, .. } => fallback_info.cloned(),
+        HookSource::ResultScalar { result_sheet_id, .. } => Some(result_sheet_id.clone()),
+        HookSource::ColumnTitleValue { data_sheet_id, .. } => Some(data_sheet_id.clone()),
+    }
+}
+
+/// Recovery helper that detects circular [`HookSource`] references inside `doc`, breaks the
+/// offending hook edges cleanly so the dependency graph becomes acyclic, and returns human-readable
+/// diagnostic descriptions of each sanitized hook.
+pub fn sanitize_circular_hooks(doc: &mut ProjectDocument) -> Vec<String> {
+    let mut diagnostics = Vec::new();
+    let max_iterations = doc.total_sheet_count().saturating_mul(8).saturating_add(16);
+
+    for _ in 0..max_iterations {
+        let Err(FormatError::DependencyCycle { cycle }) = detect_dependency_cycles(doc) else {
+            break;
+        };
+        if cycle.len() < 2 {
+            break;
+        }
+        let default_info = doc.info_sheets.first().map(|s| s.id.clone());
+        let mut broke_edge = false;
+
+        for edge in cycle.windows(2) {
+            let [src_id, dst_id] = edge else {
+                continue;
+            };
+            if let Some(msg) = break_hook_edge_in_result_sheets(doc, src_id, dst_id, default_info.as_ref()) {
+                diagnostics.push(msg);
+                broke_edge = true;
+                break;
+            }
+            if let Some(msg) = break_hook_edge_in_graph_sheets(doc, src_id, dst_id, default_info.as_ref()) {
+                diagnostics.push(msg);
+                broke_edge = true;
+                break;
+            }
+            if let Some(msg) = break_hook_edge_in_layout_sheets(doc, src_id, dst_id, default_info.as_ref()) {
+                diagnostics.push(msg);
+                broke_edge = true;
+                break;
+            }
+        }
+
+        if !broke_edge {
+            break;
+        }
+    }
+
+    diagnostics
+}
+
+fn paired_info_for_result(doc: &ProjectDocument, source_sheet_id: Option<&SheetId>, default_info: Option<&SheetId>) -> Option<SheetId> {
+    source_sheet_id.and_then(|src| doc.data_sheet(src)).and_then(|d| d.info_sheet_id.clone()).or_else(|| default_info.cloned())
+}
+
+fn break_hook_edge_in_result_sheets(doc: &mut ProjectDocument, src_id: &SheetId, dst_id: &SheetId, default_info: Option<&SheetId>) -> Option<String> {
+    let paired_info = {
+        let res = doc.result_sheets.iter().find(|r| &r.id == src_id)?;
+        paired_info_for_result(doc, res.analysis.source_sheet_id.as_ref(), default_info)
+    };
+    let res = doc.result_sheets.iter_mut().find(|r| &r.id == src_id)?;
+    match &mut res.analysis.kind {
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) => {
+            if let NormalizeAnchor::Hooked(hook) = zero_anchor
+                && resolve_hook_target(hook, paired_info.as_ref()).as_ref() == Some(dst_id)
+            {
+                *zero_anchor = NormalizeAnchor::FixedValue(0.0);
+                return Some(format!("broke circular Normalize zero_anchor HookSource from `{src_id}` to `{dst_id}`"));
+            }
+            if let NormalizeAnchor::Hooked(hook) = hundred_anchor
+                && resolve_hook_target(hook, paired_info.as_ref()).as_ref() == Some(dst_id)
+            {
+                *hundred_anchor = NormalizeAnchor::FixedValue(100.0);
+                return Some(format!("broke circular Normalize hundred_anchor HookSource from `{src_id}` to `{dst_id}`"));
+            }
+            None
+        }
+        AnalysisKind::NonlinearRegression(fit) => {
+            for rule in &mut fit.parameter_rules {
+                if let ParameterScope::HookedConstant(hook) = &rule.scope
+                    && resolve_hook_target(hook, paired_info.as_ref()).as_ref() == Some(dst_id)
+                {
+                    let param_name = rule.name.clone();
+                    rule.scope = ParameterScope::Local;
+                    return Some(format!("broke circular ParameterScope::HookedConstant(`{param_name}`) HookSource from `{src_id}` to `{dst_id}`"));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn break_hook_edge_in_graph_sheets(doc: &mut ProjectDocument, src_id: &SheetId, dst_id: &SheetId, default_info: Option<&SheetId>) -> Option<String> {
+    let gs = doc.graph_sheets.iter_mut().find(|g| &g.id == src_id)?;
+    let mut removed = 0usize;
+    removed += strip_template_hooks_targeting(&mut gs.spec.title, dst_id, default_info);
+    removed += strip_template_hooks_targeting(&mut gs.spec.x_axis.title, dst_id, default_info);
+    removed += strip_template_hooks_targeting(&mut gs.spec.y_axis.title, dst_id, default_info);
+    if let Some(y2) = &mut gs.spec.y2_axis {
+        removed += strip_template_hooks_targeting(&mut y2.title, dst_id, default_info);
+    }
+    for ann in &mut gs.spec.annotations {
+        if let GraphAnnotation::TextBox { markdown, .. } = ann {
+            removed += strip_template_hooks_targeting(markdown, dst_id, default_info);
+        }
+    }
+    if removed > 0 { Some(format!("removed {removed} circular inline HookSource token(s) in graph `{src_id}` targeting `{dst_id}`")) } else { None }
+}
+
+fn break_hook_edge_in_layout_sheets(doc: &mut ProjectDocument, src_id: &SheetId, dst_id: &SheetId, default_info: Option<&SheetId>) -> Option<String> {
+    let ls = doc.layout_sheets.iter_mut().find(|l| &l.id == src_id)?;
+    let mut removed = 0usize;
+    for item in &mut ls.spec.items {
+        if let LayoutItem::TextCallout { markdown, .. } = item {
+            removed += strip_template_hooks_targeting(markdown, dst_id, default_info);
+        }
+    }
+    if removed > 0 { Some(format!("removed {removed} circular inline HookSource token(s) in layout `{src_id}` targeting `{dst_id}`")) } else { None }
+}
+
+fn strip_template_hooks_targeting(text: &mut String, target_id: &SheetId, default_info: Option<&SheetId>) -> usize {
+    if !text.contains("{{") {
+        return 0;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    let mut removed = 0usize;
+
+    while let Some((before, after_open)) = rest.split_once("{{") {
+        out.push_str(before);
+        let Some((inner, after_close)) = after_open.split_once("}}") else {
+            out.push_str("{{");
+            out.push_str(after_open);
+            rest = "";
+            break;
+        };
+        let token = format!("{{{{{inner}}}}}");
+        let hits_target = extract_template_hooks(&token)
+            .first()
+            .and_then(|hook| resolve_hook_target(hook, default_info))
+            .is_some_and(|resolved| &resolved == target_id);
+        if hits_target {
+            removed = removed.saturating_add(1);
+        } else {
+            out.push_str(&token);
+        }
+        rest = after_close;
+    }
+    out.push_str(rest);
+    if removed > 0 {
+        *text = out;
+    }
+    removed
+}

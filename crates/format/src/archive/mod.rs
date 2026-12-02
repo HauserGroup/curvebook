@@ -1,0 +1,558 @@
+//! Native `.curvebook` and `.cbtemplate` ZIP archive serialization, deserialization,
+//! schema migration, dimension/float validation, and circular dependency guards.
+
+mod io;
+mod migration;
+mod streaming;
+mod unpacked;
+mod validation;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use curvebook_doc::{
+    AnalysisKind, CURRENT_SCHEMA_VERSION, CloneDataSheetOptions, GraphAnnotation, ImageMimeKind, LayoutItem, MAX_IMAGE_ASSET_BYTES,
+    MAX_PROJECT_IMAGE_ASSETS, ProjectDocument, ResultStatus, SheetId, SheetSection, is_valid_asset_id, validate_title,
+};
+
+use crate::error::FormatError;
+use crate::zip::{ZipLimits, sanitize_zip_path};
+
+pub use io::ensure_existing_archive_not_newer;
+pub(crate) use io::{clamp_peek_schema_version, platform_read_regular_file, validate_archive_save_limits};
+pub use migration::migrate_document_json;
+pub(crate) use streaming::{
+    BoundedJsonOutcome, StreamedDocumentOutcome, finalize_migrated_document, parse_bounded_json_outcome, parse_streamed_document_outcome,
+};
+pub use unpacked::{
+    ensure_existing_unpacked_dir_not_newer, is_unpacked_project_dir, open_project_unpacked_dir, open_project_unpacked_dir_with_warnings,
+    save_project_unpacked_dir,
+};
+pub use validation::{detect_dependency_cycles, sanitize_circular_hooks, validate_project_document, validate_project_document_skip_checkpoints};
+pub(crate) use validation::{validate_data_sheet_floats, validate_project_document_with_mode};
+
+use io::{
+    ArchiveOpenOptions, ensure_schema_version_supported, open_archive_bytes_with_options, open_archive_file_with_options, save_archive_bytes,
+    save_archive_file,
+};
+
+pub(super) const MANIFEST_PATH: &str = "manifest.json";
+pub(super) const DOCUMENT_PATH: &str = "document.json";
+pub(super) const SHEETS_DIR: &str = "sheets";
+pub(super) const ASSETS_DIR: &str = "assets";
+pub(crate) const FORMAT_MAGIC: &str = "curvebook-archive";
+pub(crate) const LEGACY_FORMAT_MAGIC: &str = "lumencraft-archive";
+const MAX_SHEET_CSV_STEM_LEN: usize = 64;
+const MAX_MANIFEST_CSV_STEM_LEN: usize = 128;
+
+/// Maximum byte length permitted when reading or writing a compressed `.curvebook`,
+/// `.cbtemplate`, `.prism`, or `.xlsx` archive file (`128 MiB`).
+pub const MAX_ARCHIVE_FILE_BYTES: usize = 128 * 1024 * 1024;
+
+/// Maximum uncompressed byte length permitted for a single entry inside a native `.curvebook`,
+/// `.cbtemplate`, or `.curvebook.d/` archive (`256 MiB`).
+///
+/// Schema-v9 `document.json` serializes each cell with explicit `value` and `excluded` fields
+/// (~35–48 bytes per cell even in compact JSON), so valid multi-million-cell imported projects
+/// exceed generic [`crate::zip::MAX_ZIP_ENTRY_BYTES`] (`64 MiB`) while compressing well within
+/// [`MAX_ARCHIVE_FILE_BYTES`] (`128 MiB`).
+pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Maximum cumulative uncompressed bytes permitted across all entries inside a native `.curvebook`,
+/// `.cbtemplate`, or `.curvebook.d/` archive (`256 MiB`).
+pub const MAX_ARCHIVE_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Canonical [`ZipLimits`] shared across native `.curvebook`, `.cbtemplate`, and `.curvebook.d/`
+/// save, reopen, and post-import validation paths.
+#[must_use]
+pub const fn native_archive_zip_limits() -> ZipLimits {
+    ZipLimits {
+        max_entries: crate::zip::MAX_ZIP_ENTRIES,
+        max_total_uncompressed_bytes: MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+        max_entry_uncompressed_bytes: MAX_ARCHIVE_ENTRY_BYTES,
+    }
+}
+
+/// Kind of native CurveBook ZIP archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ArchiveKind {
+    Project,
+    Template,
+}
+
+impl ArchiveKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Template => "template",
+        }
+    }
+}
+
+/// Index entry inside [`ArchiveManifest`] pointing to per-sheet human-inspectable payloads.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SheetManifestEntry {
+    pub id: SheetId,
+    pub section: SheetSection,
+    pub title: String,
+    pub csv_path: Option<String>,
+    pub crc32: Option<u32>,
+}
+
+/// Index entry inside [`ArchiveManifest`] pointing to content-addressed raster image assets under `assets/`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AssetManifestEntry {
+    pub asset_id: String,
+    pub media_type: ImageMimeKind,
+    pub path: String,
+    pub byte_len: u64,
+    pub crc32: u32,
+}
+
+/// Top-level `manifest.json` stored inside `.curvebook` and `.cbtemplate` archives.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ArchiveManifest {
+    pub format: String,
+    pub schema_version: u32,
+    pub kind: ArchiveKind,
+    pub title: String,
+    pub document_crc32: u32,
+    pub sheets: Vec<SheetManifestEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<AssetManifestEntry>,
+}
+
+/// Serialize a [`ProjectDocument`] into deterministic `.curvebook` archive bytes.
+pub fn save_project_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError> {
+    save_archive_bytes(doc, ArchiveKind::Project)
+}
+
+/// Serialize a [`ProjectDocument`] into deterministic `.cbtemplate` archive bytes, stripping
+/// project-specific raw data cell values and cached results while preserving schemas, specs,
+/// graphs, layouts, and info constants.
+pub fn save_template_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError> {
+    let templated = strip_project_data_for_template(doc)?;
+    save_archive_bytes(&templated, ArchiveKind::Template)
+}
+
+/// Load and validate a `.curvebook` project archive from raw bytes.
+pub fn open_project_bytes(bytes: &[u8]) -> Result<ProjectDocument, FormatError> {
+    open_project_bytes_with_warnings(bytes).map(|(doc, _)| doc)
+}
+
+/// Load and validate a `.curvebook` project archive from raw bytes, returning non-fatal load warnings.
+pub fn open_project_bytes_with_warnings(bytes: &[u8]) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Project)).map(|(_, doc, warnings)| (doc, warnings))
+}
+
+/// Load and validate a `.cbtemplate` archive from raw bytes.
+pub fn open_template_bytes(bytes: &[u8]) -> Result<ProjectDocument, FormatError> {
+    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|(_, doc, _)| doc)
+}
+
+/// Load a `.cbtemplate` (or `.curvebook`) archive and instantiate a clean [`ProjectDocument`]
+/// ready for new experimental data, optionally assigning a new project title.
+pub fn instantiate_template_bytes(bytes: &[u8], new_title: Option<&str>) -> Result<ProjectDocument, FormatError> {
+    instantiate_template_bytes_with_warnings(bytes, new_title).map(|(doc, _)| doc)
+}
+
+/// Load a `.cbtemplate` (or `.curvebook`) archive and instantiate a clean [`ProjectDocument`]
+/// ready for new experimental data, returning non-fatal migration/load warnings alongside the document.
+pub fn instantiate_template_bytes_with_warnings(bytes: &[u8], new_title: Option<&str>) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    let (_, raw_doc, warnings) = open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive())?;
+    let mut doc = strip_project_data_for_template(&raw_doc)?;
+    if let Some(t) = new_title {
+        validate_title(t)?;
+        doc.title = t.to_owned();
+    }
+    Ok((doc, warnings))
+}
+
+/// Load any native CurveBook archive (`.curvebook` or `.cbtemplate`), returning its [`ArchiveKind`]
+/// and validated, schema-migrated [`ProjectDocument`].
+pub fn open_archive_bytes(bytes: &[u8]) -> Result<(ArchiveKind, ProjectDocument), FormatError> {
+    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive()).map(|(kind, doc, _)| (kind, doc))
+}
+
+/// Load any native CurveBook archive (`.curvebook` or `.cbtemplate`), returning its [`ArchiveKind`],
+/// validated [`ProjectDocument`], and any non-fatal load warnings (such as cleared dangling selection IDs).
+pub fn open_archive_bytes_with_warnings(bytes: &[u8]) -> Result<(ArchiveKind, ProjectDocument, Vec<String>), FormatError> {
+    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive())
+}
+
+/// Load a native archive with explicit [`ZipLimits`] for security testing.
+pub fn open_archive_bytes_with_limits(bytes: &[u8], limits: ZipLimits) -> Result<(ArchiveKind, ProjectDocument), FormatError> {
+    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::with_limits(limits)).map(|(kind, doc, _)| (kind, doc))
+}
+
+/// Load a native archive with explicit [`ZipLimits`], returning non-fatal load warnings alongside
+/// the validated [`ProjectDocument`].
+pub fn open_archive_bytes_with_limits_and_warnings(
+    bytes: &[u8],
+    limits: ZipLimits,
+) -> Result<(ArchiveKind, ProjectDocument, Vec<String>), FormatError> {
+    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::with_limits(limits))
+}
+
+/// Write a `.curvebook` archive to disk.
+pub fn save_project_file(path: &Path, doc: &ProjectDocument) -> Result<(), FormatError> {
+    save_archive_file(path, doc, ArchiveKind::Project)
+}
+
+/// Read a `.curvebook` archive from disk.
+pub fn open_project_file(path: &Path) -> Result<ProjectDocument, FormatError> {
+    open_project_file_with_warnings(path).map(|(doc, _)| doc)
+}
+
+/// Read a `.curvebook` archive from disk, returning non-fatal load and migration warnings.
+pub fn open_project_file_with_warnings(path: &Path) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    open_archive_file_with_options(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Project)).map(|(_, doc, warnings)| (doc, warnings))
+}
+
+/// Write a `.cbtemplate` archive to disk.
+pub fn save_template_file(path: &Path, doc: &ProjectDocument) -> Result<(), FormatError> {
+    save_archive_file(path, doc, ArchiveKind::Template)
+}
+
+/// Read a `.cbtemplate` archive from disk.
+pub fn open_template_file(path: &Path) -> Result<ProjectDocument, FormatError> {
+    open_archive_file_with_options(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|(_, doc, _)| doc)
+}
+
+pub(super) fn validate_sheet_csv_path(raw: &str) -> Result<(), FormatError> {
+    let clean = sanitize_zip_path(raw)?;
+    let Some(file_name) = clean.strip_prefix("sheets/") else {
+        return Err(FormatError::UnsafePath { path: raw.to_owned() });
+    };
+    let Some(stem) = file_name.strip_suffix(".csv") else {
+        return Err(FormatError::UnsafePath { path: raw.to_owned() });
+    };
+    if file_name.contains('/')
+        || stem.is_empty()
+        || stem.len() > MAX_MANIFEST_CSV_STEM_LEN
+        || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(FormatError::UnsafePath { path: raw.to_owned() });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_asset_path(raw: &str, asset_id: &str, media_type: ImageMimeKind) -> Result<(), FormatError> {
+    if !is_valid_asset_id(asset_id) {
+        return Err(FormatError::UnsafePath { path: raw.to_owned() });
+    }
+    let clean = sanitize_zip_path(raw)?;
+    let expected = format!("{ASSETS_DIR}/{asset_id}.{}", media_type.extension());
+    if clean != expected {
+        return Err(FormatError::UnsafePath { path: raw.to_owned() });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_asset_rel_path(raw: &str) -> Result<(), FormatError> {
+    let clean = sanitize_zip_path(raw)?;
+    let Some(file_name) = clean.strip_prefix("assets/") else {
+        return Err(FormatError::UnsafePath { path: raw.to_owned() });
+    };
+    if file_name.contains('/') {
+        return Err(FormatError::UnsafePath { path: raw.to_owned() });
+    }
+    let Some((stem, ext)) = file_name.rsplit_once('.') else {
+        return Err(FormatError::UnsafePath { path: raw.to_owned() });
+    };
+    if !is_valid_asset_id(stem) || !matches!(ext, "png" | "jpg" | "tif") {
+        return Err(FormatError::UnsafePath { path: raw.to_owned() });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_tracked_subpath(raw: &str) -> bool {
+    validate_sheet_csv_path(raw).is_ok() || validate_asset_rel_path(raw).is_ok()
+}
+
+#[derive(serde::Deserialize)]
+struct ManifestHeaderPeek {
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    schema_version: Option<u32>,
+}
+
+fn reject_legacy_archive_magic(format: &str) -> Result<(), FormatError> {
+    if format == LEGACY_FORMAT_MAGIC {
+        return Err(FormatError::UnsupportedFormat {
+            reason: format!("unsupported legacy archive format `{LEGACY_FORMAT_MAGIC}`; CurveBook does not open or convert LumenCraft files"),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<ArchiveManifest, FormatError> {
+    if let Ok(peek) = serde_json::from_str::<ManifestHeaderPeek>(manifest_text) {
+        if let Some(format) = peek.format.as_deref() {
+            reject_legacy_archive_magic(format)?;
+        }
+        if let Some(version) = peek.schema_version {
+            ensure_schema_version_supported(version)?;
+        }
+    }
+    let manifest: ArchiveManifest = serde_json::from_str(manifest_text)?;
+    reject_legacy_archive_magic(&manifest.format)?;
+    if manifest.format != FORMAT_MAGIC {
+        return Err(FormatError::UnsupportedFormat { reason: format!("unexpected archive format `{}`", manifest.format) });
+    }
+    ensure_schema_version_supported(manifest.schema_version)?;
+    if manifest.sheets.len() > crate::zip::MAX_ZIP_ENTRIES {
+        return Err(FormatError::ZipBomb {
+            reason: format!("manifest sheet count {} exceeds limit {}", manifest.sheets.len(), crate::zip::MAX_ZIP_ENTRIES),
+        });
+    }
+    for entry in &manifest.sheets {
+        if let Some(csv_path) = &entry.csv_path {
+            validate_sheet_csv_path(csv_path)?;
+        }
+    }
+    if manifest.assets.len() > MAX_PROJECT_IMAGE_ASSETS {
+        return Err(FormatError::Doc(curvebook_doc::DocError::TooManyImageAssets { count: manifest.assets.len(), max: MAX_PROJECT_IMAGE_ASSETS }));
+    }
+    let mut seen_asset_ids = HashSet::with_capacity(manifest.assets.len());
+    let mut seen_asset_paths = HashSet::with_capacity(manifest.assets.len());
+    for entry in &manifest.assets {
+        validate_asset_path(&entry.path, &entry.asset_id, entry.media_type)?;
+        if entry.byte_len > MAX_IMAGE_ASSET_BYTES as u64 {
+            return Err(FormatError::FileTooLarge {
+                path: entry.path.clone(),
+                actual_bytes: Some(entry.byte_len),
+                limit_bytes: MAX_IMAGE_ASSET_BYTES,
+            });
+        }
+        if !seen_asset_ids.insert(entry.asset_id.as_str()) {
+            return Err(FormatError::DuplicateEntry { path: entry.asset_id.clone() });
+        }
+        if !seen_asset_paths.insert(entry.path.as_str()) {
+            return Err(FormatError::DuplicateEntry { path: entry.path.clone() });
+        }
+    }
+    Ok(manifest)
+}
+
+pub(super) fn push_metadata_entries(entries: &mut Vec<SheetManifestEntry>, doc: &ProjectDocument) {
+    for info in &doc.info_sheets {
+        entries.push(SheetManifestEntry { id: info.id.clone(), section: SheetSection::Info, title: info.title.clone(), csv_path: None, crc32: None });
+    }
+    for res in &doc.result_sheets {
+        entries.push(SheetManifestEntry {
+            id: res.id.clone(),
+            section: SheetSection::Analyses,
+            title: res.title().to_owned(),
+            csv_path: None,
+            crc32: None,
+        });
+    }
+    for graph in &doc.graph_sheets {
+        entries.push(SheetManifestEntry {
+            id: graph.id.clone(),
+            section: SheetSection::Graphs,
+            title: graph.spec.title.clone(),
+            csv_path: None,
+            crc32: None,
+        });
+    }
+    for layout in &doc.layout_sheets {
+        entries.push(SheetManifestEntry {
+            id: layout.id.clone(),
+            section: SheetSection::Layouts,
+            title: layout.title.clone(),
+            csv_path: None,
+            crc32: None,
+        });
+    }
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+pub(super) fn unique_sheet_csv_path(idx: usize, id: &SheetId, used_lower: &mut HashSet<String>) -> String {
+    let sanitized: String = id.as_str().chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' { ch } else { '_' }).collect();
+    let mut stem = if sanitized.is_empty() { format!("sheet_{idx}") } else { sanitized };
+    if is_windows_reserved_stem(&stem) {
+        stem = format!("sheet_{stem}");
+    }
+    stem.truncate(MAX_SHEET_CSV_STEM_LEN);
+    let mut candidate = format!("{SHEETS_DIR}/{stem}.csv");
+    let mut suffix = 1_usize;
+    while !used_lower.insert(candidate.to_ascii_lowercase()) {
+        candidate = format!("{SHEETS_DIR}/{stem}_{suffix}.csv");
+        suffix += 1;
+    }
+    candidate
+}
+
+/// Strip raw cell values, imported snapshots, origin metadata, and cached result tables to produce a clean reusable `.cbtemplate`.
+pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectDocument, FormatError> {
+    ensure_schema_version_supported(doc.schema_version)?;
+    validate_project_document(doc)?;
+    let mut out = doc.clone();
+    out.schema_version = CURRENT_SCHEMA_VERSION;
+    out.checkpoints.clear();
+
+    // Drop imported result snapshots (they cannot be recomputed from template data) and transitively
+    // drop any computed ResultSheet downstream of a dropped snapshot.
+    let mut dropped_result_ids: HashSet<SheetId> = HashSet::new();
+    out.result_sheets.retain(|res| {
+        if res.is_imported() || matches!(res.analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
+            dropped_result_ids.insert(res.id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    loop {
+        let mut newly_dropped = Vec::new();
+        out.result_sheets.retain(|res| {
+            let dead_src = res.analysis.source_sheet_id.as_ref().is_some_and(|id| dropped_result_ids.contains(id));
+            let dead_hook = res.analysis.kind.upstream_sheet_ids().iter().any(|id| dropped_result_ids.contains(id));
+            if dead_src || dead_hook {
+                newly_dropped.push(res.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if newly_dropped.is_empty() {
+            break;
+        }
+        dropped_result_ids.extend(newly_dropped);
+    }
+
+    for ds in &mut out.data_sheets {
+        let was_frozen = ds.frozen;
+        let notes = ds.floating_notes.clone();
+        let mut linked = ds.linked_regions.clone();
+        if !dropped_result_ids.is_empty() {
+            linked.retain(|r| r.spec.source.upstream_sheet_id().is_none_or(|id| !dropped_result_ids.contains(id)));
+        }
+        let opts = CloneDataSheetOptions {
+            title: ds.title.clone(),
+            keep_x_values: false,
+            clear_y_values: true,
+            clear_column_titles: false,
+            clear_row_titles: false,
+            override_replicates: None,
+        };
+        let mut clean = ds.clone_structure(ds.id.clone(), &opts)?;
+        clean.frozen = was_frozen;
+        clean.floating_notes = notes;
+        clean.linked_regions = linked;
+        clean.exclusion_notes.clear();
+        clean.plate_well_origins.clear();
+        clean.origin = None;
+        *ds = clean;
+    }
+    for info in &mut out.info_sheets {
+        info.origin = None;
+    }
+    for res in &mut out.result_sheets {
+        res.status = ResultStatus::Dirty;
+        res.analyzable_data = None;
+        res.tabs.clear();
+        res.scalars.clear();
+        res.pairwise_comparisons.clear();
+        res.fitted_curves.clear();
+        res.eliminated_outliers.clear();
+        res.checklist.clear();
+        res.cell_details.clear();
+        res.observation_accounting = None;
+        res.origin = None;
+    }
+    let mut dropped_graph_ids: HashSet<SheetId> = HashSet::new();
+    out.graph_sheets.retain_mut(|graph| {
+        graph.origin = None;
+        if !dropped_result_ids.is_empty() {
+            graph.spec.series.retain(|s| !dropped_result_ids.contains(&s.source_sheet_id));
+            for series in &mut graph.spec.series {
+                if series.regression_overlay.as_ref().is_some_and(|ov| dropped_result_ids.contains(&ov.result_sheet_id)) {
+                    series.regression_overlay = None;
+                }
+            }
+            graph.spec.comparisons.retain(|cmp| !dropped_result_ids.contains(&cmp.result_sheet_id));
+            if graph.spec.compact_letter_display.as_ref().is_some_and(|cld| dropped_result_ids.contains(&cld.result_sheet_id)) {
+                graph.spec.compact_letter_display = None;
+            }
+            graph.spec.annotations.retain(|ann| match ann {
+                GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } | GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
+                    !dropped_result_ids.contains(result_sheet_id)
+                }
+                _ => true,
+            });
+            if dropped_result_ids.contains(&graph.spec.primary_source_sheet_id) {
+                if let Some(surviving_src) = graph.spec.series.first().map(|s| s.source_sheet_id.clone()) {
+                    graph.spec.primary_source_sheet_id = surviving_src;
+                } else {
+                    dropped_graph_ids.insert(graph.id.clone());
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    for layout in &mut out.layout_sheets {
+        layout.origin = None;
+        if !dropped_result_ids.is_empty() || !dropped_graph_ids.is_empty() {
+            layout.spec.items.retain(|item| match item {
+                LayoutItem::LiveTable { source_sheet_id, .. } => !dropped_result_ids.contains(source_sheet_id),
+                LayoutItem::LiveGraph { graph_sheet_id, .. } => !dropped_graph_ids.contains(graph_sheet_id),
+                _ => true,
+            });
+        }
+    }
+    let _ = out.clear_dangling_selection_ids();
+
+    let mut referenced_assets: HashSet<String> = HashSet::new();
+    for graph in &out.graph_sheets {
+        for ann in &graph.spec.annotations {
+            if let GraphAnnotation::EmbeddedImage { asset_id, .. } = ann {
+                referenced_assets.insert(asset_id.clone());
+            }
+        }
+    }
+    for layout in &out.layout_sheets {
+        for item in &layout.spec.items {
+            if let LayoutItem::EmbeddedImage { asset_id, .. } = item {
+                referenced_assets.insert(asset_id.clone());
+            }
+        }
+    }
+    out.image_assets.retain(|asset| referenced_assets.contains(&asset.asset_id));
+    validate_project_document(&out)?;
+    Ok(out)
+}

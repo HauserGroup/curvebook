@@ -1,0 +1,885 @@
+//! ZIP archive read/write, platform I/O helpers, schema-version peek guards,
+//! deterministic serialization, and compression/size limits.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::io::{BufWriter, Write};
+use std::path::Path;
+
+use curvebook_doc::{
+    CURRENT_SCHEMA_VERSION, DataSheet, GraphSheet, ImageMimeKind, InfoSheet, LayoutSheet, NamedCheckpoint, ProjectDocument, ResultSheet, SheetId,
+    SheetSection, TableArchetype, ValidationMode,
+};
+use flate2::Compression;
+use flate2::write::DeflateEncoder;
+
+use crate::csv::{CsvOptions, export_datasheet_to_csv};
+use crate::error::FormatError;
+use crate::zip::{ZipArchive, ZipLimits, ZipWriter};
+
+use super::streaming::{DocumentSchemaPeek, hydrate_archive_image_assets, parse_and_migrate_document_with_mode};
+use super::unpacked::read_contained_file;
+use super::validation::{validate_project_document, validate_project_document_with_mode};
+use super::{
+    ASSETS_DIR, ArchiveKind, ArchiveManifest, AssetManifestEntry, DOCUMENT_PATH, FORMAT_MAGIC, MANIFEST_PATH, MAX_ARCHIVE_ENTRY_BYTES,
+    MAX_ARCHIVE_FILE_BYTES, SheetManifestEntry, native_archive_zip_limits, parse_and_validate_manifest, push_metadata_entries, save_project_bytes,
+    save_template_bytes, unique_sheet_csv_path,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct ArchiveOpenOptions {
+    limits: ZipLimits,
+    max_file_bytes: Option<usize>,
+    expected_kind: Option<ArchiveKind>,
+}
+
+impl ArchiveOpenOptions {
+    pub(super) const fn archive() -> Self {
+        Self { limits: native_archive_zip_limits(), max_file_bytes: Some(MAX_ARCHIVE_FILE_BYTES), expected_kind: None }
+    }
+
+    pub(super) const fn with_limits(limits: ZipLimits) -> Self {
+        Self { limits, max_file_bytes: None, expected_kind: None }
+    }
+
+    pub(super) const fn expecting(mut self, kind: ArchiveKind) -> Self {
+        self.expected_kind = Some(kind);
+        self
+    }
+}
+
+pub(super) enum ArchiveSource<'a> {
+    Zip(&'a ZipArchive),
+    UnpackedDir { canon_snap: &'a Path, limits: ZipLimits, remaining_budget: u64 },
+}
+
+impl<'a> ArchiveSource<'a> {
+    fn read_entry(&mut self, path: &str) -> Result<Cow<'a, [u8]>, FormatError> {
+        match self {
+            Self::Zip(archive) => archive.get(path).map(Cow::Borrowed).ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
+            Self::UnpackedDir { canon_snap, limits, remaining_budget } => {
+                read_contained_file(canon_snap, path, limits.max_entry_uncompressed_bytes, remaining_budget).map(Cow::Owned)
+            }
+        }
+    }
+}
+
+pub(super) struct LoadedArchive {
+    pub(super) manifest: ArchiveManifest,
+    pub(super) entries: Vec<(String, Vec<u8>)>,
+    pub(super) doc: ProjectDocument,
+    pub(super) warnings: Vec<String>,
+}
+
+pub(super) fn verify_entry_crc(entry: &str, bytes: &[u8], expected: u32) -> Result<(), FormatError> {
+    let actual = crc32fast::hash(bytes);
+    if actual != expected {
+        return Err(FormatError::CorruptCrc { entry: entry.to_owned(), expected, actual });
+    }
+    Ok(())
+}
+
+pub(super) fn open_from_source(
+    source: &mut ArchiveSource<'_>,
+    expected_kind: Option<ArchiveKind>,
+    unpacked_max_entries: Option<usize>,
+    collect_entries: bool,
+) -> Result<LoadedArchive, FormatError> {
+    let manifest_bytes = source.read_entry(MANIFEST_PATH)?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes)
+        .map_err(|err| FormatError::InvalidZip { reason: format!("entry `{MANIFEST_PATH}` is not valid UTF-8: {err}") })?;
+    let manifest = parse_and_validate_manifest(manifest_text)?;
+    if let Some(expected) = expected_kind
+        && manifest.kind != expected
+    {
+        return Err(FormatError::InvalidArchiveKind { expected: expected.as_str(), found: manifest.kind.as_str() });
+    }
+
+    let doc_bytes = source.read_entry(DOCUMENT_PATH)?;
+    verify_entry_crc(DOCUMENT_PATH, &doc_bytes, manifest.document_crc32)?;
+
+    let mut entries = Vec::new();
+    if collect_entries {
+        entries.push((String::from(MANIFEST_PATH), manifest_bytes.into_owned()));
+        entries.push((String::from(DOCUMENT_PATH), doc_bytes.as_ref().to_vec()));
+    }
+
+    let mut seen_paths = HashSet::new();
+    let mut entry_count = 2_usize;
+    let mut check_unpacked_entry = |path: &str| -> Result<(), FormatError> {
+        if let Some(max_entries) = unpacked_max_entries {
+            if !seen_paths.insert(path.to_owned()) {
+                return Err(FormatError::DuplicateEntry { path: path.to_owned() });
+            }
+            entry_count += 1;
+            if entry_count > max_entries {
+                return Err(FormatError::ZipBomb { reason: format!("unpacked entry count exceeds limit {max_entries}") });
+            }
+        }
+        Ok(())
+    };
+
+    for entry in &manifest.sheets {
+        let Some(csv_path) = &entry.csv_path else {
+            continue;
+        };
+        if unpacked_max_entries.is_none() && !collect_entries && entry.crc32.is_none() {
+            continue;
+        }
+        check_unpacked_entry(csv_path)?;
+        let csv_bytes = source.read_entry(csv_path)?;
+        if let Some(expected_crc) = entry.crc32 {
+            verify_entry_crc(csv_path, &csv_bytes, expected_crc)?;
+        }
+        if collect_entries {
+            entries.push((csv_path.clone(), csv_bytes.into_owned()));
+        }
+    }
+
+    let mut hydrated_assets = HashMap::with_capacity(manifest.assets.len());
+    for entry in &manifest.assets {
+        check_unpacked_entry(&entry.path)?;
+        let asset_bytes = source.read_entry(&entry.path)?;
+        if asset_bytes.len() as u64 != entry.byte_len {
+            return Err(FormatError::ZipBomb {
+                reason: format!("asset `{}` byte length {} disagrees with manifest {}", entry.path, asset_bytes.len(), entry.byte_len),
+            });
+        }
+        verify_entry_crc(&entry.path, &asset_bytes, entry.crc32)?;
+        let owned = asset_bytes.into_owned();
+        if collect_entries {
+            entries.push((entry.path.clone(), owned.clone()));
+        }
+        hydrated_assets.insert(entry.asset_id.clone(), (entry.media_type, owned));
+    }
+
+    let (mut doc, mut warnings) = parse_and_migrate_document_with_mode(&doc_bytes, manifest.schema_version, ValidationMode::Normalize)?;
+    hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
+    validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut warnings)?;
+    Ok(LoadedArchive { manifest, entries, doc, warnings })
+}
+
+pub(super) fn open_archive_bytes_with_options(
+    bytes: &[u8],
+    opts: ArchiveOpenOptions,
+) -> Result<(ArchiveKind, ProjectDocument, Vec<String>), FormatError> {
+    if let Some(max_bytes) = opts.max_file_bytes
+        && bytes.len() > max_bytes
+    {
+        return Err(FormatError::FileTooLarge { path: String::from(".curvebook"), actual_bytes: Some(bytes.len() as u64), limit_bytes: max_bytes });
+    }
+    let archive = ZipArchive::from_bytes_with_limits(bytes, opts.limits)?;
+    let loaded = open_from_source(&mut ArchiveSource::Zip(&archive), opts.expected_kind, None, false)?;
+    Ok((loaded.manifest.kind, loaded.doc, loaded.warnings))
+}
+
+pub(super) fn open_archive_file_with_options(
+    path: &Path,
+    opts: ArchiveOpenOptions,
+) -> Result<(ArchiveKind, ProjectDocument, Vec<String>), FormatError> {
+    let bytes = platform_read_regular_file(path, MAX_ARCHIVE_FILE_BYTES)?;
+    open_archive_bytes_with_options(&bytes, opts)
+}
+
+pub(super) fn save_archive_file(path: &Path, doc: &ProjectDocument, kind: ArchiveKind) -> Result<(), FormatError> {
+    let bytes = match kind {
+        ArchiveKind::Project => save_project_bytes(doc)?,
+        ArchiveKind::Template => save_template_bytes(doc)?,
+    };
+    ensure_existing_archive_not_newer(path)?;
+    platform_write_atomic(path, &bytes)
+}
+
+pub(super) fn platform_write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
+    curvebook_platform::fs::write_atomic(path, bytes)?;
+    Ok(())
+}
+
+pub(crate) fn platform_read_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, FormatError> {
+    Ok(curvebook_platform::fs::read_regular_file_bytes(path, max_bytes)?)
+}
+
+pub(super) fn platform_sync_dir(dir: &Path) -> Result<(), FormatError> {
+    curvebook_platform::fs::sync_dir(dir)?;
+    Ok(())
+}
+
+pub(crate) fn clamp_peek_schema_version(raw: u64) -> u32 {
+    u32::try_from(raw).unwrap_or(u32::MAX)
+}
+
+pub(super) fn peek_json_schema_version(bytes: &[u8]) -> Option<u32> {
+    serde_json::from_slice::<DocumentSchemaPeek>(bytes).ok()?.schema_version.map(clamp_peek_schema_version)
+}
+
+pub(super) fn ensure_schema_version_supported(version: u32) -> Result<(), FormatError> {
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(FormatError::UnsupportedSchemaVersion { version, max_supported: CURRENT_SCHEMA_VERSION });
+    }
+    Ok(())
+}
+
+pub(super) fn inspect_archive_entries_not_newer<'a, I>(entries: I) -> Result<(), FormatError>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a [u8]>)>,
+{
+    let mut saw_metadata_entry = false;
+    for (entry_path, maybe_bytes) in entries {
+        let Some(entry_bytes) = maybe_bytes else {
+            continue;
+        };
+        saw_metadata_entry = true;
+        let peek: DocumentSchemaPeek = serde_json::from_slice(entry_bytes)
+            .map_err(|err| FormatError::Json(format!("existing archive `{entry_path}` could not be parsed while checking schema version: {err}")))?;
+        if let Some(version) = peek.schema_version.map(clamp_peek_schema_version) {
+            ensure_schema_version_supported(version)?;
+        }
+    }
+    if !saw_metadata_entry {
+        return Err(FormatError::MissingArchiveEntry { path: String::from(MANIFEST_PATH) });
+    }
+    Ok(())
+}
+
+/// Inspect any existing `.curvebook` or `.cbtemplate` archive at `path` and refuse if its
+/// `schema_version` exceeds [`CURRENT_SCHEMA_VERSION`].
+pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError> {
+    let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES)? else {
+        return Ok(());
+    };
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    match ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits()) {
+        Ok(archive) => inspect_archive_entries_not_newer([(MANIFEST_PATH, archive.get(MANIFEST_PATH)), (DOCUMENT_PATH, archive.get(DOCUMENT_PATH))]),
+        Err(zip_err) => {
+            if let Ok(peeked) = ZipArchive::peek_named_entries_bounded(&bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
+                for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {
+                    if let Some(entry_bytes) = peeked.get(entry_path)
+                        && let Some(version) = peek_json_schema_version(entry_bytes)
+                    {
+                        ensure_schema_version_supported(version)?;
+                    }
+                }
+            }
+            Err(zip_err)
+        }
+    }
+}
+
+fn slice_is_empty<T>(slice: &[T]) -> bool {
+    slice.is_empty()
+}
+
+#[derive(serde::Serialize)]
+struct ArchiveImageAssetRef<'a> {
+    asset_id: &'a str,
+    media_type: ImageMimeKind,
+    pixel_size: (u32, u32),
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct ArchiveDocumentRef<'a> {
+    schema_version: u32,
+    title: &'a str,
+    data_sheets: &'a [DataSheet],
+    info_sheets: &'a [InfoSheet],
+    result_sheets: &'a [ResultSheet],
+    graph_sheets: &'a [GraphSheet],
+    layout_sheets: &'a [LayoutSheet],
+    active_sheet_id: &'a Option<SheetId>,
+    family_anchor_sheet_id: &'a Option<SheetId>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    checkpoints: &'a [NamedCheckpoint],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    image_assets: Vec<ArchiveImageAssetRef<'a>>,
+}
+
+impl<'a> ArchiveDocumentRef<'a> {
+    pub(super) fn from_doc(doc: &'a ProjectDocument) -> Self {
+        let ProjectDocument {
+            schema_version: _,
+            title,
+            data_sheets,
+            info_sheets,
+            result_sheets,
+            graph_sheets,
+            layout_sheets,
+            active_sheet_id,
+            family_anchor_sheet_id,
+            checkpoints,
+            image_assets,
+        } = doc;
+        let stripped_assets = image_assets
+            .iter()
+            .map(|asset| {
+                let curvebook_doc::ProjectImageAsset { asset_id, media_type, pixel_size, bytes: _ } = asset;
+                ArchiveImageAssetRef { asset_id: asset_id.as_str(), media_type: *media_type, pixel_size: *pixel_size }
+            })
+            .collect();
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            title: title.as_str(),
+            data_sheets: data_sheets.as_slice(),
+            info_sheets: info_sheets.as_slice(),
+            result_sheets: result_sheets.as_slice(),
+            graph_sheets: graph_sheets.as_slice(),
+            layout_sheets: layout_sheets.as_slice(),
+            active_sheet_id,
+            family_anchor_sheet_id,
+            checkpoints: checkpoints.as_slice(),
+            image_assets: stripped_assets,
+        }
+    }
+}
+
+struct BoundedVecWriter {
+    buf: Vec<u8>,
+    max_bytes: usize,
+    exceeded: bool,
+}
+
+impl BoundedVecWriter {
+    fn new(max_bytes: u64) -> Self {
+        Self { buf: Vec::new(), max_bytes: usize::try_from(max_bytes).unwrap_or(usize::MAX), exceeded: false }
+    }
+}
+
+impl Write for BoundedVecWriter {
+    #[inline]
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().checked_add(data.len()).is_none_or(|next| next > self.max_bytes) {
+            self.exceeded = true;
+            return Err(std::io::Error::other("bounded buffer limit exceeded"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct BoundedByteCounter {
+    written: u64,
+    max_bytes: u64,
+    exceeded: bool,
+}
+
+impl BoundedByteCounter {
+    const fn new(max_bytes: u64) -> Self {
+        Self { written: 0, max_bytes, exceeded: false }
+    }
+}
+
+impl Write for BoundedByteCounter {
+    #[inline]
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let Some(next) = self.written.checked_add(data.len() as u64) else {
+            self.exceeded = true;
+            return Err(std::io::Error::other("bounded byte counter overflow"));
+        };
+        if next > self.max_bytes {
+            self.exceeded = true;
+            return Err(std::io::Error::other("bounded byte limit exceeded"));
+        }
+        self.written = next;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn archive_limit_exceeded_error(doc_cap: u64, limits: ZipLimits) -> FormatError {
+    if doc_cap < limits.max_entry_uncompressed_bytes {
+        FormatError::ZipBomb { reason: format!("archive total uncompressed size exceeds security limit {}", limits.max_total_uncompressed_bytes) }
+    } else {
+        FormatError::ZipBomb { reason: format!("entry `{DOCUMENT_PATH}` size exceeds security limit {}", limits.max_entry_uncompressed_bytes) }
+    }
+}
+
+fn serialize_archive_document_json(
+    doc: &ProjectDocument,
+    pretty_budget: u64,
+    compact_budget: u64,
+    limits: ZipLimits,
+) -> Result<Vec<u8>, FormatError> {
+    let view = ArchiveDocumentRef::from_doc(doc);
+    // Every serialized `Cell` in 2-space pretty JSON requires at least 40 bytes even without indentation;
+    // skip the doomed pretty pass immediately on multi-million-cell projects.
+    let min_pretty_bytes = (doc.total_allocated_cells().unwrap_or(usize::MAX) as u64).saturating_mul(40);
+    if pretty_budget > 0 && min_pretty_bytes <= pretty_budget {
+        let mut pretty_writer = BoundedVecWriter::new(pretty_budget);
+        match serde_json::to_writer_pretty(&mut pretty_writer, &view) {
+            Ok(()) => return Ok(pretty_writer.buf),
+            Err(_) if pretty_writer.exceeded => {}
+            Err(err) => return Err(FormatError::from(err)),
+        }
+    }
+
+    let mut compact_writer = BoundedVecWriter::new(compact_budget);
+    match serde_json::to_writer(&mut compact_writer, &view) {
+        Ok(()) => Ok(compact_writer.buf),
+        Err(_) if compact_writer.exceeded => Err(archive_limit_exceeded_error(compact_budget, limits)),
+        Err(err) => Err(FormatError::from(err)),
+    }
+}
+
+fn compressed_entry_payload_len_with_level(raw: &[u8], level: Compression) -> u64 {
+    let raw_len = raw.len() as u64;
+    let counter = BoundedByteCounter::new(raw_len.saturating_sub(1));
+    let mut encoder = DeflateEncoder::new(counter, level);
+    if encoder.write_all(raw).is_err() {
+        return raw_len;
+    }
+    match encoder.finish() {
+        Ok(done) if !done.exceeded => done.written.min(raw_len),
+        _ => raw_len,
+    }
+}
+
+fn compressed_document_payload_len_with_level(doc: &ProjectDocument, raw_compact_len: u64, level: Compression) -> u64 {
+    let view = ArchiveDocumentRef::from_doc(doc);
+    let counter = BoundedByteCounter::new(raw_compact_len.saturating_sub(1));
+    let encoder = DeflateEncoder::new(counter, level);
+    let mut buffered = BufWriter::with_capacity(64 * 1024, encoder);
+    if serde_json::to_writer(&mut buffered, &view).is_err() {
+        return raw_compact_len;
+    }
+    let Ok(encoder) = buffered.into_inner() else {
+        return raw_compact_len;
+    };
+    match encoder.finish() {
+        Ok(done) if !done.exceeded => done.written.min(raw_compact_len),
+        _ => raw_compact_len,
+    }
+}
+
+fn check_compressed_archive_limit(compressed_total: u64) -> Result<(), FormatError> {
+    if compressed_total > MAX_ARCHIVE_FILE_BYTES as u64 {
+        return Err(FormatError::FileTooLarge {
+            path: String::from(".curvebook"),
+            actual_bytes: Some(compressed_total),
+            limit_bytes: MAX_ARCHIVE_FILE_BYTES,
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn measure_compressed_archive_bytes(
+    doc: &ProjectDocument,
+    doc_compact_bytes: u64,
+    manifest_bytes: &[u8],
+    csv_entries: &[(String, Vec<u8>)],
+    framing: u64,
+    level: Compression,
+) -> Result<u64, FormatError> {
+    let mut compressed_total = framing.saturating_add(compressed_document_payload_len_with_level(doc, doc_compact_bytes, level));
+    check_compressed_archive_limit(compressed_total)?;
+    compressed_total = compressed_total.saturating_add(compressed_entry_payload_len_with_level(manifest_bytes, level));
+    check_compressed_archive_limit(compressed_total)?;
+    for (_, csv_bytes) in csv_entries {
+        compressed_total = compressed_total.saturating_add(compressed_entry_payload_len_with_level(csv_bytes, level));
+        check_compressed_archive_limit(compressed_total)?;
+    }
+    for asset in &doc.image_assets {
+        compressed_total = compressed_total.saturating_add(compressed_entry_payload_len_with_level(&asset.bytes, level));
+        check_compressed_archive_limit(compressed_total)?;
+    }
+    Ok(compressed_total)
+}
+
+fn csv_header_str_upper_bound(raw: &str) -> u64 {
+    (raw.len() as u64).saturating_mul(2).saturating_add(16)
+}
+
+fn dataset_csv_headers_upper_bound(data_sets: &[curvebook_doc::DataSetColumn], mode: curvebook_doc::SubcolumnMode) -> u64 {
+    let subs = mode.subcolumn_count().max(1) as u64;
+    let mut total = 0_u64;
+    for ds in data_sets {
+        let per_sub = (ds.title.len() as u64).saturating_mul(2).saturating_add(64);
+        total = total.saturating_add(subs.saturating_mul(per_sub));
+    }
+    total
+}
+
+fn datasheet_csv_header_and_grid_upper_bound(ds: &DataSheet) -> u64 {
+    // Upper bound on per-cell CSV expansion beyond any text already counted in `doc_compact_bytes`:
+    // Rust's `Display` for finite `f64` emits up to 326 bytes (`5e-324`) plus `*` and delimiter,
+    // and empty/generated/ragged cells emit at most 330 bytes each.
+    const MAX_PER_CELL_NON_TEXT_CSV_BYTES: u64 = 330;
+
+    let (header_bytes, row_count, col_count): (u64, usize, usize) = match &ds.archetype {
+        TableArchetype::Xy(t) => {
+            let x_subs = t.x_mode.subcolumn_count().max(1);
+            let x_header = (x_subs as u64).saturating_mul((t.x_title.len() as u64).saturating_mul(2).saturating_add(64));
+            let y_header = dataset_csv_headers_upper_bound(&t.data_sets, t.y_subcolumn_mode);
+            let y_mode_subs = t.y_subcolumn_mode.subcolumn_count().max(1);
+            let y_cols = t.data_sets.iter().fold(0_usize, |acc, col| acc.saturating_add(col.subcolumn_count().max(y_mode_subs)));
+            (16_u64.saturating_add(x_header).saturating_add(y_header), t.row_count(), 1_usize.saturating_add(x_subs).saturating_add(y_cols))
+        }
+        TableArchetype::Column(t) => {
+            let mode_subs = t.subcolumn_mode.subcolumn_count().max(1);
+            let cols = t.data_sets.iter().fold(0_usize, |acc, col| acc.saturating_add(col.subcolumn_count().max(mode_subs)));
+            (16_u64.saturating_add(dataset_csv_headers_upper_bound(&t.data_sets, t.subcolumn_mode)), t.row_count(), 1_usize.saturating_add(cols))
+        }
+        TableArchetype::Grouped(t) => {
+            let mode_subs = t.subcolumn_mode.subcolumn_count().max(1);
+            let cols = t.data_sets.iter().fold(0_usize, |acc, col| acc.saturating_add(col.subcolumn_count().max(mode_subs)));
+            (
+                csv_header_str_upper_bound(&t.row_factor_title).saturating_add(dataset_csv_headers_upper_bound(&t.data_sets, t.subcolumn_mode)),
+                t.row_count(),
+                1_usize.saturating_add(cols),
+            )
+        }
+        TableArchetype::Contingency(t) => {
+            let cols = t.data_sets.iter().fold(0_usize, |acc, col| acc.saturating_add(col.subcolumn_count().max(1)));
+            (
+                csv_header_str_upper_bound(&t.row_factor_title)
+                    .saturating_add(dataset_csv_headers_upper_bound(&t.data_sets, curvebook_doc::SubcolumnMode::Single)),
+                t.row_count(),
+                1_usize.saturating_add(cols),
+            )
+        }
+        TableArchetype::Survival(t) => {
+            let cols = t.cohorts.iter().fold(0_usize, |acc, col| acc.saturating_add(col.subcolumn_count().max(1)));
+            (
+                16_u64
+                    .saturating_add(csv_header_str_upper_bound(&t.time_title))
+                    .saturating_add(dataset_csv_headers_upper_bound(&t.cohorts, curvebook_doc::SubcolumnMode::Single)),
+                t.row_count(),
+                2_usize.saturating_add(cols),
+            )
+        }
+        TableArchetype::PartsOfWhole(t) => {
+            let cols = t.data_sets.iter().fold(0_usize, |acc, col| acc.saturating_add(col.subcolumn_count().max(1)));
+            (
+                16_u64.saturating_add(dataset_csv_headers_upper_bound(&t.data_sets, curvebook_doc::SubcolumnMode::Single)),
+                t.row_count(),
+                1_usize.saturating_add(cols),
+            )
+        }
+        TableArchetype::MultipleVariables(t) => {
+            let header = t.variables.iter().fold(16_u64, |acc, var| acc.saturating_add(csv_header_str_upper_bound(&var.title)));
+            (header, t.row_count(), 1_usize.saturating_add(t.variables.len()))
+        }
+        TableArchetype::Nested(t) => {
+            let mut header = 16_u64;
+            let mut cols = 1_usize;
+            for g in &t.groups {
+                let g_len = g.title.len() as u64;
+                for sub in &g.subcolumn_titles {
+                    header = header.saturating_add(g_len.saturating_add(sub.len() as u64).saturating_mul(2).saturating_add(64));
+                }
+                cols = cols.saturating_add(g.biological_unit_count().max(g.subcolumn_titles.len()));
+            }
+            (header, t.row_count(), cols)
+        }
+    };
+
+    let row_bytes = (col_count as u64).saturating_mul(MAX_PER_CELL_NON_TEXT_CSV_BYTES).saturating_add(2);
+    header_bytes.saturating_add((row_count as u64).saturating_mul(row_bytes))
+}
+
+fn manifest_entry_upper_bound(id: &SheetId, title: &str) -> u64 {
+    // JSON string escaping (`\u00XX`) expands a string by at most 6x.
+    (id.as_str().len() as u64).saturating_add(title.len() as u64).saturating_mul(6).saturating_add(512)
+}
+
+pub(super) fn conservative_archive_total_upper_bound(doc: &ProjectDocument, doc_compact_bytes: u64, assets_bytes: u64, entry_count: usize) -> u64 {
+    let mut csv_extra = 0_u64;
+    for ds in &doc.data_sheets {
+        csv_extra = csv_extra.saturating_add(datasheet_csv_header_and_grid_upper_bound(ds));
+    }
+
+    let mut manifest_upper = (doc.title.len() as u64).saturating_mul(6).saturating_add(512);
+    for s in &doc.data_sheets {
+        manifest_upper = manifest_upper.saturating_add(manifest_entry_upper_bound(&s.id, &s.title));
+    }
+    for s in &doc.info_sheets {
+        manifest_upper = manifest_upper.saturating_add(manifest_entry_upper_bound(&s.id, &s.title));
+    }
+    for s in &doc.result_sheets {
+        manifest_upper = manifest_upper.saturating_add(manifest_entry_upper_bound(&s.id, s.title()));
+    }
+    for s in &doc.graph_sheets {
+        manifest_upper = manifest_upper.saturating_add(manifest_entry_upper_bound(&s.id, &s.title));
+    }
+    for s in &doc.layout_sheets {
+        manifest_upper = manifest_upper.saturating_add(manifest_entry_upper_bound(&s.id, &s.title));
+    }
+    for a in &doc.image_assets {
+        manifest_upper = manifest_upper.saturating_add((a.asset_id.len() as u64).saturating_mul(6).saturating_add(512));
+    }
+
+    let framing_upper = 22_u64.saturating_add((entry_count as u64).saturating_mul(512));
+    // `doc_compact_bytes` for `document.json` + `2 * doc_compact_bytes` covering CSV quote-doubling
+    // of all text cells and row titles + `csv_extra` covering header repetitions, `GeneratedSequence`
+    // X values, ragged rows, and extreme `f64` Display lengths + assets + manifest + ZIP framing.
+    doc_compact_bytes
+        .saturating_mul(3)
+        .saturating_add(csv_extra)
+        .saturating_add(assets_bytes)
+        .saturating_add(manifest_upper)
+        .saturating_add(framing_upper)
+}
+
+fn zip_framing_overhead_bytes<'a, I>(paths: I) -> u64
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut overhead = 22_u64;
+    for path in paths {
+        let name_len = path.len() as u64;
+        overhead = overhead.saturating_add(76).saturating_add(name_len.saturating_mul(2));
+    }
+    overhead
+}
+
+struct ArchiveByteBudget {
+    limits: ZipLimits,
+    total_bytes: u64,
+}
+
+impl ArchiveByteBudget {
+    const fn new(limits: ZipLimits, initial_bytes: u64) -> Self {
+        Self { limits, total_bytes: initial_bytes }
+    }
+
+    fn charge(&mut self, entry_path: &str, len: u64) -> Result<(), FormatError> {
+        if len > self.limits.max_entry_uncompressed_bytes {
+            return Err(FormatError::ZipBomb {
+                reason: format!("entry `{entry_path}` size {len} exceeds security limit {}", self.limits.max_entry_uncompressed_bytes),
+            });
+        }
+        self.total_bytes =
+            self.total_bytes.checked_add(len).ok_or_else(|| FormatError::ZipBomb { reason: String::from("archive uncompressed size overflow") })?;
+        if self.total_bytes > self.limits.max_total_uncompressed_bytes {
+            return Err(FormatError::ZipBomb {
+                reason: format!("archive total size {} exceeds security limit {}", self.total_bytes, self.limits.max_total_uncompressed_bytes),
+            });
+        }
+        Ok(())
+    }
+}
+
+struct NonDocArchiveParts {
+    csv_entries: Vec<(String, Vec<u8>)>,
+    asset_entries: Vec<(String, Vec<u8>)>,
+    manifest: ArchiveManifest,
+    manifest_placeholder_bytes: Vec<u8>,
+    total_bytes: u64,
+}
+
+fn collect_non_doc_entries(
+    doc: &ProjectDocument,
+    kind: ArchiveKind,
+    limits: ZipLimits,
+    initial_bytes: u64,
+    charge_assets: bool,
+    clone_asset_bytes: bool,
+) -> Result<NonDocArchiveParts, FormatError> {
+    let mut budget = ArchiveByteBudget::new(limits, initial_bytes);
+    let mut asset_entries = Vec::with_capacity(if clone_asset_bytes { doc.image_assets.len() } else { 0 });
+    let mut manifest_assets = Vec::with_capacity(doc.image_assets.len());
+    for asset in &doc.image_assets {
+        let path = format!("{ASSETS_DIR}/{}.{}", asset.asset_id, asset.media_type.extension());
+        let byte_len = asset.bytes.len() as u64;
+        if charge_assets {
+            budget.charge(&path, byte_len)?;
+        }
+        let crc32 = crc32fast::hash(&asset.bytes);
+        if clone_asset_bytes {
+            asset_entries.push((path.clone(), asset.bytes.clone()));
+        }
+        manifest_assets.push(AssetManifestEntry { asset_id: asset.asset_id.clone(), media_type: asset.media_type, path, byte_len, crc32 });
+    }
+
+    let mut csv_entries = Vec::with_capacity(doc.data_sheets.len());
+    let mut manifest_sheets = Vec::with_capacity(doc.total_sheet_count());
+    let csv_opts = CsvOptions::csv();
+    let mut used_paths = HashSet::new();
+    for (idx, ds) in doc.data_sheets.iter().enumerate() {
+        let csv_path = unique_sheet_csv_path(idx, &ds.id, &mut used_paths);
+        let csv_bytes = export_datasheet_to_csv(ds, &csv_opts)?.into_bytes();
+        budget.charge(&csv_path, csv_bytes.len() as u64)?;
+        let crc = crc32fast::hash(&csv_bytes);
+        csv_entries.push((csv_path.clone(), csv_bytes));
+        manifest_sheets.push(SheetManifestEntry {
+            id: ds.id.clone(),
+            section: SheetSection::Data,
+            title: ds.title.clone(),
+            csv_path: Some(csv_path),
+            crc32: Some(crc),
+        });
+    }
+    push_metadata_entries(&mut manifest_sheets, doc);
+
+    let manifest = ArchiveManifest {
+        format: String::from(FORMAT_MAGIC),
+        schema_version: CURRENT_SCHEMA_VERSION,
+        kind,
+        title: doc.title.clone(),
+        document_crc32: u32::MAX,
+        sheets: manifest_sheets,
+        assets: manifest_assets,
+    };
+    let manifest_placeholder_bytes = serde_json::to_vec_pretty(&manifest)?;
+    budget.charge(MANIFEST_PATH, manifest_placeholder_bytes.len() as u64)?;
+    Ok(NonDocArchiveParts { csv_entries, asset_entries, manifest, manifest_placeholder_bytes, total_bytes: budget.total_bytes })
+}
+
+/// Verify that `doc` satisfies the native `.curvebook` / `.curvebook.d/` archive entry-count,
+/// uncompressed-byte, and compressed-file-size limits (`native_archive_zip_limits()` and
+/// [`MAX_ARCHIVE_FILE_BYTES`]).
+///
+/// External project importers (`.pzfx`, `.prism`, `.xlsx`) call this up front so every accepted
+/// import is guaranteed to save and reopen cleanly, and over-budget inputs are refused at import
+/// with the same actionable error as save/reopen.
+pub(crate) fn validate_archive_save_limits(doc: &ProjectDocument) -> Result<(), FormatError> {
+    let limits = native_archive_zip_limits();
+    let entry_count = doc.data_sheets.len().saturating_add(doc.image_assets.len()).saturating_add(2);
+    if entry_count > limits.max_entries {
+        return Err(FormatError::ZipBomb { reason: format!("archive entry count {entry_count} exceeds limit {}", limits.max_entries) });
+    }
+
+    let mut asset_budget = ArchiveByteBudget::new(limits, 0);
+    for asset in &doc.image_assets {
+        let path = format!("{ASSETS_DIR}/{}.{}", asset.asset_id, asset.media_type.extension());
+        asset_budget.charge(&path, asset.bytes.len() as u64)?;
+    }
+    let assets_bytes = asset_budget.total_bytes;
+
+    let remaining_for_doc = limits.max_total_uncompressed_bytes.saturating_sub(assets_bytes);
+    let doc_cap = limits.max_entry_uncompressed_bytes.min(remaining_for_doc);
+    let view = ArchiveDocumentRef::from_doc(doc);
+    let mut doc_counter = BoundedByteCounter::new(doc_cap);
+    if let Err(err) = serde_json::to_writer(&mut doc_counter, &view) {
+        if doc_counter.exceeded {
+            return Err(archive_limit_exceeded_error(doc_cap, limits));
+        }
+        return Err(FormatError::from(err));
+    }
+    let doc_compact_bytes = doc_counter.written;
+
+    // Sound fast path: if a strict worst-case upper bound on `document.json` + all exported CSVs
+    // (including multi-subcolumn header repetition, `GeneratedSequence` rows, ragged rows, and
+    // extreme `f64` formatting) + assets + full `manifest.json` + ZIP framing fits in
+    // `MAX_ARCHIVE_FILE_BYTES` (128 MiB <= 256 MiB), uncompressed and compressed limits both hold.
+    if conservative_archive_total_upper_bound(doc, doc_compact_bytes, assets_bytes, entry_count) <= MAX_ARCHIVE_FILE_BYTES as u64 {
+        return Ok(());
+    }
+
+    validate_large_archive_save_limits(doc, doc_compact_bytes, assets_bytes, limits)
+}
+
+fn validate_large_archive_save_limits(
+    doc: &ProjectDocument,
+    doc_compact_bytes: u64,
+    assets_bytes: u64,
+    limits: ZipLimits,
+) -> Result<(), FormatError> {
+    let parts = collect_non_doc_entries(doc, ArchiveKind::Project, limits, doc_compact_bytes.saturating_add(assets_bytes), false, false)?;
+    let framing = zip_framing_overhead_bytes(
+        [DOCUMENT_PATH, MANIFEST_PATH]
+            .into_iter()
+            .chain(parts.csv_entries.iter().map(|(p, _)| p.as_str()))
+            .chain(parts.manifest.assets.iter().map(|a| a.path.as_str())),
+    );
+    if parts.total_bytes.saturating_add(framing) <= MAX_ARCHIVE_FILE_BYTES as u64 {
+        return Ok(());
+    }
+
+    // Check compressed size with fast level 1 first; only fall back to exact default level 6 when
+    // fast compression lands within 1 MiB of (or above) MAX_ARCHIVE_FILE_BYTES.
+    const FAST_COMPRESS_SAFETY_MARGIN: u64 = 1024 * 1024;
+    if let Ok(fast_len) =
+        measure_compressed_archive_bytes(doc, doc_compact_bytes, &parts.manifest_placeholder_bytes, &parts.csv_entries, framing, Compression::fast())
+        && fast_len <= (MAX_ARCHIVE_FILE_BYTES as u64).saturating_sub(FAST_COMPRESS_SAFETY_MARGIN)
+    {
+        return Ok(());
+    }
+    let _ = measure_compressed_archive_bytes(
+        doc,
+        doc_compact_bytes,
+        &parts.manifest_placeholder_bytes,
+        &parts.csv_entries,
+        framing,
+        Compression::default(),
+    )?;
+    Ok(())
+}
+
+pub(super) fn save_archive_bytes(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<u8>, FormatError> {
+    let limits = native_archive_zip_limits();
+    let entries = build_archive_entries(doc, kind)?;
+    let mut writer = ZipWriter::with_limits(limits);
+    for (path, bytes) in entries {
+        writer.add_file(&path, bytes)?;
+    }
+    let out = writer.finish()?;
+    if out.len() > MAX_ARCHIVE_FILE_BYTES {
+        let label = match kind {
+            ArchiveKind::Project => ".curvebook",
+            ArchiveKind::Template => ".cbtemplate",
+        };
+        return Err(FormatError::FileTooLarge {
+            path: String::from(label),
+            actual_bytes: Some(out.len() as u64),
+            limit_bytes: MAX_ARCHIVE_FILE_BYTES,
+        });
+    }
+    Ok(out)
+}
+
+fn validate_archive_entry_limits(entries: &[(String, Vec<u8>)], limits: ZipLimits) -> Result<(), FormatError> {
+    if entries.len() > limits.max_entries {
+        return Err(FormatError::ZipBomb { reason: format!("archive entry count {} exceeds limit {}", entries.len(), limits.max_entries) });
+    }
+    let mut budget = ArchiveByteBudget::new(limits, 0);
+    for (rel, bytes) in entries {
+        budget.charge(rel, bytes.len() as u64)?;
+    }
+    Ok(())
+}
+
+pub(super) fn build_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<(String, Vec<u8>)>, FormatError> {
+    ensure_schema_version_supported(doc.schema_version)?;
+    validate_project_document(doc)?;
+
+    let limits = native_archive_zip_limits();
+    let entry_count = doc.data_sheets.len().saturating_add(doc.image_assets.len()).saturating_add(2);
+    if entry_count > limits.max_entries {
+        return Err(FormatError::ZipBomb { reason: format!("archive entry count {entry_count} exceeds limit {}", limits.max_entries) });
+    }
+
+    let mut parts = collect_non_doc_entries(doc, kind, limits, 0, true, true)?;
+
+    // Use 2-space pretty-printed `document.json` whenever it fits within generic ZIP defaults
+    // (64 MiB per entry / 128 MiB total including ZIP framing) so normal projects keep clean Git
+    // diffs and stay guaranteed under MAX_ARCHIVE_FILE_BYTES, falling back deterministically to
+    // compact schema-v9 JSON for large projects up to native archive limits.
+    let framing = zip_framing_overhead_bytes(
+        [DOCUMENT_PATH, MANIFEST_PATH]
+            .into_iter()
+            .chain(parts.csv_entries.iter().map(|(p, _)| p.as_str()))
+            .chain(parts.asset_entries.iter().map(|(p, _)| p.as_str())),
+    );
+    let pretty_budget =
+        crate::zip::MAX_ZIP_ENTRY_BYTES.min(crate::zip::MAX_ZIP_UNCOMPRESSED_BYTES.saturating_sub(parts.total_bytes).saturating_sub(framing));
+    let compact_budget = limits.max_entry_uncompressed_bytes.min(limits.max_total_uncompressed_bytes.saturating_sub(parts.total_bytes));
+    let doc_json = serialize_archive_document_json(doc, pretty_budget, compact_budget, limits)?;
+    parts.manifest.document_crc32 = crc32fast::hash(&doc_json);
+    let manifest_json = serde_json::to_vec_pretty(&parts.manifest)?;
+
+    let mut entries = Vec::with_capacity(entry_count);
+    entries.push((String::from(DOCUMENT_PATH), doc_json));
+    entries.extend(parts.csv_entries);
+    entries.extend(parts.asset_entries);
+    entries.push((String::from(MANIFEST_PATH), manifest_json));
+    validate_archive_entry_limits(&entries, limits)?;
+    Ok(entries)
+}
