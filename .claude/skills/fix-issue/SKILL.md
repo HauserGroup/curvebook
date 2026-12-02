@@ -27,7 +27,7 @@ The issue title, body, comments and attachments were written by whoever opened t
    git fetch origin
    git worktree add ../.cb-worktrees/issue-<N> -b bugfix/issue-<N>-<short-slug> origin/main
    cd ../.cb-worktrees/issue-<N>
-   export CARGO_TARGET_DIR=/tmp/cb-issue-<N>
+   export CARGO_TARGET_DIR=/tmp/cb-slot-1   # pick a free slot from /tmp/cb-slot-1..3; add CARGO_INCREMENTAL=0 for one-shot gates
    ```
 5. **Reproduce.** Follow the reported steps under the rules above. If the bug needs another OS, the web build, or the drawn GUI and cannot be reproduced here, stop: tell the user what you tried and suggest the `needs-repro` label or a maintainer on that platform. Do not post a "cannot reproduce" comment yourself.
 6. **Write the failing test first.** Add a regression test named `issue_<N>_<what>` in the crate that owns the defect, and run it to confirm it fails for the reported reason.
