@@ -4,10 +4,264 @@
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
-use crate::rust_lex::is_ident_byte;
-use crate::text_decode::unescape_html_attr;
+use crate::rust_lex::{RustLexer, is_ident_byte};
+use crate::text_decode::{decode_utf8_or_utf16, unescape_html_attr};
 
 pub(crate) const ZIP_CONTAINER_EXTS: &[&str] = &["zip", "curvebook", "cbtemplate", "prism", "pzf", "xlsx"];
+
+pub(crate) fn words_has(list: &str, needle: &str) -> bool {
+    !needle.is_empty() && list.split_ascii_whitespace().any(|w| w == needle)
+}
+
+pub(crate) fn norm_rel(path: &str) -> String {
+    let n = path.replace('\\', "/");
+    n.strip_prefix("./").unwrap_or(&n).to_owned()
+}
+
+pub(crate) fn skip_workspace_dir(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|s| matches!(s, "target" | "dist" | "corpus") || s.starts_with('.'))
+}
+
+pub(crate) fn walk_dist_files(dist_dir: &Path) -> Result<Vec<String>, String> {
+    if !dist_dir.exists() {
+        return Err(format!("dist directory `{}` does not exist", dist_dir.display()));
+    }
+    let mut rel_files = Vec::new();
+    collect_dist_files(dist_dir, dist_dir, &mut rel_files)?;
+    rel_files.sort();
+    Ok(rel_files)
+}
+
+pub(crate) fn has_common_binary_magic(bytes: &[u8]) -> bool {
+    const MAGICS: &[&[u8]] = &[
+        b"\x89PNG\r\n\x1a\n",
+        b"GIF8",
+        b"PK\x03\x04",
+        b"PK\x05\x06",
+        b"%PDF-",
+        b"\x00asm",
+        b"\x7FELF",
+        b"\x1F\x8B",
+        b"wOF2",
+        b"OTTO",
+        b"\x00\x01\x00\x00",
+        b"II*\x00",
+        b"MM\x00*",
+        b"\x00\x00\x00\x01Bud1",
+        b"icns",
+    ];
+    MAGICS.iter().any(|sig| bytes.starts_with(sig))
+}
+
+pub(crate) fn strip_nul_bytes_lossy(bytes: &[u8]) -> String {
+    let cleaned: Vec<u8> = bytes.iter().copied().filter(|&b| b != 0).collect();
+    String::from_utf8_lossy(&cleaned).into_owned()
+}
+
+pub(crate) fn decode_scannable_text(bytes: &[u8], strip_nul_on_fallback: bool, is_binary: impl FnOnce(&[u8]) -> bool) -> Option<String> {
+    if let Ok(Some(text)) = decode_utf8_or_utf16(bytes) {
+        return Some(text);
+    }
+    if is_binary(bytes) {
+        return None;
+    }
+    Some(if strip_nul_on_fallback { strip_nul_bytes_lossy(bytes) } else { String::from_utf8_lossy(bytes).into_owned() })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WordBoundary {
+    Any,
+    NonAlnum,
+    NonIdent,
+}
+
+pub(crate) fn boundary_ok(byte: Option<u8>, rule: WordBoundary) -> bool {
+    match (rule, byte) {
+        (WordBoundary::Any, _) | (_, None) => true,
+        (WordBoundary::NonAlnum, Some(b)) => !b.is_ascii_alphanumeric(),
+        (WordBoundary::NonIdent, Some(b)) => !is_ident_byte(b),
+    }
+}
+
+pub(crate) fn collect_bounded_spans(haystack: &str, needle: &str, left: WordBoundary, right: WordBoundary, out: &mut Vec<(usize, usize)>) {
+    let (bytes, mut start) = (haystack.as_bytes(), 0usize);
+    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(needle)) {
+        let (pos, end) = (start + rel, start + rel + needle.len());
+        if boundary_ok(pos.checked_sub(1).and_then(|i| bytes.get(i).copied()), left) && boundary_ok(bytes.get(end).copied(), right) {
+            out.push((pos, end));
+        }
+        start = pos + haystack.get(pos..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8);
+    }
+}
+
+pub(crate) fn contains_bounded_span(haystack: &str, needle: &str, left: WordBoundary, right: WordBoundary) -> bool {
+    let mut spans = Vec::new();
+    collect_bounded_spans(haystack, needle, left, right, &mut spans);
+    !spans.is_empty()
+}
+
+pub(crate) fn contains_ascii_word(haystack: &str, word: &str) -> bool {
+    contains_bounded_span(haystack, word, WordBoundary::NonAlnum, WordBoundary::NonAlnum)
+}
+
+pub(crate) struct PrefixedTokenRule {
+    pub(crate) prefixes: &'static [&'static str],
+    pub(crate) reject_hyphen_left: bool,
+    pub(crate) min_tail: usize,
+    pub(crate) allow_hyphen_in_tail: bool,
+    pub(crate) kind: &'static str,
+}
+
+pub(crate) fn match_prefixed_token_rules(line: &str, rules: &[PrefixedTokenRule]) -> Option<&'static str> {
+    let bytes = line.as_bytes();
+    for rule in rules {
+        for &prefix in rule.prefixes {
+            let mut start = 0usize;
+            while let Some(rel) = line.get(start..).and_then(|s| s.find(prefix)) {
+                let pos = start + rel;
+                let left_ok = pos == 0
+                    || (!bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_' && (!rule.reject_hyphen_left || bytes[pos - 1] != b'-'));
+                let tail_len = bytes[pos + prefix.len()..]
+                    .iter()
+                    .take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_' || (rule.allow_hyphen_in_tail && b == b'-'))
+                    .count();
+                if left_ok && tail_len >= rule.min_tail {
+                    return Some(rule.kind);
+                }
+                start = pos + 1;
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_rust_string_literals(src: &str) -> Vec<(usize, String)> {
+    let (mut lex, mut lits) = (RustLexer::new(src), Vec::new());
+    while !lex.is_eof() {
+        if lex.try_read_comment().is_some() || lex.try_skip_char_literal() {
+        } else if let Some(lit) = lex.try_read_raw_string().or_else(|| lex.try_read_quoted_string()) {
+            lits.push((lit.start_line, lit.text));
+        } else {
+            lex.advance_one();
+        }
+    }
+    lits
+}
+
+pub(crate) fn report_gate_result<T: Display>(ok_summary: impl FnOnce() -> String, err_heading: &str, findings: &[T]) -> Result<(), String> {
+    if findings.is_empty() {
+        println!("{}", ok_summary());
+        return Ok(());
+    }
+    Err(format_error_list(err_heading, findings))
+}
+
+// ---------- Shared Markdown fence & table helpers ----------
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct MarkdownFence(Option<char>);
+
+impl MarkdownFence {
+    pub(crate) const fn is_open(self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn update(&mut self, trimmed: &str) -> bool {
+        let Some(c) = trimmed.starts_with("```").then_some('`').or_else(|| trimmed.starts_with("~~~").then_some('~')) else {
+            return false;
+        };
+        match self.0 {
+            Some(active) if active == c => self.0 = None,
+            None => self.0 = Some(c),
+            _ => {}
+        }
+        true
+    }
+}
+
+pub(crate) fn iter_markdown_lines_outside_fences(md: &str) -> Vec<(usize, &str)> {
+    let (mut fence, mut out) = (MarkdownFence::default(), Vec::new());
+    for (idx, line) in md.lines().enumerate() {
+        let trimmed = line.trim();
+        if !fence.update(trimmed) && !fence.is_open() {
+            out.push((idx + 1, line));
+        }
+    }
+    out
+}
+
+pub(crate) fn is_md_table_row(trimmed: &str) -> bool {
+    trimmed.starts_with('|') && trimmed.len() > 1
+}
+
+pub(crate) fn split_md_table_cells(trimmed: &str) -> Vec<&str> {
+    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    inner.strip_suffix('|').unwrap_or(inner).split('|').collect()
+}
+
+pub(crate) fn is_md_table_separator(trimmed: &str) -> bool {
+    is_md_table_row(trimmed) && {
+        let cells = split_md_table_cells(trimmed);
+        !cells.is_empty()
+            && cells.iter().all(|c| {
+                let c = c.trim();
+                !c.is_empty() && c.contains('-') && c.bytes().all(|b| matches!(b, b'-' | b':' | b' '))
+            })
+    }
+}
+
+pub(crate) fn parse_md_first_cell(row: &str) -> Option<String> {
+    let (mut chars, mut cell) = (row.trim().strip_prefix('|')?.chars(), String::new());
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                if let Some(n) = chars.next() {
+                    cell.push(n);
+                }
+            }
+            '|' => break,
+            _ => cell.push(ch),
+        }
+    }
+    Some(cell.trim().to_owned())
+}
+
+pub(crate) struct MdTableRow<'a> {
+    pub(crate) line: usize,
+    pub(crate) raw: &'a str,
+}
+
+pub(crate) struct MdTable<'a> {
+    pub(crate) rows: Vec<MdTableRow<'a>>,
+}
+
+pub(crate) fn parse_md_tables(md: &str) -> Vec<MdTable<'_>> {
+    let lines: Vec<&str> = md.lines().collect();
+    let (mut tables, mut fence, mut idx) = (Vec::new(), MarkdownFence::default(), 0usize);
+    while let Some(&raw) = lines.get(idx) {
+        let t = raw.trim();
+        if fence.update(t) || fence.is_open() {
+            idx += 1;
+            continue;
+        }
+        if is_md_table_row(t) && lines.get(idx + 1).is_some_and(|n| is_md_table_separator(n.trim())) {
+            let mut rows = Vec::new();
+            idx += 2;
+            while let Some(&row_raw) = lines.get(idx) {
+                let rt = row_raw.trim();
+                if fence.update(rt) || !is_md_table_row(rt) {
+                    break;
+                }
+                rows.push(MdTableRow { line: idx + 1, raw: rt });
+                idx += 1;
+            }
+            tables.push(MdTable { rows });
+            continue;
+        }
+        idx += 1;
+    }
+    tables
+}
 
 pub(crate) fn is_regular_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())

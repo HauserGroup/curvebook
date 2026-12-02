@@ -9,7 +9,10 @@ use crate::brands::{
     ADAPTED_UPSTREAM_BRAND, BRANDS, PRE_RENAME_ASSET_BRANDS, detect_binary_asset_magic, is_attribution_or_notice_path, is_corpus_path,
     is_forbidden_bundled_dir, is_plan_prism_path, mask_attributed_upstream_url, scan_binary_or_svg_asset_metadata_checked,
 };
-use crate::scan_util::{ZIP_CONTAINER_EXTS, collect_dist_files, format_error_list, is_regular_file, looks_like_zip, lower_ext};
+use crate::scan_util::{
+    ZIP_CONTAINER_EXTS, contains_ascii_word, format_error_list, is_md_table_separator, is_regular_file, iter_markdown_lines_outside_fences,
+    looks_like_zip, lower_ext, split_md_table_cells, walk_dist_files, words_has,
+};
 use crate::zip_read::{ZipArchive, ZipLimits};
 
 const FONT_EXT: &str = "ttf otf ttc otc woff woff2 eot pfb pfa dfont sfnt bdf pcf fon fnt";
@@ -24,10 +27,6 @@ const ASSET_EXT: &str = "png jpg jpeg gif webp bmp tif tiff ico icns svg svgz av
 const ALLOWED_ASSET_LICENCES: &str = "MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC Zlib Unicode-3.0 CC0-1.0 LicenseRef-Public-Domain CC-BY-4.0 CC-BY-SA-4.0 OFL-1.1 Ubuntu-font-1.0 Bitstream-Vera";
 const ATTRIBUTION_REQUIRED_LICENCES: &[&str] = &["CC-BY-4.0", "CC-BY-SA-4.0"];
 const MAX_DIST_ASSET_BYTES: usize = 256 * 1024 * 1024;
-
-fn words_has(list: &str, needle: &str) -> bool {
-    !needle.is_empty() && list.split_ascii_whitespace().any(|w| w == needle)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AssetRow {
@@ -146,17 +145,18 @@ fn validate_licence_expression(raw: &str) -> Result<Vec<String>, String> {
 
 fn parse_attribution_table(md: &str, table_name: &str) -> Result<BTreeMap<String, AssetRow>, String> {
     let mut rows = BTreeMap::new();
-    for (idx, line) in md.lines().enumerate() {
-        let line_no = idx + 1;
-        let Some(cells): Option<Vec<&str>> =
-            line.trim().strip_prefix('|').and_then(|s| s.strip_suffix('|')).map(|i| i.split('|').map(str::trim).collect())
-        else {
+    for (line_no, line) in iter_markdown_lines_outside_fences(md) {
+        let trimmed = line.trim();
+        if !(trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() > 1) {
             continue;
-        };
-        let is_sep = !cells.is_empty() && cells.iter().all(|c| !c.is_empty() && c.bytes().all(|b| matches!(b, b'-' | b':' | b' ')));
+        }
+        if is_md_table_separator(trimmed) {
+            continue;
+        }
+        let cells: Vec<&str> = split_md_table_cells(trimmed).into_iter().map(str::trim).collect();
         let is_hdr =
             cells.first().is_some_and(|s| s.eq_ignore_ascii_case("asset")) && cells.get(3).is_some_and(|s| s.to_ascii_lowercase().contains("licen"));
-        if is_sep || is_hdr {
+        if is_hdr {
             continue;
         }
         let [asset_cell, author_cell, source_cell, licence_cell, ..] = cells.as_slice() else {
@@ -195,24 +195,12 @@ fn row_requires_attribution_entry(row: &AssetRow) -> bool {
     !row.author.to_ascii_lowercase().contains("curvebook") || row.licence_tokens.iter().any(|t| ATTRIBUTION_REQUIRED_LICENCES.contains(&t.as_str()))
 }
 
-fn has_ascii_word(lower: &str, word: &str) -> bool {
-    let (bytes, mut start) = (lower.as_bytes(), 0usize);
-    while let Some(rel) = lower.get(start..).and_then(|s| s.find(word)) {
-        let (pos, end) = (start + rel, start + rel + word.len());
-        if (pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric()) && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric()) {
-            return true;
-        }
-        start = pos + lower.get(pos..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8);
-    }
-    false
-}
-
 fn find_forbidden_provenance_brand(lower: &str) -> Option<&'static str> {
     BRANDS
         .split_ascii_whitespace()
         .chain(PRE_RENAME_ASSET_BRANDS.split_ascii_whitespace())
         .chain(PROVENANCE_SUITE_BRANDS.iter().copied())
-        .find(|b| has_ascii_word(lower, b))
+        .find(|b| contains_ascii_word(lower, b))
 }
 
 fn check_row_safety(row: &AssetRow) -> Result<(), String> {
@@ -334,7 +322,7 @@ fn check_document_prose(doc_name: &str, text: &str, allow_packaged: bool) -> Res
         if let Some(b) = find_forbidden_provenance_brand(&lower) {
             return Err(format!("{doc_name}:{}: references forbidden vendor or suite `{b}`", idx + 1));
         }
-        if check_vc && has_ascii_word(&lower, ADAPTED_UPSTREAM_BRAND) {
+        if check_vc && contains_ascii_word(&lower, ADAPTED_UPSTREAM_BRAND) {
             return Err(format!("{doc_name}:{}: references adapted source brand `{ADAPTED_UPSTREAM_BRAND}` outside ATTRIBUTION.md/NOTICE", idx + 1));
         }
     }
@@ -510,12 +498,7 @@ pub(crate) fn load_repo_asset_catalog(root: &Path) -> Result<RepoAssetCatalog, S
 }
 
 pub(crate) fn scan_dist_artefacts(catalog: &RepoAssetCatalog, dist_dir: &Path) -> Result<(usize, Vec<String>), String> {
-    if !dist_dir.exists() {
-        return Err(format!("dist directory `{}` does not exist", dist_dir.display()));
-    }
-    let mut rel_files = Vec::new();
-    collect_dist_files(dist_dir, dist_dir, &mut rel_files)?;
-    rel_files.sort();
+    let rel_files = walk_dist_files(dist_dir)?;
     let (mut checked, mut violations) = (0usize, Vec::new());
     for rel in rel_files {
         if is_corpus_path(&rel) {

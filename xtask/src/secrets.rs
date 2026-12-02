@@ -6,7 +6,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::rust_lex::{find_raw_string_span, skip_quoted_string_end};
-use crate::scan_util::{format_error_list, lower_ext};
+use crate::scan_util::{
+    PrefixedTokenRule, decode_scannable_text, has_common_binary_magic, lower_ext, match_prefixed_token_rules, report_gate_result, words_has,
+};
 
 const PEM_BEGIN_PREFIX: &str = concat!("-----", "BEGIN ");
 const PEM_PRIVATE_KEY_SUFFIX: &str = concat!("PRIVATE ", "KEY-----");
@@ -18,10 +20,6 @@ const EXACT_PLACEHOLDER_VALUES: &str =
     "example placeholder changeme replace_me replace-me redacted dummy sample not-set not_set unset none null true false empty todo fixme *** xxx";
 const PLACEHOLDER_WORDS: &str = "example placeholder changeme replace me your my redacted dummy sample not set unset none null empty todo fixme here value api key secret token password passwd xxx";
 const BINARY_EXTS: &str = "png jpg jpeg gif webp bmp ico icns cur pdf zip gz tgz zst xz tar ttf otf woff woff2 eot wasm exe dll so dylib a lib rlib rmeta pdb sqlite db bin wav mp3 mp4 ogg flac curvebook cbtemplate pzf";
-
-fn words_has(list: &str, needle: &str) -> bool {
-    !needle.is_empty() && list.split_ascii_whitespace().any(|w| w == needle)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretHit {
@@ -39,11 +37,11 @@ impl std::fmt::Display for SecretHit {
 pub fn run(root: &Path) -> Result<(), String> {
     let files = crate::repo_files(root)?;
     let hits = scan_repo(root, &files);
-    if hits.is_empty() {
-        println!("secrets: 0 secret/path findings across {} workspace files (tracked + untracked)", files.len());
-        return Ok(());
-    }
-    Err(format_error_list("potential secret or local home-path exposure(s) found", &hits))
+    report_gate_result(
+        || format!("secrets: 0 secret/path findings across {} workspace files (tracked + untracked)", files.len()),
+        "potential secret or local home-path exposure(s) found",
+        &hits,
+    )
 }
 
 pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
@@ -80,11 +78,11 @@ fn run_history(root: &Path) -> Result<(), String> {
     if !output.status.success() {
         return Err(format!("git log -p --unified=0 failed: {}", String::from_utf8_lossy(&output.stderr)));
     }
-    if hits.is_empty() {
-        println!("secrets: 0 secret/path findings across git commit history");
-        return Ok(());
-    }
-    Err(format_error_list("potential secret or local home-path exposure(s) found", &hits))
+    report_gate_result(
+        || String::from("secrets: 0 secret/path findings across git commit history"),
+        "potential secret or local home-path exposure(s) found",
+        &hits,
+    )
 }
 
 #[must_use]
@@ -95,32 +93,15 @@ pub fn scan_repo(root: &Path, files: &[String]) -> Vec<SecretHit> {
             hits.push(SecretHit { location: path.clone(), line: 1, kind: "unreadable file (cannot scan for secrets)" });
             continue;
         };
-        if let Ok(Some(text)) = crate::text_decode::decode_utf8_or_utf16(&bytes) {
+        if let Some(text) = decode_scannable_text(&bytes, true, |b| is_likely_binary_file(path, b)) {
             scan_text(path, &text, &mut hits);
-        } else if !is_likely_binary_file(path, &bytes) {
-            let cleaned: Vec<u8> = bytes.iter().copied().filter(|&b| b != 0).collect();
-            scan_text(path, &String::from_utf8_lossy(&cleaned), &mut hits);
         }
     }
     hits
 }
 
 fn is_likely_binary_file(path: &str, bytes: &[u8]) -> bool {
-    const MAGICS: &[&[u8]] = &[
-        b"\x89PNG\r\n\x1a\n",
-        b"GIF8",
-        b"PK\x03\x04",
-        b"PK\x05\x06",
-        b"%PDF-",
-        b"\x00asm",
-        b"\x7FELF",
-        b"\x1F\x8B",
-        b"wOF2",
-        b"OTTO",
-        b"\x00\x01\x00\x00",
-        b"icns",
-    ];
-    words_has(BINARY_EXTS, &lower_ext(path)) || MAGICS.iter().any(|sig| bytes.starts_with(sig))
+    words_has(BINARY_EXTS, &lower_ext(path)) || has_common_binary_magic(bytes)
 }
 
 struct DiffScanState {
@@ -283,38 +264,40 @@ fn contains_pem_private_key(line: &str) -> bool {
     false
 }
 
+const API_TOKEN_RULES: &[PrefixedTokenRule] = &[
+    PrefixedTokenRule { prefixes: &["sk-"], reject_hyphen_left: true, min_tail: 4, allow_hyphen_in_tail: true, kind: "API token (`sk-...`)" },
+    PrefixedTokenRule {
+        prefixes: &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"],
+        reject_hyphen_left: false,
+        min_tail: 6,
+        allow_hyphen_in_tail: false,
+        kind: "GitHub token (`gh*_...`)",
+    },
+    PrefixedTokenRule {
+        prefixes: &["github_pat_"],
+        reject_hyphen_left: false,
+        min_tail: 6,
+        allow_hyphen_in_tail: false,
+        kind: "GitHub fine-grained token (`github_pat_...`)",
+    },
+    PrefixedTokenRule { prefixes: &["AIza"], reject_hyphen_left: false, min_tail: 8, allow_hyphen_in_tail: true, kind: "Google API key (`AIza...`)" },
+    PrefixedTokenRule {
+        prefixes: &["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"],
+        reject_hyphen_left: true,
+        min_tail: 6,
+        allow_hyphen_in_tail: true,
+        kind: "Slack token (`xox...`)",
+    },
+];
+
 fn detect_api_token(line: &str) -> Option<&'static str> {
-    let is_dash = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
-    let is_und = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    if has_prefixed_token(line, "sk-", true, 4, is_dash) {
-        Some("API token (`sk-...`)")
-    } else if ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"].iter().any(|p| has_prefixed_token(line, p, false, 6, is_und)) {
-        Some("GitHub token (`gh*_...`)")
-    } else if has_prefixed_token(line, "github_pat_", false, 6, is_und) {
-        Some("GitHub fine-grained token (`github_pat_...`)")
+    if let Some(kind) = match_prefixed_token_rules(line, API_TOKEN_RULES) {
+        Some(kind)
     } else if has_aws_access_key(line) {
         Some("AWS access key (`AKIA...`/`ASIA...`)")
-    } else if has_prefixed_token(line, "AIza", false, 8, is_dash) {
-        Some("Google API key (`AIza...`)")
-    } else if ["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"].iter().any(|p| has_prefixed_token(line, p, true, 6, is_dash)) {
-        Some("Slack token (`xox...`)")
     } else {
         None
     }
-}
-
-fn has_prefixed_token(line: &str, prefix: &str, reject_hyphen_left: bool, min_tail: usize, pred: fn(u8) -> bool) -> bool {
-    let (bytes, mut start) = (line.as_bytes(), 0usize);
-    while let Some(rel) = line.get(start..).and_then(|s| s.find(prefix)) {
-        let pos = start + rel;
-        let left_ok =
-            pos == 0 || (!bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_' && (!reject_hyphen_left || bytes[pos - 1] != b'-'));
-        if left_ok && bytes[pos + prefix.len()..].iter().take_while(|&&b| pred(b)).count() >= min_tail {
-            return true;
-        }
-        start = pos + 1;
-    }
-    false
 }
 
 fn has_aws_access_key(line: &str) -> bool {

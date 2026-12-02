@@ -7,7 +7,10 @@ use std::fs;
 use std::path::Path;
 
 use crate::rust_lex::{blank_comments_and_literals_both, count_newlines, find_fn_body_braces, find_matching_delim, is_ident_byte};
-use crate::scan_util::{format_error_list, has_ext_ci, is_real_dir, read_dir_paths_sorted, rel_slash_lossy, walk_file_paths};
+use crate::scan_util::{
+    MarkdownFence, format_error_list, has_ext_ci, is_md_table_row, is_md_table_separator, is_real_dir, iter_markdown_lines_outside_fences,
+    parse_md_first_cell, parse_md_tables, read_dir_paths_sorted, rel_slash_lossy, split_md_table_cells, walk_file_paths,
+};
 
 const STATUS_REL: &str = "docs/STATUS.md";
 const ROADMAP_REL: &str = "docs/ROADMAP.md";
@@ -204,14 +207,12 @@ fn can_start_item_before(prefix: &str) -> bool {
 
 #[must_use]
 pub fn check_ui_parity_evidence(path: &str, md: &str, known_tests: Option<&WorkspaceTests>) -> Vec<EvidenceViolation> {
-    let (mut violations, mut fence) = (Vec::new(), None);
-    for (idx, line) in md.lines().enumerate() {
+    let mut violations = Vec::new();
+    for (line_no, line) in iter_markdown_lines_outside_fences(md) {
         let t = line.trim();
-        if !update_fence(t, &mut fence)
-            && fence.is_none()
-            && is_checked_markdown_item(t)
+        if is_checked_markdown_item(t)
             && !line.to_ascii_lowercase().contains(AGENT_HARNESS_TAG)
-            && let Some(v) = validate_human_evidence(path, idx + 1, line, known_tests)
+            && let Some(v) = validate_human_evidence(path, line_no, line, known_tests)
         {
             violations.push(v);
         }
@@ -226,10 +227,11 @@ pub fn check_gui_workflows_human_path_with_completion(
     known_tests: Option<&WorkspaceTests>,
     complete_wfs: Option<&BTreeSet<u8>>,
 ) -> Vec<EvidenceViolation> {
-    let (mut violations, mut fence, mut in_sec, mut human_col, mut saw_sep, mut verified) = (Vec::new(), None, false, None::<usize>, false, false);
+    let (mut violations, mut fence, mut in_sec, mut human_col, mut saw_sep, mut verified) =
+        (Vec::new(), MarkdownFence::default(), false, None::<usize>, false, false);
     for (idx, line) in md.lines().enumerate() {
         let trimmed = line.trim();
-        if update_fence(trimmed, &mut fence) || fence.is_some() {
+        if fence.update(trimmed) || fence.is_open() {
             continue;
         }
         if trimmed.to_ascii_lowercase().starts_with("### 6.2") {
@@ -240,19 +242,19 @@ pub fn check_gui_workflows_human_path_with_completion(
             (in_sec, human_col, saw_sep) = (false, None, false);
             continue;
         }
-        if !in_sec || !is_table_row(trimmed) {
+        if !in_sec || !is_md_table_row(trimmed) {
             if human_col.is_some() && !trimmed.is_empty() {
                 (human_col, saw_sep) = (None, false);
             }
             continue;
         }
-        let cells = split_table_cells(trimmed);
+        let cells = split_md_table_cells(trimmed);
         let Some(col) = human_col else {
             human_col = cells.iter().position(|c| c.trim().trim_matches(['*', '_', '`', ' ']).eq_ignore_ascii_case("human path"));
             (saw_sep, verified) = (false, verified | human_col.is_some());
             continue;
         };
-        if !saw_sep && is_table_separator(trimmed) {
+        if !saw_sep && is_md_table_separator(trimmed) {
             saw_sep = true;
             continue;
         }
@@ -273,20 +275,10 @@ pub fn check_gui_workflows_human_path_with_completion(
     violations
 }
 
-fn update_fence(trimmed: &str, fence: &mut Option<char>) -> bool {
-    let Some(c) = trimmed.starts_with("```").then_some('`').or_else(|| trimmed.starts_with("~~~").then_some('~')) else { return false };
-    match *fence {
-        Some(a) if a == c => *fence = None,
-        None => *fence = Some(c),
-        _ => {}
-    }
-    true
-}
-
 fn is_checked_markdown_item(trimmed: &str) -> bool {
     let is_box = |s: &str| matches!(s, "[x]" | "[X]") || s.starts_with("[x] ") || s.starts_with("[X] ");
-    if is_table_row(trimmed) {
-        return split_table_cells(trimmed).into_iter().any(|c| is_box(c.trim()));
+    if is_md_table_row(trimmed) {
+        return split_md_table_cells(trimmed).into_iter().any(|c| is_box(c.trim()));
     }
     ["- ", "* ", "+ "]
         .iter()
@@ -296,11 +288,6 @@ fn is_checked_markdown_item(trimmed: &str) -> bool {
             (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then(|| r.strip_prefix(' ').map(str::trim_start)).flatten()
         })
         .is_some_and(is_box)
-}
-
-fn split_table_cells(trimmed: &str) -> Vec<&str> {
-    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    inner.strip_suffix('|').unwrap_or(inner).split('|').collect()
 }
 
 fn human_path_requires_evidence(cell: &str) -> bool {
@@ -357,21 +344,17 @@ pub fn count_backed_backend_workflows(known_tests: &WorkspaceTests) -> (usize, u
 #[must_use]
 pub fn check_backend_workflow_telemetry(path: &str, ui_md: &str, known_tests: &WorkspaceTests) -> (BackendWorkflowTelemetry, Vec<EvidenceViolation>) {
     let (legacy_backed, egui_backed) = count_backed_backend_workflows(known_tests);
-    let (mut violations, mut fence, mut legacy_claims, mut egui_claims) = (Vec::new(), None, Vec::new(), Vec::new());
-    for (idx, line) in ui_md.lines().enumerate() {
+    let (mut violations, mut legacy_claims, mut egui_claims) = (Vec::new(), Vec::new(), Vec::new());
+    for (line_no, line) in iter_markdown_lines_outside_fences(ui_md) {
         let t = line.trim();
-        if update_fence(t, &mut fence)
-            || fence.is_some()
-            || !(t.starts_with("- [x]") || t.starts_with("- [X]") || t.starts_with("- [ ]"))
-            || t.to_ascii_lowercase().contains(AGENT_HARNESS_TAG)
-        {
+        if !(t.starts_with("- [x]") || t.starts_with("- [X]") || t.starts_with("- [ ]")) || t.to_ascii_lowercase().contains(AGENT_HARNESS_TAG) {
             continue;
         }
         for (num, den, backend) in parse_workflow_fractions(&t.to_ascii_lowercase()) {
             if den == TOTAL_WORKFLOWS {
                 match backend {
-                    Some("legacy") => legacy_claims.push((idx + 1, num)),
-                    Some("egui") => egui_claims.push((idx + 1, num)),
+                    Some("legacy") => legacy_claims.push((line_no, num)),
+                    Some("egui") => egui_claims.push((line_no, num)),
                     _ => {}
                 }
             }
@@ -757,10 +740,10 @@ fn validate_section62_completion_counts(
 
 #[must_use]
 pub fn check_ui_parity_five_stage_claims(path: &str, ui_md: &str, complete_wfs: &BTreeSet<u8>) -> Vec<EvidenceViolation> {
-    let (mut violations, mut fence) = (Vec::new(), None);
-    for (idx, line) in ui_md.lines().enumerate() {
+    let mut violations = Vec::new();
+    for (line_no, line) in iter_markdown_lines_outside_fences(ui_md) {
         let (t, lower) = (line.trim(), line.trim().to_ascii_lowercase());
-        if update_fence(t, &mut fence) || fence.is_some() || !is_checked_markdown_item(t) || lower.contains(AGENT_HARNESS_TAG) {
+        if !is_checked_markdown_item(t) || lower.contains(AGENT_HARNESS_TAG) {
             continue;
         }
         let (cf, fsf) = (parse_labeled_fraction(&lower, "complete"), parse_labeled_fraction(&lower, "five-stage"));
@@ -781,7 +764,7 @@ pub fn check_ui_parity_five_stage_claims(path: &str, ui_md: &str, complete_wfs: 
             push_ev(
                 &mut violations,
                 path,
-                idx + 1,
+                line_no,
                 format!(
                     "checked `[x]` item claims five-stage completion beyond counted `WorkflowRun` tests (`{actual}/{expected_m}` complete in `WF-{start:02}`..`WF-{end:02}`)"
                 ),
@@ -793,65 +776,20 @@ pub fn check_ui_parity_five_stage_claims(path: &str, ui_md: &str, complete_wfs: 
 
 #[must_use]
 pub fn check_markdown_tables(path: &str, md: &str) -> (usize, Vec<DuplicateKey>) {
-    let lines: Vec<&str> = md.lines().collect();
-    let (mut tables, mut dups, mut seen, mut fence, mut in_table, mut idx) = (0usize, Vec::new(), BTreeSet::new(), false, false, 0usize);
-    while let Some(&raw) = lines.get(idx) {
-        let t = raw.trim();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            (fence, in_table) = (!fence, false);
-            seen.clear();
-        } else if !fence && !in_table {
-            if is_table_row(t) && lines.get(idx + 1).is_some_and(|n| is_table_separator(n.trim())) {
-                (tables, in_table) = (tables + 1, true);
-                seen.clear();
-                idx += 2;
-                continue;
-            }
-        } else if !fence {
-            if is_table_row(t) {
-                if let Some(col1) = parse_first_cell(t) {
-                    let norm = normalize_key(&col1);
-                    if !norm.is_empty() && !seen.insert(norm) {
-                        dups.push(DuplicateKey { path: path.to_owned(), line: idx + 1, key: col1 });
-                    }
-                }
-            } else {
-                (in_table, ()) = (false, seen.clear());
-            }
-        }
-        idx += 1;
-    }
-    (tables, dups)
-}
-
-fn is_table_row(t: &str) -> bool {
-    t.starts_with('|') && t.len() > 1
-}
-fn is_table_separator(t: &str) -> bool {
-    is_table_row(t) && {
-        let cells = split_table_cells(t);
-        !cells.is_empty()
-            && cells.iter().all(|c| {
-                let c = c.trim();
-                !c.is_empty() && c.contains('-') && c.bytes().all(|b| matches!(b, b'-' | b':' | b' '))
-            })
-    }
-}
-
-fn parse_first_cell(row: &str) -> Option<String> {
-    let (mut chars, mut cell) = (row.trim().strip_prefix('|')?.chars(), String::new());
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\\' => {
-                if let Some(n) = chars.next() {
-                    cell.push(n);
+    let tables = parse_md_tables(md);
+    let mut dups = Vec::new();
+    for table in &tables {
+        let mut seen = BTreeSet::new();
+        for row in &table.rows {
+            if let Some(col1) = parse_md_first_cell(row.raw) {
+                let norm = normalize_key(&col1);
+                if !norm.is_empty() && !seen.insert(norm) {
+                    dups.push(DuplicateKey { path: path.to_owned(), line: row.line, key: col1 });
                 }
             }
-            '|' => break,
-            _ => cell.push(ch),
         }
     }
-    Some(cell.trim().to_owned())
+    (tables.len(), dups)
 }
 
 fn normalize_key(raw: &str) -> String {
@@ -911,10 +849,10 @@ pub fn check_live_status_metrics(root: &Path, status_md: &str) -> Vec<EvidenceVi
     let (mut saw_engine, mut saw_ui, mut saw_plat) = (false, false, false);
     for (idx, raw) in status_md.lines().enumerate() {
         let t = raw.trim();
-        if !is_table_row(t) || is_table_separator(t) {
+        if !is_md_table_row(t) || is_md_table_separator(t) {
             continue;
         }
-        let Some(col1) = parse_first_cell(t) else { continue };
+        let Some(col1) = parse_md_first_cell(t) else { continue };
         let norm = normalize_key(&col1).replace('`', "");
         if norm == "engine command registry" {
             saw_engine = true;

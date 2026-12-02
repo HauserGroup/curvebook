@@ -10,8 +10,8 @@ use flate2::read::{GzDecoder, ZlibDecoder};
 
 use crate::rust_lex::{ExtractedLiteral, RustLexer, count_newlines};
 use crate::scan_util::{
-    TomlEntry, ZIP_CONTAINER_EXTS, collect_dist_files, extract_html_tag_name, find_html_comment_end, find_html_raw_close_tag_start,
-    find_html_tag_close, looks_like_zip, lower_ext, parse_html_tag_attributes, parse_toml_entries,
+    TomlEntry, ZIP_CONTAINER_EXTS, extract_html_tag_name, find_html_comment_end, find_html_raw_close_tag_start, find_html_tag_close, looks_like_zip,
+    lower_ext, norm_rel, parse_html_tag_attributes, parse_toml_entries, report_gate_result, walk_dist_files, words_has,
 };
 use crate::text_decode::{decode_utf8_or_utf16, decode_utf16, decode_xml_html_entities};
 use crate::zip_read::{ZipArchive, ZipLimits};
@@ -28,7 +28,7 @@ const ALLOW_MARKER: &str = "brand-ok";
 const SELF_SCANNER_PATHS: &str = "xtask/src/brands.rs xtask/src/cleanroom.rs xtask/src/assets.rs xtask/src/bundle.rs xtask/src/layers.rs";
 const ROADMAP_R24_ANCHOR: &str = "r24-clean-room-prism--pzfx-project-import-with-authoritative-cell-budget";
 const PLAN_PRISM_SCOPE: &str = "plan/prism";
-const INTEROP_CORPUS_ALLOWLIST_FILE: &str = "xtask/src/interop_corpus.rs";
+const INTEROP_CORPUS_ALLOWLIST_FILE: &str = "xtask/src/interop_corpus/mod.rs";
 const INTEROP_CORPUS_DEFAULT_DIR: &str = "corpus/third-party-prism";
 const PZFX_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/pzfx/export.rs";
 const PZFX_VENDOR_ROOT_ELEMENT: &str = "GraphPadPrismFile";
@@ -47,15 +47,17 @@ const MAX_DIST_FILE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_GZIP_INFLATE_BYTES: usize = 1_048_576;
 const MAX_SVG_DATA_URI_DEPTH: usize = 4;
 
-fn words_has(list: &str, needle: &str) -> bool {
-    !needle.is_empty() && list.split_ascii_whitespace().any(|w| w == needle)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BrandHit {
     pub path: String,
     pub line: usize,
     pub brand: &'static str,
+}
+
+impl std::fmt::Display for BrandHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}: `{}`", self.path, self.line, self.brand)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -71,20 +73,19 @@ pub fn run(root: &Path) -> Result<(), String> {
         hits.extend(dh);
         s
     });
-    if hits.is_empty() {
-        match dist_stats {
-            Some(s) => println!(
+    report_gate_result(
+        || match dist_stats {
+            Some(s) => format!(
                 "brands: 0 unapproved brand or suite mentions across {} tracked files and {} dist/ files ({} archive entries)",
                 files.len(),
                 s.files,
                 s.archive_entries
             ),
-            None => println!("brands: 0 unapproved brand or suite mentions across {} tracked files", files.len()),
-        }
-        return Ok(());
-    }
-    let lines: Vec<String> = hits.iter().map(|h| format!("{}:{}: `{}`", h.path, h.line, h.brand)).collect();
-    Err(format!("{} unapproved brand/suite mention(s):\n  {}", hits.len(), lines.join("\n  ")))
+            None => format!("brands: 0 unapproved brand or suite mentions across {} tracked files", files.len()),
+        },
+        "unapproved brand/suite mention(s)",
+        &hits,
+    )
 }
 
 pub fn scan_repo_checked(root: &Path, files: &[String]) -> Result<Vec<BrandHit>, String> {
@@ -121,10 +122,6 @@ pub fn scan_repo_checked(root: &Path, files: &[String]) -> Result<Vec<BrandHit>,
     Ok(hits)
 }
 
-fn norm_rel(path: &str) -> String {
-    let n = path.replace('\\', "/");
-    n.strip_prefix("./").unwrap_or(&n).to_owned()
-}
 fn path_contains_dir(t: &str, dir: &str) -> bool {
     t == dir || t.starts_with(&format!("{dir}/")) || t.contains(&format!("/{dir}/")) || t.ends_with(&format!("/{dir}"))
 }
@@ -134,6 +131,7 @@ pub(crate) fn is_plan_prism_path(path: &str) -> bool {
 pub(crate) fn is_corpus_path(path: &str) -> bool {
     path_contains_dir(&norm_rel(path), "corpus")
 }
+#[cfg(feature = "interop-corpus")]
 pub(crate) fn contains_vendor_brand_word(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     BRANDS.split_ascii_whitespace().any(|brand| {
@@ -1327,7 +1325,7 @@ fn is_canonical_format_rust_ident(path: &str, ident: &str) -> bool {
     const REQUIRED: &str = "zip pzfx bytes import export open report manifest file path sess host res sum opened inspect container archive cleanroom synthetic merge budget json csv bad nan legacy renamed tpl batch huge test c_prism";
     if path.starts_with("crates/ui-egui/src/")
         || (!["crates/format/", "crates/engine/", "crates/mcp/", "apps/"].iter().any(|p| path.starts_with(p))
-            && path != INTEROP_CORPUS_ALLOWLIST_FILE)
+            && !path.starts_with("xtask/src/interop_corpus/"))
     {
         return false;
     }
@@ -2185,12 +2183,7 @@ fn scan_dir_files(
     include_adapted: bool,
     check_forbidden: bool,
 ) -> Result<(DistScanStats, Vec<BrandHit>), String> {
-    if !dir.exists() {
-        return Err(format!("directory `{}` does not exist", dir.display()));
-    }
-    let mut files = Vec::new();
-    collect_dist_files(dir, dir, &mut files)?;
-    files.sort();
+    let files = walk_dist_files(dir)?;
     let (mut stats, mut hits) = (DistScanStats { files: files.len(), archive_entries: 0 }, Vec::new());
     for rel in files {
         let display = display_prefix.map_or_else(|| rel.clone(), |p| format!("{p}/{rel}"));
@@ -2434,12 +2427,12 @@ mod tests {
     fn interop_corpus_allowlist_and_corpus_bundle_gate() {
         let mut ok_hits = Vec::new();
         super::scan_file_checked(
-            "xtask/src/interop_corpus.rs",
+            "xtask/src/interop_corpus/mod.rs",
             "pub(crate) const DEFAULT_CORPUS_DIR: &str = \"corpus/third-party-prism\";\n",
             &mut ok_hits,
         )
         .unwrap();
-        assert!(ok_hits.is_empty(), "exact default corpus dir constant must be allowed in interop_corpus.rs: {ok_hits:?}");
+        assert!(ok_hits.is_empty(), "exact default corpus dir constant must be allowed in interop_corpus/mod.rs: {ok_hits:?}");
 
         let mut other_file_hits = Vec::new();
         super::scan_file_checked("xtask/src/other.rs", "const DIR: &str = \"corpus/third-party-prism\";\n", &mut other_file_hits).unwrap();
@@ -2447,12 +2440,12 @@ mod tests {
 
         let mut extra_hits = Vec::new();
         super::scan_file_checked(
-            "xtask/src/interop_corpus.rs",
+            "xtask/src/interop_corpus/mod.rs",
             "const BAD1: &str = \"corpus/third-party-prism/sub\";\nconst BAD2: &str = \"Prism\";\n",
             &mut extra_hits,
         )
         .unwrap();
-        assert_eq!(extra_hits.len(), 2, "non-exact tokens in interop_corpus.rs must still fail: {extra_hits:?}");
+        assert_eq!(extra_hits.len(), 2, "non-exact tokens in interop_corpus/mod.rs must still fail: {extra_hits:?}");
 
         assert!(super::is_corpus_path("corpus"));
         assert!(super::is_corpus_path("corpus/sample.pzfx"));

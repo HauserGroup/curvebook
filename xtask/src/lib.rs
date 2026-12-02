@@ -17,6 +17,7 @@ mod design_tokens;
 #[cfg(feature = "docs-site")]
 mod docs_site;
 mod ico;
+#[cfg(feature = "interop-corpus")]
 pub mod interop_corpus;
 mod layers;
 mod licenses;
@@ -76,7 +77,7 @@ commands:
                         copy only the published Pages site files into <dir> (or list / verify them)
   corpus [--fetch]      run offline corpus & NIST StRD suites (optionally fetch corpus/nist-strd)
   interop-corpus [--strict] [--observe] [--corpus <dir>] [--ledger-dir <dir>] [--structural-only]
-                        verify & observe external .pzfx/.prism interop corpus (aggregate stats only)
+                        verify & observe external .pzfx/.prism interop corpus (aggregate stats only; requires `--features interop-corpus`)
   coverage [-p <crate>] write a local cargo-llvm-cov lcov + HTML report (diagnostic; no threshold)
   bundle                build release binaries and assemble dist/CurveBook.app
   msix --arch <arch> --package-version <A.B.C.0>  package Windows binaries for Microsoft Store
@@ -131,7 +132,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "docs-site" => cmd_docs_site(&root, rest),
         "pages-stage" => pages_site::run(&root, rest),
         "corpus" => corpus::run(&root, rest),
-        "interop-corpus" => interop_corpus::run(&root, rest),
+        "interop-corpus" => cmd_interop_corpus(&root, rest),
         "coverage" => coverage::run(&root, rest),
         "bundle" => bundle::run(&root),
         "msix" => msix::run(&root, rest),
@@ -160,6 +161,18 @@ fn cmd_docs_site(root: &Path, rest: &[String]) -> Result<(), String> {
 #[cfg(not(feature = "docs-site"))]
 fn cmd_docs_site(_root: &Path, _rest: &[String]) -> Result<(), String> {
     Err(String::from("`docs-site` requires `--features docs-site` (for example `cargo run -p xtask --features docs-site -- docs-site`)"))
+}
+
+#[cfg(feature = "interop-corpus")]
+fn cmd_interop_corpus(root: &Path, rest: &[String]) -> Result<(), String> {
+    interop_corpus::run(root, rest)
+}
+
+#[cfg(not(feature = "interop-corpus"))]
+fn cmd_interop_corpus(_root: &Path, _rest: &[String]) -> Result<(), String> {
+    Err(String::from(
+        "`interop-corpus` requires `--features interop-corpus` (for example `cargo run -p xtask --features interop-corpus -- interop-corpus`)",
+    ))
 }
 
 pub(crate) fn resolve_target_dir_from_env(root: &Path) -> PathBuf {

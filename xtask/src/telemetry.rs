@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::rust_lex::{
-    CfgTestSubmoduleCache, RustLexer, StrippedRust, find_fn_body_braces, find_matching_delim, is_ident_byte,
-    strip_non_prod_rust_both as strip_non_prod_rust,
+    CfgTestSubmoduleCache, StrippedRust, find_fn_body_braces, find_matching_delim, is_ident_byte, strip_non_prod_rust_both as strip_non_prod_rust,
 };
 use crate::scan_util::{
-    TomlEntry, TomlVal, format_error_list, has_ext_ci, is_real_dir, lower_ext, next_ident_pattern_match, parse_toml_entries, rel_slash_lossy,
-    strip_hash_comment, unquote_scalar, walk_file_paths, walk_rel_files,
+    TomlEntry, TomlVal, WordBoundary, contains_bounded_span, decode_scannable_text, extract_rust_string_literals, has_common_binary_magic,
+    has_ext_ci, is_real_dir, lower_ext, next_ident_pattern_match, parse_toml_entries, rel_slash_lossy, report_gate_result, skip_workspace_dir,
+    strip_hash_comment, unquote_scalar, walk_file_paths, walk_rel_files, words_has,
 };
 
 const ALLOWED_LOOPBACK_NET_FILES: &[&str] = &["crates/ui-egui/src/control_io.rs", "crates/mcp/src/tools.rs", "apps/curvebook/src/main.rs"];
@@ -38,10 +38,6 @@ fn push_v(out: &mut Vec<TelemetryViolation>, check: u8, path: &str, line: usize,
     out.push(TelemetryViolation { check, path: path.to_owned(), line, detail: detail.into() });
 }
 
-fn words_has(list: &str, needle: &str) -> bool {
-    list.split_ascii_whitespace().any(|w| w == needle)
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TelemetryStats {
     pub manifests: usize,
@@ -56,14 +52,16 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         return Err(format!("usage: cargo xtask telemetry (unexpected args: `{}`)", args.join(" ")));
     }
     let (stats, violations) = run_checks(root)?;
-    if violations.is_empty() {
-        println!(
-            "telemetry: 0 violations across checks 1-4 ({} manifests, {} locked packages, {} Rust sources, {} workflow/packaging files, {} workflows)",
-            stats.manifests, stats.lock_packages, stats.rust_sources, stats.web_and_workflow_files, stats.workflows
-        );
-        return Ok(());
-    }
-    Err(format_error_list("zero-telemetry violation(s) found", &violations))
+    report_gate_result(
+        || {
+            format!(
+                "telemetry: 0 violations across checks 1-4 ({} manifests, {} locked packages, {} Rust sources, {} workflow/packaging files, {} workflows)",
+                stats.manifests, stats.lock_packages, stats.rust_sources, stats.web_and_workflow_files, stats.workflows
+            )
+        },
+        "zero-telemetry violation(s) found",
+        &violations,
+    )
 }
 
 pub fn run_checks(root: &Path) -> Result<(TelemetryStats, Vec<TelemetryViolation>), String> {
@@ -323,19 +321,6 @@ fn scan_rust_file_network(rel: &str, stripped: &StrippedRust, violations: &mut V
     } else {
         check_allowlisted_net_file(rel, stripped, &scoped_hits, violations);
     }
-}
-
-fn extract_rust_string_literals(src: &str) -> Vec<(usize, String)> {
-    let (mut lex, mut lits) = (RustLexer::new(src), Vec::new());
-    while !lex.is_eof() {
-        if lex.try_read_comment().is_some() || lex.try_skip_char_literal() {
-        } else if let Some(lit) = lex.try_read_raw_string().or_else(|| lex.try_read_quoted_string()) {
-            lits.push((lit.start_line, lit.text));
-        } else {
-            lex.advance_one();
-        }
-    }
-    lits
 }
 
 fn check_allowlisted_net_file(rel: &str, stripped: &StrippedRust, scoped_hits: &[TelemetryViolation], violations: &mut Vec<TelemetryViolation>) {
@@ -685,10 +670,6 @@ fn scan_code_patterns_with_lines(
     }
 }
 
-fn skip_workspace_dir(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|s| matches!(s, "target" | "dist" | "corpus") || s.starts_with('.'))
-}
-
 // ---------- Check 3: Workflow & packaging telemetry / browser network APIs ----------
 
 fn check_web_and_workflow_telemetry(root: &Path, violations: &mut Vec<TelemetryViolation>) -> Result<usize, String> {
@@ -708,10 +689,8 @@ fn check_web_and_workflow_telemetry(root: &Path, violations: &mut Vec<TelemetryV
     let mut scanned = 0usize;
     for rel in &targets {
         let bytes = std::fs::read(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
-        let text = match crate::text_decode::decode_utf8_or_utf16(&bytes) {
-            Ok(Some(d)) => d,
-            _ if is_binary_web_asset_blob(rel, &bytes) => continue,
-            _ => String::from_utf8_lossy(&bytes).into_owned(),
+        let Some(text) = decode_scannable_text(&bytes, false, |b| is_binary_web_asset_blob(rel, b)) else {
+            continue;
         };
         scanned += 1;
         scan_text_for_web_telemetry(rel, &text, violations);
@@ -721,20 +700,7 @@ fn check_web_and_workflow_telemetry(root: &Path, violations: &mut Vec<TelemetryV
 
 fn is_binary_web_asset_blob(rel: &str, bytes: &[u8]) -> bool {
     const EXTS: &str = "png jpg jpeg gif webp ico icns ttf otf woff woff2 wasm zip pdf tiff tif";
-    words_has(EXTS, &lower_ext(rel))
-        || [
-            &b"\x89PNG\r\n\x1a\n"[..],
-            b"PK\x03\x04",
-            b"\x00asm",
-            b"wOF2",
-            b"OTTO",
-            b"\x00\x01\x00\x00",
-            b"II*\x00",
-            b"MM\x00*",
-            b"\x00\x00\x00\x01Bud1",
-        ]
-        .iter()
-        .any(|s| bytes.starts_with(s))
+    words_has(EXTS, &lower_ext(rel)) || has_common_binary_magic(bytes)
 }
 
 fn scan_text_for_web_telemetry(rel: &str, text: &str, violations: &mut Vec<TelemetryViolation>) {
@@ -753,17 +719,8 @@ fn scan_text_for_web_telemetry(rel: &str, text: &str, violations: &mut Vec<Telem
 }
 
 fn contains_telemetry_term(lower_line: &str, term: &str) -> bool {
-    let (bytes, mut start) = (lower_line.as_bytes(), 0usize);
-    while let Some(rel) = lower_line.get(start..).and_then(|s| s.find(term)) {
-        let (pos, end) = (start + rel, start + rel + term.len());
-        if (pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric())
-            && (!term.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric) || end == bytes.len() || !bytes[end].is_ascii_alphanumeric())
-        {
-            return true;
-        }
-        start = pos + lower_line.get(pos..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8);
-    }
-    false
+    let right = if term.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric) { WordBoundary::NonAlnum } else { WordBoundary::Any };
+    contains_bounded_span(lower_line, term, WordBoundary::NonAlnum, right)
 }
 
 fn contains_browser_fetch_call(lower_line: &str) -> bool {

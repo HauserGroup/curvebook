@@ -4,6 +4,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::scan_util::iter_markdown_lines_outside_fences;
+
 const ROADMAP_REL: &str = "docs/ROADMAP.md";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,17 +54,9 @@ fn distinct_roadmap_items(items: &[PendingItem]) -> usize {
 pub fn collect_pending(md: &str) -> Vec<PendingItem> {
     let mut out = Vec::new();
     let mut active_id: Option<String> = None;
-    let mut in_fence = false;
 
-    for (idx, line) in md.lines().enumerate() {
+    for (line_no, line) in iter_markdown_lines_outside_fences(md) {
         let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
         if let Some(heading) = trimmed.strip_prefix("### ") {
             active_id = extract_roadmap_id(heading).map(str::to_owned);
             continue;
@@ -75,7 +69,7 @@ pub fn collect_pending(md: &str) -> Vec<PendingItem> {
             let text = rest.trim();
             if !text.is_empty() {
                 let item_id = active_id.clone().unwrap_or_else(|| String::from("unscoped"));
-                out.push(PendingItem { item_id, line: idx + 1, text: text.to_owned() });
+                out.push(PendingItem { item_id, line: line_no, text: text.to_owned() });
             }
         }
     }
