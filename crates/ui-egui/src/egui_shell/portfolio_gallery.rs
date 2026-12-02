@@ -328,7 +328,7 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
     let locale = app.locale.as_str();
     let gap = tokens.metrics.space_xs + 1.0;
 
-    let heading = tr_or_fallback(locale, "w5.gallery.title", "Portfolio Gallery");
+    let heading = tr_or_fallback(locale, "w5.gallery.title", "Sheet Gallery");
     let heading_w = egui::WidgetText::from(RichText::new(heading).strong())
         .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
         .size()
