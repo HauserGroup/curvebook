@@ -103,7 +103,7 @@ Recovery journal details:
   - It preserves replicate, `MeanSd`/`MeanSem`, and parametric summary modes, and the Column asymmetric and quartile summary modes.
   - It also preserves rich text, the Unicode mapping of Symbol-font characters, row, column, and subcolumn titles, display decimals, `Excluded="1"` masks, floating notes, and info sheets, whether top-level or per table.
   - Legacy binary `.pzf` files are not supported. This includes `PCFF`-prefixed binary files that carry a `.pzfx` extension (observed in about 15–18% of public `.pzfx`-named files). These files fail with an error before XML decoding starts. Re-save them as XML `.pzfx` or `.prism` files before opening them.
-- **`.prism` files (`table.importPrism`; data-only export via File › Export › .prism file):**
+- **`.prism` files** (`table.importPrism`; data-only export via **File › Export › .prism file**):
   - CurveBook imports all eight table archetypes, together with info sheets, from the ID-indexed headerless CSVs. Table import covers generated X sequences, replicate, summary, and offset modes, subcolumn titles, decimals, exclusions, and rich text.
   - **Live recompute of verified analyses:** Analyses matching CurveBook's corpus-verified designs (with no untranslated options) import as live `Computed` result sheets and recompute automatically on open across desktop, CLI, MCP, and merge imports (`table.importPrism` with `merge: true`). Promoted designs are:
     - Two-tailed unpaired, paired, and Welch *t*-tests.
@@ -116,10 +116,10 @@ Recovery journal details:
 
 ### Project merging, origin badges and import warnings
 
-- **Import warnings:** Warnings that do not stop a `.pzfx`, `.prism`, or `.xlsx` import appear in the desktop **Import Warnings** panel. Examples are skipped archive parts, opaque binary graph or layout entries, unsupported elements, recomputed-vs-stored result disagreements, and snapshot fallbacks. Reopen the panel from the status bar or with **File › Import › Import Warnings…**. Its contents are also available through `ui.inspect`.
-- **Project merging:** **File › Merge Project…** (`project.merge`) copies sheets from another `.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.pzfx`, `.prism`, or `.xlsx` file into the current project. Drag-and-drop onto an occupied workspace, CLI batch runs, and MCP `open_file` in append mode merge in the same way. A merge creates a one-time copy with no live links between the files.
+- **Import warnings:** Warnings that do not stop a `.pzfx`, `.prism`, or `.xlsx` import appear in the desktop **Import Warnings** panel. Examples are skipped archive parts, opaque binary graph or layout entries, unsupported elements, recomputed-vs-stored result disagreements, and snapshot fallbacks. Reopen the panel from the status bar or with **File › Import › Import Warnings**. Its contents are also available through `ui.inspect`.
+- **Project merging:** **File › Merge Project** (`project.merge`) copies sheets from another `.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.pzfx`, `.prism`, or `.xlsx` file into the current project. Drag-and-drop onto an occupied workspace, CLI batch runs, and MCP `open_file` in append mode merge in the same way. A merge creates a one-time copy with no live links between the files.
 - **ID remapping and origin badges:** When sheet IDs collide, CurveBook remaps them automatically in every typed and text-embedded reference. The open project's file path, active selection, and checkpoints stay unchanged. Each merged sheet gets a navigator origin badge, which you can remove (`sheet.clearOrigin`). The badge stores only the source filename and format, never the full directory path.
-- **Replace-or-merge prompt:** If you open or import a `.prism`, `.pzfx`, or `.xlsx` file into an occupied or unsaved project, CurveBook asks before replacing the workspace. This applies to **File › Open…**, **File › Import**, and drag-and-drop. Choose **Add to current project** (`merge: true`) or **Open as new project** (`merge: false`).
+- **Replace-or-merge prompt:** If you open or import a `.prism`, `.pzfx`, or `.xlsx` file into an occupied or unsaved project, CurveBook asks before replacing the workspace. This applies to **File › Open**, **File › Import**, and drag-and-drop. Choose **Add to current project** (`merge: true`) or **Open as new project** (`merge: false`).
 
 ### Supported exports
 

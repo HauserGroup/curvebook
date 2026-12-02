@@ -70,7 +70,7 @@ Every supported BCP-47 locale has complete UI string coverage, with no missing k
 
 ## Right-to-left (RTL) and bidirectional text {#rtl-mirroring}
 
-Full mirroring of the desktop GUI layout for Arabic (`ar`) and Hebrew (`he`) is unscheduled and unlikely (neither RTL desktop layout mirroring nor RTL picker support is scheduled for 1.0). In **View › Language**, CurveBook lists only the active LTR and CJK locales; if `preferences.json` contains an RTL tag, CurveBook falls back to `"en"`. Mathematical axes and formulas stay left-to-right.
+Full mirroring of the desktop GUI layout for Arabic (`ar`) and Hebrew (`he`) is unscheduled and unlikely (neither RTL desktop layout mirroring nor RTL picker support is scheduled for 1.0). In **View › Set UI Locale**, CurveBook lists only the active LTR and CJK locales; if `preferences.json` contains an RTL tag, CurveBook falls back to `"en"`. Mathematical axes and formulas stay left-to-right.
 
 Unicode bidirectional reordering of visual runs stays active for multi-script figure labels and for PDF and SVG exports, while desktop GUI layout mirroring stays off.
 
