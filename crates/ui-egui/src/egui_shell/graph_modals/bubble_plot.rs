@@ -9,7 +9,7 @@ use crate::dialogs_canvas::BubblePlotInspectorState;
 use crate::egui_shell::UiIntent;
 
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
-use super::helpers::{ButtonEntry, GraphModalCtx, record_button, record_checkbox};
+use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 use super::state::GraphModalEguiState;
 
 fn col_title(bp: &BubblePlotInspectorState, idx: usize) -> &str {
@@ -449,7 +449,7 @@ fn render_bubble_label_and_overlays(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, d
     ui.add_space(4.0);
     let mut hulls = draft.show_convex_hulls;
     let h_chk = ui.checkbox(&mut hulls, "Show Convex Hulls");
-    record_checkbox(ui, &h_chk, gctx.meta, "bubble.show_convex_hulls", "Show Convex Hulls", hulls);
+    gctx.form(ui).record_checkbox(&h_chk, "bubble.show_convex_hulls", "Show Convex Hulls", hulls);
     if h_chk.changed() {
         draft.show_convex_hulls = hulls;
         *dirty = true;
@@ -457,7 +457,7 @@ fn render_bubble_label_and_overlays(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, d
 
     let mut ellipses = draft.show_confidence_ellipses;
     let e_chk = ui.checkbox(&mut ellipses, "Show Confidence Ellipses");
-    record_checkbox(ui, &e_chk, gctx.meta, "bubble.show_confidence_ellipses", "Show Confidence Ellipses", ellipses);
+    gctx.form(ui).record_checkbox(&e_chk, "bubble.show_confidence_ellipses", "Show Confidence Ellipses", ellipses);
     if e_chk.changed() {
         draft.show_confidence_ellipses = ellipses;
         *dirty = true;

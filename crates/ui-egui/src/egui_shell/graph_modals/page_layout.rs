@@ -7,7 +7,7 @@ use crate::dialogs_canvas::PageLayoutComposerState;
 use crate::egui_shell::UiIntent;
 use crate::i18n::tr;
 
-use super::helpers::{ButtonEntry, GraphModalCtx, record_button, record_checkbox, record_input};
+use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 use super::state::GraphModalEguiState;
 
 fn layout_item_id(item: &LayoutItem) -> &str {
@@ -113,7 +113,7 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
     ui.add_space(4.0);
     let mut align_origins = draft.align_plot_origins;
     let chk = ui.checkbox(&mut align_origins, "Align Plot Origins");
-    record_checkbox(ui, &chk, gctx.meta, "layout.align_plot_origins", "Align Plot Origins", align_origins);
+    gctx.form(ui).record_checkbox(&chk, "layout.align_plot_origins", "Align Plot Origins", align_origins);
     if chk.changed() {
         draft.align_plot_origins = align_origins;
         dirty = true;
@@ -150,7 +150,7 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         let edit = ui.add(egui::TextEdit::singleline(&mut state.page_callout_draft).desired_width((gctx.body_w - 130.0).max(110.0)));
-        record_input(ui, &edit, gctx.meta, "layout.callout_input", "Callout text", &state.page_callout_draft, true);
+        gctx.form(ui).record_input(&edit, "layout.callout_input", "Callout text", &state.page_callout_draft, true);
         let has_callout_text = !state.page_callout_draft.trim().is_empty();
         if record_button(
             ui,

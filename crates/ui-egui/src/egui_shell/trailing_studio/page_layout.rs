@@ -645,22 +645,16 @@ fn render_selected_panel_bounds_controls(
                     })
                     .inner;
                 resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, "Panel Width (pt)"));
-                if resp.rect.intersect(vis_clip).is_positive() && resp.interact_rect.intersect(vis_clip).is_positive() {
-                    meta.record_response(
-                        ui,
+                if resp.rect.intersect(vis_clip).is_positive() {
+                    crate::egui_shell::form_ctx::FormCtx::workspace(ui, ctx_in.tokens, meta).record_visible(
                         &resp,
-                        crate::egui_shell::FrameInspectEntryInput {
-                            widget_id: "inspector.layout.panel.width_pt",
-                            role: "spinbutton",
-                            label: "Panel Width (pt)",
-                            command_id: Some("layout.setSpec"),
-                            value: Some(json!({ "width_pt": w_pt, "panel_index": target_panel_idx })),
-                            enabled,
-                            disabled_reason: None,
-                            z_layer: crate::inspect::ZLayer::Workspace,
-                            ellipsized: false,
-                            full_label: None,
-                        },
+                        "inspector.layout.panel.width_pt",
+                        "spinbutton",
+                        "Panel Width (pt)",
+                        Some("layout.setSpec"),
+                        Some(json!({ "width_pt": w_pt, "panel_index": target_panel_idx })),
+                        enabled,
+                        None,
                     );
                 }
                 Some(resp)
@@ -678,22 +672,16 @@ fn render_selected_panel_bounds_controls(
                     })
                     .inner;
                 resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, "Panel Height (pt)"));
-                if resp.rect.intersect(vis_clip).is_positive() && resp.interact_rect.intersect(vis_clip).is_positive() {
-                    meta.record_response(
-                        ui,
+                if resp.rect.intersect(vis_clip).is_positive() {
+                    crate::egui_shell::form_ctx::FormCtx::workspace(ui, ctx_in.tokens, meta).record_visible(
                         &resp,
-                        crate::egui_shell::FrameInspectEntryInput {
-                            widget_id: "inspector.layout.panel.height_pt",
-                            role: "spinbutton",
-                            label: "Panel Height (pt)",
-                            command_id: Some("layout.setSpec"),
-                            value: Some(json!({ "height_pt": h_pt, "panel_index": target_panel_idx })),
-                            enabled,
-                            disabled_reason: None,
-                            z_layer: crate::inspect::ZLayer::Workspace,
-                            ellipsized: false,
-                            full_label: None,
-                        },
+                        "inspector.layout.panel.height_pt",
+                        "spinbutton",
+                        "Panel Height (pt)",
+                        Some("layout.setSpec"),
+                        Some(json!({ "height_pt": h_pt, "panel_index": target_panel_idx })),
+                        enabled,
+                        None,
                     );
                 }
                 Some(resp)

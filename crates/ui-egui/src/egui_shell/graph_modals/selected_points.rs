@@ -6,7 +6,7 @@ use egui::Ui;
 
 use super::super::UiIntent;
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
-use super::helpers::{ButtonEntry, GraphModalCtx, record_button, record_checkbox};
+use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 use super::state::GraphModalEguiState;
 
 pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
@@ -108,7 +108,7 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
     ui.add_space(4.0);
     let mut hidden = fp.hidden.unwrap_or(false);
     let h_chk = ui.checkbox(&mut hidden, "Hide Selected Points");
-    record_checkbox(ui, &h_chk, gctx.meta, "fmt_pts.hidden", "Hide Selected Points", hidden);
+    gctx.form(ui).record_checkbox(&h_chk, "fmt_pts.hidden", "Hide Selected Points", hidden);
     if h_chk.changed() {
         let mut next = fp.clone();
         next.hidden = Some(hidden);
@@ -117,7 +117,7 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
 
     let mut clear = fp.clear_overrides;
     let c_chk = ui.checkbox(&mut clear, "Clear Point Overrides");
-    record_checkbox(ui, &c_chk, gctx.meta, "fmt_pts.clear", "Clear Point Overrides", clear);
+    gctx.form(ui).record_checkbox(&c_chk, "fmt_pts.clear", "Clear Point Overrides", clear);
     if c_chk.changed() {
         let mut next = fp.clone();
         next.clear_overrides = clear;

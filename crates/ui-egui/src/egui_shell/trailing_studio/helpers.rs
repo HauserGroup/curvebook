@@ -6,8 +6,9 @@ use egui::{Color32, Pos2, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
+use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 use crate::i18n::{LocalePreset, is_rtl_locale, tr};
 use crate::inspect::ZLayer;
 
@@ -491,24 +492,16 @@ pub(super) fn studio_disclosure_button(
 
     let acc_lbl = label.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, acc_lbl.clone()));
-    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-        meta.record_response(
-            ui,
-            &resp,
-            FrameInspectEntryInput {
-                widget_id,
-                role: "button",
-                label,
-                command_id: None,
-                value: Some(json!({ "expanded": open })),
-                enabled,
-                disabled_reason: (!enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-    }
+    FormCtx::workspace(ui, tokens, meta).record_visible(
+        &resp,
+        widget_id,
+        "button",
+        label,
+        None,
+        Some(json!({ "expanded": open })),
+        enabled,
+        (!enabled).then_some("modal dialog is active"),
+    );
     enabled && resp.clicked()
 }
 
@@ -625,24 +618,17 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
         }
         resp = crate::egui_shell::ui_kit::show_tooltip_for_control(&resp, tokens, spec.label, ellipsized, tip);
     }
-    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-        meta.record_response(
-            ui,
-            &resp,
-            FrameInspectEntryInput {
-                widget_id: spec.widget_id,
-                role: "button",
-                label: spec.label,
-                command_id: None,
-                value: Some(json!({ "selected": spec.selected })),
-                enabled: spec.enabled,
-                disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::Workspace,
-                ellipsized,
-                full_label: ellipsized.then_some(spec.label),
-            },
-        );
-    }
+    FormCtx::workspace(ui, tokens, meta).record_visible_ellipsized(
+        &resp,
+        spec.widget_id,
+        "button",
+        spec.label,
+        None,
+        Some(json!({ "selected": spec.selected })),
+        spec.enabled,
+        (!spec.enabled).then_some("modal dialog is active"),
+        ellipsized,
+    );
     spec.enabled && resp.clicked()
 }
 
@@ -729,24 +715,17 @@ pub(super) fn studio_palette_card(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut
         }
         resp = crate::egui_shell::ui_kit::show_tooltip_for_control(&resp, tokens, spec.label, ellipsized, tip);
     }
-    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-        meta.record_response(
-            ui,
-            &resp,
-            FrameInspectEntryInput {
-                widget_id: spec.widget_id,
-                role: "button",
-                label: spec.label,
-                command_id: Some("graph.setSpec"),
-                value: Some(json!({ "selected": spec.selected })),
-                enabled: spec.enabled,
-                disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::Workspace,
-                ellipsized,
-                full_label: ellipsized.then_some(spec.label),
-            },
-        );
-    }
+    FormCtx::workspace(ui, tokens, meta).record_visible_ellipsized(
+        &resp,
+        spec.widget_id,
+        "button",
+        spec.label,
+        Some("graph.setSpec"),
+        Some(json!({ "selected": spec.selected })),
+        spec.enabled,
+        (!spec.enabled).then_some("modal dialog is active"),
+        ellipsized,
+    );
     spec.enabled && resp.clicked()
 }
 
@@ -897,24 +876,16 @@ pub(super) fn studio_menu_trigger(
     } else {
         resp
     };
-    if trigger_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-        meta.record_response(
-            ui,
-            &resp,
-            FrameInspectEntryInput {
-                widget_id: spec.widget_id,
-                role: "combobox",
-                label: &combined_label,
-                command_id: spec.command_id,
-                value: Some(json!(spec.value_text)),
-                enabled: spec.enabled,
-                disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-    }
+    FormCtx::workspace(ui, tokens, meta).record_visible(
+        &resp,
+        spec.widget_id,
+        "combobox",
+        &combined_label,
+        spec.command_id,
+        Some(json!(spec.value_text)),
+        spec.enabled,
+        (!spec.enabled).then_some("modal dialog is active"),
+    );
     let clicked = spec.enabled && resp.clicked();
     (resp, clicked)
 }
@@ -947,24 +918,16 @@ pub(super) fn studio_text_input(
     }
     let edit = egui::TextEdit::singleline(text).id(spec.id).hint_text(spec.hint).desired_width(w).min_size(Vec2::new(w, min_h));
     let resp = ui.add_enabled(spec.enabled, edit);
-    if resp.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-        meta.record_response(
-            ui,
-            &resp,
-            FrameInspectEntryInput {
-                widget_id: spec.widget_id,
-                role: "textbox",
-                label: spec.label,
-                command_id: None,
-                value: Some(json!(text.as_str())),
-                enabled: spec.enabled,
-                disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-    }
+    FormCtx::workspace(ui, tokens, meta).record_visible(
+        &resp,
+        spec.widget_id,
+        "textbox",
+        spec.label,
+        None,
+        Some(json!(text.as_str())),
+        spec.enabled,
+        (!spec.enabled).then_some("modal dialog is active"),
+    );
     resp
 }
 
@@ -1059,22 +1022,5 @@ pub(super) fn studio_numeric_spinner(
 
 pub(super) fn record_studio_error_label(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, widget_id: &str, text: &str) {
     let resp = ui.add(egui::Label::new(egui::RichText::new(text).color(tokens.link_red)).wrap());
-    if resp.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-        meta.record_response(
-            ui,
-            &resp,
-            FrameInspectEntryInput {
-                widget_id,
-                role: "text",
-                label: text,
-                command_id: None,
-                value: None,
-                enabled: true,
-                disabled_reason: None,
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-    }
+    FormCtx::workspace(ui, tokens, meta).record_visible(&resp, widget_id, "text", text, None, None, true, None);
 }

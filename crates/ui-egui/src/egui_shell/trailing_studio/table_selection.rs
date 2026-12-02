@@ -7,10 +7,10 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{SUMMARY_SUBCOLUMN_MODES, sheet_subcolumn_mode, subcolumn_mode_label, subcolumn_mode_slug};
+use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::ui_kit::{TooltipSpec, show_tooltip};
-use crate::egui_shell::{ExcludedCellCountCache, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
+use crate::egui_shell::{ExcludedCellCountCache, FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
 use crate::i18n::tr;
-use crate::inspect::ZLayer;
 
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
 use super::{TrailingStudioContext, TrailingStudioEguiState};
@@ -96,21 +96,15 @@ pub(super) fn render_table_selection_studio(
                 disabled_reason: None,
             },
         );
-        meta.record_response(
-            ui,
+        FormCtx::workspace(ui, tokens, meta).record_response(
             &pill_resp,
-            FrameInspectEntryInput {
-                widget_id: "inspector.table.excluded_count_indicator",
-                role: "status",
-                label: &pill_label,
-                command_id: None,
-                value: Some(json!(excluded_count)),
-                enabled: true,
-                disabled_reason: None,
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
+            "inspector.table.excluded_count_indicator",
+            "status",
+            &pill_label,
+            None,
+            Some(json!(excluded_count)),
+            true,
+            None,
         );
     }
 

@@ -7,6 +7,8 @@ use egui::{Color32, FontId, Response, Ui};
 use crate::UiApp;
 use crate::i18n::LocalePreset;
 
+use super::super::form_ctx::FormCtx;
+use super::super::ui_kit::ModalButtonSpec;
 use super::super::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::state::{GraphModalEguiState, GraphTypeFamily};
@@ -18,6 +20,12 @@ pub(super) struct GraphModalCtx<'a> {
     pub(super) meta: &'a mut FrameInspectMeta,
     pub(super) intents: &'a mut PendingUiIntents,
     pub(super) body_w: f32,
+}
+
+impl GraphModalCtx<'_> {
+    pub(super) fn form<'b>(&'b mut self, ui: &'b mut Ui) -> FormCtx<'b> {
+        FormCtx::modal(ui, self.tokens, self.meta)
+    }
 }
 
 pub(super) struct ButtonEntry<'a> {
@@ -60,50 +68,16 @@ pub(super) fn layout_elided(
 }
 
 pub(super) fn record_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: ButtonEntry<'_>, tokens: &Tokens) -> Response {
-    crate::egui_shell::ui_kit::modal_button(
-        ui,
-        meta,
-        crate::egui_shell::ui_kit::ModalButtonSpec {
-            widget_id: entry.widget_id,
-            label: entry.label,
-            command_id: entry.command_id,
-            selected: entry.selected,
-            primary: entry.selected && entry.widget_id == "modal.ok",
-            enabled: entry.enabled,
-            disabled_reason: entry.disabled_reason,
-            ranked: true,
-        },
-        tokens,
-    )
-}
-
-pub(super) fn record_checkbox(ui: &mut Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, checked: bool) {
-    crate::egui_shell::ui_kit::record_modal_checkbox(ui, resp, meta, widget_id, label, checked);
-}
-
-pub(super) struct CheckboxMeta<'a> {
-    pub(super) widget_id: &'a str,
-    pub(super) label: &'a str,
-    pub(super) checked: bool,
-    pub(super) enabled: bool,
-    pub(super) disabled_reason: Option<&'a str>,
-}
-
-pub(super) fn record_checkbox_enabled(ui: &mut Ui, resp: &Response, meta: &mut FrameInspectMeta, entry: CheckboxMeta<'_>) {
-    crate::egui_shell::ui_kit::record_modal_checkbox_enabled(
-        ui,
-        resp,
-        meta,
-        entry.widget_id,
-        entry.label,
-        entry.checked,
-        entry.enabled,
-        entry.disabled_reason,
-    );
-}
-
-pub(super) fn record_input(ui: &mut Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, text: &str, enabled: bool) {
-    crate::egui_shell::ui_kit::record_modal_input(ui, resp, meta, widget_id, label, text, enabled);
+    FormCtx::modal(ui, tokens, meta).modal_button(ModalButtonSpec {
+        widget_id: entry.widget_id,
+        label: entry.label,
+        command_id: entry.command_id,
+        selected: entry.selected,
+        primary: entry.selected && entry.widget_id == "modal.ok",
+        enabled: entry.enabled,
+        disabled_reason: entry.disabled_reason,
+        ranked: true,
+    })
 }
 
 pub(in crate::egui_shell) struct LengthSpinnerSpec<'a> {
@@ -152,9 +126,4 @@ pub(in crate::egui_shell) fn render_length_spinner_pt(
     // `render_scrub_unit_field` parses and commits text/drag values in the pre-toggle `unit` before any
     // same-frame unit-badge click mutates `state.unit` (`AUD-10-11`).
     out.committed_value.map(|v| convert_committed_length_to_pt(v, unit, spec.min_pt, spec.max_pt))
-}
-
-#[allow(dead_code)]
-pub(super) fn record_label(ui: &mut Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, text: &str) {
-    crate::egui_shell::ui_kit::record_modal_text(ui, resp, meta, widget_id, text);
 }

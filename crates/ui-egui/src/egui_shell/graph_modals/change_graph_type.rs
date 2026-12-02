@@ -12,11 +12,10 @@ use crate::UiApp;
 use crate::dialogs_canvas::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind};
 use crate::egui_shell::UiIntent;
 use crate::i18n::tr;
-use crate::inspect::ZLayer;
 use crate::theme::UiThemeMode;
 
-use super::super::{FrameInspectEntryInput, Tokens};
-use super::helpers::{ButtonEntry, GraphModalCtx, layout_elided, record_button, record_checkbox, record_label, rgba_to_color32};
+use super::super::Tokens;
+use super::helpers::{ButtonEntry, GraphModalCtx, layout_elided, record_button, rgba_to_color32};
 use super::state::{CachedPreviewPrimitive, CachedPreviewScenePolys, GraphModalEguiState, GraphTypeFamily, GraphTypePreviewCache};
 
 pub(super) const MAX_EAR_CLIP_VERTICES: usize = 512;
@@ -52,7 +51,7 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
         let mut show_all = state.graph_type_show_all;
         let show_all_lbl = tr(gctx.locale, "cgt.show_all");
         let chk = ui.checkbox(&mut show_all, show_all_lbl);
-        record_checkbox(ui, &chk, gctx.meta, "graph_type.show_all", show_all_lbl, show_all);
+        gctx.form(ui).record_checkbox(&chk, "graph_type.show_all", show_all_lbl, show_all);
         if chk.changed() {
             state.graph_type_show_all = show_all;
             state.graph_type_family = if show_all { GraphTypeFamily::All } else { GraphTypeFamily::Recommended };
@@ -128,7 +127,7 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
                 ui.set_max_width((gctx.body_w - 14.0).max(160.0));
                 let lbl_resp = ui.add(egui::Label::new(egui::RichText::new(&hint_text).small()).wrap());
                 if lbl_resp.rect.intersect(vis_clip).is_positive() {
-                    record_label(ui, &lbl_resp, gctx.meta, "graph_type.compatibility_hint", &hint_text);
+                    gctx.form(ui).record_text(&lbl_resp, "graph_type.compatibility_hint", &hint_text);
                 }
             });
     } else {
@@ -345,21 +344,16 @@ fn render_graph_type_card(
         resp.clone().on_hover_text(format!("{}\n{}", opt.label, opt.subtitle));
     }
     if rect.intersect(vis_clip).is_positive() {
-        gctx.meta.record_modal_response(
-            ui,
+        gctx.form(ui).record_modal_ellipsized(
             &resp,
-            FrameInspectEntryInput {
-                widget_id: &format!("graph_type.card.{}", opt.id),
-                role: "option",
-                label: opt.label,
-                command_id: None,
-                value: Some(json!({ "selected": selected, "compatible": compatible })),
-                enabled: true,
-                disabled_reason: None,
-                z_layer: ZLayer::ModalDialog,
-                ellipsized: elided,
-                full_label: elided.then_some(opt.label),
-            },
+            &format!("graph_type.card.{}", opt.id),
+            "option",
+            opt.label,
+            None,
+            Some(json!({ "selected": selected, "compatible": compatible })),
+            true,
+            None,
+            elided,
         );
     }
     resp
@@ -678,21 +672,16 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
     if rect.intersect(vis_clip).is_positive() {
         let preview_lbl = tr(gctx.locale, "w5.graph_type.preview").to_owned();
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, preview_lbl.clone()));
-        gctx.meta.record_modal_response(
-            ui,
+        let preview_text = tr(gctx.locale, "w5.graph_type.preview");
+        gctx.form(ui).record_modal_full(
             &resp,
-            FrameInspectEntryInput {
-                widget_id: "graph_type.preview_pane",
-                role: "img",
-                label: tr(gctx.locale, "w5.graph_type.preview"),
-                command_id: None,
-                value: Some(json!({ "selected_option": draft.selected_option_id })),
-                enabled: true,
-                disabled_reason: None,
-                z_layer: ZLayer::ModalDialog,
-                ellipsized: false,
-                full_label: None,
-            },
+            "graph_type.preview_pane",
+            "img",
+            preview_text,
+            None,
+            Some(json!({ "selected_option": draft.selected_option_id })),
+            true,
+            None,
         );
     }
 }

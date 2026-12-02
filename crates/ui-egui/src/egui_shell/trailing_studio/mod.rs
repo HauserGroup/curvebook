@@ -28,7 +28,8 @@ use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent};
+use crate::egui_shell::form_ctx::FormCtx;
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent};
 use crate::i18n::is_rtl_locale;
 use crate::inspect::ZLayer;
 
@@ -907,21 +908,15 @@ pub(crate) fn render_trailing_studio_with_cache(
             hdr_region.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, hdr_enabled, "Trailing Studio Header"));
             ui.painter().rect_filled(header_rect, egui::CornerRadius::ZERO, ctx_in.tokens.panel_bg);
             ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, ctx_in.tokens.divider));
-            meta.record_response(
-                ui,
+            FormCtx::workspace(ui, ctx_in.tokens, meta).record_response(
                 &hdr_region,
-                FrameInspectEntryInput {
-                    widget_id: "inspector.panel_header",
-                    role: "region",
-                    label: "Trailing Studio Header",
-                    command_id: None,
-                    value: None,
-                    enabled: ctx_in.enabled,
-                    disabled_reason: None,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
-                },
+                "inspector.panel_header",
+                "region",
+                "Trailing Studio Header",
+                None,
+                None,
+                ctx_in.enabled,
+                None,
             );
 
             let mut hdr_ui = ui.new_child(
@@ -963,24 +958,17 @@ pub(crate) fn render_trailing_studio_with_cache(
             } else {
                 t_resp
             };
-            if t_rect.intersect(hdr_ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-                meta.record_response(
-                    &hdr_ui,
-                    &t_resp,
-                    FrameInspectEntryInput {
-                        widget_id: "inspector.surface_title",
-                        role: "heading",
-                        label: &title_owned,
-                        command_id: None,
-                        value: Some(json!(surface.slug())),
-                        enabled: true,
-                        disabled_reason: None,
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: elided,
-                        full_label: elided.then_some(title_owned.as_str()),
-                    },
-                );
-            }
+            FormCtx::workspace(&mut hdr_ui, ctx_in.tokens, meta).record_visible_ellipsized(
+                &t_resp,
+                "inspector.surface_title",
+                "heading",
+                &title_owned,
+                None,
+                Some(json!(surface.slug())),
+                true,
+                None,
+                elided,
+            );
 
             hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = ctx_in.tokens.metrics.space_xs;
@@ -1186,21 +1174,15 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
             }
         }
 
-        meta.record_response(
-            ui,
+        FormCtx::new(ui, ctx_in.tokens, meta, ZLayer::SplitHandle).record_response(
             &resp,
-            FrameInspectEntryInput {
-                widget_id: "inspector.dock_splitter",
-                role: "splitter",
-                label: "Inspector Dock Splitter",
-                command_id: None,
-                value: Some(json!({ "width_pt": ctx_in.layout.trailing_dock_w_pt })),
-                enabled,
-                disabled_reason: (!enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::SplitHandle,
-                ellipsized: false,
-                full_label: None,
-            },
+            "inspector.dock_splitter",
+            "splitter",
+            "Inspector Dock Splitter",
+            None,
+            Some(json!({ "width_pt": ctx_in.layout.trailing_dock_w_pt })),
+            enabled,
+            (!enabled).then_some("modal dialog is active"),
         );
     });
 }

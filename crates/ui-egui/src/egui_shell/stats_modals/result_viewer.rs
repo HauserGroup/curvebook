@@ -7,7 +7,7 @@ use crate::dialogs_canvas::{ActiveDialog, ResultSheetViewState};
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::ControlEnablement;
 
-use crate::egui_shell::stat_anova_modal::render_modal_seg_btn;
+use crate::egui_shell::form_ctx::{FormCtx, SegmentItem};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use super::StatsModalFrameReport;
@@ -53,21 +53,15 @@ pub fn render_result_viewer_modal(
             {
                 let eff_tab_idx = tab_idx.min(res.tabs.len() - 1);
                 ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    for (idx, tab) in res.tabs.iter().enumerate() {
-                        if render_modal_seg_btn(
-                            ui,
-                            tokens,
-                            meta,
-                            &format!("result.tab.{idx}"),
-                            &tab.title,
-                            idx == eff_tab_idx,
-                            &ControlEnablement::enabled(),
-                        ) {
-                            intents.push(UiIntent::SelectResultTab { index: idx, sheet_id: None });
-                        }
-                    }
-                });
+                let mut form = FormCtx::modal(ui, tokens, meta);
+                if let Some(idx) = form.segmented_row(
+                    res.tabs
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, tab)| SegmentItem::new(format!("result.tab.{idx}"), tab.title.as_str(), idx, idx == eff_tab_idx)),
+                ) {
+                    intents.push(UiIntent::SelectResultTab { index: idx, sheet_id: None });
+                }
             }
         },
         |ui, _, _w, _h, _meta, _intents| {

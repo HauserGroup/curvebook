@@ -1,0 +1,265 @@
+//! `Print` modal (`gui-layout-spec.md` §8.14).
+
+use curvebook_math::SafeClamp;
+use curvebook_pdf::PdfColorSpace;
+use egui::{Context, Key};
+use serde_json::Value;
+
+use crate::UiApp;
+use crate::i18n::{normalize_locale, tr};
+
+use super::super::form_ctx::FormCtx;
+use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
+use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
+use super::{AppModalFrameReport, AppModalsEguiState};
+
+// ============================================================================
+// 5. Print & About Modals (§8.14)
+// ============================================================================
+
+pub(super) fn render_print_modal(
+    ctx: &Context,
+    app: &UiApp,
+    state: &mut AppModalsEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> AppModalFrameReport {
+    let locale = normalize_locale(&app.locale);
+    let title = tr(locale, "toolbar.print");
+    let (inner_w, max_h, body_w) = modal_bounds(ctx, 560.0);
+    let pd = app.canvas_dialogs.print.clone();
+
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    }
+
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let capture = show_scrolled_modal(
+        ctx,
+        meta,
+        ScrolledModalCfg {
+            tokens,
+            modal_id: egui::Id::unique(("egui_shell_app_modal", "dialog.print")),
+            scroll_id: "app_modal.print.scroll",
+            widget_id: "dialog.print",
+            title,
+            inner_w,
+            max_h,
+            body_w,
+            body_max_h: (max_h - 108.0).max(100.0),
+            footer_separator: true,
+        },
+        &mut (&mut *state, &mut *intents),
+        |_, _, _| {},
+        |ui, meta, (state, intents)| {
+            if pd.job.sheet_ids.len() > 1 {
+                let sheet_summary = format!("{} ({})", tr(locale, "print.selected_sheets"), pd.job.sheet_ids.len());
+                ui.label(egui::RichText::new(sheet_summary).color(tokens.text_muted));
+                ui.add_space(4.0);
+            }
+            ui.label(egui::RichText::new("Printer Queue").strong());
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(body_w);
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: "print.queue.default",
+                        label: tr(locale, "print.os_spool"),
+                        command_id: None,
+                        selected: pd.selected_printer.is_none(),
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    tokens,
+                )
+                .clicked()
+                {
+                    let mut next = pd.clone();
+                    next.selected_printer = None;
+                    intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
+                }
+                for (idx, q) in pd.discovered_printers.iter().enumerate() {
+                    let selected = pd.selected_printer.as_deref() == Some(q.as_str());
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: &format!("print.queue.{idx}"),
+                            label: q,
+                            command_id: None,
+                            selected,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        let mut next = pd.clone();
+                        next.selected_printer = Some(q.clone());
+                        intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+            let copies_cfg = ScrubUnitFieldConfig {
+                step_per_pt: 0.25,
+                decimals: 0,
+                allow_unit_switch: false,
+                ..ScrubUnitFieldConfig::new("print.copies", "Copies", 1.0, 999.0)
+            };
+            let c_out = render_scrub_unit_field(ui, f64::from(pd.copies), &mut state.print_copies_spinner, copies_cfg, tokens, meta);
+            if let Some(val) = c_out.committed_value {
+                let mut next = pd.clone();
+                next.update_copies(val.round().clamp_or_lo(1.0, 999.0) as u16);
+                intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
+            }
+
+            let scale_cfg = ScrubUnitFieldConfig {
+                step_per_pt: 1.0,
+                decimals: 0,
+                allow_unit_switch: false,
+                ..ScrubUnitFieldConfig::new("print.scale_percent", "Physical Scale", 10.0, 400.0)
+            };
+            let s_out = render_scrub_unit_field(ui, pd.job.scale_percent, &mut state.print_scale_spinner, scale_cfg, tokens, meta);
+            if let Some(val) = s_out.committed_value {
+                let mut next = pd.clone();
+                next.job.scale_percent = val.clamp_or_lo(10.0, 400.0);
+                intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
+            }
+
+            ui.add_space(4.0);
+            let mut crops = pd.job.crop_marks;
+            let crop_lbl = tr(locale, "print.crop_marks");
+            let crop_chk = ui.checkbox(&mut crops, crop_lbl);
+            FormCtx::modal(ui, tokens, meta).record_checkbox(&crop_chk, "print.crop_marks", crop_lbl, crops);
+            if crop_chk.changed() {
+                let mut next = pd.clone();
+                next.job.crop_marks = crops;
+                intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
+            }
+
+            if let Some(val) = super::super::graph_modals::render_length_spinner_pt(
+                ui,
+                super::super::graph_modals::LengthSpinnerSpec {
+                    widget_id: "print.bleed_pt",
+                    label: tr(locale, "print.bleed"),
+                    value_pt: pd.job.bleed_pt,
+                    min_pt: 0.0,
+                    max_pt: 36.0,
+                    step_pt: 0.5,
+                    enabled: crops,
+                    disabled_reason: (!crops).then_some("Enable Crop Marks first to configure bleed"),
+                },
+                &mut state.print_bleed_spinner,
+                tokens,
+                meta,
+            ) {
+                let mut next = pd.clone();
+                next.job.bleed_pt = val;
+                intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
+            }
+
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(body_w);
+                ui.label(tr(normalize_locale(&app.locale), "w5.export.colorspace"));
+                for (lbl, cs) in [("sRGB", PdfColorSpace::Srgb), ("CMYK", PdfColorSpace::Cmyk), ("Grayscale", PdfColorSpace::Grayscale)] {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: &format!("print.cs.{cs:?}"),
+                            label: lbl,
+                            command_id: None,
+                            selected: pd.job.color_space == cs,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        let mut next = pd.clone();
+                        next.job.color_space = cs;
+                        intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
+                    }
+                }
+            });
+
+            ui.add_space(4.0);
+            let mut submit_os = pd.submit_to_os;
+            let direct_lbl = tr(locale, "print.direct_queue");
+            let os_chk = ui.checkbox(&mut submit_os, direct_lbl);
+            FormCtx::modal(ui, tokens, meta).record_response(
+                &os_chk,
+                "print.submit_to_os",
+                "checkbox",
+                direct_lbl,
+                None,
+                Some(Value::Bool(submit_os)),
+                true,
+                None,
+            );
+            if os_chk.changed() {
+                let mut next = pd;
+                next.submit_to_os = submit_os;
+                intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
+            }
+        },
+        |ui, meta, (_, intents)| {
+            let cancel_lbl = tr(locale, "btn.cancel");
+            let print_lbl = tr(locale, "print.commit");
+            render_trailing_modal_footer(
+                ui,
+                meta,
+                body_w,
+                &[],
+                &[cancel_lbl, print_lbl],
+                tokens,
+                &mut **intents,
+                |_, _, _| {},
+                |ui, meta, intents| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "modal.cancel",
+                            label: cancel_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+                    }
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn { widget_id: "modal.ok", label: print_lbl, command_id: None, selected: true, enabled: true, disabled_reason: None },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+                    }
+                },
+            );
+        },
+    );
+
+    if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+    }
+
+    report_from_capture(capture)
+}

@@ -10,7 +10,7 @@ use crate::egui_shell::UiIntent;
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, tr};
 
-use super::helpers::{ButtonEntry, GraphModalCtx, format_localized_draft_f64, record_button, record_checkbox, record_input};
+use super::helpers::{ButtonEntry, GraphModalCtx, format_localized_draft_f64, record_button};
 
 /// Format a numeric value for an `egui::DragValue` respecting `preset.decimal_separator` (`AUD-10-52`).
 pub(super) fn format_drag_value_localized(val: f64, preset: &LocalePreset) -> String {
@@ -265,7 +265,7 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
     let mut per_ds = draft.one_per_data_set;
     let per_lbl = tr(gctx.locale, "r13.create_graph.one_per_ds");
     let per_chk = ui.checkbox(&mut per_ds, per_lbl);
-    record_checkbox(ui, &per_chk, gctx.meta, "create_graph.one_per_data_set", per_lbl, per_ds);
+    gctx.form(ui).record_checkbox(&per_chk, "create_graph.one_per_data_set", per_lbl, per_ds);
     if per_chk.changed() {
         draft.one_per_data_set = per_ds;
         dirty = true;
@@ -276,7 +276,7 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
         ui.set_max_width(gctx.body_w);
         ui.label(tr(gctx.locale, "r13.create_graph.y_title"));
         let r = ui.add(egui::TextEdit::singleline(&mut draft.y_axis_title).desired_width(field_w));
-        record_input(ui, &r, gctx.meta, "create_graph.y_axis_title", "Y-axis Title", &draft.y_axis_title, true);
+        gctx.form(ui).record_input(&r, "create_graph.y_axis_title", "Y-axis Title", &draft.y_axis_title, true);
         if r.changed() {
             dirty = true;
         }
@@ -286,7 +286,7 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
         ui.set_max_width(gctx.body_w);
         ui.label(tr(gctx.locale, "r13.create_graph.title"));
         let r = ui.add(egui::TextEdit::singleline(&mut draft.graph_title).desired_width(field_w));
-        record_input(ui, &r, gctx.meta, "create_graph.title", "Graph Title", &draft.graph_title, true);
+        gctx.form(ui).record_input(&r, "create_graph.title", "Graph Title", &draft.graph_title, true);
         if r.changed() {
             dirty = true;
         }
@@ -360,7 +360,7 @@ pub(super) fn render_equalize_scaling_body(ui: &mut Ui, gctx: &mut GraphModalCtx
             let mut cur_pct = draft.explicit_percent;
             let dv = ui.add(localized_drag_value(&mut cur_pct, 5.0..=500.0, 1.0, "%", &gctx.app.locale_preset));
             let rec_val = localized_fixed1(cur_pct, &gctx.app.locale_preset);
-            record_input(ui, &dv, gctx.meta, "equalize_scaling.percent", "Scale %", &rec_val, true);
+            gctx.form(ui).record_input(&dv, "equalize_scaling.percent", "Scale %", &rec_val, true);
             if dv.changed() {
                 draft.explicit_percent = cur_pct.clamp_or_lo(5.0, 500.0);
                 dirty = true;
@@ -426,7 +426,7 @@ pub(super) fn render_format_embedded_table_body(ui: &mut Ui, gctx: &mut GraphMod
     ] {
         let lbl = tr(gctx.locale, lbl_key);
         let chk = ui.checkbox(val_ref, lbl);
-        record_checkbox(ui, &chk, gctx.meta, wid, lbl, *val_ref);
+        gctx.form(ui).record_checkbox(&chk, wid, lbl, *val_ref);
         dirty |= chk.changed();
     }
 
@@ -458,7 +458,7 @@ pub(super) fn render_format_embedded_table_body(ui: &mut Ui, gctx: &mut GraphMod
         let mut cur_sz = draft.style.font_size_pt;
         let dv = ui.add(localized_drag_value(&mut cur_sz, 4.0..=36.0, 0.5, " pt", &gctx.app.locale_preset));
         let rec_val = localized_fixed1(cur_sz, &gctx.app.locale_preset);
-        record_input(ui, &dv, gctx.meta, "embedded_table.font_size", "Font pt", &rec_val, true);
+        gctx.form(ui).record_input(&dv, "embedded_table.font_size", "Font pt", &rec_val, true);
         if dv.changed() {
             draft.style.font_size_pt = cur_sz.clamp_or_lo(4.0, 36.0);
             dirty = true;
@@ -662,7 +662,7 @@ fn render_format_image_geometry(
         let mut x_val = signed_points_to_unit(draft.bounds_pt.x, active_unit);
         let x_dv = ui.add_sized(egui::vec2(88.0, 24.0), localized_drag_value(&mut x_val, pos_min..=pos_max, speed, suffix, &gctx.app.locale_preset));
         let x_rec = format!("{}{suffix}", format_drag_value_localized(x_val, &gctx.app.locale_preset));
-        record_input(ui, &x_dv, gctx.meta, "format_image.x_pt", "X", &x_rec, true);
+        gctx.form(ui).record_input(&x_dv, "format_image.x_pt", "X", &x_rec, true);
         if x_dv.changed() {
             apply_format_image_x(draft, signed_unit_to_points(x_val, active_unit));
             *dirty = true;
@@ -672,7 +672,7 @@ fn render_format_image_geometry(
         let mut y_val = signed_points_to_unit(draft.bounds_pt.y, active_unit);
         let y_dv = ui.add_sized(egui::vec2(88.0, 24.0), localized_drag_value(&mut y_val, pos_min..=pos_max, speed, suffix, &gctx.app.locale_preset));
         let y_rec = format!("{}{suffix}", format_drag_value_localized(y_val, &gctx.app.locale_preset));
-        record_input(ui, &y_dv, gctx.meta, "format_image.y_pt", "Y", &y_rec, true);
+        gctx.form(ui).record_input(&y_dv, "format_image.y_pt", "Y", &y_rec, true);
         if y_dv.changed() {
             apply_format_image_y(draft, signed_unit_to_points(y_val, active_unit));
             *dirty = true;
@@ -687,7 +687,7 @@ fn render_format_image_geometry(
         let w_dv =
             ui.add_sized(egui::vec2(84.0, 24.0), localized_drag_value(&mut w_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset));
         let w_rec = format!("{}{suffix}", format_drag_value_localized(w_val, &gctx.app.locale_preset));
-        record_input(ui, &w_dv, gctx.meta, "format_image.width_pt", "Width", &w_rec, true);
+        gctx.form(ui).record_input(&w_dv, "format_image.width_pt", "Width", &w_rec, true);
         if w_dv.changed() {
             apply_format_image_width(draft, signed_unit_to_points(w_val, active_unit));
             *dirty = true;
@@ -698,7 +698,7 @@ fn render_format_image_geometry(
         let h_dv =
             ui.add_sized(egui::vec2(84.0, 24.0), localized_drag_value(&mut h_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset));
         let h_rec = format!("{}{suffix}", format_drag_value_localized(h_val, &gctx.app.locale_preset));
-        record_input(ui, &h_dv, gctx.meta, "format_image.height_pt", "Height", &h_rec, true);
+        gctx.form(ui).record_input(&h_dv, "format_image.height_pt", "Height", &h_rec, true);
         if h_dv.changed() {
             apply_format_image_height(draft, signed_unit_to_points(h_val, active_unit));
             *dirty = true;
@@ -707,7 +707,7 @@ fn render_format_image_geometry(
         let mut lock = draft.lock_aspect_ratio;
         let lock_lbl = tr(gctx.locale, "r13.image.lock_aspect");
         let lock_chk = ui.checkbox(&mut lock, lock_lbl);
-        record_checkbox(ui, &lock_chk, gctx.meta, "format_image.lock_aspect_ratio", lock_lbl, lock);
+        gctx.form(ui).record_checkbox(&lock_chk, "format_image.lock_aspect_ratio", lock_lbl, lock);
         if lock_chk.changed() {
             draft.lock_aspect_ratio = lock;
             *dirty = true;
@@ -742,7 +742,7 @@ fn render_format_image_geometry(
         let mut rot = draft.rotation_deg;
         let rot_dv = ui.add_sized(egui::vec2(72.0, 24.0), localized_drag_value(&mut rot, -360.0..=360.0, 1.0, "°", &gctx.app.locale_preset));
         let rot_rec = localized_fixed1(rot, &gctx.app.locale_preset);
-        record_input(ui, &rot_dv, gctx.meta, "format_image.rotation_deg", "Angle", &rot_rec, true);
+        gctx.form(ui).record_input(&rot_dv, "format_image.rotation_deg", "Angle", &rot_rec, true);
         if rot_dv.changed() {
             draft.rotation_deg = rot.clamp_or_lo(-360.0, 360.0);
             *dirty = true;
@@ -780,7 +780,7 @@ fn render_format_image_crop(
             let cap_disp = signed_points_to_unit(cap_pt, active_unit).max(0.0);
             let dv = ui.add_sized(egui::vec2(76.0, 24.0), localized_drag_value(&mut disp, 0.0..=cap_disp, speed, suffix, &gctx.app.locale_preset));
             let rec_val = format!("{}{suffix}", format_drag_value_localized(disp, &gctx.app.locale_preset));
-            record_input(ui, &dv, gctx.meta, wid, lbl, &rec_val, true);
+            gctx.form(ui).record_input(&dv, wid, lbl, &rec_val, true);
             if dv.changed() {
                 *pt_ref = signed_unit_to_points(disp, active_unit).max(0.0);
                 changed = true;
@@ -847,7 +847,7 @@ fn render_format_image_border(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: 
     let mut border_on = draft.border_enabled;
     let border_lbl = tr(gctx.locale, "r13.image.border");
     let chk = ui.checkbox(&mut border_on, border_lbl);
-    record_checkbox(ui, &chk, gctx.meta, "format_image.border.enabled", border_lbl, border_on);
+    gctx.form(ui).record_checkbox(&chk, "format_image.border.enabled", border_lbl, border_on);
     if chk.changed() {
         draft.border_enabled = border_on;
         *dirty = true;

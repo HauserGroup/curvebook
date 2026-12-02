@@ -7,9 +7,9 @@ use curvebook_transform::{DependencyTarget, extract_dependencies, parse_formula,
 use egui::{Stroke, Vec2};
 use serde_json::json;
 
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiIntents, widgets};
+use crate::egui_shell::form_ctx::FormCtx;
+use crate::egui_shell::{FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiIntents, widgets};
 use crate::i18n::tr;
-use crate::inspect::ZLayer;
 
 use super::helpers::{SCROLL_BAR_RESERVE_PT, SECTION_BTN_H, StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
 use super::{MvOperandHighlight, TrailingStudioContext, TrailingStudioEguiState};
@@ -311,24 +311,16 @@ fn render_mv_function_reference(
     let fn_filter_ak_label = filter_hint.to_owned();
     let fn_filter_enabled = ctx_in.enabled;
     fn_filter_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, fn_filter_enabled, fn_filter_ak_label.clone()));
-    if fn_filter_resp.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-        meta.record_response(
-            ui,
-            &fn_filter_resp,
-            FrameInspectEntryInput {
-                widget_id: "inspector.mv.fn_filter",
-                role: "textbox",
-                label: filter_hint,
-                command_id: None,
-                value: Some(json!(state.mv_fn_filter)),
-                enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-    }
+    FormCtx::workspace(ui, tokens, meta).record_visible(
+        &fn_filter_resp,
+        "inspector.mv.fn_filter",
+        "textbox",
+        filter_hint,
+        None,
+        Some(json!(state.mv_fn_filter)),
+        ctx_in.enabled,
+        (!ctx_in.enabled).then_some("modal dialog is active"),
+    );
     let filter_lower = state.mv_fn_filter.trim().to_ascii_lowercase();
     let fn_scroll_h = 4.0 * (SECTION_BTN_H + tokens.metrics.space_xs);
     let fn_inner_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
@@ -461,24 +453,16 @@ pub(super) fn render_mv_formula_studio(
         if f_resp.changed() {
             state.mv_draft_dirty = true;
         }
-        if f_resp.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-            meta.record_response(
-                ui,
-                &f_resp,
-                FrameInspectEntryInput {
-                    widget_id: "inspector.mv.formula_input",
-                    role: "textbox",
-                    label: "f(x) formula",
-                    command_id: Some("table.setCalculatedVariable"),
-                    value: Some(json!(state.mv_formula_draft)),
-                    enabled: editable,
-                    disabled_reason: frozen_reason,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
-                },
-            );
-        }
+        FormCtx::workspace(ui, tokens, meta).record_visible(
+            &f_resp,
+            "inspector.mv.formula_input",
+            "textbox",
+            "f(x) formula",
+            Some("table.setCalculatedVariable"),
+            Some(json!(state.mv_formula_draft)),
+            editable,
+            frozen_reason,
+        );
 
         // Recompute operand highlights after user edit inside same frame
         state.mv_operand_highlights = resolve_formula_operand_highlights(&mv.variables, &state.mv_formula_draft);

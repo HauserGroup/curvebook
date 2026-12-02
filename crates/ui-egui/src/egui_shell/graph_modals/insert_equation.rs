@@ -6,7 +6,7 @@ use egui::Ui;
 
 use super::super::UiIntent;
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
-use super::helpers::{ButtonEntry, GraphModalCtx, record_button, record_checkbox};
+use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 use super::state::GraphModalEguiState;
 
 pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
@@ -88,7 +88,7 @@ pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEgu
 
     let mut bordered = eq.bordered;
     let brd_chk = ui.checkbox(&mut bordered, "Draw Bordered Callout Box");
-    record_checkbox(ui, &brd_chk, gctx.meta, "eq.bordered", "Draw Bordered Callout Box", bordered);
+    gctx.form(ui).record_checkbox(&brd_chk, "eq.bordered", "Draw Bordered Callout Box", bordered);
     if brd_chk.changed() {
         let mut next = eq.clone();
         next.bordered = bordered;

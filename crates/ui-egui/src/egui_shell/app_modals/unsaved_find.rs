@@ -1,0 +1,325 @@
+//! Unsaved Changes and Find & Replace application modals.
+
+use egui::{Context, Key};
+
+use crate::UiApp;
+use crate::i18n::{normalize_locale, tr};
+
+use super::super::form_ctx::FormCtx;
+use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
+use super::{AppModalFrameReport, AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction};
+
+// ============================================================================
+// 1. Unsaved Changes Modal
+// ============================================================================
+
+pub(super) fn render_unsaved_modal(
+    ctx: &Context,
+    app: &UiApp,
+    state: &AppModalsEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> AppModalFrameReport {
+    let locale = normalize_locale(&app.locale);
+    let title = tr(locale, "w6.view.shell.unsaved_title");
+    let (inner_w, max_h, body_w) = modal_bounds(ctx, 480.0);
+
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Cancel });
+    }
+
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let capture = show_scrolled_modal(
+        ctx,
+        meta,
+        ScrolledModalCfg {
+            tokens,
+            modal_id: egui::Id::unique("egui_shell_unsaved_changes_modal"),
+            scroll_id: "app_modal.unsaved.scroll",
+            widget_id: "dialog.unsaved_changes",
+            title,
+            inner_w,
+            max_h,
+            body_w,
+            body_max_h: (max_h - 104.0).max(80.0),
+            footer_separator: true,
+        },
+        intents,
+        |_, _, _| {},
+        |ui, _, _| {
+            let prompt_txt = if state.unsaved_changes_context == UnsavedChangesPromptContext::ImportDataOpenAsNewProject {
+                crate::i18n::tr_or_fallback(
+                    locale,
+                    "dialog.unsaved.import_new_project_prompt",
+                    "You have unsaved changes. Save before replacing the current project with imported data?",
+                )
+            } else {
+                tr(locale, "w6.view.shell.unsaved_prompt")
+            };
+            ui.add(egui::Label::new(prompt_txt).wrap());
+        },
+        |ui, meta, intents| {
+            let dont_save_lbl = tr(locale, "w6.view.shell.dont_save");
+            let cancel_lbl = tr(locale, "btn.cancel");
+            let save_lbl = tr(locale, "menu.file.save");
+            render_trailing_modal_footer(
+                ui,
+                meta,
+                body_w,
+                &[dont_save_lbl],
+                &[cancel_lbl, save_lbl],
+                tokens,
+                intents,
+                |ui, meta, intents| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "dialog.button.dont_save",
+                            label: dont_save_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::DontSave });
+                    }
+                },
+                |ui, meta, intents| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "dialog.button.cancel",
+                            label: cancel_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Cancel });
+                    }
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "dialog.button.save",
+                            label: save_lbl,
+                            command_id: Some("project.save"),
+                            selected: true,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Save });
+                    }
+                },
+            );
+        },
+    );
+
+    if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+        intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Save });
+    }
+
+    report_from_capture(capture)
+}
+
+// ============================================================================
+// 3. Find & Replace Modal
+// ============================================================================
+
+pub(super) fn render_find_replace_modal(
+    ctx: &Context,
+    app: &UiApp,
+    state: &mut AppModalsEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> AppModalFrameReport {
+    let locale = normalize_locale(&app.locale);
+    let title = tr(locale, "menu.edit.find");
+    let (inner_w, max_h, body_w) = modal_bounds(ctx, 460.0);
+
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        intents.push(UiIntent::CloseFindReplace);
+    }
+
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let capture = show_scrolled_modal(
+        ctx,
+        meta,
+        ScrolledModalCfg {
+            tokens,
+            modal_id: egui::Id::unique("egui_shell_find_replace_modal"),
+            scroll_id: "app_modal.find_replace.scroll",
+            widget_id: "dialog.find_replace",
+            title,
+            inner_w,
+            max_h,
+            body_w,
+            body_max_h: (max_h - 108.0).max(90.0),
+            footer_separator: true,
+        },
+        &mut (&mut *state, &mut *intents),
+        |_, _, _| {},
+        |ui, meta, (state, _)| {
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(body_w);
+                ui.label(tr(locale, "find.label.find"));
+                let q_resp = ui.add(egui::TextEdit::singleline(&mut state.find_replace.find_query).desired_width((body_w - 110.0).max(120.0)));
+                FormCtx::modal(ui, tokens, meta).record_input(
+                    &q_resp,
+                    "find_replace.query",
+                    tr(locale, "find.label.find"),
+                    &state.find_replace.find_query,
+                    true,
+                );
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(body_w);
+                ui.label(tr(locale, "find.label.replace"));
+                let r_resp = ui.add(egui::TextEdit::singleline(&mut state.find_replace.replace_with).desired_width((body_w - 110.0).max(120.0)));
+                FormCtx::modal(ui, tokens, meta).record_input(
+                    &r_resp,
+                    "find_replace.replace",
+                    tr(locale, "find.label.replace"),
+                    &state.find_replace.replace_with,
+                    true,
+                );
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(body_w);
+                let mc_lbl = tr(locale, "find.match_case");
+                let c_chk = ui.checkbox(&mut state.find_replace.match_case, mc_lbl);
+                FormCtx::modal(ui, tokens, meta).record_checkbox(&c_chk, "find_replace.match_case", mc_lbl, state.find_replace.match_case);
+                let ec_lbl = tr(locale, "find.match_entire_cell");
+                let e_chk = ui.checkbox(&mut state.find_replace.match_entire_cell, ec_lbl);
+                FormCtx::modal(ui, tokens, meta).record_checkbox(
+                    &e_chk,
+                    "find_replace.match_entire_cell",
+                    ec_lbl,
+                    state.find_replace.match_entire_cell,
+                );
+            });
+            ui.add_space(4.0);
+            let status_txt = format!("Matches found: {}", state.find_replace.match_count);
+            let s_resp = ui.label(&status_txt);
+            FormCtx::modal(ui, tokens, meta).record_text(&s_resp, "find_replace.status", &status_txt);
+        },
+        |ui, meta, (state, intents)| {
+            let can_search = !state.find_replace.find_query.is_empty();
+            let find_lbl = tr(locale, "find.btn.next");
+            let cancel_lbl = tr(locale, "btn.cancel");
+            let replace_lbl = tr(locale, "find.btn.replace_all");
+            render_trailing_modal_footer(
+                ui,
+                meta,
+                body_w,
+                &[find_lbl],
+                &[cancel_lbl, replace_lbl],
+                tokens,
+                &mut (&mut **state, &mut **intents),
+                |ui, meta, (state, intents)| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "find_replace.find",
+                            label: find_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: can_search,
+                            disabled_reason: (!can_search).then_some("Enter search text first"),
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::ExecuteFindReplace {
+                            replace_all: false,
+                            find_query: state.find_replace.find_query.clone(),
+                            replace_with: state.find_replace.replace_with.clone(),
+                            match_case: state.find_replace.match_case,
+                            match_entire_cell: state.find_replace.match_entire_cell,
+                        });
+                    }
+                },
+                |ui, meta, (state, intents)| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "modal.cancel",
+                            label: cancel_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::CloseFindReplace);
+                    }
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "find_replace.replace_all",
+                            label: replace_lbl,
+                            command_id: None,
+                            selected: true,
+                            enabled: can_search,
+                            disabled_reason: (!can_search).then_some("Enter search text first"),
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::ExecuteFindReplace {
+                            replace_all: true,
+                            find_query: state.find_replace.find_query.clone(),
+                            replace_with: state.find_replace.replace_with.clone(),
+                            match_case: state.find_replace.match_case,
+                            match_entire_cell: state.find_replace.match_entire_cell,
+                        });
+                    }
+                },
+            );
+        },
+    );
+
+    if !state.find_replace.find_query.is_empty()
+        && !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+    {
+        intents.push(UiIntent::ExecuteFindReplace {
+            replace_all: false,
+            find_query: state.find_replace.find_query.clone(),
+            replace_with: state.find_replace.replace_with.clone(),
+            match_case: state.find_replace.match_case,
+            match_entire_cell: state.find_replace.match_entire_cell,
+        });
+    }
+
+    report_from_capture(capture)
+}

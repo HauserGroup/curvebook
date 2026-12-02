@@ -1,0 +1,510 @@
+//! Export All Data Tables Existing Files, CSV Export Options, and `.pzfx`/`.prism` Pre-Export Confirmation modals.
+
+use egui::{Context, Key};
+use serde_json::{Value, json};
+
+use crate::UiApp;
+use crate::dialogs_canvas::CsvExportTargetKind;
+use crate::i18n::{normalize_locale, tr};
+
+use super::super::form_ctx::FormCtx;
+use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use super::AppModalFrameReport;
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
+
+// ============================================================================
+// 9b. Export All Data Tables: Existing Files Modal (R10.29)
+// ============================================================================
+
+/// Close the prompt and send the user's decision back to the desktop host, which holds the
+/// folder and export options for the paused batch.
+fn push_export_existing_files_choice(intents: &mut PendingUiIntents, choice: &str) {
+    intents.push(UiIntent::CloseAllModals);
+    intents.push(UiIntent::UiCommand { command_id: String::from("ui.export.allTablesCsv"), params: json!({ "on_existing": choice }) });
+}
+
+pub(super) fn render_export_all_tables_existing_files_modal(
+    ctx: &Context,
+    app: &UiApp,
+    dir: &str,
+    existing_files: &[String],
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> AppModalFrameReport {
+    let locale = normalize_locale(&app.locale);
+    let title = tr(locale, "export.csv.existing_title");
+    let (inner_w, max_h, body_w) = modal_bounds(ctx, 500.0);
+
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        push_export_existing_files_choice(intents, "cancel");
+    }
+
+    let capture = show_scrolled_modal(
+        ctx,
+        meta,
+        ScrolledModalCfg {
+            tokens,
+            modal_id: egui::Id::unique(("egui_shell_app_modal", "dialog.export_existing_files")),
+            scroll_id: "app_modal.export_existing_files.scroll",
+            widget_id: "dialog.export_existing_files",
+            title,
+            inner_w,
+            max_h,
+            body_w,
+            body_max_h: (max_h - 116.0).max(110.0),
+            footer_separator: true,
+        },
+        intents,
+        |_, _, _| {},
+        |ui, meta, _| {
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            let dir_resp = form.ui.add(egui::Label::new(egui::RichText::new(dir).strong().color(tokens.text_primary)).wrap());
+            form.record_text(&dir_resp, "export_existing_files.dir", dir);
+            form.ui.add_space(6.0);
+
+            let body = tr(locale, "export.csv.existing_body");
+            let body_resp = form.ui.add(egui::Label::new(egui::RichText::new(body).color(tokens.text_primary)).wrap());
+            form.record_text(&body_resp, "export_existing_files.body", body);
+            form.ui.add_space(4.0);
+
+            for (idx, name) in existing_files.iter().enumerate() {
+                let resp = form.ui.add(egui::Label::new(egui::RichText::new(name).monospace().color(tokens.text_primary)).wrap());
+                form.record_text(&resp, &format!("export_existing_files.file.{idx}"), name);
+            }
+
+            form.ui.add_space(8.0);
+            let hint = tr(locale, "export.csv.existing_keep_hint");
+            let hint_resp = form.ui.add(egui::Label::new(egui::RichText::new(hint).color(tokens.text_muted)).wrap());
+            form.record_text(&hint_resp, "export_existing_files.hint", hint);
+        },
+        |ui, meta, intents| {
+            let replace_lbl = tr(locale, "export.csv.existing_replace");
+            let cancel_lbl = tr(locale, "btn.cancel");
+            let keep_lbl = tr(locale, "export.csv.existing_keep_both");
+            render_trailing_modal_footer(
+                ui,
+                meta,
+                body_w,
+                &[replace_lbl],
+                &[cancel_lbl, keep_lbl],
+                tokens,
+                intents,
+                |ui, meta, intents| {
+                    let btn = AppBtn {
+                        widget_id: "export_existing_files.replace",
+                        label: replace_lbl,
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                    };
+                    if app_button(ui, meta, btn, tokens).clicked() {
+                        push_export_existing_files_choice(intents, "replace");
+                    }
+                },
+                |ui, meta, intents| {
+                    for (widget_id, label, selected, choice) in
+                        [("modal.cancel", cancel_lbl, false, "cancel"), ("export_existing_files.keep_both", keep_lbl, true, "keep_both")]
+                    {
+                        let btn = AppBtn { widget_id, label, command_id: None, selected, enabled: true, disabled_reason: None };
+                        if app_button(ui, meta, btn, tokens).clicked() {
+                            push_export_existing_files_choice(intents, choice);
+                        }
+                    }
+                },
+            );
+        },
+    );
+
+    report_from_capture(capture)
+}
+
+// ============================================================================
+// 10. CSV Export Options Modal (R10.29)
+// ============================================================================
+
+fn emit_csv_export_intent(target: &CsvExportTargetKind, opts: &crate::dialogs_canvas::CsvExportOptionsState, intents: &mut PendingUiIntents) {
+    let delimiter = opts.normalized_delimiter().to_string();
+    let decimal_separator = opts.normalized_decimal_separator().to_string();
+    match target {
+        CsvExportTargetKind::ResultSheet { sheet_id } => {
+            let mut params = serde_json::Map::new();
+            params.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
+            if let Some(tab_id) = &opts.tab_id {
+                params.insert(String::from("tab_id"), json!(tab_id));
+            }
+            params.insert(String::from("delimiter"), json!(delimiter));
+            params.insert(String::from("decimal_separator"), json!(decimal_separator));
+            intents.push(UiIntent::EngineCommand { command_id: String::from("analysis.exportCsv"), params: Value::Object(params) });
+        }
+        CsvExportTargetKind::DataTable { sheet_id } => {
+            intents.push(UiIntent::EngineCommand {
+                command_id: String::from("table.exportCsv"),
+                params: json!({
+                    "sheet_id": sheet_id.as_str(),
+                    "delimiter": delimiter,
+                    "decimal_separator": decimal_separator,
+                }),
+            });
+        }
+        CsvExportTargetKind::DataTables { sheet_ids } => {
+            for sheet_id in sheet_ids {
+                intents.push(UiIntent::EngineCommand {
+                    command_id: String::from("table.exportCsv"),
+                    params: json!({
+                        "sheet_id": sheet_id.as_str(),
+                        "delimiter": delimiter,
+                        "decimal_separator": decimal_separator,
+                    }),
+                });
+            }
+        }
+        CsvExportTargetKind::AllDataTables => {
+            intents.push(UiIntent::UiCommand {
+                command_id: String::from("ui.export.allTablesCsv"),
+                params: json!({
+                    "delimiter": delimiter,
+                    "decimal_separator": decimal_separator,
+                }),
+            });
+        }
+    }
+    intents.push(UiIntent::CloseAllModals);
+}
+
+pub(super) fn render_csv_export_options_modal(
+    ctx: &Context,
+    app: &UiApp,
+    target: &CsvExportTargetKind,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> AppModalFrameReport {
+    let locale = normalize_locale(&app.locale);
+    let doc = app.document();
+    let (title, target_valid) = match target {
+        CsvExportTargetKind::ResultSheet { sheet_id } => (tr(locale, "export.csv.title_results"), doc.result_sheet(sheet_id).is_some()),
+        CsvExportTargetKind::DataTable { sheet_id } => (tr(locale, "export.csv.title_table"), doc.data_sheet(sheet_id).is_some()),
+        CsvExportTargetKind::DataTables { sheet_ids } => {
+            (tr(locale, "export.csv.title_selected_tables"), !sheet_ids.is_empty() && sheet_ids.iter().all(|id| doc.data_sheet(id).is_some()))
+        }
+        CsvExportTargetKind::AllDataTables => (tr(locale, "export.csv.title_all_tables"), !doc.data_sheets.is_empty()),
+    };
+    let (inner_w, max_h, body_w) = modal_bounds(ctx, 480.0);
+
+    let opts = app.canvas_dialogs.csv_export.clone();
+    let changed = false;
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
+
+    let mut enter_export_opts: Option<crate::dialogs_canvas::CsvExportOptionsState> = None;
+    let capture = show_scrolled_modal(
+        ctx,
+        meta,
+        ScrolledModalCfg {
+            tokens,
+            modal_id: egui::Id::unique(("egui_shell_app_modal", "dialog.csv_export_options")),
+            scroll_id: "app_modal.csv_export.scroll",
+            widget_id: "dialog.csv_export_options",
+            title,
+            inner_w,
+            max_h,
+            body_w,
+            body_max_h: (max_h - 116.0).max(120.0),
+            footer_separator: true,
+        },
+        &mut (opts, changed, &mut *intents, &mut enter_export_opts),
+        |_, _, _| {},
+        |ui, meta, (opts, changed, _, _)| {
+            if let CsvExportTargetKind::ResultSheet { sheet_id } = target
+                && let Some(res) = doc.result_sheet(sheet_id)
+            {
+                ui.label(egui::RichText::new(tr(locale, "export.csv.tabs_label")).strong().color(tokens.text_primary));
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.set_max_width(body_w);
+                    if FormCtx::modal(ui, tokens, meta)
+                        .modal_tab("csv_export.tab.all", tr(locale, "export.csv.all_tabs_tidy"), opts.tab_id.is_none())
+                        .clicked()
+                    {
+                        opts.tab_id = None;
+                        *changed = true;
+                    }
+                    for (idx, tab) in res.tabs.iter().enumerate() {
+                        let selected = opts.tab_id.as_deref() == Some(tab.id.as_str());
+                        let wid = format!("csv_export.tab.{idx}");
+                        if FormCtx::modal(ui, tokens, meta).modal_tab(&wid, &tab.title, selected).clicked() {
+                            opts.tab_id = Some(tab.id.clone());
+                            *changed = true;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+            }
+
+            ui.label(egui::RichText::new(tr(locale, "export.csv.delimiter_label")).strong().color(tokens.text_primary));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(body_w);
+                let delims = [
+                    (',', "csv_export.delim.comma", tr(locale, "export.csv.delim_comma")),
+                    (';', "csv_export.delim.semicolon", tr(locale, "export.csv.delim_semicolon")),
+                    ('\t', "csv_export.delim.tab", tr(locale, "export.csv.delim_tab")),
+                ];
+                for (ch, wid, lbl) in delims {
+                    let selected = opts.normalized_delimiter() == ch;
+                    if FormCtx::modal(ui, tokens, meta).modal_tab(wid, lbl, selected).clicked() && !selected {
+                        opts.delimiter = ch;
+                        *changed = true;
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(tr(locale, "export.csv.decimal_label")).strong().color(tokens.text_primary));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(body_w);
+                let decs = [
+                    ('.', "csv_export.decimal.period", tr(locale, "export.csv.decimal_period")),
+                    (',', "csv_export.decimal.comma", tr(locale, "export.csv.decimal_comma")),
+                ];
+                for (ch, wid, lbl) in decs {
+                    let selected = opts.normalized_decimal_separator() == ch;
+                    if FormCtx::modal(ui, tokens, meta).modal_tab(wid, lbl, selected).clicked() && !selected {
+                        opts.decimal_separator = ch;
+                        if ch == ',' && opts.normalized_delimiter() == ',' {
+                            opts.delimiter = ';';
+                        }
+                        *changed = true;
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            let hint = tr(locale, "export.csv.tsv_hint");
+            let hint_resp = ui.add(egui::Label::new(egui::RichText::new(hint).small().color(tokens.text_muted)).wrap());
+            FormCtx::modal(ui, tokens, meta).record_text(&hint_resp, "csv_export.tsv_hint", hint);
+        },
+        |ui, meta, (opts, changed, intents, enter_export_opts)| {
+            if *changed {
+                intents.push(UiIntent::UpdateCsvExportOptions(Box::new(opts.clone())));
+            }
+            **enter_export_opts = Some(opts.clone());
+            let cancel_lbl = tr(locale, "btn.cancel");
+            let export_lbl = tr(locale, "btn.export");
+            render_trailing_modal_footer(
+                ui,
+                meta,
+                body_w,
+                &[],
+                &[cancel_lbl, export_lbl],
+                tokens,
+                intents,
+                |_, _, _| {},
+                |ui, meta, intents| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "modal.cancel",
+                            label: cancel_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::CloseAllModals);
+                    }
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "modal.ok",
+                            label: export_lbl,
+                            command_id: None,
+                            selected: true,
+                            enabled: target_valid,
+                            disabled_reason: (!target_valid).then_some("No eligible sheet available to export"),
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        emit_csv_export_intent(target, opts, intents);
+                    }
+                },
+            );
+        },
+    );
+
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        intents.push(UiIntent::CloseAllModals);
+    } else if target_valid
+        && !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+        && let Some(final_opts) = enter_export_opts.as_ref()
+    {
+        emit_csv_export_intent(target, final_opts, intents);
+    }
+
+    report_from_capture(capture)
+}
+
+// ============================================================================
+// 11. `.pzfx` Pre-Export Confirmation Modal (§4.2, §6.1, §6.3)
+// ============================================================================
+
+fn pzfx_dropped_kind_label(locale: &str, kind: curvebook_format::PzfxDroppedKind) -> &'static str {
+    use curvebook_format::PzfxDroppedKind;
+    match kind {
+        PzfxDroppedKind::AnalysesAndResults => tr(locale, "export.pzfx.kind.analyses"),
+        PzfxDroppedKind::Graphs => tr(locale, "export.pzfx.kind.graphs"),
+        PzfxDroppedKind::Layouts => tr(locale, "export.pzfx.kind.layouts"),
+        PzfxDroppedKind::LiveLinks => tr(locale, "export.pzfx.kind.live_links"),
+        PzfxDroppedKind::Images => tr(locale, "export.pzfx.kind.images"),
+        PzfxDroppedKind::Checkpoints => tr(locale, "export.pzfx.kind.checkpoints"),
+        PzfxDroppedKind::FormulasWrittenAsValues => tr(locale, "export.pzfx.kind.formulas"),
+        PzfxDroppedKind::UnrepresentableTableFeatures => tr(locale, "export.pzfx.kind.unrepresentable"),
+    }
+}
+
+pub(super) fn render_data_only_export_confirm_modal(
+    ctx: &Context,
+    app: &UiApp,
+    preflight: &curvebook_format::PzfxExportPreflight,
+    is_archive: bool,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> AppModalFrameReport {
+    let locale = normalize_locale(&app.locale);
+    let (title_key, dialog_id, scroll_id, prefix, data_only_key, structure_key, dropped_heading_key, confirm_cmd) = if is_archive {
+        (
+            "export.archive.confirm_title",
+            "dialog.archive_export_confirm",
+            "app_modal.archive_export_confirm.scroll",
+            "archive_export_confirm",
+            "export.archive.data_only_notice",
+            "export.archive.structure_notice",
+            "export.archive.dropped_heading",
+            "project.exportPrism",
+        )
+    } else {
+        (
+            "export.pzfx.confirm_title",
+            "dialog.pzfx_export_confirm",
+            "app_modal.pzfx_export_confirm.scroll",
+            "pzfx_export_confirm",
+            "export.pzfx.data_only_notice",
+            "export.pzfx.structure_notice",
+            "export.pzfx.dropped_heading",
+            "project.exportPzfx",
+        )
+    };
+    let title = tr(locale, title_key);
+    let (inner_w, max_h, body_w) = modal_bounds(ctx, 540.0);
+
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        intents.push(UiIntent::CloseAllModals);
+    }
+
+    let capture = show_scrolled_modal(
+        ctx,
+        meta,
+        ScrolledModalCfg {
+            tokens,
+            modal_id: egui::Id::unique(("egui_shell_app_modal", dialog_id)),
+            scroll_id,
+            widget_id: dialog_id,
+            title,
+            inner_w,
+            max_h,
+            body_w,
+            body_max_h: (max_h - 116.0).max(120.0),
+            footer_separator: true,
+        },
+        intents,
+        |_, _, _| {},
+        |ui, meta, _| {
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            let data_only = tr(locale, data_only_key);
+            let data_only_resp = form.ui.add(egui::Label::new(egui::RichText::new(data_only).color(tokens.text_primary)).wrap());
+            form.record_text(&data_only_resp, &format!("{prefix}.data_only_notice"), data_only);
+            form.ui.add_space(6.0);
+
+            let structure = tr(locale, structure_key);
+            let structure_resp = form.ui.add(egui::Label::new(egui::RichText::new(structure).color(tokens.text_muted)).wrap());
+            form.record_text(&structure_resp, &format!("{prefix}.structure_notice"), structure);
+            form.ui.add_space(8.0);
+
+            let dropped_heading = tr(locale, dropped_heading_key);
+            let head_text = format!("{dropped_heading} ({})", preflight.total_dropped_count());
+            let head_resp = form.ui.add(egui::Label::new(egui::RichText::new(&head_text).strong().color(tokens.text_strong)).wrap());
+            form.record_text(&head_resp, &format!("{prefix}.dropped_heading"), &head_text);
+            form.ui.add_space(4.0);
+
+            for (idx, group) in preflight.dropped.iter().enumerate() {
+                let kind_lbl = pzfx_dropped_kind_label(locale, group.kind);
+                let header = format!("{kind_lbl} ({})", group.count);
+                let hdr_resp = form.ui.add(egui::Label::new(egui::RichText::new(&header).strong().color(tokens.warning)).wrap());
+                form.record_text(&hdr_resp, &format!("{prefix}.group.{idx}"), &header);
+                if !group.items.is_empty() {
+                    let items_text = group.items.join(", ");
+                    let items_resp = form.ui.add(egui::Label::new(egui::RichText::new(&items_text).color(tokens.text_primary)).wrap());
+                    form.record_text(&items_resp, &format!("{prefix}.group.{idx}.items"), &items_text);
+                }
+                form.ui.add_space(4.0);
+            }
+        },
+        |ui, meta, intents| {
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(body_w);
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: "modal.cancel",
+                        label: tr(locale, "btn.cancel"),
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    tokens,
+                )
+                .clicked()
+                {
+                    intents.push(UiIntent::CloseAllModals);
+                }
+                let export_widget_id = if is_archive { "archive_export_confirm.export" } else { "pzfx_export_confirm.export" };
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: export_widget_id,
+                        label: tr(locale, "export.pzfx.confirm_action"),
+                        command_id: Some(confirm_cmd),
+                        selected: true,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    tokens,
+                )
+                .clicked()
+                {
+                    intents.push(UiIntent::EngineCommand { command_id: String::from(confirm_cmd), params: json!({}) });
+                    intents.push(UiIntent::CloseAllModals);
+                }
+            });
+        },
+    );
+
+    report_from_capture(capture)
+}

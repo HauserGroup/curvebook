@@ -1,0 +1,338 @@
+//! Application-level modals in `egui 0.37` (`R15.4`, `gui-layout-spec.md` §8.14):
+//! conditional `Export Figure / Layout`, `Print`, `Unsaved Changes`, `About`,
+//! `Find & Replace`, and 4-category `Preferences` (with pure-Rust conflict-checked
+//! staged `Keyboard Shortcuts` editor and strict Beta language selector).
+
+mod about_cite;
+mod checkpoints;
+mod data_export_dialogs;
+mod export_figure;
+mod helpers;
+mod import_dialogs;
+mod preferences;
+mod print;
+mod unsaved_find;
+
+use curvebook_palette::CanvasPreviewFilter;
+use egui::{Context, Rect};
+
+use crate::UiApp;
+use crate::dialogs_canvas::ActiveDialog;
+use crate::menus::shortcuts::ShortcutRegistry;
+use crate::theme::UiThemeMode;
+use crate::workspace_nav::NavigatorNestingMode;
+
+use super::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
+use super::{FrameInspectMeta, PendingUiIntents, Tokens};
+
+pub(crate) use about_cite::render_about_modal;
+pub(crate) use export_figure::{export_figure_command_and_params, gallery_selected_renderable_ids};
+
+use about_cite::render_cite_modal;
+use checkpoints::render_checkpoints_modal;
+use data_export_dialogs::{render_csv_export_options_modal, render_data_only_export_confirm_modal, render_export_all_tables_existing_files_modal};
+use export_figure::render_export_modal;
+use import_dialogs::{render_import_project_mode_modal, render_import_warnings_modal};
+use preferences::render_preferences_modal;
+use print::render_print_modal;
+use unsaved_find::{render_find_replace_modal, render_unsaved_modal};
+
+/// Four active categories in the `Preferences` sidebar (`gui-layout-spec.md` §8.14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PreferencesCategory {
+    #[default]
+    General,
+    Appearance,
+    Language,
+    KeyboardShortcuts,
+}
+
+impl PreferencesCategory {
+    pub const ALL: [Self; 4] = [Self::General, Self::Appearance, Self::Language, Self::KeyboardShortcuts];
+
+    /// Stable machine slug for layout and test assertions.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Appearance => "appearance",
+            Self::Language => "language",
+            Self::KeyboardShortcuts => "keyboard_shortcuts",
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn label_key(self) -> &'static str {
+        match self {
+            Self::General => "prefs.cat.general",
+            Self::Appearance => "prefs.cat.appearance",
+            Self::Language => "prefs.cat.language",
+            Self::KeyboardShortcuts => "prefs.cat.shortcuts",
+        }
+    }
+}
+
+/// Resolution action chosen in the `Unsaved Changes` close confirmation modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnsavedCloseAction {
+    Save,
+    DontSave,
+    Cancel,
+}
+
+/// Caller context that triggered the shared `Unsaved Changes` guard modal (`R10.38`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum UnsavedChangesPromptContext {
+    #[default]
+    WindowClose,
+    ImportDataOpenAsNewProject,
+}
+
+/// Snapshot of live preferences captured on modal open so `Cancel` / `Escape` reverts live previews.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreferencesSnapshot {
+    pub locale: String,
+    pub theme_mode: UiThemeMode,
+    pub ui_scale: f32,
+    pub nesting_mode: NavigatorNestingMode,
+    pub preview_filter: CanvasPreviewFilter,
+}
+
+/// Editable draft settings inside the 4-category `Preferences` modal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreferencesModalState {
+    pub active_category: PreferencesCategory,
+    pub shortcut_search: String,
+    pub selected_shortcut_command: Option<String>,
+    pub shortcut_combo_draft: String,
+    pub shortcut_conflict_error: Option<String>,
+    pub ui_scale_spinner: ScrubUnitFieldState,
+    pub shortcuts_ui_only: bool,
+    pub shortcut_capture_armed: bool,
+    /// Staged shortcut bindings edited inside the modal and committed to `app.shortcuts` only on OK.
+    pub staged_shortcuts: Option<ShortcutRegistry>,
+    /// Live preference values captured when `Preferences` opens so `Cancel` / `Escape` restores them.
+    pub initial_snapshot: Option<PreferencesSnapshot>,
+}
+
+impl Default for PreferencesModalState {
+    fn default() -> Self {
+        Self {
+            active_category: PreferencesCategory::General,
+            shortcut_search: String::new(),
+            selected_shortcut_command: None,
+            shortcut_combo_draft: String::new(),
+            shortcut_conflict_error: None,
+            ui_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Percent),
+            shortcuts_ui_only: false,
+            shortcut_capture_armed: false,
+            staged_shortcuts: None,
+            initial_snapshot: None,
+        }
+    }
+}
+
+impl PreferencesModalState {
+    /// Capture live `locale`, `theme_mode`, `ui_scale`, `nesting_mode`, and `preview_filter` when opening Preferences.
+    pub fn capture_live_snapshot(
+        &mut self,
+        locale: &str,
+        theme_mode: UiThemeMode,
+        ui_scale: f32,
+        nesting_mode: NavigatorNestingMode,
+        preview_filter: CanvasPreviewFilter,
+    ) {
+        self.initial_snapshot = Some(PreferencesSnapshot { locale: locale.to_owned(), theme_mode, ui_scale, nesting_mode, preview_filter });
+    }
+
+    /// Reset transient UI scale spinner state back to `ScrubUnitFieldState::new(Percent)`.
+    pub fn reset_scale_spinner(&mut self) {
+        self.ui_scale_spinner = ScrubUnitFieldState::new(ScrubUnitKind::Percent);
+    }
+
+    /// Snapshot `shortcuts` into the modal draft and clear transient editor fields when opening Preferences.
+    pub fn begin_shortcut_session(&mut self, shortcuts: &ShortcutRegistry) {
+        self.staged_shortcuts = Some(shortcuts.clone());
+        self.selected_shortcut_command = None;
+        self.shortcut_combo_draft.clear();
+        self.shortcut_conflict_error = None;
+        self.shortcut_capture_armed = false;
+    }
+
+    /// Discard any uncommitted shortcut edits and reset transient shortcut editor fields.
+    pub fn discard_shortcut_draft(&mut self) {
+        self.staged_shortcuts = None;
+        self.selected_shortcut_command = None;
+        self.shortcut_combo_draft.clear();
+        self.shortcut_conflict_error = None;
+        self.shortcut_capture_armed = false;
+    }
+
+    /// Borrow the staged shortcut registry when active, falling back to `fallback`.
+    #[must_use]
+    pub fn effective_shortcuts<'a>(&'a self, fallback: &'a ShortcutRegistry) -> &'a ShortcutRegistry {
+        self.staged_shortcuts.as_ref().unwrap_or(fallback)
+    }
+}
+
+/// Persistent draft for `Find & Replace`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FindReplaceModalState {
+    pub find_query: String,
+    pub replace_with: String,
+    pub match_case: bool,
+    pub match_entire_cell: bool,
+    pub match_count: usize,
+    pub status_message: Option<String>,
+}
+
+/// Persistent transient UI state for `app_modals`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppModalsEguiState {
+    pub preferences_open: bool,
+    pub preferences: PreferencesModalState,
+    pub unsaved_changes_open: bool,
+    pub unsaved_changes_context: UnsavedChangesPromptContext,
+    pub pending_unsaved_action: Option<UnsavedCloseAction>,
+    pub pending_unsaved_context: Option<UnsavedChangesPromptContext>,
+    pub find_replace_open: bool,
+    pub find_replace: FindReplaceModalState,
+    pub export_width_spinner: ScrubUnitFieldState,
+    pub export_height_spinner: ScrubUnitFieldState,
+    pub export_dpi_spinner: ScrubUnitFieldState,
+    pub export_emf_selected: bool,
+    pub export_selected_gallery_scope: bool,
+    pub print_copies_spinner: ScrubUnitFieldState,
+    pub print_scale_spinner: ScrubUnitFieldState,
+    pub print_bleed_spinner: ScrubUnitFieldState,
+    pub checkpoint_pending_restore_id: Option<String>,
+}
+
+impl Default for AppModalsEguiState {
+    fn default() -> Self {
+        Self {
+            preferences_open: false,
+            preferences: PreferencesModalState::default(),
+            unsaved_changes_open: false,
+            unsaved_changes_context: UnsavedChangesPromptContext::WindowClose,
+            pending_unsaved_action: None,
+            pending_unsaved_context: None,
+            find_replace_open: false,
+            find_replace: FindReplaceModalState::default(),
+            export_width_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            export_height_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            export_dpi_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            export_emf_selected: false,
+            export_selected_gallery_scope: false,
+            print_copies_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            print_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Percent),
+            print_bleed_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            checkpoint_pending_restore_id: None,
+        }
+    }
+}
+
+impl AppModalsEguiState {
+    /// Open the `Preferences` modal, snapshotting `shortcuts` into the staged draft.
+    pub fn open_preferences(&mut self, shortcuts: &ShortcutRegistry, category: Option<PreferencesCategory>) {
+        if let Some(cat) = category {
+            self.preferences.active_category = cat;
+        }
+        self.preferences.begin_shortcut_session(shortcuts);
+        self.preferences_open = true;
+    }
+
+    /// Return `true` when any shell-managed app modal flag (`Preferences`, `Unsaved`, `Find`) is active.
+    #[must_use]
+    pub const fn any_open(&self) -> bool {
+        self.preferences_open || self.unsaved_changes_open || self.find_replace_open
+    }
+
+    /// Dismiss all shell-managed app modal flags cleanly and discard any staged preference drafts.
+    pub fn close_all(&mut self) {
+        self.preferences.discard_shortcut_draft();
+        self.preferences.initial_snapshot = None;
+        self.preferences.reset_scale_spinner();
+        self.preferences_open = false;
+        self.unsaved_changes_open = false;
+        self.unsaved_changes_context = UnsavedChangesPromptContext::WindowClose;
+        self.find_replace_open = false;
+        self.find_replace.match_count = 0;
+        self.find_replace.status_message = None;
+        self.export_emf_selected = false;
+        self.export_selected_gallery_scope = false;
+        self.checkpoint_pending_restore_id = None;
+    }
+}
+
+/// Frame geometry and modal capture report emitted by `app_modals`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AppModalFrameReport {
+    pub modal_open: bool,
+    pub dialog_rect_pt: Option<Rect>,
+    pub outside_click_captured: bool,
+    pub outside_wheel_captured: bool,
+}
+
+/// Render whichever application-level modal (`UnsavedChanges`, `Preferences`,
+/// `FindAndReplace`, `ExportFigure`, `Print`, or `About`) is currently active.
+pub fn render_app_modal(
+    ctx: &Context,
+    app: &UiApp,
+    state: &mut AppModalsEguiState,
+    host_unsaved_close: bool,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> AppModalFrameReport {
+    if host_unsaved_close || state.unsaved_changes_open {
+        return render_unsaved_modal(ctx, app, state, tokens, meta, intents);
+    }
+    if state.preferences_open {
+        return render_preferences_modal(ctx, app, state, tokens, meta, intents);
+    }
+    if state.find_replace_open {
+        return render_find_replace_modal(ctx, app, state, tokens, meta, intents);
+    }
+
+    if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::Checkpoints) {
+        state.checkpoint_pending_restore_id = None;
+    }
+    if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }) {
+        state.export_emf_selected = false;
+        state.export_selected_gallery_scope = false;
+    }
+
+    match &app.canvas_dialogs.active_dialog {
+        ActiveDialog::ExportFigure { sheet_id } => render_export_modal(ctx, app, state, sheet_id.clone(), tokens, meta, intents),
+        ActiveDialog::Print { .. } => render_print_modal(ctx, app, state, tokens, meta, intents),
+        ActiveDialog::Checkpoints => render_checkpoints_modal(ctx, app, state, tokens, meta, intents),
+        ActiveDialog::About => render_about_modal(ctx, app, state, tokens, meta, intents),
+        ActiveDialog::Cite => render_cite_modal(ctx, app, state, tokens, meta, intents),
+        ActiveDialog::ImportWarnings => render_import_warnings_modal(ctx, app, tokens, meta, intents),
+        ActiveDialog::ImportProjectMode { command_id, path, has_unsaved_changes } => {
+            render_import_project_mode_modal(ctx, app, command_id, path, *has_unsaved_changes, tokens, meta, intents)
+        }
+        ActiveDialog::CsvExportOptions(target) => render_csv_export_options_modal(ctx, app, target, tokens, meta, intents),
+        ActiveDialog::ExportAllTablesExistingFiles { dir, existing_files } => {
+            render_export_all_tables_existing_files_modal(ctx, app, dir, existing_files, tokens, meta, intents)
+        }
+        ActiveDialog::PzfxExportConfirm { preflight } => render_data_only_export_confirm_modal(ctx, app, preflight, false, tokens, meta, intents),
+        ActiveDialog::ArchiveExportConfirm { preflight } => render_data_only_export_confirm_modal(ctx, app, preflight, true, tokens, meta, intents),
+        _ => AppModalFrameReport::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppModalsEguiState, PreferencesCategory};
+    use crate::i18n::{BETA_ACTIVE_LOCALES, is_rtl_locale};
+
+    #[test]
+    fn beta_locale_list_is_strictly_non_rtl() {
+        assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
+        assert!(BETA_ACTIVE_LOCALES.iter().all(|loc| !is_rtl_locale(loc)));
+        assert_eq!(PreferencesCategory::ALL.len(), 4);
+        assert!(!AppModalsEguiState::default().any_open());
+    }
+}

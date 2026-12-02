@@ -8,7 +8,7 @@ use crate::egui_shell::UiIntent;
 use crate::i18n::tr;
 
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
-use super::helpers::{ButtonEntry, CheckboxMeta, GraphModalCtx, record_button, record_checkbox, record_checkbox_enabled};
+use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 use super::state::GraphModalEguiState;
 
 pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
@@ -38,7 +38,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
         }
         let mut hide_ns = draft.hide_non_significant;
         let chk = ui.checkbox(&mut hide_ns, "Hide Non-Significant");
-        record_checkbox(ui, &chk, gctx.meta, "pairwise.hide_non_significant", "Hide Non-Significant", hide_ns);
+        gctx.form(ui).record_checkbox(&chk, "pairwise.hide_non_significant", "Hide Non-Significant", hide_ns);
         if chk.changed() {
             draft.hide_non_significant = hide_ns;
             draft.brackets_dirty = true;
@@ -165,18 +165,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
 
         let mut upper = draft.cld_uppercase;
         let chk = ui.checkbox(&mut upper, "Uppercase CLD Letters (A, AB)");
-        record_checkbox_enabled(
-            ui,
-            &chk,
-            gctx.meta,
-            CheckboxMeta {
-                widget_id: "pairwise.cld_uppercase",
-                label: "Uppercase CLD Letters",
-                checked: upper,
-                enabled: cld_enabled,
-                disabled_reason: cld_reason,
-            },
-        );
+        gctx.form(ui).record_checkbox_enabled(&chk, "pairwise.cld_uppercase", "Uppercase CLD Letters", upper, cld_enabled, cld_reason);
         if cld_enabled && chk.changed() {
             draft.cld_uppercase = upper;
             dirty = true;

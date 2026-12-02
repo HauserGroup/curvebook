@@ -11,7 +11,9 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
-use crate::egui_shell::ui_kit::{self, ClippedLabelSpec, ModalButtonSpec, StyledButtonSpec};
+use crate::egui_shell::ui_kit::{
+    self, ButtonTextAlign, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, StyledButtonSpec, TooltipMode,
+};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
@@ -174,6 +176,12 @@ impl<'a> FormCtx<'a> {
         Self::new(ui, tokens, meta, ZLayer::ModalDialog)
     }
 
+    /// Construct a workspace/inspector [`FormCtx`] using [`ZLayer::Workspace`].
+    #[must_use]
+    pub fn workspace(ui: &'a mut Ui, tokens: &'a Tokens, meta: &'a mut FrameInspectMeta) -> Self {
+        Self::new(ui, tokens, meta, ZLayer::Workspace)
+    }
+
     /// Reborrow `self` with a child `sub_ui` inside a nested layout closure.
     #[must_use]
     pub fn reborrow<'b>(&'b mut self, sub_ui: &'b mut Ui) -> FormCtx<'b> {
@@ -231,6 +239,23 @@ impl<'a> FormCtx<'a> {
         enabled: bool,
         disabled_reason: Option<&str>,
     ) {
+        self.record_modal_ellipsized(resp, widget_id, role, label, command_id, value, enabled, disabled_reason, false);
+    }
+
+    /// Record an already-rendered modal widget response with explicit `ellipsized` metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_modal_ellipsized(
+        &mut self,
+        resp: &Response,
+        widget_id: &str,
+        role: &str,
+        label: &str,
+        command_id: Option<&str>,
+        value: Option<Value>,
+        enabled: bool,
+        disabled_reason: Option<&str>,
+        ellipsized: bool,
+    ) {
         self.meta.record_modal_response(
             self.ui,
             resp,
@@ -243,8 +268,8 @@ impl<'a> FormCtx<'a> {
                 enabled,
                 disabled_reason,
                 z_layer: self.z_layer,
-                ellipsized: false,
-                full_label: None,
+                ellipsized,
+                full_label: ellipsized.then_some(label),
             },
         );
     }
@@ -294,10 +319,60 @@ impl<'a> FormCtx<'a> {
         enabled: bool,
         disabled_reason: Option<&str>,
     ) {
+        self.record_visible_ellipsized(resp, widget_id, role, label, command_id, value, enabled, disabled_reason, false);
+    }
+
+    /// Record an already-rendered widget response when visible within the viewport clip rect,
+    /// preserving `ellipsized` / `full_label` metadata for elided labels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_visible_ellipsized(
+        &mut self,
+        resp: &Response,
+        widget_id: &str,
+        role: &str,
+        label: &str,
+        command_id: Option<&str>,
+        value: Option<Value>,
+        enabled: bool,
+        disabled_reason: Option<&str>,
+        ellipsized: bool,
+    ) {
         ui_kit::record_visible_viewport(
             self.ui,
             self.meta,
             resp,
+            FrameInspectEntryInput {
+                widget_id,
+                role,
+                label,
+                command_id,
+                value,
+                enabled,
+                disabled_reason,
+                z_layer: self.z_layer,
+                ellipsized,
+                full_label: ellipsized.then_some(label),
+            },
+        );
+    }
+
+    /// Record an already-rendered widget response when its interaction rect intersects `ui.clip_rect()`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_if_visible(
+        &mut self,
+        resp: &Response,
+        widget_id: &str,
+        role: &str,
+        label: &str,
+        command_id: Option<&str>,
+        value: Option<Value>,
+        enabled: bool,
+        disabled_reason: Option<&str>,
+    ) {
+        ui_kit::record_if_visible(
+            self.ui,
+            resp,
+            self.meta,
             FrameInspectEntryInput {
                 widget_id,
                 role,
@@ -349,25 +424,75 @@ impl<'a> FormCtx<'a> {
         ui_kit::modal_tab(self.ui, self.meta, widget_id, label, selected, self.tokens)
     }
 
-    /// Render a self-recording modal checkbox row backed by [`ui_kit::render_modal_checkbox`].
+    /// Render a self-recording modal checkbox row.
     pub fn modal_checkbox(&mut self, widget_id: &str, label: &str, checked: bool, enablement: &ControlEnablement) -> bool {
-        ui_kit::render_modal_checkbox(self.ui, self.tokens, self.meta, widget_id, label, checked, enablement)
+        render_modal_choice_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: None },
+        )
     }
 
-    /// Render a self-recording modal radio row backed by [`ui_kit::render_modal_radio`].
+    /// Render a self-recording modal radio row.
     pub fn modal_radio(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement) -> bool {
-        ui_kit::render_modal_radio(self.ui, self.tokens, self.meta, widget_id, label, selected, enablement)
+        render_modal_choice_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: None },
+        )
     }
 
-    /// Render a self-recording modal segmented button backed by [`ui_kit::render_modal_seg_btn`].
+    /// Render a self-recording modal segmented button.
     pub fn modal_seg_btn(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement) -> bool {
-        ui_kit::render_modal_seg_btn(self.ui, self.tokens, self.meta, widget_id, label, selected, enablement)
+        render_modal_seg_btn_inner(self.ui, self.tokens, self.meta, widget_id, label, selected, enablement, None)
     }
 
-    /// Render a self-recording modal textbox row backed by [`ui_kit::render_modal_textbox_row`].
+    /// Render a self-recording modal textbox row.
     #[allow(clippy::too_many_arguments)]
     pub fn modal_textbox_row(&mut self, intents: &mut PendingUiIntents, widget_id: &str, label: &str, hint: &str, draft: &mut String, width: f32) {
-        ui_kit::render_modal_textbox_row(self.ui, self.tokens, self.meta, intents, widget_id, label, hint, draft, width);
+        self.ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(label).color(self.tokens.text_primary));
+            let te_id = egui::Id::unique(widget_id);
+            let resp = ui.add_sized(Vec2::new(width, 22.0), egui::TextEdit::singleline(draft).id(te_id).hint_text(hint));
+            if resp.changed() {
+                intents.push(UiIntent::SetTextFieldBuffer { widget_id: widget_id.into(), text: draft.clone() });
+            }
+            ui_kit::record_widget(
+                ui,
+                self.meta,
+                &resp,
+                widget_id,
+                "textbox",
+                label,
+                None,
+                Some(json!(draft.as_str())),
+                true,
+                None,
+                ZLayer::ModalDialog,
+                false,
+                None,
+            );
+        });
+    }
+
+    /// Record a modal checkbox response via [`ui_kit::record_modal_checkbox`].
+    pub fn record_checkbox(&mut self, resp: &Response, widget_id: &str, label: &str, checked: bool) {
+        ui_kit::record_modal_checkbox(self.ui, resp, self.meta, widget_id, label, checked);
+    }
+
+    /// Record a modal checkbox response with explicit enablement via [`ui_kit::record_modal_checkbox_enabled`].
+    pub fn record_checkbox_enabled(
+        &mut self,
+        resp: &Response,
+        widget_id: &str,
+        label: &str,
+        checked: bool,
+        enabled: bool,
+        disabled_reason: Option<&str>,
+    ) {
+        ui_kit::record_modal_checkbox_enabled(self.ui, resp, self.meta, widget_id, label, checked, enabled, disabled_reason);
     }
 
     /// Record a modal text input response via [`ui_kit::record_modal_input`].
@@ -405,15 +530,18 @@ impl<'a> FormCtx<'a> {
             for item in items {
                 let active = is_selected(&item.value);
                 let clicked = match item.tooltip {
-                    Some(tip) => ui_kit::render_modal_radio_with_tooltip(
+                    Some(tip) => render_modal_choice_row(
                         form.ui,
                         form.tokens,
                         form.meta,
-                        &item.widget_id,
-                        &item.label,
-                        active,
-                        &item.enablement,
-                        tip,
+                        ModalChoiceSpec {
+                            widget_id: &item.widget_id,
+                            label: &item.label,
+                            checked: active,
+                            is_radio: true,
+                            enablement: &item.enablement,
+                            tooltip: Some(tip),
+                        },
                     ),
                     None => form.modal_radio(&item.widget_id, &item.label, active, &item.enablement),
                 };
@@ -431,7 +559,7 @@ impl<'a> FormCtx<'a> {
         self.horizontal_wrapped(|form| {
             for item in items {
                 let clicked = match item.tooltip {
-                    Some(tip) => ui_kit::render_modal_seg_btn_with_tooltip(
+                    Some(tip) => render_modal_seg_btn_inner(
                         form.ui,
                         form.tokens,
                         form.meta,
@@ -439,7 +567,7 @@ impl<'a> FormCtx<'a> {
                         &item.label,
                         item.selected,
                         &item.enablement,
-                        tip,
+                        Some(tip),
                     ),
                     None => form.modal_seg_btn(&item.widget_id, &item.label, item.selected, &item.enablement),
                 };
@@ -456,15 +584,18 @@ impl<'a> FormCtx<'a> {
         self.horizontal_wrapped(|form| {
             for item in items {
                 let clicked = match item.tooltip {
-                    Some(tip) => ui_kit::render_modal_checkbox_with_tooltip(
+                    Some(tip) => render_modal_choice_row(
                         form.ui,
                         form.tokens,
                         form.meta,
-                        &item.widget_id,
-                        &item.label,
-                        item.checked,
-                        &item.enablement,
-                        tip,
+                        ModalChoiceSpec {
+                            widget_id: &item.widget_id,
+                            label: &item.label,
+                            checked: item.checked,
+                            is_radio: false,
+                            enablement: &item.enablement,
+                            tooltip: Some(tip),
+                        },
                     ),
                     None => form.modal_checkbox(&item.widget_id, &item.label, item.checked, &item.enablement),
                 };
@@ -555,4 +686,84 @@ impl<'a> FormCtx<'a> {
         });
         delta
     }
+}
+
+/// Private configuration for [`render_modal_choice_row`].
+struct ModalChoiceSpec<'a> {
+    widget_id: &'a str,
+    label: &'a str,
+    checked: bool,
+    is_radio: bool,
+    enablement: &'a ControlEnablement,
+    tooltip: Option<&'a str>,
+}
+
+/// Render a self-recording modal checkbox or radio row (private to [`FormCtx`]).
+fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
+    ui_kit::choice_row_with_tooltip(
+        ui,
+        tokens,
+        meta,
+        ChoiceRowSpec {
+            widget_id: spec.widget_id,
+            label: spec.label,
+            checked: spec.checked,
+            is_radio: spec.is_radio,
+            enabled: spec.enablement.enabled,
+            disabled_reason: spec.enablement.disabled_reason.as_deref(),
+            font_size: 12.0,
+            row_height: tokens.metrics.min_hit_target_pt,
+            z_layer: ZLayer::ModalDialog,
+            value: json!(spec.checked),
+            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+        },
+        spec.tooltip,
+    )
+}
+
+/// Render a self-recording modal segmented button (private to [`FormCtx`]).
+#[allow(clippy::too_many_arguments)]
+fn render_modal_seg_btn_inner(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    selected: bool,
+    enablement: &ControlEnablement,
+    tooltip: Option<&str>,
+) -> bool {
+    let max_w = (ui.available_width() - 2.0).max(32.0);
+    let (_, clicked) = ui_kit::styled_button(
+        ui,
+        tokens,
+        meta,
+        StyledButtonSpec {
+            widget_id,
+            role: "button",
+            a11y_role: egui::Role::Button,
+            a11y_selectable: true,
+            label,
+            tooltip,
+            command_id: None,
+            width: ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 },
+            height: 22.0,
+            font_size: 11.5,
+            radius: tokens.metrics.radius_md,
+            text_align: ButtonTextAlign::Center,
+            break_anywhere: false,
+            primary: false,
+            selected,
+            enabled: enablement.enabled,
+            accent_text_when_selected: false,
+            border_override: None,
+            value: Some(json!(selected)),
+            disabled_reason: enablement.disabled_reason.as_deref(),
+            z_layer: ZLayer::ModalDialog,
+            skip_offscreen: true,
+            clip_interact_to_viewport: false,
+            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+        },
+    );
+    clicked
 }

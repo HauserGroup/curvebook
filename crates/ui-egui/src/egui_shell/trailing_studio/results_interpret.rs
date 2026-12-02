@@ -7,9 +7,9 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_r9::sanitize_diagnostics_only_text_for_shortcut;
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use crate::egui_shell::form_ctx::FormCtx;
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 use crate::i18n::tr;
-use crate::inspect::ZLayer;
 
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button_with_shortcut, studio_sized_button};
 use super::{ResultsStudioTab, TrailingStudioContext, TrailingStudioEguiState};
@@ -517,24 +517,16 @@ fn render_methods_tab(
                     .desired_width(preview_w)
                     .min_size(egui::Vec2::new(preview_w, min_preview_h)),
             );
-            if preview_resp.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-                meta.record_response(
-                    ui,
-                    &preview_resp,
-                    FrameInspectEntryInput {
-                        widget_id: "inspector.methods.preview",
-                        role: "textbox",
-                        label: tr(locale, "results.methods_preview"),
-                        command_id: None,
-                        value: Some(json!(report)),
-                        enabled: ctx_in.enabled,
-                        disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: false,
-                        full_label: None,
-                    },
-                );
-            }
+            FormCtx::workspace(ui, tokens, meta).record_visible(
+                &preview_resp,
+                "inspector.methods.preview",
+                "textbox",
+                tr(locale, "results.methods_preview"),
+                None,
+                Some(json!(report)),
+                ctx_in.enabled,
+                (!ctx_in.enabled).then_some("modal dialog is active"),
+            );
         },
     );
 }

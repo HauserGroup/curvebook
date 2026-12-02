@@ -6,7 +6,7 @@ use egui::Ui;
 
 use crate::i18n::tr;
 
-use super::helpers::{ButtonEntry, GraphModalCtx, record_button, record_checkbox};
+use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 
 pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>) {
     let asf = &gctx.app.canvas_dialogs.apply_style;
@@ -78,7 +78,7 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
             for (idx, (id, title)) in asf.target_candidates.iter().enumerate() {
                 let mut checked = asf.target_graph_ids.contains(id) || (asf.target_graph_ids.is_empty() && asf.target_graph_id.as_ref() == Some(id));
                 let chk = ui.checkbox(&mut checked, title);
-                record_checkbox(ui, &chk, gctx.meta, &format!("apply_style.target.{idx}"), title, checked);
+                gctx.form(ui).record_checkbox(&chk, &format!("apply_style.target.{idx}"), title, checked);
                 if chk.changed() {
                     let mut next = asf.clone();
                     if next.target_graph_ids.is_empty()
@@ -108,7 +108,7 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
     ] {
         let mut cur = val;
         let chk = ui.checkbox(&mut cur, lbl);
-        record_checkbox(ui, &chk, gctx.meta, wid, lbl, cur);
+        gctx.form(ui).record_checkbox(&chk, wid, lbl, cur);
         if chk.changed() {
             gctx.intents.push(UiIntent::DialogWidgetClick { widget_id: (wid).into() });
         }

@@ -6,10 +6,10 @@ use egui::Vec2;
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, widgets};
+use crate::egui_shell::form_ctx::FormCtx;
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::LocalePreset;
-use crate::inspect::ZLayer;
 
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
 use super::{InfoDownstreamRef, TrailingStudioContext, TrailingStudioEguiState};
@@ -199,65 +199,48 @@ pub(super) fn render_metadata_hooks_studio(
     }
 
     ui.add_space(4.0);
+    let disabled_reason = (!ctx_in.enabled).then_some("modal dialog is active");
     let name_resp = ui.add_enabled(
         ctx_in.enabled,
         egui::TextEdit::singleline(&mut state.info_name_draft).desired_width(ui.available_width()).hint_text("Constant name"),
     );
-    meta.record_response(
-        ui,
+    FormCtx::workspace(ui, tokens, meta).record_response(
         &name_resp,
-        FrameInspectEntryInput {
-            widget_id: "inspector.info.name_input",
-            role: "textbox",
-            label: "Constant name",
-            command_id: None,
-            value: Some(json!(state.info_name_draft)),
-            enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
-            z_layer: ZLayer::Workspace,
-            ellipsized: false,
-            full_label: None,
-        },
+        "inspector.info.name_input",
+        "textbox",
+        "Constant name",
+        None,
+        Some(json!(state.info_name_draft)),
+        ctx_in.enabled,
+        disabled_reason,
     );
     let val_resp = ui.add_enabled(
         ctx_in.enabled,
         egui::TextEdit::singleline(&mut state.info_value_draft).desired_width(ui.available_width()).hint_text("Value (number / text / YYYY-MM-DD)"),
     );
-    meta.record_response(
-        ui,
+    FormCtx::workspace(ui, tokens, meta).record_response(
         &val_resp,
-        FrameInspectEntryInput {
-            widget_id: "inspector.info.value_input",
-            role: "textbox",
-            label: "Constant value",
-            command_id: None,
-            value: Some(json!(state.info_value_draft)),
-            enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
-            z_layer: ZLayer::Workspace,
-            ellipsized: false,
-            full_label: None,
-        },
+        "inspector.info.value_input",
+        "textbox",
+        "Constant value",
+        None,
+        Some(json!(state.info_value_draft)),
+        ctx_in.enabled,
+        disabled_reason,
     );
     let units_resp = ui.add_enabled(
         ctx_in.enabled,
         egui::TextEdit::singleline(&mut state.info_units_draft).desired_width(ui.available_width()).hint_text("Units (optional)"),
     );
-    meta.record_response(
-        ui,
+    FormCtx::workspace(ui, tokens, meta).record_response(
         &units_resp,
-        FrameInspectEntryInput {
-            widget_id: "inspector.info.units_input",
-            role: "textbox",
-            label: "Units",
-            command_id: None,
-            value: Some(json!(state.info_units_draft)),
-            enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
-            z_layer: ZLayer::Workspace,
-            ellipsized: false,
-            full_label: None,
-        },
+        "inspector.info.units_input",
+        "textbox",
+        "Units",
+        None,
+        Some(json!(state.info_units_draft)),
+        ctx_in.enabled,
+        disabled_reason,
     );
 
     ui.horizontal(|ui| {
@@ -295,22 +278,7 @@ pub(super) fn render_metadata_hooks_studio(
     if !value_ok {
         let err_lbl = if !date_ok { "Expected ISO date YYYY-MM-DD" } else { "Expected finite number" };
         let err_resp = ui.colored_label(tokens.link_red, err_lbl);
-        meta.record_response(
-            ui,
-            &err_resp,
-            FrameInspectEntryInput {
-                widget_id: "inspector.info.value_error",
-                role: "text",
-                label: err_lbl,
-                command_id: None,
-                value: None,
-                enabled: true,
-                disabled_reason: None,
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
+        FormCtx::workspace(ui, tokens, meta).record_response(&err_resp, "inspector.info.value_error", "text", err_lbl, None, None, true, None);
     }
     let save_disabled_reason = if !name_ok {
         Some("constant name cannot be empty")

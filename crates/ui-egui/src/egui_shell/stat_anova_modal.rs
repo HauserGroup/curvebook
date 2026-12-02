@@ -1692,7 +1692,7 @@ pub(super) fn render_selectable_status_text(ui: &mut Ui, meta: &mut FrameInspect
     resp
 }
 
-pub(super) use crate::egui_shell::ui_kit::{record_widget, render_modal_seg_btn};
+use crate::egui_shell::ui_kit::record_widget;
 
 pub(super) fn column_titles_for_draft(doc: &ProjectDocument, src_id: Option<&SheetId>) -> Vec<String> {
     let Some(id) = src_id else {
