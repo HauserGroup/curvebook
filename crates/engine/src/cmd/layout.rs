@@ -6,7 +6,7 @@ use curvebook_doc::{
     PageOrientation, PanelBadgeStyle, PhysicalUnit, RectPt,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::analysis::{de_present_opt, merge_json_struct};
@@ -145,31 +145,38 @@ fn grid_template_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schem
     })
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct LayoutSpecFieldsParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LayoutSpecFieldsParams {
     /// Journal width preset (e.g., `single_column`, `double_column`, `a4_portrait`).
-    preset: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<Value>,
     /// Page width in the configured physical unit.
     #[schemars(range(min = 0.01))]
-    width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
     /// Page height in the configured physical unit.
     #[schemars(range(min = 0.01))]
-    height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
     /// Physical unit (`mm`, `cm`, `in`, `pt`).
-    unit: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<Value>,
     /// Page orientation (`portrait` or `landscape`).
-    orientation: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<Value>,
     /// Optional `[rows, cols]` panel grid template; pass null to clear.
-    #[serde(default, deserialize_with = "de_present_opt")]
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "grid_template_schema")]
-    grid_template: Option<Option<Value>>,
+    pub grid_template: Option<Option<Value>>,
     /// Align adjacent live graph plot-area origins.
-    align_plot_origins: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align_plot_origins: Option<bool>,
     /// Automatic panel badge style (`none`, `uppercase`, `lowercase`).
-    panel_badges: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_badges: Option<Value>,
     /// Optional page background RGBA fill or `#RRGGBB` hex; null for transparent.
-    #[serde(default, deserialize_with = "de_present_opt")]
-    background_fill: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub background_fill: Option<Option<Value>>,
 }
 
 impl LayoutSpecFieldsParams {
@@ -186,100 +193,119 @@ impl LayoutSpecFieldsParams {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct LayoutCreateParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LayoutCreateParams {
     /// Optional explicit layout sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Optional layout sheet title (defaults to `Layout 1`).
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(flatten)]
-    fields: LayoutSpecFieldsParams,
+    pub fields: LayoutSpecFieldsParams,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct LayoutSetSpecParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LayoutSetSpecParams {
     /// Target layout sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Partial or full `LayoutSpec` JSON overlay.
     #[schemars(with = "Option<Map<String, Value>>")]
-    spec: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<Value>,
     /// Optional updated layout sheet title.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(flatten)]
-    fields: LayoutSpecFieldsParams,
+    pub fields: LayoutSpecFieldsParams,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LayoutAddPanelParams {
+pub struct LayoutAddPanelParams {
     /// Target layout sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Panel kind (`graph`, `table`, or `text`).
     #[schemars(length(min = 1))]
-    kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// Optional explicit panel identifier.
-    panel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_id: Option<String>,
     /// Source graph sheet ID when adding a live graph panel.
     #[schemars(length(min = 1))]
-    graph_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_sheet_id: Option<String>,
     /// Source data or result sheet ID when adding a live table panel.
     #[schemars(length(min = 1))]
-    source_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sheet_id: Option<String>,
     /// Optional result tab ID or title for live table panels.
-    tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
     /// Markdown body text for text callout panels.
-    markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
     /// Explicit `[x, y, width, height]` array or `RectPt` object in points.
-    bounds_pt: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_pt: Option<Value>,
     /// Grid auto-placement outer page margin in points (default 18.0).
     #[schemars(range(min = 0.0))]
-    margin_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin_pt: Option<f64>,
     /// Grid auto-placement inter-panel gutter in points (default 12.0).
     #[schemars(range(min = 0.0))]
-    gutter_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gutter_pt: Option<f64>,
     /// Zero-based grid row index when auto-placing.
-    #[serde(default, deserialize_with = "de_opt_usize")]
-    row: Option<usize>,
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
     /// Zero-based grid column index when auto-placing.
-    #[serde(default, deserialize_with = "de_opt_usize")]
-    col: Option<usize>,
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
     /// Live graph display scale percentage (default 100.0).
     #[schemars(range(min = 0.01))]
-    scale_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_percent: Option<f64>,
     /// Custom panel badge label overriding automatic lettering.
-    badge_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge_override: Option<String>,
     /// Text callout font size in points (default 10.0).
     #[schemars(range(min = 0.5))]
-    font_size_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size_pt: Option<f64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LayoutAlignOriginsParams {
+pub struct LayoutAlignOriginsParams {
     /// Target layout sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Enable or disable plot-origin alignment (default true).
-    align: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<bool>,
     /// Snap nearby live graph panel X/Y bounds into shared row/column bands (default true).
-    normalize_bounds: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize_bounds: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LayoutApplyCanvasPresetParams {
+pub struct LayoutApplyCanvasPresetParams {
     /// Target graph or layout sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Canvas preset (`SingleColumn88mm`, `ColumnAndHalf130mm`, `DoubleColumn180mm`, `FullPagePortrait`, `Slide16x9`, `PosterPanel`).
     #[schemars(length(min = 1))]
-    preset: String,
+    pub preset: String,
     /// Resize mode (`KeepTypographyPt` or `ProportionalScale`).
     #[schemars(length(min = 1))]
-    resize_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resize_mode: Option<String>,
 }
 
 fn equalize_mode_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -294,27 +320,27 @@ fn equalize_mode_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schem
     })
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LayoutEqualizeScalingParams {
+pub struct LayoutEqualizeScalingParams {
     /// Target layout sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Scaling equalization rule (`match_smallest`, `match_largest`, or `explicit_percent`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "equalize_mode_schema")]
-    mode: Option<String>,
+    pub mode: Option<String>,
     /// Explicit target scale percentage in [5.0, 500.0] for `explicit_percent`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 5.0, max = 500.0))]
-    percent: Option<f64>,
+    pub percent: Option<f64>,
     /// Optional subset of live graph panel IDs to equalize.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<NonEmptyStrSchema>>")]
-    panel_ids: Option<Vec<String>>,
+    pub panel_ids: Option<Vec<String>>,
     /// Optional subset of zero-based panel indices to equalize.
-    #[serde(default)]
-    panel_indices: Option<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_indices: Option<Vec<usize>>,
 }
 
 fn reorder_action_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -333,22 +359,22 @@ fn reorder_action_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Sche
     })
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LayoutReorderPanelParams {
+pub struct LayoutReorderPanelParams {
     /// Target layout sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Zero-based index in `layout.spec.items`.
-    #[serde(default, deserialize_with = "de_opt_usize")]
-    panel_index: Option<usize>,
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub panel_index: Option<usize>,
     /// Panel ID in `layout.spec.items`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    panel_id: Option<String>,
+    pub panel_id: Option<String>,
     /// Z-order stacking action.
     #[schemars(schema_with = "reorder_action_schema")]
-    action: String,
+    pub action: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -357,6 +383,10 @@ struct LayoutReorderPanelParams {
 
 fn run_layout_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: LayoutCreateParams = parse_params(&command_schema::<LayoutCreateParams>(), raw)?;
+    exec_layout_create(ctx, params)
+}
+
+pub(crate) fn exec_layout_create(ctx: &mut Ctx<'_>, params: LayoutCreateParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
 
     let id = match params.sheet_id.as_deref() {
@@ -449,6 +479,10 @@ pub(super) fn validate_layout_spec_in_doc(
 
 fn run_layout_set_spec(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: LayoutSetSpecParams = parse_params(&command_schema::<LayoutSetSpecParams>(), raw)?;
+    exec_layout_set_spec(ctx, params)
+}
+
+pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let doc = &mut ctx.session.doc;
 
@@ -497,6 +531,10 @@ fn run_layout_set_spec(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, 
 
 fn run_layout_add_panel(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: LayoutAddPanelParams = parse_params(&command_schema::<LayoutAddPanelParams>(), raw)?;
+    exec_layout_add_panel(ctx, params)
+}
+
+pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let doc = &mut ctx.session.doc;
 
@@ -595,6 +633,10 @@ fn run_layout_add_panel(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome,
 
 fn run_layout_align_origins(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: LayoutAlignOriginsParams = parse_params(&command_schema::<LayoutAlignOriginsParams>(), raw)?;
+    exec_layout_align_origins(ctx, params)
+}
+
+pub(crate) fn exec_layout_align_origins(ctx: &mut Ctx<'_>, params: LayoutAlignOriginsParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let align = params.align.unwrap_or(true);
     let normalize_bounds = params.normalize_bounds.unwrap_or(true);
@@ -637,6 +679,10 @@ fn run_layout_align_origins(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutc
 
 fn run_layout_apply_canvas_preset(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: LayoutApplyCanvasPresetParams = parse_params(&command_schema::<LayoutApplyCanvasPresetParams>(), raw)?;
+    exec_layout_apply_canvas_preset(ctx, params)
+}
+
+pub(crate) fn exec_layout_apply_canvas_preset(ctx: &mut Ctx<'_>, params: LayoutApplyCanvasPresetParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let preset = parse_figure_canvas_preset(&params.preset)?;
     let mode = parse_canvas_resize_mode(params.resize_mode.as_deref())?;
@@ -706,6 +752,10 @@ fn layout_item_id(item: &LayoutItem) -> &str {
 
 fn run_layout_equalize_scaling(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: LayoutEqualizeScalingParams = parse_params(&command_schema::<LayoutEqualizeScalingParams>(), raw)?;
+    exec_layout_equalize_scaling(ctx, params)
+}
+
+pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqualizeScalingParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let mode = parse_equalize_scale_mode(params.mode.as_deref(), params.percent)?;
     let doc = &ctx.session.doc;
@@ -828,6 +878,10 @@ fn run_layout_equalize_scaling(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandO
 
 fn run_layout_reorder_panel(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: LayoutReorderPanelParams = parse_params(&command_schema::<LayoutReorderPanelParams>(), raw)?;
+    exec_layout_reorder_panel(ctx, params)
+}
+
+pub(crate) fn exec_layout_reorder_panel(ctx: &mut Ctx<'_>, params: LayoutReorderPanelParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let doc = &ctx.session.doc;
     let mut candidate_spec = require_layout_sheet(doc, &id)?.spec.clone();
@@ -1149,91 +1203,91 @@ fn parse_panel_badge_style(val: &Value) -> Result<PanelBadgeStyle, EngineError> 
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LayoutInsertImageParams {
+pub struct LayoutInsertImageParams {
     /// Target LayoutSheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional explicit layout panel identifier.
-    #[serde(default)]
-    panel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_id: Option<String>,
     /// Regular local file path to a PNG, JPEG, or TIFF image (URLs rejected).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    pub path: Option<String>,
     /// Base64-encoded PNG, JPEG, or TIFF image payload.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    bytes_base64: Option<String>,
+    pub bytes_base64: Option<String>,
     /// Existing content-addressed image `asset_id` already stored in the project.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    asset_id: Option<String>,
+    pub asset_id: Option<String>,
     /// Optional placement `[x, y, width, height]` or `RectPt` in points.
-    #[serde(default)]
-    bounds_pt: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_pt: Option<Value>,
     /// Clockwise rotation in degrees around the center of `bounds_pt`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = -3600.0, max = 3600.0))]
-    rotation_deg: Option<f64>,
+    pub rotation_deg: Option<f64>,
     /// Preserve intrinsic image aspect ratio when resizing one dimension (default `true`).
-    #[serde(default)]
-    lock_aspect_ratio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_aspect_ratio: Option<bool>,
     /// Optional crop insets object.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<CropInsetsPatchParams>")]
-    crop: Option<Value>,
+    pub crop: Option<Value>,
     /// Optional image border specification.
-    #[serde(default, deserialize_with = "de_present_opt")]
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ImageBorderParams>")]
-    border: Option<Option<Value>>,
+    pub border: Option<Option<Value>>,
     /// Optional panel badge text rendered in top-left corner.
-    #[serde(default)]
-    badge_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge_override: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LayoutUpdateImageParams {
+pub struct LayoutUpdateImageParams {
     /// Target LayoutSheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Target EmbeddedImage `panel_id` (provide `panel_id` or `item_index`).
-    #[serde(default)]
-    panel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_id: Option<String>,
     /// Zero-based index of the EmbeddedImage item.
-    #[serde(default)]
-    item_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_index: Option<usize>,
     /// Updated placement `[x, y, width, height]` or `RectPt` in points.
-    #[serde(default)]
-    bounds_pt: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_pt: Option<Value>,
     /// Updated width in points (> 0); adjusts `height_pt` when aspect ratio is locked.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.001))]
-    width_pt: Option<f64>,
+    pub width_pt: Option<f64>,
     /// Updated height in points (> 0); adjusts `width_pt` when aspect ratio is locked.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.001))]
-    height_pt: Option<f64>,
+    pub height_pt: Option<f64>,
     /// Updated clockwise rotation in degrees.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = -3600.0, max = 3600.0))]
-    rotation_deg: Option<f64>,
+    pub rotation_deg: Option<f64>,
     /// Lock or unlock intrinsic aspect ratio during single-axis resize.
-    #[serde(default)]
-    lock_aspect_ratio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_aspect_ratio: Option<bool>,
     /// Optional crop insets object.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<CropInsetsPatchParams>")]
-    crop: Option<Value>,
+    pub crop: Option<Value>,
     /// Optional image border specification.
-    #[serde(default, deserialize_with = "de_present_opt")]
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ImageBorderParams>")]
-    border: Option<Option<Value>>,
+    pub border: Option<Option<Value>>,
     /// Updated corner badge label; pass null to clear.
-    #[serde(default, deserialize_with = "de_present_opt")]
-    badge_override: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub badge_override: Option<Option<String>>,
 }
 
 pub(super) struct LayoutImageInsertArgs<'a> {
@@ -1318,6 +1372,10 @@ pub(super) fn insert_image_on_layout(
 
 fn run_layout_insert_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: LayoutInsertImageParams = parse_params(&command_schema::<LayoutInsertImageParams>(), raw)?;
+    exec_layout_insert_image(ctx, params)
+}
+
+pub(crate) fn exec_layout_insert_image(ctx: &mut Ctx<'_>, params: LayoutInsertImageParams) -> Result<CommandOutcome, EngineError> {
     let layout_id = parse_sheet_id(&params.sheet_id)?;
     insert_image_on_layout(
         &mut ctx.session.doc,
@@ -1340,6 +1398,10 @@ fn run_layout_insert_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutco
 
 fn run_layout_update_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: LayoutUpdateImageParams = parse_params(&command_schema::<LayoutUpdateImageParams>(), raw)?;
+    exec_layout_update_image(ctx, params)
+}
+
+pub(crate) fn exec_layout_update_image(ctx: &mut Ctx<'_>, params: LayoutUpdateImageParams) -> Result<CommandOutcome, EngineError> {
     let layout_id = parse_sheet_id(&params.sheet_id)?;
     let doc = &ctx.session.doc;
     let mut candidate_spec = require_layout_sheet(doc, &layout_id)?.spec.clone();

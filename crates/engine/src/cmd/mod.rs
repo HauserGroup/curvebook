@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::{CommandOutcome, EngineError, ErrorCode, Session};
 
+pub mod command;
 pub mod effects;
 pub mod helpers;
 pub mod params;
@@ -27,6 +28,7 @@ pub mod project;
 pub mod sheet;
 pub mod table;
 
+pub use command::EngineCommand;
 pub use effects::Effects;
 pub use params::parse_params;
 

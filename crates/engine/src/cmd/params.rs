@@ -221,8 +221,7 @@ fn inline_and_close_schema(schema: &mut Value, defs: &Map<String, Value>, visiti
             obj.insert(String::from("additionalProperties"), Value::Bool(false));
         }
     } else if schema_allows_object(obj)
-        && (obj.get("additionalProperties") == Some(&Value::Bool(false))
-            || (is_root && obj.get("additionalProperties") == Some(&Value::Bool(true))))
+        && (obj.get("additionalProperties") == Some(&Value::Bool(false)) || (is_root && obj.get("additionalProperties") == Some(&Value::Bool(true))))
     {
         obj.insert(String::from("properties"), Value::Object(Map::new()));
     }

@@ -549,11 +549,7 @@ fn registry_schemars_contracts_nullable_open_maps_and_deprecated_aliases() {
     // 3. Closed parameter structs must enforce `additionalProperties: false`.
     for cmd_id in ["graph.create", "graph.formatSelectedPoints", "analysis.retargetData", "fit.saveUserEquation"] {
         let schema = (reg.get(cmd_id).expect("registered command").input_schema)();
-        assert_eq!(
-            schema.get("additionalProperties"),
-            Some(&Value::Bool(false)),
-            "`{cmd_id}` must keep `additionalProperties: false`"
-        );
+        assert_eq!(schema.get("additionalProperties"), Some(&Value::Bool(false)), "`{cmd_id}` must keep `additionalProperties: false`");
     }
 
     // 4. Deprecated alias metadata must remain attached via `x-deprecated-aliases`.

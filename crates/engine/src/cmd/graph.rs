@@ -15,7 +15,7 @@ use curvebook_math::LogitDomain;
 use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::analysis::{de_present_opt, merge_json_struct, strip_keys};
@@ -428,105 +428,117 @@ fn point_override_mode_schema(_gen: &mut schemars::SchemaGenerator) -> schemars:
     nullable_enum_str_schema(&["merge", "replace", "clear"])
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphCreateParams {
+pub struct GraphCreateParams {
     /// Source data sheet ID to plot.
     #[schemars(length(min = 1))]
-    data_sheet_id: String,
+    pub data_sheet_id: String,
     /// Optional explicit graph sheet ID (prefix when creating multiple graphs).
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Optional graph title.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Optional initial graph kind string or GraphKind object.
-    kind: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Value>,
     /// Optional graph preset catalog identifier (e.g. `xy.scatter`, `col.violin`, `grouped.stacked`, `hist.cumulative`).
-    #[serde(default)]
-    option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
     /// Whether the graph starts marked as initialized.
-    initialized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initialized: Option<bool>,
     /// When true, create one single-series graph sheet per data set in one undo step.
-    #[serde(default)]
-    one_per_data_set: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_per_data_set: Option<bool>,
     /// Optional initial Y-axis title.
-    #[serde(default)]
-    y_axis_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_axis_title: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphInitializeParams {
+pub struct GraphInitializeParams {
     /// Graph sheet ID to initialize.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional graph kind string or GraphKind object.
-    kind: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Value>,
     /// Optional graph preset catalog identifier.
-    #[serde(default)]
-    option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
     /// Optional graph title override.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphSetKindParams {
+pub struct GraphSetKindParams {
     /// Graph sheet ID to update.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Replacement graph kind string or typed GraphKind object.
-    kind: Value,
+    pub kind: Value,
     /// Reinitialize series GDOs and error bars to preset defaults (default true).
-    reset_series_style: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_series_style: Option<bool>,
     /// Optional graph preset catalog identifier (e.g. `xy.scatter`, `grouped.stacked`, `hist.cumulative`, `diag.forest`).
-    #[serde(default)]
-    option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
     /// Optional grouped/contingency arrangement (`Interleaved`, `Separated`, `Stacked`, `Superimposed`).
-    #[serde(default)]
-    grouped_arrangement: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grouped_arrangement: Option<Value>,
     /// Optional histogram bin display style (`Bars`, `XyCurve`, `StepOutline`).
-    #[serde(default)]
-    histogram_display_style: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub histogram_display_style: Option<Value>,
     /// Optional cumulative distribution curve flag for histogram graphs.
-    #[serde(default)]
-    histogram_cumulative: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub histogram_cumulative: Option<bool>,
     /// Optional summary center measure (`Mean`, `Median`, `GeometricMean`) for bar/dot presets.
-    #[serde(default)]
-    summary_measure: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_measure: Option<Value>,
     /// Optional Y error bar metric (`Sd`, `Sem`, `ConfidenceInterval95`, `InterquartileRange`, `Range`, `ExplicitSubcolumns`, or `none`).
-    #[serde(default)]
-    error_bar_metric: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_bar_metric: Option<Value>,
     /// Optional Kaplan-Meier Y display metric (`PercentSurvival`, `PercentCumulativeEvent`, `FractionSurvival`).
-    #[serde(default)]
-    survival_metric: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survival_metric: Option<Value>,
     /// Optional Kaplan-Meier staircase step rendering flag (true = staircase, false = point-to-point).
-    #[serde(default)]
-    survival_staircase: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survival_staircase: Option<bool>,
     /// Optional Kaplan-Meier Greenwood error display (`Sem`, `ConfidenceInterval95`, or `none`).
-    #[serde(default)]
-    survival_error_display: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survival_error_display: Option<Value>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct GraphSetSpecParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GraphSetSpecParams {
     /// Graph sheet ID to update.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Partial or complete GraphSpec JSON patch.
     #[schemars(with = "Option<Map<String, Value>>")]
-    spec: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<Value>,
     /// Optional updated graph title.
-    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Optional initialized state.
-    initialized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initialized: Option<bool>,
     /// Show number-at-risk table under survival plots.
-    survival_number_at_risk: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survival_number_at_risk: Option<bool>,
     /// 5-channel multivariate encoding specification.
     #[schemars(with = "Option<Map<String, Value>>")]
-    multivariate: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multivariate: Option<Value>,
     #[serde(flatten)]
-    patch_fields: Map<String, Value>,
+    pub patch_fields: Map<String, Value>,
 }
 
 #[allow(dead_code)]
@@ -552,54 +564,58 @@ struct GraphSetSpecSchema {
     histogram: Option<Value>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct GraphSetAxesParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GraphSetAxesParams {
     /// Graph sheet ID to update.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Axis frame preset (`open_l`, `offset`, `plain_boxed`, `dual_y`, `origin_crossing`).
-    frame_preset: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_preset: Option<Value>,
     /// Axis specification fields (title, segments, scale, min, max, tick_format, additional_ticks, etc.).
     #[schemars(with = "Option<Map<String, Value>>")]
-    x_axis: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_axis: Option<Value>,
     /// Axis specification fields (title, segments, scale, min, max, tick_format, additional_ticks, etc.).
     #[schemars(with = "Option<Map<String, Value>>")]
-    y_axis: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_axis: Option<Value>,
     /// Axis specification fields (title, segments, scale, min, max, tick_format, additional_ticks, etc.).
-    #[serde(default, deserialize_with = "de_present_opt")]
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Map<String, Value>>")]
-    y2_axis: Option<Option<Value>>,
+    pub y2_axis: Option<Option<Value>>,
     /// Single axis shorthand target (`x`, `y`, or `y2`) when specifying axis properties at top level.
     #[schemars(length(min = 1))]
-    axis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<String>,
     #[serde(flatten)]
-    axis_fields: Map<String, Value>,
+    pub axis_fields: Map<String, Value>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct AdditionalTickParam {
+pub struct AdditionalTickParam {
     /// Finite numeric coordinate on the axis.
-    value: f64,
+    pub value: f64,
     /// Optional override tick label.
-    #[serde(default)]
-    label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Whether to draw a gridline at this tick.
-    #[serde(default)]
-    draw_gridline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw_gridline: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphSetAdditionalTicksParams {
+pub struct GraphSetAdditionalTicksParams {
     /// Graph sheet ID to update.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Target axis (`x`, `y`, or `y2`).
     #[schemars(length(min = 1))]
-    axis: String,
+    pub axis: String,
     /// Ordered custom ticks along the target axis.
-    ticks: Vec<AdditionalTickParam>,
+    pub ticks: Vec<AdditionalTickParam>,
 }
 
 /// Series patch object; optionally includes `series_index` (or `data_set_index` when targeting a bound series) plus styling fields.
@@ -614,109 +630,128 @@ struct GraphSeriesPatchItemSchema {
     extra: Map<String, Value>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct GraphSetSeriesParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GraphSetSeriesParams {
     /// Graph sheet ID to update.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Zero-based series slot index.
-    #[serde(default, deserialize_with = "de_opt_usize")]
-    series_index: Option<usize>,
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub series_index: Option<usize>,
     /// Data set column index to match against bound series.
-    #[serde(default, deserialize_with = "de_opt_usize")]
-    data_set_index: Option<usize>,
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub data_set_index: Option<usize>,
     /// Batch series patch array (patches existing `spec.series` slots in place by default; pass `mode: "replace"` to replace the full list).
     #[schemars(with = "Option<Vec<GraphSeriesPatchItemSchema>>")]
-    series: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<Vec<Value>>,
     /// Array update mode when `series` is provided: `patch` (default; patches matching series slots in place and preserves trailing series) or `replace` (replaces the full series list).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "series_update_mode_schema")]
-    mode: Option<String>,
+    pub mode: Option<String>,
     /// When true, apply the single-series patch fields to every series on the graph.
-    #[serde(default)]
-    all_series: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_series: Option<bool>,
     /// Multivariate 5-channel bubble/scatter encoding.
     #[schemars(with = "Option<Map<String, Value>>")]
-    multivariate: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multivariate: Option<Value>,
     #[serde(flatten)]
-    patch_fields: Map<String, Value>,
+    pub patch_fields: Map<String, Value>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphSetRegressionOverlayParams {
+pub struct GraphSetRegressionOverlayParams {
     /// Graph sheet ID to update.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Clear existing regression overlay instead of attaching one.
-    clear: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<bool>,
     /// Result sheet ID supplying fitted curves and bands.
     #[schemars(length(min = 1))]
-    result_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sheet_id: Option<String>,
     /// Target series index.
-    #[serde(default, deserialize_with = "de_opt_usize")]
-    series_index: Option<usize>,
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub series_index: Option<usize>,
     /// Target bound dataset index.
-    #[serde(default, deserialize_with = "de_opt_usize")]
-    data_set_index: Option<usize>,
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub data_set_index: Option<usize>,
     /// Apply overlay to all series on the graph.
-    all_series: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_series: Option<bool>,
     /// Curve subdivision density (clamped to 256..=1024).
-    #[serde(default, deserialize_with = "de_opt_u16")]
+    #[serde(default, deserialize_with = "de_opt_u16", skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
-    sample_segments: Option<u16>,
+    pub sample_segments: Option<u16>,
     /// Render 95% confidence band.
-    show_confidence_band: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_confidence_band: Option<bool>,
     /// Render 95% prediction band.
-    show_prediction_band: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_prediction_band: Option<bool>,
     /// Fill confidence/prediction bands as translucent ribbons.
-    shaded_ribbon: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shaded_ribbon: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphAddComparisonBracketsParams {
+pub struct GraphAddComparisonBracketsParams {
     /// Graph sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Result sheet ID with pairwise comparison records.
     #[schemars(length(min = 1))]
-    result_sheet_id: String,
+    pub result_sheet_id: String,
     /// Optional first group index or label.
-    group_a: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_a: Option<Value>,
     /// Optional second group index or label.
-    group_b: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_b: Option<Value>,
     /// Skip non-significant comparisons when adding all pairs.
-    significant_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub significant_only: Option<bool>,
     /// Remove existing brackets before appending new ones.
-    clear_existing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_existing: Option<bool>,
     /// Bracket shape (`square`, `half_tick`, `flat_line`, `curly`).
-    style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     /// Label format (`stars`, `numeric`, or custom string).
-    label_mode: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_mode: Option<Value>,
     /// Hide bracket automatically if P exceeds alpha.
-    hide_if_non_significant: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_if_non_significant: Option<bool>,
     /// Stroke width in points.
     #[schemars(range(min = 0.0))]
-    stroke_width_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width_pt: Option<f64>,
     /// Label font size in points.
     #[schemars(range(min = 1.0))]
-    font_size_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size_pt: Option<f64>,
     /// Vertical step spacing between stacked brackets in points.
     #[schemars(range(min = 1.0))]
-    bracket_step_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bracket_step_pt: Option<f64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct GraphAddAnnotationParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GraphAddAnnotationParams {
     /// Graph sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Full serialized GraphAnnotation object.
     #[schemars(with = "Option<Map<String, Value>>")]
-    annotation: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotation: Option<Value>,
     #[serde(flatten)]
-    fields: Map<String, Value>,
+    pub fields: Map<String, Value>,
 }
 
 #[allow(dead_code)]
@@ -747,169 +782,177 @@ struct GraphAddAnnotationSchema {
     bordered: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphApplyStyleFromParams {
+pub struct GraphApplyStyleFromParams {
     /// Target graph sheet ID.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    pub sheet_id: Option<String>,
     /// Optional batch list of target graph sheet IDs (any entry matching `donor_sheet_id` is skipped cleanly).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<NonEmptyStrSchema>>")]
-    target_sheet_ids: Option<Vec<String>>,
+    pub target_sheet_ids: Option<Vec<String>>,
     /// Donor graph sheet ID to copy styling from.
     #[schemars(length(min = 1))]
-    donor_sheet_id: String,
+    pub donor_sheet_id: String,
     /// Copy color palette and series colors.
-    #[serde(default)]
-    clone_palette: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_palette: Option<bool>,
     /// Copy frame and axis styling.
-    #[serde(default)]
-    clone_frame_and_axes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_frame_and_axes: Option<bool>,
     /// Copy error bar and legend settings.
-    #[serde(default)]
-    clone_error_bars_and_legend: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_error_bars_and_legend: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ApplyCanvasPresetParams {
+pub struct ApplyCanvasPresetParams {
     /// Target graph or layout sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Canvas preset (`SingleColumn88mm`, `ColumnAndHalf130mm`, `DoubleColumn180mm`, `FullPagePortrait`, `Slide16x9`, `PosterPanel`).
     #[schemars(length(min = 1))]
-    preset: String,
+    pub preset: String,
     /// Resize mode (`KeepTypographyPt` or `ProportionalScale`).
     #[schemars(length(min = 1))]
-    resize_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resize_mode: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct PreflightCheckParams {
+pub struct PreflightCheckParams {
     /// Graph or layout sheet ID to audit.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct PointCoordParam {
+pub struct PointCoordParam {
     /// Zero-based series index.
-    series_index: usize,
+    pub series_index: usize,
     /// Zero-based data point index within the series.
-    point_index: usize,
+    pub point_index: usize,
     /// Optional zero-based replicate subcolumn index.
-    #[serde(default)]
-    subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol: Option<usize>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct PointStyleOverrideParam {
+pub struct PointStyleOverrideParam {
     /// Zero-based series index.
-    series_index: usize,
+    pub series_index: usize,
     /// Zero-based data point index within the series.
-    point_index: usize,
+    pub point_index: usize,
     /// Optional zero-based replicate subcolumn index.
-    #[serde(default)]
-    subcol: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol: Option<usize>,
     /// Override accent/stroke color (hex, color name, [r,g,b], [r,g,b,a], or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    color: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub color: Option<Option<Value>>,
     /// Override marker shape (circle, square, triangle_up, triangle_down, diamond, cross, plus, star, hexagon, or null).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    symbol: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<Option<String>>,
     /// Override positive marker size in points (> 0, or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    size_pt: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub size_pt: Option<Option<f64>>,
     /// Override marker border width in points (>= 0, or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    border_width_pt: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub border_width_pt: Option<Option<f64>>,
     /// Override marker fill color (or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    fill_color: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<Option<Value>>,
     /// Override marker fill mode (filled, open, semi_top, semi_bottom, semi_left, semi_right, or null).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    fill_mode: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub fill_mode: Option<Option<String>>,
     /// True hides this point marker while leaving data intact.
-    #[serde(default)]
-    hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphFormatSelectedPointsParams {
+pub struct GraphFormatSelectedPointsParams {
     /// Target graph sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Override update mode: merge (default, updates provided fields), replace (replaces full override table), or clear.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "point_override_mode_schema")]
-    mode: Option<String>,
+    pub mode: Option<String>,
     /// Convenience flag: true selects clear mode when `mode` is omitted.
-    #[serde(default)]
-    clear: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<bool>,
     /// Explicit per-point override records.
-    #[serde(default)]
-    overrides: Option<Vec<PointStyleOverrideParam>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<Vec<PointStyleOverrideParam>>,
     /// Target (series_index, point_index) points to format uniformly or clear.
-    #[serde(default)]
-    points: Option<Vec<PointCoordParam>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<PointCoordParam>>,
     /// Shared stroke/accent color for batch `points` (or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    color: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub color: Option<Option<Value>>,
     /// Shared marker shape for batch `points` (or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    symbol: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<Option<String>>,
     /// Shared positive marker size in points for batch `points` (or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    size_pt: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub size_pt: Option<Option<f64>>,
     /// Shared marker border width in points for batch `points` (or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    border_width_pt: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub border_width_pt: Option<Option<f64>>,
     /// Shared marker fill color for batch `points` (or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    fill_color: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<Option<Value>>,
     /// Shared marker fill mode for batch `points` (or null to clear).
-    #[serde(default, deserialize_with = "de_present_opt")]
-    fill_mode: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub fill_mode: Option<Option<String>>,
     /// Shared hidden flag applied across batch `points`.
-    #[serde(default)]
-    hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphSetCompactLetterDisplayParams {
+pub struct GraphSetCompactLetterDisplayParams {
     /// Graph sheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Enable (true) or clear (false) compact letter display annotation.
-    #[serde(default)]
-    enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// Result sheet ID supplying all-pairwise adjusted p/q comparisons.
     #[schemars(length(min = 1))]
-    result_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sheet_id: Option<String>,
     /// Pairwise display mode (`brackets_only`, `compact_letter_display_only` / `cld_only`, or `brackets_and_compact_letter_display` / `both`).
-    pairwise_display_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairwise_display_mode: Option<String>,
     /// Monotonic letter assignment direction (`descending_mean` or `ascending_mean`).
-    ordering: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordering: Option<String>,
     /// Use uppercase letters (A, B, AB) instead of lowercase (a, b, ab).
-    uppercase: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uppercase: Option<bool>,
     /// Optional explicit significance alpha in (0, 1) overriding result decisions.
-    #[serde(default, deserialize_with = "de_present_opt")]
-    alpha_override: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub alpha_override: Option<Option<f64>>,
     /// Letter font size in points in (0, 144].
     #[schemars(range(min = 1.0, max = 144.0))]
-    font_size_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size_pt: Option<f64>,
     /// Vertical clearance above plotted elements in points in [0, 200].
     #[schemars(range(min = 0.0, max = 200.0))]
-    offset_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_pt: Option<f64>,
     /// Text color (`#RRGGBB`, `#RRGGBBAA`, color name, or `[r, g, b]` / `[r, g, b, a]`).
-    color: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Value>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1027,6 +1070,10 @@ fn dataset_display_title(ds: &curvebook_doc::DataSheet, idx: usize) -> Option<&s
 fn run_graph_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphCreateParams>();
     let params: GraphCreateParams = parse_params(&schema, raw)?;
+    exec_graph_create(ctx, params)
+}
+
+pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
 
     let data_id = parse_sheet_id(&params.data_sheet_id)?;
@@ -1219,6 +1266,10 @@ fn run_graph_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, Eng
 fn run_graph_initialize(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphInitializeParams>();
     let params: GraphInitializeParams = parse_params(&schema, raw)?;
+    exec_graph_initialize(ctx, params)
+}
+
+pub(crate) fn exec_graph_initialize(ctx: &mut Ctx<'_>, params: GraphInitializeParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let explicit_preset = option_id.map(lookup_preset_strict).transpose()?;
@@ -1287,10 +1338,7 @@ impl PointStylePatch {
     }
 }
 
-fn parse_present_patch<T, R>(
-    val: Option<&Option<T>>,
-    parser: fn(&T) -> Result<R, EngineError>,
-) -> Result<OptionalPatch<R>, EngineError> {
+fn parse_present_patch<T, R>(val: Option<&Option<T>>, parser: fn(&T) -> Result<R, EngineError>) -> Result<OptionalPatch<R>, EngineError> {
     match val {
         None => Ok(OptionalPatch::Keep),
         Some(None) => Ok(OptionalPatch::Clear),
@@ -1314,12 +1362,12 @@ fn parse_non_negative_f64(val: &f64) -> Result<f64, EngineError> {
     Ok(v)
 }
 
-fn parse_marker_shape_str(s: &String) -> Result<MarkerShape, EngineError> {
-    parse_marker_shape(&Value::String(s.clone()))
+fn parse_marker_shape_str(s: &str) -> Result<MarkerShape, EngineError> {
+    parse_marker_shape(&Value::String(s.to_owned()))
 }
 
-fn parse_marker_fill_mode_str(s: &String) -> Result<MarkerFillMode, EngineError> {
-    parse_marker_fill_mode(&Value::String(s.clone()))
+fn parse_marker_fill_mode_str(s: &str) -> Result<MarkerFillMode, EngineError> {
+    parse_marker_fill_mode(&Value::String(s.to_owned()))
 }
 
 fn parse_point_style_patch_fields(
@@ -1333,11 +1381,11 @@ fn parse_point_style_patch_fields(
 ) -> Result<PointStylePatch, EngineError> {
     Ok(PointStylePatch {
         color: parse_present_patch(color, parse_rgba8)?,
-        symbol: parse_present_patch(symbol, parse_marker_shape_str)?,
+        symbol: parse_present_patch(symbol, |s| parse_marker_shape_str(s))?,
         size_pt: parse_present_patch(size_pt, parse_positive_f64)?,
         border_width_pt: parse_present_patch(border_width_pt, parse_non_negative_f64)?,
         fill_color: parse_present_patch(fill_color, parse_rgba8)?,
-        fill_mode: parse_present_patch(fill_mode, parse_marker_fill_mode_str)?,
+        fill_mode: parse_present_patch(fill_mode, |s| parse_marker_fill_mode_str(s))?,
         hidden,
     })
 }
@@ -1413,6 +1461,10 @@ fn parse_override_entries(params: &GraphFormatSelectedPointsParams) -> Result<Ve
 fn run_graph_format_selected_points(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphFormatSelectedPointsParams>();
     let params: GraphFormatSelectedPointsParams = parse_params(&schema, raw)?;
+    exec_graph_format_selected_points(ctx, params)
+}
+
+pub(crate) fn exec_graph_format_selected_points(ctx: &mut Ctx<'_>, params: GraphFormatSelectedPointsParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
 
     let mode = match params.mode.as_deref() {
@@ -1624,6 +1676,10 @@ fn parse_preset_options(params: &GraphSetKindParams) -> Result<GraphPresetOption
 fn run_graph_set_kind(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphSetKindParams>();
     let params: GraphSetKindParams = parse_params(&schema, raw)?;
+    exec_graph_set_kind(ctx, params)
+}
+
+pub(crate) fn exec_graph_set_kind(ctx: &mut Ctx<'_>, params: GraphSetKindParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let explicit_preset = option_id.map(lookup_preset_strict).transpose()?;
@@ -1672,6 +1728,10 @@ fn run_graph_set_kind(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, E
 fn run_graph_set_spec(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphSetSpecSchema>();
     let params: GraphSetSpecParams = parse_params(&schema, raw)?;
+    exec_graph_set_spec(ctx, params)
+}
+
+pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
 
     if params.spec.is_some() && (!params.patch_fields.is_empty() || params.multivariate.is_some() || params.survival_number_at_risk.is_some()) {
@@ -1780,6 +1840,10 @@ fn run_graph_set_spec(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, E
 fn run_graph_set_axes(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphSetAxesParams>();
     let params: GraphSetAxesParams = parse_params(&schema, raw)?;
+    exec_graph_set_axes(ctx, params)
+}
+
+pub(crate) fn exec_graph_set_axes(ctx: &mut Ctx<'_>, params: GraphSetAxesParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
 
     let (x_segs, y_segs) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
@@ -1835,6 +1899,10 @@ fn run_graph_set_axes(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, E
 fn run_graph_set_additional_ticks(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphSetAdditionalTicksParams>();
     let params: GraphSetAdditionalTicksParams = parse_params(&schema, raw)?;
+    exec_graph_set_additional_ticks(ctx, params)
+}
+
+pub(crate) fn exec_graph_set_additional_ticks(ctx: &mut Ctx<'_>, params: GraphSetAdditionalTicksParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
 
     let mut ticks = Vec::with_capacity(params.ticks.len());
@@ -1906,6 +1974,10 @@ fn reconcile_point_overrides_on_series_change(doc: &ProjectDocument, old_series:
 fn run_graph_set_series(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphSetSeriesParams>();
     let params: GraphSetSeriesParams = parse_params(&schema, raw)?;
+    exec_graph_set_series(ctx, params)
+}
+
+pub(crate) fn exec_graph_set_series(ctx: &mut Ctx<'_>, params: GraphSetSeriesParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let replace_mode = parse_series_update_mode(params.mode.as_deref())?;
     let all_series = params.all_series.unwrap_or(false);
@@ -2057,6 +2129,10 @@ fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replac
 fn run_graph_set_regression_overlay(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphSetRegressionOverlayParams>();
     let params: GraphSetRegressionOverlayParams = parse_params(&schema, raw)?;
+    exec_graph_set_regression_overlay(ctx, params)
+}
+
+pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: GraphSetRegressionOverlayParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let clear = params.clear.unwrap_or(false);
 
@@ -2121,6 +2197,10 @@ fn upsert_comparison_bracket(comparisons: &mut Vec<PairwiseBracketSpec>, candida
 fn run_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphAddComparisonBracketsParams>();
     let params: GraphAddComparisonBracketsParams = parse_params(&schema, raw)?;
+    exec_graph_add_comparison_brackets(ctx, params)
+}
+
+pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: GraphAddComparisonBracketsParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res_id = parse_sheet_id(&params.result_sheet_id)?;
     let comparisons = require_result_sheet(ctx.session.document(), &res_id)?.pairwise_comparisons.clone();
@@ -2203,6 +2283,10 @@ fn run_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, raw: Value) -> Result<Co
 fn run_graph_add_annotation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphAddAnnotationSchema>();
     let params: GraphAddAnnotationParams = parse_params(&schema, raw)?;
+    exec_graph_add_annotation(ctx, params)
+}
+
+pub(crate) fn exec_graph_add_annotation(ctx: &mut Ctx<'_>, params: GraphAddAnnotationParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     if params.annotation.is_some() && !params.fields.is_empty() {
         return Err(bad_input_ptr("/annotation", "cannot combine `annotation` with shorthand annotation fields in `graph.addAnnotation`")
@@ -2236,6 +2320,10 @@ fn run_graph_add_annotation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutc
 fn run_graph_apply_style_from(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphApplyStyleFromParams>();
     let params: GraphApplyStyleFromParams = parse_params(&schema, raw)?;
+    exec_graph_apply_style_from(ctx, params)
+}
+
+pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyStyleFromParams) -> Result<CommandOutcome, EngineError> {
     let clone_palette = params.clone_palette.unwrap_or(true);
     let clone_frame_and_axes = params.clone_frame_and_axes.unwrap_or(true);
     let clone_error_bars_and_legend = params.clone_error_bars_and_legend.unwrap_or(true);
@@ -2316,6 +2404,10 @@ fn run_graph_apply_style_from(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
 fn run_graph_apply_canvas_preset(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<ApplyCanvasPresetParams>();
     let params: ApplyCanvasPresetParams = parse_params(&schema, raw)?;
+    exec_graph_apply_canvas_preset(ctx, params)
+}
+
+pub(crate) fn exec_graph_apply_canvas_preset(ctx: &mut Ctx<'_>, params: ApplyCanvasPresetParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let preset = parse_figure_canvas_preset(&params.preset)?;
     let mode = parse_canvas_resize_mode(params.resize_mode.as_deref())?;
@@ -2341,6 +2433,10 @@ fn run_graph_apply_canvas_preset(ctx: &mut Ctx<'_>, raw: Value) -> Result<Comman
 fn run_graph_preflight_check(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<PreflightCheckParams>();
     let params: PreflightCheckParams = parse_params(&schema, raw)?;
+    exec_graph_preflight_check(ctx, params)
+}
+
+pub(crate) fn exec_graph_preflight_check(ctx: &mut Ctx<'_>, params: PreflightCheckParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let scene = compile_scene_for_sheet(ctx.session.document(), &id)?;
     let issues = preflight_check_scene(&scene);
@@ -3758,6 +3854,13 @@ fn apply_cld_field_updates(cld: &mut CompactLetterDisplaySpec, params: &GraphSet
 fn run_graph_set_compact_letter_display(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphSetCompactLetterDisplayParams>();
     let params: GraphSetCompactLetterDisplayParams = parse_params(&schema, raw)?;
+    exec_graph_set_compact_letter_display(ctx, params)
+}
+
+pub(crate) fn exec_graph_set_compact_letter_display(
+    ctx: &mut Ctx<'_>,
+    params: GraphSetCompactLetterDisplayParams,
+) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
 
     let updated = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |doc, spec| {
@@ -3825,78 +3928,78 @@ fn parse_bracket_style(raw: Option<&str>) -> Result<BracketStyle, EngineError> {
     raw.map_or(Ok(BracketStyle::Square), |s| parse_serde_enum_str(s, "bracket `style`"))
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphInsertImageParams {
+pub struct GraphInsertImageParams {
     /// Target GraphSheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Regular local file path to a PNG, JPEG, or TIFF image (URLs rejected).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    pub path: Option<String>,
     /// Base64-encoded PNG, JPEG, or TIFF image payload.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    bytes_base64: Option<String>,
+    pub bytes_base64: Option<String>,
     /// Existing content-addressed image `asset_id` already stored in the project.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    asset_id: Option<String>,
+    pub asset_id: Option<String>,
     /// Optional placement `[x, y, width, height]` or `RectPt` in points.
-    #[serde(default)]
-    bounds_pt: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_pt: Option<Value>,
     /// Clockwise rotation in degrees around the center of `bounds_pt`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = -3600.0, max = 3600.0))]
-    rotation_deg: Option<f64>,
+    pub rotation_deg: Option<f64>,
     /// Preserve intrinsic image aspect ratio when resizing one dimension (default `true`).
-    #[serde(default)]
-    lock_aspect_ratio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_aspect_ratio: Option<bool>,
     /// Optional crop insets object.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<CropInsetsPatchParams>")]
-    crop: Option<Value>,
+    pub crop: Option<Value>,
     /// Optional image border specification.
-    #[serde(default, deserialize_with = "de_present_opt")]
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ImageBorderParams>")]
-    border: Option<Option<Value>>,
+    pub border: Option<Option<Value>>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GraphUpdateImageParams {
+pub struct GraphUpdateImageParams {
     /// Target GraphSheet ID.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Zero-based index of the EmbeddedImage annotation.
-    annotation_index: usize,
+    pub annotation_index: usize,
     /// Updated placement `[x, y, width, height]` or `RectPt` in points.
-    #[serde(default)]
-    bounds_pt: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_pt: Option<Value>,
     /// Updated width in points (> 0); adjusts `height_pt` when aspect ratio is locked.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.001))]
-    width_pt: Option<f64>,
+    pub width_pt: Option<f64>,
     /// Updated height in points (> 0); adjusts `width_pt` when aspect ratio is locked.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.001))]
-    height_pt: Option<f64>,
+    pub height_pt: Option<f64>,
     /// Updated clockwise rotation in degrees.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = -3600.0, max = 3600.0))]
-    rotation_deg: Option<f64>,
+    pub rotation_deg: Option<f64>,
     /// Lock or unlock intrinsic aspect ratio during single-axis resize.
-    #[serde(default)]
-    lock_aspect_ratio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_aspect_ratio: Option<bool>,
     /// Optional crop insets object.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<CropInsetsPatchParams>")]
-    crop: Option<Value>,
+    pub crop: Option<Value>,
     /// Optional image border specification.
-    #[serde(default, deserialize_with = "de_present_opt")]
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ImageBorderParams>")]
-    border: Option<Option<Value>>,
+    pub border: Option<Option<Value>>,
 }
 
 pub(super) struct GraphImageInsertArgs<'a> {
@@ -3953,6 +4056,10 @@ pub(super) fn insert_image_on_graph(
 fn run_graph_insert_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphInsertImageParams>();
     let params: GraphInsertImageParams = parse_params(&schema, raw)?;
+    exec_graph_insert_image(ctx, params)
+}
+
+pub(crate) fn exec_graph_insert_image(ctx: &mut Ctx<'_>, params: GraphInsertImageParams) -> Result<CommandOutcome, EngineError> {
     let graph_id = parse_sheet_id(&params.sheet_id)?;
     insert_image_on_graph(
         &mut ctx.session.doc,
@@ -3974,6 +4081,10 @@ fn run_graph_insert_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcom
 fn run_graph_update_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GraphUpdateImageParams>();
     let params: GraphUpdateImageParams = parse_params(&schema, raw)?;
+    exec_graph_update_image(ctx, params)
+}
+
+pub(crate) fn exec_graph_update_image(ctx: &mut Ctx<'_>, params: GraphUpdateImageParams) -> Result<CommandOutcome, EngineError> {
     let graph_id = parse_sheet_id(&params.sheet_id)?;
     let updated_summary = mutate_graph_sheet(&mut ctx.session.doc, &graph_id, false, true, |doc, spec| {
         let ann_len = spec.annotations.len();

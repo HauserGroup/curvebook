@@ -336,41 +336,41 @@ fn analysis_kind_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schem
     })
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-struct AnalyzeRunParams {
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AnalyzeRunParams {
     #[allow(dead_code)]
     #[serde(flatten)]
-    extra: Map<String, Value>,
+    pub extra: Map<String, Value>,
 }
 
-#[derive(Debug, Deserialize)]
-struct RunAnalysisParams {
-    #[serde(default)]
-    sheet_id: Option<String>,
-    #[serde(default)]
-    source_sheet_id: Option<String>,
-    #[serde(default)]
-    spec: Option<Value>,
-    #[serde(default)]
-    kind: Option<Value>,
-    #[serde(default)]
-    overwrite: Option<bool>,
-    #[serde(default, deserialize_with = "de_present_opt")]
-    title: Option<Option<String>>,
-    #[serde(default)]
-    confidence_percent: Option<f64>,
-    #[serde(default)]
-    selected_data_sets: Option<Vec<Value>>,
-    #[serde(default)]
-    p_value_format: Option<Value>,
-    #[serde(default)]
-    create_graph: Option<bool>,
-    #[serde(default)]
-    graph_sheet_id: Option<String>,
-    #[serde(default)]
-    allow_failed: Option<bool>,
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RunAnalysisParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub title: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_data_sets: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_value_format: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_graph: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_failed: Option<bool>,
     #[serde(flatten)]
-    extra: Map<String, Value>,
+    pub extra: Map<String, Value>,
 }
 
 #[allow(dead_code)]
@@ -577,40 +577,40 @@ struct StatsRunSchema {
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Deserialize, JsonSchema)]
-struct StatsPvalueStackParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StatsPvalueStackParams {
     /// Optional target result sheet ID.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    sheet_id: Option<String>,
+    pub sheet_id: Option<String>,
     /// Source data sheet ID containing raw P-value column(s).
     #[schemars(length(min = 1))]
-    source_sheet_id: String,
+    pub source_sheet_id: String,
     /// Multiplicity procedure (`bonferroni`, `holm`, `hochberg`, `hommel`, `sidak`, `holm_sidak`, `benjamini_hochberg` / `BH` / `fdr`, `two_stage_bky`, `benjamini_yekutieli` / `BY`).
-    #[serde(default)]
-    method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
     /// Significance alpha (FWER) or desired FDR Q strictly in (0, 1).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.0, max = 1.0))]
-    threshold: Option<f64>,
+    pub threshold: Option<f64>,
     /// Optional zero-based column index override.
-    #[serde(default, deserialize_with = "de_opt_usize")]
-    column: Option<usize>,
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
     /// Subset of zero-based column indices to analyze.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<usize>>")]
-    selected_data_sets: Option<Vec<Value>>,
+    pub selected_data_sets: Option<Vec<Value>>,
     /// Overwrite an existing result sheet with the same ID.
-    #[serde(default)]
-    overwrite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
     /// Optional custom title override.
-    #[serde(default, deserialize_with = "de_present_opt")]
-    title: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub title: Option<Option<String>>,
     /// P-value formatting rule (`four_decimal`, `apa`, `nejm`, `scientific`, or object).
-    #[serde(default)]
-    p_value_format: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_value_format: Option<Value>,
     #[serde(flatten)]
-    extra: Map<String, Value>,
+    pub extra: Map<String, Value>,
 }
 
 #[allow(dead_code)]
@@ -647,191 +647,200 @@ struct AnalysisRunSchema {
     extra: Map<String, Value>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct AnalysisUpdateParams {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AnalysisUpdateParams {
     /// Existing result sheet ID to update.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional replacement analysis kind.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "analysis_kind_schema")]
-    kind: Option<Value>,
+    pub kind: Option<Value>,
     /// Optional custom title override.
-    #[serde(default, deserialize_with = "de_present_opt")]
-    title: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub title: Option<Option<String>>,
     /// Confidence percentage.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.0, max = 100.0))]
-    confidence_percent: Option<f64>,
+    pub confidence_percent: Option<f64>,
     /// Subset of dataset indices.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<usize>>")]
-    selected_data_sets: Option<Vec<Value>>,
+    pub selected_data_sets: Option<Vec<Value>>,
     /// P-value format override.
-    #[serde(default)]
-    p_value_format: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_value_format: Option<Value>,
     /// Optional field patch object merged into current analysis kind.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Map<String, Value>>")]
-    params: Option<Value>,
+    pub params: Option<Value>,
     /// When true, commit updated parameters even if recalculation ends in ResultStatus::Failed and surface the failure notice as a non-blocking warning.
-    #[serde(default)]
-    allow_failed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_failed: Option<bool>,
     #[serde(flatten)]
-    extra: Map<String, Value>,
+    pub extra: Map<String, Value>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RetargetDataParams {
+pub struct RetargetDataParams {
     /// Existing result sheet ID to retarget.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Replacement compatible data sheet ID.
     #[schemars(length(min = 1))]
-    source_sheet_id: String,
+    pub source_sheet_id: String,
     /// Optional subset of dataset indices.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<usize>>")]
-    selected_data_sets: Option<Vec<Value>>,
+    pub selected_data_sets: Option<Vec<Value>>,
     /// Clear dataset subset filter so all datasets are analyzed.
-    #[serde(default)]
-    clear_selected_data_sets: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_selected_data_sets: Option<bool>,
     /// When true, keep the retargeted ResultSheet even if recalculation ends in ResultStatus::Failed and surface the failure notice as a non-blocking warning.
-    #[serde(default)]
-    allow_failed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_failed: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExportResultJsonParams {
+pub struct ExportResultJsonParams {
     /// Result sheet ID to export.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Pretty-print JSON output (default true).
-    pretty: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pretty: Option<bool>,
     /// Optional output `.json` file path.
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExportResultCsvParams {
+pub struct ExportResultCsvParams {
     /// Result sheet ID to export.
     #[schemars(length(min = 1))]
-    sheet_id: String,
+    pub sheet_id: String,
     /// Optional specific result tab identifier.
     #[schemars(length(min = 1))]
-    tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
     /// Optional zero-based result tab index.
-    #[serde(default, deserialize_with = "de_opt_usize")]
-    tab_index: Option<usize>,
+    #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
+    pub tab_index: Option<usize>,
     /// Single-character CSV delimiter (default `,`).
     #[schemars(length(min = 1))]
-    delimiter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
     /// Single-character decimal separator (default `.`).
     #[schemars(length(min = 1))]
-    decimal_separator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_separator: Option<String>,
     /// Optional output `.csv` file path.
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GenerateReportParams {
+pub struct GenerateReportParams {
     /// Result sheet ID to document.
     #[schemars(length(min = 1))]
-    result_sheet_id: String,
+    pub result_sheet_id: String,
     /// Report output format (`plain`, `markdown`, or `latex`).
     #[schemars(length(min = 1))]
-    format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
     /// Report scope (`methods` manuscript prose or `full` ARRIVE/ICMJE audit report).
     #[schemars(length(min = 1))]
-    scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// Optional output file path.
     #[schemars(length(min = 1))]
-    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UserEquationListParams {
+pub struct UserEquationListParams {
     /// Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    dir: Option<String>,
+    pub dir: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UserEquationIdParams {
+pub struct UserEquationIdParams {
     /// User equation identifier slug.
     #[schemars(length(min = 1))]
-    id: String,
+    pub id: String,
     /// Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    dir: Option<String>,
+    pub dir: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UserEquationSaveParams {
+pub struct UserEquationSaveParams {
     /// Canonical user equation identifier slug (letters, digits, `_`, `-`).
     #[schemars(length(min = 1))]
-    id: String,
+    pub id: String,
     /// Human-readable equation display name.
     #[schemars(length(min = 1))]
-    name: String,
+    pub name: String,
     /// Optional equation category label.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    category: Option<String>,
+    pub category: Option<String>,
     /// Optional equation description or citation notes.
-    #[serde(default)]
-    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Custom equation DSL source (supports `[InitialValues]`, `[Constraints]`, `[Transforms]`).
     #[schemars(length(min = 1))]
-    dsl_source: String,
+    pub dsl_source: String,
     /// Optional source built-in equation ID.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    cloned_from_builtin: Option<String>,
+    pub cloned_from_builtin: Option<String>,
     /// Replace an existing user equation with the same ID (default false).
-    #[serde(default)]
-    overwrite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
     /// Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    dir: Option<String>,
+    pub dir: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UserEquationCloneBuiltinParams {
+pub struct UserEquationCloneBuiltinParams {
     /// Canonical built-in equation ID or alias to clone.
     #[schemars(length(min = 1))]
-    builtin_id: String,
+    pub builtin_id: String,
     /// Optional custom equation ID (defaults to `<builtin_id>_custom`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    new_id: Option<String>,
+    pub new_id: Option<String>,
     /// Optional display name (defaults to `<Built-in Name> (Custom)`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    new_name: Option<String>,
+    pub new_name: Option<String>,
     /// Persist cloned equation into the user equation library immediately (default true).
-    #[serde(default)]
-    save: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<bool>,
     /// Overwrite existing user equation with the same ID when `save` is true (default false).
-    #[serde(default)]
-    overwrite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
     /// Optional config directory override (defaults to CURVEBOOK_CONFIG_DIR).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
-    dir: Option<String>,
+    pub dir: Option<String>,
 }
 
 fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_override: Option<&str>) -> Result<UserEquationLibrary, EngineError> {
@@ -857,6 +866,10 @@ fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_override: Opti
 
 fn run_fit_list_user_equations(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: UserEquationListParams = parse_params(&command_schema::<UserEquationListParams>(), raw)?;
+    exec_fit_list_user_equations(ctx, params)
+}
+
+pub(crate) fn exec_fit_list_user_equations(ctx: &mut Ctx<'_>, params: UserEquationListParams) -> Result<CommandOutcome, EngineError> {
     let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
     let equations = lib.list()?;
     Ok(CommandOutcome::read_only(
@@ -872,6 +885,10 @@ fn run_fit_list_user_equations(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandO
 
 fn run_fit_get_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: UserEquationIdParams = parse_params(&command_schema::<UserEquationIdParams>(), raw)?;
+    exec_fit_get_user_equation(ctx, params)
+}
+
+pub(crate) fn exec_fit_get_user_equation(ctx: &mut Ctx<'_>, params: UserEquationIdParams) -> Result<CommandOutcome, EngineError> {
     let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
     let entry = lib.get(&params.id)?.ok_or_else(|| {
         EngineError::with_code(ErrorCode::NotFound, format!("user equation `{}` not found", params.id))
@@ -889,6 +906,10 @@ fn run_fit_get_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOut
 
 fn run_fit_save_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: UserEquationSaveParams = parse_params(&command_schema::<UserEquationSaveParams>(), raw)?;
+    exec_fit_save_user_equation(ctx, params)
+}
+
+pub(crate) fn exec_fit_save_user_equation(ctx: &mut Ctx<'_>, params: UserEquationSaveParams) -> Result<CommandOutcome, EngineError> {
     let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
     let entry = lib.save(SaveUserEquationRequest {
         id: params.id,
@@ -911,6 +932,10 @@ fn run_fit_save_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOu
 
 fn run_fit_delete_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: UserEquationIdParams = parse_params(&command_schema::<UserEquationIdParams>(), raw)?;
+    exec_fit_delete_user_equation(ctx, params)
+}
+
+pub(crate) fn exec_fit_delete_user_equation(ctx: &mut Ctx<'_>, params: UserEquationIdParams) -> Result<CommandOutcome, EngineError> {
     let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
     let deleted = lib.delete(&params.id)?;
     Ok(CommandOutcome::read_only(
@@ -926,6 +951,10 @@ fn run_fit_delete_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<Command
 
 fn run_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let params: UserEquationCloneBuiltinParams = parse_params(&command_schema::<UserEquationCloneBuiltinParams>(), raw)?;
+    exec_fit_clone_builtin_equation(ctx, params)
+}
+
+pub(crate) fn exec_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, params: UserEquationCloneBuiltinParams) -> Result<CommandOutcome, EngineError> {
     let should_save = params.save.unwrap_or(true);
     if should_save {
         let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
@@ -960,43 +989,98 @@ fn run_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<Comma
 fn run_analyze_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<AnalyzeRunParams>();
     let _parsed: AnalyzeRunParams = parse_params(&schema, raw)?;
+    exec_analyze_run(ctx, _parsed)
+}
+
+pub(crate) fn exec_analyze_run(ctx: &mut Ctx<'_>, _parsed: AnalyzeRunParams) -> Result<CommandOutcome, EngineError> {
     let recalculated = dag::recalculate_project_with_report_cancellable(&mut ctx.session.doc, Some(ctx.cancelled))?.total_updated();
     Ok(CommandOutcome::mutated("analyze.run", "ran analysis pipeline", json!({ "recalculated_sheets": recalculated })))
 }
 
 fn run_transform_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<TransformRunSchema>();
-    run_analysis_with_domain(ctx, "transform.run", raw, &schema, AnalysisDomain::TransformOnly)
+    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
+    exec_transform_run(ctx, parsed)
+}
+
+pub(crate) fn exec_transform_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
+    exec_analysis_with_domain(ctx, "transform.run", parsed, AnalysisDomain::TransformOnly)
 }
 
 fn run_stats_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<StatsRunSchema>();
-    run_analysis_with_domain(ctx, "stats.run", raw, &schema, AnalysisDomain::StatsOnly)
+    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
+    exec_stats_run(ctx, parsed)
+}
+
+pub(crate) fn exec_stats_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
+    exec_analysis_with_domain(ctx, "stats.run", parsed, AnalysisDomain::StatsOnly)
 }
 
 fn run_stats_pvalue_stack(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<StatsPvalueStackParams>();
-    let mut validated: Value = parse_params(&schema, raw)?;
-    if let Value::Object(ref mut map) = validated {
-        map.entry(String::from("kind")).or_insert_with(|| json!("pvalue_stack"));
+    let parsed: StatsPvalueStackParams = parse_params(&schema, raw)?;
+    exec_stats_pvalue_stack(ctx, parsed)
+}
+
+pub(crate) fn exec_stats_pvalue_stack(ctx: &mut Ctx<'_>, parsed: StatsPvalueStackParams) -> Result<CommandOutcome, EngineError> {
+    let mut extra = parsed.extra;
+    if let Some(m) = parsed.method {
+        extra.insert(String::from("method"), Value::String(m));
     }
-    let exec_schema = command_schema::<StatsRunSchema>();
-    run_analysis_with_domain(ctx, "stats.pvalueStack", validated, &exec_schema, AnalysisDomain::StatsOnly)
+    if let Some(t) = parsed.threshold {
+        extra.insert(String::from("threshold"), json!(t));
+    }
+    if let Some(c) = parsed.column {
+        extra.insert(String::from("column"), json!(c));
+    }
+    let kind = extra.remove("kind").or_else(|| Some(json!("pvalue_stack")));
+    let run_params = RunAnalysisParams {
+        sheet_id: parsed.sheet_id,
+        source_sheet_id: Some(parsed.source_sheet_id),
+        spec: extra.remove("spec"),
+        kind,
+        overwrite: parsed.overwrite,
+        title: parsed.title,
+        confidence_percent: None,
+        selected_data_sets: parsed.selected_data_sets,
+        p_value_format: parsed.p_value_format,
+        create_graph: None,
+        graph_sheet_id: None,
+        allow_failed: extra.remove("allow_failed").and_then(|v| v.as_bool()),
+        extra,
+    };
+    exec_analysis_with_domain(ctx, "stats.pvalueStack", run_params, AnalysisDomain::StatsOnly)
 }
 
 fn run_fit_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<FitRunSchema>();
-    run_analysis_with_domain(ctx, "fit.run", raw, &schema, AnalysisDomain::FitOnly)
+    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
+    exec_fit_run(ctx, parsed)
+}
+
+pub(crate) fn exec_fit_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
+    exec_analysis_with_domain(ctx, "fit.run", parsed, AnalysisDomain::FitOnly)
 }
 
 fn run_analysis_add(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<AnalysisRunSchema>();
-    run_analysis_with_domain(ctx, "analysis.add", raw, &schema, AnalysisDomain::Any)
+    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
+    exec_analysis_add(ctx, parsed)
+}
+
+pub(crate) fn exec_analysis_add(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
+    exec_analysis_with_domain(ctx, "analysis.add", parsed, AnalysisDomain::Any)
 }
 
 fn run_analysis_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<AnalysisRunSchema>();
-    run_analysis_with_domain(ctx, "analysis.run", raw, &schema, AnalysisDomain::Any)
+    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
+    exec_analysis_run(ctx, parsed)
+}
+
+pub(crate) fn exec_analysis_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
+    exec_analysis_with_domain(ctx, "analysis.run", parsed, AnalysisDomain::Any)
 }
 
 fn insert_common_metadata_into_map(
@@ -1253,14 +1337,12 @@ fn maybe_create_summary_graph_for_update(
     Ok(())
 }
 
-fn run_analysis_with_domain(
+fn exec_analysis_with_domain(
     ctx: &mut Ctx<'_>,
     command_id: &str,
-    raw: Value,
-    schema: &Value,
+    parsed: RunAnalysisParams,
     domain: AnalysisDomain,
 ) -> Result<CommandOutcome, EngineError> {
-    let parsed: RunAnalysisParams = parse_params(schema, raw)?;
     let doc = &mut ctx.session.doc;
 
     let allow_failed = parsed.allow_failed.unwrap_or(false);
@@ -1365,6 +1447,10 @@ fn run_existing_or_project_analysis(
 fn run_analysis_update_params(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<AnalysisUpdateParams>();
     let parsed: AnalysisUpdateParams = parse_params(&schema, raw)?;
+    exec_analysis_update_params(ctx, parsed)
+}
+
+pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpdateParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let existing_rs = require_result_sheet(doc, &id)?;
@@ -1485,6 +1571,10 @@ fn update_params_to_value(parsed: &AnalysisUpdateParams) -> Value {
 fn run_analysis_retarget_data(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<RetargetDataParams>();
     let parsed: RetargetDataParams = parse_params(&schema, raw)?;
+    exec_analysis_retarget_data(ctx, parsed)
+}
+
+pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDataParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let new_source = parse_sheet_id(&parsed.source_sheet_id)?;
@@ -1539,6 +1629,10 @@ fn write_export_outcome(
 fn run_analysis_export_json(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<ExportResultJsonParams>();
     let params: ExportResultJsonParams = parse_params(&schema, raw)?;
+    exec_analysis_export_json(ctx, params)
+}
+
+pub(crate) fn exec_analysis_export_json(ctx: &mut Ctx<'_>, params: ExportResultJsonParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res = require_result_sheet(ctx.session.document(), &id)?;
     let pretty = params.pretty.unwrap_or(true);
@@ -1557,6 +1651,10 @@ fn run_analysis_export_json(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutc
 fn run_analysis_export_csv(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<ExportResultCsvParams>();
     let params: ExportResultCsvParams = parse_params(&schema, raw)?;
+    exec_analysis_export_csv(ctx, params)
+}
+
+pub(crate) fn exec_analysis_export_csv(ctx: &mut Ctx<'_>, params: ExportResultCsvParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res = require_result_sheet(ctx.session.document(), &id)?;
 
@@ -1599,6 +1697,10 @@ fn run_analysis_export_csv(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutco
 fn run_result_generate_report(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
     let schema = command_schema::<GenerateReportParams>();
     let params: GenerateReportParams = parse_params(&schema, raw)?;
+    exec_result_generate_report(ctx, params)
+}
+
+pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateReportParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.result_sheet_id)?;
     let format = match params.format.as_deref() {
         None => ReportFormat::Markdown,

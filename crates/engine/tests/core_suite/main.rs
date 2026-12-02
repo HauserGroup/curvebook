@@ -60,6 +60,7 @@ mod rv_ledger_third_pass_engine;
 mod s3a_x2_regressions;
 mod sci_qol_workflows;
 mod services_and_declarative_patches;
+mod typed_command_parity;
 mod undo_and_methods_qol;
 mod wave22_integration;
 mod wave22c_commands;

@@ -114,20 +114,62 @@ impl ExternalPathPolicy {
         !matches!(self, Self::Unconstrained)
     }
 
-    /// Resolve and sanitize filesystem path parameters in command JSON before dispatch.
-    ///
-    /// Covers command path keys (`path`, `source_path`, `template_path`, aliases) and nested
-    /// `link_spec.source.ExternalDelimitedFile.path` entries without disturbing non-path fields
-    /// such as `table.importPlateMap`'s inline `template` payload.
+    /// Resolve and sanitize a single typed filesystem path field in place.
     ///
     /// # Errors
-    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] if any path escapes confinement or
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] if the path escapes confinement or
     /// external access is disabled, or [`ErrorCode::BadInput`] for invalid path values.
-    pub(crate) fn enforce_command_path_params(&self, params: &mut Value) -> Result<(), EngineError> {
+    pub(crate) fn enforce_path_string(&self, key: &str, raw: &mut String) -> Result<(), EngineError> {
         if !self.is_constrained() {
             return Ok(());
         }
-        sanitize_param_value(self, params)
+        validate_raw_path(raw, key)?;
+        match self {
+            Self::Unconstrained => Ok(()),
+            Self::RejectExternal => Err(reject_external_err(raw)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Workdir(guard) => {
+                let resolved = guard.resolve(raw)?;
+                *raw = resolved.to_string_lossy().into_owned();
+                Ok(())
+            }
+        }
+    }
+
+    /// Resolve and sanitize an optional typed filesystem path field in place.
+    pub(crate) fn enforce_opt_path_string(&self, key: &str, raw: &mut Option<String>) -> Result<(), EngineError> {
+        if let Some(s) = raw.as_mut() {
+            self.enforce_path_string(key, s)?;
+        }
+        Ok(())
+    }
+
+    /// Resolve and sanitize any path-valued keys inside an open parameter map or nested JSON value
+    /// (such as `RunAnalysisParams::extra`, `AnalysisUpdateParams::params`, or `PasteLinkParams::link_spec`).
+    pub(crate) fn enforce_open_map_paths(&self, map: &mut serde_json::Map<String, Value>) -> Result<(), EngineError> {
+        if !self.is_constrained() {
+            return Ok(());
+        }
+        for (key, child) in map.iter_mut() {
+            if ENGINE_PATH_PARAM_KEYS.contains(&key.as_str()) {
+                sanitize_path_field(self, key, child)?;
+            } else {
+                sanitize_param_value(self, child)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve and sanitize any nested path fields inside an optional structured JSON value
+    /// (e.g. `PasteLinkParams::link_spec` carrying `source.ExternalDelimitedFile.path`).
+    pub(crate) fn enforce_opt_value_paths(&self, val: &mut Option<Value>) -> Result<(), EngineError> {
+        if !self.is_constrained() {
+            return Ok(());
+        }
+        if let Some(v) = val.as_mut() {
+            sanitize_param_value(self, v)?;
+        }
+        Ok(())
     }
 
     /// Resolve and normalize a stored external link path string under this policy.

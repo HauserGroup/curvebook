@@ -840,12 +840,8 @@ fn mcp_consumed_command_schemas_preserve_nullable_open_maps_and_deprecated_alias
     let mut state = McpServerState::new();
     let out = call_tool(&mut state, "command_list", json!({ "include_schemas": true, "include_ui": false })).expect("command_list with schemas");
     assert!(!out.is_error, "command_list failed: {:?}", out.structured_content);
-    let commands = out
-        .structured_content
-        .as_ref()
-        .and_then(|v| v.get("commands"))
-        .and_then(Value::as_array)
-        .expect("commands array in command_list response");
+    let commands =
+        out.structured_content.as_ref().and_then(|v| v.get("commands")).and_then(Value::as_array).expect("commands array in command_list response");
     assert!(!commands.is_empty());
 
     let find_schema = |cmd_id: &str| -> &Value {
