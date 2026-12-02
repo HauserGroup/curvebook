@@ -10,6 +10,7 @@ pub mod brand;
 pub mod canvas_view;
 pub mod center_stage;
 pub mod command_palette;
+pub mod control_bridge;
 pub mod data_grid;
 pub(crate) mod dialog_actions;
 pub mod driver;

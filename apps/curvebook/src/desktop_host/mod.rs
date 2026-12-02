@@ -236,8 +236,17 @@ pub struct DesktopFrameOutput {
 }
 
 /// Native windowing / OS input events processed by [`DesktopHostRuntime::dispatch`].
+///
+/// Most variants are driven by both the live `eframe` window loop and `--event-script` JSONL
+/// playback. Four variants — [`Self::WindowOpened`], [`Self::WindowFocused`],
+/// [`Self::AnimationTick`], and [`Self::RedrawRequested`] — are **script/test-only** in the live
+/// `eframe` shell (window lifecycle, focus, frame pacing, and redraws are owned by `eframe`/`winit`
+/// natively), and are preserved as deserializable variants for `--event-script` playback and host
+/// integration tests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DesktopHostEvent {
+    /// Script/test-only in live `eframe`: opens a host window during `--event-script` playback or
+    /// headless host tests.
     WindowOpened {
         #[serde(default)]
         initial_file: Option<PathBuf>,
@@ -249,6 +258,8 @@ pub enum DesktopHostEvent {
         #[serde(default)]
         force: bool,
     },
+    /// Script/test-only in live `eframe`: updates focused-window routing during `--event-script`
+    /// playback or headless host tests.
     WindowFocused {
         window_id: DesktopWindowId,
     },
@@ -284,9 +295,13 @@ pub enum DesktopHostEvent {
         #[serde(default)]
         text_override: Option<String>,
     },
+    /// Script/test-only in live `eframe`: advances host timer/lease maintenance during
+    /// `--event-script` playback or headless host tests (kept deserializable for `--event-script`).
     AnimationTick {
         dt_sec: f64,
     },
+    /// Script/test-only in live `eframe`: triggers an explicit software frame render during
+    /// `--event-script` playback or headless host tests.
     RedrawRequested {
         window_id: DesktopWindowId,
     },

@@ -1077,10 +1077,8 @@ fn step_egui_shell_with_events_and_ak_repaint(
         let immediate_repaint = output.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay == std::time::Duration::ZERO);
         output.textures_delta.clear();
         if (settled && !output.platform_output.requested_discard()) || pass == 5 {
-            app.egui_views = views.clone();
             let ak_update = output.platform_output.accesskit_update.take();
-            let outcomes = carried_intents.commit_if_settled(app, false)?;
-            *views = app.egui_views.clone();
+            let outcomes = super::control_bridge::commit_settled_pending_intents(app, views, &mut carried_intents, false)?;
             return Ok((outcomes, ak_update, immediate_repaint));
         }
     }
@@ -2052,57 +2050,19 @@ pub fn finalize_screenshot_payload_with_limit<F>(
 where
     F: FnOnce(&str, &[u8]) -> Result<(), EngineError>,
 {
-    let mut base_payload = json!({
-        "region": region_raw,
-        "width_px": target.width_px,
-        "height_px": target.height_px,
-        "dpi": target.dpi,
-        "format": "png",
-        "mime_type": "image/png",
-        "bytes_len": png.len(),
-        "path": validated_path,
-    });
-
-    let b64 = curvebook_platform::base64::encode(png);
-    let mut with_inline = base_payload.clone();
-    if let Some(map) = with_inline.as_object_mut() {
-        map.insert(String::from("data_base64"), Value::String(b64));
-    }
-
-    // Reserve headroom for the JSON-lines ControlResponse envelope (`{"id":...,"ok":true,"result":...}\n`).
-    const ENVELOPE_HEADROOM_BYTES: usize = 256;
-    let inline_bytes = serde_json::to_string(&with_inline)
-        .map(|s| s.len().saturating_add(ENVELOPE_HEADROOM_BYTES))
-        .map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?;
-
-    if inline_bytes <= max_line_bytes {
-        if let Some(dest_path) = validated_path {
-            write_file(dest_path, png)?;
-        }
-        return Ok(with_inline);
-    }
-
-    let reason =
-        format!("screenshot frame ({inline_bytes} bytes) exceeds control line limit ({max_line_bytes} bytes); supply `path` or reduce dimensions");
-    if let Some(dest_path) = validated_path {
-        if let Some(map) = base_payload.as_object_mut() {
-            map.insert(String::from("data_base64_omitted"), Value::Bool(true));
-            map.insert(String::from("omitted_reason"), Value::String(reason));
-        }
-        let meta_bytes = serde_json::to_string(&base_payload)
-            .map(|s| s.len().saturating_add(ENVELOPE_HEADROOM_BYTES))
-            .map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?;
-        if meta_bytes > max_line_bytes {
-            return Err(EngineError::with_code(
-                ErrorCode::ResourceLimit,
-                format!("screenshot response metadata ({meta_bytes} bytes) exceeds control frame limit ({max_line_bytes} bytes)"),
-            ));
-        }
-        write_file(dest_path, png)?;
-        Ok(base_payload)
-    } else {
-        Err(EngineError::with_code(ErrorCode::ResourceLimit, reason))
-    }
+    super::control_bridge::finalize_screenshot_payload_with_contract(
+        region_raw,
+        target.width_px,
+        target.height_px,
+        target.dpi,
+        png,
+        validated_path,
+        max_line_bytes,
+        super::control_bridge::ScreenshotWireContract::OffscreenFixedHeadroom {
+            headroom_bytes: super::control_bridge::OFFSCREEN_SCREENSHOT_ENVELOPE_HEADROOM_BYTES,
+        },
+        write_file,
+    )
 }
 
 fn dispatch_gui_screenshot(app: &mut UiApp, params: &Value) -> Result<Value, EngineError> {
