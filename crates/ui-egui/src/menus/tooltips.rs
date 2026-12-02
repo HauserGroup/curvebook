@@ -142,13 +142,14 @@ pub(crate) fn can_add_floating_note(doc: &curvebook_doc::ProjectDocument) -> boo
     !doc.data_sheet(active_id).is_some_and(|ds| ds.frozen)
 }
 
-fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, command_id: &str) -> bool {
+pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, command_id: &str) -> bool {
     match command_id {
         "table.pasteTranspose" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
         "table.sortRows" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| sort_rows_disabled_reason_for_sheet(ds).is_none())
         }
         "sheet.addFloatingNote" => can_add_floating_note(doc),
+        "sheet.delete" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.sheet_section(id).is_some()),
         _ => true,
     }
 }
@@ -389,6 +390,7 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
                 i18n::tr(loc, "tooltip.disabled.need_sheet")
             }
         }
+        "sheet.delete" => i18n::tr(loc, "tooltip.disabled.need_sheet"),
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => sort_rows_disabled_reason_tr(doc, loc),
         "ui.analyze.open" => i18n::tr(loc, "nav.disabled_need_data"),
         "ui.formatPoints.open"

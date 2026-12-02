@@ -827,6 +827,39 @@ fn collect_downstream_for_delete(doc: &ProjectDocument, root_id: &SheetId, inclu
     }
 }
 
+/// Return the exact set of additional sheets deleted alongside `root_id` by
+/// `sheet.delete { sheet_id: root_id, cascade: true }`, in deterministic document order.
+///
+/// Includes downstream results, linked-region data sheets, dependent graphs, and unshared
+/// paired Info sheets, while excluding `root_id` itself and surviving layouts or graphs whose
+/// references are merely detached.
+#[must_use]
+pub fn preview_sheet_delete_dependents(doc: &ProjectDocument, root_id: &SheetId) -> Vec<SheetId> {
+    let Some(section) = doc.sheet_section(root_id) else {
+        return Vec::new();
+    };
+    if !matches!(section, SheetSection::Data | SheetSection::Analyses) {
+        return Vec::new();
+    }
+    let mut to_delete: HashSet<SheetId> = HashSet::new();
+    to_delete.insert(root_id.clone());
+    collect_downstream_for_delete(doc, root_id, true, &mut to_delete);
+    to_delete.remove(root_id);
+    if to_delete.is_empty() {
+        return Vec::new();
+    }
+    doc.data_sheets
+        .iter()
+        .map(|s| &s.id)
+        .chain(doc.info_sheets.iter().map(|s| &s.id))
+        .chain(doc.result_sheets.iter().map(|s| &s.id))
+        .chain(doc.graph_sheets.iter().map(|s| &s.id))
+        .chain(doc.layout_sheets.iter().map(|s| &s.id))
+        .filter(|id| to_delete.contains(*id))
+        .cloned()
+        .collect()
+}
+
 fn run_sheet_delete(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
     let parsed: DeleteSheetParams = parse_params(&command_schema::<DeleteSheetParams>(), params)?;
     let id = parse_sheet_id(&parsed.sheet_id)?;

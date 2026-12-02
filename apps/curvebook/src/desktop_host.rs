@@ -4250,6 +4250,7 @@ pub enum DesktopDialogOpener {
     Checkpoints,
     CommandPalette,
     Preferences,
+    DeleteSheetConfirm,
 }
 
 /// Resolved desktop command dispatch plan produced by [`resolve_desktop_command_route`].
@@ -4437,8 +4438,13 @@ fn resolve_project_or_sheet_route(
             DesktopCommandRoute::ui_sheet("ui.analyze.open", resolve_result_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)))
         }
         "sheet.reorder" => DesktopCommandRoute::engine("sheet.reorder", build_sheet_reorder_params(doc)?),
-        "sheet.delete"
-        | "sheet.duplicate"
+        "sheet.delete" => {
+            let Some(active_id) = doc.active_sheet_id.clone() else {
+                return Err(String::from("no active sheet available for `sheet.delete`"));
+            };
+            DesktopCommandRoute::dialog(DesktopDialogOpener::DeleteSheetConfirm, Some(active_id), None)
+        }
+        "sheet.duplicate"
         | "sheet.duplicateFamily"
         | "sheet.freeze"
         | "sheet.unfreeze"
@@ -4836,6 +4842,19 @@ fn open_desktop_dialog(app: &mut UiApp, opener: DesktopDialogOpener, target_shee
             let shortcuts = app.shortcuts.clone();
             app.egui_views.app_modals.open_preferences(&shortcuts, None);
             Ok(json!({ "dialog": "Preferences" }))
+        }
+        DesktopDialogOpener::DeleteSheetConfirm => {
+            let sid =
+                parsed_target.or_else(|| doc.active_sheet_id.clone()).ok_or_else(|| String::from("no active sheet available for `sheet.delete`"))?;
+            let mut intents = curvebook_ui_egui::egui_shell::PendingUiIntents::default();
+            intents.push(curvebook_ui_egui::egui_shell::UiIntent::RequestDeleteSheet { sheet_id: sid.clone() });
+            intents.commit_if_settled(app, false).map_err(|err| err.to_string())?;
+            let confirmation_required = app.egui_views.leading_dock.delete_confirm.is_some();
+            Ok(json!({
+                "dialog": if confirmation_required { "NavigatorDeleteConfirm" } else { "DeletedSheet" },
+                "sheet_id": sid.as_str(),
+                "confirmation_required": confirmation_required,
+            }))
         }
     }
 }
@@ -5341,6 +5360,70 @@ mod wave_b_host_tests {
             .dispatch_native_file_command(wid, "ui.export.pzfx.open")
             .expect_err("ui.export.pzfx.open must be blocked when another modal is active");
         assert!(pzfx_err.contains("Close the active dialog"), "unexpected error: {pzfx_err}");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod sheet_delete_confirm_tests {
+    use curvebook_doc::SheetId;
+    use curvebook_engine::Session;
+    use curvebook_ui_egui::interaction::ViewportMetrics;
+    use serde_json::json;
+
+    use super::{DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime};
+
+    #[test]
+    fn native_menu_sheet_delete_routes_through_confirmation_opener() -> Result<(), String> {
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window_with_session(Session::new(), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+        rt.window_mut(wid)?
+            .app
+            .execute_command(
+                "sheet.createData",
+                json!({ "sheet_id": "ds-1", "title": "Table 1", "kind": "column", "cols": 1, "rows": 2, "auto_family": true }),
+            )
+            .map_err(|e| e.to_string())?;
+        rt.window_mut(wid)?
+            .app
+            .execute_command(
+                "sheet.createData",
+                json!({ "sheet_id": "ds-leaf", "title": "Leaf", "kind": "column", "cols": 1, "rows": 2, "auto_family": false, "auto_graph": false }),
+            )
+            .map_err(|e| e.to_string())?;
+        rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "ds-1" })).map_err(|e| e.to_string())?;
+
+        let route = super::resolve_desktop_command_route(&rt.window(wid)?.app, None, "sheet.delete")?;
+        assert_eq!(
+            route,
+            super::DesktopCommandRoute::UiDialogOpener {
+                kind: super::DesktopDialogOpener::DeleteSheetConfirm,
+                target_sheet_id: Some(String::from("ds-1")),
+                query: None,
+            }
+        );
+
+        // Dispatching native MenuAction for a sheet with dependents opens the confirmation modal without mutating the doc.
+        let outcome = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("sheet.delete") })?;
+        assert!(outcome.handled);
+        assert!(rt.window(wid)?.app.egui_views.leading_dock.delete_confirm.is_some());
+        assert!(rt.window(wid)?.app.document().data_sheet(&SheetId::new("ds-1")).is_some());
+
+        // Clear modal, switch to leaf sheet, and verify leaf deletes directly with cascade: false.
+        rt.window_mut(wid)?.app.egui_views.leading_dock.delete_confirm = None;
+        rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "ds-leaf" })).map_err(|e| e.to_string())?;
+        let leaf_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("sheet.delete") })?;
+        assert!(leaf_out.handled);
+        assert!(rt.window(wid)?.app.egui_views.leading_dock.delete_confirm.is_none());
+        assert!(rt.window(wid)?.app.document().data_sheet(&SheetId::new("ds-leaf")).is_none());
+
+        // With no active sheet (even while ds-1 still exists), native route refuses rather than falling back.
+        let mut no_active_doc = rt.window(wid)?.app.document().clone();
+        no_active_doc.active_sheet_id = None;
+        *rt.window_mut(wid)?.app.session_mut() = Session::from_document(no_active_doc);
+        let err = super::resolve_desktop_command_route(&rt.window(wid)?.app, None, "sheet.delete")
+            .expect_err("sheet.delete must refuse when active_sheet_id is None");
+        assert!(err.contains("no active sheet"), "unexpected error: {err}");
         Ok(())
     }
 }

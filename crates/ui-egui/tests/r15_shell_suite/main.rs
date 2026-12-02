@@ -67,5 +67,6 @@ mod r18_7_spline_lowess;
 mod r19_2_levene_ui;
 mod rm_sphericity_and_reduction_ui;
 mod rv_ledger_third_pass_ui;
+mod sheet_delete_confirm;
 mod ui_parity_ux;
 mod zz_overlap_probe;

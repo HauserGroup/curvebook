@@ -71,7 +71,7 @@ pub fn filter_palette_commands(app: &UiApp, query: &str, max_rows: usize) -> Vec
     palette
         .matches_with_shortcuts(Some(app.session()), &app.shortcuts)
         .into_iter()
-        .filter(|entry| resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some())
+        .filter(|entry| entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some())
         .take(max_rows.max(1))
         .map(|entry| CommandPaletteRow {
             command_id: entry.id.to_owned(),
@@ -683,6 +683,7 @@ fn disabled_reason_for_item(app: &UiApp, item: &UnifiedSearchItem) -> String {
                     String::from("Open or select a sheet first")
                 }
             }
+            "sheet.delete" => String::from("Open or select a sheet first"),
             "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
                 if doc.active_sheet_id.is_none() {
                     String::from("Select a DataSheet first")
@@ -999,8 +1000,8 @@ fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) 
 fn resolve_palette_sheet_engine_route(doc: &ProjectDocument, command_id: &str) -> Option<PaletteCommandRoute> {
     let eng = |params: Value| Some(PaletteCommandRoute::EngineCommand { command_id: command_id.to_owned(), params });
     match command_id {
-        "sheet.delete"
-        | "sheet.duplicate"
+        "sheet.delete" => doc.active_sheet_id.clone().map(|sheet_id| PaletteCommandRoute::DirectIntent(UiIntent::RequestDeleteSheet { sheet_id })),
+        "sheet.duplicate"
         | "sheet.duplicateFamily"
         | "sheet.freeze"
         | "sheet.unfreeze"

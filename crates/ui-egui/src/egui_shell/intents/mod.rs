@@ -231,6 +231,11 @@ pub enum UiIntent {
     DismissFigureExportWarning,
     /// Hide the shell status-banner notice outside the Welcome hub (`R0.36`).
     DismissStatusBanner,
+    /// Request deletion of `sheet_id`: opens the dependent-sheet confirmation modal when
+    /// cascading dependents exist, or executes `sheet.delete` with `cascade: false` for leaf sheets.
+    RequestDeleteSheet {
+        sheet_id: SheetId,
+    },
     /// Open CurveBook's allowlisted citation URL (DOI or repository) in the OS browser (`R14.7`).
     OpenCitationUrl,
     OpenRetargetDialog {

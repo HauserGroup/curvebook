@@ -233,6 +233,32 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::FloatingNotes;
             Ok(UiIntentOutcome::ShellUpdated)
         }
+        UiIntent::RequestDeleteSheet { sheet_id } => {
+            let doc = app.session.document();
+            let dependents: Vec<(SheetId, String)> = curvebook_engine::cmd::sheet::preview_sheet_delete_dependents(doc, &sheet_id)
+                .into_iter()
+                .map(|dep_id| {
+                    let dep_title = super::super::doc_sheet_title(doc, &dep_id).unwrap_or(dep_id.as_str()).to_owned();
+                    (dep_id, dep_title)
+                })
+                .collect();
+            if !dependents.is_empty() {
+                let title = super::super::doc_sheet_title(doc, &sheet_id).unwrap_or(sheet_id.as_str()).to_owned();
+                app.egui_views.leading_dock.delete_confirm = Some(super::super::leading_dock::NavigatorDeleteConfirmState {
+                    sheet_id: sheet_id.clone(),
+                    sheet_ids: vec![sheet_id],
+                    title: title.clone(),
+                    titles: vec![title],
+                    dependents,
+                });
+                Ok(UiIntentOutcome::ShellUpdated)
+            } else {
+                let outcome = app.execute_session_ui_cmd("sheet.delete", serde_json::json!({ "sheet_id": sheet_id.as_str(), "cascade": false }))?;
+                let doc = app.session.document().clone();
+                app.split.sync_pin_invariants(&doc);
+                Ok(UiIntentOutcome::Engine { command_id: String::from("sheet.delete"), outcome })
+            }
+        }
         UiIntent::ClearHookPickerSearch => {
             app.canvas_dialogs.hook_picker.search_query.clear();
             app.interaction.text_field_buffers.remove("hook.search_input");

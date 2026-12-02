@@ -210,7 +210,7 @@ impl CommandPaletteState {
                 params_doc,
                 summary: spec.summary,
                 beginner: spec.beginner,
-                enabled: session.is_none_or(|s| (spec.enabled)(s)),
+                enabled: session.is_none_or(|s| (spec.enabled)(s) && crate::menus::tooltips::engine_command_ui_enabled(s.document(), spec.id)),
                 origin: CommandOrigin::Engine,
             };
             if let Some(entry) = self.try_build_entry(shortcuts, candidate, spec.menu_path) {
