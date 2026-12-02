@@ -21,7 +21,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
-| **Desktop usability & docs finish** | [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3) (done) | Current focus |
+| **Desktop usability & docs finish** | [`R10.51`](#r1051-pairwise-significance-brackets-in-annotations-and-one-click-from-anova-results)–[`R10.54`](#r1054-excluded-source-cell-indicator-on-downstream-result-sheets), [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3) (done) | Current focus |
 | **Desktop & engine maintainability** | [`R16.22`](#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) | `R16.23` Stage 3 coordinates with `R16.22` | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) | Independent | Current focus |
 | **Modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests), [`R26.9`](#r269-newcombe-score-interval-for-the-roc-auc)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | `R26.7` needs `R26.5` | Current focus |
@@ -53,14 +53,48 @@ Owner: maintainers · Status: done · Was: U3 scoping 2026-12-01 · Depends on: 
 
 **Scope:** one footer builder in `ui_kit`, used by `fit_modal.rs`, `stat_anova_modal.rs`, `stats_modals/stat_params.rs`, and `transform_modals.rs`. Other dialogs and the dialog bodies are untouched ([`R16.23`](#r1623-unified-self-recording-widget-kit-and-declarative-form-builders) later migrates bodies onto the same kit).
 
-- [x] Record the rule in [`design-language.md`](design-language.md) §4: footer order `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`; create = **Run Analysis**; edit = **Apply** (keeps the dialog open) and **OK** (commits and closes).
+- [x] Record the rule in [`interface-design.md`](interface-design.md#analysis-parameter-dialog-footers): footer order `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`; create = **Run Analysis**; edit = **Apply** (keeps the dialog open) and **OK** (commits and closes).
 - [x] Add the builder (compact and wide layouts, keeping `modal.ok` / `modal.apply` / `modal.cancel` widget IDs), move the four dialogs onto it, and retire `fit.commit.create`, `fit.commit.update`, and `anova.update_analysis` with their locale strings.
 - [x] Add one test that restricts these four footers to the agreed labels; verify `ci quick` and `i18n-report`.
+
+### R10.51 Pairwise significance brackets in Annotations and one-click from ANOVA results
+Owner: open · Status: todo · Was: Cognitive Walkthrough & Information Scent sweep 2026-12-02 ([`interface-design.md` §6](interface-design.md#6-streamlined-cognitive-walkthrough-polson-et-al-1992-spencer-2000)) · Depends on: none · Gate: none · Est. note: 4–6 h
+
+After running One-Way ANOVA with Tukey (Key Task 2), the Result sheet only links to **View Source Data** and **View Graph**, and on the graph **Pairwise Significance & CLD** is tucked under the **Legend** tab (`render_legends_tab`) rather than **Annotations**, where clicking **Brackets** only sets the display mode without attaching brackets from the ANOVA result.
+
+- [ ] Move **Pairwise Significance & CLD** from `render_legends_tab` to `render_annotations_tab` (`crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/legends_annotations_canvas.rs`) and add a one-click **Auto-Add Brackets** action when a linked result sheet has `pairwise_comparisons`.
+- [ ] Add an **Add Brackets to Graph** ghost action to the Result link bar (`crates/ui-egui/src/egui_shell/results_view.rs`) whenever `!rs.pairwise_comparisons.is_empty()` and a linked graph exists.
+- [ ] Extend a Column ANOVA + Tukey `WorkflowRun` test to add significance brackets from the Result sheet / Annotations tab and verify rendered brackets.
+
+### R10.52 Dependent-sheet delete confirmation from Menu Bar and Command Palette
+Owner: open · Status: todo · Was: Cognitive Dimensions sweep 2026-12-02 ([`interface-design.md` §5](interface-design.md#5-cognitive-dimensions-check-green--petre-1996)) · Depends on: none · Gate: none · Est. note: 3–5 h
+
+Deleting a sheet via the Navigator context menu opens `NavigatorDeleteConfirmState` listing downstream dependents (`collect_downstream_dependents`), whereas deleting the same sheet via the Menu Bar (`menus/menu_bar.rs`) or Command Palette (`egui_shell/command_palette.rs`) dispatches `sheet.delete` directly without showing cascading dependents (Hidden Dependencies, U3/U6).
+
+- [ ] Route Menu Bar and Command Palette `sheet.delete` actions through `NavigatorDeleteConfirmState` whenever `collect_downstream_dependents(doc, &sheet_id)` is non-empty, matching Navigator context-menu deletion.
+- [ ] Add a GUI shell test verifying that deleting a Data sheet with downstream Results/Graphs from the Menu Bar or Command Palette opens the dependent-sheet confirmation dialog before mutating.
+
+### R10.53 Post-creation subcolumn and replicate mode editing
+Owner: open · Status: todo · Was: Cognitive Dimensions sweep 2026-12-02 ([`interface-design.md` §5](interface-design.md#5-cognitive-dimensions-check-green--petre-1996)) · Depends on: none · Gate: none · Est. note: 8–14 h
+
+`y_subcolumn_mode` / `subcolumn_mode` (Single vs. Raw Replicates *N* vs. Mean/SD/N vs. Mean/SEM/N) can only be chosen at table creation (`sheet.createData`). `Convert Table Format` (`import_wizard.rs`) switches `TableKind` only, forcing users who need to add or change replicates after entering data to recreate the table and relink analyses and graphs (Premature Commitment, Viscosity).
+
+- [ ] Add an engine command `table.setSubcolumnMode` (`crates/engine/src/cmd/table/`) that reshapes an existing XY, Column, or Grouped table's subcolumn/replicate layout in place—preserving existing values into subcolumns `0..k`, refusing lossy truncation unless explicitly confirmed, supporting atomic undo, and regenerating `docs/commands.md` and JSON schemas.
+- [ ] Expose a **Subcolumns / Replicates** selector (with live lossy-drop preview) inside `Convert Table Format` (`crates/ui-egui/src/egui_shell/import_wizard.rs`) and the Table inspector (`crates/ui-egui/src/egui_shell/trailing_studio/table_selection.rs`), disabling both when `ds.frozen` is true.
+- [ ] Verify lossless expand, guarded shrink, undo/redo, and downstream graph/analysis recalculation through engine tests and a `WorkflowRun` test.
+
+### R10.54 Excluded source-cell indicator on downstream result sheets
+Owner: open · Status: todo · Was: Cognitive Dimensions sweep 2026-12-02 ([`interface-design.md` §5](interface-design.md#5-cognitive-dimensions-check-green--petre-1996)) · Depends on: none · Gate: none · Est. note: 2–4 h
+
+The status footer only reports `Excl=N` for the active cell selection on a `DataSheet`. Downstream `ResultSheet`s give no visible cue that points in their upstream source table are excluded, hiding an analysis-affecting dependency (Hidden Dependencies).
+
+- [ ] Cache total excluded-cell count per source `DataSheet` (keyed by `mutation_seq`) and display a neutral indicator pill (e.g., `3 excluded in source`) beside **View Source Data** in `crates/ui-egui/src/egui_shell/results_view.rs` and in `crates/ui-egui/src/egui_shell/trailing_studio/table_selection.rs` whenever the count is non-zero.
+- [ ] Add a UI parity test confirming the indicator appears when an upstream cell is excluded and clears when restored.
 
 ### R12.15 Tutorial-first desktop getting-started page and tutorial writing rule
 Owner: open · Status: in progress (tutorial, writing rules, and workflow guides landed in `ace4869`; screenshots and **File › Save** test open) · Was: Maintainer request 2026-12-01 · Depends on: [`R12.2`](history/roadmap/r12.md#r122-example-workflow-guides), [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide) (done) · Gate: none
 
-- [x] Add evidence-based page-type and tutorial rules (T1–T11, with citations) to [`extending.md` § Writing a tutorial](extending.md#writing-a-tutorial).
+- [x] Add evidence-based page-type and tutorial rules (T1–T11, with citations) to [`documentation-design.md` §3](documentation-design.md#3-tutorial-rules-t1t11) (originally `extending.md` § Writing a tutorial).
 - [x] Rewrite [`desktop-gui.md`](reference/desktop-gui.md) as a single-dataset tutorial (create XY table → paste → 4PL fit → exclude an outlier → export PDF) whose steps cite passing `WorkflowRun` tests and whose expected values come from an engine run of the page dataset; retitle it in the manual sitemap and update inbound link text.
 - [x] Apply the how-to rules (T4, T7, T10) to the five [`workflows/`](reference/workflows/) guides: goal plus prerequisites, small action-plus-result steps, on-screen labels checked against the UI source, each step citing its `WorkflowRun` test, and steps no test performs removed (CLI/MCP sections and datasets unchanged).
 - [ ] Add cropped per-step screenshots (rule T8) via `cargo xtask screenshots`.
@@ -318,7 +352,7 @@ Items explicitly deferred, parked, or unlikely:
 - **Layout placeholder frame on graph delete (`R10.32` Slice 2b):** replacing hard `Conflict` rejection when deleting a `GraphSheet` embedded on a `LayoutSheet` with an unassigned placeholder frame is deferred.
 - **Probe Set E external `.prism` writer verification (`R25.5`):** parked 2026-12-02; revisit only if validating data-only `.prism` export against an external reader (Set D wire fixes remain in place).
 - **Niche `R23.3`–`R23.6` desktop GUI forms:** deferred 2026-12-01 until requested by Beta users; all underlying headless `L0`–`L5` capabilities remain complete via CLI, MCP, and `.prism`/`.pzfx` recompute ([`history/roadmap/r23.md`](history/roadmap/r23.md)).
-- **Unscheduled desktop usability tweaks:** changing statistical defaults (`D1`-reviewed), remembering the last Welcome table setup (`preferences.json` migration), sweeping `remediation` onto every engine error (handled incrementally by the U7 review rule in [`design-language.md` §8](design-language.md#8-usability-guidelines)), and footers of non-analysis dialogs.
+- **Unscheduled desktop usability tweaks:** changing statistical defaults (`D1`-reviewed), remembering the last Welcome table setup (`preferences.json` migration), sweeping `remediation` onto every engine error (handled incrementally by the U7 review rule in [`interface-design.md` §4](interface-design.md#4-usability-guidelines-u1u12)), and footers of non-analysis dialogs.
 - **Arabic (`ar`) & Hebrew (`he`) desktop RTL GUI mirroring:** **unlikely / unscheduled** (`fa`/`ur` likewise unscheduled); existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback ([`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)).
 - **Random slopes and other longitudinal covariance structures in mixed models:** deferred 2026-12-01; only AR(1) is planned ([`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models)).
 - **Translated READMEs, Plugin SDK / dynamic plugins, multi-project in-window document tabs / multi-window tiling, and external corpus mining:** deferred post-`1.0`.

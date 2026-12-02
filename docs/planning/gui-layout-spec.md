@@ -1,7 +1,7 @@
 # CurveBook Overall GUI Layout Specification
 
 > **Scope:** Canonical clean-room layout, information-hierarchy, responsive-geometry, and interaction specification for the CurveBook desktop graphical user interface (`apps/curvebook`, `crates/ui-egui`) built under [`R15`](../history/roadmap/r15.md#r15-modern-egui-desktop-gui-overhaul-beta-gate) (**Beta** gate) and refined under [`R20`](../history/roadmap/r20.md#r20-desktop-gui-visual-system--layout-overhaul) (`R20.1`–`R20.22`, landed). In `R15.5`, desktop cutover deleted the legacy `LayoutTree`, `SoftwareTextPainter`, `layout/paint.rs`, `compositor.rs`, and legacy `HumanPathDriver` code without retaining legacy GUI code for `apps/curvebook-web`; browser delivery is parked under [`R11`](../ROADMAP.md#r11-usable-browser-app). Unshipped desktop extension (`R24.1`) is noted inline.
-> **Related Tracked Docs:** [`../design-language.md`](../design-language.md), [`../architecture.md`](../architecture.md), [`../evidence/user-interface.md`](../evidence/user-interface.md), [`../gui-workflows.md`](../gui-workflows.md), [`../localization.md`](../localization.md), [`../ROADMAP.md`](../ROADMAP.md), [`../../AGENTS.md`](../../AGENTS.md).
+> **Related Tracked Docs:** [`../design-language.md`](../design-language.md), [`../interface-design.md`](../interface-design.md), [`../architecture.md`](../architecture.md), [`../evidence/user-interface.md`](../evidence/user-interface.md), [`../gui-workflows.md`](../gui-workflows.md), [`../localization.md`](../localization.md), [`../ROADMAP.md`](../ROADMAP.md), [`../../AGENTS.md`](../../AGENTS.md).
 
 ---
 

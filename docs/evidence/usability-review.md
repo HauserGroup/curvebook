@@ -1,7 +1,7 @@
 # Desktop Usability Review (U1–U12 & U9 Key-Task Action Counts)
 
 - **Date:** 2026-12-01 (pre-remediation baseline profile; subsequent fixes `R10.46`–`R10.49` are tracked in [`docs/ROADMAP.md`](../ROADMAP.md))
-- **Scope:** Inspection-based usability review of the CurveBook desktop application (`curvebook-ui-egui`, `apps/curvebook`) and user manual (`docs/reference/**/*.md`) against [`docs/design-language.md` §8](../design-language.md#8-usability-guidelines) (`R10.50`).
+- **Scope:** Inspection-based usability review of the CurveBook desktop application (`curvebook-ui-egui`, `apps/curvebook`) and user manual (`docs/reference/**/*.md`) against [`docs/interface-design.md` §4](../interface-design.md#4-usability-guidelines-u1u12) (`R10.50`).
 - **Method:** Direct source, menu-tree, dialog, and manual inspection (no user sessions). Each guideline U1–U12 is rated **Met**, **Partly met**, or **Not met** with concrete evidence; ratings are kept as a profile and are not collapsed into a single score.
 
 ---
@@ -39,7 +39,7 @@ Counts measure every UI click, keyboard shortcut/key press, and decision from an
 
 ### Summary Table
 
-| # | Key task (`design-language.md` §8) | Clicks | Shortcuts / Keys | Decisions (`M`) | Total actions | Est. KLM time | Primary friction |
+| # | Key task (`interface-design.md` §4) | Clicks | Shortcuts / Keys | Decisions (`M`) | Total actions | Est. KLM time | Primary friction |
 |---|---|---:|---:|---:|---:|---:|---|
 | 1 | XY dose-response table → 4PL fit → curve on graph → export PDF | 19 | 1 | 9 | **29** | ~39.3 s | +4 actions to attach **Regression Overlay** under **Format › Data › Advanced** (`R10.47`) |
 | 2 | Column table → one-way ANOVA with Tukey → significance brackets | 13 | 2 | 7 | **22** | ~28.4 s | +3 actions reopening **Analyze › Change Analysis Parameters** after run-first defaults (`R10.44`) |
