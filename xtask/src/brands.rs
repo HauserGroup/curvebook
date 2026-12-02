@@ -1318,8 +1318,7 @@ fn is_format_test_container_literal(path: &str, text: &str) -> bool {
 }
 
 fn is_canonical_format_rust_ident(path: &str, ident: &str) -> bool {
-    const EXACT: &str =
-        "prism DESC_PRISM PrismAdapter PrismManifest PrismTableMeta PrismInfoMeta ImportPrismParams ExportPrismParams PrismFile PrismXMLVersion";
+    const EXACT: &str = "prism DESC_PRISM PrismAdapter PrismManifest PrismTableMeta PrismInfoMeta ImportPrismParams ExportPrismParams TableImportPrism ProjectExportPrism PrismFile PrismXMLVersion";
     const PFX: &str = "import_prism export_prism project_export_prism open_prism run_import_prism run_project_export_prism schema_import_prism schema_export_prism schema_project_export_prism parse_prism_constant";
     const FORBIDDEN: &str = "style theme palette logo icon ui widget dialog like clone copy competitor vendor brand title_bar";
     const REQUIRED: &str = "zip pzfx bytes import export open report manifest file path sess host res sum opened inspect container archive cleanroom synthetic merge budget json csv bad nan legacy renamed tpl batch huge test c_prism";

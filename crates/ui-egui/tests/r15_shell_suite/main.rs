@@ -8,6 +8,7 @@ mod human_wf_common;
 
 mod advanced_stats_ui;
 mod analysis_param_footers;
+mod analyze_settings_first;
 mod ancova_multivariate_ui;
 mod audit_da_06_hosts;
 mod audit_p6_atomic_undo;
@@ -38,6 +39,7 @@ mod helpers;
 mod i18n_theme;
 mod interaction_hidpi_qol;
 mod manual_menu_paths;
+mod menu_label_hygiene;
 mod modal_hover_help;
 mod popup_matrix;
 mod r15_1_driver_and_i18n;

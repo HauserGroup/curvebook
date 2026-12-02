@@ -658,7 +658,7 @@ pub struct PointStyleOverrideParam {
     /// Optional zero-based replicate subcolumn index.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subcol: Option<usize>,
-    /// Override accent/stroke color (hex, color name, [r,g,b], [r,g,b,a], or null to clear).
+    /// Override accent/stroke color (hex, color name, `[r,g,b]`, `[r,g,b,a]`, or null to clear).
     #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
     pub color: Option<Option<Value>>,
     /// Override marker shape (circle, square, triangle_up, triangle_down, diamond, cross, plus, star, hexagon, or null).

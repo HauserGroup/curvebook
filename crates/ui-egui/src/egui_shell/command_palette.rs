@@ -892,7 +892,7 @@ fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) 
         "table.simulateDistributions" => {
             Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.simulateDistributions"), params: json!({}) })
         }
-        "table.convertArchetype" => ui_route("ui.table.convertArchetype.open", resolve_data_sheet_id(doc)),
+        "table.convertArchetype" | "table.setSubcolumnMode" => ui_route("ui.table.convertArchetype.open", resolve_data_sheet_id(doc)),
         "table.importPlateMap" => {
             Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.import.reshape.open"), params: json!({ "mode": "Plate96" }) })
         }

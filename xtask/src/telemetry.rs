@@ -13,7 +13,7 @@ use crate::scan_util::{
     strip_hash_comment, unquote_scalar, walk_file_paths, walk_rel_files, words_has,
 };
 
-const ALLOWED_LOOPBACK_NET_FILES: &[&str] = &["crates/ui-egui/src/control_io.rs", "crates/mcp/src/tools.rs", "apps/curvebook/src/main.rs"];
+const ALLOWED_LOOPBACK_NET_FILES: &[&str] = &["crates/ui-egui/src/control_io/transport.rs", "crates/mcp/src/tools.rs", "apps/curvebook/src/main.rs"];
 const ALWAYS_BANNED_NET_PATTERNS: &str = "UdpSocket ToSocketAddrs core::net UnixStream UnixListener UnixDatagram web_sys::WebSocket web_sys::EventSource web_sys::XmlHttpRequest web_sys::Request web_sys::RequestInit web_sys::RequestMode web_sys::Response web_sys::Headers web_sys::Navigator web_sys::Worker web_sys::SharedWorker web_sys::ServiceWorkerContainer fetch_with_str fetch_with_request fetch_with_request_and_init send_beacon send_with_str send_with_u8_array";
 const LOOPBACK_SCOPED_NET_PATTERNS: &[&str] = &["TcpStream", "TcpListener", "std::net"];
 const BANNED_WEB_SYS_NET_FEATURES: &str =

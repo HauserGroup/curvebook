@@ -574,7 +574,7 @@ pub fn dialog_ui_command_for_engine_cmd(cmd_id: &str) -> Option<&'static str> {
         "analysis.run" | "stats.run" | "fit.run" | "transform.run" | "analysis.add" | "stats.pvalueStack" | "analysis.retargetData" => {
             Some("ui.analyze.open")
         }
-        "table.convertArchetype" => Some("ui.table.convertArchetype.open"),
+        "table.convertArchetype" | "table.setSubcolumnMode" => Some("ui.table.convertArchetype.open"),
         "table.excludeCellsWithReason" => Some("ui.grid.excludeWithReason"),
         "table.randomizeGroups" => Some("ui.table.randomizeGroups"),
         "table.randomSampleRows" => Some("ui.table.randomSampleRows"),
@@ -1535,7 +1535,9 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
             HostCommandRoute::ui("ui.table.randomSampleRows", params)
         }
         "table.simulateDistributions" => HostCommandRoute::ui("ui.table.simulateDistributions", json!({})),
-        "table.convertArchetype" => HostCommandRoute::ui_sheet("ui.table.convertArchetype.open", resolve_data_sheet_id(doc)),
+        "table.convertArchetype" | "table.setSubcolumnMode" => {
+            HostCommandRoute::ui_sheet("ui.table.convertArchetype.open", resolve_data_sheet_id(doc))
+        }
         "table.importPlateMap" => HostCommandRoute::ui("ui.import.reshape.open", json!({ "mode": "Plate96" })),
         "table.importTidyLong" => HostCommandRoute::ui("ui.import.reshape.open", json!({ "mode": "TidyLongPivot" })),
         "table.setCalculatedVariable" => {
