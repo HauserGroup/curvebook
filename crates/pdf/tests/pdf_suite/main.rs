@@ -6,12 +6,11 @@ use std::io::Read;
 
 use flate2::read::ZlibDecoder;
 
-mod audit_p4_sec10;
-mod audit_r1_s4b_s09;
 mod external_viewer_qa;
+mod format_determinism;
 mod pdf17_truetype_embed;
-mod r1019_format_determinism;
 mod spike_s2_pdf_fidelity;
+mod text_and_font_embedding;
 
 pub(crate) struct ParsedPdf {
     pub(crate) objects: BTreeMap<usize, Vec<u8>>,

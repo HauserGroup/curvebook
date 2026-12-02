@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::r12_8_pzfx_landing_page::{SAMPLE_PZFX, csv_rows, run_cli};
+use crate::convert_and_info::{SAMPLE_PZFX, csv_rows, run_cli};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 

@@ -45,7 +45,7 @@ semver = { workspace = true }
 serde_json = { workspace = true }
 
 [[test]]
-name = "r12_docs_site"
+name = "docs_site"
 required-features = ["docs-site"]
 
 [[test]]

@@ -1,0 +1,540 @@
+//! PDF text positioning, TrueType font subsetting/embedding, and stream integrity tests.
+
+use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint, TextAnchor};
+use curvebook_doc::{CropInsetsPt, ImageMimeKind, MAX_IMAGE_DIM_PX};
+use curvebook_palette::Rgba8;
+use curvebook_pdf::{MAX_PDF_RAW_STREAM_BYTES, MAX_PDF_TOTAL_PATH_COMMANDS, PdfColorSpace, PdfError, PdfExportOptions, render_pdf, render_pdf_pages};
+use curvebook_text::{RichSpan, RichText, SpanSlope, SpanWeight, build_minimal_truetype_font, measure_text_pt};
+use flate2::read::ZlibDecoder;
+use std::io::Read;
+
+fn push_u16(buf: &mut Vec<u8>, v: u16) {
+    buf.extend_from_slice(&v.to_be_bytes());
+}
+
+fn push_i16(buf: &mut Vec<u8>, v: i16) {
+    buf.extend_from_slice(&v.to_be_bytes());
+}
+
+fn push_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_be_bytes());
+}
+
+fn put_bytes(buf: &mut [u8], off: usize, bytes: &[u8]) {
+    if let Some(dst) = buf.get_mut(off..off + bytes.len()) {
+        dst.copy_from_slice(bytes);
+    }
+}
+
+/// Build an uncompressed Regular SFNT TrueType font mapping only ASCII `'A'..='Z'` (`0x0041..=0x005A`).
+/// Deliberately omits `'€'` (Win-1252-only) and `'±'` (Win-1252 + Symbol) to verify `/F6` fallback.
+fn build_ascii_caps_only_ttf() -> Vec<u8> {
+    let num_glyphs: u16 = 27; // 0 = .notdef, 1..=26 = A..Z
+
+    let mut head = vec![0u8; 54];
+    put_bytes(&mut head, 0, &0x0001_0000u32.to_be_bytes());
+    put_bytes(&mut head, 12, &0x5F0F_3CF5u32.to_be_bytes());
+    put_bytes(&mut head, 18, &1000u16.to_be_bytes());
+    put_bytes(&mut head, 36, &0i16.to_be_bytes());
+    put_bytes(&mut head, 38, &(-200i16).to_be_bytes());
+    put_bytes(&mut head, 40, &700i16.to_be_bytes());
+    put_bytes(&mut head, 42, &800i16.to_be_bytes());
+
+    let mut hhea = vec![0u8; 36];
+    put_bytes(&mut hhea, 0, &0x0001_0000u32.to_be_bytes());
+    put_bytes(&mut hhea, 4, &800i16.to_be_bytes());
+    put_bytes(&mut hhea, 6, &(-200i16).to_be_bytes());
+    put_bytes(&mut hhea, 8, &90i16.to_be_bytes());
+    put_bytes(&mut hhea, 34, &num_glyphs.to_be_bytes());
+
+    let mut maxp = vec![0u8; 6];
+    put_bytes(&mut maxp, 0, &0x0001_0000u32.to_be_bytes());
+    put_bytes(&mut maxp, 4, &num_glyphs.to_be_bytes());
+
+    let mut hmtx = Vec::with_capacity(usize::from(num_glyphs) * 4);
+    for _ in 0..num_glyphs {
+        push_u16(&mut hmtx, 667);
+        push_i16(&mut hmtx, 40);
+    }
+
+    // cmap format 4 mapping `65..=90` -> `gid 1..=26` (`delta = -64`).
+    let mut cmap = Vec::new();
+    push_u16(&mut cmap, 0);
+    push_u16(&mut cmap, 1);
+    push_u16(&mut cmap, 3);
+    push_u16(&mut cmap, 1);
+    push_u32(&mut cmap, 12);
+    push_u16(&mut cmap, 4);
+    push_u16(&mut cmap, 32);
+    push_u16(&mut cmap, 0);
+    push_u16(&mut cmap, 4);
+    push_u16(&mut cmap, 4);
+    push_u16(&mut cmap, 1);
+    push_u16(&mut cmap, 0);
+    push_u16(&mut cmap, 90);
+    push_u16(&mut cmap, 0xFFFF);
+    push_u16(&mut cmap, 0);
+    push_u16(&mut cmap, 65);
+    push_u16(&mut cmap, 0xFFFF);
+    push_i16(&mut cmap, -64);
+    push_i16(&mut cmap, 1);
+    push_u16(&mut cmap, 0);
+    push_u16(&mut cmap, 0);
+
+    let ps = "CapsOnlySubset";
+    let mut str_buf = Vec::new();
+    for unit in ps.encode_utf16() {
+        push_u16(&mut str_buf, unit);
+    }
+    let mut name = Vec::new();
+    push_u16(&mut name, 0);
+    push_u16(&mut name, 2);
+    push_u16(&mut name, 30);
+    for name_id in [1u16, 6u16] {
+        push_u16(&mut name, 3);
+        push_u16(&mut name, 1);
+        push_u16(&mut name, 0x0409);
+        push_u16(&mut name, name_id);
+        push_u16(&mut name, u16::try_from(str_buf.len()).unwrap());
+        push_u16(&mut name, 0);
+    }
+    name.extend_from_slice(&str_buf);
+
+    let mut post = vec![0u8; 32];
+    put_bytes(&mut post, 0, &0x0003_0000u32.to_be_bytes());
+
+    let mut os2 = vec![0u8; 96];
+    put_bytes(&mut os2, 0, &4u16.to_be_bytes());
+    put_bytes(&mut os2, 4, &400u16.to_be_bytes());
+    put_bytes(&mut os2, 62, &0x0040u16.to_be_bytes());
+    put_bytes(&mut os2, 68, &800i16.to_be_bytes());
+    put_bytes(&mut os2, 70, &(-200i16).to_be_bytes());
+    put_bytes(&mut os2, 88, &700i16.to_be_bytes());
+
+    let tables = [
+        (*b"OS/2", os2),
+        (*b"cmap", cmap),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", hmtx),
+        (*b"maxp", maxp),
+        (*b"name", name),
+        (*b"post", post),
+    ];
+    let dir_size = 12 + tables.len() * 16;
+    let mut font = Vec::new();
+    push_u32(&mut font, 0x0001_0000);
+    push_u16(&mut font, u16::try_from(tables.len()).unwrap());
+    push_u16(&mut font, 128);
+    push_u16(&mut font, 3);
+    push_u16(&mut font, 0);
+
+    let mut offset = dir_size;
+    for (tag, data) in &tables {
+        font.extend_from_slice(tag);
+        push_u32(&mut font, 0);
+        push_u32(&mut font, u32::try_from(offset).unwrap());
+        push_u32(&mut font, u32::try_from(data.len()).unwrap());
+        offset += (data.len() + 3) & !3;
+    }
+    for (_, data) in &tables {
+        font.extend_from_slice(data);
+        while !font.len().is_multiple_of(4) {
+            font.push(0);
+        }
+    }
+    font
+}
+
+fn inflate_first_flate_page_or_raw(pdf: &[u8]) -> String {
+    // Check raw content streams (`compress_streams: false`) directly when unambiguous,
+    // otherwise decompress non-`/Length1` Flate streams and concatenate.
+    let text = String::from_utf8_lossy(pdf);
+    if !text.contains(" /Filter /FlateDecode >>\nstream\n") {
+        return text.into_owned();
+    }
+    let mut out = String::new();
+    let mut idx = 0usize;
+    while let Some(tail) = pdf.get(idx..)
+        && let Some(rel) = tail.windows(b"\nstream\n".len()).position(|w| w == b"\nstream\n")
+    {
+        let header_slice = tail.get(..rel).unwrap_or(&[]);
+        let header = String::from_utf8_lossy(header_slice);
+        let stream_start = idx + rel + b"\nstream\n".len();
+        let after_start = pdf.get(stream_start..).unwrap_or(&[]);
+        let end_rel = after_start.windows(b"\nendstream".len()).position(|w| w == b"\nendstream").expect("endstream");
+        let payload = after_start.get(..end_rel).unwrap_or(&[]);
+        if header.contains("/FlateDecode") && !header.contains("/Length1 ") {
+            let mut dec = ZlibDecoder::new(payload);
+            let mut s = String::new();
+            if dec.read_to_string(&mut s).is_ok() {
+                out.push_str(&s);
+                out.push('\n');
+            }
+        }
+        idx = stream_start + end_rel;
+    }
+    out
+}
+
+#[test]
+fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
+    // 1. Subset TTF lacking `€` and `±`: `'A'` uses `/F6`, `€` falls back to `/F1`, `±` uses `/F4`.
+    let mut subset_scene = ChartScene::new("ttf-cmap", "Cmap Fallback", 320.0, 140.0, Some(Rgba8::WHITE));
+    subset_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("A € ±"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let subset_opts = PdfExportOptions {
+        compress_streams: false,
+        outline_text: false,
+        embedded_truetype_font: Some(build_ascii_caps_only_ttf()),
+        ..PdfExportOptions::default()
+    };
+    let subset_pdf = render_pdf(&subset_scene, &subset_opts).expect("render subset pdf");
+    let subset_str = String::from_utf8_lossy(&subset_pdf);
+    assert!(subset_str.contains("/F6 12.00 Tf\n(A) Tj"), "mapped 'A' should use /F6");
+    assert!(subset_str.contains("/F1 12.00 Tf\n( \\200 ) Tj"), "unmapped space and WinAnsi '€' must fall back to /F1");
+    assert!(subset_str.contains("/F4 12.00 Tf\n(\\261) Tj"), "unmapped symbol '±' must use /F4");
+
+    // 2. Bold + Italic + Combining-mark context on embedded Regular TTF.
+    let mut styled_scene = ChartScene::new("ttf-styles", "Styles", 360.0, 140.0, Some(Rgba8::WHITE));
+    styled_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::new(vec![
+            RichSpan { weight: SpanWeight::Bold, ..RichSpan::plain("Bold ") },
+            RichSpan { slope: SpanSlope::Italic, ..RichSpan::plain("Ital ") },
+            RichSpan::plain("Cafe\u{0301} ok"),
+        ]),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let full_opts = PdfExportOptions {
+        compress_streams: false,
+        outline_text: false,
+        embedded_truetype_font: Some(build_minimal_truetype_font()),
+        ..PdfExportOptions::default()
+    };
+    let styled_pdf = render_pdf(&styled_scene, &full_opts).expect("render styled TTF pdf");
+    let styled_str = String::from_utf8_lossy(&styled_pdf);
+    assert!(styled_str.contains("2 Tr\n"), "Bold on Regular TTF must emit fill+stroke text rendering mode 2 Tr");
+    assert!(styled_str.contains("0 Tr\n"), "Must reset 0 Tr after leaving Bold");
+    assert!(styled_str.contains("0.212500"), "Italic on upright TTF must apply oblique shear Tm");
+    assert!(!styled_str.contains("/F2 12.00 Tf"), "Mapped Bold TTF span must stay in /F6 instead of Core-14 Helvetica-Bold");
+    assert!(!styled_str.contains("/F3 12.00 Tf"), "Mapped Italic TTF span must stay in /F6 instead of Core-14 Helvetica-Oblique");
+    assert!(styled_str.contains("/F6 12.00 Tf\n(Bold ) Tj"), "Bold TTF text should emit under /F6");
+    assert!(styled_str.contains("(Ital ) Tj"), "Italic TTF text should emit under /F6");
+    // `'e\u{0301}'` cluster is grouped cleanly into outlined vector fallback alongside selectable `(Caf) Tj` and `( ok) Tj`.
+    assert!(styled_str.contains("(Caf) Tj"), "base ASCII prefix stays selectable");
+    assert!(styled_str.contains("( ok) Tj"), "trailing ASCII remains selectable");
+    assert!(styled_str.contains(" m\n") && styled_str.matches("\nf\nQ\n").count() >= 2, "expected both base 'e' and combining acute outlined paths");
+}
+
+#[test]
+fn sec10_02_pdf_skips_unused_ttf_when_outlined_or_unreferenced() {
+    let mut text_scene = ChartScene::new("txt", "Text", 300.0, 120.0, Some(Rgba8::WHITE));
+    text_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Dose 2026"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    // Even when `embedded_truetype_font` is provided, `outline_text: true` must not embed `/FontFile2` or `/F6`.
+    let out_opts = PdfExportOptions {
+        compress_streams: false,
+        outline_text: true,
+        embedded_truetype_font: Some(build_minimal_truetype_font()),
+        ..PdfExportOptions::default()
+    };
+    let out_pdf = render_pdf(&text_scene, &out_opts).expect("outlined pdf");
+    let out_str = String::from_utf8_lossy(&out_pdf);
+    assert!(!out_str.contains("/FontFile2"), "outline_text=true must not embed /FontFile2");
+    assert!(!out_str.contains("/FontDescriptor"), "outline_text=true must not embed /FontDescriptor");
+    assert!(!out_str.contains("/F6 "), "outline_text=true must not advertise /F6 in page resources");
+
+    // Geometry-only scene with `outline_text: false` also omits unused `/F6` and `/FontFile2`.
+    let mut path_scene = ChartScene::new("geom", "Geom", 200.0, 120.0, Some(Rgba8::WHITE));
+    path_scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(10.0, 10.0), PointPt::new(100.0, 80.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    let sel_opts = PdfExportOptions {
+        compress_streams: true,
+        outline_text: false,
+        embedded_truetype_font: Some(build_minimal_truetype_font()),
+        ..PdfExportOptions::default()
+    };
+    let geom_pdf = render_pdf(&path_scene, &sel_opts).expect("geometry pdf");
+    let geom_str = String::from_utf8_lossy(&geom_pdf);
+    assert!(!geom_str.contains("/FontFile2"), "unused TTF must not bloat geometry-only PDF");
+    assert!(!geom_str.contains("/F6 "), "unused /F6 must not appear in page resources");
+
+    // Multi-page: page 0 (geom only) omits `/F6`, page 1 (text) includes `/F6` and embeds `/FontFile2` once.
+    let multi = render_pdf_pages(&[path_scene, text_scene], &sel_opts).expect("multi-page pdf");
+    let multi_str = String::from_utf8_lossy(&multi);
+    assert!(multi_str.contains("/FontFile2"));
+    assert_eq!(multi_str.matches("/F6 ").count(), 1, "only page 2 should reference /F6 in Resources: {multi_str}");
+    assert!(!inflate_first_flate_page_or_raw(&multi).is_empty());
+}
+
+#[test]
+fn x1_03_pdf_image_enforces_pixel_bounds_and_pre_alloc_uncompressed_budget() {
+    // 1. Oversized single dimension > MAX_IMAGE_DIM_PX is rejected cleanly.
+    let mut dim_scene = ChartScene::new("img-dim", "Too Wide", 100.0, 100.0, None);
+    let wide_w = MAX_IMAGE_DIM_PX + 1;
+    dim_scene.primitives.push(ScenePrimitive::RasterImage(SceneRasterImage {
+        asset_id: String::from("too-wide"),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (wide_w, 1),
+        rgba: vec![255; (wide_w as usize) * 4],
+        bounds_pt: RectPt::new(0.0, 0.0, 50.0, 50.0),
+        crop: CropInsetsPt::default(),
+        rotation_deg: 0.0,
+        clip: None,
+    }));
+    assert!(matches!(render_pdf(&dim_scene, &PdfExportOptions::default()), Err(PdfError::ResourceLimit { .. })));
+
+    // 2. Single valid 4096 x 2800 uniform RGBA image:
+    //    - sRGB raw bytes = 11_468_800 * 3 = 34_406_400 > MAX_PDF_OUTPUT_BYTES (33_554_432).
+    //    - Uncompressed fails pre-allocation check with ResourceLimit.
+    //    - Compressed succeeds smoothly with bounded streaming deflate (< 100 KB PDF output).
+    let (w, h) = (4096u32, 2800u32);
+    let mut big_scene = ChartScene::new("img-budget", "Big Raster", 200.0, 200.0, None);
+    big_scene.primitives.push(ScenePrimitive::RasterImage(SceneRasterImage {
+        asset_id: String::from("uniform-huge"),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (w, h),
+        rgba: vec![255u8; (w as usize) * (h as usize) * 4],
+        bounds_pt: RectPt::new(10.0, 10.0, 180.0, 180.0),
+        crop: CropInsetsPt::default(),
+        rotation_deg: 0.0,
+        clip: None,
+    }));
+
+    let raw_opts = PdfExportOptions { color_space: PdfColorSpace::Srgb, compress_streams: false, ..PdfExportOptions::default() };
+    assert!(
+        matches!(render_pdf(&big_scene, &raw_opts), Err(PdfError::ResourceLimit { .. })),
+        "uncompressed > 32 MiB raster must be rejected before allocating raw color buffer"
+    );
+
+    let comp_opts = PdfExportOptions { color_space: PdfColorSpace::Srgb, compress_streams: true, ..PdfExportOptions::default() };
+    let compressed_pdf = render_pdf(&big_scene, &comp_opts).expect("uniform huge raster should compress cleanly under streaming budget");
+    assert!(compressed_pdf.starts_with(b"%PDF-1.7\n"));
+    assert!(compressed_pdf.len() < 256 * 1024);
+}
+
+#[test]
+fn pdf_path_and_ttf_resource_caps_and_raster_xobject_dedup() {
+    // 1. Single path exceeding MAX_PDF_TOTAL_PATH_COMMANDS fails fast with ResourceLimit.
+    let mut huge_path = Path2D { commands: Vec::with_capacity(MAX_PDF_TOTAL_PATH_COMMANDS + 1) };
+    huge_path.commands.push(PathCmd::MoveTo(PointPt::new(0.0, 0.0)));
+    huge_path.commands.resize(MAX_PDF_TOTAL_PATH_COMMANDS + 1, PathCmd::LineTo(PointPt::new(1.0, 1.0)));
+    let mut cmd_scene = ChartScene::new("pdf-cmds", "Huge Path", 100.0, 100.0, None);
+    cmd_scene.primitives.push(ScenePrimitive::Path { path: huge_path, fill: None, stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)), clip: None });
+    assert!(matches!(render_pdf(&cmd_scene, &PdfExportOptions::default()), Err(PdfError::ResourceLimit { .. })));
+
+    // 2. Oversized embedded_truetype_font fails fast with ResourceLimit before cloning/compressing.
+    let empty_scene = ChartScene::new("pdf-big-ttf", "Big TTF", 100.0, 100.0, Some(Rgba8::WHITE));
+    let mut oversized_ttf = vec![0u8; MAX_PDF_RAW_STREAM_BYTES + 1];
+    oversized_ttf[0..4].copy_from_slice(&[0x00, 0x01, 0x00, 0x00]);
+    let big_opts = PdfExportOptions { embedded_truetype_font: Some(oversized_ttf), ..PdfExportOptions::default() };
+    assert!(matches!(render_pdf(&empty_scene, &big_opts), Err(PdfError::ResourceLimit { .. })));
+
+    // 3. Raster XObject dedup reuses /Im0 for identical pixels while preserving distinct /Im1.
+    let img_a = vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+    let img_b = vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255];
+    let mut dedup_scene = ChartScene::new("pdf-dedup", "Dedup", 200.0, 100.0, Some(Rgba8::WHITE));
+    for (x, rgba) in [(10.0, img_a.clone()), (80.0, img_b), (140.0, img_a)] {
+        dedup_scene.primitives.push(ScenePrimitive::RasterImage(SceneRasterImage {
+            asset_id: String::new(),
+            media_type: ImageMimeKind::Png,
+            pixel_size: (2, 2),
+            rgba,
+            bounds_pt: RectPt::new(x, 10.0, 40.0, 40.0),
+            crop: CropInsetsPt::default(),
+            rotation_deg: 0.0,
+            clip: None,
+        }));
+    }
+    let pdf = render_pdf(&dedup_scene, &PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() }).expect("render PDF images");
+    let text = String::from_utf8_lossy(&pdf);
+    assert_eq!(text.matches("/Im0 Do").count(), 2, "identical image copies must deduplicate to /Im0");
+    assert_eq!(text.matches("/Im1 Do").count(), 1, "distinct image must emit separate /Im1");
+    assert!(!text.contains("/Im2 Do"), "no third image XObject expected");
+}
+
+fn inflate_stream(pdf: &[u8]) -> String {
+    let text = String::from_utf8_lossy(pdf);
+    let mut all = String::new();
+    let mut rest = text.as_ref();
+    while let Some((_, after)) = rest.split_once("stream\n") {
+        let Some((body, tail)) = after.split_once("\nendstream") else {
+            break;
+        };
+        all.push_str(body);
+        all.push('\n');
+        rest = tail;
+    }
+    all
+}
+
+fn extract_first_tm_xy(stream: &str) -> Option<(f64, f64)> {
+    for line in stream.lines() {
+        let trimmed = line.trim();
+        if let Some(body) = trimmed.strip_suffix(" Tm") {
+            let parts: Vec<&str> = body.split_whitespace().collect();
+            if let [_, _, _, _, xs, ys] = parts.as_slice()
+                && let (Ok(x), Ok(y)) = (xs.parse::<f64>(), ys.parse::<f64>())
+            {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+fn extract_all_tms(stream: &str) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for line in stream.lines() {
+        let trimmed = line.trim();
+        if let Some(body) = trimmed.strip_suffix(" Tm") {
+            let parts: Vec<&str> = body.split_whitespace().collect();
+            if let [_, _, _, _, xs, ys] = parts.as_slice()
+                && let (Ok(x), Ok(y)) = (xs.parse::<f64>(), ys.parse::<f64>())
+            {
+                out.push((x, y));
+            }
+        }
+    }
+    out
+}
+
+fn pdf_opts(outline_text: bool) -> PdfExportOptions {
+    PdfExportOptions { compress_streams: false, outline_text, ..PdfExportOptions::default() }
+}
+
+#[test]
+fn r1_s09_05_end_and_middle_anchor_offsets_match_text_crate_widths() {
+    for label in ["Vehicle + inhibitor", "Lipid (mg/dl) @ 4 °C"] {
+        let mut scene = ChartScene::new("g", "Width", 400.0, 200.0, Some(Rgba8::WHITE));
+        let rich = RichText::plain(label);
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: rich.clone(),
+            anchor_pt: PointPt::new(300.0, 100.0),
+            font_size_pt: 10.0,
+            anchor: TextAnchor::End,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+        let pdf = render_pdf(&scene, &pdf_opts(false)).expect("render pdf");
+        let stream = inflate_stream(&pdf);
+        let (tm_x, _) = extract_first_tm_xy(&stream).expect("Tm missing");
+        let expected = 300.0 - measure_text_pt(&rich, 10.0).width_pt;
+        assert!((tm_x - expected).abs() < 0.02, "label={label:?}: pdf tm_x={tm_x:.3} expected={expected:.3}");
+    }
+
+    // Bold ASCII widths must also match authoritative Core-14 bold metrics.
+    let mut bold_scene = ChartScene::new("g", "BoldWidth", 400.0, 200.0, Some(Rgba8::WHITE));
+    let bold_rich = RichText::new(vec![RichSpan { weight: SpanWeight::Bold, ..RichSpan::plain("Mean +/- SD @ 2026") }]);
+    bold_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: bold_rich.clone(),
+        anchor_pt: PointPt::new(200.0, 100.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Middle,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let bold_pdf = render_pdf(&bold_scene, &pdf_opts(false)).expect("render bold pdf");
+    let bold_stream = inflate_stream(&bold_pdf);
+    let (bold_tm_x, _) = extract_first_tm_xy(&bold_stream).expect("bold Tm");
+    let expected_mid = 200.0 - 0.5 * measure_text_pt(&bold_rich, 12.0).width_pt;
+    assert!((bold_tm_x - expected_mid).abs() < 0.02, "bold tm_x={bold_tm_x:.3} expected={expected_mid:.3}");
+}
+
+#[test]
+fn r1_s09_06_pdf_multiline_text_splits_into_lines_in_selectable_and_outlined_modes() {
+    let mut scene = ChartScene::new("g", "Multiline", 400.0, 240.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Line one\nLine two"),
+        anchor_pt: PointPt::new(200.0, 100.0),
+        font_size_pt: 10.0,
+        anchor: TextAnchor::End,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let selectable = render_pdf(&scene, &pdf_opts(false)).expect("selectable multiline pdf");
+    let stream = inflate_stream(&selectable);
+    assert!(!stream.contains("(Line one Line two) Tj"), "newlines must not collapse to spaces: {stream}");
+    assert!(stream.contains("(Line one) Tj") && stream.contains("(Line two) Tj"));
+
+    let tms = extract_all_tms(&stream);
+    assert_eq!(tms.len(), 2);
+    // Page height is 240: line 0 at y_pdf = 240 - 100 = 140, line 1 at y_pdf = 240 - (100 + 12) = 128.
+    assert!((tms[0].1 - 140.0).abs() < 0.01);
+    assert!((tms[1].1 - 128.0).abs() < 0.01);
+
+    let expected_x0 = 200.0 - measure_text_pt(&RichText::plain("Line one"), 10.0).width_pt;
+    let expected_x1 = 200.0 - measure_text_pt(&RichText::plain("Line two"), 10.0).width_pt;
+    assert!((tms[0].0 - expected_x0).abs() < 0.02);
+    assert!((tms[1].0 - expected_x1).abs() < 0.02);
+
+    // Outlined mode produces non-empty distinct paths across two vertical rows.
+    let outlined = render_pdf(&scene, &pdf_opts(true)).expect("outlined multiline pdf");
+    let out_stream = inflate_stream(&outlined);
+    assert!(out_stream.contains("f\nQ\n") || out_stream.contains("S\nQ\n"), "outlined glyph paths missing: {out_stream}");
+    let move_ys: Vec<f64> =
+        out_stream.lines().filter_map(|line| line.strip_suffix(" m")).filter_map(|xy| xy.split_whitespace().nth(1)?.parse::<f64>().ok()).collect();
+    assert!(move_ys.iter().any(|&y| y > 139.0), "expected line 0 glyph y >= 139: {move_ys:?}");
+    assert!(move_ys.iter().any(|&y| y < 137.0), "expected line 1 glyph y < 137: {move_ys:?}");
+}
+
+#[test]
+fn r1_s09_08_pdf_outlined_and_selectable_bidi_avoid_double_reversal() {
+    let mut scene = ChartScene::new("g", "BiDi", 400.0, 200.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("שלום 2026"),
+        anchor_pt: PointPt::new(100.0, 100.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let mut digits_only = ChartScene::new("g", "Digits", 400.0, 200.0, Some(Rgba8::WHITE));
+    digits_only.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("2026"),
+        anchor_pt: PointPt::new(100.0, 100.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let out_bidi = inflate_stream(&render_pdf(&scene, &pdf_opts(true)).expect("bidi outlined"));
+    let out_digits = inflate_stream(&render_pdf(&digits_only, &pdf_opts(true)).expect("digits outlined"));
+    let digits_core = out_digits.trim_end_matches('\n');
+    assert!(!digits_core.is_empty());
+    assert!(
+        out_bidi.starts_with(digits_core),
+        "outlined PDF must render '2026' first visually without double reversal:\nbidi:\n{out_bidi}\ndigits:\n{digits_core}"
+    );
+
+    let sel_bidi = inflate_stream(&render_pdf(&scene, &pdf_opts(false)).expect("bidi selectable"));
+    let (before_2026, after_2026) = sel_bidi.split_once("(2026) Tj").unwrap_or_else(|| panic!("selectable digits missing: {sel_bidi}"));
+    let (_, after_bt) = before_2026.split_once("BT\n").unwrap_or_else(|| panic!("BT block missing before digits: {sel_bidi}"));
+    assert!(!after_bt.contains(" m\n"), "Hebrew outlines must not precede '2026': {sel_bidi}");
+    let (_, after_space) = after_2026.split_once("( ) Tj").unwrap_or_else(|| panic!("RTL space after digits missing: {sel_bidi}"));
+    assert!(after_space.contains(" m\n"), "Hebrew outlines must follow '2026 ': {sel_bidi}");
+}

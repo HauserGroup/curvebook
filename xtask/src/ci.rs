@@ -136,7 +136,7 @@ pub(crate) const DOCS_SITE_CLIPPY_ARGS: &[&str] =
 // Default-feature `xtask` tests always run immediately before the `--features docs-site` pass in
 // `ci tests`, `ci quick`, and `xtask test`. Skip the single `docs-site`-independent `cargo about`
 // HTML generation test on the second pass so CI does not run `cargo-about` twice.
-const DOCS_SITE_NEXTEST_FILTER: &str = "not test(=audit_p9_sec22::fa_sec22_14_licenses_html_atomic_output_succeeds_offline)";
+const DOCS_SITE_NEXTEST_FILTER: &str = "not test(=policy_and_security::fa_sec22_14_licenses_html_atomic_output_succeeds_offline)";
 
 pub(crate) fn docs_site_test_args(use_nextest: bool) -> Vec<String> {
     docs_site_test_args_for(Path::new("."), use_nextest, None)

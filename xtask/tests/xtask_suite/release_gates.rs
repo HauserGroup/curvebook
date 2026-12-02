@@ -1,0 +1,732 @@
+//! Release channel classification, release-artifact container scanning, and beta-asset checks.
+
+use super::common::{TempDirGuard, build_ustar_bytes, gzip_stored, run_release_scan, workspace_root, write_sha256sums_for_dir};
+use super::zip_helper::ZipWriter;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[cfg(unix)]
+fn classify(args: &[&str]) -> Result<std::process::Output, String> {
+    std::process::Command::new("bash")
+        .arg(workspace_root()?.join("packaging/release-channel.sh"))
+        .args(args)
+        .output()
+        .map_err(|e| format!("run packaging/release-channel.sh: {e}"))
+}
+
+#[cfg(unix)]
+#[test]
+fn r014_release_channel_marks_semver_prereleases() {
+    // (version, alpha input, expected prerelease, expected title)
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("0.1.0-alpha.1", "true", "true", "CurveBook Alpha v0.1.0-alpha.1"),
+        ("0.1.0-alpha.2", "", "true", "CurveBook Alpha v0.1.0-alpha.2"),
+        ("v0.1.0-rc.1", "", "true", "CurveBook Release Candidate v0.1.0-rc.1"),
+        ("0.1.0-rc1", "", "true", "CurveBook Release Candidate v0.1.0-rc1"),
+        ("0.2.0-BETA.2", "", "true", "CurveBook Beta v0.2.0-BETA.2"),
+        ("1.0.0-dev.3+sha.abc", "", "true", "CurveBook Prerelease v1.0.0-dev.3+sha.abc"),
+        ("1.0.0", "true", "true", "CurveBook Alpha v1.0.0"),
+        ("1.0.0", "", "false", "CurveBook v1.0.0"),
+        ("1.0.0", "false", "false", "CurveBook v1.0.0"),
+        // A hyphen inside build metadata is not a pre-release marker.
+        ("1.0.0+build-5", "", "false", "CurveBook v1.0.0+build-5"),
+    ];
+    for &(ver, alpha, prerelease, title) in cases {
+        let out = classify(&[ver, alpha]).unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{ver}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(stdout, format!("prerelease={prerelease}\ntitle={title}\n"), "{ver} (alpha={alpha:?})");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn r014_release_channel_rejects_invalid_versions() {
+    for bad in ["", "0.1", "1.0.0-", "1.0.0+", "v", "1.0.0 rc", "1.0.0-rc.1\n"] {
+        let out = classify(&[bad]).unwrap();
+        assert!(!out.status.success(), "{bad:?} must be rejected");
+        assert!(out.stdout.is_empty(), "{bad:?} must not emit outputs: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
+#[test]
+fn r014_release_workflow_uses_release_channel_for_prerelease_flag() {
+    let release = fs::read_to_string(workspace_root().unwrap().join(".github/workflows/release.yml")).expect("read release.yml");
+    assert!(
+        release.contains("./packaging/release-channel.sh \"$ver\" \"${ALPHA_RELEASE:-}\" >> \"$GITHUB_OUTPUT\""),
+        "the publish job must classify the resolved version with packaging/release-channel.sh"
+    );
+    assert!(release.contains("RELEASE_PRERELEASE: ${{ steps.release_meta.outputs.prerelease }}"));
+    assert!(release.contains("RELEASE_TITLE: ${{ steps.release_meta.outputs.title }}"));
+    assert!(release.contains("release_flags+=(--latest=false)"), "prereleases must never become the Latest release");
+    assert!(release.contains("release channel did not classify"), "an unclassified version must fail closed");
+    assert!(!release.contains("prerelease=false\n"), "the prerelease flag must not be hardcoded in the workflow");
+}
+
+fn join(parts: &[&str]) -> String {
+    parts.concat()
+}
+fn read_repo(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
+    fs::read(root.join(rel)).map_err(|e| format!("read {rel}: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn try_create_macos_dmg(src_folder: &Path, dmg_out: &Path) -> bool {
+    Command::new("/usr/bin/hdiutil")
+        .args([
+            "create",
+            "-srcfolder",
+            &src_folder.to_string_lossy(),
+            "-volname",
+            "CurveBook",
+            "-fs",
+            "HFS+",
+            "-format",
+            "UDRO",
+            "-nospotlight",
+            "-ov",
+            &dmg_out.to_string_lossy(),
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success() && dmg_out.is_file())
+}
+
+fn assert_scan_fails_with(dir: &Path, needles: &[&str]) -> Result<(), String> {
+    let out = run_release_scan(&[dir.to_str().ok_or("non-utf8 path")?])?;
+    assert!(!out.status.success(), "expected release-scan to fail on {}", dir.display());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for &needle in needles {
+        assert!(stderr.contains(needle), "expected `{needle}` in stderr:\n{stderr}");
+    }
+    Ok(())
+}
+
+fn seed_single_and_fail(fx: &TempDirGuard, sub: &str, fname: &str, bytes: &[u8], needles: &[&str]) -> Result<(), String> {
+    let dir = fx.path.join(sub);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::write(dir.join(fname), bytes).map_err(|e| e.to_string())?;
+    write_sha256sums_for_dir(&dir)?;
+    assert_scan_fails_with(&dir, needles)
+}
+
+#[test]
+fn r026_clean_release_directory_passes_sha256_and_all_container_scanners() -> Result<(), String> {
+    let (root, fx) = (workspace_root()?, TempDirGuard::new("clean")?);
+    let rel_dir = fx.path.join("release");
+    fs::create_dir_all(&rel_dir).unwrap();
+
+    let icon_32 = read_repo(&root, "assets/app-icon/hicolor/32x32/apps/org.curvebook.CurveBook.png")?;
+    let icon_svg = read_repo(&root, "assets/ui/toolbar_menus/new_project.svg")?;
+    let mime_xml = read_repo(&root, "packaging/linux/org.curvebook.CurveBook.mime.xml")?;
+    let desktop_entry = read_repo(&root, "packaging/linux/org.curvebook.CurveBook.desktop")?;
+    let assets_md = read_repo(&root, "ASSETS.md")?;
+    let notice = read_repo(&root, "NOTICE")?;
+
+    fs::write(
+        rel_dir.join("THIRD-PARTY-LICENSES.html"),
+        "<!doctype html><html><head><title>CurveBook Third-Party Licenses</title></head><body><p>MIT OR Apache-2.0</p></body></html>\n",
+    )
+    .unwrap();
+    fs::write(
+        rel_dir.join("curvebook-0.1.0.cdx.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "bomFormat": "CycloneDX", "specVersion": "1.5", "serialNumber": "urn:uuid:01234567-89ab-5cde-8f01-23456789abcd", "version": 1,
+            "metadata": {"component": {"type": "application", "name": "curvebook", "version": "0.1.0"}},
+            "components": [{"type": "application", "name": "curvebook-cli", "version": "0.1.0"}, {"type": "library", "name": "serde", "version": "1.0.219", "purl": "pkg:cargo/serde@1.0.219"}]
+        })).unwrap(),
+    ).unwrap();
+
+    let mut cli_zip = ZipWriter::new();
+    for (p, b) in [
+        ("curvebook-cli-0.1.0/index.html", b"<!doctype html><title>CurveBook</title><input accept=\".curvebook,.pzfx,.prism\">".as_slice()),
+        ("curvebook-cli-0.1.0/icons/32/org.curvebook.CurveBook.png", &icon_32),
+        ("curvebook-cli-0.1.0/icons/new_project.svg", &icon_svg),
+        ("curvebook-cli-0.1.0/ASSETS.md", &assets_md),
+        ("curvebook-cli-0.1.0/NOTICE", &notice),
+    ] {
+        cli_zip.add_file(p, b.to_vec()).unwrap();
+    }
+    fs::write(rel_dir.join("curvebook-cli-0.1.0.zip"), cli_zip.finish().unwrap()).unwrap();
+
+    let tgz_bytes = gzip_stored(&build_ustar_bytes(&[
+        ("curvebook-0.1.0-freebsd-x86_64/usr/bin/curvebook", b"\x7fELF_clean_binary_stub"),
+        ("curvebook-0.1.0-freebsd-x86_64/usr/share/applications/org.curvebook.CurveBook.desktop", &desktop_entry),
+        ("curvebook-0.1.0-freebsd-x86_64/usr/share/mime/packages/org.curvebook.CurveBook.xml", &mime_xml),
+        ("curvebook-0.1.0-freebsd-x86_64/usr/share/icons/hicolor/32x32/apps/org.curvebook.CurveBook.png", &icon_32),
+        ("curvebook-0.1.0-freebsd-x86_64/usr/share/doc/curvebook/ASSETS.md", &assets_md),
+        ("curvebook-0.1.0-freebsd-x86_64/usr/share/doc/curvebook/NOTICE", &notice),
+    ])?);
+    fs::write(rel_dir.join("curvebook-0.1.0-freebsd-x86_64.tar.gz"), tgz_bytes).unwrap();
+
+    #[cfg(target_os = "macos")]
+    let expected_assets = {
+        let mut count = 5usize;
+        let dmg_src = fx.path.join("dmg-src");
+        fs::create_dir_all(dmg_src.join("CurveBook.app/Contents/Resources")).unwrap();
+        let plist = fs::read_to_string(root.join("packaging/macos/Info.plist.in"))
+            .unwrap()
+            .replace("@VERSION@", "0.1.0")
+            .replace("@SHORT_VERSION@", "0.1.0")
+            .replace("@BUILD_SHA@", "abc1234");
+        fs::write(dmg_src.join("CurveBook.app/Contents/Info.plist"), plist).unwrap();
+        fs::write(dmg_src.join("CurveBook.app/Contents/Resources/curvebook.icns"), read_repo(&root, "assets/app-icon/curvebook.icns")?).unwrap();
+        std::os::unix::fs::symlink("/Applications", dmg_src.join("Applications")).unwrap();
+        if try_create_macos_dmg(&dmg_src, &rel_dir.join("curvebook-0.1.0-macos-universal.dmg")) {
+            count += 1;
+        }
+        count
+    };
+    #[cfg(not(target_os = "macos"))]
+    let expected_assets = 5usize;
+
+    write_sha256sums_for_dir(&rel_dir)?;
+    let report_path = fx.path.join("scan-report.json");
+    let out = run_release_scan(&["--report", report_path.to_str().unwrap(), rel_dir.to_str().unwrap()])?;
+    assert!(out.status.success(), "clean release-scan failed:\n{}", String::from_utf8_lossy(&out.stderr));
+
+    let report: serde_json::Value = serde_json::from_str(&fs::read_to_string(&report_path).unwrap()).unwrap();
+    assert_eq!(
+        (&report["ok"], &report["checksum_verified"], &report["asset_count"]),
+        (&serde_json::json!(true), &serde_json::json!(true), &serde_json::json!(expected_assets))
+    );
+    assert!(report["total_unpacked_files"].as_u64().unwrap() >= 10 && report["total_checked_assets"].as_u64().unwrap() >= 3);
+    Ok(())
+}
+
+#[test]
+fn r026_planted_brand_cleanroom_and_asset_violations_fail_closed_naming_container() -> Result<(), String> {
+    let fx = TempDirGuard::new("planted")?;
+    let dir = fx.path.join("planted-all");
+    fs::create_dir_all(&dir).unwrap();
+    let (brand_gp, brand_op, vendor_dm) = (join(&["Gr", "aph", "Pad"]), join(&["Ori", "gin", "Pro"]), join(&["Dot", "mat", "ics"]));
+
+    let mut zw = ZipWriter::new();
+    zw.add_file("curvebook-cli/README.md", format!("Compatibility wrapper for {brand_gp}\n").into_bytes()).unwrap();
+    zw.add_file("curvebook-cli/fonts/Forbidden.ttf", vec![0x00, 0x01, 0x00, 0x00, 0x00]).unwrap();
+    fs::write(dir.join("curvebook-cli-0.1.0.zip"), zw.finish().unwrap()).unwrap();
+
+    let notice_leak = format!("<!-- \u{00a9} 2025 {vendor_dm}. All rights reserved. -->\n");
+    let tgz = gzip_stored(&build_ustar_bytes(&[
+        ("cb/README.md", format!("Replaces {brand_op} desktop\n").as_bytes()),
+        ("cb/sample.xml", notice_leak.as_bytes()),
+        ("cb/rogue.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"><circle cx=\"8\" cy=\"8\" r=\"4\"/></svg>"),
+    ])?);
+    fs::write(dir.join("curvebook-0.1.0-freebsd-x86_64.tar.gz"), tgz).unwrap();
+    fs::write(dir.join("THIRD-PARTY-LICENSES.html"), format!("<html><title>{brand_gp}</title></html>\n")).unwrap();
+    fs::write(dir.join("curvebook-0.1.0.cdx.json"), serde_json::to_vec(&serde_json::json!({"bomFormat": "CycloneDX", "specVersion": "1.5", "serialNumber": "urn:uuid:01234567-89ab-5cde-8f01-23456789abcd", "components": [{"name": "helper", "description": format!("Imports {brand_gp} files")}]})).unwrap()).unwrap();
+
+    write_sha256sums_for_dir(&dir)?;
+    assert_scan_fails_with(
+        &dir,
+        &[
+            "curvebook-cli-0.1.0.zip!curvebook-cli/README.md",
+            "zero-bundled-fonts",
+            "curvebook-0.1.0-freebsd-x86_64.tar.gz!",
+            "[cleanroom]",
+            "unattributed asset",
+            "THIRD-PARTY-LICENSES.html",
+            "curvebook-0.1.0.cdx.json",
+        ],
+    )
+}
+
+#[test]
+fn r026_sha256sums_tampered_missing_extra_and_absent_manifest_fail_closed() -> Result<(), String> {
+    let fx = TempDirGuard::new("checksums")?;
+    let valid_zip = ZipWriter::single("curvebook-cli/README.txt", b"Clean CurveBook CLI\n")?;
+    let mk = |sub: &str, name: &str| {
+        let d = fx.path.join(sub);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(name), &valid_zip).unwrap();
+        d
+    };
+
+    let tampered_dir = mk("tampered", "curvebook-cli.zip");
+    write_sha256sums_for_dir(&tampered_dir)?;
+    let mut tampered = valid_zip.clone();
+    tampered[0] ^= 0xff;
+    fs::write(tampered_dir.join("curvebook-cli.zip"), tampered).unwrap();
+    assert_scan_fails_with(&tampered_dir, &["SHA-256 mismatch"])?;
+
+    let missing_dir = mk("missing-entry", "curvebook-a.zip");
+    write_sha256sums_for_dir(&missing_dir)?;
+    fs::write(missing_dir.join("curvebook-b.zip"), &valid_zip).unwrap();
+    assert_scan_fails_with(&missing_dir, &["curvebook-b.zip", "missing from `SHA256SUMS.txt`"])?;
+
+    let extra_dir = mk("extra-entry", "curvebook-a.zip");
+    write_sha256sums_for_dir(&extra_dir)?;
+    let mut sums = fs::read_to_string(extra_dir.join("SHA256SUMS.txt")).unwrap();
+    sums.push_str(&format!("{}  curvebook-ghost.zip\n", "0".repeat(64)));
+    fs::write(extra_dir.join("SHA256SUMS.txt"), sums).unwrap();
+    assert_scan_fails_with(&extra_dir, &["curvebook-ghost.zip", "does not exist"])?;
+
+    let absent_dir = mk("absent-sums", "curvebook-a.zip");
+    assert_scan_fails_with(&absent_dir, &["SHA256SUMS.txt"])?;
+    let opt_out = run_release_scan(&["--no-checksums", absent_dir.to_str().unwrap()])?;
+    assert!(opt_out.status.success(), "{}", String::from_utf8_lossy(&opt_out.stderr));
+    Ok(())
+}
+
+#[test]
+fn r026_unknown_retired_empty_traversal_and_unextractable_containers_fail_closed() -> Result<(), String> {
+    let fx = TempDirGuard::new("fail-closed")?;
+    let empty_dir = fx.path.join("empty");
+    fs::create_dir_all(&empty_dir).unwrap();
+    assert_scan_fails_with(&empty_dir, &["empty"])?;
+
+    for unknown in [
+        "curvebook-mystery.pkg",
+        "curvebook-setup.exe",
+        "curvebook-archive.rar",
+        "curvebook-0.1.0.deb",
+        "curvebook-0.1.0.rpm",
+        "curvebook-0.1.0.flatpak",
+        "curvebook-0.1.0.AppImage.zsync",
+    ] {
+        seed_single_and_fail(
+            &fx,
+            &format!("unknown-{unknown}"),
+            unknown,
+            b"opaque payload",
+            &[unknown, "unsupported or unknown release asset format"],
+        )?;
+    }
+    let evil_zip = ZipWriter::single("../escape.txt", b"escaped")?;
+    let evil_tgz = gzip_stored(&build_ustar_bytes(&[("../escape.txt", b"escaped")])?);
+    for (sub, fname, bytes, needles) in [
+        ("zip-slip", "curvebook-slip.zip", evil_zip.as_slice(), &["curvebook-slip.zip"][..]),
+        ("tar-slip", "curvebook-slip.tar.gz", evil_tgz.as_slice(), &["curvebook-slip.tar.gz", "../escape.txt"]),
+        ("broken-appimage", "curvebook-broken.AppImage", b"\x7fELF_without_squashfs_superblock".as_slice(), &["curvebook-broken.AppImage"]),
+    ] {
+        seed_single_and_fail(&fx, sub, fname, bytes, needles)?;
+    }
+    #[cfg(not(windows))]
+    seed_single_and_fail(&fx, "non-win-msi", "curvebook-0.1.0-windows-x64.msi", b"msi-placeholder", &["curvebook-0.1.0-windows-x64.msi"])?;
+    #[cfg(target_os = "macos")]
+    seed_single_and_fail(&fx, "bad-dmg", "curvebook-corrupt.dmg", b"not-a-valid-udif-dmg", &["curvebook-corrupt.dmg"])?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_mock_msiexec(dir: &Path, args_log: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("mock-msiexec");
+    let body = format!(
+        "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$1\" \"$2\" \"$3\" \"$4\" > \"{}\"\n[ \"$1\" = \"/a\" ] && [ \"$3\" = \"/qn\" ]\ntarget=\"${{4#TARGETDIR=}}\"\n[ \"$target\" != \"$4\" ]\ncp \"$2\" \"$target/$(basename \"$2\")\"\nmkdir -p \"$target/PFiles/CurveBook\"\ncp \"$2\" \"$target/PFiles/CurveBook/README.txt\"\n",
+        args_log.display()
+    );
+    fs::write(&path, body).map_err(|e| format!("write mock-msiexec: {e}"))?;
+    let mut perms = fs::metadata(&path).map_err(|e| e.to_string())?.permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&path, perms).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn write_mock_msiexec(dir: &Path, args_log: &Path) -> Result<PathBuf, String> {
+    let path = dir.join("mock-msiexec.cmd");
+    let body = format!(
+        "@echo off\r\nsetlocal\r\nset \"MSI=%~2\"\r\nif \"%~4\"==\"TARGETDIR\" (set \"TARGET=%~5\") else (set \"TARGET=%~4\")\r\nif \"%TARGET:~0,10%\"==\"TARGETDIR=\" set \"TARGET=%TARGET:~10%\"\r\n> \"{}\" (echo %~1& echo %MSI%& echo %~3& echo TARGETDIR=%TARGET%)\r\ncopy /Y \"%MSI%\" \"%TARGET%\\%~nx2\" >nul\r\nmkdir \"%TARGET%\\PFiles\\CurveBook\"\r\ncopy /Y \"%MSI%\" \"%TARGET%\\PFiles\\CurveBook\\README.txt\" >nul\r\n",
+        args_log.display()
+    );
+    fs::write(&path, body).map_err(|e| format!("write mock-msiexec.cmd: {e}"))?;
+    Ok(path)
+}
+
+#[test]
+fn r026_msi_scan_on_relative_dir_passes_absolute_paths_to_msiexec() -> Result<(), String> {
+    let fx = TempDirGuard::new("msi-relative")?;
+    let bin_dir = fx.path.join("mock-bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    let args_log = fx.path.join("msiexec-args.log");
+    let mock_msiexec = write_mock_msiexec(&bin_dir, &args_log)?;
+
+    let (rel_clean, rel_dirty) = (Path::new("dist/release"), Path::new("dist/dirty-release"));
+    let (clean_dir, dirty_dir) = (fx.path.join(rel_clean), fx.path.join(rel_dirty));
+    fs::create_dir_all(&clean_dir).map_err(|e| e.to_string())?;
+    let clean_msi = clean_dir.join("curvebook-0.1.0-windows-x64.msi");
+    fs::write(&clean_msi, b"Clean CurveBook Windows installer payload\n").map_err(|e| e.to_string())?;
+    write_sha256sums_for_dir(&clean_dir)?;
+
+    let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(&fx.path)
+        .args(["release-scan", "--report", "scan-report.json", rel_clean.to_str().unwrap()])
+        .env("CURVEBOOK_RELEASE_SCAN_MSIEXEC", mock_msiexec.to_str().unwrap())
+        .output()
+        .map_err(|e| format!("run release-scan: {e}"))?;
+    assert!(out.status.success(), "relative msi release-scan failed:\n{}", String::from_utf8_lossy(&out.stderr));
+
+    let logged = fs::read_to_string(&args_log).map_err(|e| e.to_string())?;
+    let lines: Vec<&str> = logged.lines().map(str::trim_end).collect();
+    let target_arg = lines[3].strip_prefix("TARGETDIR=").unwrap();
+    assert_eq!((lines.len(), lines[0], lines[2]), (4, "/a", "/qn"));
+    assert!(
+        Path::new(lines[1]).is_absolute()
+            && Path::new(target_arg).is_absolute()
+            && !lines[1].starts_with(r"\\?\")
+            && !target_arg.starts_with(r"\\?\")
+    );
+    assert_eq!(fs::canonicalize(lines[1]).unwrap(), fs::canonicalize(&clean_msi).unwrap());
+
+    fs::create_dir_all(&dirty_dir).map_err(|e| e.to_string())?;
+    fs::write(dirty_dir.join("curvebook-0.1.0-windows-x64.msi"), format!("Bundled {} guide\n", join(&["Ori", "gin", "Pro"]))).unwrap();
+    write_sha256sums_for_dir(&dirty_dir)?;
+    let dirty_out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(&fx.path)
+        .args(["release-scan", rel_dirty.to_str().unwrap()])
+        .env("CURVEBOOK_RELEASE_SCAN_MSIEXEC", mock_msiexec.to_str().unwrap())
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        !dirty_out.status.success()
+            && String::from_utf8_lossy(&dirty_out.stderr).contains("curvebook-0.1.0-windows-x64.msi!PFiles/CurveBook/README.txt")
+    );
+    Ok(())
+}
+
+#[test]
+fn r14_2_cyclonedx_sbom_schema_cleanroom_and_secret_scans_fail_closed() -> Result<(), String> {
+    let fx = TempDirGuard::new("r14-2-sbom")?;
+    let sbom_name = "curvebook-0.1.0-beta.1.cdx.json";
+    for (label, body, expected) in [
+        ("invalid-json", "{not valid json\n", "invalid CycloneDX JSON"),
+        ("wrong-format", "{\"bomFormat\":\"SPDX\",\"specVersion\":\"2.3\",\"components\":[{\"name\":\"serde\"}]}\n", "bomFormat"),
+        ("missing-serial", "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"components\":[{\"name\":\"serde\"}]}\n", "serialNumber"),
+        (
+            "empty-components",
+            "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"serialNumber\":\"urn:uuid:01234567-89ab-5cde-8f01-23456789abcd\",\"components\":[]}\n",
+            "empty `components`",
+        ),
+    ] {
+        seed_single_and_fail(&fx, label, sbom_name, body.as_bytes(), &[sbom_name, expected])?;
+    }
+    let make_sbom = |extra_comp: serde_json::Value| {
+        serde_json::to_vec(&serde_json::json!({
+            "bomFormat": "CycloneDX", "specVersion": "1.5", "serialNumber": "urn:uuid:01234567-89ab-5cde-8f01-23456789abcd", "version": 1,
+            "metadata": {"component": {"type": "application", "name": "curvebook", "version": "0.1.0-beta.1"}},
+            "components": [{"type": "application", "name": "curvebook-cli", "version": "0.1.0-beta.1"}, extra_comp]
+        }))
+        .unwrap()
+    };
+    let (leaked_path, leaked_token, vendor_dm) =
+        (join(&["path+file:///", "home/", "runner/work/curvebook/crates/math"]), join(&["ghp_", "AbCdEfGh123456"]), join(&["Dot", "mat", "ics"]));
+    for (sub, comp, needle) in [
+        ("secret-home", serde_json::json!({"name": "curvebook-math", "bom-ref": leaked_path}), "[secrets]"),
+        ("secret-token", serde_json::json!({"name": "curvebook-math", "bom-ref": leaked_token}), "[secrets]"),
+        ("cleanroom-sbom", serde_json::json!({"name": "curvebook-doc", "copyright": format!("\u{00a9} 2025 {vendor_dm}")}), "[cleanroom]"),
+    ] {
+        seed_single_and_fail(&fx, sub, sbom_name, &make_sbom(comp), &[sbom_name, needle])?;
+    }
+
+    // 4. The shipped `curvebook-cli` component must appear exactly once with the root version (`R0.36`).
+    let cli = |version: Option<&str>| match version {
+        Some(v) => serde_json::json!({ "type": "application", "name": "curvebook-cli", "version": v }),
+        None => serde_json::json!({ "type": "application", "name": "curvebook-cli" }),
+    };
+    for (label, cli_components, expected) in [
+        ("cli-missing", vec![], "missing shipped binary component `curvebook-cli`"),
+        ("cli-no-version", vec![cli(None)], "`curvebook-cli` is missing a non-empty `version`"),
+        ("cli-empty-version", vec![cli(Some("  "))], "`curvebook-cli` is missing a non-empty `version`"),
+        ("cli-duplicate", vec![cli(Some("0.0.9")), cli(Some("0.1.0-beta.1"))], "`curvebook-cli` 2 times"),
+        ("cli-mismatch", vec![cli(Some("0.0.9"))], "does not match root version"),
+    ] {
+        let dir = fx.path.join(label);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut components = cli_components;
+        components.push(serde_json::json!({ "type": "library", "name": "serde", "version": "1.0.0" }));
+        let sbom = serde_json::to_vec_pretty(&serde_json::json!({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.5",
+            "serialNumber": "urn:uuid:01234567-89ab-5cde-8f01-23456789abcd",
+            "version": 1,
+            "metadata": { "component": { "type": "application", "name": "curvebook", "version": "0.1.0-beta.1" } },
+            "components": components
+        }))
+        .map_err(|e| e.to_string())?;
+        fs::write(dir.join(sbom_name), sbom).map_err(|e| e.to_string())?;
+        write_sha256sums_for_dir(&dir)?;
+
+        let out = run_release_scan(&[dir.to_str().ok_or("non-UTF-8 fixture path")?])?;
+        assert!(!out.status.success(), "{label} must fail closed");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(sbom_name) && stderr.contains(expected), "{label}: {stderr}");
+    }
+    Ok(())
+}
+
+#[test]
+fn r028_expect_beta_set_rejects_missing_extra_and_invalid_cli_flags() -> Result<(), String> {
+    let ver = "0.1.0-beta.1";
+    let expected = [
+        format!("curvebook-{ver}-macos-universal.dmg"),
+        format!("curvebook-{ver}-windows-x64.msi"),
+        format!("curvebook-{ver}-windows-arm64.msi"),
+        format!("curvebook-{ver}-linux-x86_64.AppImage"),
+        format!("curvebook-{ver}-linux-aarch64.AppImage"),
+        format!("curvebook-{ver}-freebsd-x86_64.tar.gz"),
+        format!("curvebook-{ver}.cdx.json"),
+        String::from("THIRD-PARTY-LICENSES.html"),
+    ];
+    let run_case = |label: &str, files: &[String], needles: &[&str]| -> Result<(), String> {
+        let fx = TempDirGuard::new(label)?;
+        let dir = fx.path.join("release");
+        fs::create_dir_all(&dir).unwrap();
+        for name in files {
+            fs::write(dir.join(name), b"clean stub\n").unwrap();
+        }
+        fs::write(dir.join("SHA256SUMS.txt"), format!("{}  curvebook-{ver}-macos-universal.dmg\n", "a".repeat(64))).unwrap();
+        let out = run_release_scan(&["--expect-beta-set", ver, dir.to_str().unwrap()])?;
+        assert!(!out.status.success(), "{label} must fail closed");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        for &n in needles {
+            assert!(stderr.contains(n), "{label}: missing `{n}` in {stderr}");
+        }
+        Ok(())
+    };
+
+    for omit in ["THIRD-PARTY-LICENSES.html", &format!("curvebook-{ver}.cdx.json")] {
+        let subset: Vec<String> = expected.iter().filter(|n| n.as_str() != omit).cloned().collect();
+        run_case("missing", &subset, &["missing expected file(s)", omit])?;
+    }
+    for dropped in [
+        format!("curvebook-cli-{ver}-macos-universal.zip"),
+        format!("curvebook-{ver}-windows-x86.msi"),
+        format!("curvebook-{ver}-windows-x64-portable.zip"),
+        format!("curvebook-{ver}-linux-x86_64.deb"),
+        format!("curvebook-{ver}-linux-x86_64.rpm"),
+        format!("curvebook-{ver}-linux-x86_64.tar.gz"),
+        format!("curvebook-{ver}-linux-x86_64.AppImage.zsync"),
+        format!("curvebook-{ver}-linux-x86_64.flatpak"),
+    ] {
+        let mut with_extra = expected.to_vec();
+        with_extra.push(dropped.clone());
+        run_case("extra", &with_extra, &["unexpected extra file(s)", &dropped])?;
+    }
+
+    let fx = TempDirGuard::new("bad-cli")?;
+    let dir = fx.path.join("release");
+    fs::create_dir_all(&dir).unwrap();
+    assert!(!run_release_scan(&["--expect-beta-set", ver, "--no-checksums", dir.to_str().unwrap()])?.status.success());
+    assert!(!run_release_scan(&["--expect-beta-set", "../bad", dir.to_str().unwrap()])?.status.success());
+    Ok(())
+}
+
+#[test]
+fn r028_packaging_file_presence_and_scripts_enforced() {
+    let root = workspace_root().unwrap();
+    for removed in [
+        "packaging/macos/INSTALLATION.md",
+        "packaging/windows/portable.txt",
+        "packaging/linux/nfpm.yaml",
+        "packaging/linux/postinst.sh",
+        "packaging/linux/flatpak-bundle.sh",
+        "packaging/linux/flatpak-oci.sh",
+        "packaging/linux/flatpak/org.curvebook.CurveBook.yml",
+        "packaging/linux/flatpak/org.curvebook.CurveBook.bundle.yml",
+    ] {
+        assert!(!root.join(removed).exists(), "{removed} must be deleted under R0.28");
+    }
+    for retained in [
+        "packaging/linux/org.curvebook.CurveBook.desktop",
+        "packaging/linux/org.curvebook.CurveBook.metainfo.xml.in",
+        "packaging/linux/org.curvebook.CurveBook.mime.xml",
+        "packaging/linux/apprun-test.sh",
+    ] {
+        assert!(root.join(retained).is_file(), "missing retained packaging file {retained}");
+    }
+
+    let read = |rel: &str| fs::read_to_string(root.join(rel)).unwrap();
+    let win_pkg = read("packaging/windows/package.ps1");
+    assert!(!win_pkg.contains("i686-pc-windows-msvc") && !win_pkg.contains("portable"));
+    assert!(!read("packaging/windows/test-install-policy.ps1").contains("'x86'"));
+    let policy_wxi = read("packaging/windows/install-policy.wxi");
+    assert!(!policy_wxi.contains("$(sys.BUILDARCH) = x86") && policy_wxi.contains("[%ProgramW6432]"));
+    assert!(!read("packaging/windows/check-install-policy.ps1").contains("VersionNT64"));
+    let policy_json = read("packaging/windows/install-policy.json");
+    for guid in ["570875D8-A8A5-4335-8646-C8CE385B27BD", "30074268-38AD-4435-82B7-E2E8948273F9", "5BFAC2A4-683C-40C9-B561-298D76308811"] {
+        assert!(policy_json.contains(guid), "install-policy.json must preserve GUID {guid}");
+    }
+    let linux_pkg = read("packaging/linux/package.sh");
+    assert!(
+        !linux_pkg.contains("zsync")
+            && !linux_pkg.contains("nfpm")
+            && !linux_pkg.contains("--formats")
+            && linux_pkg.contains("BASENAME=\"curvebook-$VERSION-linux-$ARCH\"")
+    );
+    let macos_pkg = read("packaging/macos/package.sh");
+    assert!(
+        !macos_pkg.contains("CLI_ZIP")
+            && !macos_pkg.contains("curvebook-cli-$VERSION")
+            && macos_pkg.contains("--require-signing")
+            && macos_pkg.contains("DMG=\"$DIST/curvebook-$VERSION-macos-$ARCH.dmg\"")
+    );
+}
+
+#[test]
+fn r028_r026_r810_r811_release_workflow_gates_enforced() {
+    let root = workspace_root().unwrap();
+    let release_yml = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+    for forbidden in ["i686-pc-windows-msvc", "nfpm", "flatpak", "zsync", "portable", "No APPLE_CERTIFICATE configured; using ad-hoc signing."] {
+        assert!(!release_yml.contains(forbidden), "release.yml still mentions `{forbidden}`");
+    }
+    for secret in [
+        "WINDOWS_CERTIFICATE",
+        "WINDOWS_CERTIFICATE_PASSWORD",
+        "AZURE_TENANT_ID",
+        "AZURE_CLIENT_ID",
+        "AZURE_CLIENT_SECRET",
+        "AZURE_SIGNING_ENDPOINT",
+        "AZURE_SIGNING_ACCOUNT",
+        "AZURE_CERT_PROFILE",
+    ] {
+        let needle = format!("{secret}: ${{{{ github.event_name != 'schedule' && !inputs.alpha && secrets.{secret} || '' }}}}");
+        assert!(release_yml.contains(&needle), "missing schedule guard for `{secret}` in release.yml");
+    }
+    for required in [
+        "arch: [x64, arm64]",
+        "targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc",
+        "APPLE_CERTIFICATE",
+        "APPLE_CERTIFICATE_PASSWORD",
+        "KEYCHAIN_PASSWORD",
+        "APPLE_ID",
+        "APPLE_PASSWORD",
+        "APPLE_TEAM_ID",
+        "./packaging/macos/package.sh --arch universal --require-signing",
+        "./packaging/macos/verify.sh --arch universal --require-notarized",
+        "needs: [linux, macos, windows, freebsd]",
+        "name: scan-report-linux-${{ matrix.arch }}",
+        "name: scan-report-macos-universal",
+        "name: scan-report-windows-${{ matrix.arch }}",
+        "name: scan-report-freebsd-x86_64",
+        "--expect-beta-set \"$ver\"",
+        "--cross-os-reports dist/scan-reports",
+        "pattern: scan-report-*",
+        "cargo install --locked cargo-cyclonedx --version 0.5.10",
+        "./packaging/sbom.sh sbom",
+        "release-scan --no-checksums sbom",
+        "name: cyclonedx-sbom",
+        "uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6",
+        "--predicate-type https://cyclonedx.org/bom",
+    ] {
+        assert!(release_yml.contains(required), "release.yml missing `{required}`");
+    }
+    assert!(!fs::read_to_string(root.join("Cargo.toml")).unwrap().contains("cargo-cyclonedx"));
+    assert!(!fs::read_to_string(root.join("Cargo.lock")).unwrap().contains("name = \"cargo-cyclonedx\""));
+}
+
+#[cfg(unix)]
+#[test]
+fn r14_2_sbom_script_merges_desktop_and_cli_normalizes_paths_and_passes_release_scan() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = workspace_root()?;
+    let sbom_sh = root.join("packaging/sbom.sh");
+    assert!(sbom_sh.is_file(), "missing packaging/sbom.sh");
+
+    let fx = TempDirGuard::new("r14-2-sbom-script")?;
+    let (fake_repo, bin_dir, out_dir) = (fx.path.join("repo"), fx.path.join("mock-bin"), fx.path.join("sbom-out"));
+    for d in ["packaging", "apps/curvebook", "apps/curvebook-cli", "crates/math"] {
+        fs::create_dir_all(fake_repo.join(d)).map_err(|e| e.to_string())?;
+    }
+    fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let staged_sbom_sh = fake_repo.join("packaging/sbom.sh");
+    fs::copy(&sbom_sh, &staged_sbom_sh).map_err(|e| e.to_string())?;
+    fs::copy(root.join("packaging/env.sh"), fake_repo.join("packaging/env.sh")).map_err(|e| e.to_string())?;
+    fs::write(fake_repo.join("Cargo.toml"), "[workspace]\n[workspace.package]\nversion = \"0.1.0-beta.1\"\n").map_err(|e| e.to_string())?;
+
+    let ws_posix = fs::canonicalize(&fake_repo).map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+    let mock_cargo = bin_dir.join("cargo");
+    let desk_json = serde_json::json!({
+        "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+        "metadata": {"timestamp": "2026-11-25T00:00:00Z", "component": {"type": "application", "bom-ref": format!("path+file://{ws_posix}/apps/curvebook#0.1.0-beta.1"), "name": "curvebook", "version": "0.1.0-beta.1", "purl": "pkg:cargo/curvebook@0.1.0-beta.1?download_url=file://."}},
+        "components": [
+            {"type": "library", "bom-ref": format!("path+file://{ws_posix}/crates/math#curvebook-math@0.1.0-beta.1"), "name": "curvebook-math", "version": "0.1.0-beta.1", "purl": "pkg:cargo/curvebook-math@0.1.0-beta.1?download_url=file://../../crates/math"},
+            {"type": "library", "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.219", "name": "serde", "version": "1.0.219", "purl": "pkg:cargo/serde@1.0.219"}
+        ],
+        "dependencies": [{"ref": format!("path+file://{ws_posix}/apps/curvebook#0.1.0-beta.1"), "dependsOn": [format!("path+file://{ws_posix}/crates/math#curvebook-math@0.1.0-beta.1")]}]
+    });
+    let cli_json = serde_json::json!({
+        "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+        "metadata": {"timestamp": "2026-11-25T00:00:00Z", "component": {"type": "application", "bom-ref": format!("path+file://{ws_posix}/apps/curvebook-cli#0.1.0-beta.1"), "name": "curvebook-cli", "version": "0.1.0-beta.1", "purl": "pkg:cargo/curvebook-cli@0.1.0-beta.1?download_url=file://."}},
+        "components": [
+            {"type": "library", "bom-ref": format!("path+file://{ws_posix}/crates/mcp#curvebook-mcp@0.1.0-beta.1"), "name": "curvebook-mcp", "version": "0.1.0-beta.1", "purl": "pkg:cargo/curvebook-mcp@0.1.0-beta.1?download_url=file://../../crates/mcp"},
+            {"type": "library", "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.219", "name": "serde", "version": "1.0.219", "purl": "pkg:cargo/serde@1.0.219"}
+        ],
+        "dependencies": [{"ref": format!("path+file://{ws_posix}/apps/curvebook-cli#0.1.0-beta.1"), "dependsOn": [format!("path+file://{ws_posix}/crates/mcp#curvebook-mcp@0.1.0-beta.1")]}]
+    });
+    let mock_body = format!(
+        "#!/usr/bin/env bash\nset -euo pipefail\nmanifest=\"\"; override=\"\"\nwhile [[ $# -gt 0 ]]; do\n  case \"$1\" in --manifest-path) manifest=\"$2\"; shift 2 ;; --override-filename) override=\"$2\"; shift 2 ;; *) shift ;; esac\ndone\nws=\"$(dirname \"$manifest\")\"\ncat > \"$ws/apps/curvebook/$override.json\" <<'JSON'\n{desk_json}\nJSON\ncat > \"$ws/apps/curvebook-cli/$override.json\" <<'JSON'\n{cli_json}\nJSON\nprintf '{{}}\\n' > \"$ws/crates/math/$override.json\"\n"
+    );
+    fs::write(&mock_cargo, mock_body).map_err(|e| e.to_string())?;
+    let mut perms = fs::metadata(&mock_cargo).map_err(|e| e.to_string())?.permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&mock_cargo, perms).map_err(|e| e.to_string())?;
+
+    let path_env = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+    let run = Command::new("bash")
+        .args([staged_sbom_sh.to_str().unwrap(), out_dir.to_str().unwrap()])
+        .current_dir(&fake_repo)
+        .env("PATH", &path_env)
+        .env("CURVEBOOK_VERSION", "0.1.0-beta.1")
+        .env("SOURCE_DATE_EPOCH", "1764076800")
+        .output()
+        .map_err(|e| format!("run packaging/sbom.sh: {e}"))?;
+    assert!(run.status.success(), "sbom.sh failed:\n{}\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+
+    for dir in ["apps/curvebook", "apps/curvebook-cli", "crates/math"] {
+        assert!(fs::read_dir(fake_repo.join(dir)).unwrap().next().is_none(), "leftover scratch files in {dir}");
+    }
+    let raw = fs::read_to_string(out_dir.join("curvebook-0.1.0-beta.1.cdx.json")).map_err(|e| e.to_string())?;
+    assert!(!raw.contains(&ws_posix) && !raw.contains("download_url=file://"), "SBOM leaked local path: {raw}");
+    let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    assert_eq!(
+        (&parsed["bomFormat"], &parsed["specVersion"], &parsed["metadata"]["component"]["bom-ref"]),
+        (&serde_json::json!("CycloneDX"), &serde_json::json!("1.5"), &serde_json::json!("workspace:apps/curvebook#0.1.0-beta.1"))
+    );
+    let serial = parsed["serialNumber"].as_str().ok_or("SBOM missing string serialNumber")?;
+    assert!(serial.starts_with("urn:uuid:") && serial.len() == 45, "unexpected CycloneDX serialNumber: {serial}");
+    let comp_names: Vec<&str> = parsed["components"].as_array().unwrap().iter().filter_map(|c| c["name"].as_str()).collect();
+    assert_eq!(comp_names, vec!["curvebook-cli", "curvebook-math", "curvebook-mcp", "serde"]);
+
+    // Second invocation on identical inputs must produce a byte-for-byte identical SBOM (including serialNumber).
+    let out_dir_2 = fx.path.join("sbom-out-2");
+    fs::create_dir_all(&out_dir_2).map_err(|e| e.to_string())?;
+    let run2 = Command::new("bash")
+        .args([staged_sbom_sh.to_str().unwrap(), out_dir_2.to_str().unwrap()])
+        .current_dir(&fake_repo)
+        .env("PATH", &path_env)
+        .env("CURVEBOOK_VERSION", "0.1.0-beta.1")
+        .env("SOURCE_DATE_EPOCH", "1764076800")
+        .output()
+        .map_err(|e| format!("rerun packaging/sbom.sh: {e}"))?;
+    assert!(run2.status.success(), "sbom.sh rerun failed:\n{}\n{}", String::from_utf8_lossy(&run2.stdout), String::from_utf8_lossy(&run2.stderr));
+    let raw2 = fs::read_to_string(out_dir_2.join("curvebook-0.1.0-beta.1.cdx.json")).map_err(|e| e.to_string())?;
+    assert_eq!(raw, raw2, "sbom.sh output (including serialNumber) must be deterministic");
+
+    let scan = run_release_scan(&["--no-checksums", out_dir.to_str().unwrap()])?;
+    assert!(scan.status.success(), "release-scan rejected generated SBOM:\n{}", String::from_utf8_lossy(&scan.stderr));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn r810_macos_package_sh_fails_closed_when_signing_required_without_credentials() {
+    let pkg_sh = workspace_root().unwrap().join("packaging/macos/package.sh");
+    let run_pkg = |extra: &[(&str, &str)]| {
+        let mut cmd = Command::new("bash");
+        cmd.arg(&pkg_sh).args(["--arch", "universal", "--require-signing", "--skip-build"]);
+        for k in ["MACOS_SIGN_IDENTITY", "APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"] {
+            cmd.env_remove(k);
+        }
+        for &(k, v) in extra {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    };
+    let missing_id = run_pkg(&[]);
+    assert!(!missing_id.status.success() && String::from_utf8_lossy(&missing_id.stderr).contains("MACOS_SIGN_IDENTITY"));
+    let missing_notary = run_pkg(&[("MACOS_SIGN_IDENTITY", "Developer ID Application: Test"), ("APPLE_ID", "test@example.com")]);
+    assert!(!missing_notary.status.success() && String::from_utf8_lossy(&missing_notary.stderr).contains("APPLE_PASSWORD"));
+}

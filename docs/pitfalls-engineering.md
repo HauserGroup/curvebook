@@ -108,7 +108,7 @@ A failure in one test binary stops Cargo before later crates run, and a filtered
 
 **Anything a test changes for the whole process belongs in a process of its own.**
 Process-wide state (environment variables, statics, global flags) leaks into tests running in parallel on other threads.
-*In CurveBook:* edition 2024 makes `std::env::set_var` unsafe and the workspace forbids `unsafe_code`, so tests re-run themselves in a child process with the variable set (see the `CURVEBOOK_FONTS_DIR` check in `crates/text/tests/r10_ui_shaping.rs`). Tests that share a mutable `static` need a shared lock or their own test binary.
+*In CurveBook:* edition 2024 makes `std::env::set_var` unsafe and the workspace forbids `unsafe_code`, so tests re-run themselves in a child process with the variable set (see the `CURVEBOOK_FONTS_DIR` check in `crates/text/tests/text_suite/ui_shaping.rs`). Tests that share a mutable `static` need a shared lock or their own test binary.
 
 **Never release a port and hand its number to someone else.**
 Between dropping a listener and the child binding the port, another test can take it.
