@@ -21,7 +21,7 @@ use curvebook_format::{DirectoryJournalBackend, JOURNAL_FILE_NAME};
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions};
 use curvebook_ui_egui::egui_shell::inspect_bridge::{
-    HybridCoexistenceArbiter, HybridModalSurface, HybridSheetSurface, build_ui_tree_snapshot_from_egui, render_egui_shell_frame,
+    HybridCoexistenceArbiter, HybridModalSurface, build_ui_tree_snapshot_from_egui, render_egui_shell_frame,
 };
 use curvebook_ui_egui::egui_shell::stat_anova_modal::resolve_one_way_anova_banner;
 use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -418,7 +418,6 @@ fn run_egui_case_b_analyze_to_resultsheet(
     driver.click_widget_id("toolbar.analyze")?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::AnalyzeSheet { .. }));
     let d_case_b = HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false);
-    assert_eq!(d_case_b.sheet_surface, HybridSheetSurface::EguiColumnGrid);
     assert_eq!(d_case_b.modal_surface, HybridModalSurface::EguiAnalyzeSheet);
     assert!(d_case_b.blocks_egui_grid);
 
@@ -451,7 +450,7 @@ fn run_egui_case_b_analyze_to_resultsheet(
     let rs_kind = &driver.state().app.document().result_sheet(&rs_id).ok_or("missing created ResultSheet")?.analysis.kind;
     assert!(matches!(rs_kind, AnalysisKind::OneWayAnova(_)), "expected OneWayAnova ResultSheet, got {rs_kind:?}");
     let d_res = HybridCoexistenceArbiter::evaluate(&driver.state().app, false);
-    assert_eq!(d_res.sheet_surface, HybridSheetSurface::EguiStage);
+    assert_eq!(d_res.modal_surface, HybridModalSurface::None);
     Ok(rs_id)
 }
 
@@ -459,9 +458,8 @@ fn run_egui_case_a_anova_modal_and_update(driver: &mut EguiHumanPathDriver<'_, E
     driver.press_key("P", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
     let d_case_a = HybridCoexistenceArbiter::evaluate(&driver.state().app, false);
-    assert_eq!(d_case_a.sheet_surface, HybridSheetSurface::EguiStage);
     assert_eq!(d_case_a.modal_surface, HybridModalSurface::EguiOneWayAnova);
-    assert!(d_case_a.renders_egui_anova_modal);
+    assert!(d_case_a.modal_backdrop_active);
 
     // Outside click/wheel behind egui ANOVA modal must not leak to ResultSheet.
     let dlg_rect = driver.state().dialog_rect_pt.ok_or("missing egui dialog_rect_pt")?;

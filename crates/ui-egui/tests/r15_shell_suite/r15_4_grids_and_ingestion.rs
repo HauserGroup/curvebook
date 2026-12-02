@@ -689,12 +689,12 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
         assert!(commit_import_paste_dialog(&mut bapp).is_err());
     }
 
-    // AUD-08-12: Failed CommitImportWizard rolls back created sheet.
+    // AUD-08-12: Failed import-wizard commit rolls back created sheet.
     let n_before = bapp.document().data_sheets.len();
     (bapp.grid.import_wizard.origin_kind, bapp.grid.import_wizard.target_sheet_id, bapp.grid.import_wizard.raw_clipboard_text) =
         (ImportOriginKind::Clipboard, None, String::new());
     let mut pw = PendingUiIntents::new();
-    pw.push(UiIntent::CommitImportWizard { close_after: true });
+    pw.push(UiIntent::DialogButtonAction { action: String::from("__import_wizard_commit") });
     let _ = pw.commit_if_settled(&mut bapp, false);
     assert_eq!(bapp.document().data_sheets.len(), n_before);
     Ok(())

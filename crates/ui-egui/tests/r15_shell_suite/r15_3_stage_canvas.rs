@@ -1197,14 +1197,10 @@ fn grid_core_arrow_down_nav_zero_1m_clone_fast() -> BoxRes {
     app.sync_views();
 
     let start = Instant::now();
-    let mut intents = PendingUiIntents::new();
     for _ in 0..10 {
-        intents.push(curvebook_ui_egui::egui_shell::UiIntent::GridNavigate {
-            dir: curvebook_ui_egui::grid_view::MoveDirection::Down,
-            extend: false,
-            jump: false,
-        });
-        let _ = intents.commit_if_settled(&mut app, false)?;
+        let outcome =
+            curvebook_ui_egui::grid_view::handle_grid_key_down(&mut app, "ArrowDown", curvebook_ui_egui::interaction::KeyModifiers::default())?;
+        assert!(outcome.handled);
     }
     assert_eq!(app.grid.tool.active.map(|c| c.row), Some(10));
     assert!(start.elapsed().as_secs_f64() < 2.0);

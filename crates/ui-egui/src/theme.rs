@@ -555,7 +555,7 @@ pub fn bundled_font_entries() -> Vec<BundledFontEntry> {
         .collect()
 }
 
-/// Font availability and script-support diagnostics without host filesystem probing (native and WASM safe).
+/// Font availability and script-support diagnostics without host filesystem probing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FontDiagnostics {
     pub bundled_count: usize,

@@ -1,5 +1,5 @@
 //! HiDPI viewport coordinate metrics, keyboard/shortcut/inline-edit dispatch,
-//! inertial pan/zoom state, and in-memory WASM-clean [`VirtualWorkspaceFolder`] (`G6`, `M7`, `QOL-4`, `QOL-5`, `QOL-10`).
+//! inertial pan/zoom state, and in-memory [`VirtualWorkspaceFolder`] (`G6`, `M7`, `QOL-4`, `QOL-5`, `QOL-10`).
 
 use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -375,7 +375,7 @@ fn parse_inline_cell_input(app: &UiApp, text: String) -> Value {
     }
 }
 
-/// In-memory virtual workspace directory abstraction for browser/WASM & sandboxed hosts (`QOL-10`).
+/// In-memory virtual workspace directory abstraction for sandboxed/headless hosts (`QOL-10`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct VirtualWorkspaceFolder {
     pub root_name: String,

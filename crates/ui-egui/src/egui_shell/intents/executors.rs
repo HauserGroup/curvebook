@@ -9,8 +9,7 @@ use super::super::{import_wizard, power_studio};
 use super::{UiIntent, UiIntentOutcome};
 use crate::UiApp;
 use crate::control_io::dispatch_ui_command_as_ui;
-use crate::dialogs_canvas::{ActiveDialog, ActiveInspector, AnalyzeDuplicateChoice, sheet_subcolumn_mode, subcolumn_mode_wire_params};
-use crate::grid_view::ImportOriginKind;
+use crate::dialogs_canvas::{ActiveDialog, sheet_subcolumn_mode, subcolumn_mode_wire_params};
 
 fn finish_engine_intent_side_effects(app: &mut UiApp, command_id: &str, prev_active_id: Option<&SheetId>, select_mode_is_family: bool) {
     if matches!(command_id, "edit.undo" | "edit.redo" | "sheet.select") {
@@ -194,20 +193,6 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             app.focus_widget_id = Some(format!("grid.cell.{}.{}.{}", coord.row, coord.col, coord.subcol));
             Ok(UiIntentOutcome::ShellUpdated)
         }
-        UiIntent::GridNavigate { dir, extend, jump } => {
-            let doc = app.session.document();
-            if let Some(ds) = doc.active_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)) {
-                app.grid.navigate(ds, dir, extend, jump);
-                let cur = app.grid.active_cell_for_sheet(&ds.id).unwrap_or_default();
-                if extend {
-                    app.grid.extend_shift_range(ds, cur);
-                } else {
-                    app.grid.select_single_for_sheet(&ds.id, cur);
-                }
-                app.grid.refresh_selection_stats(doc);
-            }
-            Ok(UiIntentOutcome::ShellUpdated)
-        }
         UiIntent::SetRowTitlesCollapsed { collapsed } => {
             app.grid.row_titles_collapsed_override = Some(collapsed);
             app.egui_views.column_grid.row_titles_collapsed = collapsed;
@@ -316,13 +301,6 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.canvas_dialogs.result_view.report_format = format;
             app.canvas_dialogs.result_view.report_scope = scope;
         }
-        UiIntent::SetActiveInspector { inspector } => {
-            app.canvas_dialogs.active_inspector = inspector;
-            if inspector != ActiveInspector::None {
-                app.nav.inspector_open = true;
-                app.egui_views.trailing_collapsed_rail = false;
-            }
-        }
         UiIntent::OpenGraphInspector { sheet_id, tab, axis, series_index } => {
             crate::control_io::open_graph_inspector_direct(app, sheet_id.as_ref(), tab, axis, series_index)?;
         }
@@ -429,9 +407,6 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.egui_views.launcher_open = open;
             app.nav.welcome.open = open;
         }
-        UiIntent::ResetWorkspace => {
-            app.reset_workspace_layout();
-        }
         UiIntent::SyncLeadingWidth { width_pt } => {
             let clamped = width_pt.clamp_or_lo(LayoutMetrics::CANONICAL.navigator_min_w, LayoutMetrics::CANONICAL.navigator_max_w);
             app.egui_views.leading_width_pt = Some(clamped);
@@ -507,10 +482,6 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
 
 fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
-        UiIntent::CommitDialogAction { action } => {
-            let result = super::super::dialog_actions::execute_dialog_button_action(app, &action)?;
-            Ok(UiIntentOutcome::Ui { command_id: format!("dialog.button:{action}"), result: Some(result) })
-        }
         UiIntent::CloseAllModals => {
             app.import_warnings.panel_open = false;
             app.canvas_dialogs.close_dialog();
@@ -673,7 +644,6 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
         | UiIntent::OpenImportWizard { .. }
         | UiIntent::UpdateImportWizard(_)
         | UiIntent::PasteClipboardIntoImportReshape
-        | UiIntent::CommitImportWizard { .. }
         | UiIntent::CloseImportWizard
         | UiIntent::RequestSpreadsheetImport(_)
         | UiIntent::UpdateImportDataPreview(_)
@@ -696,16 +666,12 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
         | UiIntent::CanvasPaste { .. }
         | UiIntent::PasteImageFromClipboard { .. } => apply_wave4_grid_wizard_intent(app, intent),
         UiIntent::SetAnalyzeQuery { .. }
-        | UiIntent::SelectAnalyzeEntry { .. }
-        | UiIntent::ToggleAnalyzeDataset { .. }
         | UiIntent::SetAnalyzeSelectedDatasets { .. }
         | UiIntent::SetEditParamsDraft { .. }
         | UiIntent::SetEditParamsActiveTab { .. }
-        | UiIntent::SetEditParamsPairedOrMatched { .. }
         | UiIntent::SetEditParamsConfidence { .. }
         | UiIntent::SaveEditParamsAsDefault
         | UiIntent::SelectRetargetSource { .. }
-        | UiIntent::ResolveDuplicateAnalysis { .. }
         | UiIntent::SelectHookConstant { .. }
         | UiIntent::UnlinkHookConstant
         | UiIntent::UpdatePowerWizardState(_)
@@ -961,107 +927,6 @@ fn apply_wave4_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
             }
             Ok(UiIntentOutcome::ShellUpdated)
         }
-        UiIntent::CommitImportWizard { close_after } => {
-            if app.grid.import_wizard.origin_kind == ImportOriginKind::XlsxWorkbook {
-                if !app.grid.import_wizard.xlsx_sheets.is_empty() && app.grid.import_wizard.selected_xlsx_sheet_names().is_empty() {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, "select at least one worksheet before importing the .xlsx workbook"));
-                }
-                let Some(params) = app.grid.import_wizard.build_xlsx_import_params() else {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, "choose an .xlsx file path or load workbook bytes before importing"));
-                };
-                let outcome = app.execute_session_ui_cmd("table.importXlsx", params)?;
-                if close_after {
-                    app.grid.import_wizard.open = false;
-                }
-                return Ok(UiIntentOutcome::Engine { command_id: String::from("table.importXlsx"), outcome });
-            }
-            if matches!(app.grid.import_wizard.origin_kind, ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile)
-                && !app.grid.import_wizard.is_live_link
-                && app.grid.import_wizard.split_by_column.is_some()
-            {
-                let Some(params) = app.grid.import_wizard.build_csv_import_params("Imported Data") else {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, "enter delimited text or a CSV file path before splitting by column"));
-                };
-                let outcome = app.execute_session_ui_cmd("table.importCsv", params)?;
-                if close_after {
-                    app.grid.import_wizard.open = false;
-                }
-                return Ok(UiIntentOutcome::Engine { command_id: String::from("table.importCsv"), outcome });
-            }
-            let doc = app.session.document();
-            let existing_target = app
-                .grid
-                .import_wizard
-                .target_sheet_id
-                .as_ref()
-                .filter(|id| doc.data_sheet(id).is_some())
-                .cloned()
-                .or_else(|| doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()).cloned());
-            let should_create_target = existing_target.is_none()
-                && doc.data_sheets.is_empty()
-                && matches!(app.grid.import_wizard.origin_kind, ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile);
-            if existing_target.is_none() && !should_create_target {
-                return Err(EngineError::with_code(
-                    ErrorCode::Conflict,
-                    "no target data sheet available for import wizard; activate or select a target data sheet first",
-                ));
-            }
-            if should_create_target
-                && app.grid.import_wizard.origin_kind == ImportOriginKind::ExternalDelimitedFile
-                && !app.grid.import_wizard.is_live_link
-                && app.grid.import_wizard.raw_clipboard_text.trim().is_empty()
-                && !app.grid.import_wizard.external_file_path.trim().is_empty()
-            {
-                let Some(params) = app.grid.import_wizard.build_csv_import_params("Imported Data") else {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, "choose a CSV file path before importing"));
-                };
-                let outcome = app.execute_session_ui_cmd("table.importCsv", params)?;
-                if close_after {
-                    app.grid.import_wizard.open = false;
-                }
-                return Ok(UiIntentOutcome::Engine { command_id: String::from("table.importCsv"), outcome });
-            }
-            if let Some(ref target_id) = existing_target
-                && matches!(app.grid.import_wizard.origin_kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet)
-            {
-                let Some(src_id) = app.grid.import_wizard.source_sheet_id.as_ref() else {
-                    return Err(EngineError::with_code(ErrorCode::Conflict, "select a source sheet before committing an internal link or import"));
-                };
-                if src_id == target_id {
-                    return Err(EngineError::with_code(
-                        ErrorCode::Conflict,
-                        format!("cannot link or import sheet `{}` onto itself; choose a different source or target sheet", target_id.as_str()),
-                    ));
-                }
-            }
-            let (command_id, outcome) = app.execute_atomic_group(|a| {
-                let target_id = if let Some(id) = existing_target {
-                    id
-                } else {
-                    let created = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetCreateData(
-                        curvebook_engine::cmd::sheet::CreateDataParams {
-                            kind: Some(String::from("Column")),
-                            title: Some(String::from("Imported Data")),
-                            ..Default::default()
-                        },
-                    ))?;
-                    created
-                        .payload
-                        .get("sheet_id")
-                        .and_then(serde_json::Value::as_str)
-                        .and_then(|s| SheetId::try_new(s).ok())
-                        .or_else(|| a.session.document().data_sheets.last().map(|s| s.id.clone()))
-                        .ok_or_else(|| EngineError::with_code(ErrorCode::Conflict, "failed to create target data sheet for import wizard"))?
-                };
-                let tool_intent = a.grid.import_wizard.build_command_intent(&target_id, Some(a.session.document()));
-                let outcome = a.execute_session_ui_cmd(&tool_intent.command_id, tool_intent.params)?;
-                Ok::<_, EngineError>((tool_intent.command_id, outcome))
-            })?;
-            if close_after {
-                app.grid.import_wizard.open = false;
-            }
-            Ok(UiIntentOutcome::Engine { command_id, outcome })
-        }
         UiIntent::CloseImportWizard => {
             app.grid.import_wizard.open = false;
             Ok(UiIntentOutcome::ShellUpdated)
@@ -1310,21 +1175,6 @@ fn execute_grid_clipboard_paste_with_transpose(
 fn apply_wave4_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::SetAnalyzeQuery { query } => app.canvas_dialogs.analyze.search_query = query,
-        UiIntent::SelectAnalyzeEntry { entry_id, clear_duplicate_prompt } => {
-            app.canvas_dialogs.analyze.selected_entry_id = Some(entry_id);
-            if clear_duplicate_prompt && let ActiveDialog::DuplicateAnalysisPrompt { source_sheet_id, .. } = app.canvas_dialogs.active_dialog.clone()
-            {
-                app.canvas_dialogs.active_dialog = ActiveDialog::AnalyzeSheet { source_sheet_id };
-            }
-        }
-        UiIntent::ToggleAnalyzeDataset { col_index } => {
-            let sel = &mut app.canvas_dialogs.analyze.selected_data_sets;
-            if let Some(pos) = sel.iter().position(|&c| c == col_index) {
-                sel.remove(pos);
-            } else {
-                sel.push(col_index);
-            }
-        }
         UiIntent::SetAnalyzeSelectedDatasets { cols } => {
             app.canvas_dialogs.analyze.selected_data_sets = cols;
         }
@@ -1334,9 +1184,6 @@ fn apply_wave4_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
         }
         UiIntent::SetEditParamsActiveTab { tab } => {
             app.canvas_dialogs.edit_params.active_tab = tab;
-        }
-        UiIntent::SetEditParamsPairedOrMatched { paired } => {
-            app.canvas_dialogs.edit_params.paired_or_matched = paired;
         }
         UiIntent::SetEditParamsConfidence { level } => {
             if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft {
@@ -1379,17 +1226,6 @@ fn apply_wave4_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
         }
         UiIntent::SelectRetargetSource { target_data_sheet_id } => {
             app.canvas_dialogs.change_data.selected_target_id = Some(target_data_sheet_id);
-        }
-        UiIntent::ResolveDuplicateAnalysis { modify_existing_id } => {
-            let choice = match modify_existing_id {
-                Some(id) => AnalyzeDuplicateChoice::ModifyExisting(id),
-                None => AnalyzeDuplicateChoice::CreateNew,
-            };
-            if let Some(tool_intent) = app.canvas_dialogs.analyze.resolve_duplicate_choice(&choice) {
-                let outcome = app.execute_session_ui_cmd(&tool_intent.command_id, tool_intent.params)?;
-                app.canvas_dialogs.close_dialog();
-                return Ok(UiIntentOutcome::Engine { command_id: tool_intent.command_id, outcome });
-            }
         }
         UiIntent::SelectHookConstant { index } => {
             app.canvas_dialogs.hook_picker.selected_index = index;

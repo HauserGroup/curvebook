@@ -1,6 +1,5 @@
-//! Declarative hierarchical 8-menu bar specification shared across `egui::MenuBar`,
-//! native macOS `muda`, and the web chrome adapter (`docs/planning/gui-layout-spec.md` §3.1,
-//! `R15-GUI-34`).
+//! Declarative hierarchical 8-menu bar specification shared across `egui::MenuBar`
+//! and native macOS `muda` (`docs/planning/gui-layout-spec.md` §3.1, `R15-GUI-34`).
 
 use crate::{UiApp, i18n};
 
@@ -410,7 +409,7 @@ fn build_help_menu(app: &UiApp) -> CuratedMenuSection {
 }
 
 /// Build the single curated, hierarchical 8-menu bar (`File`, `Edit`, `View`, `Insert`,
-/// `Data`, `Analyze`, `Graph`, `Help`) shared across all desktop, in-window, and web hosts.
+/// `Data`, `Analyze`, `Graph`, `Help`) shared across native and in-window desktop menus.
 #[must_use]
 pub fn curated_menu_bar(app: &UiApp) -> Vec<CuratedMenuSection> {
     vec![

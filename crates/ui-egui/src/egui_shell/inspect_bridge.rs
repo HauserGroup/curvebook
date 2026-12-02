@@ -55,17 +55,6 @@ use crate::modal_predicates::evaluate_dialog_button_for_app;
 use crate::tr;
 use crate::workspace_nav::ActiveWorkspacePane;
 
-/// Which center-stage sheet backend renders the current frame in `egui` (`R15.5`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HybridSheetSurface {
-    /// Ported `egui` virtualized `Column` `DataSheet` grid.
-    EguiColumnGrid,
-    /// Native `egui` virtualized grid for the remaining 7 `DataSheet` archetypes (`R15.4`).
-    EguiDataGrid,
-    /// Non-grid native `egui` stage (`Welcome`, `PortfolioGallery`, `InfoSheet`, `ResultSheet`, `CanvasViewport`).
-    EguiStage,
-}
-
 /// Which modal surface currently holds focus & `ZLayer::ModalBackdrop` ownership (`R15.2+`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HybridModalSurface {
@@ -213,13 +202,9 @@ pub fn finalize_egui_modal_response<T>(
 /// Arbitration decision resolved once per frame by [`HybridCoexistenceArbiter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HybridCoexistenceDecision {
-    pub sheet_surface: HybridSheetSurface,
     pub modal_surface: HybridModalSurface,
     pub modal_backdrop_active: bool,
     pub blocks_egui_grid: bool,
-    pub renders_egui_column_grid: bool,
-    pub renders_egui_anova_modal: bool,
-    pub renders_egui_about_modal: bool,
 }
 
 /// Pure, stateless arbiter controlling focus ownership, Z-order, and raw-input routing
@@ -227,23 +212,15 @@ pub struct HybridCoexistenceDecision {
 pub struct HybridCoexistenceArbiter;
 
 impl HybridCoexistenceArbiter {
-    /// Classify the active sheet and modal layers for `app` and optional host close modal.
+    /// Classify the active modal layer for `app` and optional host close modal.
     #[must_use]
     pub fn evaluate(app: &UiApp, host_close_dialog_open: bool) -> HybridCoexistenceDecision {
         Self::evaluate_with_views(app, &app.egui_views, host_close_dialog_open)
     }
 
-    /// Classify the active sheet and modal layers using explicit `views` state alongside `app`.
+    /// Classify the active modal layer using explicit `views` state alongside `app`.
     #[must_use]
     pub fn evaluate_with_views(app: &UiApp, views: &EguiShellViewState, host_close_dialog_open: bool) -> HybridCoexistenceDecision {
-        let doc = app.document();
-        let active_ds = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id));
-        let sheet_surface = match active_ds.map(|ds| &ds.archetype) {
-            Some(TableArchetype::Column(_)) => HybridSheetSurface::EguiColumnGrid,
-            Some(_) => HybridSheetSurface::EguiDataGrid,
-            None => HybridSheetSurface::EguiStage,
-        };
-
         let modal_surface = if host_close_dialog_open || views.app_modals.unsaved_changes_open {
             HybridModalSurface::HostUnsavedClose
         } else if views.app_modals.preferences_open {
@@ -267,22 +244,7 @@ impl HybridCoexistenceArbiter {
         let modal_backdrop_active = modal_surface != HybridModalSurface::None;
         let blocks_egui_grid = modal_backdrop_active;
 
-        HybridCoexistenceDecision {
-            sheet_surface,
-            modal_surface,
-            modal_backdrop_active,
-            blocks_egui_grid,
-            renders_egui_column_grid: matches!(sheet_surface, HybridSheetSurface::EguiColumnGrid | HybridSheetSurface::EguiDataGrid),
-            renders_egui_anova_modal: modal_surface == HybridModalSurface::EguiOneWayAnova,
-            renders_egui_about_modal: modal_surface == HybridModalSurface::EguiAbout,
-        }
-    }
-
-    /// Return `true` when `Cmd/Ctrl+Shift+P` is eligible to open `EditAnalysisParameters` on an active `ResultSheet`.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn allows_cmd_t_edit_params(app: &UiApp, decision: &HybridCoexistenceDecision, egui_wants_keyboard: bool) -> bool {
-        !decision.modal_backdrop_active && !egui_wants_keyboard && crate::interaction::resolve_result_sheet_for_shortcut(app, true).is_some()
+        HybridCoexistenceDecision { modal_surface, modal_backdrop_active, blocks_egui_grid }
     }
 }
 

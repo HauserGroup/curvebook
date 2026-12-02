@@ -437,9 +437,8 @@ pub(crate) fn validate_external_url_with_doi(url: &str, concept_doi: Option<&str
 
 /// Injectable platform URL opener used by [`crate::UiApp`] for allowlisted external links.
 ///
-/// Interactive desktop sessions install [`SystemPlatformUrlOpener::live`], interactive browser
-/// sessions install `WebPlatformUrlOpener`, and headless / test sessions keep the default
-/// [`SystemPlatformUrlOpener::guarded`] or install `StubPlatformUrlOpener`.
+/// Interactive desktop sessions install [`SystemPlatformUrlOpener::live`], while headless and
+/// test sessions keep the default [`SystemPlatformUrlOpener::guarded`] or install `StubPlatformUrlOpener`.
 pub trait PlatformUrlOpener: std::fmt::Debug + Send + Sync {
     /// Open an allowlisted CurveBook external URL (feedback chooser, citation DOI, or repository)
     /// in the user's browser.

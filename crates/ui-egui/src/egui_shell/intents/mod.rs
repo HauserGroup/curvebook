@@ -10,12 +10,12 @@ use curvebook_palette::CanvasPreviewFilter;
 use super::{app_modals, transform_modals};
 use crate::UiApp;
 use crate::dialogs_canvas::{
-    ActiveInspector, ApplyStyleFromState, BubblePlotInspectorState, ChangeGraphTypeState, CreateGraphDialogState, DoseResponseXScale,
-    DuplicateChoice, EqualizeScalingDialogState, ExportFigureState, FormatEmbeddedTableDialogState, FormatImageDialogState,
-    FormatSelectedPointsState, PageLayoutComposerState, PairwiseComparisonsState, PrintDialogState, VariableRoleFilter,
+    ApplyStyleFromState, BubblePlotInspectorState, ChangeGraphTypeState, CreateGraphDialogState, DoseResponseXScale, DuplicateChoice,
+    EqualizeScalingDialogState, ExportFigureState, FormatEmbeddedTableDialogState, FormatImageDialogState, FormatSelectedPointsState,
+    PageLayoutComposerState, PairwiseComparisonsState, PrintDialogState, VariableRoleFilter,
 };
 use crate::dialogs_r9::{InsertModelEquationDialogState, RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState};
-use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, ImportReshapeState, MoveDirection};
+use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, ImportReshapeState};
 use crate::import_preview_state::{SpreadsheetImportPreviewState, SpreadsheetImportRequest};
 use crate::power_wizard::PowerWizardState;
 use crate::theme::UiThemeMode;
@@ -128,11 +128,6 @@ pub enum UiIntent {
         sheet_id: Option<SheetId>,
         coord: curvebook_tools::GridCellCoord,
     },
-    GridNavigate {
-        dir: MoveDirection,
-        extend: bool,
-        jump: bool,
-    },
     SetRowTitlesCollapsed {
         collapsed: bool,
     },
@@ -174,9 +169,6 @@ pub enum UiIntent {
         format: String,
         scope: String,
     },
-    SetActiveInspector {
-        inspector: ActiveInspector,
-    },
     OpenGraphInspector {
         sheet_id: Option<SheetId>,
         tab: Option<crate::egui_shell::trailing_studio::GraphStudioTab>,
@@ -215,7 +207,6 @@ pub enum UiIntent {
     SetLauncherOpen {
         open: bool,
     },
-    ResetWorkspace,
     SyncLeadingWidth {
         width_pt: f32,
     },
@@ -253,9 +244,6 @@ pub enum UiIntent {
         coord: curvebook_tools::GridCellCoord,
     },
     ClearBrush,
-    CommitDialogAction {
-        action: String,
-    },
     SetRetargetSelectedDatasets {
         cols: Vec<usize>,
     },
@@ -327,9 +315,6 @@ pub enum UiIntent {
     },
     UpdateImportWizard(Box<ImportPasteWizardState>),
     PasteClipboardIntoImportReshape,
-    CommitImportWizard {
-        close_after: bool,
-    },
     CloseImportWizard,
     /// Unified desktop spreadsheet import request (`R10.38`): host supplies the file chooser only
     /// when `request.needs_file()` is true, otherwise opens preview directly for `request.path`.
@@ -398,13 +383,6 @@ pub enum UiIntent {
     SetAnalyzeQuery {
         query: String,
     },
-    SelectAnalyzeEntry {
-        entry_id: String,
-        clear_duplicate_prompt: bool,
-    },
-    ToggleAnalyzeDataset {
-        col_index: usize,
-    },
     SetAnalyzeSelectedDatasets {
         cols: Vec<usize>,
     },
@@ -414,18 +392,12 @@ pub enum UiIntent {
     SetEditParamsActiveTab {
         tab: String,
     },
-    SetEditParamsPairedOrMatched {
-        paired: bool,
-    },
     SetEditParamsConfidence {
         level: ConfidenceLevel,
     },
     SaveEditParamsAsDefault,
     SelectRetargetSource {
         target_data_sheet_id: SheetId,
-    },
-    ResolveDuplicateAnalysis {
-        modify_existing_id: Option<SheetId>,
     },
     SelectHookConstant {
         index: Option<usize>,

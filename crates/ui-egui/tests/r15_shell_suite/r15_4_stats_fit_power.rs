@@ -601,13 +601,15 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
     let (mut dup_app, dup_sid) = seed_column_app(&[("A", &[1.0, 2.0])], ColumnDesignHint::UnpairedReplicates);
     (dup_app.canvas_dialogs.analyze.source_sheet_id, dup_app.canvas_dialogs.analyze.selected_entry_id) =
         (Some(dup_sid.clone()), Some("stats.descriptive".into()));
+    dup_app.canvas_dialogs.analyze.duplicate_choice = curvebook_ui_egui::dialogs_canvas::DuplicateChoice::ModifyExisting;
+    dup_app.canvas_dialogs.analyze.duplicate_target_id = Some(String::from("nope"));
     dup_app.canvas_dialogs.active_dialog = ActiveDialog::DuplicateAnalysisPrompt {
         source_sheet_id: dup_sid,
         existing_result_ids: vec![SheetId::new("nope")],
         pending_entry_id: "stats.descriptive".into(),
     };
     let mut pdup = PendingUiIntents::new();
-    pdup.push(UiIntent::ResolveDuplicateAnalysis { modify_existing_id: Some(SheetId::new("nope")) });
+    pdup.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     assert!(
         pdup.commit_if_settled(&mut dup_app, false).is_err()
             && matches!(dup_app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. })

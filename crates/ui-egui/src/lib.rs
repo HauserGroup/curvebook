@@ -2001,7 +2001,7 @@ impl UiApp {
         Ok(outcome)
     }
 
-    /// Save the active [`ProjectDocument`] into [`Self::virtual_workspace`] (`QOL-10`, WASM-clean).
+    /// Save the active [`ProjectDocument`] into [`Self::virtual_workspace`] (`QOL-10`, in-memory).
     ///
     /// # Errors
     /// Returns an error string if serialization fails.

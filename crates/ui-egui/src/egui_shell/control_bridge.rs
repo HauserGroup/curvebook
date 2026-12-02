@@ -2,7 +2,7 @@
 //! (`apps/curvebook/src/live_control.rs`) control hosts (`R16.24`).
 //!
 //! Frame settlement, repaint scheduling, TCP/loopback I/O, and channel wakeup remain strictly in
-//! the host (`apps/curvebook`) so `curvebook-ui-egui` stays `wasm32`-clean and zero-idle-repaint
+//! the host (`apps/curvebook`) so `curvebook-ui-egui` stays OS-free and zero-idle-repaint
 //! guarantees (`r17_3_idle_repaint`) hold.
 
 use curvebook_doc::ErrorCode;

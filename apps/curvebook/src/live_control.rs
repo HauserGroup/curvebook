@@ -11,7 +11,7 @@ use curvebook_math::SafeClamp;
 use curvebook_platform::sync::Mutex;
 use curvebook_render::RenderTargetSpec;
 use curvebook_ui_egui::control_io::CONTROL_CLIENT_IDLE_TIMEOUT;
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, GeometryStamp, UiIntentOutcome, control_bridge};
+use curvebook_ui_egui::egui_shell::{GeometryStamp, UiIntentOutcome, control_bridge};
 use curvebook_ui_egui::{
     ControlAuth, ControlPostRequestContext, ControlRequest, ControlResponse, MAX_CONTROL_LINE_BYTES, ScreenshotRegionTarget, UiApp,
     parse_control_request,
@@ -582,11 +582,6 @@ fn should_defer_to_settled_frame(req: &LiveControlRequest) -> bool {
     matches!(parsed.method.as_str(), "ui.inspect" | "ui.screenshot" | "ui.pointer_gesture" | "ui.type_text" | "ui.press_key" | "ui.switch_tab")
 }
 
-#[cfg(test)]
-pub(crate) fn serialized_control_reply_len(id: &serde_json::Value, payload: &serde_json::Value) -> Result<usize, curvebook_engine::EngineError> {
-    control_bridge::serialized_control_reply_len(id, payload)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn finalize_live_screenshot_payload_with_limit(
     request_id: &serde_json::Value,
@@ -609,16 +604,6 @@ pub(crate) fn finalize_live_screenshot_payload_with_limit(
         control_bridge::ScreenshotWireContract::LiveReplyEnvelope { request_id },
         |_, _| Ok(()),
     )
-}
-
-pub(crate) fn normalize_live_switch_tab_params(
-    params: &serde_json::Value,
-) -> Result<(serde_json::Value, Option<usize>), curvebook_engine::EngineError> {
-    control_bridge::normalize_indexed_switch_tab_params(params)
-}
-
-pub(crate) fn find_indexed_tab_widget_in_meta(meta: &FrameInspectMeta, idx: usize) -> Option<&curvebook_ui_egui::egui_shell::FrameInspectNodeMeta> {
-    control_bridge::find_indexed_tab_widget_in_meta(meta, idx)
 }
 
 fn ensure_params_object(params: &mut serde_json::Value) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
@@ -1514,7 +1499,7 @@ impl CurveBookNativeApp {
                 .with_details(serde_json::json!({ "code": "human_path_only_policy" })),
             );
         }
-        let (normalized_params, numeric_tab_index) = match normalize_live_switch_tab_params(&parsed.params) {
+        let (normalized_params, numeric_tab_index) = match control_bridge::normalize_indexed_switch_tab_params(&parsed.params) {
             Ok(pair) => pair,
             Err(err) => return Self::send_live_engine_err_val(deferred.req, parsed.id, err),
         };
@@ -1548,7 +1533,7 @@ impl CurveBookNativeApp {
         }
 
         if let Some(entry) = control_bridge::find_switch_tab_widget_in_meta(&self.inspect_meta, &tab_params.target)
-            .or_else(|| numeric_tab_index.and_then(|idx| find_indexed_tab_widget_in_meta(&self.inspect_meta, idx)))
+            .or_else(|| numeric_tab_index.and_then(|idx| control_bridge::find_indexed_tab_widget_in_meta(&self.inspect_meta, idx)))
         {
             if !entry.enabled {
                 let tab_label = match tab_params.target {
@@ -2061,7 +2046,7 @@ mod tests {
         // Compute exact serialized control reply envelope length with inline data_base64.
         let inline_payload = super::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some(dest), 16 * 1024)
             .expect("inline fits within generous limit");
-        let exact_inline_len = super::serialized_control_reply_len(&req_id, &inline_payload).expect("envelope len");
+        let exact_inline_len = super::control_bridge::serialized_control_reply_len(&req_id, &inline_payload).expect("envelope len");
 
         // 1. At exact reply-envelope length -> inline succeeds with `data_base64` and no `inline_omitted`.
         let at_limit = super::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some(dest), exact_inline_len)
@@ -2081,7 +2066,7 @@ mod tests {
         assert!(fallback.get("omitted_reason").is_none());
 
         // 3. Exact metadata reply-envelope boundary.
-        let exact_meta_len = super::serialized_control_reply_len(&req_id, &fallback).expect("meta envelope len");
+        let exact_meta_len = super::control_bridge::serialized_control_reply_len(&req_id, &fallback).expect("meta envelope len");
         let at_meta_limit =
             super::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some(dest), exact_meta_len)
                 .expect("metadata fits at exact reply envelope length");
@@ -2094,18 +2079,19 @@ mod tests {
 
     #[test]
     fn r16_24_pin_live_indexed_tab_switch_normalization_and_lookup() {
-        let (norm, idx) = super::normalize_live_switch_tab_params(&json!({ "tab": 1 })).expect("numeric tab");
+        let (norm, idx) = super::control_bridge::normalize_indexed_switch_tab_params(&json!({ "tab": 1 })).expect("numeric tab");
         assert_eq!(idx, Some(1));
         assert_eq!(norm["tab"], json!("1"));
 
-        let (norm_str, idx_str) = super::normalize_live_switch_tab_params(&json!({ "tab_id": "2" })).expect("string numeric tab_id");
+        let (norm_str, idx_str) =
+            super::control_bridge::normalize_indexed_switch_tab_params(&json!({ "tab_id": "2" })).expect("string numeric tab_id");
         assert_eq!(idx_str, Some(2));
         assert_eq!(norm_str["tab_id"], json!("2"));
 
-        let neg_err = super::normalize_live_switch_tab_params(&json!({ "tab": -1 })).expect_err("negative index rejected");
+        let neg_err = super::control_bridge::normalize_indexed_switch_tab_params(&json!({ "tab": -1 })).expect_err("negative index rejected");
         assert_eq!(neg_err.code, curvebook_doc::ErrorCode::BadInput);
 
-        let mut meta = super::FrameInspectMeta::default();
+        let mut meta = curvebook_ui_egui::egui_shell::FrameInspectMeta::default();
         let rect = eframe::egui::Rect::from_min_size(eframe::egui::pos2(0.0, 0.0), eframe::egui::vec2(60.0, 20.0));
         for id in ["edit.tab.model", "edit.tab.options", "result.tab.0"] {
             let egui_id = eframe::egui::Id::unique(id);
@@ -2127,8 +2113,8 @@ mod tests {
                 action_rank: None,
             });
         }
-        let hit = super::find_indexed_tab_widget_in_meta(&meta, 1).expect("index 1 in edit.tab.*");
+        let hit = super::control_bridge::find_indexed_tab_widget_in_meta(&meta, 1).expect("index 1 in edit.tab.*");
         assert_eq!(hit.widget_id, "edit.tab.options");
-        assert!(super::find_indexed_tab_widget_in_meta(&meta, 2).is_none());
+        assert!(super::control_bridge::find_indexed_tab_widget_in_meta(&meta, 2).is_none());
     }
 }

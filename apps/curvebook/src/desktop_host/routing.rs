@@ -3,8 +3,7 @@
 //! Desktop command routing, interactive dialog openers, and keyboard shortcut matching.
 //!
 //! Canonical command routing and dialog-opener types live in
-//! [`curvebook_ui_egui::control_io::host_routing`] so desktop and browser hosts share one
-//! source of truth (`R16.24`).
+//! [`curvebook_ui_egui::control_io::host_routing`] (`R16.24`).
 
 pub(super) use curvebook_ui_egui::control_io::host_routing::open_host_dialog as open_desktop_dialog;
 pub use curvebook_ui_egui::control_io::host_routing::{

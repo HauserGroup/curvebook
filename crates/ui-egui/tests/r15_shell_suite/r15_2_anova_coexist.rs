@@ -10,7 +10,7 @@ use curvebook_ui_egui::RenderTargetSpec;
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::driver::BETA_LOCALE_CODES;
 use curvebook_ui_egui::egui_shell::inspect_bridge::{
-    HybridCoexistenceArbiter, HybridModalSurface, HybridSheetSurface, check_accesskit_scrollbar_non_overlap, render_egui_shell_frame,
+    HybridCoexistenceArbiter, HybridModalSurface, check_accesskit_scrollbar_non_overlap, render_egui_shell_frame,
 };
 use curvebook_ui_egui::egui_shell::stat_anova_modal::{AnovaModalEguiState, AnovaModalTab, render_one_way_anova_modal, resolve_one_way_anova_banner};
 use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, Tokens};
@@ -42,15 +42,12 @@ fn egui_analyze_modal_over_column_grid_and_focus_handoff_to_resultsheet() -> Res
     let mut driver = make_shell_driver(app, metrics);
 
     let d0 = HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false);
-    assert_eq!((d0.sheet_surface, d0.modal_surface, d0.blocks_egui_grid), (HybridSheetSurface::EguiColumnGrid, HybridModalSurface::None, false));
+    assert_eq!((d0.modal_surface, d0.blocks_egui_grid), (HybridModalSurface::None, false));
 
     driver.click_widget_id("toolbar.analyze")?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::AnalyzeSheet { .. }));
     let da = HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false);
-    assert_eq!(
-        (da.sheet_surface, da.modal_surface, da.blocks_egui_grid),
-        (HybridSheetSurface::EguiColumnGrid, HybridModalSurface::EguiAnalyzeSheet, true)
-    );
+    assert_eq!((da.modal_surface, da.blocks_egui_grid), (HybridModalSurface::EguiAnalyzeSheet, true));
 
     let outside = egui::pos2(8.0, 120.0);
     assert!(!driver.state().dialog_rect_pt.ok_or("missing dialog_rect")?.contains(outside));
@@ -91,8 +88,8 @@ fn egui_analyze_modal_over_column_grid_and_focus_handoff_to_resultsheet() -> Res
     let rs_id = driver.state().app.document().active_sheet_id.clone().ok_or("expected ResultSheet")?;
     assert!(rs_id != col_id && driver.state().app.document().result_sheet(&rs_id).is_some());
     let dr = HybridCoexistenceArbiter::evaluate(&driver.state().app, false);
-    assert_eq!((dr.sheet_surface, dr.modal_surface), (HybridSheetSurface::EguiStage, HybridModalSurface::None));
-    assert!(HybridCoexistenceArbiter::allows_cmd_t_edit_params(&driver.state().app, &dr, false));
+    assert_eq!((dr.modal_surface, dr.modal_backdrop_active), (HybridModalSurface::None, false));
+    assert!(driver.state().app.is_result_sheet_shortcut_context());
     Ok(())
 }
 
@@ -186,10 +183,7 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> Resu
 
     driver.press_key("P", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
     let da = HybridCoexistenceArbiter::evaluate(&driver.state().app, false);
-    assert_eq!(
-        (da.sheet_surface, da.modal_surface, da.renders_egui_anova_modal),
-        (HybridSheetSurface::EguiStage, HybridModalSurface::EguiOneWayAnova, true)
-    );
+    assert_eq!((da.modal_surface, da.modal_backdrop_active), (HybridModalSurface::EguiOneWayAnova, true));
     let dlg = driver.state_mut().app.inspect_egui_shell_snapshot(metrics, Some("dialog"), true).dialog.ok_or("missing dialog")?;
     assert_eq!(dlg.buttons.iter().find(|b| b.widget_id == "modal.ok").ok_or("missing ok")?.label, "OK");
 

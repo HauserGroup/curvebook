@@ -674,13 +674,6 @@ fn show_resolved_tooltip(
     show_tooltip_for_control_with_mode(&resp, tokens, label, ellipsized, spec, mode)
 }
 
-/// Immediate modal-safe tooltip that resists outer `ScrollArea` hover capture.
-#[allow(dead_code)]
-pub(super) fn attach_always_open_tooltip(ui: &Ui, resp: Response, tip: &str) -> Response {
-    let tokens = Tokens::get(ui.ctx());
-    show_tooltip_with_mode(&resp, &tokens, TooltipSpec::new(tip), TooltipMode::ModalAlwaysOpen)
-}
-
 /// Configuration for [`choice_row`] (checkbox or radio button with elided label).
 pub(super) struct ChoiceRowSpec<'a> {
     pub widget_id: &'a str,
@@ -790,7 +783,6 @@ pub(super) fn choice_row_with_tooltip(
 }
 
 /// Configuration for [`segmented_control`] (`docs/design-language.md` §4).
-#[allow(dead_code)]
 pub(super) struct SegmentedOption<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
@@ -799,7 +791,6 @@ pub(super) struct SegmentedOption<'a> {
 }
 
 /// Render an equal-width segmented control on a shared `surface_recessed` track with `FrameInspectMeta` recording.
-#[allow(dead_code)]
 pub(super) fn segmented_control(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -886,7 +877,6 @@ pub(super) fn segmented_control(
 }
 
 /// Specification for one tab inside [`underline_tab_bar`].
-#[allow(dead_code)]
 pub(super) struct UnderlineTabSpec<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
@@ -894,7 +884,6 @@ pub(super) struct UnderlineTabSpec<'a> {
 }
 
 /// Render borderless full-word underline panel tabs with a `2 pt` bottom accent indicator (`R20.2` / `R20.4`).
-#[allow(dead_code)]
 pub(super) fn underline_tab_bar(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -1656,12 +1645,9 @@ pub(crate) enum ActionMenuAnchor {
     Pointer(Pos2),
 }
 
-/// Optional leading icon glyph or check indicator rendered in an [`action_menu_popup`] row.
+/// Optional leading check indicator rendered in an [`action_menu_popup`] row.
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-pub(crate) enum ActionMenuIcon<'a> {
-    /// Short monochrome glyph painted in the leading icon column.
-    Glyph(&'a str),
+pub(crate) enum ActionMenuIcon {
     /// Checkmark drawn when `true` (always reserves the leading icon column for alignment).
     Check(bool),
 }
@@ -1675,7 +1661,7 @@ pub(crate) struct ActionMenuItem<'a> {
     pub command_id: Option<&'a str>,
     pub value: Option<Value>,
     pub shortcut: Option<&'a str>,
-    pub icon: Option<ActionMenuIcon<'a>>,
+    pub icon: Option<ActionMenuIcon>,
     pub selected: bool,
     pub enabled: bool,
     pub disabled_reason: Option<&'a str>,
@@ -1737,15 +1723,13 @@ impl<'a> ActionMenuItem<'a> {
     }
 
     #[must_use]
-    #[allow(dead_code)]
     pub const fn shortcut(mut self, shortcut: Option<&'a str>) -> Self {
         self.shortcut = shortcut;
         self
     }
 
     #[must_use]
-    #[allow(dead_code)]
-    pub const fn icon(mut self, icon: Option<ActionMenuIcon<'a>>) -> Self {
+    pub const fn icon(mut self, icon: Option<ActionMenuIcon>) -> Self {
         self.icon = icon;
         self
     }
@@ -1769,7 +1753,6 @@ impl<'a> ActionMenuItem<'a> {
     }
 
     #[must_use]
-    #[allow(dead_code)]
     pub const fn tooltip(mut self, tooltip: Option<&'a str>) -> Self {
         self.tooltip = tooltip;
         self
@@ -1850,13 +1833,13 @@ impl<'a> ActionMenuSpec<'a> {
 
 /// Rendered result of [`action_menu_popup`].
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
 pub(crate) struct ActionMenuOutput {
     /// Index into `entries` for the enabled [`ActionMenuEntry::Item`] clicked this frame, if any.
     pub clicked_entry: Option<usize>,
     /// `true` when `Escape` or an outside pointer click dismissed the popup this frame.
     pub dismissed: bool,
     /// Outer rectangle of the rendered popup `Area`.
+    #[cfg(test)]
     pub popup_rect: Rect,
 }
 
@@ -2010,7 +1993,7 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
     }
 }
 
-fn paint_action_menu_icon(ui: &Ui, rect: Rect, icon: ActionMenuIcon<'_>, color: Color32, font_size: f32) {
+fn paint_action_menu_icon(ui: &Ui, rect: Rect, icon: ActionMenuIcon, color: Color32) {
     match icon {
         ActionMenuIcon::Check(true) => {
             let stroke = Stroke::new(1.6, color);
@@ -2021,15 +2004,6 @@ fn paint_action_menu_icon(ui: &Ui, rect: Rect, icon: ActionMenuIcon<'_>, color: 
             ui.painter().line_segment([p1, p2], stroke);
         }
         ActionMenuIcon::Check(false) => {}
-        ActionMenuIcon::Glyph(glyph) if !glyph.is_empty() => {
-            let g = ui.painter().layout_no_wrap(glyph.to_owned(), FontId::proportional(font_size), color);
-            ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(
-                Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
-                g,
-                color,
-            );
-        }
-        ActionMenuIcon::Glyph(_) => {}
     }
 }
 
@@ -2084,7 +2058,7 @@ fn render_action_menu_item_row(
     {
         let icon_side = m.space_xl;
         let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + m.space_md, rect.center().y - icon_side * 0.5), Vec2::new(icon_side, icon_side));
-        paint_action_menu_icon(ui, icon_rect, icon, fg, layout.font_size);
+        paint_action_menu_icon(ui, icon_rect, icon, fg);
     }
 
     let row_sc_col = if let Some(sc) = item.shortcut
@@ -2294,7 +2268,12 @@ pub(crate) fn action_menu_popup(
             }),
         };
 
-    ActionMenuOutput { clicked_entry, dismissed: esc_pressed || outside_clicked, popup_rect }
+    ActionMenuOutput {
+        clicked_entry,
+        dismissed: esc_pressed || outside_clicked,
+        #[cfg(test)]
+        popup_rect,
+    }
 }
 
 /// Configuration for [`link_button`] (canonical borderless clickable text link, `R20.14`).

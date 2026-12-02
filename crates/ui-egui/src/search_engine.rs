@@ -1,7 +1,7 @@
 //! Unified Search & Auto-Suggest Engine for CurveBook (`Cmd/Ctrl+K` Command Palette & Navigator
 //! Quick Jump).
 //!
-//! Indexes five live sources in a single deterministic, `wasm32`-clean pass:
+//! Indexes five live sources in a single deterministic, OS-free pass:
 //! - Project sheets across all 5 folders (`Data`, `Info`, `Results`, `Graphs`, `Layouts`)
 //! - Scientific analyses (`ANALYSIS_CATALOG`)
 //! - Built-in nonlinear fit equations (`curvebook_fit::list_builtin_equations`, cached via `OnceLock`)
