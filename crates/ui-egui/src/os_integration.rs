@@ -2,19 +2,15 @@
 //! pasteboard / print-spooler integration (`docs/evidence/platforms.md` `G10`, `G11`, `G13`).
 
 use curvebook_math::SafeClamp;
-#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use curvebook_chart::ChartScene;
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_doc::MAX_IMAGE_ASSET_BYTES;
 use curvebook_doc::{CURVEBOOK_CITATION, DataSheet, SheetCellRange, SheetId, SoftwareCitation};
 use curvebook_engine::Session;
 use curvebook_format::{CsvOptions, export_datasheet_to_csv, format_cell_token, write_delimited_records};
 use curvebook_pdf::{PdfExportOptions, render_pdf};
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_platform::PlatformError;
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_platform::process::{DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_WALL_TIMEOUT, ProcessCommand, ProcessOutput};
 use curvebook_render::{RenderTargetSpec, TiffCompression, encode_emf, encode_png, encode_tiff, render_scene};
 use curvebook_svg::{SvgExportOptions, render_svg};
@@ -177,7 +173,6 @@ impl OsAdapterStatus {
         }
     }
 
-    #[cfg(any(not(target_arch = "wasm32"), test, feature = "test-support"))]
     fn submitted(backend: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
             available: true,
@@ -189,19 +184,16 @@ impl OsAdapterStatus {
         }
     }
 
-    #[cfg(any(not(target_arch = "wasm32"), test, feature = "test-support"))]
     fn with_text(mut self, text: Option<String>) -> Self {
         self.text = text;
         self
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn with_job_id(mut self, job_id: Option<String>) -> Self {
         self.job_id = job_id;
         self
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn read_ok(backend: impl Into<String>, detail: impl Into<String>, text: Option<String>) -> Self {
         Self { available: true, availability: OsAdapterAvailability::Read, backend: backend.into(), detail: detail.into(), text, job_id: None }
     }
@@ -249,51 +241,19 @@ pub struct SystemPlatformClipboardAdapter;
 
 impl PlatformClipboardAdapter for SystemPlatformClipboardAdapter {
     fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            write_os_pasteboard(text)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = text;
-            Ok(OsAdapterStatus::unavailable("wasm-pasteboard", "browser clipboard requires host DOM bridge"))
-        }
+        write_os_pasteboard(text)
     }
 
     fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            write_os_clipboard_bundle(bundle)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if bundle.available_flavors().is_empty() {
-                return Err(String::from("cannot write empty clipboard bundle to pasteboard"));
-            }
-            Ok(OsAdapterStatus::unavailable("wasm-pasteboard", "browser clipboard requires host DOM bridge"))
-        }
+        write_os_clipboard_bundle(bundle)
     }
 
     fn read_text(&self) -> Result<OsAdapterStatus, String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            read_os_pasteboard()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            Ok(OsAdapterStatus::unavailable("wasm-pasteboard", "browser clipboard read requires host DOM bridge"))
-        }
+        read_os_pasteboard()
     }
 
     fn read_image_bytes(&self) -> Result<Option<Vec<u8>>, String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            read_os_clipboard_image_bytes()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            Ok(None)
-        }
+        read_os_clipboard_image_bytes()
     }
 }
 
@@ -707,7 +667,7 @@ impl PlatformFileDialogAdapter for StubPlatformFileDialogAdapter {
     }
 }
 
-#[cfg(any(all(not(target_arch = "wasm32"), target_os = "windows"), all(not(target_arch = "wasm32"), test)))]
+#[cfg(any(target_os = "windows", test))]
 fn build_windows_url_opener_candidate(stage_dir: &std::path::Path) -> Result<OsCommandCandidate, String> {
     const PS_OPEN_URL: &str =
         "$url = [Console]::In.ReadToEnd().Trim()\nif (-not [string]::IsNullOrWhiteSpace($url)) { Start-Process -FilePath $url }\n";
@@ -731,7 +691,6 @@ fn build_windows_url_opener_candidate(stage_dir: &std::path::Path) -> Result<OsC
 ///
 /// # Errors
 /// Returns an error if `url` fails allowlist validation or if spawning the host launcher fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn open_github_issue_url(url: &str, allow_live_launch: bool) -> Result<OsAdapterStatus, String> {
     validate_github_issue_url(url)?;
     open_allowlisted_external_url(url, allow_live_launch)
@@ -742,7 +701,6 @@ pub fn open_github_issue_url(url: &str, allow_live_launch: bool) -> Result<OsAda
 ///
 /// # Errors
 /// Returns an error if `url` fails allowlist validation or if spawning the host launcher fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn open_allowlisted_external_url(url: &str, allow_live_launch: bool) -> Result<OsAdapterStatus, String> {
     validate_external_url(url)?;
     if !allow_live_launch && std::env::var_os("CURVEBOOK_ALLOW_OS_GUI_DIALOG").is_none() {
@@ -770,35 +728,12 @@ pub fn open_allowlisted_external_url(url: &str, allow_live_launch: bool) -> Resu
     }
 }
 
-/// Validate `url` on `wasm32` targets; browser tabs are opened via `WebPlatformUrlOpener`
-/// installed by `curvebook-web`.
-///
-/// # Errors
-/// Returns an error if `url` fails allowlist validation.
-#[cfg(target_arch = "wasm32")]
-pub fn open_github_issue_url(url: &str, _allow_live_launch: bool) -> Result<OsAdapterStatus, String> {
-    validate_github_issue_url(url)?;
-    Ok(OsAdapterStatus::unavailable("wasm-browser", "no browser window opener installed; open the GitHub feedback URL manually"))
-}
-
-/// Validate `url` against [`validate_external_url`] on `wasm32` targets.
-///
-/// # Errors
-/// Returns an error if `url` fails allowlist validation.
-#[cfg(target_arch = "wasm32")]
-pub fn open_allowlisted_external_url(url: &str, _allow_live_launch: bool) -> Result<OsAdapterStatus, String> {
-    validate_external_url(url)?;
-    Ok(OsAdapterStatus::unavailable("wasm-browser", "no browser window opener installed; open the URL manually"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 struct OsCommandCandidate {
     program: String,
     args: Vec<String>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl OsCommandCandidate {
     fn new(program: impl Into<String>, args: &[&str]) -> Self {
         Self { program: program.into(), args: args.iter().map(|&s| s.to_owned()).collect() }
@@ -814,7 +749,6 @@ impl OsCommandCandidate {
 ///
 /// # Errors
 /// Returns a structured error string if spawning or executing an available clipboard adapter fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_os_pasteboard(text: &str) -> Result<OsAdapterStatus, String> {
     let candidates = os_pasteboard_write_candidates();
     if candidates.is_empty() {
@@ -878,16 +812,12 @@ pub fn build_cf_html_payload(html_fragment: &str) -> String {
     format!("{header}{body_html}")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 static STAGE_DIR_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_STAGE_DIR_CREATE_ATTEMPTS: usize = 32;
 
-#[cfg(not(target_arch = "wasm32"))]
 const STALE_PREVIEW_MAX_AGE_SECS: u64 = 3600;
 
-#[cfg(not(target_arch = "wasm32"))]
 fn stage_dir_nonce(seq: u64) -> u64 {
     let time_ns =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0_u64, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
@@ -901,7 +831,6 @@ fn stage_dir_nonce(seq: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn cleanup_stale_stage_dirs(base: &std::path::Path, prefix: &str) {
     let full_prefix = format!("curvebook-{prefix}-");
     let Ok(entries) = std::fs::read_dir(base) else {
@@ -932,13 +861,11 @@ fn cleanup_stale_stage_dirs(base: &std::path::Path, prefix: &str) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct StageDirGuard {
     path: std::path::PathBuf,
     disarmed: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl StageDirGuard {
     fn create(prefix: &str) -> Result<Self, String> {
         let base = std::env::temp_dir();
@@ -996,7 +923,6 @@ impl StageDirGuard {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Drop for StageDirGuard {
     fn drop(&mut self) {
         if !self.disarmed {
@@ -1012,7 +938,6 @@ impl Drop for StageDirGuard {
 ///
 /// # Errors
 /// Returns an error if `bundle` has no populated flavors or writing to the OS pasteboard fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_os_clipboard_bundle(bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
     let flavors = bundle.available_flavors();
     if flavors.is_empty() {
@@ -1198,7 +1123,7 @@ Write-Output $wrote
     ))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), all(unix, not(target_os = "macos"))))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, _flavors: &[&str]) -> Result<OsAdapterStatus, String> {
     if os_pasteboard_write_candidates().is_empty() {
         return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
@@ -1233,7 +1158,7 @@ fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, _flavors: &[&str
     ))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "windows")))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn stage_optional_file(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> Result<String, String> {
     if bytes.is_empty() {
         return Ok(String::new());
@@ -1247,7 +1172,6 @@ fn stage_optional_file(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> R
 ///
 /// # Errors
 /// Returns a descriptive error string when the clipboard lacks PDF data or the host OS backend is unavailable.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_os_clipboard_pdf_bytes() -> Result<Vec<u8>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -1315,17 +1239,11 @@ function run(argv) {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn read_os_clipboard_pdf_bytes() -> Result<Vec<u8>, String> {
-    Err(String::from("OS clipboard PDF read is unavailable in wasm32 builds"))
-}
-
 /// Read PNG, JPEG, or TIFF raster image bytes from the host OS clipboard when available (`WF-57`).
 ///
 /// # Errors
 /// Returns a descriptive error string only when a host clipboard backend errors unexpectedly;
 /// returns `Ok(None)` when the clipboard holds no raster image or no display session is active.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_os_clipboard_image_bytes() -> Result<Option<Vec<u8>>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -1412,7 +1330,6 @@ function run(argv) {
 ///
 /// # Errors
 /// Returns a descriptive error string if the OS clipboard adapter is unavailable or holds no UTF-8 text.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_os_clipboard_text() -> Result<String, String> {
     let status = read_os_pasteboard()?;
     if status.availability != OsAdapterAvailability::Read {
@@ -1421,16 +1338,11 @@ pub fn read_os_clipboard_text() -> Result<String, String> {
     status.text.ok_or_else(|| String::from("OS clipboard returned no UTF-8 text payload"))
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn read_os_clipboard_text() -> Result<String, String> {
-    Err(String::from("OS clipboard text read is unavailable in wasm32 builds"))
-}
-
 /// Discover configured OS print queue names (`lpstat -a` on Unix/macOS, `Get-Printer` on Windows),
 /// returning an empty `Vec` gracefully when no spooler is available.
 #[must_use]
 pub fn discover_os_printers() -> Vec<String> {
-    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[cfg(unix)]
     {
         let bounds =
             ProcessBounds { wall_timeout: Duration::from_secs(3), idle_timeout: Duration::from_secs(2), max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES };
@@ -1446,7 +1358,7 @@ pub fn discover_os_printers() -> Vec<String> {
         }
         Vec::new()
     }
-    #[cfg(all(not(target_arch = "wasm32"), target_os = "windows"))]
+    #[cfg(target_os = "windows")]
     {
         let bounds =
             ProcessBounds { wall_timeout: Duration::from_secs(4), idle_timeout: Duration::from_secs(3), max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES };
@@ -1457,13 +1369,9 @@ pub fn discover_os_printers() -> Vec<String> {
         }
         Vec::new()
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        Vec::new()
-    }
 }
 
-#[cfg(any(all(not(target_arch = "wasm32"), unix), test))]
+#[cfg(any(unix, test))]
 fn parse_lpstat_printers(stdout: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in stdout.lines() {
@@ -1485,7 +1393,7 @@ fn parse_lpstat_printers(stdout: &str) -> Vec<String> {
     out
 }
 
-#[cfg(any(all(not(target_arch = "wasm32"), target_os = "windows"), test))]
+#[cfg(any(target_os = "windows", test))]
 fn parse_windows_printers(stdout: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in stdout.lines() {
@@ -1497,7 +1405,6 @@ fn parse_windows_printers(stdout: &str) -> Vec<String> {
     out
 }
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
 fn validate_printer_name_value(name: &str) -> Result<&str, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -1573,7 +1480,6 @@ pub fn sanitize_filename_stem(raw: &str, separator: char, max_chars: usize, fall
     }
 }
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
 fn sanitize_print_title(raw: &str) -> String {
     sanitize_filename_stem(raw, '-', 64, "curvebook-print")
 }
@@ -1583,12 +1489,11 @@ fn sanitize_print_title(raw: &str) -> String {
 ///
 /// # Errors
 /// Returns an error if `spool` does not contain a valid `%PDF-` payload or if atomic staging fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn open_os_print_preview_dialog(spool: &crate::PrintSpoolOutput) -> Result<OsAdapterStatus, String> {
     open_os_print_preview_dialog_titled(spool, "curvebook-print")
 }
 
-#[cfg(any(all(not(target_arch = "wasm32"), target_os = "windows"), all(not(target_arch = "wasm32"), test)))]
+#[cfg(any(target_os = "windows", test))]
 fn build_windows_preview_candidate(stage_dir: &std::path::Path, pdf_path: &std::path::Path) -> Result<OsCommandCandidate, String> {
     const PS_OPEN_PREVIEW: &str = "param([Parameter(Mandatory=$true)][string]$PdfPath)\nStart-Process -FilePath $PdfPath\n";
     let ps1_path = stage_dir.join("open_preview.ps1");
@@ -1613,7 +1518,6 @@ fn build_windows_preview_candidate(stage_dir: &std::path::Path, pdf_path: &std::
 ///
 /// # Errors
 /// Returns an error if `spool` does not contain a valid `%PDF-` payload or if atomic staging fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn open_os_print_preview_dialog_titled(spool: &crate::PrintSpoolOutput, title: &str) -> Result<OsAdapterStatus, String> {
     if !spool.pdf_bytes.starts_with(b"%PDF-") {
         return Err(String::from("print preview payload must start with `%PDF-` signature"));
@@ -1660,16 +1564,6 @@ pub fn open_os_print_preview_dialog_titled(spool: &crate::PrintSpoolOutput, titl
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn open_os_print_preview_dialog(_spool: &crate::PrintSpoolOutput) -> Result<OsAdapterStatus, String> {
-    Ok(OsAdapterStatus::unavailable("wasm-print-preview", "OS print preview is unavailable in wasm32 builds"))
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn open_os_print_preview_dialog_titled(_spool: &crate::PrintSpoolOutput, _title: &str) -> Result<OsAdapterStatus, String> {
-    Ok(OsAdapterStatus::unavailable("wasm-print-preview", "OS print preview is unavailable in wasm32 builds"))
-}
-
 /// Read UTF-8 text from the host OS clipboard using platform tools (`pbpaste` on macOS,
 /// `wl-paste`/`xclip` on Linux, `powershell Get-Clipboard` on Windows).
 ///
@@ -1680,7 +1574,6 @@ pub fn open_os_print_preview_dialog_titled(_spool: &crate::PrintSpoolOutput, _ti
 /// # Errors
 /// Returns a structured error string if an available clipboard adapter fails or returns non-UTF-8
 /// output.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_os_pasteboard() -> Result<OsAdapterStatus, String> {
     let candidates = os_pasteboard_read_candidates();
     if candidates.is_empty() {
@@ -1699,7 +1592,6 @@ pub fn read_os_pasteboard() -> Result<OsAdapterStatus, String> {
 /// # Errors
 /// Returns a structured error string if `spool.pdf_bytes` is not a valid PDF payload, `printer` is
 /// invalid, or an available print-spool binary rejects the job.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn submit_os_print_job(spool: &crate::PrintSpoolOutput, printer: Option<&str>) -> Result<OsAdapterStatus, String> {
     submit_os_print_job_with_copies(spool, printer, 1)
 }
@@ -1710,7 +1602,6 @@ pub fn submit_os_print_job(spool: &crate::PrintSpoolOutput, printer: Option<&str
 /// # Errors
 /// Returns a structured error string if `spool.pdf_bytes` is not a valid PDF payload, `printer` is
 /// invalid, or an available print-spool binary rejects the job.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn submit_os_print_job_with_copies(spool: &crate::PrintSpoolOutput, printer: Option<&str>, copies: u16) -> Result<OsAdapterStatus, String> {
     submit_os_print_pdf_bytes_with_copies(&spool.pdf_bytes, printer, copies)
 }
@@ -1720,7 +1611,6 @@ pub fn submit_os_print_job_with_copies(spool: &crate::PrintSpoolOutput, printer:
 /// # Errors
 /// Returns a structured error string if `pdf_bytes` is not a valid PDF payload, `printer` is
 /// invalid, or an available print-spool binary fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn submit_os_print_pdf_bytes(pdf_bytes: &[u8], printer: Option<&str>) -> Result<OsAdapterStatus, String> {
     submit_os_print_pdf_bytes_with_copies(pdf_bytes, printer, 1)
 }
@@ -1731,14 +1621,12 @@ pub fn submit_os_print_pdf_bytes(pdf_bytes: &[u8], printer: Option<&str>) -> Res
 /// # Errors
 /// Returns a structured error string if `pdf_bytes` is not a valid PDF payload, `printer` is
 /// invalid, or an available print-spool binary fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn submit_os_print_pdf_bytes_with_copies(pdf_bytes: &[u8], printer: Option<&str>, copies: u16) -> Result<OsAdapterStatus, String> {
     let clean_printer = validate_printer_name(printer)?;
     let candidates = os_print_candidates(clean_printer, copies.clamp_or_lo(1, 999));
     submit_os_print_bytes_with(&candidates, pdf_bytes)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn validate_printer_name(printer: Option<&str>) -> Result<Option<&str>, String> {
     let Some(raw) = printer else {
         return Ok(None);
@@ -1746,7 +1634,7 @@ fn validate_printer_name(printer: Option<&str>) -> Result<Option<&str>, String> 
     validate_printer_name_value(raw).map(Some)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 fn write_os_clipboard_bundle_with(
     candidates: &[OsCommandCandidate],
     bundle: &ClipboardBundle,
@@ -1767,7 +1655,6 @@ fn write_os_clipboard_bundle_with(
     Ok(status)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn run_first_available_candidate(
     candidates: &[OsCommandCandidate],
     stdin_bytes: Option<&[u8]>,
@@ -1790,7 +1677,6 @@ fn run_first_available_candidate(
     Ok(OsAdapterStatus::unavailable(missing.join("/"), missing_detail))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn write_os_pasteboard_with(candidates: &[OsCommandCandidate], text: &str) -> Result<OsAdapterStatus, String> {
     run_first_available_candidate(candidates, Some(text.as_bytes()), false, "no OS clipboard adapter binary found on PATH", |candidate, output| {
         let detail = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -1799,7 +1685,6 @@ fn write_os_pasteboard_with(candidates: &[OsCommandCandidate], text: &str) -> Re
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_os_pasteboard_with(candidates: &[OsCommandCandidate]) -> Result<OsAdapterStatus, String> {
     run_first_available_candidate(candidates, None, true, "no OS clipboard adapter binary found on PATH", |candidate, output| {
         let text = String::from_utf8(output.stdout).map_err(|err| format!("OS pasteboard returned non-UTF-8 text: {err}"))?;
@@ -1808,7 +1693,6 @@ fn read_os_pasteboard_with(candidates: &[OsCommandCandidate]) -> Result<OsAdapte
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn submit_os_print_bytes_with(candidates: &[OsCommandCandidate], pdf_bytes: &[u8]) -> Result<OsAdapterStatus, String> {
     if !pdf_bytes.starts_with(b"%PDF-") {
         return Err(String::from("print spool payload must start with `%PDF-` signature"));
@@ -1821,7 +1705,6 @@ fn submit_os_print_bytes_with(candidates: &[OsCommandCandidate], pdf_bytes: &[u8
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ProcessBounds {
     wall_timeout: Duration,
@@ -1829,21 +1712,18 @@ struct ProcessBounds {
     max_output_bytes: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Default for ProcessBounds {
     fn default() -> Self {
         Self { wall_timeout: DEFAULT_WALL_TIMEOUT, idle_timeout: DEFAULT_IDLE_TIMEOUT, max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES }
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CandidateOutcome {
     NotFound,
     Completed(ProcessOutput),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn spawn_candidate_with_stdin(candidate: &OsCommandCandidate, stdin_bytes: Option<&[u8]>) -> Result<Option<ProcessOutput>, String> {
     match run_candidate(candidate, stdin_bytes, ProcessBounds::default())? {
         CandidateOutcome::NotFound => Ok(None),
@@ -1851,7 +1731,6 @@ fn spawn_candidate_with_stdin(candidate: &OsCommandCandidate, stdin_bytes: Optio
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn spawn_candidate_discard_output(candidate: &OsCommandCandidate, stdin_bytes: Option<&[u8]>) -> Result<Option<ProcessOutput>, String> {
     match run_candidate_with_stdio(candidate, stdin_bytes, ProcessBounds::default(), false)? {
         CandidateOutcome::NotFound => Ok(None),
@@ -1859,12 +1738,10 @@ fn spawn_candidate_discard_output(candidate: &OsCommandCandidate, stdin_bytes: O
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn run_candidate(candidate: &OsCommandCandidate, stdin_bytes: Option<&[u8]>, bounds: ProcessBounds) -> Result<CandidateOutcome, String> {
     run_candidate_with_stdio(candidate, stdin_bytes, bounds, true)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn run_candidate_with_stdio(
     candidate: &OsCommandCandidate,
     stdin_bytes: Option<&[u8]>,
@@ -1907,7 +1784,6 @@ fn run_candidate_with_stdio(
     Ok(CandidateOutcome::Completed(output))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn os_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
     #[cfg(target_os = "macos")]
     {
@@ -1933,7 +1809,6 @@ fn os_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn os_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
     #[cfg(target_os = "macos")]
     {
@@ -1956,7 +1831,6 @@ fn os_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn os_print_candidates(printer: Option<&str>, copies: u16) -> Vec<OsCommandCandidate> {
     let clamped_copies = copies.clamp_or_lo(1, 999);
     let copies_str = clamped_copies.to_string();
@@ -1993,7 +1867,7 @@ fn os_print_candidates(printer: Option<&str>, copies: u16) -> Vec<OsCommandCandi
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), all(unix, not(target_os = "macos"))))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn has_nonempty_env(key: &str) -> bool {
     std::env::var_os(key).is_some_and(|v| !v.is_empty())
 }
@@ -2135,7 +2009,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[cfg(unix)]
     #[test]
     fn os_command_enforces_timeouts_and_output_caps() {
         use std::time::Duration;
@@ -2234,7 +2108,7 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
         }
     }
 
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[cfg(unix)]
     #[test]
     fn r1_s11_08_write_os_pasteboard_with_does_not_wait_on_backgrounded_child_stdio() -> Result<(), String> {
         let candidates =
@@ -2251,7 +2125,6 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn r2_s10_11_12_stage_dir_guard_and_windows_ps1_preview_launcher() -> Result<(), String> {
         let root = std::env::temp_dir().join(format!("curvebook-r2s10-test-{}", std::process::id()));
@@ -2364,7 +2237,6 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
             assert!(!guarded_status.detail.contains("Markdown"));
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
         {
             let root = std::env::temp_dir().join(format!("curvebook-url-ps1-test-{}", std::process::id()));
             std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
@@ -2380,7 +2252,6 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn os_print_candidates_forward_copies_and_empty_clipboard_fallback_is_unavailable() -> Result<(), String> {
         // AUD-07-12: copy count > 1 adds `-n <copies>` to lp and `-# <copies>` to lpr, clamped to 1..=999.

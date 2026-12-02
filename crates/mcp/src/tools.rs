@@ -3,19 +3,16 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{CiBound, ErrorCode, ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultTab, SheetId, SheetSection};
 use curvebook_engine::cmd::{Caller, CommandGroup, Effects, registry};
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_engine::services::command_step_writes_filesystem;
 use curvebook_engine::services::{BatchCommandStep, inspect_project_summary, inspect_sheet_detail};
 use curvebook_engine::{CommandOutcome, EngineError, ExternalPathPolicy, Session};
 use curvebook_platform::sync::{LockError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_platform::{PlatformError, WorkdirGuard};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -26,7 +23,6 @@ use crate::gui_tools;
 use crate::toolsets::{self, ToolAnnotations, command_id_to_mcp_tool_name, command_spec_to_tool_definition, group_enum_json, parse_command_group};
 use crate::ui_catalog::UI_COMMANDS;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use live_control::MAX_CONTROL_RESPONSE_BYTES;
 
 const MAX_BATCH_COMMANDS: usize = 1_000;
@@ -181,19 +177,14 @@ pub trait GuiSessionHost {
     fn sync_after_session_mutation(&mut self) {}
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 type LiveControlHandler = Box<dyn FnMut(&str, Value) -> Result<Value, String> + Send>;
 
 /// Stateful execution context shared across requests on an MCP server connection.
 pub struct McpServerState {
     pub(crate) session: Session,
-    #[cfg(not(target_arch = "wasm32"))]
     control_port: Option<u16>,
-    #[cfg(not(target_arch = "wasm32"))]
     control_token: Option<String>,
-    #[cfg(not(target_arch = "wasm32"))]
     control_handler: Option<LiveControlHandler>,
-    #[cfg(not(target_arch = "wasm32"))]
     workdir_guard: Option<WorkdirGuard>,
     gui_host: Option<Box<dyn GuiSessionHost>>,
     gui_toolset_enabled: bool,
@@ -210,7 +201,6 @@ impl fmt::Debug for McpServerState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut s = f.debug_struct("McpServerState");
         s.field("session", &self.session);
-        #[cfg(not(target_arch = "wasm32"))]
         s.field("control_port", &self.control_port)
             .field("has_control_token", &self.control_token.is_some())
             .field("has_control_handler", &self.control_handler.is_some())
@@ -243,17 +233,12 @@ impl McpServerState {
     /// Wrap an existing headless [`Session`].
     #[must_use]
     pub fn from_session(session: Session) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
         let workdir_guard = session.path_policy().workdir_guard().cloned();
         Self {
             session,
-            #[cfg(not(target_arch = "wasm32"))]
             control_port: None,
-            #[cfg(not(target_arch = "wasm32"))]
             control_token: None,
-            #[cfg(not(target_arch = "wasm32"))]
             control_handler: None,
-            #[cfg(not(target_arch = "wasm32"))]
             workdir_guard,
             gui_host: None,
             gui_toolset_enabled: false,
@@ -272,7 +257,6 @@ impl McpServerState {
     ///
     /// Live-attached server states cannot subsequently enable `--workdir` confinement because
     /// `--workdir` cannot confine file operations inside the external desktop host process.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_control_port(port: u16) -> Result<Self, String> {
         if port == 0 {
             return Err(String::from("control port must be in 1..=65535"));
@@ -284,7 +268,6 @@ impl McpServerState {
 
     /// Attach an in-process JSON-lines control dispatcher for sandboxed integration tests.
     #[doc(hidden)]
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_control_handler<F>(mut self, handler: F) -> Self
     where
         F: FnMut(&str, Value) -> Result<Value, String> + Send + 'static,
@@ -297,7 +280,6 @@ impl McpServerState {
     ///
     /// Confined server states cannot subsequently attach a live `control_port` because `--workdir`
     /// cannot confine file operations inside an external desktop host process.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_workdir(workdir: &Path) -> Result<Self, PlatformError> {
         let guard = WorkdirGuard::new(workdir)?;
         let session = Session::new().with_path_policy(ExternalPathPolicy::from_guard(guard));
@@ -318,7 +300,6 @@ impl McpServerState {
     /// Returns [`PlatformError::InvalidPath`] when a live desktop `control_port` is configured,
     /// because `--workdir` cannot confine file operations executed inside a live-attached desktop
     /// host process.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_workdir(&mut self, workdir: Option<&Path>) -> Result<(), PlatformError> {
         if workdir.is_some() && self.control_port.is_some() {
             return Err(PlatformError::InvalidPath {
@@ -348,14 +329,12 @@ impl McpServerState {
     }
 
     pub(crate) fn effective_path_policy(&self) -> ExternalPathPolicy {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(guard) = self.workdir_guard.as_ref() {
             return ExternalPathPolicy::from_guard(guard.clone());
         }
         if *self.session().path_policy() == ExternalPathPolicy::RejectExternal || *self.session.path_policy() == ExternalPathPolicy::RejectExternal {
             return ExternalPathPolicy::RejectExternal;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let ExternalPathPolicy::Workdir(guard) = self.session().path_policy() {
             return ExternalPathPolicy::from_guard(guard.clone());
         }
@@ -405,7 +384,6 @@ impl McpServerState {
     }
 
     /// Active [`WorkdirGuard`] confinement root, when configured.
-    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn workdir_guard(&self) -> Option<&WorkdirGuard> {
         self.workdir_guard.as_ref()
@@ -434,17 +412,9 @@ impl McpServerState {
     }
 
     /// Configured live desktop control port on `127.0.0.1`, if attached.
-    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn control_port(&self) -> Option<u16> {
         self.control_port
-    }
-
-    /// Live desktop attach is unavailable on `wasm32`.
-    #[cfg(target_arch = "wasm32")]
-    #[must_use]
-    pub fn control_port(&self) -> Option<u16> {
-        None
     }
 
     /// Attach or detach a live desktop control port on `127.0.0.1`.
@@ -452,7 +422,6 @@ impl McpServerState {
     /// Rejects port `0` and rejects attaching a live `control_port` when `--workdir` confinement
     /// is configured, because `--workdir` cannot confine file operations executed inside a
     /// live-attached desktop host process.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_control_port(&mut self, port: Option<u16>) -> Result<(), String> {
         if port == Some(0) {
             return Err(String::from("control port must be in 1..=65535"));
@@ -467,27 +436,23 @@ impl McpServerState {
     }
 
     /// Explicit authentication token configured for live `--control` connections, if set.
-    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn control_token(&self) -> Option<&str> {
         self.control_token.as_deref()
     }
 
     /// Fluent builder to attach an explicit `ControlAuth` token for live `--control` requests.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_control_token(mut self, token: impl AsRef<str>) -> Result<Self, String> {
         self.set_control_token(Some(token.as_ref()))?;
         Ok(self)
     }
 
     /// Attach or clear an explicit `ControlAuth` token for live `--control` requests.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_control_token(&mut self, token: Option<&str>) -> Result<(), String> {
         self.control_token = token.map(live_control::validate_control_token).transpose()?;
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resolved_control_token(&self, port: u16) -> Result<Option<String>, StructuredErrorPayload> {
         if let Some(ref explicit) = self.control_token {
             return Ok(Some(explicit.clone()));
@@ -495,7 +460,6 @@ impl McpServerState {
         live_control::resolve_default_control_token(port)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn send_live_control(&mut self, method: &str, params: Value) -> Result<Value, StructuredErrorPayload> {
         let Some(port) = self.control_port() else {
             return Err(StructuredErrorPayload::new(ErrorCode::Conflict, "live control request attempted without an attached --control-port"));
@@ -1103,7 +1067,6 @@ pub(crate) fn dispatch_gui_backend(state: &mut McpServerState, method: &str, par
     if let Some(host) = state.gui_host.as_mut() {
         return host.call_gui(method, params).map_err(|err| StructuredErrorPayload::from_engine_error(&err));
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if state.control_port().is_some() {
         return state.send_live_control(method, params);
     }
@@ -1209,7 +1172,6 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
         crate::resources::MAX_RESULT_PREVIEW_SCALARS,
     )?;
 
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(port) = state.control_port() {
         if sheet_id.is_none() {
             let snapshot = match state.send_live_control("state.snapshot", json!({})) {
@@ -1263,7 +1225,6 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
     ToolCallResult::ok_json(&summary)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn apply_live_overview_inspect_filters(
     merged: &mut Map<String, Value>,
     detail: InspectDetail,
@@ -1315,7 +1276,6 @@ fn apply_live_overview_inspect_filters(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn truncate_csv_preview_lines(csv: &str, max_rows: usize) -> (String, bool) {
     let mut lines = csv.lines();
     let Some(header) = lines.next() else {
@@ -1337,7 +1297,6 @@ fn truncate_csv_preview_lines(csv: &str, max_rows: usize) -> (String, bool) {
     (out, truncated)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn apply_live_sheet_inspect_filters(
     remote: &mut Value,
     include_cells: bool,
@@ -2134,7 +2093,6 @@ fn handle_command_batch(state: &mut McpServerState, args: &Map<String, Value>) -
 }
 
 fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, atomic: bool) -> Result<ToolCallResult, ToolCallError> {
-    #[cfg(not(target_arch = "wasm32"))]
     if state.control_port().is_some() {
         return execute_live_command_batch(state, items, atomic);
     }
@@ -2168,7 +2126,6 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
     }))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn parse_batch_failure_header(msg: &str) -> Option<(usize, String, bool)> {
     let rest = msg.strip_prefix("batch step ")?;
     let (idx_str, rest) = rest.split_once(" (")?;
@@ -2183,7 +2140,6 @@ fn parse_batch_failure_header(msg: &str) -> Option<(usize, String, bool)> {
     Some((failed_index, cmd_id.to_owned(), rolled_back))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn normalize_live_batch_step_outcome(cmd_id: &str, raw_outcome: Value) -> Value {
     if cmd_id == "ping" || is_ui_catalog_command(cmd_id) {
         if raw_outcome.get("command_id").is_some() && raw_outcome.get("live_attach").is_some() {
@@ -2200,7 +2156,6 @@ fn normalize_live_batch_step_outcome(cmd_id: &str, raw_outcome: Value) -> Value 
     raw_outcome
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn execute_live_command_batch(state: &mut McpServerState, mut items: Vec<(String, Value)>, atomic: bool) -> Result<ToolCallResult, ToolCallError> {
     let cancel = state.current_cancel_token();
     if cancel.load(Ordering::Acquire) {
@@ -2480,7 +2435,6 @@ fn execute_single_command(state: &mut McpServerState, command_id: &str, mut para
 
     formats::sanitize_command_params(state, &mut params)?;
 
-    #[cfg(not(target_arch = "wasm32"))]
     if state.control_port().is_some() {
         return execute_remote_command(state, command_id, params).map_err(engine_error_from_payload);
     }
@@ -2521,7 +2475,6 @@ fn suggest_command_ids(raw: &str) -> Vec<String> {
     curvebook_engine::cmd::fuzzy_suggest(&normalized, '.', registry().specs().map(|spec| spec.id), 3)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn engine_error_from_payload(payload: StructuredErrorPayload) -> EngineError {
     let mut err = EngineError::with_code(payload.code, payload.message);
     err.retryable = payload.retryable;
@@ -2530,7 +2483,6 @@ pub(crate) fn engine_error_from_payload(payload: StructuredErrorPayload) -> Engi
     err
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn is_readonly_ui_catalog_command(command_id: &str) -> bool {
     matches!(
         command_id,
@@ -2538,7 +2490,6 @@ fn is_readonly_ui_catalog_command(command_id: &str) -> bool {
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn execute_remote_command(state: &mut McpServerState, command_id: &str, params: Value) -> Result<Value, StructuredErrorPayload> {
     if command_id == "ping" || is_ui_catalog_command(command_id) {
         let res = state.send_live_control(command_id, params)?;
@@ -2558,15 +2509,7 @@ fn is_ui_catalog_command(command_id: &str) -> bool {
 }
 
 const fn is_attached(state: &McpServerState) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        state.control_port.is_some()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = state;
-        false
-    }
+    state.control_port.is_some()
 }
 
 pub(crate) fn deserialize_args<T: DeserializeOwned>(tool_name: &str, args: &Map<String, Value>) -> Result<T, ToolCallError> {
@@ -2655,7 +2598,6 @@ pub(crate) fn encode_base64(input: &[u8]) -> String {
 }
 
 /// Decode standard RFC 4648 base64 (`=` padded).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     if input.bytes().all(|b| b.is_ascii_whitespace()) {
         return Ok(Vec::new());
@@ -2663,7 +2605,6 @@ pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     curvebook_platform::base64::decode(input).map_err(|err| err.to_string())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod live_control {
     use std::ffi::OsString;
     use std::io::{BufRead, BufReader, Read, Write};
@@ -3508,7 +3449,6 @@ mod tests {
         assert!(payload["message"].as_str().is_some_and(|m| m.contains("simulated boom")));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn live_control_wire_protocol_validates_id_ok_and_size_caps() {
         use std::io::Cursor;
@@ -3551,7 +3491,6 @@ mod tests {
         assert_eq!(fallback.code, curvebook_doc::ErrorCode::Conflict);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn live_control_token_validation_file_discovery_and_wire_envelope() {
         use std::ffi::OsString;
@@ -3732,7 +3671,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn live_control_rejects_mismatched_auth_response_id() {
         use std::io::Cursor;

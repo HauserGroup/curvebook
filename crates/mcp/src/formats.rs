@@ -35,10 +35,8 @@ use curvebook_engine::services::{
     finalize_import_report, import_registered_path, load_validated_ttf_font_bytes, parse_csv_delimiter_opt, parse_dpi, parse_pdf_color_space,
     parse_pdf_version, parse_tiff_compression, resolve_open_importer, resolve_preview_sheet_id, resolve_project_save_exporter, resolve_tidy_flag,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_engine::services::{pdf_color_space_str, pdf_version_str, tiff_compression_str};
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_format::list_xlsx_sheets;
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{
@@ -49,20 +47,16 @@ use curvebook_pdf::{PdfColorSpace, PdfVersion};
 use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, TiffCompression};
 use serde_json::{Map, Value, json};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::errors::StructuredErrorPayload;
 use crate::errors::{self};
 use crate::gui_tools::reject_unknown_args;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::tools::decode_base64;
 use crate::tools::{
     ContentBlock, McpServerState, ToolCallError, ToolCallResult, encode_base64, optional_bool, optional_non_empty_str, optional_u32_bounded,
     required_non_empty_str,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_LIVE_INLINE_ARCHIVE_BYTES: usize = ((crate::tools::MAX_CONTROL_RESPONSE_BYTES - 65_536) / 4) * 3;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_LIVE_INLINE_CSV_BYTES: usize = 8 * 1024 * 1024;
 
 /// Resolve `raw_path` against the active filesystem trust boundary on `state`.
@@ -80,25 +74,7 @@ const EXTRA_PATH_PARAM_KEYS: &[&str] =
     &["dir", "directory", "destination_path", "destinationPath", "unpacked_dir", "unpackedDir", "output_path", "outputPath"];
 
 fn is_mcp_path_param_key(key: &str) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
     if curvebook_platform::path_guard::PATH_PARAM_KEYS.contains(&key) {
-        return true;
-    }
-    #[cfg(target_arch = "wasm32")]
-    if matches!(
-        key,
-        "path"
-            | "file_path"
-            | "filePath"
-            | "source_path"
-            | "sourcePath"
-            | "template_path"
-            | "templatePath"
-            | "ttf_font"
-            | "ttfFont"
-            | "font_path"
-            | "fontPath"
-    ) {
         return true;
     }
     EXTRA_PATH_PARAM_KEYS.contains(&key)
@@ -124,7 +100,6 @@ fn enforce_path_keys_recursive(policy: &ExternalPathPolicy, value: &mut Value) -
                             }
                             match policy {
                                 ExternalPathPolicy::RejectExternal => return Err(reject_external_err(raw)),
-                                #[cfg(not(target_arch = "wasm32"))]
                                 ExternalPathPolicy::Workdir(guard) => {
                                     let resolved = guard.resolve(raw).map_err(EngineError::from)?;
                                     *v = Value::String(resolved.to_string_lossy().into_owned());
@@ -161,24 +136,16 @@ pub(crate) fn resolve_mcp_path(state: &McpServerState, raw_path: &str) -> Result
     if policy == ExternalPathPolicy::RejectExternal {
         return Err(reject_external_err(raw_path));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if let ExternalPathPolicy::Workdir(guard) = policy {
-            return guard.resolve(raw_path).map_err(EngineError::from);
-        }
-        let path = PathBuf::from(raw_path);
-        if path.is_relative() {
-            let cwd = std::env::current_dir()
-                .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed to determine current working directory: {err}")))?;
-            Ok(cwd.join(path))
-        } else {
-            Ok(path)
-        }
+    if let ExternalPathPolicy::Workdir(guard) = policy {
+        return guard.resolve(raw_path).map_err(EngineError::from);
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = state;
-        Err(EngineError::with_code(ErrorCode::IoError, "filesystem operations are not supported on wasm32"))
+    let path = PathBuf::from(raw_path);
+    if path.is_relative() {
+        let cwd = std::env::current_dir()
+            .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed to determine current working directory: {err}")))?;
+        Ok(cwd.join(path))
+    } else {
+        Ok(path)
     }
 }
 
@@ -189,7 +156,6 @@ pub(crate) fn sanitize_command_params(state: &McpServerState, params: &mut Value
     match policy {
         ExternalPathPolicy::Unconstrained => Ok(()),
         ExternalPathPolicy::RejectExternal => enforce_path_keys_recursive(&policy, params),
-        #[cfg(not(target_arch = "wasm32"))]
         ExternalPathPolicy::Workdir(ref guard) => {
             curvebook_platform::PathResolver::Sandboxed(guard.clone()).sanitize_params(params).map_err(EngineError::from)?;
             enforce_path_keys_recursive(&policy, params)
@@ -251,43 +217,32 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
         return Err(ToolCallError::InvalidParams(format!("`list_sheets` is only supported for `.xlsx` workbooks (got `{format_id}`)")));
     }
     if format_id == "xlsx" && list_sheets_only {
-        #[cfg(target_arch = "wasm32")]
-        {
-            return Ok(errors::result_from_code(ErrorCode::IoError, "filesystem operations are not supported on wasm32"));
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let raw_bytes = match curvebook_platform::fs::read_regular_file_bytes(&resolved_path, importer.max_input_bytes()) {
-                Ok(bytes) => bytes,
-                Err(curvebook_platform::PlatformError::InvalidPath { reason }) => {
-                    return Ok(errors::result_from_engine_error(&EngineError::with_code(
-                        ErrorCode::BadInput,
-                        format!("invalid file `{}`: {reason}", resolved_path.display()),
-                    )));
-                }
-                Err(err) => return Ok(errors::result_from_engine_error(&EngineError::from(err))),
-            };
-            let sheets = match list_xlsx_sheets(&raw_bytes) {
-                Ok(s) => s,
-                Err(err) => return Ok(errors::result_from_engine_error(&EngineError::from(err))),
-            };
-            return ToolCallResult::ok_json(&json!({
-                "opened": false,
-                "format": "xlsx",
-                "path": resolved_path.display().to_string(),
-                "sheet_count": sheets.len(),
-                "sheets": sheets,
-            }));
-        }
+        let raw_bytes = match curvebook_platform::fs::read_regular_file_bytes(&resolved_path, importer.max_input_bytes()) {
+            Ok(bytes) => bytes,
+            Err(curvebook_platform::PlatformError::InvalidPath { reason }) => {
+                return Ok(errors::result_from_engine_error(&EngineError::with_code(
+                    ErrorCode::BadInput,
+                    format!("invalid file `{}`: {reason}", resolved_path.display()),
+                )));
+            }
+            Err(err) => return Ok(errors::result_from_engine_error(&EngineError::from(err))),
+        };
+        let sheets = match list_xlsx_sheets(&raw_bytes) {
+            Ok(s) => s,
+            Err(err) => return Ok(errors::result_from_engine_error(&EngineError::from(err))),
+        };
+        return ToolCallResult::ok_json(&json!({
+            "opened": false,
+            "format": "xlsx",
+            "path": resolved_path.display().to_string(),
+            "sheet_count": sheets.len(),
+            "sheets": sheets,
+        }));
     }
 
     // In standalone append mode for `.prism`/`.pzfx`/`.xlsx`, delegate directly to `table.import*`
     // via `path` so the archive is parsed ONCE with zero base64 amplification (`AUD-13-14`).
-    #[cfg(not(target_arch = "wasm32"))]
     let is_live_attached = state.control_port().is_some();
-    #[cfg(target_arch = "wasm32")]
-    let is_live_attached = false;
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(port) = state.control_port()
         && matches!(format_id, "curvebook" | "curvebook.d" | "cbtemplate")
     {
@@ -308,7 +263,6 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
     apply_imported_payload(state, &resolved_path, format_id, payload, raw_bytes, title_override.as_deref(), &import_opts, append)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn apply_native_project_live(
     state: &mut McpServerState,
     port: u16,
@@ -397,7 +351,6 @@ fn apply_native_project_live(
     }))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn live_attach_import_error(payload: StructuredErrorPayload) -> ToolCallResult {
     errors::result_from_payload(&payload)
 }
@@ -537,7 +490,6 @@ fn apply_imported_payload(
     import_opts: &ImportOptions,
     append: bool,
 ) -> Result<ToolCallResult, ToolCallError> {
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(port) = state.control_port() {
         return apply_imported_payload_live(state, port, resolved_path, format_id, payload, raw_bytes, title_override, import_opts, append);
     }
@@ -619,7 +571,6 @@ fn apply_imported_payload(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn build_live_report_import_params(
     resolved_path: Option<&Path>,
     raw_bytes: Option<&[u8]>,
@@ -702,7 +653,6 @@ fn attach_xlsx_command_params(map: &mut Map<String, Value>, xopts: &XlsxImportOp
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn extract_live_import_warnings(send_res: &Value, append: bool) -> Option<Value> {
     let candidate = if append {
         send_res.pointer("/payload/warnings")
@@ -712,7 +662,6 @@ fn extract_live_import_warnings(send_res: &Value, append: bool) -> Option<Value>
     candidate.filter(|v| v.is_array()).cloned()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 fn apply_imported_payload_live(
     state: &mut McpServerState,
@@ -814,10 +763,8 @@ fn apply_imported_payload_live(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 const LIVE_CSV_ENVELOPE_OVERHEAD_BYTES: usize = 4096;
 
-#[cfg(not(target_arch = "wasm32"))]
 fn build_live_csv_control_envelope(
     resolved_path: &Path,
     format_id: &str,
@@ -1125,27 +1072,19 @@ fn detect_foreign_export_format(explicit_format: Option<&str>, path: Option<&Pat
 }
 
 fn write_atomic_foreign_bytes(dest: &Path, bytes: &[u8]) -> Result<(), ToolCallResult> {
-    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = std::fs::create_dir_all(parent)
     {
-        if let Some(parent) = dest.parent()
-            && !parent.as_os_str().is_empty()
-            && let Err(err) = std::fs::create_dir_all(parent)
-        {
-            return Err(errors::result_from_payload(
-                &StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to prepare directory for '{}': {err}", dest.display()))
-                    .with_retryable(true),
-            ));
-        }
-        if let Err(err) = curvebook_platform::fs::write_atomic(dest, bytes) {
-            return Err(errors::result_from_engine_error(&EngineError::from(err)));
-        }
-        Ok(())
+        return Err(errors::result_from_payload(
+            &StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to prepare directory for '{}': {err}", dest.display()))
+                .with_retryable(true),
+        ));
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (dest, bytes);
-        Err(errors::result_from_code(ErrorCode::IoError, "filesystem export is not supported on wasm32"))
+    if let Err(err) = curvebook_platform::fs::write_atomic(dest, bytes) {
+        return Err(errors::result_from_engine_error(&EngineError::from(err)));
     }
+    Ok(())
 }
 
 fn handle_foreign_project_export(
@@ -1157,7 +1096,6 @@ fn handle_foreign_project_export(
 ) -> Result<ToolCallResult, ToolCallError> {
     let is_pzfx = format_id == "pzfx";
 
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(port) = state.control_port() {
         let cmd_id = if is_pzfx { "project.exportPzfx" } else { "project.exportPrism" };
         let mut cmd_params = json!({ "return_bytes": resolved_path.is_none() });
@@ -1357,7 +1295,6 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
         return handle_foreign_project_export(state, foreign_fmt, Some(&resolved_path), experimental, true);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(port) = state.control_port() {
         let raw_path = match explicit_path {
             Some(p) => p,
@@ -1459,7 +1396,6 @@ pub(crate) fn handle_render_preview(state: &mut McpServerState, args: &Map<Strin
     let requested_w = optional_u32_bounded(args, "width_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
     let requested_h = optional_u32_bounded(args, "height_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
 
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(port) = state.control_port() {
         let mut remote = match state.send_live_control(
             "render.preview",
@@ -1606,7 +1542,6 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
 
     let format_str = format.as_str();
 
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(port) = state.control_port() {
         let mut live_params = json!({
             "format": format_str,
@@ -1743,33 +1678,25 @@ fn attach_figure_warnings(result: Result<ToolCallResult, ToolCallError>, warning
 }
 
 fn write_atomic_export(dest: &Path, format: &str, target_id: &str, bytes: &[u8]) -> Result<ToolCallResult, ToolCallError> {
-    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = std::fs::create_dir_all(parent)
     {
-        if let Some(parent) = dest.parent()
-            && !parent.as_os_str().is_empty()
-            && let Err(err) = std::fs::create_dir_all(parent)
-        {
-            return Ok(errors::result_from_payload(
-                &StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to prepare directory for '{}': {err}", dest.display()))
-                    .with_retryable(true),
-            ));
-        }
-        if let Err(err) = curvebook_platform::fs::write_atomic(dest, bytes) {
-            return Ok(errors::result_from_engine_error(&EngineError::from(err)));
-        }
-        ToolCallResult::ok_json(&json!({
-            "exported": true,
-            "format": format,
-            "sheet_id": target_id,
-            "path": dest.display().to_string(),
-            "bytes_written": bytes.len(),
-        }))
+        return Ok(errors::result_from_payload(
+            &StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to prepare directory for '{}': {err}", dest.display()))
+                .with_retryable(true),
+        ));
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (dest, format, target_id, bytes);
-        Ok(errors::result_from_code(ErrorCode::IoError, "filesystem export is not supported on wasm32"))
+    if let Err(err) = curvebook_platform::fs::write_atomic(dest, bytes) {
+        return Ok(errors::result_from_engine_error(&EngineError::from(err)));
     }
+    ToolCallResult::ok_json(&json!({
+        "exported": true,
+        "format": format,
+        "sheet_id": target_id,
+        "path": dest.display().to_string(),
+        "bytes_written": bytes.len(),
+    }))
 }
 
 fn format_inline_export_result(
@@ -1918,7 +1845,7 @@ fn sanitize_sheet_id(stem: &str, fallback: &str) -> String {
     if trimmed.is_empty() { fallback.to_owned() } else { trimmed.to_owned() }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use std::path::Path;
 

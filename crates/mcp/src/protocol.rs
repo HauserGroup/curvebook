@@ -6,7 +6,6 @@
 use curvebook_math::SafeClamp;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_doc::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -14,10 +13,8 @@ use serde_json::{Map, Value, json};
 use crate::SERVER_NAME;
 use crate::errors::{self, StructuredErrorPayload};
 use crate::prompts::{get_prompt, list_prompts};
-#[cfg(not(target_arch = "wasm32"))]
 use crate::resources::{ResourceContent, ResourceDescriptor};
 use crate::resources::{ResourceError, list_resource_templates, list_resources, read_resource};
-#[cfg(not(target_arch = "wasm32"))]
 use crate::tools::decode_base64;
 use crate::tools::{McpServerState, ToolCallError, call_tool, list_tools_for_state};
 
@@ -148,23 +145,13 @@ pub fn run_stdio() -> io::Result<()> {
 pub fn run_stdio_with_state(state: &mut McpServerState) -> io::Result<()> {
     let stdout = io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let reader = BufReader::new(io::stdin());
-        serve_concurrent(reader, &mut writer, state, MAX_REQUEST_BYTES)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let stdin = io::stdin();
-        let mut reader = BufReader::new(stdin.lock());
-        serve(&mut reader, &mut writer, state)
-    }
+    let reader = BufReader::new(io::stdin());
+    serve_concurrent(reader, &mut writer, state, MAX_REQUEST_BYTES)
 }
 
 /// Serve MCP JSON-RPC 2.0 requests using a dedicated reader thread so `notifications/cancelled`
 /// frames arriving while a compute call is in flight immediately signal the active request's
 /// cooperative `AtomicBool` cancel flag (`AUD-13-22`).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn serve_concurrent<R: BufRead + Send + 'static, W: Write>(
     mut reader: R,
     writer: &mut W,
@@ -235,7 +222,6 @@ pub fn serve_concurrent<R: BufRead + Send + 'static, W: Write>(
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn intercept_cancellation_frame(bytes: &[u8], cancel_registry: &crate::tools::CancellationRegistry) -> bool {
     let Ok(val) = serde_json::from_slice::<Value>(bytes) else {
         return false;
@@ -271,14 +257,12 @@ fn intercept_cancellation_frame(bytes: &[u8], cancel_registry: &crate::tools::Ca
 }
 
 /// Run the MCP server on process stdin/stdout attached to a live desktop `--control <port>` loop.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn run_stdio_with_control_port(port: u16) -> Result<(), String> {
     run_stdio_with_control_port_options(port, None)
 }
 
 /// Run the MCP server on process stdin/stdout attached to a live desktop `--control <port>` loop
 /// with an optional `--control-token`.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn run_stdio_with_control_port_options(port: u16, control_token: Option<&str>) -> Result<(), String> {
     let mut state = McpServerState::with_control_port(port)?;
     if let Some(token) = control_token {
@@ -587,7 +571,6 @@ fn handle_resources_list(id: Value, params: &Value, state: &mut McpServerState) 
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "resources/list params must be an object", None);
     }
     run_guarded_rpc(id, "mcp.resources_list", |req_id| {
-        #[cfg(not(target_arch = "wasm32"))]
         if state.control_port().is_some() {
             return Ok(match list_live_resources(state) {
                 Ok(resources) => JsonRpcResponse::ok(req_id.clone(), json!({ "resources": resources })),
@@ -613,7 +596,6 @@ fn handle_resources_read(id: Value, params: &Value, state: &mut McpServerState) 
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "resources/read requires a non-empty string \"uri\"", None);
     };
     run_guarded_rpc(id, "mcp.resources_read", |req_id| {
-        #[cfg(not(target_arch = "wasm32"))]
         if state.control_port().is_some() {
             return Ok(match read_live_resource(state, uri) {
                 Ok(contents) => JsonRpcResponse::ok(req_id.clone(), json!({ "contents": contents })),
@@ -632,7 +614,6 @@ fn handle_resources_read(id: Value, params: &Value, state: &mut McpServerState) 
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescriptor>, StructuredErrorPayload> {
     fn json_array<'a>(v: &'a Value, key: &str) -> &'a [Value] {
         v.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
@@ -716,7 +697,6 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
     Ok(out)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn summarize_live_fitted_curve_value(curve: &Value) -> Value {
     let Some(obj) = curve.as_object() else {
         return curve.clone();
@@ -732,7 +712,6 @@ fn summarize_live_fitted_curve_value(curve: &Value) -> Value {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn apply_live_resource_query_to_json(val: &mut Value, id_str: &str, query: &crate::resources::ResourceQuery) -> Result<(), ResourceError> {
     let Some(obj) = val.as_object_mut() else {
         return Ok(());
@@ -824,7 +803,6 @@ fn apply_live_resource_query_to_json(val: &mut Value, id_str: &str, query: &crat
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<ResourceContent>, ResourceError> {
     let trimmed = uri.trim();
     if let Some(sheet_raw) = trimmed.strip_prefix("sheet://") {
@@ -881,7 +859,6 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
     Err(ResourceError::InvalidUri(format!("unsupported resource URI scheme '{trimmed}'; expected sheet://<id> or result://<id>")))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn map_live_resource_error(uri: &str, err: &StructuredErrorPayload) -> ResourceError {
     if err.code == ErrorCode::NotFound || err.message.contains("not found") {
         ResourceError::NotFound(format!("resource not found: {uri}"))

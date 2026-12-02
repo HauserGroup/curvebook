@@ -628,7 +628,6 @@ impl FontBook {
     /// Construct a [`FontBook`] probing optional `CURVEBOOK_FONTS_DIR` and standard host OS system
     /// TrueType/OpenType font files when available on native targets, always retaining the embedded
     /// fallback faces.
-    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn with_system_and_fallback() -> Self {
         const HOST_CANDIDATE_PATHS: &[&str] = &[
@@ -664,15 +663,7 @@ impl FontBook {
         book
     }
 
-    /// Construct a [`FontBook`] on `wasm32` using embedded fallback faces without filesystem probing.
-    #[cfg(target_arch = "wasm32")]
-    #[must_use]
-    pub fn with_system_and_fallback() -> Self {
-        Self::with_embedded_fallback()
-    }
-
     /// Probe `.ttf` / `.otf` files from `CURVEBOOK_FONTS_DIR` when set on native targets.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_env_fonts_dir(&mut self) -> usize {
         let Some(dir_os) = std::env::var_os("CURVEBOOK_FONTS_DIR") else {
             return 0;
@@ -710,7 +701,6 @@ impl FontBook {
 
     /// Read and register valid SFNT/TrueType or `.ttc` collection faces from explicit `paths`,
     /// prepending them ahead of fallbacks.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_host_font_paths(&mut self, paths: &[&str]) -> usize {
         const MAX_HOST_FONT_BYTES: usize = 64 * 1024 * 1024;
         let mut prepended = Vec::new();

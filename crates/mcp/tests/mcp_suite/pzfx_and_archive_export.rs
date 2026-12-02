@@ -6,19 +6,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ConstantValue, DataSheet, GraphSheet, InfoSheet, ProjectDocument, ResultProvenance, ResultSheet, ResultStatus,
     SheetId, SubcolumnMode, TableArchetype, XyTable,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_engine::Caller;
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{ZipWriter, compare_pzfx_data_layer, import_pzfx_bytes, save_project_file};
 use curvebook_mcp::{McpServerState, ToolCallError, call_tool, list_tools};
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_platform::sync::Mutex;
 use serde_json::{Value, json};
 
@@ -145,7 +142,6 @@ fn mcp_save_file_and_export_archive_preserve_session_state() {
     assert!(dir.child("legacy.prism").is_file());
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn live_attach_state_for_session(desktop: &Arc<Mutex<curvebook_engine::Session>>) -> McpServerState {
     let desktop_handler = Arc::clone(desktop);
     McpServerState::with_control_port(49341).unwrap().with_control_handler(move |method, params| match method {
@@ -167,7 +163,6 @@ fn live_attach_state_for_session(desktop: &Arc<Mutex<curvebook_engine::Session>>
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn mcp_live_attach_pzfx_save_file_and_export_unwrap_payload() {
     let dir = TempDir::new_canonical("mcp-live-pzfx").unwrap();
@@ -207,7 +202,6 @@ fn mcp_live_attach_pzfx_save_file_and_export_unwrap_payload() {
     assert!(guard.is_dirty());
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn mcp_live_attach_archive_export_unwraps_payload() {
     let dir = TempDir::new_canonical("mcp-live-archive").unwrap();
@@ -369,7 +363,6 @@ fn mcp_open_file_and_import_archive_recompute_promoted_analyses_and_surface_warn
 
     // 3. Live-attach `open_file` (replace via `command.batch` and append via `engine.execute`)
     //    must surface post-recompute warnings returned by `table.importPrism`.
-    #[cfg(not(target_arch = "wasm32"))]
     {
         let desktop = Arc::new(Mutex::named("test.live_promoted.session", curvebook_engine::Session::new()));
         let desktop_handler = Arc::clone(&desktop);

@@ -1831,7 +1831,6 @@ fn dispatch_open_file_path(app: &UiApp, state: &mut WelcomeHubEguiState, raw_pat
             state.open_file_error = Some(String::from("External file access is disabled by host security policy."));
             return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         curvebook_engine::ExternalPathPolicy::Workdir(guard) => match guard.resolve(raw_path) {
             Ok(resolved) => resolved.to_string_lossy().into_owned(),
             Err(err) => {

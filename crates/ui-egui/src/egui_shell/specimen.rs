@@ -750,7 +750,6 @@ fn paint_outline_badge(ui: &mut Ui, tokens: &Tokens, text: &str, color: Color32)
 ///
 /// # Errors
 /// Returns [`RenderError`] if `target` dimensions are invalid or PNG encoding fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn render_design_specimen_png(mode: UiThemeMode, locale: &str, target: RenderTargetSpec) -> Result<Vec<u8>, RenderError> {
     use crate::egui_shell::rasterizer::{EguiScreenshotRegions, EguiSoftwareRasterizer, pixels_per_point_for_dpi};
     use crate::inspect::ScreenshotRegionTarget;

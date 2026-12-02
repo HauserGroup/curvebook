@@ -11,7 +11,6 @@ use curvebook_math::SafeClamp;
 pub mod control_io;
 pub mod dialogs_canvas;
 pub mod dialogs_r9;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod egui_shell;
 pub mod grid_view;
 pub mod i18n;
@@ -42,7 +41,6 @@ pub use control_io::{
     dispatch_ui_command, handle_control_line, handle_control_line_with_action, is_http_request_line, parse_control_port, parse_control_request,
     serve_control_stream, serve_control_stream_with_quit, serve_control_stream_with_quit_and_hook, serve_control_stream_with_quit_and_token,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use control_io::{
     bind_control_tcp_listener, run_control_tcp_server, serve_control_listener, serve_control_listener_with_hook, validate_loopback_addr,
 };
@@ -62,7 +60,6 @@ pub use import_preview_state::{
     SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions,
 };
 pub use inspect::{ImportWarningsSnapshot, ParityReport, ParityViolation, ScreenshotRegionTarget, UiTreeSnapshot, ZLayer};
-#[cfg(not(target_arch = "wasm32"))]
 pub use inspect::{inspect_ui_tree, inspect_ui_tree_for_metrics};
 pub use interaction::{
     CanvasDragTarget, InlineEditorState, InlineEditorTarget, InteractionControllerState, KeyModifiers, LayoutResizeHandle, PointerButton,
@@ -83,7 +80,6 @@ pub use os_integration::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use os_integration::{StubPlatformClipboardAdapter, StubPlatformUrlOpener};
-#[cfg(not(target_arch = "wasm32"))]
 pub use os_integration::{
     read_os_pasteboard, submit_os_print_job, submit_os_print_job_with_copies, submit_os_print_pdf_bytes, submit_os_print_pdf_bytes_with_copies,
     write_os_clipboard_bundle, write_os_pasteboard,
@@ -621,33 +617,28 @@ pub fn migrate_preferences_value_with_ui_scale(raw: &serde_json::Value) -> Resul
 /// Equality-transparent holder for a persistent headless `egui::Context` and simulation clock.
 ///
 /// Cloning produces a fresh empty slot so cloned `UiApp` instances stay strictly isolated (`F8`).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct HeadlessEguiCtxSlot {
     pub inner: std::sync::Arc<curvebook_platform::sync::Mutex<Option<(egui::Context, f64)>>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Default for HeadlessEguiCtxSlot {
     fn default() -> Self {
         Self { inner: std::sync::Arc::new(curvebook_platform::sync::Mutex::new(None)) }
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Clone for HeadlessEguiCtxSlot {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for HeadlessEguiCtxSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("HeadlessEguiCtxSlot").finish()
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl PartialEq for HeadlessEguiCtxSlot {
     fn eq(&self, _other: &Self) -> bool {
         true
@@ -730,7 +721,6 @@ pub(crate) struct UiShellSnapshot {
     pub power_wizards_by_sheet: std::collections::BTreeMap<SheetId, PowerWizardState>,
     pub human_path_only: bool,
     pub host_draws_menu_bar: bool,
-    #[cfg(not(target_arch = "wasm32"))]
     pub egui_views: egui_shell::EguiShellViewState,
     pub clipboard_adapter: ClipboardAdapterSlot,
     pub mutation_seq: MutationCounter,
@@ -872,11 +862,9 @@ pub struct UiApp {
     pub power_wizards_by_sheet: std::collections::BTreeMap<SheetId, PowerWizardState>,
     pub human_path_only: bool,
     pub host_draws_menu_bar: bool,
-    #[cfg(not(target_arch = "wasm32"))]
     pub egui_views: egui_shell::EguiShellViewState,
     pub(crate) clipboard_adapter: ClipboardAdapterSlot,
     pub(crate) url_opener: UrlOpenerSlot,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) headless_egui: HeadlessEguiCtxSlot,
     pub(crate) batch_undo_log: Option<BatchUndoTracker>,
     pub(crate) mutation_seq: MutationCounter,
@@ -922,11 +910,9 @@ impl UiApp {
             power_wizards_by_sheet: std::collections::BTreeMap::new(),
             human_path_only: false,
             host_draws_menu_bar: false,
-            #[cfg(not(target_arch = "wasm32"))]
             egui_views: egui_shell::EguiShellViewState::default(),
             clipboard_adapter: ClipboardAdapterSlot::default(),
             url_opener: UrlOpenerSlot::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             headless_egui: HeadlessEguiCtxSlot::default(),
             batch_undo_log: None,
             mutation_seq: MutationCounter(0),
@@ -957,7 +943,6 @@ impl UiApp {
         if let Some(ref saved) = normalized {
             self.canvas_dialogs.analyze.apply_saved_descriptive_default(saved);
         }
-        #[cfg(not(target_arch = "wasm32"))]
         {
             self.egui_views
                 .stats_modals
@@ -1000,7 +985,6 @@ impl UiApp {
             power_wizards_by_sheet: self.power_wizards_by_sheet.clone(),
             human_path_only: self.human_path_only,
             host_draws_menu_bar: self.host_draws_menu_bar,
-            #[cfg(not(target_arch = "wasm32"))]
             egui_views: self.egui_views.clone(),
             clipboard_adapter: self.clipboard_adapter.clone(),
             mutation_seq: self.mutation_seq,
@@ -1030,7 +1014,6 @@ impl UiApp {
         self.power_wizards_by_sheet = snap.power_wizards_by_sheet;
         self.human_path_only = snap.human_path_only;
         self.host_draws_menu_bar = snap.host_draws_menu_bar;
-        #[cfg(not(target_arch = "wasm32"))]
         {
             self.egui_views = snap.egui_views;
             if let Ok(mut guard) = self.headless_egui.inner.lock() {
@@ -1386,21 +1369,12 @@ impl UiApp {
     /// Return `true` when any modal dialog or blocking overlay is currently open (`GAP-07-04`).
     #[must_use]
     pub fn has_open_modal(&self) -> bool {
-        let shell_modal = {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.egui_views.app_modals.unsaved_changes_open
-                    || self.egui_views.app_modals.preferences_open
-                    || self.egui_views.app_modals.find_replace_open
-                    || self.egui_views.transform_modals.open_kind.is_some()
-                    || self.egui_views.leading_dock.delete_confirm.is_some()
-                    || self.egui_views.progress_modal.is_some()
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                false
-            }
-        };
+        let shell_modal = self.egui_views.app_modals.unsaved_changes_open
+            || self.egui_views.app_modals.preferences_open
+            || self.egui_views.app_modals.find_replace_open
+            || self.egui_views.transform_modals.open_kind.is_some()
+            || self.egui_views.leading_dock.delete_confirm.is_some()
+            || self.egui_views.progress_modal.is_some();
         self.canvas_dialogs.active_dialog != ActiveDialog::None || self.grid.variables_dialog.open || self.grid.import_wizard.open || shell_modal
     }
 
@@ -1476,7 +1450,6 @@ impl UiApp {
         self.clipboard_adapter.adapter.read_text()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn read_clipboard_image(&self) -> Result<Option<Vec<u8>>, String> {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(None);
@@ -1513,7 +1486,6 @@ impl UiApp {
     /// Capture the active workspace pane visibility and width settings for `preferences.json` (`R10.41`).
     #[must_use]
     pub fn workspace_layout_preferences(&self) -> WorkspaceLayoutPreferences {
-        #[cfg(not(target_arch = "wasm32"))]
         let prefs = WorkspaceLayoutPreferences {
             navigator_open: self.nav.navigator_open,
             family_open: self.family_open,
@@ -1522,16 +1494,6 @@ impl UiApp {
             trailing_collapsed_rail: self.egui_views.trailing_collapsed_rail,
             leading_width_pt: self.egui_views.leading_width_pt,
             trailing_width_pt: self.egui_views.trailing_width_pt,
-        };
-        #[cfg(target_arch = "wasm32")]
-        let prefs = WorkspaceLayoutPreferences {
-            navigator_open: self.nav.navigator_open,
-            family_open: self.family_open,
-            inspector_open: self.nav.inspector_open,
-            leading_collapsed_rail: false,
-            trailing_collapsed_rail: false,
-            leading_width_pt: None,
-            trailing_width_pt: None,
         };
         prefs.normalized()
     }
@@ -1542,7 +1504,6 @@ impl UiApp {
         self.nav.navigator_open = norm.navigator_open;
         self.family_open = norm.family_open;
         self.nav.inspector_open = norm.inspector_open;
-        #[cfg(not(target_arch = "wasm32"))]
         {
             self.egui_views.leading_collapsed_rail = norm.leading_collapsed_rail;
             self.egui_views.trailing_collapsed_rail = norm.trailing_collapsed_rail;
@@ -1556,7 +1517,6 @@ impl UiApp {
     /// default pane widths; `R10.41`).
     pub fn reset_workspace_layout(&mut self) {
         self.apply_workspace_layout_preferences(WorkspaceLayoutPreferences::default());
-        #[cfg(not(target_arch = "wasm32"))]
         {
             self.egui_views.leading_dock.nav_split_fraction = 0.62;
             self.egui_views.leading_flyout_open = false;
@@ -1591,38 +1551,24 @@ impl UiApp {
     }
 
     pub(crate) fn toggle_navigator_pane(&mut self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if self.nav.navigator_open && !self.egui_views.leading_collapsed_rail {
-                self.nav.navigator_open = false;
-                self.egui_views.leading_collapsed_rail = false;
-            } else {
-                self.nav.navigator_open = true;
-                self.egui_views.leading_collapsed_rail = false;
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.nav.navigator_open = !self.nav.navigator_open;
+        if self.nav.navigator_open && !self.egui_views.leading_collapsed_rail {
+            self.nav.navigator_open = false;
+            self.egui_views.leading_collapsed_rail = false;
+        } else {
+            self.nav.navigator_open = true;
+            self.egui_views.leading_collapsed_rail = false;
         }
         self.reconcile_focus_after_pane_visibility_change();
         self.nav.navigator_open
     }
 
     pub(crate) fn toggle_inspector_pane(&mut self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if self.nav.inspector_open && !self.egui_views.trailing_collapsed_rail {
-                self.nav.inspector_open = false;
-                self.egui_views.trailing_collapsed_rail = false;
-            } else {
-                self.nav.inspector_open = true;
-                self.egui_views.trailing_collapsed_rail = false;
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.nav.inspector_open = !self.nav.inspector_open;
+        if self.nav.inspector_open && !self.egui_views.trailing_collapsed_rail {
+            self.nav.inspector_open = false;
+            self.egui_views.trailing_collapsed_rail = false;
+        } else {
+            self.nav.inspector_open = true;
+            self.egui_views.trailing_collapsed_rail = false;
         }
         self.reconcile_focus_after_pane_visibility_change();
         self.nav.inspector_open
@@ -1637,11 +1583,8 @@ impl UiApp {
     /// Return whether `pane` is currently visible in the workspace layout.
     #[must_use]
     pub fn is_workspace_pane_visible(&self, pane: workspace_nav::ActiveWorkspacePane) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
         let (lead_expanded, trail_expanded) =
             (self.nav.navigator_open && !self.egui_views.leading_collapsed_rail, self.nav.inspector_open && !self.egui_views.trailing_collapsed_rail);
-        #[cfg(target_arch = "wasm32")]
-        let (lead_expanded, trail_expanded) = (self.nav.navigator_open, self.nav.inspector_open);
 
         match pane {
             workspace_nav::ActiveWorkspacePane::Navigator => lead_expanded,
@@ -1799,7 +1742,6 @@ impl UiApp {
     /// # Errors
     /// Returns [`EngineError`] if the layout fails to settle within 8 passes or committing
     /// settled UI/engine intents fails.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn run_settled_egui_shell_frame(
         &mut self,
         logical_size_pt: [f32; 2],
@@ -1816,7 +1758,6 @@ impl UiApp {
 
     /// Build a settled `ui.inspect` [`UiTreeSnapshot`] through [`egui_shell::inspect_bridge`] on the
     /// minimal shell / `About` view.
-    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn inspect_egui_shell_snapshot(&mut self, metrics: ViewportMetrics, scope: Option<&str>, include_bounds: bool) -> UiTreeSnapshot {
         self.sync_views();
@@ -1846,7 +1787,6 @@ impl UiApp {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn capture_settled_egui_shell_output(
         &mut self,
         target: RenderTargetSpec,
@@ -1884,7 +1824,6 @@ impl UiApp {
     /// # Errors
     /// Returns [`RenderError`] when screenshot dimensions fail validation or the requested crop
     /// region (such as `Dialog` when no modal is open) is unavailable.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn render_egui_shell_rgba(&mut self, target: RenderTargetSpec, region: inspect::ScreenshotRegionTarget) -> Result<RasterImage, RenderError> {
         let mut rasterizer = egui_shell::rasterizer::EguiSoftwareRasterizer::new();
         let (ctx, mut output, regions, clear_color) = self.capture_settled_egui_shell_output(target, &mut rasterizer)?;
@@ -1896,7 +1835,6 @@ impl UiApp {
     /// # Errors
     /// Returns [`RenderError`] when screenshot dimensions fail validation or the requested crop
     /// region (such as `Dialog` when no modal is open) is unavailable.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn render_egui_shell_screenshot_png(
         &mut self,
         target: RenderTargetSpec,
@@ -2005,18 +1943,10 @@ impl UiApp {
         self.canvas_dialogs.print.last_spool_bytes = spool.pdf_bytes.len();
         let copies = self.canvas_dialogs.print.copies.clamp_or_lo(1, 999);
         if submit_to_os {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let printer = self.canvas_dialogs.print.selected_printer.as_deref();
-                let status = os_integration::submit_os_print_job_with_copies(&spool, printer, copies)?;
-                self.canvas_dialogs.print.last_status =
-                    Some(format!("{} ({copies} copy/copies, {} page(s), {} bytes)", status.detail, spool.page_count, spool.pdf_bytes.len()));
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                self.canvas_dialogs.print.last_status =
-                    Some(format!("Spooled {} bytes ({copies} copy/copies); OS print queue unavailable on wasm32", spool.pdf_bytes.len()));
-            }
+            let printer = self.canvas_dialogs.print.selected_printer.as_deref();
+            let status = os_integration::submit_os_print_job_with_copies(&spool, printer, copies)?;
+            self.canvas_dialogs.print.last_status =
+                Some(format!("{} ({copies} copy/copies, {} page(s), {} bytes)", status.detail, spool.page_count, spool.pdf_bytes.len()));
         } else {
             self.canvas_dialogs.print.last_status = Some(format!(
                 "Spooled {} bytes ({} page(s), {:.0}% scale, {copies} copy/copies)",
@@ -2119,7 +2049,6 @@ impl UiApp {
         self.hover_command_id = None;
         self.focus_widget_id = None;
         self.power_wizards_by_sheet.clear();
-        #[cfg(not(target_arch = "wasm32"))]
         {
             self.egui_views = egui_shell::EguiShellViewState::default();
         }
@@ -2222,7 +2151,7 @@ pub fn encode_egui_control_response(id: serde_json::Value, res: Result<serde_jso
 }
 
 /// Accessible label/value snapshot recorded for a single rendered `egui_shell` widget.
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Default)]
 pub struct EguiSurfaceA11yEntry {
     pub widget_id: String,
@@ -2234,7 +2163,7 @@ pub struct EguiSurfaceA11yEntry {
 }
 
 /// Captured painted text runs and accessibility metadata from a settled `egui_shell` frame.
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Default)]
 pub struct EguiSurfaceCapture {
     pub text_runs: Vec<(String, String)>,
@@ -2243,19 +2172,19 @@ pub struct EguiSurfaceCapture {
 }
 
 /// Reusable offscreen `egui_shell` surface scanner sharing cached fonts across multiple frames.
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 pub struct EguiSurfaceScanner {
     ctx: egui::Context,
 }
 
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 impl Default for EguiSurfaceScanner {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 impl EguiSurfaceScanner {
     /// Initialize a reusable offscreen `egui::Context` with AccessKit and cached UI fonts enabled.
     #[must_use]
@@ -2330,7 +2259,6 @@ impl EguiSurfaceScanner {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn run_settled_egui_on_ctx(
     ctx: &egui::Context,
     app: &mut UiApp,

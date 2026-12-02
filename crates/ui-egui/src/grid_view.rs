@@ -1160,7 +1160,7 @@ impl ImportPasteWizardState {
     ///
     /// # Errors
     /// Returns a descriptive error string when the path is empty, disallowed by `policy`,
-    /// unreadable, or unavailable on `wasm32`.
+    /// or unreadable.
     pub fn load_xlsx_from_path_str_with_policy(&mut self, policy: &curvebook_engine::ExternalPathPolicy) -> Result<usize, String> {
         let raw_path = self.external_file_path.trim().to_owned();
         if raw_path.is_empty() {
@@ -1168,42 +1168,32 @@ impl ImportPasteWizardState {
             self.xlsx_error = Some(msg.clone());
             return Err(msg);
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (raw_path, policy);
-            let msg = String::from("reading .xlsx files by filesystem path is unavailable on wasm32");
+        if raw_path.contains('\0') {
+            let msg = String::from("workbook path contains an invalid NUL byte");
             self.xlsx_error = Some(msg.clone());
-            Err(msg)
+            return Err(msg);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if raw_path.contains('\0') {
-                let msg = String::from("workbook path contains an invalid NUL byte");
+        let resolved = match policy {
+            curvebook_engine::ExternalPathPolicy::Unconstrained => std::path::PathBuf::from(&raw_path),
+            curvebook_engine::ExternalPathPolicy::RejectExternal => {
+                let msg = format!("external filesystem reads are disabled by path policy for `{raw_path}`");
                 self.xlsx_error = Some(msg.clone());
                 return Err(msg);
             }
-            let resolved = match policy {
-                curvebook_engine::ExternalPathPolicy::Unconstrained => std::path::PathBuf::from(&raw_path),
-                curvebook_engine::ExternalPathPolicy::RejectExternal => {
-                    let msg = format!("external filesystem reads are disabled by path policy for `{raw_path}`");
-                    self.xlsx_error = Some(msg.clone());
-                    return Err(msg);
-                }
-                curvebook_engine::ExternalPathPolicy::Workdir(guard) => guard.resolve(&raw_path).map_err(|err| {
-                    let msg = format!("workbook `{raw_path}` blocked by workdir policy: {err}");
-                    self.xlsx_error = Some(msg.clone());
-                    msg
-                })?,
-            };
-            let bytes = curvebook_platform::fs::read_regular_file_bytes(&resolved, curvebook_format::MAX_ARCHIVE_FILE_BYTES).map_err(|err| {
-                let msg = format!("failed to read workbook `{raw_path}`: {err}");
+            curvebook_engine::ExternalPathPolicy::Workdir(guard) => guard.resolve(&raw_path).map_err(|err| {
+                let msg = format!("workbook `{raw_path}` blocked by workdir policy: {err}");
                 self.xlsx_error = Some(msg.clone());
                 msg
-            })?;
-            let count = self.load_xlsx_bytes(&bytes)?;
-            self.xlsx_loaded_from_path = true;
-            Ok(count)
-        }
+            })?,
+        };
+        let bytes = curvebook_platform::fs::read_regular_file_bytes(&resolved, curvebook_format::MAX_ARCHIVE_FILE_BYTES).map_err(|err| {
+            let msg = format!("failed to read workbook `{raw_path}`: {err}");
+            self.xlsx_error = Some(msg.clone());
+            msg
+        })?;
+        let count = self.load_xlsx_bytes(&bytes)?;
+        self.xlsx_loaded_from_path = true;
+        Ok(count)
     }
 
     /// Read `.xlsx` workbook bytes from [`Self::external_file_path`] on native hosts under
@@ -1211,7 +1201,7 @@ impl ImportPasteWizardState {
     ///
     /// # Errors
     /// Returns a descriptive error string when the path is empty, invalid, disallowed by
-    /// [`Self::path_policy`], unreadable, or unavailable on `wasm32`.
+    /// [`Self::path_policy`], or unreadable.
     pub fn load_xlsx_from_path_str(&mut self) -> Result<usize, String> {
         let policy = self.path_policy.clone();
         self.load_xlsx_from_path_str_with_policy(&policy)
@@ -3744,7 +3734,6 @@ pub(crate) fn parse_grid_scalar_value(final_text: &str, preset: &LocalePreset) -
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn parse_grid_cell_widget_id(wid: &str) -> Option<GridCellCoord> {
     let tail = wid.strip_prefix("grid.cell.")?;
     let mut parts = tail.split('.');

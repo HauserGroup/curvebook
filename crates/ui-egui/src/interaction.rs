@@ -2317,7 +2317,6 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
 
     if matches!(trimmed, "Escape" | "Esc") {
         clear_context_menu_state(app);
-        #[cfg(not(target_arch = "wasm32"))]
         {
             app.egui_views.top_chrome.overflow_menu_open = false;
         }

@@ -118,7 +118,6 @@ pub(crate) fn sort_rows_disabled_reason_for_sheet(ds: &curvebook_doc::DataSheet)
 }
 
 /// Return an actionable disabled reason if the active sheet cannot currently be sorted via `table.sortRows`.
-#[cfg(any(not(target_arch = "wasm32"), test))]
 #[must_use]
 pub(crate) fn sort_rows_disabled_reason(doc: &curvebook_doc::ProjectDocument) -> Option<&'static str> {
     let Some(active_id) = doc.active_sheet_id.as_ref() else {
@@ -336,7 +335,6 @@ fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
     ui_command_enabled_for_doc(app.document(), id)
 }
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
 fn sort_rows_disabled_reason_tr(doc: &curvebook_doc::ProjectDocument, locale: &str) -> &'static str {
     let Some(active_id) = doc.active_sheet_id.as_ref() else {
         return i18n::tr(locale, "tooltip.disabled.need_data_table");
@@ -361,7 +359,6 @@ fn sort_rows_disabled_reason_tr(doc: &curvebook_doc::ProjectDocument, locale: &s
 }
 
 /// Resolve an actionable localized unlock explanation when `command_id` is currently disabled.
-#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> &'static str {
     let doc = app.document();
     let loc = app.locale.as_str();

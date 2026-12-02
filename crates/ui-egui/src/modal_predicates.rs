@@ -690,7 +690,6 @@ pub(crate) fn resolve_format_points_fallback_targets(app: &crate::UiApp) -> Vec<
     resolve_format_points_targets_for_graph(app, graph_sheet_id)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn sync_format_points_fallback_targets(app: &mut crate::UiApp) {
     if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::FormatSelectedPoints { .. })
         && app.canvas_dialogs.format_points.selected_points.is_empty()

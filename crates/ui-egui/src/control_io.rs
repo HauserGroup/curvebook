@@ -5,7 +5,6 @@ use curvebook_math::SafeClamp;
 pub mod host_routing;
 
 use std::io::{self, BufRead, Write};
-#[cfg(not(target_arch = "wasm32"))]
 use std::net::{SocketAddr, TcpListener};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -46,7 +45,6 @@ pub const MAX_CONTROL_BATCH_STEPS: usize = 1_000;
 
 /// Idle read/write timeout applied to each accepted local control TCP connection so stalled clients
 /// cannot starve subsequent callers (`R1-S10-04`).
-#[cfg(not(target_arch = "wasm32"))]
 pub const CONTROL_CLIENT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub use curvebook_platform::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
@@ -302,7 +300,6 @@ pub fn parse_control_port(raw: &str) -> Result<u16, String> {
 ///
 /// # Errors
 /// Returns an error if `addr.ip()` is non-loopback (such as `0.0.0.0` or a LAN IP).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn validate_loopback_addr(addr: SocketAddr) -> Result<SocketAddr, String> {
     if !addr.ip().is_loopback() {
         return Err(format!("refusing non-loopback control bind address {addr}; only loopback addresses are permitted"));
@@ -314,7 +311,6 @@ pub fn validate_loopback_addr(addr: SocketAddr) -> Result<SocketAddr, String> {
 ///
 /// # Errors
 /// Returns `InvalidInput` if `addr` is non-loopback, or any underlying socket bind error.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn bind_control_tcp_listener(addr: SocketAddr) -> io::Result<TcpListener> {
     if !addr.ip().is_loopback() {
         return Err(io::Error::new(
@@ -333,7 +329,6 @@ pub fn bind_control_tcp_listener(addr: SocketAddr) -> io::Result<TcpListener> {
 ///
 /// # Errors
 /// Propagates listener accept errors.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn serve_control_listener(app: &mut UiApp, listener: &TcpListener, auth: &ControlAuth) -> io::Result<()> {
     serve_control_listener_with_handler(app, listener, auth, dispatch_request)
 }
@@ -343,7 +338,6 @@ pub fn serve_control_listener(app: &mut UiApp, listener: &TcpListener, auth: &Co
 ///
 /// # Errors
 /// Propagates listener accept errors.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn serve_control_listener_with_hook<F>(app: &mut UiApp, listener: &TcpListener, auth: &ControlAuth, mut on_post_request: F) -> io::Result<()>
 where
     F: FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>,
@@ -351,46 +345,37 @@ where
     serve_control_listener_with_handler(app, listener, auth, |app_ref, req| dispatch_request_with_hook(app_ref, req, &mut on_post_request))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_HEADLESS_CONTROL_CLIENTS: usize = 32;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_PRE_AUTH_HEADLESS_LINE_BYTES: usize = 64 * 1024;
 
-#[cfg(not(target_arch = "wasm32"))]
 struct HeadlessClientRequest {
     line: String,
     conn_authenticated: bool,
     reply_tx: std::sync::mpsc::Sender<HeadlessClientReply>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct HeadlessClientReply {
     response_json: String,
     conn_authenticated: bool,
     quit: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct HeadlessActiveGuard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Drop for HeadlessActiveGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct ListenerBlockingGuard<'a>(&'a TcpListener);
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Drop for ListenerBlockingGuard<'_> {
     fn drop(&mut self) {
         let _ = self.0.set_nonblocking(false);
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn serve_control_listener_with_handler<F>(app: &mut UiApp, listener: &TcpListener, auth: &ControlAuth, mut handler: F) -> io::Result<()>
 where
     F: FnMut(&mut UiApp, ControlRequest) -> (ControlResponse, ControlLoopAction),
@@ -431,7 +416,6 @@ where
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn run_headless_accept_loop<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     listener: &'scope TcpListener,
@@ -497,7 +481,6 @@ fn guard_control_line(line: &str, f: impl FnOnce() -> (String, ControlLoopAction
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn reject_busy_headless_tcp_client(mut stream: std::net::TcpStream) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(50)));
@@ -509,7 +492,6 @@ fn reject_busy_headless_tcp_client(mut stream: std::net::TcpStream) {
     let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn serve_headless_tcp_client(
     mut stream: std::net::TcpStream,
     req_tx: &std::sync::mpsc::Sender<HeadlessClientRequest>,
@@ -572,14 +554,12 @@ fn serve_headless_tcp_client(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 enum HeadlessLineRead {
     Line(Vec<u8>),
     Oversized,
     Done,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_headless_tcp_line<R: BufRead>(reader: &mut R, max_bytes: usize, shutdown: &std::sync::atomic::AtomicBool) -> io::Result<HeadlessLineRead> {
     use std::sync::atomic::Ordering;
     use std::time::Instant;
@@ -624,7 +604,6 @@ fn read_headless_tcp_line<R: BufRead>(reader: &mut R, max_bytes: usize, shutdown
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn drain_headless_reader_briefly<R: BufRead>(reader: &mut R) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
     let mut drained = 0usize;
@@ -648,7 +627,6 @@ fn drain_headless_reader_briefly<R: BufRead>(reader: &mut R) {
 ///
 /// # Errors
 /// Returns an error if `addr` is non-loopback or socket bind/accept fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn run_control_tcp_server(app: &mut UiApp, addr: SocketAddr, auth: &ControlAuth) -> Result<(), String> {
     let checked = validate_loopback_addr(addr)?;
     let listener = bind_control_tcp_listener(checked).map_err(|err| format!("failed to bind control socket {checked}: {err}"))?;
@@ -946,15 +924,7 @@ pub(crate) fn is_gui_action_method(method: &str) -> bool {
 /// (`ErrorCode::Conflict`), missing widgets (`ErrorCode::NotFound`), or path policy violations
 /// (`ErrorCode::PathEscape`).
 pub fn dispatch_gui_action(app: &mut UiApp, method: &str, params: Value) -> Result<Value, EngineError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::egui_shell::inspect_bridge::dispatch_gui_action(app, method, params)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (app, params);
-        Err(EngineError::with_code(ErrorCode::Conflict, format!("GUI action `{method}` requires desktop egui_shell")))
-    }
+    crate::egui_shell::inspect_bridge::dispatch_gui_action(app, method, params)
 }
 
 /// Dispatch a UI command using `Caller::Ui` privileges (invoked internally by menus, shortcuts,
@@ -1092,7 +1062,6 @@ fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHandler> {
         "ui.export.archive.open" => Some(|app, p| map_ui_err(dispatch_ui_archive_export_open(app, p))),
         "ui.print.open" | "file.print" => Some(|app, p| map_ui_err(dispatch_ui_print_open(app, p))),
         "app.feedback" => Some(dispatch_ui_app_feedback),
-        #[cfg(not(target_arch = "wasm32"))]
         "app.preferences" => Some(|app, _p| {
             let shortcuts = app.shortcuts.clone();
             app.egui_views.app_modals.open_preferences(&shortcuts, None);
@@ -2398,19 +2367,13 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         if let Some(fmt) = parsed_format {
             a.canvas_dialogs.export_figure.format = fmt;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            a.egui_views.app_modals.export_emf_selected = emf_selected;
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _ = emf_selected;
+        a.egui_views.app_modals.export_emf_selected = emf_selected;
         if let Some(dpi) = parsed_dpi {
             a.canvas_dialogs.export_figure.dpi = dpi;
         }
         Ok(())
     })
     .extra(|a| {
-        #[cfg(not(target_arch = "wasm32"))]
         if a.egui_views.app_modals.export_emf_selected {
             return json!({ "format": "Emf" });
         }
@@ -3080,7 +3043,6 @@ fn dispatch_ui_sheet_find(app: &mut UiApp, _params: &Value) -> Result<Value, Str
     let Some(sheet_id) = active_sheet_id else {
         return Err(String::from("no data or result sheet available to search"));
     };
-    #[cfg(not(target_arch = "wasm32"))]
     {
         if let Ok(sid) = SheetId::try_new(&sheet_id) {
             app.egui_views.sheet_find.open_for_sheet(Some(sid));
@@ -3289,7 +3251,6 @@ fn theme_mode_name(mode: UiThemeMode) -> &'static str {
 
 type UiToggleFn = fn(&mut UiApp, &Value) -> Result<Value, String>;
 
-#[cfg(not(target_arch = "wasm32"))]
 const fn graph_studio_tab_slug(tab: crate::egui_shell::trailing_studio::GraphStudioTab) -> &'static str {
     use crate::egui_shell::trailing_studio::GraphStudioTab;
     match tab {
@@ -3311,7 +3272,6 @@ const fn graph_axis_label(axis: u8) -> &'static str {
 
 /// Open and focus the Graph Format Inspector drawer directly on `app`, expanding it if collapsed
 /// and optionally targeting a specific graph sheet, tab, axis (`0=X, 1=Y, 2=Y2`), or series index.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_graph_inspector_direct(
     app: &mut UiApp,
     sheet_id: Option<&SheetId>,
@@ -3404,7 +3364,6 @@ fn open_graph_inspector_impl(
     app.nav.active_pane = ActiveWorkspacePane::Inspector;
     app.canvas_dialogs.active_inspector = ActiveInspector::GraphInspector;
 
-    #[cfg(not(target_arch = "wasm32"))]
     let (active_tab_slug, active_axis_label, active_series_idx) = {
         use crate::egui_shell::trailing_studio::GraphStudioTab;
         app.egui_views.trailing_collapsed_rail = false;
@@ -3433,9 +3392,6 @@ fn open_graph_inspector_impl(
             app.egui_views.trailing_studio.graph_series_index,
         )
     };
-    #[cfg(target_arch = "wasm32")]
-    let (active_tab_slug, active_axis_label, active_series_idx) =
-        (parsed_tab.unwrap_or("data"), graph_axis_label(parsed_axis.unwrap_or(1)), clamped_series.unwrap_or(0));
 
     Ok(json!({
         "inspector_open": true,
@@ -3456,7 +3412,6 @@ fn handle_ui_inspector_open(app: &mut UiApp, params: &Value) -> Result<Value, St
 
 fn step_canvas_zoom(app: &mut UiApp, factor: f64) -> Result<Value, String> {
     app.canvas_dialogs.canvas.zoom = (app.canvas_dialogs.canvas.zoom * factor).clamp_or_lo(0.1, 8.0);
-    #[cfg(not(target_arch = "wasm32"))]
     {
         app.egui_views.canvas_view.fit_zoom_active = false;
         app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
@@ -3473,7 +3428,6 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     ("ui.zoom.out", |a, _| step_canvas_zoom(a, 1.0 / 1.25)),
     ("ui.zoom.fitSheet", |a, _| {
         a.canvas_dialogs.reset_zoom_to_fit();
-        #[cfg(not(target_arch = "wasm32"))]
         for view in [&mut a.egui_views.canvas_view, &mut a.egui_views.center_stage.secondary_canvas_view] {
             view.fit_zoom_active = true;
             view.pan_pt = [0.0, 0.0];
@@ -3495,16 +3449,10 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     }),
     ("ui.view.rowTitles.toggle", |a, p| {
         let explicit = opt_bool_param(p, &["collapsed"])?;
-        #[cfg(not(target_arch = "wasm32"))]
         let fallback = a.egui_views.column_grid.row_titles_collapsed;
-        #[cfg(target_arch = "wasm32")]
-        let fallback = false;
         let next = explicit.unwrap_or(!a.grid.row_titles_collapsed_override.unwrap_or(fallback));
         a.grid.row_titles_collapsed_override = Some(next);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            a.egui_views.column_grid.row_titles_collapsed = next;
-        }
+        a.egui_views.column_grid.row_titles_collapsed = next;
         Ok(json!({ "row_titles_collapsed": next, "row_titles_expanded": !next }))
     }),
     ("ui.rulers.toggle", |a, p| {
@@ -3613,7 +3561,6 @@ fn lookup_ui_toggle_or_setter(command_id: &str) -> Option<UiToggleFn> {
     UI_TOGGLE_AND_SETTER_SPECS.iter().find_map(|(id, run)| (*id == command_id).then_some(*run))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn parse_bounded_u32(raw: Option<&Value>, default: u32, min: u32, max: u32, field: &str) -> Result<u32, String> {
     let Some(val) = raw.filter(|v| !v.is_null()) else {
         return Ok(default);
@@ -3892,7 +3839,6 @@ pub use crate::os_integration::{
     OsAdapterAvailability, OsAdapterStatus, build_cf_html_payload, discover_os_printers, open_os_print_preview_dialog,
     open_os_print_preview_dialog_titled, read_os_clipboard_pdf_bytes, read_os_clipboard_text,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use crate::os_integration::{read_os_pasteboard, submit_os_print_job, submit_os_print_pdf_bytes, write_os_clipboard_bundle, write_os_pasteboard};
 
 #[cfg(test)]
@@ -4355,7 +4301,6 @@ mod tests {
         assert!(!quit, "idle client timeout must close only the stalled stream, not quit server");
         assert!(out.is_empty(), "partial unframed JSON must not produce a response");
 
-        #[cfg(not(target_arch = "wasm32"))]
         {
             use std::io::{BufReader, BufWriter, ErrorKind, Write};
             use std::net::{SocketAddr, TcpStream};
@@ -4677,7 +4622,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn doc_export_supports_emf_tsv_pdf_version_ttf_font_and_direct_path() -> Result<(), Box<dyn std::error::Error>> {
         use super::handle_control_line;
@@ -4786,7 +4730,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn gap_06_m1_doc_export_transparent_bg_policy_and_path_warnings() -> Result<(), Box<dyn std::error::Error>> {
         use super::handle_control_line;
@@ -4893,7 +4836,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn live_control_screenshots_result_chaining_cluster_append_and_r9_7_policy() -> Result<(), Box<dyn std::error::Error>> {
         use super::dispatch_gui_action;
